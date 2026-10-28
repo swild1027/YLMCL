@@ -1,0 +1,21 @@
+//! Filesystem primitives for the YLMCL migration.
+//!
+//! The crate is intentionally independent of the UI and of HTTP. It owns the
+//! rules that decide whether bytes are allowed to become a real file:
+//! same-volume temporary files, SHA-1 verification, atomic replacement, JSON
+//! transactions, and crash-recoverable install transactions.
+
+pub mod atomic;
+pub mod checksum;
+pub mod download;
+pub mod error;
+pub mod install;
+pub mod json;
+
+pub use checksum::{sha1_digest, sha1_file, sha1_hex, ExpectedSha1, Integrity};
+pub use download::{fetch_to_atomic, DownloadOptions};
+pub use error::StorageError;
+pub use install::{
+    backup_dir, legacy_lock_path, manifest_timing, set_manifest_timing, staged_files_dir,
+    state_dir_for, transaction_dirs, InstallTransaction, RecoveryOutcome, RecoveryReport,
+};

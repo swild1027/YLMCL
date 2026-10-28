@@ -1,0 +1,18 @@
+[package]
+name = "ylmcl-orchestrator"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ylmcl-core = { path = "../ylmcl-core" }
+ylmcl-storage = { path = "../ylmcl-storage" }
+ylmcl-download = { path = "../ylmcl-download" }
+flate2 = "1"
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "http2"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["fs", "io-util", "sync", "time", "rt", "macros"] }
+
+[dev-dependencies]
+tempfile = "3"
+tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync", "fs"] }

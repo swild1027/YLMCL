@@ -1,0 +1,380 @@
+# YLMCL Rust
+
+Rust 版 Minecraft 启动器的**内核 + headless CLI**。项目从 C#/WinForms 产品线迁移而来，目标是把版本解析、安装计划、下载、事务落盘、并发与错误契约做成独立、可测试的 Rust 层，之后再接 Tauri v2 壳与前端。
+
+> 这里不是可双击的成品启动器：目前只有 `ylmcl-cli install`，负责把游戏装好；启动进程、账号登录、图形界面仍在后续阶段。
+> 当前对外产品仍是 C# WinForms `v2.0.0-dev.19`；Rust 线尚未接入产品。
+
+## 1. 当前状态
+
+| 项 | 值 |
+|---|---|
+| 阶段 | P0-0 .. P0-7 完成；P1（Tauri 壳/前端）未开始 |
+| 产品形态 | headless CLI（`ylmcl-cli`），无 GUI、无 Tauri、无账号系统 |
+| 版本 | `ylmcl-rust 0.1.0`（Rust 线独立版本空间） |
+| 测试 | **201 passed / 0 failed / 1 ignored** |
+| crate | 5 个：core、storage、download、orchestrator、cli |
+| Rust 文件 | 44 个（含单元测试与集成测试） |
+| fixtures | 13 个文件；5 个 golden 场景 |
+| 历史快照 | `ylmcl_work` @ `979e5ff`（第 14 轮文档提交 `58c0b65`） |
+| 真机验证 | 1.8.9 全量 772 planned / 760 installed / 12 skipped / 145,856,984 bytes |
+
+唯一 ignored 测试是 `real_mojang_plan_smoke`：它需要真实网络，默认不跑；其余测试全部离线可重复。
+
+## 2. 快速开始
+
+### 2.1 依赖
+
+- Windows 10/11 x64
+- Rust stable（2021 edition）
+- MSVC C++ x64 Build Tools + Windows SDK（链接 `reqwest`/rustls 需要）
+- 首次构建需要能访问 crates.io；本机已缓存依赖时可用 `--offline`
+
+### 2.2 构建与验证
+
+```bash
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --offline -- -D warnings
+cargo test --workspace --offline -- --test-threads=1
+cargo build --release -p ylmcl-cli --offline
+```
+
+测试临时目录固定使用 `target/test-tmp`，不要依赖 `%TEMP%`。本地 mock HTTP 测试需要：
+
+```bash
+export NO_PROXY=127.0.0.1,localhost
+```
+
+本机已验证过的工具链（仅作参考，不是项目硬编码）：
+
+- cargo：`<profile>/.cargo/bin/cargo.exe`
+- MSVC：`A:/Engineering Softwares/VS/VC/Tools/MSVC/14.51.36231`
+- Windows SDK：`A:/Windows Kits/10`
+- C 编译器 wrapper：`_handoff_build/YLMCL_2.0_AI_HANDOFF_2026-10-27/env/ylmcl_cc_wrapper.bat`
+
+### 2.3 安装一个版本
+
+```bash
+./target/release/ylmcl-cli.exe install \
+  --version 1.8.9 \
+  --game-dir D:/mc-test \
+  --json
+```
+
+不传 `--concurrency` 时先读 exe 旁 `ylmcl-cli.json`（或 `YLMCL_CONFIG`），没有配置文件就用 `Guarded`：128 起跑、上限 128、只降不升。`--concurrency N`（1..=256）或预设 `low/balanced/fast/max` 是固定档；`--concurrency auto` 是 128→256 实验档。
+
+不传 `--download-source` 时同样先读配置文件，再落到内置 `auto`（官方优先、BMCLAPI 兜底）。`official` 只走官方，`bmclapi` 镜像在前。
+
+配置文件示例：
+
+```json
+{"concurrency":"auto","download_source":"bmclapi"}
+```
+
+### 2.4 退出码
+
+| 码 | 含义 |
+|---|---|
+| 0 | 成功 |
+| 2 | 参数/配置错误 |
+| 3 | 安装失败（含失败轮重跑后仍失败、熔断） |
+| 130 | 用户取消（Ctrl+C） |
+
+## 3. 开发进程
+
+### 3.1 P0：迁移内核
+
+| 阶段 | 内容 | 状态 | 迁移前提交 |
+|---|---|---|---|
+| P0-0 | 行为基线与 golden fixtures | 完成 | `239f61b` `e0c104a` |
+| P0-1 | 安装事务与原子写 | 完成 | `663ec7f` |
+| P0-2 | 统一下载管线 | 完成 | `558a15f` `63aef2b` `fad5348` |
+| P0-3 | 纯函数 `resolve_install_plan` | 完成 | `074f153` |
+| P0-4 | 安装编排器 | 完成 | `04c6587` + audit fix 1–8 |
+| P0-5 | headless CLI + 真实 1.8.9 端到端 | 完成 | `d5ef78a` `37b6855` `0fd1cf0` `2fc6357` `a6efeef` `79e0654` `ba8951f` |
+| P0-6 | 下载并发化 + 缓存 GC + 隔离返回 | 完成 | `83727b4` `d055235` `2c6fa9d` `f641d05` |
+| P0-7 | 内核对齐与收敛（行为零变化） | 完成 | `86dc3be` |
+
+### 3.2 维护轮：从“能装”到“可交付”
+
+| 轮 | 主题 | 关键结果 | 提交 |
+|---|---|---|---|
+| 第 9 轮 | 安装内核性能与一致性 | 单次哈希、提交判据唯一、JVM/classpath 单权威、计时拆分、`--concurrency` 档位、取消优先 | `9cc0cf9` / `dd7d617` |
+| 第 10 轮 | 自适应并发 | 4s 窗口、按吞吐/重试升降档、慢首字节与 body idle 分离、JSON 档位轨迹 | `a67af48` / `58a965b` |
+| 第 11 轮 | 默认档与失败隔离 | 默认固定 128、`auto` 降为 128 起步护栏、单文件失败隔离、版本单一来源、update.json 契约（未接线） | `769edeb` / `44c4ed6` |
+| 第 12 轮 | 护栏滞回与熔断 | 3 信号或 5% 重试率才减半、回退后首次 +32、连续 10 失败或 30% 失败率熔断、update 补 https/sha256/signature | `b43ddb4` / `cd33864` |
+| 第 13 轮 | 默认护栏与止损 | 默认 `Guarded` 128 只降不升；`auto` 保留 128→256 实验档；熔断用 `AbortHandle` 中断在飞请求；失败事件拆成 `file_failed` + `failed{circuit_breaker}` | `e0583b8` / `084842a` |
+| 第 14 轮 | 下载源韧性 | `auto/official/bmclapi` 三档、host 冷却、sha1 同源重试、失败轮缓存重跑、终止行唯一 | `979e5ff` / `58c0b65` |
+
+测试数量随轮次变化：137 → 150 → 161 → 174 → 180 → **201**。
+
+### 3.3 下一步（待确认）
+
+1. **网络/IO 双信号量 + 进度落库** `.ylmcl/state.json`：把 host 级冷却造成的放大效应收窄，并让中断后的进度可恢复。
+2. **P1-1：Tauri v2 壳 + IPC 契约**：用 `tauri::ipc::Channel` 承接 `InstallEvent`（不用 `emit`），前端只做渲染与交互。
+3. **P1-2：React 基础层**：主题 tokens、页面骨架、虚拟列表。
+4. 干净网络下复测：默认 128 与固定 64 各 3 次取中位数；补“默认镜像请求数=0”和“关官方域名仍装完”的真机证据。
+5. 数据目录命名必须带 `rust` 后缀：便携 `data-rust` / 系统 `%APPDATA%\YLMCL-rust`，避免与 C# 线共用目录。
+
+## 4. 架构
+
+### 4.1 数据流
+
+```text
+version_manifest.json
+        │
+        ▼
+VersionGraph（core：继承、rules、libraries、assets、natives）
+        │  resolve_install_plan（纯计划）
+        ▼
+InstallPlan（PlannedFile[] + natives + asset index + warnings）
+        │
+        ├── DownloadManager（download：多源、重试、续传、sha1 门禁）
+        │        │  blob 落缓存
+        │        ▼
+        └── InstallOrchestrator（orchestrator：staging → commit → marker）
+                 │  锁、恢复、natives 解压、虚拟 assets
+                 ▼
+            InstallEvent 流（NDJSON）
+                 │
+                 ▼
+            ylmcl-cli（参数/配置/终止行/退出码）
+```
+
+### 4.2 分层边界
+
+| 层 | crate | 职责 | 不该做的事 |
+|---|---|---|---|
+| 计划 | `ylmcl-core` | 版本继承、rules、库/ natives / assets、classpath、JVM/game args、instance document | 不主动联网；不落盘安装 |
+| 文件安全 | `ylmcl-storage` | 同卷临时文件、SHA-1、原子替换、JSON 事务、安装事务与恢复 | 不依赖 HTTP/UI |
+| 下载 | `ylmcl-download` | 多源、重试/退避、断点续传、host 冷却、最终哈希门禁 | 不决定安装顺序 |
+| 编排 | `ylmcl-orchestrator` | 安装状态机、锁、恢复、sidecar、assets/natives、marker、事件 | 不实现 Minecraft 格式规则 |
+| 入口 | `ylmcl-cli` | 参数、配置、NDJSON 契约、退出码、panic 终止行 | 不直接写游戏文件 |
+
+### 4.3 关键契约
+
+- **内容只认 sha1**：下载完成先校验 sha1 与大小，再原子替换；失败保留旧文件。
+- **提交判据唯一**：事务 `state == Committed` 才算提交；恢复只回滚有 `.applied` 标记的条目。
+- **锁覆盖 commit**：安装锁从开始一直持有到提交结束，避免两个进程交错提交。
+- **终止行唯一**：`done` / `failed` / `cancelled` / panic 由 `TerminalGate` 竞争同一条终止行；panic 写 `failed` + `internal error`。
+- **默认并发是止损**：`Guarded` 128 只降不升；`auto` 才是实验档。
+- **镜像只服务有 sha1 的文件**：无 sha1 的老库只走官方，避免无法校验的镜像内容。
+
+## 5. 工程目录索引
+
+### 5.1 目录树
+
+```text
+ylmcl-rust/
+├── Cargo.toml                     # 5 个 crate 的 workspace
+├── Cargo.lock
+├── README.md                      # 本文件：状态、开发进程、目录索引
+├── .gitignore
+├── docs/
+│   └── ENGINEERING.md             # 第 9–14 轮详细工程汇报、证据、验收记录
+├── crates/
+│   ├── ylmcl-core/                # 计划层（8 src + 4 tests）
+│   ├── ylmcl-storage/             # 文件安全/事务层（7 src + 4 tests）
+│   ├── ylmcl-download/            # HTTP 下载层（6 src + 2 tests + 1 example）
+│   ├── ylmcl-orchestrator/        # 安装编排层（4 src + 1 test）
+│   └── ylmcl-cli/                 # 命令入口（5 src + 2 tests）
+└── fixtures/
+    ├── README.md                  # oracle 说明
+    ├── game/                      # 本地 6 个版本目录、7 个 version JSON、4 个 .gitkeep
+    ├── golden/launch-plans.json   # 5 个 golden 场景
+    ├── home/                      # 空目录，本地测试挂载点
+    └── temp/                      # 空目录，本地测试挂载点
+```
+
+### 5.2 `ylmcl-core`（计划层）
+
+| 文件 | 作用 |
+|---|---|
+| `crates/ylmcl-core/src/lib.rs` | 模块声明与公共 API 再导出（plan/launch/libraries）。 |
+| `crates/ylmcl-core/src/values.rs` | JSON 取值、`SafeRelativePath`、`args_array`、`read_json`、offline UUID、版本号辅助。 |
+| `crates/ylmcl-core/src/context.rs` | `LaunchProfile`、`RuleEnvironment`、`is_allowed`，处理 os/feature 规则。 |
+| `crates/ylmcl-core/src/error.rs` | 统一 `PlanError` / `PlanResult`，覆盖版本、规则、路径、库、资源错误。 |
+| `crates/ylmcl-core/src/arguments.rs` | JVM/game 参数构建、`default-user-jvm` 合并、内存覆盖、GC 冲突检查、变量替换。 |
+| `crates/ylmcl-core/src/libraries.rs` | 库合并、Maven 坐标/URL、classifier/native 选择、安全相对路径、共享 classpath。 |
+| `crates/ylmcl-core/src/install_plan.rs` | `resolve_install_plan` / `resolve_instance_document`；产出 `InstallPlan`、assets、natives、warnings。 |
+| `crates/ylmcl-core/src/launch.rs` | `LaunchPlan`、legacy launch plan、classpath/JVM/game args、主类与 assets 目录。 |
+
+### 5.3 `ylmcl-storage`（文件安全/事务层）
+
+| 文件 | 作用 |
+|---|---|
+| `crates/ylmcl-storage/src/lib.rs` | 模块与公共导出（checksum、atomic、install、json、download）。 |
+| `crates/ylmcl-storage/src/atomic.rs` | `AtomicFile`：同目录临时文件、fsync、原子替换、失败清理。 |
+| `crates/ylmcl-storage/src/checksum.rs` | `Integrity`、流式 SHA-1、文件哈希、大小校验。 |
+| `crates/ylmcl-storage/src/download.rs` | 单文件流式下载原语：超时、取消、写临时文件、校验后发布。 |
+| `crates/ylmcl-storage/src/error.rs` | `StorageError`（IO/校验/事务/路径）。 |
+| `crates/ylmcl-storage/src/install.rs` | 安装事务：staging、`.applied` 标记、commit、rollback、recover、staged part。 |
+| `crates/ylmcl-storage/src/json.rs` | JSON 事务：先写临时文件，commit 替换，rollback 恢复/删除。 |
+| `crates/ylmcl-storage/tests/atomic_file.rs` | 原子替换、校验失败保留旧文件、并发写、临时文件位置。 |
+| `crates/ylmcl-storage/tests/download_file.rs` | 下载校验、超时、取消、失败不发布。 |
+| `crates/ylmcl-storage/tests/install_transaction.rs` | 提交/回滚/恢复、路径穿越、`.applied` 判据、staged part。 |
+| `crates/ylmcl-storage/tests/json_transaction.rs` | JSON 提交、回滚、坏 JSON 不覆盖、重复提交。 |
+
+### 5.4 `ylmcl-download`（HTTP 下载层）
+
+| 文件 | 作用 |
+|---|---|
+| `crates/ylmcl-download/src/lib.rs` | 模块与公共导出（manager、mirror、health、gc）。 |
+| `crates/ylmcl-download/src/manager.rs` | `DownloadManager`：多源循环、重试/退避、`.part` 续传、首字节/空闲超时、sha1 门禁、`AbortHandle`、并发信号量。 |
+| `crates/ylmcl-download/src/mirror.rs` | `DownloadSourceMode` 与 BMCLAPI 路径映射、官方/镜像排序、去重。 |
+| `crates/ylmcl-download/src/health.rs` | host 失败记忆：3 分钟窗口 4 次失败冷却 2–5 分钟，再犯翻倍、上限 30 分钟，成功清零。 |
+| `crates/ylmcl-download/src/gc.rs` | 下载缓存 GC：闲置时间 + 总容量上限，best-effort 删除。 |
+| `crates/ylmcl-download/src/error.rs` | `DownloadError`（HTTP、校验、冷却、取消、熔断）。 |
+| `crates/ylmcl-download/examples/mojang_smoke.rs` | 真实 Mojang 下载冒烟示例（需要网络）。 |
+| `crates/ylmcl-download/tests/common/mod.rs` | 本地 mock HTTP server：路由、Range、延迟、stall、429。 |
+| `crates/ylmcl-download/tests/download.rs` | 20 个下载测试：重试、镜像、校验、续传、超时、取消、冷却、abort。 |
+
+### 5.5 `ylmcl-orchestrator`（安装编排层）
+
+| 文件 | 作用 |
+|---|---|
+| `crates/ylmcl-orchestrator/src/lib.rs` | 安装状态机：`install` / `install_with_retry`、事件、锁、恢复、sidecar、assets、natives、marker、熔断、缓存 GC。 |
+| `crates/ylmcl-orchestrator/src/adaptive.rs` | 并发护栏：`guarded()` 128 只降；`default()` auto 128→256；窗口判定、+16/+32、冷却。 |
+| `crates/ylmcl-orchestrator/src/lock.rs` | 跨进程安装锁与陈旧锁处理。 |
+| `crates/ylmcl-orchestrator/src/zip.rs` | 轻量 ZIP 读取，只解 natives，拒绝路径逃逸与解压炸弹上限。 |
+| `crates/ylmcl-orchestrator/tests/install_orchestrator.rs` | 42 个端到端测试：事务、锁、恢复、assets、natives、失败隔离、熔断、重跑、镜像事件、并发。 |
+
+### 5.6 `ylmcl-cli`（命令入口）
+
+| 文件 | 作用 |
+|---|---|
+| `crates/ylmcl-cli/src/main.rs` | 入口：版本查询、安装流程、配置加载、panic hook、退出码。 |
+| `crates/ylmcl-cli/src/lib.rs` | 参数解析、usage、`TerminalGate`、`InstallEvent` → NDJSON、outcome JSON、事件分类。 |
+| `crates/ylmcl-cli/src/config.rs` | 并发档位与下载源：命令行 > 配置文件 > 内置默认；`Guarded/Auto/Fixed`；严格配置校验。 |
+| `crates/ylmcl-cli/src/update.rs` | update.json 契约（schema 1、product、https、sha256、signature、四种结局）；**未接线**。 |
+| `crates/ylmcl-cli/src/version.rs` | 单一版本来源：`ylmcl-rust` + `CARGO_PKG_VERSION`，供 `--version`/UA/更新检查。 |
+| `crates/ylmcl-cli/tests/cli_args.rs` | 22 个参数/事件 JSON/终止行测试。 |
+| `crates/ylmcl-cli/tests/terminal_line.rs` | panic 时恰好一条终止行。 |
+
+### 5.7 `fixtures`
+
+| 路径 | 作用 |
+|---|---|
+| `fixtures/game/versions/1.20.1/1.20.1.json` | 原版基准。 |
+| `fixtures/game/versions/1.20.1-forge-47.4.10/` | Forge 继承与 loader 适配；含 `YLMCL.json`。 |
+| `fixtures/game/versions/26.2-Fabric 0.19.5/26.2-Fabric 0.19.5.json` | Fabric 新版本格式。 |
+| `fixtures/game/versions/26.3/26.3.json` | 新版本格式与 `default-user-jvm`。 |
+| `fixtures/game/versions/ATM10/ATM10.json` | 大型整合包/NeoForge。 |
+| `fixtures/game/versions/Fabulously Optimized/Fabulously Optimized.json` | 整合包 overlay。 |
+| `fixtures/game/assets/virtual/{5,17,32,legacy}/.gitkeep` | 虚拟 assets 目录占位。 |
+| `fixtures/golden/launch-plans.json` | 5 个旧启动器 launch plan 对照（classpath/JVM/game args）。 |
+| `fixtures/README.md` | oracle 再生成步骤。 |
+
+`fixtures/home`、`fixtures/temp` 是空目录，只在本地测试时作为 home/temp 挂载点；Git 不跟踪空目录。
+
+## 6. 测试地图
+
+### 6.1 单元测试（在 `src` 内）
+
+| 文件 | 数量 | 覆盖 |
+|---|---:|---|
+| `crates/ylmcl-core/src/arguments.rs` | 3 | JVM 参数合并、内存覆盖、GC 冲突。 |
+| `crates/ylmcl-core/src/launch.rs` | 4 | launch plan 组合、classpath、assets。 |
+| `crates/ylmcl-core/src/libraries.rs` | 5 | 库策略、classifier、URL、路径安全。 |
+| `crates/ylmcl-storage/src/install.rs` | 2 | 事务路径/恢复判据。 |
+| `crates/ylmcl-download/src/gc.rs` | 3 | 缓存闲置/容量清理。 |
+| `crates/ylmcl-download/src/health.rs` | 6 | 冷却窗口、过期、翻倍、成功清零。 |
+| `crates/ylmcl-download/src/mirror.rs` | 5 | 六类映射、未知 host、三档排序、去重。 |
+| `crates/ylmcl-orchestrator/src/adaptive.rs` | 12 | 护栏起点、滞回、回退步长、永不 settle、只降不升。 |
+| `crates/ylmcl-orchestrator/src/lib.rs` | 4 | 熔断计数、并发窗口、事件。 |
+| `crates/ylmcl-orchestrator/src/zip.rs` | 2 | ZIP 路径逃逸、解压上限。 |
+| `crates/ylmcl-cli/src/config.rs` | 6 | 预设/自由值、auto、配置文件优先级、严格校验。 |
+| `crates/ylmcl-cli/src/main.rs` | 3 | 固定/护栏/auto 档位、退出码。 |
+| `crates/ylmcl-cli/src/update.rs` | 8 | 版本比较、六种坏清单、product、四种结局、sha256/signature。 |
+| `crates/ylmcl-cli/src/version.rs` | 1 | 单一版本来源。 |
+
+### 6.2 集成测试（`tests/`）
+
+| 文件 | 数量 | 覆盖 |
+|---|---:|---|
+| `crates/ylmcl-core/tests/classpath.rs` | 2 | 外部可注入 classpath、危险相对路径拒绝。 |
+| `crates/ylmcl-core/tests/install_plan_parity.rs` | 16 | golden 对齐、默认 JVM、GC 冲突、loader 适配、assets、URL 回退。 |
+| `crates/ylmcl-core/tests/instance_document.rs` | 2 | 独立实例文档、文件夹 id/主类校验。 |
+| `crates/ylmcl-core/tests/launch_plan.rs` | 2 | launch golden、1024MB 堆参数。 |
+| `crates/ylmcl-storage/tests/atomic_file.rs` | 5 | 原子替换/校验/并发/临时文件。 |
+| `crates/ylmcl-storage/tests/download_file.rs` | 6 | 校验、超时、取消、不发布坏文件。 |
+| `crates/ylmcl-storage/tests/install_transaction.rs` | 15 | 提交/回滚/恢复、硬链接备份、路径逃逸、staged part。 |
+| `crates/ylmcl-storage/tests/json_transaction.rs` | 5 | JSON 事务。 |
+| `crates/ylmcl-download/tests/download.rs` | 20 | 多源/重试/续传/超时/冷却/abort/校验。 |
+| `crates/ylmcl-orchestrator/tests/install_orchestrator.rs` | 42 | 端到端安装、锁、恢复、assets、natives、失败、熔断、重跑、并发。 |
+| `crates/ylmcl-cli/tests/cli_args.rs` | 22 | 参数、事件 JSON、终止行、分类穷举。 |
+| `crates/ylmcl-cli/tests/terminal_line.rs` | 1 | panic 单终止行。 |
+
+合计 202 个测试属性：201 passed + 1 ignored（`real_mojang_plan_smoke`）。
+
+## 7. 设计决策与已知边界
+
+### 7.1 版本与产品线
+
+- Rust 线产品标识是 `ylmcl-rust`，版本来自 `CARGO_PKG_VERSION`；C# 线是独立版本空间。
+- 对照基准冻结在交接时刻的 **C# `v2.0.0-dev.19`**（`src/VersionStamp.cs:7`）。C# 线之后的改动属于另一条线的新特性，不构成 Rust 线的欠账。
+- Rust CLI 目前只安装，不启动游戏；启动/账号/UI 是 P1 之后的事。
+
+### 7.2 并发
+
+- 不传 `--concurrency`：`Guarded`，128 起跑、上限 128、只降不升。
+- `--concurrency auto`：128 起跑、可 +16/+32 上探到 256，有压力才降；实验档，不是默认。
+- 固定 N：编排与下载都按 N，不进入自适应。
+- 窗口测量只统计窗口内完成的下载；跨窗口在飞字节仍未计入，是已知口径问题。
+- 默认 128 的上限=起点是**止损决策**，不是“128 最快”的结论；历史单次采样 128=56.3s 与 128=85.5s 结论相反，待干净网络 3 次中位数复测。
+
+### 7.3 下载源
+
+- 默认 `auto`：官方在前、BMCLAPI 兜底；镜像只用于带 sha1 的文件。
+- host 冷却：3 分钟窗口 4 次失败 → 冷却 2–5 分钟，再犯翻倍，上限 30 分钟；冷却期间不发请求。
+- 冷却粒度是 host，不是路径。共享 CDN 上一个 host 承载大量 assets 时，故障会被放大成 `AllSourcesCooling`；这是第 14 轮真机 125/134 个失败的原因，需要后续用每 host 限流/双信号量缓解。
+- “默认镜像请求数=0”“关掉官方域名仍装完”目前只有 mock 测试证据；真机网络不干净，未取得干净证据。
+
+### 7.4 更新契约
+
+- `update.rs` 只定义 schema/比较/四种结局，**没有接线**：不加 `--check-update`、不加 UI、启动路径不联网。
+- `sha256` 只校验 64 hex 形状，不比对文件；`signature` 只保留字符串，不验签。
+- 清单格式错误必须报错；只有网络传输失败可以静默。
+
+### 7.5 数据目录
+
+P1-1 定数据目录时必须带 `rust` 后缀：便携 `data-rust`，系统 `%APPDATA%\YLMCL-rust`。不要与 C# 线共用。
+
+## 8. 常见改动入口
+
+| 想改什么 | 先看 | 必须补的测试 |
+|---|---|---|
+| 版本规则/库/资产计划 | `crates/ylmcl-core/src/install_plan.rs` | `crates/ylmcl-core/tests/install_plan_parity.rs` |
+| JVM/game 参数 | `crates/ylmcl-core/src/arguments.rs` | 同文件单测 + `launch_plan.rs` |
+| 下载重试/续传/镜像 | `crates/ylmcl-download/src/manager.rs`、`mirror.rs` | `crates/ylmcl-download/tests/download.rs` |
+| host 冷却 | `crates/ylmcl-download/src/health.rs` | 同文件单测 + 下载冷却测试 |
+| 安装事务/恢复 | `crates/ylmcl-storage/src/install.rs` | `install_transaction.rs` |
+| 安装顺序/事件 | `crates/ylmcl-orchestrator/src/lib.rs` | `install_orchestrator.rs` |
+| 并发护栏 | `crates/ylmcl-orchestrator/src/adaptive.rs` | 同文件单测 + CLI 档位测试 |
+| CLI 参数/NDJSON | `crates/ylmcl-cli/src/lib.rs` | `cli_args.rs`、`terminal_line.rs` |
+| 更新契约 | `crates/ylmcl-cli/src/update.rs` | 同文件单测（接线前不碰启动路径） |
+
+## 9. 文档与维护约定
+
+- 本 README：状态、开发进程、架构、逐文件索引、测试地图、边界。
+- [`docs/ENGINEERING.md`](docs/ENGINEERING.md)：第 9–14 轮详细工程汇报（stage/commit/scope/delta/evidence/status/residual/next/review）、真机数字、验收记录。
+- `fixtures/README.md`：golden oracle 的再生成步骤。
+
+维护约定：
+
+1. 每轮一个代码提交 + 一个文档提交；提交信息写清范围与行为变化。
+2. README 每轮更新：当前快照、工程汇报、下一步；对话里只发简报。
+3. 测试地板只升不降；不删除、不跳过、不弱化既有测试（`real_mojang_plan_smoke` 仍保持 ignored）。
+4. `fixtures/golden`、`fixtures/game`、旧 `harness/LaunchOracle.cs` 是行为基准，不为通过测试而改。
+5. 不加外部依赖；版本比较、更新校验、ZIP 读取都自己实现。
+
+## 10. 来源
+
+本项目从 `ylmcl_work` 仓库的 `rust/` workspace 迁出：
+
+- 历史快照：`ylmcl_work` @ `979e5ff`（第 14 轮代码）
+- 第 14 轮文档：`58c0b65`
+- 迁出时间：2026-10-29
+- 原路径：`ylmcl_work/rust`
+
+迁移后本目录独立维护；C# 产品线与迁移总文档仍留在 `ylmcl_work`。本目录内的代码、测试与 fixtures 是 Rust 线的当前工作副本。

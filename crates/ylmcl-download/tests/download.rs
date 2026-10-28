@@ -1,0 +1,542 @@
+mod common;
+
+use std::time::{Duration, Instant};
+
+use common::{meta_of, part_of, range_body, sha1, temp_dir, MockServer};
+use ylmcl_download::{
+    CancelToken, DownloadConfig, DownloadError, DownloadManager, DownloadOptions, DownloadSpec,
+    SourceHealthConfig,
+};
+
+fn config() -> DownloadConfig {
+    DownloadConfig {
+        concurrency: 4,
+        max_attempts: 3,
+        base_backoff: Duration::from_millis(5),
+        max_backoff: Duration::from_millis(50),
+        idle_timeout: Duration::from_secs(2),
+        first_byte_timeout: Duration::from_secs(2),
+        connect_timeout: Duration::from_secs(2),
+        user_agent: "ylmcl-test".to_string(),
+        source_mode: ylmcl_download::DownloadSourceMode::Auto,
+    }
+}
+
+fn manager() -> DownloadManager {
+    DownloadManager::new(config()).unwrap()
+}
+
+fn spec(server: &MockServer, paths: &[&str], body: &[u8]) -> DownloadSpec {
+    DownloadSpec {
+        sources: paths.iter().map(|path| server.url(path)).collect(),
+        sha1: sha1(body),
+        size: Some(body.len() as u64),
+        mirror_allowed: true,
+    }
+}
+
+#[tokio::test]
+async fn replaces_existing_file_only_after_verification() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("artifact.bin");
+    tokio::fs::write(&destination, b"old bytes").await.unwrap();
+
+    let report = manager()
+        .download(
+            &spec(&server, &["/ok"], b"hello world"),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
+    assert_eq!(report.sha1, sha1(b"hello world"));
+    assert!(!part_of(&destination).exists());
+    assert!(!meta_of(&destination).exists());
+}
+
+#[tokio::test]
+async fn requests_identity_encoding_so_hashes_match_the_wire_bytes() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("artifact.bin");
+
+    let report = manager()
+        .download(
+            &spec(&server, &["/identity"], b"hello world"),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.sha1, sha1(b"hello world"));
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
+}
+
+#[tokio::test]
+async fn does_not_retry_404() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("missing.bin");
+
+    let error = manager()
+        .download(
+            &spec(&server, &["/missing"], b"hello world"),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, DownloadError::Status { status: 404, .. }));
+    assert_eq!(server.hits("/missing"), 1);
+    assert!(!destination.exists());
+}
+
+#[tokio::test]
+async fn falls_back_to_mirror_after_404() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("mirror.bin");
+
+    let report = manager()
+        .download(
+            &spec(
+                &server,
+                &["/mirror-primary", "/mirror-secondary"],
+                b"hello world",
+            ),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(server.hits("/mirror-primary"), 1);
+    assert_eq!(server.hits("/mirror-secondary"), 1);
+    assert_eq!(report.source_index, 1);
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
+}
+
+#[tokio::test]
+async fn falls_back_to_a_mirror_when_the_primary_is_corrupt() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("mirror.bin");
+
+    let report = manager()
+        .download(
+            &spec(&server, &["/bad-sha", "/ok"], b"hello world"),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.source_index, 1);
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
+    // The corrupt source gets one same-source retry before the mirror is used.
+    assert_eq!(server.hits("/bad-sha"), 2);
+}
+
+#[tokio::test]
+async fn retries_a_checksum_mismatch_once_on_the_same_source_before_moving_on() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("retry.bin");
+    let mut config = config();
+    config.max_attempts = 2;
+    let manager = DownloadManager::new(config).unwrap();
+
+    let report = manager
+        .download(
+            &spec(&server, &["/bad-then-good"], b"hello world"),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(server.hits("/bad-then-good"), 2);
+    assert_eq!(report.source_index, 0);
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
+}
+
+#[tokio::test]
+async fn a_cooling_primary_is_skipped_before_any_request_is_sent() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("fallback.bin");
+    let mut config = config();
+    config.max_attempts = 1;
+    let manager = DownloadManager::with_health(
+        config,
+        SourceHealthConfig {
+            failure_threshold: 4,
+            cooldown_base: Duration::from_secs(60),
+            ..SourceHealthConfig::default()
+        },
+    )
+    .unwrap();
+    let primary = server.url("/fail");
+    let fallback = server.url("/ok").replace("127.0.0.1", "localhost");
+    for _ in 0..4 {
+        manager.health().record_failure(&primary, Instant::now());
+    }
+
+    let report = manager
+        .download(
+            &DownloadSpec {
+                sources: vec![primary, fallback],
+                sha1: sha1(b"hello world"),
+                size: Some(11),
+                mirror_allowed: true,
+            },
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(server.hits("/fail"), 0, "a cooling host must not be asked");
+    assert_eq!(server.hits("/ok"), 1);
+    assert_eq!(report.source_index, 1);
+}
+
+#[tokio::test]
+async fn every_source_cooling_is_a_distinct_error_without_a_request() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("cooling.bin");
+    let manager = DownloadManager::with_health(
+        config(),
+        SourceHealthConfig {
+            failure_threshold: 4,
+            cooldown_base: Duration::from_secs(60),
+            ..SourceHealthConfig::default()
+        },
+    )
+    .unwrap();
+    let primary = server.url("/fail");
+    for _ in 0..4 {
+        manager.health().record_failure(&primary, Instant::now());
+    }
+
+    let error = manager
+        .download(
+            &DownloadSpec {
+                sources: vec![primary],
+                sha1: sha1(b"hello world"),
+                size: Some(11),
+                mirror_allowed: true,
+            },
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, DownloadError::AllSourcesCooling { .. }));
+    assert_eq!(server.hits("/fail"), 0);
+}
+
+#[tokio::test]
+async fn retries_500_with_backoff() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("flaky.bin");
+
+    let report = manager()
+        .download(
+            &spec(&server, &["/flaky"], b"hello world"),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(server.hits("/flaky"), 3);
+    assert_eq!(report.attempts, 3);
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
+}
+
+#[tokio::test]
+async fn retries_429_and_honors_retry_after_zero() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("rate.bin");
+
+    let report = manager()
+        .download(
+            &spec(&server, &["/rate"], b"hello world"),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(server.hits("/rate"), 2);
+    assert_eq!(report.attempts, 2);
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
+}
+
+#[tokio::test]
+async fn resumes_partial_download_from_an_existing_part_file() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("resume.bin");
+    let body = range_body();
+    tokio::fs::write(part_of(&destination), &body[..1000])
+        .await
+        .unwrap();
+
+    let report = manager()
+        .download(
+            &spec(&server, &["/range"], &body),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.resumed_from, 1000);
+    assert_eq!(server.last_range().as_deref(), Some("bytes=1000-"));
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), body);
+}
+
+#[tokio::test]
+async fn restarts_when_server_ignores_range() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("no-range.bin");
+    let body = range_body();
+    tokio::fs::write(part_of(&destination), &body[..1000])
+        .await
+        .unwrap();
+
+    let report = manager()
+        .download(
+            &spec(&server, &["/no-range"], &body),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.resumed_from, 0);
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), body);
+}
+
+#[tokio::test]
+async fn timeout_keeps_part_then_mirror_resumes_it() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("timeout.bin");
+    let body = range_body();
+    let mut manager_config = config();
+    manager_config.max_attempts = 1;
+    manager_config.idle_timeout = Duration::from_millis(40);
+    manager_config.base_backoff = Duration::from_millis(1);
+    let manager = DownloadManager::new(manager_config).unwrap();
+
+    let report = manager
+        .download(
+            &spec(&server, &["/slow", "/range"], &body),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.source_index, 1);
+    assert!(report.resumed_from > 0);
+    assert!(server.last_range().is_some());
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), body);
+}
+
+#[tokio::test]
+async fn stalled_response_headers_time_out() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("stalled.bin");
+    let mut manager_config = config();
+    manager_config.max_attempts = 1;
+    manager_config.first_byte_timeout = Duration::from_millis(40);
+    let manager = DownloadManager::new(manager_config).unwrap();
+
+    let error = manager
+        .download(
+            &spec(&server, &["/stall-headers"], b"hello world"),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(
+        matches!(error, DownloadError::NetworkTimeout { .. }),
+        "unexpected error: {error:?}"
+    );
+    assert!(!destination.exists());
+}
+
+#[tokio::test]
+async fn a_stalled_source_is_replaced_by_the_next_mirror() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("mirror.bin");
+    let mut manager_config = config();
+    manager_config.max_attempts = 1;
+    manager_config.first_byte_timeout = Duration::from_millis(40);
+    let manager = DownloadManager::new(manager_config).unwrap();
+
+    let report = manager
+        .download(
+            &spec(&server, &["/stall-headers", "/ok"], b"hello world"),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.attempts, 1);
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
+}
+
+#[tokio::test]
+async fn a_slow_but_healthy_body_is_not_mistaken_for_a_stalled_request() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("slow-body.bin");
+    let body = range_body();
+    let mut manager_config = config();
+    // Headers arrive immediately, then the body trickles in for almost half a
+    // second. A first-byte budget of 100 ms must not kill this transfer.
+    manager_config.first_byte_timeout = Duration::from_millis(100);
+    manager_config.idle_timeout = Duration::from_millis(200);
+    let manager = DownloadManager::new(manager_config).unwrap();
+
+    let report = manager
+        .download(
+            &spec(&server, &["/slow-body"], &body),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(report.attempts, 1);
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), body);
+}
+
+#[tokio::test]
+async fn checksum_mismatch_discards_part_and_preserves_old_target() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("checksum.bin");
+    tokio::fs::write(&destination, b"old bytes").await.unwrap();
+
+    let error = manager()
+        .download(
+            &spec(&server, &["/bad-sha"], b"hello world"),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        DownloadError::Storage(ylmcl_storage::StorageError::ChecksumMismatch { .. })
+    ));
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"old bytes");
+    assert!(!part_of(&destination).exists());
+    assert!(!meta_of(&destination).exists());
+}
+
+#[tokio::test]
+async fn cancellation_keeps_part_for_resume() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("cancel.bin");
+    tokio::fs::write(part_of(&destination), b"partial")
+        .await
+        .unwrap();
+    let token = CancelToken::default();
+    token.cancel();
+
+    let error = manager()
+        .download(
+            &spec(&server, &["/ok"], b"hello world"),
+            &destination,
+            DownloadOptions {
+                cancel: Some(token),
+                progress: None,
+            },
+        )
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, DownloadError::Cancelled { .. }));
+    assert_eq!(
+        tokio::fs::read(part_of(&destination)).await.unwrap(),
+        b"partial"
+    );
+}
+
+#[tokio::test]
+async fn enforces_concurrency_limit() {
+    let server = MockServer::start().await;
+    let manager = DownloadManager::new(DownloadConfig {
+        concurrency: 2,
+        ..config()
+    })
+    .unwrap();
+    let spec = spec(&server, &["/concurrency"], b"hello world");
+    let dir = temp_dir();
+
+    let mut tasks = Vec::new();
+    for index in 0..6 {
+        let manager = manager.clone();
+        let spec = spec.clone();
+        let destination = dir.path().join(format!("concurrency-{index}.bin"));
+        tasks.push(tokio::spawn(async move {
+            manager
+                .download(&spec, &destination, DownloadOptions::default())
+                .await
+        }));
+    }
+    for task in tasks {
+        task.await.unwrap().unwrap();
+    }
+
+    assert!(server.max_active() >= 1);
+    assert!(
+        server.max_active() <= 2,
+        "max active {}",
+        server.max_active()
+    );
+}
+
+#[tokio::test]
+async fn rejects_an_empty_source_list_without_touching_disk() {
+    let dir = temp_dir();
+    let destination = dir.path().join("empty.bin");
+    let spec = DownloadSpec {
+        sources: Vec::new(),
+        sha1: sha1(b"hello world"),
+        size: Some(11),
+        mirror_allowed: true,
+    };
+
+    let error = manager()
+        .download(&spec, &destination, DownloadOptions::default())
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, DownloadError::NoSources { .. }));
+    assert!(!destination.exists());
+}

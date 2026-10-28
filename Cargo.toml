@@ -1,0 +1,9 @@
+[workspace]
+members = [
+    "crates/ylmcl-core",
+    "crates/ylmcl-storage",
+    "crates/ylmcl-download",
+    "crates/ylmcl-orchestrator",
+    "crates/ylmcl-cli",
+]
+resolver = "2"

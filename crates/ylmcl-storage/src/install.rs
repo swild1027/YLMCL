@@ -1,0 +1,952 @@
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+use tokio::fs;
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+
+use crate::atomic::{absolute_path, atomic_replace, io_error, AtomicFile};
+use crate::checksum::{sha1_hex, Integrity};
+use crate::error::StorageError;
+
+/// File name of the transaction manifest inside a staging directory.
+pub const MANIFEST_FILE_NAME: &str = "manifest.json";
+/// Directory that records which entries actually reached their target.
+pub const APPLIED_DIR_NAME: &str = ".applied";
+/// Prefix of a transaction staging directory.
+pub const TRANSACTION_PREFIX: &str = ".ylmcl-txn-";
+/// Directory holding staged payloads inside a staging directory.
+pub const STAGED_FILES_DIR_NAME: &str = "files";
+/// Directory holding pre-replacement backups inside a staging directory.
+pub const BACKUP_DIR_NAME: &str = "backup";
+/// Lock file used by installs that predate the in-root state directory.
+pub const LEGACY_LOCK_FILE_NAME: &str = ".ylmcl-install.lock";
+const MANIFEST_VERSION: u32 = 1;
+const COPY_BUFFER: usize = 64 * 1024;
+static TXN_COUNTER: AtomicU64 = AtomicU64::new(0);
+static MANIFEST_NANOS: AtomicU64 = AtomicU64::new(0);
+static MANIFEST_WRITES: AtomicU64 = AtomicU64::new(0);
+static MANIFEST_TIMING: AtomicBool = AtomicBool::new(false);
+
+/// Enables opt-in timing of manifest rewrites. Disabling resets the counters.
+pub fn set_manifest_timing(enabled: bool) {
+    if enabled {
+        MANIFEST_NANOS.store(0, Ordering::Relaxed);
+        MANIFEST_WRITES.store(0, Ordering::Relaxed);
+    }
+    MANIFEST_TIMING.store(enabled, Ordering::Relaxed);
+}
+
+/// Returns `(writes, elapsed_nanos)` collected while timing was enabled.
+pub fn manifest_timing() -> (u64, u64) {
+    (
+        MANIFEST_WRITES.load(Ordering::Relaxed),
+        MANIFEST_NANOS.load(Ordering::Relaxed),
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+enum TxnState {
+    Staging,
+    Applying,
+    Committed,
+    Aborted,
+    RollbackFailed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Entry {
+    relative: PathBuf,
+    sha1: String,
+    size: u64,
+    is_marker: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Manifest {
+    version: u32,
+    id: String,
+    target_root: PathBuf,
+    marker: Option<PathBuf>,
+    entries: Vec<Entry>,
+    state: TxnState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecoveryOutcome {
+    Cleaned { id: String },
+    RolledBack { id: String, files: usize },
+    Skipped { id: String, reason: String },
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct RecoveryReport {
+    pub cleaned: usize,
+    pub rolled_back: usize,
+    pub skipped: usize,
+    pub outcomes: Vec<RecoveryOutcome>,
+}
+
+/// A staged, crash-recoverable installation of one instance.
+///
+/// Artifacts are written and verified inside a sibling staging directory. The
+/// JSON marker is the last file to be replaced; until it is in place, the old
+/// instance remains the committed state. Overwritten files get a hard-link
+/// backup (copy fallback) and are restored in reverse order on failure.
+pub struct InstallTransaction {
+    id: String,
+    target_root: PathBuf,
+    staging_root: PathBuf,
+    marker: Option<PathBuf>,
+    entries: Vec<Entry>,
+    state: TxnState,
+}
+
+/// The per-target state directory: locks and transaction directories live
+/// inside the target root, never beside it.
+pub fn state_dir_for(target_root: &Path) -> PathBuf {
+    target_root.join(".ylmcl")
+}
+
+/// Transaction staging directories directly under `dir`.
+pub fn transaction_dirs(dir: &Path) -> Vec<PathBuf> {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    entries
+        .flatten()
+        .filter(|entry| {
+            let name = entry.file_name();
+            let name = name.to_string_lossy();
+            name.starts_with(TRANSACTION_PREFIX)
+                && entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false)
+        })
+        .map(|entry| entry.path())
+        .collect()
+}
+
+/// Path of the staged payload directory inside a staging directory.
+pub fn staged_files_dir(staging: &Path) -> PathBuf {
+    staging.join(STAGED_FILES_DIR_NAME)
+}
+
+/// Path of the backup directory inside a staging directory.
+pub fn backup_dir(staging: &Path) -> PathBuf {
+    staging.join(BACKUP_DIR_NAME)
+}
+
+/// Path of the pre-state-directory install lock beside a target root.
+pub fn legacy_lock_path(parent: &Path) -> PathBuf {
+    parent.join(LEGACY_LOCK_FILE_NAME)
+}
+
+impl InstallTransaction {
+    pub async fn begin(target_root: impl Into<PathBuf>) -> Result<Self, StorageError> {
+        let target_root = absolute_path(&target_root.into())?;
+        let state_dir = state_dir_for(&target_root);
+        fs::create_dir_all(&state_dir)
+            .await
+            .map_err(|source| io_error("create_state_dir", &state_dir, source))?;
+
+        let id = format!(
+            "{}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .map(|value| value.as_nanos())
+                .unwrap_or(0),
+            TXN_COUNTER.fetch_add(1, Ordering::Relaxed)
+        );
+        let staging_root = state_dir.join(format!("{}{}", TRANSACTION_PREFIX, id));
+        fs::create_dir_all(staging_root.join(STAGED_FILES_DIR_NAME))
+            .await
+            .map_err(|source| io_error("create_staging", &staging_root, source))?;
+        fs::create_dir_all(staging_root.join(BACKUP_DIR_NAME))
+            .await
+            .map_err(|source| io_error("create_staging", &staging_root, source))?;
+
+        let transaction = Self {
+            id,
+            target_root,
+            staging_root,
+            marker: None,
+            entries: Vec::new(),
+            state: TxnState::Staging,
+        };
+        // A transaction that has only staged payloads has not touched a single
+        // target. The staging directory is disposable, so the manifest is
+        // written once, immediately before the first target is replaced.
+        Ok(transaction)
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn target_root(&self) -> &Path {
+        &self.target_root
+    }
+
+    pub async fn stage_file<R: AsyncRead + Unpin>(
+        &mut self,
+        relative: impl AsRef<Path>,
+        reader: &mut R,
+        integrity: Integrity,
+    ) -> Result<(), StorageError> {
+        self.ensure_staging()?;
+        let relative = relative.as_ref();
+        validate_relative(relative, &self.target_root)?;
+        self.ensure_unique(relative)?;
+        let Some(expected) = integrity.expected_sha1().cloned() else {
+            return Err(StorageError::MissingChecksum {
+                target: self.target_root.join(relative),
+            });
+        };
+
+        let staged = self.staging_root.join(STAGED_FILES_DIR_NAME).join(relative);
+        if let Some(parent) = staged.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| io_error("create_staging", parent, source))?;
+        }
+
+        let mut file = AtomicFile::create(&staged, Integrity::Sha1(expected.clone())).await?;
+        let copied = file.copy_from(reader).await?;
+        file.commit().await?;
+
+        self.entries.push(Entry {
+            relative: relative.to_path_buf(),
+            sha1: expected.hex().to_string(),
+            size: copied,
+            is_marker: false,
+        });
+        Ok(())
+    }
+
+    /// Publish an already downloaded part file into the transaction by renaming
+    /// it into the staging tree. The part file is hashed in place first, so a
+    /// checksum or size mismatch discards it and leaves the target untouched.
+    ///
+    /// This never copies the payload: the part file must be on the same volume
+    /// as the staging directory, otherwise the rename fails with an atomic
+    /// replace error.
+    pub async fn stage_part(
+        &mut self,
+        relative: impl AsRef<Path>,
+        part: impl AsRef<Path>,
+        integrity: Integrity,
+    ) -> Result<(), StorageError> {
+        self.ensure_staging()?;
+        let relative = relative.as_ref();
+        validate_relative(relative, &self.target_root)?;
+        self.ensure_unique(relative)?;
+        let Some(expected) = integrity.expected_sha1().cloned() else {
+            return Err(StorageError::MissingChecksum {
+                target: self.target_root.join(relative),
+            });
+        };
+        let part = absolute_path(part.as_ref())?;
+
+        let (actual, size) = hash_file_and_size(&part).await?;
+        if let Some(expected_size) = expected.size() {
+            if size != expected_size {
+                let _ = fs::remove_file(&part).await;
+                return Err(StorageError::SizeMismatch {
+                    target: self.target_root.join(relative),
+                    expected: expected_size,
+                    actual: size,
+                });
+            }
+        }
+        if actual != expected.hex() {
+            let _ = fs::remove_file(&part).await;
+            return Err(StorageError::ChecksumMismatch {
+                target: self.target_root.join(relative),
+                expected: expected.hex().to_string(),
+                actual,
+            });
+        }
+
+        let staged = self.staging_root.join(STAGED_FILES_DIR_NAME).join(relative);
+        if let Some(parent) = staged.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| io_error("create_staging", parent, source))?;
+        }
+        atomic_replace(&part, &staged).await?;
+
+        self.entries.push(Entry {
+            relative: relative.to_path_buf(),
+            sha1: expected.hex().to_string(),
+            size,
+            is_marker: false,
+        });
+        Ok(())
+    }
+
+    /// Publish a part file whose bytes the caller has already verified.
+    ///
+    /// Use this only for payloads produced by the download layer, which hashes
+    /// every byte it accepts. The transaction still checks the size and still
+    /// renames atomically, but it does not read the payload a second time.
+    pub async fn stage_part_verified(
+        &mut self,
+        relative: impl AsRef<Path>,
+        part: impl AsRef<Path>,
+        integrity: Integrity,
+    ) -> Result<(), StorageError> {
+        self.ensure_staging()?;
+        let relative = relative.as_ref();
+        validate_relative(relative, &self.target_root)?;
+        self.ensure_unique(relative)?;
+        let Some(expected) = integrity.expected_sha1().cloned() else {
+            return Err(StorageError::MissingChecksum {
+                target: self.target_root.join(relative),
+            });
+        };
+        let part = absolute_path(part.as_ref())?;
+        let size = fs::metadata(&part)
+            .await
+            .map_err(|source| io_error("stat_verified_part", &part, source))?
+            .len();
+        if let Some(expected_size) = expected.size() {
+            if size != expected_size {
+                let _ = fs::remove_file(&part).await;
+                return Err(StorageError::SizeMismatch {
+                    target: self.target_root.join(relative),
+                    expected: expected_size,
+                    actual: size,
+                });
+            }
+        }
+
+        let staged = self.staging_root.join(STAGED_FILES_DIR_NAME).join(relative);
+        if let Some(parent) = staged.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| io_error("create_staging", parent, source))?;
+        }
+        atomic_replace(&part, &staged).await?;
+
+        self.entries.push(Entry {
+            relative: relative.to_path_buf(),
+            sha1: expected.hex().to_string(),
+            size,
+            is_marker: false,
+        });
+        Ok(())
+    }
+
+    pub async fn stage_json<T: Serialize>(
+        &mut self,
+        relative: impl AsRef<Path>,
+        value: &T,
+    ) -> Result<(), StorageError> {
+        self.ensure_staging()?;
+        if self.marker.is_some() {
+            return Err(StorageError::TransactionState {
+                id: self.id.clone(),
+                state: state_name(self.state),
+                expected: "no commit marker",
+            });
+        }
+        let relative = relative.as_ref();
+        validate_relative(relative, &self.target_root)?;
+        self.ensure_unique(relative)?;
+
+        let bytes = serde_json::to_vec_pretty(value).map_err(|source| StorageError::Json {
+            path: self.target_root.join(relative),
+            source,
+        })?;
+        self.stage_bytes(relative, &bytes, true).await?;
+        self.marker = Some(relative.to_path_buf());
+        Ok(())
+    }
+
+    async fn stage_bytes(
+        &mut self,
+        relative: &Path,
+        bytes: &[u8],
+        is_marker: bool,
+    ) -> Result<(), StorageError> {
+        let staged = self.staging_root.join(STAGED_FILES_DIR_NAME).join(relative);
+        if let Some(parent) = staged.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| io_error("create_staging", parent, source))?;
+        }
+        let mut file = AtomicFile::create(&staged, Integrity::None).await?;
+        file.write_all(bytes).await?;
+        file.commit().await?;
+        self.entries.push(Entry {
+            relative: relative.to_path_buf(),
+            sha1: sha1_hex(bytes),
+            size: bytes.len() as u64,
+            is_marker,
+        });
+        Ok(())
+    }
+
+    pub async fn commit(mut self) -> Result<(), StorageError> {
+        if self.state != TxnState::Staging {
+            return Err(StorageError::TransactionState {
+                id: self.id.clone(),
+                state: state_name(self.state),
+                expected: "staging",
+            });
+        }
+        if self.marker.is_none() {
+            return Err(StorageError::TransactionState {
+                id: self.id.clone(),
+                state: state_name(self.state),
+                expected: "commit marker",
+            });
+        }
+
+        self.state = TxnState::Applying;
+        self.write_manifest().await?;
+
+        let mut ordered = Vec::with_capacity(self.entries.len());
+        ordered.extend(
+            self.entries
+                .iter()
+                .filter(|entry| !entry.is_marker)
+                .cloned(),
+        );
+        ordered.extend(self.entries.iter().filter(|entry| entry.is_marker).cloned());
+
+        let mut applied: Vec<Entry> = Vec::new();
+        for entry in ordered {
+            if let Err(error) = self.apply_entry(&entry).await {
+                if let Err(rollback_error) = self.rollback_entries(&applied).await {
+                    self.state = TxnState::RollbackFailed;
+                    let _ = self.write_manifest().await;
+                    return Err(rollback_error);
+                }
+                self.state = TxnState::Aborted;
+                let _ = self.write_manifest().await;
+                let _ = self.cleanup().await;
+                return Err(error);
+            }
+            applied.push(entry);
+        }
+
+        // This write is the commit point. If it fails, leave the staging
+        // directory in place: recovery sees Applying and restores the backups.
+        self.state = TxnState::Committed;
+        self.write_manifest().await?;
+        let _ = self.cleanup().await;
+        Ok(())
+    }
+
+    pub async fn abort(mut self) -> Result<(), StorageError> {
+        if self.state == TxnState::Committed {
+            return Err(StorageError::TransactionState {
+                id: self.id.clone(),
+                state: state_name(self.state),
+                expected: "staging",
+            });
+        }
+        self.state = TxnState::Aborted;
+        let _ = self.write_manifest().await;
+        self.cleanup().await
+    }
+
+    /// Scan a state directory (`<target root>/.ylmcl`) for abandoned
+    /// transaction directories and make their state consistent: committed ones
+    /// are cleaned, uncommitted ones are rolled back from their hard-link
+    /// backups, then removed.
+    ///
+    /// Ownership is checked against `state_dir.parent()`, the target root.
+    pub async fn recover(state_dir: impl AsRef<Path>) -> Result<RecoveryReport, StorageError> {
+        let state_dir = absolute_path(state_dir.as_ref())?;
+        let expected_root = state_dir
+            .parent()
+            .ok_or_else(|| StorageError::InvalidPath {
+                path: state_dir.clone(),
+                reason: "state directory has no target root",
+            })?;
+        recover_in(&state_dir, expected_root, false).await
+    }
+
+    /// Recover transaction directories left beside a target root by older
+    /// releases (the pre-`.ylmcl` layout). This is a best-effort migration
+    /// path; new transactions are always discovered through [Self::recover].
+    pub async fn recover_legacy(parent: impl AsRef<Path>) -> Result<RecoveryReport, StorageError> {
+        let parent = absolute_path(parent.as_ref())?;
+        recover_in(&parent, &parent, true).await
+    }
+
+    async fn apply_entry(&self, entry: &Entry) -> Result<(), StorageError> {
+        validate_relative(&entry.relative, &self.target_root)?;
+        let applied = self
+            .staging_root
+            .join(APPLIED_DIR_NAME)
+            .join(&entry.relative);
+        if let Some(parent) = applied.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| io_error("create_applied_marker", parent, source))?;
+        }
+        let mut marker = fs::File::create(&applied)
+            .await
+            .map_err(|source| io_error("write_applied_marker", &applied, source))?;
+        marker
+            .write_all(entry.sha1.as_bytes())
+            .await
+            .map_err(|source| io_error("write_applied_marker", &applied, source))?;
+        marker
+            .sync_all()
+            .await
+            .map_err(|source| io_error("write_applied_marker", &applied, source))?;
+
+        let staged = self
+            .staging_root
+            .join(STAGED_FILES_DIR_NAME)
+            .join(&entry.relative);
+        let target = self.target_root.join(&entry.relative);
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| io_error("create_target", parent, source))?;
+        }
+
+        if target.exists() {
+            let backup = self
+                .staging_root
+                .join(BACKUP_DIR_NAME)
+                .join(&entry.relative);
+            if let Some(parent) = backup.parent() {
+                fs::create_dir_all(parent)
+                    .await
+                    .map_err(|source| io_error("create_backup", parent, source))?;
+            }
+            match fs::hard_link(&target, &backup).await {
+                Ok(()) => {}
+                Err(_) => {
+                    fs::copy(&target, &backup)
+                        .await
+                        .map_err(|source| io_error("backup", &target, source))?;
+                }
+            }
+            if let Ok(file) = fs::File::open(&backup).await {
+                let _ = file.sync_all().await;
+            }
+        }
+
+        atomic_replace(&staged, &target).await
+    }
+
+    async fn rollback_entries(&self, entries: &[Entry]) -> Result<(), StorageError> {
+        for entry in entries.iter().rev() {
+            rollback_entry(&self.target_root, &self.staging_root, entry).await?;
+        }
+        Ok(())
+    }
+
+    async fn cleanup(&self) -> Result<(), StorageError> {
+        match fs::remove_dir_all(&self.staging_root).await {
+            Ok(()) => Ok(()),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(source) => Err(io_error("cleanup_staging", &self.staging_root, source)),
+        }
+    }
+
+    fn ensure_staging(&self) -> Result<(), StorageError> {
+        if self.state != TxnState::Staging {
+            return Err(StorageError::TransactionState {
+                id: self.id.clone(),
+                state: state_name(self.state),
+                expected: "staging",
+            });
+        }
+        Ok(())
+    }
+
+    fn ensure_unique(&self, relative: &Path) -> Result<(), StorageError> {
+        if self.entries.iter().any(|entry| entry.relative == relative) {
+            return Err(StorageError::PathConflict {
+                path: self.target_root.join(relative),
+            });
+        }
+        Ok(())
+    }
+
+    fn manifest(&self) -> Manifest {
+        Manifest {
+            version: MANIFEST_VERSION,
+            id: self.id.clone(),
+            target_root: self.target_root.clone(),
+            marker: self.marker.clone(),
+            entries: self.entries.clone(),
+            state: self.state,
+        }
+    }
+
+    async fn write_manifest(&self) -> Result<(), StorageError> {
+        let started = MANIFEST_TIMING.load(Ordering::Relaxed).then(Instant::now);
+        let result = self.write_manifest_untimed().await;
+        if let Some(started) = started {
+            MANIFEST_NANOS.fetch_add(started.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            MANIFEST_WRITES.fetch_add(1, Ordering::Relaxed);
+        }
+        result
+    }
+
+    async fn write_manifest_untimed(&self) -> Result<(), StorageError> {
+        let path = self.staging_root.join(MANIFEST_FILE_NAME);
+        let bytes =
+            serde_json::to_vec_pretty(&self.manifest()).map_err(|source| StorageError::Json {
+                path: path.clone(),
+                source,
+            })?;
+        let mut file = AtomicFile::create(&path, Integrity::None).await?;
+        file.write_all(&bytes).await?;
+        file.commit().await
+    }
+}
+
+async fn recover_in(
+    dir: &Path,
+    expected_root: &Path,
+    legacy: bool,
+) -> Result<RecoveryReport, StorageError> {
+    let mut report = RecoveryReport::default();
+    let mut reader = match fs::read_dir(dir).await {
+        Ok(reader) => reader,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(report),
+        Err(source) => return Err(io_error("read_recovery_dir", dir, source)),
+    };
+
+    while let Some(entry) = reader
+        .next_entry()
+        .await
+        .map_err(|source| io_error("read_recovery_dir", dir, source))?
+    {
+        let path = entry.path();
+        let name = entry.file_name().to_string_lossy().to_string();
+        if !name.starts_with(TRANSACTION_PREFIX) || !path.is_dir() {
+            continue;
+        }
+
+        let manifest_path = path.join(MANIFEST_FILE_NAME);
+        let manifest = match fs::read(&manifest_path).await {
+            Ok(bytes) => match serde_json::from_slice::<Manifest>(&bytes) {
+                Ok(manifest) => manifest,
+                Err(source) => {
+                    report.skipped += 1;
+                    report.outcomes.push(RecoveryOutcome::Skipped {
+                        id: name,
+                        reason: format!("invalid manifest: {source}"),
+                    });
+                    continue;
+                }
+            },
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+                let _ = fs::remove_dir_all(&path).await;
+                report.cleaned += 1;
+                report.outcomes.push(RecoveryOutcome::Cleaned { id: name });
+                continue;
+            }
+            Err(source) => {
+                report.skipped += 1;
+                report.outcomes.push(RecoveryOutcome::Skipped {
+                    id: name,
+                    reason: format!("cannot read manifest: {source}"),
+                });
+                continue;
+            }
+        };
+
+        let belongs = if legacy {
+            manifest
+                .target_root
+                .parent()
+                .is_some_and(|parent| same_root(parent, dir))
+        } else {
+            same_root(&manifest.target_root, expected_root)
+        };
+        if !belongs {
+            report.skipped += 1;
+            report.outcomes.push(RecoveryOutcome::Skipped {
+                id: manifest.id,
+                reason: "manifest target root does not match the recovery directory".to_string(),
+            });
+            continue;
+        }
+        validate_manifest_entries(&manifest)?;
+
+        // Only the recorded state proves that this transaction reached its
+        // commit point. A target marker with the expected bytes can be left
+        // over from an earlier, complete install of the same version; treating
+        // it as proof would delete the backups of a half-applied transaction.
+        if manifest.state == TxnState::Committed {
+            let _ = fs::remove_dir_all(&path).await;
+            report.cleaned += 1;
+            report
+                .outcomes
+                .push(RecoveryOutcome::Cleaned { id: manifest.id });
+            continue;
+        }
+
+        match rollback_manifest(&manifest, &path).await {
+            Ok(files) => {
+                let _ = fs::remove_dir_all(&path).await;
+                report.cleaned += 1;
+                if files > 0 {
+                    report.rolled_back += 1;
+                }
+                report.outcomes.push(RecoveryOutcome::RolledBack {
+                    id: manifest.id,
+                    files,
+                });
+            }
+            Err(error) => {
+                report.skipped += 1;
+                report.outcomes.push(RecoveryOutcome::Skipped {
+                    id: manifest.id,
+                    reason: error.to_string(),
+                });
+            }
+        }
+    }
+
+    Ok(report)
+}
+
+fn state_name(state: TxnState) -> &'static str {
+    match state {
+        TxnState::Staging => "staging",
+        TxnState::Applying => "applying",
+        TxnState::Committed => "committed",
+        TxnState::Aborted => "aborted",
+        TxnState::RollbackFailed => "rollback_failed",
+    }
+}
+
+/// Compare two spellings of the same directory.
+///
+/// The orchestrator canonicalizes its root before writing a transaction, which
+/// on Windows adds an extended-length (`\\?\`) prefix, while other callers pass a
+/// plain absolute path. Canonicalize both sides when possible so recovery does
+/// not mistake a path spelling difference for a foreign transaction.
+fn same_root(left: &Path, right: &Path) -> bool {
+    if left == right {
+        return true;
+    }
+    let canonical =
+        |path: &Path| std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    canonical(left) == canonical(right)
+}
+
+fn validate_relative(relative: &Path, target_root: &Path) -> Result<(), StorageError> {
+    if relative.as_os_str().is_empty() {
+        return Err(StorageError::InvalidPath {
+            path: target_root.join(relative),
+            reason: "relative path is empty",
+        });
+    }
+    for component in relative.components() {
+        match component {
+            Component::Normal(_) => {}
+            _ => {
+                return Err(StorageError::InvalidPath {
+                    path: target_root.join(relative),
+                    reason: "path must be relative and must not contain . or ..",
+                });
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_manifest_entries(manifest: &Manifest) -> Result<(), StorageError> {
+    for entry in &manifest.entries {
+        validate_relative(&entry.relative, &manifest.target_root)?;
+    }
+    if let Some(marker) = &manifest.marker {
+        validate_relative(marker, &manifest.target_root)?;
+    }
+    Ok(())
+}
+
+async fn rollback_manifest(manifest: &Manifest, staging: &Path) -> Result<usize, StorageError> {
+    validate_manifest_entries(manifest)?;
+    let mut restored = 0;
+    for entry in manifest.entries.iter().rev() {
+        if rollback_entry(&manifest.target_root, staging, entry).await? {
+            restored += 1;
+        }
+    }
+    Ok(restored)
+}
+
+async fn rollback_entry(
+    target_root: &Path,
+    staging_root: &Path,
+    entry: &Entry,
+) -> Result<bool, StorageError> {
+    validate_relative(&entry.relative, target_root)?;
+    let applied = staging_root.join(APPLIED_DIR_NAME).join(&entry.relative);
+    if !applied.is_file() {
+        return Ok(false);
+    }
+    let target = target_root.join(&entry.relative);
+    let backup = staging_root.join(BACKUP_DIR_NAME).join(&entry.relative);
+    let target_exists = target.exists();
+    let backup_exists = backup.exists();
+
+    if !target_exists {
+        if backup_exists {
+            atomic_replace(&backup, &target).await?;
+            return Ok(true);
+        }
+        return Ok(false);
+    }
+    if !target.is_file() {
+        return Ok(false);
+    }
+
+    let actual = hash_file(&target).await?;
+    if actual != entry.sha1 {
+        return Ok(false);
+    }
+
+    if backup_exists {
+        atomic_replace(&backup, &target).await?;
+    } else {
+        fs::remove_file(&target)
+            .await
+            .map_err(|source| io_error("remove_new_file", &target, source))?;
+    }
+    Ok(true)
+}
+
+async fn hash_file_and_size(path: &Path) -> Result<(String, u64), StorageError> {
+    let mut file = fs::File::open(path)
+        .await
+        .map_err(|source| io_error("open_part_for_hash", path, source))?;
+    let mut hasher = Sha1::new();
+    let mut buffer = vec![0_u8; COPY_BUFFER];
+    let mut size = 0_u64;
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .await
+            .map_err(|source| io_error("read_part_for_hash", path, source))?;
+        if read == 0 {
+            break;
+        }
+        size += read as u64;
+        hasher.update(&buffer[..read]);
+    }
+    Ok((hex::encode(hasher.finalize()), size))
+}
+
+async fn hash_file(path: &Path) -> Result<String, StorageError> {
+    let mut file = fs::File::open(path)
+        .await
+        .map_err(|source| io_error("open_for_hash", path, source))?;
+    let mut hasher = Sha1::new();
+    let mut buffer = vec![0_u8; COPY_BUFFER];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .await
+            .map_err(|source| io_error("read_for_hash", path, source))?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::fs;
+    use tempfile::tempdir_in;
+
+    fn test_dir() -> tempfile::TempDir {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
+        fs::create_dir_all(&base).unwrap();
+        tempdir_in(base).unwrap()
+    }
+
+    #[tokio::test]
+    async fn staging_a_transaction_does_not_write_a_manifest() {
+        let dir = test_dir();
+        let root = dir.path().join("game");
+        let mut tx = InstallTransaction::begin(&root).await.unwrap();
+        let mut payload = &b"payload"[..];
+        tx.stage_file(
+            "client.jar",
+            &mut payload,
+            Integrity::Sha1(
+                crate::checksum::ExpectedSha1::new(sha1_hex(b"payload"), Some(7)).unwrap(),
+            ),
+        )
+        .await
+        .unwrap();
+        tx.stage_json("instance.json", &json!({"id": "test"}))
+            .await
+            .unwrap();
+        assert!(
+            !tx.staging_root.join(MANIFEST_FILE_NAME).exists(),
+            "staging must not persist per-file progress"
+        );
+        tx.abort().await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_matching_marker_from_an_older_install_does_not_prove_commit() {
+        let dir = test_dir();
+        let root = dir.path().join("game");
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        let state_dir = state_dir_for(&root);
+        let staging = state_dir.join(format!("{TRANSACTION_PREFIX}test"));
+        fs::create_dir_all(staging.join(APPLIED_DIR_NAME)).unwrap();
+        fs::create_dir_all(staging.join(BACKUP_DIR_NAME)).unwrap();
+
+        let old = b"old-marker";
+        let previous = b"previous-marker";
+        fs::write(root.join("marker.json"), old).unwrap();
+        // The target already carries the same bytes as the manifest entry,
+        // exactly like a second install of an already-installed version.
+        fs::write(
+            staging.join(APPLIED_DIR_NAME).join("marker.json"),
+            sha1_hex(old),
+        )
+        .unwrap();
+        fs::write(staging.join(BACKUP_DIR_NAME).join("marker.json"), previous).unwrap();
+
+        let manifest = json!({
+            "version": MANIFEST_VERSION,
+            "id": "test",
+            "target_root": root,
+            "marker": "marker.json",
+            "entries": [{
+                "relative": "marker.json",
+                "sha1": sha1_hex(old),
+                "size": old.len(),
+                "is_marker": true
+            }],
+            "state": "Applying"
+        });
+        fs::write(
+            staging.join(MANIFEST_FILE_NAME),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+
+        let report = InstallTransaction::recover(&state_dir).await.unwrap();
+        assert_eq!(report.rolled_back, 1);
+        assert_eq!(fs::read(root.join("marker.json")).unwrap(), previous);
+        assert!(!staging.exists());
+    }
+}

@@ -1,0 +1,522 @@
+use crate::context::{is_allowed, LaunchProfile, RuleEnvironment};
+use crate::error::PlanError;
+use crate::values::{assets_index_name, path_string};
+use serde_json::Value;
+use std::path::Path;
+
+/// The version fields argument building needs, independent of whether the
+/// caller kept a MergedVersion or a launch Resolved.
+pub(crate) struct VersionView<'a> {
+    pub id: &'a str,
+    pub version_type: &'a str,
+    pub java_major: i32,
+    pub jvm_arguments: &'a [Value],
+    pub default_user_jvm_arguments: &'a [Value],
+    pub game_arguments: &'a [Value],
+    pub minecraft_arguments: &'a str,
+    pub asset_index: Option<&'a Value>,
+    pub assets: &'a str,
+}
+
+impl VersionView<'_> {
+    pub(crate) fn assets_index_name(&self) -> String {
+        assets_index_name(self.asset_index, self.assets)
+    }
+}
+
+/// The paths that feed the placeholder table. Each caller keeps its own
+/// notion of pure_directory and game_assets; sharing the table must not merge
+/// those decisions.
+pub(crate) struct ReplacementPaths<'a> {
+    pub libraries_dir: &'a Path,
+    pub natives_dir: &'a Path,
+    pub pure_directory: &'a Path,
+    pub game_dir: &'a Path,
+    pub assets_dir: &'a Path,
+    pub game_assets: &'a Path,
+    pub client_jar: &'a Path,
+    pub log_config: Option<&'a Path>,
+}
+
+/// The initial heap the launcher adds next to its own -Xmx: half a gigabyte
+/// unless the configured maximum is smaller.
+const DEFAULT_INITIAL_HEAP_MB: i32 = 512;
+
+pub(crate) fn build_replacements(
+    version: &VersionView<'_>,
+    launch: &LaunchProfile,
+    classpath: &str,
+    paths: &ReplacementPaths<'_>,
+    offline_uuid: &str,
+) -> Vec<(String, String)> {
+    let index_name = version.assets_index_name();
+    let account_type = launch.account_type.to_lowercase();
+    let logged_in = (account_type == "littleskin" || account_type == "microsoft")
+        && launch
+            .access_token
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false)
+        && launch
+            .uuid
+            .as_deref()
+            .map(|s| !s.is_empty())
+            .unwrap_or(false);
+    let auth_uuid = if logged_in {
+        launch.uuid.clone().unwrap_or_default()
+    } else {
+        offline_uuid.to_string()
+    };
+    let token = if logged_in {
+        launch.access_token.clone().unwrap_or_default()
+    } else {
+        offline_uuid.replace('-', "")
+    };
+    let user_type = if logged_in {
+        if account_type == "microsoft" {
+            "msa"
+        } else {
+            "mojang"
+        }
+    } else {
+        "legacy"
+    };
+
+    let mut map: Vec<(String, String)> = Vec::new();
+    let mut add = |key: &str, value: String| map.push((key.to_string(), value));
+    add("${classpath}", classpath.to_string());
+    add("${classpath_separator}", ";".to_string());
+    add("${natives_directory}", path_string(paths.natives_dir));
+    add("${library_directory}", path_string(paths.libraries_dir));
+    add("${libraries_directory}", path_string(paths.libraries_dir));
+    add("${pure_directory}", path_string(paths.pure_directory));
+    if let Some(log_config) = paths.log_config {
+        add("${path}", path_string(log_config));
+    }
+    add("${game_directory}", path_string(paths.game_dir));
+    add("${assets_root}", path_string(paths.assets_dir));
+    add("${game_assets}", path_string(paths.game_assets));
+    add("${assets_index_name}", index_name);
+    add("${auth_player_name}", launch.player_name.clone());
+    add("${auth_uuid}", auth_uuid.replace('-', ""));
+    add("${auth_access_token}", token.clone());
+    add("${access_token}", token.clone());
+    add("${auth_session}", token);
+    add("${user_type}", user_type.to_string());
+    add("${user_properties}", "{}".to_string());
+    add("${version_name}", version.id.to_string());
+    add(
+        "${version_type}",
+        if version.version_type.is_empty() {
+            "release".to_string()
+        } else {
+            version.version_type.to_string()
+        },
+    );
+    add("${launcher_name}", "YLMCL".to_string());
+    add("${launcher_version}", "1.0.5-preview".to_string());
+    add("${primary_jar}", path_string(paths.client_jar));
+    add("${resolution_width}", launch.width.max(320).to_string());
+    add("${resolution_height}", launch.height.max(240).to_string());
+    add("${clientid}", String::new());
+    add("${auth_xuid}", String::new());
+    add("${quickPlayPath}", String::new());
+    map
+}
+
+pub(crate) fn apply(arg: &str, replacements: &[(String, String)]) -> String {
+    let mut result = arg.to_string();
+    for (key, value) in replacements {
+        result = result.replace(key, value);
+    }
+    result
+}
+
+fn append_jvm_arguments(
+    args: &mut Vec<String>,
+    arguments: &[Value],
+    replacements: &[(String, String)],
+) {
+    let context = RuleEnvironment {
+        custom_resolution: true,
+        ..Default::default()
+    };
+    for arg in arguments {
+        if let Some(text) = arg.as_str() {
+            args.push(apply(text, replacements));
+        } else if arg.is_object() {
+            if !is_allowed(arg.get("rules"), &context) {
+                continue;
+            }
+            if let Some(value) = arg.get("value") {
+                if let Some(text) = value.as_str() {
+                    args.push(apply(text, replacements));
+                } else if let Some(array) = value.as_array() {
+                    for item in array {
+                        if let Some(text) = item.as_str() {
+                            args.push(apply(text, replacements));
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn build_jvm_args(
+    version: &VersionView<'_>,
+    launch: &LaunchProfile,
+    replacements: &[(String, String)],
+    classpath: &str,
+    natives_dir: &Path,
+    temp_dir: &Path,
+    instance_extra: &[String],
+) -> Result<Vec<String>, PlanError> {
+    let mut args = Vec::new();
+    // default-user-jvm is the official default set and only applies when the
+    // player has not supplied JVM arguments of their own. Install planning and
+    // launch planning must agree on this: the same version has to produce the
+    // same JVM command line no matter which side asked.
+    if launch.extra_jvm.is_none() {
+        append_jvm_arguments(&mut args, version.default_user_jvm_arguments, replacements);
+    }
+    append_jvm_arguments(&mut args, version.jvm_arguments, replacements);
+
+    let has_cp = args.iter().any(|a| {
+        a == "-cp" || a == "-classpath" || a.starts_with("-cp=") || a.starts_with("-classpath=")
+    });
+    if !has_cp {
+        if !args.iter().any(|a| a.starts_with("-Djava.library.path=")) {
+            args.push(format!("-Djava.library.path={}", path_string(natives_dir)));
+        }
+        args.push("-cp".to_string());
+        args.push(classpath.to_string());
+    } else {
+        for arg in &mut args {
+            if arg == "${classpath}" {
+                *arg = classpath.to_string();
+            }
+        }
+    }
+    args.retain(|a| !a.is_empty());
+
+    if launch.memory_mb > 0 {
+        // The configured value is the ceiling. A default-user or version
+        // fragment may carry its own -Xms (26.3 ships -Xms2G); leaving it in
+        // place next to a smaller -Xmx makes the JVM refuse to start.
+        args.retain(|a| {
+            let lower = a.to_lowercase();
+            !lower.starts_with("-xmx") && !lower.starts_with("-xms")
+        });
+        args.push(format!("-Xmx{}M", launch.memory_mb));
+        args.push(format!(
+            "-Xms{}M",
+            launch.memory_mb.min(DEFAULT_INITIAL_HEAP_MB)
+        ));
+    }
+    if !args
+        .iter()
+        .any(|a| a.starts_with("-Dlog4j2.formatMsgNoLookups="))
+    {
+        args.push("-Dlog4j2.formatMsgNoLookups=true".to_string());
+    }
+    if !args
+        .iter()
+        .any(|a| a.starts_with("-Dminecraft.launcher.brand="))
+    {
+        args.push("-Dminecraft.launcher.brand=YLMCL".to_string());
+    }
+    if !args
+        .iter()
+        .any(|a| a.starts_with("-Dminecraft.launcher.version="))
+    {
+        args.push("-Dminecraft.launcher.version=1.0.5-preview".to_string());
+    }
+    // Exact flags only: "-XX:-UseZGC" disables the collector and must never
+    // count as enabling it.
+    let uses_zgc = args.iter().any(|a| a == "-XX:+UseZGC");
+    let uses_g1gc = args.iter().any(|a| a == "-XX:+UseG1GC");
+    if uses_zgc && uses_g1gc {
+        return Err(PlanError::ConflictingGc(version.id.to_string()));
+    }
+    if version.java_major >= 8 && !uses_zgc && !uses_g1gc {
+        args.push("-XX:+UseG1GC".to_string());
+    }
+    args.retain(|a| {
+        !a.to_lowercase().starts_with("-djna.tmpdir=")
+            && !a.to_lowercase().starts_with("-djava.io.tmpdir=")
+    });
+    args.push(format!("-Djna.tmpdir={}", path_string(temp_dir)));
+    args.push(format!("-Djava.io.tmpdir={}", path_string(temp_dir)));
+    if let (Some(authlib), Some(root)) = (
+        launch.authlib_injector_path.as_deref(),
+        launch.yggdrasil_api_root.as_deref(),
+    ) {
+        if !authlib.is_empty()
+            && !root.is_empty()
+            && !args
+                .iter()
+                .any(|a| a.to_lowercase().contains("authlib-injector"))
+        {
+            args.push(format!("-javaagent:{authlib}={root}"));
+        }
+    }
+    if let Some(extra) = launch.extra_jvm.as_deref() {
+        for item in split_args(extra) {
+            args.push(apply(&item, replacements));
+        }
+    }
+    for item in instance_extra {
+        for part in split_args(item) {
+            args.push(apply(&part, replacements));
+        }
+    }
+    Ok(args)
+}
+
+pub(crate) fn build_game_args(
+    version: &VersionView<'_>,
+    launch: &LaunchProfile,
+    replacements: &[(String, String)],
+    instance_extra: &[String],
+) -> Vec<String> {
+    let mut list = Vec::new();
+    if !version.minecraft_arguments.is_empty() {
+        list.extend(split_args(version.minecraft_arguments));
+    } else {
+        let context = RuleEnvironment {
+            custom_resolution: true,
+            demo: launch.demo,
+            ..Default::default()
+        };
+        for arg in version.game_arguments {
+            if let Some(text) = arg.as_str() {
+                list.push(text.to_string());
+            } else if arg.is_object() {
+                if !is_allowed(arg.get("rules"), &context) {
+                    continue;
+                }
+                if let Some(value) = arg.get("value") {
+                    if let Some(text) = value.as_str() {
+                        list.push(text.to_string());
+                    } else if let Some(array) = value.as_array() {
+                        for item in array {
+                            if let Some(text) = item.as_str() {
+                                list.push(text.to_string());
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let mut args = Vec::new();
+    for item in list {
+        let applied = apply(&item, replacements);
+        if !applied.is_empty() {
+            args.push(applied);
+        }
+    }
+
+    let get = |key: &str, default: &str| {
+        replacements
+            .iter()
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.clone())
+            .unwrap_or_else(|| default.to_string())
+    };
+    let assets_index = get("${assets_index_name}", "legacy");
+    let auth_uuid = get("${auth_uuid}", "");
+    let auth_token = get("${auth_access_token}", "");
+    let user_type = get("${user_type}", "legacy");
+
+    let mut add = |key: &str, value: String| {
+        if !args.iter().any(|a| a == key) {
+            args.push(key.to_string());
+            args.push(value);
+        }
+    };
+    add("--username", launch.player_name.clone());
+    add("--version", version.id.to_string());
+    add("--gameDir", get("${game_directory}", ""));
+    add("--assetsDir", get("${assets_root}", ""));
+    add("--assetIndex", assets_index);
+    add("--uuid", auth_uuid);
+    add("--accessToken", auth_token);
+    add("--userType", user_type);
+    add(
+        "--versionType",
+        if version.version_type.is_empty() {
+            "release".to_string()
+        } else {
+            version.version_type.to_string()
+        },
+    );
+    if !args.iter().any(|a| a == "--width") {
+        args.push("--width".to_string());
+        args.push(launch.width.max(320).to_string());
+    }
+    if !args.iter().any(|a| a == "--height") {
+        args.push("--height".to_string());
+        args.push(launch.height.max(240).to_string());
+    }
+    if launch.fullscreen && !args.iter().any(|a| a == "--fullscreen") {
+        args.push("--fullscreen".to_string());
+    }
+    if launch.demo && !args.iter().any(|a| a == "--demo") {
+        args.push("--demo".to_string());
+    }
+    if let Some(server) = launch
+        .server
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if !args.iter().any(|a| a == "--server")
+            && !args.iter().any(|a| a == "--quickPlayMultiplayer")
+        {
+            if let Some(pos) = server.rfind(':') {
+                if pos > 0 {
+                    args.push("--server".to_string());
+                    args.push(server[..pos].to_string());
+                    args.push("--port".to_string());
+                    args.push(server[pos + 1..].to_string());
+                } else {
+                    args.push("--server".to_string());
+                    args.push(server.to_string());
+                    args.push("--port".to_string());
+                    args.push("25565".to_string());
+                }
+            } else {
+                args.push("--server".to_string());
+                args.push(server.to_string());
+                args.push("--port".to_string());
+                args.push("25565".to_string());
+            }
+        }
+    }
+    if let Some(extra) = launch.extra_game.as_deref() {
+        for item in split_args(extra) {
+            args.push(apply(&item, replacements));
+        }
+    }
+    for item in instance_extra {
+        for part in split_args(item) {
+            args.push(apply(&part, replacements));
+        }
+    }
+    args
+}
+
+pub fn split_args(text: &str) -> Vec<String> {
+    let mut result = Vec::new();
+    if text.is_empty() {
+        return result;
+    }
+    let mut current = String::new();
+    let mut quoted = false;
+    let chars: Vec<char> = text.chars().collect();
+    let mut i = 0;
+    while i < chars.len() {
+        let c = chars[i];
+        if c == '\\' && i + 1 < chars.len() && chars[i + 1] == '"' {
+            current.push('"');
+            i += 2;
+            continue;
+        }
+        if c == '"' {
+            quoted = !quoted;
+        } else if c.is_whitespace() && !quoted {
+            if !current.is_empty() {
+                result.push(current.clone());
+                current.clear();
+            }
+        } else {
+            current.push(c);
+        }
+        i += 1;
+    }
+    if !current.is_empty() {
+        result.push(current);
+    }
+    result
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use std::path::Path;
+
+    fn jvm_args(
+        default_user: Vec<Value>,
+        jvm: Vec<Value>,
+        memory_mb: i32,
+    ) -> Result<Vec<String>, PlanError> {
+        let version = VersionView {
+            id: "26.3",
+            version_type: "release",
+            java_major: 21,
+            jvm_arguments: &jvm,
+            default_user_jvm_arguments: &default_user,
+            game_arguments: &[],
+            minecraft_arguments: "",
+            asset_index: None,
+            assets: "26",
+        };
+        let profile = LaunchProfile {
+            memory_mb,
+            ..Default::default()
+        };
+        build_jvm_args(
+            &version,
+            &profile,
+            &[],
+            "",
+            Path::new("C:/game/natives"),
+            Path::new("C:/game/temp"),
+            &[],
+        )
+    }
+
+    #[test]
+    fn a_small_memory_limit_never_keeps_a_larger_initial_heap() {
+        let args = jvm_args(
+            vec![json!("-Xms2G"), json!("-Xmx4G"), json!("-XX:+UseZGC")],
+            Vec::new(),
+            1024,
+        )
+        .unwrap();
+        assert!(args.iter().any(|arg| arg == "-Xmx1024M"));
+        assert!(args.iter().any(|arg| arg == "-Xms512M"));
+        assert!(!args.iter().any(|arg| arg == "-Xms2G"));
+        assert!(!args.iter().any(|arg| arg == "-Xmx4G"));
+        assert_eq!(args.iter().filter(|arg| arg.starts_with("-Xmx")).count(), 1);
+        assert_eq!(args.iter().filter(|arg| arg.starts_with("-Xms")).count(), 1);
+    }
+
+    #[test]
+    fn two_enabled_collectors_are_an_error() {
+        let error = jvm_args(
+            vec![json!("-XX:+UseZGC")],
+            vec![json!("-XX:+UseG1GC")],
+            2048,
+        )
+        .unwrap_err();
+        assert_eq!(error, PlanError::ConflictingGc("26.3".to_string()));
+    }
+
+    #[test]
+    fn a_disabled_collector_flag_is_not_an_enabled_collector() {
+        let args = jvm_args(
+            vec![json!("-XX:-UseZGC"), json!("-XX:+UseG1GC")],
+            Vec::new(),
+            2048,
+        )
+        .unwrap();
+        assert!(args.iter().any(|arg| arg == "-XX:+UseG1GC"));
+        assert!(!args.iter().any(|arg| arg == "-XX:+UseZGC"));
+    }
+}

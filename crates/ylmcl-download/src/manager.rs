@@ -1,0 +1,970 @@
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use futures_util::StreamExt;
+use reqwest::header::{
+    ACCEPT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE, RETRY_AFTER,
+};
+use reqwest::{Client, StatusCode, Url};
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+use tokio::fs::{self, File, OpenOptions};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::{mpsc, watch, Semaphore};
+use tokio::time::timeout;
+
+use ylmcl_storage::atomic::atomic_replace;
+use ylmcl_storage::atomic::AtomicFile;
+use ylmcl_storage::{ExpectedSha1, Integrity, StorageError};
+
+use crate::error::DownloadError;
+use crate::health::{SourceHealth, SourceHealthConfig};
+use crate::mirror::{expand_sources, DownloadSourceMode};
+
+const COPY_BUFFER: usize = 64 * 1024;
+
+/// Suffix of an in-progress partial file. Changed only here and in [`part_path`].
+pub const PART_SUFFIX: &str = ".part";
+/// Suffix of the metadata file that describes a partial file.
+pub const PART_META_SUFFIX: &str = ".part.meta";
+pub(crate) const BLOB_SUFFIX: &str = ".blob";
+pub(crate) const BLOB_PART_SUFFIX: &str = ".blob.part";
+pub(crate) const BLOB_PART_META_SUFFIX: &str = ".blob.part.meta";
+
+/// A cooperative cancellation flag shared by the UI and one download task.
+#[derive(Clone, Debug, Default)]
+pub struct CancelToken(Arc<AtomicBool>);
+
+impl CancelToken {
+    pub fn cancel(&self) {
+        self.0.store(true, Ordering::SeqCst);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.0.load(Ordering::SeqCst)
+    }
+}
+
+/// A one-way tripwire shared by the failure circuit and every in-flight
+/// download. It is separate from CancelToken: a circuit trip is a failed
+/// install (exit code 3), never a user cancellation (exit code 130).
+#[derive(Clone, Debug)]
+pub struct AbortHandle {
+    sender: Arc<watch::Sender<bool>>,
+}
+
+impl Default for AbortHandle {
+    fn default() -> Self {
+        Self {
+            sender: Arc::new(watch::channel(false).0),
+        }
+    }
+}
+
+impl AbortHandle {
+    pub fn abort(&self) {
+        self.sender.send_replace(true);
+    }
+
+    /// Called once at the start of a run so a previous trip cannot poison it.
+    pub fn reset(&self) {
+        self.sender.send_replace(false);
+    }
+
+    pub fn is_aborted(&self) -> bool {
+        *self.sender.borrow()
+    }
+
+    /// Resolves as soon as the handle is (or already was) tripped.
+    pub async fn wait(&self) {
+        if self.is_aborted() {
+            return;
+        }
+        let mut receiver = self.sender.subscribe();
+        loop {
+            if *receiver.borrow() {
+                return;
+            }
+            if receiver.changed().await.is_err() {
+                return;
+            }
+        }
+    }
+}
+
+/// One artifact and its ordered mirrors. The first source is the primary; the
+/// remaining entries are tried only when the primary fails permanently or
+/// exhausts its retry budget.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DownloadSpec {
+    pub sources: Vec<String>,
+    pub sha1: String,
+    pub size: Option<u64>,
+    /// Whether a mirror may serve this artifact. False when the plan has no
+    /// trustworthy SHA-1 for it (for example a Maven sidecar checksum).
+    #[serde(default = "default_true")]
+    pub mirror_allowed: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+impl DownloadSpec {
+    pub fn new(
+        sources: impl IntoIterator<Item = impl Into<String>>,
+        sha1: impl Into<String>,
+        size: Option<u64>,
+    ) -> Self {
+        Self {
+            sources: sources.into_iter().map(Into::into).collect(),
+            sha1: sha1.into(),
+            size,
+            mirror_allowed: true,
+        }
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct DownloadConfig {
+    pub concurrency: usize,
+    pub max_attempts: u32,
+    pub base_backoff: Duration,
+    pub max_backoff: Duration,
+    pub idle_timeout: Duration,
+    /// Time allowed for the server to send response headers. A slow but
+    /// healthy body keeps using [`Self::idle_timeout`] per chunk.
+    pub first_byte_timeout: Duration,
+    pub connect_timeout: Duration,
+    pub user_agent: String,
+    /// Official-only, official-first, or mirror-first source ordering.
+    pub source_mode: DownloadSourceMode,
+}
+
+impl Default for DownloadConfig {
+    fn default() -> Self {
+        Self {
+            concurrency: 128,
+            max_attempts: 3,
+            base_backoff: Duration::from_millis(200),
+            max_backoff: Duration::from_secs(5),
+            idle_timeout: Duration::from_secs(30),
+            first_byte_timeout: Duration::from_secs(10),
+            connect_timeout: Duration::from_secs(10),
+            user_agent: concat!("YLMCL/", env!("CARGO_PKG_VERSION")).to_string(),
+            source_mode: DownloadSourceMode::Auto,
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default)]
+pub struct DownloadOptions {
+    pub cancel: Option<CancelToken>,
+    pub progress: Option<mpsc::UnboundedSender<DownloadProgress>>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadProgress {
+    pub downloaded: u64,
+    pub total: Option<u64>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DownloadReport {
+    pub source_index: usize,
+    pub attempts: u32,
+    pub resumed_from: u64,
+    pub bytes: u64,
+    pub sha1: String,
+    /// Transfer time spent by this download, excluding queueing and retry
+    /// backoff. Cached artifacts report zero because no network transfer ran.
+    pub elapsed: Duration,
+    /// The exact source URL that served the bytes.
+    pub source_url: String,
+}
+
+#[derive(Clone)]
+pub struct DownloadManager {
+    client: Client,
+    config: Arc<DownloadConfig>,
+    permits: Arc<Semaphore>,
+    abort: AbortHandle,
+    health: Arc<SourceHealth>,
+}
+
+impl DownloadManager {
+    pub fn new(mut config: DownloadConfig) -> Result<Self, DownloadError> {
+        if config.concurrency == 0 {
+            return Err(DownloadError::InvalidConfig {
+                reason: "concurrency must be greater than zero",
+            });
+        }
+        if config.max_attempts == 0 {
+            return Err(DownloadError::InvalidConfig {
+                reason: "max_attempts must be greater than zero",
+            });
+        }
+        if config.max_backoff < config.base_backoff {
+            config.max_backoff = config.base_backoff;
+        }
+
+        let client = Client::builder()
+            .use_rustls_tls()
+            .connect_timeout(config.connect_timeout)
+            .user_agent(config.user_agent.clone())
+            .redirect(reqwest::redirect::Policy::limited(10))
+            .build()
+            .map_err(DownloadError::ClientBuild)?;
+
+        Ok(Self {
+            client,
+            permits: Arc::new(Semaphore::new(config.concurrency)),
+            config: Arc::new(config),
+            abort: AbortHandle::default(),
+            health: Arc::new(SourceHealth::new(SourceHealthConfig::default())),
+        })
+    }
+
+    /// Build a manager with an explicit host-health policy. Tests use short
+    /// cooldowns; production uses the default policy.
+    pub fn with_health(
+        config: DownloadConfig,
+        health: SourceHealthConfig,
+    ) -> Result<Self, DownloadError> {
+        let mut manager = Self::new(config)?;
+        manager.health = Arc::new(SourceHealth::new(health));
+        Ok(manager)
+    }
+
+    pub fn health(&self) -> &SourceHealth {
+        &self.health
+    }
+
+    /// The failure circuit trips this handle; every in-flight request polls it
+    /// so a trip stops the run quickly instead of waiting out each timeout.
+    pub fn abort_handle(&self) -> AbortHandle {
+        self.abort.clone()
+    }
+
+    pub async fn download(
+        &self,
+        spec: &DownloadSpec,
+        destination: impl AsRef<Path>,
+        options: DownloadOptions,
+    ) -> Result<DownloadReport, DownloadError> {
+        let requested = destination.as_ref().to_path_buf();
+        let destination = std::path::absolute(&requested).map_err(|source| {
+            DownloadError::Storage(StorageError::Io {
+                op: "absolute",
+                path: requested.clone(),
+                source,
+            })
+        })?;
+        let parent = destination.parent().ok_or_else(|| {
+            DownloadError::Storage(StorageError::InvalidPath {
+                path: destination.clone(),
+                reason: "download destination has no parent directory",
+            })
+        })?;
+        fs::create_dir_all(parent).await.map_err(|source| {
+            DownloadError::Storage(StorageError::Io {
+                op: "create_download_parent",
+                path: parent.to_path_buf(),
+                source,
+            })
+        })?;
+
+        if spec.sources.is_empty() {
+            return Err(DownloadError::NoSources {
+                destination: destination.clone(),
+            });
+        }
+        let expected = ExpectedSha1::new(spec.sha1.clone(), spec.size)?;
+        let sources = expand_sources(&spec.sources, self.config.source_mode, spec.mirror_allowed);
+        for source in &sources {
+            Url::parse(source).map_err(|source_error| DownloadError::InvalidSource {
+                url: source.clone(),
+                reason: source_error.to_string(),
+            })?;
+        }
+
+        let state = PartState {
+            destination: destination.clone(),
+            part: part_path(&destination),
+            meta: part_meta_path(&destination),
+            spec: spec.clone(),
+            expected,
+            options,
+        };
+
+        if state.is_cancelled() {
+            return Err(DownloadError::Cancelled {
+                url: sources[0].clone(),
+            });
+        }
+        if self.abort.is_aborted() {
+            return Err(DownloadError::CircuitOpen {
+                url: sources[0].clone(),
+            });
+        }
+
+        state.clean_stale_meta().await?;
+        let part_len = state.part_len().await?;
+        if let Some(expected_size) = state.expected.size() {
+            if part_len > expected_size {
+                state.discard().await?;
+            } else if part_len == expected_size {
+                match state.verify_and_publish(0, 0, part_len, &sources[0]).await {
+                    Ok(mut report) => {
+                        report.elapsed = Duration::ZERO;
+                        return Ok(report);
+                    }
+                    Err(DownloadError::Storage(StorageError::ChecksumMismatch { .. }))
+                    | Err(DownloadError::Storage(StorageError::SizeMismatch { .. })) => {}
+                    Err(error) => return Err(error),
+                }
+            }
+        }
+
+        let _permit = tokio::select! {
+            biased;
+            _ = self.abort.wait() => {
+                return Err(DownloadError::CircuitOpen {
+                    url: sources[0].clone(),
+                });
+            }
+            permit = self.permits.clone().acquire_owned() => {
+                permit.map_err(|_| DownloadError::ManagerClosed)?
+            }
+        };
+
+        let now = Instant::now();
+        let (available, cooling) = self.health.available(&sources, now);
+        for host in &cooling {
+            eprintln!(
+                "download source cooling down: {} for {}s (level {})",
+                host.host,
+                host.remaining.as_secs(),
+                host.level
+            );
+        }
+        if available.is_empty() {
+            return Err(DownloadError::AllSourcesCooling {
+                sources: sources.clone(),
+            });
+        }
+
+        let mut last_error = None;
+        for (source_index, source) in available {
+            let mut checksum_retried = false;
+            for attempt in 1..=self.config.max_attempts {
+                if state.is_cancelled() {
+                    return Err(DownloadError::Cancelled {
+                        url: source.clone(),
+                    });
+                }
+                if self.abort.is_aborted() {
+                    return Err(DownloadError::CircuitOpen {
+                        url: source.clone(),
+                    });
+                }
+
+                if std::env::var_os("YLMCL_TRACE_SOURCES").is_some() {
+                    eprintln!("download source attempt: {source}");
+                }
+                let started = Instant::now();
+                match self
+                    .try_source(&state, source.as_str(), source_index, attempt, started)
+                    .await
+                {
+                    Ok(report) => {
+                        self.health.record_success(&source);
+                        return Ok(report);
+                    }
+                    Err(error) => {
+                        if matches!(
+                            &error,
+                            DownloadError::CircuitOpen { .. } | DownloadError::Cancelled { .. }
+                        ) {
+                            return Err(error);
+                        }
+                        let checksum_mismatch = matches!(
+                            &error,
+                            DownloadError::Storage(StorageError::ChecksumMismatch { .. })
+                        );
+                        let retry_after = error.retry_after();
+                        let retryable = error.is_retryable();
+                        let fatal = error.is_fatal();
+                        last_error = Some(error);
+                        if let Some(cooldown) = self.health.record_failure(&source, Instant::now())
+                        {
+                            eprintln!(
+                                "download source cooled down: {} for {}s after repeated failures",
+                                source,
+                                cooldown.as_secs()
+                            );
+                            if fatal {
+                                return Err(last_error.take().expect("last error is set"));
+                            }
+                            break;
+                        }
+                        if fatal {
+                            return Err(last_error.take().expect("last error is set"));
+                        }
+                        // A bad checksum is retried once on the same source;
+                        // the next mismatch is allowed to fall back to the
+                        // next source (for example the official host).
+                        if checksum_mismatch
+                            && !checksum_retried
+                            && attempt < self.config.max_attempts
+                        {
+                            checksum_retried = true;
+                            tokio::select! {
+                                biased;
+                                _ = self.abort.wait() => {
+                                    return Err(DownloadError::CircuitOpen {
+                                        url: source.clone(),
+                                    });
+                                }
+                                _ = self.sleep_before_retry(attempt, None) => {}
+                            }
+                            continue;
+                        }
+                        if retryable && attempt < self.config.max_attempts {
+                            tokio::select! {
+                                biased;
+                                _ = self.abort.wait() => {
+                                    return Err(DownloadError::CircuitOpen {
+                                        url: source.clone(),
+                                    });
+                                }
+                                _ = self.sleep_before_retry(attempt, retry_after) => {}
+                            }
+                            continue;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+
+        if state.part_len().await.unwrap_or(0) == 0 {
+            let _ = state.discard().await;
+        }
+        Err(last_error.unwrap_or_else(|| DownloadError::NoSources {
+            destination: state.destination.clone(),
+        }))
+    }
+
+    async fn try_source(
+        &self,
+        state: &PartState,
+        source: &str,
+        source_index: usize,
+        attempt: u32,
+        started: Instant,
+    ) -> Result<DownloadReport, DownloadError> {
+        let url = Url::parse(source).map_err(|source_error| DownloadError::InvalidSource {
+            url: source.to_string(),
+            reason: source_error.to_string(),
+        })?;
+        let initial_part_len = state.part_len().await?;
+        let validator = if initial_part_len > 0 {
+            state.range_validator().await
+        } else {
+            None
+        };
+
+        // Artifacts are hashed byte-for-byte, so never let the transport decode a
+        // compressed body behind the checksum's back.
+        let mut request = self
+            .client
+            .get(url.clone())
+            .header(ACCEPT_ENCODING, "identity");
+        if initial_part_len > 0 {
+            request = request.header(RANGE, format!("bytes={initial_part_len}-"));
+            if let Some(validator) = validator {
+                request = request.header(IF_RANGE, validator);
+            }
+        }
+
+        let response = tokio::select! {
+            biased;
+            _ = self.abort.wait() => {
+                return Err(DownloadError::CircuitOpen {
+                    url: source.to_string(),
+                });
+            }
+            result = timeout(self.config.first_byte_timeout, request.send()) => match result {
+                Ok(Ok(response)) => response,
+                Ok(Err(source_error)) => {
+                    return Err(DownloadError::Http {
+                        url: source.to_string(),
+                        source: source_error,
+                    });
+                }
+                Err(_) => {
+                    return Err(DownloadError::NetworkTimeout {
+                        url: source.to_string(),
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    });
+                }
+            }
+        };
+
+        if state.is_cancelled() {
+            return Err(DownloadError::Cancelled {
+                url: source.to_string(),
+            });
+        }
+
+        let status = response.status();
+        if status == StatusCode::RANGE_NOT_SATISFIABLE {
+            if initial_part_len > 0 && state.expected.size() == Some(initial_part_len) {
+                let mut report = state
+                    .verify_and_publish(source_index, attempt, initial_part_len, source)
+                    .await?;
+                report.elapsed = started.elapsed();
+                return Ok(report);
+            }
+            state.discard().await?;
+            return Err(DownloadError::Status {
+                url: source.to_string(),
+                status: status.as_u16(),
+                retry_after: None,
+                attempts: attempt,
+            });
+        }
+
+        if !status.is_success() {
+            return Err(DownloadError::Status {
+                url: source.to_string(),
+                status: status.as_u16(),
+                retry_after: retry_after(&response),
+                attempts: attempt,
+            });
+        }
+
+        let mut resumed_from = initial_part_len;
+        let mut append = resumed_from > 0;
+        if status == StatusCode::PARTIAL_CONTENT {
+            if let Some((start, _total)) = content_range(&response) {
+                if start != resumed_from {
+                    state.discard().await?;
+                    return Err(DownloadError::Status {
+                        url: source.to_string(),
+                        status: StatusCode::RANGE_NOT_SATISFIABLE.as_u16(),
+                        retry_after: None,
+                        attempts: attempt,
+                    });
+                }
+            }
+        } else if resumed_from > 0 {
+            append = false;
+            resumed_from = 0;
+        }
+
+        let etag = header_string(&response, ETAG);
+        let last_modified = header_string(&response, LAST_MODIFIED);
+        let total = state.expected.size().or_else(|| {
+            content_range(&response)
+                .and_then(|(_, total)| total)
+                .or_else(|| response.content_length())
+        });
+        let _ = state
+            .save_meta(&PartMeta {
+                sha1: state.expected.hex().to_string(),
+                etag,
+                last_modified,
+            })
+            .await;
+
+        let mut file = if append {
+            OpenOptions::new()
+                .write(true)
+                .append(true)
+                .open(&state.part)
+                .await
+                .map_err(|source_error| {
+                    DownloadError::Storage(StorageError::Io {
+                        op: "open_part_append",
+                        path: state.part.clone(),
+                        source: source_error,
+                    })
+                })?
+        } else {
+            OpenOptions::new()
+                .create(true)
+                .write(true)
+                .truncate(true)
+                .open(&state.part)
+                .await
+                .map_err(|source_error| {
+                    DownloadError::Storage(StorageError::Io {
+                        op: "open_part_truncate",
+                        path: state.part.clone(),
+                        source: source_error,
+                    })
+                })?
+        };
+
+        let mut downloaded = resumed_from;
+        let mut synced_once = false;
+        let mut last_sync_at = Instant::now();
+        let mut last_sync_bytes = downloaded;
+        state.emit_progress(downloaded, total);
+        let mut stream = response.bytes_stream();
+        loop {
+            if state.is_cancelled() {
+                // Keep the resumable prefix; a later run can continue from it.
+                let _ = file.flush().await;
+                drop(file);
+                return Err(DownloadError::Cancelled {
+                    url: source.to_string(),
+                });
+            }
+
+            let wait_started = Instant::now();
+            let next = tokio::select! {
+                biased;
+                _ = self.abort.wait() => {
+                    let _ = file.flush().await;
+                    return Err(DownloadError::CircuitOpen {
+                        url: source.to_string(),
+                    });
+                }
+                next = timeout(self.config.idle_timeout, stream.next()) => next,
+            };
+            match next {
+                Err(_) => {
+                    let _ = file.flush().await;
+                    return Err(DownloadError::NetworkTimeout {
+                        url: source.to_string(),
+                        elapsed_ms: wait_started.elapsed().as_millis() as u64,
+                    });
+                }
+                Ok(None) => break,
+                Ok(Some(Err(source_error))) => {
+                    let _ = file.flush().await;
+                    return Err(DownloadError::Http {
+                        url: source.to_string(),
+                        source: source_error,
+                    });
+                }
+                Ok(Some(Ok(chunk))) => {
+                    if let Some(expected_size) = state.expected.size() {
+                        if downloaded + chunk.len() as u64 > expected_size {
+                            drop(file);
+                            state.discard().await?;
+                            return Err(DownloadError::Storage(StorageError::SizeMismatch {
+                                target: state.destination.clone(),
+                                expected: expected_size,
+                                actual: downloaded + chunk.len() as u64,
+                            }));
+                        }
+                    }
+                    if let Err(source_error) = file.write_all(&chunk).await {
+                        drop(file);
+                        state.discard().await?;
+                        return Err(DownloadError::Storage(StorageError::Io {
+                            op: "write_part",
+                            path: state.part.clone(),
+                            source: source_error,
+                        }));
+                    }
+                    downloaded += chunk.len() as u64;
+                    // Keep a resumable prefix on disk even if the process dies
+                    // mid-download: sync the first chunk, then at most once a
+                    // second or every 4 MiB so throughput is not fsync-bound.
+                    let due = !synced_once
+                        || last_sync_at.elapsed() >= Duration::from_secs(1)
+                        || downloaded.saturating_sub(last_sync_bytes) >= 4 * 1024 * 1024;
+                    if due {
+                        if let Err(source_error) = file.sync_data().await {
+                            drop(file);
+                            state.discard().await?;
+                            return Err(DownloadError::Storage(StorageError::Io {
+                                op: "sync_part",
+                                path: state.part.clone(),
+                                source: source_error,
+                            }));
+                        }
+                        synced_once = true;
+                        last_sync_at = Instant::now();
+                        last_sync_bytes = downloaded;
+                    }
+                    state.emit_progress(downloaded, total);
+                }
+            }
+        }
+
+        file.flush().await.map_err(|source_error| {
+            DownloadError::Storage(StorageError::Io {
+                op: "flush_part",
+                path: state.part.clone(),
+                source: source_error,
+            })
+        })?;
+        file.sync_all().await.map_err(|source_error| {
+            DownloadError::Storage(StorageError::Io {
+                op: "sync_part",
+                path: state.part.clone(),
+                source: source_error,
+            })
+        })?;
+        drop(file);
+
+        let mut report = state
+            .verify_and_publish(source_index, attempt, resumed_from, source)
+            .await?;
+        report.elapsed = started.elapsed();
+        Ok(report)
+    }
+
+    async fn sleep_before_retry(&self, attempt: u32, retry_after: Option<Duration>) {
+        let delay = retry_after
+            .map(|value| value.min(self.config.max_backoff))
+            .unwrap_or_else(|| self.backoff(attempt));
+        tokio::time::sleep(delay).await;
+    }
+
+    fn backoff(&self, attempt: u32) -> Duration {
+        let exponent = attempt.saturating_sub(1).min(10);
+        let base = self
+            .config
+            .base_backoff
+            .saturating_mul(1_u32 << exponent)
+            .min(self.config.max_backoff);
+        let jitter_ms = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|value| value.subsec_millis() % 25)
+            .unwrap_or(0);
+        base + Duration::from_millis(u64::from(jitter_ms))
+    }
+}
+
+struct PartState {
+    destination: PathBuf,
+    part: PathBuf,
+    meta: PathBuf,
+    spec: DownloadSpec,
+    expected: ExpectedSha1,
+    options: DownloadOptions,
+}
+
+impl PartState {
+    fn is_cancelled(&self) -> bool {
+        self.options
+            .cancel
+            .as_ref()
+            .map(CancelToken::is_cancelled)
+            .unwrap_or(false)
+    }
+
+    async fn part_len(&self) -> Result<u64, StorageError> {
+        match fs::metadata(&self.part).await {
+            Ok(metadata) => Ok(metadata.len()),
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(0),
+            Err(source) => Err(StorageError::Io {
+                op: "part_metadata",
+                path: self.part.clone(),
+                source,
+            }),
+        }
+    }
+
+    async fn discard(&self) -> Result<(), DownloadError> {
+        remove_if_exists(&self.part).await?;
+        remove_if_exists(&self.meta).await?;
+        Ok(())
+    }
+
+    async fn clean_stale_meta(&self) -> Result<(), DownloadError> {
+        let Some(meta) = self.load_meta().await else {
+            return Ok(());
+        };
+        if meta.sha1 != self.spec.sha1 {
+            self.discard().await?;
+        }
+        Ok(())
+    }
+
+    async fn load_meta(&self) -> Option<PartMeta> {
+        let bytes = fs::read(&self.meta).await.ok()?;
+        match serde_json::from_slice(&bytes) {
+            Ok(meta) => Some(meta),
+            Err(_) => {
+                let _ = fs::remove_file(&self.meta).await;
+                None
+            }
+        }
+    }
+
+    async fn save_meta(&self, meta: &PartMeta) -> Result<(), StorageError> {
+        let bytes = serde_json::to_vec(meta).map_err(|source| StorageError::Json {
+            path: self.meta.clone(),
+            source,
+        })?;
+        let mut file = AtomicFile::create(&self.meta, Integrity::None).await?;
+        file.write_all(&bytes).await?;
+        file.commit().await
+    }
+
+    async fn range_validator(&self) -> Option<String> {
+        let meta = self.load_meta().await?;
+        if meta.sha1 != self.spec.sha1 {
+            return None;
+        }
+        meta.etag.or(meta.last_modified)
+    }
+
+    async fn verify_and_publish(
+        &self,
+        source_index: usize,
+        attempts: u32,
+        resumed_from: u64,
+        source_url: &str,
+    ) -> Result<DownloadReport, DownloadError> {
+        let actual_len = self.part_len().await?;
+        if let Some(expected_size) = self.expected.size() {
+            if actual_len != expected_size {
+                self.discard().await?;
+                return Err(DownloadError::Storage(StorageError::SizeMismatch {
+                    target: self.destination.clone(),
+                    expected: expected_size,
+                    actual: actual_len,
+                }));
+            }
+        }
+
+        if let Ok(file) = File::open(&self.part).await {
+            let _ = file.sync_all().await;
+        }
+        let actual = hash_file(&self.part).await?;
+        if actual != self.expected.hex() {
+            self.discard().await?;
+            return Err(DownloadError::Storage(StorageError::ChecksumMismatch {
+                target: self.destination.clone(),
+                expected: self.expected.hex().to_string(),
+                actual,
+            }));
+        }
+
+        atomic_replace(&self.part, &self.destination).await?;
+        remove_if_exists(&self.meta).await?;
+        self.emit_progress(actual_len, self.expected.size().or(Some(actual_len)));
+        Ok(DownloadReport {
+            source_index,
+            attempts,
+            resumed_from,
+            bytes: actual_len,
+            sha1: actual,
+            elapsed: Duration::ZERO,
+            source_url: source_url.to_string(),
+        })
+    }
+
+    fn emit_progress(&self, downloaded: u64, total: Option<u64>) {
+        if let Some(sender) = &self.options.progress {
+            let _ = sender.send(DownloadProgress { downloaded, total });
+        }
+    }
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+struct PartMeta {
+    sha1: String,
+    etag: Option<String>,
+    last_modified: Option<String>,
+}
+
+pub fn part_path(destination: &Path) -> PathBuf {
+    with_suffix(destination, PART_SUFFIX)
+}
+
+pub fn part_meta_path(destination: &Path) -> PathBuf {
+    with_suffix(destination, PART_META_SUFFIX)
+}
+
+fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut value = path.as_os_str().to_os_string();
+    value.push(suffix);
+    PathBuf::from(value)
+}
+
+async fn remove_if_exists(path: &Path) -> Result<(), StorageError> {
+    match fs::remove_file(path).await {
+        Ok(()) => Ok(()),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(source) => Err(StorageError::Io {
+            op: "remove_download_file",
+            path: path.to_path_buf(),
+            source,
+        }),
+    }
+}
+
+async fn hash_file(path: &Path) -> Result<String, StorageError> {
+    let mut file = File::open(path).await.map_err(|source| StorageError::Io {
+        op: "open_for_hash",
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut hasher = Sha1::new();
+    let mut buffer = vec![0_u8; COPY_BUFFER];
+    loop {
+        let read = file
+            .read(&mut buffer)
+            .await
+            .map_err(|source| StorageError::Io {
+                op: "read_for_hash",
+                path: path.to_path_buf(),
+                source,
+            })?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
+fn header_string(
+    response: &reqwest::Response,
+    name: reqwest::header::HeaderName,
+) -> Option<String> {
+    response
+        .headers()
+        .get(name)
+        .and_then(|value| value.to_str().ok())
+        .map(str::to_string)
+}
+
+fn retry_after(response: &reqwest::Response) -> Option<Duration> {
+    response
+        .headers()
+        .get(RETRY_AFTER)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(Duration::from_secs)
+}
+
+fn content_range(response: &reqwest::Response) -> Option<(u64, Option<u64>)> {
+    let value = response.headers().get(CONTENT_RANGE)?.to_str().ok()?;
+    parse_content_range(value)
+}
+
+fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
+    let value = value.trim();
+    let value = value.strip_prefix("bytes ")?;
+    let (range, total) = value.split_once('/')?;
+    let (start, _) = range.split_once('-')?;
+    let total = if total == "*" {
+        None
+    } else {
+        Some(total.parse::<u64>().ok()?)
+    };
+    Some((start.parse::<u64>().ok()?, total))
+}

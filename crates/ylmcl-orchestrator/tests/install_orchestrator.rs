@@ -1,0 +1,2847 @@
+use std::collections::{HashMap, HashSet};
+use std::future::Future;
+use std::path::{Path, PathBuf};
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime};
+
+use tempfile::TempDir;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::task::JoinHandle;
+
+use serde_json::Value;
+use ylmcl_core::{
+    resolve_install_plan, resolve_instance_document, AssetIndexPlan, AssetLayout, AssetObject,
+    AssetPlan, ChecksumPolicy, ChecksumRef, DownloadSource, FileRole, InstallPlan, InstallRequest,
+    InstallTarget, InstanceDocument, JavaRequirement, LaunchProfile, LoaderKind, LoaderSelection,
+    PlanIdentity, PlanLayout, PlanPaths, PlannedFile, RuleEnvironment, SafeRelativePath,
+    TargetRoot, VersionGraph,
+};
+use ylmcl_download::{
+    part_path, CacheGcPolicy, CancelToken, DownloadConfig, DownloadManager, PART_SUFFIX,
+};
+use ylmcl_orchestrator::{
+    AdaptiveConfig, InstallEvent, InstallInput, InstallOptions, InstallOrchestrator, InstallState,
+    OrchestratorConfig, OrchestratorError, Sha1Hex, SidecarResolver,
+};
+use ylmcl_storage::install::{
+    transaction_dirs, LEGACY_LOCK_FILE_NAME, MANIFEST_FILE_NAME, TRANSACTION_PREFIX,
+};
+use ylmcl_storage::{sha1_hex, ExpectedSha1, InstallTransaction, Integrity};
+
+// ---------------------------------------------------------------------------
+// Mock HTTP server
+// ---------------------------------------------------------------------------
+
+struct MockServer {
+    base: String,
+    state: Arc<State>,
+    task: JoinHandle<()>,
+}
+
+struct State {
+    hits: Mutex<HashMap<String, usize>>,
+    last_range: Mutex<Option<String>>,
+    bodies: Mutex<HashMap<String, Vec<u8>>>,
+}
+
+impl MockServer {
+    async fn start() -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let state = Arc::new(State {
+            hits: Mutex::new(HashMap::new()),
+            last_range: Mutex::new(None),
+            bodies: Mutex::new(HashMap::new()),
+        });
+        let task_state = Arc::clone(&state);
+        let task = tokio::spawn(async move {
+            loop {
+                let Ok((socket, _)) = listener.accept().await else {
+                    break;
+                };
+                let state = Arc::clone(&task_state);
+                tokio::spawn(async move {
+                    let _ = handle(socket, state).await;
+                });
+            }
+        });
+        Self {
+            base: format!("http://{addr}"),
+            state,
+            task,
+        }
+    }
+
+    fn url(&self, path: &str) -> String {
+        format!("{}{}", self.base, path)
+    }
+
+    fn set_body(&self, path: &str, body: impl Into<Vec<u8>>) {
+        self.state
+            .bodies
+            .lock()
+            .unwrap()
+            .insert(path.to_string(), body.into());
+    }
+
+    fn hits(&self, path: &str) -> usize {
+        self.state
+            .hits
+            .lock()
+            .unwrap()
+            .get(path)
+            .copied()
+            .unwrap_or(0)
+    }
+
+    fn last_range(&self) -> Option<String> {
+        self.state.last_range.lock().unwrap().clone()
+    }
+}
+
+impl Drop for MockServer {
+    fn drop(&mut self) {
+        self.task.abort();
+    }
+}
+
+async fn handle(mut socket: TcpStream, state: Arc<State>) -> std::io::Result<()> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0_u8; 1024];
+    loop {
+        let read = socket.read(&mut chunk).await?;
+        if read == 0 {
+            return Ok(());
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if buffer.windows(4).any(|window| window == b"\r\n\r\n") || buffer.len() > 16 * 1024 {
+            break;
+        }
+    }
+
+    let request = String::from_utf8_lossy(&buffer);
+    let mut lines = request.lines();
+    let request_line = lines.next().unwrap_or_default();
+    let path = request_line
+        .split_whitespace()
+        .nth(1)
+        .unwrap_or("/")
+        .to_string();
+    let mut headers = HashMap::new();
+    for line in lines {
+        if line.is_empty() {
+            break;
+        }
+        if let Some((key, value)) = line.split_once(':') {
+            headers.insert(key.trim().to_ascii_lowercase(), value.trim().to_string());
+        }
+    }
+
+    let count = {
+        let mut hits = state.hits.lock().unwrap();
+        let count = hits.entry(path.clone()).or_insert(0);
+        *count += 1;
+        *count
+    };
+
+    let mut status = 200_u16;
+    let mut body = state
+        .bodies
+        .lock()
+        .unwrap()
+        .get(&path)
+        .cloned()
+        .unwrap_or_else(|| match path.as_str() {
+            "/client" => b"client".to_vec(),
+            "/lib" => b"lib".to_vec(),
+            "/same" => b"same".to_vec(),
+            "/one" => b"one".to_vec(),
+            "/two" => b"two".to_vec(),
+            _ => b"unknown".to_vec(),
+        });
+    let mut extra_headers = Vec::new();
+    let mut prefix = None;
+    let mut delay = None;
+
+    match path.as_str() {
+        "/fail" => {
+            status = 500;
+            body = b"server error".to_vec();
+        }
+        "/flaky" => {
+            if count == 1 {
+                status = 500;
+                body = b"server error".to_vec();
+            } else {
+                body = b"flaky".to_vec();
+            }
+        }
+        "/stall" => {
+            // Never answer; the client must give up through the circuit even
+            // though its first-byte budget is ten seconds.
+            tokio::time::sleep(Duration::from_secs(30)).await;
+            return Ok(());
+        }
+        "/fail-slow" => {
+            // Give the stalled requests time to reach the server first.
+            tokio::time::sleep(Duration::from_millis(150)).await;
+            status = 500;
+            body = b"server error".to_vec();
+        }
+        "/slow" => {
+            delay = Some(Duration::from_secs(3));
+        }
+        _ if path.starts_with("/delay-lib-") => {
+            delay = Some(Duration::from_millis(40));
+        }
+        "/fail-late" => {
+            // Stall, then drop the connection before the status line. A caller
+            // that cancels meanwhile sees a transport error, not a 500.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+            return Ok(());
+        }
+        "/resume" => {
+            *state.last_range.lock().unwrap() = headers.get("range").cloned();
+            let range = headers.get("range").cloned();
+            if let Some(value) = range {
+                if let Some(start) = value
+                    .strip_prefix("bytes=")
+                    .and_then(|rest| rest.trim_end_matches('-').parse::<usize>().ok())
+                {
+                    if start >= body.len() {
+                        status = 416;
+                        extra_headers.push((
+                            "Content-Range".to_string(),
+                            format!("bytes */{}", body.len()),
+                        ));
+                        body = Vec::new();
+                    } else {
+                        status = 206;
+                        extra_headers.push((
+                            "Content-Range".to_string(),
+                            format!("bytes {}-{}/{}", start, body.len() - 1, body.len()),
+                        ));
+                        body = body[start..].to_vec();
+                    }
+                }
+            } else if count == 1 {
+                prefix = Some(1024);
+                delay = Some(Duration::from_secs(2));
+            }
+        }
+        _ => {}
+    }
+
+    let head = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n",
+        reason(status),
+        body.len(),
+        extra_headers
+            .iter()
+            .map(|(key, value)| format!("{key}: {value}\r\n"))
+            .collect::<String>(),
+    );
+    socket.write_all(head.as_bytes()).await?;
+
+    if let Some(cut) = prefix {
+        let cut = cut.min(body.len());
+        socket.write_all(&body[..cut]).await?;
+        socket.flush().await?;
+        if let Some(duration) = delay {
+            tokio::time::sleep(duration).await;
+        }
+        socket.write_all(&body[cut..]).await?;
+    } else {
+        if let Some(duration) = delay {
+            tokio::time::sleep(duration).await;
+        }
+        socket.write_all(&body).await?;
+    }
+    socket.flush().await?;
+    Ok(())
+}
+
+fn reason(status: u16) -> &'static str {
+    match status {
+        200 => "OK",
+        206 => "Partial Content",
+        404 => "Not Found",
+        416 => "Range Not Satisfiable",
+        500 => "Internal Server Error",
+        _ => "Error",
+    }
+}
+
+const RANGE_LEN: usize = 64 * 1024;
+
+fn range_body() -> Vec<u8> {
+    (0..RANGE_LEN).map(|index| (index % 251) as u8).collect()
+}
+
+// ---------------------------------------------------------------------------
+// Fixtures
+// ---------------------------------------------------------------------------
+
+struct FakeSidecars {
+    sha: Option<Sha1Hex>,
+    calls: Arc<AtomicUsize>,
+}
+
+impl FakeSidecars {
+    fn failing() -> Arc<Self> {
+        Arc::new(Self {
+            sha: None,
+            calls: Arc::new(AtomicUsize::new(0)),
+        })
+    }
+}
+
+impl SidecarResolver for FakeSidecars {
+    fn resolve_sha1<'a>(
+        &'a self,
+        url: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Sha1Hex, OrchestratorError>> + Send + 'a>> {
+        let sha = self.sha.clone();
+        let calls = Arc::clone(&self.calls);
+        Box::pin(async move {
+            calls.fetch_add(1, Ordering::SeqCst);
+            match sha {
+                Some(sha) => Ok(sha),
+                None => Err(OrchestratorError::InvalidSidecar {
+                    url: url.to_string(),
+                    value: "bad".to_string(),
+                }),
+            }
+        })
+    }
+}
+
+fn planned(
+    role: FileRole,
+    root: TargetRoot,
+    relative: &str,
+    url: &str,
+    bytes: &[u8],
+) -> PlannedFile {
+    planned_with_sources(role, root, relative, &[url], bytes)
+}
+
+fn planned_with_sources(
+    role: FileRole,
+    root: TargetRoot,
+    relative: &str,
+    urls: &[&str],
+    bytes: &[u8],
+) -> PlannedFile {
+    PlannedFile {
+        role,
+        target: InstallTarget::new(root, relative).unwrap(),
+        sources: urls
+            .iter()
+            .map(|url| DownloadSource {
+                url: (*url).to_string(),
+            })
+            .collect(),
+        checksum: ChecksumRef::Sha1 {
+            hex: sha1_hex(bytes),
+        },
+        size: Some(bytes.len() as u64),
+    }
+}
+
+fn instance() -> InstanceDocument {
+    InstanceDocument {
+        relative: SafeRelativePath::parse("versions/test/test.json").unwrap(),
+        json: serde_json::json!({"id": "test", "mainClass": "net.minecraft.client.main.Main"}),
+    }
+}
+
+fn layout(root: &Path, home: &Path) -> PlanLayout {
+    PlanLayout {
+        game_dir: root.to_path_buf(),
+        root_game_dir: root.to_path_buf(),
+        instance_dir: root.join("versions/test"),
+        libraries_dir: root.join("libraries"),
+        assets_dir: root.join("assets"),
+        cache_dir: home.join("cache"),
+        natives_dir: home.join("cache/natives/test"),
+    }
+}
+
+fn base_plan(root: &Path, home: &Path, client: PlannedFile) -> InstallPlan {
+    InstallPlan {
+        identity: PlanIdentity {
+            id: "test".to_string(),
+            folder: "test".to_string(),
+            main_class: "net.minecraft.client.main.Main".to_string(),
+            version_type: "release".to_string(),
+            jar_id: "test".to_string(),
+            assets_index: String::new(),
+            loader: LoaderKind::Standard,
+        },
+        java: JavaRequirement { major: 17 },
+        layout: layout(root, home),
+        client,
+        libraries: Vec::new(),
+        natives: Vec::new(),
+        asset_index: None,
+        assets: AssetPlan {
+            layout: AssetLayout::Objects,
+            objects: Vec::new(),
+        },
+        logging: None,
+        classpath: Vec::new(),
+        jvm_args: Vec::new(),
+        game_args: Vec::new(),
+        warnings: Vec::new(),
+    }
+}
+
+fn manager() -> DownloadManager {
+    DownloadManager::new(DownloadConfig {
+        max_attempts: 1,
+        base_backoff: Duration::from_millis(10),
+        max_backoff: Duration::from_millis(50),
+        ..DownloadConfig::default()
+    })
+    .unwrap()
+}
+
+fn orchestrator(sidecars: Arc<dyn SidecarResolver>) -> InstallOrchestrator {
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(50);
+    config.lock_timeout = Duration::from_millis(800);
+    InstallOrchestrator::new(manager(), sidecars, config)
+}
+
+fn temp_root() -> (TempDir, PathBuf, PathBuf) {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
+    std::fs::create_dir_all(&base).unwrap();
+    let dir = tempfile::tempdir_in(&base).unwrap();
+    let root = dir.path().join("game");
+    let home = dir.path().join("home");
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::create_dir_all(&home).unwrap();
+    (dir, root, home)
+}
+
+fn assert_no_transaction_leftovers(root: &Path) {
+    let state_dir = root.join(".ylmcl");
+    let leftovers = transaction_dirs(&state_dir);
+    assert!(
+        leftovers.is_empty(),
+        "leftover transaction directories: {leftovers:?}"
+    );
+}
+
+fn assert_parent_has_no_legacy_artifacts(parent: &Path) {
+    for entry in std::fs::read_dir(parent).unwrap() {
+        let entry = entry.unwrap();
+        let name = entry.file_name().to_string_lossy().to_string();
+        assert!(
+            name != LEGACY_LOCK_FILE_NAME && !name.starts_with(TRANSACTION_PREFIX),
+            "legacy artifact beside the target root: {name}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Tests
+// ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread")]
+async fn virtual_path_escape_is_rejected_before_any_download() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    plan.assets = AssetPlan {
+        layout: AssetLayout::Virtual {
+            assets_id: "5".to_string(),
+        },
+        objects: vec![AssetObject {
+            file: planned(
+                FileRole::AssetObject,
+                TargetRoot::AssetsDir,
+                "objects/aa/bb",
+                &server.url("/obj"),
+                b"obj",
+            ),
+            virtual_path: "../outside.txt".to_string(),
+        }],
+    };
+    let error = orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        OrchestratorError::UnsafeVirtualPath { .. } | OrchestratorError::PathEscape { .. }
+    ));
+    assert_eq!(server.hits("/obj"), 0);
+    assert_eq!(server.hits("/client"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn sidecar_failure_happens_before_downloads() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    plan.libraries.push(PlannedFile {
+        role: FileRole::Library,
+        target: InstallTarget::new(TargetRoot::LibrariesDir, "libs/a.jar").unwrap(),
+        sources: vec![DownloadSource {
+            url: server.url("/lib"),
+        }],
+        checksum: ChecksumRef::MavenSidecarSha1 {
+            sidecar_url: server.url("/sidecar/a.jar.sha1"),
+        },
+        size: None,
+    });
+    let error = orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OrchestratorError::InvalidSidecar { .. }));
+    assert_eq!(server.hits("/client"), 0);
+    assert_eq!(server.hits("/lib"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn invalid_sidecar_never_falls_back_to_unverified_download() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    plan.libraries.push(PlannedFile {
+        role: FileRole::Library,
+        target: InstallTarget::new(TargetRoot::LibrariesDir, "libs/b.jar").unwrap(),
+        sources: vec![DownloadSource {
+            url: server.url("/lib"),
+        }],
+        checksum: ChecksumRef::MavenSidecarSha1 {
+            sidecar_url: server.url("/sidecar/b.jar.sha1"),
+        },
+        size: None,
+    });
+    let error = orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OrchestratorError::InvalidSidecar { .. }));
+    assert_eq!(server.hits("/lib"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_url_is_downloaded_once_for_multiple_targets() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let body = b"same";
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    for relative in ["libs/a.jar", "libs/b.jar"] {
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            relative,
+            &server.url("/same"),
+            body,
+        ));
+    }
+    orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(server.hits("/same"), 1);
+    assert_eq!(
+        std::fs::read(root.join("libraries/libs/a.jar")).unwrap(),
+        body
+    );
+    assert_eq!(
+        std::fs::read(root.join("libraries/libs/b.jar")).unwrap(),
+        body
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn same_target_with_different_sha1_is_a_conflict_before_download() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::LibrariesDir,
+        "libs/x.jar",
+        &server.url("/one"),
+        b"one",
+    ));
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::LibrariesDir,
+        "libs/x.jar",
+        &server.url("/two"),
+        b"two",
+    ));
+    let error = orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OrchestratorError::TargetConflict { .. }));
+    assert_eq!(server.hits("/client"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn missing_asset_index_with_objects_is_an_error() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    plan.assets = AssetPlan {
+        layout: AssetLayout::Objects,
+        objects: vec![AssetObject {
+            file: planned(
+                FileRole::AssetObject,
+                TargetRoot::AssetsDir,
+                "objects/aa/bb",
+                &server.url("/obj"),
+                b"obj",
+            ),
+            virtual_path: "minecraft/lang/en_us.lang".to_string(),
+        }],
+    };
+    let error = orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OrchestratorError::MissingAssetIndex { .. }));
+    assert_eq!(server.hits("/client"), 0);
+    assert_eq!(server.hits("/obj"), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn asset_index_is_hydrated_before_asset_objects() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let object = b"object";
+    let hash = sha1_hex(object);
+    let prefix = &hash[..2];
+    let index = serde_json::json!({
+        "objects": {
+            "minecraft/lang/en_us.lang": { "hash": hash, "size": object.len() }
+        }
+    });
+    let index_bytes = serde_json::to_vec(&index).unwrap();
+    server.set_body("/index", index_bytes.clone());
+    server.set_body(&format!("/{prefix}/{hash}"), object);
+
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    plan.asset_index = Some(AssetIndexPlan {
+        id: "5".to_string(),
+        file: planned(
+            FileRole::AssetIndex,
+            TargetRoot::AssetsDir,
+            "indexes/5.json",
+            &server.url("/index"),
+            &index_bytes,
+        ),
+    });
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.asset_base_url = Some(server.base.clone());
+    let orch = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config);
+    let outcome = orch
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        outcome.asset_objects, 1,
+        "the hydrated index contributes exactly one asset object"
+    );
+    let index_path = root.join("assets/indexes/5.json");
+    assert!(index_path.exists());
+    let object_path = root.join(format!("assets/objects/{prefix}/{hash}"));
+    assert!(object_path.exists());
+    assert_eq!(std::fs::read(&object_path).unwrap(), object);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicate_asset_objects_are_staged_once() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let object = b"object";
+    let hash = sha1_hex(object);
+    let prefix = &hash[..2];
+    // 1.8-style indexes map several virtual paths onto the same content hash.
+    let index = serde_json::json!({
+        "objects": {
+            "minecraft/icons/icon_16x16.png": { "hash": hash, "size": object.len() },
+            "icons/icon_16x16.png": { "hash": hash, "size": object.len() }
+        }
+    });
+    let index_bytes = serde_json::to_vec(&index).unwrap();
+    server.set_body("/index", index_bytes.clone());
+    server.set_body(&format!("/{prefix}/{hash}"), object);
+
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    plan.asset_index = Some(AssetIndexPlan {
+        id: "1.8".to_string(),
+        file: planned(
+            FileRole::AssetIndex,
+            TargetRoot::AssetsDir,
+            "indexes/1.8.json",
+            &server.url("/index"),
+            &index_bytes,
+        ),
+    });
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.asset_base_url = Some(server.base.clone());
+    let orch = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config);
+    let outcome = orch
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.asset_objects, 2);
+    assert_eq!(
+        outcome.files_installed, 3,
+        "client, index and one shared object"
+    );
+    assert_eq!(server.hits(&format!("/{prefix}/{hash}")), 1);
+    let object_path = root.join(format!("assets/objects/{prefix}/{hash}"));
+    assert!(object_path.exists());
+    assert_eq!(std::fs::read(&object_path).unwrap(), object);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn planned_accounting_covers_installed_and_every_skip() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let object = b"object";
+    let hash = sha1_hex(object);
+    let prefix = &hash[..2];
+    let index = serde_json::json!({
+        "objects": {
+            "minecraft/icons/icon_16x16.png": { "hash": hash, "size": object.len() },
+            "icons/icon_16x16.png": { "hash": hash, "size": object.len() }
+        }
+    });
+    let index_bytes = serde_json::to_vec(&index).unwrap();
+    server.set_body("/index", index_bytes.clone());
+    server.set_body(&format!("/{prefix}/{hash}"), object);
+
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    plan.asset_index = Some(AssetIndexPlan {
+        id: "1.8".to_string(),
+        file: planned(
+            FileRole::AssetIndex,
+            TargetRoot::AssetsDir,
+            "indexes/1.8.json",
+            &server.url("/index"),
+            &index_bytes,
+        ),
+    });
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.asset_base_url = Some(server.base.clone());
+    let outcome = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions {
+                progress: Some(events_tx),
+                ..InstallOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    let planned = events
+        .iter()
+        .find_map(|event| match event {
+            InstallEvent::Planned {
+                files,
+                asset_objects,
+                ..
+            } => Some((*files, *asset_objects)),
+            _ => None,
+        })
+        .expect("planned must be emitted");
+    assert_eq!(planned, (4, 2));
+    assert_eq!(outcome.files_installed + outcome.files_skipped, planned.0);
+    assert_eq!(outcome.files_installed, 3);
+    assert_eq!(outcome.files_skipped, 1);
+    assert_eq!(outcome.skipped_by_reason.duplicate_target, 1);
+    assert_eq!(outcome.skipped_by_reason.total(), outcome.files_skipped);
+
+    let started: Vec<usize> = events
+        .iter()
+        .filter_map(|event| match event {
+            InstallEvent::FileStarted { id, .. } => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(started.len(), 3);
+    assert!(
+        started.iter().all(|id| *id <= planned.0),
+        "started ids must fit inside planned files: {started:?}"
+    );
+    let unique: HashSet<usize> = started.iter().copied().collect();
+    assert_eq!(unique.len(), started.len());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn second_install_skips_existing_asset_targets() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let object = b"object";
+    let hash = sha1_hex(object);
+    let prefix = &hash[..2];
+    let index = serde_json::json!({
+        "objects": {
+            "lang/en_us.lang": { "hash": hash, "size": object.len() }
+        }
+    });
+    let index_bytes = serde_json::to_vec(&index).unwrap();
+    server.set_body("/index", index_bytes.clone());
+    server.set_body(&format!("/{prefix}/{hash}"), object);
+
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    plan.asset_index = Some(AssetIndexPlan {
+        id: "1.8".to_string(),
+        file: planned(
+            FileRole::AssetIndex,
+            TargetRoot::AssetsDir,
+            "indexes/1.8.json",
+            &server.url("/index"),
+            &index_bytes,
+        ),
+    });
+    let second_plan = plan.clone();
+    let config = OrchestratorConfig {
+        verify_existing: true,
+        download: DownloadConfig {
+            max_attempts: 1,
+            ..DownloadConfig::default()
+        },
+        asset_base_url: Some(server.base.clone()),
+        ..OrchestratorConfig::default()
+    };
+    let orch = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config);
+
+    let first = orch
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.files_installed, 3);
+    assert_eq!(first.files_skipped, 0);
+
+    let second = orch
+        .install(
+            InstallInput {
+                plan: second_plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.files_installed, 0, "everything already exists");
+    assert_eq!(second.files_skipped, 3, "client, index and asset object");
+    assert_eq!(second.bytes_downloaded, 0);
+    assert_eq!(server.hits(&format!("/{prefix}/{hash}")), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_mirror_success_is_reported_as_a_file_source_event() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let bytes = b"lib";
+    let plan = base_plan(
+        &root,
+        &home,
+        planned_with_sources(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &[&server.url("/missing"), &server.url("/lib")],
+            bytes,
+        ),
+    );
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.max_concurrency = 1;
+
+    InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions {
+                progress: Some(events_tx),
+                ..InstallOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        tokio::fs::read(root.join("client.jar")).await.unwrap(),
+        bytes
+    );
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    let fallback = events
+        .iter()
+        .find_map(|event| match event {
+            InstallEvent::FileSource {
+                target,
+                source_index,
+                url,
+                ..
+            } => Some((target.clone(), *source_index, url.clone())),
+            _ => None,
+        })
+        .expect("a successful fallback must be reported");
+    assert_eq!(fallback.0.file_name().unwrap(), "client.jar");
+    assert_eq!(fallback.1, 1);
+    assert_eq!(fallback.2, server.url("/lib"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn map_to_resources_materializes_virtual_assets() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let object = b"lang";
+    let hash = sha1_hex(object);
+    let prefix = &hash[..2];
+    let index = serde_json::json!({
+        "objects": {
+            "lang/en_us.lang": { "hash": hash, "size": object.len() }
+        },
+        "map_to_resources": true
+    });
+    let index_bytes = serde_json::to_vec(&index).unwrap();
+    server.set_body("/index", index_bytes.clone());
+    server.set_body(&format!("/{prefix}/{hash}"), object);
+
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    plan.asset_index = Some(AssetIndexPlan {
+        id: "legacy".to_string(),
+        file: planned(
+            FileRole::AssetIndex,
+            TargetRoot::AssetsDir,
+            "indexes/legacy.json",
+            &server.url("/index"),
+            &index_bytes,
+        ),
+    });
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.asset_base_url = Some(server.base.clone());
+    let orch = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config);
+    orch.install(
+        InstallInput {
+            plan,
+            instance: instance(),
+        },
+        InstallOptions::default(),
+    )
+    .await
+    .unwrap();
+    assert!(root.join("resources/lang/en_us.lang").exists());
+    assert!(root
+        .join(format!("assets/objects/{prefix}/{hash}"))
+        .exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn download_error_aborts_transaction_and_leaves_no_marker() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/fail"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let error = orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    let OrchestratorError::FilesFailed { failures, .. } = error else {
+        panic!("expected FilesFailed, got {error:?}");
+    };
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].target.ends_with("client.jar"), "{failures:?}");
+    assert!(!root.join("versions/test/test.json").exists());
+    assert_no_transaction_leftovers(&root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn interrupted_download_resumes_from_partial_blob() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let body = range_body();
+    server.set_body("/resume", body.clone());
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/resume"),
+        &body,
+    );
+    let plan = base_plan(&root, &home, client);
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+
+    let first = Arc::new(InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig::default(),
+    ));
+    let task = {
+        let first = Arc::clone(&first);
+        let input = input.clone();
+        tokio::spawn(async move { first.install(input, InstallOptions::default()).await })
+    };
+
+    let cache = root.join(".ylmcl-download-cache");
+    let mut waited = 0;
+    loop {
+        if let Ok(entries) = std::fs::read_dir(&cache) {
+            if entries.flatten().any(|entry| {
+                entry.file_name().to_string_lossy().ends_with(PART_SUFFIX)
+                    && entry.metadata().map(|meta| meta.len() > 0).unwrap_or(false)
+            }) {
+                break;
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+        waited += 1;
+        assert!(waited < 400, "download never produced a partial blob");
+    }
+    task.abort();
+    let _ = task.await;
+
+    let second = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig::default(),
+    );
+    second
+        .install(input, InstallOptions::default())
+        .await
+        .unwrap();
+    let range = server.last_range().expect("expected a Range request");
+    assert!(range.starts_with("bytes=1024-"), "range was {range}");
+    assert_eq!(std::fs::read(root.join("client.jar")).unwrap(), body);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn leftover_transaction_is_recovered_before_begin() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    std::fs::create_dir_all(root.join(".ylmcl/.ylmcl-txn-garbage")).unwrap();
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_no_transaction_leftovers(&root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn legacy_transaction_skips_are_not_swallowed() {
+    let (dir, root, home) = temp_root();
+    let broken = dir.path().join(".ylmcl-txn-broken");
+    std::fs::create_dir_all(&broken).unwrap();
+    std::fs::write(broken.join(MANIFEST_FILE_NAME), b"{not json").unwrap();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let outcome = orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.files_installed, 1);
+    assert!(
+        !broken.exists(),
+        "the broken transaction must be moved away"
+    );
+    let moved = root
+        .join(".ylmcl")
+        .join("quarantine")
+        .join(".ylmcl-txn-broken");
+    assert!(moved.is_dir(), "quarantine copy is missing");
+    assert_eq!(outcome.quarantined.len(), 1);
+    assert_eq!(
+        std::fs::canonicalize(&outcome.quarantined[0]).unwrap(),
+        std::fs::canonicalize(&moved).unwrap()
+    );
+    assert_parent_has_no_legacy_artifacts(dir.path());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn install_reports_cache_gc_deletions() {
+    let (_dir, root, home) = temp_root();
+    let cache = root.join(".ylmcl-download-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let stale = cache.join(format!("{}.blob", "a".repeat(40)));
+    std::fs::write(&stale, vec![0u8; 64]).unwrap();
+    let stale_part = part_path(&cache.join(format!("{}.blob", "b".repeat(40))));
+    std::fs::write(&stale_part, vec![0u8; 32]).unwrap();
+    let fresh_part = part_path(&cache.join(format!("{}.blob", "c".repeat(40))));
+    std::fs::write(&fresh_part, vec![0u8; 16]).unwrap();
+    let old = SystemTime::now() - Duration::from_secs(120);
+    for path in [&stale, &stale_part] {
+        let file = std::fs::File::options().write(true).open(path).unwrap();
+        file.set_modified(old).unwrap();
+    }
+
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(50);
+    config.lock_timeout = Duration::from_millis(800);
+    config.cache_gc = CacheGcPolicy {
+        max_idle: Duration::from_secs(30),
+        max_bytes: u64::MAX,
+    };
+    let orchestrator = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config);
+    let outcome = orchestrator
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+    let gc = outcome.gc.expect("install must report its gc pass");
+    for stale_entry in [&stale, &stale_part] {
+        assert!(
+            gc.deleted
+                .iter()
+                .any(|path| path.file_name() == stale_entry.file_name()),
+            "stale cache entry missing from gc report: {gc:?}"
+        );
+        assert!(!stale_entry.exists());
+    }
+    assert!(
+        fresh_part.exists(),
+        "an active .part file must survive the sweep: {gc:?}"
+    );
+    assert!(gc.bytes_freed >= 96);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn install_state_lives_inside_the_root() {
+    let (dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert!(root.join(".ylmcl/install.lock").is_file());
+    assert_parent_has_no_legacy_artifacts(dir.path());
+    assert_no_transaction_leftovers(&root);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_unfinished_transaction_inside_state_dir_is_recovered() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut tx = InstallTransaction::begin(&root).await.unwrap();
+    let payload = b"partial";
+    let mut reader = &payload[..];
+    tx.stage_file(
+        "partial.bin",
+        &mut reader,
+        Integrity::Sha1(ExpectedSha1::new(sha1_hex(payload), Some(payload.len() as u64)).unwrap()),
+    )
+    .await
+    .unwrap();
+    drop(tx);
+
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let outcome = orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert!(outcome.recovery.cleaned >= 1);
+    assert_no_transaction_leftovers(&root);
+    assert!(!root.join("partial.bin").exists());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_roots_in_the_same_parent_install_concurrently() {
+    let (dir, root, home) = temp_root();
+    let root2 = dir.path().join("game2");
+    std::fs::create_dir_all(&root2).unwrap();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client.clone());
+    let plan2 = base_plan(&root2, &home, client);
+    let orchestrator = orchestrator(FakeSidecars::failing());
+    let first = orchestrator.install(
+        InstallInput {
+            plan,
+            instance: instance(),
+        },
+        InstallOptions::default(),
+    );
+    let second = orchestrator.install(
+        InstallInput {
+            plan: plan2,
+            instance: instance(),
+        },
+        InstallOptions::default(),
+    );
+    let (first, second) = tokio::join!(first, second);
+    first.unwrap();
+    second.unwrap();
+    assert!(root.join(".ylmcl/install.lock").is_file());
+    assert!(root2.join(".ylmcl/install.lock").is_file());
+}
+
+#[test]
+fn a_drive_root_state_dir_does_not_depend_on_its_parent() {
+    let root = Path::new("C:\\");
+    let state_dir = ylmcl_storage::state_dir_for(root);
+    assert_eq!(state_dir, Path::new("C:\\.ylmcl"));
+    assert_eq!(state_dir.parent(), Some(root));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn second_orchestrator_times_out_on_lock() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/slow"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+
+    let mut first_config = OrchestratorConfig::default();
+    first_config.download.max_attempts = 1;
+    let first = Arc::new(InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        first_config,
+    ));
+    let task = {
+        let first = Arc::clone(&first);
+        let input = input.clone();
+        tokio::spawn(async move { first.install(input, InstallOptions::default()).await })
+    };
+    tokio::time::sleep(Duration::from_millis(200)).await;
+
+    let mut second_config = OrchestratorConfig::default();
+    second_config.download.max_attempts = 1;
+    second_config.lock_timeout = Duration::from_millis(100);
+    let second = InstallOrchestrator::new(manager(), FakeSidecars::failing(), second_config);
+    let error = second
+        .install(input, InstallOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OrchestratorError::LockTimeout { .. }));
+    task.abort();
+    let _ = task.await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn install_lock_is_held_through_commit() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+
+    let mut first_config = OrchestratorConfig::default();
+    first_config.download.max_attempts = 1;
+    first_config.lock_timeout = Duration::from_secs(2);
+    first_config.commit_delay = Some(Duration::from_millis(200));
+    let first = InstallOrchestrator::new(manager(), FakeSidecars::failing(), first_config);
+
+    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let first_options = InstallOptions {
+        progress: Some(events),
+        ..InstallOptions::default()
+    };
+    let first_task = {
+        let input = input.clone();
+        tokio::spawn(async move { first.install(input, first_options).await })
+    };
+
+    loop {
+        let event = tokio::time::timeout(Duration::from_secs(2), received.recv())
+            .await
+            .expect("first installer never reached commit")
+            .expect("event stream closed");
+        if matches!(event, InstallEvent::StateChanged(InstallState::Committing)) {
+            break;
+        }
+    }
+
+    let mut second_config = OrchestratorConfig::default();
+    second_config.download.max_attempts = 1;
+    second_config.lock_timeout = Duration::from_millis(100);
+    let second = InstallOrchestrator::new(manager(), FakeSidecars::failing(), second_config);
+    let error = second
+        .install(input, InstallOptions::default())
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OrchestratorError::LockTimeout { .. }));
+    first_task.await.unwrap().unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn commit_failure_ends_with_a_failed_event() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+
+    // A directory where the commit wants to publish the instance marker makes
+    // the atomic replace fail after staging has succeeded.
+    std::fs::create_dir_all(root.join("versions/test/test.json")).unwrap();
+
+    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let options = InstallOptions {
+        progress: Some(events),
+        ..InstallOptions::default()
+    };
+    let error = orchestrator(FakeSidecars::failing())
+        .install(input, options)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OrchestratorError::Storage(_)));
+
+    let mut events = Vec::new();
+    while let Ok(event) = received.try_recv() {
+        events.push(event);
+    }
+    let Some(InstallEvent::Failed { message, .. }) = events.last() else {
+        panic!("last event must be Failed, got {events:?}");
+    };
+    assert!(
+        message.contains("test.json"),
+        "unexpected failure message: {message}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancellation_between_files_returns_cancelled() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let library = planned(
+        FileRole::Library,
+        TargetRoot::GameDir,
+        "libraries/lib.jar",
+        &server.url("/lib"),
+        b"lib",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    plan.libraries.push(library);
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+
+    let cancel = CancelToken::default();
+    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let options = InstallOptions {
+        cancel: cancel.clone(),
+        progress: Some(events),
+    };
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(50);
+    config.lock_timeout = Duration::from_millis(800);
+    config.between_files_delay = Some(Duration::from_millis(150));
+    let orchestrator = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config);
+    let task = tokio::spawn(async move { orchestrator.install(input, options).await });
+
+    let mut first_staged = false;
+    let mut library_started = false;
+    let mut failed_emitted = false;
+    while let Some(event) = received.recv().await {
+        if matches!(event, InstallEvent::Failed { .. }) {
+            failed_emitted = true;
+        }
+        match &event {
+            InstallEvent::FileStaged { target, .. }
+                if target.ends_with(Path::new("client.jar")) =>
+            {
+                first_staged = true;
+                cancel.cancel();
+            }
+            InstallEvent::FileStarted { role, .. }
+                if first_staged && *role == FileRole::Library =>
+            {
+                library_started = true;
+            }
+            _ => {}
+        }
+    }
+
+    let error = task.await.unwrap().unwrap_err();
+    assert!(matches!(error, OrchestratorError::Cancelled));
+    assert!(!library_started, "second file started after cancellation");
+    assert!(
+        !failed_emitted,
+        "cancellation must not emit a failed event; the CLI writes cancelled"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn cancellation_during_a_failing_request_wins_over_the_transport_error() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/fail-late"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+
+    let cancel = CancelToken::default();
+    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let options = InstallOptions {
+        cancel: cancel.clone(),
+        progress: Some(events),
+    };
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(50);
+    config.lock_timeout = Duration::from_millis(800);
+    let orchestrator = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config);
+    let task = tokio::spawn(async move { orchestrator.install(input, options).await });
+
+    while server.hits("/fail-late") == 0 {
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    cancel.cancel();
+
+    let error = task.await.unwrap().unwrap_err();
+    assert!(
+        matches!(error, OrchestratorError::Cancelled),
+        "cancellation must win over the transport error, got {error:?}"
+    );
+
+    let mut events = Vec::new();
+    while let Ok(event) = received.try_recv() {
+        events.push(event);
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, InstallEvent::Failed { .. })),
+        "cancellation must not emit a failed event: {events:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn pre_transaction_failure_does_not_emit_aborted() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+
+    // Make the root impossible to create, so install_inner fails before it
+    // opens a transaction.
+    std::fs::remove_dir_all(&root).unwrap();
+    std::fs::write(&root, b"not a directory").unwrap();
+
+    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let options = InstallOptions {
+        progress: Some(events),
+        ..InstallOptions::default()
+    };
+    let error = orchestrator(FakeSidecars::failing())
+        .install(input, options)
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OrchestratorError::Storage(_)));
+
+    let mut events = Vec::new();
+    while let Ok(event) = received.try_recv() {
+        events.push(event);
+    }
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            InstallEvent::StateChanged(InstallState::Aborting | InstallState::Aborted)
+        )),
+        "a pre-transaction failure must not emit Aborted: {events:?}"
+    );
+    assert!(matches!(events.last(), Some(InstallEvent::Failed { .. })));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn file_event_ids_are_unique_and_staged_matches_started() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    server.set_body("/a", b"library-a".to_vec());
+    server.set_body("/b", b"library-b".to_vec());
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::GameDir,
+        "libraries/a.jar",
+        &server.url("/a"),
+        b"library-a",
+    ));
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::GameDir,
+        "libraries/b.jar",
+        &server.url("/b"),
+        b"library-b",
+    ));
+
+    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let options = InstallOptions {
+        progress: Some(events),
+        ..InstallOptions::default()
+    };
+    orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            options,
+        )
+        .await
+        .unwrap();
+
+    let mut events = Vec::new();
+    while let Ok(event) = received.try_recv() {
+        events.push(event);
+    }
+    let started: HashMap<usize, PathBuf> = events
+        .iter()
+        .filter_map(|event| match event {
+            InstallEvent::FileStarted { id, target, .. } => Some((*id, target.clone())),
+            _ => None,
+        })
+        .collect();
+    let staged: Vec<(usize, PathBuf)> = events
+        .iter()
+        .filter_map(|event| match event {
+            InstallEvent::FileStaged { id, target } => Some((*id, target.clone())),
+            _ => None,
+        })
+        .collect();
+
+    assert_eq!(started.len(), 3, "each file must start once: {events:?}");
+    let mut unique = HashSet::new();
+    for id in started.keys() {
+        assert!(unique.insert(*id), "duplicate FileStarted id {id}");
+    }
+    assert_eq!(staged.len(), 3);
+    for (id, target) in &staged {
+        assert_eq!(
+            started.get(id),
+            Some(target),
+            "FileStaged id {id} does not match its FileStarted"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_corrupt_cached_blob_is_rehashed_and_replaced() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+
+    let cache = root.join(".ylmcl-download-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let sha = sha1_hex(b"client");
+    let blob = cache.join(format!("{sha}.blob"));
+    std::fs::write(&blob, b"xxxxxx").unwrap();
+
+    orchestrator(FakeSidecars::failing())
+        .install(input, InstallOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!(std::fs::read(root.join("client.jar")).unwrap(), b"client");
+    assert_eq!(std::fs::read(&blob).unwrap(), b"client");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn verify_existing_replaces_a_corrupt_target() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+    std::fs::write(root.join("client.jar"), b"broken").unwrap();
+
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(50);
+    config.lock_timeout = Duration::from_millis(800);
+    config.verify_existing = true;
+    let orchestrator = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config);
+    let outcome = orchestrator
+        .install(input, InstallOptions::default())
+        .await
+        .unwrap();
+
+    assert_eq!(std::fs::read(root.join("client.jar")).unwrap(), b"client");
+    assert_eq!(outcome.files_installed, 1);
+    assert!(outcome.bytes_downloaded > 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn keep_resumable_parts_false_discards_a_failed_part() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/fail"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+
+    let cache = root.join(".ylmcl-download-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let blob = cache.join(format!("{}.blob", sha1_hex(b"client")));
+    let part = part_path(&blob);
+    std::fs::write(&part, b"cli").unwrap();
+
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(50);
+    config.lock_timeout = Duration::from_millis(800);
+    config.keep_resumable_parts = false;
+    let orchestrator = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config);
+    let error = orchestrator
+        .install(input, InstallOptions::default())
+        .await
+        .unwrap_err();
+
+    let OrchestratorError::FilesFailed { failures, .. } = error else {
+        panic!("expected FilesFailed, got {error:?}");
+    };
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].target.ends_with("client.jar"), "{failures:?}");
+    assert!(
+        !part.exists(),
+        "a failed part must be dropped when keep_resumable_parts is false"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_install_stages_every_planned_file() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    let mut urls = vec![server.url("/client")];
+    for index in 0..8 {
+        let body = format!("library-{index}").into_bytes();
+        let path = format!("/lib-{index}");
+        server.set_body(&path, body.clone());
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("lib-{index}.jar"),
+            &server.url(&path),
+            &body,
+        ));
+        urls.push(server.url(&path));
+    }
+
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(50);
+    config.lock_timeout = Duration::from_millis(800);
+    config.max_concurrency = 4;
+    let outcome = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions {
+                progress: Some(events_tx),
+                ..InstallOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.files_installed + outcome.files_skipped, 9);
+    assert_eq!(outcome.files_installed, 9);
+    assert_eq!(outcome.files_skipped, 0);
+    assert!(root.join("client.jar").is_file());
+    for index in 0..8 {
+        assert!(
+            root.join(format!("libraries/lib-{index}.jar")).is_file(),
+            "library {index} missing"
+        );
+    }
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, InstallEvent::FileStarted { .. }))
+            .count(),
+        9
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, InstallEvent::FileStaged { .. }))
+            .count(),
+        9
+    );
+    for url in urls {
+        let path = url.strip_prefix(&server.base).unwrap();
+        assert_eq!(server.hits(path), 1, "{path} was fetched more than once");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_guardrail_starts_at_128_and_never_announces_a_settlement() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    for index in 0..12_u8 {
+        let mut body = vec![index; 200_000];
+        body[1] = index.wrapping_add(1);
+        let path = format!("/delay-lib-{index}");
+        server.set_body(&path, body.clone());
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("delay-lib-{index}.jar"),
+            &server.url(&path),
+            &body,
+        ));
+    }
+
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(50);
+    config.lock_timeout = Duration::from_millis(800);
+    config.adaptive = Some(AdaptiveConfig::default());
+    let outcome = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions {
+                progress: Some(events_tx),
+                ..InstallOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.files_installed, 13);
+    assert_eq!(outcome.files_skipped, 0);
+    assert_eq!(outcome.concurrency.initial, 128);
+    assert_eq!(
+        outcome.concurrency.final_level, 128,
+        "the install was too short for a guardrail window: {}",
+        outcome.concurrency.note
+    );
+    assert!(
+        outcome.concurrency.note.contains("stayed at 128"),
+        "unexpected note: {}",
+        outcome.concurrency.note
+    );
+    assert!(outcome.concurrency.windows.is_empty());
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, InstallEvent::Concurrency(_))),
+        "the guardrail has no probe and no settlement to announce"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_ordered_test_hook_turns_adaptive_concurrency_off_explicitly() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    for index in 0..3 {
+        let body = format!("serial-{index}").into_bytes();
+        let path = format!("/serial-{index}");
+        server.set_body(&path, body.clone());
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("serial-{index}.jar"),
+            &server.url(&path),
+            &body,
+        ));
+    }
+
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.lock_timeout = Duration::from_millis(800);
+    config.adaptive = Some(AdaptiveConfig::default());
+    config.between_files_delay = Some(Duration::from_millis(5));
+    let outcome = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions {
+                progress: Some(events_tx),
+                ..InstallOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(outcome.files_installed, 4);
+    assert_eq!(outcome.concurrency.initial, 1);
+    assert_eq!(outcome.concurrency.final_level, 1);
+    assert!(outcome.concurrency.note.contains("between_files_delay"));
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, InstallEvent::Concurrency(_))),
+        "the serial test hook must not emit adaptive decisions"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn one_failed_file_does_not_stop_the_rest_and_is_reported() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::LibrariesDir,
+        "good-lib.jar",
+        &server.url("/lib"),
+        b"lib",
+    ));
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::LibrariesDir,
+        "bad-lib.jar",
+        &server.url("/fail"),
+        b"bad",
+    ));
+
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(10);
+    config.lock_timeout = Duration::from_millis(800);
+    let error = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions {
+                progress: Some(events_tx),
+                ..InstallOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+
+    let OrchestratorError::FilesFailed { failures, .. } = error else {
+        panic!("expected FilesFailed, got {error:?}");
+    };
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(
+        failures[0].target.ends_with("bad-lib.jar"),
+        "unexpected target: {:?}",
+        failures[0].target
+    );
+    assert_eq!(
+        server.hits("/lib"),
+        1,
+        "the good library must still be fetched after the failure"
+    );
+
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    let file_failed: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            InstallEvent::FileFailed { target, .. } => Some(target.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(file_failed.len(), 1, "{file_failed:?}");
+    assert!(file_failed[0].ends_with("bad-lib.jar"), "{file_failed:?}");
+    let Some(InstallEvent::Failed {
+        message,
+        failures,
+        circuit_breaker,
+    }) = events.last()
+    else {
+        panic!("last event must be Failed, got {events:?}");
+    };
+    assert_eq!(*failures, 1);
+    assert!(circuit_breaker.is_none(), "{circuit_breaker:?}");
+    assert!(message.contains("1 file(s) failed"), "{message}");
+    assert!(!message.contains("bad-lib.jar"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_round_is_retried_once_from_the_cache_and_succeeds() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::LibrariesDir,
+        "flaky.jar",
+        &server.url("/flaky"),
+        b"flaky",
+    ));
+
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let outcome = InstallOrchestrator::new(manager(), FakeSidecars::failing(), {
+        let mut config = OrchestratorConfig::default();
+        config.download.max_attempts = 1;
+        config.download.base_backoff = Duration::from_millis(10);
+        config.lock_timeout = Duration::from_millis(800);
+        config
+    })
+    .install_with_retry(
+        InstallInput {
+            plan,
+            instance: instance(),
+        },
+        InstallOptions {
+            progress: Some(events_tx),
+            ..InstallOptions::default()
+        },
+    )
+    .await
+    .expect("the second round succeeds");
+
+    assert_eq!(server.hits("/flaky"), 2, "one attempt per round");
+    assert_eq!(outcome.files_installed, 2);
+    let staged = std::fs::read(root.join("libraries/flaky.jar")).expect("flaky jar");
+    assert_eq!(staged, b"flaky");
+
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    let retries: Vec<_> = events
+        .iter()
+        .filter_map(|event| match event {
+            InstallEvent::RetryStarted { files } => Some(*files),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(retries, vec![1]);
+    let first_failure = events
+        .iter()
+        .position(|event| matches!(event, InstallEvent::FileFailed { target, .. } if target.ends_with("flaky.jar")));
+    let retry_started = events
+        .iter()
+        .position(|event| matches!(event, InstallEvent::RetryStarted { .. }));
+    assert!(
+        first_failure < retry_started,
+        "the first round must report the file failure before the retry starts"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, InstallEvent::Failed { .. })),
+        "a successful retry must not emit a terminal failure"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn two_failed_rounds_report_retry_failed_and_never_cancel() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::LibrariesDir,
+        "bad-lib.jar",
+        &server.url("/fail"),
+        b"bad",
+    ));
+
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let error = InstallOrchestrator::new(manager(), FakeSidecars::failing(), {
+        let mut config = OrchestratorConfig::default();
+        config.download.max_attempts = 1;
+        config.download.base_backoff = Duration::from_millis(10);
+        config.lock_timeout = Duration::from_millis(800);
+        config
+    })
+    .install_with_retry(
+        InstallInput {
+            plan,
+            instance: instance(),
+        },
+        InstallOptions {
+            progress: Some(events_tx),
+            ..InstallOptions::default()
+        },
+    )
+    .await
+    .unwrap_err();
+
+    let OrchestratorError::RetryFailed { failures, .. } = error else {
+        panic!("expected RetryFailed, got {error:?}");
+    };
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert_eq!(server.hits("/fail"), 2, "both rounds must be attempted");
+
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, InstallEvent::RetryStarted { .. }))
+            .count(),
+        1
+    );
+    let Some(InstallEvent::Failed { message, .. }) = events.last() else {
+        panic!("the second round must end with Failed, got {events:?}");
+    };
+    assert!(message.contains("1 file(s) still failed"), "{message}");
+    assert!(message.contains("after one automatic retry"), "{message}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn ten_consecutive_failures_stop_the_install_early_without_cancelling() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    // Enough successful files first that the 30% failure-rate rule cannot fire
+    // before the ten-consecutive-failure rule does.
+    for index in 0..25 {
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("good-{index}.jar"),
+            &server.url("/lib"),
+            b"lib",
+        ));
+    }
+    for index in 0..20 {
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("bad-{index}.jar"),
+            &server.url("/fail"),
+            format!("bad-{index}").as_bytes(),
+        ));
+    }
+
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(10);
+    config.lock_timeout = Duration::from_millis(800);
+    config.max_concurrency = 1;
+    let error = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions {
+                progress: Some(events_tx),
+                ..InstallOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+
+    let OrchestratorError::FilesFailed {
+        failures,
+        circuit_breaker,
+    } = error
+    else {
+        panic!("a circuit breaker must stay a FilesFailed error, got {error:?}");
+    };
+    assert_eq!(failures.len(), 10, "{failures:?}");
+    let reason = circuit_breaker.expect("the circuit breaker reason must be reported");
+    assert!(reason.contains("10 consecutive"), "{reason}");
+    // The shared host cools down after four failures, so some of the ten
+    // processed failures are AllSourcesCooling errors rather than requests.
+    // What matters is that no eleventh file is scheduled.
+    assert!(
+        server.hits("/fail") <= 10,
+        "the 11th file must not be scheduled after the circuit opens"
+    );
+    assert!(
+        failures
+            .iter()
+            .all(|failure| failure.target.to_string_lossy().contains("bad-")),
+        "{failures:?}"
+    );
+
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    let file_failed = events
+        .iter()
+        .filter(|event| matches!(event, InstallEvent::FileFailed { .. }))
+        .count();
+    assert_eq!(file_failed, 10, "one event per failed file");
+    let Some(InstallEvent::Failed {
+        message,
+        failures,
+        circuit_breaker,
+    }) = events.last()
+    else {
+        panic!("last event must be Failed, got {events:?}");
+    };
+    assert!(message.contains("circuit breaker"), "{message}");
+    assert_eq!(*failures, 10);
+    assert_eq!(circuit_breaker.as_deref(), Some(reason.as_str()));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, InstallEvent::StateChanged(InstallState::Succeeded))),
+        "a circuit breaker never commits"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_circuit_breaker_aborts_in_flight_requests() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    // Successful files first keep the 30% failure-rate rule from firing before
+    // the ten-consecutive rule does.
+    for index in 0..25 {
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("good-{index}.jar"),
+            &server.url("/lib"),
+            b"lib",
+        ));
+    }
+    // Forty requests that never receive headers, plus ten that fail at once.
+    // Without the abort signal the stalled ones would each wait out the ten
+    // second first-byte budget.
+    for index in 0..40 {
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("stall-{index}.jar"),
+            &server.url("/stall"),
+            format!("stall-{index}").as_bytes(),
+        ));
+    }
+    for index in 0..10 {
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("bad-{index}.jar"),
+            &server.url("/fail-slow"),
+            format!("bad-{index}").as_bytes(),
+        ));
+    }
+
+    let (events_tx, _events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(10);
+    config.lock_timeout = Duration::from_millis(800);
+    config.max_concurrency = 64;
+    let started = Instant::now();
+    let error = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions {
+                progress: Some(events_tx),
+                ..InstallOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    let elapsed = started.elapsed();
+
+    let OrchestratorError::FilesFailed {
+        failures,
+        circuit_breaker,
+    } = error
+    else {
+        panic!("a circuit breaker must stay a FilesFailed error, got {error:?}");
+    };
+    assert_eq!(failures.len(), 10, "{failures:?}");
+    let reason = circuit_breaker.expect("the circuit breaker reason must be reported");
+    assert!(reason.contains("10 consecutive"), "{reason}");
+    eprintln!(
+        "circuit abort: {elapsed:?} for {} stalled request(s)",
+        server.hits("/stall")
+    );
+    let stalled = server.hits("/stall");
+    assert!(
+        stalled >= 10,
+        "at least ten requests must have been in flight, saw {stalled}"
+    );
+    assert!(
+        elapses_far_below_the_stalled_timeout(elapsed, stalled),
+        "the in-flight requests must end immediately, took {elapsed:?} with {stalled} stalled"
+    );
+}
+
+/// Chosen criterion: total wall time, not the per-request error text. Ten
+/// stalled requests waiting out a ten second first-byte budget would take at
+/// least ten seconds regardless of which error variant surfaces, so a bound
+/// well under that proves the abort actually reached the requests.
+fn elapses_far_below_the_stalled_timeout(elapsed: Duration, stalled: usize) -> bool {
+    stalled > 0 && elapsed < Duration::from_secs(5)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn duplicate_content_is_downloaded_once_but_every_file_announces() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/same"),
+            b"same",
+        ),
+    );
+    for index in 0..3 {
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("same-{index}.jar"),
+            &server.url("/same"),
+            b"same",
+        ));
+    }
+
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(50);
+    config.lock_timeout = Duration::from_millis(800);
+    config.max_concurrency = 4;
+    let outcome = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions {
+                progress: Some(events_tx),
+                ..InstallOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(server.hits("/same"), 1);
+    assert_eq!(outcome.files_installed, 4);
+    assert_eq!(outcome.files_skipped, 0);
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, InstallEvent::FileStarted { .. }))
+            .count(),
+        4,
+        "every logical file must announce its own start: {events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, InstallEvent::FileStaged { .. }))
+            .count(),
+        4
+    );
+    for index in 0..3 {
+        assert_eq!(
+            std::fs::read(root.join(format!("libraries/same-{index}.jar"))).unwrap(),
+            b"same"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn concurrent_download_failure_emits_one_failed_and_keeps_part() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::LibrariesDir,
+        "ok.jar",
+        &server.url("/lib"),
+        b"lib",
+    ));
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::LibrariesDir,
+        "boom.jar",
+        &server.url("/fail"),
+        b"boom",
+    ));
+
+    let cache = root.join(".ylmcl-download-cache");
+    std::fs::create_dir_all(&cache).unwrap();
+    let boom_sha = sha1_hex(b"boom");
+    let part = part_path(&cache.join(&boom_sha));
+    std::fs::write(&part, b"bo").unwrap();
+
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(50);
+    config.lock_timeout = Duration::from_millis(800);
+    config.max_concurrency = 3;
+    let error = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions {
+                progress: Some(events_tx),
+                ..InstallOptions::default()
+            },
+        )
+        .await
+        .unwrap_err();
+    let OrchestratorError::FilesFailed { failures, .. } = error else {
+        panic!("expected FilesFailed, got {error:?}");
+    };
+    assert_eq!(failures.len(), 1, "{failures:?}");
+    assert!(failures[0].target.ends_with("boom.jar"), "{failures:?}");
+
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, InstallEvent::Failed { .. }))
+            .count(),
+        1,
+        "exactly one terminal failure: {events:?}"
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, InstallEvent::FileStarted { .. }))
+            .count(),
+        3
+    );
+    assert!(!root.join("client.jar").exists());
+    assert!(!root.join("ok.jar").exists());
+    assert!(!root.join("boom.jar").exists());
+    assert_no_transaction_leftovers(&root);
+    assert!(
+        part.exists(),
+        "a failed transfer must keep its part when keep_resumable_parts is true"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "requires network access to Mojang"]
+async fn real_mojang_plan_smoke() {
+    // Resolving a real Mojang document keeps the planner honest about shapes
+    // that hand-written fixtures miss. The full download is exercised by the
+    // mock-server tests above, so this only resolves a plan and an instance
+    // document instead of pulling the whole 1.8.9 asset set.
+    let (_dir, root, home) = temp_root();
+    let client = reqwest::Client::builder()
+        .user_agent("ylmcl-orchestrator-smoke")
+        .build()
+        .unwrap();
+    let manifest_bytes = client
+        .get("https://piston-meta.mojang.com/mc/game/version_manifest_v2.json")
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    let manifest: Value = serde_json::from_slice(&manifest_bytes).unwrap();
+    let url = manifest["versions"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|entry| entry["id"] == "1.8.9")
+        .expect("1.8.9 in the version manifest")["url"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let document_bytes = client.get(url).send().await.unwrap().bytes().await.unwrap();
+    let document: Value = serde_json::from_slice(&document_bytes).unwrap();
+    let id = document["id"].as_str().unwrap().to_string();
+    let mut graph = VersionGraph::new();
+    graph.insert(id.clone(), document).unwrap();
+
+    let request = InstallRequest {
+        root_id: id.clone(),
+        environment: RuleEnvironment::default(),
+        paths: PlanPaths::new(root.join("game"), home),
+        instance: Default::default(),
+        checksum_policy: ChecksumPolicy::AllowMavenSidecar,
+        loader: LoaderSelection::Auto,
+        launch: LaunchProfile::default(),
+    };
+    let plan = resolve_install_plan(&graph, &request).unwrap();
+    assert_eq!(plan.identity.id, "1.8.9");
+    assert!(!plan.libraries.is_empty());
+    assert!(plan.client.sources[0].url.contains(".jar"));
+    assert!(plan.asset_index.is_some());
+
+    let instance = resolve_instance_document(&graph, &request).unwrap();
+    assert!(instance.json.get("inheritsFrom").is_none());
+    assert_eq!(instance.json["id"], "1.8.9");
+}

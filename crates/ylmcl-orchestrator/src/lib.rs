@@ -1,0 +1,2217 @@
+//! Installation orchestration for YLMCL.
+//!
+//! The orchestrator owns the order of operations, never the rules of the
+//! Minecraft format. It turns a pure [InstallPlan] plus a standalone instance
+//! document into an atomic, crash-recoverable installation.
+
+mod adaptive;
+mod lock;
+mod zip;
+
+use std::collections::{HashMap, HashSet};
+use std::fmt;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use tokio::task::JoinSet;
+
+use ylmcl_core::{
+    apply_asset_index, AssetLayout, ChecksumRef, DownloadSource, FileRole, InstallPlan,
+    InstallPlanError, InstanceDocument, PlannedFile, SafeRelativePath,
+};
+use ylmcl_download::{
+    gc_download_cache, part_meta_path, part_path, AbortHandle, CacheGcPolicy, CancelToken,
+    DownloadConfig, DownloadError, DownloadManager, DownloadSpec, GcReport,
+};
+use ylmcl_storage::install::{legacy_lock_path, transaction_dirs};
+use ylmcl_storage::{sha1_file, Integrity, RecoveryReport, StorageError};
+
+use adaptive::AdaptiveController;
+pub use adaptive::{
+    AdaptiveConfig, ConcurrencyAction, ConcurrencyDecision, ConcurrencyReport, WindowMetrics,
+};
+use lock::InstallLock;
+
+struct InstallTiming {
+    started: Instant,
+    fetch_nanos: AtomicU64,
+    stage_nanos: AtomicU64,
+    inventory_nanos: AtomicU64,
+    hydrate_nanos: AtomicU64,
+    commit_nanos: AtomicU64,
+    gc_nanos: AtomicU64,
+}
+
+impl InstallTiming {
+    fn new() -> Self {
+        Self {
+            started: Instant::now(),
+            fetch_nanos: AtomicU64::new(0),
+            stage_nanos: AtomicU64::new(0),
+            inventory_nanos: AtomicU64::new(0),
+            hydrate_nanos: AtomicU64::new(0),
+            commit_nanos: AtomicU64::new(0),
+            gc_nanos: AtomicU64::new(0),
+        }
+    }
+
+    fn add(counter: &AtomicU64, started: Instant) {
+        Self::add_nanos(counter, started.elapsed().as_nanos() as u64);
+    }
+
+    fn add_nanos(counter: &AtomicU64, nanos: u64) {
+        counter.fetch_add(nanos, Ordering::Relaxed);
+    }
+
+    fn report(&self) {
+        let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
+        let (manifest_writes, manifest_nanos) = ylmcl_storage::manifest_timing();
+        eprintln!(
+            "ylmcl timing: total={:.1}ms fetch={:.1}ms stage={:.1}ms inventory={:.1}ms hydrate={:.1}ms commit={:.1}ms gc={:.1}ms manifest={:.1}ms/{}writes",
+            millis(self.started.elapsed().as_nanos() as u64),
+            millis(self.fetch_nanos.load(Ordering::Relaxed)),
+            millis(self.stage_nanos.load(Ordering::Relaxed)),
+            millis(self.inventory_nanos.load(Ordering::Relaxed)),
+            millis(self.hydrate_nanos.load(Ordering::Relaxed)),
+            millis(self.commit_nanos.load(Ordering::Relaxed)),
+            millis(self.gc_nanos.load(Ordering::Relaxed)),
+            millis(manifest_nanos),
+            manifest_writes
+        );
+    }
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum OrchestratorError {
+    #[error("plan error: {0}")]
+    Plan(InstallPlanError),
+    #[error(transparent)]
+    Storage(#[from] StorageError),
+    #[error(transparent)]
+    Download(#[from] DownloadError),
+
+    #[error("sidecar fetch failed: {url}: {reason}")]
+    Sidecar { url: String, reason: String },
+    #[error("invalid sidecar for {url}: {value}")]
+    InvalidSidecar { url: String, value: String },
+    #[error("asset index invalid: {url}: {reason}")]
+    AssetIndex { url: String, reason: String },
+    #[error("asset index {id} is missing but the plan contains asset objects")]
+    MissingAssetIndex { id: String },
+
+    #[error("path escapes root: {path} not under {root}")]
+    PathEscape { path: PathBuf, root: PathBuf },
+    #[error("unsafe virtual asset path {value}: {reason}")]
+    UnsafeVirtualPath { value: String, reason: String },
+
+    #[error("target conflict at {target}: {first} vs {second}")]
+    TargetConflict {
+        target: PathBuf,
+        first: Sha1Hex,
+        second: Sha1Hex,
+    },
+    #[error("url conflict at {url}: {first} vs {second}")]
+    UrlConflict {
+        url: String,
+        first: Sha1Hex,
+        second: Sha1Hex,
+    },
+
+    #[error("layout is not transactable at {path}: {reason}")]
+    LayoutNotTransactable { path: PathBuf, reason: String },
+    #[error("install lock timeout: {path}")]
+    LockTimeout { path: PathBuf },
+    #[error("instance document missing")]
+    MissingInstanceDocument,
+    #[error("cancelled")]
+    Cancelled,
+    #[error("install worker panicked: {0}")]
+    TaskPanicked(String),
+    #[error("natives extraction failed for {archive}: {reason}")]
+    Natives { archive: PathBuf, reason: String },
+    #[error(
+        "{} file(s) failed; the install was not committed{}",
+        .failures.len(),
+        circuit_suffix(.circuit_breaker)
+    )]
+    FilesFailed {
+        failures: Vec<FailedFile>,
+        /// Set when the run stopped scheduling new files because too many
+        /// failures accumulated. The failures above are still the complete
+        /// list of every file that was attempted and failed.
+        circuit_breaker: Option<String>,
+    },
+    #[error(
+        "{} file(s) still failed after one automatic retry; the install was not committed{}",
+        .failures.len(),
+        circuit_suffix(.circuit_breaker)
+    )]
+    RetryFailed {
+        failures: Vec<FailedFile>,
+        circuit_breaker: Option<String>,
+    },
+}
+
+/// Stop scheduling new files once this many consecutive files fail, or once
+/// this share of the processed sample failed with at least
+/// `CIRCUIT_MIN_SAMPLE` files processed. This is a failure circuit, not a
+/// cancellation: the install still ends as `FilesFailed` and exits non-zero.
+const CIRCUIT_CONSECUTIVE_FAILURES: usize = 10;
+const CIRCUIT_MIN_SAMPLE: usize = 10;
+const CIRCUIT_FAILURE_RATE_PERCENT: usize = 30;
+
+#[derive(Debug, Default)]
+struct FailureCircuit {
+    processed: usize,
+    consecutive: usize,
+    failures: usize,
+    reason: Option<String>,
+    abort: Option<AbortHandle>,
+}
+
+impl FailureCircuit {
+    fn with_abort(abort: AbortHandle) -> Self {
+        Self {
+            abort: Some(abort),
+            ..Self::default()
+        }
+    }
+
+    fn record_success(&mut self) {
+        self.processed += 1;
+        self.consecutive = 0;
+    }
+
+    fn record_failure(&mut self) {
+        self.processed += 1;
+        self.failures += 1;
+        self.consecutive += 1;
+        if self.reason.is_some() {
+            return;
+        }
+        if self.consecutive >= CIRCUIT_CONSECUTIVE_FAILURES {
+            self.open(format!(
+                "{CIRCUIT_CONSECUTIVE_FAILURES} consecutive files failed"
+            ));
+            return;
+        }
+        if self.processed >= CIRCUIT_MIN_SAMPLE
+            && self.failures * 100 > self.processed * CIRCUIT_FAILURE_RATE_PERCENT
+        {
+            self.open(format!(
+                "{} of {} processed files failed (more than {}%)",
+                self.failures, self.processed, CIRCUIT_FAILURE_RATE_PERCENT
+            ));
+        }
+    }
+
+    fn open(&mut self, reason: String) {
+        self.reason = Some(reason);
+        if let Some(abort) = &self.abort {
+            // Stop the requests already in flight instead of waiting out each
+            // first-byte or idle timeout. This does not emit a cancellation.
+            abort.abort();
+        }
+    }
+
+    fn reason(&self) -> Option<&str> {
+        self.reason.as_deref()
+    }
+}
+
+/// The two pieces of per-run state the concurrent staging loop mutates:
+/// optional timing and the failure circuit that may stop new work.
+struct StageContext<'a> {
+    timing: &'a Option<Arc<InstallTiming>>,
+    circuit: &'a mut FailureCircuit,
+}
+
+fn circuit_suffix(circuit: &Option<String>) -> String {
+    match circuit {
+        Some(reason) => format!("; stopped early by the failure circuit breaker: {reason}"),
+        None => String::new(),
+    }
+}
+
+/// One logical file that could not be fetched or materialized. The install
+/// continues with the other files, then reports every failure together.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FailedFile {
+    pub target: PathBuf,
+    pub message: String,
+}
+
+impl OrchestratorError {
+    pub fn failed_files(&self) -> &[FailedFile] {
+        match self {
+            Self::FilesFailed { failures, .. } | Self::RetryFailed { failures, .. } => failures,
+            _ => &[],
+        }
+    }
+}
+
+impl From<InstallPlanError> for OrchestratorError {
+    fn from(error: InstallPlanError) -> Self {
+        Self::Plan(error)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Sha1Hex(String);
+
+impl Sha1Hex {
+    pub fn parse(value: impl AsRef<str>) -> Result<Self, OrchestratorError> {
+        let raw = value.as_ref().trim();
+        let token = raw.split_whitespace().next().unwrap_or_default();
+        if token.len() != 40 || !token.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return Err(OrchestratorError::InvalidSidecar {
+                url: String::new(),
+                value: raw.to_string(),
+            });
+        }
+        Ok(Self(token.to_ascii_lowercase()))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for Sha1Hex {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+pub trait SidecarResolver: Send + Sync {
+    fn resolve_sha1<'a>(
+        &'a self,
+        url: &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Sha1Hex, OrchestratorError>> + Send + 'a>,
+    >;
+}
+
+pub struct HttpSidecarResolver {
+    client: reqwest::Client,
+    timeout: Duration,
+}
+
+impl HttpSidecarResolver {
+    pub fn new(timeout: Duration) -> Result<Self, OrchestratorError> {
+        let client = reqwest::Client::builder()
+            .use_rustls_tls()
+            .timeout(timeout)
+            .build()
+            .map_err(|source| OrchestratorError::Sidecar {
+                url: String::new(),
+                reason: source.to_string(),
+            })?;
+        Ok(Self { client, timeout })
+    }
+}
+
+impl SidecarResolver for HttpSidecarResolver {
+    fn resolve_sha1<'a>(
+        &'a self,
+        url: &'a str,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<Sha1Hex, OrchestratorError>> + Send + 'a>,
+    > {
+        Box::pin(async move {
+            let response =
+                self.client
+                    .get(url)
+                    .send()
+                    .await
+                    .map_err(|source| OrchestratorError::Sidecar {
+                        url: url.to_string(),
+                        reason: source.to_string(),
+                    })?;
+            let status = response.status();
+            if !status.is_success() {
+                return Err(OrchestratorError::Sidecar {
+                    url: url.to_string(),
+                    reason: format!("http {status}"),
+                });
+            }
+            let body = tokio::time::timeout(self.timeout, response.text())
+                .await
+                .map_err(|_| OrchestratorError::Sidecar {
+                    url: url.to_string(),
+                    reason: format!("timeout after {:?}", self.timeout),
+                })?
+                .map_err(|source| OrchestratorError::Sidecar {
+                    url: url.to_string(),
+                    reason: source.to_string(),
+                })?;
+            Sha1Hex::parse(&body).map_err(|_| OrchestratorError::InvalidSidecar {
+                url: url.to_string(),
+                value: body,
+            })
+        })
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct OrchestratorConfig {
+    pub download: DownloadConfig,
+    pub verify_existing: bool,
+    pub keep_resumable_parts: bool,
+    /// How many files may be fetched at once when [`Self::adaptive`] is None.
+    /// Staging itself is serial.
+    pub max_concurrency: usize,
+    /// When present, the scheduler chooses the level from measured windows
+    /// instead of using [`Self::max_concurrency`] as a constant.
+    pub adaptive: Option<AdaptiveConfig>,
+    pub lock_timeout: Duration,
+    /// Test hook: delay the commit while the install lock is held.
+    #[doc(hidden)]
+    pub commit_delay: Option<Duration>,
+    /// Test hook: pause between staged files so cancellation can be observed.
+    #[doc(hidden)]
+    pub between_files_delay: Option<Duration>,
+    pub download_cache: Option<PathBuf>,
+    /// Retention policy for the content-addressed download cache.
+    pub cache_gc: CacheGcPolicy,
+    /// Optional mirror base for asset objects (for example BMCLAPI). When set,
+    /// the two-character object prefix is appended by the orchestrator.
+    pub asset_base_url: Option<String>,
+}
+
+impl Default for OrchestratorConfig {
+    fn default() -> Self {
+        Self {
+            download: DownloadConfig::default(),
+            verify_existing: false,
+            keep_resumable_parts: true,
+            max_concurrency: 128,
+            adaptive: None,
+            lock_timeout: Duration::from_secs(30),
+            commit_delay: None,
+            between_files_delay: None,
+            download_cache: None,
+            cache_gc: CacheGcPolicy::default(),
+            asset_base_url: None,
+        }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct InstallOptions {
+    pub cancel: CancelToken,
+    pub progress: Option<tokio::sync::mpsc::UnboundedSender<InstallEvent>>,
+}
+
+#[derive(Debug, Clone)]
+pub struct InstallInput {
+    pub plan: InstallPlan,
+    pub instance: InstanceDocument,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstallOutcome {
+    pub transaction_id: String,
+    pub marker: PathBuf,
+    pub recovery: RecoveryReport,
+    pub files_installed: usize,
+    pub files_skipped: usize,
+    /// Per-reason breakdown; the three fields always sum to files_skipped.
+    pub skipped_by_reason: SkipCounts,
+    pub bytes_downloaded: u64,
+    pub asset_objects: usize,
+    /// The level the adaptive scheduler started at, the level it finished at,
+    /// and every window decision in between.
+    pub concurrency: ConcurrencyReport,
+    pub gc: Option<GcReport>,
+    /// Transactions that could not be recovered and were moved aside.
+    pub quarantined: Vec<PathBuf>,
+    /// Transactions that could not even be moved aside; they are still on
+    /// disk and must never be treated as quarantined.
+    pub quarantine_left_behind: Vec<PathBuf>,
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SkipCounts {
+    pub already_valid: usize,
+    pub duplicate_target: usize,
+    pub duplicate_content: usize,
+}
+
+impl SkipCounts {
+    fn record(&mut self, reason: SkipReason) {
+        match reason {
+            SkipReason::AlreadyValid => self.already_valid += 1,
+            SkipReason::DuplicateTarget => self.duplicate_target += 1,
+            SkipReason::DuplicateContent => self.duplicate_content += 1,
+        }
+    }
+
+    pub fn total(&self) -> usize {
+        self.already_valid + self.duplicate_target + self.duplicate_content
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum InstallState {
+    Recovering,
+    Planning,
+    TransactionOpen,
+    ResolvingSidecars,
+    HydratingAssets,
+    Downloading,
+    Staging,
+    ExtractingNatives,
+    StagingMarker,
+    Committing,
+    Succeeded,
+    Aborting,
+    Aborted,
+    Failed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum InstallEvent {
+    StateChanged(InstallState),
+    Recovery(RecoveryReport),
+    Planned {
+        files: usize,
+        bytes: u64,
+        asset_objects: usize,
+    },
+    SidecarResolved {
+        url: String,
+        sha1: Sha1Hex,
+    },
+    FileStarted {
+        id: usize,
+        role: FileRole,
+        target: PathBuf,
+        total: Option<u64>,
+    },
+    FileStaged {
+        id: usize,
+        target: PathBuf,
+    },
+    FileSkipped {
+        id: usize,
+        target: PathBuf,
+        reason: SkipReason,
+    },
+    /// The bytes came from a fallback source rather than the first source.
+    /// `source_index` is the position in the expanded official/mirror list.
+    FileSource {
+        target: PathBuf,
+        source_index: usize,
+        url: String,
+        attempts: u32,
+    },
+    /// Round one failed and round two is about to replay the failed files
+    /// from the download cache. It separates the two rounds in the stream.
+    RetryStarted {
+        files: usize,
+    },
+    NativesExtracted {
+        archive: Sha1Hex,
+        files: usize,
+    },
+    /// One completed adaptive window. Not terminal and not a state change.
+    Concurrency(ConcurrencyDecision),
+    Committed {
+        transaction_id: String,
+        marker: PathBuf,
+    },
+    /// One file that failed while the rest of the install continued. The full
+    /// list is the stream of these events, so the terminal event never has to
+    /// carry every path in one line.
+    FileFailed {
+        target: PathBuf,
+        message: String,
+    },
+    Failed {
+        message: String,
+        /// Number of failed files. The paths are the preceding FileFailed
+        /// events; keeping them out of this line keeps one NDJSON line small
+        /// enough to hand to the future IPC.
+        failures: usize,
+        /// Present when the failure circuit stopped scheduling new work.
+        circuit_breaker: Option<String>,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SkipReason {
+    AlreadyValid,
+    DuplicateTarget,
+    DuplicateContent,
+}
+
+#[derive(Clone)]
+pub struct InstallOrchestrator {
+    download: DownloadManager,
+    sidecars: Arc<dyn SidecarResolver>,
+    config: OrchestratorConfig,
+}
+
+impl InstallOrchestrator {
+    pub fn new(
+        download: DownloadManager,
+        sidecars: Arc<dyn SidecarResolver>,
+        config: OrchestratorConfig,
+    ) -> Self {
+        Self {
+            download,
+            sidecars,
+            config,
+        }
+    }
+
+    pub async fn install(
+        &self,
+        input: InstallInput,
+        options: InstallOptions,
+    ) -> Result<InstallOutcome, OrchestratorError> {
+        self.install_internal(input, options, true).await
+    }
+
+    /// Install once, and if the first round ends with failed files, replay the
+    /// same plan from the download cache. A second failure is still a failed
+    /// install (exit code 3), never a cancellation. Each round has its own
+    /// circuit, so a trip in round one does not poison round two.
+    pub async fn install_with_retry(
+        &self,
+        input: InstallInput,
+        options: InstallOptions,
+    ) -> Result<InstallOutcome, OrchestratorError> {
+        let first = self
+            .install_internal(input.clone(), options.clone(), false)
+            .await;
+        let files = match &first {
+            Err(OrchestratorError::FilesFailed { failures, .. }) if !failures.is_empty() => {
+                failures.len()
+            }
+            Err(OrchestratorError::Cancelled) => return first,
+            Err(error) => {
+                self.emit_failed(&options, error);
+                return first;
+            }
+            Ok(_) => return first,
+        };
+        self.emit(&options, InstallEvent::RetryStarted { files });
+        let second = self.install_internal(input, options.clone(), false).await;
+        let error = match second {
+            Ok(outcome) => return Ok(outcome),
+            Err(OrchestratorError::FilesFailed {
+                failures,
+                circuit_breaker,
+            }) => OrchestratorError::RetryFailed {
+                failures,
+                circuit_breaker,
+            },
+            Err(error) => error,
+        };
+        if !matches!(error, OrchestratorError::Cancelled) {
+            self.emit_failed(&options, &error);
+        }
+        Err(error)
+    }
+
+    async fn install_internal(
+        &self,
+        input: InstallInput,
+        options: InstallOptions,
+        announce_failure: bool,
+    ) -> Result<InstallOutcome, OrchestratorError> {
+        let timing =
+            std::env::var_os("YLMCL_INSTALL_TIMING").map(|_| Arc::new(InstallTiming::new()));
+        ylmcl_storage::set_manifest_timing(timing.is_some());
+        // A circuit trip is scoped to this run. Reusing the manager must not
+        // start the next install already aborted.
+        self.download.abort_handle().reset();
+        let mut transaction: Option<ylmcl_storage::InstallTransaction> = None;
+        let mut lock: Option<InstallLock> = None;
+        let result = self
+            .install_inner(&input, &options, &mut transaction, &mut lock, &timing)
+            .await;
+        match result {
+            Ok((mut outcome, keep_sha1, cache)) => {
+                self.emit(
+                    &options,
+                    InstallEvent::StateChanged(InstallState::Committing),
+                );
+                let Some(transaction) = transaction.take() else {
+                    return Err(OrchestratorError::TaskPanicked(
+                        "transaction disappeared before commit".to_string(),
+                    ));
+                };
+                if let Some(delay) = self.config.commit_delay {
+                    tokio::time::sleep(delay).await;
+                }
+                // Keep the lock alive through commit; a second installer must
+                // not begin recovering or writing while this one publishes.
+                let _lock = lock;
+                let commit_started = timing.as_ref().map(|_| Instant::now());
+                if let Err(source) = transaction.commit().await {
+                    let error = OrchestratorError::from(source);
+                    if announce_failure {
+                        self.emit_failed(&options, &error);
+                    }
+                    return Err(error);
+                }
+                if let (Some(timing), Some(started)) = (&timing, commit_started) {
+                    InstallTiming::add(&timing.commit_nanos, started);
+                }
+                // Cache retention is best-effort: a GC failure must never
+                // turn a committed install into a failure.
+                let keep: HashSet<String> = keep_sha1.into_iter().collect();
+                let gc_started = timing.as_ref().map(|_| Instant::now());
+                outcome.gc = match gc_download_cache(
+                    &cache,
+                    &self.config.cache_gc,
+                    &keep,
+                    std::time::SystemTime::now(),
+                )
+                .await
+                {
+                    Ok(report) => Some(report),
+                    Err(error) => {
+                        eprintln!("warning: download cache gc failed: {error}");
+                        None
+                    }
+                };
+                if let (Some(timing), Some(started)) = (&timing, gc_started) {
+                    InstallTiming::add(&timing.gc_nanos, started);
+                }
+                if let Some(timing) = &timing {
+                    timing.report();
+                }
+                self.emit(
+                    &options,
+                    InstallEvent::Committed {
+                        transaction_id: outcome.transaction_id.clone(),
+                        marker: outcome.marker.clone(),
+                    },
+                );
+                self.emit(
+                    &options,
+                    InstallEvent::StateChanged(InstallState::Succeeded),
+                );
+                Ok(outcome)
+            }
+            Err(error) => {
+                // A cancel token that was set while a request was in flight can
+                // surface as a transport error. User cancellation wins: the
+                // terminal event must be `cancelled`, never a download failure.
+                let cancelled_by_user = options.cancel.is_cancelled();
+                let error = match error {
+                    OrchestratorError::Download(DownloadError::Cancelled { .. }) => {
+                        OrchestratorError::Cancelled
+                    }
+                    other
+                        if cancelled_by_user
+                            && (matches!(other, OrchestratorError::Download(_))
+                                || !other.failed_files().is_empty()) =>
+                    {
+                        OrchestratorError::Cancelled
+                    }
+                    other => other,
+                };
+                let had_transaction = transaction.is_some();
+                if let Some(transaction) = transaction.take() {
+                    self.emit(&options, InstallEvent::StateChanged(InstallState::Aborting));
+                    let _ = transaction.abort().await;
+                }
+                if had_transaction {
+                    self.emit(&options, InstallEvent::StateChanged(InstallState::Aborted));
+                }
+                // Cancellation is a first-class terminal outcome, not a
+                // failure: the CLI writes the single `cancelled` line.
+                if announce_failure && !matches!(error, OrchestratorError::Cancelled) {
+                    self.emit_failed(&options, &error);
+                }
+                Err(error)
+            }
+        }
+    }
+
+    async fn install_inner(
+        &self,
+        input: &InstallInput,
+        options: &InstallOptions,
+        transaction_slot: &mut Option<ylmcl_storage::InstallTransaction>,
+        lock_slot: &mut Option<InstallLock>,
+        timing: &Option<Arc<InstallTiming>>,
+    ) -> Result<(InstallOutcome, Vec<String>, PathBuf), OrchestratorError> {
+        self.emit(
+            options,
+            InstallEvent::StateChanged(InstallState::Recovering),
+        );
+        let layout = &input.plan.layout;
+        let original_root =
+            std::path::absolute(&layout.root_game_dir).map_err(|source| StorageError::Io {
+                op: "absolute_root",
+                path: layout.root_game_dir.clone(),
+                source,
+            })?;
+        tokio::fs::create_dir_all(&original_root)
+            .await
+            .map_err(|source| StorageError::Io {
+                op: "create_root",
+                path: original_root.clone(),
+                source,
+            })?;
+        let root = std::fs::canonicalize(&original_root).map_err(|source| StorageError::Io {
+            op: "canonicalize_root",
+            path: original_root.clone(),
+            source,
+        })?;
+        let state_dir = ylmcl_storage::state_dir_for(&root);
+        tokio::fs::create_dir_all(&state_dir)
+            .await
+            .map_err(|source| StorageError::Io {
+                op: "create_state_dir",
+                path: state_dir.clone(),
+                source,
+            })?;
+        let lock = InstallLock::acquire(state_dir.join("install.lock"), self.config.lock_timeout)?;
+        *lock_slot = Some(lock);
+
+        // Older releases kept the lock and transactions beside the target
+        // root. Recover them best-effort before scanning the new state dir; a
+        // failure here must not block an otherwise healthy install.
+        let mut recovery = RecoveryReport::default();
+        if let Some(parent) = root.parent() {
+            if has_legacy_transactions(parent) {
+                match ylmcl_storage::InstallTransaction::recover_legacy(parent).await {
+                    Ok(legacy) => {
+                        recovery.cleaned += legacy.cleaned;
+                        recovery.rolled_back += legacy.rolled_back;
+                        recovery.skipped += legacy.skipped;
+                        recovery.outcomes.extend(legacy.outcomes);
+                    }
+                    Err(error) => {
+                        eprintln!("warning: legacy transaction recovery failed: {error}");
+                    }
+                }
+            }
+        }
+
+        let inside = ylmcl_storage::InstallTransaction::recover(&state_dir).await?;
+        recovery.cleaned += inside.cleaned;
+        recovery.rolled_back += inside.rolled_back;
+        recovery.skipped += inside.skipped;
+        recovery.outcomes.extend(inside.outcomes);
+        // Recovery may leave transactions it refuses to touch (for example a
+        // manifest with a corrupt target root). They must not block the
+        // install forever: move them into a quarantine directory and report
+        // the paths instead.
+        let mut leftovers: Vec<PathBuf> = Vec::new();
+        if let Some(parent) = root.parent() {
+            leftovers.extend(transaction_dirs(parent));
+        }
+        leftovers.extend(transaction_dirs(&state_dir));
+        let quarantine = quarantine_transactions(&leftovers, &state_dir.join("quarantine"));
+        self.emit(options, InstallEvent::Recovery(recovery.clone()));
+
+        self.emit(options, InstallEvent::StateChanged(InstallState::Planning));
+        if let AssetLayout::Objects = input.plan.assets.layout {
+        } else {
+            for object in &input.plan.assets.objects {
+                validate_virtual_path(&object.virtual_path)?;
+            }
+        }
+        if input.plan.asset_index.is_none() && !input.plan.assets.objects.is_empty() {
+            return Err(OrchestratorError::MissingAssetIndex {
+                id: input.plan.identity.assets_index.clone(),
+            });
+        }
+
+        let mut all_planned: Vec<PlannedFile> = Vec::new();
+        all_planned.push(input.plan.client.clone());
+        all_planned.extend(input.plan.libraries.iter().cloned());
+        all_planned.extend(
+            input
+                .plan
+                .natives
+                .iter()
+                .map(|native| native.archive.clone()),
+        );
+        if let Some(logging) = &input.plan.logging {
+            all_planned.push(logging.file.clone());
+        }
+        if let Some(index) = &input.plan.asset_index {
+            all_planned.push(index.file.clone());
+        }
+        all_planned.extend(
+            input
+                .plan
+                .assets
+                .objects
+                .iter()
+                .map(|object| object.file.clone()),
+        );
+
+        // Validate every target before any network traffic. A target outside the
+        // transaction root cannot be made crash-safe by this transaction.
+        for file in &all_planned {
+            let _ = resolve_relative(&root, &original_root, layout, file)?;
+        }
+
+        self.emit(
+            options,
+            InstallEvent::StateChanged(InstallState::ResolvingSidecars),
+        );
+        let mut sidecars: HashMap<String, Sha1Hex> = HashMap::new();
+        for file in &all_planned {
+            if let ChecksumRef::MavenSidecarSha1 { sidecar_url } = &file.checksum {
+                if !sidecars.contains_key(sidecar_url) {
+                    let sha = self.sidecars.resolve_sha1(sidecar_url).await?;
+                    self.emit(
+                        options,
+                        InstallEvent::SidecarResolved {
+                            url: sidecar_url.clone(),
+                            sha1: sha.clone(),
+                        },
+                    );
+                    sidecars.insert(sidecar_url.clone(), sha);
+                }
+            }
+        }
+
+        // Open the transaction before hydration: the asset index is a planned
+        // file too, and the final inventory must include everything this
+        // install is going to account for.
+        self.emit(
+            options,
+            InstallEvent::StateChanged(InstallState::TransactionOpen),
+        );
+        let transaction = ylmcl_storage::InstallTransaction::begin(&root).await?;
+        *transaction_slot = Some(transaction);
+
+        let cache = self
+            .config
+            .download_cache
+            .clone()
+            .unwrap_or_else(|| root.join(".ylmcl-download-cache"));
+        tokio::fs::create_dir_all(&cache)
+            .await
+            .map_err(|source| StorageError::Io {
+                op: "create_download_cache",
+                path: cache.clone(),
+                source,
+            })?;
+
+        self.emit(
+            options,
+            InstallEvent::StateChanged(InstallState::Downloading),
+        );
+
+        let mut bytes_downloaded = 0u64;
+        let mut plan = input.plan.clone();
+        let mut index_entry: Option<Entry> = None;
+        let mut hydrate_started: Option<Instant> = None;
+        if let Some(index) = plan.asset_index.clone() {
+            let entry = entry_for(
+                &root,
+                &original_root,
+                &plan.layout,
+                &index.file,
+                &sidecars,
+                0,
+            )?;
+            let (blob, _) = self
+                .ensure_blob(
+                    &cache,
+                    BlobRequest {
+                        sha: &entry.sha,
+                        size: entry.size,
+                        sources: &entry.sources,
+                        mirror_allowed: entry.mirror_allowed,
+                        target: &entry.target,
+                    },
+                    options,
+                    &mut bytes_downloaded,
+                )
+                .await?;
+            if timing.is_some() {
+                hydrate_started = Some(Instant::now());
+            }
+            let index_bytes = tokio::fs::read(&blob)
+                .await
+                .map_err(|source| StorageError::Io {
+                    op: "read_asset_index",
+                    path: blob.clone(),
+                    source,
+                })?;
+            let value: serde_json::Value =
+                serde_json::from_slice(&index_bytes).map_err(|source| {
+                    OrchestratorError::AssetIndex {
+                        url: entry.sources.first().cloned().unwrap_or_default(),
+                        reason: source.to_string(),
+                    }
+                })?;
+            self.emit(
+                options,
+                InstallEvent::StateChanged(InstallState::HydratingAssets),
+            );
+            apply_asset_index(&mut plan, &value)?;
+            if let Some(base) = &self.config.asset_base_url {
+                let base = base.trim_end_matches('/');
+                for object in &mut plan.assets.objects {
+                    if let ChecksumRef::Sha1 { hex } = &object.file.checksum {
+                        let hash = hex.to_ascii_lowercase();
+                        if hash.len() >= 2 {
+                            let prefix = &hash[..2];
+                            object.file.sources = vec![DownloadSource {
+                                url: format!("{base}/{prefix}/{hash}"),
+                            }];
+                        }
+                    }
+                }
+            }
+            if let AssetLayout::Objects = plan.assets.layout {
+            } else {
+                for object in &plan.assets.objects {
+                    validate_virtual_path(&object.virtual_path)?;
+                }
+            }
+            index_entry = Some(entry);
+        }
+        if let (Some(timing), Some(started)) = (&timing, hydrate_started) {
+            InstallTiming::add(&timing.hydrate_nanos, started);
+        }
+
+        check_cancelled(options)?;
+        let inventory_started = timing.as_ref().map(|_| Instant::now());
+        let inventory = self
+            .build_inventory(
+                &root,
+                &original_root,
+                &plan,
+                &all_planned,
+                index_entry,
+                &sidecars,
+            )
+            .await?;
+        if let (Some(timing), Some(started)) = (&timing, inventory_started) {
+            InstallTiming::add(&timing.inventory_nanos, started);
+        }
+        let planned_files = inventory.len();
+        let planned_bytes: u64 = inventory
+            .iter()
+            .filter(|item| item.disposition == Disposition::Stage && !item.virtual_copy)
+            .filter_map(|item| item.entry.size)
+            .sum();
+        let asset_objects = plan.assets.objects.len();
+        self.emit(
+            options,
+            InstallEvent::Planned {
+                files: planned_files,
+                bytes: planned_bytes,
+                asset_objects,
+            },
+        );
+        self.emit(options, InstallEvent::StateChanged(InstallState::Staging));
+
+        let mut installed = 0usize;
+        let mut skipped = 0usize;
+        let mut skipped_by_reason = SkipCounts::default();
+        for item in &inventory {
+            if let Disposition::Skip(reason) = item.disposition {
+                skipped += 1;
+                skipped_by_reason.record(reason);
+                self.emit(
+                    options,
+                    InstallEvent::FileSkipped {
+                        id: item.entry.id,
+                        target: item.entry.target.clone(),
+                        reason,
+                    },
+                );
+            }
+        }
+
+        let flights = Arc::new(FlightTracker::new());
+        let physical_entries: Vec<Entry> = inventory
+            .iter()
+            .filter(|item| item.disposition == Disposition::Stage && !item.virtual_copy)
+            .map(|item| item.entry.clone())
+            .collect();
+        let mut circuit = FailureCircuit::with_abort(self.download.abort_handle());
+        let (physical_installed, physical_bytes, concurrency, physical_failures) = self
+            .stage_entries_concurrently(
+                &physical_entries,
+                transaction_slot,
+                &cache,
+                options,
+                &flights,
+                StageContext {
+                    timing,
+                    circuit: &mut circuit,
+                },
+            )
+            .await?;
+        installed += physical_installed;
+        bytes_downloaded += physical_bytes;
+        let mut failures = physical_failures;
+
+        // Virtual copies live under assets/virtual or resources. They reuse
+        // bytes that the object staging already fetched, but each copy is a
+        // file of its own: it gets an id, a FileStarted event and a count.
+        for item in &inventory {
+            if item.disposition != Disposition::Stage || !item.virtual_copy {
+                continue;
+            }
+            if circuit.reason().is_some() {
+                break;
+            }
+            check_cancelled(options)?;
+            self.emit(
+                options,
+                InstallEvent::FileStarted {
+                    id: item.entry.id,
+                    role: item.entry.role,
+                    target: item.entry.target.clone(),
+                    total: item.entry.size,
+                },
+            );
+            let blob = cache.join(format!("{}.blob", item.entry.sha));
+            if !blob.is_file() {
+                if let Err(error) = self
+                    .ensure_blob(
+                        &cache,
+                        BlobRequest {
+                            sha: &item.entry.sha,
+                            size: item.entry.size,
+                            sources: &item.entry.sources,
+                            mirror_allowed: item.entry.mirror_allowed,
+                            target: &item.entry.target,
+                        },
+                        options,
+                        &mut bytes_downloaded,
+                    )
+                    .await
+                {
+                    if matches!(error, OrchestratorError::Cancelled) {
+                        return Err(error);
+                    }
+                    circuit.record_failure();
+                    let failure = FailedFile {
+                        target: item.entry.target.clone(),
+                        message: error.to_string(),
+                    };
+                    self.emit_file_failed(options, &failure);
+                    failures.push(failure);
+                    continue;
+                }
+            }
+            let transaction = transaction_slot.as_mut().expect("transaction open");
+            let stage_started = timing.as_ref().map(|_| Instant::now());
+            if let Err(error) = self
+                .stage_blob(
+                    transaction,
+                    &cache,
+                    &item.entry.sha,
+                    item.entry.size,
+                    &item.entry.relative,
+                    item.entry.id,
+                    &item.entry.target,
+                    options,
+                )
+                .await
+            {
+                if matches!(error, OrchestratorError::Cancelled) {
+                    return Err(error);
+                }
+                circuit.record_failure();
+                failures.push(FailedFile {
+                    target: item.entry.target.clone(),
+                    message: error.to_string(),
+                });
+                continue;
+            }
+            if let (Some(timing), Some(started)) = (&timing, stage_started) {
+                InstallTiming::add(&timing.stage_nanos, started);
+            }
+            circuit.record_success();
+            installed += 1;
+        }
+
+        if circuit.reason().is_some() {
+            return Err(OrchestratorError::FilesFailed {
+                failures,
+                circuit_breaker: circuit.reason().map(str::to_string),
+            });
+        }
+        if !failures.is_empty() {
+            return Err(OrchestratorError::FilesFailed {
+                failures,
+                circuit_breaker: None,
+            });
+        }
+
+        if installed + skipped != planned_files {
+            return Err(OrchestratorError::TaskPanicked(format!(
+                "install accounting mismatch: planned {planned_files}, installed {installed}, skipped {skipped}"
+            )));
+        }
+
+        self.emit(
+            options,
+            InstallEvent::StateChanged(InstallState::ExtractingNatives),
+        );
+        for native in &plan.natives {
+            check_cancelled(options)?;
+            let sha = resolve_checksum(&native.archive.checksum, &sidecars)?;
+            let native_target = native.archive.path(&plan.layout);
+            let native_sources = native
+                .archive
+                .sources
+                .iter()
+                .map(|source| source.url.clone())
+                .collect::<Vec<_>>();
+            let (blob, _) = self
+                .ensure_blob(
+                    &cache,
+                    BlobRequest {
+                        sha: &sha,
+                        size: native.archive.size,
+                        sources: &native_sources,
+                        mirror_allowed: matches!(
+                            &native.archive.checksum,
+                            ChecksumRef::Sha1 { .. }
+                        ),
+                        target: &native_target,
+                    },
+                    options,
+                    &mut bytes_downloaded,
+                )
+                .await?;
+            let bytes = std::fs::read(&blob).map_err(|source| OrchestratorError::Natives {
+                archive: blob.clone(),
+                reason: source.to_string(),
+            })?;
+            let files = zip::extract_zip(&bytes, &native.extract_to, &native.excludes).map_err(
+                |reason| OrchestratorError::Natives {
+                    archive: blob.clone(),
+                    reason,
+                },
+            )?;
+            self.emit(
+                options,
+                InstallEvent::NativesExtracted {
+                    archive: sha,
+                    files,
+                },
+            );
+        }
+
+        check_cancelled(options)?;
+        self.emit(
+            options,
+            InstallEvent::StateChanged(InstallState::StagingMarker),
+        );
+        let transaction = transaction_slot.as_mut().expect("transaction open");
+        transaction
+            .stage_json(input.instance.relative.as_str(), &input.instance.json)
+            .await?;
+        let marker = root.join(input.instance.relative.as_str());
+        let transaction_id = transaction.id().to_string();
+        let mut keep_sha1: Vec<String> = inventory
+            .iter()
+            .map(|item| item.entry.sha.to_string())
+            .collect();
+        keep_sha1.sort();
+        keep_sha1.dedup();
+        Ok((
+            InstallOutcome {
+                transaction_id,
+                marker,
+                recovery,
+                files_installed: installed,
+                files_skipped: skipped,
+                skipped_by_reason,
+                bytes_downloaded,
+                asset_objects,
+                concurrency,
+                gc: None,
+                quarantined: quarantine.moved,
+                quarantine_left_behind: quarantine.left_behind,
+            },
+            keep_sha1,
+            cache,
+        ))
+    }
+
+    async fn existing_target_is_valid(&self, entry: &Entry) -> bool {
+        if !entry.target.is_file() {
+            return false;
+        }
+        matches!(
+            sha1_file(&entry.target).await,
+            Ok(actual) if actual == entry.sha.as_str()
+        )
+    }
+
+    /// Build the final list of files this install will account for.
+    ///
+    /// The list is taken after asset hydration so the planned denominator is a
+    /// terminal value. Every candidate gets an id, including duplicates: a
+    /// target that appears twice is a skipped file, not a silently dropped one.
+    async fn build_inventory(
+        &self,
+        root: &Path,
+        original_root: &Path,
+        plan: &InstallPlan,
+        all_planned: &[PlannedFile],
+        index_entry: Option<Entry>,
+        sidecars: &HashMap<String, Sha1Hex>,
+    ) -> Result<Vec<InventoryItem>, OrchestratorError> {
+        let mut candidates: Vec<(Entry, bool)> = Vec::new();
+        for file in all_planned {
+            if file.role == FileRole::AssetIndex || file.role == FileRole::AssetObject {
+                continue;
+            }
+            let entry = entry_for(root, original_root, &plan.layout, file, sidecars, 0)?;
+            candidates.push((entry, false));
+        }
+        if let Some(entry) = index_entry {
+            candidates.push((entry, false));
+        }
+        for object in &plan.assets.objects {
+            let entry = entry_for(root, original_root, &plan.layout, &object.file, sidecars, 0)?;
+            candidates.push((entry, false));
+        }
+        for object in &plan.assets.objects {
+            if let Some(entry) = virtual_entry(root, original_root, plan, object, sidecars)? {
+                candidates.push((entry, true));
+            }
+        }
+
+        let mut seen: HashMap<String, Sha1Hex> = HashMap::new();
+        let mut items = Vec::with_capacity(candidates.len());
+        for (mut entry, virtual_copy) in candidates {
+            let key = entry.key();
+            let disposition = match seen.get(&key) {
+                Some(known) if known != &entry.sha => {
+                    return Err(OrchestratorError::TargetConflict {
+                        target: entry.target.clone(),
+                        first: known.clone(),
+                        second: entry.sha.clone(),
+                    });
+                }
+                Some(_) => Disposition::Skip(SkipReason::DuplicateTarget),
+                None => {
+                    seen.insert(key, entry.sha.clone());
+                    if self.config.verify_existing && self.existing_target_is_valid(&entry).await {
+                        Disposition::Skip(SkipReason::AlreadyValid)
+                    } else {
+                        Disposition::Stage
+                    }
+                }
+            };
+            entry.id = items.len() + 1;
+            items.push(InventoryItem {
+                entry,
+                disposition,
+                virtual_copy,
+            });
+        }
+        Ok(items)
+    }
+
+    /// Fetch one entry into the content-addressed cache. This half never
+    /// touches the transaction, so several entries can run it at once.
+    async fn fetch_into_cache(
+        &self,
+        cache: &Path,
+        entry: &Entry,
+        options: &InstallOptions,
+        flights: &FlightTracker,
+        timing: &Option<Arc<InstallTiming>>,
+    ) -> Result<Fetched, OrchestratorError> {
+        // Announce every logical file, not every sha1. Duplicate content still
+        // downloads once, but each target must have its own start record. The
+        // announcement comes before the flight lock so a deduplicated file is
+        // visible in progress from the moment it is scheduled.
+        self.emit(
+            options,
+            InstallEvent::FileStarted {
+                id: entry.id,
+                role: entry.role,
+                target: entry.target.clone(),
+                total: entry.size,
+            },
+        );
+        // Coalesce duplicate content: the second caller waits for the first to
+        // finish, then observes the completed blob in the cache.
+        let flight = flights.flight(&entry.sha);
+        let _guard = flight.lock().await;
+        let mut downloaded = 0u64;
+        let fetch_started = timing.as_ref().map(|_| Instant::now());
+        let (blob, report) = self
+            .ensure_blob(
+                cache,
+                BlobRequest {
+                    sha: &entry.sha,
+                    size: entry.size,
+                    sources: &entry.sources,
+                    mirror_allowed: entry.mirror_allowed,
+                    target: &entry.target,
+                },
+                options,
+                &mut downloaded,
+            )
+            .await?;
+        if let (Some(timing), Some(started)) = (timing, fetch_started) {
+            InstallTiming::add(&timing.fetch_nanos, started);
+        }
+        Ok(Fetched {
+            blob,
+            downloaded_bytes: downloaded,
+            elapsed_nanos: report
+                .as_ref()
+                .map(|report| report.elapsed.as_nanos().min(u64::MAX as u128) as u64)
+                .unwrap_or(0),
+            attempts: report.as_ref().map(|report| report.attempts).unwrap_or(0),
+        })
+    }
+
+    /// Publish an already fetched blob. This half needs the single mutable
+    /// transaction, so it always runs on the caller's serial staging point.
+    async fn stage_from_cache(
+        &self,
+        transaction: &mut ylmcl_storage::InstallTransaction,
+        cache: &Path,
+        fetched: &Fetched,
+        entry: &Entry,
+        options: &InstallOptions,
+    ) -> Result<(), OrchestratorError> {
+        self.stage_cached_blob(
+            transaction,
+            cache,
+            &fetched.blob,
+            &entry.sha,
+            entry.size,
+            &entry.relative,
+            entry.id,
+            &entry.target,
+            options,
+        )
+        .await
+    }
+
+    async fn stage_entries_concurrently(
+        &self,
+        entries: &[Entry],
+        transaction_slot: &mut Option<ylmcl_storage::InstallTransaction>,
+        cache: &Path,
+        options: &InstallOptions,
+        flights: &Arc<FlightTracker>,
+        control: StageContext<'_>,
+    ) -> Result<(usize, u64, ConcurrencyReport, Vec<FailedFile>), OrchestratorError> {
+        // The cancellation test relies on observing exactly one file per
+        // delay, so the ordered test hook explicitly disables adaptation.
+        let serial_hook = self.config.between_files_delay.is_some();
+        let mut controller = if serial_hook {
+            None
+        } else {
+            self.config.adaptive.clone().map(AdaptiveController::new)
+        };
+        let fixed_level = self.config.max_concurrency.max(1);
+        let mut level = match (&controller, serial_hook) {
+            (Some(controller), _) => controller.level(),
+            (None, true) => 1,
+            (None, false) => fixed_level,
+        };
+        let window_length = controller
+            .as_ref()
+            .map(AdaptiveController::window)
+            .unwrap_or(Duration::from_secs(4));
+        let mut metrics = WindowMetrics::default();
+        let mut window_started = Instant::now();
+        let mut decisions: Vec<ConcurrencyDecision> = Vec::new();
+
+        let mut set: JoinSet<(Entry, Result<Fetched, OrchestratorError>)> = JoinSet::new();
+        let mut iter = entries.iter();
+        let mut in_flight = 0usize;
+        let mut installed = 0usize;
+        let mut bytes_downloaded = 0u64;
+        let mut failures: Vec<FailedFile> = Vec::new();
+        loop {
+            while in_flight < level {
+                if control.circuit.reason().is_some() {
+                    break;
+                }
+                let Some(entry) = iter.next() else {
+                    break;
+                };
+                if options.cancel.is_cancelled() {
+                    set.abort_all();
+                    while set.join_next().await.is_some() {}
+                    return Err(OrchestratorError::Cancelled);
+                }
+                let this = self.clone();
+                let entry = entry.clone();
+                let cache = cache.to_path_buf();
+                let options = options.clone();
+                let flights = Arc::clone(flights);
+                let timing = control.timing.clone();
+                set.spawn(async move {
+                    let fetched = this
+                        .fetch_into_cache(&cache, &entry, &options, &flights, &timing)
+                        .await;
+                    (entry, fetched)
+                });
+                in_flight += 1;
+            }
+            if in_flight == 0 {
+                break;
+            }
+            match set.join_next().await {
+                Some(Ok((entry, Ok(fetched)))) => {
+                    in_flight -= 1;
+                    if controller.is_some() && fetched.elapsed_nanos > 0 {
+                        metrics.downloads += 1;
+                        metrics.bytes += fetched.downloaded_bytes;
+                        metrics.attempts += fetched.attempts as u64;
+                        metrics.retries += fetched.attempts.saturating_sub(1) as u64;
+                        metrics.download_nanos += fetched.elapsed_nanos;
+                    }
+                    let transaction = transaction_slot.as_mut().expect("transaction open");
+                    let stage_started = if control.timing.is_some() || controller.is_some() {
+                        Some(Instant::now())
+                    } else {
+                        None
+                    };
+                    if let Err(error) = self
+                        .stage_from_cache(transaction, cache, &fetched, &entry, options)
+                        .await
+                    {
+                        set.abort_all();
+                        while set.join_next().await.is_some() {}
+                        return Err(error);
+                    }
+                    if let Some(started) = stage_started {
+                        let nanos = started.elapsed().as_nanos() as u64;
+                        if let Some(timing) = control.timing {
+                            InstallTiming::add_nanos(&timing.stage_nanos, nanos);
+                        }
+                        if controller.is_some() {
+                            metrics.local_nanos += nanos;
+                        }
+                    }
+                    control.circuit.record_success();
+                    installed += 1;
+                    bytes_downloaded += fetched.downloaded_bytes;
+                    if let Some(controller) = controller.as_mut() {
+                        let elapsed = window_started.elapsed();
+                        if elapsed >= window_length {
+                            metrics.elapsed_nanos = elapsed.as_nanos() as u64;
+                            if let Some(decision) = controller.observe(&metrics) {
+                                level = decision.to;
+                                self.emit(options, InstallEvent::Concurrency(decision.clone()));
+                                decisions.push(decision);
+                            }
+                            metrics = WindowMetrics::default();
+                            window_started = Instant::now();
+                        }
+                    }
+                    if let Some(delay) = self.config.between_files_delay {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+                Some(Ok((entry, Err(error)))) => {
+                    in_flight -= 1;
+                    if matches!(error, OrchestratorError::Cancelled) {
+                        set.abort_all();
+                        while set.join_next().await.is_some() {}
+                        return Err(error);
+                    }
+                    if control.circuit.reason().is_some()
+                        && matches!(
+                            &error,
+                            OrchestratorError::Download(DownloadError::CircuitOpen { .. })
+                        )
+                    {
+                        // The circuit already stopped these requests; they are
+                        // not additional failed files.
+                        continue;
+                    }
+                    if controller.is_some() {
+                        metrics.failures += 1;
+                    }
+                    control.circuit.record_failure();
+                    let failure = FailedFile {
+                        target: entry.target,
+                        message: error.to_string(),
+                    };
+                    self.emit_file_failed(options, &failure);
+                    failures.push(failure);
+                    if let Some(delay) = self.config.between_files_delay {
+                        tokio::time::sleep(delay).await;
+                    }
+                }
+                Some(Err(error)) => {
+                    set.abort_all();
+                    while set.join_next().await.is_some() {}
+                    return Err(OrchestratorError::TaskPanicked(error.to_string()));
+                }
+                None => break,
+            }
+        }
+        let report = match (controller, serial_hook) {
+            (Some(controller), _) => {
+                let mut report = controller.finalize();
+                report.windows = decisions;
+                report
+            }
+            (None, true) => ConcurrencyReport::fixed(
+                1,
+                "between_files_delay keeps the ordered test hook serial",
+            ),
+            (None, false) => ConcurrencyReport::fixed(
+                level,
+                "adaptive concurrency is disabled; the level is fixed by configuration",
+            ),
+        };
+        Ok((installed, bytes_downloaded, report, failures))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn stage_cached_blob(
+        &self,
+        transaction: &mut ylmcl_storage::InstallTransaction,
+        cache: &Path,
+        blob: &Path,
+        sha: &Sha1Hex,
+        size: Option<u64>,
+        relative: &Path,
+        id: usize,
+        target: &Path,
+        options: &InstallOptions,
+    ) -> Result<(), OrchestratorError> {
+        let fanout_dir = cache.join("fanout");
+        tokio::fs::create_dir_all(&fanout_dir)
+            .await
+            .map_err(|source| StorageError::Io {
+                op: "create_fanout",
+                path: fanout_dir.clone(),
+                source,
+            })?;
+        let fanout = fanout_dir.join(format!("{sha}-{id}.part"));
+        let _ = std::fs::remove_file(&fanout);
+        if std::fs::hard_link(blob, &fanout).is_err() {
+            std::fs::copy(blob, &fanout).map_err(|source| StorageError::Io {
+                op: "copy_fanout",
+                path: fanout.clone(),
+                source,
+            })?;
+        }
+        // The download layer hashed these bytes when it published the blob, and
+        // the cache path verified them again on a cache hit. Re-reading every
+        // byte here would hash the same 146 MiB a third time.
+        transaction
+            .stage_part_verified(relative, &fanout, Integrity::sha1(sha.as_str(), size)?)
+            .await?;
+        self.emit(
+            options,
+            InstallEvent::FileStaged {
+                id,
+                target: target.to_path_buf(),
+            },
+        );
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn stage_blob(
+        &self,
+        transaction: &mut ylmcl_storage::InstallTransaction,
+        cache: &Path,
+        sha: &Sha1Hex,
+        size: Option<u64>,
+        relative: &Path,
+        id: usize,
+        target: &Path,
+        options: &InstallOptions,
+    ) -> Result<(), OrchestratorError> {
+        let blob = cache.join(format!("{sha}.blob"));
+        if !blob.exists() {
+            return Err(OrchestratorError::Storage(StorageError::InvalidPath {
+                path: blob,
+                reason: "asset blob missing before materialization",
+            }));
+        }
+        self.stage_cached_blob(
+            transaction,
+            cache,
+            &blob,
+            sha,
+            size,
+            relative,
+            id,
+            target,
+            options,
+        )
+        .await
+    }
+
+    async fn ensure_blob(
+        &self,
+        cache: &Path,
+        request: BlobRequest<'_>,
+        options: &InstallOptions,
+        downloaded: &mut u64,
+    ) -> Result<(PathBuf, Option<ylmcl_download::DownloadReport>), OrchestratorError> {
+        let BlobRequest {
+            sha,
+            size,
+            sources,
+            mirror_allowed,
+            target,
+        } = request;
+        let blob = cache.join(format!("{sha}.blob"));
+        if blob.is_file() {
+            if matches!(sha1_file(&blob).await, Ok(actual) if actual == sha.as_str()) {
+                return Ok((blob, None));
+            }
+            // The cached blob is corrupt. Drop it and its resumable sidecars so
+            // the downloader cannot resume from bytes that are known bad.
+            let _ = std::fs::remove_file(&blob);
+            let _ = std::fs::remove_file(part_path(&blob));
+            let _ = std::fs::remove_file(part_meta_path(&blob));
+        }
+        let spec = DownloadSpec {
+            sources: sources.to_vec(),
+            sha1: sha.to_string(),
+            size,
+            mirror_allowed,
+        };
+        let report = self
+            .download
+            .download(
+                &spec,
+                &blob,
+                ylmcl_download::DownloadOptions {
+                    cancel: Some(options.cancel.clone()),
+                    progress: None,
+                },
+            )
+            .await;
+        match report {
+            Ok(report) => {
+                *downloaded += report.bytes;
+                if report.source_index > 0 {
+                    self.emit(
+                        options,
+                        InstallEvent::FileSource {
+                            target: target.to_path_buf(),
+                            source_index: report.source_index,
+                            url: report.source_url.clone(),
+                            attempts: report.attempts,
+                        },
+                    );
+                }
+                Ok((blob, Some(report)))
+            }
+            Err(error) => {
+                if !self.config.keep_resumable_parts {
+                    let _ = std::fs::remove_file(part_path(&blob));
+                    let _ = std::fs::remove_file(part_meta_path(&blob));
+                }
+                Err(error.into())
+            }
+        }
+    }
+
+    fn emit(&self, options: &InstallOptions, event: InstallEvent) {
+        if let Some(sender) = &options.progress {
+            let _ = sender.send(event);
+        }
+    }
+
+    fn emit_failed(&self, options: &InstallOptions, error: &OrchestratorError) {
+        self.emit(options, InstallEvent::StateChanged(InstallState::Failed));
+        let (failures, circuit_breaker) = match error {
+            OrchestratorError::FilesFailed {
+                failures,
+                circuit_breaker,
+            }
+            | OrchestratorError::RetryFailed {
+                failures,
+                circuit_breaker,
+            } => (failures.len(), circuit_breaker.clone()),
+            _ => (0, None),
+        };
+        self.emit(
+            options,
+            InstallEvent::Failed {
+                message: error.to_string(),
+                failures,
+                circuit_breaker,
+            },
+        );
+    }
+
+    fn emit_file_failed(&self, options: &InstallOptions, failure: &FailedFile) {
+        self.emit(
+            options,
+            InstallEvent::FileFailed {
+                target: failure.target.clone(),
+                message: failure.message.clone(),
+            },
+        );
+    }
+}
+
+/// Content-addressed in-flight registry. A sha1 owns one async mutex, so two
+/// entries with the same bytes never download that blob twice concurrently.
+struct FlightTracker {
+    flights: std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+}
+
+impl FlightTracker {
+    fn new() -> Self {
+        Self {
+            flights: std::sync::Mutex::new(HashMap::new()),
+        }
+    }
+
+    fn flight(&self, sha: &Sha1Hex) -> Arc<tokio::sync::Mutex<()>> {
+        let mut flights = self.flights.lock().expect("flight map poisoned");
+        Arc::clone(
+            flights
+                .entry(sha.to_string())
+                .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(()))),
+        )
+    }
+}
+
+struct Fetched {
+    blob: PathBuf,
+    downloaded_bytes: u64,
+    /// The downloader's own transfer time; zero for a cache hit.
+    elapsed_nanos: u64,
+    /// Zero means the blob was already cached; positive counts every attempt
+    /// the downloader made for this blob.
+    attempts: u32,
+}
+
+fn check_cancelled(options: &InstallOptions) -> Result<(), OrchestratorError> {
+    if options.cancel.is_cancelled() {
+        Err(OrchestratorError::Cancelled)
+    } else {
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Disposition {
+    Stage,
+    Skip(SkipReason),
+}
+
+struct InventoryItem {
+    entry: Entry,
+    disposition: Disposition,
+    virtual_copy: bool,
+}
+
+struct BlobRequest<'a> {
+    sha: &'a Sha1Hex,
+    size: Option<u64>,
+    sources: &'a [String],
+    mirror_allowed: bool,
+    target: &'a Path,
+}
+
+#[derive(Debug, Clone)]
+struct Entry {
+    id: usize,
+    role: FileRole,
+    relative: PathBuf,
+    target: PathBuf,
+    sha: Sha1Hex,
+    size: Option<u64>,
+    sources: Vec<String>,
+    /// A mirror may only serve artifacts whose plan carries a SHA-1.
+    mirror_allowed: bool,
+}
+
+impl Entry {
+    fn key(&self) -> String {
+        self.relative
+            .to_string_lossy()
+            .replace('\\', "/")
+            .to_lowercase()
+    }
+}
+
+fn virtual_entry(
+    root: &Path,
+    _original_root: &Path,
+    plan: &InstallPlan,
+    object: &ylmcl_core::AssetObject,
+    sidecars: &HashMap<String, Sha1Hex>,
+) -> Result<Option<Entry>, OrchestratorError> {
+    let relative = match &plan.assets.layout {
+        AssetLayout::Objects => return Ok(None),
+        AssetLayout::Virtual { assets_id } => {
+            let virtual_path = SafeRelativePath::parse(&object.virtual_path).map_err(|error| {
+                OrchestratorError::UnsafeVirtualPath {
+                    value: object.virtual_path.clone(),
+                    reason: error.to_string(),
+                }
+            })?;
+            assets_relative(root, &plan.layout)?
+                .join("virtual")
+                .join(assets_id)
+                .join(virtual_path.as_str())
+        }
+        AssetLayout::MapToResources => {
+            let virtual_path = SafeRelativePath::parse(&object.virtual_path).map_err(|error| {
+                OrchestratorError::UnsafeVirtualPath {
+                    value: object.virtual_path.clone(),
+                    reason: error.to_string(),
+                }
+            })?;
+            PathBuf::from("resources").join(virtual_path.as_str())
+        }
+    };
+    ensure_relative_safe(&relative)?;
+    let target = root.join(&relative);
+    let sha = resolve_checksum(&object.file.checksum, sidecars)?;
+    Ok(Some(Entry {
+        id: 0,
+        role: FileRole::AssetObject,
+        relative,
+        target,
+        sha,
+        size: object.file.size,
+        sources: object
+            .file
+            .sources
+            .iter()
+            .map(|source| source.url.clone())
+            .collect(),
+        mirror_allowed: matches!(&object.file.checksum, ChecksumRef::Sha1 { .. }),
+    }))
+}
+
+fn entry_for(
+    root: &Path,
+    original_root: &Path,
+    layout: &ylmcl_core::PlanLayout,
+    file: &PlannedFile,
+    sidecars: &HashMap<String, Sha1Hex>,
+    id: usize,
+) -> Result<Entry, OrchestratorError> {
+    let (relative, target) = resolve_relative(root, original_root, layout, file)?;
+    let sha = resolve_checksum(&file.checksum, sidecars)?;
+    Ok(Entry {
+        id,
+        role: file.role,
+        relative,
+        target,
+        sha,
+        size: file.size,
+        sources: file
+            .sources
+            .iter()
+            .map(|source| source.url.clone())
+            .collect(),
+        mirror_allowed: matches!(&file.checksum, ChecksumRef::Sha1 { .. }),
+    })
+}
+
+fn resolve_relative(
+    root: &Path,
+    original_root: &Path,
+    layout: &ylmcl_core::PlanLayout,
+    file: &PlannedFile,
+) -> Result<(PathBuf, PathBuf), OrchestratorError> {
+    let path = file.path(layout);
+    let absolute = normalize_path(&path).map_err(|source| StorageError::Io {
+        op: "normalize_target",
+        path: path.clone(),
+        source,
+    })?;
+    let relative = absolute
+        .strip_prefix(root)
+        .map_err(|_| OrchestratorError::LayoutNotTransactable {
+            path: absolute.clone(),
+            reason: format!("target is outside {}", original_root.display()),
+        })?
+        .to_path_buf();
+    ensure_relative_safe(&relative)?;
+    let target = root.join(&relative);
+    ensure_within(root, &target)?;
+    Ok((relative, target))
+}
+
+fn normalize_path(path: &Path) -> std::io::Result<PathBuf> {
+    let mut missing: Vec<std::ffi::OsString> = Vec::new();
+    let mut existing = path;
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            break;
+        };
+        missing.push(name.to_os_string());
+        existing = existing.parent().ok_or_else(|| {
+            std::io::Error::new(
+                std::io::ErrorKind::NotFound,
+                "path has no existing ancestor",
+            )
+        })?;
+    }
+    let mut normalized = std::fs::canonicalize(existing)?;
+    for part in missing.iter().rev() {
+        normalized.push(part);
+    }
+    Ok(normalized)
+}
+
+fn assets_relative(
+    root: &Path,
+    layout: &ylmcl_core::PlanLayout,
+) -> Result<PathBuf, OrchestratorError> {
+    let absolute = normalize_path(&layout.assets_dir).map_err(|source| StorageError::Io {
+        op: "absolute_assets",
+        path: layout.assets_dir.clone(),
+        source,
+    })?;
+    let relative = absolute
+        .strip_prefix(root)
+        .map_err(|_| OrchestratorError::LayoutNotTransactable {
+            path: absolute.clone(),
+            reason: "assets directory is outside the transaction root".to_string(),
+        })?
+        .to_path_buf();
+    ensure_relative_safe(&relative)?;
+    Ok(relative)
+}
+
+fn ensure_relative_safe(relative: &Path) -> Result<(), OrchestratorError> {
+    if relative.as_os_str().is_empty() {
+        return Err(OrchestratorError::PathEscape {
+            path: relative.to_path_buf(),
+            root: PathBuf::new(),
+        });
+    }
+    for component in relative.components() {
+        if !matches!(component, std::path::Component::Normal(_)) {
+            return Err(OrchestratorError::PathEscape {
+                path: relative.to_path_buf(),
+                root: PathBuf::new(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn ensure_within(root: &Path, target: &Path) -> Result<(), OrchestratorError> {
+    let mut ancestor = target;
+    while !ancestor.exists() {
+        ancestor = ancestor
+            .parent()
+            .ok_or_else(|| OrchestratorError::PathEscape {
+                path: target.to_path_buf(),
+                root: root.to_path_buf(),
+            })?;
+    }
+    let canonical = std::fs::canonicalize(ancestor).map_err(|source| StorageError::Io {
+        op: "canonicalize_target",
+        path: ancestor.to_path_buf(),
+        source,
+    })?;
+    if !canonical.starts_with(root) {
+        return Err(OrchestratorError::PathEscape {
+            path: canonical,
+            root: root.to_path_buf(),
+        });
+    }
+    if target.exists() {
+        let canonical_target =
+            std::fs::canonicalize(target).map_err(|source| StorageError::Io {
+                op: "canonicalize_target",
+                path: target.to_path_buf(),
+                source,
+            })?;
+        if !canonical_target.starts_with(root) {
+            return Err(OrchestratorError::PathEscape {
+                path: canonical_target,
+                root: root.to_path_buf(),
+            });
+        }
+    }
+    Ok(())
+}
+
+fn validate_virtual_path(value: &str) -> Result<(), OrchestratorError> {
+    if value.is_empty() || value.contains('\\') {
+        return Err(OrchestratorError::UnsafeVirtualPath {
+            value: value.to_string(),
+            reason: "empty path or backslash separator".to_string(),
+        });
+    }
+    SafeRelativePath::parse(value).map(|_| ()).map_err(|error| {
+        OrchestratorError::UnsafeVirtualPath {
+            value: value.to_string(),
+            reason: error.to_string(),
+        }
+    })
+}
+
+fn resolve_checksum(
+    checksum: &ChecksumRef,
+    sidecars: &HashMap<String, Sha1Hex>,
+) -> Result<Sha1Hex, OrchestratorError> {
+    match checksum {
+        ChecksumRef::Sha1 { hex } => {
+            Sha1Hex::parse(hex).map_err(|_| OrchestratorError::InvalidSidecar {
+                url: String::new(),
+                value: hex.clone(),
+            })
+        }
+        ChecksumRef::MavenSidecarSha1 { sidecar_url } => sidecars
+            .get(sidecar_url)
+            .cloned()
+            .ok_or_else(|| OrchestratorError::InvalidSidecar {
+                url: sidecar_url.clone(),
+                value: "not resolved".to_string(),
+            }),
+    }
+}
+
+struct QuarantineResult {
+    moved: Vec<PathBuf>,
+    left_behind: Vec<PathBuf>,
+}
+
+/// Move leftover transactions into `destination`.
+///
+/// A rename that fails (cross-volume, handle still open) leaves the source in
+/// place. Those paths go into `left_behind`, never into `moved`: a caller may
+/// delete what it finds in the quarantine directory, so the two outcomes must
+/// not share a list.
+fn quarantine_transactions(dirs: &[PathBuf], destination: &Path) -> QuarantineResult {
+    let mut result = QuarantineResult {
+        moved: Vec::new(),
+        left_behind: Vec::new(),
+    };
+    if dirs.is_empty() {
+        return result;
+    }
+    if let Err(error) = std::fs::create_dir_all(destination) {
+        eprintln!(
+            "warning: cannot create quarantine {}: {error}",
+            destination.display()
+        );
+        result.left_behind.extend(dirs.iter().cloned());
+        return result;
+    }
+    for source in dirs {
+        let Some(name) = source.file_name().map(|name| name.to_os_string()) else {
+            continue;
+        };
+        let mut target = destination.join(&name);
+        let mut suffix = 1;
+        while target.exists() {
+            target = destination.join(format!("{}-{suffix}", name.to_string_lossy()));
+            suffix += 1;
+        }
+        match ylmcl_storage::atomic::atomic_replace_blocking(source, &target) {
+            Ok(()) => {
+                eprintln!(
+                    "warning: quarantined unrecoverable transaction {} -> {}",
+                    source.display(),
+                    target.display()
+                );
+                result.moved.push(target);
+            }
+            Err(error) => {
+                eprintln!("warning: cannot quarantine {}: {error}", source.display());
+                result.left_behind.push(source.clone());
+            }
+        }
+    }
+    result
+}
+
+fn has_legacy_transactions(parent: &Path) -> bool {
+    legacy_lock_path(parent).is_file() || !transaction_dirs(parent).is_empty()
+}
+
+#[cfg(test)]
+mod quarantine_tests {
+    use super::*;
+
+    #[test]
+    fn an_unmovable_leftover_is_reported_separately() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.join(format!("quarantine-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let destination = dir.join("quarantine");
+        std::fs::write(&destination, b"not a directory").unwrap();
+        let leftovers = vec![dir.join(".ylmcl-txn-stuck")];
+
+        let result = quarantine_transactions(&leftovers, &destination);
+
+        assert!(result.moved.is_empty(), "nothing was actually moved");
+        assert_eq!(result.left_behind, leftovers);
+        drop(std::fs::remove_dir_all(&dir));
+    }
+}
+
+#[cfg(test)]
+mod circuit_tests {
+    use super::*;
+
+    #[test]
+    fn a_single_failure_does_not_open_the_circuit() {
+        let mut circuit = FailureCircuit::default();
+        circuit.record_failure();
+        assert!(circuit.reason().is_none());
+    }
+
+    #[test]
+    fn the_circuit_opens_on_consecutive_failures() {
+        let mut circuit = FailureCircuit::default();
+        for _ in 0..9 {
+            circuit.record_failure();
+        }
+        assert!(circuit.reason().is_none(), "nine is still below the limit");
+        circuit.record_failure();
+        assert_eq!(
+            circuit.reason(),
+            Some("10 consecutive files failed"),
+            "the tenth consecutive failure opens the circuit"
+        );
+    }
+
+    #[test]
+    fn the_circuit_also_opens_on_a_failure_rate() {
+        let mut circuit = FailureCircuit::default();
+        for _ in 0..6 {
+            circuit.record_success();
+        }
+        for _ in 0..4 {
+            circuit.record_failure();
+        }
+        assert!(
+            circuit
+                .reason()
+                .is_some_and(|reason| reason.contains("4 of 10")),
+            "four failures in ten files is over thirty percent: {:?}",
+            circuit.reason()
+        );
+    }
+}

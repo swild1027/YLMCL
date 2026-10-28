@@ -1,0 +1,15 @@
+[package]
+name = "ylmcl-cli"
+version = "0.1.0"
+edition = "2021"
+
+[dependencies]
+ylmcl-core = { path = "../ylmcl-core" }
+ylmcl-download = { path = "../ylmcl-download" }
+ylmcl-orchestrator = { path = "../ylmcl-orchestrator" }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "http2"] }
+serde_json = "1"
+tokio = { version = "1", features = ["rt-multi-thread", "macros"] }
+
+[dev-dependencies]
+ylmcl-storage = { path = "../ylmcl-storage" }

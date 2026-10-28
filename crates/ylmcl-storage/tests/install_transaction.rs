@@ -1,0 +1,431 @@
+use std::path::Path;
+
+use serde_json::json;
+use tempfile::{tempdir_in, TempDir};
+use tokio::fs;
+use ylmcl_storage::checksum::{sha1_hex, ExpectedSha1};
+use ylmcl_storage::error::StorageError;
+use ylmcl_storage::install::{
+    transaction_dirs, InstallTransaction, MANIFEST_FILE_NAME, STAGED_FILES_DIR_NAME,
+};
+use ylmcl_storage::Integrity;
+
+const PART_SUFFIX: &str = ".part";
+
+fn test_dir() -> TempDir {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
+    std::fs::create_dir_all(&base).unwrap();
+    tempdir_in(base).unwrap()
+}
+
+fn integrity(bytes: &[u8]) -> Integrity {
+    Integrity::Sha1(ExpectedSha1::new(sha1_hex(bytes), Some(bytes.len() as u64)).unwrap())
+}
+
+#[tokio::test]
+async fn commit_publishes_artifacts_and_the_json_marker() {
+    let dir = test_dir();
+    let versions = dir.path().join("versions");
+    let instance = versions.join("1.20.1");
+    let mut tx = InstallTransaction::begin(&instance).await.unwrap();
+
+    let mut client = &b"client-bytes"[..];
+    tx.stage_file("client.jar", &mut client, integrity(b"client-bytes"))
+        .await
+        .unwrap();
+    let mut library = &b"library-bytes"[..];
+    tx.stage_file(
+        "libraries/example/lib.jar",
+        &mut library,
+        integrity(b"library-bytes"),
+    )
+    .await
+    .unwrap();
+    tx.stage_json("1.20.1.json", &json!({"id": "1.20.1"}))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+
+    assert_eq!(
+        fs::read(instance.join("client.jar")).await.unwrap(),
+        b"client-bytes"
+    );
+    assert_eq!(
+        fs::read(instance.join("libraries/example/lib.jar"))
+            .await
+            .unwrap(),
+        b"library-bytes"
+    );
+    let marker: serde_json::Value =
+        serde_json::from_slice(&fs::read(instance.join("1.20.1.json")).await.unwrap()).unwrap();
+    assert_eq!(marker, json!({"id": "1.20.1"}));
+    assert!(transaction_dirs(&instance.join(".ylmcl")).is_empty());
+}
+
+#[tokio::test]
+async fn abort_leaves_no_files_and_removes_staging() {
+    let dir = test_dir();
+    let versions = dir.path().join("versions");
+    let instance = versions.join("1.20.1");
+    let mut tx = InstallTransaction::begin(&instance).await.unwrap();
+    let mut client = &b"client-bytes"[..];
+    tx.stage_file("client.jar", &mut client, integrity(b"client-bytes"))
+        .await
+        .unwrap();
+    tx.abort().await.unwrap();
+
+    assert!(!instance.join("client.jar").exists());
+    assert!(transaction_dirs(&instance.join(".ylmcl")).is_empty());
+}
+
+#[tokio::test]
+async fn stage_file_rejects_missing_sha1() {
+    let dir = test_dir();
+    let instance = dir.path().join("versions/1.20.1");
+    let mut tx = InstallTransaction::begin(&instance).await.unwrap();
+    let mut client = &b"client-bytes"[..];
+    let error = tx
+        .stage_file("client.jar", &mut client, Integrity::None)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, StorageError::MissingChecksum { .. }));
+}
+
+#[tokio::test]
+async fn stage_file_rejects_path_traversal() {
+    let dir = test_dir();
+    let instance = dir.path().join("versions/1.20.1");
+    let mut tx = InstallTransaction::begin(&instance).await.unwrap();
+    let mut client = &b"client-bytes"[..];
+    let error = tx
+        .stage_file("../escape.jar", &mut client, integrity(b"client-bytes"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, StorageError::InvalidPath { .. }));
+}
+
+#[tokio::test]
+async fn a_failed_commit_rolls_back_already_applied_files() {
+    let dir = test_dir();
+    let versions = dir.path().join("versions");
+    let instance = std::path::absolute(versions.join("1.20.1")).unwrap();
+    fs::create_dir_all(instance.join("libraries"))
+        .await
+        .unwrap();
+    fs::write(instance.join("libraries/a.jar"), b"old")
+        .await
+        .unwrap();
+    fs::create_dir_all(instance.join("libraries/b.jar"))
+        .await
+        .unwrap();
+
+    let mut tx = InstallTransaction::begin(&instance).await.unwrap();
+    let mut first = &b"new-a"[..];
+    tx.stage_file("libraries/a.jar", &mut first, integrity(b"new-a"))
+        .await
+        .unwrap();
+    let mut second = &b"new-b"[..];
+    tx.stage_file("libraries/b.jar", &mut second, integrity(b"new-b"))
+        .await
+        .unwrap();
+    tx.stage_json("1.20.1.json", &json!({"id": "1.20.1"}))
+        .await
+        .unwrap();
+
+    let error = tx.commit().await.unwrap_err();
+    assert!(matches!(
+        error,
+        StorageError::Io { .. } | StorageError::AtomicReplace { .. }
+    ));
+    assert_eq!(
+        fs::read(instance.join("libraries/a.jar")).await.unwrap(),
+        b"old"
+    );
+    assert!(!instance.join("1.20.1.json").exists());
+    assert!(transaction_dirs(&instance.join(".ylmcl")).is_empty());
+}
+
+#[tokio::test]
+async fn recover_removes_an_uncommitted_transaction() {
+    let dir = test_dir();
+    let versions = dir.path().join("versions");
+    let instance = versions.join("1.20.1");
+    let mut tx = InstallTransaction::begin(&instance).await.unwrap();
+    let mut client = &b"client-bytes"[..];
+    tx.stage_file("client.jar", &mut client, integrity(b"client-bytes"))
+        .await
+        .unwrap();
+    tx.stage_json("1.20.1.json", &json!({"id": "1.20.1"}))
+        .await
+        .unwrap();
+    drop(tx);
+
+    let state_dir = instance.join(".ylmcl");
+    let report = InstallTransaction::recover(&state_dir).await.unwrap();
+    assert_eq!(report.cleaned, 1);
+    assert!(transaction_dirs(&instance.join(".ylmcl")).is_empty());
+    assert!(!instance.join("client.jar").exists());
+    assert!(!instance.join("1.20.1.json").exists());
+}
+
+#[tokio::test]
+async fn marker_must_be_unique() {
+    let dir = test_dir();
+    let instance = dir.path().join("versions/1.20.1");
+    let mut tx = InstallTransaction::begin(&instance).await.unwrap();
+    tx.stage_json("one.json", &json!({"id": 1})).await.unwrap();
+    let error = tx
+        .stage_json("two.json", &json!({"id": 2}))
+        .await
+        .unwrap_err();
+    assert!(matches!(error, StorageError::TransactionState { .. }));
+}
+
+#[tokio::test]
+async fn recover_restores_a_hard_link_backup_after_a_crash_mid_apply() {
+    let dir = test_dir();
+    let versions = dir.path().join("versions");
+    let instance = std::path::absolute(versions.join("1.20.1")).unwrap();
+    fs::create_dir_all(instance.join("libraries"))
+        .await
+        .unwrap();
+    fs::write(instance.join("libraries/a.jar"), b"new-a")
+        .await
+        .unwrap();
+
+    let state_dir = instance.join(".ylmcl");
+    fs::create_dir_all(&state_dir).await.unwrap();
+    let staging = state_dir.join(".ylmcl-txn-crash");
+    fs::create_dir_all(staging.join("files/libraries"))
+        .await
+        .unwrap();
+    fs::create_dir_all(staging.join("backup/libraries"))
+        .await
+        .unwrap();
+    fs::create_dir_all(staging.join(".applied/libraries"))
+        .await
+        .unwrap();
+    fs::write(staging.join(".applied/libraries/a.jar"), sha1_hex(b"new-a"))
+        .await
+        .unwrap();
+    fs::write(staging.join("files/libraries/a.jar"), b"new-a")
+        .await
+        .unwrap();
+    fs::write(staging.join("backup/libraries/a.jar"), b"old")
+        .await
+        .unwrap();
+    let manifest = json!({
+        "version": 1,
+        "id": "crash",
+        "target_root": instance,
+        "marker": "1.20.1.json",
+        "entries": [
+            {"relative": "libraries/a.jar", "sha1": sha1_hex(b"new-a"), "size": 5, "is_marker": false},
+            {"relative": "1.20.1.json", "sha1": sha1_hex(b"{}"), "size": 2, "is_marker": true}
+        ],
+        "state": "Applying"
+    });
+    fs::write(
+        staging.join(MANIFEST_FILE_NAME),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let report = InstallTransaction::recover(&state_dir).await.unwrap();
+    assert_eq!(report.rolled_back, 1);
+    assert_eq!(report.cleaned, 1);
+    assert_eq!(
+        fs::read(instance.join("libraries/a.jar")).await.unwrap(),
+        b"old"
+    );
+    assert!(!instance.join("1.20.1.json").exists());
+    assert!(transaction_dirs(&instance.join(".ylmcl")).is_empty());
+}
+
+#[tokio::test]
+async fn recover_leaves_a_correct_target_that_was_never_applied() {
+    let dir = test_dir();
+    let versions = dir.path().join("versions");
+    let instance = std::path::absolute(versions.join("1.20.1")).unwrap();
+    fs::create_dir_all(&instance).await.unwrap();
+    fs::write(instance.join("client.jar"), b"already-correct")
+        .await
+        .unwrap();
+
+    let state_dir = instance.join(".ylmcl");
+    fs::create_dir_all(&state_dir).await.unwrap();
+    let staging = state_dir.join(".ylmcl-txn-never-applied");
+    fs::create_dir_all(staging.join(STAGED_FILES_DIR_NAME))
+        .await
+        .unwrap();
+    let manifest = json!({
+        "version": 1,
+        "id": "never-applied",
+        "target_root": instance,
+        "marker": null,
+        "entries": [
+            {"relative": "client.jar", "sha1": sha1_hex(b"already-correct"), "size": 15, "is_marker": false}
+        ],
+        "state": "Applying"
+    });
+    fs::write(
+        staging.join(MANIFEST_FILE_NAME),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let report = InstallTransaction::recover(&state_dir).await.unwrap();
+    assert_eq!(report.cleaned, 1);
+    assert_eq!(report.rolled_back, 0);
+    assert_eq!(
+        fs::read(instance.join("client.jar")).await.unwrap(),
+        b"already-correct"
+    );
+    assert!(transaction_dirs(&instance.join(".ylmcl")).is_empty());
+}
+
+#[tokio::test]
+async fn recover_rejects_manifest_path_traversal_without_touching_anything() {
+    let dir = test_dir();
+    let versions = dir.path().join("versions");
+    let instance = std::path::absolute(versions.join("1.20.1")).unwrap();
+    let state_dir = instance.join(".ylmcl");
+    fs::create_dir_all(&state_dir).await.unwrap();
+    let staging = state_dir.join(".ylmcl-txn-traversal");
+    fs::create_dir_all(&staging).await.unwrap();
+    let manifest = json!({
+        "version": 1,
+        "id": "traversal",
+        "target_root": instance,
+        "marker": null,
+        "entries": [
+            {"relative": "../../evil.txt", "sha1": sha1_hex(b"evil"), "size": 4, "is_marker": false}
+        ],
+        "state": "Applying"
+    });
+    fs::write(
+        staging.join(MANIFEST_FILE_NAME),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let error = InstallTransaction::recover(&state_dir).await.unwrap_err();
+    assert!(matches!(error, StorageError::InvalidPath { .. }));
+    assert!(!dir.path().join("evil.txt").exists());
+    assert!(!instance.join("evil.txt").exists());
+    assert!(staging.exists());
+}
+
+#[tokio::test]
+async fn recover_skips_a_manifest_whose_target_root_is_outside_the_parent() {
+    let dir = test_dir();
+    let versions = dir.path().join("versions");
+    let instance = std::path::absolute(versions.join("1.20.1")).unwrap();
+    let state_dir = instance.join(".ylmcl");
+    fs::create_dir_all(&state_dir).await.unwrap();
+    let staging = state_dir.join(".ylmcl-txn-escape");
+    fs::create_dir_all(&staging).await.unwrap();
+    let manifest = json!({
+        "version": 1,
+        "id": "escape",
+        "target_root": dir.path().join("elsewhere"),
+        "marker": null,
+        "entries": [],
+        "state": "Applying"
+    });
+    fs::write(
+        staging.join(MANIFEST_FILE_NAME),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .await
+    .unwrap();
+
+    let report = InstallTransaction::recover(&state_dir).await.unwrap();
+    assert_eq!(report.skipped, 1);
+    assert!(staging.exists());
+}
+
+#[tokio::test]
+async fn stage_part_renames_the_part_into_staging_and_commits() {
+    let dir = test_dir();
+    let versions = dir.path().join("versions");
+    let instance = versions.join("1.20.1");
+    let part = dir.path().join(format!("client.jar{PART_SUFFIX}"));
+    fs::write(&part, b"part-bytes").await.unwrap();
+
+    let mut tx = InstallTransaction::begin(&instance).await.unwrap();
+    tx.stage_part("client.jar", &part, integrity(b"part-bytes"))
+        .await
+        .unwrap();
+
+    assert!(!part.exists());
+    assert!(!instance.join("client.jar").exists());
+    tx.stage_json("1.20.1.json", &json!({"id": "1.20.1"}))
+        .await
+        .unwrap();
+    tx.commit().await.unwrap();
+    assert_eq!(
+        fs::read(instance.join("client.jar")).await.unwrap(),
+        b"part-bytes"
+    );
+    assert!(transaction_dirs(&instance.join(".ylmcl")).is_empty());
+}
+
+#[tokio::test]
+async fn stage_part_discards_a_part_with_a_bad_checksum() {
+    let dir = test_dir();
+    let instance = dir.path().join("versions/1.20.1");
+    let part = dir.path().join(format!("client.jar{PART_SUFFIX}"));
+    fs::write(&part, b"tampered").await.unwrap();
+
+    let mut tx = InstallTransaction::begin(&instance).await.unwrap();
+    let error = tx
+        .stage_part("client.jar", &part, integrity(b"expected"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, StorageError::ChecksumMismatch { .. }));
+    assert!(!part.exists());
+    assert!(!instance.join("client.jar").exists());
+}
+
+#[tokio::test]
+async fn stage_part_discards_a_part_with_a_bad_size() {
+    let dir = test_dir();
+    let instance = dir.path().join("versions/1.20.1");
+    let part = dir.path().join(format!("client.jar{PART_SUFFIX}"));
+    fs::write(&part, b"short").await.unwrap();
+
+    let mut tx = InstallTransaction::begin(&instance).await.unwrap();
+    let error = tx
+        .stage_part("client.jar", &part, integrity(b"longer"))
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, StorageError::SizeMismatch { .. }));
+    assert!(!part.exists());
+    assert!(!instance.join("client.jar").exists());
+}
+
+#[tokio::test]
+async fn stage_part_requires_a_checksum_and_keeps_the_part_for_a_retry() {
+    let dir = test_dir();
+    let instance = dir.path().join("versions/1.20.1");
+    let part = dir.path().join(format!("client.jar{PART_SUFFIX}"));
+    fs::write(&part, b"part-bytes").await.unwrap();
+
+    let mut tx = InstallTransaction::begin(&instance).await.unwrap();
+    let error = tx
+        .stage_part("client.jar", &part, Integrity::None)
+        .await
+        .unwrap_err();
+
+    assert!(matches!(error, StorageError::MissingChecksum { .. }));
+    assert!(part.exists());
+    assert!(!instance.join("client.jar").exists());
+}
