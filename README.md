@@ -12,7 +12,7 @@ Rust 版 Minecraft 启动器的**内核 + headless CLI**。项目从 C#/WinForms
 | 阶段 | P0-0 .. P0-7 完成；P1（Tauri 壳/前端）未开始 |
 | 产品形态 | headless CLI（`ylmcl-cli`），无 GUI、无 Tauri、无账号系统 |
 | 版本 | `ylmcl-rust 0.1.0`（Rust 线独立版本空间） |
-| 测试 | **201 passed / 0 failed / 1 ignored** |
+| 测试 | **210 passed / 0 failed / 1 ignored** |
 | crate | 5 个：core、storage、download、orchestrator、cli |
 | Rust 文件 | 44 个（含单元测试与集成测试） |
 | fixtures | 13 个文件；5 个 golden 场景 |
@@ -61,6 +61,8 @@ export NO_PROXY=127.0.0.1,localhost
   --json
 ```
 
+加 `--verbose` 会在 stderr 打出每次下载源尝试；默认关闭。
+
 不传 `--concurrency` 时先读 exe 旁 `ylmcl-cli.json`（或 `YLMCL_CONFIG`），没有配置文件就用 `Guarded`：128 起跑、上限 128、只降不升。`--concurrency N`（1..=256）或预设 `low/balanced/fast/max` 是固定档；`--concurrency auto` 是 128→256 实验档。
 
 不传 `--download-source` 时同样先读配置文件，再落到内置 `auto`（官方优先、BMCLAPI 兜底）。`official` 只走官方，`bmclapi` 镜像在前。
@@ -105,15 +107,25 @@ export NO_PROXY=127.0.0.1,localhost
 | 第 12 轮 | 护栏滞回与熔断 | 3 信号或 5% 重试率才减半、回退后首次 +32、连续 10 失败或 30% 失败率熔断、update 补 https/sha256/signature | `b43ddb4` / `cd33864` |
 | 第 13 轮 | 默认护栏与止损 | 默认 `Guarded` 128 只降不升；`auto` 保留 128→256 实验档；熔断用 `AbortHandle` 中断在飞请求；失败事件拆成 `file_failed` + `failed{circuit_breaker}` | `e0583b8` / `084842a` |
 | 第 14 轮 | 下载源韧性 | `auto/official/bmclapi` 三档、host 冷却、sha1 同源重试、失败轮缓存重跑、终止行唯一 | `979e5ff` / `58c0b65` |
+| 第 15 轮 | 源记分竞争与冷却止损 | 候选按冷却/失败数/最近成功/实测吞吐排序；冷却不再喂熔断；<=60s 冷却等待到期；重试轮跳过未到期冷却；`--verbose` 替代 `YLMCL_TRACE_SOURCES` | `9f1b535` |
 
-测试数量随轮次变化：137 → 150 → 161 → 174 → 180 → **201**。
+测试数量随轮次变化：137 → 150 → 161 → 174 → 180 → 201 → **210**。
 
-### 3.3 下一步（待确认）
+### 3.3 第 15 轮要点
+
+- 源选择是记分竞争，不是固定顺序：冷却中 → 窗口失败数 → 实测吞吐（≥3 样本）→ 最近是否成功 → 原始顺序。无历史时 `auto` 官方前、`bmclapi` 镜像前。
+- 冷却不是故障：`AllSourcesCooling` 不喂 `FailureCircuit`；最早冷却 ≤60s 时等到到期，超过上限才失败。失败轮只重跑非冷却原因的文件，未到期冷却逐文件发 `retry_skipped`。
+- 冷却中的在飞成功不会解除冷却，冷却中的失败不会延长或重复播报；同一 host 每次冷却只打一条日志。
+- `--verbose` 是唯一源尝试日志开关，默认关闭；不再读取 `YLMCL_TRACE_SOURCES`。
+- 真机（网络不干净，只作连通性证据）：默认档 `EXIT=0` 101.857s，760 installed / 12 skipped，1 次 128→64 backoff；bmclapi 档 `EXIT=0` 71.631s，镜像 host 冷却 1 次后 651 个文件改走官方。交接前的 bmclapi 240s 未完成（571/772）与这些数字网络不同，**不作性能对比**。
+- 残留：host 级冷却仍会放大共享 CDN 故障；冷却等待阻塞整文件；吞吐样本含 TLS/首字节；窗口测量口径未修。
+
+### 3.4 下一步（待确认）
 
 1. **网络/IO 双信号量 + 进度落库** `.ylmcl/state.json`：把 host 级冷却造成的放大效应收窄，并让中断后的进度可恢复。
 2. **P1-1：Tauri v2 壳 + IPC 契约**：用 `tauri::ipc::Channel` 承接 `InstallEvent`（不用 `emit`），前端只做渲染与交互。
 3. **P1-2：React 基础层**：主题 tokens、页面骨架、虚拟列表。
-4. 干净网络下复测：默认 128 与固定 64 各 3 次取中位数；补“默认镜像请求数=0”和“关官方域名仍装完”的真机证据。
+4. 干净网络下复测：默认 128 与固定 64 各 3 次取中位数；补“默认镜像请求数=0”和“关官方域名仍装完”的真机证据；确认记分竞争不会因为首包噪声把官方长期压到镜像后面。
 5. 数据目录命名必须带 `rust` 后缀：便携 `data-rust` / 系统 `%APPDATA%\YLMCL-rust`，避免与 C# 线共用目录。
 
 ## 4. 架构
@@ -230,12 +242,12 @@ ylmcl-rust/
 | `crates/ylmcl-download/src/lib.rs` | 模块与公共导出（manager、mirror、health、gc）。 |
 | `crates/ylmcl-download/src/manager.rs` | `DownloadManager`：多源循环、重试/退避、`.part` 续传、首字节/空闲超时、sha1 门禁、`AbortHandle`、并发信号量。 |
 | `crates/ylmcl-download/src/mirror.rs` | `DownloadSourceMode` 与 BMCLAPI 路径映射、官方/镜像排序、去重。 |
-| `crates/ylmcl-download/src/health.rs` | host 失败记忆：3 分钟窗口 4 次失败冷却 2–5 分钟，再犯翻倍、上限 30 分钟，成功清零。 |
+| `crates/ylmcl-download/src/health.rs` | host 记分与冷却：3 分钟窗口 4 次失败冷却 2–5 分钟，再犯翻倍、上限 30 分钟；按冷却/失败数/最近成功/实测吞吐排序；冷却中不再被在飞成功解除。 |
 | `crates/ylmcl-download/src/gc.rs` | 下载缓存 GC：闲置时间 + 总容量上限，best-effort 删除。 |
 | `crates/ylmcl-download/src/error.rs` | `DownloadError`（HTTP、校验、冷却、取消、熔断）。 |
 | `crates/ylmcl-download/examples/mojang_smoke.rs` | 真实 Mojang 下载冒烟示例（需要网络）。 |
 | `crates/ylmcl-download/tests/common/mod.rs` | 本地 mock HTTP server：路由、Range、延迟、stall、429。 |
-| `crates/ylmcl-download/tests/download.rs` | 20 个下载测试：重试、镜像、校验、续传、超时、取消、冷却、abort。 |
+| `crates/ylmcl-download/tests/download.rs` | 21 个下载测试：重试、镜像、校验、续传、超时、取消、冷却等待、abort。 |
 
 ### 5.5 `ylmcl-orchestrator`（安装编排层）
 
@@ -245,7 +257,7 @@ ylmcl-rust/
 | `crates/ylmcl-orchestrator/src/adaptive.rs` | 并发护栏：`guarded()` 128 只降；`default()` auto 128→256；窗口判定、+16/+32、冷却。 |
 | `crates/ylmcl-orchestrator/src/lock.rs` | 跨进程安装锁与陈旧锁处理。 |
 | `crates/ylmcl-orchestrator/src/zip.rs` | 轻量 ZIP 读取，只解 natives，拒绝路径逃逸与解压炸弹上限。 |
-| `crates/ylmcl-orchestrator/tests/install_orchestrator.rs` | 42 个端到端测试：事务、锁、恢复、assets、natives、失败隔离、熔断、重跑、镜像事件、并发。 |
+| `crates/ylmcl-orchestrator/tests/install_orchestrator.rs` | 43 个端到端测试 + 1 个 ignored：事务、锁、恢复、assets、natives、失败隔离、熔断、重跑、镜像事件、冷却跳过、并发。 |
 
 ### 5.6 `ylmcl-cli`（命令入口）
 
@@ -287,7 +299,7 @@ ylmcl-rust/
 | `crates/ylmcl-core/src/libraries.rs` | 5 | 库策略、classifier、URL、路径安全。 |
 | `crates/ylmcl-storage/src/install.rs` | 2 | 事务路径/恢复判据。 |
 | `crates/ylmcl-download/src/gc.rs` | 3 | 缓存闲置/容量清理。 |
-| `crates/ylmcl-download/src/health.rs` | 6 | 冷却窗口、过期、翻倍、成功清零。 |
+| `crates/ylmcl-download/src/health.rs` | 10 | 冷却窗口、过期、翻倍、成功清零、记分排序、冷却不被在飞成功解除。 |
 | `crates/ylmcl-download/src/mirror.rs` | 5 | 六类映射、未知 host、三档排序、去重。 |
 | `crates/ylmcl-orchestrator/src/adaptive.rs` | 12 | 护栏起点、滞回、回退步长、永不 settle、只降不升。 |
 | `crates/ylmcl-orchestrator/src/lib.rs` | 4 | 熔断计数、并发窗口、事件。 |
@@ -309,12 +321,12 @@ ylmcl-rust/
 | `crates/ylmcl-storage/tests/download_file.rs` | 6 | 校验、超时、取消、不发布坏文件。 |
 | `crates/ylmcl-storage/tests/install_transaction.rs` | 15 | 提交/回滚/恢复、硬链接备份、路径逃逸、staged part。 |
 | `crates/ylmcl-storage/tests/json_transaction.rs` | 5 | JSON 事务。 |
-| `crates/ylmcl-download/tests/download.rs` | 20 | 多源/重试/续传/超时/冷却/abort/校验。 |
-| `crates/ylmcl-orchestrator/tests/install_orchestrator.rs` | 42 | 端到端安装、锁、恢复、assets、natives、失败、熔断、重跑、并发。 |
+| `crates/ylmcl-download/tests/download.rs` | 21 | 多源/重试/续传/超时/冷却等待/abort/校验。 |
+| `crates/ylmcl-orchestrator/tests/install_orchestrator.rs` | 43（+1 ignored） | 端到端安装、锁、恢复、assets、natives、失败、熔断、重跑、冷却跳过、并发。 |
 | `crates/ylmcl-cli/tests/cli_args.rs` | 22 | 参数、事件 JSON、终止行、分类穷举。 |
 | `crates/ylmcl-cli/tests/terminal_line.rs` | 1 | panic 单终止行。 |
 
-合计 202 个测试属性：201 passed + 1 ignored（`real_mojang_plan_smoke`）。
+合计 211 个测试属性：210 passed + 1 ignored（`real_mojang_plan_smoke`）。
 
 ## 7. 设计决策与已知边界
 
@@ -334,10 +346,13 @@ ylmcl-rust/
 
 ### 7.3 下载源
 
-- 默认 `auto`：官方在前、BMCLAPI 兜底；镜像只用于带 sha1 的文件。
-- host 冷却：3 分钟窗口 4 次失败 → 冷却 2–5 分钟，再犯翻倍，上限 30 分钟；冷却期间不发请求。
-- 冷却粒度是 host，不是路径。共享 CDN 上一个 host 承载大量 assets 时，故障会被放大成 `AllSourcesCooling`；这是第 14 轮真机 125/134 个失败的原因，需要后续用每 host 限流/双信号量缓解。
-- “默认镜像请求数=0”“关掉官方域名仍装完”目前只有 mock 测试证据；真机网络不干净，未取得干净证据。
+- 默认 `auto`：无历史时官方在前、BMCLAPI 兜底；镜像只用于带 sha1 的文件。`bmclapi` 无历史时镜像在前、官方兜底。
+- 候选不是固定顺序：按“是否冷却中 → 窗口失败数 → 最近是否成功 → 实测吞吐”排序；没有历史时保持配置顺序。实测吞吐至少 3 个样本后才参与排序，避免首包抖动直接换源。
+- host 冷却：3 分钟窗口 4 次失败 → 冷却 2–5 分钟，再犯翻倍，上限 30 分钟；冷却期间不再发起新请求，已在飞的成功不会解除冷却，同一 host 每次冷却只打一条日志。
+- 冷却不是故障：`AllSourcesCooling` 不喂 `FailureCircuit`；最早冷却 ≤60s 时等它到期，超过上限才失败并带原因。失败轮只重跑非冷却原因的文件，未到期冷却的文件发 `retry_skipped`。
+- 冷却粒度是 host，不是路径。共享 CDN 上一个 host 承载大量 assets 时，故障仍会被放大成 `AllSourcesCooling`；第 14 轮真机 125/134 个失败由此产生，后续仍需每 host 限流/网络 IO 双信号量。
+- 真机数字只作连通性证据：交接前 bmclapi 240s 未完成（571/772）、787 次镜像请求、8 次冷却；本轮最终代码 bmclapi 冷跑 71.6s 完成（760 installed / 12 skipped，镜像 host 冷却 1 次后 651 个文件走官方）。网络不干净，**不作性能对比**。
+- “默认镜像请求数=0”“关掉官方域名仍装完”仍只有 mock 测试证据；本轮 auto 冷跑因镜像实测更快而大量走镜像，属于记分竞争结果，不是兜底失败。
 
 ### 7.4 更新契约
 

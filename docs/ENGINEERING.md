@@ -1,6 +1,6 @@
 # YLMCL Rust — 迁移期工程记录
 
-> 本文件保留 P0-0 到第 14 轮的详细工程汇报、证据与验收记录。
+> 本文件保留 P0-0 到第 15 轮的详细工程汇报、证据与验收记录。
 > 项目入口、开发进程总表与逐文件目录索引见 [`../README.md`](../README.md)。
 > 下文路径均相对项目根目录；`HEAD` 指迁移前 `ylmcl_work` 仓库的历史提交。
 
@@ -24,7 +24,8 @@
 - 第 12 轮完成：护栏滞回（3 信号/5% 重试率才减半，回退后首次 +32）、连续 10 失败/30% 失败率熔断、update.json 补 https 与 sha256/signature 字段（未接线）
 - 第 13 轮完成：默认档改为只降不升的 128 `Guarded` 护栏，`auto` 保留为 128→256 实验档；熔断用 `AbortHandle` 中断在飞请求（实测 40 个 463ms 结束）；失败事件拆成每文件 `file_failed` + 带 `circuit_breaker` 的 `failed`，单条有 640/1024 字节转义上限
 - 第 14 轮完成：下载源 `auto`（官方优先、BMCLAPI 兜底）/`official`/`bmclapi` 三档；host 3 分钟窗口 4 次失败冷却 2~5 分钟、再犯翻倍；sha1 同源重试一次再换源；无 sha1 只走官方；失败轮用缓存重跑一轮；`done`/`failed`/`cancelled`/panic 恰好一条终止行
-- 当前测试：201 passed / 0 failed / 1 ignored
+- 第 15 轮完成：源选择从“固定顺序 + 冷却跳过”升级为记分竞争（冷却/失败数/最近成功/实测吞吐）；`AllSourcesCooling` 不喂熔断，≤60s 冷却等待到期；失败轮跳过未到期冷却并逐文件 `retry_skipped`；冷却中的在飞成功不再解除冷却；`--verbose` 替代 `YLMCL_TRACE_SOURCES`
+- 当前测试：210 passed / 0 failed / 1 ignored
 - 下一步：网络/IO 双信号量 + 进度落库 `.ylmcl/state.json`；然后 P1-1 Tauri v2 壳 + IPC 契约；数据目录必须带 `rust` 后缀
 - 产品态仍是 C# WinForms `v2.0.0-dev.19`；Rust 尚未接入产品
 
@@ -196,6 +197,32 @@
 
 下一步：网络/IO 双信号量 + 进度落库 `.ylmcl/state.json`；然后 P1-1 Tauri v2 壳 + IPC 契约；数据目录必须带 `rust` 后缀。
 
+## 第 15 轮工程汇报
+
+阶段：P0 收尾（源记分竞争、冷却止损、重试轮避让）。范围：`crates/{ylmcl-download,ylmcl-orchestrator,ylmcl-cli}`，9 个文件。代码提交 `9f1b535`。
+
+| 改动 | 文件 | 结论 |
+|---|---|---|
+| 源记分 | `crates/ylmcl-download/src/health.rs` | `rank` 依次比较：是否冷却中 → 窗口失败数 → 实测吞吐（≥3 样本）→ 最近是否成功 → 原始下标；无历史保持 `auto` 官方前、`bmclapi` 镜像前 |
+| 冷却不喂熔断 | `crates/ylmcl-orchestrator/src/lib.rs` | `FailedFile.cooling/cooling_after`；冷却失败不计 `FailureCircuit`，也不计失败率；熔断原因仍走终止行 |
+| 冷却等待 | `crates/ylmcl-download/src/manager.rs` | 全部候选冷却且最早 ≤ `cooldown_wait_limit`（默认 60s）时 sleep 到到期再试；等待可被 abort；超限返回 `AllSourcesCooling{retry_after}` |
+| 重试避让 | `crates/ylmcl-orchestrator/src/lib.rs` | 首轮失败里冷却 >60s 的文件不重跑，发 `retry_skipped{target,reason}`；其余重跑；第二轮仍失败为 `RetryFailed`；不写 `cancelled` |
+| 冷却不被在飞成功解除 | `crates/ylmcl-download/src/health.rs` | 冷却期内的成功只更新速度/最近成功，不清 `cooldown_until`/`level`；冷却期内的失败不延长、不重复播报；到期后的成功才清零升级 |
+| 日志开关 | `crates/ylmcl-cli/src/{lib,main}.rs`、`crates/ylmcl-download/src/manager.rs` | `--verbose` 打开每次源尝试日志；默认关闭；`YLMCL_TRACE_SOURCES` 不再读取 |
+
+证据：
+
+- `cargo test --workspace --offline -- --test-threads=1`：**210 passed / 0 failed / 1 ignored**；`fmt --check` 与 `clippy -D warnings` 通过。
+- 新增/改写测试：`a_source_without_history_keeps_the_configured_order`、`a_measured_slow_source_moves_behind_an_unmeasured_one`、`a_cooling_host_is_announced_once_per_trip`、`an_in_flight_success_does_not_lift_an_active_cooldown`、`a_failure_while_cooling_neither_extends_nor_reannounces`、`an_expired_cooldown_returns_the_host_to_the_ranking`、`waits_for_a_cooldown_that_returns_inside_the_limit`、`a_cooling_source_does_not_trip_the_failure_circuit`、`a_retry_round_skips_files_still_waiting_for_a_long_cooldown`。
+- 真机默认档（最终代码，冷目录）：`EXIT=0`，101.857s；`done` 的 `final_level=64`、`initial=128`，1 条 128→64 backoff（6 个压力信号、重试率 2.19%）；760 installed / 12 skipped；622 个镜像成功 `file_source`，1 个官方 `resources.download.minecraft.net` host 冷却 208s 且只播报一次。
+- 真机 `bmclapi`（最终代码，冷目录）：`EXIT=0`，71.631s；镜像 host 冷却 1 次 187s 后，182 次镜像尝试、651 个文件改走官方（630 assets + 21 libraries）；760 installed / 12 skipped；无 `cancelled`。
+- 交接前的 `bmclapi` 记录是 240s 未完成（571/772）、787 次镜像请求、8 次冷却；本轮网络不同，**两个耗时都不作性能对比**。
+- `git diff --name-only` 无 `fixtures/`、`harness/LaunchOracle.cs`、`_review-out/`；golden 未改。
+
+残留：host 级冷却仍会把共享 CDN 的故障放大成整轮 `AllSourcesCooling`（第 14 轮 125/134 个失败），需要每 host 限流/网络 IO 双信号量；冷却等待是整文件阻塞，不重排其他文件；实测吞吐用单次 `elapsed`（含 TLS/首字节），首 3 个样本前一律按 1 MiB/s 未知值排序；`auto` 在真机上因镜像更快而大量走镜像，缺少干净网络下“官方优先”的稳定证据；窗口测量口径仍未修。
+
+下一步：网络/IO 双信号量 + 进度落库 `.ylmcl/state.json`；然后 P1-1 Tauri v2 壳 + IPC 契约；数据目录必须带 `rust` 后缀。
+
 ## Verify
 
 ```bash
@@ -207,20 +234,23 @@ cargo test --workspace --offline -- --test-threads=1
 
 - 本机只能 `--offline`
 - 测试临时目录用 `target/test-tmp`，不要用 `%TEMP%`
-- 当前结果：201 passed / 0 failed / 1 ignored
+- 当前结果：210 passed / 0 failed / 1 ignored
 
 ## CLI
 
 ```bash
 cargo build -p ylmcl-cli --offline
 ./target/debug/ylmcl-cli.exe install --version 1.8.9 --game-dir <DIR> --json
+# 需要看每次下载源尝试时加 --verbose（stderr；默认关闭）
 ```
 
 不传 `--concurrency` 时先读 exe 旁 `ylmcl-cli.json`（或 `YLMCL_CONFIG`），没有配置文件就用 `Guarded`：128 起跑、上限 128、只降不升；`--concurrency N`（1..=256）或预设 `low/balanced/fast/max` 是固定档；`--concurrency auto` 是实验档：128 起跑、可 +16/+32 上探到 256，有压力才降，永不 settle。固定档同时作用于编排与下载。
 
 不传 `--download-source` 时先读配置文件 `download_source`，没有再落到内置 `auto`（官方在前、BMCLAPI 兜底）；`--download-source official` 只走官方，`bmclapi` 镜像在前。镜像只用于带 sha1 的文件，无 sha1 的老库仍只走官方。配置文件示例：`{"concurrency":"auto","download_source":"bmclapi"}`。
 
-失败轮会自动用缓存重跑一次失败文件；只有第二轮仍失败才以 `EXIT=3` 退出。
+候选在每个请求前重新排序：冷却中 → 窗口失败数 → 实测吞吐（≥3 样本）→ 最近是否成功 → 原始顺序；无历史时保持 `auto` 官方前、`bmclapi` 镜像前。全部候选都在冷却且最早 ≤60s 时会等到到期再发；超过 60s 才失败并带 `retry_after`。冷却中的 host 不再被在飞成功解除，也不会重复播报。`--verbose` 打印每次源尝试，默认关闭。
+
+失败轮会自动用缓存重跑一次失败文件；只有第二轮仍失败才以 `EXIT=3` 退出。若唯一原因是冷却 >60s，该文件不重跑，发 `retry_skipped`，仍计入最终失败清单。
 
 退出码：`0` 成功、`2` 参数错误、`3` 安装失败、`130` 取消。
 
@@ -232,7 +262,7 @@ cargo build -p ylmcl-cli --offline
 - `{"event":"failed","message":"...","failures":N,"circuit_breaker":null|"..."}`：安装或参数失败，退出码 `3` / `2`；每个失败文件另有一条 `file_failed{target,message}`，终端行只带计数与熔断原因
 - `{"event":"cancelled"}`：收到 Ctrl+C，退出码 `130`
 
-`state`、`file_started`、`file_failed`、`file_source`、`retry_started`、`committed` 等是非终止事件；orchestrator 的 `failed` 事件也计入终止行，CLI 不会再补写一条。cancel 不是失败，orchestrator 不会为它发 `failed`。`file_source` 只在镜像成功（`source_index>0`）时发，`retry_started{files}` 标记失败轮的缓存重跑。
+`state`、`file_started`、`file_failed`、`file_source`、`retry_started`、`retry_skipped`、`committed` 等是非终止事件；orchestrator 的 `failed` 事件也计入终止行，CLI 不会再补写一条。cancel 不是失败，orchestrator 不会为它发 `failed`。`file_source` 只在“实际服务源不是候选首位”（`source_index>0`）时发，下标是 `expand_sources` 后的原始下标；`retry_started{files}` 标记失败轮缓存重跑，`retry_skipped{target,reason}` 标记因冷却未到期而跳过的文件。
 
 终止行互斥由 `TerminalGate::claim` 统一把关：`done` / `failed` / `cancelled` 与 panic hook 四条路径都先申请再写；panic 写 `{"event":"failed","message":"internal error: ..."}`。`InstallEvent` 的分类是穷尽 `match`，新增事件变体时必须同步分类表。
 
