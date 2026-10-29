@@ -19,6 +19,7 @@
 
 mod install;
 mod job;
+mod launch;
 mod metadata;
 
 use std::path::PathBuf;
@@ -28,7 +29,8 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use ylmcl_contract::{
     CancelResponse, CommandError, ConcurrencyLimit, ErrorCode, JobStatus, JobStatusSnapshot,
-    ListVersionsResponse, SourceMode, StartInstallRequest, StartInstallResponse,
+    LaunchReport, LaunchRequest, ListVersionsResponse, SourceMode, StartInstallRequest,
+    StartInstallResponse,
 };
 use ylmcl_download::{CacheGcPolicy, CancelToken};
 
@@ -70,6 +72,23 @@ pub struct AppConfig {
     /// HTTP user agent. The CLI passes its product/version string so the
     /// network identity of an install does not change with this refactor.
     pub user_agent: Option<String>,
+    /// Test hook: panic at the start of the pipeline, so tests can prove that a
+    /// panicking pipeline still reaches a terminal state. Never set in
+    /// production.
+    #[doc(hidden)]
+    pub test_panic: Option<String>,
+    /// Test hook: run this program with these arguments instead of a real JDK,
+    /// so process start and exit-code capture can be proven without a game.
+    /// Never set outside tests.
+    #[doc(hidden)]
+    pub launch_test_hook: Option<LaunchTestHook>,
+}
+
+/// Test-only replacement for the real Java command line.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LaunchTestHook {
+    pub program: PathBuf,
+    pub args: Vec<String>,
 }
 
 impl Default for AppConfig {
@@ -90,6 +109,8 @@ impl Default for AppConfig {
             cache_lock_timeout: Duration::from_secs(600),
             event_capacity: 4096,
             user_agent: None,
+            test_panic: None,
+            launch_test_hook: None,
         }
     }
 }
@@ -147,6 +168,12 @@ impl AppService {
         metadata::list_versions(&manifest)
     }
 
+    /// Start one installed version. Returns after the child is spawned, or
+    /// after it exits when the request asked to wait.
+    pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchReport, CommandError> {
+        launch::launch(&self.config, request).await
+    }
+
     /// Accept one install job and return its id immediately. Call
     /// `subscribe` before this if the caller must not miss events.
     pub fn start_install(
@@ -181,14 +208,27 @@ impl AppService {
         let job_for_task = Arc::clone(&job);
         let job_id = job.id.clone();
         tokio::spawn(async move {
-            let outcome = install::run(
-                job_for_task.clone(),
-                client,
-                config,
-                settings,
-                events.clone(),
-            )
-            .await;
+            // The pipeline runs in its own task so that a panic inside it is
+            // observable: a task that panics never returns a value, and a job
+            // stuck in `Running` would make `wait` hang forever. The JoinError
+            // is turned into a terminal outcome here, which is the only place
+            // that knows a job exists at all.
+            let pipeline_job = Arc::clone(&job_for_task);
+            let pipeline_events = events.clone();
+            let pipeline = tokio::spawn(async move {
+                install::run(pipeline_job, client, config, settings, pipeline_events).await
+            });
+            let outcome = match pipeline.await {
+                Ok(outcome) => outcome,
+                Err(join_error) => {
+                    let message = if join_error.is_panic() {
+                        format!("internal error: the install pipeline panicked: {join_error}")
+                    } else {
+                        format!("internal error: the install pipeline was aborted: {join_error}")
+                    };
+                    JobOutcome::Failed(CommandError::new(ErrorCode::InstallFailed, message))
+                }
+            };
             job_for_task.finish(outcome.clone());
             // `install::run` awaited its event forwarder, so every progress
             // event is already queued ahead of this terminal notification.
@@ -246,8 +286,9 @@ impl AppService {
     }
 
     /// The job's cancellation flag, for a signal handler that cannot await.
-    pub fn cancel_handle(&self, job_id: &str) -> Option<CancelToken> {
-        self.find(job_id).map(|job| job.cancel.clone())
+    pub fn cancel_handle(&self, job_id: &str) -> Option<CancelHandle> {
+        self.find(job_id)
+            .map(|job| CancelHandle::new(job.cancel.clone()))
     }
 
     /// Subscribe to every job event. The receiver sees events for all jobs and
@@ -269,6 +310,28 @@ impl AppService {
             .rev()
             .find(|job| job.id == job_id)
             .map(Arc::clone)
+    }
+}
+
+/// A cancellation flag that a transport can hand to a signal handler. It wraps
+/// the downloader's token instead of exposing it, so the CLI no longer depends
+/// on `ylmcl-download` to cancel a service job.
+#[derive(Clone)]
+pub struct CancelHandle {
+    cancel: CancelToken,
+}
+
+impl CancelHandle {
+    fn new(cancel: CancelToken) -> Self {
+        Self { cancel }
+    }
+
+    pub fn cancel(&self) {
+        self.cancel.cancel();
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancel.is_cancelled()
     }
 }
 

@@ -509,3 +509,133 @@ async fn an_empty_request_is_rejected_before_a_job_is_created() {
     assert_eq!(error.code, ErrorCode::InvalidArgument);
     assert!(error.message.contains("concurrency"));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_panicking_pipeline_still_reaches_one_failed_terminal_state() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let mut app_config = config(&server);
+    app_config.test_panic = Some("injected pipeline panic".to_string());
+    let service = AppService::new(app_config).expect("service starts");
+    let mut events = service.subscribe();
+
+    let started = service.start_install(request(dir.path())).unwrap();
+    let (seen, outcome) = collect_until_finished(&mut events, &started.job_id).await;
+    assert!(
+        seen.is_empty(),
+        "the panic comes before any progress: {seen:?}"
+    );
+    match &outcome {
+        JobOutcome::Failed(error) => {
+            assert_eq!(error.code, ErrorCode::InstallFailed);
+            assert!(
+                error.message.contains("internal error"),
+                "the panic is reported as an internal error: {}",
+                error.message
+            );
+        }
+        other => panic!("a panicking pipeline must fail, got {other:?}"),
+    }
+
+    // Status and wait agree with the event: the job is terminal, not Running.
+    let snapshot = service.status(&started.job_id).unwrap();
+    assert_eq!(snapshot.state, JobStatus::Failed);
+    assert!(snapshot.error.is_some());
+    assert!(matches!(
+        service.wait(&started.job_id).await.unwrap(),
+        JobOutcome::Failed(_)
+    ));
+
+    // Exactly one terminal: nothing follows it on the stream.
+    let extra = tokio::time::timeout(Duration::from_millis(300), events.recv()).await;
+    assert!(
+        extra.is_err(),
+        "the job emitted an event after its terminal one"
+    );
+    // The panic happened before any install work, so nothing was written.
+    assert!(!dir.path().join("versions").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancel_while_metadata_is_in_flight_stops_before_the_timeout() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    // The manifest answers far beyond the cancel: a cancelled job must not
+    // sit through the 60 s client timeout waiting for it.
+    server.set_delayed(
+        "/manifest.json",
+        manifest_document(&server, VERSION),
+        Duration::from_secs(30),
+    );
+    let service = AppService::new(config(&server)).expect("service starts");
+    let mut events = service.subscribe();
+
+    let started = service.start_install(request(dir.path())).unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    let cancel = service.cancel(&started.job_id).unwrap();
+    assert!(cancel.cancelled);
+
+    let (seen, outcome) = tokio::time::timeout(
+        Duration::from_secs(5),
+        collect_until_finished(&mut events, &started.job_id),
+    )
+    .await
+    .expect("a cancelled preparation must not wait out the http timeout");
+    assert!(matches!(outcome, JobOutcome::Cancelled), "got {outcome:?}");
+    assert!(seen.is_empty(), "nothing was installed: {seen:?}");
+    assert_eq!(
+        service.status(&started.job_id).unwrap().state,
+        JobStatus::Cancelled
+    );
+    // Cancelled during metadata means no transaction was ever opened.
+    assert!(!dir.path().join(".ylmcl").exists());
+    assert!(!dir.path().join("versions").exists());
+}
+
+#[tokio::test]
+async fn a_slow_subscriber_sees_lag_instead_of_silent_loss() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    // A deliberately tiny ring buffer, so a subscriber that reads nothing
+    // during the install must fall behind.
+    let mut tight = config(&server);
+    tight.event_capacity = 4;
+    let service = AppService::new(tight).expect("service starts");
+    let mut events = service.subscribe();
+
+    let started = service.start_install(request(dir.path())).unwrap();
+    // Read nothing until the job is over: this is exactly what a stalled shell
+    // does, and the terminal state must still be reachable afterwards.
+    let outcome = service.wait(&started.job_id).await.expect("wait answers");
+    assert!(matches!(outcome, JobOutcome::Succeeded(_)));
+
+    let mut lagged = 0u64;
+    let mut finished = false;
+    for _ in 0..64 {
+        match events.try_recv() {
+            Ok(JobEvent::Finished { job_id, .. }) if job_id == started.job_id => {
+                finished = true;
+                break;
+            }
+            Ok(_) => {}
+            Err(broadcast::error::TryRecvError::Lagged(missed)) => lagged += missed,
+            Err(broadcast::error::TryRecvError::Empty) => break,
+            Err(broadcast::error::TryRecvError::Closed) => break,
+        }
+    }
+    assert!(
+        lagged > 0,
+        "a subscriber that never read must be told it missed events"
+    );
+    assert!(
+        finished,
+        "the terminal event must still be delivered inside the bounded buffer"
+    );
+    assert_eq!(
+        service.status(&started.job_id).unwrap().state,
+        JobStatus::Committed
+    );
+}

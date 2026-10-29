@@ -23,16 +23,21 @@ use serde_json::{json, Value};
 use ylmcl_core::FileRole;
 use ylmcl_download::DownloadError;
 use ylmcl_orchestrator::{
-    ConcurrencyDecision, ConcurrencyReport, InstallEvent, InstallOutcome, InstallState,
-    OrchestratorError, SkipReason,
+    ConcurrencyDecision, ConcurrencyReport, InstallOutcome, OrchestratorError, SkipReason,
 };
+
+/// The install event and state types travel with the contract: a transport
+/// (the CLI, a signal handler, a shell) may render or classify them without
+/// depending on the orchestrator crate directly.
+pub use ylmcl_orchestrator::{InstallEvent, InstallState};
 
 mod commands;
 
 pub use commands::{
     check_peer_version, compatibility, CancelResponse, Compatibility, ConcurrencyLimit,
-    JobProgress, JobStatusSnapshot, ListVersionsResponse, SourceMode, StartInstallRequest,
-    StartInstallResponse, CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,
+    JavaCandidate, JobProgress, JobStatusSnapshot, LaunchReport, LaunchRequest, LaunchState,
+    ListVersionsResponse, SourceMode, StartInstallRequest, StartInstallResponse,
+    CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,
 };
 
 /// Bumped when a breaking command/event shape change lands.
@@ -457,6 +462,38 @@ pub fn outcome_to_json(outcome: &InstallOutcome) -> Value {
 
 /// The single successful terminal line. Success is a terminal outcome too: it
 /// goes through the same gate as failures, so it can never be written twice.
+/// One NDJSON object describing a launch. The state is either
+/// "process_started" (the child exists, outcome unknown) or "exited".
+pub fn launch_report_to_json(report: &LaunchReport) -> Value {
+    let candidates: Vec<Value> = report
+        .candidates
+        .iter()
+        .map(|candidate| {
+            json!({
+                "path": candidate.path,
+                "source": candidate.source,
+                "major": candidate.major,
+                "note": candidate.note,
+            })
+        })
+        .collect();
+    json!({
+        "state": report.state.as_str(),
+        "version": report.version,
+        "game_dir": report.game_dir,
+        "java": report.java,
+        "java_major": report.java_major,
+        "java_source": report.java_source,
+        "main_class": report.main_class,
+        "classpath_entries": report.classpath_entries,
+        "pid": report.pid,
+        "exit_code": report.exit_code,
+        "timed_out": report.timed_out,
+        "elapsed_ms": report.elapsed_ms,
+        "candidates": candidates,
+    })
+}
+
 pub fn done_line(outcome: &InstallOutcome) -> Value {
     json!({"event": "done", "outcome": outcome_to_json(outcome)})
 }
@@ -833,6 +870,7 @@ pub enum Command {
     StartInstall(StartInstallRequest),
     Cancel { job_id: String },
     Status { job_id: String },
+    Launch(LaunchRequest),
 }
 
 impl Command {
@@ -842,6 +880,7 @@ impl Command {
             Self::StartInstall(_) => "start_install",
             Self::Cancel { .. } => "cancel",
             Self::Status { .. } => "status",
+            Self::Launch(_) => "launch",
         }
     }
 }
@@ -1233,6 +1272,42 @@ mod tests {
             PushOutcome::Flush
         );
         assert_eq!(coalescer.take().len(), 1);
+    }
+
+    #[test]
+    fn a_launch_report_never_claims_the_game_reached_its_menu() {
+        let report = LaunchReport {
+            version: "1.8.9".to_string(),
+            game_dir: std::path::PathBuf::from("C:/game"),
+            java: std::path::PathBuf::from("C:/jdk/bin/java.exe"),
+            java_major: 8,
+            java_source: "explicit --java".to_string(),
+            main_class: "net.minecraft.client.main.Main".to_string(),
+            classpath_entries: 3,
+            pid: 99,
+            state: LaunchState::ProcessStarted,
+            exit_code: None,
+            timed_out: false,
+            elapsed_ms: 5,
+            candidates: Vec::new(),
+        };
+        let value = launch_report_to_json(&report);
+        assert_eq!(value["state"], "process_started");
+        assert_eq!(value["exit_code"], Value::Null);
+
+        let exited = LaunchReport {
+            state: LaunchState::Exited,
+            exit_code: Some(0),
+            ..report.clone()
+        };
+        assert_eq!(launch_report_to_json(&exited)["state"], "exited");
+        for state in [report.state, exited.state] {
+            let name = state.as_str();
+            assert!(
+                name == "process_started" || name == "exited",
+                "an unobserved state must not be invented: {name}"
+            );
+        }
     }
 
     #[test]

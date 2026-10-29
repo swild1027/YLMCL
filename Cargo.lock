@@ -1539,7 +1539,6 @@ dependencies = [
  "ylmcl-app",
  "ylmcl-contract",
  "ylmcl-core",
- "ylmcl-download",
  "ylmcl-orchestrator",
  "ylmcl-storage",
 ]

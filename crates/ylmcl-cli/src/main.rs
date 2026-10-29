@@ -4,12 +4,14 @@ use std::path::PathBuf;
 use ylmcl_app::{AppConfig, AppService, JobEvent, JobOutcome};
 use ylmcl_cli::{
     cancelled_line, classify, config, display_target, done_line, event_to_json, failure_line,
-    format_size, human_state, parse_args, role_name, usage, version, Args, ConcurrencyRequest,
-    JobTerminal, TerminalKind, TerminalOutcome, EXIT_ARGS, EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
+    format_size, human_state, parse_args, role_name, usage, version, Args, Command,
+    ConcurrencyRequest, DownloadSourceMode, JobTerminal, TerminalKind, TerminalOutcome, EXIT_ARGS,
+    EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
 };
-use ylmcl_contract::{CommandError, ConcurrencyLimit, ErrorCode, SourceMode, StartInstallRequest};
-use ylmcl_download::DownloadSourceMode;
-use ylmcl_orchestrator::InstallEvent;
+use ylmcl_contract::{
+    launch_report_to_json, CommandError, ConcurrencyLimit, ErrorCode, InstallEvent, LaunchReport,
+    LaunchRequest, LaunchState, SourceMode, StartInstallRequest,
+};
 
 #[tokio::main]
 async fn main() {
@@ -102,6 +104,9 @@ async fn run(raw: &[String]) -> i32 {
         Ok(service) => service,
         Err(error) => return report_failure(&args, error.to_string(), EXIT_INSTALL, &terminal),
     };
+    if args.command == Command::Launch {
+        return run_launch(&args, &service, &terminal).await;
+    }
 
     // Subscribe before starting: a job may finish before we get to `wait`.
     let mut events = service.subscribe();
@@ -145,11 +150,18 @@ async fn run(raw: &[String]) -> i32 {
                 Ok(JobEvent::Progress { job_id, event }) if job_id == filter_id => {
                     writer.handle(&event)
                 }
+                // The job coalesced intermediate progress away: say so instead
+                // of pretending the stream was complete.
+                Ok(JobEvent::ProgressDropped { job_id, dropped }) if job_id == filter_id => {
+                    writer.handle_dropped(dropped)
+                }
                 // Only this job's terminal event ends the loop; another job's
                 // event is never ours to render.
                 Ok(JobEvent::Finished { job_id, .. }) if job_id == filter_id => break,
                 Ok(_) => {}
-                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                    writer.handle_lagged(missed)
+                }
                 Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
             }
         }
@@ -207,9 +219,9 @@ async fn run(raw: &[String]) -> i32 {
 mod console_ctrl {
     use std::sync::Mutex;
 
-    use ylmcl_download::CancelToken;
+    use ylmcl_app::CancelHandle;
 
-    static TOKEN: Mutex<Option<CancelToken>> = Mutex::new(None);
+    static TOKEN: Mutex<Option<CancelHandle>> = Mutex::new(None);
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -228,7 +240,7 @@ mod console_ctrl {
         1
     }
 
-    pub fn install(token: &CancelToken) {
+    pub fn install(token: &CancelHandle) {
         if let Ok(mut guard) = TOKEN.lock() {
             *guard = Some(token.clone());
         }
@@ -239,16 +251,68 @@ mod console_ctrl {
 }
 
 #[cfg(windows)]
-fn install_ctrl_c_handler(token: &ylmcl_download::CancelToken) {
+fn install_ctrl_c_handler(token: &ylmcl_app::CancelHandle) {
     console_ctrl::install(token);
 }
 
 #[cfg(not(windows))]
-fn install_ctrl_c_handler(_token: &ylmcl_download::CancelToken) {}
+fn install_ctrl_c_handler(_token: &ylmcl_app::CancelHandle) {}
 
 /// Replace the default panic output with one bounded terminal NDJSON line.
 /// The shared gate still wins only once, so a panic after `failed` or `done`
 /// cannot add a second terminal line.
+/// A launch reports what the process did: it started, or it exited. The CLI
+/// never claims the game reached its main menu, because nothing here observes
+/// that.
+async fn run_launch(args: &Args, service: &AppService, terminal: &JobTerminal) -> i32 {
+    let mut request = LaunchRequest::new(args.version.clone(), args.game_dir.clone());
+    request.java = args.java.clone();
+    request.player_name = args.player_name.clone();
+    request.memory_mb = args.memory_mb;
+    request.wait = args.wait;
+    request.timeout_ms = args.timeout_ms;
+    match service.launch(request).await {
+        Ok(report) => {
+            if args.json {
+                write_json(&launch_report_to_json(&report));
+            } else {
+                print_launch(&report);
+            }
+            EXIT_OK
+        }
+        Err(error) => {
+            let code = command_error_exit_code(&error);
+            report_failure(args, error.message, code, terminal)
+        }
+    }
+}
+
+fn print_launch(report: &LaunchReport) {
+    println!(
+        "java: {} (Java {}, {})",
+        report.java.display(),
+        report.java_major,
+        report.java_source
+    );
+    println!(
+        "main: {} ({} classpath entries)",
+        report.main_class, report.classpath_entries
+    );
+    match report.state {
+        LaunchState::Exited => match report.exit_code {
+            Some(code) => println!("process {} exited with code {code}", report.pid),
+            None => println!(
+                "process {} did not exit within {} ms and was terminated",
+                report.pid, report.elapsed_ms
+            ),
+        },
+        LaunchState::ProcessStarted => println!(
+            "process {} started (not tracked any further; pass --wait to see its exit code)",
+            report.pid
+        ),
+    }
+}
+
 fn install_panic_hook(terminal: JobTerminal, json: bool) {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
@@ -378,6 +442,34 @@ impl EventWriter {
                 );
             }
             _ => {}
+        }
+    }
+
+    /// A batch of intermediate progress was coalesced away before it reached
+    /// this reader. Coarse progress in the final snapshot is still exact.
+    fn handle_dropped(&mut self, dropped: u64) {
+        if self.json {
+            write_json(&serde_json::json!({
+                "event": "progress_dropped",
+                "dropped": dropped,
+            }));
+        } else {
+            eprintln!(
+                "note: {dropped} progress events were coalesced away; the final counts stay exact"
+            );
+        }
+    }
+
+    /// This reader fell behind the job's stream. Report it instead of dropping
+    /// it silently: a shell that missed events must be able to tell.
+    fn handle_lagged(&mut self, missed: u64) {
+        if self.json {
+            write_json(&serde_json::json!({
+                "event": "progress_lagged",
+                "missed": missed,
+            }));
+        } else {
+            eprintln!("note: the event stream fell behind; {missed} events were not rendered");
         }
     }
 }

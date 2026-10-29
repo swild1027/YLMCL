@@ -6,9 +6,13 @@
 
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc};
-use ylmcl_contract::{CommandError, ConcurrencyLimit, ErrorCode, SourceMode, StartInstallRequest};
+use ylmcl_contract::{
+    CommandError, ConcurrencyLimit, ErrorCode, EventCoalescer, PushOutcome, SourceMode,
+    StartInstallRequest,
+};
 use ylmcl_core::{
     apply_asset_index, resolve_install_plan, resolve_instance_document, ChecksumPolicy,
     InstallRequest, InstanceOverrides, LaunchProfile, LoaderSelection, PlanPaths, RuleEnvironment,
@@ -109,6 +113,49 @@ fn download_source(mode: SourceMode) -> DownloadSourceMode {
     }
 }
 
+/// How often a cancellation watcher re-reads the flag. CancelToken is an
+/// atomic flag without a notification hook, so the pipeline polls it while it
+/// waits on network work; 25 ms keeps a cancelled job from sitting through a
+/// 60 s metadata timeout.
+const CANCEL_POLL: Duration = Duration::from_millis(25);
+
+fn cancellation_error(stage: &str) -> CommandError {
+    CommandError::new(
+        ErrorCode::Cancelled,
+        format!("the install was cancelled {stage}"),
+    )
+}
+
+async fn wait_for_cancel(cancel: &CancelToken) {
+    while !cancel.is_cancelled() {
+        tokio::time::sleep(CANCEL_POLL).await;
+    }
+}
+
+fn check_cancel(cancel: &CancelToken, stage: &str) -> Result<(), CommandError> {
+    if cancel.is_cancelled() {
+        Err(cancellation_error(stage))
+    } else {
+        Ok(())
+    }
+}
+
+/// One metadata request that stops as soon as the job is cancelled. Dropping
+/// the request future aborts the in-flight HTTP exchange, so a cancelled job
+/// does not wait out the client timeout.
+async fn fetch_json_cancellable(
+    client: &reqwest::Client,
+    url: &str,
+    cancel: &CancelToken,
+) -> Result<serde_json::Value, CommandError> {
+    check_cancel(cancel, "before a metadata request")?;
+    tokio::select! {
+        biased;
+        _ = wait_for_cancel(cancel) => Err(cancellation_error("while fetching metadata")),
+        result = crate::metadata::fetch_json(client, url) => result,
+    }
+}
+
 fn prepare_game_dir(path: &std::path::Path) -> Result<PathBuf, CommandError> {
     std::fs::create_dir_all(path).map_err(|error| {
         CommandError::new(
@@ -125,11 +172,13 @@ async fn prepare(
     client: &reqwest::Client,
     config: &AppConfig,
     settings: &Settings,
+    cancel: &CancelToken,
 ) -> Result<(InstallOrchestrator, InstallInput), CommandError> {
     let game_dir = prepare_game_dir(&settings.root)?;
-    let manifest = crate::metadata::fetch_json(client, &config.manifest_url).await?;
+    let manifest = fetch_json_cancellable(client, &config.manifest_url, cancel).await?;
     let version_url = crate::metadata::manifest_version_url(&manifest, &settings.version)?;
-    let version_json = crate::metadata::fetch_json(client, &version_url).await?;
+    check_cancel(cancel, "before fetching the version document")?;
+    let version_json = fetch_json_cancellable(client, &version_url, cancel).await?;
 
     let mut graph = VersionGraph::new();
     graph
@@ -162,7 +211,7 @@ async fn prepare(
                 format!("asset index {} has no download url", index.id),
             ));
         };
-        let index_json = crate::metadata::fetch_json(client, &source.url).await?;
+        let index_json = fetch_json_cancellable(client, &source.url, cancel).await?;
         apply_asset_index(&mut plan, &index_json).map_err(|error| {
             CommandError::new(
                 ErrorCode::InstallFailed,
@@ -196,19 +245,105 @@ async fn prepare(
     ))
 }
 
+/// Delivery cadence for buffered progress. Long enough that a file storm is
+/// one batch, short enough that a shell still feels live.
+const COALESCE_INTERVAL: Duration = Duration::from_millis(20);
+/// Hard bound on one job's pending batch. A fast install must not grow memory
+/// with the file count: past this, the oldest intermediate progress is
+/// coalesced away (and counted), while control and terminal events are kept.
+const COALESCE_CAPACITY: usize = 256;
+
 /// Record progress and fan one event out to every subscriber.
+///
+/// One `InstallEvent` per file is what the orchestrator emits; one line per
+/// file is not what a subscriber should have to keep up with. Events go
+/// through the contract's coalescer, are delivered every
+/// [`COALESCE_INTERVAL`] (or immediately when control events are backed up),
+/// and whatever was coalesced away is reported once per batch as
+/// [`JobEvent::ProgressDropped`]. The terminal event always survives and is
+/// last. Coarse progress is recorded per event, so `status` never depends on
+/// the stream.
 async fn forward_events(
     job: Arc<Job>,
     events: broadcast::Sender<JobEvent>,
     mut receiver: mpsc::UnboundedReceiver<InstallEvent>,
 ) {
     let job_id = job.id.clone();
-    while let Some(event) = receiver.recv().await {
-        job.record(&event);
+    let mut coalescer = EventCoalescer::new(COALESCE_INTERVAL, COALESCE_CAPACITY);
+    let mut delivered_dropped = 0u64;
+    let mut ticker = tokio::time::interval(COALESCE_INTERVAL);
+    ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+
+    loop {
+        tokio::select! {
+            queued = receiver.recv() => match queued {
+                Some(event) => {
+                    job.record(&event);
+                    if !accept_event(
+                        &mut coalescer,
+                        event,
+                        &job_id,
+                        &events,
+                        &mut delivered_dropped,
+                    ) {
+                        // The terminal event was accepted; nothing may follow it.
+                        break;
+                    }
+                }
+                None => break,
+            },
+            _ = ticker.tick() => {
+                flush_batch(&mut coalescer, &job_id, &events, &mut delivered_dropped);
+            }
+        }
+    }
+    // Flush the tail: the held terminal event and the final drop count.
+    flush_batch(&mut coalescer, &job_id, &events, &mut delivered_dropped);
+}
+
+/// Offer one event to the coalescer, flushing first only when it reports
+/// backpressure (a control event with no progress left to displace). Returns
+/// false once the stream is closed to further business events.
+fn accept_event(
+    coalescer: &mut EventCoalescer,
+    event: InstallEvent,
+    job_id: &str,
+    events: &broadcast::Sender<JobEvent>,
+    delivered_dropped: &mut u64,
+) -> bool {
+    loop {
+        match coalescer.try_push(event.clone(), Instant::now()) {
+            PushOutcome::Closed => return false,
+            PushOutcome::Backpressure => {
+                flush_batch(coalescer, job_id, events, delivered_dropped);
+            }
+            _ => return true,
+        }
+    }
+}
+
+/// Deliver everything queued (the coalescer puts a held terminal event last)
+/// followed by the number of progress events coalesced away since the previous
+/// flush.
+fn flush_batch(
+    coalescer: &mut EventCoalescer,
+    job_id: &str,
+    events: &broadcast::Sender<JobEvent>,
+    delivered_dropped: &mut u64,
+) {
+    for event in coalescer.take() {
         let _ = events.send(JobEvent::Progress {
-            job_id: job_id.clone(),
+            job_id: job_id.to_string(),
             event,
         });
+    }
+    let dropped = coalescer.dropped();
+    if dropped > *delivered_dropped {
+        let _ = events.send(JobEvent::ProgressDropped {
+            job_id: job_id.to_string(),
+            dropped: dropped - *delivered_dropped,
+        });
+        *delivered_dropped = dropped;
     }
 }
 
@@ -221,9 +356,23 @@ pub(crate) async fn run(
     settings: Settings,
     events: broadcast::Sender<JobEvent>,
 ) -> JobOutcome {
-    let (orchestrator, input) = match prepare(&client, &config, &settings).await {
+    if let Some(message) = config.test_panic.as_deref() {
+        panic!("{message}");
+    }
+    if job.cancel.is_cancelled() {
+        return JobOutcome::Cancelled;
+    }
+    let (orchestrator, input) = match prepare(&client, &config, &settings, &job.cancel).await {
         Ok(prepared) => prepared,
-        Err(error) => return JobOutcome::Failed(error),
+        // A cancelled job reports Cancelled even when the request that lost the
+        // race failed first: the user asked to stop, not to fail.
+        Err(error) => {
+            return if job.cancel.is_cancelled() {
+                JobOutcome::Cancelled
+            } else {
+                JobOutcome::Failed(error)
+            }
+        }
     };
 
     let (progress_sender, progress_receiver) = mpsc::unbounded_channel();
@@ -245,9 +394,87 @@ pub(crate) async fn run(
     }
 }
 
-/// The cancellation handle is exposed through the service; keep the type
-/// visible here so the pipeline's contract is explicit.
-#[allow(dead_code)]
-fn cancellation_handle(job: &Job) -> CancelToken {
-    job.cancel.clone()
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    use tokio::sync::{broadcast, mpsc};
+    use ylmcl_contract::JobProgress;
+    use ylmcl_orchestrator::InstallEvent;
+
+    fn staged(id: usize) -> InstallEvent {
+        InstallEvent::FileStaged {
+            id,
+            target: PathBuf::from(format!("libraries/{id}.jar")),
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_file_storm_is_coalesced_into_a_bounded_batch_and_reported() {
+        let (sender, receiver) = mpsc::unbounded_channel();
+        let (events, mut subscriber) = broadcast::channel(4096);
+        let job = Arc::new(Job::new("job-storm".to_string()));
+        let forwarder = tokio::spawn(forward_events(Arc::clone(&job), events.clone(), receiver));
+
+        let total = 5000usize;
+        sender
+            .send(InstallEvent::Planned {
+                files: total,
+                bytes: 0,
+                asset_objects: 0,
+            })
+            .unwrap();
+        for id in 0..total {
+            sender.send(staged(id)).unwrap();
+        }
+        sender
+            .send(InstallEvent::Failed {
+                message: "storm".to_string(),
+                failures: total,
+                circuit_breaker: None,
+            })
+            .unwrap();
+        drop(sender);
+        forwarder.await.expect("the forwarder does not panic");
+        drop(events);
+
+        let mut delivered = 0usize;
+        let mut dropped = 0u64;
+        let mut terminal = 0usize;
+        while let Ok(event) = subscriber.recv().await {
+            match event {
+                JobEvent::Progress {
+                    event: InstallEvent::FileStaged { .. },
+                    ..
+                } => delivered += 1,
+                JobEvent::Progress {
+                    event: InstallEvent::Failed { .. },
+                    ..
+                } => terminal += 1,
+                JobEvent::ProgressDropped { dropped: count, .. } => dropped += count,
+                JobEvent::Progress { .. } => {}
+                JobEvent::Finished { .. } => panic!("forward_events never finishes a job"),
+            }
+        }
+
+        assert_eq!(terminal, 1, "the terminal event is never coalesced away");
+        assert!(
+            delivered < total,
+            "the stream is coalesced, delivered {delivered} of {total}"
+        );
+        assert!(dropped > 0, "the batch bound was exceeded with no report");
+        assert_eq!(
+            delivered + dropped as usize,
+            total,
+            "every file event is either delivered or counted"
+        );
+        // Coarse progress never depends on the stream: it counted every event.
+        assert_eq!(
+            job.progress(),
+            Some(JobProgress {
+                completed: total as u64,
+                total: Some(total as u64),
+            })
+        );
+    }
 }

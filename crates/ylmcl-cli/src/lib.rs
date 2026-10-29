@@ -9,9 +9,10 @@ pub use config::{ConcurrencyRequest, DEFAULT_LEVEL};
 use std::time::Duration;
 pub use update::{FetchFailure, UpdateError, UpdateManifest, UpdateOutcome, Version};
 pub use version::{PRODUCT, VERSION};
-pub use ylmcl_download::DownloadSourceMode;
-
-use ylmcl_orchestrator::InstallState;
+/// The source mode and the install state come through the contract, so the
+/// CLI never depends on the downloader or the orchestrator to render a line.
+pub use ylmcl_contract::InstallState;
+pub use ylmcl_contract::SourceMode as DownloadSourceMode;
 
 pub use ylmcl_contract::{
     cancelled_line, classify, concurrency_decision_to_json, concurrency_report_to_json, done_line,
@@ -24,8 +25,15 @@ pub const EXIT_ARGS: i32 = 2;
 pub const EXIT_INSTALL: i32 = 3;
 pub const EXIT_CANCELLED: i32 = 130;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Command {
+    Install,
+    Launch,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Args {
+    pub command: Command,
     pub version: String,
     pub game_dir: PathBuf,
     pub json: bool,
@@ -42,6 +50,16 @@ pub struct Args {
     /// Print per-attempt download source lines to stderr. Off by default;
     /// this replaces the old YLMCL_TRACE_SOURCES environment variable.
     pub verbose: bool,
+    /// Launch only: an explicit java.exe; None means discovery.
+    pub java: Option<PathBuf>,
+    /// Launch only: the player name passed to the game.
+    pub player_name: Option<String>,
+    /// Launch only: the heap size passed to the game.
+    pub memory_mb: Option<i32>,
+    /// Launch only: wait for the process to exit instead of returning at once.
+    pub wait: bool,
+    /// Launch only: how long --wait may block before the child is killed.
+    pub timeout_ms: Option<u64>,
     pub help: bool,
 }
 
@@ -70,7 +88,7 @@ impl fmt::Display for CliError {
 }
 
 pub fn usage() -> &'static str {
-    "ylmcl-cli install --version <VERSION> --game-dir <DIR> [--json] [--assets-base <URL>] [--cache <DIR>] [--lock-timeout <SECS>] [--concurrency <N|auto|low|balanced|fast|max>] [--config <FILE>] [--download-source <auto|official|bmclapi>] [--verbose]\n       ylmcl-cli --version"
+    "ylmcl-cli install --version <VERSION> --game-dir <DIR> [--json] [--assets-base <URL>] [--cache <DIR>] [--lock-timeout <SECS>] [--concurrency <N|auto|low|balanced|fast|max>] [--config <FILE>] [--download-source <auto|official|bmclapi>] [--verbose]\n       ylmcl-cli launch --version <VERSION> --game-dir <DIR> [--json] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--wait] [--timeout <MS>] [--config <FILE>] [--verbose]\n       ylmcl-cli --version"
 }
 
 fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {
@@ -95,14 +113,28 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
     let mut download_source = None;
     let mut verbose = false;
     let mut help = false;
-    let mut command = false;
+    let mut command: Option<Command> = None;
+    let mut java = None;
+    let mut player_name = None;
+    let mut memory_mb = None;
+    let mut wait = false;
+    let mut timeout_ms = None;
 
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
         match arg {
-            "install" => {
-                command = true;
+            "install" | "launch" => {
+                if command.is_some() {
+                    return Err(CliError::Args(
+                        "expected exactly one command: install or launch".to_string(),
+                    ));
+                }
+                command = Some(if arg == "install" {
+                    Command::Install
+                } else {
+                    Command::Launch
+                });
                 index += 1;
             }
             "--help" | "-h" => {
@@ -158,12 +190,45 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
                 verbose = true;
                 index += 1;
             }
+            "--java" => {
+                java = Some(PathBuf::from(take_value(args, index, "--java")?));
+                index += 2;
+            }
+            "--player-name" => {
+                player_name = Some(take_value(args, index, "--player-name")?);
+                index += 2;
+            }
+            "--memory-mb" => {
+                let raw = take_value(args, index, "--memory-mb")?;
+                let value = raw.parse::<i32>().map_err(|_| {
+                    CliError::Args(format!("--memory-mb expects whole megabytes, got {raw}"))
+                })?;
+                if value < 256 {
+                    return Err(CliError::Args(format!(
+                        "--memory-mb must be at least 256, got {value}"
+                    )));
+                }
+                memory_mb = Some(value);
+                index += 2;
+            }
+            "--wait" => {
+                wait = true;
+                index += 1;
+            }
+            "--timeout" => {
+                let raw = take_value(args, index, "--timeout")?;
+                timeout_ms = Some(raw.parse::<u64>().map_err(|_| {
+                    CliError::Args(format!("--timeout expects whole milliseconds, got {raw}"))
+                })?);
+                index += 2;
+            }
             other => return Err(CliError::Args(format!("unknown argument: {other}"))),
         }
     }
 
     if help {
         return Ok(Args {
+            command: command.unwrap_or(Command::Install),
             version: version.unwrap_or_default(),
             game_dir: game_dir.unwrap_or_default(),
             json: json_output,
@@ -174,15 +239,49 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
             config,
             download_source,
             verbose,
+            java,
+            player_name,
+            memory_mb,
+            wait,
+            timeout_ms,
             help,
         });
     }
-    if !command {
-        return Err(CliError::Args("expected the install command".to_string()));
-    }
+    let Some(command) = command else {
+        return Err(CliError::Args(
+            "expected a command: install or launch".to_string(),
+        ));
+    };
     let version = version.ok_or_else(|| CliError::Args("--version is required".to_string()))?;
     let game_dir = game_dir.ok_or_else(|| CliError::Args("--game-dir is required".to_string()))?;
+    if command == Command::Launch {
+        // These flags configure an install; silently ignoring them on a launch
+        // would make the command line lie about what it did.
+        if let Some((flag, _)) = [
+            ("--assets-base", assets_base.is_some()),
+            ("--cache", cache.is_some()),
+            ("--concurrency", concurrency.is_some()),
+            ("--download-source", download_source.is_some()),
+        ]
+        .into_iter()
+        .find(|(_, present)| *present)
+        {
+            return Err(CliError::Args(format!(
+                "{flag} configures an install and is not supported by launch"
+            )));
+        }
+    } else if java.is_some()
+        || player_name.is_some()
+        || memory_mb.is_some()
+        || wait
+        || timeout_ms.is_some()
+    {
+        return Err(CliError::Args(
+            "--java, --player-name, --memory-mb, --wait and --timeout are launch-only".to_string(),
+        ));
+    }
     Ok(Args {
+        command,
         version,
         game_dir,
         json: json_output,
@@ -193,6 +292,11 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
         config,
         download_source,
         verbose,
+        java,
+        player_name,
+        memory_mb,
+        wait,
+        timeout_ms,
         help,
     })
 }

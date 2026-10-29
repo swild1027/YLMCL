@@ -3,7 +3,8 @@ use std::path::PathBuf;
 use serde_json::json;
 use ylmcl_cli::{
     classify, event_to_json, failure_line, outcome_to_json, parse_args, prepare_game_dir, CliError,
-    ConcurrencyRequest, DownloadSourceMode, TerminalGate, TerminalKind, EXIT_ARGS, EXIT_INSTALL,
+    Command, ConcurrencyRequest, DownloadSourceMode, TerminalGate, TerminalKind, EXIT_ARGS,
+    EXIT_INSTALL,
 };
 use ylmcl_core::FileRole;
 use ylmcl_orchestrator::{
@@ -532,4 +533,81 @@ fn an_argument_error_with_json_writes_exactly_one_failed_line() {
     assert_eq!(lines.len(), 1, "stdout was {stdout:?}");
     let value: serde_json::Value = serde_json::from_str(lines[0]).expect("json line");
     assert_eq!(value["event"], "failed");
+}
+
+#[test]
+fn the_launch_command_parses_its_own_flags() {
+    let args = parse_args(&argv(&[
+        "launch",
+        "--version",
+        "1.8.9",
+        "--game-dir",
+        "C:/game",
+        "--java",
+        "C:/jdk/bin/java.exe",
+        "--player-name",
+        "Swild",
+        "--memory-mb",
+        "4096",
+        "--wait",
+        "--timeout",
+        "20000",
+        "--json",
+    ]))
+    .expect("launch arguments parse");
+    assert_eq!(args.command, Command::Launch);
+    assert_eq!(args.version, "1.8.9");
+    assert_eq!(args.java, Some(PathBuf::from("C:/jdk/bin/java.exe")));
+    assert_eq!(args.player_name.as_deref(), Some("Swild"));
+    assert_eq!(args.memory_mb, Some(4096));
+    assert!(args.wait);
+    assert_eq!(args.timeout_ms, Some(20_000));
+    assert!(args.json);
+}
+
+#[test]
+fn install_flags_are_refused_by_launch() {
+    let error = parse_args(&argv(&[
+        "launch",
+        "--version",
+        "1.8.9",
+        "--game-dir",
+        "C:/game",
+        "--concurrency",
+        "8",
+    ]))
+    .expect_err("launch must not silently accept an install flag");
+    assert!(error.to_string().contains("--concurrency"), "{error}");
+    assert_eq!(error.exit_code(), EXIT_ARGS);
+}
+
+#[test]
+fn launch_flags_are_refused_by_install() {
+    let error = parse_args(&argv(&[
+        "install",
+        "--version",
+        "1.8.9",
+        "--game-dir",
+        "C:/game",
+        "--wait",
+    ]))
+    .expect_err("install must not silently accept a launch flag");
+    assert_eq!(error.exit_code(), EXIT_ARGS);
+}
+
+#[test]
+fn a_command_must_be_named_and_named_once() {
+    let error = parse_args(&argv(&["--version", "1.8.9", "--game-dir", "C:/game"]))
+        .expect_err("a command is required");
+    assert!(error.to_string().contains("install or launch"), "{error}");
+    let error = parse_args(&argv(&[
+        "install",
+        "launch",
+        "--version",
+        "1.8.9",
+        "--game-dir",
+        "C:/game",
+    ]))
+    .expect_err("two commands are ambiguous");
+    assert!(error.to_string().contains("exactly one command"), "{error}");
 }

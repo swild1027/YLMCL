@@ -23,6 +23,14 @@ pub enum JobEvent {
         job_id: String,
         event: InstallEvent,
     },
+    /// Some progress events in the batch before this one were coalesced away:
+    /// the stream is a bounded sample, not a per-file transcript. Coarse
+    /// progress in `status` stays exact. Never terminal; a job still ends with
+    /// exactly one `Finished`.
+    ProgressDropped {
+        job_id: String,
+        dropped: u64,
+    },
     /// Always the last event for a job, after every progress event it produced.
     Finished {
         job_id: String,

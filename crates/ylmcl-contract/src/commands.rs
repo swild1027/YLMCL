@@ -93,6 +93,32 @@ pub enum SourceMode {
     Bmclapi,
 }
 
+impl std::fmt::Display for SourceMode {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let name = match self {
+            Self::Auto => "auto",
+            Self::Official => "official",
+            Self::Bmclapi => "bmclapi",
+        };
+        f.write_str(name)
+    }
+}
+
+impl std::str::FromStr for SourceMode {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "auto" => Ok(Self::Auto),
+            "official" => Ok(Self::Official),
+            "bmclapi" => Ok(Self::Bmclapi),
+            other => Err(format!(
+                "download source must be auto, official, or bmclapi, not {other:?}"
+            )),
+        }
+    }
+}
+
 /// An explicit concurrency guardrail request. `Guarded` starts at its ceiling
 /// and may only go down; `Auto` may climb to its profile maximum.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -142,6 +168,85 @@ pub struct StartInstallResponse {
 pub struct CancelResponse {
     pub job_id: String,
     pub cancelled: bool,
+}
+
+/// A request to start an installed version once.
+///
+/// This is not an install job: the call returns after the process is spawned
+/// (or, with `wait`, after it exits). A spawned process is only "started"; the
+/// report never claims the game reached its title screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchRequest {
+    pub version: String,
+    pub game_dir: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<i32>,
+    #[serde(default)]
+    pub wait: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout_ms: Option<u64>,
+}
+
+impl LaunchRequest {
+    pub fn new(version: impl Into<String>, game_dir: impl Into<PathBuf>) -> Self {
+        Self {
+            version: version.into(),
+            game_dir: game_dir.into(),
+            java: None,
+            player_name: None,
+            memory_mb: None,
+            wait: false,
+            timeout_ms: None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JavaCandidate {
+    pub path: PathBuf,
+    pub source: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub major: Option<i32>,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchState {
+    ProcessStarted,
+    Exited,
+}
+
+impl LaunchState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ProcessStarted => "process_started",
+            Self::Exited => "exited",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchReport {
+    pub version: String,
+    pub game_dir: PathBuf,
+    pub java: PathBuf,
+    pub java_major: i32,
+    pub java_source: String,
+    pub main_class: String,
+    pub classpath_entries: usize,
+    pub pid: u32,
+    pub state: LaunchState,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default)]
+    pub timed_out: bool,
+    pub elapsed_ms: u64,
+    pub candidates: Vec<JavaCandidate>,
 }
 
 /// Coarse progress for a status snapshot; detailed progress stays on the event
@@ -310,6 +415,47 @@ mod tests {
             )
             .expect("round trip"),
             versions
+        );
+    }
+    #[test]
+    fn launch_dtos_round_trip_and_keep_the_optional_fields_absent() {
+        let request = LaunchRequest::new("1.8.9".to_string(), PathBuf::from("C:/game"));
+        let encoded = serde_json::to_string(&request).expect("serialize");
+        assert!(
+            !encoded.contains("player_name"),
+            "absent optional fields must not be serialized: {encoded}"
+        );
+        assert_eq!(
+            serde_json::from_str::<LaunchRequest>(&encoded).expect("round trip"),
+            request
+        );
+
+        let report = LaunchReport {
+            version: "1.8.9".to_string(),
+            game_dir: PathBuf::from("C:/game"),
+            java: PathBuf::from("C:/jdk/bin/java.exe"),
+            java_major: 8,
+            java_source: "explicit --java".to_string(),
+            main_class: "net.minecraft.client.main.Main".to_string(),
+            classpath_entries: 42,
+            pid: 4242,
+            state: LaunchState::Exited,
+            exit_code: Some(0),
+            timed_out: false,
+            elapsed_ms: 1234,
+            candidates: vec![JavaCandidate {
+                path: PathBuf::from("C:/jdk/bin/java.exe"),
+                source: "explicit --java".to_string(),
+                major: Some(8),
+                note: "1.8.0_402".to_string(),
+            }],
+        };
+        assert_eq!(
+            serde_json::from_str::<LaunchReport>(
+                &serde_json::to_string(&report).expect("serialize")
+            )
+            .expect("round trip"),
+            report
         );
     }
 }
