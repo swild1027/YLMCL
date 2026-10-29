@@ -11,7 +11,6 @@ pub use update::{FetchFailure, UpdateError, UpdateManifest, UpdateOutcome, Versi
 pub use version::{PRODUCT, VERSION};
 pub use ylmcl_download::DownloadSourceMode;
 
-use serde_json::Value;
 use ylmcl_orchestrator::InstallState;
 
 pub use ylmcl_contract::{
@@ -206,22 +205,6 @@ pub fn prepare_game_dir(path: &Path) -> Result<PathBuf, CliError> {
         ))
     })?;
     Ok(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
-}
-
-pub fn resolve_version_url(manifest: &Value, version: &str) -> Result<String, CliError> {
-    let entries = manifest
-        .get("versions")
-        .and_then(Value::as_array)
-        .ok_or_else(|| CliError::Install("version manifest has no versions array".to_string()))?;
-    let entry = entries
-        .iter()
-        .find(|entry| entry.get("id").and_then(Value::as_str) == Some(version))
-        .ok_or_else(|| CliError::Args(format!("version {version} is not in the manifest")))?;
-    entry
-        .get("url")
-        .and_then(Value::as_str)
-        .map(str::to_string)
-        .ok_or_else(|| CliError::Install(format!("version {version} has no url")))
 }
 
 pub fn human_state(state: InstallState) -> Option<&'static str> {

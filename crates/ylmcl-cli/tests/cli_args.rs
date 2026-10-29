@@ -2,9 +2,8 @@ use std::path::PathBuf;
 
 use serde_json::json;
 use ylmcl_cli::{
-    classify, event_to_json, failure_line, outcome_to_json, parse_args, prepare_game_dir,
-    resolve_version_url, CliError, ConcurrencyRequest, DownloadSourceMode, TerminalGate,
-    TerminalKind, EXIT_ARGS, EXIT_INSTALL,
+    classify, event_to_json, failure_line, outcome_to_json, parse_args, prepare_game_dir, CliError,
+    ConcurrencyRequest, DownloadSourceMode, TerminalGate, TerminalKind, EXIT_ARGS, EXIT_INSTALL,
 };
 use ylmcl_core::FileRole;
 use ylmcl_orchestrator::{
@@ -196,25 +195,6 @@ fn concurrency_accepts_a_fixed_level_or_auto() {
     ]))
     .unwrap_err();
     assert_eq!(error.exit_code(), EXIT_ARGS);
-}
-
-#[test]
-fn unknown_version_is_a_usage_error() {
-    let manifest =
-        json!({"versions": [{"id": "1.8.9", "url": "https://example.invalid/1.8.9.json"}]});
-    let error = resolve_version_url(&manifest, "9.9.9").unwrap_err();
-    assert!(matches!(error, CliError::Args(_)));
-    assert_eq!(error.exit_code(), EXIT_ARGS);
-}
-
-#[test]
-fn known_version_resolves_its_manifest_url() {
-    let manifest =
-        json!({"versions": [{"id": "1.8.9", "url": "https://example.invalid/1.8.9.json"}]});
-    assert_eq!(
-        resolve_version_url(&manifest, "1.8.9").expect("version exists"),
-        "https://example.invalid/1.8.9.json"
-    );
 }
 
 #[test]

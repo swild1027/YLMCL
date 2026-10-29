@@ -1,26 +1,15 @@
 use std::io::Write;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::time::Duration;
 
-use serde_json::Value;
+use ylmcl_app::{AppConfig, AppService, JobEvent, JobOutcome};
 use ylmcl_cli::{
     cancelled_line, classify, config, display_target, done_line, event_to_json, failure_line,
     format_size, human_state, parse_args, role_name, usage, version, Args, ConcurrencyRequest,
-    JobTerminal, TerminalKind, TerminalOutcome, EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
+    JobTerminal, TerminalKind, TerminalOutcome, EXIT_ARGS, EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
 };
-use ylmcl_core::{
-    apply_asset_index, resolve_install_plan, resolve_instance_document, ChecksumPolicy,
-    InstallRequest, InstanceOverrides, LaunchProfile, LoaderSelection, PlanPaths, RuleEnvironment,
-    VersionGraph,
-};
-use ylmcl_download::{CancelToken, DownloadManager};
-use ylmcl_orchestrator::{
-    AdaptiveConfig, HttpSidecarResolver, InstallEvent, InstallOptions, InstallOrchestrator,
-    OrchestratorConfig, OrchestratorError,
-};
-
-const MANIFEST_URL: &str = "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+use ylmcl_contract::{CommandError, ConcurrencyLimit, ErrorCode, SourceMode, StartInstallRequest};
+use ylmcl_download::DownloadSourceMode;
+use ylmcl_orchestrator::InstallEvent;
 
 #[tokio::main]
 async fn main() {
@@ -96,142 +85,52 @@ async fn run(raw: &[String]) -> i32 {
         Err(error) => return install_failure(&args, &terminal, error.to_string()),
     };
 
-    let client = match reqwest::Client::builder()
-        .use_rustls_tls()
-        .user_agent(version::user_agent())
-        .timeout(Duration::from_secs(60))
-        .build()
-    {
-        Ok(client) => client,
-        Err(error) => {
-            return install_failure(
-                &args,
-                &terminal,
-                format!("cannot build http client: {error}"),
-            )
-        }
-    };
-
-    let manifest = match fetch_json(&client, MANIFEST_URL).await {
-        Ok(value) => value,
-        Err(message) => return install_failure(&args, &terminal, message),
-    };
-    let version_url = match ylmcl_cli::resolve_version_url(&manifest, &args.version) {
-        Ok(url) => url,
-        Err(error) => {
-            return report_failure(&args, error.to_string(), error.exit_code(), &terminal);
-        }
-    };
-    let version_json = match fetch_json(&client, &version_url).await {
-        Ok(value) => value,
-        Err(message) => return install_failure(&args, &terminal, message),
-    };
-
-    let mut graph = VersionGraph::new();
-    if let Err(error) = graph.insert(args.version.clone(), version_json) {
-        return install_failure(
-            &args,
-            &terminal,
-            format!("invalid version {}: {error}", args.version),
-        );
-    }
-    let request = InstallRequest {
-        root_id: args.version.clone(),
-        environment: RuleEnvironment::default(),
-        paths: PlanPaths::new(game_dir.clone(), game_dir.clone()),
-        instance: InstanceOverrides::default(),
-        checksum_policy: ChecksumPolicy::RequireDeclared,
-        loader: LoaderSelection::Auto,
-        launch: LaunchProfile::default(),
-    };
-
-    let mut plan = match resolve_install_plan(&graph, &request) {
-        Ok(plan) => plan,
-        Err(error) => {
-            return install_failure(&args, &terminal, format!("cannot plan install: {error}"))
-        }
-    };
-    if let Some(index) = plan.asset_index.clone() {
-        let Some(source) = index.file.sources.first() else {
-            return install_failure(
-                &args,
-                &terminal,
-                format!("asset index {} has no download url", index.id),
-            );
-        };
-        let index_json = match fetch_json(&client, &source.url).await {
-            Ok(value) => value,
-            Err(message) => return install_failure(&args, &terminal, message),
-        };
-        if let Err(error) = apply_asset_index(&mut plan, &index_json) {
-            return install_failure(
-                &args,
-                &terminal,
-                format!("cannot read asset index: {error}"),
-            );
-        }
-    }
-    let instance = match resolve_instance_document(&graph, &request) {
-        Ok(instance) => instance,
-        Err(error) => {
-            return install_failure(&args, &terminal, format!("cannot build instance: {error}"))
-        }
-    };
-
-    let assets_dir = plan.layout.assets_dir.clone();
-    let mut config = OrchestratorConfig {
-        verify_existing: true,
-        keep_resumable_parts: true,
+    // The service owns the metadata fetch, the plan, the asset index, the
+    // downloader and the orchestrator. The CLI only chooses the per-request
+    // values and renders what comes back.
+    let app_config = AppConfig {
+        cache: args.cache.clone(),
+        assets_base_url: args.assets_base.clone(),
         lock_timeout: args.lock_timeout,
-        download_cache: args.cache.clone(),
-        asset_base_url: args.assets_base.clone(),
-        ..OrchestratorConfig::default()
+        verbose: args.verbose,
+        user_agent: Some(version::user_agent()),
+        default_concurrency: concurrency_limit(resolved.request),
+        default_source_mode: source_mode(resolved_source.mode),
+        ..AppConfig::default()
     };
-    config.download.source_mode = resolved_source.mode;
-    config.download.verbose = args.verbose;
-    // A fixed number decides both limiters. The default is a guardrail whose
-    // ceiling equals its start (only down); explicit `auto` is the experimental
-    // profile that may climb to 256.
-    match resolved.request {
-        ConcurrencyRequest::Fixed(level) => {
-            config.max_concurrency = level;
-            config.download.concurrency = level;
+    let service = match AppService::new(app_config) {
+        Ok(service) => service,
+        Err(error) => return report_failure(&args, error.to_string(), EXIT_INSTALL, &terminal),
+    };
+
+    // Subscribe before starting: a job may finish before we get to `wait`.
+    let mut events = service.subscribe();
+    let request = StartInstallRequest {
+        version: args.version.clone(),
+        game_dir: game_dir.clone(),
+        cache: None,
+        concurrency: Some(concurrency_limit(resolved.request)),
+        source_mode: Some(source_mode(resolved_source.mode)),
+    };
+    let started = match service.start_install(request) {
+        Ok(started) => started,
+        Err(error) => {
+            return report_failure(
+                &args,
+                error.to_string(),
+                command_error_exit_code(&error),
+                &terminal,
+            )
         }
-        ConcurrencyRequest::Guarded | ConcurrencyRequest::Auto => {
-            let adaptive = adaptive_profile(&resolved.request).expect("a guarded profile");
-            config.download.concurrency = adaptive.max;
-            config.max_concurrency = adaptive.max;
-            config.adaptive = Some(adaptive);
-        }
+    };
+    if let Some(token) = service.cancel_handle(&started.job_id) {
+        install_ctrl_c_handler(&token);
     }
-    let download = match DownloadManager::new(config.download.clone()) {
-        Ok(download) => download,
-        Err(error) => {
-            return install_failure(
-                &args,
-                &terminal,
-                format!("cannot start downloader: {error}"),
-            )
-        }
-    };
-    let sidecars = match HttpSidecarResolver::new(Duration::from_secs(30)) {
-        Ok(resolver) => Arc::new(resolver),
-        Err(error) => {
-            return install_failure(
-                &args,
-                &terminal,
-                format!("cannot start sidecar resolver: {error}"),
-            )
-        }
-    };
-    let orchestrator = InstallOrchestrator::new(download, sidecars, config);
 
-    let cancel = CancelToken::default();
-    install_ctrl_c_handler(&cancel);
-
-    let (progress, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let job_id = started.job_id.clone();
+    let filter_id = job_id.clone();
     let writer_game_dir = game_dir.clone();
-    let writer_assets_dir = assets_dir.clone();
+    let writer_assets_dir = game_dir.join("assets");
     let writer_json = args.json;
     let writer_terminal = terminal.clone();
     let writer = tokio::spawn(async move {
@@ -241,24 +140,38 @@ async fn run(raw: &[String]) -> i32 {
             writer_assets_dir,
             writer_terminal,
         );
-        while let Some(event) = events.recv().await {
-            writer.handle(&event);
+        loop {
+            match events.recv().await {
+                Ok(JobEvent::Progress { job_id, event }) if job_id == filter_id => {
+                    writer.handle(&event)
+                }
+                // Only this job's terminal event ends the loop; another job's
+                // event is never ours to render.
+                Ok(JobEvent::Finished { job_id, .. }) if job_id == filter_id => break,
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => break,
+            }
         }
     });
 
-    let options = InstallOptions {
-        cancel,
-        progress: Some(progress),
-        cooldown_wait_limit: None,
-        retry_skip: Default::default(),
+    let outcome = match service.wait(&job_id).await {
+        Ok(outcome) => outcome,
+        Err(error) => {
+            return report_failure(
+                &args,
+                error.to_string(),
+                command_error_exit_code(&error),
+                &terminal,
+            )
+        }
     };
-    let result = orchestrator
-        .install_with_retry(ylmcl_orchestrator::InstallInput { plan, instance }, options)
-        .await;
+    // Every progress event is already queued ahead of the terminal one; wait
+    // for the writer so stdout ordering matches the install order.
     let _ = writer.await;
 
-    match result {
-        Ok(outcome) => {
+    match outcome {
+        JobOutcome::Succeeded(outcome) => {
             if args.json {
                 if terminal.claim(TerminalOutcome::Done) {
                     write_json(&done_line(&outcome));
@@ -274,17 +187,17 @@ async fn run(raw: &[String]) -> i32 {
             }
             EXIT_OK
         }
-        Err(error) if is_cancelled(&error) => {
+        JobOutcome::Cancelled => {
             if args.json && terminal.claim(TerminalOutcome::Cancelled) {
                 write_json(&cancelled_line());
             }
             eprintln!("error: cancelled");
             EXIT_CANCELLED
         }
-        Err(error) => report_failure(
+        JobOutcome::Failed(error) => report_failure(
             &args,
             error.to_string(),
-            install_error_exit_code(&error),
+            command_error_exit_code(&error),
             &terminal,
         ),
     }
@@ -326,12 +239,12 @@ mod console_ctrl {
 }
 
 #[cfg(windows)]
-fn install_ctrl_c_handler(token: &CancelToken) {
+fn install_ctrl_c_handler(token: &ylmcl_download::CancelToken) {
     console_ctrl::install(token);
 }
 
 #[cfg(not(windows))]
-fn install_ctrl_c_handler(_token: &CancelToken) {}
+fn install_ctrl_c_handler(_token: &ylmcl_download::CancelToken) {}
 
 /// Replace the default panic output with one bounded terminal NDJSON line.
 /// The shared gate still wins only once, so a panic after `failed` or `done`
@@ -346,25 +259,31 @@ fn install_panic_hook(terminal: JobTerminal, json: bool) {
     }));
 }
 
-/// The adaptive profile for a request. A fixed level deliberately has none:
-/// without a controller there is nothing that could lower or raise it.
-fn adaptive_profile(request: &ConcurrencyRequest) -> Option<AdaptiveConfig> {
+/// The CLI already resolved a concurrency request (flag or config file); the
+/// service receives the same decision as a contract limit.
+fn concurrency_limit(request: ConcurrencyRequest) -> ConcurrencyLimit {
     match request {
-        ConcurrencyRequest::Fixed(_) => None,
-        ConcurrencyRequest::Guarded => Some(AdaptiveConfig::guarded()),
-        ConcurrencyRequest::Auto => Some(AdaptiveConfig::default()),
+        ConcurrencyRequest::Guarded => ConcurrencyLimit::Guarded,
+        ConcurrencyRequest::Auto => ConcurrencyLimit::Auto,
+        ConcurrencyRequest::Fixed(level) => ConcurrencyLimit::Fixed { level },
     }
 }
 
-fn is_cancelled(error: &OrchestratorError) -> bool {
-    matches!(error, OrchestratorError::Cancelled)
+fn source_mode(mode: DownloadSourceMode) -> SourceMode {
+    match mode {
+        DownloadSourceMode::Auto => SourceMode::Auto,
+        DownloadSourceMode::Official => SourceMode::Official,
+        DownloadSourceMode::Bmclapi => SourceMode::Bmclapi,
+    }
 }
 
-fn install_error_exit_code(error: &OrchestratorError) -> i32 {
-    if is_cancelled(error) {
-        EXIT_CANCELLED
-    } else {
-        EXIT_INSTALL
+/// A rejected request keeps the historical exit code of an argument error;
+/// everything else is an install failure. Cancellation never reaches here: it
+/// is a terminal outcome of its own.
+fn command_error_exit_code(error: &CommandError) -> i32 {
+    match error.code {
+        ErrorCode::InvalidArgument => EXIT_ARGS,
+        _ => EXIT_INSTALL,
     }
 }
 
@@ -380,29 +299,11 @@ fn report_failure(args: &Args, message: String, exit_code: i32, terminal: &JobTe
     exit_code
 }
 
-fn write_json(value: &Value) {
+fn write_json(value: &serde_json::Value) {
     let text = serde_json::to_string(value).expect("json value is serializable");
     let mut stdout = std::io::stdout().lock();
     let _ = writeln!(stdout, "{text}");
     let _ = stdout.flush();
-}
-
-async fn fetch_json(client: &reqwest::Client, url: &str) -> Result<Value, String> {
-    let response = client
-        .get(url)
-        .send()
-        .await
-        .map_err(|error| format!("GET {url} failed: {error}"))?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(format!("GET {url} returned http {status}"));
-    }
-    let bytes = response
-        .bytes()
-        .await
-        .map_err(|error| format!("GET {url} failed while reading the body: {error}"))?;
-    serde_json::from_slice(&bytes)
-        .map_err(|error| format!("GET {url} returned invalid json: {error}"))
 }
 
 struct EventWriter {
@@ -484,30 +385,51 @@ impl EventWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ylmcl_orchestrator::OrchestratorError;
 
     #[test]
-    fn a_circuit_breaker_failure_is_an_install_failure_not_a_cancellation() {
+    fn a_circuit_breaker_failure_maps_to_a_structured_install_error() {
         let error = OrchestratorError::FilesFailed {
             failures: Vec::new(),
             circuit_breaker: Some("10 consecutive files failed".to_string()),
         };
-        assert!(!is_cancelled(&error));
-        assert_eq!(install_error_exit_code(&error), EXIT_INSTALL);
+        let mapped = CommandError::from(error);
+        assert_eq!(mapped.code, ErrorCode::InstallFailed);
+        assert_eq!(command_error_exit_code(&mapped), EXIT_INSTALL);
     }
 
     #[test]
-    fn a_fixed_level_never_enters_an_adaptive_profile() {
-        assert!(adaptive_profile(&ConcurrencyRequest::Fixed(96)).is_none());
-        let guarded = adaptive_profile(&ConcurrencyRequest::Guarded).expect("guarded profile");
-        assert_eq!((guarded.initial, guarded.max), (128, 128));
-        let experimental = adaptive_profile(&ConcurrencyRequest::Auto).expect("auto profile");
-        assert_eq!((experimental.initial, experimental.max), (128, 256));
+    fn a_rejected_request_keeps_the_argument_exit_code() {
+        let error = CommandError::invalid_argument("version 9.9.9 is not in the manifest");
+        assert_eq!(command_error_exit_code(&error), EXIT_ARGS);
     }
 
     #[test]
-    fn cancellation_keeps_its_own_exit_code() {
-        let error = OrchestratorError::Cancelled;
-        assert!(is_cancelled(&error));
-        assert_eq!(install_error_exit_code(&error), EXIT_CANCELLED);
+    fn cli_concurrency_requests_become_the_same_contract_limits() {
+        assert_eq!(
+            concurrency_limit(ConcurrencyRequest::Fixed(96)),
+            ConcurrencyLimit::Fixed { level: 96 }
+        );
+        assert_eq!(
+            concurrency_limit(ConcurrencyRequest::Guarded),
+            ConcurrencyLimit::Guarded
+        );
+        assert_eq!(
+            concurrency_limit(ConcurrencyRequest::Auto),
+            ConcurrencyLimit::Auto
+        );
+    }
+
+    #[test]
+    fn cli_source_modes_become_the_same_contract_modes() {
+        assert_eq!(source_mode(DownloadSourceMode::Auto), SourceMode::Auto);
+        assert_eq!(
+            source_mode(DownloadSourceMode::Official),
+            SourceMode::Official
+        );
+        assert_eq!(
+            source_mode(DownloadSourceMode::Bmclapi),
+            SourceMode::Bmclapi
+        );
     }
 }

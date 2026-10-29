@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+ylmcl-app = { path = "../ylmcl-app" }
 ylmcl-core = { path = "../ylmcl-core" }
 ylmcl-contract = { path = "../ylmcl-contract" }
 ylmcl-download = { path = "../ylmcl-download" }
