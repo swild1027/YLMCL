@@ -169,9 +169,11 @@ ylmcl-rust/
 ├── Cargo.toml                     # 5 个 crate 的 workspace
 ├── Cargo.lock
 ├── README.md                      # 本文件：状态、开发进程、目录索引
+├── LOG.md                         # 每轮工作索引（时间/执行者/修改/结论/遗留/下一步）
 ├── .gitignore
 ├── docs/
-│   └── ENGINEERING.md             # 第 9–14 轮详细工程汇报、证据、验收记录
+│   ├── ENGINEERING.md             # 第 9–14 轮详细工程汇报、证据、验收记录
+│   └── REVIEW-2026-10-29.md       # 全仓审查报告（F01–F19）
 ├── crates/
 │   ├── ylmcl-core/                # 计划层（8 src + 4 tests）
 │   ├── ylmcl-storage/             # 文件安全/事务层（7 src + 4 tests）
@@ -182,8 +184,8 @@ ylmcl-rust/
     ├── README.md                  # oracle 说明
     ├── game/                      # 本地 6 个版本目录、7 个 version JSON、4 个 .gitkeep
     ├── golden/launch-plans.json   # 5 个 golden 场景
-    ├── home/                      # 空目录，本地测试挂载点
-    └── temp/                      # 空目录，本地测试挂载点
+    ├── home/                      # 用户目录挂载点（保留 .gitkeep）
+    └── temp/                      # 临时目录挂载点（保留 .gitkeep）
 ```
 
 ### 5.2 `ylmcl-core`（计划层）
@@ -263,9 +265,10 @@ ylmcl-rust/
 | `fixtures/game/versions/Fabulously Optimized/Fabulously Optimized.json` | 整合包 overlay。 |
 | `fixtures/game/assets/virtual/{5,17,32,legacy}/.gitkeep` | 虚拟 assets 目录占位。 |
 | `fixtures/golden/launch-plans.json` | 5 个旧启动器 launch plan 对照（classpath/JVM/game args）。 |
+| `fixtures/home/cache/.gitkeep`、`fixtures/temp/.gitkeep` | 保留 home/temp 挂载点，保证干净检出也能跑 launch_plan。 |
 | `fixtures/README.md` | oracle 再生成步骤。 |
 
-`fixtures/home`、`fixtures/temp` 是空目录，只在本地测试时作为 home/temp 挂载点；Git 不跟踪空目录。
+`fixtures/home`、`fixtures/temp` 通过 `.gitkeep` 保留（Git 不跟踪空目录）；测试把 home 当用户目录、temp 当临时目录。
 
 ## 6. 测试地图
 
@@ -358,6 +361,8 @@ P1-1 定数据目录时必须带 `rust` 后缀：便携 `data-rust`，系统 `%A
 
 - 本 README：状态、开发进程、架构、逐文件索引、测试地图、边界。
 - [`docs/ENGINEERING.md`](docs/ENGINEERING.md)：第 9–14 轮详细工程汇报（stage/commit/scope/delta/evidence/status/residual/next/review）、真机数字、验收记录。
+- [`docs/REVIEW-2026-10-29.md`](docs/REVIEW-2026-10-29.md)：全仓审查报告 F01–F19，含干净检出与 fixtures 缺口。
+- [`LOG.md`](LOG.md)：每轮工作的五段式索引，不写详细过程。
 - `fixtures/README.md`：golden oracle 的再生成步骤。
 
 维护约定：

@@ -17,7 +17,7 @@
 
 时间：2026-10-29 12:21
 执行者：ds-executor
-修改：新建 ylmcl-rust 独立项目（5 crate / 44 个 .rs / 13 个 fixtures）；README.md 补 P0 与第 9–14 轮进程、架构、逐文件目录、测试地图；原 rust/README.md 移入 docs/ENGINEERING.md；旧 ylmcl_work/rust 只留迁移指针；提交 406160a、9ce382d、dffc108。
-结论：201 passed / 0 failed / 1 ignored；fmt、clippy 通过；两仓库工作区干净。
-遗留：target/ 未迁移；fixtures/home、fixtures/temp 为空目录；旧主文档称 6 条 golden，新索引按 launch-plans.json 记 5 个场景，待核口径。
+修改：新建 ylmcl-rust 独立项目（5 crate / 44 个 .rs / 13 个 fixtures）；README.md 补 P0 与第 9–14 轮进程、架构、逐文件目录、测试地图；原 rust/README.md 移入 docs/ENGINEERING.md；纳入 docs/REVIEW-2026-10-29.md；补 fixtures/home/cache/.gitkeep、fixtures/temp/.gitkeep；旧 ylmcl_work/rust 只留迁移指针；提交 406160a、9ce382d、dffc108。
+结论：201 passed / 0 failed / 1 ignored；fmt、clippy 通过；干净检出 fixture 缺口已补；两仓库工作区干净。
+遗留：target/ 未迁移；旧主文档称 6 条 golden，新索引按 launch-plans.json 记 5 个场景，待核口径。
 下一步：P1-1 Tauri v2 壳 + tauri::ipc::Channel + data-rust；干净网络补 128/64 各 3 次中位数。
