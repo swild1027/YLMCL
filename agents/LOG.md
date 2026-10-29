@@ -418,3 +418,12 @@
 结论：`AppService` 落地单安装任务、四命令 DTO、真实进度/终态快照，取消只回答受理；`cargo test --workspace --offline -- --test-threads=1` → 263 passed / 0 failed / 1 ignored（21 个测试 target），fmt/clippy 通过；真机 1.8.9 EXIT=0，760 installed / 12 skipped / 734 asset objects / 145,856,984 bytes。
 遗留：`EventCoalescer` 仍未接 CLI 事件通道；已结束任务只保留 4 个（`RETAINED_JOBS`）；Tauri 壳与 React Gateway 尚未接该服务；GUI 写盘未过安全复核，不宣布可发布。
 下一步：按 B 阶段门禁接 Tauri Channel 与 React Gateway，再补多任务调度与任务持久化；在此之前保持 CLI 单一入口。
+## W-032 · 2026-10-30 00:50 · 第 19 轮：服务终态、natives 跟随提交、真实启动
+
+工作轮数：W-032
+时间：2026-10-30 00:50
+执行者：ds-executor
+修改：`crates/ylmcl-app/src/{install.rs,lib.rs,job.rs,metadata.rs,launch.rs}`；新增 `crates/ylmcl-orchestrator/src/natives.rs` 并改 `lib.rs` 的 natives 阶段；`crates/ylmcl-cli/src/{lib.rs,main.rs,config.rs}` 与 `Cargo.toml`；`crates/ylmcl-contract/src/{lib.rs,commands.rs}`；对应测试与 README 第 19 轮快照、2.4 launch 用法、测试地图。未改 `frontend/`、`docs/ROADMAP.md`、`fixtures/`。
+结论：install 的 panic/取消/失败/成功都落到唯一终态（prepare 期取消 25ms 轮询生效，panic 被捕获后 status/wait 仍答）；natives 整树 staging + `.ylmcl/natives-pending.json`（marker sha1）随提交 finish/rollback，下次运行按 marker 自动收尾并清扫旧 `.<name>.previous-<pid>`；事件经契约合并队列并显式报丢弃量，慢订阅者拿到 `Lagged`；新增 `launch` 命令（Java 探测→拼参数→起进程→退出码，process_started 不等于进入游戏）；CLI 不再依赖 download/orchestrator。workspace 293 passed / 0 failed / 1 ignored（21 target），fmt/clippy 通过，golden 未改。真机 1.21.11 安装 EXIT=0（4669 installed / 553 MB），launch 关窗后 `process … exited with code 0`，超时与 Java 缺失/版本不符路径均验证。
+遗留：单安装任务、只保留 4 个已结束任务；事件合并仅在服务侧，Tauri `Channel` 适配未做；无账号校验；未观测“进入游戏”类状态。
+下一步：Tauri 壳与 React Gateway 接同一 `AppService`；实例/任务持久化、多任务调度与账号在后续轮次。

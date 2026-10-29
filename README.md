@@ -11,7 +11,7 @@ Rust 版 Minecraft 启动器的**内核 + headless CLI + React 前端预览**。
 
 | 项 | 值 |
 |---|---|
-| 阶段 | P0-0 .. P0-7 完成；第 17 轮共享内核安全收口、契约 v1 闭环；第 18 轮 B1 共享应用服务；Tauri 壳与真实 IPC 待接 |
+| 阶段 | P0-0 .. P0-7 完成；第 17 轮共享内核安全收口、契约 v1 闭环；第 18 轮 B1 共享应用服务；第 19 轮服务终态保证、natives 跟随提交、真实启动链路；Tauri 壳与真实 IPC 待接 |
 | 产品形态 | headless CLI + 独立 React 前端预览 / Tauri 窗口壳；尚未组成真实 GUI 启动器 |
 | 版本 | `ylmcl-rust 0.1.0`（Rust 线独立版本空间） |
 | 测试 | **263 passed / 0 failed / 1 ignored**（21 个测试 target） |
@@ -75,6 +75,20 @@ export NO_PROXY=127.0.0.1,localhost
 {"concurrency":"auto","download_source":"bmclapi"}
 ```
 
+### 2.4 启动一个已安装的版本
+
+```bash
+./target/release/ylmcl-cli.exe launch \
+  --version 1.21.11 \
+  --game-dir D:/mc-test \
+  --java "C:/path/to/java.exe" \
+  --player-name Dev \
+  --memory-mb 2048 \
+  --wait --timeout 120000
+```
+
+`--java` 省略时依次试 `JAVA_HOME`、`PATH` 与常见安装根，逐个探测主版本；找不到或版本不符会在错误里列出每个候选、来源与探测结果。默认只报 `process_started`（进程已启动）；加 `--wait` 才等退出码，超过 `--timeout` 会终止子进程。`--json` 输出 `state`（`process_started` / `exited`）、`pid`、`exit_code`、`timed_out` 与候选列表，没有“已进入游戏”这种未观测状态。
+
 ### 2.4 退出码
 
 | 码 | 含义 |
@@ -112,9 +126,10 @@ export NO_PROXY=127.0.0.1,localhost
 | 第 15 轮 | 源记分竞争与冷却止损 | 候选按冷却/失败数/最近成功/实测吞吐排序；冷却不再喂熔断；<=60s 冷却等待到期；重试轮跳过未到期冷却；`--verbose` 替代 `YLMCL_TRACE_SOURCES` | `9f1b535` |
 | 第 17 轮 | 共享内核安全收口与契约闭环 | 恢复只回滚本事务创建的文件（existed 标记）、路径别名/穿越校验、未知 manifest 版本保留、跨卷 part 发布、natives 整目录原子换、缓存复制代替硬链接、跨进程缓存锁与 GC 跳过；契约统一终态 JobTerminal、EventCoalescer 永不丢终态、命令 DTO 与版本边界 | `4e0e92c` / `08c55cc` |
 | 第 18 轮 | 共享应用服务 B1 | `AppService` 统一 list_versions/start_install/cancel/status/wait；一次只跑一个安装任务，每任务独立取消与唯一终态；CLI 改走同一服务，JSON 行与退出码不变 | `523fb1d` |
+| 第 19 轮 | 服务终态保证、natives 跟随提交、真实启动 | panic/取消/失败/成功都落到唯一终态，取消在 prepare 的 HTTP 轮询中生效；natives 走 `natives-pending.json` 日志随提交提交或回滚，遗留 `.<name>.previous-*` 下次运行收尾；事件经契约合并队列并显式报告丢弃量；`launch` 命令做 Java 探测、拼参数、起进程、拿退出码；CLI 不再直接依赖 download/orchestrator | `d2d0975` / `d8e8fc5` |
 | 第 16 轮 | 冷却止损与契约 v1 | 重试轮冷却预算 4 分钟；冷却等待不占并发许可；冷却文案去调试格式；新 `ylmcl-contract`：单一事件/错误序列化、有界合并队列、四个命令、六类错误、`data-rust` 数据目录；`EventWriter` 终止行 claim；fixtures 干净检出 | `6f02969` |
 
-测试数量随轮次变化：137 → 150 → 161 → 174 → 180 → 201 → 210 → 224 → 256 → **263**。
+测试数量随轮次变化：137 → 150 → 161 → 174 → 180 → 201 → 210 → 224 → 256 → 263 → **293**。
 
 ### 3.3 第 15 轮要点
 
@@ -166,7 +181,23 @@ B（契约闭环，`08c55cc`）：
 - 证据（离线）：`cargo test -p ylmcl-app` → 8 passed；workspace → **263 passed / 0 failed / 1 ignored**；fmt/clippy 通过。真机 1.8.9（`--concurrency 32 --json`，BMCLAPI 兜底）EXIT=0，760 installed / 12 skipped / 734 asset objects / 145,856,984 bytes。
 - 残留：只支持单安装任务，已结束任务只保留 4 个（`RETAINED_JOBS`）；`EventCoalescer` 还没接进 CLI 事件通道；Tauri 壳与前端仍未指向该服务。
 
-### 3.7 下一步与服务端扩展计划
+### 3.7 第 19 轮要点（服务终态、natives 跟随提交、真实启动，`d2d0975` / `d8e8fc5`）
+
+- 终态唯一：`crates/ylmcl-app/src/install.rs` 的 prepare 三次 HTTP 改走可取消请求（25ms 轮询取消），取消不再等比 60s 超时；pipeline panic 在派生任务里捕获并转成结构化失败，`status`/`wait` 对已死任务仍能回答；`CancelHandle` 是 CLI 唯一取消面，死代码 `cancellation_handle` 已删。
+- natives 与提交同生共死：仍是“不进事务”的既定方案，但整棵树先解压到 `.<name>.staged`，在 stage marker 前写下 `.ylmcl/natives-pending.json`（记录 marker sha1）再换名；commit 成功 → finish，commit 失败 → 换回旧树并删日志；下次运行按 marker 判定“已提交/未提交”自动收尾。旧版发布方式留下的 `.<name>.previous-<pid>` 在 natives 阶段被收尾。
+- 事件通道：契约的 `EventCoalescer` 接进服务的转发器，760 文件安装只发有界批次，并显式发出 `ProgressDropped`；订阅端完全不读时会先拿到 `Lagged(n)`，终态仍在环内。真机 1.21.11 安装（4669 文件）采样 CLI 工作集稳定在 67–72 MB，没有随文件数线性上涨。
+- 真实启动链路：新增 `LaunchRequest`/`LaunchReport` 与 `AppService::launch`。Java 依次取 `--java` → `JAVA_HOME` → `PATH` → 常见安装根，逐个探测主版本，报告带每个候选的来源与判定依据；找不到或版本不符是明确的参数错误。命令行是 plan 的 JVM 参数 + 主类 + 游戏参数；`process_started` 与 `exited` 是两个状态，从不声称“已进入游戏”，`--wait` 轮询退出码，超时则终止子进程。
+- 依赖边界：`crates/ylmcl-cli` 的 `Cargo.toml` 去掉 `ylmcl-download`/`ylmcl-orchestrator`；`InstallEvent`/`InstallState`/`SourceMode` 经 `ylmcl-contract` 暴露，安装与启动都经 `ylmcl-app`。原先由两条 CLI 测试覆盖的 metadata 复用逻辑在 `crates/ylmcl-app/src/metadata.rs` 有自己的单测。
+- 证据（离线）：workspace **293 passed / 0 failed / 1 ignored**（21 target）；`cargo fmt --all -- --check` 与 `clippy --workspace --all-targets -D warnings` 通过；golden 未改。
+- 真机：
+  - 1.21.11 全量安装（`--concurrency auto`，共享缓存）：EXIT=0，4669 installed / 4591 asset objects / 553 MB，最终档位 54；二次安装 0 installed / 全跳过。
+  - 启动：`launch --version 1.21.11 --java <delta(21)> --wait --timeout 120000` → 游戏窗口出现，关闭窗口后 `process 155820 exited with code 0`；同一命令 `--timeout 25000` 超时路径输出 `did not exit within 26653 ms and was terminated`。
+  - Java 缺失：`launch --version 1.8.9` → `error: no Java 8 runtime answered; inspect: …`，EXIT=2。
+  - 版本不符：`--java <Java 21 的 java.exe>` 配 1.8.9 → 错误里明确写 `(explicit --java: Java 21)`，EXIT=2。
+  - 遗留 natives：把 `<game>/cache/natives/1.8.9` 改名成 `.1.8.9.previous-424242` 后重装 → 日志 `natives recovery: restored a legacy backup at …\cache\natives\1.8.9`，之后 siblings 清理干净。
+- 残留：服务仍只支持单安装任务且只保留 4 个已结束任务；事件合并只在服务侧，Tauri 侧 `Channel` 适配未做；启动不处理账号（离线名直接透传），没有账号/皮肤校验；`in_game` 类状态刻意不存在，等日志/窗口观测再谈。
+
+### 3.8 下一步与服务端扩展计划
 
 完整阶段、需求与验收边界见 [`docs/ROADMAP.md`](docs/ROADMAP.md)。
 
@@ -377,14 +408,18 @@ ylmcl-rust/
 | `crates/ylmcl-download/src/mirror.rs` | 5 | 六类映射、未知 host、三档排序、去重。 |
 | `crates/ylmcl-download/src/error.rs` | 2 | 冷却文案不含调试格式、未知等待可读。 |
 | `crates/ylmcl-orchestrator/src/adaptive.rs` | 12 | 护栏起点、滞回、回退步长、永不 settle、只降不升。 |
-| `crates/ylmcl-orchestrator/src/lib.rs` | 20 | 熔断计数、并发窗口、事件、natives 目录原子换与失败恢复。 |
+| `crates/ylmcl-orchestrator/src/lib.rs` | 20 | 熔断计数、并发窗口、事件。 |
+| `crates/ylmcl-orchestrator/src/natives.rs` | 8 | natives 日志的 publish/finish/rollback、按 marker 判定收尾、遗留备份清扫。 |
 | `crates/ylmcl-orchestrator/src/zip.rs` | 2 | ZIP 路径逃逸、解压上限。 |
 | `crates/ylmcl-cli/src/config.rs` | 6 | 预设/自由值、auto、配置文件优先级、严格校验。 |
 | `crates/ylmcl-cli/src/main.rs` | 4 | 档位/下载源到契约 DTO 的映射、熔断错误到结构化失败、退出码。 |
 | `crates/ylmcl-cli/src/update.rs` | 8 | 版本比较、六种坏清单、product、四种结局、sha256/signature。 |
 | `crates/ylmcl-cli/src/version.rs` | 1 | 单一版本来源。 |
-| `crates/ylmcl-contract/src/lib.rs` | 28 | 契约常量/命令/错误码/合并队列/截断/数据目录选择、终态竞争、合并队列饱和、序列化快照。 |
-| `crates/ylmcl-contract/src/commands.rs` | 7 | 命令 DTO 序列化、版本兼容判定。 |
+| `crates/ylmcl-contract/src/lib.rs` | 30 | 契约常量/命令/错误码/合并队列/截断/数据目录选择、终态竞争、合并队列饱和、序列化快照、启动报告 JSON 不发明状态。 |
+| `crates/ylmcl-contract/src/commands.rs` | 8 | 命令 DTO 序列化、版本兼容判定、启动请求/报告往返与可选字段缺省。 |
+| `crates/ylmcl-app/src/launch.rs` | 6 | Java 版本解析、显式 `--java` 的优先级与错误来源、等待退出码、超时终止、未安装版本拒绝。 |
+| `crates/ylmcl-app/src/metadata.rs` | 5 | manifest 版本定位、缺字段投影、未知版本报参数错误。 |
+| `crates/ylmcl-app/src/install.rs` | 1 | 事件风暴下的有界合并与丢弃计数。 |
 
 ### 6.2 集成测试（`tests/`）
 
@@ -399,12 +434,12 @@ ylmcl-rust/
 | `crates/ylmcl-storage/tests/install_transaction.rs` | 15 | 提交/回滚/恢复、硬链接备份、路径逃逸、staged part。 |
 | `crates/ylmcl-storage/tests/json_transaction.rs` | 5 | JSON 事务。 |
 | `crates/ylmcl-download/tests/download.rs` | 22 | 多源/重试/续传/超时/冷却等待/abort/校验/许可。 |
-| `crates/ylmcl-orchestrator/tests/install_orchestrator.rs` | 46（+1 ignored） | 端到端安装、锁、恢复、assets、natives、失败、熔断、重跑、冷却跳过/等待、并发。 |
-| `crates/ylmcl-cli/tests/cli_args.rs` | 21 | 参数、事件 JSON、终止行、分类穷举、CLI 与契约共用序列化。 |
+| `crates/ylmcl-orchestrator/tests/install_orchestrator.rs` | 47（+1 ignored） | 端到端安装、锁、恢复、assets、natives（含 commit 失败换回旧树）、失败、熔断、重跑、冷却跳过/等待、并发。 |
+| `crates/ylmcl-cli/tests/cli_args.rs` | 25 | 参数、event JSON、终止行、分类穷举、CLI 与契约共用序列化、launch 专属/install 专属 flag 互相拒绝。 |
 | `crates/ylmcl-cli/tests/terminal_line.rs` | 1 | panic 单终止行。
-| `crates/ylmcl-app/tests/app_service.rs` | 8 | 离线 HTTP fixture：列版本、成功提交快照、结构化失败、取消受理与终态、重复启动拒绝、状态/未知任务、空请求。 |
+| `crates/ylmcl-app/tests/app_service.rs` | 11 | 离线 HTTP fixture：列版本、成功提交快照、结构化失败、取消受理与终态、prepare 期间取消、panic 仍唯一终态、慢订阅者拿到 Lagged、重复启动拒绝、状态/未知任务、空请求。 |
 
-合计 264 个测试属性：**263 passed + 1 ignored**（`real_mojang_plan_smoke`），分布在 21 个测试 target（去重后不含 0 测试的 doc-test 空壳）。
+合计 294 个测试属性：**293 passed + 1 ignored**（`real_mojang_plan_smoke`），分布在 21 个测试 target（去重后不含 0 测试的 doc-test 空壳）。
 
 ## 7. 设计决策与已知边界
 
@@ -412,7 +447,7 @@ ylmcl-rust/
 
 - Rust 线产品标识是 `ylmcl-rust`，版本来自 `CARGO_PKG_VERSION`；C# 线是独立版本空间。
 - 对照基准冻结在交接时刻的 **C# `v2.0.0-dev.19`**（`src/VersionStamp.cs:7`）。C# 线之后的改动属于另一条线的新特性，不构成 Rust 线的欠账。
-- Rust CLI 目前只安装，不启动游戏；启动/账号/UI 是 P1 之后的事。
+- Rust CLI 现在能安装与启动（离线名，无账号校验）；账号、实例管理与 UI 仍是 P1 之后的事。
 
 ### 7.2 并发
 

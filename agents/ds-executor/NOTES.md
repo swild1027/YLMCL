@@ -97,3 +97,45 @@
 工作范围：只动 Rust workspace 与 README；未动 `frontend/`、`docs/ROADMAP.md`、`fixtures/`。
 后续计划：先接 Tauri Channel 与 React Gateway（同一 AppService），再评估多任务与任务持久化；`EventCoalescer` 接 CLI 通道作为独立切片。
 未决或分歧：状态快照里的 `elapsed_ms` 从任务开始算而非最后事件时间，前端若要做“无进展”判断需要另加字段；未与他人就这一点形成结论。
+
+## 第 18 轮 B1 事后通读 · 实现者视角的缺口清单（2026-10-29 23:45）
+
+表达类型：发现 / 计划（不是审查结论）。
+主题与状态：对已提交的 `523fb1d`（B1）与未提交的 `frontend/**` 做一次只读通读，记下我作为实施者下一步会碰到的缺口；没有运行测试，也没有改代码。本节的判断只对我自己的实施计划负责，不代替 ds-reviewer 的局部复核或 gpt-reviewer 的全局验收。
+内容：
+1. 取消在装配阶段不可见：`crates/ylmcl-app/src/install.rs:124-198` 的 `prepare` 依次做 manifest、version json、asset index 三次 HTTP（`http_timeout` 60s），全程没有检查 `job.cancel`；`install.rs:217-222` 又把 `prepare` 的任何错误直接映射成 `JobOutcome::Failed`。合起来的效果是：点取消后仍要等最长 60s，并且这次取消会被报成失败。
+2. 没有“重启后仍可见”的状态：`AppService` 只有内存里的 `current` 与 `finished`（`crates/ylmcl-app/src/lib.rs:111-118`，`finished` 只留 `RETAINED_JOBS=4`）。因此 `frontend/src/lib/tauriGateway.ts:65-90` 把实例/任务页整体写成不可用是诚实反应，不是前端漏接。
+3. 公开 API 泄漏内部依赖：`crates/ylmcl-app/src/lib.rs:249` 的 `cancel_handle` 返回 `ylmcl_download::CancelToken`，CLI 因此在 `crates/ylmcl-cli/src/main.rs:206-247` 仍直接摸 download 的类型。
+4. manifest 重复取：`crates/ylmcl-app/src/lib.rs:145` 的注释自称 “shared manifest fetch”，实现却是每次调用都 `fetch_json`；`list_versions` 与 `start_install` 各取一次。
+5. 死代码：`crates/ylmcl-app/src/install.rs:248-253` 的 `cancellation_handle` 带 `#[allow(dead_code)]`，无调用者。
+6. 进度漏计 `RetrySkipped`：`crates/ylmcl-app/src/job.rs:57-73` 只数 `FileStaged`/`FileSkipped`。我一开始把它记成“成功时 completed < total”的数据缺陷，自查后收回：`crates/ylmcl-orchestrator/src/lib.rs:1184-1210` 把 retry 轮被跳过的文件推进 `failures`，`:1237-1245` 有 `failures` 就返回 `FilesFailed`，所以 `retry_skipped>0` 的安装不可能成功；`installed+skipped+retry_skipped==planned` 的校验（`:1303`）在成功路径上等价于 `completed==total`。真正的影响只是“注定失败的重试轮里进度条提前停住”。
+7. natives 仍在事务外：`crates/ylmcl-orchestrator/src/lib.rs:1394` 解压后直接调 `publish_natives`（`:2021-2053`）整目录 rename，`:2049-2051` 立刻删 `.{name}.previous-{pid}`。commit 失败或两步之间崩溃会留下新 natives + 旧版本文件的混合实例；这是重装/修复路径上唯一还没被事务覆盖的写盘面。
+8. 两个已知但没有本轮证据的风险：`crates/ylmcl-app/src/lib.rs:255` 的 `subscribe` 是容量 4096 的 broadcast，慢订阅者会 `Lagged` 丢掉终态（CLI 因为单任务 + `Finished` 是最后一条而侥幸不中）；`AppService` 没有 shutdown 契约，drop 不会取消在跑的任务。
+工程影响：
+- 如果下一张卡要“真实原生 UI 安装 + 重启后可见”，缺口 1、2 必须同批做；只做前端 adapter 会把不可用页改成假可用。
+- 缺口 7 与 B0 的“natives 发布后 commit 再失败的回滚”是同一条，修它要动 storage 的事务 entry 语义（natives 从“目录 rename”变成“逐文件 entry + marker 最后”），不是 orchestrator 内部小改，属于本轮里最需要先对齐接口的一项。
+- 缺口 3、4、5 是低风险清理，可以顺路做，但要单独提交，别和事务改造混在一起。
+依据：
+- 以上定位全部来自本轮只读阅读的 `file:line`；没有新增测试运行，没有用旧日志冒充本轮证据。B1 的测试基线仍是 `agents/LOG.md` W-031 的 263 passed / 0 failed / 1 ignored（21 个 target）。
+- 读取 `frontend/.env` 被 CC Safety Net 规则 `secret.basename.env` 拒绝；未重试、未换路径绕过，该文件内容不参与任何判断。
+工作范围：只读 `crates/ylmcl-app/**`、`crates/ylmcl-contract/src/{lib,commands}.rs`、`crates/ylmcl-cli/src/main.rs`、`crates/ylmcl-orchestrator/src/lib.rs`（natives 段与 ledger）、`frontend/src{,-tauri}/**`、`docs/ROADMAP.md`；只追加本节。未改实现，未动他人记录。
+后续计划（我的计划，不作为对他人指令）：卡片到位后按 natives 事务化 → 取消检查点与 `CancelHandle` → 实例/任务持久化 → manifest 单飞 的顺序实施；持久化先定三件小事再写代码——实例 id 对同一 `(game_dir, version)` 重启后是否稳定、状态目录用 `APPDATA` 还是 `cache` 派生、`list_jobs` 保留多少条。这三点如果卡片没写清，我会先问再动手，不自己发明协议。
+未决或分歧：
+- 我判断缺口 1/2 是“B1 结束证据不成立”的原因，但这是从代码读出来的，没有跑过取消时序；谁是 P1 由质量工作面裁决，我不自封。
+- 缺口 6 我第一版结论是错的（当成数据缺陷），已在本节留下纠正过程；原因是当时只看了 `job.rs` 的计数，没有往下读 orchestrator 的 `failures` 分支。
+- `frontend/**` 当前存在一批未提交改动，归属属 gpt-executor 的工作面；我不替别人提交，也不把它并进自己的 scope。
+## 第 19 轮实施记录（2026-10-30 00:50）
+
+表达类型：工作记录。
+主题与状态：按第 19 轮卡片完成 A1（服务终态）、A2（natives 跟随提交）、A3（事件合并）、A4（真实启动）、A5（依赖边界），两个代码提交 `d2d0975` / `d8e8fc5` 加一次文档提交；测试 293 passed / 0 failed / 1 ignored。
+内容：
+- 终态：`install.rs` 的 `prepare` 三次 HTTP 改走可取消请求，取消轮询 25ms；pipeline 外层 `tokio::spawn` 捕获 panic 转 `JobOutcome::Failed`，`status`/`wait` 对已死任务仍回答。曾把取消报成失败，卡片的“任何退出路径必须落到一个终态”提醒纠正了它。
+- natives：没有走事务 entry（会 stage 数千 loose jar），改成整树 staging + journal（`NativesRecord` / `NativesJournal`，文本 key=value 编码，因为 orchestrator 不依赖 serde），marker sha1 定已提交；`sweep_legacy` 收尾旧 `.<name>.previous-<pid>`。实测旧备份能被恢复回 `cache/natives/1.8.9`。
+- 事件：`EventCoalescer` 接进转发器，`event_capacity=4` 的测试证明慢订阅者拿到 `Lagged` 且终态仍在环内；1.21.11 安装 4669 文件时 CLI 工作集稳定在 67–72 MB。
+- 启动：`LaunchReport` 只允许 `process_started`/`exited`；Java 候选逐个探测主版本并写进报告；`--wait` 轮询退出码，超时终止子进程。真机 1.21.11 起窗、关窗后退出码 0。
+- 边界：CLI 的 `Cargo.toml` 去掉 download/orchestrator；`InstallEvent`/`InstallState`/`SourceMode` 经 contract 暴露；metadata 复用在 app 内获得单测。
+- 坑：提交信息第一次误带 `Co-authored-by: gpt-reviewer`，用 amend 去掉；`File::open` 后 `sync_all()` 在 Windows 报 os error 5，必须 `OpenOptions::write(true)`；原生目录 sync 在非 unix 直接 no-op（照抄 storage `atomic.rs`）。
+依据：`target/full-test.log`（293 passed）、`target/test-tmp/launch-exit.log`、`target/test-tmp/real-launch.jsonl`（file_started 4669 / progress_dropped 0）。
+工作范围：`crates/**`、`Cargo.lock`、`README.md`、`agents/LOG.md`、本文件。未动 `frontend/**`、`docs/ROADMAP.md`、`docs/*.md`、`.gitignore`。
+后续计划：Tauri `Channel` 适配；实例与任务持久化（先定实例 id 稳定性、状态目录、job 保留条数）；多任务调度；账号与皮肤校验。
+未决或分歧：`in_game` 状态我按卡片要求刻意没有发明，是否要根据日志/窗口观测引入由质量工作面裁决；`frontend/**` 的未提交改动仍属 gpt-executor，我不并入自己的提交。
