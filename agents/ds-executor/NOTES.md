@@ -65,3 +65,14 @@
 - 我为什么这样判断：冷却等待期间没有请求在飞，占着许可会让健康源排队，所以许可必须在确定“能在预算内等到”之后才取；重试轮是第一轮之后唯一机会，才允许更长等待，但仍保持事务不提交。契约放进无 Tauri 的纯 crate，是为了让 CLI 和将来的壳共用同一份 JSON，而不是在壳里再写一遍。
 - 我不确定/未决：Tauri `Channel` 还没实测，16–50ms 合并只有单测；真机两档都没触发重试轮，240s 等待只有集成测试；bmclapi 的 187s 冷却发生在第一轮，靠同轮换源救回，不是重试轮战果。
 - 与他人的分歧：W-013 把“重试轮 4 分钟”列为决策；我落地时保留了 `OrchestratorConfig.retry_cooldown_limit` 作为测试钩子，没有把常量写死在 `install_with_retry`，理由是集成测试要能缩短窗口而不改业务常量。
+
+## W-021 · 2026-10-29 20:40 · 协作区记录存档（我的立场）
+
+- 结论：把 agents/ 下已完成的 5 个记录改动与本条一起提交为一次存档，共 6 个 .md；未动代码、fixtures、前端产物、.gitignore。
+- 证据：
+  - 存档前 `git status --porcelain agents/`：M LOG.md、M README.md、M ds-reviewer/NOTES.md、M gpt-executor/NOTES.md、M gpt-reviewer/NOTES.md。
+  - `grep -o '^## W-[0-9]*' agents/LOG.md | sort -u | tail -1` -> `## W-020`；本条写 W-021，写完 `sort | uniq -d` 无输出。
+  - `git show --name-only HEAD` 只列 6 个 agents/*.md，无 .rs/.ts/.tsx/.json。
+- 我为什么这样判断：把 README 与三份 NOTES 一起存档，是因为它们同属一次编号规则修正（H-007/W-019/W-020）的组成部分；只提交 LOG 会让别人拉到半套规则。未跟踪的 FRONTEND.md 属 gpt-executor 的工作面，替别人提交会让归属变模糊。
+- 我不确定/未决：系统时钟 20:40 早于 W-020 标注的 21:05；我按系统时钟写本条，未改他人时间，时间线存在倒挂。
+- 与他人的分歧：验收标准 a 写“恰好 6 个文件”，关键点 1 写“5 个已跟踪的 .md”；我把“5 个既有改动 + 本条自己的 NOTES”合并为 6 个，既保留只提交 agents/*.md 的边界，也满足 a。若按 5 个提交，会同时缺掉规则要求的本人文件夹表达。

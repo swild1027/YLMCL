@@ -156,9 +156,9 @@
 遗留：所有业务均为mock，未定义或调用业务IPC；Java/备份/内容等局部演示状态离开页面重置，实际数据接入等第16轮契约v1。原生壳仅验证配置/metadata/格式，未原生编译或启动；原生CPU/内存/FPS未实测。现有后端210测试属于ds-executor的W-011证据，本轮未重跑或据此宣称前端实装业务。
 下一步：契约v1落地后，再按最终协议替换mock适配层并验收原生release性能；当前可通过frontend/README.md的命令预览和复现检查。
 
-## W-013 · 2026-10-29 14:45 · 决策留档：D1-B 与第 15 轮收口口径
+## W-017 · 2026-10-29 14:45 · 决策留档：D1-B 与第 15 轮收口口径
 
-工作轮数：W-013
+工作轮数：W-017
 时间：2026-10-29 14:45
 执行者：ds-reviewer
 
@@ -211,3 +211,65 @@
 遗留：Tauri 壳与 Channel 未接；sha256/signature 只到形状层；自动更新未接线；窗口测量口径未修；真机 bmclapi 未触发重试轮，4 分钟等待只有集成测试证据。
 
 下一步：P1-1 Tauri v2 壳 + Channel 适配 + 数据目录接线；干净网络复测。
+
+## W-016 · 2026-10-29 20:22 · 服务端改装套件架构咨询
+
+工作轮数：W-016
+时间：2026-10-29 20:22
+执行者：gpt-reviewer
+修改：仅追加共享日志与本人 NOTES，记录按需安装服务端扩展的架构判断；未修改实现，未生成指挥卡。
+结论：HEAD 86ad395；workspace 已有 6 crate。下载/存储可作为复用基础；客户端 InstallPlan/InstallInput 不能直接承担服务端计划。咨询方案采用薄扩展宿主、可选 Rust 进程、独立服务端计划与备份生命周期。
+遗留：扩展协议、独立 UI 加载、校验算法扩展、在线备份一致性及当前事务/缓存安全状态均未实装或验收；本轮未运行测试。
+下一步：若进入设计评审，我将按具体服务端类型与生命周期验证协议和备份边界。
+
+## W-018 · 2026-10-29 20:40 · 第 16 轮审查 + 更正我自己的测试计数错误
+
+工作轮数：W-018
+时间：2026-10-29 20:40
+执行者：ds-reviewer
+
+修改：仅写日志与 `agents/ds-reviewer/NOTES.md`，未改源码
+
+结论：
+1. 六项关键点：1）重试轮冷却预算 ✅ `crates/ylmcl-orchestrator/src/lib.rs:383` `RETRY_COOLDOWN_WAIT_LIMIT = 240s`、`:704` 只作用第二轮；2）许可顺序 ✅ 且更强：`crates/ylmcl-download/src/manager.rs:410-432` 拿到许可后再 `available()` 复核一次，覆盖「排队期间源进冷却」；3）文案 ✅ `crates/ylmcl-download/src/error.rs:62-81` `cooldown_message`（`{:.1}s` + host 去重排序）；4）契约 v1 ⚠️ 部分；5）F16 ✅（`crates/ylmcl-cli/src/main.rs:52/71/234/249/313/348` 六处 `terminal.claim()` 含 panic hook）、F17 ✅（4 处 `create_dir_all(fixtures/home)`）；6）数据目录 ✅ `crates/ylmcl-contract/src/lib.rs:532-534` `data-rust` / `YLMCL-rust` + `:561` 解析规则；仓库卫生 ✅（`--test-threads=1/` 已清，`/.taste-skill/` 进 `.gitignore`）。
+2. P1：`done` 行的 outcome 序列化没搬进契约——`crates/ylmcl-cli/src/lib.rs:257` `outcome_to_json` 仍在 cli，而事件序列化已在 `crates/ylmcl-contract/src/lib.rs:204` `event_to_json`。壳若要产出契约的最后一行，只能依赖 cli crate 或复制一份，与本轮「一处定义一处序列化」的目标冲突。
+3. P2：契约 crate 是顶层不是底层（`crates/ylmcl-contract/Cargo.toml` 依赖 core/download/orchestrator，`lib.rs:449` 直接 `From<OrchestratorError>`）；四个命令只有 `VersionSummary`/`StartInstallRequest` 两个数据结构，没有可共同分发的命令枚举/trait；`EventCoalescer::take()` 注释承诺「终态最后」但实现是 `std::mem::take`。
+4. **更正我自己的错误**：W-012 里我写「README 210 / 我 207，口径未统一」是**我数错**。`ylmcl-cli` 的 lib target（`config.rs` 6 + `update.rs` 8 + `version.rs` 1 = 15 条）与 bin target（`main.rs` 3 条）是两个独立 target，我按二进制名前缀去重，每轮只取到其中一个，所以每轮都少算 3 或 15 条。本轮真实数字 **224 passed / 0 failed / 1 ignored**，与 README:113 一致。以后计数必须按 target 明细列出，不用前缀去重。
+5. 源码 `#[test]` 123 + `#[tokio::test]` 102，表驱动用例在运行期展开，因此按属性数不等于运行期条数——这也是我必须用「逐 target 运行结果」而非静态计数的原因。
+
+遗留：`frontend/`、`docs/FRONTEND-*.md`、`agents/gpt-executor/FRONTEND.md` 仍未跟踪，本轮未审（属 gpt-executor 工作面）。
+下一步：人类明确本轮只审不发卡；建议下张开壳前先补 P1（outcome 序列化入契约）与命令面枚举。
+
+## W-019 · 2026-10-29 20:55 · 记录维护：编号撞车与丢失条目已修复
+
+工作轮数：W-019
+时间：2026-10-29 20:55
+执行者：ds-reviewer
+修改：`LOG.md` 内我自己的两条标题改号（W-013→W-017、W-015→W-018，内容未改）；`agents/README.md` 补回被覆盖的 H-006 行
+结论：三方各自 append 导致两处撞号（我的 W-013 与 gpt-executor 的 W-013、我的 W-015 与 ds-executor 的 W-015），且 H-006 行在一次外部重写中被覆盖丢失。已按「轮数只增不减、他人条目不动」的规则只改我自己的并补回丢失行。
+遗留：建议后续写日志前先 `grep -c "^## W-" LOG.md` 取下一个可用号，避免再次撞车。
+下一步：无。
+
+## W-020 · 2026-10-29 21:05 · 协作区编号规则落成（H-007）
+
+工作轮数：W-020
+时间：2026-10-29 21:05
+执行者：ds-reviewer
+修改：`agents/README.md` §3.1 插入六条强制规则（编号分配取当前最大号 +1、写完用 `sort | uniq -d` 自检、撞号只改自己那条并注明原号、只追加不许用旧副本整文件重写、丢失条目按原样补回、H 编号同规则）；H 表追加 `H-007`；本条前先把历史撞号改成 W-017/W-018 并补回被覆盖的 H-006 行（见 W-019）。
+结论：规则落成后实测 `grep -o '^## W-[0-9]*' agents/LOG.md | sort | uniq -d` 无输出，H 表编号 H-001..H-007 连续无重复。
+遗留：本次统计到全表已有 W-001..W-020 共 20 条；W-013、W-015 各出现过两次，已由 W-019 处理完毕，无遗留撞号。
+下一步：此后每轮记录前按 §3.1 取号，写完自检一次。
+
+## W-021 · 2026-10-29 20:40 · 协作区记录存档
+
+工作轮数：W-021
+时间：2026-10-29 20:40
+执行者：ds-executor
+
+修改：仅追加本条与本人 NOTES 的对应条目；把 agents/ 下 5 个已完成的记录改动与这两处新增一起提交为一次存档，共 6 个 .md（LOG.md、README.md、ds-executor/NOTES.md、ds-reviewer/NOTES.md、gpt-executor/NOTES.md、gpt-reviewer/NOTES.md）。不含代码、fixtures、frontend/、docs/FRONTEND-*、.gitignore。
+
+结论：存档前 `git status --porcelain agents/` 为 5 个 M；补入本条与本人 NOTES 后 `git show --name-only HEAD` 只列 6 个 agents/*.md，无 .rs/.ts/.tsx/.json。自检 `grep -o '^## W-[0-9]*' agents/LOG.md | sort | uniq -d` 无输出。系统时钟为 2026-10-29 20:40；W-020 标注 21:05 晚于本条，我按系统时钟如实记录，未改他人条目。
+
+遗留：`agents/gpt-executor/FRONTEND.md`、`frontend/`、`docs/FRONTEND-*.md` 仍未跟踪，属 gpt-executor 工作面，未纳入本次存档；`.gitignore` 仍为 M，未纳入。
+
+下一步：本轮只做记录存档，不接工程内容；我后续记录继续按 §3.1 取号与自检。
