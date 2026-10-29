@@ -3267,3 +3267,114 @@ async fn real_mojang_plan_smoke() {
     assert!(instance.json.get("inheritsFrom").is_none());
     assert_eq!(instance.json["id"], "1.8.9");
 }
+
+// A minimal stored (uncompressed) ZIP container: enough for the native
+// extractor, which validates sizes and paths but not entry CRCs.
+fn stored_zip(name: &str, content: &[u8]) -> Vec<u8> {
+    let size = content.len() as u32;
+    let mut out = Vec::new();
+    out.extend_from_slice(&0x0403_4b50u32.to_le_bytes()); // local header
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes()); // stored
+    out.extend_from_slice(&0u16.to_le_bytes()); // time
+    out.extend_from_slice(&0u16.to_le_bytes()); // date
+    out.extend_from_slice(&0u32.to_le_bytes()); // crc (unchecked)
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(name.as_bytes());
+    out.extend_from_slice(content);
+    let directory_offset = out.len() as u32;
+    out.extend_from_slice(&0x0201_4b50u32.to_le_bytes()); // central header
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&20u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&size.to_le_bytes());
+    out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&0u32.to_le_bytes()); // local header offset
+    out.extend_from_slice(name.as_bytes());
+    let directory_size = (46 + name.len()) as u32;
+    out.extend_from_slice(&0x0605_4b50u32.to_le_bytes()); // end of directory
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&1u16.to_le_bytes());
+    out.extend_from_slice(&directory_size.to_le_bytes());
+    out.extend_from_slice(&directory_offset.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_commit_restores_the_previous_natives_tree() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let archive = stored_zip("native.dll", b"new");
+    server.set_body("/native", archive.clone());
+    let natives_dir = home.join("cache/natives/test");
+    std::fs::create_dir_all(&natives_dir).unwrap();
+    std::fs::write(natives_dir.join("keep.dll"), b"old").unwrap();
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    plan.natives.push(NativePlan {
+        archive: planned(
+            FileRole::NativeArchive,
+            TargetRoot::LibrariesDir,
+            "org/example/native.jar",
+            &server.url("/native"),
+            &archive,
+        ),
+        extract_to: natives_dir.clone(),
+        excludes: Vec::new(),
+    });
+
+    // A directory where the commit publishes the instance marker fails the
+    // transaction after the natives swap has already replaced the old tree.
+    std::fs::create_dir_all(root.join("versions/test/test.json")).unwrap();
+
+    let error = orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(error, OrchestratorError::Storage(_)), "{error:?}");
+    assert_eq!(
+        std::fs::read(natives_dir.join("keep.dll")).unwrap(),
+        b"old",
+        "a failed commit must put the previous natives tree back"
+    );
+    assert!(
+        !natives_dir.join("native.dll").exists(),
+        "the new tree must not survive a failed commit"
+    );
+    let state_dir = root.join(".ylmcl");
+    assert!(!state_dir.join("natives-pending.json").exists());
+    assert!(!home.join("cache/natives/.test.previous").exists());
+    assert!(!home.join("cache/natives/.test.staged").exists());
+}

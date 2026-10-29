@@ -6,6 +6,7 @@
 
 mod adaptive;
 mod lock;
+mod natives;
 mod zip;
 
 use std::collections::{HashMap, HashSet};
@@ -748,8 +749,16 @@ impl InstallOrchestrator {
         self.download.abort_handle().reset();
         let mut transaction: Option<ylmcl_storage::InstallTransaction> = None;
         let mut lock: Option<InstallLock> = None;
+        let mut natives_slot: Option<natives::NativesJournal> = None;
         let result = self
-            .install_inner(&input, &options, &mut transaction, &mut lock, &timing)
+            .install_inner(
+                &input,
+                &options,
+                &mut transaction,
+                &mut lock,
+                &mut natives_slot,
+                &timing,
+            )
             .await;
         match result {
             Ok((mut outcome, keep_sha1, cache)) => {
@@ -771,6 +780,12 @@ impl InstallOrchestrator {
                 let commit_started = timing.as_ref().map(|_| Instant::now());
                 if let Err(source) = transaction.commit().await {
                     let error = OrchestratorError::from(source);
+                    // The marker never landed, so the natives must go back.
+                    if let Some(journal) = natives_slot.take() {
+                        if let Err(rollback) = journal.rollback() {
+                            eprintln!("warning: restoring the previous natives failed: {rollback}");
+                        }
+                    }
                     if announce_failure {
                         self.emit_failed(&options, &error);
                     }
@@ -778,6 +793,14 @@ impl InstallOrchestrator {
                 }
                 if let (Some(timing), Some(started)) = (&timing, commit_started) {
                     InstallTiming::add(&timing.commit_nanos, started);
+                }
+                // The commit is final: the new natives win, the backup goes.
+                if let Some(journal) = natives_slot.take() {
+                    if let Err(error) = journal.finish() {
+                        eprintln!(
+                            "warning: dropping the previous natives failed; the next run                              finishes the cleanup: {error}"
+                        );
+                    }
                 }
                 // Cache retention is best-effort: a GC failure must never
                 // turn a committed install into a failure.
@@ -842,6 +865,11 @@ impl InstallOrchestrator {
                 if had_transaction {
                     self.emit(&options, InstallEvent::StateChanged(InstallState::Aborted));
                 }
+                if let Some(journal) = natives_slot.take() {
+                    if let Err(rollback) = journal.rollback() {
+                        eprintln!("warning: restoring the previous natives failed: {rollback}");
+                    }
+                }
                 // Cancellation is a first-class terminal outcome, not a
                 // failure: the CLI writes the single `cancelled` line.
                 if announce_failure && !matches!(error, OrchestratorError::Cancelled) {
@@ -858,6 +886,7 @@ impl InstallOrchestrator {
         options: &InstallOptions,
         transaction_slot: &mut Option<ylmcl_storage::InstallTransaction>,
         lock_slot: &mut Option<InstallLock>,
+        natives_slot: &mut Option<natives::NativesJournal>,
         timing: &Option<Arc<InstallTiming>>,
     ) -> Result<(InstallOutcome, Vec<String>, PathBuf), OrchestratorError> {
         self.emit(
@@ -919,6 +948,15 @@ impl InstallOrchestrator {
         recovery.rolled_back += inside.rolled_back;
         recovery.skipped += inside.skipped;
         recovery.outcomes.extend(inside.outcomes);
+        // Natives sit outside the transaction. The marker is final now, so a
+        // journal left by a crashed run can decide whether to keep or restore.
+        if let Some(natives_report) = natives::recover(&state_dir)? {
+            if natives_report.committed {
+                eprintln!("natives recovery: kept the tree the finished commit published");
+            } else {
+                eprintln!("natives recovery: restored the previous natives tree");
+            }
+        }
         // Recovery may leave transactions it refuses to touch (for example a
         // manifest with a corrupt target root). They must not block the
         // install forever: move them into a quarantine directory and report
@@ -1310,12 +1348,19 @@ impl InstallOrchestrator {
             options,
             InstallEvent::StateChanged(InstallState::ExtractingNatives),
         );
-        // Extract natives beside the destination and swap the directory in
-        // once, after every archive unpacked. A truncated archive or a write
-        // failure therefore leaves the previous natives untouched, and the
-        // swap itself is a single rename on one volume.
+        // Natives are not in the file ledger, but they must not outlive a
+        // failed commit as a mixed tree. Older releases swapped them in before
+        // the marker and could die mid-swap, so finish those first; the new
+        // tree is unpacked beside the destination and swapped under a journal
+        // right before the marker is staged.
         let natives_final = plan.layout.natives_dir.clone();
-        let natives_scratch = scratch_natives_dir(&natives_final);
+        if let Some(restored) = natives::sweep_legacy(&natives_final)? {
+            eprintln!(
+                "natives recovery: restored a legacy backup at {}",
+                restored.display()
+            );
+        }
+        let natives_staged = natives::staged_dir(&natives_final);
         if !plan.natives.is_empty() {
             let parent = natives_final
                 .parent()
@@ -1330,13 +1375,13 @@ impl InstallOrchestrator {
                     source,
                 })
             })?;
-            let _ = tokio::fs::remove_dir_all(&natives_scratch).await;
-            tokio::fs::create_dir_all(&natives_scratch)
+            let _ = tokio::fs::remove_dir_all(&natives_staged).await;
+            tokio::fs::create_dir_all(&natives_staged)
                 .await
                 .map_err(|source| {
                     OrchestratorError::Storage(StorageError::Io {
-                        op: "create_natives_scratch",
-                        path: natives_scratch.clone(),
+                        op: "create_natives_staged",
+                        path: natives_staged.clone(),
                         source,
                     })
                 })?;
@@ -1372,10 +1417,10 @@ impl InstallOrchestrator {
                 archive: blob.clone(),
                 reason: source.to_string(),
             })?;
-            let files = match zip::extract_zip(&bytes, &natives_scratch, &native.excludes) {
+            let files = match zip::extract_zip(&bytes, &natives_staged, &native.excludes) {
                 Ok(files) => files,
                 Err(reason) => {
-                    let _ = std::fs::remove_dir_all(&natives_scratch);
+                    let _ = std::fs::remove_dir_all(&natives_staged);
                     return Err(OrchestratorError::Natives {
                         archive: blob.clone(),
                         reason,
@@ -1390,10 +1435,6 @@ impl InstallOrchestrator {
                 },
             );
         }
-        if !plan.natives.is_empty() {
-            publish_natives(&natives_scratch, &natives_final)?;
-        }
-
         check_cancelled(options)?;
         self.emit(
             options,
@@ -1405,6 +1446,27 @@ impl InstallOrchestrator {
             .await?;
         let marker = root.join(input.instance.relative.as_str());
         let transaction_id = transaction.id().to_string();
+        if !plan.natives.is_empty() {
+            let marker_bytes =
+                serde_json::to_vec_pretty(&input.instance.json).map_err(|source| {
+                    OrchestratorError::Storage(StorageError::Json {
+                        path: marker.clone(),
+                        source,
+                    })
+                })?;
+            let record = natives::NativesRecord {
+                transaction_id: transaction_id.clone(),
+                destination: natives_final.clone(),
+                staged: natives_staged.clone(),
+                previous: natives::previous_dir(&natives_final),
+                had_destination: false,
+                marker: marker.clone(),
+                marker_sha1: ylmcl_storage::sha1_hex(&marker_bytes),
+            };
+            // Last durable step before the caller can commit: from here on the
+            // swap is recoverable either way.
+            *natives_slot = Some(natives::NativesJournal::publish(&state_dir, record)?);
+        }
         let mut keep_sha1: Vec<String> = inventory
             .iter()
             .map(|item| item.entry.sha.to_string())
@@ -2006,52 +2068,6 @@ struct Fetched {
     attempts: u32,
 }
 
-/// Sibling directory used to unpack natives before the atomic swap.
-fn scratch_natives_dir(destination: &Path) -> PathBuf {
-    let name = destination
-        .file_name()
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "natives".to_string());
-    destination.with_file_name(format!(".{name}.tmp-{}", std::process::id()))
-}
-
-/// Replace the natives directory in one rename, restoring the previous one if
-/// the swap fails. Extraction already happened in a scratch sibling, so the
-/// destination is only ever absent for the width of two renames.
-fn publish_natives(scratch: &Path, destination: &Path) -> Result<(), OrchestratorError> {
-    let natives_error = |source: std::io::Error| OrchestratorError::Natives {
-        archive: destination.to_path_buf(),
-        reason: source.to_string(),
-    };
-    let parent = destination
-        .parent()
-        .ok_or_else(|| OrchestratorError::Natives {
-            archive: destination.to_path_buf(),
-            reason: "natives directory has no parent".to_string(),
-        })?;
-    let name = destination
-        .file_name()
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "natives".to_string());
-    let previous = parent.join(format!(".{name}.previous-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&previous);
-    let had_previous = destination.exists();
-    if had_previous {
-        std::fs::rename(destination, &previous).map_err(natives_error)?;
-    }
-    if let Err(source) = std::fs::rename(scratch, destination) {
-        if had_previous {
-            let _ = std::fs::rename(&previous, destination);
-        }
-        let _ = std::fs::remove_dir_all(scratch);
-        return Err(natives_error(source));
-    }
-    if had_previous {
-        let _ = std::fs::remove_dir_all(&previous);
-    }
-    Ok(())
-}
-
 fn check_cancelled(options: &InstallOptions) -> Result<(), OrchestratorError> {
     if options.cancel.is_cancelled() {
         Err(OrchestratorError::Cancelled)
@@ -2419,62 +2435,6 @@ mod quarantine_tests {
 
         assert!(result.moved.is_empty(), "nothing was actually moved");
         assert_eq!(result.left_behind, leftovers);
-        drop(std::fs::remove_dir_all(&dir));
-    }
-}
-
-#[cfg(test)]
-mod natives_tests {
-    use super::*;
-
-    fn scratch_root(tag: &str) -> PathBuf {
-        let stamp = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
-        std::fs::create_dir_all(&base).unwrap();
-        let dir = base.join(format!("natives-{tag}-{}-{stamp}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
-
-    #[test]
-    fn publishing_natives_replaces_the_old_directory_in_one_swap() {
-        let dir = scratch_root("swap");
-        let destination = dir.join("natives");
-        let scratch = scratch_natives_dir(&destination);
-        std::fs::create_dir_all(&destination).unwrap();
-        std::fs::write(destination.join("stale.dll"), b"old").unwrap();
-        std::fs::create_dir_all(&scratch).unwrap();
-        std::fs::write(scratch.join("fresh.dll"), b"new").unwrap();
-
-        publish_natives(&scratch, &destination).unwrap();
-
-        assert!(!scratch.exists());
-        assert!(!destination.join("stale.dll").exists());
-        assert_eq!(
-            std::fs::read(destination.join("fresh.dll")).unwrap(),
-            b"new"
-        );
-        drop(std::fs::remove_dir_all(&dir));
-    }
-
-    #[test]
-    fn a_failed_swap_keeps_the_previous_natives_directory() {
-        let dir = scratch_root("restore");
-        let destination = dir.join("natives");
-        std::fs::create_dir_all(&destination).unwrap();
-        std::fs::write(destination.join("keep.dll"), b"old").unwrap();
-        // No scratch directory: the second rename is guaranteed to fail.
-        let scratch = scratch_natives_dir(&destination);
-        let error = publish_natives(&scratch, &destination).unwrap_err();
-        assert!(matches!(error, OrchestratorError::Natives { .. }));
-        assert_eq!(
-            std::fs::read(destination.join("keep.dll")).unwrap(),
-            b"old",
-            "the previous natives must come back after a failed swap"
-        );
         drop(std::fs::remove_dir_all(&dir));
     }
 }
