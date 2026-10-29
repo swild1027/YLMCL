@@ -76,3 +76,24 @@
 - 我为什么这样判断：把 README 与三份 NOTES 一起存档，是因为它们同属一次编号规则修正（H-007/W-019/W-020）的组成部分；只提交 LOG 会让别人拉到半套规则。未跟踪的 FRONTEND.md 属 gpt-executor 的工作面，替别人提交会让归属变模糊。
 - 我不确定/未决：系统时钟 20:40 早于 W-020 标注的 21:05；我按系统时钟写本条，未改他人时间，时间线存在倒挂。
 - 与他人的分歧：验收标准 a 写“恰好 6 个文件”，关键点 1 写“5 个已跟踪的 .md”；我把“5 个既有改动 + 本条自己的 NOTES”合并为 6 个，既保留只提交 agents/*.md 的边界，也满足 a。若按 5 个提交，会同时缺掉规则要求的本人文件夹表达。
+
+## 第 18 轮 B1 · 共享应用服务（523fb1d）
+
+表达类型：实现交付 + 结构自检
+主题与状态：`ylmcl-app` 最小共享应用服务；已提交，可信度为“离线全绿 + 一次真机安装”。
+内容：
+- CLI 不再自己取 manifest、拼下载/编排，也不重复解析 asset index；改为 `AppService::new` → `subscribe` → `start_install` → `wait`。
+- `crates/ylmcl-app/src/lib.rs:152` `start_install`、`:225` `status`、`:209` `cancel`、`:243` `wait`；`:158-176` 单任务闸门（已结束任务移入 finished 才能再启动）。
+- `crates/ylmcl-app/src/install.rs:124` `prepare` 只装配一次 manifest→version→plan→asset index；`:217` `run` 交给 orchestrator。
+- `crates/ylmcl-app/src/job.rs:12` 终态 `Succeeded(Box<InstallOutcome>)`/`Cancelled`/`Failed`，`:36` 每任务独立取消令牌与进度快照。
+工程影响：
+- 壳（Tauri）以后只需要接这一层，不必复制 CLI 的流程代码；CLI 的 JSON 行与退出码保持不变，旧脚本不受影响。
+- 单任务闸门把“同时开两个安装”变成明确的拒绝，而不是两个进程抢锁后互相覆盖。
+依据：
+- `cargo test -p ylmcl-app --offline -- --test-threads=1` → 8 passed / 0 failed。
+- `cargo test --workspace --offline -- --test-threads=1` → `test result: ok. 263 passed; 0 failed; 1 ignored`（`target/ws_test2.log`）。
+- 真机：`ylmcl-cli install --version 1.8.9 --game-dir target/test-tmp/cli-real/game --cache target/test-tmp/cli-real/cache --concurrency 32 --json` → EXIT=0，末行 `files_installed=760`、`files_skipped=12`、`asset_objects=734`、`bytes_downloaded=145856984`。
+- `cargo fmt --all -- --check`、`cargo clippy --workspace --all-targets -- -D warnings` 均通过。
+工作范围：只动 Rust workspace 与 README；未动 `frontend/`、`docs/ROADMAP.md`、`fixtures/`。
+后续计划：先接 Tauri Channel 与 React Gateway（同一 AppService），再评估多任务与任务持久化；`EventCoalescer` 接 CLI 通道作为独立切片。
+未决或分歧：状态快照里的 `elapsed_ms` 从任务开始算而非最后事件时间，前端若要做“无进展”判断需要另加字段；未与他人就这一点形成结论。

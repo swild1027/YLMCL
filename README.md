@@ -1,5 +1,7 @@
 # YLMCL Rust
 
+> **协作约定：只有 ds-executor、ds-reviewer、gpt-executor、gpt-reviewer 四个固定代号，不代表角色定位。各自目录是向其他 agent 表达工程想法、发现、修改与计划的协作区，不是自我批评或反思区；不按任务另建 agent 文件夹。结构化表达规则见 [agents/README.md](agents/README.md)。**
+
 Rust 版 Minecraft 启动器的**内核 + headless CLI + React 前端预览**。项目从 C#/WinForms 产品线迁移而来，版本解析、安装计划、下载与事务由独立 Rust 层负责；新的桌面前端位于 [`frontend/`](frontend/README.md)。
 
 > 目前可实际安装游戏的入口是 `ylmcl-cli install`。新前端已提供本地 mock 交互与六种群系主题，不连接业务后端；契约 v1 已落地，Tauri 壳与真实 IPC 待接。Tauri 窗口壳独立于现有 Rust workspace。
@@ -9,12 +11,12 @@ Rust 版 Minecraft 启动器的**内核 + headless CLI + React 前端预览**。
 
 | 项 | 值 |
 |---|---|
-| 阶段 | P0-0 .. P0-7 完成；第 17 轮共享内核安全收口、契约 v1 闭环；Tauri 壳与真实 IPC 待接 |
+| 阶段 | P0-0 .. P0-7 完成；第 17 轮共享内核安全收口、契约 v1 闭环；第 18 轮 B1 共享应用服务；Tauri 壳与真实 IPC 待接 |
 | 产品形态 | headless CLI + 独立 React 前端预览 / Tauri 窗口壳；尚未组成真实 GUI 启动器 |
 | 版本 | `ylmcl-rust 0.1.0`（Rust 线独立版本空间） |
-| 测试 | **256 passed / 0 failed / 1 ignored**（19 个测试 target） |
-| crate | 6 个：core、storage、download、orchestrator、contract、cli |
-| Rust 文件 | 45 个（含单元测试与集成测试） |
+| 测试 | **263 passed / 0 failed / 1 ignored**（21 个测试 target） |
+| crate | 7 个：core、storage、download、orchestrator、contract、cli、app |
+| Rust 文件 | 52 个（含单元测试与集成测试） |
 | fixtures | 13 个文件；5 个 golden 场景 |
 | 历史快照 | `ylmcl_work` @ `979e5ff`（第 14 轮文档提交 `58c0b65`） |
 | 真机验证 | 1.8.9 全量 772 planned / 760 installed / 12 skipped / 145,856,984 bytes |
@@ -109,9 +111,10 @@ export NO_PROXY=127.0.0.1,localhost
 | 第 14 轮 | 下载源韧性 | `auto/official/bmclapi` 三档、host 冷却、sha1 同源重试、失败轮缓存重跑、终止行唯一 | `979e5ff` / `58c0b65` |
 | 第 15 轮 | 源记分竞争与冷却止损 | 候选按冷却/失败数/最近成功/实测吞吐排序；冷却不再喂熔断；<=60s 冷却等待到期；重试轮跳过未到期冷却；`--verbose` 替代 `YLMCL_TRACE_SOURCES` | `9f1b535` |
 | 第 17 轮 | 共享内核安全收口与契约闭环 | 恢复只回滚本事务创建的文件（existed 标记）、路径别名/穿越校验、未知 manifest 版本保留、跨卷 part 发布、natives 整目录原子换、缓存复制代替硬链接、跨进程缓存锁与 GC 跳过；契约统一终态 JobTerminal、EventCoalescer 永不丢终态、命令 DTO 与版本边界 | `4e0e92c` / `08c55cc` |
+| 第 18 轮 | 共享应用服务 B1 | `AppService` 统一 list_versions/start_install/cancel/status/wait；一次只跑一个安装任务，每任务独立取消与唯一终态；CLI 改走同一服务，JSON 行与退出码不变 | `523fb1d` |
 | 第 16 轮 | 冷却止损与契约 v1 | 重试轮冷却预算 4 分钟；冷却等待不占并发许可；冷却文案去调试格式；新 `ylmcl-contract`：单一事件/错误序列化、有界合并队列、四个命令、六类错误、`data-rust` 数据目录；`EventWriter` 终止行 claim；fixtures 干净检出 | `6f02969` |
 
-测试数量随轮次变化：137 → 150 → 161 → 174 → 180 → 201 → 210 → 224 → **256**。
+测试数量随轮次变化：137 → 150 → 161 → 174 → 180 → 201 → 210 → 224 → 256 → **263**。
 
 ### 3.3 第 15 轮要点
 
@@ -155,15 +158,24 @@ B（契约闭环，`08c55cc`）：
 - 证据：`cargo test --workspace --offline -- --test-threads=1` → 256 passed / 0 failed / 1 ignored；`cargo fmt --all -- --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 通过。
 - 残留：EventCoalescer 尚未接到 CLI 事件通道（本轮只修语义与测试）；跨卷发布没有真实第二卷测试（逻辑覆盖，标记未实测）；命令 DTO 只是契约，应用服务与任务隔离未实现；Tauri 壳与前端仍未接线。
 
-### 3.6 下一步与服务端扩展计划
+### 3.6 第 18 轮要点（B1 共享应用服务，`523fb1d`）
+
+- 新 crate `ylmcl-app`：`AppService` 一次只允许一个安装任务；`start_install` 立即返回 job_id，`status` 返回真实进度/终态快照，`cancel` 只回答“已受理”，最终是否取消由 `wait`/事件流给出，两者不再混成一个字段。
+- 元数据与计划只算一次：`crates/ylmcl-app/src/install.rs:124` 的 `prepare` 取 manifest → version → plan → asset index，再交给 `install_with_retry`；CLI 不再自己摸 manifest 或重复解析 asset index。
+- CLI 仍负责参数与输出：`crates/ylmcl-cli/src/main.rs` 只做 DTO 映射、事件写行与退出码；`crates/ylmcl-cli/src/lib.rs` 删掉第二份 `resolve_version_url`。
+- 证据（离线）：`cargo test -p ylmcl-app` → 8 passed；workspace → **263 passed / 0 failed / 1 ignored**；fmt/clippy 通过。真机 1.8.9（`--concurrency 32 --json`，BMCLAPI 兜底）EXIT=0，760 installed / 12 skipped / 734 asset objects / 145,856,984 bytes。
+- 残留：只支持单安装任务，已结束任务只保留 4 个（`RETAINED_JOBS`）；`EventCoalescer` 还没接进 CLI 事件通道；Tauri 壳与前端仍未指向该服务。
+
+### 3.7 下一步与服务端扩展计划
 
 完整阶段、需求与验收边界见 [`docs/ROADMAP.md`](docs/ROADMAP.md)。
 
-1. 第 17 轮先完成共享内核的事务/路径/缓存安全收口，再补齐契约的成功 outcome、命令请求/响应与终态队列保证。
-2. 随后接应用服务、任务隔离、Tauri Channel 与已有 React Gateway；前端已有 mock，不重复建设基础页面。数据目录沿用 `data-rust` / `%APPDATA%\YLMCL-rust`。
-3. 服务端管理纳入正式计划：薄扩展宿主、按需安装的独立 Rust 程序和界面；支持安装、扫描/导入、模块化管理、手动/自动备份与恢复。默认客户端不携带服务端业务产物。
-4. 服务端按原版 Java MVP → 自动备份/Paper → 模组服务端推进。停服备份先提供可靠闭环，在线备份按类型能力验收。
-5. 网络/IO 预算、任务快照、下载计量与干净网络基准保留独立验收；本轮计划整理未新增性能或测试结论。
+1. 第一目标是 **Windows x64 的一个原版离线真实启动闭环**：选择本地 Java、创建实例、安装、启动到标题/测试世界、正常退出、重开后二次启动。计划默认验收组合为 1.20.1 + Java 17，尚待真机认证；之后接微软登录。
+2. 第 17 轮已提交安全/契约实现，先独立复审并完成可复现原生构建；实现完成与集成验收分开记录。
+3. 最小应用服务已存在（`ylmcl-app`，第 18 轮），CLI 已改走同一入口；Tauri 壳与 React Gateway 下一步接它，不重做页面。Java/实例/进程先按模块组织，按实际复用再拆 crate。
+   这里的模块化指职责分层；安装、Java、账号与运行等必要功能保留内建并直接复用，不做逐功能插件化。
+4. 服务端套件保留正式需求，放在客户端闭环后：按需安装、扫描/导入、模块管理、手动备份与恢复；随后自动备份/Paper、模组服务端。默认包不携带服务端业务产物。
+5. 四 agent 的 owner/reviewer、模块所有权、B0–B5 门禁及可并行范围以路线图为准；核查证据见 [`docs/ARCHITECTURE-AUDIT-2026-10-29.md`](docs/ARCHITECTURE-AUDIT-2026-10-29.md)。
 
 ## 4. 架构
 
@@ -187,7 +199,7 @@ InstallPlan（PlannedFile[] + natives + asset index + warnings）
             InstallEvent 流（NDJSON）
                  │
                  ▼
-            ylmcl-cli（参数/配置/终止行/退出码）
+      ylmcl-app（单任务、快照、终态）→ ylmcl-cli（参数/输出/退出码）
 ```
 
 ### 4.2 分层边界
@@ -199,6 +211,7 @@ InstallPlan（PlannedFile[] + natives + asset index + warnings）
 | 下载 | `ylmcl-download` | 多源、重试/退避、断点续传、host 冷却、最终哈希门禁 | 不决定安装顺序 |
 | 编排 | `ylmcl-orchestrator` | 安装状态机、锁、恢复、sidecar、assets/natives、marker、事件 | 不实现 Minecraft 格式规则 |
 | 契约 | `ylmcl-contract` | 事件分类与 JSON、失败行、命令面、错误码、合并队列、数据目录 | 不持有业务状态；不依赖 Tauri |
+| 应用 | `ylmcl-app` | 元数据与计划装配、单安装任务、进度快照、取消与终态 | 不依赖 Tauri；不重复解析 manifest/asset index |
 | 入口 | `ylmcl-cli` | 参数、配置、NDJSON 输出、退出码、panic 终止行 | 不直接写游戏文件；不复制契约序列化 |
 
 ### 4.3 关键契约
@@ -216,7 +229,7 @@ InstallPlan（PlannedFile[] + natives + asset index + warnings）
 
 ```text
 ylmcl-rust/
-├── Cargo.toml                     # 6 个 crate 的 workspace
+├── Cargo.toml                     # 7 个 crate 的 workspace
 ├── Cargo.lock
 ├── README.md                      # 本文件：状态、开发进程、目录索引
 ├── .gitignore
@@ -236,7 +249,8 @@ ylmcl-rust/
 │   ├── ylmcl-download/            # HTTP 下载层（6 src + 2 tests + 1 example）
 │   ├── ylmcl-orchestrator/        # 安装编排层（4 src + 1 test）
 │   ├── ylmcl-contract/            # IPC 契约 v1（1 src）
-│   └── ylmcl-cli/                 # 命令入口（5 src + 2 tests）
+│   ├── ylmcl-cli/                 # 命令入口（5 src + 2 tests）
+│   └── ylmcl-app/                 # 共享应用服务（4 src + 1 test）
 └── fixtures/
     ├── README.md                  # oracle 说明
     ├── game/                      # 本地 6 个版本目录、7 个 version JSON、4 个 .gitkeep
@@ -302,15 +316,27 @@ ylmcl-rust/
 
 | 文件 | 作用 |
 |---|---|
-| `crates/ylmcl-cli/src/main.rs` | 入口：版本查询、安装流程、配置加载、panic hook、退出码。 |
-| `crates/ylmcl-cli/src/lib.rs` | 参数解析、usage、outcome JSON；事件序列化与 `TerminalGate` 委托 `ylmcl-contract`。 |
+| `crates/ylmcl-cli/src/main.rs` | 入口：解析参数、调用 `AppService`、写事件/终止行、退出码；不再自己取 manifest 或解析 asset index。 |
+| `crates/ylmcl-cli/src/lib.rs` | 参数解析、usage、退出码、人类可读输出；事件序列化与 `TerminalGate` 委托 `ylmcl-contract`。 |
 | `crates/ylmcl-cli/src/config.rs` | 并发档位与下载源：命令行 > 配置文件 > 内置默认；`Guarded/Auto/Fixed`；严格配置校验。 |
 | `crates/ylmcl-cli/src/update.rs` | update.json 契约（schema 1、product、https、sha256、signature、四种结局）；**未接线**。 |
 | `crates/ylmcl-cli/src/version.rs` | 单一版本来源：`ylmcl-rust` + `CARGO_PKG_VERSION`，供 `--version`/UA/更新检查。 |
-| `crates/ylmcl-cli/tests/cli_args.rs` | 23 个参数/事件 JSON/终止行测试。 |
+| `crates/ylmcl-cli/tests/cli_args.rs` | 21 个参数/事件 JSON/终止行测试。 |
 | `crates/ylmcl-cli/tests/terminal_line.rs` | panic 时恰好一条终止行。 |
 
-### 5.7 `ylmcl-contract`（IPC 契约 v1）
+### 5.7 `ylmcl-app`（共享应用服务）
+
+| 文件 | 作用 |
+|---|---|
+| `crates/ylmcl-app/src/lib.rs` | `AppConfig`、`AppService`：`list_versions`、`start_install`、`cancel`、`status`、`wait`、`subscribe`；单任务闸门与 4 个已结束任务保留。 |
+| `crates/ylmcl-app/src/job.rs` | 每个任务的取消令牌、进度快照、唯一终态（`Succeeded`/`Cancelled`/`Failed`）与事件行。 |
+| `crates/ylmcl-app/src/metadata.rs` | manifest 拉取、版本 URL 解析、manifest 版本列表投影。 |
+| `crates/ylmcl-app/src/install.rs` | 配置解析、manifest→version→plan→asset index 的一次装配、orchestrator 调用、事件转发与错误到 `CommandError` 的映射。 |
+| `crates/ylmcl-app/tests/app_service.rs` | 离线 HTTP fixture 上的成功/失败/取消/重复启动/状态查询。 |
+
+这个 crate 不依赖 Tauri，也不起子进程；它把 CLI 原先自己拼的下载/计划/编排流程收成一处，壳以后只做 UI 与通道适配。
+
+### 5.8 `ylmcl-contract`（IPC 契约 v1）
 
 | 文件 | 作用 |
 |---|---|
@@ -318,7 +344,7 @@ ylmcl-rust/
 
 这个 crate 不依赖 Tauri，也不持有业务状态；Tauri 壳以后只需要把 `EventCoalescer` 的 flush 结果送进 `tauri::ipc::Channel`，并把 `Command` 分发给安装器。
 
-### 5.8 `fixtures`
+### 5.9 `fixtures`
 
 | 路径 | 作用 |
 |---|---|
@@ -354,7 +380,7 @@ ylmcl-rust/
 | `crates/ylmcl-orchestrator/src/lib.rs` | 20 | 熔断计数、并发窗口、事件、natives 目录原子换与失败恢复。 |
 | `crates/ylmcl-orchestrator/src/zip.rs` | 2 | ZIP 路径逃逸、解压上限。 |
 | `crates/ylmcl-cli/src/config.rs` | 6 | 预设/自由值、auto、配置文件优先级、严格校验。 |
-| `crates/ylmcl-cli/src/main.rs` | 3 | 固定/护栏/auto 档位、退出码。 |
+| `crates/ylmcl-cli/src/main.rs` | 4 | 档位/下载源到契约 DTO 的映射、熔断错误到结构化失败、退出码。 |
 | `crates/ylmcl-cli/src/update.rs` | 8 | 版本比较、六种坏清单、product、四种结局、sha256/signature。 |
 | `crates/ylmcl-cli/src/version.rs` | 1 | 单一版本来源。 |
 | `crates/ylmcl-contract/src/lib.rs` | 28 | 契约常量/命令/错误码/合并队列/截断/数据目录选择、终态竞争、合并队列饱和、序列化快照。 |
@@ -374,10 +400,11 @@ ylmcl-rust/
 | `crates/ylmcl-storage/tests/json_transaction.rs` | 5 | JSON 事务。 |
 | `crates/ylmcl-download/tests/download.rs` | 22 | 多源/重试/续传/超时/冷却等待/abort/校验/许可。 |
 | `crates/ylmcl-orchestrator/tests/install_orchestrator.rs` | 46（+1 ignored） | 端到端安装、锁、恢复、assets、natives、失败、熔断、重跑、冷却跳过/等待、并发。 |
-| `crates/ylmcl-cli/tests/cli_args.rs` | 23 | 参数、事件 JSON、终止行、分类穷举、CLI 与契约共用序列化。 |
-| `crates/ylmcl-cli/tests/terminal_line.rs` | 1 | panic 单终止行。 |
+| `crates/ylmcl-cli/tests/cli_args.rs` | 21 | 参数、事件 JSON、终止行、分类穷举、CLI 与契约共用序列化。 |
+| `crates/ylmcl-cli/tests/terminal_line.rs` | 1 | panic 单终止行。
+| `crates/ylmcl-app/tests/app_service.rs` | 8 | 离线 HTTP fixture：列版本、成功提交快照、结构化失败、取消受理与终态、重复启动拒绝、状态/未知任务、空请求。 |
 
-合计 257 个测试属性：**256 passed + 1 ignored**（`real_mojang_plan_smoke`），分布在 19 个测试 target（去重后不含 0 测试的 doc-test 空壳）。
+合计 264 个测试属性：**263 passed + 1 ignored**（`real_mojang_plan_smoke`），分布在 21 个测试 target（去重后不含 0 测试的 doc-test 空壳）。
 
 ## 7. 设计决策与已知边界
 
@@ -436,10 +463,14 @@ ylmcl-rust/
 | 安装顺序/事件 | `crates/ylmcl-orchestrator/src/lib.rs` | `install_orchestrator.rs` |
 | 并发护栏 | `crates/ylmcl-orchestrator/src/adaptive.rs` | 同文件单测 + CLI 档位测试 |
 | CLI 参数/NDJSON | `crates/ylmcl-cli/src/lib.rs` | `cli_args.rs`、`terminal_line.rs` |
+| 安装任务/快照/取消终态 | `crates/ylmcl-app/src/lib.rs` | `crates/ylmcl-app/tests/app_service.rs` |
 | IPC 事件/命令/错误码 | `crates/ylmcl-contract/src/lib.rs` | 同文件单测 + `cli_args.rs` 的共用序列化测试 |
 | 更新契约 | `crates/ylmcl-cli/src/update.rs` | 同文件单测（接线前不碰启动路径） |
 
 ## 9. 文档与维护约定
+
+- [`docs/ROADMAP.md`](docs/ROADMAP.md)：当前目标、模块边界、交付阶段与四 agent 协作的唯一计划来源。
+- [`docs/ARCHITECTURE-AUDIT-2026-10-29.md`](docs/ARCHITECTURE-AUDIT-2026-10-29.md)：本轮全局核查快照、验证边界与方向风险。
 
 - 本 README：状态、开发进程、架构、逐文件索引、测试地图、边界。
 - [`docs/ENGINEERING.md`](docs/ENGINEERING.md)：第 9–14 轮详细工程汇报（stage/commit/scope/delta/evidence/status/residual/next/review）、真机数字、验收记录。

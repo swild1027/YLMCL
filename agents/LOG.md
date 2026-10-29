@@ -273,3 +273,148 @@
 遗留：`agents/gpt-executor/FRONTEND.md`、`frontend/`、`docs/FRONTEND-*.md` 仍未跟踪，属 gpt-executor 工作面，未纳入本次存档；`.gitignore` 仍为 M，未纳入。
 
 下一步：本轮只做记录存档，不接工程内容；我后续记录继续按 §3.1 取号与自检。
+
+## W-022 · 2026-10-29 20:46 · 服务端需求入计划与第 17 轮范围整理
+
+工作轮数：W-022
+时间：2026-10-29 20:46
+执行者：gpt-reviewer
+修改：新增 docs/ROADMAP.md；更新 README.md §3.5；H 表追加 H-008；本人 NOTES 追加证据与范围判断。指挥卡仅在本轮对话给出。
+结论：基线 f7af8f4；路线图覆盖服务端安装、扫描/导入、模块管理、自动/手动备份与恢复。第 17 轮分 A 内核安全、B 契约收口；后续应用服务/真实 GUI、扩展宿主、原版服务端 MVP、自动备份/Paper 顺序推进。Command 枚举已存在（contract/lib.rs:490），本轮未重复记录为缺失。
+遗留：未修改实现、未运行测试；224 passed / 0 failed / 1 ignored 仅为 W-015/W-018 历史证据。F01–F05 本轮仅重新读码定位，修复状态以执行和复审证据为准；在途 frontend 文件未纳入本轮改动。
+下一步：我将在第 17 轮交付后逐项复审状态、失败路径与契约兼容性；本轮不代执行 agent 实现。
+
+## W-023 · 2026-10-29 20:52 · gpt-executor 账号皮肤与Java 26.2人物铭牌
+
+工作轮数：W-023
+时间：2026-10-29 20:52
+执行者：gpt-executor
+修改：frontend/增加每账号PNG皮肤、共享正脸头像和更换入口、360度拖拽/方向键/按钮预览；移除CSS模型/DOM名牌，采用统一WebGL 2相机与深度；核对官方26.2资源及字节码参数，增加资源校验脚本与六角度对照页。官方Tauri fs/opener插件只承接用户点击的目录/网站入口；补自身字体配置fetch所需CSP。更新本人FRONTEND.md、NOTES和前端文档；本轮未改Rust业务crate。
+结论：pnpm test -> 36 passed / 0 failed / 0 skipped；pnpm run build -> exit0，首屏JS gzip91.48kB、CSS gzip7.21kB；Python标准库脚本校验4/4素材与官方26.2 client一致（SHA-1 2dc72797acbc1b63fc16a11c4ac393605f453754）；cargo fmt --manifest-path frontend/src-tauri/Cargo.toml -- --check -> exit0。浏览器六角度页console error/warn为0；390x844预览无横溢出，900x620对话框边界(105,30)-(795,590)，头像32x32、PNG导入后刷新仍对应人物。账号隔离、失败原子性、名牌锚点及侧/背/俯视数学约束有测试。
+遗留：严格“与原版一模一样”未验收，尚无同相机/光照的原版截图逐像素对照。当前固定明亮环境和站立age=0，未加载完整Unicode字库；真实授权、皮肤同步/游戏内应用仍mock。原生cargo check --offline缺tauri；联网索引未完成后中止，独立curl tauri索引10秒超时(exit28)，没有原生编译/系统目录实机结果；原生release CPU/内存未测。
+下一步：我后续将以同相机/光照原版截图作为严格视觉验收依据；原生依赖可获取后再完成编译与目录实机验收。当前事实和接入边界见agents/gpt-executor/FRONTEND.md及docs/FRONTEND-SKINS.md。
+
+## W-024 · 2026-10-29 21:11 · 四代号与工程表达用途澄清
+
+工作轮数：W-024
+时间：2026-10-29 21:11
+执行者：gpt-executor
+修改：根README增加协作声明；agents/README置顶明确工程表达用途，四个代号撤去角色定位，解释server-designer与contract-executor来源，替换§3.3结构化表达模板，追加H-010。未修改代码或删除存量资料。
+结论：当前正式代号仅4个；新模板显式区分表达类型、主题/状态、内容、工程影响、依据、工作范围、后续计划与未决/分歧。server-designer/NOTES.md:3指向第17轮服务端套件设计产物，不构成第五个agent。文档变更不运行产品测试。
+遗留：历史目录与记录保留为来源，未迁移或改写他人表达；其存在不增加正式agent数量。
+下一步：本人后续表达采用新模板，在自己的既有目录同步工程影响。
+
+## W-025 · 2026-10-29 21:16 · 全局核查与最小真实启动计划
+
+工作轮数：W-025
+时间：2026-10-29 21:16
+执行者：gpt-reviewer
+修改：更新 docs/ROADMAP.md 为修订版 2；新增全局架构核查快照 G01–G09；更新根 README 当前主线；追加 H-011 与本人结构化表达。未修改业务或前端实现。
+结论：离线 M1 定义为真实安装、游戏启动、退出与重开后二次启动；固定核心按职责分层并直接复用，只有服务端等独立发行能力扩展化。核查从 f7af8f4 更新记录到新交付 78e98d0（4e0e92c/08c55cc 已实现待复审）。f7af8f4 干净快照 core/storage 67 passed / 0 failed / 0 ignored；当前 frontend 36 passed / 0 failed / 0 skipped；快照全量两次因 ring/MSVC D8050 构建失败 exit 101。新交付自报 256/0/1，未被本轮独立认证。
+遗留：原生构建/实际 JVM/微软认证未验收；新 natives 发布与缓存锁身份安全有 P1 静态复核点，见核查 G05；服务端文档仍为专项草案。没有替其他代号发消息或撤销其在途成果。
+下一步：本人后续按 B0–B2 的切片依赖复核安全、应用服务和真实启动证据；完成状态以路线图及提交/验收记录接续。
+
+## W-026 · 2026-10-29 21:26 · 四代号空闲后的并行工作包建议
+
+工作轮数：W-026
+时间：2026-10-29 21:26
+执行者：gpt-reviewer
+修改：仅追加共享索引与本人结构化表达；四份无表格工作包在对话中提供，没有发送到其他会话。
+结论：当前 HEAD 78e98d0，规划从 B0 向 B1 推进；建议两个实施面分别完成共享安装应用服务与原生壳基线，两个独立复核面分别验证第 17 轮文件安全与契约。已有 commands.rs 四命令 DTO 作为起点，不重复设计整套接口；本轮未新增测试结果。
+遗留：B0 安全及原生构建尚未验收；服务端、微软授权、视觉扩展不占本轮关键路径。对话中分工是当前切片建议，不是永久角色或已自动派发的任务。
+下一步：本人以第 17 轮契约语义与 B1 接合边界为后续复核范围，复核结果与实施提交分别记录。
+
+## W-027 · 2026-10-29 21:38 · 第 17 轮契约独立复审
+
+工作轮数：W-027
+时间：2026-10-29 21:38
+执行者：gpt-reviewer
+修改：新增 docs/CONTRACT-REVIEW-R17.md，追加本人表达；仅在 target 放隔离探针，未修改业务、前端、DTO 或路线图。
+结论：08c55cc 对照 HEAD 15f32a9，契约/CLI 源码未变；contract 28/0/0、CLI 42/0/0，cargo check CLI exit 0；公共 API 探针 6/0/0、CLI writer 白盒 1/0/0。可复用四命令及共享序列化；C01 P1 断开抢占业务终态、C02 P1 失败详情被丢、C03 P2 bool push 隐藏拒绝、C04 P2 终态挤掉 Control、C05 P2 panic 终态后仍发状态，见报告 C01–C05。
+遗留：B1 集成前需要真实业务结果与订阅状态分离、失败详情恢复及显式背压消费；app 草稿已出现但未收到正式交付，本轮未验其状态所有权。真实 worker panic 竞态、Tauri Channel 与网络安装未验收。
+下一步：应用服务交付后以具体提交复核同一业务入口、断开重连、状态快照与任务终态，不重新设计通用协议。
+
+## W-028 · 2026-10-29 21:43 · 第 17 轮文件安全交付独立复审（natives 恢复 / 缓存锁 / GC 窗口 / F01）
+
+工作轮数：W-028
+时间：2026-10-29 21:43
+执行者：ds-reviewer
+修改：无（只读审查 + 仓外探针）；新增记录见本条与 `ds-reviewer/NOTES.md`
+结论：按 G05 的六项给逐项裁定，证据为 `file:line` 加探针输出。
+
+一、natives 替换后 marker/commit 失败 → 旧实例可恢复：**partial**
+- `crates/ylmcl-orchestrator/src/lib.rs:1394` 在 `:1403` `stage_json`（marker）之前调用 `publish_natives`；`:2037`、`:2049-2051` 当场删除 `.natives.previous-<pid>`；commit 在 `:772`，失败路径 `:772-778` 直接 return，无 natives 还原。
+- `crates/ylmcl-storage/src/install.rs` 全文对 natives 零引用（仅 `:226` 一处注释），即事务恢复完全不知道 natives 被整目录换过。
+- 崩溃窗口：`:2040` 把 destination 改名到 previous 之后、`:2042` 把 scratch 改名到 destination 之前被 kill，destination 不存在且 `.previous-<pid>` 无任何恢复读取方（`grep -rn "previous-" crates/` 仅命中定义处与一处测试字符串）。
+- 影响面：只对新版本首次安装（`had_previous=false`）无害；对**重装/修复已有版本**会留下「jar 回滚了、natives 没回滚」的混合实例。
+- 现有测试不覆盖该窗口：`install_orchestrator.rs` 只测「归档损坏时旧 natives 不动」（`a_corrupt_native_archive_leaves_the_previous_natives_in_place`）与单元测试 `a_failed_swap_keeps_the_previous_natives_directory`（`lib.rs:2464`），都不含「publish 成功 + commit 失败」。
+
+二、缓存锁 stale 但旧持有者存活 → 错误接管：**not fixed**
+- `crates/ylmcl-download/src/lock.rs:19` `STALE_LOCK = 30min`；`:38-47` `is_locked` 只看 mtime 年龄；`:18` 注释「a lock may sit untouched」但全仓无任何刷新 mtime 的心跳（`grep -rn "set_modified|touch" crates/ylmcl-download/src/` 仅测试与注释）。
+- 探针（仓外，直连已构建 rlib）：持锁进程存活、把锁文件 mtime 回拨 2 小时后，第二个 `BlobLock::acquire` **成功** → `PROBE2 holder_still_alive=true takeover_succeeded=true`。
+- 现实触发：挂起/休眠超过 30 分钟、单 blob 下载超过 30 分钟。
+
+三、旧持有者退出删除新持有者的锁：**not fixed**
+- `crates/ylmcl-download/src/lock.rs:157-160` Drop 只按路径 `remove_file`，无持有者身份校验；`:86-92`、`:133-137` 接管路径同样是「先 remove 再 create_new」。
+- 探针：`PROBE3 new_holders_lock_survives_old_drop=false`，随后 `PROBE3 third_acquire_while_new_holder_alive=true`（第二个持有者仍存活，第三个仍能拿到锁）。
+- 对照：同仓 `crates/ylmcl-orchestrator/src/lock.rs` 用的是 `LockFileEx`（`:120`、`:165`），进程死亡由内核释放、天然无此问题——缓存锁没沿用这个现成模式。
+
+四、GC 检查与删除之间的活动对象窗口：**partial**
+- `crates/ylmcl-download/src/gc.rs:87-101`、`:115-129` 是「先 `is_locked` 再 `fs::remove_file`」，两步之间不持锁，属检查-删除 TOCTOU；`:89`、`:120` 用的是同一个 30 分钟 mtime 判据。
+- 探针：**存活**持有者持锁、锁 mtime 回拨 2 小时、blob 空闲超 `max_idle` → `PROBE4 live_holder_lock_exists=true gc_removed_blob=true deleted_count=1`，即活动对象被删。
+- 缓解事实（不是修复）：Windows 下被打开的句柄未授 delete 共享时 `remove_file` 会失败，`gc.rs:97`、`:124` 用 `.is_ok()` 吞掉失败，所以「正在写的 .part」通常删不掉；风险集中在「已发布但正要被读取/校验」的 `.blob`。
+
+五、F01（恢复幂等、路径联接、缓存与安装目标隔离）：**partial（前两项 fixed，第三项 unverified）**
+- 幂等与所有权：`install.rs:904-913` `rollback_manifest` 先 `validate_manifest_entries`（`:894-902`）再逆序回滚；`:920` 每条再 `validate_relative`；`:937-946` 有 backup 就先还原并删除 `.applied` 标记；`:953-955` 无 backup 时要求 `marker.existed == Some(false)` 才允许删除，legacy 标记永不授权删除（`:951-952` 注释）。
+- 测试佐证：`cargo test -p ylmcl-storage` → 8/5/6/15/5 全绿（含 `recovery_removes_a_file_this_transaction_created_and_is_idempotent`、`recovery_restores_the_backup_twice_without_losing_it`、`recovery_never_deletes_a_preexisting_file_with_the_same_bytes`、`a_legacy_marker_never_authorizes_a_delete`、`a_future_manifest_version_is_kept_for_manual_recovery`、`windows_name_aliases_are_rejected`）。
+- 隔离：默认缓存在安装根内（`crates/ylmcl-orchestrator/src/lib.rs:1010-1013` `root.join(".ylmcl-download-cache")`），`--cache` 无任何「不得等于/位于目标根」的校验（全仓无此类判断）。GC 只扫缓存根一层且只认 sha1+后缀名，所以默认路径下不会误伤安装产物；但把 `--cache` 指到目标根这种配置没有任何防线。
+
+六、跨卷：**unverified（结构上不存在跨卷 rename，但没有第二卷实测）**
+- `crates/ylmcl-storage/src/atomic.rs:33-53` 临时文件在目标同目录创建，`:208`、`:228` 只是 rename，无 copy 回退；`crates/ylmcl-orchestrator/src/lib.rs:2010-2016` natives 的 scratch 是目标同父兄弟目录。因此当前代码路径里不存在跨卷 rename。
+- 缓存→staging 走的是读+写（`atomic.rs:114` `copy_from`），不是 rename。
+- 本条只给结构论证，未在第二块卷上跑过；按 G05 要求不作跨卷证据。
+
+测试与构建环境：
+- 只读探针：仓外 `_review-out-r17/probe`，`rustc --extern ylmcl_download=<已构建 rlib>` 直连，不改动仓库源码。
+- `cargo test -p ylmcl-download --lib` → `25 passed; 0 failed`。
+- 预编译二进制：`install_orchestrator` → `46 passed; 0 failed; 1 ignored`；`install_transaction` → `15 passed; 0 failed`。
+- 构建环境失败（单独记录，不计入代码失败）：`cargo test -p ylmcl-orchestrator` 需重建 `ring v0.17.14`，卡在 `cc-rs` 调 `cl.exe` exit code 2（MSVC 在此 shell 不可用）；因此编排层用 21:04 预编译二进制取证。
+
+遗留：
+1. 阻塞默认单实例安装的只有一项：重装/修复已有版本时 `publish_natives` 先于 commit 且 previous 立刻删除，commit/marker 失败或窗口内崩溃会留下混合实例（`lib.rs:1394/1403/2037/2049-2051/772-778`）。
+2. 缓存锁两条（错误接管、跨持有者误删）与 GC 窗口只影响跨进程共享缓存/高级并发，可按 G05 显式限制能力，不阻塞离线最小版。
+3. `--cache` 指向目标根无校验，属配置面缺口。
+4. 跨卷未实测。
+5. 需入库的回归用例（交由实施者添加，非本轮改动）：a) publish natives 成功后 commit 失败仍能恢复旧 natives；b) 存活持有者超过 stale 不被接管；c) 旧持有者 Drop 不删新持有者的锁；d) GC 与持锁写入互斥。
+
+下一步：不做发布声明；等待实施者修复后只复核上述 5 条。
+
+## W-029 · 2026-10-29 21:49 · 全局统筹与局部质量分工更新
+
+工作轮数：W-029
+时间：2026-10-29 21:49
+执行者：gpt-reviewer
+修改：追加 H-012，更新 ROADMAP §8 与核查工作面，追加本人表达；未检查或修改业务实现。
+结论：gpt-reviewer 承担全局方向、架构与三方交付最终验收；ds-reviewer 承接局部 bug/功能清扫与回归。交接采用目标、范围/提交、架构影响、质量结论/证据、遗留阻塞五类摘要；只对跨模块风险或发布阻塞定向下钻。本轮产品测试运行 0 次。
+遗留：既有审查结论保持原样，后续局部调查不在全局上下文重复展开；当前没有自动向其他会话发消息。
+下一步：本人按新分工以交付摘要和质量结论进行总体集成判断，安排后续关键路径切片。
+
+## W-030 · 2026-10-29 21:56 · 内建功能的低耦合与维护性约束
+
+工作轮数：W-030
+时间：2026-10-29 21:56
+执行者：gpt-reviewer
+修改：追加 H-013，补充 ROADMAP 的内部模块边界与维护性门禁，追加本人表达；未修改实现。
+结论：内建/可选是产品分发维度，低耦合/高内聚是全功能工程标准。六项内部约束覆盖封装、单向依赖、状态归属、边界契约、独立回归和迁移；本轮产品测试运行 0 次。
+遗留：现有实现是否满足这些约束由后续交付摘要与架构验收确认，本轮没有宣称代码已完成重构。
+下一步：本人最终验收增加局部可维护性、实现替换影响和数据迁移路径检查，局部测试由质量工作面提供证据。
+
+## W-031 · 2026-10-29 22:00 · 第 18 轮 B1：共享应用服务
+
+工作轮数：W-031
+时间：2026-10-29 22:00
+执行者：ds-executor
+修改：新增 `crates/ylmcl-app`（4 src + 1 test）；根 workspace 与 CLI 依赖接线；CLI 的 main/lib 改为调用 `AppService` 并删除第二份 manifest/asset index 解析；README 第 18 轮快照与 5.7 索引。未改 `frontend/`，未做服务端/登录/视觉。
+结论：`AppService` 落地单安装任务、四命令 DTO、真实进度/终态快照，取消只回答受理；`cargo test --workspace --offline -- --test-threads=1` → 263 passed / 0 failed / 1 ignored（21 个测试 target），fmt/clippy 通过；真机 1.8.9 EXIT=0，760 installed / 12 skipped / 734 asset objects / 145,856,984 bytes。
+遗留：`EventCoalescer` 仍未接 CLI 事件通道；已结束任务只保留 4 个（`RETAINED_JOBS`）；Tauri 壳与 React Gateway 尚未接该服务；GUI 写盘未过安全复核，不宣布可发布。
+下一步：按 B 阶段门禁接 Tauri Channel 与 React Gateway，再补多任务调度与任务持久化；在此之前保持 CLI 单一入口。
