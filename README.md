@@ -381,6 +381,7 @@ P1-1 定数据目录时必须带 `rust` 后缀：便携 `data-rust`，系统 `%A
 4. `fixtures/golden`、`fixtures/game`、旧 `harness/LaunchOracle.cs` 是行为基准，不为通过测试而改。
 5. 不加外部依赖；版本比较、更新校验、ZIP 读取都自己实现。
 6. 每次工作/审查结束，必须在 `agents/LOG.md` 追加 `W-NNN` 五段式条目，并在自己 `agents/<agent>/NOTES.md` 留下 `file:line` 证据；缺一不算验收（人类明确豁免除外）。
+7. 审查 AI 给执行 AI 的指挥卡/提示词只在对话中生成给人类，不写进 `agents/`；`agents/` 只记录做法、理由与证据，不写对别人的祈使句。
 
 ## 10. 来源
 
