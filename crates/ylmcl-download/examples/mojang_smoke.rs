@@ -55,6 +55,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         connect_timeout: Duration::from_secs(15),
         user_agent: "YLMCL-smoke/0.1".to_string(),
         source_mode: ylmcl_download::DownloadSourceMode::Official,
+        verbose: false,
+        cooldown_wait_limit: Duration::from_secs(60),
     })?;
     let report = manager
         .download(

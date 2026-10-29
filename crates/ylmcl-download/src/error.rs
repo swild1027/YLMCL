@@ -44,8 +44,15 @@ pub enum DownloadError {
     #[error("download stopped for {url}: the failure circuit is open")]
     CircuitOpen { url: String },
 
-    #[error("all download sources are cooling down: {sources:?}")]
-    AllSourcesCooling { sources: Vec<String> },
+    #[error(
+        "all download sources are cooling down; the earliest returns in {retry_after:?}: {sources:?}"
+    )]
+    AllSourcesCooling {
+        sources: Vec<String>,
+        /// How long until the first cooling host becomes usable again. None
+        /// when the list lost its hosts (malformed URLs are always available).
+        retry_after: Option<Duration>,
+    },
 
     #[error("download manager semaphore is closed")]
     ManagerClosed,
@@ -83,5 +90,12 @@ impl DownloadError {
             Self::Status { retry_after, .. } => *retry_after,
             _ => None,
         }
+    }
+
+    /// True when no request was sent because every candidate source was
+    /// cooling down. This is a recoverable condition, not a failed transfer:
+    /// the install circuit must not count it as a broken file.
+    pub fn is_cooling(&self) -> bool {
+        matches!(self, Self::AllSourcesCooling { .. })
     }
 }

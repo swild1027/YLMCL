@@ -169,6 +169,7 @@ async fn run(raw: &[String]) -> i32 {
         ..OrchestratorConfig::default()
     };
     config.download.source_mode = resolved_source.mode;
+    config.download.verbose = args.verbose;
     // A fixed number decides both limiters. The default is a guardrail whose
     // ceiling equals its start (only down); explicit `auto` is the experimental
     // profile that may climb to 256.
@@ -219,6 +220,7 @@ async fn run(raw: &[String]) -> i32 {
     let options = InstallOptions {
         cancel,
         progress: Some(progress),
+        retry_skip: Default::default(),
     };
     let result = orchestrator
         .install_with_retry(ylmcl_orchestrator::InstallInput { plan, instance }, options)

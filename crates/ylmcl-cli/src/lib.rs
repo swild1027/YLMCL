@@ -39,6 +39,9 @@ pub struct Args {
     pub config: Option<PathBuf>,
     /// None means no flag; the config file or the built-in auto decides.
     pub download_source: Option<DownloadSourceMode>,
+    /// Print per-attempt download source lines to stderr. Off by default;
+    /// this replaces the old YLMCL_TRACE_SOURCES environment variable.
+    pub verbose: bool,
     pub help: bool,
 }
 
@@ -67,7 +70,7 @@ impl fmt::Display for CliError {
 }
 
 pub fn usage() -> &'static str {
-    "ylmcl-cli install --version <VERSION> --game-dir <DIR> [--json] [--assets-base <URL>] [--cache <DIR>] [--lock-timeout <SECS>] [--concurrency <N|auto|low|balanced|fast|max>] [--config <FILE>] [--download-source <auto|official|bmclapi>]\n       ylmcl-cli --version"
+    "ylmcl-cli install --version <VERSION> --game-dir <DIR> [--json] [--assets-base <URL>] [--cache <DIR>] [--lock-timeout <SECS>] [--concurrency <N|auto|low|balanced|fast|max>] [--config <FILE>] [--download-source <auto|official|bmclapi>] [--verbose]\n       ylmcl-cli --version"
 }
 
 fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {
@@ -90,6 +93,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
     let mut concurrency = None;
     let mut config = None;
     let mut download_source = None;
+    let mut verbose = false;
     let mut help = false;
     let mut command = false;
 
@@ -150,6 +154,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
                 download_source = Some(raw.parse::<DownloadSourceMode>().map_err(CliError::Args)?);
                 index += 2;
             }
+            "--verbose" => {
+                verbose = true;
+                index += 1;
+            }
             other => return Err(CliError::Args(format!("unknown argument: {other}"))),
         }
     }
@@ -165,6 +173,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
             concurrency,
             config,
             download_source,
+            verbose,
             help,
         });
     }
@@ -183,6 +192,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
         concurrency,
         config,
         download_source,
+        verbose,
         help,
     })
 }
@@ -328,6 +338,7 @@ pub fn classify(event: &InstallEvent) -> TerminalKind {
         | InstallEvent::FileFailed { .. }
         | InstallEvent::FileSource { .. }
         | InstallEvent::RetryStarted { .. }
+        | InstallEvent::RetrySkipped { .. }
         | InstallEvent::NativesExtracted { .. }
         | InstallEvent::Concurrency(_)
         | InstallEvent::Committed { .. } => TerminalKind::NotTerminal,
@@ -456,6 +467,11 @@ pub fn event_to_json(event: &InstallEvent, assets_dir: &Path) -> Value {
         InstallEvent::RetryStarted { files } => json!({
             "event": "retry_started",
             "files": files,
+        }),
+        InstallEvent::RetrySkipped { target, reason } => json!({
+            "event": "retry_skipped",
+            "target": event_path(target),
+            "reason": event_message(reason),
         }),
         InstallEvent::Failed {
             message,

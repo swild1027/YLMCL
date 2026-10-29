@@ -141,6 +141,13 @@ pub struct DownloadConfig {
     pub user_agent: String,
     /// Official-only, official-first, or mirror-first source ordering.
     pub source_mode: DownloadSourceMode,
+    /// Print each source attempt and each cooldown trip. Off by default; the
+    /// CLI maps --verbose onto this switch.
+    pub verbose: bool,
+    /// Longest a request waits for a cooling host before reporting that every
+    /// source is unavailable. Cooldowns are recoverable, so a short wait is
+    /// better than failing the file; a long one would stall the whole install.
+    pub cooldown_wait_limit: Duration,
 }
 
 impl Default for DownloadConfig {
@@ -155,6 +162,8 @@ impl Default for DownloadConfig {
             connect_timeout: Duration::from_secs(10),
             user_agent: concat!("YLMCL/", env!("CARGO_PKG_VERSION")).to_string(),
             source_mode: DownloadSourceMode::Auto,
+            verbose: false,
+            cooldown_wait_limit: Duration::from_secs(60),
         }
     }
 }
@@ -340,21 +349,64 @@ impl DownloadManager {
             }
         };
 
-        let now = Instant::now();
-        let (available, cooling) = self.health.available(&sources, now);
-        for host in &cooling {
-            eprintln!(
-                "download source cooling down: {} for {}s (level {})",
-                host.host,
-                host.remaining.as_secs(),
-                host.level
-            );
-        }
-        if available.is_empty() {
-            return Err(DownloadError::AllSourcesCooling {
-                sources: sources.clone(),
-            });
-        }
+        // A cooldown is a recoverable pause, not a failed file. Wait for the
+        // earliest returning host when that is within the configured window;
+        // only report AllSourcesCooling when the wait would be longer. The
+        // announcement is per host and per trip, so a hundred files do not
+        // print the same cooldown line a hundred times.
+        let mut waited = Duration::ZERO;
+        let available = loop {
+            let now = Instant::now();
+            for host in self.health.take_announcements(now) {
+                eprintln!(
+                    "download source cooling down: {} for {}s (level {})",
+                    host.host,
+                    host.remaining.as_secs(),
+                    host.level
+                );
+            }
+            let (available, cooling) = self.health.available(&sources, now);
+            if !available.is_empty() {
+                break available;
+            }
+            let earliest = cooling.iter().map(|host| host.remaining).min();
+            let Some(earliest) = earliest else {
+                return Err(DownloadError::AllSourcesCooling {
+                    sources: sources.clone(),
+                    retry_after: None,
+                });
+            };
+            if earliest > self.config.cooldown_wait_limit
+                || waited.saturating_add(earliest) > self.config.cooldown_wait_limit
+            {
+                return Err(DownloadError::AllSourcesCooling {
+                    sources: sources.clone(),
+                    retry_after: Some(earliest),
+                });
+            }
+            let sleep_for = earliest + Duration::from_millis(20);
+            if self.config.verbose {
+                eprintln!(
+                    "waiting {} ms for a cooling download source to return",
+                    sleep_for.as_millis()
+                );
+            }
+            tokio::select! {
+                biased;
+                _ = self.abort.wait() => {
+                    return Err(DownloadError::CircuitOpen {
+                        url: sources[0].clone(),
+                    });
+                }
+                _ = tokio::time::sleep(sleep_for) => {}
+            }
+            if state.is_cancelled() {
+                return Err(DownloadError::Cancelled {
+                    url: sources[0].clone(),
+                });
+            }
+            waited += sleep_for;
+        };
 
         let mut last_error = None;
         for (source_index, source) in available {
@@ -371,7 +423,7 @@ impl DownloadManager {
                     });
                 }
 
-                if std::env::var_os("YLMCL_TRACE_SOURCES").is_some() {
+                if self.config.verbose {
                     eprintln!("download source attempt: {source}");
                 }
                 let started = Instant::now();
@@ -380,7 +432,12 @@ impl DownloadManager {
                     .await
                 {
                     Ok(report) => {
-                        self.health.record_success(&source);
+                        self.health.record_success_sample(
+                            &source,
+                            Instant::now(),
+                            report.elapsed,
+                            report.bytes,
+                        );
                         return Ok(report);
                     }
                     Err(error) => {

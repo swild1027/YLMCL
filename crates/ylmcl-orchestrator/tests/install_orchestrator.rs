@@ -20,7 +20,8 @@ use ylmcl_core::{
     TargetRoot, VersionGraph,
 };
 use ylmcl_download::{
-    part_path, CacheGcPolicy, CancelToken, DownloadConfig, DownloadManager, PART_SUFFIX,
+    part_path, CacheGcPolicy, CancelToken, DownloadConfig, DownloadManager, SourceHealthConfig,
+    PART_SUFFIX,
 };
 use ylmcl_orchestrator::{
     AdaptiveConfig, InstallEvent, InstallInput, InstallOptions, InstallOrchestrator, InstallState,
@@ -407,6 +408,19 @@ fn manager() -> DownloadManager {
         max_backoff: Duration::from_millis(50),
         ..DownloadConfig::default()
     })
+    .unwrap()
+}
+
+fn manager_with_health(health: SourceHealthConfig) -> DownloadManager {
+    DownloadManager::with_health(
+        DownloadConfig {
+            max_attempts: 1,
+            base_backoff: Duration::from_millis(10),
+            max_backoff: Duration::from_millis(50),
+            ..DownloadConfig::default()
+        },
+        health,
+    )
     .unwrap()
 }
 
@@ -1608,6 +1622,7 @@ async fn cancellation_between_files_returns_cancelled() {
     let options = InstallOptions {
         cancel: cancel.clone(),
         progress: Some(events),
+        retry_skip: Default::default(),
     };
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
@@ -1672,6 +1687,7 @@ async fn cancellation_during_a_failing_request_wins_over_the_transport_error() {
     let options = InstallOptions {
         cancel: cancel.clone(),
         progress: Some(events),
+        retry_skip: Default::default(),
     };
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
@@ -2411,6 +2427,89 @@ async fn two_failed_rounds_report_retry_failed_and_never_cancel() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_retry_round_skips_files_still_waiting_for_a_long_cooldown() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    for index in 0..6 {
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("cold-{index}.jar"),
+            &server.url("/fail"),
+            format!("cold-{index}").as_bytes(),
+        ));
+    }
+
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.lock_timeout = Duration::from_millis(800);
+    config.max_concurrency = 1;
+    let health = SourceHealthConfig {
+        failure_threshold: 4,
+        cooldown_base: Duration::from_secs(120),
+        cooldown_spread: Duration::ZERO,
+        ..SourceHealthConfig::default()
+    };
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let error =
+        InstallOrchestrator::new(manager_with_health(health), FakeSidecars::failing(), config)
+            .install_with_retry(
+                InstallInput {
+                    plan,
+                    instance: instance(),
+                },
+                InstallOptions {
+                    progress: Some(events_tx),
+                    ..InstallOptions::default()
+                },
+            )
+            .await
+            .unwrap_err();
+
+    let OrchestratorError::RetryFailed { failures, .. } = error else {
+        panic!("expected RetryFailed, got {error:?}");
+    };
+    assert_eq!(failures.len(), 6, "{failures:?}");
+    assert_eq!(
+        server.hits("/fail"),
+        4,
+        "the retry must not request a host that is still cooling down"
+    );
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    let skipped: Vec<_> = events
+        .iter()
+        .filter(|event| matches!(event, InstallEvent::RetrySkipped { .. }))
+        .collect();
+    assert_eq!(skipped.len(), 2, "two files were cooling in round one");
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| match event {
+                InstallEvent::RetryStarted { files } => Some(*files),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        vec![4],
+        "the four real failures are retried"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn ten_consecutive_failures_stop_the_install_early_without_cancelling() {
     let (_dir, root, home) = temp_root();
     let server = MockServer::start().await;
@@ -2453,19 +2552,26 @@ async fn ten_consecutive_failures_stop_the_install_early_without_cancelling() {
     config.download.max_backoff = Duration::from_millis(10);
     config.lock_timeout = Duration::from_millis(800);
     config.max_concurrency = 1;
-    let error = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
-        .install(
-            InstallInput {
-                plan,
-                instance: instance(),
-            },
-            InstallOptions {
-                progress: Some(events_tx),
-                ..InstallOptions::default()
-            },
-        )
-        .await
-        .unwrap_err();
+    // Keep the shared mock host out of cooldown so this test measures the
+    // ten-consecutive-failure rule itself; a cooling host is a separate case.
+    let health = SourceHealthConfig {
+        failure_threshold: 1_000,
+        ..SourceHealthConfig::default()
+    };
+    let error =
+        InstallOrchestrator::new(manager_with_health(health), FakeSidecars::failing(), config)
+            .install(
+                InstallInput {
+                    plan,
+                    instance: instance(),
+                },
+                InstallOptions {
+                    progress: Some(events_tx),
+                    ..InstallOptions::default()
+                },
+            )
+            .await
+            .unwrap_err();
 
     let OrchestratorError::FilesFailed {
         failures,
@@ -2477,11 +2583,11 @@ async fn ten_consecutive_failures_stop_the_install_early_without_cancelling() {
     assert_eq!(failures.len(), 10, "{failures:?}");
     let reason = circuit_breaker.expect("the circuit breaker reason must be reported");
     assert!(reason.contains("10 consecutive"), "{reason}");
-    // The shared host cools down after four failures, so some of the ten
-    // processed failures are AllSourcesCooling errors rather than requests.
-    // What matters is that no eleventh file is scheduled.
-    assert!(
-        server.hits("/fail") <= 10,
+    // No cooldown is involved here, so all ten processed failures are real
+    // requests and no eleventh file is scheduled.
+    assert_eq!(
+        server.hits("/fail"),
+        10,
         "the 11th file must not be scheduled after the circuit opens"
     );
     assert!(
@@ -2516,6 +2622,71 @@ async fn ten_consecutive_failures_stop_the_install_early_without_cancelling() {
             .iter()
             .any(|event| matches!(event, InstallEvent::StateChanged(InstallState::Succeeded))),
         "a circuit breaker never commits"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_cooling_source_does_not_trip_the_failure_circuit() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    // The host starts cooling down after four failures. The remaining files
+    // see AllSourcesCooling, which is recoverable and must not be counted as
+    // ten consecutive broken files.
+    for index in 0..12 {
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("cold-{index}.jar"),
+            &server.url("/fail"),
+            format!("cold-{index}").as_bytes(),
+        ));
+    }
+
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(10);
+    config.lock_timeout = Duration::from_millis(800);
+    config.max_concurrency = 1;
+    let error = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+    let OrchestratorError::FilesFailed {
+        failures,
+        circuit_breaker,
+    } = error
+    else {
+        panic!("cooling failures are still plain failed files, got {error:?}");
+    };
+    assert_eq!(circuit_breaker, None, "cooling must not open the circuit");
+    assert_eq!(failures.len(), 12, "{failures:?}");
+    assert_eq!(
+        server.hits("/fail"),
+        4,
+        "only the four real failures may hit the host"
+    );
+    assert!(
+        failures.iter().any(|failure| failure.cooling),
+        "cooling failures stay visible in the report"
     );
 }
 

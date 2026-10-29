@@ -241,6 +241,29 @@ fn circuit_suffix(circuit: &Option<String>) -> String {
 pub struct FailedFile {
     pub target: PathBuf,
     pub message: String,
+    /// True when the failure was "every source is cooling down", not a
+    /// transfer that actually ran and failed. Cooling is recoverable, so it
+    /// never feeds the failure circuit.
+    pub cooling: bool,
+    /// How long until the earliest cooling source returns, when known.
+    pub cooling_after: Option<Duration>,
+}
+
+impl FailedFile {
+    pub fn from_error(target: PathBuf, error: &OrchestratorError) -> Self {
+        let (cooling, cooling_after) = match error {
+            OrchestratorError::Download(DownloadError::AllSourcesCooling {
+                retry_after, ..
+            }) => (true, *retry_after),
+            _ => (false, None),
+        };
+        Self {
+            target,
+            message: error.to_string(),
+            cooling,
+            cooling_after,
+        }
+    }
 }
 
 impl OrchestratorError {
@@ -403,6 +426,11 @@ impl Default for OrchestratorConfig {
 pub struct InstallOptions {
     pub cancel: CancelToken,
     pub progress: Option<tokio::sync::mpsc::UnboundedSender<InstallEvent>>,
+    /// Test/internal hook used by install_with_retry: targets already known
+    /// to be blocked by a long cooldown. The retry round reports them as
+    /// skipped instead of sending another doomed request.
+    #[doc(hidden)]
+    pub retry_skip: HashSet<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -513,6 +541,13 @@ pub enum InstallEvent {
     RetryStarted {
         files: usize,
     },
+    /// A first-round failure is not replayed because its only cause was a
+    /// source cooldown longer than the retry window. Emitted once per file so
+    /// the user can see exactly what was left out and why.
+    RetrySkipped {
+        target: PathBuf,
+        reason: String,
+    },
     NativesExtracted {
         archive: Sha1Hex,
         files: usize,
@@ -588,9 +623,9 @@ impl InstallOrchestrator {
         let first = self
             .install_internal(input.clone(), options.clone(), false)
             .await;
-        let files = match &first {
+        let failures = match &first {
             Err(OrchestratorError::FilesFailed { failures, .. }) if !failures.is_empty() => {
-                failures.len()
+                failures.clone()
             }
             Err(OrchestratorError::Cancelled) => return first,
             Err(error) => {
@@ -599,8 +634,69 @@ impl InstallOrchestrator {
             }
             Ok(_) => return first,
         };
-        self.emit(&options, InstallEvent::RetryStarted { files });
-        let second = self.install_internal(input, options.clone(), false).await;
+
+        // If the earliest cooling source returns inside the retry window, wait
+        // it out and replay those files too; otherwise they are skipped below
+        // rather than turned into another round of instant AllSourcesCooling.
+        let mut failures = failures;
+        let wait = failures
+            .iter()
+            .filter_map(|failure| failure.cooling_after)
+            .max();
+        if let Some(wait) = wait {
+            if wait <= Duration::from_secs(60) {
+                let sleep_for = wait + Duration::from_millis(50);
+                tokio::time::sleep(sleep_for).await;
+                if options.cancel.is_cancelled() {
+                    return Err(OrchestratorError::Cancelled);
+                }
+                for failure in &mut failures {
+                    if failure.cooling_after.is_some() {
+                        failure.cooling = false;
+                        failure.cooling_after = None;
+                    }
+                }
+            }
+        }
+
+        // Cooling down is not a failed transfer: replaying a file whose only
+        // source is still cooling would burn another request budget for
+        // nothing. Skip those targets, but report each one and keep them in
+        // the final failure list so the exit code still reflects them.
+        let (blocked, retryable): (Vec<FailedFile>, Vec<FailedFile>) = failures
+            .iter()
+            .cloned()
+            .partition(|failure| failure.cooling);
+        for failure in &blocked {
+            self.emit(
+                &options,
+                InstallEvent::RetrySkipped {
+                    target: failure.target.clone(),
+                    reason: failure.message.clone(),
+                },
+            );
+        }
+        if retryable.is_empty() {
+            let error = OrchestratorError::RetryFailed {
+                failures,
+                circuit_breaker: None,
+            };
+            self.emit_failed(&options, &error);
+            return Err(error);
+        }
+
+        let mut second_options = options.clone();
+        second_options.retry_skip = blocked
+            .iter()
+            .map(|failure| failure.target.clone())
+            .collect();
+        self.emit(
+            &options,
+            InstallEvent::RetryStarted {
+                files: retryable.len(),
+            },
+        );
+        let second = self.install_internal(input, second_options, false).await;
         let error = match second {
             Ok(outcome) => return Ok(outcome),
             Err(OrchestratorError::FilesFailed {
@@ -1034,10 +1130,19 @@ impl InstallOrchestrator {
         }
 
         let flights = Arc::new(FlightTracker::new());
+        let retry_skip = &options.retry_skip;
+        let mut retry_blocked: Vec<Entry> = Vec::new();
         let physical_entries: Vec<Entry> = inventory
             .iter()
             .filter(|item| item.disposition == Disposition::Stage && !item.virtual_copy)
-            .map(|item| item.entry.clone())
+            .filter_map(|item| {
+                if retry_skip.contains(&item.entry.target) {
+                    retry_blocked.push(item.entry.clone());
+                    None
+                } else {
+                    Some(item.entry.clone())
+                }
+            })
             .collect();
         let mut circuit = FailureCircuit::with_abort(self.download.abort_handle());
         let (physical_installed, physical_bytes, concurrency, physical_failures) = self
@@ -1056,6 +1161,16 @@ impl InstallOrchestrator {
         installed += physical_installed;
         bytes_downloaded += physical_bytes;
         let mut failures = physical_failures;
+        let mut retry_skipped = retry_blocked.len();
+        for entry in retry_blocked {
+            failures.push(FailedFile {
+                target: entry.target,
+                message: "skipped in the retry round: the download source was still cooling down"
+                    .to_string(),
+                cooling: true,
+                cooling_after: None,
+            });
+        }
 
         // Virtual copies live under assets/virtual or resources. They reuse
         // bytes that the object staging already fetched, but each copy is a
@@ -1066,6 +1181,18 @@ impl InstallOrchestrator {
             }
             if circuit.reason().is_some() {
                 break;
+            }
+            if retry_skip.contains(&item.entry.target) {
+                failures.push(FailedFile {
+                    target: item.entry.target.clone(),
+                    message:
+                        "skipped in the retry round: the download source was still cooling down"
+                            .to_string(),
+                    cooling: true,
+                    cooling_after: None,
+                });
+                retry_skipped += 1;
+                continue;
             }
             check_cancelled(options)?;
             self.emit(
@@ -1097,11 +1224,10 @@ impl InstallOrchestrator {
                     if matches!(error, OrchestratorError::Cancelled) {
                         return Err(error);
                     }
-                    circuit.record_failure();
-                    let failure = FailedFile {
-                        target: item.entry.target.clone(),
-                        message: error.to_string(),
-                    };
+                    let failure = FailedFile::from_error(item.entry.target.clone(), &error);
+                    if !failure.cooling {
+                        circuit.record_failure();
+                    }
                     self.emit_file_failed(options, &failure);
                     failures.push(failure);
                     continue;
@@ -1129,6 +1255,8 @@ impl InstallOrchestrator {
                 failures.push(FailedFile {
                     target: item.entry.target.clone(),
                     message: error.to_string(),
+                    cooling: false,
+                    cooling_after: None,
                 });
                 continue;
             }
@@ -1152,9 +1280,9 @@ impl InstallOrchestrator {
             });
         }
 
-        if installed + skipped != planned_files {
+        if installed + skipped + retry_skipped != planned_files {
             return Err(OrchestratorError::TaskPanicked(format!(
-                "install accounting mismatch: planned {planned_files}, installed {installed}, skipped {skipped}"
+                "install accounting mismatch: planned {planned_files}, installed {installed}, skipped {skipped}, retry-skipped {retry_skipped}"
             )));
         }
 
@@ -1540,14 +1668,13 @@ impl InstallOrchestrator {
                         // not additional failed files.
                         continue;
                     }
-                    if controller.is_some() {
-                        metrics.failures += 1;
+                    let failure = FailedFile::from_error(entry.target, &error);
+                    if !failure.cooling {
+                        if controller.is_some() {
+                            metrics.failures += 1;
+                        }
+                        control.circuit.record_failure();
                     }
-                    control.circuit.record_failure();
-                    let failure = FailedFile {
-                        target: entry.target,
-                        message: error.to_string(),
-                    };
                     self.emit_file_failed(options, &failure);
                     failures.push(failure);
                     if let Some(delay) = self.config.between_files_delay {

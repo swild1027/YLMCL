@@ -19,6 +19,8 @@ fn config() -> DownloadConfig {
         connect_timeout: Duration::from_secs(2),
         user_agent: "ylmcl-test".to_string(),
         source_mode: ylmcl_download::DownloadSourceMode::Auto,
+        verbose: false,
+        cooldown_wait_limit: Duration::from_secs(60),
     }
 }
 
@@ -204,6 +206,52 @@ async fn a_cooling_primary_is_skipped_before_any_request_is_sent() {
     assert_eq!(server.hits("/fail"), 0, "a cooling host must not be asked");
     assert_eq!(server.hits("/ok"), 1);
     assert_eq!(report.source_index, 1);
+}
+
+#[tokio::test]
+async fn waits_for_a_cooldown_that_returns_inside_the_limit() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("waited.bin");
+    let mut config = config();
+    config.cooldown_wait_limit = Duration::from_secs(5);
+    let manager = DownloadManager::with_health(
+        config,
+        SourceHealthConfig {
+            failure_threshold: 4,
+            cooldown_base: Duration::from_secs(1),
+            cooldown_spread: Duration::ZERO,
+            ..SourceHealthConfig::default()
+        },
+    )
+    .unwrap();
+    let source = server.url("/ok");
+    for _ in 0..4 {
+        manager.health().record_failure(&source, Instant::now());
+    }
+
+    let started = Instant::now();
+    let report = manager
+        .download(
+            &DownloadSpec {
+                sources: vec![source],
+                sha1: sha1(b"hello world"),
+                size: Some(11),
+                mirror_allowed: true,
+            },
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "the downloader waited for the cooldown, not failed instantly"
+    );
+    assert!(started.elapsed() < Duration::from_secs(5));
+    assert_eq!(server.hits("/ok"), 1);
+    assert_eq!(report.source_index, 0);
 }
 
 #[tokio::test]
