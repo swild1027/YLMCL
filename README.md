@@ -9,10 +9,10 @@ Rust 版 Minecraft 启动器的**内核 + headless CLI + React 前端预览**。
 
 | 项 | 值 |
 |---|---|
-| 阶段 | P0-0 .. P0-7 完成；契约 v1 已落地；Tauri 壳与真实 IPC 待接 |
+| 阶段 | P0-0 .. P0-7 完成；第 17 轮共享内核安全收口、契约 v1 闭环；Tauri 壳与真实 IPC 待接 |
 | 产品形态 | headless CLI + 独立 React 前端预览 / Tauri 窗口壳；尚未组成真实 GUI 启动器 |
 | 版本 | `ylmcl-rust 0.1.0`（Rust 线独立版本空间） |
-| 测试 | **224 passed / 0 failed / 1 ignored**（19 个测试 target） |
+| 测试 | **256 passed / 0 failed / 1 ignored**（19 个测试 target） |
 | crate | 6 个：core、storage、download、orchestrator、contract、cli |
 | Rust 文件 | 45 个（含单元测试与集成测试） |
 | fixtures | 13 个文件；5 个 golden 场景 |
@@ -108,9 +108,10 @@ export NO_PROXY=127.0.0.1,localhost
 | 第 13 轮 | 默认护栏与止损 | 默认 `Guarded` 128 只降不升；`auto` 保留 128→256 实验档；熔断用 `AbortHandle` 中断在飞请求；失败事件拆成 `file_failed` + `failed{circuit_breaker}` | `e0583b8` / `084842a` |
 | 第 14 轮 | 下载源韧性 | `auto/official/bmclapi` 三档、host 冷却、sha1 同源重试、失败轮缓存重跑、终止行唯一 | `979e5ff` / `58c0b65` |
 | 第 15 轮 | 源记分竞争与冷却止损 | 候选按冷却/失败数/最近成功/实测吞吐排序；冷却不再喂熔断；<=60s 冷却等待到期；重试轮跳过未到期冷却；`--verbose` 替代 `YLMCL_TRACE_SOURCES` | `9f1b535` |
+| 第 17 轮 | 共享内核安全收口与契约闭环 | 恢复只回滚本事务创建的文件（existed 标记）、路径别名/穿越校验、未知 manifest 版本保留、跨卷 part 发布、natives 整目录原子换、缓存复制代替硬链接、跨进程缓存锁与 GC 跳过；契约统一终态 JobTerminal、EventCoalescer 永不丢终态、命令 DTO 与版本边界 | `4e0e92c` / `08c55cc` |
 | 第 16 轮 | 冷却止损与契约 v1 | 重试轮冷却预算 4 分钟；冷却等待不占并发许可；冷却文案去调试格式；新 `ylmcl-contract`：单一事件/错误序列化、有界合并队列、四个命令、六类错误、`data-rust` 数据目录；`EventWriter` 终止行 claim；fixtures 干净检出 | `6f02969` |
 
-测试数量随轮次变化：137 → 150 → 161 → 174 → 180 → 201 → 210 → **224**。
+测试数量随轮次变化：137 → 150 → 161 → 174 → 180 → 201 → 210 → 224 → **256**。
 
 ### 3.3 第 15 轮要点
 
@@ -135,14 +136,34 @@ export NO_PROXY=127.0.0.1,localhost
 - 真机（网络不干净，时间不作性能证据）：auto 档 208.007s、EXIT=0，760 installed / 12 skipped，498 个镜像 file_source、0 次冷却、final 208；bmclapi 档 89.551s、EXIT=0，637 个镜像 file_source、1 次镜像 host 冷却（187s），第一轮全部救回，没有触发重试轮。
 - 残留：Tauri 壳未接、Channel 未实测；sha256/signature 只到形状层；自动更新未接线；窗口测量口径未修。
 
-### 3.5 下一步（待确认）
+### 3.5 第 17 轮要点
 
-1. **网络/IO 双信号量 + 进度落库** `.ylmcl/state.json`：把 host 级冷却造成的放大效应收窄，并让中断后的进度可恢复。
-2. **P1-1：Tauri v2 壳 + IPC 契约**：用 `tauri::ipc::Channel` 承接 `InstallEvent`（不用 `emit`），前端只做渲染与交互。
-3. **P1-2：React 基础层**：主题 tokens、页面骨架、虚拟列表。
-4. 干净网络下复测：默认 128 与固定 64 各 3 次取中位数；补“默认镜像请求数=0”和“关官方域名仍装完”的真机证据；确认记分竞争不会因为首包噪声把官方长期压到镜像后面。
-5. 数据目录命名已落到 `ylmcl-contract`（便携 `data-rust` / 系统 `%APPDATA%\YLMCL-rust`）；P1-1 只需接线，不要另起目录名。
-6. Tauri 壳接入时先做 `tauri::ipc::Channel` 适配与合并队列实测：16–50ms、终态必达；契约 crate 本身不引入 Tauri 依赖。
+A（内核安全，`4e0e92c`）：
+
+- 恢复不再误删：apply 前把“目标原本是否存在”写进 `.applied` 标记（JSON `{sha1, existed}`）；回滚只删本事务创建的文件（`existed=false` 且内容仍是本事务写入的 sha1），旧裸 sha1 标记一律不授权删除，重复恢复幂等。
+- 路径校验：recover 校验 manifest 每条相对路径；拒绝 ADS、结尾点/空格、控制字符与设备名别名（CON/NUL/COM1…）；未知 manifest 版本不删除任何东西，保留事务供人工恢复。
+- 跨卷：staged part 先写到 staging 同卷的 incoming 文件再原子换名，part 在另一卷也能提交。
+- natives：先解压到 `.<name>.tmp-<pid>`，再整目录原子换；失败把旧目录换回。natives 位于 `home/cache/natives`，不在事务 target_root 内，因此没有走 stage_file，这是本轮明确记录的偏离。
+- 缓存：缓存 blob 改为复制进 staging（硬链接与源同 inode，跨卷 rename 必失败）；新增跨进程缓存锁（`create_new` + 30 分钟 stale 回收），覆盖缓存校验与下载，GC 跳过持锁 blob。
+
+B（契约闭环，`08c55cc`）：
+
+- 结果序列化收进契约（outcome、concurrency report、done/cancelled 行），CLI 再导出，`ylmcl_cli::outcome_to_json` 路径不变。
+- `TerminalOutcome` + `JobTerminal`：done/failed/cancelled/panic/consumer_closed 只有一个赢家；CLI 全链共用一个实例，顺带去掉旧的多个 `TerminalGate`。
+- `EventCoalescer`：Progress 合并且可丢，Control 满时返回 Backpressure 而不是丢状态，Terminal 永不丢且最后出队；disconnect 释放缓冲并计数。
+- 命令 DTO（start/cancel/status/list_versions）与版本边界（`MIN_CONTRACT_VERSION..=CONTRACT_VERSION`、`check_peer_version`）：纯 serde、无 Tauri 类型、无假实现。
+- 证据：`cargo test --workspace --offline -- --test-threads=1` → 256 passed / 0 failed / 1 ignored；`cargo fmt --all -- --check` 与 `cargo clippy --workspace --all-targets -- -D warnings` 通过。
+- 残留：EventCoalescer 尚未接到 CLI 事件通道（本轮只修语义与测试）；跨卷发布没有真实第二卷测试（逻辑覆盖，标记未实测）；命令 DTO 只是契约，应用服务与任务隔离未实现；Tauri 壳与前端仍未接线。
+
+### 3.6 下一步与服务端扩展计划
+
+完整阶段、需求与验收边界见 [`docs/ROADMAP.md`](docs/ROADMAP.md)。
+
+1. 第 17 轮先完成共享内核的事务/路径/缓存安全收口，再补齐契约的成功 outcome、命令请求/响应与终态队列保证。
+2. 随后接应用服务、任务隔离、Tauri Channel 与已有 React Gateway；前端已有 mock，不重复建设基础页面。数据目录沿用 `data-rust` / `%APPDATA%\YLMCL-rust`。
+3. 服务端管理纳入正式计划：薄扩展宿主、按需安装的独立 Rust 程序和界面；支持安装、扫描/导入、模块化管理、手动/自动备份与恢复。默认客户端不携带服务端业务产物。
+4. 服务端按原版 Java MVP → 自动备份/Paper → 模组服务端推进。停服备份先提供可靠闭环，在线备份按类型能力验收。
+5. 网络/IO 预算、任务快照、下载计量与干净网络基准保留独立验收；本轮计划整理未新增性能或测试结论。
 
 ## 4. 架构
 
@@ -323,19 +344,21 @@ ylmcl-rust/
 | `crates/ylmcl-core/src/arguments.rs` | 3 | JVM 参数合并、内存覆盖、GC 冲突。 |
 | `crates/ylmcl-core/src/launch.rs` | 4 | launch plan 组合、classpath、assets。 |
 | `crates/ylmcl-core/src/libraries.rs` | 5 | 库策略、classifier、URL、路径安全。 |
-| `crates/ylmcl-storage/src/install.rs` | 2 | 事务路径/恢复判据。 |
-| `crates/ylmcl-download/src/gc.rs` | 3 | 缓存闲置/容量清理。 |
+| `crates/ylmcl-storage/src/install.rs` | 8 | 事务路径/恢复判据、existed 标记、旧标记不授权删除、幂等恢复、路径别名。 |
+| `crates/ylmcl-download/src/gc.rs` | 4 | 缓存闲置/容量清理、持锁 blob 不回收。 |
+| `crates/ylmcl-download/src/lock.rs` | 2 | 缓存锁互斥、stale 锁回收。 |
 | `crates/ylmcl-download/src/health.rs` | 12 | 冷却窗口、过期、翻倍、成功清零、记分排序、冷却不被在飞成功解除、冷却中失败不重播。 |
 | `crates/ylmcl-download/src/mirror.rs` | 5 | 六类映射、未知 host、三档排序、去重。 |
 | `crates/ylmcl-download/src/error.rs` | 2 | 冷却文案不含调试格式、未知等待可读。 |
 | `crates/ylmcl-orchestrator/src/adaptive.rs` | 12 | 护栏起点、滞回、回退步长、永不 settle、只降不升。 |
-| `crates/ylmcl-orchestrator/src/lib.rs` | 4 | 熔断计数、并发窗口、事件。 |
+| `crates/ylmcl-orchestrator/src/lib.rs` | 20 | 熔断计数、并发窗口、事件、natives 目录原子换与失败恢复。 |
 | `crates/ylmcl-orchestrator/src/zip.rs` | 2 | ZIP 路径逃逸、解压上限。 |
 | `crates/ylmcl-cli/src/config.rs` | 6 | 预设/自由值、auto、配置文件优先级、严格校验。 |
 | `crates/ylmcl-cli/src/main.rs` | 3 | 固定/护栏/auto 档位、退出码。 |
 | `crates/ylmcl-cli/src/update.rs` | 8 | 版本比较、六种坏清单、product、四种结局、sha256/signature。 |
 | `crates/ylmcl-cli/src/version.rs` | 1 | 单一版本来源。 |
-| `crates/ylmcl-contract/src/lib.rs` | 9 | 契约常量/命令/错误码/合并队列/截断/数据目录选择。 |
+| `crates/ylmcl-contract/src/lib.rs` | 28 | 契约常量/命令/错误码/合并队列/截断/数据目录选择、终态竞争、合并队列饱和、序列化快照。 |
+| `crates/ylmcl-contract/src/commands.rs` | 7 | 命令 DTO 序列化、版本兼容判定。 |
 
 ### 6.2 集成测试（`tests/`）
 
@@ -350,11 +373,11 @@ ylmcl-rust/
 | `crates/ylmcl-storage/tests/install_transaction.rs` | 15 | 提交/回滚/恢复、硬链接备份、路径逃逸、staged part。 |
 | `crates/ylmcl-storage/tests/json_transaction.rs` | 5 | JSON 事务。 |
 | `crates/ylmcl-download/tests/download.rs` | 22 | 多源/重试/续传/超时/冷却等待/abort/校验/许可。 |
-| `crates/ylmcl-orchestrator/tests/install_orchestrator.rs` | 44（+1 ignored） | 端到端安装、锁、恢复、assets、natives、失败、熔断、重跑、冷却跳过/等待、并发。 |
+| `crates/ylmcl-orchestrator/tests/install_orchestrator.rs` | 46（+1 ignored） | 端到端安装、锁、恢复、assets、natives、失败、熔断、重跑、冷却跳过/等待、并发。 |
 | `crates/ylmcl-cli/tests/cli_args.rs` | 23 | 参数、事件 JSON、终止行、分类穷举、CLI 与契约共用序列化。 |
 | `crates/ylmcl-cli/tests/terminal_line.rs` | 1 | panic 单终止行。 |
 
-合计 225 个测试属性：**224 passed + 1 ignored**（`real_mojang_plan_smoke`），分布在 19 个测试 target（去重后不含 0 测试的 doc-test 空壳）。
+合计 257 个测试属性：**256 passed + 1 ignored**（`real_mojang_plan_smoke`），分布在 19 个测试 target（去重后不含 0 测试的 doc-test 空壳）。
 
 ## 7. 设计决策与已知边界
 
