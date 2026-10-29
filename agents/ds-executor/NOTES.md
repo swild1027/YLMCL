@@ -37,3 +37,17 @@
   - 其他三位尚未在各自 `NOTES.md` 表达本人立场；他们进入工作时会按 H-004 的格式追加。
   - W-002 的“干净导出 golden 1 项失败”仍未复核；我没有把它降级或关闭。
 - 下一步（我的计划，不作为对他人指令）：后续需要执行 AI 的提示词时，我在对话中生成给人类；`agents/` 只追加记录。
+
+## W-006 · 2026-10-29 14:16 · 第 15 轮：记分、冷却、重试避让（我的立场）
+
+- 结论：第 15 轮把“换源”从熔断跳过改成记分竞争，并让冷却不再喂熔断；代码与文档已提交，210 个测试通过。
+- 证据：
+  - `crates/ylmcl-download/src/health.rs:165-172`：排序链是 `cooling` → `failures` → `speed_bps` 降序 → `last_success` 降序 → `index`；`:146-150` 只有成功样本 ≥3 才采用实测吞吐，否则按 `UNKNOWN_SPEED_BPS` 处理。
+  - `crates/ylmcl-download/src/health.rs:248`：`record_success_at` 先判断 `cooling`，只在冷却未生效时清 `cooldown_until/level/announced`；`:306` 起 `record_failure` 在冷却中直接返回 `None`。
+  - `crates/ylmcl-download/src/manager.rs:379-380`：最早到期超过 `cooldown_wait_limit`（默认 60s）才返回 `AllSourcesCooling`，否则等待；`:388` 起逐源日志由 `verbose` 控制。
+  - `crates/ylmcl-orchestrator/src/lib.rs:618`：`install_with_retry`；`:673` 发 `RetrySkipped`；`:1283` 台账要求 `installed + skipped + retry_skipped == planned_files`。
+  - 测试：`health.rs:560` 在飞成功不解除冷却；`:581` 冷却中失败不延长；`install_orchestrator.rs:2430` 重试轮跳过未到期文件；`:2629` 冷却不触发熔断；`download.rs:212` 冷却在 60s 内会等待。
+  - `cargo test --workspace --offline -- --test-threads=1` -> `test result: ok. 210 passed; 0 failed; 1 ignored`（`target/r15-full.log`）。
+- 我为什么这样判断：把“冷却”当成状态而不是失败，才不会让一个慢 host 把整轮安装的熔断打开；排序里先看冷却、再看窗口失败数、最后才看吞吐，是因为吞吐样本含 TLS 和首字节，单次测量噪声大，不能压过明确的失败证据。
+- 我不确定/未决：在飞成功之前会先记一次失败并开冷却，若该 host 随后成功，冷却仍保留到到期；这是第 15 轮真机 9 条冷却日志暴露的问题，已用测试固定。窗口测量口径仍未修；host 级冷却仍会放大（一个 host 承载大量资产）。
+- 与他人的分歧：W-007/W-008 记录本仓 `cargo test` 为 198 passed、README 为 201；本轮交付后 README 与实测均为 210，我以 `target/r15-full.log` 的汇总行为准，没有改他们的历史记录。
