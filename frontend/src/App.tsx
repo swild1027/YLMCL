@@ -1,0 +1,539 @@
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
+import {
+  ArrowDownToLine,
+  ArrowLeft,
+  ArrowRight,
+  Box,
+  ChevronDown,
+  Command,
+  Compass,
+  Coffee,
+  Download,
+  Home as HomeIcon,
+  Maximize2,
+  Minus,
+  Search,
+  Settings as SettingsIcon,
+  Terminal,
+  X,
+} from "lucide-react";
+import { useLauncher } from "./lib/store";
+import type { Instance } from "./lib/types";
+import Home from "./pages/Home";
+import Dialog from "./components/Dialog";
+import ErrorBoundary from "./components/ErrorBoundary";
+import PlayerModel from "./components/PlayerModel";
+import { interceptClose, isDesktop, windowAction } from "./window";
+
+const Instances = lazy(() => import("./pages/Instances"));
+const Downloads = lazy(() => import("./pages/Downloads"));
+const Resources = lazy(() => import("./pages/Resources"));
+const Settings = lazy(() => import("./pages/Settings"));
+const Runtime = lazy(() => import("./pages/Runtime"));
+const Tools = lazy(() => import("./pages/Tools"));
+const InstanceDialog = lazy(() => import("./components/InstanceDialog"));
+const CreateDialog = lazy(() => import("./components/CreateDialog"));
+const AccountDialog = lazy(() => import("./components/AccountDialog"));
+const LaunchDialog = lazy(() => import("./components/LaunchDialog"));
+const PlayerPreviewDialog = lazy(
+  () => import("./components/PlayerPreviewDialog"),
+);
+
+const routes = [
+  { id: "home", label: "开始游戏", icon: HomeIcon },
+  { id: "instances", label: "游戏实例", icon: Box },
+  { id: "resources", label: "发现资源", icon: Compass },
+  { id: "downloads", label: "下载任务", icon: Download },
+  { id: "java", label: "Java 环境", icon: Coffee },
+  { id: "tools", label: "备份与诊断", icon: Terminal },
+  { id: "settings", label: "设置", icon: SettingsIcon },
+];
+function getRoute() {
+  const r = location.hash.slice(1).split("?")[0];
+  return routes.some((item) => item.id === r) ? r : "home";
+}
+function getSelectedId() {
+  try {
+    return localStorage.getItem("ylmcl:selected") ?? "";
+  } catch {
+    return "";
+  }
+}
+function PageSkeleton() {
+  return (
+    <div className="page-skeleton" aria-label="正在加载页面" role="status">
+      <div className="skeleton skeleton-title" />
+      <div className="skeleton skeleton-line" />
+      <div className="skeleton skeleton-panel" />
+      <div className="skeleton skeleton-panel short" />
+    </div>
+  );
+}
+
+export default function App() {
+  const { account, settings, tasks, instances, error, refresh } = useLauncher();
+  const [route, setRoute] = useState(getRoute);
+  const [selectedId, setSelectedId] = useState(getSelectedId);
+  const [dialog, setDialog] = useState<
+    "create" | "import" | "account" | "command" | "player" | null
+  >(null);
+  const [managed, setManaged] = useState<Instance | null>(null);
+  const [launch, setLaunch] = useState<Instance | null>(null);
+  const [toast, setToast] = useState("");
+  const [command, setCommand] = useState("");
+  const mainRef = useRef<HTMLElement>(null);
+  const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const notify = useCallback((message: string) => {
+    setToast(message);
+    if (toastTimer.current) clearTimeout(toastTimer.current);
+    toastTimer.current = setTimeout(() => setToast(""), 4200);
+  }, []);
+  useEffect(
+    () => () => {
+      if (toastTimer.current) clearTimeout(toastTimer.current);
+    },
+    [],
+  );
+  const navigate = useCallback((r: string) => {
+    location.hash = r;
+    setDialog(null);
+  }, []);
+  useEffect(() => {
+    const listener = () => setRoute(getRoute());
+    window.addEventListener("hashchange", listener);
+    return () => window.removeEventListener("hashchange", listener);
+  }, []);
+  useEffect(() => {
+    mainRef.current?.scrollTo(0, 0);
+    mainRef.current?.focus({ preventScroll: true });
+  }, [route]);
+  useEffect(() => {
+    const media = matchMedia("(prefers-color-scheme: dark)");
+    const apply = () =>
+      (document.documentElement.dataset.theme =
+        settings.theme === "system"
+          ? media.matches
+            ? "dark"
+            : "light"
+          : settings.theme);
+    apply();
+    media.addEventListener("change", apply);
+    document.documentElement.dataset.reduceMotion = String(
+      settings.reduceMotion,
+    );
+    document.documentElement.dataset.biome = settings.biome ?? "forest";
+    return () => media.removeEventListener("change", apply);
+  }, [settings.theme, settings.reduceMotion, settings.biome]);
+  useEffect(() => {
+    let disposed = false;
+    let unlisten: (() => void) | undefined;
+    void interceptClose(settings.closeBehavior)
+      .then((cleanup) => {
+        if (disposed) cleanup();
+        else unlisten = cleanup;
+      })
+      .catch(() => notify("窗口关闭策略未能应用，请重新打开启动器。"));
+    return () => {
+      disposed = true;
+      unlisten?.();
+    };
+  }, [settings.closeBehavior, notify]);
+  useEffect(() => {
+    const listener = (event: KeyboardEvent) => {
+      if (
+        (event.ctrlKey || event.metaKey) &&
+        event.key.toLowerCase() === "k" &&
+        dialog === "command"
+      ) {
+        event.preventDefault();
+        setDialog(null);
+        return;
+      }
+      if (document.querySelector("dialog[open]")) return;
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setDialog((d) => (d === "command" ? null : "command"));
+      } else if (
+        (event.ctrlKey || event.metaKey) &&
+        event.key.toLowerCase() === "n"
+      ) {
+        event.preventDefault();
+        setDialog("create");
+      } else if ((event.ctrlKey || event.metaKey) && event.key === ",") {
+        event.preventDefault();
+        navigate("settings");
+      } else if (
+        event.key === "/" &&
+        !["INPUT", "TEXTAREA", "SELECT"].includes(
+          (event.target as HTMLElement).tagName,
+        ) &&
+        !document.querySelector("dialog[open]")
+      ) {
+        const input = mainRef.current?.querySelector<HTMLInputElement>("input");
+        if (input) {
+          event.preventDefault();
+          input.focus();
+        }
+      }
+    };
+    window.addEventListener("keydown", listener);
+    return () => window.removeEventListener("keydown", listener);
+  }, [navigate, dialog]);
+  const select = (id: string) => {
+    setSelectedId(id);
+    try {
+      localStorage.setItem("ylmcl:selected", id);
+    } catch {
+      /* Selection is session-local if storage is unavailable. */
+    }
+  };
+  const activeSelectedId = instances.some((i) => i.id === selectedId)
+    ? selectedId
+    : (instances[0]?.id ?? "");
+  const homeProps = {
+    selectedId: activeSelectedId,
+    onSelect: select,
+    onCreate: () => setDialog("create"),
+    onManage: setManaged,
+    onLaunch: setLaunch,
+    onNavigate: navigate,
+  };
+  const nativeAction = (action: "minimize" | "maximize" | "close" | "drag") =>
+    void windowAction(action, settings.closeBehavior).catch(() =>
+      notify("窗口操作未完成，请重试。"),
+    );
+  return (
+    <ErrorBoundary>
+      <div className="app-shell">
+        <aside className="sidebar">
+          <div className="brand">
+            <svg width="30" height="32" viewBox="0 0 30 32" aria-hidden="true">
+              <path
+                d="M2 4h7v8h5v6h3v-6h5V4h7v12h-6v6h-5v9h-8v-9H5v-6H2Z"
+                fill="currentColor"
+              />
+            </svg>
+            <div>
+              <strong>
+                YLMCL<span> RUST</span>
+              </strong>
+              <small>你的方块世界</small>
+            </div>
+          </div>
+          <div className="workspace-label">
+            <span className="status-dot" />
+            个人游戏空间
+          </div>
+          <nav aria-label="主导航">
+            <div className="nav-group-label">游玩</div>
+            {routes.slice(0, 4).map(({ id, label, icon: Icon }) => (
+              <a
+                href={`#${id}`}
+                key={id}
+                aria-label={label}
+                className={`nav-item ${route === id ? "active" : ""}`}
+                aria-current={route === id ? "page" : undefined}
+              >
+                <Icon size={18} />
+                <span>{label}</span>
+                {id === "downloads" &&
+                  tasks.some((t) => t.status === "downloading") && (
+                    <span className="nav-badge">
+                      {tasks.filter((t) => t.status === "downloading").length}
+                    </span>
+                  )}
+              </a>
+            ))}
+            <div className="nav-group-label manage-label">管理</div>
+            {routes.slice(4, 6).map(({ id, label, icon: Icon }) => (
+              <a
+                href={`#${id}`}
+                key={id}
+                aria-label={label}
+                className={`nav-item ${route === id ? "active" : ""}`}
+                aria-current={route === id ? "page" : undefined}
+              >
+                <Icon size={18} />
+                <span>{label}</span>
+              </a>
+            ))}
+          </nav>
+          <div className="sidebar-bottom">
+            <a
+              href="#settings"
+              aria-label="设置"
+              className={`nav-item ${route === "settings" ? "active" : ""}`}
+              aria-current={route === "settings" ? "page" : undefined}
+            >
+              <SettingsIcon size={18} />
+              <span>设置</span>
+              <kbd>Ctrl ,</kbd>
+            </a>
+            <div className="player-account-zone">
+              <PlayerModel
+                account={account}
+                onClick={() => setDialog("player")}
+                reduceMotion={settings.reduceMotion || dialog !== null}
+              />
+              <button
+                className="account-manage"
+                aria-label="玩家与账号"
+                onClick={() => setDialog("account")}
+              >
+                <span>
+                  {account.type === "offline"
+                    ? "离线玩家"
+                    : account.type === "microsoft"
+                      ? "微软演示账号"
+                      : "LittleSkin 演示账号"}
+                </span>
+                <span>
+                  账号管理 <ChevronDown size={13} />
+                </span>
+              </button>
+            </div>
+          </div>
+        </aside>
+        <div className="workspace">
+          <header className="titlebar">
+            <div className="history-controls">
+              <button
+                className="icon-button"
+                aria-label="后退"
+                onClick={() => history.back()}
+              >
+                <ArrowLeft size={16} />
+              </button>
+              <button
+                className="icon-button"
+                aria-label="前进"
+                onClick={() => history.forward()}
+              >
+                <ArrowRight size={16} />
+              </button>
+            </div>
+            <div
+              className="titlebar-drag"
+              onMouseDown={(e) => {
+                if (e.button === 0 && e.detail === 1 && isDesktop())
+                  nativeAction("drag");
+              }}
+              onDoubleClick={() => nativeAction("maximize")}
+            >
+              <span className="breadcrumb">
+                个人空间 <span>/</span>{" "}
+                {routes.find((r) => r.id === route)?.label}
+              </span>
+            </div>
+            <button
+              className="command-trigger"
+              aria-label="快速前往"
+              onClick={() => setDialog("command")}
+            >
+              <Search size={14} />
+              <span>快速前往</span>
+              <kbd>Ctrl K</kbd>
+            </button>
+            {isDesktop() ? (
+              <div className="window-controls">
+                <button
+                  aria-label="最小化窗口"
+                  onClick={() => nativeAction("minimize")}
+                >
+                  <Minus size={14} />
+                </button>
+                <button
+                  aria-label="最大化或还原窗口"
+                  onClick={() => nativeAction("maximize")}
+                >
+                  <Maximize2 size={12} />
+                </button>
+                <button
+                  aria-label="关闭窗口"
+                  className="close-window"
+                  onClick={() => nativeAction("close")}
+                >
+                  <X size={15} />
+                </button>
+              </div>
+            ) : (
+              <span className="browser-preview">MOCK</span>
+            )}
+          </header>
+          <main
+            className="main-content"
+            ref={mainRef}
+            tabIndex={-1}
+            aria-label={routes.find((r) => r.id === route)?.label}
+          >
+            {error && (
+              <div className="error-banner" role="alert">
+                <span>{error}</span>
+                <button
+                  className="text-button"
+                  onClick={() => void refresh().catch(() => {})}
+                >
+                  重试
+                </button>
+              </div>
+            )}
+            <Suspense fallback={<PageSkeleton />}>
+              {route === "home" ? (
+                <Home {...homeProps} />
+              ) : route === "instances" ? (
+                <Instances
+                  {...homeProps}
+                  onImport={() => setDialog("import")}
+                />
+              ) : route === "resources" ? (
+                <Resources notify={notify} />
+              ) : route === "downloads" ? (
+                <Downloads notify={notify} />
+              ) : route === "java" ? (
+                <Runtime notify={notify} />
+              ) : route === "tools" ? (
+                <Tools notify={notify} />
+              ) : (
+                <Settings notify={notify} />
+              )}
+            </Suspense>
+          </main>
+          <footer className="statusbar">
+            <span>
+              <span className="status-dot" />
+              本地模拟工作区 <span className="status-divider">|</span>{" "}
+              尚未接入后端
+            </span>
+            <span>
+              <ArrowDownToLine size={12} />
+              {instances.length} 个实例<span className="status-divider">|</span>
+              v0.1.0
+            </span>
+          </footer>
+        </div>
+        <Suspense
+          fallback={
+            <Dialog
+              title={
+                dialog === "player"
+                  ? "玩家外观"
+                  : dialog === "account"
+                    ? "玩家与账号"
+                    : "正在打开"
+              }
+              wide
+              onClose={() => {
+                setDialog(null);
+                setManaged(null);
+                setLaunch(null);
+              }}
+            >
+              <div className="dialog-body" aria-busy="true">
+                <PageSkeleton />
+              </div>
+            </Dialog>
+          }
+        >
+          {dialog === "create" || dialog === "import" ? (
+            <CreateDialog
+              importing={dialog === "import"}
+              onClose={() => setDialog(null)}
+              onCreated={select}
+              notify={notify}
+            />
+          ) : dialog === "account" ? (
+            <AccountDialog onClose={() => setDialog(null)} notify={notify} />
+          ) : dialog === "player" ? (
+            <PlayerPreviewDialog
+              profile={account}
+              onClose={() => setDialog(null)}
+              onAccounts={() => setDialog("account")}
+            />
+          ) : null}
+          {managed && (
+            <InstanceDialog
+              instance={managed}
+              onClose={() => setManaged(null)}
+              notify={notify}
+              onLaunch={setLaunch}
+            />
+          )}
+          {launch && (
+            <LaunchDialog instance={launch} onClose={() => setLaunch(null)} />
+          )}
+        </Suspense>
+        {dialog === "command" && (
+          <Dialog
+            title="快速前往"
+            onClose={() => {
+              setDialog(null);
+              setCommand("");
+            }}
+          >
+            <div className="command-search">
+              <Search size={18} />
+              <input
+                autoFocus
+                placeholder="搜索页面或操作…"
+                aria-label="搜索页面或操作"
+                value={command}
+                onChange={(e) => setCommand(e.target.value)}
+              />
+              <kbd>Esc</kbd>
+            </div>
+            <div className="command-results">
+              {[
+                ...routes,
+                { id: "create", label: "创建游戏实例", icon: Box },
+                { id: "account", label: "切换玩家账号", icon: Command },
+              ]
+                .filter(
+                  (r) =>
+                    r.label.includes(command) ||
+                    r.id.includes(command.toLowerCase()),
+                )
+                .map(({ id, label, icon: Icon }) => (
+                  <button
+                    key={id}
+                    onClick={() => {
+                      if (id === "create" || id === "account") setDialog(id);
+                      else navigate(id);
+                      setCommand("");
+                    }}
+                  >
+                    <Icon size={17} />
+                    {label}
+                    <ArrowRight size={14} />
+                  </button>
+                ))}
+            </div>
+            <div className="command-footer">
+              Tab 切换选项 · Enter 打开 · Esc 关闭
+            </div>
+          </Dialog>
+        )}
+        <div
+          className={`toast ${toast ? "toast-visible" : ""}`}
+          role="status"
+          aria-live="polite"
+        >
+          {toast}
+          <button
+            className="icon-button"
+            aria-label="关闭通知"
+            onClick={() => setToast("")}
+          >
+            <X size={14} />
+          </button>
+        </div>
+      </div>
+    </ErrorBoundary>
+  );
+}

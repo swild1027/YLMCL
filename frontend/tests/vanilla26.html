@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="UTF-8" />
+  <title>Java 26.2 人物与铭牌对照入口</title>
+  <style>
+    body {
+      margin: 24px;
+      background: #292b26;
+      color: #eee;
+      font: 14px system-ui;
+    }
+    h1 {
+      font-size: 20px;
+    }
+    p {
+      color: #c1c5b9;
+    }
+    main {
+      display: grid;
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+      gap: 16px;
+    }
+    figure {
+      margin: 0;
+      background: #20221e;
+    }
+    canvas {
+      display: block;
+      width: 100%;
+      height: 300px;
+    }
+    figcaption {
+      padding: 12px;
+    }
+    @media (max-width: 700px) {
+      main {
+        grid-template-columns: 1fr 1fr;
+      }
+    }
+  </style>
+  <h1>Java 26.2 默认资源 · 站立玩家</h1>
+  <p>
+    同一渲染器、70° FOV、相距 2.65
+    世界单位；固定明亮环境。用于同角度原版截图对照，页面本身不是一致性验收证据。
+  </p>
+  <main></main>
+  <script type="module">
+    import { VanillaScene } from "/src/lib/vanilla26/scene.ts";
+    const scenes = [];
+    for (const [yaw, pitch, title] of [
+      [0, 8, "正面"],
+      [90, 8, "侧面"],
+      [180, 8, "背面"],
+      [45, 40, "俯视"],
+      [45, -40, "仰视"],
+      [270, 65, "高角度"],
+    ]) {
+      const figure = document.createElement("figure");
+      const canvas = document.createElement("canvas");
+      const caption = document.createElement("figcaption");
+      caption.textContent = `${title} · yaw ${yaw}° / elevation ${pitch}°`;
+      figure.append(canvas, caption);
+      document.querySelector("main").append(figure);
+      scenes.push(
+        new VanillaScene(
+          canvas,
+          {
+            name: "Explorer",
+            source: "/minecraft/steve.png",
+            slim: false,
+            layers: true,
+            yaw,
+            pitch,
+            bodyYaw: 0,
+            headYaw: 0,
+            headPitch: 0,
+            distance: 2.65,
+          },
+          (message) => {
+            if (message) caption.textContent = message;
+          },
+        ),
+      );
+    }
+    addEventListener(
+      "pagehide",
+      () => scenes.forEach((scene) => scene.dispose()),
+      { once: true },
+    );
+  </script>
+</html>

@@ -1,0 +1,46 @@
+# 账号皮肤与 Java 26.2 第三人称预览
+
+用户指定的基准是 **Java 26.2 默认资源包、站立玩家**。现已移除 CSS 立方体/DOM 名牌，改为共用深度缓冲和透视矩阵的 WebGL 2 渲染。原版客户端资源与关键参数已核对；**尚无同相机、同光照的实际原版截图逐像素对比，严格的“一模一样”验收仍未通过**。
+
+## 原版规则与可复核依据
+
+来源为 Mojang 官方 26.2 client，SHA-1 `2dc72797acbc1b63fc16a11c4ac393605f453754`。检查官方 manifest 后下载并校验，检查未混淆类的字节码与客户端资源；未把完整客户端加入产品。`frontend/public/minecraft/26.2/evidence.json` 记录方法名与数值，`frontend/scripts/extract-vanilla26.py` 可离线校验四个随产品提供的小素材。
+
+| 规则 | 当前实现 | 原版依据 |
+| --- | --- | --- |
+| 人物缩放 | 0.9375，模型像素为 1/16 世界单位 | AvatarRenderer.scale、LivingEntityRenderer.submit |
+| 站立模型 | 经典/纤细手臂、原版立方体尺寸/枢轴、帽层膨胀0.5像素、衣服层0.25像素；固定age=0站立手臂姿态 | HumanoidModel.createMesh、PlayerModel.createMesh、AnimationUtils.bobModelPart |
+| 名牌锚点 | 站立attachment 1.8f + 0.5；不受人物0.9375缩放影响 | EntityAttachment.NAME_TAG、SubmitNodeCollection.submitNameTag |
+| 字形比例与朝向 | 0.025f世界单位/字形像素；随观察相机right/up轴面向观察者 | SubmitNodeCollection.submitNameTag |
+| 字体 | 26.2 ASCII位图及provider，ascent=7，读取字形alpha宽度计算advance，nearest采样 | font/include/default.json、BitmapProvider、GlyphBitmap.getTop |
+| 可见文字 | 站立正常层为不透明白字、无阴影；背景默认黑色alpha63/255；保留see-through层与深度测试正常层 | NameTagFeatureRenderer.prepareText、SubmitNodeCollection.submitNameTag |
+
+`src/lib/vanilla26/profile.ts` 集中保存版本参数；geometry.ts负责网格，font.ts负责字体与世界空间billboard，math.ts负责观察矩阵，gl.ts/scene.ts负责GPU资源及提交。不再保留第二套CSS名牌距离和缩放规则。
+
+预览固定FOV=70°、明亮环境，使用客户端实体方向光参数；没有模拟任意世界的光照贴图、雾、动态天空、受伤、行走、披风或资源包。名字覆盖Java玩家名的ASCII字符，未加载Unicode/unifont完整字库。字节码参数核对不能代替实机图像一致性验收。
+
+## 交互与皮肤链路
+
+左下人物、放大预览和账号正脸头像从Account.skin解析同一皮肤。未设置时使用26.2内置Steve；在线资料尚未同步时明确标识，不依据用户名冒认第三方纹理。点击人物打开预览，账号管理保留独立入口。
+
+水平拖动绕人物360°，竖直拖动改变观察俯仰；方向键、旋转按钮和Home/复位可用。人物直立，名牌留在世界锚点并面向观察者，距离和大小随共同透视变化。可切换帽子及服装外层。拖拽和鼠标跟随按RAF合并，空闲没有渲染时钟；对话框打开暂停背景跟随，关闭后恢复。
+
+| 账号 | 更换入口 | 当前效果 |
+| --- | --- | --- |
+| 离线 | 皮肤文件夹 + PNG导入 | 原生壳按点击创建/打开`$DATA/YLMCL-rust/skins/offline/<name>`；浏览器提供PNG导入 |
+| LittleSkin | 该账号配置站点的/user/closet | 打开对应皮肤站衣柜；登录由该站点完成 |
+| 微软正版 | Minecraft官方Java皮肤资料页 | 打开官方皮肤设置 |
+
+账号列表各自显示正脸及帽层头像，提供独立更换按钮；更改非当前账号皮肤不会激活它。目标依据 [Minecraft官方资料页](https://www.minecraft.net/msaprofile/mygames/editskin) 和 [LittleSkin衣柜](https://littleskin.cn/user/closet) 核对。
+
+本地PNG最大256KB，先检查签名和64×64/64×32尺寸；旧皮肤镜像补足肢体并清除不存在的衣服层，基础层按不透明规则规范化，外层保留透明。保存为该账号的前端mock数据，写入失败保持旧状态；本地预览不等于上传或应用到游戏。
+
+## 接口与验证边界
+
+PlayerSkin/updateAccountSkin是UI内部模型与mock动作，未注册业务Tauri command。真实账号授权、纹理缓存刷新、披风与游戏内应用均未连接。W-015的后端契约记录已存在，本轮仍保持用户要求的mock工作范围。
+
+目录/网站跳转使用官方 [Tauri Opener](https://v2.tauri.app/plugin/opener/) 与 [File System](https://v2.tauri.app/plugin/file-system/) 插件。权限限定皮肤子目录的mkdir/open-path及官方皮肤页/HTTPS衣柜URL；无删除、任意读写或进程执行权限。原生壳尚未完整编译及系统文件夹实机验收。
+
+原生检查：离线缺tauri依赖，联网索引更新未完成后中止；独立访问tauri索引地址10秒超时（curl exit28）。环境检查发现MSVC/WebView2/Rust可用，Rust格式检查exit0；这不代表原生编译已通过。
+
+`pnpm test`：36 passed / 0 failed / 0 skipped，含账号隔离、保存原子性、输入验证、三维锚点、侧面/背面/俯视billboard及模型高度。`pnpm run build`执行严格类型检查和生产构建。`/tests/vanilla26.html`显示六种固定观察角度；它提供复现入口，不冒充Minecraft原版基准截图。

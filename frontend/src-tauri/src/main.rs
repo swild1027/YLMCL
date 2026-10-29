@@ -1,0 +1,37 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+fn main() {
+    if let Err(error) = ylmcl_desktop::run() {
+        report_startup_error(&error.to_string());
+        std::process::exit(1);
+    }
+}
+
+#[cfg(windows)]
+fn report_startup_error(error: &str) {
+    use std::ffi::c_void;
+
+    #[link(name = "user32")]
+    extern "system" {
+        fn MessageBoxW(window: *mut c_void, text: *const u16, title: *const u16, flags: u32)
+            -> i32;
+    }
+
+    // An error before WebView creation cannot be rendered by the React app.
+    let message: Vec<u16> = format!(
+        "YLMCL 无法启动。\n\n{error}\n\n如果提示缺少 WebView2，请安装 Microsoft Edge WebView2 Runtime 后重试。\n官方下载：https://developer.microsoft.com/microsoft-edge/webview2/"
+    )
+    .encode_utf16()
+    .chain(Some(0))
+    .collect();
+    let title: Vec<u16> = "YLMCL · 启动失败\0".encode_utf16().collect();
+    // SAFETY: both UTF-16 strings are NUL-terminated and live for the call.
+    unsafe {
+        MessageBoxW(std::ptr::null_mut(), message.as_ptr(), title.as_ptr(), 0x10);
+    }
+}
+
+#[cfg(not(windows))]
+fn report_startup_error(error: &str) {
+    eprintln!("YLMCL failed to start: {error}");
+}

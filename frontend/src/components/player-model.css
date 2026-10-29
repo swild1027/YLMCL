@@ -1,0 +1,81 @@
+.player-model {
+  width: 100%;
+  height: 151px;
+  position: relative;
+  contain: layout style;
+  user-select: none;
+}
+.vanilla-player-canvas {
+  display: block;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  image-rendering: auto;
+}
+.player-model__open {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 7px;
+}
+.player-model__open:hover {
+  outline: 1px solid var(--border);
+  outline-offset: -1px;
+}
+.player-model__open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+.player-model-error {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  font-size: 11px;
+  color: var(--danger);
+  padding: 12px;
+}
+.skin-avatar {
+  position: relative;
+  width: 32px;
+  height: 32px;
+  display: inline-block;
+  flex: 0 0 32px;
+  overflow: hidden;
+  image-rendering: pixelated;
+  background: var(--surface-hover);
+}
+.skin-avatar > .skin-probe {
+  display: none;
+}
+.skin-avatar i {
+  position: absolute;
+  inset: 0;
+  background-image: var(--avatar-texture);
+  background-size: 256px 256px;
+  background-repeat: no-repeat;
+  image-rendering: pixelated;
+}
+.skin-avatar__base {
+  background-position: -32px -32px;
+}
+.skin-avatar__hat {
+  background-position: -160px -32px;
+}
+.player-model--large {
+  width: 100%;
+  height: 360px;
+}
+@media (max-width: 800px) {
+  .player-model:not(.player-model--large) {
+    height: 112px;
+    width: 48px;
+    margin-inline: auto;
+  }
+}
+@media (max-height: 700px) and (min-width: 801px) {
+  .player-model:not(.player-model--large) {
+    height: 125px;
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "version": "26.2",
+  "clientSha1": "2dc72797acbc1b63fc16a11c4ac393605f453754",
+  "officialManifest": "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+  "standingPlayerScale": 0.9375,
+  "modelTranslation": 1.5010000467300415,
+  "standingNameAttachmentY": 1.7999999523162842,
+  "nameTranslationY": 0.5,
+  "nameScale": 0.02500000037252903,
+  "textShadow": false,
+  "fontProvider": "assets/minecraft/font/include/default.json / minecraft:font/ascii.png",
+  "fontAscent": 7,
+  "backgroundDefault": 0.25,
+  "sources": [
+    "net/minecraft/client/renderer/SubmitNodeCollection.submitNameTag",
+    "net/minecraft/client/renderer/feature/NameTagFeatureRenderer.prepareText",
+    "net/minecraft/client/renderer/entity/player/AvatarRenderer.scale",
+    "net/minecraft/client/renderer/entity/LivingEntityRenderer.submit",
+    "net/minecraft/client/model/player/PlayerModel.createMesh",
+    "com/mojang/blaze3d/font/GlyphBitmap.getTop"
+  ]
+}
