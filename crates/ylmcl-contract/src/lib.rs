@@ -11,17 +11,28 @@
 //! has no Tauri dependency so it stays testable and so the Tauri dependency
 //! lives only in the shell crate.
 
+use std::collections::VecDeque;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use ylmcl_core::FileRole;
 use ylmcl_download::DownloadError;
 use ylmcl_orchestrator::{
-    ConcurrencyDecision, InstallEvent, InstallState, OrchestratorError, SkipReason,
+    ConcurrencyDecision, ConcurrencyReport, InstallEvent, InstallOutcome, InstallState,
+    OrchestratorError, SkipReason,
+};
+
+mod commands;
+
+pub use commands::{
+    check_peer_version, compatibility, CancelResponse, Compatibility, ConcurrencyLimit,
+    JobProgress, JobStatusSnapshot, ListVersionsResponse, SourceMode, StartInstallRequest,
+    StartInstallResponse, CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,
 };
 
 /// Bumped when a breaking command/event shape change lands.
@@ -95,6 +106,97 @@ impl TerminalGate {
     /// already claimed it.
     pub fn claim(&self) -> bool {
         !self.emitted.swap(true, Ordering::SeqCst)
+    }
+}
+
+/// How a job actually ended. Exactly one of these is recorded per job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TerminalOutcome {
+    /// The install committed. Written as the NDJSON `done` line.
+    Done,
+    /// Any ordinary failure: a failed install event, a bad argument or config,
+    /// a failed download. Written as the `failed` line.
+    Failed,
+    /// The user cancelled; no `failed` line is written.
+    Cancelled,
+    /// A worker panicked. Written as an `internal error` `failed` line.
+    Panicked,
+    /// Nobody is listening any more (the event channel's receiver was dropped,
+    /// or stdout broke). No line can be delivered, but the job still has one
+    /// terminal state so the producer stops emitting and no later writer can
+    /// fabricate a different ending.
+    ConsumerClosed,
+}
+
+impl TerminalOutcome {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Panicked => "panicked",
+            Self::ConsumerClosed => "consumer_closed",
+        }
+    }
+
+    /// The NDJSON event name this outcome writes. A panicked install is still a
+    /// failed install line; only the message differs.
+    pub fn event_name(self) -> &'static str {
+        match self {
+            Self::Done => "done",
+            Self::Failed | Self::Panicked => "failed",
+            Self::Cancelled => "cancelled",
+            Self::ConsumerClosed => "consumer_closed",
+        }
+    }
+}
+
+/// The task-level terminal gate. One shared value decides which of the
+/// competing ending paths (the resolved install, a cancellation, a worker
+/// panic, the event writer, a closed consumer) writes the one terminal line.
+/// Unlike [`TerminalGate`], which only answers "has anything been written",
+/// this records which ending won, so tests can prove the winner and the
+/// written line agree.
+#[derive(Debug, Clone, Default)]
+pub struct JobTerminal {
+    outcome: Arc<Mutex<Option<TerminalOutcome>>>,
+}
+
+impl JobTerminal {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Record the terminal outcome if none is recorded yet. Exactly one caller
+    /// wins; every later caller gets false and must not write a second line.
+    pub fn claim(&self, outcome: TerminalOutcome) -> bool {
+        let mut slot = self
+            .outcome
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if slot.is_some() {
+            return false;
+        }
+        *slot = Some(outcome);
+        true
+    }
+
+    pub fn outcome(&self) -> Option<TerminalOutcome> {
+        let slot = self
+            .outcome
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *slot
+    }
+
+    pub fn is_claimed(&self) -> bool {
+        self.outcome().is_some()
+    }
+
+    /// Record that the consumer is gone. A closed consumer is itself terminal:
+    /// once discovered, no other ending may claim the job.
+    pub fn consumer_closed(&self) -> bool {
+        self.claim(TerminalOutcome::ConsumerClosed)
     }
 }
 
@@ -305,22 +407,162 @@ pub fn event_to_json(event: &InstallEvent, assets_dir: &Path) -> Value {
 }
 
 // ---------------------------------------------------------------------------
+// Outcome and terminal-line serialization
+// ---------------------------------------------------------------------------
+
+/// The one serializer for a resolved install. The CLI's `done` payload and the
+/// shell's success view both come from here; there is no second copy.
+pub fn concurrency_report_to_json(report: &ConcurrencyReport) -> Value {
+    json!({
+        "initial": report.initial,
+        "final_level": report.final_level,
+        "note": report.note,
+        "windows": report
+            .windows
+            .iter()
+            .map(concurrency_decision_to_json)
+            .collect::<Vec<_>>(),
+    })
+}
+
+/// The one serializer for a resolved install outcome.
+pub fn outcome_to_json(outcome: &InstallOutcome) -> Value {
+    json!({
+        "transaction_id": outcome.transaction_id,
+        "marker": path_string(&outcome.marker),
+        "recovery": {
+            "cleaned": outcome.recovery.cleaned,
+            "rolled_back": outcome.recovery.rolled_back,
+            "skipped": outcome.recovery.skipped,
+        },
+        "files_installed": outcome.files_installed,
+        "files_skipped": outcome.files_skipped,
+        "skipped_by_reason": {
+            "already_valid": outcome.skipped_by_reason.already_valid,
+            "duplicate_target": outcome.skipped_by_reason.duplicate_target,
+            "duplicate_content": outcome.skipped_by_reason.duplicate_content,
+        },
+        "bytes_downloaded": outcome.bytes_downloaded,
+        "asset_objects": outcome.asset_objects,
+        "concurrency": concurrency_report_to_json(&outcome.concurrency),
+        "quarantined": outcome.quarantined.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
+        "quarantine_left_behind": outcome.quarantine_left_behind.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
+        "gc": outcome.gc.as_ref().map(|gc| json!({
+            "deleted": gc.deleted.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
+            "bytes_freed": gc.bytes_freed,
+            "kept": gc.kept,
+        })),
+    })
+}
+
+/// The single successful terminal line. Success is a terminal outcome too: it
+/// goes through the same gate as failures, so it can never be written twice.
+pub fn done_line(outcome: &InstallOutcome) -> Value {
+    json!({"event": "done", "outcome": outcome_to_json(outcome)})
+}
+
+/// The single cancelled terminal line; cancellation is not a failure.
+pub fn cancelled_line() -> Value {
+    json!({"event": "cancelled"})
+}
+
+// ---------------------------------------------------------------------------
 // Bounded, coalesced progress delivery
 // ---------------------------------------------------------------------------
+
+/// The delivery rule an event follows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EventClass {
+    /// Ends the stream; it must never be dropped.
+    Terminal,
+    /// Intermediate per-file progress; only the latest value matters, so an
+    /// older one may be coalesced away under pressure.
+    Progress,
+    /// State the shell must not miss, but may receive a beat late. It is
+    /// neither merged away nor allowed to crowd out a terminal event.
+    Control,
+}
+
+/// Classify every install event's delivery rule explicitly, mirroring the
+/// exhaustive table in [`classify`]. Only `Failed` is a terminal event; the
+/// CLI adds done / cancelled after the install future resolves.
+pub fn event_class(event: &InstallEvent) -> EventClass {
+    match event {
+        InstallEvent::Failed { .. } => EventClass::Terminal,
+        InstallEvent::FileStarted { .. }
+        | InstallEvent::FileStaged { .. }
+        | InstallEvent::FileSkipped { .. }
+        | InstallEvent::FileFailed { .. }
+        | InstallEvent::FileSource { .. }
+        | InstallEvent::RetryStarted { .. }
+        | InstallEvent::RetrySkipped { .. }
+        | InstallEvent::NativesExtracted { .. } => EventClass::Progress,
+        InstallEvent::StateChanged(_)
+        | InstallEvent::Recovery(_)
+        | InstallEvent::Planned { .. }
+        | InstallEvent::SidecarResolved { .. }
+        | InstallEvent::Concurrency(_)
+        | InstallEvent::Committed { .. } => EventClass::Control,
+    }
+}
+
+/// What [`EventCoalescer::try_push`] did with one event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PushOutcome {
+    /// Accepted; flush now.
+    Flush,
+    /// Accepted; still waiting for the next cadence tick.
+    Buffered,
+    /// This intermediate progress was dropped because the buffer is full of
+    /// control events. Losing a progress event is fine; losing state is not.
+    Dropped,
+    /// A control event was rejected because the buffer is full of control
+    /// events. It was not accepted: the caller must flush and retry it.
+    Backpressure,
+    /// The consumer is gone or the terminal event was already accepted. The
+    /// event was not accepted; nothing may be delivered for this job any more.
+    Closed,
+}
+
+impl PushOutcome {
+    /// Whether the event entered the buffer.
+    pub fn accepted(self) -> bool {
+        matches!(self, Self::Flush | Self::Buffered)
+    }
+
+    /// Whether the caller should flush now. Backpressure means "flush and
+    /// retry", so it flushes too.
+    pub fn should_flush(self) -> bool {
+        matches!(self, Self::Flush | Self::Backpressure)
+    }
+}
 
 /// Coalesces progress for one IPC channel.
 ///
 /// * the interval is clamped to 16-50 ms;
-/// * the queue is bounded, and the oldest intermediate event is dropped first;
-/// * a terminal event is never dropped, even when the queue is full;
-/// * push returns true when the caller should flush now.
+/// * the queue is bounded. Under pressure only *intermediate progress* is
+///   coalesced away (the newest value wins); control events are never merged
+///   away, and when no progress is left to drop the coalescer reports
+///   backpressure instead of silently discarding state;
+/// * the terminal event is kept in a reserved slot and is never dropped: it
+///   displaces the oldest progress, or, if the buffer holds only control
+///   events, the oldest control event;
+/// * after the terminal event, and after [`EventCoalescer::disconnect`], every
+///   push is rejected as [`PushOutcome::Closed`]; no business event from the
+///   same job is accepted after the stream has ended;
+/// * [`EventCoalescer::push`] returns true when the caller should flush now,
+///   for callers that only need the boolean.
 #[derive(Debug)]
 pub struct EventCoalescer {
     interval: Duration,
     capacity: usize,
-    pending: Vec<InstallEvent>,
+    pending: VecDeque<InstallEvent>,
+    /// The terminal event has its own slot so a full queue can never drop it.
+    terminal: Option<InstallEvent>,
     last_flush: Option<Instant>,
     dropped: u64,
+    terminal_seen: bool,
+    disconnected: bool,
 }
 
 impl EventCoalescer {
@@ -331,9 +573,12 @@ impl EventCoalescer {
         Self {
             interval: Duration::from_millis(millis),
             capacity: capacity.max(1),
-            pending: Vec::new(),
+            pending: VecDeque::new(),
+            terminal: None,
             last_flush: None,
             dropped: 0,
+            terminal_seen: false,
+            disconnected: false,
         }
     }
 
@@ -349,32 +594,86 @@ impl EventCoalescer {
         self.dropped
     }
 
+    /// Queued events, including a buffered terminal event.
     pub fn pending(&self) -> usize {
-        self.pending.len()
+        self.pending.len() + usize::from(self.terminal.is_some())
     }
 
-    pub fn push(&mut self, event: InstallEvent, now: Instant) -> bool {
-        let terminal = classify(&event) == TerminalKind::Terminal;
-        if self.pending.len() >= self.capacity {
-            self.pending.remove(0);
-            self.dropped += 1;
-        }
-        self.pending.push(event);
+    pub fn terminal_seen(&self) -> bool {
+        self.terminal_seen
+    }
 
-        let due = terminal
-            || self.pending.len() >= self.capacity
-            || self
-                .last_flush
-                .is_none_or(|last| now.duration_since(last) >= self.interval);
-        if due {
-            self.last_flush = Some(now);
+    pub fn is_disconnected(&self) -> bool {
+        self.disconnected
+    }
+
+    /// The boolean-only form of [`Self::try_push`]: true when the caller should
+    /// flush now.
+    pub fn push(&mut self, event: InstallEvent, now: Instant) -> bool {
+        self.try_push(event, now).should_flush()
+    }
+
+    /// Offer one event to the coalescer and report exactly what happened.
+    pub fn try_push(&mut self, event: InstallEvent, now: Instant) -> PushOutcome {
+        if self.disconnected || self.terminal_seen {
+            return PushOutcome::Closed;
         }
-        due
+        let class = event_class(&event);
+        match class {
+            EventClass::Terminal => {
+                self.admit_terminal(event);
+                self.terminal_seen = true;
+                self.last_flush = Some(now);
+                PushOutcome::Flush
+            }
+            EventClass::Progress => {
+                if self.is_full() {
+                    // Coalesce: drop the oldest progress, keep the newest.
+                    if let Some(index) = self
+                        .pending
+                        .iter()
+                        .position(|queued| event_class(queued) == EventClass::Progress)
+                    {
+                        self.pending.remove(index);
+                        self.dropped += 1;
+                    } else {
+                        // The buffer holds only control events; dropping one to
+                        // admit progress would lose state. Drop the progress.
+                        self.dropped += 1;
+                        return PushOutcome::Dropped;
+                    }
+                }
+                self.pending.push_back(event);
+                self.after_accept(now)
+            }
+            EventClass::Control => {
+                if self.is_full() {
+                    // State may be delivered a beat late, but it must not be
+                    // merged away. Drop progress to make room, or backpressure.
+                    if let Some(index) = self
+                        .pending
+                        .iter()
+                        .position(|queued| event_class(queued) == EventClass::Progress)
+                    {
+                        self.pending.remove(index);
+                        self.dropped += 1;
+                    } else {
+                        return PushOutcome::Backpressure;
+                    }
+                }
+                self.pending.push_back(event);
+                self.after_accept(now)
+            }
+        }
     }
 
     /// Take everything queued. The terminal event, when present, is last.
     pub fn take(&mut self) -> Vec<InstallEvent> {
-        std::mem::take(&mut self.pending)
+        let mut batch: Vec<InstallEvent> = self.pending.drain(..).collect();
+        if let Some(terminal) = self.terminal.take() {
+            batch.push(terminal);
+        }
+        batch
     }
 
     /// Force a flush at now.
@@ -382,13 +681,62 @@ impl EventCoalescer {
         self.last_flush = Some(now);
         self.take()
     }
+
+    /// The consumer is gone (the channel receiver was dropped, the window
+    /// closed). Release the buffer and reject every later push: a closed
+    /// consumer must never let the producer accumulate events without bound.
+    pub fn disconnect(&mut self) {
+        self.disconnected = true;
+        let released = (self.pending.len() + usize::from(self.terminal.is_some())) as u64;
+        self.dropped = self.dropped.saturating_add(released);
+        self.pending.clear();
+        self.terminal = None;
+    }
+
+    fn is_full(&self) -> bool {
+        self.pending.len() >= self.capacity
+    }
+
+    fn after_accept(&mut self, now: Instant) -> PushOutcome {
+        if self.is_full()
+            || self.last_flush.is_none_or(|last| {
+                now.checked_duration_since(last)
+                    .is_some_and(|elapsed| elapsed >= self.interval)
+            })
+        {
+            self.last_flush = Some(now);
+            PushOutcome::Flush
+        } else {
+            PushOutcome::Buffered
+        }
+    }
+
+    /// Reserve room for the terminal event. It may displace the oldest
+    /// progress; if the buffer holds only control events it displaces the
+    /// oldest control event rather than be dropped.
+    fn admit_terminal(&mut self, terminal: InstallEvent) {
+        if self.is_full() {
+            if let Some(index) = self
+                .pending
+                .iter()
+                .position(|queued| event_class(queued) == EventClass::Progress)
+            {
+                self.pending.remove(index);
+            } else {
+                self.pending.pop_front();
+            }
+            self.dropped += 1;
+        }
+        self.terminal = Some(terminal);
+    }
 }
 
 // ---------------------------------------------------------------------------
 // Errors
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
     InvalidArgument,
     NetworkFailed,
@@ -411,7 +759,7 @@ impl ErrorCode {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandError {
     pub code: ErrorCode,
     pub message: String,
@@ -471,18 +819,11 @@ impl From<OrchestratorError> for CommandError {
 // ---------------------------------------------------------------------------
 
 /// Data returned by the version-list command.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionSummary {
     pub id: String,
     pub kind: String,
     pub released: String,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct StartInstallRequest {
-    pub version: String,
-    pub game_dir: PathBuf,
-    pub source: Option<String>,
 }
 
 /// The minimal command surface: versions, start, cancel, status.
@@ -505,7 +846,8 @@ impl Command {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
 pub enum JobStatus {
     Running,
     Committed,
@@ -590,6 +932,27 @@ mod tests {
         InstallEvent::FileFailed {
             target: PathBuf::from(target),
             message: "nope".to_string(),
+        }
+    }
+
+    fn state_changed(state: InstallState) -> InstallEvent {
+        InstallEvent::StateChanged(state)
+    }
+
+    fn sample_outcome() -> InstallOutcome {
+        InstallOutcome {
+            transaction_id: "tx-1".to_string(),
+            marker: PathBuf::from("game/.ylmcl/tx-1.json"),
+            recovery: Default::default(),
+            files_installed: 2,
+            files_skipped: 1,
+            skipped_by_reason: Default::default(),
+            bytes_downloaded: 10,
+            asset_objects: 0,
+            concurrency: ConcurrencyReport::fixed(1, "test"),
+            gc: None,
+            quarantined: Vec::new(),
+            quarantine_left_behind: Vec::new(),
         }
     }
 
@@ -697,12 +1060,7 @@ mod tests {
         assert_eq!(CONTRACT_VERSION, 1);
         assert_eq!(Command::ListVersions.name(), "list_versions");
         assert_eq!(
-            Command::StartInstall(StartInstallRequest {
-                version: "1.8.9".to_string(),
-                game_dir: PathBuf::from("game"),
-                source: None,
-            })
-            .name(),
+            Command::StartInstall(StartInstallRequest::new("1.8.9", "game")).name(),
             "start_install"
         );
         assert_eq!(
@@ -753,5 +1111,194 @@ mod tests {
         std::fs::create_dir_all(portable_data_dir(&base)).unwrap();
         assert_eq!(select_data_dir(&base), DataDirChoice::Portable);
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_done_line_is_the_shared_outcome_serializer() {
+        let done = done_line(&sample_outcome());
+        assert_eq!(done["event"], "done");
+        assert_eq!(done["outcome"]["transaction_id"], "tx-1");
+        assert_eq!(done["outcome"]["files_installed"], 2);
+        assert_eq!(done["outcome"]["concurrency"]["initial"], 1);
+        assert!(done["outcome"]["gc"].is_null());
+        assert_eq!(cancelled_line()["event"], "cancelled");
+    }
+
+    #[test]
+    fn terminal_outcome_names_map_to_the_ndjson_events() {
+        assert_eq!(TerminalOutcome::Done.event_name(), "done");
+        assert_eq!(TerminalOutcome::Failed.event_name(), "failed");
+        assert_eq!(TerminalOutcome::Panicked.event_name(), "failed");
+        assert_eq!(TerminalOutcome::Cancelled.event_name(), "cancelled");
+        assert_eq!(TerminalOutcome::Done.as_str(), "done");
+    }
+
+    #[test]
+    fn a_failure_and_a_panic_race_to_exactly_one_terminal() {
+        for _ in 0..32 {
+            let gate = JobTerminal::new();
+            let barrier = Arc::new(std::sync::Barrier::new(3));
+            let mut handles = Vec::new();
+            for outcome in [TerminalOutcome::Failed, TerminalOutcome::Panicked] {
+                let gate = gate.clone();
+                let barrier = Arc::clone(&barrier);
+                handles.push(std::thread::spawn(move || {
+                    barrier.wait();
+                    gate.claim(outcome)
+                }));
+            }
+            barrier.wait();
+            let winners: Vec<bool> = handles
+                .into_iter()
+                .map(|handle| handle.join().expect("worker joins"))
+                .collect();
+            assert_eq!(winners.iter().filter(|won| **won).count(), 1);
+            assert!(gate.outcome().is_some());
+            assert!(gate.is_claimed());
+        }
+    }
+
+    #[test]
+    fn a_cancellation_beats_a_later_failure() {
+        let gate = JobTerminal::new();
+        assert!(gate.claim(TerminalOutcome::Cancelled));
+        assert!(!gate.claim(TerminalOutcome::Failed));
+        assert!(!gate.claim(TerminalOutcome::Panicked));
+        assert_eq!(gate.outcome(), Some(TerminalOutcome::Cancelled));
+    }
+
+    #[test]
+    fn a_duplicate_done_writes_exactly_one_line() {
+        let gate = JobTerminal::new();
+        let mut lines = Vec::new();
+        if gate.claim(TerminalOutcome::Done) {
+            lines.push(done_line(&sample_outcome()));
+        }
+        if gate.claim(TerminalOutcome::Done) {
+            lines.push(done_line(&sample_outcome()));
+        }
+        assert_eq!(lines.len(), 1);
+        assert_eq!(gate.outcome(), Some(TerminalOutcome::Done));
+    }
+
+    #[test]
+    fn a_closed_consumer_is_itself_terminal() {
+        let gate = JobTerminal::new();
+        assert!(gate.consumer_closed());
+        assert!(!gate.claim(TerminalOutcome::Failed));
+        assert!(!gate.claim(TerminalOutcome::Done));
+        assert_eq!(gate.outcome(), Some(TerminalOutcome::ConsumerClosed));
+    }
+
+    #[test]
+    fn capacity_one_still_keeps_the_terminal_event() {
+        let mut coalescer = EventCoalescer::new(Duration::from_millis(50), 1);
+        let start = Instant::now();
+        assert!(coalescer.push(file_failed("a"), start));
+        assert!(coalescer.push(file_failed("b"), start));
+        assert!(coalescer.push(failed("terminal"), start));
+
+        let batch = coalescer.take();
+        assert_eq!(batch.len(), 1);
+        assert!(matches!(batch.last(), Some(InstallEvent::Failed { .. })));
+        assert!(coalescer.dropped() >= 2);
+        assert!(coalescer.terminal_seen());
+        assert_eq!(coalescer.pending(), 0);
+    }
+
+    #[test]
+    fn a_full_buffer_of_control_events_backpressures_and_drops_progress() {
+        let mut coalescer = EventCoalescer::new(Duration::from_millis(16), 1);
+        let start = Instant::now();
+        assert_eq!(
+            coalescer.try_push(state_changed(InstallState::Planning), start),
+            PushOutcome::Flush
+        );
+        assert_eq!(
+            coalescer.try_push(state_changed(InstallState::Downloading), start),
+            PushOutcome::Backpressure
+        );
+        assert_eq!(
+            coalescer.try_push(file_failed("a"), start),
+            PushOutcome::Dropped
+        );
+        assert_eq!(coalescer.pending(), 1);
+
+        // A backpressured control event is not lost: after draining, the same
+        // event is accepted. With capacity one, accepting it fills the buffer
+        // again, so the answer is Flush rather than Buffered.
+        assert_eq!(coalescer.take().len(), 1);
+        assert_eq!(
+            coalescer.try_push(state_changed(InstallState::Downloading), start),
+            PushOutcome::Flush
+        );
+        assert_eq!(coalescer.take().len(), 1);
+    }
+
+    #[test]
+    fn a_slow_consumer_keeps_the_terminal_event_within_capacity() {
+        let mut coalescer = EventCoalescer::new(Duration::from_millis(50), 4);
+        let start = Instant::now();
+        for index in 0..40 {
+            coalescer.push(file_failed(&format!("f{index}")), start);
+        }
+        assert_eq!(coalescer.pending(), 4);
+        assert!(coalescer.push(failed("terminal"), start));
+        // The terminal event gets its own slot but the buffered total still
+        // never exceeds capacity.
+        assert_eq!(coalescer.pending(), 4);
+        let batch = coalescer.take();
+        assert_eq!(batch.len(), 4);
+        assert!(matches!(batch.last(), Some(InstallEvent::Failed { .. })));
+        assert!(coalescer.dropped() >= 36);
+        assert_eq!(coalescer.pending(), 0);
+    }
+
+    #[test]
+    fn a_terminal_event_displaces_a_control_event_rather_than_being_dropped() {
+        let mut coalescer = EventCoalescer::new(Duration::from_millis(16), 2);
+        let start = Instant::now();
+        coalescer.push(state_changed(InstallState::Planning), start);
+        coalescer.push(state_changed(InstallState::Downloading), start);
+        assert!(coalescer.push(failed("terminal"), start));
+        let batch = coalescer.take();
+        assert_eq!(batch.len(), 2);
+        assert!(matches!(batch.last(), Some(InstallEvent::Failed { .. })));
+    }
+
+    #[test]
+    fn a_closed_consumer_releases_the_buffer_and_rejects_later_events() {
+        let mut coalescer = EventCoalescer::new(Duration::from_millis(16), 2);
+        let start = Instant::now();
+        coalescer.push(file_failed("a"), start);
+        coalescer.disconnect();
+        assert!(coalescer.is_disconnected());
+        assert_eq!(coalescer.pending(), 0);
+        assert!(coalescer.take().is_empty());
+        assert_eq!(
+            coalescer.try_push(failed("terminal"), start),
+            PushOutcome::Closed
+        );
+        assert_eq!(
+            coalescer.try_push(file_failed("b"), start),
+            PushOutcome::Closed
+        );
+    }
+
+    #[test]
+    fn no_business_event_is_accepted_after_the_terminal_event() {
+        let mut coalescer = EventCoalescer::new(Duration::from_millis(16), 4);
+        let start = Instant::now();
+        assert!(coalescer.push(file_failed("a"), start));
+        assert!(coalescer.push(failed("terminal"), start));
+        assert_eq!(
+            coalescer.try_push(state_changed(InstallState::Succeeded), start),
+            PushOutcome::Closed
+        );
+        assert_eq!(
+            coalescer.try_push(file_failed("b"), start),
+            PushOutcome::Closed
+        );
+        assert_eq!(coalescer.take().len(), 2);
     }
 }

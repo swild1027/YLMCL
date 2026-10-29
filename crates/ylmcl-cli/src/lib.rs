@@ -11,12 +11,13 @@ pub use update::{FetchFailure, UpdateError, UpdateManifest, UpdateOutcome, Versi
 pub use version::{PRODUCT, VERSION};
 pub use ylmcl_download::DownloadSourceMode;
 
-use serde_json::{json, Value};
-use ylmcl_orchestrator::{ConcurrencyReport, InstallOutcome, InstallState};
+use serde_json::Value;
+use ylmcl_orchestrator::InstallState;
 
 pub use ylmcl_contract::{
-    classify, concurrency_decision_to_json, event_to_json, failure_line, role_name, state_name,
-    TerminalGate, TerminalKind,
+    cancelled_line, classify, concurrency_decision_to_json, concurrency_report_to_json, done_line,
+    event_to_json, failure_line, outcome_to_json, role_name, state_name, JobTerminal, TerminalGate,
+    TerminalKind, TerminalOutcome,
 };
 
 pub const EXIT_OK: i32 = 0;
@@ -239,48 +240,6 @@ pub fn human_state(state: InstallState) -> Option<&'static str> {
 
 fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
-}
-
-pub fn concurrency_report_to_json(report: &ConcurrencyReport) -> Value {
-    json!({
-        "initial": report.initial,
-        "final_level": report.final_level,
-        "note": report.note,
-        "windows": report
-            .windows
-            .iter()
-            .map(concurrency_decision_to_json)
-            .collect::<Vec<_>>(),
-    })
-}
-
-pub fn outcome_to_json(outcome: &InstallOutcome) -> Value {
-    json!({
-        "transaction_id": outcome.transaction_id,
-        "marker": path_string(&outcome.marker),
-        "recovery": {
-            "cleaned": outcome.recovery.cleaned,
-            "rolled_back": outcome.recovery.rolled_back,
-            "skipped": outcome.recovery.skipped,
-        },
-        "files_installed": outcome.files_installed,
-        "files_skipped": outcome.files_skipped,
-        "skipped_by_reason": {
-            "already_valid": outcome.skipped_by_reason.already_valid,
-            "duplicate_target": outcome.skipped_by_reason.duplicate_target,
-            "duplicate_content": outcome.skipped_by_reason.duplicate_content,
-        },
-        "bytes_downloaded": outcome.bytes_downloaded,
-        "asset_objects": outcome.asset_objects,
-        "concurrency": concurrency_report_to_json(&outcome.concurrency),
-        "quarantined": outcome.quarantined.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
-        "quarantine_left_behind": outcome.quarantine_left_behind.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
-        "gc": outcome.gc.as_ref().map(|gc| json!({
-            "deleted": gc.deleted.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
-            "bytes_freed": gc.bytes_freed,
-            "kept": gc.kept,
-        })),
-    })
 }
 
 pub fn display_target(target: &Path, game_dir: &Path) -> String {

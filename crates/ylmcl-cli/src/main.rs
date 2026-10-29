@@ -3,11 +3,11 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use serde_json::{json, Value};
+use serde_json::Value;
 use ylmcl_cli::{
-    classify, config, display_target, event_to_json, failure_line, format_size, human_state,
-    outcome_to_json, parse_args, role_name, usage, version, Args, ConcurrencyRequest, TerminalGate,
-    TerminalKind, EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
+    cancelled_line, classify, config, display_target, done_line, event_to_json, failure_line,
+    format_size, human_state, parse_args, role_name, usage, version, Args, ConcurrencyRequest,
+    JobTerminal, TerminalKind, TerminalOutcome, EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
 };
 use ylmcl_core::{
     apply_asset_index, resolve_install_plan, resolve_instance_document, ChecksumPolicy,
@@ -30,9 +30,10 @@ async fn main() {
 }
 
 async fn run(raw: &[String]) -> i32 {
-    // One gate is shared by the event writer, the final result branch, and the
-    // panic hook, so a process writes exactly one terminal NDJSON line.
-    let terminal = TerminalGate::default();
+    // One terminal gate is shared by the event writer, the final result
+    // branch, the cancellation branch, and the panic hook, so a process
+    // records exactly one terminal outcome and writes at most one line for it.
+    let terminal = JobTerminal::default();
     install_panic_hook(
         terminal.clone(),
         raw.iter().any(|argument| argument == "--json"),
@@ -49,7 +50,7 @@ async fn run(raw: &[String]) -> i32 {
     let args = match parse_args(raw) {
         Ok(args) => args,
         Err(error) => {
-            if raw.iter().any(|arg| arg == "--json") && terminal.claim() {
+            if raw.iter().any(|arg| arg == "--json") && terminal.claim(TerminalOutcome::Failed) {
                 write_json(&failure_line(&error.to_string()));
             }
             eprintln!("error: {error}");
@@ -68,7 +69,7 @@ async fn run(raw: &[String]) -> i32 {
     let loaded = match loaded {
         Ok(loaded) => loaded,
         Err(error) => {
-            if args.json && terminal.claim() {
+            if args.json && terminal.claim(TerminalOutcome::Failed) {
                 write_json(&failure_line(&error.to_string()));
             }
             eprintln!("error: {error}");
@@ -92,7 +93,7 @@ async fn run(raw: &[String]) -> i32 {
 
     let game_dir = match ylmcl_cli::prepare_game_dir(&args.game_dir) {
         Ok(path) => path,
-        Err(error) => return install_failure(&args, error.to_string()),
+        Err(error) => return install_failure(&args, &terminal, error.to_string()),
     };
 
     let client = match reqwest::Client::builder()
@@ -102,28 +103,37 @@ async fn run(raw: &[String]) -> i32 {
         .build()
     {
         Ok(client) => client,
-        Err(error) => return install_failure(&args, format!("cannot build http client: {error}")),
+        Err(error) => {
+            return install_failure(
+                &args,
+                &terminal,
+                format!("cannot build http client: {error}"),
+            )
+        }
     };
 
     let manifest = match fetch_json(&client, MANIFEST_URL).await {
         Ok(value) => value,
-        Err(message) => return install_failure(&args, message),
+        Err(message) => return install_failure(&args, &terminal, message),
     };
     let version_url = match ylmcl_cli::resolve_version_url(&manifest, &args.version) {
         Ok(url) => url,
         Err(error) => {
-            let terminal = TerminalGate::default();
             return report_failure(&args, error.to_string(), error.exit_code(), &terminal);
         }
     };
     let version_json = match fetch_json(&client, &version_url).await {
         Ok(value) => value,
-        Err(message) => return install_failure(&args, message),
+        Err(message) => return install_failure(&args, &terminal, message),
     };
 
     let mut graph = VersionGraph::new();
     if let Err(error) = graph.insert(args.version.clone(), version_json) {
-        return install_failure(&args, format!("invalid version {}: {error}", args.version));
+        return install_failure(
+            &args,
+            &terminal,
+            format!("invalid version {}: {error}", args.version),
+        );
     }
     let request = InstallRequest {
         root_id: args.version.clone(),
@@ -137,26 +147,35 @@ async fn run(raw: &[String]) -> i32 {
 
     let mut plan = match resolve_install_plan(&graph, &request) {
         Ok(plan) => plan,
-        Err(error) => return install_failure(&args, format!("cannot plan install: {error}")),
+        Err(error) => {
+            return install_failure(&args, &terminal, format!("cannot plan install: {error}"))
+        }
     };
     if let Some(index) = plan.asset_index.clone() {
         let Some(source) = index.file.sources.first() else {
             return install_failure(
                 &args,
+                &terminal,
                 format!("asset index {} has no download url", index.id),
             );
         };
         let index_json = match fetch_json(&client, &source.url).await {
             Ok(value) => value,
-            Err(message) => return install_failure(&args, message),
+            Err(message) => return install_failure(&args, &terminal, message),
         };
         if let Err(error) = apply_asset_index(&mut plan, &index_json) {
-            return install_failure(&args, format!("cannot read asset index: {error}"));
+            return install_failure(
+                &args,
+                &terminal,
+                format!("cannot read asset index: {error}"),
+            );
         }
     }
     let instance = match resolve_instance_document(&graph, &request) {
         Ok(instance) => instance,
-        Err(error) => return install_failure(&args, format!("cannot build instance: {error}")),
+        Err(error) => {
+            return install_failure(&args, &terminal, format!("cannot build instance: {error}"))
+        }
     };
 
     let assets_dir = plan.layout.assets_dir.clone();
@@ -187,12 +206,22 @@ async fn run(raw: &[String]) -> i32 {
     }
     let download = match DownloadManager::new(config.download.clone()) {
         Ok(download) => download,
-        Err(error) => return install_failure(&args, format!("cannot start downloader: {error}")),
+        Err(error) => {
+            return install_failure(
+                &args,
+                &terminal,
+                format!("cannot start downloader: {error}"),
+            )
+        }
     };
     let sidecars = match HttpSidecarResolver::new(Duration::from_secs(30)) {
         Ok(resolver) => Arc::new(resolver),
         Err(error) => {
-            return install_failure(&args, format!("cannot start sidecar resolver: {error}"))
+            return install_failure(
+                &args,
+                &terminal,
+                format!("cannot start sidecar resolver: {error}"),
+            )
         }
     };
     let orchestrator = InstallOrchestrator::new(download, sidecars, config);
@@ -231,8 +260,8 @@ async fn run(raw: &[String]) -> i32 {
     match result {
         Ok(outcome) => {
             if args.json {
-                if terminal.claim() {
-                    write_json(&json!({"event": "done", "outcome": outcome_to_json(&outcome)}));
+                if terminal.claim(TerminalOutcome::Done) {
+                    write_json(&done_line(&outcome));
                 }
             } else {
                 println!(
@@ -246,8 +275,8 @@ async fn run(raw: &[String]) -> i32 {
             EXIT_OK
         }
         Err(error) if is_cancelled(&error) => {
-            if args.json && terminal.claim() {
-                write_json(&json!({"event": "cancelled"}));
+            if args.json && terminal.claim(TerminalOutcome::Cancelled) {
+                write_json(&cancelled_line());
             }
             eprintln!("error: cancelled");
             EXIT_CANCELLED
@@ -307,10 +336,10 @@ fn install_ctrl_c_handler(_token: &CancelToken) {}
 /// Replace the default panic output with one bounded terminal NDJSON line.
 /// The shared gate still wins only once, so a panic after `failed` or `done`
 /// cannot add a second terminal line.
-fn install_panic_hook(gate: TerminalGate, json: bool) {
+fn install_panic_hook(terminal: JobTerminal, json: bool) {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
-        if json && gate.claim() {
+        if json && terminal.claim(TerminalOutcome::Panicked) {
             write_json(&failure_line(&format!("internal error: {info}")));
         }
         default_hook(info);
@@ -339,13 +368,12 @@ fn install_error_exit_code(error: &OrchestratorError) -> i32 {
     }
 }
 
-fn install_failure(args: &Args, message: String) -> i32 {
-    let terminal = TerminalGate::default();
-    report_failure(args, message, EXIT_INSTALL, &terminal)
+fn install_failure(args: &Args, terminal: &JobTerminal, message: String) -> i32 {
+    report_failure(args, message, EXIT_INSTALL, terminal)
 }
 
-fn report_failure(args: &Args, message: String, exit_code: i32, terminal: &TerminalGate) -> i32 {
-    if args.json && terminal.claim() {
+fn report_failure(args: &Args, message: String, exit_code: i32, terminal: &JobTerminal) -> i32 {
+    if args.json && terminal.claim(TerminalOutcome::Failed) {
         write_json(&failure_line(&message));
     }
     eprintln!("error: {message}");
@@ -382,11 +410,11 @@ struct EventWriter {
     game_dir: PathBuf,
     assets_dir: PathBuf,
     total: usize,
-    terminal: TerminalGate,
+    terminal: JobTerminal,
 }
 
 impl EventWriter {
-    fn new(json: bool, game_dir: PathBuf, assets_dir: PathBuf, terminal: TerminalGate) -> Self {
+    fn new(json: bool, game_dir: PathBuf, assets_dir: PathBuf, terminal: JobTerminal) -> Self {
         Self {
             json,
             game_dir,
@@ -401,14 +429,15 @@ impl EventWriter {
             // The terminal event must reserve the single line here, not merely
             // observe it: a worker panic after a failed event must not append a
             // second terminal line.
-            if classify(event) == TerminalKind::Terminal && !self.terminal.claim() {
+            if classify(event) == TerminalKind::Terminal
+                && !self.terminal.claim(TerminalOutcome::Failed)
+            {
                 return;
             }
             let value = event_to_json(event, &self.assets_dir);
             write_json(&value);
             return;
         }
-        self.terminal.observe(event);
         match event {
             InstallEvent::Planned { files, .. } => self.total = *files,
             InstallEvent::StateChanged(state) => {
