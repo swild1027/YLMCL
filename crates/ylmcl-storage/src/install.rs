@@ -74,6 +74,37 @@ struct Manifest {
     state: TxnState,
 }
 
+/// Durable record that one entry was about to be applied.
+///
+/// The old file is backed up *before* this marker is written, and the marker
+/// records whether the target existed at that moment. Recovery uses that fact
+/// instead of guessing from the current bytes: two installs of the same
+/// version produce identical bytes, so a hash match proves nothing about who
+/// created the file.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AppliedMarker {
+    sha1: String,
+    /// `None` for markers written by older releases, which only stored the
+    /// sha1. Those markers never justify deleting a target.
+    #[serde(default)]
+    existed: Option<bool>,
+}
+
+fn parse_applied_marker(bytes: &[u8]) -> Option<AppliedMarker> {
+    if let Ok(marker) = serde_json::from_slice::<AppliedMarker>(bytes) {
+        return Some(marker);
+    }
+    let text = String::from_utf8_lossy(bytes);
+    let trimmed = text.trim();
+    if trimmed.len() == 40 && trimmed.chars().all(|value| value.is_ascii_hexdigit()) {
+        return Some(AppliedMarker {
+            sha1: trimmed.to_string(),
+            existed: None,
+        });
+    }
+    None
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RecoveryOutcome {
     Cleaned { id: String },
@@ -189,6 +220,16 @@ impl InstallTransaction {
         &self.target_root
     }
 
+    /// Scratch area on the staging volume.
+    ///
+    /// Callers that must materialise intermediate files (for example unpacking
+    /// a native archive) do it here, then publish each file through
+    /// `stage_file`/`stage_part_verified`. The whole staging directory is
+    /// discarded on abort or rollback, so nothing here can leak.
+    pub fn scratch_dir(&self) -> PathBuf {
+        self.staging_root.join("scratch")
+    }
+
     pub async fn stage_file<R: AsyncRead + Unpin>(
         &mut self,
         relative: impl AsRef<Path>,
@@ -275,7 +316,7 @@ impl InstallTransaction {
                 .await
                 .map_err(|source| io_error("create_staging", parent, source))?;
         }
-        atomic_replace(&part, &staged).await?;
+        publish_part(&part, &staged).await?;
 
         self.entries.push(Entry {
             relative: relative.to_path_buf(),
@@ -328,7 +369,7 @@ impl InstallTransaction {
                 .await
                 .map_err(|source| io_error("create_staging", parent, source))?;
         }
-        atomic_replace(&part, &staged).await?;
+        publish_part(&part, &staged).await?;
 
         self.entries.push(Entry {
             relative: relative.to_path_buf(),
@@ -481,27 +522,6 @@ impl InstallTransaction {
 
     async fn apply_entry(&self, entry: &Entry) -> Result<(), StorageError> {
         validate_relative(&entry.relative, &self.target_root)?;
-        let applied = self
-            .staging_root
-            .join(APPLIED_DIR_NAME)
-            .join(&entry.relative);
-        if let Some(parent) = applied.parent() {
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|source| io_error("create_applied_marker", parent, source))?;
-        }
-        let mut marker = fs::File::create(&applied)
-            .await
-            .map_err(|source| io_error("write_applied_marker", &applied, source))?;
-        marker
-            .write_all(entry.sha1.as_bytes())
-            .await
-            .map_err(|source| io_error("write_applied_marker", &applied, source))?;
-        marker
-            .sync_all()
-            .await
-            .map_err(|source| io_error("write_applied_marker", &applied, source))?;
-
         let staged = self
             .staging_root
             .join(STAGED_FILES_DIR_NAME)
@@ -511,9 +531,26 @@ impl InstallTransaction {
             fs::create_dir_all(parent)
                 .await
                 .map_err(|source| io_error("create_target", parent, source))?;
+            ensure_within_root(&self.target_root, parent).await?;
         }
 
-        if target.exists() {
+        // Decide and persist the pre-state before the target changes. The
+        // backup must exist before the applied marker, otherwise a crash in
+        // between would leave a marker claiming a restore point that was never
+        // written.
+        let existed = match fs::symlink_metadata(&target).await {
+            Ok(metadata) if metadata.file_type().is_file() => true,
+            Ok(_) => {
+                return Err(io_error(
+                    "apply_target",
+                    &target,
+                    std::io::Error::other("target exists and is not a regular file"),
+                ));
+            }
+            Err(source) if source.kind() == std::io::ErrorKind::NotFound => false,
+            Err(source) => return Err(io_error("stat_target", &target, source)),
+        };
+        if existed {
             let backup = self
                 .staging_root
                 .join(BACKUP_DIR_NAME)
@@ -535,6 +572,33 @@ impl InstallTransaction {
                 let _ = file.sync_all().await;
             }
         }
+
+        let applied = self
+            .staging_root
+            .join(APPLIED_DIR_NAME)
+            .join(&entry.relative);
+        if let Some(parent) = applied.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| io_error("create_applied_marker", parent, source))?;
+        }
+        let marker = AppliedMarker {
+            sha1: entry.sha1.clone(),
+            existed: Some(existed),
+        };
+        let bytes = serde_json::to_vec(&marker).map_err(|source| StorageError::Json {
+            path: applied.clone(),
+            source,
+        })?;
+        let mut file = fs::File::create(&applied)
+            .await
+            .map_err(|source| io_error("write_applied_marker", &applied, source))?;
+        file.write_all(&bytes)
+            .await
+            .map_err(|source| io_error("write_applied_marker", &applied, source))?;
+        file.sync_all()
+            .await
+            .map_err(|source| io_error("write_applied_marker", &applied, source))?;
 
         atomic_replace(&staged, &target).await
     }
@@ -660,6 +724,21 @@ async fn recover_in(
             }
         };
 
+        // An unknown format is not garbage: it may describe a transaction this
+        // build cannot safely interpret. Keep the directory for a newer
+        // recovery path instead of deleting its backups.
+        if manifest.version != MANIFEST_VERSION {
+            report.skipped += 1;
+            report.outcomes.push(RecoveryOutcome::Skipped {
+                id: manifest.id,
+                reason: format!(
+                    "unsupported manifest version {}; the transaction was kept for manual recovery",
+                    manifest.version
+                ),
+            });
+            continue;
+        }
+
         let belongs = if legacy {
             manifest
                 .target_root
@@ -750,7 +829,7 @@ fn validate_relative(relative: &Path, target_root: &Path) -> Result<(), StorageE
     }
     for component in relative.components() {
         match component {
-            Component::Normal(_) => {}
+            Component::Normal(part) => validate_component(part, target_root, relative)?,
             _ => {
                 return Err(StorageError::InvalidPath {
                     path: target_root.join(relative),
@@ -758,6 +837,56 @@ fn validate_relative(relative: &Path, target_root: &Path) -> Result<(), StorageE
                 });
             }
         }
+    }
+    Ok(())
+}
+
+/// Reject names Windows would reinterpret as something other than one file.
+///
+/// A colon opens an alternate data stream, a trailing dot or space collapses
+/// into the same name, and device names (`CON`, `NUL`, `COM1`, ...) address a
+/// device instead of a file. These aliases are why a lexically "safe" relative
+/// path can still write somewhere the plan never named.
+fn validate_component(
+    part: &std::ffi::OsStr,
+    target_root: &Path,
+    relative: &Path,
+) -> Result<(), StorageError> {
+    let Some(name) = part.to_str() else {
+        return Err(StorageError::InvalidPath {
+            path: target_root.join(relative),
+            reason: "path component is not valid UTF-8",
+        });
+    };
+    let invalid = |reason: &'static str| StorageError::InvalidPath {
+        path: target_root.join(relative),
+        reason,
+    };
+    if name.contains(':') {
+        return Err(invalid(
+            "path component contains a colon or alternate data stream",
+        ));
+    }
+    if name.ends_with(' ') || name.ends_with('.') {
+        return Err(invalid("path component ends with a space or dot"));
+    }
+    if name.chars().any(|value| (value as u32) < 0x20) {
+        return Err(invalid("path component contains a control character"));
+    }
+    let stem = name
+        .split('.')
+        .next()
+        .unwrap_or(name)
+        .trim_end_matches(' ')
+        .to_ascii_uppercase();
+    let reserved = matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || ((stem.starts_with("COM") || stem.starts_with("LPT"))
+        && stem.len() == 4
+        && stem.as_bytes()[3].is_ascii_digit());
+    if reserved {
+        return Err(invalid("path component is a reserved Windows device name"));
     }
     Ok(())
 }
@@ -790,38 +919,116 @@ async fn rollback_entry(
 ) -> Result<bool, StorageError> {
     validate_relative(&entry.relative, target_root)?;
     let applied = staging_root.join(APPLIED_DIR_NAME).join(&entry.relative);
-    if !applied.is_file() {
-        return Ok(false);
-    }
+    let marker = match fs::read(&applied).await {
+        Ok(bytes) => match parse_applied_marker(&bytes) {
+            Some(marker) => marker,
+            None => return Ok(false),
+        },
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(source) => return Err(io_error("read_applied_marker", &applied, source)),
+    };
     let target = target_root.join(&entry.relative);
     let backup = staging_root.join(BACKUP_DIR_NAME).join(&entry.relative);
-    let target_exists = target.exists();
-    let backup_exists = backup.exists();
+    let backup_exists = backup.is_file();
 
-    if !target_exists {
-        if backup_exists {
-            atomic_replace(&backup, &target).await?;
-            return Ok(true);
-        }
-        return Ok(false);
-    }
-    if !target.is_file() {
-        return Ok(false);
-    }
-
-    let actual = hash_file(&target).await?;
-    if actual != entry.sha1 {
-        return Ok(false);
-    }
-
+    // If a backup exists, restoring it is always the right answer: it is the
+    // exact pre-transaction bytes. Consuming it also makes a second recovery a
+    // no-op instead of a second destructive step.
     if backup_exists {
+        if let Some(parent) = target.parent() {
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| io_error("create_target", parent, source))?;
+        }
         atomic_replace(&backup, &target).await?;
-    } else {
-        fs::remove_file(&target)
-            .await
-            .map_err(|source| io_error("remove_new_file", &target, source))?;
+        let _ = fs::remove_file(&applied).await;
+        return Ok(true);
     }
+
+    // No backup. Only a marker that explicitly says "the target did not exist"
+    // may delete it, and only when the bytes are the ones we published. A
+    // hash match alone is not ownership: an earlier install of the same version
+    // leaves identical bytes. Legacy markers carry no pre-state, so they never
+    // authorize a delete.
+    if marker.existed != Some(false) {
+        return Ok(false);
+    }
+    match fs::symlink_metadata(&target).await {
+        Ok(metadata) if metadata.file_type().is_file() => {}
+        Ok(_) => return Ok(false),
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            let _ = fs::remove_file(&applied).await;
+            return Ok(false);
+        }
+        Err(source) => return Err(io_error("stat_target", &target, source)),
+    }
+    let actual = hash_file(&target).await?;
+    if actual != marker.sha1 {
+        return Ok(false);
+    }
+    fs::remove_file(&target)
+        .await
+        .map_err(|source| io_error("remove_new_file", &target, source))?;
+    let _ = fs::remove_file(&applied).await;
     Ok(true)
+}
+
+/// Move a verified part file into the staging tree.
+///
+/// A rename is the fast path, but it only works when the part and the staging
+/// directory are on the same volume. When the caller chose an external cache on
+/// another drive, copy the bytes into a temporary file on the staging volume
+/// first and rename that within the volume. The original part is removed only
+/// after the staged copy is durable.
+async fn publish_part(part: &Path, staged: &Path) -> Result<(), StorageError> {
+    match atomic_replace(part, staged).await {
+        Ok(()) => Ok(()),
+        Err(_first) => {
+            let parent = staged.parent().ok_or_else(|| StorageError::InvalidPath {
+                path: staged.to_path_buf(),
+                reason: "staging target has no parent directory",
+            })?;
+            fs::create_dir_all(parent)
+                .await
+                .map_err(|source| io_error("create_staging", parent, source))?;
+            let name = staged
+                .file_name()
+                .map(|value| value.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "payload".to_string());
+            let incoming = parent.join(format!(".{name}.incoming-{}", std::process::id()));
+            fs::copy(part, &incoming)
+                .await
+                .map_err(|source| io_error("copy_from_other_volume", &incoming, source))?;
+            if let Ok(file) = fs::File::open(&incoming).await {
+                let _ = file.sync_all().await;
+            }
+            atomic_replace(&incoming, staged).await?;
+            let _ = fs::remove_file(part).await;
+            Ok(())
+        }
+    }
+}
+
+/// Reject a target parent that resolves outside the target root.
+///
+/// `validate_relative` is lexical; a junction or symlink created below the
+/// root can still redirect a perfectly ordinary relative path outside. Only the
+/// canonical parent and canonical root are compared, so a link that stays
+/// inside the root remains valid.
+async fn ensure_within_root(root: &Path, path: &Path) -> Result<(), StorageError> {
+    let root = fs::canonicalize(root)
+        .await
+        .map_err(|source| io_error("canonicalize_root", root, source))?;
+    let path = fs::canonicalize(path)
+        .await
+        .map_err(|source| io_error("canonicalize_target", path, source))?;
+    if !path.starts_with(&root) {
+        return Err(StorageError::InvalidPath {
+            path,
+            reason: "path resolves outside the target root",
+        });
+    }
+    Ok(())
 }
 
 async fn hash_file_and_size(path: &Path) -> Result<(String, u64), StorageError> {
@@ -948,5 +1155,213 @@ mod tests {
         assert_eq!(report.rolled_back, 1);
         assert_eq!(fs::read(root.join("marker.json")).unwrap(), previous);
         assert!(!staging.exists());
+    }
+
+    /// Build a half-applied transaction fixture without running `commit`.
+    #[allow(clippy::too_many_arguments)]
+    fn crash_fixture(
+        root: &Path,
+        relative: &str,
+        sha1: &str,
+        existed: Option<bool>,
+        target_bytes: Option<&[u8]>,
+        backup_bytes: Option<&[u8]>,
+        version: u32,
+        state: &str,
+    ) -> PathBuf {
+        let state_dir = state_dir_for(root);
+        let staging = state_dir.join(format!("{TRANSACTION_PREFIX}crash"));
+        fs::create_dir_all(staging.join(APPLIED_DIR_NAME)).unwrap();
+        fs::create_dir_all(staging.join(BACKUP_DIR_NAME)).unwrap();
+        let applied = staging.join(APPLIED_DIR_NAME).join(relative);
+        fs::create_dir_all(applied.parent().unwrap()).unwrap();
+        match existed {
+            Some(existed) => fs::write(
+                &applied,
+                serde_json::to_vec(&json!({ "sha1": sha1, "existed": existed })).unwrap(),
+            )
+            .unwrap(),
+            None => fs::write(&applied, sha1).unwrap(),
+        }
+        if let Some(bytes) = target_bytes {
+            fs::write(root.join(relative), bytes).unwrap();
+        }
+        if let Some(bytes) = backup_bytes {
+            let backup = staging.join(BACKUP_DIR_NAME).join(relative);
+            fs::create_dir_all(backup.parent().unwrap()).unwrap();
+            fs::write(backup, bytes).unwrap();
+        }
+        let manifest = json!({
+            "version": version,
+            "id": "crash",
+            "target_root": root,
+            "marker": relative,
+            "entries": [{
+                "relative": relative,
+                "sha1": sha1,
+                "size": 4,
+                "is_marker": true
+            }],
+            "state": state
+        });
+        fs::write(
+            staging.join(MANIFEST_FILE_NAME),
+            serde_json::to_vec_pretty(&manifest).unwrap(),
+        )
+        .unwrap();
+        staging
+    }
+
+    #[tokio::test]
+    async fn recovery_never_deletes_a_preexisting_file_with_the_same_bytes() {
+        let dir = test_dir();
+        let root = dir.path().join("game");
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        let bytes = b"same";
+        let sha1 = sha1_hex(bytes);
+        // The backup is gone (consumed by an earlier rollback) and the target
+        // has identical bytes to the new file. Only the recorded pre-state
+        // distinguishes "we created this" from "this was already here".
+        let staging = crash_fixture(
+            &root,
+            "marker.json",
+            &sha1,
+            Some(true),
+            Some(bytes),
+            None,
+            1,
+            "Applying",
+        );
+        let report = InstallTransaction::recover(state_dir_for(&root))
+            .await
+            .unwrap();
+        assert_eq!(report.rolled_back, 0);
+        assert_eq!(fs::read(root.join("marker.json")).unwrap(), bytes);
+        assert!(!staging.exists());
+    }
+
+    #[tokio::test]
+    async fn a_legacy_marker_never_authorizes_a_delete() {
+        let dir = test_dir();
+        let root = dir.path().join("game");
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        let bytes = b"same";
+        crash_fixture(
+            &root,
+            "marker.json",
+            &sha1_hex(bytes),
+            None,
+            Some(bytes),
+            None,
+            1,
+            "Applying",
+        );
+        InstallTransaction::recover(state_dir_for(&root))
+            .await
+            .unwrap();
+        assert_eq!(fs::read(root.join("marker.json")).unwrap(), bytes);
+    }
+
+    #[tokio::test]
+    async fn recovery_removes_a_file_this_transaction_created_and_is_idempotent() {
+        let dir = test_dir();
+        let root = dir.path().join("game");
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        let bytes = b"new!";
+        crash_fixture(
+            &root,
+            "marker.json",
+            &sha1_hex(bytes),
+            Some(false),
+            Some(bytes),
+            None,
+            1,
+            "Applying",
+        );
+        let report = InstallTransaction::recover(state_dir_for(&root))
+            .await
+            .unwrap();
+        assert_eq!(report.rolled_back, 1);
+        assert!(!root.join("marker.json").exists());
+        // A second recovery must not error, double-delete, or resurrect it.
+        let again = InstallTransaction::recover(state_dir_for(&root))
+            .await
+            .unwrap();
+        assert_eq!(again.rolled_back, 0);
+        assert!(!root.join("marker.json").exists());
+    }
+
+    #[tokio::test]
+    async fn recovery_restores_the_backup_twice_without_losing_it() {
+        let dir = test_dir();
+        let root = dir.path().join("game");
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        let new_bytes = b"new!";
+        let old_bytes = b"old!";
+        crash_fixture(
+            &root,
+            "marker.json",
+            &sha1_hex(new_bytes),
+            Some(true),
+            Some(new_bytes),
+            Some(old_bytes),
+            1,
+            "Applying",
+        );
+        let report = InstallTransaction::recover(state_dir_for(&root))
+            .await
+            .unwrap();
+        assert_eq!(report.rolled_back, 1);
+        assert_eq!(fs::read(root.join("marker.json")).unwrap(), old_bytes);
+        let again = InstallTransaction::recover(state_dir_for(&root))
+            .await
+            .unwrap();
+        assert_eq!(again.rolled_back, 0);
+        assert_eq!(fs::read(root.join("marker.json")).unwrap(), old_bytes);
+    }
+
+    #[tokio::test]
+    async fn a_future_manifest_version_is_kept_for_manual_recovery() {
+        let dir = test_dir();
+        let root = dir.path().join("game");
+        fs::create_dir_all(&root).unwrap();
+        let root = fs::canonicalize(&root).unwrap();
+        let bytes = b"new!";
+        let staging = crash_fixture(
+            &root,
+            "marker.json",
+            &sha1_hex(bytes),
+            Some(false),
+            Some(bytes),
+            None,
+            99,
+            "Applying",
+        );
+        let report = InstallTransaction::recover(state_dir_for(&root))
+            .await
+            .unwrap();
+        assert_eq!(report.skipped, 1);
+        assert!(staging.exists(), "unknown format must not be deleted");
+        assert!(root.join("marker.json").exists());
+    }
+
+    #[test]
+    fn windows_name_aliases_are_rejected() {
+        let root = Path::new("root");
+        for name in [
+            "con", "CON.txt", "nul", "com1.dll", "lpt9", "a:b", "tail.", "tail ",
+        ] {
+            assert!(
+                validate_relative(Path::new(name), root).is_err(),
+                "{name} must be rejected"
+            );
+        }
+        for name in ["assets/objects/ab/cdef", "mods/example.jar", "version.json"] {
+            assert!(validate_relative(Path::new(name), root).is_ok(), "{name}");
+        }
     }
 }

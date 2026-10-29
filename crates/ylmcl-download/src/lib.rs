@@ -7,6 +7,7 @@
 pub mod error;
 pub mod gc;
 pub mod health;
+pub mod lock;
 pub mod manager;
 pub mod mirror;
 

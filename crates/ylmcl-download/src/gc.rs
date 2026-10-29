@@ -82,9 +82,12 @@ pub async fn gc_download_cache(
     }
 
     // Age first: a file untouched for longer than max_idle is garbage unless
-    // the caller says the current install still needs it.
+    // the caller says the current install still needs it, or another launcher
+    // holds the cross-process cache lock for it right now.
     for candidate in &candidates {
-        if keep.contains(&candidate.sha) {
+        if keep.contains(&candidate.sha)
+            || crate::lock::is_locked(cache, &candidate.sha, crate::lock::STALE_LOCK, now)
+        {
             continue;
         }
         let idle = now
@@ -113,7 +116,9 @@ pub async fn gc_download_cache(
             if total <= policy.max_bytes {
                 break;
             }
-            if keep.contains(&candidate.sha) {
+            if keep.contains(&candidate.sha)
+                || crate::lock::is_locked(cache, &candidate.sha, crate::lock::STALE_LOCK, now)
+            {
                 continue;
             }
             if fs::remove_file(&candidate.path).is_ok() {
@@ -271,5 +276,35 @@ mod tests {
         assert!(unrelated.exists());
         assert!(lock.exists());
         assert_eq!(report.kept, 0);
+    }
+
+    #[tokio::test]
+    async fn a_blob_locked_by_another_launcher_is_never_collected() {
+        let dir = cache_dir();
+        let now = SystemTime::now();
+        let blob = dir.path().join(format!("{}.blob", sha('f')));
+        write_file(&blob, b"busy", now - Duration::from_secs(100 * 24 * 3600));
+        let live = crate::lock::BlobLock::acquire(
+            dir.path(),
+            &sha('f'),
+            Duration::from_millis(50),
+            crate::lock::STALE_LOCK,
+        )
+        .unwrap();
+        let policy = CacheGcPolicy {
+            max_idle: Duration::from_secs(24 * 3600),
+            max_bytes: 0,
+        };
+        let report = gc_download_cache(dir.path(), &policy, &HashSet::new(), now)
+            .await
+            .unwrap();
+        assert!(blob.exists(), "a live holder keeps the blob");
+        assert_eq!(report.kept, 1);
+        drop(live);
+        let report = gc_download_cache(dir.path(), &policy, &HashSet::new(), now)
+            .await
+            .unwrap();
+        assert!(!blob.exists(), "once released the blob is collectable");
+        assert_eq!(report.deleted, vec![blob]);
     }
 }

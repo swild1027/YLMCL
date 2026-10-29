@@ -21,6 +21,7 @@ use ylmcl_core::{
     apply_asset_index, AssetLayout, ChecksumRef, DownloadSource, FileRole, InstallPlan,
     InstallPlanError, InstanceDocument, PlannedFile, SafeRelativePath,
 };
+use ylmcl_download::lock::{lock_path, BlobLock, STALE_LOCK};
 use ylmcl_download::{
     gc_download_cache, part_meta_path, part_path, AbortHandle, CacheGcPolicy, CancelToken,
     DownloadConfig, DownloadError, DownloadManager, DownloadSpec, GcReport,
@@ -403,6 +404,8 @@ pub struct OrchestratorConfig {
     pub download_cache: Option<PathBuf>,
     /// Retention policy for the content-addressed download cache.
     pub cache_gc: CacheGcPolicy,
+    /// How long to wait for another process's cache lock on one blob.
+    pub cache_lock_timeout: Duration,
     /// Optional mirror base for asset objects (for example BMCLAPI). When set,
     /// the two-character object prefix is appended by the orchestrator.
     pub asset_base_url: Option<String>,
@@ -424,6 +427,7 @@ impl Default for OrchestratorConfig {
             between_files_delay: None,
             download_cache: None,
             cache_gc: CacheGcPolicy::default(),
+            cache_lock_timeout: Duration::from_secs(600),
             asset_base_url: None,
             retry_cooldown_limit: RETRY_COOLDOWN_WAIT_LIMIT,
         }
@@ -1306,6 +1310,37 @@ impl InstallOrchestrator {
             options,
             InstallEvent::StateChanged(InstallState::ExtractingNatives),
         );
+        // Extract natives beside the destination and swap the directory in
+        // once, after every archive unpacked. A truncated archive or a write
+        // failure therefore leaves the previous natives untouched, and the
+        // swap itself is a single rename on one volume.
+        let natives_final = plan.layout.natives_dir.clone();
+        let natives_scratch = scratch_natives_dir(&natives_final);
+        if !plan.natives.is_empty() {
+            let parent = natives_final
+                .parent()
+                .ok_or_else(|| OrchestratorError::Natives {
+                    archive: natives_final.clone(),
+                    reason: "natives directory has no parent".to_string(),
+                })?;
+            tokio::fs::create_dir_all(parent).await.map_err(|source| {
+                OrchestratorError::Storage(StorageError::Io {
+                    op: "create_natives_parent",
+                    path: parent.to_path_buf(),
+                    source,
+                })
+            })?;
+            let _ = tokio::fs::remove_dir_all(&natives_scratch).await;
+            tokio::fs::create_dir_all(&natives_scratch)
+                .await
+                .map_err(|source| {
+                    OrchestratorError::Storage(StorageError::Io {
+                        op: "create_natives_scratch",
+                        path: natives_scratch.clone(),
+                        source,
+                    })
+                })?;
+        }
         for native in &plan.natives {
             check_cancelled(options)?;
             let sha = resolve_checksum(&native.archive.checksum, &sidecars)?;
@@ -1337,12 +1372,16 @@ impl InstallOrchestrator {
                 archive: blob.clone(),
                 reason: source.to_string(),
             })?;
-            let files = zip::extract_zip(&bytes, &native.extract_to, &native.excludes).map_err(
-                |reason| OrchestratorError::Natives {
-                    archive: blob.clone(),
-                    reason,
-                },
-            )?;
+            let files = match zip::extract_zip(&bytes, &natives_scratch, &native.excludes) {
+                Ok(files) => files,
+                Err(reason) => {
+                    let _ = std::fs::remove_dir_all(&natives_scratch);
+                    return Err(OrchestratorError::Natives {
+                        archive: blob.clone(),
+                        reason,
+                    });
+                }
+            };
             self.emit(
                 options,
                 InstallEvent::NativesExtracted {
@@ -1350,6 +1389,9 @@ impl InstallOrchestrator {
                     files,
                 },
             );
+        }
+        if !plan.natives.is_empty() {
+            publish_natives(&natives_scratch, &natives_final)?;
         }
 
         check_cancelled(options)?;
@@ -1727,7 +1769,7 @@ impl InstallOrchestrator {
     async fn stage_cached_blob(
         &self,
         transaction: &mut ylmcl_storage::InstallTransaction,
-        cache: &Path,
+        _cache: &Path,
         blob: &Path,
         sha: &Sha1Hex,
         size: Option<u64>,
@@ -1736,28 +1778,32 @@ impl InstallOrchestrator {
         target: &Path,
         options: &InstallOptions,
     ) -> Result<(), OrchestratorError> {
-        let fanout_dir = cache.join("fanout");
-        tokio::fs::create_dir_all(&fanout_dir)
+        // Copy into the transaction's scratch area, which lives on the same
+        // volume as its staging tree. A hard link into the cache would share
+        // the inode with the blob, and publishing a rename across volumes
+        // fails, so copy once and let the transaction publish it atomically.
+        let scratch = transaction.scratch_dir();
+        tokio::fs::create_dir_all(&scratch)
             .await
             .map_err(|source| StorageError::Io {
-                op: "create_fanout",
-                path: fanout_dir.clone(),
+                op: "create_scratch",
+                path: scratch.clone(),
                 source,
             })?;
-        let fanout = fanout_dir.join(format!("{sha}-{id}.part"));
-        let _ = std::fs::remove_file(&fanout);
-        if std::fs::hard_link(blob, &fanout).is_err() {
-            std::fs::copy(blob, &fanout).map_err(|source| StorageError::Io {
-                op: "copy_fanout",
-                path: fanout.clone(),
+        let incoming = scratch.join(format!("{sha}-{id}.blob"));
+        let _ = tokio::fs::remove_file(&incoming).await;
+        tokio::fs::copy(blob, &incoming)
+            .await
+            .map_err(|source| StorageError::Io {
+                op: "copy_into_scratch",
+                path: incoming.clone(),
                 source,
             })?;
-        }
         // The download layer hashed these bytes when it published the blob, and
         // the cache path verified them again on a cache hit. Re-reading every
         // byte here would hash the same 146 MiB a third time.
         transaction
-            .stage_part_verified(relative, &fanout, Integrity::sha1(sha.as_str(), size)?)
+            .stage_part_verified(relative, &incoming, Integrity::sha1(sha.as_str(), size)?)
             .await?;
         self.emit(
             options,
@@ -1816,6 +1862,22 @@ impl InstallOrchestrator {
             mirror_allowed,
             target,
         } = request;
+        // One process at a time may inspect, download, or replace a blob. The
+        // in-process flight tracker only deduplicates within this launcher, so
+        // a second launcher sharing the cache needs a real file lock. It stays
+        // held through the cache check and the download, never the staging.
+        let _cache_lock = BlobLock::acquire_async(
+            cache,
+            sha.as_str(),
+            self.config.cache_lock_timeout,
+            STALE_LOCK,
+        )
+        .await
+        .map_err(|source| StorageError::Io {
+            op: "acquire_cache_lock",
+            path: lock_path(cache, sha.as_str()),
+            source,
+        })?;
         let blob = cache.join(format!("{sha}.blob"));
         if blob.is_file() {
             if matches!(sha1_file(&blob).await, Ok(actual) if actual == sha.as_str()) {
@@ -1942,6 +2004,52 @@ struct Fetched {
     /// Zero means the blob was already cached; positive counts every attempt
     /// the downloader made for this blob.
     attempts: u32,
+}
+
+/// Sibling directory used to unpack natives before the atomic swap.
+fn scratch_natives_dir(destination: &Path) -> PathBuf {
+    let name = destination
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "natives".to_string());
+    destination.with_file_name(format!(".{name}.tmp-{}", std::process::id()))
+}
+
+/// Replace the natives directory in one rename, restoring the previous one if
+/// the swap fails. Extraction already happened in a scratch sibling, so the
+/// destination is only ever absent for the width of two renames.
+fn publish_natives(scratch: &Path, destination: &Path) -> Result<(), OrchestratorError> {
+    let natives_error = |source: std::io::Error| OrchestratorError::Natives {
+        archive: destination.to_path_buf(),
+        reason: source.to_string(),
+    };
+    let parent = destination
+        .parent()
+        .ok_or_else(|| OrchestratorError::Natives {
+            archive: destination.to_path_buf(),
+            reason: "natives directory has no parent".to_string(),
+        })?;
+    let name = destination
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "natives".to_string());
+    let previous = parent.join(format!(".{name}.previous-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&previous);
+    let had_previous = destination.exists();
+    if had_previous {
+        std::fs::rename(destination, &previous).map_err(natives_error)?;
+    }
+    if let Err(source) = std::fs::rename(scratch, destination) {
+        if had_previous {
+            let _ = std::fs::rename(&previous, destination);
+        }
+        let _ = std::fs::remove_dir_all(scratch);
+        return Err(natives_error(source));
+    }
+    if had_previous {
+        let _ = std::fs::remove_dir_all(&previous);
+    }
+    Ok(())
 }
 
 fn check_cancelled(options: &InstallOptions) -> Result<(), OrchestratorError> {
@@ -2311,6 +2419,62 @@ mod quarantine_tests {
 
         assert!(result.moved.is_empty(), "nothing was actually moved");
         assert_eq!(result.left_behind, leftovers);
+        drop(std::fs::remove_dir_all(&dir));
+    }
+}
+
+#[cfg(test)]
+mod natives_tests {
+    use super::*;
+
+    fn scratch_root(tag: &str) -> PathBuf {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
+        std::fs::create_dir_all(&base).unwrap();
+        let dir = base.join(format!("natives-{tag}-{}-{stamp}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn publishing_natives_replaces_the_old_directory_in_one_swap() {
+        let dir = scratch_root("swap");
+        let destination = dir.join("natives");
+        let scratch = scratch_natives_dir(&destination);
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(destination.join("stale.dll"), b"old").unwrap();
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::write(scratch.join("fresh.dll"), b"new").unwrap();
+
+        publish_natives(&scratch, &destination).unwrap();
+
+        assert!(!scratch.exists());
+        assert!(!destination.join("stale.dll").exists());
+        assert_eq!(
+            std::fs::read(destination.join("fresh.dll")).unwrap(),
+            b"new"
+        );
+        drop(std::fs::remove_dir_all(&dir));
+    }
+
+    #[test]
+    fn a_failed_swap_keeps_the_previous_natives_directory() {
+        let dir = scratch_root("restore");
+        let destination = dir.join("natives");
+        std::fs::create_dir_all(&destination).unwrap();
+        std::fs::write(destination.join("keep.dll"), b"old").unwrap();
+        // No scratch directory: the second rename is guaranteed to fail.
+        let scratch = scratch_natives_dir(&destination);
+        let error = publish_natives(&scratch, &destination).unwrap_err();
+        assert!(matches!(error, OrchestratorError::Natives { .. }));
+        assert_eq!(
+            std::fs::read(destination.join("keep.dll")).unwrap(),
+            b"old",
+            "the previous natives must come back after a failed swap"
+        );
         drop(std::fs::remove_dir_all(&dir));
     }
 }

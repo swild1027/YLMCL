@@ -16,8 +16,8 @@ use ylmcl_core::{
     resolve_install_plan, resolve_instance_document, AssetIndexPlan, AssetLayout, AssetObject,
     AssetPlan, ChecksumPolicy, ChecksumRef, DownloadSource, FileRole, InstallPlan, InstallRequest,
     InstallTarget, InstanceDocument, JavaRequirement, LaunchProfile, LoaderKind, LoaderSelection,
-    PlanIdentity, PlanLayout, PlanPaths, PlannedFile, RuleEnvironment, SafeRelativePath,
-    TargetRoot, VersionGraph,
+    NativePlan, PlanIdentity, PlanLayout, PlanPaths, PlannedFile, RuleEnvironment,
+    SafeRelativePath, TargetRoot, VersionGraph,
 };
 use ylmcl_download::{
     part_path, CacheGcPolicy, CancelToken, DownloadConfig, DownloadManager, SourceHealthConfig,
@@ -628,6 +628,155 @@ async fn same_url_is_downloaded_once_for_multiple_targets() {
     assert_eq!(
         std::fs::read(root.join("libraries/libs/b.jar")).unwrap(),
         body
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_launchers_sharing_a_cache_download_a_blob_once() {
+    let (dir, root_a, home) = temp_root();
+    let root_b = dir.path().join("game-b");
+    std::fs::create_dir_all(&root_b).unwrap();
+    let server = MockServer::start().await;
+    server.set_body("/shared-client", b"shared-client");
+    let plan_a = base_plan(
+        &root_a,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/shared-client"),
+            b"shared-client",
+        ),
+    );
+    let plan_b = base_plan(
+        &root_b,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/shared-client"),
+            b"shared-client",
+        ),
+    );
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.max_backoff = Duration::from_millis(50);
+    config.download_cache = Some(home.join("cache"));
+    config.lock_timeout = Duration::from_secs(5);
+    config.cache_lock_timeout = Duration::from_secs(10);
+    let first = Arc::new(InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        config.clone(),
+    ));
+    let second = Arc::new(InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        config,
+    ));
+    let (left, right) = tokio::join!(
+        first.install(
+            InstallInput {
+                plan: plan_a,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        ),
+        second.install(
+            InstallInput {
+                plan: plan_b,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+    );
+    left.unwrap();
+    right.unwrap();
+    assert_eq!(
+        server.hits("/shared-client"),
+        1,
+        "the shared cache must serve the second launcher"
+    );
+    assert_eq!(
+        std::fs::read(root_a.join("client.jar")).unwrap(),
+        b"shared-client"
+    );
+    assert_eq!(
+        std::fs::read(root_b.join("client.jar")).unwrap(),
+        b"shared-client"
+    );
+    let locks = home.join("cache/.ylmcl/locks");
+    assert!(
+        !locks.exists() || std::fs::read_dir(&locks).unwrap().next().is_none(),
+        "cache locks must not leak after an install"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_corrupt_native_archive_leaves_the_previous_natives_in_place() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    server.set_body("/broken-native", b"not a zip");
+    let natives_dir = home.join("cache/natives/test");
+    std::fs::create_dir_all(&natives_dir).unwrap();
+    std::fs::write(natives_dir.join("keep.dll"), b"keep").unwrap();
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    plan.natives.push(NativePlan {
+        archive: planned(
+            FileRole::NativeArchive,
+            TargetRoot::LibrariesDir,
+            "org/example/native.jar",
+            &server.url("/broken-native"),
+            b"not a zip",
+        ),
+        extract_to: natives_dir.clone(),
+        excludes: Vec::new(),
+    });
+    let orchestrator = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig::default(),
+    );
+    let error = orchestrator
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, OrchestratorError::Natives { .. }),
+        "expected a natives extraction error, got {error:?}"
+    );
+    assert_eq!(
+        std::fs::read(natives_dir.join("keep.dll")).unwrap(),
+        b"keep",
+        "a failed extraction must not touch the previous natives directory"
+    );
+    let leftovers: Vec<String> = std::fs::read_dir(home.join("cache/natives"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name != "test")
+        .collect();
+    assert!(
+        leftovers.is_empty(),
+        "the natives scratch directory must be removed, saw {leftovers:?}"
     );
 }
 
