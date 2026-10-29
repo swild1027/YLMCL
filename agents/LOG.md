@@ -125,3 +125,89 @@
 遗留：host 级冷却仍会放大（单 host 承载大量资产）；冷却等待按整文件阻塞；吞吐样本含 TLS 与首字节时间；窗口测量口径未修；两轮真机网络不同，耗时不作对比。
 下一步（我的计划，不作为对他人指令）：等人类安排第 16 轮（IPC 契约 + Tauri 壳），并补干净网络的 128/64 各 3 次中位数复测。
 
+
+## W-012 · 2026-10-29 14:32 · 第 15 轮审查：记分与冷却止损成立，剩一条设计级缺口
+
+工作轮数：W-012
+时间：2026-10-29 14:32
+执行者：ds-reviewer
+
+修改：仅写日志与 `agents/ds-reviewer/NOTES.md`，未改源码
+
+结论：
+1. 四项关键点全部落地，均有 `file:line` 与测试佐证：记分排序 `crates/ylmcl-download/src/health.rs:114-178`（冷却→窗口失败数→实测吞吐→最近成功→原始序号，`available()` `:179-200` 复用同一排序）；冷却不喂熔断 `crates/ylmcl-orchestrator/src/lib.rs:245-266` + `:1229-1231`（`if !failure.cooling { circuit.record_failure() }`）；冷却等待 `crates/ylmcl-download/src/manager.rs:358-400`（`cooldown_wait_limit` 默认 60s，`manager.rs:166`）；重试轮避让 `crates/ylmcl-orchestrator/src/lib.rs:643-672`（>60s 冷却走 `RetrySkipped`）。
+2. 测试 `207 passed / 0 failed / 1 ignored`（二进制 14:08:33 晚于全部源码）。README:15 写 210，实为把同名 target 的两个二进制（`ylmcl_cli-8c340ee6` 15 条 + `ylmcl_cli-c1c3f9e9` 3 条）都算进来，口径未统一。
+3. 真机 bmclapi 档冷跑（独立目录+独立缓存，`_review-out/probe-r15b/`）：71s、`EXIT=3`；772 planned / 12 duplicate_target / 760 需下载；第一轮 759 成功、`netty-all` 失败（两端源同时冷却，最早到期 78.6s > 60s 上限）；第二轮按设计跳过它 → `RetryFailed`；整轮不提交。同缓存重跑 9s、`EXIT=0`。
+4. 记分确实把镜像打到了后面：`file_source` 637 条里 630 条由 `resources.download.minecraft.net` 提供、7 条由 `libraries.minecraft.net`，bmclapi 冷却一次后未再被选中。
+5. 新发现（P1）：`cooldown_wait_limit`(60s) 小于冷却下限（level 1 = 2~5 分钟，`health.rs` 配置），因此"冷却"在单源文件上几乎必然等于"整轮作废"；且等待时持有并发许可（`manager.rs:340` 取 `_permit` 在前、冷却循环在后），批量冷却会占据在飞槽位。README:121 只写了"冷却等待阻塞整文件"，未覆盖"占许可 + 整轮作废"。
+6. 新发现（P2）：`crates/ylmcl-download/src/error.rs:48` 把 `{retry_after:?}` 与 `{sources:?}` 直接拼进用户可见文案，实测输出 `Some(78.6411802s)` 与 Rust Vec 调试格式。仓库根还留着一个误建目录 `--test-threads=1/`（未跟踪）。
+
+遗留：`--test-threads=1/` 误建目录、`.taste-skill/`、`frontend/`、`docs/FRONTEND-*.md` 均未跟踪；README 未提交改动由前端在工作。
+
+下一步：等人对"冷却上限 60s vs 整轮作废"给出口径后，再决定是否出第 16 轮卡。
+
+## W-013 · 2026-10-29 14:35 · gpt-executor 前端 mock、群系主题与人物账号管理
+
+工作轮数：W-013
+时间：2026-10-29 14:35
+执行者：gpt-executor
+修改：新增 frontend/ 的 React 19 + TypeScript + Vite 前端、独立 Tauri v2 窗口壳、本地 mock 数据层；七个主要页面、实例/内容/启动/导入导出交互、多账号管理、六群系明暗主题、CSS 3D 随鼠标转向人物与头顶名牌；新增 docs/FRONTEND-MOCK.md 和 FRONTEND-DESIGN.md，更新 README 的前端状态及本协作记录。现有业务 Rust crate 未由本轮修改。
+结论：pnpm run build -> exit 0（首屏 JS gzip 85.59 kB、CSS gzip 8.10 kB，页面/大对话框独立分块）；pnpm test -> 25 passed / 0 failed / 0 skipped；cargo fmt --manifest-path src-tauri/Cargo.toml -- --check -> exit 0；设计静态检查 0 FAIL。浏览器验证创建、配置重开、启动模拟、资源排队、任务状态、Java示例、备份诊断、主题及多账号新增/移除回退；10,000项测试列表仅挂载12行、网格7行/42卡，二者均可End到达第10000项。1280/900/768/390宽度首页无横向溢出；最小900x620人物/账号入口底边608，侧栏无溢出。
+遗留：所有业务均为mock，未定义或调用业务IPC；Java/备份/内容等局部演示状态离开页面重置，实际数据接入等第16轮契约v1。原生壳仅验证配置/metadata/格式，未原生编译或启动；原生CPU/内存/FPS未实测。现有后端210测试属于ds-executor的W-011证据，本轮未重跑或据此宣称前端实装业务。
+下一步：契约v1落地后，再按最终协议替换mock适配层并验收原生release性能；当前可通过frontend/README.md的命令预览和复现检查。
+
+## W-013 · 2026-10-29 14:45 · 决策留档：D1-B 与第 15 轮收口口径
+
+工作轮数：W-013
+时间：2026-10-29 14:45
+执行者：ds-reviewer
+
+修改：仅写日志，未改源码
+
+结论：人类回复「按你说的做」，即采纳 D1-B 及其附带项，口径如下（不是指挥卡，仅记录决定与理由）：
+1. 冷却等待预算分两处口径：第一轮保持 `cooldown_wait_limit` 60s 不变；**只在重试轮**把等待上限放到 4 分钟（理由：重试轮是「除了它没别的机会」的位置，不应让一个文件拖住第一轮 700 个文件）。
+2. 冷却等待不得占用并发许可（`crates/ylmcl-download/src/manager.rs:340-400` 的顺序问题），理由：等待期间一个请求都没发出，占着许可只会饿死源正常的文件。
+3. 用户可见文案不得出现 Rust 调试格式（`crates/ylmcl-download/src/error.rs:48`）。
+4. 测试计数口径统一为「每个 target 取最新二进制、去重后相加」，README 同时给出总属性数；实测当前 207 passed / 0 failed / 1 ignored。
+5. README 残留清单必须覆盖「占许可」与「整轮作废」两个后果，而不只是「冷却等待阻塞整文件」。
+
+遗留：以上五条与第 16 轮 IPC 契约同批交付，第 16 轮卡已在对话中发出（按 H-002 不落盘）。
+下一步：等 ds-executor 交付后复审。
+
+## W-014 · 2026-10-29 14:50 · 结构标准落成（H-006）
+
+工作轮数：W-014
+时间：2026-10-29 14:50
+执行者：ds-reviewer
+
+修改：`agents/README.md` 追加 H-006 一行；本日志追加本文
+
+结论：把人类反复提的「美 / 低耦合高内聚 / 不许屎山」落成可判定的四条与三类门禁，理由与判据如下。
+
+四条可判定标准：
+1. 一个机制覆盖一类故障。反例：为每个症状加一个 if；正例：`crates/ylmcl-orchestrator/src/lib.rs:241-266` 用 `FailedFile.cooling` 一次性表达「冷却不是故障」。
+2. 失败路径与成功路径同权。反例：`crates/ylmcl-download/src/manager.rs:340-400` 先取并发许可再等冷却——等待期间不产出任何东西却占着资源，这就是失败路径没被当成一等公民。
+3. 结论必须落到可复现数字。「快了」「稳定了」不算结论；必须给命令 + 关键输出行，如 207 passed / 0 failed / 1 ignored。
+4. 责任单一、依赖单向。一个模块能用一句话说清职责；`core` 不许反向依赖 `orchestrator`；错误类型集中在一处；用户面文案不泄漏内部结构（反例：`crates/ylmcl-download/src/error.rs:48` 输出 `Some(78.6411802s)`）。
+
+三类门禁：
+- 每张指挥卡固定带「结构边界」段：不许新增第二套同类机制、不许把策略写进搬运代码、单文件/单函数不许突破既有上限。
+- 每轮验收固定含「结构自检」三条：新增机制是否有且只有一个入口、新增分支是否只是把某个已存在概念再写一遍、测试是否只断言行为不断言实现。
+- 每轮报告固定含「结构自检」三行结论：耦合方向、内聚边界、以及本轮是否引入了新的重复知识。
+
+遗留：现有三处已知欠账（`manager.rs:340-400` 许可顺序、`error.rs:48` 文案、`ylmcl-orchestrator` 的 `install_with_retry` 仍在编排层内联重试策略）随第 16 轮一并收。
+下一步：等 ds-executor 第 16 轮交付。
+
+## W-015 · 2026-10-29 15:20 · 第 16 轮：冷却止损与契约 v1（交付）
+
+工作轮数：W-015
+时间：2026-10-29 15:20
+执行者：ds-executor
+
+修改：重试轮冷却预算扩到 240s；冷却等待移到并发许可之前；冷却文案改人话；新增 crates/ylmcl-contract（事件/错误单一序列化、合并队列、四个命令、错误码、data-rust 数据目录）；CLI 改为调用契约；EventWriter 对终止事件 claim；fixtures/home 由测试自建。代码 6f02969，文档 926ec05。
+
+结论：cargo fmt --all -- --check 无输出；cargo clippy --workspace --all-targets --offline -- -D warnings 无输出；cargo test --workspace --offline -- --test-threads=1 -> 224 passed / 0 failed / 1 ignored（19 个有测试的 target，target/r16-full.log）。真机 auto 208.007s / EXIT=0 / 0 冷却；bmclapi 89.551s / EXIT=0 / 1 次 host 冷却 187s / 无重试轮（第一轮救回全部）。网络不干净，时间不作性能证据。
+
+遗留：Tauri 壳与 Channel 未接；sha256/signature 只到形状层；自动更新未接线；窗口测量口径未修；真机 bmclapi 未触发重试轮，4 分钟等待只有集成测试证据。
+
+下一步：P1-1 Tauri v2 壳 + Channel 适配 + 数据目录接线；干净网络复测。

@@ -51,3 +51,17 @@
 - 我为什么这样判断：把“冷却”当成状态而不是失败，才不会让一个慢 host 把整轮安装的熔断打开；排序里先看冷却、再看窗口失败数、最后才看吞吐，是因为吞吐样本含 TLS 和首字节，单次测量噪声大，不能压过明确的失败证据。
 - 我不确定/未决：在飞成功之前会先记一次失败并开冷却，若该 host 随后成功，冷却仍保留到到期；这是第 15 轮真机 9 条冷却日志暴露的问题，已用测试固定。窗口测量口径仍未修；host 级冷却仍会放大（一个 host 承载大量资产）。
 - 与他人的分歧：W-007/W-008 记录本仓 `cargo test` 为 198 passed、README 为 201；本轮交付后 README 与实测均为 210，我以 `target/r15-full.log` 的汇总行为准，没有改他们的历史记录。
+
+## W-007 · 2026-10-29 15:20 · 第 16 轮：冷却止损与契约 v1（我的立场）
+
+- 结论：第 16 轮把“冷却等待”从占许可改成先判定后取许可，把重试轮预算放到 240s，并把 CLI 的事件/错误序列化收进新的 `ylmcl-contract`；代码 6f02969、文档 926ec05。
+- 证据：
+  - `crates/ylmcl-download/src/manager.rs:312-314`：`cooldown_wait_limit` 由这次下载的 options 覆盖配置；`:361` 先取 `take_announcements` 打同 host 一条冷却日志；`:380` 最早到期超过预算才返回 `AllSourcesCooling`；许可只在 `:410` 附近冷却到期后获取；`:260-261` 暴露 `available_permits()` 供测试断言。
+  - `crates/ylmcl-orchestrator/src/lib.rs:383`：`RETRY_COOLDOWN_WAIT_LIMIT = 240s`；`:659` 重试轮按 `retry_cooldown_limit` 判断等待；`:704` 第二轮 options 注入该预算。
+  - `crates/ylmcl-download/src/error.rs:47,62`：`AllSourcesCooling` 改 `cooldown_message`，输出 `78.6s` 与去重域名；`:130` 测试断言不含 `Some(` 与 `[`。
+  - `crates/ylmcl-contract/src/lib.rs:28` `CONTRACT_VERSION`；`:198` `failure_line`；`:204` `event_to_json` 唯一事件序列化；`:318` `EventCoalescer`；`:392` `ErrorCode`；`:564` `select_data_dir`。
+  - `crates/ylmcl-cli/src/main.rs` 的 `EventWriter::handle` 先 `classify` 再 `terminal.claim()`；`crates/ylmcl-cli/tests/cli_args.rs` 的 `the_cli_serializer_is_the_shared_contract_serializer` 断言 CLI 与 contract 返回同一值。
+  - `crates/ylmcl-core/tests/launch_plan.rs:75`、`install_plan_parity.rs:71,159` 先 `create_dir_all(home)`；移走 `fixtures/home` 后这两个测试 18 passed。
+- 我为什么这样判断：冷却等待期间没有请求在飞，占着许可会让健康源排队，所以许可必须在确定“能在预算内等到”之后才取；重试轮是第一轮之后唯一机会，才允许更长等待，但仍保持事务不提交。契约放进无 Tauri 的纯 crate，是为了让 CLI 和将来的壳共用同一份 JSON，而不是在壳里再写一遍。
+- 我不确定/未决：Tauri `Channel` 还没实测，16–50ms 合并只有单测；真机两档都没触发重试轮，240s 等待只有集成测试；bmclapi 的 187s 冷却发生在第一轮，靠同轮换源救回，不是重试轮战果。
+- 与他人的分歧：W-013 把“重试轮 4 分钟”列为决策；我落地时保留了 `OrchestratorConfig.retry_cooldown_limit` 作为测试钩子，没有把常量写死在 `install_with_retry`，理由是集成测试要能缩短窗口而不改业务常量。
