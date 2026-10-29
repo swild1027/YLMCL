@@ -169,8 +169,14 @@ ylmcl-rust/
 ├── Cargo.toml                     # 5 个 crate 的 workspace
 ├── Cargo.lock
 ├── README.md                      # 本文件：状态、开发进程、目录索引
-├── LOG.md                         # 每轮工作索引（时间/执行者/修改/结论/遗留/下一步）
 ├── .gitignore
+├── agents/                        # 四 agent 协作区（共同大事/共享日志/各自笔记）
+│   ├── README.md                  # 人类命令的共同大事、分工、协作规则
+│   ├── LOG.md                     # 共享顺序日志，W-001 起
+│   ├── ds-executor/NOTES.md       # 实现立场与证据
+│   ├── ds-reviewer/NOTES.md       # DeepSeek 审查立场与证据
+│   ├── gpt-reviewer/NOTES.md      # 全仓审查立场与证据
+│   └── gpt-executor/NOTES.md      # 第二实现/交叉修复立场与证据
 ├── docs/
 │   ├── ENGINEERING.md             # 第 9–14 轮详细工程汇报、证据、验收记录
 │   └── REVIEW-2026-10-29.md       # 全仓审查报告（F01–F19）
@@ -362,7 +368,9 @@ P1-1 定数据目录时必须带 `rust` 后缀：便携 `data-rust`，系统 `%A
 - 本 README：状态、开发进程、架构、逐文件索引、测试地图、边界。
 - [`docs/ENGINEERING.md`](docs/ENGINEERING.md)：第 9–14 轮详细工程汇报（stage/commit/scope/delta/evidence/status/residual/next/review）、真机数字、验收记录。
 - [`docs/REVIEW-2026-10-29.md`](docs/REVIEW-2026-10-29.md)：全仓审查报告 F01–F19，含干净检出与 fixtures 缺口。
-- [`LOG.md`](LOG.md)：每轮工作的五段式索引，不写详细过程。
+- [`agents/README.md`](agents/README.md)：人类命令的“共同大事”、四 agent 分工与协作规则。
+- [`agents/LOG.md`](agents/LOG.md)：四 agent 共享的顺序日志（W-001 起），每轮五段式索引，不写详细过程。
+- `agents/<agent>/NOTES.md`：各 agent 的立场、`file:line` 证据与分歧；只追加。
 - `fixtures/README.md`：golden oracle 的再生成步骤。
 
 维护约定：
@@ -372,6 +380,7 @@ P1-1 定数据目录时必须带 `rust` 后缀：便携 `data-rust`，系统 `%A
 3. 测试地板只升不降；不删除、不跳过、不弱化既有测试（`real_mojang_plan_smoke` 仍保持 ignored）。
 4. `fixtures/golden`、`fixtures/game`、旧 `harness/LaunchOracle.cs` 是行为基准，不为通过测试而改。
 5. 不加外部依赖；版本比较、更新校验、ZIP 读取都自己实现。
+6. 每次工作/审查结束，必须在 `agents/LOG.md` 追加 `W-NNN` 五段式条目，并在自己 `agents/<agent>/NOTES.md` 留下 `file:line` 证据；缺一不算验收（人类明确豁免除外）。
 
 ## 10. 来源
 
