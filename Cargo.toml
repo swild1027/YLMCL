@@ -4,6 +4,7 @@ members = [
     "crates/ylmcl-storage",
     "crates/ylmcl-download",
     "crates/ylmcl-orchestrator",
+    "crates/ylmcl-contract",
     "crates/ylmcl-cli",
 ]
 resolver = "2"

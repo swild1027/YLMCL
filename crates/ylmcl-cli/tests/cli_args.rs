@@ -2,9 +2,9 @@ use std::path::PathBuf;
 
 use serde_json::json;
 use ylmcl_cli::{
-    classify, event_to_json, outcome_to_json, parse_args, prepare_game_dir, resolve_version_url,
-    CliError, ConcurrencyRequest, DownloadSourceMode, TerminalGate, TerminalKind, EXIT_ARGS,
-    EXIT_INSTALL,
+    classify, event_to_json, failure_line, outcome_to_json, parse_args, prepare_game_dir,
+    resolve_version_url, CliError, ConcurrencyRequest, DownloadSourceMode, TerminalGate,
+    TerminalKind, EXIT_ARGS, EXIT_INSTALL,
 };
 use ylmcl_core::FileRole;
 use ylmcl_orchestrator::{
@@ -516,6 +516,21 @@ fn the_terminal_failure_line_carries_a_programmatic_circuit_marker_and_stays_sma
         "{line}"
     );
     assert!(line.len() < 4096, "one event line was {} bytes", line.len());
+}
+
+#[test]
+fn the_cli_serializer_is_the_shared_contract_serializer() {
+    let event = InstallEvent::StateChanged(InstallState::Downloading);
+    let assets = std::path::Path::new("assets");
+    assert_eq!(
+        event_to_json(&event, assets),
+        ylmcl_contract::event_to_json(&event, assets),
+        "the CLI must call the contract, not a second copy"
+    );
+    assert_eq!(
+        failure_line("bad argument"),
+        ylmcl_contract::failure_line("bad argument")
+    );
 }
 
 #[test]

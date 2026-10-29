@@ -66,7 +66,10 @@ fn launch_profile() -> LaunchProfile {
 fn synthetic_plan(libraries: Value) -> InstallPlan {
     let root = fixtures();
     let game = fs::canonicalize(root.join("game")).unwrap();
-    let home = fs::canonicalize(root.join("home")).unwrap();
+    // See launch_plan.rs: a clean checkout may not carry fixtures/home.
+    let home_path = root.join("home");
+    fs::create_dir_all(&home_path).unwrap();
+    let home = fs::canonicalize(&home_path).unwrap();
     let temp_path = root.join("temp");
     fs::create_dir_all(&temp_path).unwrap();
     let temp = fs::canonicalize(&temp_path).unwrap();
@@ -151,7 +154,10 @@ fn normalize_arg(
 fn assert_scenario(name: &str) {
     let root = fixtures();
     let game = fs::canonicalize(root.join("game")).unwrap();
-    let home = fs::canonicalize(root.join("home")).unwrap();
+    // See launch_plan.rs: a clean checkout may not carry fixtures/home.
+    let home_path = root.join("home");
+    fs::create_dir_all(&home_path).unwrap();
+    let home = fs::canonicalize(&home_path).unwrap();
     let temp_path = root.join("temp");
     fs::create_dir_all(&temp_path).unwrap();
     let temp = fs::canonicalize(&temp_path).unwrap();
@@ -273,7 +279,10 @@ fn assert_scenario(name: &str) {
 fn applies_default_user_jvm_with_a_single_collector() {
     let root = fixtures();
     let game = fs::canonicalize(root.join("game")).unwrap();
-    let home = fs::canonicalize(root.join("home")).unwrap();
+    // See launch_plan.rs: a clean checkout may not carry fixtures/home.
+    let home_path = root.join("home");
+    fs::create_dir_all(&home_path).unwrap();
+    let home = fs::canonicalize(&home_path).unwrap();
     let temp_path = root.join("temp");
     fs::create_dir_all(&temp_path).unwrap();
     let temp = fs::canonicalize(&temp_path).unwrap();
@@ -318,7 +327,10 @@ fn applies_default_user_jvm_with_a_single_collector() {
 fn conflicting_gc_flags_are_rejected() {
     let root = fixtures();
     let game = fs::canonicalize(root.join("game")).unwrap();
-    let home = fs::canonicalize(root.join("home")).unwrap();
+    // See launch_plan.rs: a clean checkout may not carry fixtures/home.
+    let home_path = root.join("home");
+    fs::create_dir_all(&home_path).unwrap();
+    let home = fs::canonicalize(&home_path).unwrap();
     let temp_path = root.join("temp");
     fs::create_dir_all(&temp_path).unwrap();
     let temp = fs::canonicalize(&temp_path).unwrap();
@@ -618,7 +630,10 @@ fn classifier_only_native_libraries_do_not_add_a_base_artifact() {
 fn fabric_requires_sidecar_checksum_only_when_allowed() {
     let root = fixtures();
     let game = fs::canonicalize(root.join("game")).unwrap();
-    let home = fs::canonicalize(root.join("home")).unwrap();
+    // See launch_plan.rs: a clean checkout may not carry fixtures/home.
+    let home_path = root.join("home");
+    fs::create_dir_all(&home_path).unwrap();
+    let home = fs::canonicalize(&home_path).unwrap();
     let temp_path = root.join("temp");
     fs::create_dir_all(&temp_path).unwrap();
     let temp = fs::canonicalize(&temp_path).unwrap();
@@ -660,7 +675,10 @@ fn fabric_requires_sidecar_checksum_only_when_allowed() {
 fn preserves_modern_forge_module_arguments() {
     let root = fixtures();
     let game = fs::canonicalize(root.join("game")).unwrap();
-    let home = fs::canonicalize(root.join("home")).unwrap();
+    // See launch_plan.rs: a clean checkout may not carry fixtures/home.
+    let home_path = root.join("home");
+    fs::create_dir_all(&home_path).unwrap();
+    let home = fs::canonicalize(&home_path).unwrap();
     let temp_path = root.join("temp");
     fs::create_dir_all(&temp_path).unwrap();
     let temp = fs::canonicalize(&temp_path).unwrap();
@@ -725,7 +743,10 @@ fn preserves_modern_forge_module_arguments() {
 fn asset_index_objects_become_deterministic_downloads() {
     let root = fixtures();
     let game = fs::canonicalize(root.join("game")).unwrap();
-    let home = fs::canonicalize(root.join("home")).unwrap();
+    // See launch_plan.rs: a clean checkout may not carry fixtures/home.
+    let home_path = root.join("home");
+    fs::create_dir_all(&home_path).unwrap();
+    let home = fs::canonicalize(&home_path).unwrap();
     let temp_path = root.join("temp");
     fs::create_dir_all(&temp_path).unwrap();
     let temp = fs::canonicalize(&temp_path).unwrap();
@@ -791,7 +812,10 @@ fn asset_index_objects_become_deterministic_downloads() {
 fn invalid_asset_hash_is_skipped_with_a_warning() {
     let root = fixtures();
     let game = fs::canonicalize(root.join("game")).unwrap();
-    let home = fs::canonicalize(root.join("home")).unwrap();
+    // See launch_plan.rs: a clean checkout may not carry fixtures/home.
+    let home_path = root.join("home");
+    fs::create_dir_all(&home_path).unwrap();
+    let home = fs::canonicalize(&home_path).unwrap();
     let temp_path = root.join("temp");
     fs::create_dir_all(&temp_path).unwrap();
     let temp = fs::canonicalize(&temp_path).unwrap();
@@ -826,7 +850,10 @@ fn invalid_asset_hash_is_skipped_with_a_warning() {
 fn missing_asset_index_is_reported() {
     let root = fixtures();
     let game = fs::canonicalize(root.join("game")).unwrap();
-    let home = fs::canonicalize(root.join("home")).unwrap();
+    // See launch_plan.rs: a clean checkout may not carry fixtures/home.
+    let home_path = root.join("home");
+    fs::create_dir_all(&home_path).unwrap();
+    let home = fs::canonicalize(&home_path).unwrap();
     let temp_path = root.join("temp");
     fs::create_dir_all(&temp_path).unwrap();
     let temp = fs::canonicalize(&temp_path).unwrap();
@@ -904,7 +931,10 @@ fn library_item_url_wins_over_the_default_maven_base() {
 fn legacy_asset_indexes_switch_to_virtual_or_resource_layout() {
     let root = fixtures();
     let game = fs::canonicalize(root.join("game")).unwrap();
-    let home = fs::canonicalize(root.join("home")).unwrap();
+    // See launch_plan.rs: a clean checkout may not carry fixtures/home.
+    let home_path = root.join("home");
+    fs::create_dir_all(&home_path).unwrap();
+    let home = fs::canonicalize(&home_path).unwrap();
     let temp_path = root.join("temp");
     fs::create_dir_all(&temp_path).unwrap();
     let temp = fs::canonicalize(&temp_path).unwrap();

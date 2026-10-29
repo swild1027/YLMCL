@@ -378,6 +378,10 @@ impl SidecarResolver for HttpSidecarResolver {
     }
 }
 
+/// The replay round's last-ditch budget. Normal host cooldowns are 2-5
+/// minutes, so a 60s cap would skip the very files the replay exists to save.
+pub const RETRY_COOLDOWN_WAIT_LIMIT: Duration = Duration::from_secs(240);
+
 #[derive(Debug, Clone)]
 pub struct OrchestratorConfig {
     pub download: DownloadConfig,
@@ -402,6 +406,9 @@ pub struct OrchestratorConfig {
     /// Optional mirror base for asset objects (for example BMCLAPI). When set,
     /// the two-character object prefix is appended by the orchestrator.
     pub asset_base_url: Option<String>,
+    /// Test hook: how long the replay round may wait for a cooling source.
+    #[doc(hidden)]
+    pub retry_cooldown_limit: Duration,
 }
 
 impl Default for OrchestratorConfig {
@@ -418,6 +425,7 @@ impl Default for OrchestratorConfig {
             download_cache: None,
             cache_gc: CacheGcPolicy::default(),
             asset_base_url: None,
+            retry_cooldown_limit: RETRY_COOLDOWN_WAIT_LIMIT,
         }
     }
 }
@@ -426,6 +434,10 @@ impl Default for OrchestratorConfig {
 pub struct InstallOptions {
     pub cancel: CancelToken,
     pub progress: Option<tokio::sync::mpsc::UnboundedSender<InstallEvent>>,
+    /// Per-round override for how long a download may wait for a cooling
+    /// source. None keeps the downloader's first-round 60s budget; the retry
+    /// round sets its own four-minute last-ditch budget.
+    pub cooldown_wait_limit: Option<Duration>,
     /// Test/internal hook used by install_with_retry: targets already known
     /// to be blocked by a long cooldown. The retry round reports them as
     /// skipped instead of sending another doomed request.
@@ -644,7 +656,7 @@ impl InstallOrchestrator {
             .filter_map(|failure| failure.cooling_after)
             .max();
         if let Some(wait) = wait {
-            if wait <= Duration::from_secs(60) {
+            if wait <= self.config.retry_cooldown_limit {
                 let sleep_for = wait + Duration::from_millis(50);
                 tokio::time::sleep(sleep_for).await;
                 if options.cancel.is_cancelled() {
@@ -686,6 +698,10 @@ impl InstallOrchestrator {
         }
 
         let mut second_options = options.clone();
+        // The first round keeps the 60s budget. The replay is the last chance
+        // to save an otherwise complete install, so it may wait out the full
+        // normal cooldown window (2-5 minutes) instead of giving up at 60s.
+        second_options.cooldown_wait_limit = Some(RETRY_COOLDOWN_WAIT_LIMIT);
         second_options.retry_skip = blocked
             .iter()
             .map(|failure| failure.target.clone())
@@ -1825,6 +1841,7 @@ impl InstallOrchestrator {
                 ylmcl_download::DownloadOptions {
                     cancel: Some(options.cancel.clone()),
                     progress: None,
+                    cooldown_wait_limit: options.cooldown_wait_limit,
                 },
             )
             .await;

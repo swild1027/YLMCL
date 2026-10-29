@@ -44,9 +44,7 @@ pub enum DownloadError {
     #[error("download stopped for {url}: the failure circuit is open")]
     CircuitOpen { url: String },
 
-    #[error(
-        "all download sources are cooling down; the earliest returns in {retry_after:?}: {sources:?}"
-    )]
+    #[error("{}", cooldown_message(.sources, .retry_after))]
     AllSourcesCooling {
         sources: Vec<String>,
         /// How long until the first cooling host becomes usable again. None
@@ -56,6 +54,30 @@ pub enum DownloadError {
 
     #[error("download manager semaphore is closed")]
     ManagerClosed,
+}
+
+/// Human-readable cooldown summary. This is user-facing text: it must name
+/// the hosts and the wait in plain units, never the internal Debug shape
+/// (for example `Some(78.6411802s)`).
+fn cooldown_message(sources: &[String], retry_after: &Option<Duration>) -> String {
+    let wait = match retry_after {
+        Some(wait) => format!("{:.1}s", wait.as_secs_f64()),
+        None => "an unknown delay".to_string(),
+    };
+    let mut hosts: Vec<String> = sources
+        .iter()
+        .filter_map(|source| crate::health::host_of(source))
+        .collect();
+    hosts.sort();
+    hosts.dedup();
+    let named = if hosts.is_empty() {
+        "the configured download sources".to_string()
+    } else {
+        hosts.join(", ")
+    };
+    format!(
+        "all download sources are cooling down; the earliest returns in {wait}; sources: {named}"
+    )
 }
 
 impl DownloadError {
@@ -97,5 +119,40 @@ impl DownloadError {
     /// the install circuit must not count it as a broken file.
     pub fn is_cooling(&self) -> bool {
         matches!(self, Self::AllSourcesCooling { .. })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_cooldown_message_is_human_text_without_debug_shapes() {
+        let error = DownloadError::AllSourcesCooling {
+            sources: vec![
+                "https://bmclapi2.bangbang93.com/maven/a.jar".to_string(),
+                "https://resources.download.minecraft.net/00/00112233".to_string(),
+                "https://bmclapi2.bangbang93.com/assets/00/00112233".to_string(),
+            ],
+            retry_after: Some(Duration::from_millis(78_641)),
+        };
+        let text = error.to_string();
+        assert!(!text.contains("Some("), "{text}");
+        assert!(!text.contains('['), "{text}");
+        assert!(text.contains("78.6s"), "{text}");
+        assert!(text.contains("bmclapi2.bangbang93.com"), "{text}");
+        assert!(text.contains("resources.download.minecraft.net"), "{text}");
+        assert_eq!(text.matches("bmclapi2.bangbang93.com").count(), 1, "{text}");
+    }
+
+    #[test]
+    fn an_unknown_cooldown_delay_stays_readable() {
+        let error = DownloadError::AllSourcesCooling {
+            sources: vec!["https://libraries.minecraft.net/a.jar".to_string()],
+            retry_after: None,
+        };
+        let text = error.to_string();
+        assert!(text.contains("an unknown delay"), "{text}");
+        assert!(text.contains("libraries.minecraft.net"), "{text}");
     }
 }

@@ -5,6 +5,7 @@ edition = "2021"
 
 [dependencies]
 ylmcl-core = { path = "../ylmcl-core" }
+ylmcl-contract = { path = "../ylmcl-contract" }
 ylmcl-download = { path = "../ylmcl-download" }
 ylmcl-orchestrator = { path = "../ylmcl-orchestrator" }
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip", "http2"] }

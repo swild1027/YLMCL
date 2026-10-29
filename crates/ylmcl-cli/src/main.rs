@@ -5,9 +5,9 @@ use std::time::Duration;
 
 use serde_json::{json, Value};
 use ylmcl_cli::{
-    config, display_target, event_to_json, format_size, human_state, outcome_to_json, parse_args,
-    role_name, usage, version, Args, ConcurrencyRequest, TerminalGate, EXIT_CANCELLED,
-    EXIT_INSTALL, EXIT_OK,
+    classify, config, display_target, event_to_json, failure_line, format_size, human_state,
+    outcome_to_json, parse_args, role_name, usage, version, Args, ConcurrencyRequest, TerminalGate,
+    TerminalKind, EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
 };
 use ylmcl_core::{
     apply_asset_index, resolve_install_plan, resolve_instance_document, ChecksumPolicy,
@@ -50,7 +50,7 @@ async fn run(raw: &[String]) -> i32 {
         Ok(args) => args,
         Err(error) => {
             if raw.iter().any(|arg| arg == "--json") && terminal.claim() {
-                write_json(&json!({"event": "failed", "message": error.to_string()}));
+                write_json(&failure_line(&error.to_string()));
             }
             eprintln!("error: {error}");
             eprintln!("{}", usage());
@@ -69,7 +69,7 @@ async fn run(raw: &[String]) -> i32 {
         Ok(loaded) => loaded,
         Err(error) => {
             if args.json && terminal.claim() {
-                write_json(&json!({"event": "failed", "message": error.to_string()}));
+                write_json(&failure_line(&error.to_string()));
             }
             eprintln!("error: {error}");
             return error.exit_code();
@@ -220,6 +220,7 @@ async fn run(raw: &[String]) -> i32 {
     let options = InstallOptions {
         cancel,
         progress: Some(progress),
+        cooldown_wait_limit: None,
         retry_skip: Default::default(),
     };
     let result = orchestrator
@@ -310,11 +311,7 @@ fn install_panic_hook(gate: TerminalGate, json: bool) {
     let default_hook = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         if json && gate.claim() {
-            let message: String = format!("internal error: {info}")
-                .chars()
-                .take(800)
-                .collect();
-            write_json(&json!({"event": "failed", "message": message}));
+            write_json(&failure_line(&format!("internal error: {info}")));
         }
         default_hook(info);
     }));
@@ -349,7 +346,7 @@ fn install_failure(args: &Args, message: String) -> i32 {
 
 fn report_failure(args: &Args, message: String, exit_code: i32, terminal: &TerminalGate) -> i32 {
     if args.json && terminal.claim() {
-        write_json(&json!({"event": "failed", "message": message}));
+        write_json(&failure_line(&message));
     }
     eprintln!("error: {message}");
     exit_code
@@ -400,12 +397,18 @@ impl EventWriter {
     }
 
     fn handle(&mut self, event: &InstallEvent) {
-        self.terminal.observe(event);
         if self.json {
+            // The terminal event must reserve the single line here, not merely
+            // observe it: a worker panic after a failed event must not append a
+            // second terminal line.
+            if classify(event) == TerminalKind::Terminal && !self.terminal.claim() {
+                return;
+            }
             let value = event_to_json(event, &self.assets_dir);
             write_json(&value);
             return;
         }
+        self.terminal.observe(event);
         match event {
             InstallEvent::Planned { files, .. } => self.total = *files,
             InstallEvent::StateChanged(state) => {

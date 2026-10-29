@@ -1,7 +1,5 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
 
 pub mod config;
 pub mod update;
@@ -14,9 +12,11 @@ pub use version::{PRODUCT, VERSION};
 pub use ylmcl_download::DownloadSourceMode;
 
 use serde_json::{json, Value};
-use ylmcl_core::FileRole;
-use ylmcl_orchestrator::{
-    ConcurrencyDecision, ConcurrencyReport, InstallEvent, InstallOutcome, InstallState, SkipReason,
+use ylmcl_orchestrator::{ConcurrencyReport, InstallOutcome, InstallState};
+
+pub use ylmcl_contract::{
+    classify, concurrency_decision_to_json, event_to_json, failure_line, role_name, state_name,
+    TerminalGate, TerminalKind,
 };
 
 pub const EXIT_OK: i32 = 0;
@@ -223,25 +223,6 @@ pub fn resolve_version_url(manifest: &Value, version: &str) -> Result<String, Cl
         .ok_or_else(|| CliError::Install(format!("version {version} has no url")))
 }
 
-pub fn state_name(state: InstallState) -> &'static str {
-    match state {
-        InstallState::Recovering => "recovering",
-        InstallState::Planning => "planning",
-        InstallState::TransactionOpen => "transaction_open",
-        InstallState::ResolvingSidecars => "resolving_sidecars",
-        InstallState::HydratingAssets => "hydrating_assets",
-        InstallState::Downloading => "downloading",
-        InstallState::Staging => "staging",
-        InstallState::ExtractingNatives => "extracting_natives",
-        InstallState::StagingMarker => "staging_marker",
-        InstallState::Committing => "committing",
-        InstallState::Succeeded => "succeeded",
-        InstallState::Aborting => "aborting",
-        InstallState::Aborted => "aborted",
-        InstallState::Failed => "failed",
-    }
-}
-
 pub fn human_state(state: InstallState) -> Option<&'static str> {
     match state {
         InstallState::Recovering => Some("Recovering"),
@@ -256,257 +237,8 @@ pub fn human_state(state: InstallState) -> Option<&'static str> {
     }
 }
 
-pub fn role_name(role: FileRole) -> &'static str {
-    match role {
-        FileRole::ClientJar => "client",
-        FileRole::Library => "library",
-        FileRole::NativeArchive => "native",
-        FileRole::AssetIndex => "asset_index",
-        FileRole::AssetObject => "asset_object",
-        FileRole::LoggingConfig => "logging",
-    }
-}
-
-fn skip_reason_name(reason: SkipReason) -> &'static str {
-    match reason {
-        SkipReason::AlreadyValid => "already_valid",
-        SkipReason::DuplicateTarget => "duplicate_target",
-        SkipReason::DuplicateContent => "duplicate_content",
-    }
-}
-
 fn path_string(path: &Path) -> String {
     path.to_string_lossy().into_owned()
-}
-
-/// Keeps one NDJSON line small enough to hand to the future IPC. The limits
-/// are measured on the JSON-escaped form, so a path full of CJK characters or
-/// backslashes cannot blow past the budget. A whole failure line stays well
-/// under 4096 bytes: 640 (path) + 1024 (message) + the fixed keys.
-const MAX_EVENT_PATH_JSON_BYTES: usize = 640;
-const MAX_EVENT_MESSAGE_JSON_BYTES: usize = 1024;
-
-fn truncate_for_json(text: &str, max_encoded_bytes: usize) -> String {
-    let mut kept = String::new();
-    for character in text.chars() {
-        kept.push(character);
-        let encoded = serde_json::to_string(&kept).map_or(kept.len(), |value| value.len());
-        if encoded > max_encoded_bytes {
-            kept.pop();
-            break;
-        }
-    }
-    if kept.len() < text.len() {
-        kept.push('…');
-    }
-    kept
-}
-
-fn event_path(path: &Path) -> String {
-    truncate_for_json(&path_string(path), MAX_EVENT_PATH_JSON_BYTES)
-}
-
-fn event_message(message: &str) -> String {
-    truncate_for_json(message, MAX_EVENT_MESSAGE_JSON_BYTES)
-}
-
-/// Whether an install event ends the NDJSON stream by itself.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TerminalKind {
-    Terminal,
-    NotTerminal,
-}
-
-/// Classify every install event explicitly.
-///
-/// The match is exhaustive on purpose: adding an [`InstallEvent`] variant breaks
-/// this function until the classification table is updated, so a future
-/// terminal event cannot be forgotten. Today only [`InstallEvent::Failed`] is
-/// terminal. The orchestrator does not emit an event for cancellation; the CLI
-/// writes `cancelled` itself. If cancellation ever becomes an event, update
-/// this table and the note above together.
-pub fn classify(event: &InstallEvent) -> TerminalKind {
-    match event {
-        InstallEvent::Failed { .. } => TerminalKind::Terminal,
-        InstallEvent::StateChanged(_)
-        | InstallEvent::Recovery(_)
-        | InstallEvent::Planned { .. }
-        | InstallEvent::SidecarResolved { .. }
-        | InstallEvent::FileStarted { .. }
-        | InstallEvent::FileStaged { .. }
-        | InstallEvent::FileSkipped { .. }
-        | InstallEvent::FileFailed { .. }
-        | InstallEvent::FileSource { .. }
-        | InstallEvent::RetryStarted { .. }
-        | InstallEvent::RetrySkipped { .. }
-        | InstallEvent::NativesExtracted { .. }
-        | InstallEvent::Concurrency(_)
-        | InstallEvent::Committed { .. } => TerminalKind::NotTerminal,
-    }
-}
-
-/// Tracks whether a terminal NDJSON line (`failed`, `done`, or `cancelled`) has
-/// already been written for this process.
-///
-/// The orchestrator emits [`InstallEvent::Failed`] for install failures, and
-/// the CLI adds `done` / `cancelled` after the install future resolves. This
-/// gate makes the three terminal lines mutually exclusive: exactly one of
-/// `done`, `failed`, `cancelled` may be written per process.
-#[derive(Debug, Clone, Default)]
-pub struct TerminalGate {
-    emitted: Arc<AtomicBool>,
-}
-
-impl TerminalGate {
-    /// Rebuild the gate from an observer's state.
-    pub fn from_observed(emitted: bool) -> Self {
-        let gate = Self::default();
-        gate.emitted.store(emitted, Ordering::SeqCst);
-        gate
-    }
-
-    pub fn observe(&self, event: &InstallEvent) {
-        if classify(event) == TerminalKind::Terminal {
-            self.emitted.store(true, Ordering::SeqCst);
-        }
-    }
-
-    pub fn emitted(&self) -> bool {
-        self.emitted.load(Ordering::SeqCst)
-    }
-
-    /// Reserve the single terminal line. Cloneable: the event writer, the main
-    /// task, and the panic hook all share one flag, so exactly one of `done`,
-    /// `failed`, `cancelled`, or a panic `failed` can win.
-    pub fn claim(&self) -> bool {
-        !self.emitted.swap(true, Ordering::SeqCst)
-    }
-}
-
-pub fn event_to_json(event: &InstallEvent, assets_dir: &Path) -> Value {
-    match event {
-        InstallEvent::StateChanged(state) => {
-            json!({"event": "state", "state": state_name(*state)})
-        }
-        InstallEvent::Recovery(report) => json!({
-            "event": "recovery",
-            "cleaned": report.cleaned,
-            "rolled_back": report.rolled_back,
-            "skipped": report.skipped,
-        }),
-        InstallEvent::Planned {
-            files,
-            bytes,
-            asset_objects,
-        } => json!({
-            "event": "planned",
-            "files": files,
-            "bytes": bytes,
-            "asset_objects": asset_objects,
-            "assets_dir": path_string(assets_dir),
-        }),
-        InstallEvent::SidecarResolved { url, sha1 } => json!({
-            "event": "sidecar_resolved",
-            "url": url,
-            "sha1": sha1.to_string(),
-        }),
-        InstallEvent::FileStarted {
-            id,
-            role,
-            target,
-            total,
-        } => json!({
-            "event": "file_started",
-            "id": id,
-            "role": role_name(*role),
-            "target": path_string(target),
-            "total": total,
-        }),
-        InstallEvent::FileStaged { id, target } => json!({
-            "event": "file_staged",
-            "id": id,
-            "target": path_string(target),
-        }),
-        InstallEvent::FileSkipped { id, target, reason } => json!({
-            "event": "file_skipped",
-            "id": id,
-            "target": path_string(target),
-            "reason": skip_reason_name(*reason),
-        }),
-        InstallEvent::NativesExtracted { archive, files } => json!({
-            "event": "natives_extracted",
-            "archive": archive.to_string(),
-            "files": files,
-        }),
-        InstallEvent::Concurrency(decision) => concurrency_decision_to_json(decision),
-        InstallEvent::Committed {
-            transaction_id,
-            marker,
-        } => json!({
-            "event": "committed",
-            "transaction_id": transaction_id,
-            "marker": path_string(marker),
-        }),
-        InstallEvent::FileFailed { target, message } => json!({
-            "event": "file_failed",
-            "target": event_path(target),
-            "message": event_message(message),
-        }),
-        InstallEvent::FileSource {
-            target,
-            source_index,
-            url,
-            attempts,
-        } => json!({
-            "event": "file_source",
-            "target": event_path(target),
-            "source_index": source_index,
-            "url": event_message(url),
-            "attempts": attempts,
-        }),
-        InstallEvent::RetryStarted { files } => json!({
-            "event": "retry_started",
-            "files": files,
-        }),
-        InstallEvent::RetrySkipped { target, reason } => json!({
-            "event": "retry_skipped",
-            "target": event_path(target),
-            "reason": event_message(reason),
-        }),
-        InstallEvent::Failed {
-            message,
-            failures,
-            circuit_breaker,
-        } => json!({
-            "event": "failed",
-            "message": event_message(message),
-            "failures": failures,
-            "circuit_breaker": circuit_breaker,
-        }),
-    }
-}
-
-pub fn concurrency_decision_to_json(decision: &ConcurrencyDecision) -> Value {
-    json!({
-        "event": "concurrency",
-        "from": decision.from,
-        "to": decision.to,
-        "action": decision.action.name(),
-        "reason": decision.reason,
-        "throughput_bps": decision.throughput_bps,
-        "retry_rate_ppm": decision.retry_rate_ppm,
-        "local_share_ppm": decision.local_share_ppm,
-        "window": {
-            "downloads": decision.metrics.downloads,
-            "bytes": decision.metrics.bytes,
-            "attempts": decision.metrics.attempts,
-            "retries": decision.metrics.retries,
-            "failures": decision.metrics.failures,
-            "local_ms": decision.metrics.local_nanos / 1_000_000,
-            "download_ms": decision.metrics.download_nanos / 1_000_000,
-            "elapsed_ms": decision.metrics.elapsed_nanos / 1_000_000,
-        },
-    })
 }
 
 pub fn concurrency_report_to_json(report: &ConcurrencyReport) -> Value {

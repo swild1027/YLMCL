@@ -1521,10 +1521,21 @@ dependencies = [
  "reqwest",
  "serde_json",
  "tokio",
+ "ylmcl-contract",
  "ylmcl-core",
  "ylmcl-download",
  "ylmcl-orchestrator",
  "ylmcl-storage",
+]
+
+[[package]]
+name = "ylmcl-contract"
+version = "0.1.0"
+dependencies = [
+ "serde_json",
+ "ylmcl-core",
+ "ylmcl-download",
+ "ylmcl-orchestrator",
 ]
 
 [[package]]

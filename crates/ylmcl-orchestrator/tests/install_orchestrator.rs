@@ -25,7 +25,7 @@ use ylmcl_download::{
 };
 use ylmcl_orchestrator::{
     AdaptiveConfig, InstallEvent, InstallInput, InstallOptions, InstallOrchestrator, InstallState,
-    OrchestratorConfig, OrchestratorError, Sha1Hex, SidecarResolver,
+    OrchestratorConfig, OrchestratorError, Sha1Hex, SidecarResolver, RETRY_COOLDOWN_WAIT_LIMIT,
 };
 use ylmcl_storage::install::{
     transaction_dirs, LEGACY_LOCK_FILE_NAME, MANIFEST_FILE_NAME, TRANSACTION_PREFIX,
@@ -1622,6 +1622,7 @@ async fn cancellation_between_files_returns_cancelled() {
     let options = InstallOptions {
         cancel: cancel.clone(),
         progress: Some(events),
+        cooldown_wait_limit: None,
         retry_skip: Default::default(),
     };
     let mut config = OrchestratorConfig::default();
@@ -1687,6 +1688,7 @@ async fn cancellation_during_a_failing_request_wins_over_the_transport_error() {
     let options = InstallOptions {
         cancel: cancel.clone(),
         progress: Some(events),
+        cooldown_wait_limit: None,
         retry_skip: Default::default(),
     };
     let mut config = OrchestratorConfig::default();
@@ -2458,7 +2460,7 @@ async fn a_retry_round_skips_files_still_waiting_for_a_long_cooldown() {
     config.max_concurrency = 1;
     let health = SourceHealthConfig {
         failure_threshold: 4,
-        cooldown_base: Duration::from_secs(120),
+        cooldown_base: Duration::from_secs(300),
         cooldown_spread: Duration::ZERO,
         ..SourceHealthConfig::default()
     };
@@ -2506,6 +2508,106 @@ async fn a_retry_round_skips_files_still_waiting_for_a_long_cooldown() {
             .collect::<Vec<_>>(),
         vec![4],
         "the four real failures are retried"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_round_waits_out_a_short_cooldown_and_saves_the_files() {
+    // The first round keeps its 60s budget, so a cooldown longer than that is
+    // the replay round's job. This test seeds a one second cooldown and shrinks
+    // the first-round budget, so only the replay can recover the files.
+    assert_eq!(
+        RETRY_COOLDOWN_WAIT_LIMIT,
+        Duration::from_secs(240),
+        "the replay window must cover a normal 2-5 minute host cooldown"
+    );
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/one"),
+            b"one",
+        ),
+    );
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::LibrariesDir,
+        "two.jar",
+        &server.url("/two"),
+        b"two",
+    ));
+
+    let mut config = OrchestratorConfig::default();
+    config.download.max_attempts = 1;
+    config.download.base_backoff = Duration::from_millis(10);
+    config.download.cooldown_wait_limit = Duration::from_millis(50);
+    config.lock_timeout = Duration::from_millis(800);
+    config.max_concurrency = 1;
+    let health = SourceHealthConfig {
+        failure_threshold: 4,
+        cooldown_base: Duration::from_secs(1),
+        cooldown_spread: Duration::ZERO,
+        ..SourceHealthConfig::default()
+    };
+    let manager = DownloadManager::with_health(config.download.clone(), health).unwrap();
+    for _ in 0..4 {
+        manager
+            .health()
+            .record_failure(&server.url("/one"), Instant::now());
+    }
+
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let started = Instant::now();
+    let outcome = InstallOrchestrator::new(manager, FakeSidecars::failing(), config)
+        .install_with_retry(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions {
+                progress: Some(events_tx),
+                ..InstallOptions::default()
+            },
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(
+        outcome.files_installed, 2,
+        "both files were saved by the replay"
+    );
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "the replay waited for the cooldown, not merely replayed an instant failure"
+    );
+    assert_eq!(server.hits("/one"), 1);
+    assert_eq!(server.hits("/two"), 1);
+
+    let mut events = Vec::new();
+    while let Ok(event) = events_rx.try_recv() {
+        events.push(event);
+    }
+    assert_eq!(
+        events
+            .iter()
+            .filter_map(|event| match event {
+                InstallEvent::RetryStarted { files } => Some(*files),
+                _ => None,
+            })
+            .collect::<Vec<_>>(),
+        vec![2],
+        "both cooling files are replayed after the wait"
+    );
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, InstallEvent::Failed { .. })),
+        "a recovered replay must not announce a failure"
     );
 }
 

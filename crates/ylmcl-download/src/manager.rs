@@ -172,6 +172,10 @@ impl Default for DownloadConfig {
 pub struct DownloadOptions {
     pub cancel: Option<CancelToken>,
     pub progress: Option<mpsc::UnboundedSender<DownloadProgress>>,
+    /// Per-request override for how long a cooling source may be waited out
+    /// before the file is reported as cooling. The retry round raises this to
+    /// its own last-ditch budget without changing the first round.
+    pub cooldown_wait_limit: Option<Duration>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -251,6 +255,12 @@ impl DownloadManager {
         &self.health
     }
 
+    /// Free concurrency slots. Tests use this to prove a request waiting on a
+    /// cooldown is not holding a permit.
+    pub fn available_permits(&self) -> usize {
+        self.permits.available_permits()
+    }
+
     /// The failure circuit trips this handle; every in-flight request polls it
     /// so a trip stops the run quickly instead of waiting out each timeout.
     pub fn abort_handle(&self) -> AbortHandle {
@@ -299,6 +309,9 @@ impl DownloadManager {
             })?;
         }
 
+        let cooldown_wait_limit = options
+            .cooldown_wait_limit
+            .unwrap_or(self.config.cooldown_wait_limit);
         let state = PartState {
             destination: destination.clone(),
             part: part_path(&destination),
@@ -337,25 +350,13 @@ impl DownloadManager {
             }
         }
 
-        let _permit = tokio::select! {
-            biased;
-            _ = self.abort.wait() => {
-                return Err(DownloadError::CircuitOpen {
-                    url: sources[0].clone(),
-                });
-            }
-            permit = self.permits.clone().acquire_owned() => {
-                permit.map_err(|_| DownloadError::ManagerClosed)?
-            }
-        };
-
         // A cooldown is a recoverable pause, not a failed file. Wait for the
         // earliest returning host when that is within the configured window;
         // only report AllSourcesCooling when the wait would be longer. The
         // announcement is per host and per trip, so a hundred files do not
         // print the same cooldown line a hundred times.
         let mut waited = Duration::ZERO;
-        let available = loop {
+        loop {
             let now = Instant::now();
             for host in self.health.take_announcements(now) {
                 eprintln!(
@@ -367,7 +368,7 @@ impl DownloadManager {
             }
             let (available, cooling) = self.health.available(&sources, now);
             if !available.is_empty() {
-                break available;
+                break;
             }
             let earliest = cooling.iter().map(|host| host.remaining).min();
             let Some(earliest) = earliest else {
@@ -376,8 +377,8 @@ impl DownloadManager {
                     retry_after: None,
                 });
             };
-            if earliest > self.config.cooldown_wait_limit
-                || waited.saturating_add(earliest) > self.config.cooldown_wait_limit
+            if earliest > cooldown_wait_limit
+                || waited.saturating_add(earliest) > cooldown_wait_limit
             {
                 return Err(DownloadError::AllSourcesCooling {
                     sources: sources.clone(),
@@ -406,7 +407,31 @@ impl DownloadManager {
                 });
             }
             waited += sleep_for;
+        }
+
+        // Only now take a concurrency permit: a request that is waiting for a
+        // cooling host is not using a connection, so it must not keep a slot
+        // away from files whose sources are healthy.
+        let _permit = tokio::select! {
+            biased;
+            _ = self.abort.wait() => {
+                return Err(DownloadError::CircuitOpen {
+                    url: sources[0].clone(),
+                });
+            }
+            permit = self.permits.clone().acquire_owned() => {
+                permit.map_err(|_| DownloadError::ManagerClosed)?
+            }
         };
+        // While queued for the permit a source may have entered a cooldown.
+        let now = Instant::now();
+        let (available, cooling) = self.health.available(&sources, now);
+        if available.is_empty() {
+            return Err(DownloadError::AllSourcesCooling {
+                sources: sources.clone(),
+                retry_after: cooling.iter().map(|host| host.remaining).min(),
+            });
+        }
 
         let mut last_error = None;
         for (source_index, source) in available {

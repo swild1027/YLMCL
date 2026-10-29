@@ -69,7 +69,11 @@ fn normalize_arg(
 fn assert_scenario(name: &str) {
     let root = fixtures();
     let game = fs::canonicalize(root.join("game")).unwrap();
-    let home = fs::canonicalize(root.join("home")).unwrap();
+    // A clean checkout may not carry an empty fixtures/home directory; create
+    // it rather than making the suite depend on one that exists only locally.
+    let home_path = root.join("home");
+    fs::create_dir_all(&home_path).unwrap();
+    let home = fs::canonicalize(&home_path).unwrap();
     let temp_path = root.join("temp");
     fs::create_dir_all(&temp_path).unwrap();
     let temp = fs::canonicalize(&temp_path).unwrap();

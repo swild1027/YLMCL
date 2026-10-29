@@ -255,6 +255,83 @@ async fn waits_for_a_cooldown_that_returns_inside_the_limit() {
 }
 
 #[tokio::test]
+async fn a_cooldown_wait_does_not_hold_a_concurrency_permit() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let mut config = config();
+    config.concurrency = 1;
+    config.cooldown_wait_limit = Duration::from_secs(5);
+    let manager = DownloadManager::with_health(
+        config,
+        SourceHealthConfig {
+            failure_threshold: 4,
+            cooldown_base: Duration::from_secs(1),
+            cooldown_spread: Duration::ZERO,
+            ..SourceHealthConfig::default()
+        },
+    )
+    .unwrap();
+    let cooling = server.url("/ok");
+    for _ in 0..4 {
+        manager.health().record_failure(&cooling, Instant::now());
+    }
+
+    let waiting = tokio::spawn({
+        let manager = manager.clone();
+        let destination = dir.path().join("one.bin");
+        let spec = DownloadSpec {
+            sources: vec![cooling],
+            sha1: sha1(b"hello world"),
+            size: Some(11),
+            mirror_allowed: true,
+        };
+        async move {
+            manager
+                .download(&spec, &destination, DownloadOptions::default())
+                .await
+        }
+    });
+
+    // Give the waiting task time to enter the cooldown loop. If it held the
+    // only permit while sleeping, the permit count would be zero here.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert_eq!(
+        manager.available_permits(),
+        1,
+        "a sleeping cooldown must not hold the only download permit"
+    );
+
+    // A different host name means a different health entry, so this file sees
+    // a healthy source even though 127.0.0.1 is cooling.
+    let healthy = server.url("/ok").replace("127.0.0.1", "localhost");
+    let started = Instant::now();
+    manager
+        .download(
+            &DownloadSpec {
+                sources: vec![healthy],
+                sha1: sha1(b"hello world"),
+                size: Some(11),
+                mirror_allowed: true,
+            },
+            &dir.path().join("two.bin"),
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert!(
+        started.elapsed() < Duration::from_millis(700),
+        "a healthy file must not queue behind a sleeping cooldown"
+    );
+
+    waiting.await.unwrap().unwrap();
+    assert_eq!(
+        server.hits("/ok"),
+        2,
+        "the waiting file and the healthy file"
+    );
+}
+
+#[tokio::test]
 async fn every_source_cooling_is_a_distinct_error_without_a_request() {
     let server = MockServer::start().await;
     let dir = temp_dir();
@@ -523,6 +600,7 @@ async fn cancellation_keeps_part_for_resume() {
             DownloadOptions {
                 cancel: Some(token),
                 progress: None,
+                cooldown_wait_limit: None,
             },
         )
         .await
