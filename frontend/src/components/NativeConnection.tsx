@@ -1,7 +1,8 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import {
   TauriGateway,
   nativeTransport,
+  type JobEventDto,
   type JobStatusSnapshot,
 } from "../lib/tauriGateway";
 import { getErrorMessage } from "../lib/gateway";
@@ -16,7 +17,21 @@ export default function NativeConnection() {
   const [snapshot, setSnapshot] = useState<JobStatusSnapshot | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
-    [notice, setNotice] = useState("");
+    [notice, setNotice] = useState(""),
+    [dataDir, setDataDir] = useState(""),
+    [events, setEvents] = useState<string[]>([]),
+    [streaming, setStreaming] = useState(false);
+  useEffect(() => {
+    void (async () => {
+      const { invoke } = await import("@tauri-apps/api/core");
+      try {
+        setDataDir(await invoke<string>("data_directory"));
+      } catch {
+        // An older shell does not expose the command; the page still works.
+        setDataDir("");
+      }
+    })();
+  }, []);
   const run = async (action: () => Promise<void>) => {
     setBusy(true);
     setError("");
@@ -93,7 +108,19 @@ export default function NativeConnection() {
               });
               setJobId(result.job_id);
               setSnapshot(null);
+              setEvents([]);
               await readStatus(result.job_id);
+              // Follow the job over the shell channel: progress lines and the
+              // one terminal message, never a polling fallback.
+              setStreaming(true);
+              try {
+                await service.subscribeJob(result.job_id, (message) => {
+                  setEvents((previous) => [...previous, describe(message)]);
+                  if (message.kind === "finished") setStreaming(false);
+                });
+              } finally {
+                setStreaming(false);
+              }
             })
           }
         >
@@ -149,9 +176,40 @@ export default function NativeConnection() {
             {snapshot.error && <p>{snapshot.error.message}</p>}
           </div>
         )}
+        {events.length > 0 && (
+          <div role="status" aria-label="任务事件流">
+            <p>事件流（Channel{streaming ? "，进行中" : "，已结束"}）：</p>
+            <ol>
+              {events.map((line, index) => (
+                <li key={index}>{line}</li>
+              ))}
+            </ol>
+          </div>
+        )}
+        {dataDir && <p>数据目录：{dataDir}</p>}
         {notice && <p role="status">{notice}</p>}
         <p>本页仅开放四命令闭环；不执行游戏启动、账号授权或服务端管理。</p>
       </div>
     </section>
   );
+}
+
+function describe(message: JobEventDto): string {
+  switch (message.kind) {
+    case "progress": {
+      const event = message.event;
+      return String(event.event ?? "progress");
+    }
+    case "progress_dropped":
+      return `丢弃了 ${message.dropped} 条中间进度（有界采样）`;
+    case "finished":
+      switch (message.outcome.state) {
+        case "succeeded":
+          return "已提交（succeeded）";
+        case "cancelled":
+          return "已取消（cancelled）";
+        case "failed":
+          return `失败：${message.outcome.error.message}`;
+      }
+  }
 }

@@ -12,6 +12,20 @@ export interface CommandError {
   code: string;
   message: string;
 }
+/** Wire shape of the CLI --json event objects; one vocabulary for both transports. */
+export type InstallEventJson = Record<string, unknown>;
+/** One message on the job channel (contract JobEventDto, since 20). */
+export type JobEventDto =
+  | { kind: "progress"; job_id: string; event: InstallEventJson }
+  | { kind: "progress_dropped"; job_id: string; dropped: number }
+  | {
+      kind: "finished";
+      job_id: string;
+      outcome:
+        | { state: "succeeded"; outcome: Record<string, unknown> }
+        | { state: "cancelled" }
+        | { state: "failed"; error: CommandError };
+    };
 export interface JobStatusSnapshot {
   job_id: string;
   state: "running" | "committed" | "failed" | "cancelled";
@@ -26,6 +40,11 @@ export interface DesktopTransport {
   startInstall(request: StartInstallRequest): Promise<{ job_id: string }>;
   cancel(jobId: string): Promise<{ job_id: string; cancelled: boolean }>;
   status(jobId: string): Promise<JobStatusSnapshot>;
+  /** Optional so an older shell still satisfies the transport; native mode has it. */
+  subscribeJob?(
+    jobId: string,
+    onEvent: (event: JobEventDto) => void,
+  ): Promise<void>;
 }
 export class TauriGateway implements DesktopTransport {
   constructor(private transport: DesktopTransport) {}
@@ -40,6 +59,14 @@ export class TauriGateway implements DesktopTransport {
   }
   status(jobId: string) {
     return this.transport.status(jobId);
+  }
+  subscribeJob(jobId: string, onEvent: (event: JobEventDto) => void) {
+    if (!this.transport.subscribeJob) {
+      return Promise.reject(
+        new Error("此传输不支持任务事件流；请改用 status 轮询。"),
+      );
+    }
+    return this.transport.subscribeJob(jobId, onEvent);
   }
 }
 export const nativeTransport: DesktopTransport = {
@@ -58,6 +85,14 @@ export const nativeTransport: DesktopTransport = {
   async status(jobId) {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("status", { jobId });
+  },
+  async subscribeJob(jobId, onEvent) {
+    const { Channel, invoke } = await import("@tauri-apps/api/core");
+    const channel = new Channel<JobEventDto>();
+    channel.onmessage = onEvent;
+    // Resolves after the backend delivers the terminal message (or the page
+    // stops listening); never falls back to polling or demo data.
+    await invoke("subscribe_job", { jobId, onEvent: channel });
   },
 };
 

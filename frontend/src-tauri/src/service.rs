@@ -1,9 +1,12 @@
 //! Transport-only adapters. All job state and installation live in AppService.
+use tauri::ipc::Channel;
 use tauri::State;
-use ylmcl_app::AppService;
+
+use crate::ShellPaths;
+use ylmcl_app::{AppService, JobEvent};
 use ylmcl_contract::{
-    CancelResponse, CommandError, JobStatusSnapshot, ListVersionsResponse, StartInstallRequest,
-    StartInstallResponse,
+    CancelResponse, CommandError, JobEventDto, JobStatusSnapshot, ListVersionsResponse,
+    StartInstallRequest, StartInstallResponse,
 };
 
 #[tauri::command]
@@ -35,4 +38,63 @@ pub fn status(
     job_id: String,
 ) -> Result<JobStatusSnapshot, CommandError> {
     service.status(&job_id)
+}
+
+/// Stream one job's events over a Tauri channel.
+///
+/// A channel, not `emit`: the stream is per-window, per-subscription, ordered,
+/// and ends with exactly one `Finished`. The command returns once that terminal
+/// message is delivered or the webview stops listening, so an exited page
+/// cannot leave a task behind forever.
+#[tauri::command]
+pub async fn subscribe_job(
+    service: State<'_, AppService>,
+    job_id: String,
+    on_event: Channel<JobEventDto>,
+) -> Result<(), CommandError> {
+    let mut receiver = service.subscribe();
+    loop {
+        match receiver.recv().await {
+            Ok(event) => {
+                let event_job = match &event {
+                    JobEvent::Progress { job_id, .. }
+                    | JobEvent::ProgressDropped { job_id, .. }
+                    | JobEvent::Finished { job_id, .. } => job_id,
+                };
+                if event_job != &job_id {
+                    continue;
+                }
+                let dto = service.job_event_dto(&event);
+                let terminal = matches!(dto, JobEventDto::Finished { .. });
+                if on_event.send(dto).is_err() {
+                    // The page stopped listening; stop producing for it.
+                    return Ok(());
+                }
+                if terminal {
+                    return Ok(());
+                }
+            }
+            // The channel lagged behind the broadcast queue: tell the shell how
+            // many events it missed instead of silently skipping them.
+            Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
+                if on_event
+                    .send(JobEventDto::ProgressDropped {
+                        job_id: job_id.clone(),
+                        dropped: missed,
+                    })
+                    .is_err()
+                {
+                    return Ok(());
+                }
+            }
+            Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
+        }
+    }
+}
+
+/// The shell's resolved data directory, so the UI can show where it writes
+/// instead of guessing (portable `data-rust` or `%APPDATA%\YLMCL-rust`).
+#[tauri::command]
+pub fn data_directory(paths: State<'_, ShellPaths>) -> String {
+    paths.data_dir.to_string_lossy().into_owned()
 }

@@ -19,6 +19,9 @@ tauri-build = { version = "=2.7.4", features = [] }
 tauri = { version = "=2.12.5", features = [] }
 tauri-plugin-opener = "=2.7.2"
 tauri-plugin-fs = "=2.7.1"
+# The channel command names the broadcast lag error, so the shell needs the
+# same tokio sync type the app service already uses.
+tokio = { version = "1", features = ["sync"] }
 ylmcl-app = { path = "../../crates/ylmcl-app" }
 ylmcl-contract = { path = "../../crates/ylmcl-contract" }
 

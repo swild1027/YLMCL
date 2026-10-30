@@ -32,6 +32,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::{CommandError, ErrorCode, JobStatus, VersionSummary, CONTRACT_VERSION};
 
@@ -272,6 +273,43 @@ pub struct JobStatusSnapshot {
     pub error: Option<CommandError>,
 }
 
+/// One message on a desktop job channel.
+///
+/// Since contract version 20. This is an additive type: no existing command,
+/// field, or wire string changed, and an older peer that never subscribes to a
+/// job channel never sees it. The `event` payload of `Progress` is the same
+/// object the CLI prints for `--json` (see `event_to_json`), so both transports
+/// describe an install with one vocabulary.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum JobEventDto {
+    /// One install event for this job. Bounded sampling: a shell must not
+    /// assume it sees every file.
+    Progress { job_id: String, event: Value },
+    /// How many progress events were dropped before the next `Progress` (or
+    /// since the previous report). Coarse progress in `JobStatusSnapshot` is
+    /// never dropped, so a shell can always fall back to it.
+    ProgressDropped { job_id: String, dropped: u64 },
+    /// Always the last message for a job.
+    Finished {
+        job_id: String,
+        outcome: JobOutcomeDto,
+    },
+}
+
+/// The terminal outcome of a job, as one tagged object.
+///
+/// Since contract version 20, additive: `succeeded` carries the same object
+/// `outcome_to_json` builds for the CLI, `failed` carries the same
+/// `CommandError` the other commands return.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum JobOutcomeDto {
+    Succeeded { outcome: Value },
+    Cancelled,
+    Failed { error: CommandError },
+}
+
 /// The result of the `list_versions` command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListVersionsResponse {
@@ -310,6 +348,63 @@ mod tests {
         let text = serde_json::to_string(&request).expect("serialize");
         let back: StartInstallRequest = serde_json::from_str(&text).expect("round trip");
         assert_eq!(back, request);
+    }
+
+    #[test]
+    fn job_channel_messages_use_stable_tags_and_round_trip() {
+        let progress = JobEventDto::Progress {
+            job_id: "job-1".to_string(),
+            event: serde_json::json!({"event": "file_staged", "id": 3}),
+        };
+        let value = serde_json::to_value(&progress).expect("serialize");
+        assert_eq!(value["kind"], "progress");
+        assert_eq!(value["job_id"], "job-1");
+        assert_eq!(value["event"]["event"], "file_staged");
+
+        let dropped = JobEventDto::ProgressDropped {
+            job_id: "job-1".to_string(),
+            dropped: 12,
+        };
+        let value = serde_json::to_value(&dropped).expect("serialize");
+        assert_eq!(value["kind"], "progress_dropped");
+        assert_eq!(value["dropped"], 12);
+
+        let finished = JobEventDto::Finished {
+            job_id: "job-1".to_string(),
+            outcome: JobOutcomeDto::Cancelled,
+        };
+        let text = serde_json::to_string(&finished).expect("serialize");
+        let back: JobEventDto = serde_json::from_str(&text).expect("round trip");
+        assert_eq!(back, finished);
+        assert!(text.contains(r#""kind":"finished""#), "{text}");
+        assert!(text.contains(r#""state":"cancelled""#), "{text}");
+
+        let failed = JobEventDto::Finished {
+            job_id: "job-1".to_string(),
+            outcome: JobOutcomeDto::Failed {
+                error: CommandError::invalid_argument("nope"),
+            },
+        };
+        let value = serde_json::to_value(&failed).expect("serialize");
+        assert_eq!(value["outcome"]["state"], "failed");
+        assert_eq!(value["outcome"]["error"]["code"], "invalid_argument");
+    }
+
+    #[test]
+    fn a_succeeded_outcome_keeps_the_install_outcome_shape() {
+        // The DTO does not invent a second outcome vocabulary: a shell reads
+        // the same keys the CLI prints (transaction_id, files_installed, ...).
+        let dto = JobOutcomeDto::Succeeded {
+            outcome: serde_json::json!({
+                "transaction_id": "tx-1",
+                "files_installed": 3,
+                "files_skipped": 1,
+            }),
+        };
+        let value = serde_json::to_value(&dto).expect("serialize");
+        assert_eq!(value["state"], "succeeded");
+        assert_eq!(value["outcome"]["transaction_id"], "tx-1");
+        assert_eq!(value["outcome"]["files_installed"], 3);
     }
 
     #[test]

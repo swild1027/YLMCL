@@ -34,7 +34,7 @@ use ylmcl_contract::{
 };
 use ylmcl_download::{CacheGcPolicy, CancelToken};
 
-pub use job::{JobEvent, JobOutcome};
+pub use job::{job_event_to_dto, JobEvent, JobOutcome};
 pub use metadata::DEFAULT_MANIFEST_URL;
 
 use job::Job;
@@ -69,6 +69,11 @@ pub struct AppConfig {
     pub cache_lock_timeout: Duration,
     /// Capacity of the job event broadcast channel.
     pub event_capacity: usize,
+    /// Capacity of the bounded progress queue between the orchestrator and the
+    /// coalescer. The orchestrator drops (and counts) events instead of growing
+    /// this queue, so a stalled consumer cannot pin memory proportional to the
+    /// file count.
+    pub progress_capacity: usize,
     /// HTTP user agent. The CLI passes its product/version string so the
     /// network identity of an install does not change with this refactor.
     pub user_agent: Option<String>,
@@ -108,6 +113,7 @@ impl Default for AppConfig {
             cache_gc: CacheGcPolicy::default(),
             cache_lock_timeout: Duration::from_secs(600),
             event_capacity: 4096,
+            progress_capacity: 1024,
             user_agent: None,
             test_panic: None,
             launch_test_hook: None,
@@ -197,7 +203,7 @@ impl AppService {
                     state.finished.remove(0);
                 }
             }
-            let job = Arc::new(Job::new(job::next_id()));
+            let job = Arc::new(Job::new(job::next_id(), settings.root.join("assets")));
             state.current = Some(Arc::clone(&job));
             job
         };
@@ -295,6 +301,22 @@ impl AppService {
     /// must filter by `job_id`.
     pub fn subscribe(&self) -> broadcast::Receiver<JobEvent> {
         self.events.subscribe()
+    }
+
+    /// Map one job event to its wire form, using that job's own asset
+    /// directory. An unknown job still maps (the caller is filtering by id);
+    /// only the cosmetic `assets_dir` field falls back to empty.
+    pub fn job_event_dto(&self, event: &JobEvent) -> ylmcl_contract::JobEventDto {
+        let job_id = match event {
+            JobEvent::Progress { job_id, .. }
+            | JobEvent::ProgressDropped { job_id, .. }
+            | JobEvent::Finished { job_id, .. } => job_id,
+        };
+        let assets_dir = self
+            .find(job_id)
+            .map(|job| job.assets_dir.clone())
+            .unwrap_or_default();
+        job::job_event_to_dto(event, &assets_dir)
     }
 
     fn find(&self, job_id: &str) -> Option<Arc<Job>> {

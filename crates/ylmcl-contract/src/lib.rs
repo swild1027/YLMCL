@@ -35,9 +35,9 @@ mod commands;
 
 pub use commands::{
     check_peer_version, compatibility, CancelResponse, Compatibility, ConcurrencyLimit,
-    JavaCandidate, JobProgress, JobStatusSnapshot, LaunchReport, LaunchRequest, LaunchState,
-    ListVersionsResponse, SourceMode, StartInstallRequest, StartInstallResponse,
-    CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,
+    JavaCandidate, JobEventDto, JobOutcomeDto, JobProgress, JobStatusSnapshot, LaunchReport,
+    LaunchRequest, LaunchState, ListVersionsResponse, SourceMode, StartInstallRequest,
+    StartInstallResponse, CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,
 };
 
 /// Bumped when a breaking command/event shape change lands.

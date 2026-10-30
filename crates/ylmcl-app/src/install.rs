@@ -266,7 +266,8 @@ const COALESCE_CAPACITY: usize = 256;
 async fn forward_events(
     job: Arc<Job>,
     events: broadcast::Sender<JobEvent>,
-    mut receiver: mpsc::UnboundedReceiver<InstallEvent>,
+    mut receiver: mpsc::Receiver<InstallEvent>,
+    channel_dropped: Arc<std::sync::atomic::AtomicU64>,
 ) {
     let job_id = job.id.clone();
     let mut coalescer = EventCoalescer::new(COALESCE_INTERVAL, COALESCE_CAPACITY);
@@ -285,6 +286,7 @@ async fn forward_events(
                         &job_id,
                         &events,
                         &mut delivered_dropped,
+                        &channel_dropped,
                     ) {
                         // The terminal event was accepted; nothing may follow it.
                         break;
@@ -293,12 +295,24 @@ async fn forward_events(
                 None => break,
             },
             _ = ticker.tick() => {
-                flush_batch(&mut coalescer, &job_id, &events, &mut delivered_dropped);
+                flush_batch(
+                    &mut coalescer,
+                    &job_id,
+                    &events,
+                    &mut delivered_dropped,
+                    &channel_dropped,
+                );
             }
         }
     }
     // Flush the tail: the held terminal event and the final drop count.
-    flush_batch(&mut coalescer, &job_id, &events, &mut delivered_dropped);
+    flush_batch(
+        &mut coalescer,
+        &job_id,
+        &events,
+        &mut delivered_dropped,
+        &channel_dropped,
+    );
 }
 
 /// Offer one event to the coalescer, flushing first only when it reports
@@ -310,12 +324,19 @@ fn accept_event(
     job_id: &str,
     events: &broadcast::Sender<JobEvent>,
     delivered_dropped: &mut u64,
+    channel_dropped: &std::sync::atomic::AtomicU64,
 ) -> bool {
     loop {
         match coalescer.try_push(event.clone(), Instant::now()) {
             PushOutcome::Closed => return false,
             PushOutcome::Backpressure => {
-                flush_batch(coalescer, job_id, events, delivered_dropped);
+                flush_batch(
+                    coalescer,
+                    job_id,
+                    events,
+                    delivered_dropped,
+                    channel_dropped,
+                );
             }
             _ => return true,
         }
@@ -330,6 +351,7 @@ fn flush_batch(
     job_id: &str,
     events: &broadcast::Sender<JobEvent>,
     delivered_dropped: &mut u64,
+    channel_dropped: &std::sync::atomic::AtomicU64,
 ) {
     for event in coalescer.take() {
         let _ = events.send(JobEvent::Progress {
@@ -337,7 +359,10 @@ fn flush_batch(
             event,
         });
     }
-    let dropped = coalescer.dropped();
+    // Two loss sources, one report: events the orchestrator could not enqueue
+    // (queue full) and events the coalescer displaced. A subscriber that adds
+    // delivered + dropped gets the number of events the install produced.
+    let dropped = coalescer.dropped() + channel_dropped.load(std::sync::atomic::Ordering::Relaxed);
     if dropped > *delivered_dropped {
         let _ = events.send(JobEvent::ProgressDropped {
             job_id: job_id.to_string(),
@@ -375,11 +400,22 @@ pub(crate) async fn run(
         }
     };
 
-    let (progress_sender, progress_receiver) = mpsc::unbounded_channel();
-    let forwarder = tokio::spawn(forward_events(Arc::clone(&job), events, progress_receiver));
+    // A bounded queue: the orchestrator drops (and counts) events instead of
+    // blocking, so a consumer that stalls cannot grow this install's memory
+    // with the number of files. Both drop sources are reported through the same
+    // `ProgressDropped` event, so a subscriber can compute the real sample rate.
+    let (progress_sender, progress_receiver) = mpsc::channel(config.progress_capacity.max(1));
+    let channel_dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let forwarder = tokio::spawn(forward_events(
+        Arc::clone(&job),
+        events,
+        progress_receiver,
+        Arc::clone(&channel_dropped),
+    ));
     let options = InstallOptions {
         cancel: job.cancel.clone(),
         progress: Some(progress_sender),
+        progress_dropped: Some(Arc::clone(&channel_dropped)),
         cooldown_wait_limit: None,
         retry_skip: Default::default(),
     };
@@ -411,10 +447,16 @@ mod tests {
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_file_storm_is_coalesced_into_a_bounded_batch_and_reported() {
-        let (sender, receiver) = mpsc::unbounded_channel();
+        let (sender, receiver) = mpsc::channel(65_536);
         let (events, mut subscriber) = broadcast::channel(4096);
-        let job = Arc::new(Job::new("job-storm".to_string()));
-        let forwarder = tokio::spawn(forward_events(Arc::clone(&job), events.clone(), receiver));
+        let job = Arc::new(Job::new("job-storm".to_string(), PathBuf::from("assets")));
+        let dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let forwarder = tokio::spawn(forward_events(
+            Arc::clone(&job),
+            events.clone(),
+            receiver,
+            Arc::clone(&dropped),
+        ));
 
         let total = 5000usize;
         sender
@@ -423,9 +465,10 @@ mod tests {
                 bytes: 0,
                 asset_objects: 0,
             })
+            .await
             .unwrap();
         for id in 0..total {
-            sender.send(staged(id)).unwrap();
+            sender.send(staged(id)).await.unwrap();
         }
         sender
             .send(InstallEvent::Failed {
@@ -433,6 +476,7 @@ mod tests {
                 failures: total,
                 circuit_breaker: None,
             })
+            .await
             .unwrap();
         drop(sender);
         forwarder.await.expect("the forwarder does not panic");
@@ -476,5 +520,38 @@ mod tests {
                 total: Some(total as u64),
             })
         );
+    }
+
+    /// The queue between the orchestrator and the coalescer has a fixed
+    /// capacity: when the consumer stops, the producer never blocks and never
+    /// grows memory past that capacity. It reports what it dropped instead.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_stalled_consumer_leaves_a_bounded_queue_and_a_drop_count() {
+        let capacity = 8usize;
+        let (sender, mut receiver) = mpsc::channel(capacity);
+        let dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let total = 500usize;
+        let mut accepted = 0usize;
+        for id in 0..total {
+            if ylmcl_orchestrator::offer_progress(&sender, Some(&dropped), staged(id)) {
+                accepted += 1;
+            }
+        }
+        assert_eq!(
+            receiver.len(),
+            capacity,
+            "the stalled consumer holds exactly the queue capacity"
+        );
+        assert_eq!(
+            accepted, capacity,
+            "the producer keeps running and returns instead of blocking"
+        );
+        assert_eq!(
+            dropped.load(std::sync::atomic::Ordering::Relaxed) as usize,
+            total - capacity,
+            "every event the queue could not take is counted"
+        );
+        drop(sender);
+        assert!(receiver.recv().await.is_some());
     }
 }
