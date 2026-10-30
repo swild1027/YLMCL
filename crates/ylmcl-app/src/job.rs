@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 
 use ylmcl_contract::{
-    event_to_json, outcome_to_json, CommandError, ErrorCode, JobEventDto, JobOutcomeDto,
-    JobProgress,
+    event_to_json, outcome_to_json, CommandError, ErrorCode, FailedFile, JobEventDto,
+    JobOutcomeDto, JobProgress,
 };
 use ylmcl_download::CancelToken;
 use ylmcl_orchestrator::{InstallEvent, InstallOutcome};
@@ -43,6 +43,20 @@ pub enum JobEvent {
     },
 }
 
+/// How many per-file failures a job keeps for its status snapshot. An install
+/// can fail hundreds of files; a shell needs the count and a few examples to
+/// act on. The rest are counted, not silently forgotten.
+const MAX_FAILED_FILES: usize = 64;
+
+/// The per-file failures of one job, capped, plus the count that did not fit.
+/// One entry per target: retry rounds report the same file again, and the
+/// snapshot keeps its latest reason instead of repeating the path.
+#[derive(Debug, Default)]
+struct FailedFiles {
+    files: Vec<FailedFile>,
+    dropped: u64,
+}
+
 /// One install job's identity, cancellation flag, coarse progress and terminal
 /// outcome. The orchestrator is created per job, so a failure circuit in one
 /// job cannot abort another.
@@ -53,6 +67,14 @@ pub(crate) struct Job {
     /// `assets_dir` from it, exactly as the CLI does.
     pub(crate) assets_dir: PathBuf,
     progress: Mutex<Option<JobProgress>>,
+    /// Per-file failures, so a snapshot written after the stream is gone still
+    /// names what failed and how much of it.
+    failed_files: Mutex<FailedFiles>,
+    /// Why the job stopped, derived once from its terminal outcome.
+    reason: Mutex<Option<String>>,
+    /// Claims the one terminal write. A late cancel, a retry wrapper or a
+    /// second caller must not rewrite what the job already published.
+    finished: AtomicBool,
     terminal: watch::Sender<Option<JobOutcome>>,
 }
 
@@ -64,6 +86,9 @@ impl Job {
             cancel: CancelToken::default(),
             assets_dir,
             progress: Mutex::new(None),
+            failed_files: Mutex::new(FailedFiles::default()),
+            reason: Mutex::new(None),
+            finished: AtomicBool::new(false),
             terminal,
         }
     }
@@ -85,12 +110,39 @@ impl Job {
                     progress.completed = progress.completed.saturating_add(1);
                 }
             }
+            InstallEvent::FileFailed { target, message } => {
+                let path = target.display().to_string();
+                let mut failed = self.failed_files.lock().unwrap();
+                if let Some(existing) = failed.files.iter_mut().find(|file| file.path == path) {
+                    // A retry round reports the same target again: keep one
+                    // entry per file, with its latest reason.
+                    existing.message = message.clone();
+                } else if failed.files.len() < MAX_FAILED_FILES {
+                    failed.files.push(FailedFile {
+                        path,
+                        message: message.clone(),
+                    });
+                } else {
+                    failed.dropped = failed.dropped.saturating_add(1);
+                }
+            }
             _ => {}
         }
     }
 
     pub(crate) fn progress(&self) -> Option<JobProgress> {
         *self.progress.lock().unwrap()
+    }
+
+    /// The capped per-file failure list and how many failures did not fit.
+    pub(crate) fn failed_files(&self) -> (Vec<FailedFile>, u64) {
+        let failed = self.failed_files.lock().unwrap();
+        (failed.files.clone(), failed.dropped)
+    }
+
+    /// Why the job stopped. Only meaningful once `outcome` is `Some`.
+    pub(crate) fn reason(&self) -> Option<String> {
+        self.reason.lock().unwrap().clone()
     }
 
     pub(crate) fn outcome(&self) -> Option<JobOutcome> {
@@ -102,6 +154,21 @@ impl Job {
     }
 
     pub(crate) fn finish(&self, outcome: JobOutcome) {
+        // One terminal write per job: the first caller wins, everyone after it
+        // is a no-op, so a cancel racing a failure cannot rewrite the answer a
+        // subscriber or a snapshot already read.
+        if self.finished.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        // The reason is written before the outcome is published, and `status`
+        // only reports it for a finished job, so a reader never sees a
+        // terminal state without the words that explain it.
+        let reason = match &outcome {
+            JobOutcome::Succeeded(_) => None,
+            JobOutcome::Cancelled => Some("cancelled by request".to_string()),
+            JobOutcome::Failed(error) => Some(error.message.clone()),
+        };
+        *self.reason.lock().unwrap() = reason;
         // send_replace stores the outcome even before anyone subscribes, so a
         // job that finishes before `wait` is called still answers immediately.
         self.terminal.send_replace(Some(outcome));
@@ -140,15 +207,22 @@ pub fn job_event_to_dto(event: &JobEvent, assets_dir: &Path) -> JobEventDto {
         },
         JobEvent::Finished { job_id, outcome } => JobEventDto::Finished {
             job_id: job_id.clone(),
-            outcome: match outcome {
-                JobOutcome::Succeeded(result) => JobOutcomeDto::Succeeded {
-                    outcome: outcome_to_json(result),
-                },
-                JobOutcome::Cancelled => JobOutcomeDto::Cancelled,
-                JobOutcome::Failed(error) => JobOutcomeDto::Failed {
-                    error: error.clone(),
-                },
-            },
+            outcome: outcome_to_dto(outcome),
+        },
+    }
+}
+
+/// The one place a terminal outcome becomes wire data. `status` and the job
+/// channel both call it, so a reconnecting shell sees the same object it
+/// would have received live.
+pub(crate) fn outcome_to_dto(outcome: &JobOutcome) -> JobOutcomeDto {
+    match outcome {
+        JobOutcome::Succeeded(result) => JobOutcomeDto::Succeeded {
+            outcome: outcome_to_json(result),
+        },
+        JobOutcome::Cancelled => JobOutcomeDto::Cancelled,
+        JobOutcome::Failed(error) => JobOutcomeDto::Failed {
+            error: error.clone(),
         },
     }
 }
@@ -234,4 +308,86 @@ mod tests {
             other => panic!("unexpected dto: {other:?}"),
         }
     }
+
+    /// The snapshot keeps a bounded list and counts the rest: a huge failure
+    /// storm must not grow one job's memory without limit.
+    #[test]
+    fn the_snapshot_keeps_sixty_four_failures_and_counts_the_rest() {
+        let job = Job::new("job-7".to_string(), PathBuf::from("C:/game/assets"));
+        for index in 0..70 {
+            job.record(&InstallEvent::FileFailed {
+                target: PathBuf::from(format!("C:/game/libraries/lib-{index}.jar")),
+                message: format!("download failed: {index}"),
+            });
+        }
+
+        let (files, dropped) = job.failed_files();
+        assert_eq!(files.len(), MAX_FAILED_FILES);
+        assert!(files[0].path.ends_with("lib-0.jar"), "{:?}", files[0]);
+        assert_eq!(files[0].message, "download failed: 0");
+        assert_eq!(dropped, 6, "the rest are counted, not forgotten");
+
+        // A retry round reports the same target again: one entry, newest text.
+        job.record(&InstallEvent::FileFailed {
+            target: PathBuf::from("C:/game/libraries/lib-0.jar"),
+            message: "download failed: retry".to_string(),
+        });
+        let (files, dropped) = job.failed_files();
+        assert_eq!(files.len(), MAX_FAILED_FILES);
+        assert_eq!(files[0].message, "download failed: retry");
+        assert_eq!(dropped, 6);
+    }
+
+    /// `status` reads the outcome and the reason separately: the reason must
+    /// never be visible before the terminal state is, and must never be
+    /// written after it.
+    #[test]
+    fn the_reason_is_in_place_before_the_outcome_is_published() {
+        let job = Job::new("job-7".to_string(), PathBuf::from("C:/game/assets"));
+        assert!(job.reason().is_none());
+
+        job.finish(JobOutcome::Cancelled);
+        assert_eq!(job.reason().as_deref(), Some("cancelled by request"));
+        assert!(matches!(
+            job.outcome().as_ref().map(outcome_to_dto),
+            Some(JobOutcomeDto::Cancelled)
+        ));
+
+        let failed = Job::new("job-8".to_string(), PathBuf::from("C:/game/assets"));
+        failed.finish(JobOutcome::Failed(CommandError::new(
+            ErrorCode::InstallFailed,
+            "two files failed",
+        )));
+        assert_eq!(failed.reason().as_deref(), Some("two files failed"));
+        match outcome_to_dto(&failed.outcome().expect("terminal")) {
+            JobOutcomeDto::Failed { error } => assert_eq!(error.message, "two files failed"),
+            other => panic!("unexpected outcome: {other:?}"),
+        }
+    }
+}
+
+/// The terminal state is published once. A cancel that arrives after the
+/// job committed, or a second caller, must not rewrite the answer that a
+/// subscriber and a snapshot already read.
+#[cfg(test)]
+#[test]
+fn a_second_terminal_write_is_ignored() {
+    let job = Job::new("job-7".to_string(), PathBuf::from("C:/game/assets"));
+    job.finish(JobOutcome::Succeeded(Box::new(InstallOutcome {
+        transaction_id: "tx-1".to_string(),
+        marker: PathBuf::from("game/versions/v.json"),
+        recovery: Default::default(),
+        files_installed: 1,
+        files_skipped: 0,
+        skipped_by_reason: Default::default(),
+        bytes_downloaded: 10,
+        asset_objects: 0,
+        concurrency: ylmcl_orchestrator::ConcurrencyReport::fixed(1, "test"),
+        gc: None,
+        quarantined: Vec::new(),
+        quarantine_left_behind: Vec::new(),
+    })));
+    job.finish(JobOutcome::Cancelled);
+    assert!(matches!(job.outcome(), Some(JobOutcome::Succeeded(_))));
+    assert!(job.reason().is_none(), "the first outcome's reason stays");
 }

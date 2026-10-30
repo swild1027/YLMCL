@@ -34,7 +34,7 @@ pub use ylmcl_orchestrator::{InstallEvent, InstallState};
 mod commands;
 
 pub use commands::{
-    check_peer_version, compatibility, CancelResponse, Compatibility, ConcurrencyLimit,
+    check_peer_version, compatibility, CancelResponse, Compatibility, ConcurrencyLimit, FailedFile,
     JavaCandidate, JobEventDto, JobOutcomeDto, JobProgress, JobStatusSnapshot, LaunchReport,
     LaunchRequest, LaunchState, ListVersionsResponse, SourceMode, StartInstallRequest,
     StartInstallResponse, CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,

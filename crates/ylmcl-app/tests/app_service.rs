@@ -18,7 +18,8 @@ use tokio::task::JoinHandle;
 
 use ylmcl_app::{AppConfig, AppService, JobEvent, JobOutcome};
 use ylmcl_contract::{
-    CommandError, ConcurrencyLimit, ErrorCode, JobStatus, StartInstallRequest, VersionSummary,
+    CommandError, ConcurrencyLimit, ErrorCode, JobOutcomeDto, JobStatus, StartInstallRequest,
+    VersionSummary,
 };
 use ylmcl_orchestrator::InstallEvent;
 use ylmcl_storage::sha1_hex;
@@ -637,5 +638,217 @@ async fn a_slow_subscriber_sees_lag_instead_of_silent_loss() {
     assert_eq!(
         service.status(&started.job_id).unwrap().state,
         JobStatus::Committed
+    );
+}
+/// A shell that attaches after the fact needs no replay: the snapshot alone
+/// answers the terminal outcome, the failed files and the reason.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_job_answers_its_terminal_facts_without_any_subscriber() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let service = AppService::new(config(&server)).expect("service starts");
+
+    // Deliberately no `subscribe`: this shell only polls.
+    let started = service.start_install(request(dir.path())).unwrap();
+    let outcome = service.wait(&started.job_id).await.expect("wait answers");
+    assert!(matches!(outcome, JobOutcome::Succeeded(_)));
+
+    let snapshot = service.status(&started.job_id).unwrap();
+    assert_eq!(snapshot.state, JobStatus::Committed);
+    match snapshot.outcome.expect("a terminal outcome") {
+        JobOutcomeDto::Succeeded { outcome } => {
+            assert_eq!(
+                outcome["files_installed"], 4,
+                "client, library, index, object"
+            );
+            assert_eq!(outcome["asset_objects"], 1);
+        }
+        other => panic!("unexpected outcome: {other:?}"),
+    }
+    assert!(snapshot.failed_files.is_empty());
+    assert_eq!(snapshot.failed_files_dropped, 0);
+    assert!(snapshot.reason.is_none(), "a commit needs no explanation");
+
+    // The late subscriber gets no history: the snapshot already answered, and
+    // the stream is future work only.
+    let mut late = service.subscribe();
+    assert!(matches!(
+        late.try_recv(),
+        Err(broadcast::error::TryRecvError::Empty)
+    ));
+}
+
+/// A failed job names what failed and why, and the reason is the same text
+/// the terminal error carries: two fields, one fact.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_job_names_its_files_and_its_reason() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    // The client jar answers 404, so exactly one file fails while the rest
+    // of the plan could still be installed.
+    server.set_status("/client", 404, b"gone");
+    let service = AppService::new(config(&server)).expect("service starts");
+
+    let started = service.start_install(request(dir.path())).unwrap();
+    let outcome = service.wait(&started.job_id).await.expect("wait answers");
+    assert!(matches!(outcome, JobOutcome::Failed(_)), "got {outcome:?}");
+
+    let snapshot = service.status(&started.job_id).unwrap();
+    assert_eq!(snapshot.state, JobStatus::Failed);
+    let error = snapshot
+        .error
+        .clone()
+        .expect("a failed job carries its error");
+    assert_eq!(
+        snapshot.outcome,
+        Some(JobOutcomeDto::Failed {
+            error: error.clone()
+        }),
+        "the snapshot and the stream must carry the same terminal object"
+    );
+    assert_eq!(
+        snapshot.failed_files.len(),
+        1,
+        "{:?}",
+        snapshot.failed_files
+    );
+    let failed = &snapshot.failed_files[0];
+    assert!(
+        failed.path.contains("versions") && failed.path.ends_with(".jar"),
+        "unexpected failed path: {}",
+        failed.path
+    );
+    assert!(!failed.message.is_empty());
+    assert_eq!(snapshot.failed_files_dropped, 0);
+    assert_eq!(
+        snapshot.reason.as_deref(),
+        Some(error.message.as_str()),
+        "the reason is the failure message, not a second summary"
+    );
+}
+
+/// Cancellation is reported by the snapshot too, and a job that already
+/// stopped cannot be cancelled again: the recorded outcome wins.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_job_says_who_stopped_it() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    server.set_delayed(
+        "/manifest.json",
+        manifest_document(&server, VERSION),
+        Duration::from_secs(30),
+    );
+    let service = AppService::new(config(&server)).expect("service starts");
+
+    let started = service.start_install(request(dir.path())).unwrap();
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    assert!(service.cancel(&started.job_id).unwrap().cancelled);
+
+    let outcome = tokio::time::timeout(Duration::from_secs(5), service.wait(&started.job_id))
+        .await
+        .expect("a cancelled preparation must not wait out the http timeout")
+        .expect("wait answers");
+    assert!(matches!(outcome, JobOutcome::Cancelled), "got {outcome:?}");
+
+    let snapshot = service.status(&started.job_id).unwrap();
+    assert_eq!(snapshot.state, JobStatus::Cancelled);
+    assert_eq!(snapshot.outcome, Some(JobOutcomeDto::Cancelled));
+    assert_eq!(snapshot.reason.as_deref(), Some("cancelled by request"));
+    assert!(snapshot.failed_files.is_empty(), "nothing was attempted");
+    assert!(
+        !service.cancel(&started.job_id).unwrap().cancelled,
+        "a finished job cannot be cancelled a second time"
+    );
+    assert_eq!(
+        service.status(&started.job_id).unwrap(),
+        snapshot,
+        "the snapshot is stable after the job stopped"
+    );
+}
+
+/// The second subscriber attaches while the job runs and the first
+/// disconnects; the newcomer still reaches the terminal event and the
+/// snapshot agrees with it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_late_subscriber_joins_a_running_job_and_reaches_the_terminal_event() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    // Slow one library down, so there is a window to attach in.
+    server.set_delayed("/lib", LIBRARY, Duration::from_millis(600));
+    let service = AppService::new(config(&server)).expect("service starts");
+    let mut first = service.subscribe();
+
+    let started = service.start_install(request(dir.path())).unwrap();
+    wait_for_first_file(&mut first, &started.job_id).await;
+
+    let mut second = service.subscribe();
+    drop(first);
+
+    let running = service.status(&started.job_id).unwrap();
+    assert_eq!(running.state, JobStatus::Running);
+    assert!(running.outcome.is_none(), "no outcome before the job ends");
+    assert!(running.reason.is_none(), "no reason before the job ends");
+
+    let (seen, outcome) = collect_until_finished(&mut second, &started.job_id).await;
+    assert!(matches!(outcome, JobOutcome::Succeeded(_)));
+    assert!(
+        !seen.is_empty(),
+        "the shell that attached mid-job sees the remaining work"
+    );
+
+    let terminal = service.status(&started.job_id).unwrap();
+    assert_eq!(terminal.state, JobStatus::Committed);
+    assert!(matches!(
+        terminal.outcome,
+        Some(JobOutcomeDto::Succeeded { .. })
+    ));
+}
+
+/// A shell that reconnects after the job ended gets no replayed terminal
+/// message from the stream; it reads the same fact from the snapshot. One job,
+/// one terminal notification, one authoritative answer.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reconnect_after_the_end_reads_the_terminal_fact_from_the_snapshot() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let service = AppService::new(config(&server)).expect("service starts");
+
+    let started = service.start_install(request(dir.path())).unwrap();
+    let (_, outcome) = {
+        let mut events = service.subscribe();
+        collect_until_finished(&mut events, &started.job_id).await
+    };
+    assert!(matches!(outcome, JobOutcome::Succeeded(_)));
+
+    let mut late = service.subscribe();
+    assert!(
+        matches!(late.try_recv(), Err(broadcast::error::TryRecvError::Empty)),
+        "the stream must not replay the terminal message to a new subscriber"
+    );
+
+    let snapshot = service.status(&started.job_id).unwrap();
+    assert_eq!(snapshot.state, JobStatus::Committed);
+    assert!(matches!(
+        snapshot.outcome,
+        Some(JobOutcomeDto::Succeeded { .. })
+    ));
+    assert!(
+        snapshot.reason.is_none(),
+        "a committed job has nothing to explain"
+    );
+    assert!(snapshot.failed_files.is_empty());
+    assert!(
+        !service.cancel(&started.job_id).unwrap().cancelled,
+        "cancelling after the commit must not rewrite the terminal state"
+    );
+    assert_eq!(
+        service.status(&started.job_id).unwrap(),
+        snapshot,
+        "the snapshot stays the same after a late cancel"
     );
 }

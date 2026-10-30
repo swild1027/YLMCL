@@ -268,19 +268,36 @@ impl AppService {
 
     /// A pollable snapshot. Running jobs report coarse progress; terminal jobs
     /// report the outcome and, when it failed, a structured error.
+    ///
+    /// The snapshot is the authority after a disconnect: it carries the same
+    /// terminal object the last channel message does, the per-file failures
+    /// (capped, with the number that did not fit) and the reason the job
+    /// stopped, so a shell that never subscribed, or missed events, can still
+    /// answer what happened without replaying the stream.
     pub fn status(&self, job_id: &str) -> Result<JobStatusSnapshot, CommandError> {
         let job = self.find(job_id).ok_or_else(|| unknown_job(job_id))?;
-        let (state, error) = match job.outcome() {
+        // One read of the terminal slot decides every terminal field: the
+        // state, the error, the outcome object and whether a reason exists.
+        let outcome = job.outcome();
+        let (state, error) = match &outcome {
             None => (JobStatus::Running, None),
             Some(JobOutcome::Succeeded(_)) => (JobStatus::Committed, None),
             Some(JobOutcome::Cancelled) => (JobStatus::Cancelled, None),
-            Some(JobOutcome::Failed(error)) => (JobStatus::Failed, Some(error)),
+            Some(JobOutcome::Failed(error)) => (JobStatus::Failed, Some(error.clone())),
         };
+        let (failed_files, failed_files_dropped) = job.failed_files();
         Ok(JobStatusSnapshot {
             job_id: job.id.clone(),
             state,
             progress: job.progress(),
             error,
+            outcome: outcome.as_ref().map(crate::job::outcome_to_dto),
+            failed_files,
+            failed_files_dropped,
+            reason: match outcome {
+                None => None,
+                Some(_) => job.reason(),
+            },
         })
     }
 

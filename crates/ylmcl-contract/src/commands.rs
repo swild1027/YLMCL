@@ -259,10 +259,36 @@ pub struct JobProgress {
     pub total: Option<u64>,
 }
 
+/// One file that failed inside a job, recorded by the terminating snapshot.
+///
+/// Since contract version 20, additive: it travels in the new
+/// `failed_files` field of `JobStatusSnapshot`. The install may still have
+/// committed the other files, so a file failure here is not by itself the
+/// reason the job ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FailedFile {
+    /// The absolute target the install tried to write, exactly as the event
+    /// stream reported it.
+    pub path: String,
+    /// The orchestrator's message for this file, unedited.
+    pub message: String,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
 /// A pollable view of one job. The event stream remains the primary channel;
 /// this snapshot exists so a reconnecting shell can recover state without
 /// replaying every event.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Since contract version 20 the snapshot also answers the four facts a
+/// reconnecting shell used to have to reconstruct from the stream: the
+/// terminal `outcome` (the same object the last channel message carries),
+/// the `failed_files` list, how many failures did not fit in it, and the
+/// `reason` the job stopped for. All four are additive: no field or wire
+/// string changed name, and every one is omitted while it is empty.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct JobStatusSnapshot {
     pub job_id: String,
     pub state: JobStatus,
@@ -271,6 +297,24 @@ pub struct JobStatusSnapshot {
     /// Structured failure; absent while running and on a successful commit.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub error: Option<CommandError>,
+    /// The terminal outcome, the same object the last channel message carries.
+    /// `None` while the job runs. Since contract version 20.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outcome: Option<JobOutcomeDto>,
+    /// Every file failure this job recorded, oldest first, capped at 64. A job
+    /// that committed can still have skipped a file, so the list is not by
+    /// itself a failure verdict; `outcome` is. Since contract version 20.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failed_files: Vec<FailedFile>,
+    /// How many file failures did not fit into `failed_files`. Since contract
+    /// version 20.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub failed_files_dropped: u64,
+    /// Why the job stopped, when that is more specific than `state`: the
+    /// cancelling request, or the orchestrator's failure message. Since
+    /// contract version 20.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<String>,
 }
 
 /// One message on a desktop job channel.
@@ -488,6 +532,15 @@ mod tests {
                 total: Some(10),
             }),
             error: Some(CommandError::new(ErrorCode::InstallFailed, "boom")),
+            outcome: Some(JobOutcomeDto::Failed {
+                error: CommandError::new(ErrorCode::InstallFailed, "boom"),
+            }),
+            failed_files: vec![FailedFile {
+                path: "C:/game/libraries/bad.jar".to_string(),
+                message: "checksum mismatch".to_string(),
+            }],
+            failed_files_dropped: 2,
+            reason: Some("install failed".to_string()),
         };
         assert_eq!(
             serde_json::from_str::<JobStatusSnapshot>(
@@ -512,6 +565,45 @@ mod tests {
             versions
         );
     }
+    /// The snapshot every peer already parsed must keep working: the four
+    /// facts a shell needs after a disconnect are additive and absent when
+    /// they carry nothing.
+    #[test]
+    fn a_minimal_snapshot_omits_the_reconnect_facts_and_still_parses() {
+        let snapshot = JobStatusSnapshot {
+            job_id: "job-1".to_string(),
+            state: JobStatus::Running,
+            progress: None,
+            error: None,
+            outcome: None,
+            failed_files: Vec::new(),
+            failed_files_dropped: 0,
+            reason: None,
+        };
+        let encoded = serde_json::to_string(&snapshot).expect("serialize");
+        for absent in [
+            "outcome",
+            "failed_files",
+            "failed_files_dropped",
+            "reason",
+            "progress",
+            "error",
+        ] {
+            assert!(
+                !encoded.contains(absent),
+                "an empty {absent} must not be serialized: {encoded}"
+            );
+        }
+
+        // The pre-round-20 shape: no reconnect facts at all.
+        let old = r#"{"job_id":"job-1","state":"committed"}"#;
+        let parsed: JobStatusSnapshot = serde_json::from_str(old).expect("an old snapshot parses");
+        assert_eq!(parsed.state, JobStatus::Committed);
+        assert!(parsed.outcome.is_none());
+        assert!(parsed.failed_files.is_empty());
+        assert!(parsed.reason.is_none());
+    }
+
     #[test]
     fn launch_dtos_round_trip_and_keep_the_optional_fields_absent() {
         let request = LaunchRequest::new("1.8.9".to_string(), PathBuf::from("C:/game"));
