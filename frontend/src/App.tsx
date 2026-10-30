@@ -39,6 +39,7 @@ const Settings = lazy(() => import("./pages/Settings"));
 const Runtime = lazy(() => import("./pages/Runtime"));
 const Tools = lazy(() => import("./pages/Tools"));
 const NativeConnection = lazy(() => import("./components/NativeConnection"));
+const NativeUnavailable = lazy(() => import("./components/NativeUnavailable"));
 const InstanceDialog = lazy(() => import("./components/InstanceDialog"));
 const CreateDialog = lazy(() => import("./components/CreateDialog"));
 const AccountDialog = lazy(() => import("./components/AccountDialog"));
@@ -393,7 +394,14 @@ export default function App() {
             )}
             <Suspense fallback={<PageSkeleton />}>
               {mode === "native" ? (
-                <NativeConnection />
+                route === "home" ? (
+                  <NativeConnection />
+                ) : (
+                  <NativeUnavailable
+                    route={route}
+                    title={routes.find((item) => item.id === route)!.label}
+                  />
+                )
               ) : route === "home" ? (
                 <Home {...homeProps} />
               ) : route === "instances" ? (
@@ -425,7 +433,10 @@ export default function App() {
             </span>
             <span>
               <ArrowDownToLine size={12} />
-              {instances.length} 个实例<span className="status-divider">|</span>
+              {mode === "preview"
+                ? `${instances.length} 个实例`
+                : "实例仓库待接入"}
+              <span className="status-divider">|</span>
               v0.1.0
             </span>
           </footer>

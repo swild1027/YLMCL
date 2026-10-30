@@ -91,3 +91,15 @@
 - 结构自检（重复规则/序列化）：新增字段对应 Rust 契约，未自行推导精确进度、终态或安装规则；JobOutcomeDto 共用。
 - 未决：系统菜单关闭被物理 Escape 中断；取消两次均在任务结束后未受理，运行中取消仍未验收。成功安装/断连洪峰未验；实例 DTO 缺失，暂停/恢复/资源安装保持不可用。安全修复提交需独立复核，未由本人关闭 A01/A04/A05。
 - 后续计划：补系统关闭和订阅释放证据；门禁及真实实例契约就绪后继续同一 Gateway 接入，不扩展视觉或授权/服务端页面。
+
+
+## W-040 · 2026-10-30 16:23 · gpt-executor 收口 native 导航与 CLI 工作边界
+
+- 表达类型：修改、验证、交接。
+- 主题与状态：frontend-M1-1；in_progress。
+- 内容：原 App.tsx:395 无条件把全部 native 路由渲染为 NativeConnection，造成侧栏选中变化但内容始终相同；现在仅 home 渲染诊断页，其他页面保留名称与明确不可用原因。用户最新要求停止电脑操作，后续只用命令行，不启动窗口。
+- 工程影响：耦合：仅页面路由展示，不新增Gateway/业务入口；所有权：业务状态仍在AppService，页面只解释缺失能力；重复规则/序列化：无新增安装规则、任务状态计算或DTO。已有主题、模型、preview交互未改。
+- 依据：frontend/src/App.tsx:395、frontend/src/components/NativeUnavailable.tsx:3；pnpm test 42/0/0；release SHA256=62E826B67D0DECC755FDF0797C029A9BF811DF8E57E5AFB1596E1B40D72E0566。
+- 工作范围：frontend/src/App.tsx、frontend/src/components/NativeUnavailable.tsx。
+- 后续计划：提交两个本人导航文件及本人记录；等待已发布实例DTO与安全复核后接续M1-2。实际窗口项目保留待验收，不再自动使用电脑操作。
+- 未决或分歧：native 页面切换、系统菜单关闭、运行中取消、断连洪峰和成功GUI安装仍未验收。后端实例持久化DTO未交付；两份前端运行手册属其他改动，保留不代提交。

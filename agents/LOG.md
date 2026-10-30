@@ -457,3 +457,16 @@
 结论：pnpm test 42 passed / 0 failed / 0 skipped；native 前端生产构建与 release --offline --locked 构建 exit0。独立目录真实窗口 PID65156 点击标题栏叉号后退出码0；此前 job-1793346014228-0 真实 running→failed、已完成后重新订阅获得单条终态并结束，未知任务报错后恢复操作。产物哈希及截图位置见 agents/gpt-executor/M1-1.md。
 遗留：系统菜单关闭复测被物理 Escape 中断；运行中取消受理、断连/洪峰组合、成功GUI安装未验收，不宣布 M1-1 完成。A01/A05 修复需复核；后端实例持久化接口仍未交付。未修改/代提交业务 crate、根 Cargo 或其他人的记录。
 下一步：本人继续验证系统关闭和订阅释放，在安全门禁通过后补真实安装/取消；按发布后的实例 DTO 接 M1-2，不造假数据或第二套安装逻辑。
+
+## W-040 · 2026-10-30 16:23 · gpt-executor 收口 native 导航与 CLI 工作边界
+
+工作轮数：W-040
+时间：2026-10-30 16:23
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/src/App.tsx、frontend/src/components/NativeUnavailable.tsx
+修改：App.tsx 按路由区分首页四命令服务与其他功能待接页；NativeUnavailable.tsx 展示对应缺失服务和返回入口；native 状态栏不把仓库未接入显示成0个真实实例。
+发现：原 App.tsx:395 无条件把全部 native 路由渲染为 NativeConnection，造成侧栏选中变化但内容始终相同；现在仅 home 渲染诊断页，其他页面保留名称与明确不可用原因。用户最新要求停止电脑操作，后续只用命令行，不启动窗口。
+结论：本轮 CLI pnpm test：42 passed / 0 failed / 0 skipped，exit0。相同导航源码前序16:09生产/native release构建exit0（2m41s）；本轮未重复构建、未运行根Rust测试、未操作真实窗口。
+遗留：native 页面切换、系统菜单关闭、运行中取消、断连洪峰和成功GUI安装仍未验收。后端实例持久化DTO未交付；两份前端运行手册属其他改动，保留不代提交。
+下一步：提交两个本人导航文件及本人记录；等待已发布实例DTO与安全复核后接续M1-2。实际窗口项目保留待验收，不再自动使用电脑操作。
