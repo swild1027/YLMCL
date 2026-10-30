@@ -1,6 +1,6 @@
 # YLMCL 桌面前端
 
-React 19 + TypeScript + Vite，配套独立的 Tauri v2 原生窗口。此轮交付的是**前端和 mock 交互**，现已按四命令契约准备真实Gateway边界；尚未验证真实业务接通，不提供游戏启动或账户认证。皮肤支持前端本地 PNG 导入，以及用户点击触发的原生专属目录/提供方网站跳转。
+React 19 + TypeScript + Vite，配套独立的 Tauri v2 原生窗口。此轮交付的是**前端和 mock 交互**，四命令契约与任务事件流已在原生窗口接通（`Channel<JobEventDto>`）；安装任务尚未接到页面上的真实写路径，不提供游戏启动或账户认证。皮肤支持前端本地 PNG 导入，以及用户点击触发的原生专属目录/提供方网站跳转。
 
 ## 运行
 
@@ -63,7 +63,7 @@ pnpm native:build
 
 ## 后续组装
 
-前端类型与 mock 边界见 [`../docs/FRONTEND-MOCK.md`](../docs/FRONTEND-MOCK.md)。`src/lib/types.ts` 是前端展示模型，`src/lib/gateway.ts` 是可替换的 mock 数据来源；二者不构成后端 IPC 协议。第 16 轮契约 v1 评审通过后，再根据真实协议编写 Rust/Tauri 适配器。
+前端类型与 mock 边界见 [`../docs/FRONTEND-MOCK.md`](../docs/FRONTEND-MOCK.md)。`src/lib/types.ts` 是前端展示模型，`src/lib/gateway.ts` 是可替换的 mock 数据来源；二者不构成后端 IPC 协议。第 20 轮已把任务事件流接进原生窗口：`src/lib/tauriGateway.ts` 的 `nativeTransport.subscribeJob` 用 `tauri::ipc::Channel` 收 `JobEventDto`（progress / progress_dropped / finished），传输不支持时显式报错；数据目录由壳在启动时定好，前端只调 `data_directory` 读取。安装任务接进页面写路径属于第 21 轮。
 
 Rust 线后续数据目录沿用现有项目约束：便携 `data-rust`，系统 `%APPDATA%\YLMCL-rust`，不复用旧版 C# 数据目录。
 

@@ -4,19 +4,19 @@
 
 Rust 版 Minecraft 启动器的**内核 + headless CLI + React 前端预览**。项目从 C#/WinForms 产品线迁移而来，版本解析、安装计划、下载与事务由独立 Rust 层负责；新的桌面前端位于 [`frontend/`](frontend/README.md)。
 
-> 目前可实际安装游戏的入口是 `ylmcl-cli install`。新前端已提供本地 mock 交互与六种群系主题，不连接业务后端；契约 v1 已落地，Tauri 壳与真实 IPC 待接。Tauri 窗口壳独立于现有 Rust workspace。
+> 目前可实际安装游戏的入口是 `ylmcl-cli install`。新前端已提供本地 mock 交互与六种群系主题，不连接业务后端；契约 v1 已落地，Tauri 壳已用 `tauri::ipc::Channel` 接真实事件流（第 20 轮）。Tauri 窗口壳独立于现有 Rust workspace。
 > 当前对外产品仍是 C# WinForms `v2.0.0-dev.19`；Rust 线尚未接入产品。
 
 ## 1. 当前状态
 
 | 项 | 值 |
 |---|---|
-| 阶段 | P0-0 .. P0-7 完成；第 17 轮共享内核安全收口、契约 v1 闭环；第 18 轮 B1 共享应用服务；第 19 轮服务终态保证、natives 跟随提交、真实启动链路；Tauri 壳与真实 IPC 待接 |
+| 阶段 | P0-0 .. P0-7 完成；第 17 轮共享内核安全收口、契约 v1 闭环；第 18 轮 B1 共享应用服务；第 19 轮服务终态保证、natives 跟随提交、真实启动链路；第 20 轮 natives 自证恢复、提交真相单一所有者、有界队列、Tauri `Channel` |
 | 产品形态 | headless CLI + 独立 React 前端预览 / Tauri 窗口壳；尚未组成真实 GUI 启动器 |
 | 版本 | `ylmcl-rust 0.1.0`（Rust 线独立版本空间） |
-| 测试 | **263 passed / 0 failed / 1 ignored**（21 个测试 target） |
+| 测试 | **306 passed / 0 failed / 1 ignored**（21 个测试 target） |
 | crate | 7 个：core、storage、download、orchestrator、contract、cli、app |
-| Rust 文件 | 52 个（含单元测试与集成测试） |
+| Rust 文件 | 54 个（`crates/`，含单元测试与集成测试）；壳另有 24 个（`frontend/src-tauri/`） |
 | fixtures | 13 个文件；5 个 golden 场景 |
 | 历史快照 | `ylmcl_work` @ `979e5ff`（第 14 轮文档提交 `58c0b65`） |
 | 真机验证 | 1.8.9 全量 772 planned / 760 installed / 12 skipped / 145,856,984 bytes |
@@ -129,7 +129,7 @@ export NO_PROXY=127.0.0.1,localhost
 | 第 19 轮 | 服务终态保证、natives 跟随提交、真实启动 | panic/取消/失败/成功都落到唯一终态，取消在 prepare 的 HTTP 轮询中生效；natives 走 `natives-pending.json` 日志随提交提交或回滚，遗留 `.<name>.previous-*` 下次运行收尾；事件经契约合并队列并显式报告丢弃量；`launch` 命令做 Java 探测、拼参数、起进程、拿退出码；CLI 不再直接依赖 download/orchestrator | `d2d0975` / `d8e8fc5` |
 | 第 16 轮 | 冷却止损与契约 v1 | 重试轮冷却预算 4 分钟；冷却等待不占并发许可；冷却文案去调试格式；新 `ylmcl-contract`：单一事件/错误序列化、有界合并队列、四个命令、六类错误、`data-rust` 数据目录；`EventWriter` 终止行 claim；fixtures 干净检出 | `6f02969` |
 
-测试数量随轮次变化：137 → 150 → 161 → 174 → 180 → 201 → 210 → 224 → 256 → 263 → **293**。
+测试数量随轮次变化：137 → 150 → 161 → 174 → 180 → 201 → 210 → 224 → 256 → 263 → 293 → **306**。
 
 ### 3.3 第 15 轮要点
 
@@ -146,7 +146,7 @@ export NO_PROXY=127.0.0.1,localhost
 - 冷却等待不再先拿并发许可：先判定冷却是否能在预算内到期，到期后才排队取许可；等待期间可被取消/熔断 abort 打断。新增测试用 available_permits 计数验证。
 - 用户可见冷却文案不再漏 Rust 调试格式：输出“78.6s”和去重后的域名清单，不再出现 Some(78.64s) 或 ["https://…"]。
 - 新 crate ylmcl-contract 是唯一契约来源：InstallEvent 分类、事件 JSON、失败行、命令面、错误码、合并队列、数据目录都在这里；CLI 只做参数与输出，不再保留第二份序列化。
-- 合并队列：16–50ms 窗口、有界容量；满时丢最旧的中间态并计数，终态永不丢。Tauri 层应把 flush 结果送 tauri::ipc::Channel；本轮没有壳，Channel 适配仍待 P1-1。
+- 合并队列：16–50ms 窗口、有界容量；满时丢最旧的中间态并计数，终态永不丢。Tauri 层把 flush 结果送 `tauri::ipc::Channel`，第 20 轮已接线（见 3.8）。
 - 命令面最小四个：list_versions / start_install(job_id) / cancel(job_id) / status(job_id)；错误码区分 InvalidArgument / NetworkFailed / SourceCooling / Cancelled / Committed / InstallFailed。
 - 数据目录统一带 rust 后缀：便携 data-rust、系统 %APPDATA%\YLMCL-rust；游戏目录内仍是 <game>/.ylmcl。
 - EventWriter 现在对终止事件 claim 后再写，Failed 不再只 observe；panic hook 共用同一个 TerminalGate，保证恰好一条终止行。
@@ -197,7 +197,21 @@ B（契约闭环，`08c55cc`）：
   - 遗留 natives：把 `<game>/cache/natives/1.8.9` 改名成 `.1.8.9.previous-424242` 后重装 → 日志 `natives recovery: restored a legacy backup at …\cache\natives\1.8.9`，之后 siblings 清理干净。
 - 残留：服务仍只支持单安装任务且只保留 4 个已结束任务；事件合并只在服务侧，Tauri 侧 `Channel` 适配未做；启动不处理账号（离线名直接透传），没有账号/皮肤校验；`in_game` 类状态刻意不存在，等日志/窗口观测再谈。
 
-### 3.8 下一步与服务端扩展计划
+### 3.8 第 20 轮要点（natives 自证恢复、提交真相单一所有者、有界队列、Tauri Channel，`312f773` / `3c7abe9` / `683cb12`）
+
+- 提交真相只有一个所有者：`crates/ylmcl-storage/src/install.rs` 新增 `CommitState` 与 `transaction_commit_state(state_dir, id)`（经 `crates/ylmcl-storage/src/lib.rs` 导出），只读 `.ylmcl-txn-<id>/manifest.json` 的 `state`。目录不存在回 `None`；目录在但无清单回 `Uncommitted`（只有暂存负载，任何目标都还没被替换）；清单版本或 id 对不上直接报错，不猜；id 含 `/`、`\`、`..` 在拼路径前就被拒。
+- natives 恢复会自证，也会问事务本身：`crates/ylmcl-orchestrator/src/natives.rs` 的 `validate(journal, record, natives_root)` 要求 `destination` 的父目录就是本实例 `cache/natives`、叶子是普通文件名、`staged`/`previous` 必须等于由该名字派生的兄弟名，否则 `NativesJournalUnverified` 且日志与目标原样保留。`marker_sha1` 降级为诊断字段；marker 字节相同但事务未提交时，恢复会打印 `the marker bytes match but transaction … never committed` 并照常回滚（测试 `identical_marker_bytes_without_a_commit_roll_back` 点名这个场景）。
+- 顺序也是证据：`install_inner` 把 natives 恢复提到 storage `recover` 之前——storage 恢复会删掉已提交事务目录，那是 natives 日志唯一能问的对象。
+- 中间队列有界：`InstallOptions.progress` 改成有界 `mpsc::Sender`，新增 `progress_dropped: Option<Arc<AtomicU64>>` 与 `offer_progress(…)`（`try_send`，满则计数，不阻塞安装任务）；`crates/ylmcl-app/src/install.rs` 用 `config.progress_capacity`（默认 1024）建通道，`forward_events` 把“合并器丢弃 + 通道丢弃”合成一个 `ProgressDropped`，订阅端用 delivered + dropped 得到真实采样率，终态仍在流末尾。
+- 壳与 Channel：`crates/ylmcl-contract/src/commands.rs` 新增 `JobEventDto`（`tag` = kind，Progress / ProgressDropped / Finished）与 `JobOutcomeDto`（`tag` = state，Succeeded / Cancelled / Failed），只加字段不改名。`frontend/src-tauri/src/lib.rs` 新增 `shell_data_dir()` 与 `ShellPaths`，`.setup` 建目录、把 `config.cache` 指到 `<data_dir>/cache`；`service::data_directory` 给前端读。`frontend/src/lib/tauriGateway.ts` 的 `nativeTransport.subscribeJob` 走 `Channel<JobEventDto>` + `invoke("subscribe_job", …)`，传输不支持时显式报错，不回退 mock。WebView2 缺失由 `frontend/src-tauri/src/main.rs` 的 `MessageBoxW` 给出可操作提示（含官方下载链接），不是白屏。
+- 证据（离线）：workspace **306 passed / 0 failed / 1 ignored**（21 个测试 target，28 行 `test result`）；`cargo fmt --all -- --check`、`clippy --workspace --all-targets --offline -- -D warnings` 干净；golden 一字未改。壳 `cargo check --offline` 通过（tauri 2.12.5）；前端 `tsc -b`、`tsx --test tests/*.test.ts`（39 pass）、`prettier --check`、`vite build`（index 282.00 kB）全绿。
+- 真机安装：1.8.9 EXIT=0，760 installed / 12 skipped / 734 asset objects / 145,856,984 bytes，末三条事件是 `committed` → `state:succeeded` → `done`，`transaction_id=55652-1793339595583820900-0`。1.21.11（独立目录，不传 `--concurrency`）EXIT=0，4669 installed / 4591 asset objects / 553,307,158 bytes，末条 `done` 是终态，`transaction_id=55836-1793339699822883100-0`。
+- 真机启动：本机 `.minecraft/runtime` 只有 delta(21)/epsilon/gamma-snapshot(17)，**没有 Java 8**；`launch --version 1.8.9`（不带 `--java` 与带 `--java <Java 21>`）两次都是 EXIT=2，错误 `error: no Java 8 runtime answered; inspect: … (explicit --java: Java 21)`。1.8.9 的 EXIT=0 启动在本机不成立，已如实记录；改以 1.21.11 + delta(21) 验证启动链路：`process 55704` 起、日志到 `Render thread` 建完贴图集、60s 后 `did not exit within 60446 ms and was terminated`（超时终止路径）。
+- 接手关系：`crates/ylmcl-orchestrator/tests/install_orchestrator.rs` 的 `publishing_natives_replaces_the_old_directory_in_one_swap` 与 `a_failed_swap_keeps_the_previous_natives_directory` 两条集成测试的语义，已由 `crates/ylmcl-orchestrator/src/natives.rs` 的 `publish_swaps_the_tree_and_leaves_the_journal` 与 `a_failed_swap_keeps_the_previous_tree` 两个单测接手。
+- 新增/改动测试：storage `commit_state_is_none_when_no_record_exists`、`commit_state_is_answered_by_the_manifest_not_by_leftover_bytes`、`commit_state_refuses_ids_it_cannot_resolve_safely`、`commit_state_refuses_manifests_it_cannot_trust`、`recovery_never_deletes_a_preexisting_file_with_the_same_bytes`、`a_legacy_marker_never_authorizes_a_delete`、`recovery_removes_a_file_this_transaction_created_and_is_idempotent`、`recovery_restores_the_backup_twice_without_losing_it`、`a_future_manifest_version_is_kept_for_manual_recovery`、`windows_name_aliases_are_rejected`；natives `recover_rolls_back_when_the_transaction_never_committed`、`recover_keeps_the_tree_when_the_transaction_committed`、`identical_marker_bytes_without_a_commit_roll_back`、`a_journal_pointing_outside_the_natives_root_is_refused`、`a_forged_sibling_path_is_refused`、`publish_refuses_to_overwrite_an_unsettled_journal`、`publish_swaps_the_tree_and_leaves_the_journal`、`a_failed_swap_keeps_the_previous_tree`；app `a_stalled_consumer_leaves_a_bounded_queue_and_a_drop_count`、`progress_dtos_render_the_jobs_own_asset_directory`、`dropped_and_terminal_dtos_keep_their_identity`；contract `job_channel_messages_use_stable_tags_and_round_trip`、`a_succeeded_outcome_keeps_the_install_outcome_shape`。
+- 残留（分两层看）：**结构保证**——提交真相只问清单、natives 路径自证（父目录 + 派生兄弟名）、通道有界且丢弃可数、终态唯一且仍在流末尾、CID 类不可信清单拒绝加载；**实测侥幸**——本机没有 Java 8，1.8.9 的启动没验成，1.21.11 只在 delta(21) 下跑过；`tauri::ipc::Channel` 只到 `cargo check` + 前端单测层，真实窗口里的事件流压力（长任务、断连重订阅、丢弃率）留到第 21 轮；跨卷发布仍只有逻辑覆盖、没有真实第二卷；`progress_dropped` 只在单测里被灌到饱和，真机没造出丢弃。
+- 下一步：第 21 轮 M1 收口（壳内事件流压力实测、实例页的真实写路径、打包产物在新机可用），细项见 3.9 与 [`docs/ROADMAP.md`](docs/ROADMAP.md)。
+### 3.9 下一步与服务端扩展计划
 
 完整阶段、需求与验收边界见 [`docs/ROADMAP.md`](docs/ROADMAP.md)。
 
@@ -401,7 +415,7 @@ ylmcl-rust/
 | `crates/ylmcl-core/src/arguments.rs` | 3 | JVM 参数合并、内存覆盖、GC 冲突。 |
 | `crates/ylmcl-core/src/launch.rs` | 4 | launch plan 组合、classpath、assets。 |
 | `crates/ylmcl-core/src/libraries.rs` | 5 | 库策略、classifier、URL、路径安全。 |
-| `crates/ylmcl-storage/src/install.rs` | 8 | 事务路径/恢复判据、existed 标记、旧标记不授权删除、幂等恢复、路径别名。 |
+| `crates/ylmcl-storage/src/install.rs` | 12 | 事务路径/恢复判据、existed 标记、旧标记不授权删除、幂等恢复、路径别名。 |
 | `crates/ylmcl-download/src/gc.rs` | 4 | 缓存闲置/容量清理、持锁 blob 不回收。 |
 | `crates/ylmcl-download/src/lock.rs` | 2 | 缓存锁互斥、stale 锁回收。 |
 | `crates/ylmcl-download/src/health.rs` | 12 | 冷却窗口、过期、翻倍、成功清零、记分排序、冷却不被在飞成功解除、冷却中失败不重播。 |
@@ -409,17 +423,18 @@ ylmcl-rust/
 | `crates/ylmcl-download/src/error.rs` | 2 | 冷却文案不含调试格式、未知等待可读。 |
 | `crates/ylmcl-orchestrator/src/adaptive.rs` | 12 | 护栏起点、滞回、回退步长、永不 settle、只降不升。 |
 | `crates/ylmcl-orchestrator/src/lib.rs` | 20 | 熔断计数、并发窗口、事件。 |
-| `crates/ylmcl-orchestrator/src/natives.rs` | 8 | natives 日志的 publish/finish/rollback、按 marker 判定收尾、遗留备份清扫。 |
+| `crates/ylmcl-orchestrator/src/natives.rs` | 14 | natives 日志的 publish/finish/rollback、按 marker 判定收尾、遗留备份清扫。 |
 | `crates/ylmcl-orchestrator/src/zip.rs` | 2 | ZIP 路径逃逸、解压上限。 |
 | `crates/ylmcl-cli/src/config.rs` | 6 | 预设/自由值、auto、配置文件优先级、严格校验。 |
 | `crates/ylmcl-cli/src/main.rs` | 4 | 档位/下载源到契约 DTO 的映射、熔断错误到结构化失败、退出码。 |
 | `crates/ylmcl-cli/src/update.rs` | 8 | 版本比较、六种坏清单、product、四种结局、sha256/signature。 |
 | `crates/ylmcl-cli/src/version.rs` | 1 | 单一版本来源。 |
 | `crates/ylmcl-contract/src/lib.rs` | 30 | 契约常量/命令/错误码/合并队列/截断/数据目录选择、终态竞争、合并队列饱和、序列化快照、启动报告 JSON 不发明状态。 |
-| `crates/ylmcl-contract/src/commands.rs` | 8 | 命令 DTO 序列化、版本兼容判定、启动请求/报告往返与可选字段缺省。 |
+| `crates/ylmcl-contract/src/commands.rs` | 10 | 命令 DTO 序列化、版本兼容判定、启动请求/报告往返与可选字段缺省。 |
 | `crates/ylmcl-app/src/launch.rs` | 6 | Java 版本解析、显式 `--java` 的优先级与错误来源、等待退出码、超时终止、未安装版本拒绝。 |
 | `crates/ylmcl-app/src/metadata.rs` | 5 | manifest 版本定位、缺字段投影、未知版本报参数错误。 |
 | `crates/ylmcl-app/src/install.rs` | 1 | 事件风暴下的有界合并与丢弃计数。 |
+| `crates/ylmcl-app/src/job.rs` | 2 | 任务事件 DTO：progress 带本任务自己的 assets 目录、丢弃与终态身份。 |
 
 ### 6.2 集成测试（`tests/`）
 
@@ -439,7 +454,7 @@ ylmcl-rust/
 | `crates/ylmcl-cli/tests/terminal_line.rs` | 1 | panic 单终止行。
 | `crates/ylmcl-app/tests/app_service.rs` | 11 | 离线 HTTP fixture：列版本、成功提交快照、结构化失败、取消受理与终态、prepare 期间取消、panic 仍唯一终态、慢订阅者拿到 Lagged、重复启动拒绝、状态/未知任务、空请求。 |
 
-合计 294 个测试属性：**293 passed + 1 ignored**（`real_mojang_plan_smoke`），分布在 21 个测试 target（去重后不含 0 测试的 doc-test 空壳）。
+合计 307 个测试属性：**306 passed + 1 ignored**（`real_mojang_plan_smoke`），分布在 21 个测试 target（去重后不含 0 测试的 doc-test 空壳）。
 
 ## 7. 设计决策与已知边界
 
@@ -484,7 +499,7 @@ ylmcl-rust/
 
 ### 7.6 数据目录
 
-已在 `ylmcl-contract` 落地，必须带 `rust` 后缀：便携 `data-rust`，系统 `%APPDATA%\YLMCL-rust`；游戏目录内仍是 `<game>/.ylmcl`。选择规则是“已有 `data-rust` 就用便携，否则系统目录”，不要与 C# 线共用。
+已在 `ylmcl-contract` 落地，必须带 `rust` 后缀：便携 `data-rust`，系统 `%APPDATA%\YLMCL-rust`；游戏目录内仍是 `<game>/.ylmcl`。选择规则是“已有 `data-rust` 就用便携，否则系统目录”，不要与 C# 线共用。Tauri 壳在 `.setup` 里一次性算出它（`shell_data_dir`：exe 目录 → `select_data_dir` → 便携/system 二选一），建好目录、把缓存指到 `<data_dir>/cache`，再以 `ShellPaths` 交给命令；前端只调 `data_directory` 读取，不自己拼路径。
 
 ## 8. 常见改动入口
 
