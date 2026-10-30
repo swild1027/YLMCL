@@ -119,3 +119,82 @@ fn standalone_document_uses_folder_for_id_and_rejects_no_main_class() {
         ylmcl_core::InstallPlanError::MissingMainClass(_)
     ));
 }
+
+#[test]
+fn libraries_of_two_versions_are_both_kept_in_the_instance_document() {
+    // 1.8.9 的官方文档同时列 lwjgl 2.9.2（仅 macOS）与 2.9.4（Windows/Linux）。
+    // 旧实现按 group:artifact 合并，2.9.2 覆盖 2.9.4，写出的实例文档缺 Windows
+    // 需要的 lwjgl 类，启动报 NoClassDefFoundError。版本是库身份的一部分。
+    let mut graph = VersionGraph::new();
+    graph
+        .insert(
+            "testpack",
+            json!({
+                "id": "testpack",
+                "type": "release",
+                "mainClass": "net.minecraft.client.main.Main",
+                "downloads": { "client": { "sha1": "4444444444444444444444444444444444444444", "size": 2, "url": "https://example.invalid/client.jar" } },
+                "libraries": [
+                    {
+                        "name": "org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209",
+                        "downloads": { "artifact": { "path": "org/lwjgl/lwjgl/2.9.4/lwjgl-2.9.4.jar", "sha1": "1111111111111111111111111111111111111111", "size": 2, "url": "https://example.invalid/lwjgl-2.9.4.jar" } }
+                    },
+                    {
+                        "name": "org.lwjgl.lwjgl:lwjgl:2.9.2-nightly-20140822",
+                        "rules": [{ "action": "allow", "os": { "name": "osx" } }],
+                        "downloads": { "artifact": { "path": "org/lwjgl/lwjgl/2.9.2/lwjgl-2.9.2.jar", "sha1": "2222222222222222222222222222222222222222", "size": 2, "url": "https://example.invalid/lwjgl-2.9.2.jar" } }
+                    },
+                    {
+                        "name": "org.example:duplicate:1.0",
+                        "downloads": { "artifact": { "path": "org/example/duplicate/1.0/duplicate-1.0.jar", "sha1": "3333333333333333333333333333333333333333", "size": 2, "url": "https://example.invalid/duplicate-first.jar" } }
+                    },
+                    {
+                        "name": "org.example:duplicate:1.0",
+                        "downloads": { "artifact": { "path": "org/example/duplicate/1.0/duplicate-1.0.jar", "sha1": "3333333333333333333333333333333333333333", "size": 2, "url": "https://example.invalid/duplicate-second.jar" } }
+                    }
+                ]
+            }),
+        )
+        .unwrap();
+
+    let document = resolve_instance_document(&graph, &request()).unwrap();
+    let libraries = document.json["libraries"].as_array().unwrap();
+    assert_eq!(
+        libraries.len(),
+        3,
+        "两个 lwjgl 版本各留一条，完全相同的坐标只留一条"
+    );
+    let versions: Vec<&str> = libraries
+        .iter()
+        .filter(|library| {
+            library["name"]
+                .as_str()
+                .unwrap()
+                .starts_with("org.lwjgl.lwjgl:lwjgl:")
+        })
+        .map(|library| library["name"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        versions,
+        vec![
+            "org.lwjgl.lwjgl:lwjgl:2.9.4-nightly-20150209",
+            "org.lwjgl.lwjgl:lwjgl:2.9.2-nightly-20140822"
+        ]
+    );
+    let osx = libraries
+        .iter()
+        .find(|library| library["name"].as_str().unwrap().contains("2.9.2"))
+        .unwrap();
+    assert_eq!(
+        osx["rules"][0]["os"]["name"], "osx",
+        "规则必须跟着库一起留下，由运行期筛"
+    );
+    let duplicate = libraries
+        .iter()
+        .find(|library| library["name"] == "org.example:duplicate:1.0")
+        .unwrap();
+    assert_eq!(
+        duplicate["downloads"]["artifact"]["url"], "https://example.invalid/duplicate-second.jar",
+        "同一坐标仍是后者胜"
+    );
+}

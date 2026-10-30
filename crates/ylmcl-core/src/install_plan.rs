@@ -804,6 +804,12 @@ fn merge_instance_libraries(
     Some(merged)
 }
 
+/// 同一条库的判定键：group:artifact:version:classifier[@ext][|native]。
+///
+/// 版本必须在键里。1.8.9 的版本 JSON 同时列了 lwjgl 2.9.2（只给 macOS）和
+/// 2.9.4（给 Windows/Linux）；旧键丢掉版本，合并时 2.9.2 把 2.9.4 覆盖掉，
+/// 写出的实例文档只剩 34 条库，Windows 启动缺 lwjgl 类而崩溃。规则差异是
+/// 运行期筛掉的，不能靠合并阶段“同组同名即同一条”来隐式取舍。
 fn instance_library_key(library: &Value) -> String {
     let name = library.get("name").and_then(Value::as_str).unwrap_or("");
     let (base, extension) = match name.split_once('@') {
@@ -813,13 +819,14 @@ fn instance_library_key(library: &Value) -> String {
     let parts: Vec<&str> = base.split(':').collect();
     let group = parts.first().copied().unwrap_or("");
     let artifact = parts.get(1).copied().unwrap_or(base);
+    let version = parts.get(2).copied().unwrap_or("");
     let classifier = if parts.len() > 3 { parts[3] } else { "" };
     let native = library.get("natives").is_some();
     if name.is_empty() {
         serde_json::to_string(library).unwrap_or_default()
     } else {
         format!(
-            "{group}:{artifact}:{classifier}{}{}",
+            "{group}:{artifact}:{version}:{classifier}{}{}",
             if extension.is_empty() {
                 String::new()
             } else {
