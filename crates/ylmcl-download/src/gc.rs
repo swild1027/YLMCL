@@ -25,6 +25,11 @@ pub struct GcReport {
     pub deleted: Vec<PathBuf>,
     pub bytes_freed: u64,
     pub kept: usize,
+    /// How many times a candidate was spared because its lock was still
+    /// beating. A file can be counted once per sweep phase; the point of the
+    /// number is that "a live holder kept this" is visible in the outcome
+    /// instead of being silent.
+    pub locked_kept: usize,
 }
 
 #[derive(Debug, Clone)]
@@ -83,11 +88,15 @@ pub async fn gc_download_cache(
 
     // Age first: a file untouched for longer than max_idle is garbage unless
     // the caller says the current install still needs it, or another launcher
-    // holds the cross-process cache lock for it right now.
+    // holds the cross-process cache lock for it right now. "Holds" means the
+    // holder's heartbeat is still refreshing the lock file
+    // (see crate::lock); a lock whose owner stopped beating is debris.
     for candidate in &candidates {
-        if keep.contains(&candidate.sha)
-            || crate::lock::is_locked(cache, &candidate.sha, crate::lock::STALE_LOCK, now)
-        {
+        if keep.contains(&candidate.sha) {
+            continue;
+        }
+        if crate::lock::is_locked(cache, &candidate.sha, crate::lock::STALE_LOCK, now) {
+            report.locked_kept += 1;
             continue;
         }
         let idle = now
@@ -116,9 +125,11 @@ pub async fn gc_download_cache(
             if total <= policy.max_bytes {
                 break;
             }
-            if keep.contains(&candidate.sha)
-                || crate::lock::is_locked(cache, &candidate.sha, crate::lock::STALE_LOCK, now)
-            {
+            if keep.contains(&candidate.sha) {
+                continue;
+            }
+            if crate::lock::is_locked(cache, &candidate.sha, crate::lock::STALE_LOCK, now) {
+                report.locked_kept += 1;
                 continue;
             }
             if fs::remove_file(&candidate.path).is_ok() {
@@ -300,11 +311,53 @@ mod tests {
             .unwrap();
         assert!(blob.exists(), "a live holder keeps the blob");
         assert_eq!(report.kept, 1);
+        assert!(
+            report.locked_kept >= 1,
+            "the sweep must say a live lock spared the blob, not stay silent"
+        );
         drop(live);
         let report = gc_download_cache(dir.path(), &policy, &HashSet::new(), now)
             .await
             .unwrap();
         assert!(!blob.exists(), "once released the blob is collectable");
         assert_eq!(report.deleted, vec![blob]);
+        assert_eq!(report.locked_kept, 0);
+    }
+
+    /// A lock file whose owner stopped beating is debris: it must not protect
+    /// an idle blob forever, which is why the stale window is short and the
+    /// heartbeat, not the creation time, is what keeps a lock alive.
+    #[tokio::test]
+    async fn a_blob_whose_lock_stopped_beating_is_collected() {
+        let dir = cache_dir();
+        let now = SystemTime::now();
+        let sha = sha('9');
+        let blob = dir.path().join(format!("{sha}.blob"));
+        write_file(
+            &blob,
+            b"abandoned",
+            now - Duration::from_secs(100 * 24 * 3600),
+        );
+        let lock = crate::lock::lock_path(dir.path(), &sha);
+        fs::create_dir_all(lock.parent().unwrap()).unwrap();
+        write_file(
+            &lock,
+            b"pid=1 token=dead sha=9\n",
+            now - Duration::from_secs(3600),
+        );
+        assert!(
+            !crate::lock::is_locked(dir.path(), &sha, crate::lock::STALE_LOCK, now),
+            "a lock untouched for an hour is debris"
+        );
+        let policy = CacheGcPolicy {
+            max_idle: Duration::from_secs(24 * 3600),
+            max_bytes: u64::MAX,
+        };
+        let report = gc_download_cache(dir.path(), &policy, &HashSet::new(), now)
+            .await
+            .unwrap();
+        assert!(!blob.exists(), "a dead lock must not protect the blob");
+        assert_eq!(report.deleted, vec![blob]);
+        assert_eq!(report.locked_kept, 0);
     }
 }
