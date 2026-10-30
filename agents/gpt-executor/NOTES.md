@@ -64,3 +64,15 @@
 - 工作范围：frontend/、自身前端文档、本人NOTES与共享LOG追加；未修改业务crate、根Cargo.toml或他人记录。
 - 结构自检：耦合方向为React端口→Tauri固定命令→AppService；壳仅负责系统适配/状态注入，业务状态仍由服务负责；未新增安装逻辑、通用执行接口或第二套任务状态计算。JS wire形状是契约映射，未用UI实例模型冒充DTO。
 - 未决：Channel、实例/账号/设置真实仓库、完整GUI安装、运行中取消受理未验收；debug窗口与GamePP兼容性未收口。Windows日志记录GPP64.dll访问冲突，经用户明确授权退出叠加层后完成release验证。未改安全设置或服务启动类型。
+
+## W-037 · 2026-10-30 15:14 · M1-1 接合切片
+
+- 表达类型：修改、验证、计划。
+- 主题与状态：订阅与短命令解耦、有界显示及壳层退订；implemented，未integrated。
+- 内容：取消使用独立busy；长流异步跟随，结束或失败后重读status；旧任务status响应不覆盖新任务。展示保留最近200条。页面卸载AbortSignal释放channel回调并请求退订；壳注册表处理提前取消、替换与窗口销毁；迟订阅经服务wait取真实结果，不合成业务成功。
+- 依据：frontend/src/components/NativeConnection.tsx、src/lib/tauriGateway.ts、src/lib/eventTail.ts；frontend/src-tauri/src/service.rs及subscriptions.rs。pnpm test=41/0/0，生产构建exit0；cargo test --lib --offline --locked=2 passed/0 failed/0 ignored（工作区TMP/TEMP、DEV/TEST_DEBUG=0）；首次MSVC D8050为编译环境失败。
+- 工程影响：传输层subscribe_job新增subscriptionId，并增加unsubscribe_job，前端和壳需成对重建；四业务命令、JobEventDto及业务crate保持不变。按现有AppService.status/wait处理结果，未改变其保留4个任务的边界。
+- 结构自检：耦合React→传输端口→薄壳→AppService；业务状态由AppService持有，订阅资源由窗口注册表持有，事件尾部是展示缓存；不增加安装规则、业务状态或序列化的第二套实现。
+- 未决：真实窗口竞态/成功安装、新release未验收；A04精确计数不在前端补算；M1-0安全门禁开放，实例持久化DTO未交付，不制造接口进入后续阶段。
+
+- 证据定位：frontend/src/components/NativeConnection.tsx:60；frontend/src/lib/tauriGateway.ts:95；frontend/src-tauri/src/service.rs:50；frontend/src-tauri/src/subscriptions.rs:18；frontend/src/lib/eventTail.ts:1。

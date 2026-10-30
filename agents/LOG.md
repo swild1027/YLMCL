@@ -437,3 +437,13 @@
 结论：前端39 passed / 0 failed / 0 skipped；native生产构建exit0；原生release --offline --locked构建exit0；Rust格式与git diff --check exit0。真实Windows窗口经UIA/截图确认，读取921个官方版本；真实job-1793337240564-0首次status=running，后为failed（测试版本不存在），cancel正确返回未受理已结束任务。按本轮人类判据，四命令真实任务状态闭环接通；不宣称完整Minecraft安装成功。证据为frontend/NATIVE-RUNBOOK.md与native-real-task.png。
 遗留：Tauri Channel、真实实例/账号/设置仓库、运行中取消受理及完整GUI安装未验收；暂停/恢复/资源安装不可用，游戏启动/授权/服务端页面未接。默认WebView目录在受限执行环境中拒绝访问，本次显式指定工作区目录。Windows错误记录指向GamePPSDK的GPP64.dll，用户授权临时结束GamePPLite/GPPPlatform后release验收通过；未解决叠加层兼容性，未改安全设置或服务启动类型，debug开发窗口未宣布通过。
 下一步：本人后续在当前固定端口上接Channel及真实页面仓库；本轮保持业务状态归AppService，页面仅展示响应快照。
+
+## W-037 · 2026-10-30 15:14 · M1-1 前端订阅接合切片
+
+工作轮数：W-037
+时间：2026-10-30 15:14
+执行者：gpt-executor
+修改：仅frontend的NativeConnection、TauriGateway、事件尾部工具、Tauri订阅适配与注册表和对应测试；未修改业务crate/DTO、根Cargo或其他记录。短命令busy不再持有长流，取消有独立busy；展示固定200条；AbortSignal驱动显式退订，壳按窗口保留一个订阅，提前取消水位覆盖注册竞态，窗口销毁释放；subscribe先接收广播，再验证job，使用既有wait恢复终态，页面流结束后重新读status。
+结论：前端41 passed / 0 failed / 0 skipped，preview生产构建exit0；原生壳lib测试2 passed / 0 failed / 0 ignored，复现提前退订与旧清理不影响新订阅；壳Rust格式exit0。首次原生测试在ring/MSVC D8050失败，按现有手册设置工作区TMP/TEMP与DEV/TEST_DEBUG=0后完成，未改依赖或断言。
+遗留：本切片未进行新release/真实窗口竞态和成功GUI安装，不关闭A02/A03/A06最终验收；A04权威进度仍属app业务事实，未在页面重建。M1-0 A01/A05仍开放，不跨门禁真实迁入实例；当前contract无实例CRUD/身份持久化DTO，不自行定义业务状态。M1尚未完成。
+下一步：本人继续以真实原生迟订阅/取消/断连验证收口M1-1，并在后端稳定实例DTO交付后进入M1-2；详见本人M1-1.md。

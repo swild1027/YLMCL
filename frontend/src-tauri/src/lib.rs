@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use tauri::Manager;
 mod service;
+mod subscriptions;
 
 /// Where the desktop shell keeps its own state (download cache, logs).
 ///
@@ -34,8 +35,17 @@ pub fn run() -> tauri::Result<()> {
             service::cancel,
             service::status,
             service::subscribe_job,
+            service::unsubscribe_job,
             service::data_directory
         ])
+        .manage(subscriptions::Subscriptions::default())
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) {
+                window
+                    .state::<subscriptions::Subscriptions>()
+                    .remove_window(window.label());
+            }
+        })
         .setup(|app| {
             let data_dir = shell_data_dir();
             std::fs::create_dir_all(&data_dir)?;

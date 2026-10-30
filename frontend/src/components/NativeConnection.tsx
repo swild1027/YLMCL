@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   TauriGateway,
   nativeTransport,
@@ -8,6 +8,7 @@ import {
 import { getErrorMessage } from "../lib/gateway";
 import "../pages/secondary.css";
 
+import { appendEventTail, EVENT_LIMIT } from "../lib/eventTail";
 const service = new TauriGateway(nativeTransport);
 export default function NativeConnection() {
   const [versions, setVersions] = useState<string[]>([]),
@@ -21,6 +22,18 @@ export default function NativeConnection() {
     [dataDir, setDataDir] = useState(""),
     [events, setEvents] = useState<string[]>([]),
     [streaming, setStreaming] = useState(false);
+  const subscription = useRef<AbortController | null>(null);
+  const mounted = useRef(true);
+  const currentJob = useRef("");
+  const readRevision = useRef(0);
+  const [cancelling, setCancelling] = useState(false);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      subscription.current?.abort();
+    };
+  }, []);
   useEffect(() => {
     void (async () => {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -45,8 +58,14 @@ export default function NativeConnection() {
     }
   };
   const readStatus = async (id: string) => {
+    const revision = ++readRevision.current;
     const actual = await service.status(id);
-    setSnapshot(actual);
+    if (
+      mounted.current &&
+      currentJob.current === id &&
+      revision === readRevision.current
+    )
+      setSnapshot(actual);
   };
   return (
     <section className="secondary-page" aria-label="真实安装服务">
@@ -99,28 +118,48 @@ export default function NativeConnection() {
         </label>
         <button
           className="button"
-          disabled={busy || !version || !directory}
+          disabled={busy || cancelling || streaming || !version || !directory}
           onClick={() =>
             void run(async () => {
               const result = await service.startInstall({
                 version,
                 game_dir: directory,
               });
+              currentJob.current = result.job_id;
               setJobId(result.job_id);
               setSnapshot(null);
               setEvents([]);
               await readStatus(result.job_id);
+              if (!mounted.current) return;
+              subscription.current?.abort();
+              const controller = new AbortController();
+              subscription.current = controller;
               // Follow the job over the shell channel: progress lines and the
               // one terminal message, never a polling fallback.
               setStreaming(true);
-              try {
-                await service.subscribeJob(result.job_id, (message) => {
-                  setEvents((previous) => [...previous, describe(message)]);
-                  if (message.kind === "finished") setStreaming(false);
-                });
-              } finally {
-                setStreaming(false);
-              }
+              void (async () => {
+                try {
+                  await service.subscribeJob(
+                    result.job_id,
+                    (message) => {
+                      setEvents((previous) =>
+                        appendEventTail(previous, describe(message)),
+                      );
+                    },
+                    controller.signal,
+                  );
+                } catch (cause) {
+                  if (!controller.signal.aborted)
+                    setError(getErrorMessage(cause));
+                } finally {
+                  if (!controller.signal.aborted) {
+                    setStreaming(false);
+                    await readStatus(result.job_id).catch((cause) => {
+                      if (mounted.current) setError(getErrorMessage(cause));
+                    });
+                  }
+                }
+              })();
             })
           }
         >
@@ -131,7 +170,9 @@ export default function NativeConnection() {
           <input
             aria-label="查询任务 ID"
             value={jobId}
+            disabled={streaming || cancelling}
             onChange={(e) => {
+              currentJob.current = e.target.value;
               setJobId(e.target.value);
               setSnapshot(null);
             }}
@@ -147,18 +188,27 @@ export default function NativeConnection() {
           </button>
           <button
             className="button"
-            disabled={busy || !jobId}
-            onClick={() =>
-              void run(async () => {
-                const result = await service.cancel(jobId);
-                setNotice(
-                  result.cancelled
-                    ? "取消请求已接收，最终状态以查询结果为准"
-                    : "任务未接受取消，可能已结束",
-                );
-                await readStatus(jobId);
-              })
-            }
+            disabled={cancelling || !jobId}
+            onClick={() => {
+              setCancelling(true);
+              setError("");
+              void (async () => {
+                try {
+                  const result = await service.cancel(jobId);
+                  if (!mounted.current) return;
+                  setNotice(
+                    result.cancelled
+                      ? "取消请求已接收，最终状态以查询结果为准"
+                      : "任务未接受取消，可能已结束",
+                  );
+                  await readStatus(jobId);
+                } catch (cause) {
+                  if (mounted.current) setError(getErrorMessage(cause));
+                } finally {
+                  if (mounted.current) setCancelling(false);
+                }
+              })();
+            }}
           >
             请求取消
           </button>
@@ -178,7 +228,10 @@ export default function NativeConnection() {
         )}
         {events.length > 0 && (
           <div role="status" aria-label="任务事件流">
-            <p>事件流（Channel{streaming ? "，进行中" : "，已结束"}）：</p>
+            <p>
+              事件流（最近 {EVENT_LIMIT} 条，Channel
+              {streaming ? "，进行中" : "，已结束"}）：
+            </p>
             <ol>
               {events.map((line, index) => (
                 <li key={index}>{line}</li>

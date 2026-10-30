@@ -44,6 +44,7 @@ export interface DesktopTransport {
   subscribeJob?(
     jobId: string,
     onEvent: (event: JobEventDto) => void,
+    signal?: AbortSignal,
   ): Promise<void>;
 }
 export class TauriGateway implements DesktopTransport {
@@ -60,15 +61,20 @@ export class TauriGateway implements DesktopTransport {
   status(jobId: string) {
     return this.transport.status(jobId);
   }
-  subscribeJob(jobId: string, onEvent: (event: JobEventDto) => void) {
+  subscribeJob(
+    jobId: string,
+    onEvent: (event: JobEventDto) => void,
+    signal?: AbortSignal,
+  ) {
     if (!this.transport.subscribeJob) {
       return Promise.reject(
         new Error("此传输不支持任务事件流；请改用 status 轮询。"),
       );
     }
-    return this.transport.subscribeJob(jobId, onEvent);
+    return this.transport.subscribeJob(jobId, onEvent, signal);
   }
 }
+let subscriptionSequence = Date.now();
 export const nativeTransport: DesktopTransport = {
   async listVersions() {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -86,13 +92,30 @@ export const nativeTransport: DesktopTransport = {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("status", { jobId });
   },
-  async subscribeJob(jobId, onEvent) {
+  async subscribeJob(jobId, onEvent, signal) {
     const { Channel, invoke } = await import("@tauri-apps/api/core");
     const channel = new Channel<JobEventDto>();
-    channel.onmessage = onEvent;
+    if (signal?.aborted) return;
+    const subscriptionId = ++subscriptionSequence;
+    channel.onmessage = (event) => {
+      if (!signal?.aborted) onEvent(event);
+    };
+    const dispose = () => {
+      void invoke("unsubscribe_job", { subscriptionId }).catch(() => {});
+    };
+    signal?.addEventListener("abort", dispose, { once: true });
     // Resolves after the backend delivers the terminal message (or the page
     // stops listening); never falls back to polling or demo data.
-    await invoke("subscribe_job", { jobId, onEvent: channel });
+    try {
+      await invoke("subscribe_job", {
+        jobId,
+        subscriptionId,
+        onEvent: channel,
+      });
+    } finally {
+      signal?.removeEventListener("abort", dispose);
+      channel.onmessage = () => {};
+    }
   },
 };
 

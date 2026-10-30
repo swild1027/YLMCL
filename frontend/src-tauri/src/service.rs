@@ -51,10 +51,29 @@ pub async fn subscribe_job(
     service: State<'_, AppService>,
     job_id: String,
     on_event: Channel<JobEventDto>,
+    window: tauri::WebviewWindow,
+    subscriptions: State<'_, crate::subscriptions::Subscriptions>,
+    subscription_id: u64,
 ) -> Result<(), CommandError> {
     let mut receiver = service.subscribe();
+    service.status(&job_id)?;
+    let (mut cancelled, _guard) = subscriptions.open(window.label(), subscription_id)?;
+    let terminal = service.wait(&job_id);
+    tokio::pin!(terminal);
     loop {
-        match receiver.recv().await {
+        if *cancelled.borrow() {
+            return Ok(());
+        }
+        let received = tokio::select! {
+            _ = cancelled.changed() => return Ok(()),
+            result = &mut terminal => {
+                let event = JobEvent::Finished { job_id: job_id.clone(), outcome: result? };
+                let _ = on_event.send(service.job_event_dto(&event));
+                return Ok(());
+            },
+            event = receiver.recv() => event,
+        };
+        match received {
             Ok(event) => {
                 let event_job = match &event {
                     JobEvent::Progress { job_id, .. }
@@ -97,4 +116,13 @@ pub async fn subscribe_job(
 #[tauri::command]
 pub fn data_directory(paths: State<'_, ShellPaths>) -> String {
     paths.data_dir.to_string_lossy().into_owned()
+}
+
+#[tauri::command]
+pub fn unsubscribe_job(
+    window: tauri::WebviewWindow,
+    subscriptions: State<'_, crate::subscriptions::Subscriptions>,
+    subscription_id: u64,
+) {
+    subscriptions.cancel(window.label(), subscription_id);
 }
