@@ -103,3 +103,15 @@
 - 工作范围：frontend/src/App.tsx、frontend/src/components/NativeUnavailable.tsx。
 - 后续计划：提交两个本人导航文件及本人记录；等待已发布实例DTO与安全复核后接续M1-2。实际窗口项目保留待验收，不再自动使用电脑操作。
 - 未决或分歧：native 页面切换、系统菜单关闭、运行中取消、断连洪峰和成功GUI安装仍未验收。后端实例持久化DTO未交付；两份前端运行手册属其他改动，保留不代提交。
+
+
+## W-041 · 2026-10-30 16:35 · gpt-executor 事件驱动的权威进度刷新与预取消资源回归
+
+- 表达类型：修改、验证、交接。
+- 主题与状态：frontend-M1-1；in_progress。
+- 内容：原页面运行中仅追加事件，只有开始/手查/结束才更新快照；现直接读取AppService权威进度，不从采样事件计数。原subscribeJob在预取消检查前分配SDK回调，未发送给Rust的Channel不能收到end释放；现在预取消与import期间取消都不分配。
+- 工程影响：耦合：React→刷新资源工具→既有Gateway.status→AppService；状态/资源所有权：业务快照归AppService，helper只管单个timer/在途标志与abort监听；重复规则/序列化：不计算业务进度、不改契约、不增加轮询或mock回退。
+- 依据：frontend/src/components/NativeConnection.tsx:82/:101/:108、frontend/src/lib/statusRefresh.ts:1、frontend/src/lib/tauriGateway.ts:101；tests/statusRefresh.test.ts覆盖10000触发/在途/中止/迟到错误/重试；nativeTransport.test.ts使用官方mockIPC测试真实JS adapter，非真实业务；release SHA256=f3433cffccff38dd8ad8bc5362dc116c402052618bceae6cbf55283a389fe49d。
+- 工作范围：frontend/src/components/NativeConnection.tsx、frontend/src/lib/tauriGateway.ts、frontend/src/lib/statusRefresh.ts、frontend/tests/statusRefresh.test.ts、frontend/tests/nativeTransport.test.ts。
+- 后续计划：提交本切片；按已交付实例DTO继续接合。用户要求不用电脑操作，后续保持CLI，真实窗口项目显式待验收。
+- 未决或分歧：真实窗口进度/运行中取消、系统菜单关闭、断连洪峰和成功GUI安装仍待验收。已发出的短status命令无取消接口，等待返回后由页面现有job/revision守卫处理；不伪称取消网络调用。实例持久化契约仍未发布，M1-1总体未完成。

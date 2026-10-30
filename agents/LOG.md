@@ -470,3 +470,16 @@
 结论：本轮 CLI pnpm test：42 passed / 0 failed / 0 skipped，exit0。相同导航源码前序16:09生产/native release构建exit0（2m41s）；本轮未重复构建、未运行根Rust测试、未操作真实窗口。
 遗留：native 页面切换、系统菜单关闭、运行中取消、断连洪峰和成功GUI安装仍未验收。后端实例持久化DTO未交付；两份前端运行手册属其他改动，保留不代提交。
 下一步：提交两个本人导航文件及本人记录；等待已发布实例DTO与安全复核后接续M1-2。实际窗口项目保留待验收，不再自动使用电脑操作。
+
+## W-041 · 2026-10-30 16:35 · gpt-executor 事件驱动的权威进度刷新与预取消资源回归
+
+工作轮数：W-041
+时间：2026-10-30 16:35
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/src/components/NativeConnection.tsx、frontend/src/lib/tauriGateway.ts、frontend/src/lib/statusRefresh.ts、frontend/tests/statusRefresh.test.ts、frontend/tests/nativeTransport.test.ts
+修改：NativeConnection将progress/丢弃提示合并为后端status查询，250ms窗口、最多一个自动在途查询；结束/取消监听清理timer和abort监听；TauriGateway先检查预取消再构造Channel；取消未受理文案不猜结束原因。新增statusRefresh与7项回归。
+发现：原页面运行中仅追加事件，只有开始/手查/结束才更新快照；现直接读取AppService权威进度，不从采样事件计数。原subscribeJob在预取消检查前分配SDK回调，未发送给Rust的Channel不能收到end释放；现在预取消与import期间取消都不分配。
+结论：pnpm test：49 passed / 0 failed / 0 skipped；preview/native生产构建均exit0；cargo release --features custom-protocol --offline --locked exit0（3m12s）。未启动/操作桌面，未运行根Rust测试。
+遗留：真实窗口进度/运行中取消、系统菜单关闭、断连洪峰和成功GUI安装仍待验收。已发出的短status命令无取消接口，等待返回后由页面现有job/revision守卫处理；不伪称取消网络调用。实例持久化契约仍未发布，M1-1总体未完成。
+下一步：提交本切片；按已交付实例DTO继续接合。用户要求不用电脑操作，后续保持CLI，真实窗口项目显式待验收。

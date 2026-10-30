@@ -99,8 +99,8 @@ export const nativeTransport: DesktopTransport = {
   },
   async subscribeJob(jobId, onEvent, signal) {
     const { Channel, invoke } = await import("@tauri-apps/api/core");
-    const channel = new Channel<JobEventDto>();
     if (signal?.aborted) return;
+    const channel = new Channel<JobEventDto>();
     const subscriptionId = ++subscriptionSequence;
     channel.onmessage = (event) => {
       if (!signal?.aborted) onEvent(event);

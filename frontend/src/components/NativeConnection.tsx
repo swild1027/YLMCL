@@ -9,6 +9,7 @@ import { getErrorMessage } from "../lib/gateway";
 import "../pages/secondary.css";
 
 import { appendEventTail, EVENT_LIMIT } from "../lib/eventTail";
+import { createStatusRefresh } from "../lib/statusRefresh";
 const service = new TauriGateway(nativeTransport);
 export default function NativeConnection() {
   const [versions, setVersions] = useState<string[]>([]),
@@ -78,6 +79,13 @@ export default function NativeConnection() {
       subscription.current === controller &&
       !controller.signal.aborted &&
       currentJob.current === id;
+    const refresh = createStatusRefresh(
+      () => readStatus(id),
+      (cause) => {
+        if (isCurrent()) setError(getErrorMessage(cause));
+      },
+      controller.signal,
+    );
     // Follow the job over the shell channel: progress lines and the
     // one terminal message, never a polling fallback.
     setStreaming(true);
@@ -90,12 +98,14 @@ export default function NativeConnection() {
             setEvents((previous) =>
               appendEventTail(previous, describe(message)),
             );
+            if (message.kind !== "finished") refresh.request();
           },
           controller.signal,
         );
       } catch (cause) {
         if (isCurrent()) setError(getErrorMessage(cause));
       } finally {
+        refresh.dispose();
         if (isCurrent()) {
           setStreaming(false);
           await readStatus(id).catch((cause) => {
@@ -209,7 +219,7 @@ export default function NativeConnection() {
                   setNotice(
                     result.cancelled
                       ? "取消请求已接收，最终状态以查询结果为准"
-                      : "任务未接受取消，可能已结束",
+                      : "任务未接受取消；以实际任务状态为准",
                   );
                   await readStatus(jobId);
                 } catch (cause) {
