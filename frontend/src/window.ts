@@ -2,14 +2,14 @@ export const isDesktop = () => "__TAURI_INTERNALS__" in window;
 export async function interceptClose(
   behavior: "minimize" | "exit",
 ): Promise<() => void> {
-  if (!isDesktop()) return () => {};
+  // Leave exit to the native default. onCloseRequested intercepts that default
+  // and the SDK then calls destroy(), which requires a separate permission.
+  if (!isDesktop() || behavior === "exit") return () => {};
   const { getCurrentWindow } = await import("@tauri-apps/api/window");
   const native = getCurrentWindow();
   return native.onCloseRequested(async (event) => {
-    if (behavior === "minimize") {
-      event.preventDefault();
-      await native.minimize();
-    }
+    event.preventDefault();
+    await native.minimize();
   });
 }
 export async function windowAction(

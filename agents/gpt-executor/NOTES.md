@@ -76,3 +76,18 @@
 - 未决：真实窗口竞态/成功安装、新release未验收；A04精确计数不在前端补算；M1-0安全门禁开放，实例持久化DTO未交付，不制造接口进入后续阶段。
 
 - 证据定位：frontend/src/components/NativeConnection.tsx:60；frontend/src/lib/tauriGateway.ts:95；frontend/src-tauri/src/service.rs:50；frontend/src-tauri/src/subscriptions.rs:18；frontend/src/lib/eventTail.ts:1。
+
+## W-038 · 2026-10-30 16:03 · 原生恢复入口与关闭修复
+
+- 表达类型：修改、发现、验证、计划。
+- 主题与状态：重订阅及快照接入已实现，标题栏退出已实测；M1-1 未整体通过。
+- 内容：NativeConnection.tsx:70 提供显式重订阅与停止监听，清空旧事件并拒绝旧订阅回调；:260 展示后端 reason/failed_files。tauriGateway.ts:17 统一 JobOutcomeDto 并映射新增可选字段，兼容省略字段的旧快照。
+- 发现与修复：window.ts:7 原 exit 也监听 onCloseRequested；SDK window.js:2028 在事件未 preventDefault 时调用 destroy，当前只授权 close，因此两种关闭入口被拦。exit 现在交由原生默认关闭，minimize 仍拦截，不新增权限。tests/window.test.ts:5 防止回归。
+- 验证：pnpm test=42 passed/0 failed/0 skipped；VITE_GATEWAY_MODE=native 的 pnpm run build exit0；cargo release --features custom-protocol --offline --locked exit0（3m24s）。最新产物 SHA256=12B8F63CE176FF9DF0B1800F8227B577A0928F888ECF1FB4CF3AEBF997E22C04；独立目录 Windows 窗口 PID65156 点击叉号后 exit0。此前同轮窗口 job-1793346014228-0 由 running 到 failed，迟订阅返回单条失败终态后结束；未知任务即时错误，按钮恢复。截图及命令归 M1-1.md。
+- 工程影响：业务终态/必要事实来自 AppService；UI 只展示现有 DTO，不增加业务接口。关闭修复解决用户报告的退出阻断，不用任务管理器或扩大 destroy 权限。
+- 工作范围：frontend/src/components/NativeConnection.tsx、src/lib/tauriGateway.ts、src/window.ts、tests/window.test.ts、本人 M1-1.md/NOTES 与 LOG 追加；未编辑业务 crate、根 Cargo、他人记录/前端手册待提交改动。
+- 结构自检（耦合方向）：React→Gateway→Tauri→AppService，无反向依赖或任意命令执行。
+- 结构自检（状态/资源所有权）：AppService 持有业务事实；壳窗口注册表持有订阅；页面事件尾部仅展示缓存；退出使用原生窗口生命周期。
+- 结构自检（重复规则/序列化）：新增字段对应 Rust 契约，未自行推导精确进度、终态或安装规则；JobOutcomeDto 共用。
+- 未决：系统菜单关闭被物理 Escape 中断；取消两次均在任务结束后未受理，运行中取消仍未验收。成功安装/断连洪峰未验；实例 DTO 缺失，暂停/恢复/资源安装保持不可用。安全修复提交需独立复核，未由本人关闭 A01/A04/A05。
+- 后续计划：补系统关闭和订阅释放证据；门禁及真实实例契约就绪后继续同一 Gateway 接入，不扩展视觉或授权/服务端页面。

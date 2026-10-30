@@ -447,3 +447,13 @@
 结论：前端41 passed / 0 failed / 0 skipped，preview生产构建exit0；原生壳lib测试2 passed / 0 failed / 0 ignored，复现提前退订与旧清理不影响新订阅；壳Rust格式exit0。首次原生测试在ring/MSVC D8050失败，按现有手册设置工作区TMP/TEMP与DEV/TEST_DEBUG=0后完成，未改依赖或断言。
 遗留：本切片未进行新release/真实窗口竞态和成功GUI安装，不关闭A02/A03/A06最终验收；A04权威进度仍属app业务事实，未在页面重建。M1-0 A01/A05仍开放，不跨门禁真实迁入实例；当前contract无实例CRUD/身份持久化DTO，不自行定义业务状态。M1尚未完成。
 下一步：本人继续以真实原生迟订阅/取消/断连验证收口M1-1，并在后端稳定实例DTO交付后进入M1-2；详见本人M1-1.md。
+
+## W-038 · 2026-10-30 16:03 · gpt-executor 原生重订阅与关闭修复
+
+工作轮数：W-038
+时间：2026-10-30 16:03
+执行者：gpt-executor
+修改：NativeConnection 显式重订阅/停止监听，切换后清理旧展示并隔离旧回调；TauriGateway 接后端新增可选终态/原因/失败文件快照。exit 模式不注册 SDK 关闭拦截，仅 minimize 模式拦截；增加关闭回归测试。范围仅 frontend 与自身文档、共享 LOG 追加。
+结论：pnpm test 42 passed / 0 failed / 0 skipped；native 前端生产构建与 release --offline --locked 构建 exit0。独立目录真实窗口 PID65156 点击标题栏叉号后退出码0；此前 job-1793346014228-0 真实 running→failed、已完成后重新订阅获得单条终态并结束，未知任务报错后恢复操作。产物哈希及截图位置见 agents/gpt-executor/M1-1.md。
+遗留：系统菜单关闭复测被物理 Escape 中断；运行中取消受理、断连/洪峰组合、成功GUI安装未验收，不宣布 M1-1 完成。A01/A05 修复需复核；后端实例持久化接口仍未交付。未修改/代提交业务 crate、根 Cargo 或其他人的记录。
+下一步：本人继续验证系统关闭和订阅释放，在安全门禁通过后补真实安装/取消；按发布后的实例 DTO 接 M1-2，不造假数据或第二套安装逻辑。

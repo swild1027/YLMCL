@@ -14,6 +14,10 @@ export interface CommandError {
 }
 /** Wire shape of the CLI --json event objects; one vocabulary for both transports. */
 export type InstallEventJson = Record<string, unknown>;
+export type JobOutcomeDto =
+  | { state: "succeeded"; outcome: Record<string, unknown> }
+  | { state: "cancelled" }
+  | { state: "failed"; error: CommandError };
 /** One message on the job channel (contract JobEventDto, since 20). */
 export type JobEventDto =
   | { kind: "progress"; job_id: string; event: InstallEventJson }
@@ -21,16 +25,17 @@ export type JobEventDto =
   | {
       kind: "finished";
       job_id: string;
-      outcome:
-        | { state: "succeeded"; outcome: Record<string, unknown> }
-        | { state: "cancelled" }
-        | { state: "failed"; error: CommandError };
+      outcome: JobOutcomeDto;
     };
 export interface JobStatusSnapshot {
   job_id: string;
   state: "running" | "committed" | "failed" | "cancelled";
   progress?: { completed: number; total?: number };
   error?: CommandError;
+  outcome?: JobOutcomeDto;
+  failed_files?: { path: string; message: string }[];
+  failed_files_dropped?: number;
+  reason?: string;
 }
 // This is a closed transport surface, not arbitrary command execution.
 export interface DesktopTransport {

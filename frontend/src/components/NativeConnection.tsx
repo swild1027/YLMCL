@@ -67,6 +67,44 @@ export default function NativeConnection() {
     )
       setSnapshot(actual);
   };
+  const followJob = (id: string) => {
+    if (!mounted.current) return;
+    setEvents([]);
+    subscription.current?.abort();
+    const controller = new AbortController();
+    subscription.current = controller;
+    const isCurrent = () =>
+      mounted.current &&
+      subscription.current === controller &&
+      !controller.signal.aborted &&
+      currentJob.current === id;
+    // Follow the job over the shell channel: progress lines and the
+    // one terminal message, never a polling fallback.
+    setStreaming(true);
+    void (async () => {
+      try {
+        await service.subscribeJob(
+          id,
+          (message) => {
+            if (!isCurrent()) return;
+            setEvents((previous) =>
+              appendEventTail(previous, describe(message)),
+            );
+          },
+          controller.signal,
+        );
+      } catch (cause) {
+        if (isCurrent()) setError(getErrorMessage(cause));
+      } finally {
+        if (isCurrent()) {
+          setStreaming(false);
+          await readStatus(id).catch((cause) => {
+            if (isCurrent()) setError(getErrorMessage(cause));
+          });
+        }
+      }
+    })();
+  };
   return (
     <section className="secondary-page" aria-label="真实安装服务">
       <h1>真实安装服务</h1>
@@ -130,36 +168,7 @@ export default function NativeConnection() {
               setSnapshot(null);
               setEvents([]);
               await readStatus(result.job_id);
-              if (!mounted.current) return;
-              subscription.current?.abort();
-              const controller = new AbortController();
-              subscription.current = controller;
-              // Follow the job over the shell channel: progress lines and the
-              // one terminal message, never a polling fallback.
-              setStreaming(true);
-              void (async () => {
-                try {
-                  await service.subscribeJob(
-                    result.job_id,
-                    (message) => {
-                      setEvents((previous) =>
-                        appendEventTail(previous, describe(message)),
-                      );
-                    },
-                    controller.signal,
-                  );
-                } catch (cause) {
-                  if (!controller.signal.aborted)
-                    setError(getErrorMessage(cause));
-                } finally {
-                  if (!controller.signal.aborted) {
-                    setStreaming(false);
-                    await readStatus(result.job_id).catch((cause) => {
-                      if (mounted.current) setError(getErrorMessage(cause));
-                    });
-                  }
-                }
-              })();
+              followJob(result.job_id);
             })
           }
         >
@@ -175,6 +184,7 @@ export default function NativeConnection() {
               currentJob.current = e.target.value;
               setJobId(e.target.value);
               setSnapshot(null);
+              setEvents([]);
             }}
           />
         </label>
@@ -213,6 +223,29 @@ export default function NativeConnection() {
             请求取消
           </button>
         </div>
+        <div className="button-group">
+          <button
+            className="button"
+            disabled={streaming || !jobId}
+            onClick={() => {
+              setError("");
+              followJob(jobId);
+            }}
+          >
+            重新订阅
+          </button>
+          <button
+            className="button"
+            disabled={!streaming}
+            onClick={() => {
+              subscription.current?.abort();
+              setStreaming(false);
+              setNotice("仅停止监听，任务仍由后端管理");
+            }}
+          >
+            停止监听
+          </button>
+        </div>
         {snapshot && (
           <div role="status">
             <p>已取得真实任务状态：{snapshot.job_id}</p>
@@ -224,6 +257,19 @@ export default function NativeConnection() {
               </p>
             )}
             {snapshot.error && <p>{snapshot.error.message}</p>}
+            {snapshot.reason && <p>结束原因：{snapshot.reason}</p>}
+            {snapshot.failed_files && snapshot.failed_files.length > 0 && (
+              <ul aria-label="后端记录的失败文件">
+                {snapshot.failed_files.map((file, index) => (
+                  <li key={index}>
+                    {file.path}：{file.message}
+                  </li>
+                ))}
+              </ul>
+            )}
+            {!!snapshot.failed_files_dropped && (
+              <p>另有 {snapshot.failed_files_dropped} 个失败文件未展开。</p>
+            )}
           </div>
         )}
         {events.length > 0 && (
