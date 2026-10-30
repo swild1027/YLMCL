@@ -232,7 +232,7 @@ export default function Downloads({
                       className="icon-button"
                       title={`暂停 ${task.name}`}
                       aria-label={`暂停 ${task.name}`}
-                      disabled={busy.includes(task.id)}
+                      disabled={busy.includes(task.id) || mode !== "preview"}
                       onClick={() => void act(task, "pause")}
                     >
                       <Pause size={17} aria-hidden="true" />
@@ -243,7 +243,7 @@ export default function Downloads({
                       className="icon-button"
                       title={`恢复 ${task.name}`}
                       aria-label={`恢复 ${task.name}`}
-                      disabled={busy.includes(task.id)}
+                      disabled={busy.includes(task.id) || mode !== "preview"}
                       onClick={() => void act(task, "resume")}
                     >
                       <Play size={17} aria-hidden="true" />
@@ -254,7 +254,7 @@ export default function Downloads({
                       className="icon-button"
                       title={`取消 ${task.name}`}
                       aria-label={`取消 ${task.name}`}
-                      disabled={busy.includes(task.id)}
+                      disabled={busy.includes(task.id) || mode !== "preview"}
                       onClick={() => void act(task, "cancel")}
                     >
                       <X size={17} aria-hidden="true" />

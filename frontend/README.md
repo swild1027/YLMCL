@@ -1,14 +1,14 @@
 # YLMCL 桌面前端
 
-React 19 + TypeScript + Vite，配套独立的 Tauri v2 原生窗口。此轮交付的是**前端和 mock 交互**，业务真实数据接入等待第 16 轮契约 v1；没有游戏安装、下载、启动或账户认证命令。皮肤支持前端本地 PNG 导入，以及用户点击触发的原生专属目录/提供方网站跳转。
+React 19 + TypeScript + Vite，配套独立的 Tauri v2 原生窗口。此轮交付的是**前端和 mock 交互**，现已按四命令契约准备真实Gateway边界；尚未验证真实业务接通，不提供游戏启动或账户认证。皮肤支持前端本地 PNG 导入，以及用户点击触发的原生专属目录/提供方网站跳转。
 
 ## 运行
 
 在本目录执行，需要 Node.js 22.12+：
 
 ```powershell
-npm install
-npm run dev
+pnpm install --frozen-lockfile
+pnpm dev
 ```
 
 浏览器打开 `http://127.0.0.1:1420`。本地预览无需 Rust 和 WebView2。
@@ -16,9 +16,9 @@ npm run dev
 仓库提供 `pnpm-lock.yaml`，也可以用 `pnpm install --frozen-lockfile` / `pnpm dev` 复现锁定依赖。
 
 ```powershell
-npm test
-npm run build
-npm run preview
+pnpm test
+pnpm run build
+pnpm run preview
 ```
 
 生产静态预览地址为 `http://127.0.0.1:1421`。
@@ -26,13 +26,13 @@ npm run preview
 原生开发窗口还需要 Rust stable、MSVC C++ Build Tools、Windows SDK、Microsoft Edge WebView2 Runtime，首次构建需要访问 crates.io：
 
 ```powershell
-npm run tauri dev
+pnpm native:dev
 ```
 
 构建独立可执行文件：
 
 ```powershell
-npm run tauri build -- --no-bundle
+pnpm native:build
 ```
 
 `src-tauri` 使用独立 Cargo workspace，不改变现有 Rust 业务 crate 的依赖图。`bundle.active` 当前为 `false`，没有安装器或发布渠道配置；原生编译与真机窗口验收结果以当轮实际验证记录为准。
@@ -66,3 +66,7 @@ npm run tauri build -- --no-bundle
 前端类型与 mock 边界见 [`../docs/FRONTEND-MOCK.md`](../docs/FRONTEND-MOCK.md)。`src/lib/types.ts` 是前端展示模型，`src/lib/gateway.ts` 是可替换的 mock 数据来源；二者不构成后端 IPC 协议。第 16 轮契约 v1 评审通过后，再根据真实协议编写 Rust/Tauri 适配器。
 
 Rust 线后续数据目录沿用现有项目约束：便携 `data-rust`，系统 `%APPDATA%\YLMCL-rust`，不复用旧版 C# 数据目录。
+
+## 原生运行与真实模式
+
+锁定包管理器、干净构建步骤、模式边界及分项验收见 [NATIVE-RUNBOOK.md](NATIVE-RUNBOOK.md)。默认显式 preview；native 模式不回退 mock。

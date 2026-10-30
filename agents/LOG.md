@@ -427,3 +427,13 @@
 结论：install 的 panic/取消/失败/成功都落到唯一终态（prepare 期取消 25ms 轮询生效，panic 被捕获后 status/wait 仍答）；natives 整树 staging + `.ylmcl/natives-pending.json`（marker sha1）随提交 finish/rollback，下次运行按 marker 自动收尾并清扫旧 `.<name>.previous-<pid>`；事件经契约合并队列并显式报丢弃量，慢订阅者拿到 `Lagged`；新增 `launch` 命令（Java 探测→拼参数→起进程→退出码，process_started 不等于进入游戏）；CLI 不再依赖 download/orchestrator。workspace 293 passed / 0 failed / 1 ignored（21 target），fmt/clippy 通过，golden 未改。真机 1.21.11 安装 EXIT=0（4669 installed / 553 MB），launch 关窗后 `process … exited with code 0`，超时与 Java 缺失/版本不符路径均验证。
 遗留：单安装任务、只保留 4 个已结束任务；事件合并仅在服务侧，Tauri `Channel` 适配未做；无账号校验；未观测“进入游戏”类状态。
 下一步：Tauri 壳与 React Gateway 接同一 `AppService`；实例/任务持久化、多任务调度与账号在后续轮次。
+
+## W-034 · 2026-10-30 13:18 · gpt-executor 原生基线与四命令接通
+
+工作轮数：W-034
+时间：2026-10-30 13:18
+执行者：gpt-executor
+修改：frontend/固定pnpm11.25.0、JS精确依赖与双锁文件，显式preview/native入口，四个Tauri薄命令直连AppService，真实模式不使用演示业务页；补运行手册和自身前端说明。已有前端基线15f32a9已独立提交；本轮未修改业务Rust crate、根Cargo.toml或他人记录。
+结论：前端39 passed / 0 failed / 0 skipped；native生产构建exit0；原生release --offline --locked构建exit0；Rust格式与git diff --check exit0。真实Windows窗口经UIA/截图确认，读取921个官方版本；真实job-1793337240564-0首次status=running，后为failed（测试版本不存在），cancel正确返回未受理已结束任务。按本轮人类判据，四命令真实任务状态闭环接通；不宣称完整Minecraft安装成功。证据为frontend/NATIVE-RUNBOOK.md与native-real-task.png。
+遗留：Tauri Channel、真实实例/账号/设置仓库、运行中取消受理及完整GUI安装未验收；暂停/恢复/资源安装不可用，游戏启动/授权/服务端页面未接。默认WebView目录在受限执行环境中拒绝访问，本次显式指定工作区目录。Windows错误记录指向GamePPSDK的GPP64.dll，用户授权临时结束GamePPLite/GPPPlatform后release验收通过；未解决叠加层兼容性，未改安全设置或服务启动类型，debug开发窗口未宣布通过。
+下一步：本人后续在当前固定端口上接Channel及真实页面仓库；本轮保持业务状态归AppService，页面仅展示响应快照。

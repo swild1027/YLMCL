@@ -6,7 +6,7 @@
 
 `frontend/src/lib/types.ts` 描述 UI 当前需要展示的实例、下载任务、资源、设置与玩家资料。`gateway.ts` 提供前端内部的异步 mock 数据访问，`store.ts` 维护可订阅快照。页面不直接访问真实文件系统、网络下载管线、游戏进程或认证服务。
 
-`runOperation(operation, input)` 中的操作名只是本轮 mock 分支标识，不对应 Tauri command。当前没有业务 `invoke`，也没有模拟原生服务存在的自动回退；真实 Tauri API 用于原生窗口控制，以及用户要求的皮肤专属目录/提供方网站跳转。皮肤 PNG 选择只在前端解码和本地保存，不调用认证或皮肤上传服务。
+`runOperation(operation, input)` 中的操作名只是本轮 mock 分支标识，不对应 Tauri command。preview模式没有业务 `invoke`，也没有模拟原生服务存在的自动回退；真实 Tauri API 用于原生窗口控制，以及用户要求的皮肤专属目录/提供方网站跳转。皮肤 PNG 选择只在前端解码和本地保存，不调用认证或皮肤上传服务。
 
 ## mock 数据与副作用
 
@@ -45,3 +45,5 @@ Java、备份、回收站与日志示例仅用于当前页面的交互演示；�
 `frontend/src-tauri` 是独立 Tauri v2 壳，没有注册业务命令。皮肤导航增加官方 opener/fs 插件，权限只放行专属皮肤子目录的创建/打开及提供方管理页，细节见 `FRONTEND-SKINS.md`。主窗口 1280 × 820，最小 900 × 620，不透明无系统装饰；能力限定给 `main`。开发 CSP 仅额外允许本机 Vite/HMR，生产 CSP 不开放远程资产或远程网络。
 
 配置与窗口权限依据 [Tauri 配置参考](https://v2.tauri.app/reference/config/)、[Tauri 核心权限参考](https://v2.tauri.app/reference/acl/core-permissions/)。
+
+2026-10-30更新：本文只描述preview语义。native模式已增加四命令TauriGateway和直连AppService的薄壳，实际任务状态已验证；范围及限制见frontend/NATIVE-RUNBOOK.md。

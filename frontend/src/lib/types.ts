@@ -83,7 +83,7 @@ export interface Resource {
 }
 
 // Frontend-only view models. These are deliberately not an IPC contract.
-export type GatewayMode = "preview";
+export type GatewayMode = "preview" | "native";
 export interface MockOperationResult {
   message: string;
 }

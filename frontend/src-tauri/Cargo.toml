@@ -10,15 +10,20 @@ publish = false
 
 [lib]
 name = "ylmcl_desktop"
-crate-type = ["staticlib", "cdylib", "rlib"]
+crate-type = ["rlib"]
 
 [build-dependencies]
-tauri-build = { version = "2", features = [] }
+tauri-build = { version = "=2.7.4", features = [] }
 
 [dependencies]
-tauri = { version = "2", features = [] }
-tauri-plugin-opener = "2"
-tauri-plugin-fs = "2"
+tauri = { version = "=2.12.5", features = [] }
+tauri-plugin-opener = "=2.7.2"
+tauri-plugin-fs = "=2.7.1"
+ylmcl-app = { path = "../../crates/ylmcl-app" }
+ylmcl-contract = { path = "../../crates/ylmcl-contract" }
+
+[features]
+custom-protocol = ["tauri/custom-protocol"]
 
 [profile.release]
 opt-level = "s"

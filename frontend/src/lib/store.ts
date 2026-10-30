@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { INITIAL_ACCOUNT } from "./data";
-import { DEFAULT_SETTINGS, gateway, getErrorMessage } from "./gateway";
+import { DEFAULT_SETTINGS, getErrorMessage } from "./gateway";
+import { gateway } from "./runtimeGateway";
 import type {
   Account,
   GatewayMode,

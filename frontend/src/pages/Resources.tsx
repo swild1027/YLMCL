@@ -8,7 +8,8 @@ import {
   SlidersHorizontal,
   X,
 } from "lucide-react";
-import { gateway, getErrorMessage } from "../lib/gateway";
+import { getErrorMessage } from "../lib/gateway";
+import { gateway } from "../lib/runtimeGateway";
 import { useLauncher } from "../lib/store";
 import type { Resource } from "../lib/types";
 import { VirtualList } from "../components/VirtualList";
@@ -412,7 +413,7 @@ export default function Resources({
               <button
                 className="button resource-install"
                 onClick={() => void install(selected)}
-                disabled={installing}
+                disabled={installing || gateway.mode !== "preview"}
               >
                 <ArrowDownToLine size={16} aria-hidden="true" />
                 {installing ? "正在提交…" : "安装资源"}

@@ -7,7 +7,8 @@ import {
   HardDrive,
   RefreshCw,
 } from "lucide-react";
-import { gateway, getErrorMessage } from "../lib/gateway";
+import { getErrorMessage } from "../lib/gateway";
+import { gateway } from "../lib/runtimeGateway";
 import { useLauncher } from "../lib/store";
 import "./tools.css";
 

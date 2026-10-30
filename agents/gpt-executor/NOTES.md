@@ -26,3 +26,41 @@
 - 我为什么这样判断：mock层与界面先跑通符合用户最新范围；独立Tauri workspace保留原Rust依赖图；本地系统字/矢量地形/CSS3D人物满足离线与低开销，不引入图形或动画运行库。旧版仅作为功能目的清单的只读来源。
 - 我不确定/未决：unverified：原生壳构建、窗口真机交互、release内存/CPU/FPS。局部mock状态卸载重置是已公开的演示边界，真实登录/文件/下载/启动均未接入。
 - 与他人的分歧：无；W-011/W-012是并行后端实现和审查记录，本人未改其实现或审查结论。
+
+## W-023 · 2026-10-29 20:52 · 账号皮肤与26.2显示规则
+
+- 结论：模型/正脸/预览共用账号纹理，三维名牌与模型使用同一相机；资源与关键参数按用户选定26.2核对，严格像素一致性仍未验收。
+- 证据：
+  - frontend/src/lib/skins.ts:10、:55、:85：统一皮肤来源、提供方目标及PNG规范化；frontend/src/lib/gateway.ts:445：仅提交目标账号皮肤，持久化失败保持旧状态；frontend/tests/skins.test.ts:11、:29和gateway测试覆盖对应行为。
+  - frontend/src/lib/vanilla26/profile.ts:4、geometry.ts:15、font.ts:81：版本参数、原版几何及世界锚点billboard；frontend/tests/vanilla26.test.ts:17、:24、:45、:61检验锚点独立于模型scale、侧背俯视、站立高度及头部朝向，面部UV保持固定。
+  - frontend/src/lib/vanilla26/scene.ts:110、:197：单次dirty RAF和卸载释放GPU资源；frontend/src/components/PlayerModel.tsx:137：减少动态效果/窄屏跟随清理；frontend/src/App.tsx:283、:422：暂停背景跟随与首次对话框加载骨架。
+  - frontend/src/components/PlayerPreviewDialog.tsx:17、SkinChangePanel.tsx:9、SkinAvatar.tsx:5：共用预览、提供方入口与头像；浏览器确认头像32x32、导入Alex后对应人物/头像并刷新恢复，六角度页无console error/warn。
+  - frontend/src-tauri/capabilities/main-window.json:14、:21、:25：限定URL及皮肤子目录的插件权限；tauri.conf.json:31允许self fetch字体provider；不存在自造业务command。
+  - frontend/内pnpm test -> 36 passed / 0 failed / 0 skipped；pnpm run build -> exit0（首屏gzip JS91.48kB/CSS7.21kB）；资源脚本--check -> 4 assets verified，官方client SHA-1 2dc72797acbc1b63fc16a11c4ac393605f453754。
+- 我为什么这样判断：原来的CSS视角不能保证名牌和模型在各角度共同透视，现有单一三维空间消除两套比例规则；官方资源/方法常量比目测CSS间距可复核。网站跳转与本地预览没有冒充线上认证或皮肤上传。
+- 结构自检（耦合方向）：UI → store/mock，皮肤目标 → OS；vanilla26只接纹理/名字/视角，不访问账号存储或Rust业务层（scene.ts:25）。
+- 结构自检（内聚边界）：几何/字体/相机/GL资源各自单一职责，PlayerModel.tsx:16只封装React及跟随；预览和账号页复用SkinChangePanel.tsx:9。
+- 结构自检（重复知识）：皮肤来源、目标解析和26.2参数各有唯一入口（skins.ts:10、:55、profile.ts:4），已删除CSS模型/名牌及旧1.8.9字体，未保留第二套距离/字体规则。
+- 我不确定/未决：unverified：真实26.2同光照/相机的像素对照、Unicode、披风/世界光照、真实账号纹理同步、原生release内存/CPU。cargo check --offline因无tauri包退出1；联网两次未完成索引后中止，独立curl元数据10秒超时exit28；原生编译与文件夹实机跳转未通过验收。cargo fmt检查exit0只证明格式。
+- 与他人的分歧：无。W-015/W-018的业务契约及后端审查未由本轮改写；我没有把UI展示类型宣称为其DTO。工程说明位于本目录FRONTEND.md，供其余三位理解，不含指挥卡。
+
+## W-024 · 2026-10-29 21:11 · 协作表达规则更新
+
+- 表达类型：修改、发现
+- 主题与状态：四个固定代号与工程表达用途；已完成文档修改。
+- 内容：根README及协作README强调面向其他agent的工程表达；撤下角色定位表，替换自述式模板，解释两个临时任务目录的来源。
+- 工程影响：后续想法、发现、修改与计划归入四个既有目录；事实、提议、计划与验证结果按类型/状态区分，不再因任务名增加协作身份。
+- 依据：agents/README.md置顶、§2、§3.3；agents/server-designer/NOTES.md:3为第17轮服务端套件设计记录，agents/contract-executor/NOTES.md:1为R17-B契约子任务记录；根README.md:3提供共同规则入口。
+- 工作范围：README.md、agents/README.md、agents/LOG.md与本人NOTES；未修改代码，未删除存量资料，未运行产品测试。
+- 未决或分歧：历史资料保留原位，此轮未认定目录创建者或替他人重新归属记录。
+
+## W-034 · 2026-10-30 13:18 · 原生基线与真实四命令
+
+- 表达类型：修改、验证。
+- 主题与状态：release原生窗口及真实任务状态已验证，等待独立提交收口。
+- 内容：基线15f32a9已提交。模式选择唯一入口runtimeGateway.ts:4，PreviewGateway保留，native不会静默回退；src-tauri/src/service.rs:10、:17、:25、:33薄转发四命令，AppService通过lib.rs:16注入。
+- 工程影响：页面不维护安装策略或任务真相；NativeConnection.tsx:32直接读取服务状态，取消结果false不伪称成功；既有页面的预览单例旁路已移除，未实现能力显式不可用。
+- 依据：pnpm test为39 passed/0 failed/0 skipped；native生产构建exit0；release原生--offline --locked构建exit0；实际Windows窗口读取921个版本，job-1793337240564-0由running到failed，cancel返回未受理。截图native-real-task.png；frontend/NATIVE-RUNBOOK.md分开列出四项验收。
+- 工作范围：frontend/、自身前端文档、本人NOTES与共享LOG追加；未修改业务crate、根Cargo.toml或他人记录。
+- 结构自检：耦合方向为React端口→Tauri固定命令→AppService；壳仅负责系统适配/状态注入，业务状态仍由服务负责；未新增安装逻辑、通用执行接口或第二套任务状态计算。JS wire形状是契约映射，未用UI实例模型冒充DTO。
+- 未决：Channel、实例/账号/设置真实仓库、完整GUI安装、运行中取消受理未验收；debug窗口与GamePP兼容性未收口。Windows日志记录GPP64.dll访问冲突，经用户明确授权退出叠加层后完成release验证。未改安全设置或服务启动类型。

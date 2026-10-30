@@ -1,5 +1,7 @@
 # gpt-executor · 前端实现说明
 
+> 当前原生接线与验收以末尾2026-10-30更新为准；前文保留前一阶段边界，不能据其旧状态判定当前原生尚未编译。
+
 这是另外三位agent可复核的工程边界与入口，不是业务IPC契约或指挥卡。用户选定 **Java 26.2** 作为人物/名牌基准；资源与参数已核对，严格原版逐像素一致性尚未验收。
 
 ## 范围与数据流
@@ -58,3 +60,12 @@ unverified：同相机同光照的Minecraft 26.2逐像素对照、原生壳编�
 原生检查实况：cargo check --offline因本机无tauri缓存退出1；联网两次仍停在索引更新后中止，独立请求https://index.crates.io/ta/ur/tauri在10秒超时（curl exit28）。没有得到原生编译结果，不属于源码编译通过。Tauri info确认MSVC/WebView2/Rust环境可用；Rust格式检查exit0。
 
 结构自检：耦合为UI → store → mock、皮肤目标 → OS；三维层仅接名字/纹理/视角，不访问账号存储或认证。头像、模型、列表不各自猜测皮肤来源；更换入口共享、26.2参数集中，未引入第二套名牌规则。
+
+## 2026-10-30 · 原生基线与四命令接通更新
+
+- 表达类型：修改、验证；状态：release与真实任务状态已验证，完整业务页面未组装。
+- 内容：已有前端基线提交15f32a9。runtimeGateway.ts:4显式选择preview/native，移除页面对预览单例的旁路引用；NativeConnection.tsx:32只展示服务响应。src-tauri/src/service.rs:10起四个固定command直接调用AppService，不启动CLI、不复制安装策略。启动/授权/服务端页面未接。
+- 工程影响：原生workspace现依赖ylmcl-app和ylmcl-contract，但本轮没有修改业务crate或根Cargo.toml；根Rust变更来自其他工作。原有七页、主题和人物保留在显式preview；native没有用演示实例补齐缺失服务。
+- 依据：39 passed/0 failed/0 skipped；native生产构建exit0；原生release离线锁定构建exit0；实际窗口读取921个版本，真实job-1793337240564-0由running到failed，cancel未伪称取消成功。截图native-real-task.png与命令见frontend/NATIVE-RUNBOOK.md。
+- 结构自检：耦合为React传输端口→四个Tauri薄命令→AppService；业务状态归服务，页面仅持有返回快照。预览数据与真实端口分开，模式无自动回退。没有安装器、队列或任意命令执行的第二套实现。
+- 未决：Channel事件流、真实实例/账号/设置仓库、运行中取消受理及完整GUI安装均未验收。默认WebView目录在受限执行器中拒绝访问，本轮用显式绝对目录；debug栈溢出未收口。GamePP故障模块已由Windows日志证实，用户授权退出后release验收通过，未修复叠加层兼容性。

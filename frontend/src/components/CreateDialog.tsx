@@ -3,7 +3,8 @@ import { ArrowRight, Check, Plus, Upload } from "lucide-react";
 import Dialog from "./Dialog";
 import Terrain from "./Terrain";
 import { useLauncher } from "../lib/store";
-import { gateway, getErrorMessage } from "../lib/gateway";
+import { getErrorMessage } from "../lib/gateway";
+import { gateway } from "../lib/runtimeGateway";
 import type { Cover, Loader } from "../lib/types";
 
 export default function CreateDialog({

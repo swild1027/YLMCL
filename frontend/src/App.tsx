@@ -38,6 +38,7 @@ const Resources = lazy(() => import("./pages/Resources"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Runtime = lazy(() => import("./pages/Runtime"));
 const Tools = lazy(() => import("./pages/Tools"));
+const NativeConnection = lazy(() => import("./components/NativeConnection"));
 const InstanceDialog = lazy(() => import("./components/InstanceDialog"));
 const CreateDialog = lazy(() => import("./components/CreateDialog"));
 const AccountDialog = lazy(() => import("./components/AccountDialog"));
@@ -78,7 +79,8 @@ function PageSkeleton() {
 }
 
 export default function App() {
-  const { account, settings, tasks, instances, error, refresh } = useLauncher();
+  const { account, settings, tasks, instances, error, refresh, mode } =
+    useLauncher();
   const [route, setRoute] = useState(getRoute);
   const [selectedId, setSelectedId] = useState(getSelectedId);
   const [dialog, setDialog] = useState<
@@ -147,6 +149,7 @@ export default function App() {
   }, [settings.closeBehavior, notify]);
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
+      if (mode !== "preview") return;
       if (
         (event.ctrlKey || event.metaKey) &&
         event.key.toLowerCase() === "k" &&
@@ -185,7 +188,7 @@ export default function App() {
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [navigate, dialog]);
+  }, [navigate, dialog, mode]);
   const select = (id: string) => {
     setSelectedId(id);
     try {
@@ -276,29 +279,31 @@ export default function App() {
               <span>设置</span>
               <kbd>Ctrl ,</kbd>
             </a>
-            <div className="player-account-zone">
-              <PlayerModel
-                account={account}
-                onClick={() => setDialog("player")}
-                reduceMotion={settings.reduceMotion || dialog !== null}
-              />
-              <button
-                className="account-manage"
-                aria-label="玩家与账号"
-                onClick={() => setDialog("account")}
-              >
-                <span>
-                  {account.type === "offline"
-                    ? "离线玩家"
-                    : account.type === "microsoft"
-                      ? "微软演示账号"
-                      : "LittleSkin 演示账号"}
-                </span>
-                <span>
-                  账号管理 <ChevronDown size={13} />
-                </span>
-              </button>
-            </div>
+            {mode === "preview" && (
+              <div className="player-account-zone">
+                <PlayerModel
+                  account={account}
+                  onClick={() => setDialog("player")}
+                  reduceMotion={settings.reduceMotion || dialog !== null}
+                />
+                <button
+                  className="account-manage"
+                  aria-label="玩家与账号"
+                  onClick={() => setDialog("account")}
+                >
+                  <span>
+                    {account.type === "offline"
+                      ? "离线玩家"
+                      : account.type === "microsoft"
+                        ? "微软演示账号"
+                        : "LittleSkin 演示账号"}
+                  </span>
+                  <span>
+                    账号管理 <ChevronDown size={13} />
+                  </span>
+                </button>
+              </div>
+            )}
           </div>
         </aside>
         <div className="workspace">
@@ -364,7 +369,9 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <span className="browser-preview">MOCK</span>
+              <span className="browser-preview">
+                {mode === "preview" ? "PREVIEW" : "NATIVE"}
+              </span>
             )}
           </header>
           <main
@@ -373,7 +380,7 @@ export default function App() {
             tabIndex={-1}
             aria-label={routes.find((r) => r.id === route)?.label}
           >
-            {error && (
+            {error && mode === "preview" && (
               <div className="error-banner" role="alert">
                 <span>{error}</span>
                 <button
@@ -385,7 +392,9 @@ export default function App() {
               </div>
             )}
             <Suspense fallback={<PageSkeleton />}>
-              {route === "home" ? (
+              {mode === "native" ? (
+                <NativeConnection />
+              ) : route === "home" ? (
                 <Home {...homeProps} />
               ) : route === "instances" ? (
                 <Instances
@@ -408,8 +417,11 @@ export default function App() {
           <footer className="statusbar">
             <span>
               <span className="status-dot" />
-              本地模拟工作区 <span className="status-divider">|</span>{" "}
-              尚未接入后端
+              {mode === "preview"
+                ? "本地模拟工作区"
+                : "真实模式 · 四命令服务入口"}{" "}
+              <span className="status-divider">|</span>{" "}
+              {mode === "preview" ? "尚未接入后端" : "未实现的能力不可用"}
             </span>
             <span>
               <ArrowDownToLine size={12} />

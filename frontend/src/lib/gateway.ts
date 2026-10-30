@@ -618,4 +618,3 @@ export function createPreviewGateway(
 }
 
 // Frontend mock composition only. Real integration waits for the separately reviewed v1 contract.
-export const gateway: LauncherGateway = createPreviewGateway();
