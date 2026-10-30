@@ -133,6 +133,8 @@ pub enum OrchestratorError {
     TaskPanicked(String),
     #[error("natives extraction failed for {archive}: {reason}")]
     Natives { archive: PathBuf, reason: String },
+    #[error("the natives journal at {journal} cannot be verified: {reason}")]
+    NativesJournalUnverified { journal: PathBuf, reason: String },
     #[error(
         "{} file(s) failed; the install was not committed{}",
         .failures.len(),
@@ -435,10 +437,42 @@ impl Default for OrchestratorConfig {
     }
 }
 
+/// Offer one event to the bounded progress queue.
+///
+/// Returns false when the event had to be dropped because the consumer was
+/// behind. Dropping is the point: the producer must never block or wait on a
+/// UI, and the queue has a fixed capacity no matter how many files an install
+/// touches. The counter makes the loss visible to whoever reports progress.
+pub fn offer_progress(
+    sender: &tokio::sync::mpsc::Sender<InstallEvent>,
+    dropped: Option<&std::sync::atomic::AtomicU64>,
+    event: InstallEvent,
+) -> bool {
+    match sender.try_send(event) {
+        Ok(()) => true,
+        Err(tokio::sync::mpsc::error::TrySendError::Full(_)) => {
+            if let Some(dropped) = dropped {
+                dropped.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            }
+            false
+        }
+        // The consumer is gone; the install keeps running because its terminal
+        // result travels through the outcome, not through this queue.
+        Err(tokio::sync::mpsc::error::TrySendError::Closed(_)) => false,
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct InstallOptions {
     pub cancel: CancelToken,
-    pub progress: Option<tokio::sync::mpsc::UnboundedSender<InstallEvent>>,
+    /// Bounded progress queue. The orchestrator never blocks on it: when the
+    /// consumer falls behind it drops the event and bumps `progress_dropped`,
+    /// so a slow shell cannot grow this install's memory with the file count.
+    pub progress: Option<tokio::sync::mpsc::Sender<InstallEvent>>,
+    /// How many progress events were dropped because the queue above was full.
+    /// The consumer reads this to report an honest sample rate instead of
+    /// silently showing a shorter transcript.
+    pub progress_dropped: Option<std::sync::Arc<std::sync::atomic::AtomicU64>>,
     /// Per-round override for how long a download may wait for a cooling
     /// source. None keeps the downloader's first-round 60s budget; the retry
     /// round sets its own four-minute last-ditch budget.
@@ -943,20 +977,37 @@ impl InstallOrchestrator {
             }
         }
 
+        // Natives sit outside the transaction, so their journal is settled
+        // before the transaction recovery deletes the only record of whether
+        // the owning commit landed. Recovery validates the journal's paths
+        // against this instance; one that cannot prove itself is left alone and
+        // the install later refuses to overwrite it.
+        let natives_root = input.plan.layout.cache_dir.join("natives");
+        match natives::recover(&state_dir, &natives_root) {
+            Ok(Some(natives_report)) => {
+                if natives_report.committed {
+                    eprintln!("natives recovery: kept the tree the finished commit published");
+                } else {
+                    eprintln!("natives recovery: restored the previous natives tree");
+                }
+            }
+            Ok(None) => {}
+            Err(OrchestratorError::NativesJournalUnverified { journal, reason }) => {
+                eprintln!(
+                    "warning: the natives journal {} was not settled ({}); it was kept and this \
+                     install will not overwrite it",
+                    journal.display(),
+                    reason
+                );
+            }
+            Err(error) => return Err(error),
+        }
+
         let inside = ylmcl_storage::InstallTransaction::recover(&state_dir).await?;
         recovery.cleaned += inside.cleaned;
         recovery.rolled_back += inside.rolled_back;
         recovery.skipped += inside.skipped;
         recovery.outcomes.extend(inside.outcomes);
-        // Natives sit outside the transaction. The marker is final now, so a
-        // journal left by a crashed run can decide whether to keep or restore.
-        if let Some(natives_report) = natives::recover(&state_dir)? {
-            if natives_report.committed {
-                eprintln!("natives recovery: kept the tree the finished commit published");
-            } else {
-                eprintln!("natives recovery: restored the previous natives tree");
-            }
-        }
         // Recovery may leave transactions it refuses to touch (for example a
         // manifest with a corrupt target root). They must not block the
         // install forever: move them into a quarantine directory and report
@@ -1997,7 +2048,7 @@ impl InstallOrchestrator {
 
     fn emit(&self, options: &InstallOptions, event: InstallEvent) {
         if let Some(sender) = &options.progress {
-            let _ = sender.send(event);
+            offer_progress(sender, options.progress_dropped.as_deref(), event);
         }
     }
 

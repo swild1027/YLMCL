@@ -12,17 +12,19 @@
 //! 4. after `transaction.commit()` succeeds the journal, the backup and the
 //!    staged tree are removed.
 //!
-//! A crash at any point leaves the journal behind. On the next run the marker
-//! on disk decides: if it already carries the recorded bytes the commit
-//! finished, so the backup is dropped; otherwise the previous natives are put
-//! back. The install transaction is recovered first, so a marker that was
-//! rolled back reads as "not committed" and the natives follow it back.
+//! A crash at any point leaves the journal behind. The next run asks the
+//! install transaction itself whether it reached its commit point: the journal
+//! records the transaction id, and `ylmcl_storage::transaction_commit_state`
+//! reads the manifest that only that transaction writes. Marker bytes are kept
+//! for context, never as the signal: two installs of the same version produce
+//! identical bytes, so content equality cannot tell a finished commit from a
+//! half-applied one.
 //!
-//! One case is intentionally lenient: when a reinstall produces a marker that
-//! is byte-identical to the one already on disk, the recorded sha1 cannot tell
-//! a finished commit from a pending one. The plan that produced the marker is
-//! the plan that produced the natives, so the two trees are interchangeable;
-//! the recovery then finishes forward and only drops the backup.
+//! Recovery does not trust the paths in the journal either. The destination has
+//! to sit directly under this instance's natives root, and the staged and
+//! previous trees have to be exactly the sibling names derived from it. A
+//! journal that cannot prove this is left untouched (with its evidence) and the
+//! install stops instead of deleting directories some other file pointed at.
 
 use std::path::{Path, PathBuf};
 
@@ -43,9 +45,12 @@ pub(crate) struct NativesRecord {
     /// Whether the destination existed before the swap. Recovery needs it to
     /// tell "the old tree is still in place" from "this run created the tree".
     pub had_destination: bool,
-    /// The instance marker the owning commit writes.
+    /// The instance marker the owning commit writes. Kept as context for
+    /// operators; recovery does not read it to decide anything.
     pub marker: PathBuf,
-    /// sha1 of the exact marker bytes; the commit-completed signal.
+    /// sha1 of the exact marker bytes this install meant to write. Diagnostic
+    /// only: identical bytes are exactly what a same-version reinstall
+    /// produces, so this can never prove that a commit landed.
     pub marker_sha1: String,
 }
 
@@ -108,6 +113,16 @@ impl NativesJournal {
     ) -> Result<Self, OrchestratorError> {
         record.had_destination = record.destination.exists();
         let journal = journal_path(state_dir);
+        if journal.exists() {
+            // A journal that is still here means an earlier recovery refused to
+            // interpret it. Overwriting it would destroy the only record of a
+            // tree this install is about to replace.
+            return Err(OrchestratorError::NativesJournalUnverified {
+                journal,
+                reason: "a pending natives journal was not settled; resolve it before installing"
+                    .to_string(),
+            });
+        }
         write_journal(&journal, &record)?;
         if let Err(error) = swap(&record) {
             // A failed swap must leave the previous natives in place.
@@ -392,10 +407,87 @@ pub(crate) fn sweep_legacy(destination: &Path) -> Result<Option<PathBuf>, Orches
     Ok(restored)
 }
 
-/// Finish whatever a crashed run left behind. Called after the install
-/// transaction was recovered, so the marker on disk already reflects whether
-/// the owning commit landed.
-pub(crate) fn recover(state_dir: &Path) -> Result<Option<NativesRecovery>, OrchestratorError> {
+/// Prove that a journal describes this instance's natives tree before
+/// touching anything.
+///
+/// The journal is a plain file on disk: anyone (or an interrupted run of a
+/// different build) can leave one behind, and every path in it is used for a
+/// rename or a delete. So the paths are re-derived, not trusted:
+///
+/// - the destination has to sit directly under the natives root this install
+///   is about to use, and its last component has to be a plain name;
+/// - the staged and previous trees have to be exactly the sibling names
+///   derived from that destination.
+///
+/// Anything else is reported instead of executed, and the journal is kept so
+/// the next run can still refuse to act on the same evidence.
+fn validate(
+    journal: &Path,
+    record: &NativesRecord,
+    natives_root: &Path,
+) -> Result<(), OrchestratorError> {
+    let refuse = |reason: String| OrchestratorError::NativesJournalUnverified {
+        journal: journal.to_path_buf(),
+        reason,
+    };
+    let destination = &record.destination;
+    let Some(parent) = destination.parent() else {
+        return Err(refuse(format!(
+            "the destination {} has no parent directory",
+            destination.display()
+        )));
+    };
+    if !same_path(parent, natives_root) {
+        return Err(refuse(format!(
+            "the destination {} is not inside this instance's natives root {}",
+            destination.display(),
+            natives_root.display()
+        )));
+    }
+    let Some(name) = destination.file_name().and_then(|value| value.to_str()) else {
+        return Err(refuse(format!(
+            "the destination {} does not end in a plain name",
+            destination.display()
+        )));
+    };
+    if name.is_empty() || name == "." || name == ".." || name.contains('/') || name.contains('\\') {
+        return Err(refuse(format!(
+            "the destination name {name:?} is not a plain directory name"
+        )));
+    }
+    if record.staged != staged_dir(destination) {
+        return Err(refuse(format!(
+            "the staged tree {} is not the sibling derived from the destination",
+            record.staged.display()
+        )));
+    }
+    if record.previous != previous_dir(destination) {
+        return Err(refuse(format!(
+            "the previous tree {} is not the sibling derived from the destination",
+            record.previous.display()
+        )));
+    }
+    Ok(())
+}
+
+fn same_path(left: &Path, right: &Path) -> bool {
+    match (std::path::absolute(left), std::path::absolute(right)) {
+        (Ok(left), Ok(right)) => left == right,
+        _ => left == right,
+    }
+}
+
+/// Finish whatever a crashed run left behind.
+///
+/// Runs before the install transaction is recovered, because the transaction
+/// directory is the only record of whether the owning commit landed and that
+/// recovery deletes it. A journal that fails `validate` (or that names a
+/// transaction this build cannot read) is kept and reported: the install then
+/// refuses to overwrite it instead of guessing.
+pub(crate) fn recover(
+    state_dir: &Path,
+    natives_root: &Path,
+) -> Result<Option<NativesRecovery>, OrchestratorError> {
     let journal = journal_path(state_dir);
     let bytes = match std::fs::read(&journal) {
         Ok(bytes) => bytes,
@@ -423,11 +515,26 @@ pub(crate) fn recover(state_dir: &Path) -> Result<Option<NativesRecovery>, Orche
             ));
         }
     };
-    let committed = marker_matches(&record)?;
-    if committed {
-        finish_record(&record, &journal)?;
-    } else {
+    validate(&journal, &record, natives_root)?;
+    let committed =
+        match ylmcl_storage::transaction_commit_state(state_dir, &record.transaction_id)? {
+            Some(ylmcl_storage::CommitState::Committed) => true,
+            Some(ylmcl_storage::CommitState::Uncommitted) | None => false,
+        };
+    if !committed {
+        // The bytes matching is exactly what a same-version reinstall produces;
+        // saying so out loud keeps the reason visible when someone wonders why
+        // a "finished" install was rolled back.
+        if marker_matches(&record).unwrap_or(false) {
+            eprintln!(
+                "natives recovery: the marker bytes match but transaction {} never committed; \
+                 rolling the natives back",
+                record.transaction_id
+            );
+        }
         rollback_record(&record, &journal)?;
+    } else {
+        finish_record(&record, &journal)?;
     }
     Ok(Some(NativesRecovery { committed }))
 }
@@ -476,8 +583,31 @@ mod tests {
             self.root.join(".ylmcl")
         }
 
+        fn natives_root(&self) -> PathBuf {
+            self.root.join("cache/natives")
+        }
+
         fn journal(&self) -> PathBuf {
             journal_path(&self.state_dir())
+        }
+
+        /// Write the manifest the owning transaction would have left behind.
+        /// This is the only record recovery is allowed to believe.
+        fn commit_state(&self, state: &str) {
+            let dir = self
+                .state_dir()
+                .join(format!(".ylmcl-txn-{}", self.record().transaction_id));
+            std::fs::create_dir_all(&dir).unwrap();
+            let text = serde_json::json!({
+                "version": 1,
+                "id": self.record().transaction_id,
+                "target_root": self.root,
+                "marker": serde_json::Value::Null,
+                "entries": [],
+                "state": state,
+            })
+            .to_string();
+            std::fs::write(dir.join("manifest.json"), text).unwrap();
         }
 
         fn record(&self) -> NativesRecord {
@@ -531,33 +661,113 @@ mod tests {
     }
 
     #[test]
-    fn recover_rolls_back_when_the_marker_was_never_committed() {
+    fn recover_rolls_back_when_the_transaction_never_committed() {
         let fixture = Fixture::new("recover-uncommitted");
         write_tree(&fixture.destination, "old");
         write_tree(&fixture.staged, "new");
         let journal = NativesJournal::publish(&fixture.state_dir(), fixture.record()).unwrap();
         std::mem::forget(journal);
-        let outcome = recover(&fixture.state_dir()).unwrap().unwrap();
+        let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
+            .unwrap()
+            .unwrap();
         assert!(!outcome.committed);
         assert_eq!(tree(&fixture.destination), "old");
         assert!(!fixture.journal().exists());
         assert!(!fixture.previous.exists());
-        assert!(recover(&fixture.state_dir()).unwrap().is_none());
+        assert!(recover(&fixture.state_dir(), &fixture.natives_root())
+            .unwrap()
+            .is_none());
     }
 
     #[test]
-    fn recover_finishes_forward_when_the_marker_already_committed() {
+    fn recover_keeps_the_tree_when_the_transaction_committed() {
         let fixture = Fixture::new("recover-committed");
-        std::fs::write(&fixture.marker, b"marker-v2").unwrap();
+        fixture.commit_state("Committed");
         write_tree(&fixture.destination, "old");
         write_tree(&fixture.staged, "new");
         let journal = NativesJournal::publish(&fixture.state_dir(), fixture.record()).unwrap();
         std::mem::forget(journal);
-        let outcome = recover(&fixture.state_dir()).unwrap().unwrap();
+        let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
+            .unwrap()
+            .unwrap();
         assert!(outcome.committed);
         assert_eq!(tree(&fixture.destination), "new");
         assert!(!fixture.previous.exists());
         assert!(!fixture.journal().exists());
+    }
+
+    /// A same-version reinstall writes the very same marker bytes, so those
+    /// bytes are not a commit record. The transaction is, and it says "not
+    /// committed": the trees must go back.
+    #[test]
+    fn identical_marker_bytes_without_a_commit_roll_back() {
+        let fixture = Fixture::new("identical-marker");
+        fixture.commit_state("Applying");
+        let record = fixture.record();
+        std::fs::write(&fixture.marker, b"marker-v2").unwrap();
+        assert_eq!(
+            sha1_hex(&std::fs::read(&fixture.marker).unwrap()),
+            record.marker_sha1
+        );
+        write_tree(&fixture.destination, "old");
+        write_tree(&fixture.staged, "new");
+        let journal = NativesJournal::publish(&fixture.state_dir(), record).unwrap();
+        std::mem::forget(journal);
+        let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
+            .unwrap()
+            .unwrap();
+        assert!(!outcome.committed);
+        assert_eq!(tree(&fixture.destination), "old");
+        assert!(!fixture.journal().exists());
+    }
+
+    #[test]
+    fn a_journal_pointing_outside_the_natives_root_is_refused() {
+        let fixture = Fixture::new("refuse-outside");
+        let victim = fixture.root.join("elsewhere/precious");
+        write_tree(&victim, "keep me");
+        let mut record = fixture.record();
+        record.destination = victim.clone();
+        record.staged = staged_dir(&victim);
+        record.previous = previous_dir(&victim);
+        write_journal(&fixture.journal(), &record).unwrap();
+        let error = recover(&fixture.state_dir(), &fixture.natives_root()).unwrap_err();
+        assert!(
+            matches!(error, OrchestratorError::NativesJournalUnverified { .. }),
+            "{error}"
+        );
+        assert_eq!(tree(&victim), "keep me");
+        assert!(fixture.journal().is_file());
+    }
+
+    #[test]
+    fn a_forged_sibling_path_is_refused() {
+        let fixture = Fixture::new("refuse-sibling");
+        let victim = fixture.root.join("elsewhere/precious");
+        write_tree(&victim, "keep me");
+        let mut record = fixture.record();
+        record.previous = victim.clone();
+        write_journal(&fixture.journal(), &record).unwrap();
+        let error = recover(&fixture.state_dir(), &fixture.natives_root()).unwrap_err();
+        assert!(
+            matches!(error, OrchestratorError::NativesJournalUnverified { .. }),
+            "{error}"
+        );
+        assert_eq!(tree(&victim), "keep me");
+        assert!(fixture.journal().is_file());
+    }
+
+    #[test]
+    fn publish_refuses_to_overwrite_an_unsettled_journal() {
+        let fixture = Fixture::new("publish-refuses");
+        std::fs::create_dir_all(fixture.state_dir()).unwrap();
+        std::fs::write(fixture.journal(), b"someone else's evidence").unwrap();
+        let error = NativesJournal::publish(&fixture.state_dir(), fixture.record()).unwrap_err();
+        assert!(
+            matches!(error, OrchestratorError::NativesJournalUnverified { .. }),
+            "{error}"
+        );
+        assert!(fixture.journal().is_file());
     }
 
     #[test]
@@ -566,7 +776,9 @@ mod tests {
         write_tree(&fixture.staged, "new");
         let journal = NativesJournal::publish(&fixture.state_dir(), fixture.record()).unwrap();
         std::mem::forget(journal);
-        let outcome = recover(&fixture.state_dir()).unwrap().unwrap();
+        let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
+            .unwrap()
+            .unwrap();
         assert!(!outcome.committed);
         assert!(!fixture.destination.exists());
         assert!(!fixture.journal().exists());
@@ -576,7 +788,9 @@ mod tests {
     fn nothing_happens_without_a_journal() {
         let fixture = Fixture::new("no-journal");
         write_tree(&fixture.destination, "old");
-        assert!(recover(&fixture.state_dir()).unwrap().is_none());
+        assert!(recover(&fixture.state_dir(), &fixture.natives_root())
+            .unwrap()
+            .is_none());
         assert_eq!(tree(&fixture.destination), "old");
     }
 

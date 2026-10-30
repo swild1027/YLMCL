@@ -1015,7 +1015,7 @@ async fn planned_accounting_covers_installed_and_every_skip() {
             &index_bytes,
         ),
     });
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.asset_base_url = Some(server.base.clone());
@@ -1162,7 +1162,7 @@ async fn a_mirror_success_is_reported_as_a_file_source_event() {
             bytes,
         ),
     );
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.max_concurrency = 1;
@@ -1664,7 +1664,7 @@ async fn install_lock_is_held_through_commit() {
     first_config.commit_delay = Some(Duration::from_millis(200));
     let first = InstallOrchestrator::new(manager(), FakeSidecars::failing(), first_config);
 
-    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (events, mut received) = tokio::sync::mpsc::channel(65_536);
     let first_options = InstallOptions {
         progress: Some(events),
         ..InstallOptions::default()
@@ -1717,7 +1717,7 @@ async fn commit_failure_ends_with_a_failed_event() {
     // the atomic replace fail after staging has succeeded.
     std::fs::create_dir_all(root.join("versions/test/test.json")).unwrap();
 
-    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (events, mut received) = tokio::sync::mpsc::channel(65_536);
     let options = InstallOptions {
         progress: Some(events),
         ..InstallOptions::default()
@@ -1767,10 +1767,11 @@ async fn cancellation_between_files_returns_cancelled() {
     };
 
     let cancel = CancelToken::default();
-    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (events, mut received) = tokio::sync::mpsc::channel(65_536);
     let options = InstallOptions {
         cancel: cancel.clone(),
         progress: Some(events),
+        progress_dropped: None,
         cooldown_wait_limit: None,
         retry_skip: Default::default(),
     };
@@ -1833,10 +1834,11 @@ async fn cancellation_during_a_failing_request_wins_over_the_transport_error() {
     };
 
     let cancel = CancelToken::default();
-    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (events, mut received) = tokio::sync::mpsc::channel(65_536);
     let options = InstallOptions {
         cancel: cancel.clone(),
         progress: Some(events),
+        progress_dropped: None,
         cooldown_wait_limit: None,
         retry_skip: Default::default(),
     };
@@ -1893,7 +1895,7 @@ async fn pre_transaction_failure_does_not_emit_aborted() {
     std::fs::remove_dir_all(&root).unwrap();
     std::fs::write(&root, b"not a directory").unwrap();
 
-    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (events, mut received) = tokio::sync::mpsc::channel(65_536);
     let options = InstallOptions {
         progress: Some(events),
         ..InstallOptions::default()
@@ -1950,7 +1952,7 @@ async fn file_event_ids_are_unique_and_staged_matches_started() {
         b"library-b",
     ));
 
-    let (events, mut received) = tokio::sync::mpsc::unbounded_channel();
+    let (events, mut received) = tokio::sync::mpsc::channel(65_536);
     let options = InstallOptions {
         progress: Some(events),
         ..InstallOptions::default()
@@ -2143,7 +2145,7 @@ async fn concurrent_install_stages_every_planned_file() {
         urls.push(server.url(&path));
     }
 
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.download.base_backoff = Duration::from_millis(10);
@@ -2227,7 +2229,7 @@ async fn the_guardrail_starts_at_128_and_never_announces_a_settlement() {
         ));
     }
 
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.download.base_backoff = Duration::from_millis(10);
@@ -2302,7 +2304,7 @@ async fn the_ordered_test_hook_turns_adaptive_concurrency_off_explicitly() {
         ));
     }
 
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.lock_timeout = Duration::from_millis(800);
@@ -2368,7 +2370,7 @@ async fn one_failed_file_does_not_stop_the_rest_and_is_reported() {
         b"bad",
     ));
 
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.download.base_backoff = Duration::from_millis(10);
@@ -2453,7 +2455,7 @@ async fn a_failed_round_is_retried_once_from_the_cache_and_succeeds() {
         b"flaky",
     ));
 
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let outcome = InstallOrchestrator::new(manager(), FakeSidecars::failing(), {
         let mut config = OrchestratorConfig::default();
         config.download.max_attempts = 1;
@@ -2532,7 +2534,7 @@ async fn two_failed_rounds_report_retry_failed_and_never_cancel() {
         b"bad",
     ));
 
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let error = InstallOrchestrator::new(manager(), FakeSidecars::failing(), {
         let mut config = OrchestratorConfig::default();
         config.download.max_attempts = 1;
@@ -2613,7 +2615,7 @@ async fn a_retry_round_skips_files_still_waiting_for_a_long_cooldown() {
         cooldown_spread: Duration::ZERO,
         ..SourceHealthConfig::default()
     };
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let error =
         InstallOrchestrator::new(manager_with_health(health), FakeSidecars::failing(), config)
             .install_with_retry(
@@ -2710,7 +2712,7 @@ async fn a_retry_round_waits_out_a_short_cooldown_and_saves_the_files() {
             .record_failure(&server.url("/one"), Instant::now());
     }
 
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let started = Instant::now();
     let outcome = InstallOrchestrator::new(manager, FakeSidecars::failing(), config)
         .install_with_retry(
@@ -2796,7 +2798,7 @@ async fn ten_consecutive_failures_stop_the_install_early_without_cancelling() {
         ));
     }
 
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.download.base_backoff = Duration::from_millis(10);
@@ -2989,7 +2991,7 @@ async fn the_circuit_breaker_aborts_in_flight_requests() {
         ));
     }
 
-    let (events_tx, _events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, _events_rx) = tokio::sync::mpsc::channel(65_536);
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.download.base_backoff = Duration::from_millis(10);
@@ -3070,7 +3072,7 @@ async fn duplicate_content_is_downloaded_once_but_every_file_announces() {
         ));
     }
 
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.download.base_backoff = Duration::from_millis(10);
@@ -3157,7 +3159,7 @@ async fn concurrent_download_failure_emits_one_failed_and_keeps_part() {
     let part = part_path(&cache.join(&boom_sha));
     std::fs::write(&part, b"bo").unwrap();
 
-    let (events_tx, mut events_rx) = tokio::sync::mpsc::unbounded_channel();
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.download.base_backoff = Duration::from_millis(10);
