@@ -158,6 +158,84 @@ pub fn transaction_dirs(dir: &Path) -> Vec<PathBuf> {
         .collect()
 }
 
+/// What a leftover transaction directory proves about its commit point.
+///
+/// The transaction manifest is the only durable record of "this install
+/// reached its commit point". Callers must ask this instead of comparing file
+/// bytes: two installs of the same version write identical bytes, so content
+/// equality cannot tell a finished commit from a half-applied one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CommitState {
+    /// The transaction reached its commit point; its targets are the live ones.
+    Committed,
+    /// It never reached the commit point; recovery rolls it back.
+    Uncommitted,
+}
+
+/// Read the durable commit point of transaction `id` under `state_dir`.
+///
+/// - `Ok(Some(Committed))`: the manifest says the commit finished.
+/// - `Ok(Some(Uncommitted))`: the manifest says it did not, or the staging
+///   directory exists without a manifest (nothing was ever applied).
+/// - `Ok(None)`: there is no such directory; an earlier recovery already
+///   settled it and the caller has no record to ask.
+/// - `Err`: the manifest exists but cannot be trusted. Callers keep their
+///   evidence and refuse to act instead of guessing.
+pub fn transaction_commit_state(
+    state_dir: &Path,
+    id: &str,
+) -> Result<Option<CommitState>, StorageError> {
+    if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
+        return Err(StorageError::InvalidPath {
+            path: state_dir.join(id),
+            reason: "transaction id is not a plain directory name",
+        });
+    }
+    let dir = state_dir.join(format!("{}{}", TRANSACTION_PREFIX, id));
+    let path = dir.join(MANIFEST_FILE_NAME);
+    let bytes = match std::fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(if dir.is_dir() {
+                // Staged payloads only; the manifest is written immediately
+                // before the first target is replaced.
+                Some(CommitState::Uncommitted)
+            } else {
+                None
+            });
+        }
+        Err(source) => return Err(io_error("read_transaction_manifest", &path, source)),
+    };
+    let manifest: Manifest =
+        serde_json::from_slice(&bytes).map_err(|source| StorageError::Json {
+            path: path.clone(),
+            source,
+        })?;
+    if manifest.version != MANIFEST_VERSION {
+        return Err(io_error(
+            "read_transaction_manifest_version",
+            &path,
+            std::io::Error::other(format!(
+                "manifest version {} is not supported",
+                manifest.version
+            )),
+        ));
+    }
+    if manifest.id != id {
+        return Err(io_error(
+            "read_transaction_manifest_identity",
+            &path,
+            std::io::Error::other(format!("the manifest names transaction {:?}", manifest.id)),
+        ));
+    }
+    Ok(Some(match manifest.state {
+        TxnState::Committed => CommitState::Committed,
+        TxnState::Staging | TxnState::Applying | TxnState::Aborted | TxnState::RollbackFailed => {
+            CommitState::Uncommitted
+        }
+    }))
+}
+
 /// Path of the staged payload directory inside a staging directory.
 pub fn staged_files_dir(staging: &Path) -> PathBuf {
     staging.join(STAGED_FILES_DIR_NAME)
@@ -1363,5 +1441,99 @@ mod tests {
         for name in ["assets/objects/ab/cdef", "mods/example.jar", "version.json"] {
             assert!(validate_relative(Path::new(name), root).is_ok(), "{name}");
         }
+    }
+
+    fn write_manifest(state_dir: &Path, id: &str, version: u32, state: &str) -> PathBuf {
+        let dir = state_dir.join(format!("{TRANSACTION_PREFIX}{id}"));
+        fs::create_dir_all(&dir).unwrap();
+        let manifest = json!({
+            "version": version,
+            "id": id,
+            "target_root": dir.parent().unwrap(),
+            "marker": null,
+            "entries": [],
+            "state": state
+        });
+        let path = dir.join(MANIFEST_FILE_NAME);
+        fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn commit_state_is_none_when_no_record_exists() {
+        let dir = test_dir();
+        let state_dir = state_dir_for(dir.path());
+        assert_eq!(
+            transaction_commit_state(&state_dir, "never-existed").unwrap(),
+            None
+        );
+        // A staging directory without a manifest proves nothing was applied.
+        fs::create_dir_all(state_dir.join(format!("{TRANSACTION_PREFIX}staged"))).unwrap();
+        assert_eq!(
+            transaction_commit_state(&state_dir, "staged").unwrap(),
+            Some(CommitState::Uncommitted)
+        );
+    }
+
+    #[test]
+    fn commit_state_is_answered_by_the_manifest_not_by_leftover_bytes() {
+        let dir = test_dir();
+        let state_dir = state_dir_for(dir.path());
+        let path = write_manifest(&state_dir, "boss", MANIFEST_VERSION, "Applying");
+        assert_eq!(
+            transaction_commit_state(&state_dir, "boss").unwrap(),
+            Some(CommitState::Uncommitted)
+        );
+        let committed = json!({
+            "version": MANIFEST_VERSION,
+            "id": "boss",
+            "target_root": state_dir.parent().unwrap(),
+            "marker": null,
+            "entries": [],
+            "state": "Committed"
+        });
+        fs::write(&path, serde_json::to_vec(&committed).unwrap()).unwrap();
+        assert_eq!(
+            transaction_commit_state(&state_dir, "boss").unwrap(),
+            Some(CommitState::Committed)
+        );
+    }
+
+    #[test]
+    fn commit_state_refuses_ids_it_cannot_resolve_safely() {
+        let dir = test_dir();
+        let state_dir = state_dir_for(dir.path());
+        for id in ["", "../escape", "nested/name", "nested\\name", ".."] {
+            assert!(
+                transaction_commit_state(&state_dir, id).is_err(),
+                "{id:?} must be refused"
+            );
+        }
+    }
+
+    #[test]
+    fn commit_state_refuses_manifests_it_cannot_trust() {
+        let dir = test_dir();
+        let state_dir = state_dir_for(dir.path());
+        write_manifest(&state_dir, "future", MANIFEST_VERSION + 1, "Committed");
+        assert!(transaction_commit_state(&state_dir, "future").is_err());
+        write_manifest(&state_dir, "other", MANIFEST_VERSION, "Committed");
+        // The manifest names a different transaction: refuse, do not guess.
+        let path = state_dir.join(format!("{TRANSACTION_PREFIX}renamed"));
+        fs::create_dir_all(&path).unwrap();
+        let manifest = json!({
+            "version": MANIFEST_VERSION,
+            "id": "other",
+            "target_root": state_dir.parent().unwrap(),
+            "marker": null,
+            "entries": [],
+            "state": "Committed"
+        });
+        fs::write(
+            path.join(MANIFEST_FILE_NAME),
+            serde_json::to_vec(&manifest).unwrap(),
+        )
+        .unwrap();
+        assert!(transaction_commit_state(&state_dir, "renamed").is_err());
     }
 }

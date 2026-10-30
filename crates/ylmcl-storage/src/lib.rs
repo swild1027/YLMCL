@@ -17,5 +17,6 @@ pub use download::{fetch_to_atomic, DownloadOptions};
 pub use error::StorageError;
 pub use install::{
     backup_dir, legacy_lock_path, manifest_timing, set_manifest_timing, staged_files_dir,
-    state_dir_for, transaction_dirs, InstallTransaction, RecoveryOutcome, RecoveryReport,
+    state_dir_for, transaction_commit_state, transaction_dirs, CommitState, InstallTransaction,
+    RecoveryOutcome, RecoveryReport,
 };
