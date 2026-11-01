@@ -1,116 +1,106 @@
-# YLMCL Rust
+# YLMCL
 
-Minecraft 启动器：Rust 内核与应用服务、CLI、Tauri 桌面壳和 React 前端。必要功能保持内建，工程内部保持低耦合、高内聚；服务端管理是后续按需分发的独立套件。
+A small, independent, non-commercial Minecraft: Java Edition launcher for Windows, built with Rust, Tauri and React.
 
-已接通真实实例、离线身份、安装任务、手选 Java、启动和运行会话。Windows x64 / 原版 1.20.1 / Java 17 的本机 GUI 安装→标题→测试世界→退出码 0→重开后二次启动已实测。当前是离线内部 Alpha；微软登录及更广覆盖仍按 ROADMAP 推进。最新交付已复核本机功能链；CPU预算未达和干净Windows验证仍是开放发布门，见最新验收。
+> **Status: offline internal alpha.** The current build is verified on Windows x64 with vanilla Minecraft 1.20.1 and a manually selected Java 17. Microsoft sign-in, loader/modpack installs and prebuilt binaries are not available yet. See [Project status](#project-status).
 
-当前总体裁定见 [2026-11-01 集成验收](docs/ACCEPTANCE-2026-11-01.md)；[接口统一与维护索引](docs/INTERFACES.md)；[GitHub上传教程](docs/GITHUB-UPLOAD.md)。
+## Why YLMCL
 
-## 先读什么
+YLMCL is an experiment in building a launcher with clear boundaries: a Rust core owns version, install and launch rules; one application service is shared by the CLI and the desktop shell; and the React UI presents state instead of owning a second copy of it.
 
-- [AGENTS.md](AGENTS.md)：AI 阅读顺序、改动入口与工作区边界。
-- [按身份接手](agents/START-HERE.md)：新 agent 加入或旧 agent 返回时，定位当前工作、边界和下一步。
-- [当前计划与阶段状态](docs/ROADMAP.md)：目标、职责边界和实施顺序的唯一计划来源。
-- [全流程兼容设计](docs/COMPATIBILITY.md)：新旧版本、加载器与外部实例的适配边界；当前至 M1 的六个阶段仍在 ROADMAP §7。
-- [当前架构与维护入口](docs/ARCHITECTURE.md) / [M1 集成与实机证据](docs/M1-INTEGRATION-2026-10-30.md)。
-- [R20 独立验收快照](docs/ACCEPTANCE-2026-10-30.md) / [修复前 R22 深审](docs/CODE-REVIEW-2026-10-30-R22.md)：历史基线与问题来源。
-- [前端运行](frontend/README.md) / [原生构建与模式](frontend/NATIVE-RUNBOOK.md)。
-- [协作规则](agents/README.md) / [共享日志](agents/LOG.md)：四个固定代号、用户决定与每轮记录。
+## What works today
 
-## 工程边界
+- Native Windows desktop shell (Tauri + React) and a headless CLI sharing the same `ylmcl-app` service.
+- Create and persist instances with stable IDs and offline player identities.
+- Install vanilla Minecraft; the verified combination is 1.20.1, with atomic, cancellable and recoverable install jobs.
+- Select an existing Java 17 installation manually; launch the game and track runtime sessions and logs.
+- Content cache with leases and garbage collection; instance, install and runtime state survives restarts.
+- Verified on the development machine: GUI install → title screen → test world → natural exit 0 → relaunch.
+- Dark/light/system UI themes; preview and native modes are explicit, and native mode never silently falls back to mock data.
 
-业务调用：React → Gateway → Tauri 命令 → `ylmcl-app`；CLI 也调用 `ylmcl-app`，不通过子进程转接业务。壳处理系统与传输适配，不拥有第二套安装状态。
+## Not yet implemented
 
-- `crates/ylmcl-core/`：版本、实例文档、安装/启动计划与参数规则。
-- `crates/ylmcl-storage/`：校验、原子文件、安装事务与持久提交判据。
-- `crates/ylmcl-download/`：下载、重试、源健康、缓存锁及 GC。
-- `crates/ylmcl-orchestrator/`：安装编排、natives 发布与恢复、实例锁。
-- `crates/ylmcl-contract/`：跨入口 DTO、错误和共享序列化。
-- `crates/ylmcl-app/`：安装任务、元数据装配、Java/启动用例；任务结果的业务所有者。
-- `crates/ylmcl-cli/`：参数、信号、输出和退出码。
-- `frontend/src/`：页面、展示模型和 Gateway；`frontend/src-tauri/` 是独立 Cargo workspace。
-- `fixtures/`：历史行为基准，来源与再生成说明见 [fixtures/README.md](fixtures/README.md)。
+- Microsoft account sign-in (OAuth device code) and online services.
+- Fabric/Forge/NeoForge/Quilt/OptiFine installation.
+- Mod, modpack, resource pack, shader or datapack browsing and installation.
+- Automatic Java discovery/download; Java must be selected manually.
+- Import from other launchers, server management and non-Windows platforms.
+- Prebuilt installers or binaries.
 
-具体依赖以各 Cargo.toml 为准；contract 目前复用 orchestrator 的事件类型，并非完全无业务依赖的协议包。无需为理想依赖图先重写已可复用的类型。
+UI preview pages are not claims of backend support. The current plan and delivery order are in [docs/ROADMAP.md](docs/ROADMAP.md).
 
-## 构建与检查
+## Architecture
 
-Windows x64：Rust/MSVC 工具链、C++ Build Tools 与 Windows SDK；原生壳另需 WebView2。前端需 Node ≥22.12 和 pnpm 11.25.0。首次下载依赖需要网络，已有缓存可使用以下离线命令。
-
-在仓库根目录执行：
-
-```powershell
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --offline --locked -- -D warnings
-cargo test --workspace --offline --locked -- --test-threads=1
-cargo build --release -p ylmcl-cli --offline --locked
+```text
+React UI → Gateway/DTO → Tauri commands ┐
+                                        ├→ ylmcl-app (shared use cases)
+CLI ────────────────────────────────────┘
 ```
 
-在 `frontend/` 执行：
+The shell adapts system and transport concerns only; business rules, task state and persistence live in the Rust crates. The root Cargo workspace contains seven crates; `frontend/` contains the React UI and a separate Tauri workspace.
+
+| Component | Responsibility |
+|---|---|
+| `ylmcl-core` | Version graph, loader adapters/registry, install and launch plans, instance schema |
+| `ylmcl-storage` | Atomic files, verification, install transactions, committed-install receipts, file leases |
+| `ylmcl-download` | Downloads, retries, source health, content cache and GC |
+| `ylmcl-orchestrator` | Install orchestration, transaction ordering and natives publication |
+| `ylmcl-contract` | Cross-entry DTOs, errors and shared serialization |
+| `ylmcl-app` | Shared application service: install, instance, Java and launch/runtime use cases |
+| `ylmcl-cli` | Headless CLI adapter |
+| `frontend/` | React UI plus the Tauri shell (independent workspace) |
+
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for ownership and boundary details.
+
+## Download
+
+No prebuilt binaries are published yet. Build from source below; release packaging is planned.
+
+## Build from source
+
+Prerequisites:
+
+- Windows x64
+- Rust 1.89+ with the MSVC toolchain, C++ Build Tools and Windows SDK
+- Node.js 22.12+ and the pnpm version pinned by the repository
+- WebView2 runtime for the native shell
 
 ```powershell
+cargo build --release -p ylmcl-cli --locked
+
+cd frontend
 pnpm install --frozen-lockfile
-pnpm test
-pnpm run build
-pnpm dev
-```
-
-浏览器预览地址 `http://127.0.0.1:1420`。原生构建命令自动锁定真实模式：
-
-```powershell
 pnpm native:build
 ```
 
-preview/native 是构建时选择；连接失败不会退回 mock。原生步骤、环境限制及本轮 MSVC 调试记录错误的恢复命令见 [NATIVE-RUNBOOK.md](frontend/NATIVE-RUNBOOK.md)。
+The native build runs the real backend; the browser preview is a separate mode. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the full workspace commands, offline/locked validation and runtime notes.
 
-CLI 用法：`cargo run -p ylmcl-cli --offline -- --help`。测试会写 `target/test-tmp`；真实安装、启动和恢复验收使用独立测试目录。
+## Documentation
 
-## 实例、运行会话与互斥（R21）
+- [Roadmap](docs/ROADMAP.md) — current stage and delivery order
+- [Architecture](docs/ARCHITECTURE.md) — crate boundaries, state ownership and hotspots
+- [Compatibility](docs/COMPATIBILITY.md) — version, loader, import and runtime compatibility plan
+- [Interfaces](docs/INTERFACES.md) — cross-module contract index
+- [Development guide](docs/DEVELOPMENT.md) — build, test and maintenance entry
+- [Contributing](CONTRIBUTING.md) — scope and verification expectations
+- [Verification notes](docs/ACCEPTANCE-2026-11-01.md) — current acceptance snapshot and open release gates
 
-数据目录由使用方显式给出（CLI 的 `--data-dir`，壳按便携/用户目录规则，也支持绝对路径 --data-dir=...）：
+## Project status
 
-```text
-<data>/instances/<稳定ID>/instance.json      # schema_version + 来源 + 组件 + Java + 离线身份
-<data>/instances/<稳定ID>/game/              # 游戏内容；目录由 ID 派生，与显示名/版本 ID 无关
-<data>/instances/<稳定ID>/game/.ylmcl/runtime/sessions/ # 共享运行会话记录
-<data>/instances/<稳定ID>/game/.ylmcl/logs/     # 每次会话的 stdout/stderr
-<data>/launcher.json                         # 选中的实例
-```
+YLMCL is an offline internal alpha, not a finished public release. The current Windows x64 + vanilla 1.20.1 + Java 17 path has been verified on the development machine. The CPU budget and clean-Windows validation gates are still open; Microsoft sign-in is the next planned milestone. See the [roadmap](docs/ROADMAP.md) and [acceptance notes](docs/ACCEPTANCE-2026-11-01.md) before treating any build as a supported release.
 
-常用命令：
+## Contributing
 
-```powershell
-target\debug\ylmcl-cli.exe instance create --data-dir <DIR> --name <NAME> --version <VERSION> [--java <EXE>] [--player-name <NAME>] --json
-target\debug\ylmcl-cli.exe instance list   --data-dir <DIR> --json
-target\debug\ylmcl-cli.exe instance show   --data-dir <DIR> --id <ID>
-target\debug\ylmcl-cli.exe instance rename --data-dir <DIR> --id <ID> --name <NEW>
-target\debug\ylmcl-cli.exe instance select --data-dir <DIR> --id <ID>
-target\debug\ylmcl-cli.exe instance install --data-dir <DIR> --id <ID> [--cache <DIR>]
-target\debug\ylmcl-cli.exe instance launch --data-dir <DIR> --id <ID> [--wait] [--timeout <MS>]
-target\debug\ylmcl-cli.exe instance sessions --data-dir <DIR> --id <ID> --json
-target\debug\ylmcl-cli.exe sessions --game-dir <DIR> --json   # 旧式 ad-hoc launch 的会话
-```
+Issues and pull requests are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) and the development guide first. The project is currently maintained by one independent developer; response times may vary.
 
-互斥与所有权：
-- 同一 game 目录的安装、运行、改名共用一个 scope：game 根目录的 `.ylmcl-runtime.lock`（Windows 独占分享模式，Unix flock）+ 进程内登记；实例入口和旧 `--game-dir` 入口解析到同一把锁。冲突返回 `invalid_argument`，不排队、不覆盖。
-- 实例文档里出现本 build 不能处理的组件（如 loader）或非 official 来源时，安装/启动明确拒绝，不静默按原版运行。
-- 每次 launch 都有稳定的 `session_id`、`instance_id`、`pid`、`owner_pid`、日志位置和 `started/exited/terminated/lost` 状态；`--wait` 返回退出码。
-- 重开启动器后，`started` 且 owner 已死的记录显示为 `lost`，并用独立探针报告游戏进程是否仍存活；无法确认时 `process_alive` 为 null 并拒绝改动实例。
+## License
 
-残留与“结构保证 vs 实测侥幸”：
-- `lost` 由 owner/进程探针推导，不重连进程句柄；owner PID 被系统复用时可能误判。启动器退出后无法取得被遗留进程的退出码。
-- 外部强制结束与游戏自行退出都表现为子进程退出；终止原因目前只区分 `natural_exit`/`timeout`/`launcher_lost`。
-- spawn 成功到会话文档落盘之间仍有一个极小崩溃窗口。
-- 无法解析的会话记录会阻塞该 game 目录；本轮不提供强制结算命令，只能在确认无游戏进程后手动移走该记录。
-- `.ylmcl-runtime.lock` 会留在 game 目录根部（避免 unlink 竞态），不含用户数据。
-- 实例内 `versions/<version>` 仍是标准游戏内容布局；Windows 保留名版本的目录清洗尚未单独加固。
-- 本轮真机为 1.8.9（Zulu 8）与 1.20.1（Zulu 17）；两个进程均完成资源加载，但未人工进入标题画面/测试世界，不据此声明 M1 完成。
-- 四类支持证据、命令与关键输出见 [R21 支持证据台账](docs/SUPPORT-EVIDENCE-2026-10-30-R21.md)。`target/r21-evidence/` 是本轮本地证据目录，不属于源码或默认测试输入。
+No open-source license has been selected yet. The source is public for review and development; until a `LICENSE` file is added, default copyright rules apply and redistribution should be discussed with the maintainer. Third-party fixtures and assets remain subject to their own terms; see [fixtures/README.md](fixtures/README.md).
 
-## 文档与本地产物
+## Disclaimer
 
-当前计划看 ROADMAP，具体审查结论看带日期的报告；LOG/NOTES 和 [R20 工程快照](docs/archive/ENGINEERING-R20-SNAPSHOT.md) 是历史证据。历史条目的 `file:line` 对照当时提交，不据此判断当前实现。
+YLMCL is an independent community project. It is not affiliated with, endorsed by, or supported by Mojang Studios or Microsoft. "Minecraft" is a trademark of Mojang Synergies AB.
 
-`target/`、前端构建目录、WebView 配置和 `.taste-skill/` 为忽略的本地产物。源码、锁文件、fixtures、资源来源说明与审查证据不作为垃圾删除；本地产物也可能含真实测试实例，不整目录清空。
+## 中文简介
 
-源码贡献与公开上传准备见 [CONTRIBUTING.md](CONTRIBUTING.md)。CI 配置覆盖 Rust、前端与独立原生壳；上传后首次远端运行结果仍需核对。
+YLMCL 是一个面向 Windows 的 Minecraft Java 版启动器，使用 Rust、Tauri 和 React 构建。当前处于离线内部 Alpha：已在本机验证 Windows x64 + 原版 1.20.1 + 手选 Java 17 的安装、启动、进入世界和二次启动链路；微软登录、加载器、整合包、自动 Java 和预编译发行包尚未完成。工程与构建说明见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。

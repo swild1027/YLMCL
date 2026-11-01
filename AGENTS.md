@@ -8,7 +8,7 @@
 
 ## 最小阅读集
 
-1. `README.md`：目录和构建入口。
+1. `README.md`：项目定位与公开说明；工程目录、构建与维护入口见 `docs/DEVELOPMENT.md`。
 2. `docs/ROADMAP.md` §2、§7：当前基线、M1-0 至 M1-5 的实施顺序与验收目标；其余章节按任务读取。版本/加载器/导入/运行时兼容改动另读 `docs/COMPATIBILITY.md`，不把长期覆盖清单全塞进 M1。
 3. `docs/M1-INTEGRATION-2026-10-30.md`：当前集成、验证和剩余门；`docs/ARCHITECTURE.md`：职责与热点。R20/R22 是历史审查快照，按报告追证，不把旧问题自动认作当前缺陷。
 4. `agents/START-HERE.md`、本身份 CURRENT.json 与 `agents/README.md` 最新 H 决定；共同接手规约在 PROTOCOL.md。只读取与当前切片有关的 NOTES/日志段落，不默认遍历全部历史。
@@ -28,9 +28,9 @@ ROADMAP 是唯一现行计划；日期报告是当时审查快照，历史结论
 ## 改动与验收
 
 - 开始前看 `git status --short` 和最近提交；这是共享工作区，不覆盖、不回退、不代提交其他人的改动。
-- 核心规则在 core；事务/恢复在 storage；下载/缓存在 download；安装顺序/natives 在 orchestrator；用例和任务在 app；wire 在 contract；壳仅做适配。具体入口见根 README。
+- 核心规则在 core；事务/恢复在 storage；下载/缓存在 download；安装顺序/natives 在 orchestrator；用例和任务在 app；wire 在 contract；壳仅做适配。具体入口见 `docs/DEVELOPMENT.md`。
 - 根 workspace 有 7 个 crate；Tauri 是 `frontend/src-tauri/Cargo.toml` 的独立 workspace。根 `cargo test` 不覆盖原生壳或前端。
-- 校验命令见 README；报告分别写 Rust、前端、原生编译、真实窗口与真实业务结果，不用编译代替运行、不用 spawn 代替进入世界。`--locked` 保持依赖可复现。
+- 校验命令见 `docs/DEVELOPMENT.md`；报告分别写 Rust、前端、原生编译、真实窗口与真实业务结果，不用编译代替运行、不用 spawn 代替进入世界。`--locked` 保持依赖可复现。
 - 不为测试通过改写 golden、跳过失败或削弱断言；等价迁移测试保留语义与来源。整理目录不引入依赖；后续依赖变更遵守具体任务范围并说明必要性。
 - 每轮写共享 LOG 与自己的结构化 NOTES。W/H 在落笔时按当前最大号加一，并检查重复；LOG 和 agents README 仅追加，不改写他人历史。用户要求的指挥卡仅在对话中给出，且不用表格。
 - 三项结构自检：耦合方向、状态/资源所有权、重复规则/序列化。最终验收另核对局部维护、接口兼容与迁移。

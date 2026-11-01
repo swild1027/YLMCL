@@ -3,7 +3,7 @@
 > 历史资料：以下 Current status、命令和规则对应迁移期/第 9–15 轮，不代表当前完成度。现行计划见 [ROADMAP](ROADMAP.md)，R20 独立验收见 [ACCEPTANCE-2026-10-30](ACCEPTANCE-2026-10-30.md)。默认 AI 阅读入口为根 [AGENTS.md](../AGENTS.md)。
 
 > 本文件保留 P0-0 到第 15 轮的详细工程汇报、证据与验收记录。
-> 项目入口、开发进程总表与逐文件目录索引见 [`../README.md`](../README.md)。
+> 项目入口、开发进程总表与逐文件目录索引见 [`DEVELOPMENT.md`](DEVELOPMENT.md)；公开介绍见 [`../README.md`](../README.md)。
 > 下文路径均相对项目根目录；`HEAD` 指迁移前 `ylmcl_work` 仓库的历史提交。
 
 ## Crates

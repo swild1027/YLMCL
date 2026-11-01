@@ -1,7 +1,7 @@
 # 服务端套件设计边界
 
 状态：第 17 轮设计文档（只读产出，未改代码）。基线 HEAD `f7af8f4`（第 16 轮 `6f02969`）。
-依据：`docs/ROADMAP.md:14-58`、`docs/REVIEW-2026-10-29.md`、`README.md`、`docs/ENGINEERING.md` 与各 crate 源码；行号以当前工作区为准。
+依据：`docs/ROADMAP.md:14-58`、`docs/REVIEW-2026-10-29.md`、`docs/DEVELOPMENT.md`、`docs/ENGINEERING.md` 与各 crate 源码；行号以当前工作区为准。
 
 一句话结论：服务端套件是**可选扩展**；主程序只做扩展宿主与受控桥接；服务端拥有独立安装计划、运行状态与备份策略；首版只做停服备份，在线备份后置；SHA-256 与真实验签必须在扩展通道先补齐。
 
@@ -50,7 +50,7 @@
 
 **理由**：同仓共享源码是既定方向（`docs/ROADMAP.md:31`），避免第二套下载器/原子写导致校验、重试、锁行为分叉；但源码复用不承诺两个二进制的零重复体积。
 
-**未决项**：复用方式（crate 依赖 vs 复制源码）；若服务端计划放 `ylmcl-core`，core 必须保持“不联网、不落盘安装”的职责边界（`README.md` 4.2 职责表）。
+**未决项**：复用方式（crate 依赖 vs 复制源码）；若服务端计划放 `ylmcl-core`，core 必须保持“不联网、不落盘安装”的职责边界（`docs/DEVELOPMENT.md` 的工程边界）。
 
 ## 4. 服务端拥有独立安装计划、运行状态与备份策略
 
@@ -81,7 +81,7 @@
 ## 5. 默认客户端产物不依赖服务端业务 crate
 
 **决定**
-- 当前依赖方向（各 `crates/*/Cargo.toml`）：`storage ← download ← orchestrator ← contract ← cli`；`core` 独立，`contract` 不依赖 Tauri（`README.md:299`）。
+- 当前依赖方向（各 `crates/*/Cargo.toml`）：`storage ← download ← orchestrator ← contract ← cli`；`core` 独立，`contract` 不依赖 Tauri（`docs/DEVELOPMENT.md` 的工程边界）。
 - 客户端默认发布物（CLI/应用服务/Tauri 前端）= 上述 crate 的闭包；服务端业务（进程管理、服务端安装计划执行、备份调度）只允许进入套件管理进程，客户端发布脚本按包名显式选择，不把服务端 crate 编进默认产物。
 - 协议 DTO 放 `contract`，但服务端扩展事件必须是独立类型，不塞进客户端 `InstallEvent`（`crates/ylmcl-orchestrator/src/lib.rs:516-589`），避免客户端壳被迫理解服务端字段。
 - workspace 现状（根 `Cargo.toml:1-10`，6 crate）本轮不改；实现服务端时新增 crate 需证明“未安装扩展时客户端依赖缺席”。

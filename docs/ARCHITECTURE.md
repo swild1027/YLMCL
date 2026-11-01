@@ -38,7 +38,7 @@ React → 固定 Gateway/DTO → Tauri → AppService。CLI → 同一 AppServic
 
 ## 验证入口
 
-根 README 列命令；fixtures/README 解释 golden 来源，不能用 Rust 结果重生成并自证。独立 R22 报告是修复前快照；本轮 M1 集成记录说明其后变化与实机证据。自己的实施验证不自动升级成独立复核。
+docs/DEVELOPMENT.md 列命令；fixtures/README 解释 golden 来源，不能用 Rust 结果重生成并自证。独立 R22 报告是修复前快照；本轮 M1 集成记录说明其后变化与实机证据。自己的实施验证不自动升级成独立复核。
 
 ## AI 修改前速查
 

@@ -162,3 +162,8 @@ agents/
 ### H-021 · 2026-11-01 · 总体集成与接口维护索引
 
 用户要求验收三方交付、完成M1、核查全部契约统一性、在模块边界留关键注释并提供GitHub上传教程。本轮按此检查/对齐TS声明及注释；功能验收与CPU/干净Windows发布门区分，见docs/ACCEPTANCE-2026-11-01.md。当前.git只读，Git提交与推送由教程在用户本机执行。
+
+
+### H-022 · 2026-11-01 · 公开 README 与工程入口整理
+
+用户要求以 ds-reviewer 身份把面向 AI/工程的根 README 改名，重写一份面向 GitHub 的公开 README，整理项目入口后提交并推送。据此授权 ds-reviewer 在本轮写 README.md、AGENTS.md、CONTRIBUTING.md、docs/、agents/README.md 与 agents/PROJECT.json；公开 README 只陈述已实现能力与开放门，不沿用旧英文 README 中未实现的微软登录、加载器、整合包、自动 Java 或 8 主题等说法；工程入口移至 docs/DEVELOPMENT.md，公开说明与开发说明分离。

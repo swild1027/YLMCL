@@ -4,7 +4,7 @@
 
 ## 1. 准备空远端
 
-在 GitHub 登录，点击 New repository，输入仓库名（例如 ylmcl-rust），选择公开或私有。创建时不要勾选 README、.gitignore 或许可证初始化，以免产生另一条历史。创建后复制 HTTPS 地址。
+在 GitHub 登录，点击 New repository，输入仓库名（例如 YLMCL），选择公开或私有。创建时不要勾选 README、.gitignore 或许可证初始化，以免产生另一条历史。创建后复制 HTTPS 地址。
 
 ## 2. 检查本地
 
@@ -58,7 +58,7 @@ git status --short
 把下面地址改成步骤1的真实地址：
 
 ~~~powershell
-git remote add origin https://github.com/你的用户名/ylmcl-rust.git
+git remote add origin https://github.com/你的用户名/YLMCL.git
 git remote -v
 git push -u origin main
 ~~~
@@ -69,7 +69,7 @@ git push -u origin main
 
 ## 5. 上传后核对
 
-刷新GitHub确认新增源码、两份Cargo.lock、前端锁、README、架构/契约索引齐全。打开 Actions 查看 Check 工作流，失败时查看对应步骤；本地通过不能替代远端CI结果。之后从另一目录 clone 并按README锁定构建，可验证没有遗漏本机文件。
+刷新GitHub确认新增源码、两份Cargo.lock、前端锁、公开 README、docs/DEVELOPMENT.md、架构/契约索引齐全。打开 Actions 查看 Check 工作流，失败时查看对应步骤；本地通过不能替代远端CI结果。之后从另一目录 clone 并按 docs/DEVELOPMENT.md 锁定构建，可验证没有遗漏本机文件。
 
 发布页标注离线内部Alpha、Windows x64/1.20.1/Java17已验证组合、CPU预算未达和干净Windows待验。许可证由所有者决定，已有第三方素材/fixtures的来源说明要保留；没有选择许可证不能宣称已按MIT等授权。
 

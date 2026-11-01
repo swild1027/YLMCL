@@ -31,7 +31,13 @@
       "checkpoint": "agents/ds-reviewer/CURRENT.json",
       "allowed_scope": [
         "agents/ds-reviewer/",
-        "target/review-probes/"
+        "agents/README.md",
+        "agents/PROJECT.json",
+        "target/review-probes/",
+        "README.md",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "docs/"
       ]
     },
     "gpt-executor": {
