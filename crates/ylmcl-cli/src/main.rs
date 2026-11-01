@@ -1,6 +1,7 @@
 use std::io::Write;
 use std::path::PathBuf;
 
+use std::time::Duration;
 use ylmcl_app::{AppConfig, AppService, JobEvent, JobOutcome};
 use ylmcl_cli::instance::{
     instance_usage, parse_instance_args, parse_sessions_args, InstanceAction, InstanceArgs,
@@ -11,11 +12,13 @@ use ylmcl_cli::{
     ConcurrencyRequest, DownloadSourceMode, JobTerminal, TerminalKind, TerminalOutcome, EXIT_ARGS,
     EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
 };
+
 use ylmcl_contract::{
-    launch_report_to_json, CommandError, ConcurrencyLimit, CreateInstanceRequest, ErrorCode,
-    InstallEvent, InstanceSource, InstanceSummary, LaunchReport, LaunchRequest, LaunchState,
-    ListSessionsResponse, RenameInstanceRequest, SelectInstanceRequest, SourceMode,
-    StartInstallRequest,
+    launch_report_to_json, AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot,
+    AuthAttemptTargetRequest, AuthState, CommandError, ConcurrencyLimit, CreateInstanceRequest,
+    ErrorCode, InstallEvent, InstanceSource, InstanceSummary, LaunchReport, LaunchRequest,
+    LaunchState, ListSessionsResponse, RenameInstanceRequest, SelectInstanceRequest, SourceMode,
+    StartAuthRequest, StartInstallRequest,
 };
 
 #[tokio::main]
@@ -48,6 +51,9 @@ async fn run(raw: &[String]) -> i32 {
     }
     if raw.first().map(String::as_str) == Some("sessions") {
         return run_sessions(&raw[1..]).await;
+    }
+    if raw.first().map(String::as_str) == Some("auth") {
+        return run_auth(&raw[1..]).await;
     }
     let args = match parse_args(raw) {
         Ok(args) => args,
@@ -556,6 +562,259 @@ async fn run_sessions(raw: &[String]) -> i32 {
     }
 }
 
+fn auth_usage() -> &'static str {
+    "ylmcl-cli auth login [--client-id <ID>] [--data-dir <DIR>] [--json]\n       ylmcl-cli auth status <ATTEMPT-ID> [--data-dir <DIR>] [--json]\n       ylmcl-cli auth list [--data-dir <DIR>] [--json]\n       ylmcl-cli auth select <ACCOUNT-ID> [--data-dir <DIR>] [--json]\n       ylmcl-cli auth remove <ACCOUNT-ID> [--data-dir <DIR>] [--json]"
+}
+
+fn default_auth_data_dir() -> Result<PathBuf, String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("cannot locate this executable: {error}"))?;
+    let exe_dir = exe
+        .parent()
+        .ok_or_else(|| "the executable has no parent directory".to_string())?;
+    let choice = ylmcl_contract::select_data_dir(exe_dir);
+    ylmcl_contract::data_dir(exe_dir, choice)
+        .ok_or_else(|| "no per-user data directory is available; pass --data-dir".to_string())
+}
+
+fn auth_service(data_dir: PathBuf) -> Result<AppService, CommandError> {
+    AppService::new(AppConfig {
+        data_dir: Some(data_dir),
+        user_agent: Some(version::user_agent()),
+        ..AppConfig::default()
+    })
+}
+
+fn print_accounts(accounts: &AccountsResponse, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(accounts).unwrap_or_default());
+        return;
+    }
+    if accounts.accounts.is_empty() {
+        println!("no Microsoft accounts are stored");
+        return;
+    }
+    for account in &accounts.accounts {
+        println!(
+            "{}{}  {}  {}{}",
+            if accounts.selected_account_id.as_deref() == Some(account.account_id.as_str()) {
+                "* "
+            } else {
+                "  "
+            },
+            account.account_id,
+            account.player_name,
+            account.player_uuid,
+            if account.needs_reauth {
+                "  (needs reauthorization)"
+            } else {
+                ""
+            }
+        );
+    }
+}
+
+fn print_auth_snapshot(snapshot: &AuthAttemptSnapshot, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(snapshot).unwrap_or_default());
+        return;
+    }
+    match snapshot.state {
+        AuthState::WaitingForUser | AuthState::Verifying => {
+            println!("open {}", snapshot.verification_uri);
+            println!(
+                "enter code {} (expires in {}s)",
+                snapshot.user_code, snapshot.expires_in_seconds
+            );
+            if snapshot.state == AuthState::Verifying {
+                println!("the Microsoft account was confirmed; checking Xbox and Minecraft...");
+            }
+        }
+        AuthState::Succeeded => {
+            if let Some(account) = snapshot.account.as_ref() {
+                println!(
+                    "signed in as {} ({})",
+                    account.player_name, account.account_id
+                );
+            }
+        }
+        AuthState::Rejected | AuthState::Failed | AuthState::Expired | AuthState::Cancelled => {
+            if let Some(error) = snapshot.error.as_ref() {
+                eprintln!("error: {}", error.message);
+            }
+        }
+    }
+}
+
+async fn run_auth(raw: &[String]) -> i32 {
+    let mut json = false;
+    let mut data_dir: Option<PathBuf> = None;
+    let mut client_id: Option<String> = None;
+    let mut words: Vec<String> = Vec::new();
+    let mut index = 0;
+    while index < raw.len() {
+        match raw[index].as_str() {
+            "--json" => {
+                json = true;
+                index += 1;
+            }
+            "--data-dir" => {
+                let Some(value) = raw.get(index + 1) else {
+                    eprintln!("error: --data-dir requires a value");
+                    return EXIT_ARGS;
+                };
+                data_dir = Some(PathBuf::from(value));
+                index += 2;
+            }
+            "--client-id" => {
+                let Some(value) = raw.get(index + 1) else {
+                    eprintln!("error: --client-id requires a value");
+                    return EXIT_ARGS;
+                };
+                client_id = Some(value.clone());
+                index += 2;
+            }
+            "--help" | "-h" => {
+                println!("{}", auth_usage());
+                return EXIT_OK;
+            }
+            other => {
+                words.push(other.to_string());
+                index += 1;
+            }
+        }
+    }
+    let Some(action) = words.first().map(String::as_str) else {
+        eprintln!("{}", auth_usage());
+        return EXIT_ARGS;
+    };
+    let data_dir = match data_dir {
+        Some(dir) => dir,
+        None => match default_auth_data_dir() {
+            Ok(dir) => dir,
+            Err(error) => {
+                eprintln!("error: {error}");
+                return EXIT_ARGS;
+            }
+        },
+    };
+    let service = match auth_service(data_dir) {
+        Ok(service) => service,
+        Err(error) => {
+            eprintln!("error: {error}");
+            return EXIT_INSTALL;
+        }
+    };
+    let terminal = JobTerminal::default();
+    match action {
+        "login" => {
+            let snapshot = match service.start_auth(StartAuthRequest { client_id }).await {
+                Ok(snapshot) => snapshot,
+                Err(error) => {
+                    let code = command_error_exit_code(&error);
+                    return report_failure(json, error.message, code, &terminal);
+                }
+            };
+            print_auth_snapshot(&snapshot, json);
+            if snapshot.state.is_terminal() {
+                return auth_snapshot_exit(&snapshot);
+            }
+            let attempt_id = snapshot.attempt_id.clone();
+            let interval = Duration::from_secs(snapshot.interval_seconds.max(1));
+            loop {
+                tokio::time::sleep(interval).await;
+                let snapshot = match service.auth_status(&AuthAttemptTargetRequest {
+                    attempt_id: attempt_id.clone(),
+                }) {
+                    Ok(snapshot) => snapshot,
+                    Err(error) => {
+                        let code = command_error_exit_code(&error);
+                        return report_failure(json, error.message, code, &terminal);
+                    }
+                };
+                if snapshot.state.is_terminal() {
+                    print_auth_snapshot(&snapshot, json);
+                    return auth_snapshot_exit(&snapshot);
+                }
+                if !json {
+                    print!(".");
+                    let _ = std::io::stdout().flush();
+                }
+            }
+        }
+        "status" => {
+            let Some(attempt_id) = words.get(1) else {
+                eprintln!("error: auth status needs an attempt id");
+                return EXIT_ARGS;
+            };
+            match service.auth_status(&AuthAttemptTargetRequest {
+                attempt_id: attempt_id.clone(),
+            }) {
+                Ok(snapshot) => {
+                    print_auth_snapshot(&snapshot, json);
+                    auth_snapshot_exit(&snapshot)
+                }
+                Err(error) => {
+                    let code = command_error_exit_code(&error);
+                    report_failure(json, error.message, code, &terminal)
+                }
+            }
+        }
+        "list" => match service.accounts() {
+            Ok(accounts) => {
+                print_accounts(&accounts, json);
+                EXIT_OK
+            }
+            Err(error) => {
+                let code = command_error_exit_code(&error);
+                report_failure(json, error.message, code, &terminal)
+            }
+        },
+        "select" | "remove" => {
+            let Some(account_id) = words.get(1) else {
+                eprintln!("error: auth {action} needs an account id (see auth list)");
+                return EXIT_ARGS;
+            };
+            let request = AccountTargetRequest {
+                account_id: account_id.clone(),
+            };
+            let result = if action == "select" {
+                service.select_account(&request)
+            } else {
+                service.remove_account(&request)
+            };
+            match result {
+                Ok(accounts) => {
+                    print_accounts(&accounts, json);
+                    EXIT_OK
+                }
+                Err(error) => {
+                    let code = command_error_exit_code(&error);
+                    report_failure(json, error.message, code, &terminal)
+                }
+            }
+        }
+        other => {
+            eprintln!("error: unknown auth action: {other}");
+            eprintln!("{}", auth_usage());
+            EXIT_ARGS
+        }
+    }
+}
+
+fn auth_snapshot_exit(snapshot: &AuthAttemptSnapshot) -> i32 {
+    match snapshot.state {
+        AuthState::Succeeded => EXIT_OK,
+        AuthState::Cancelled => EXIT_CANCELLED,
+        AuthState::Expired | AuthState::Rejected | AuthState::Failed => {
+            match snapshot.error.as_ref() {
+                Some(error) => command_error_exit_code(error),
+                None => EXIT_INSTALL,
+            }
+        }
+        AuthState::WaitingForUser | AuthState::Verifying => EXIT_INSTALL,
+    }
+}
 #[cfg(windows)]
 mod console_ctrl {
     use std::sync::Mutex;
@@ -610,6 +869,7 @@ async fn run_launch(args: &Args, service: &AppService, terminal: &JobTerminal) -
     request.java = args.java.clone();
     request.player_name = args.player_name.clone();
     request.memory_mb = args.memory_mb;
+    request.account_id = args.account.clone();
     request.wait = args.wait;
     request.timeout_ms = args.timeout_ms;
     match service.launch(request).await {

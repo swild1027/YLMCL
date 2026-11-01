@@ -17,6 +17,10 @@ pub struct LaunchProfile {
     pub account_type: String,
     pub access_token: Option<String>,
     pub uuid: Option<String>,
+    /// Public Microsoft application id, for argument templates that need it.
+    pub client_id: Option<String>,
+    /// Xbox user id, when the account chain produced one.
+    pub xuid: Option<String>,
     pub authlib_injector_path: Option<String>,
     pub yggdrasil_api_root: Option<String>,
 }
@@ -36,6 +40,8 @@ impl Default for LaunchProfile {
             account_type: "offline".to_string(),
             access_token: None,
             uuid: None,
+            client_id: None,
+            xuid: None,
             authlib_injector_path: None,
             yggdrasil_api_root: None,
         }

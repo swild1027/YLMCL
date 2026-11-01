@@ -1,0 +1,346 @@
+//! Microsoft account integration tests against a local HTTP fixture.
+//!
+//! These prove the polling, terminal-state and credential rules without any
+//! real Microsoft/Xbox/Minecraft call: every endpoint the flow touches is
+//! served locally, and the numbers here are test facts, not production claims.
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use ylmcl_app::{AppConfig, AppService, AuthSettings};
+use ylmcl_contract::{AuthAttemptSnapshot, AuthAttemptTargetRequest, AuthState};
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Mode {
+    PendingThenSuccess,
+    Reject,
+    Expired,
+}
+
+#[derive(Debug)]
+struct MockState {
+    mode: Mode,
+    token_calls: usize,
+    mc_expires_in: u64,
+}
+
+struct Mock {
+    base: String,
+}
+
+async fn start_mock(mode: Mode, mc_expires_in: u64) -> Mock {
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("addr");
+    let state = Arc::new(Mutex::new(MockState {
+        mode,
+        token_calls: 0,
+        mc_expires_in,
+    }));
+    let shared = Arc::clone(&state);
+    tokio::spawn(async move {
+        loop {
+            let Ok((stream, _)) = listener.accept().await else {
+                return;
+            };
+            let state = Arc::clone(&shared);
+            tokio::spawn(async move {
+                let _ = handle(stream, state).await;
+            });
+        }
+    });
+    Mock {
+        base: format!("http://{addr}"),
+    }
+}
+
+async fn handle(mut stream: TcpStream, state: Arc<Mutex<MockState>>) -> std::io::Result<()> {
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = stream.read(&mut chunk).await?;
+        if read == 0 {
+            break;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(end) = find_head_end(&buffer) {
+            let head = String::from_utf8_lossy(&buffer[..end]).to_string();
+            let length = header_value(&head, "content-length")
+                .and_then(|value| value.parse::<usize>().ok())
+                .unwrap_or(0);
+            while buffer.len() < end + 4 + length {
+                let read = stream.read(&mut chunk).await?;
+                if read == 0 {
+                    break;
+                }
+                buffer.extend_from_slice(&chunk[..read]);
+            }
+            let body = String::from_utf8_lossy(&buffer[end + 4..]).to_string();
+            let path = head
+                .lines()
+                .next()
+                .and_then(|line| line.split_whitespace().nth(1))
+                .unwrap_or("/")
+                .to_string();
+            let (status, payload) = route(&path, &body, &state);
+            let response = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
+                payload.len()
+            );
+            stream.write_all(response.as_bytes()).await?;
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
+fn route(path: &str, body: &str, state: &Arc<Mutex<MockState>>) -> (u16, String) {
+    match path {
+        "/devicecode" => (
+            200,
+            r#"{"user_code":"ABCD-EFGH","device_code":"DEVICE","verification_uri":"https://microsoft.com/devicelogin","interval":1,"expires_in":900}"#.to_string(),
+        ),
+        "/token" => {
+            let mut state = state.lock().unwrap();
+            if body.contains("grant_type=refresh_token") {
+                return (
+                    200,
+                    r#"{"access_token":"ms-refreshed","refresh_token":"ROTATED"}"#.to_string(),
+                );
+            }
+            match state.mode {
+                Mode::Reject => (
+                    400,
+                    r#"{"error":"access_denied","error_description":"declined"}"#.to_string(),
+                ),
+                Mode::Expired => (400, r#"{"error":"expired_token"}"#.to_string()),
+                Mode::PendingThenSuccess => {
+                    state.token_calls += 1;
+                    if state.token_calls == 1 {
+                        (400, r#"{"error":"authorization_pending"}"#.to_string())
+                    } else {
+                        (
+                            200,
+                            r#"{"access_token":"ms-token","refresh_token":"REFRESH-1"}"#.to_string(),
+                        )
+                    }
+                }
+            }
+        }
+        "/xbl" => (
+            200,
+            r#"{"Token":"XBL-TOKEN","DisplayClaims":{"xui":[{"uhs":"UHS-1"}]}}"#.to_string(),
+        ),
+        "/xsts" => (
+            200,
+            r#"{"Token":"XSTS-TOKEN","DisplayClaims":{"xui":[{"xid":"999","uhs":"UHS-1"}]}}"#.to_string(),
+        ),
+        "/mc" => {
+            let expires = state.lock().unwrap().mc_expires_in;
+            (
+                200,
+                format!(r#"{{"access_token":"MC-TOKEN","expires_in":{expires}}}"#),
+            )
+        }
+        "/entitlements" => (
+            200,
+            r#"{"items":[{"name":"product_minecraft"}]}"#.to_string(),
+        ),
+        "/profile" => (
+            200,
+            r#"{"id":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"TestPlayer"}"#.to_string(),
+        ),
+        _ => (404, r#"{"error":"not_found"}"#.to_string()),
+    }
+}
+
+fn find_head_end(buffer: &[u8]) -> Option<usize> {
+    buffer.windows(4).position(|window| window == b"\r\n\r\n")
+}
+
+fn header_value(head: &str, name: &str) -> Option<String> {
+    head.lines().find_map(|line| {
+        let (key, value) = line.split_once(':')?;
+        if key.eq_ignore_ascii_case(name) {
+            Some(value.trim().to_string())
+        } else {
+            None
+        }
+    })
+}
+
+fn auth_settings(server: &Mock) -> AuthSettings {
+    AuthSettings {
+        device_code_url: format!("{}/devicecode", server.base),
+        token_url: format!("{}/token", server.base),
+        xbl_url: format!("{}/xbl", server.base),
+        xsts_url: format!("{}/xsts", server.base),
+        mc_login_url: format!("{}/mc", server.base),
+        mc_entitlements_url: format!("{}/entitlements", server.base),
+        mc_profile_url: format!("{}/profile", server.base),
+        client_id: Some("test-client".to_string()),
+    }
+}
+
+fn temp_dir(tag: &str) -> PathBuf {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/test-tmp")
+        .join("auth-flow");
+    std::fs::create_dir_all(&base).expect("test temp base");
+    let dir = base.join(format!("{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("test temp dir");
+    dir
+}
+
+fn config(dir: &Path, server: &Mock) -> AppConfig {
+    AppConfig {
+        data_dir: Some(dir.to_path_buf()),
+        http_timeout: Duration::from_secs(5),
+        auth: auth_settings(server),
+        ..AppConfig::default()
+    }
+}
+
+async fn wait_terminal(service: &AppService, attempt_id: &str) -> AuthAttemptSnapshot {
+    for _ in 0..100 {
+        let snapshot = service
+            .auth_status(&AuthAttemptTargetRequest {
+                attempt_id: attempt_id.to_string(),
+            })
+            .expect("known attempt");
+        if snapshot.state.is_terminal() {
+            return snapshot;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    panic!("the authorization attempt never reached a terminal state");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_device_code_chain_adds_one_account_and_a_protected_credential() {
+    let dir = temp_dir("success");
+    let server = start_mock(Mode::PendingThenSuccess, 86_400).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    assert_eq!(started.state, AuthState::WaitingForUser);
+    assert_eq!(started.user_code, "ABCD-EFGH");
+    assert!(!started.verification_uri.is_empty());
+
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    assert_eq!(finished.state, AuthState::Succeeded, "{finished:?}");
+    let account = finished.account.expect("summary");
+    assert_eq!(account.player_name, "TestPlayer");
+    assert_eq!(account.player_uuid, "069a79f4-44e9-4726-a5be-fca90e38aaf5");
+
+    let accounts = service.accounts().expect("accounts");
+    assert_eq!(accounts.accounts.len(), 1);
+    assert!(accounts.selected_account_id.is_none());
+
+    let credential = dir
+        .join("auth")
+        .join("credentials")
+        .join("msa-069a79f444e94726a5befca90e38aaf5.json");
+    let raw = std::fs::read_to_string(&credential).expect("credential file");
+    assert!(raw.contains("dpapi:"), "{raw}");
+    assert!(
+        !raw.contains("REFRESH-1"),
+        "the refresh token is not plaintext"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_rejected_authorization_reports_auth_rejected_and_adds_no_account() {
+    let dir = temp_dir("reject");
+    let server = start_mock(Mode::Reject, 86_400).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    assert_eq!(finished.state, AuthState::Rejected, "{finished:?}");
+    let error = finished.error.expect("error");
+    assert_eq!(error.code, ylmcl_contract::ErrorCode::AuthRejected);
+    assert!(service.accounts().expect("accounts").accounts.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_expired_device_code_reports_auth_expired() {
+    let dir = temp_dir("expired");
+    let server = start_mock(Mode::Expired, 86_400).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    assert_eq!(finished.state, AuthState::Expired, "{finished:?}");
+    assert_eq!(
+        finished.error.expect("error").code,
+        ylmcl_contract::ErrorCode::AuthExpired
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_cancelled_attempt_never_adds_its_late_account() {
+    let dir = temp_dir("cancel");
+    let server = start_mock(Mode::PendingThenSuccess, 86_400).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let cancelled = service
+        .cancel_auth(&AuthAttemptTargetRequest {
+            attempt_id: started.attempt_id.clone(),
+        })
+        .expect("cancel");
+    assert_eq!(cancelled.state, AuthState::Cancelled);
+    // The polling task wakes after one interval; its late success must not
+    // resurrect the account.
+    tokio::time::sleep(Duration::from_millis(1_800)).await;
+    assert!(service.accounts().expect("accounts").accounts.is_empty());
+    let snapshot = service
+        .auth_status(&AuthAttemptTargetRequest {
+            attempt_id: started.attempt_id.clone(),
+        })
+        .expect("status");
+    assert_eq!(snapshot.state, AuthState::Cancelled);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_credential_store_failure_keeps_the_account_out_of_the_index() {
+    let dir = temp_dir("store-failure");
+    let server = start_mock(Mode::PendingThenSuccess, 86_400).await;
+    // Make the credential path a directory: writing the file must fail.
+    let blocker = dir
+        .join("auth")
+        .join("credentials")
+        .join("msa-069a79f444e94726a5befca90e38aaf5.json");
+    std::fs::create_dir_all(&blocker).expect("blocker");
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    assert_eq!(finished.state, AuthState::Failed, "{finished:?}");
+    assert_eq!(
+        finished.error.expect("error").code,
+        ylmcl_contract::ErrorCode::CredentialStorageFailed
+    );
+    assert!(service.accounts().expect("accounts").accounts.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_unknown_account_id_is_never_silently_offline() {
+    let dir = temp_dir("unknown-account");
+    let server = start_mock(Mode::PendingThenSuccess, 86_400).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let mut request = ylmcl_contract::LaunchRequest::new("1.20.1", dir.join("game"));
+    request.account_id = Some("msa-does-not-exist".to_string());
+    let error = service.launch(request).await.expect_err("unknown account");
+    assert_eq!(error.code, ylmcl_contract::ErrorCode::InvalidArgument);
+    assert!(
+        error.message.contains("no stored account"),
+        "{}",
+        error.message
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

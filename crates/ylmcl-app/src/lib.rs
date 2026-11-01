@@ -20,6 +20,10 @@
 //!   the orchestrator resolves the asset index once, in the job, instead of the
 //!   CLI downloading and parsing it a second time.
 
+mod accounts;
+mod auth;
+mod auth_service;
+mod credentials;
 mod install;
 mod instance_service;
 mod instances;
@@ -34,12 +38,14 @@ use std::time::Duration;
 
 use tokio::sync::broadcast;
 use ylmcl_contract::{
+    AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot, AuthAttemptTargetRequest,
     CancelResponse, CommandError, ConcurrencyLimit, ErrorCode, JobStatus, JobStatusSnapshot,
     LaunchReport, LaunchRequest, ListSessionsResponse, ListVersionsResponse, SourceMode,
-    StartInstallRequest, StartInstallResponse,
+    StartAuthRequest, StartInstallRequest, StartInstallResponse,
 };
 use ylmcl_download::CacheGcPolicy;
 
+pub use auth::AuthSettings;
 pub use job::{job_event_to_dto, JobEvent, JobOutcome};
 pub use metadata::DEFAULT_MANIFEST_URL;
 
@@ -97,6 +103,12 @@ pub struct AppConfig {
     /// Instance commands require it; the legacy install/launch commands do
     /// not, so the shell can keep its current configuration.
     pub data_dir: Option<PathBuf>,
+    /// Microsoft authorization endpoints and the public client id. Production
+    /// values are the defaults; tests point them at a local server.
+    pub auth: auth::AuthSettings,
+    /// Where `accounts.json` and `credentials/` live. Defaults to
+    /// `<data_dir>/auth`; set explicitly for a standalone service.
+    pub auth_dir: Option<PathBuf>,
 }
 
 /// Test-only replacement for the real Java command line.
@@ -128,6 +140,8 @@ impl Default for AppConfig {
             test_panic: None,
             launch_test_hook: None,
             data_dir: None,
+            auth: auth::AuthSettings::default(),
+            auth_dir: None,
         }
     }
 }
@@ -153,6 +167,10 @@ pub struct AppService {
     events: broadcast::Sender<JobEvent>,
     inner: Mutex<ServiceState>,
     coordination: runtime::SharedCoordination,
+    /// Microsoft accounts are optional: a service configured without a data
+    /// directory keeps working for installs and offline launches, and answers
+    /// account commands with an explicit error instead of a fake account.
+    auth: Option<Arc<auth_service::MicrosoftAccounts>>,
 }
 
 impl AppService {
@@ -170,6 +188,17 @@ impl AppService {
             )
         })?;
         let (events, _) = broadcast::channel(config.event_capacity.max(16));
+        let auth_dir = config
+            .auth_dir
+            .clone()
+            .or_else(|| config.data_dir.as_ref().map(|dir| dir.join("auth")));
+        let auth = auth_dir.map(|dir| {
+            Arc::new(auth_service::MicrosoftAccounts::new(
+                client.clone(),
+                &dir,
+                config.auth.clone(),
+            ))
+        });
         Ok(Self {
             client,
             config,
@@ -180,7 +209,59 @@ impl AppService {
                 finished: Vec::new(),
             }),
             coordination: runtime::new_coordination(),
+            auth,
         })
+    }
+
+    fn require_auth(&self) -> Result<&Arc<auth_service::MicrosoftAccounts>, CommandError> {
+        self.auth.as_ref().ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::InvalidArgument,
+                "this service has no data directory; Microsoft accounts need one",
+            )
+        })
+    }
+
+    /// Start one device-code authorization. At most one attempt is in flight;
+    /// starting another cancels the previous one.
+    pub async fn start_auth(
+        &self,
+        request: StartAuthRequest,
+    ) -> Result<AuthAttemptSnapshot, CommandError> {
+        let auth = self.require_auth()?;
+        auth.start(request.client_id.as_deref()).await
+    }
+
+    pub fn auth_status(
+        &self,
+        request: &AuthAttemptTargetRequest,
+    ) -> Result<AuthAttemptSnapshot, CommandError> {
+        self.require_auth()?.status(&request.attempt_id)
+    }
+
+    pub fn cancel_auth(
+        &self,
+        request: &AuthAttemptTargetRequest,
+    ) -> Result<AuthAttemptSnapshot, CommandError> {
+        self.require_auth()?.cancel(&request.attempt_id)
+    }
+
+    pub fn accounts(&self) -> Result<AccountsResponse, CommandError> {
+        self.require_auth()?.list()
+    }
+
+    pub fn select_account(
+        &self,
+        request: &AccountTargetRequest,
+    ) -> Result<AccountsResponse, CommandError> {
+        self.require_auth()?.select(request)
+    }
+
+    pub fn remove_account(
+        &self,
+        request: &AccountTargetRequest,
+    ) -> Result<AccountsResponse, CommandError> {
+        self.require_auth()?.remove(request)
     }
 
     /// The shared manifest fetch used by `list_versions` and `start_install`.
@@ -197,7 +278,19 @@ impl AppService {
         if self.inner.lock().unwrap().shutting_down {
             return Err(CommandError::invalid_argument("launcher is shutting down"));
         }
-        runtime::launch(&self.config, &self.coordination, request).await
+        let identity = match self.auth.as_ref() {
+            Some(auth) => auth.launch_identity(request.account_id.as_deref()).await?,
+            None => {
+                if request.account_id.is_some() {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        "this service has no data directory; account launches need one",
+                    ));
+                }
+                None
+            }
+        };
+        runtime::launch(&self.config, &self.coordination, request, identity.as_ref()).await
     }
 
     /// Runtime sessions of one persisted instance, including terminal records

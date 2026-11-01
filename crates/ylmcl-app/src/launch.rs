@@ -39,6 +39,13 @@ pub(crate) struct LaunchSpec {
     pub(crate) player_name: String,
     pub(crate) memory_mb: i32,
     pub(crate) uuid: Option<String>,
+    /// Short-lived Minecraft session token for an online account. `None` keeps
+    /// the legacy offline identity.
+    pub(crate) access_token: Option<String>,
+    /// "microsoft" for an authorized account, "offline" otherwise.
+    pub(crate) account_type: String,
+    pub(crate) client_id: Option<String>,
+    pub(crate) xuid: Option<String>,
     pub(crate) java: Option<PathBuf>,
 }
 
@@ -58,6 +65,21 @@ pub(crate) struct PreparedLaunch {
     pub(crate) candidates: Vec<JavaCandidate>,
 }
 
+/// Translate the resolved launch identity into core options. Kept separate so
+/// the identity mapping is testable without a real JDK or game arguments.
+pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
+    LaunchOptions {
+        player_name: spec.player_name.clone(),
+        memory_mb: spec.memory_mb,
+        uuid: spec.uuid.clone(),
+        access_token: spec.access_token.clone(),
+        account_type: spec.account_type.clone(),
+        client_id: spec.client_id.clone(),
+        xuid: spec.xuid.clone(),
+        ..LaunchOptions::default()
+    }
+}
+
 pub(crate) fn prepare(
     config: &AppConfig,
     spec: &LaunchSpec,
@@ -75,12 +97,7 @@ pub(crate) fn prepare(
             marker.display()
         )));
     }
-    let path_options = LaunchOptions {
-        player_name: spec.player_name.clone(),
-        memory_mb: spec.memory_mb,
-        uuid: spec.uuid.clone(),
-        ..LaunchOptions::default()
-    };
+    let path_options = options_for(spec);
     let paths = LaunchPaths::new(&game_dir, &game_dir);
     let plan =
         resolve_legacy_launch_plan(&paths, &spec.version, &path_options).map_err(|error| {
@@ -563,6 +580,32 @@ mod tests {
     }
 
     #[test]
+    fn an_authorized_identity_maps_into_core_launch_options() {
+        let spec = LaunchSpec {
+            game_dir: PathBuf::from("C:/game"),
+            version: "1.20.1".to_string(),
+            player_name: "OnlinePlayer".to_string(),
+            memory_mb: 2048,
+            uuid: Some("069a79f4-44e9-4726-a5be-fca90e38aaf5".to_string()),
+            access_token: Some("MC-TOKEN".to_string()),
+            account_type: "microsoft".to_string(),
+            client_id: Some("client-1".to_string()),
+            xuid: Some("12345".to_string()),
+            java: None,
+        };
+        let options = options_for(&spec);
+        assert_eq!(options.account_type, "microsoft");
+        assert_eq!(options.access_token.as_deref(), Some("MC-TOKEN"));
+        assert_eq!(options.client_id.as_deref(), Some("client-1"));
+        assert_eq!(options.xuid.as_deref(), Some("12345"));
+        assert_eq!(options.player_name, "OnlinePlayer");
+        assert_eq!(
+            options.uuid.as_deref(),
+            Some("069a79f4-44e9-4726-a5be-fca90e38aaf5")
+        );
+    }
+
+    #[test]
     fn an_uninstalled_version_is_rejected_before_any_process() {
         let dir = temp_dir("uninstalled");
         let spec = LaunchSpec {
@@ -571,6 +614,10 @@ mod tests {
             player_name: "Player".to_string(),
             memory_mb: 4096,
             uuid: None,
+            access_token: None,
+            account_type: "offline".to_string(),
+            client_id: None,
+            xuid: None,
             java: None,
         };
         let error = prepare(&AppConfig::default(), &spec).unwrap_err();

@@ -100,6 +100,8 @@ fn assert_scenario(name: &str) {
         account_type: "offline".to_string(),
         access_token: None,
         uuid: None,
+        client_id: None,
+        xuid: None,
         java_major_override: 0,
         authlib_injector_path: None,
         yggdrasil_api_root: None,

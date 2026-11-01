@@ -39,10 +39,12 @@ mod commands;
 mod instances;
 
 pub use commands::{
-    check_peer_version, compatibility, CancelResponse, Compatibility, ConcurrencyLimit, FailedFile,
-    JavaCandidate, JobEventDto, JobOutcomeDto, JobProgress, JobStatusSnapshot, LaunchReport,
-    LaunchRequest, LaunchState, ListVersionsResponse, SourceMode, StartInstallRequest,
-    StartInstallResponse, CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,
+    check_peer_version, compatibility, AccountSummary, AccountTargetRequest, AccountsResponse,
+    AuthAttemptSnapshot, AuthAttemptTargetRequest, AuthState, CancelResponse, Compatibility,
+    ConcurrencyLimit, FailedFile, JavaCandidate, JobEventDto, JobOutcomeDto, JobProgress,
+    JobStatusSnapshot, LaunchReport, LaunchRequest, LaunchState, ListVersionsResponse, SourceMode,
+    StartAuthRequest, StartInstallRequest, StartInstallResponse, CONTRACT_VERSION_FIELD,
+    MIN_CONTRACT_VERSION,
 };
 pub use instances::{
     CreateInstanceRequest, InstanceComponent, InstanceIssue, InstanceJava, InstanceSource,
@@ -53,7 +55,7 @@ pub use instances::{
 };
 
 /// Bumped when a breaking command/event shape change lands.
-pub const CONTRACT_VERSION: u32 = 1;
+pub const CONTRACT_VERSION: u32 = 2;
 
 pub const MIN_COALESCE_MS: u64 = 16;
 pub const MAX_COALESCE_MS: u64 = 50;
@@ -803,6 +805,22 @@ pub enum ErrorCode {
     Cancelled,
     Committed,
     InstallFailed,
+    /// No Microsoft application registration is configured for this build.
+    AuthNotConfigured,
+    /// The user refused the Microsoft consent page, or the service rejected the
+    /// account outright. A new attempt is required; nothing is retried silently.
+    AuthRejected,
+    /// The stored credential is no longer usable (revoked, expired, or invalid
+    /// grant). The account must be authorized again; its entry stays visible.
+    NeedsReauth,
+    /// The device-code attempt ran out of time before the user finished.
+    AuthExpired,
+    /// Xbox Live / XSTS refused the account (no profile, family or age gate).
+    XboxRestricted,
+    /// Minecraft Services confirms no Java Edition profile or play entitlement.
+    NoEntitlement,
+    /// The protected credential store refused to read or write the secret.
+    CredentialStorageFailed,
 }
 
 impl ErrorCode {
@@ -814,6 +832,13 @@ impl ErrorCode {
             Self::Cancelled => "cancelled",
             Self::Committed => "committed",
             Self::InstallFailed => "install_failed",
+            Self::AuthNotConfigured => "auth_not_configured",
+            Self::AuthRejected => "auth_rejected",
+            Self::NeedsReauth => "needs_reauth",
+            Self::AuthExpired => "auth_expired",
+            Self::XboxRestricted => "xbox_restricted",
+            Self::NoEntitlement => "no_entitlement",
+            Self::CredentialStorageFailed => "credential_storage_failed",
         }
     }
 }
@@ -1118,7 +1143,7 @@ mod tests {
 
     #[test]
     fn the_four_commands_are_named_and_versioned() {
-        assert_eq!(CONTRACT_VERSION, 1);
+        assert_eq!(CONTRACT_VERSION, 2);
         assert_eq!(Command::ListVersions.name(), "list_versions");
         assert_eq!(
             Command::StartInstall(StartInstallRequest::new("1.8.9", "game")).name(),

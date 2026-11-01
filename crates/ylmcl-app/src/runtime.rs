@@ -32,6 +32,7 @@ use ylmcl_contract::{
 };
 use ylmcl_storage::write_atomic;
 
+use crate::auth_service::LaunchIdentity;
 use crate::instances::{self, LoadedInstance};
 use crate::launch::{self, LaunchSpec};
 use crate::AppConfig;
@@ -795,6 +796,7 @@ struct LaunchTarget {
 fn resolve_target(
     config: &AppConfig,
     request: &LaunchRequest,
+    identity: Option<&LaunchIdentity>,
 ) -> Result<LaunchTarget, CommandError> {
     if let Some(instance_id) = request.instance_id.as_deref() {
         let data_dir = config.data_dir.as_deref().ok_or_else(|| {
@@ -844,15 +846,20 @@ fn resolve_target(
                 ),
             ));
         }
-        if let Some(requested) = request.player_name.as_deref() {
-            if !requested.is_empty() && requested != instance.document.identity.name {
-                return Err(CommandError::new(
-                    ErrorCode::InvalidArgument,
-                    format!(
-                        "instance {instance_id} uses offline identity {:?}, not {:?}",
-                        instance.document.identity.name, requested
-                    ),
-                ));
+        // The offline identity check only applies to an offline launch: an
+        // authorized account keeps the instance document untouched and is the
+        // identity this launch explicitly asks for.
+        if identity.is_none() {
+            if let Some(requested) = request.player_name.as_deref() {
+                if !requested.is_empty() && requested != instance.document.identity.name {
+                    return Err(CommandError::new(
+                        ErrorCode::InvalidArgument,
+                        format!(
+                            "instance {instance_id} uses offline identity {:?}, not {:?}",
+                            instance.document.identity.name, requested
+                        ),
+                    ));
+                }
             }
         }
         let scope = SessionScope::for_instance(&instance);
@@ -862,12 +869,26 @@ fn resolve_target(
             spec: LaunchSpec {
                 game_dir,
                 version,
-                player_name: instance.document.identity.name.clone(),
+                player_name: identity
+                    .map(|who| who.player_name.clone())
+                    .unwrap_or_else(|| instance.document.identity.name.clone()),
                 memory_mb: request
                     .memory_mb
                     .or(instance.document.memory_mb)
                     .unwrap_or(4096),
-                uuid: Some(instance.document.identity.uuid.clone()),
+                uuid: Some(
+                    identity
+                        .map(|who| who.player_uuid.clone())
+                        .unwrap_or_else(|| instance.document.identity.uuid.clone()),
+                ),
+                access_token: identity.map(|who| who.access_token.clone()),
+                account_type: if identity.is_some() {
+                    "microsoft".to_string()
+                } else {
+                    "offline".to_string()
+                },
+                client_id: identity.map(|who| who.client_id.clone()),
+                xuid: identity.and_then(|who| who.xuid.clone()),
                 java: request.java.clone().or_else(|| {
                     instance
                         .document
@@ -900,13 +921,20 @@ fn resolve_target(
             spec: LaunchSpec {
                 game_dir,
                 version: version.to_string(),
-                player_name: request
-                    .player_name
-                    .clone()
-                    .filter(|name| !name.is_empty())
+                player_name: identity
+                    .map(|who| who.player_name.clone())
+                    .or_else(|| request.player_name.clone().filter(|name| !name.is_empty()))
                     .unwrap_or_else(|| "Player".to_string()),
                 memory_mb: request.memory_mb.unwrap_or(4096),
-                uuid: None,
+                uuid: identity.map(|who| who.player_uuid.clone()),
+                access_token: identity.map(|who| who.access_token.clone()),
+                account_type: if identity.is_some() {
+                    "microsoft".to_string()
+                } else {
+                    "offline".to_string()
+                },
+                client_id: identity.map(|who| who.client_id.clone()),
+                xuid: identity.and_then(|who| who.xuid.clone()),
                 java: request.java.clone(),
             },
         })
@@ -917,6 +945,7 @@ pub(crate) async fn launch(
     config: &AppConfig,
     coordination: &SharedCoordination,
     request: LaunchRequest,
+    identity: Option<&LaunchIdentity>,
 ) -> Result<LaunchReport, CommandError> {
     if let Some(timeout) = request.timeout_ms {
         if Instant::now()
@@ -926,7 +955,7 @@ pub(crate) async fn launch(
             return Err(CommandError::invalid_argument("timeout is too large"));
         }
     }
-    let target = resolve_target(config, &request)?;
+    let target = resolve_target(config, &request, identity)?;
     let scope = target.scope.clone();
     let started = Instant::now();
     let session_id = new_session_id(&scope);

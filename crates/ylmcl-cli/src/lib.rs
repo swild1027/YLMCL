@@ -57,6 +57,10 @@ pub struct Args {
     pub player_name: Option<String>,
     /// Launch only: the heap size passed to the game.
     pub memory_mb: Option<i32>,
+    /// Launch only: the stored Microsoft account to launch as. None keeps the
+    /// legacy offline identity (or the stored selection, resolved by the
+    /// service).
+    pub account: Option<String>,
     /// Launch only: wait for the process to exit instead of returning at once.
     pub wait: bool,
     /// Launch only: how long --wait may block before the child is killed.
@@ -89,7 +93,7 @@ impl fmt::Display for CliError {
 }
 
 pub fn usage() -> &'static str {
-    "ylmcl-cli install --version <VERSION> --game-dir <DIR> [--json] [--assets-base <URL>] [--cache <DIR>] [--lock-timeout <SECS>] [--concurrency <N|auto|low|balanced|fast|max>] [--config <FILE>] [--download-source <auto|official|bmclapi>] [--verbose]\n       ylmcl-cli launch --version <VERSION> --game-dir <DIR> [--json] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--wait] [--timeout <MS>] [--config <FILE>] [--verbose]\n       ylmcl-cli --version"
+    "ylmcl-cli install --version <VERSION> --game-dir <DIR> [--json] [--assets-base <URL>] [--cache <DIR>] [--lock-timeout <SECS>] [--concurrency <N|auto|low|balanced|fast|max>] [--config <FILE>] [--download-source <auto|official|bmclapi>] [--verbose]\n       ylmcl-cli launch --version <VERSION> --game-dir <DIR> [--json] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--account <ID>] [--wait] [--timeout <MS>] [--config <FILE>] [--verbose]\n       ylmcl-cli --version"
 }
 
 fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {
@@ -120,6 +124,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
     let mut memory_mb = None;
     let mut wait = false;
     let mut timeout_ms = None;
+    let mut account = None;
 
     let mut index = 0;
     while index < args.len() {
@@ -212,6 +217,10 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
                 memory_mb = Some(value);
                 index += 2;
             }
+            "--account" => {
+                account = Some(take_value(args, index, "--account")?);
+                index += 2;
+            }
             "--wait" => {
                 wait = true;
                 index += 1;
@@ -243,6 +252,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
             java,
             player_name,
             memory_mb,
+            account,
             wait,
             timeout_ms,
             help,
@@ -274,6 +284,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
     } else if java.is_some()
         || player_name.is_some()
         || memory_mb.is_some()
+        || account.is_some()
         || wait
         || timeout_ms.is_some()
     {
@@ -301,6 +312,7 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
         java,
         player_name,
         memory_mb,
+        account,
         wait,
         timeout_ms,
         help,

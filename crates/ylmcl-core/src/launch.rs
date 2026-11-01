@@ -62,6 +62,11 @@ pub struct LaunchOptions {
     pub account_type: String,
     pub access_token: Option<String>,
     pub uuid: Option<String>,
+    /// Public Microsoft application id, for argument templates that ask for it
+    /// (for example ${clientid} in modern version documents).
+    pub client_id: Option<String>,
+    /// Xbox user id, when the account chain produced one.
+    pub xuid: Option<String>,
     pub java_major_override: i32,
     pub authlib_injector_path: Option<String>,
     pub yggdrasil_api_root: Option<String>,
@@ -82,6 +87,8 @@ impl Default for LaunchOptions {
             account_type: "offline".to_string(),
             access_token: None,
             uuid: None,
+            client_id: None,
+            xuid: None,
             java_major_override: 0,
             authlib_injector_path: None,
             yggdrasil_api_root: None,
@@ -193,6 +200,8 @@ pub fn resolve_legacy_launch_plan(
         account_type: options.account_type.clone(),
         access_token: options.access_token.clone(),
         uuid: options.uuid.clone(),
+        client_id: options.client_id.clone(),
+        xuid: options.xuid.clone(),
         authlib_injector_path: options.authlib_injector_path.clone(),
         yggdrasil_api_root: options.yggdrasil_api_root.clone(),
     };

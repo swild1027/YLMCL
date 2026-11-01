@@ -118,8 +118,8 @@ pub(crate) fn build_replacements(
     add("${primary_jar}", path_string(paths.client_jar));
     add("${resolution_width}", launch.width.max(320).to_string());
     add("${resolution_height}", launch.height.max(240).to_string());
-    add("${clientid}", String::new());
-    add("${auth_xuid}", String::new());
+    add("${clientid}", launch.client_id.clone().unwrap_or_default());
+    add("${auth_xuid}", launch.xuid.clone().unwrap_or_default());
     add("${quickPlayPath}", String::new());
     map
 }
