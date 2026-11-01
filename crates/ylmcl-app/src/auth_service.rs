@@ -68,6 +68,10 @@ pub(crate) struct MicrosoftAccounts {
     credentials: CredentialStore,
     attempt: Mutex<Option<Arc<AttemptState>>>,
     cache: Mutex<HashMap<String, CachedToken>>,
+    /// One async gate per account: a concurrent launch waits for the refresh
+    /// that is already running and then reuses its rotated token instead of
+    /// racing a single-use credential.
+    refreshes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     generation: AtomicU64,
 }
 
@@ -80,6 +84,7 @@ impl MicrosoftAccounts {
             credentials: CredentialStore::new(auth_dir),
             attempt: Mutex::new(None),
             cache: Mutex::new(HashMap::new()),
+            refreshes: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
         }
     }
@@ -293,6 +298,17 @@ impl MicrosoftAccounts {
                 ),
             ));
         }
+        if let Some(cached) = self.fresh_cached(&account_id) {
+            return Ok(Some(cached));
+        }
+        // Single-flight: the winner refreshes and publishes the rotated
+        // credential; a waiter re-reads the cache first and must not refresh
+        // the old token a second time.
+        let gate = {
+            let mut gates = self.refreshes.lock().unwrap();
+            Arc::clone(gates.entry(account_id.clone()).or_default())
+        };
+        let _guard = gate.lock().await;
         if let Some(cached) = self.fresh_cached(&account_id) {
             return Ok(Some(cached));
         }

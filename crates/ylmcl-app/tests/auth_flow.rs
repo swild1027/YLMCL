@@ -24,11 +24,14 @@ enum Mode {
 struct MockState {
     mode: Mode,
     token_calls: usize,
+    refresh_calls: usize,
     mc_expires_in: u64,
+    refresh_invalid_grant: bool,
 }
 
 struct Mock {
     base: String,
+    state: Arc<Mutex<MockState>>,
 }
 
 async fn start_mock(mode: Mode, mc_expires_in: u64) -> Mock {
@@ -37,7 +40,9 @@ async fn start_mock(mode: Mode, mc_expires_in: u64) -> Mock {
     let state = Arc::new(Mutex::new(MockState {
         mode,
         token_calls: 0,
+        refresh_calls: 0,
         mc_expires_in,
+        refresh_invalid_grant: false,
     }));
     let shared = Arc::clone(&state);
     tokio::spawn(async move {
@@ -53,6 +58,7 @@ async fn start_mock(mode: Mode, mc_expires_in: u64) -> Mock {
     });
     Mock {
         base: format!("http://{addr}"),
+        state,
     }
 }
 
@@ -105,6 +111,16 @@ fn route(path: &str, body: &str, state: &Arc<Mutex<MockState>>) -> (u16, String)
         "/token" => {
             let mut state = state.lock().unwrap();
             if body.contains("grant_type=refresh_token") {
+                state.refresh_calls += 1;
+                // The refreshed session is long-lived; the cache must accept it
+                // so a waiting launch does not refresh a second time.
+                state.mc_expires_in = 86_400;
+                if state.refresh_invalid_grant {
+                    return (
+                        400,
+                        r#"{"error":"invalid_grant","error_description":"revoked"}"#.to_string(),
+                    );
+                }
                 return (
                     200,
                     r#"{"access_token":"ms-refreshed","refresh_token":"ROTATED"}"#.to_string(),
@@ -340,6 +356,98 @@ async fn an_unknown_account_id_is_never_silently_offline() {
     assert!(
         error.message.contains("no stored account"),
         "{}",
+        error.message
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn two_concurrent_launches_share_one_refresh() {
+    let dir = temp_dir("single-flight");
+    let server = start_mock(Mode::PendingThenSuccess, 1).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    assert_eq!(finished.state, AuthState::Succeeded, "{finished:?}");
+    let account_id = finished.account.expect("summary").account_id;
+    // Different scopes: one instance cannot be launched twice at the same time,
+    // but two instances may share the account and its refresh.
+    let mut first = ylmcl_contract::LaunchRequest::new("1.20.1", dir.join("game-a"));
+    first.account_id = Some(account_id.clone());
+    let mut second = ylmcl_contract::LaunchRequest::new("1.20.1", dir.join("game-b"));
+    second.account_id = Some(account_id);
+    let (first, second) = tokio::join!(service.launch(first), service.launch(second));
+    let first = first.expect_err("the version is not installed");
+    let second = second.expect_err("the version is not installed");
+    assert!(
+        first.message.contains("is not installed"),
+        "{}",
+        first.message
+    );
+    assert!(
+        second.message.contains("is not installed"),
+        "{}",
+        second.message
+    );
+    assert_eq!(
+        server.state.lock().unwrap().refresh_calls,
+        1,
+        "concurrent launches must share a single refresh"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_invalid_grant_marks_the_account_for_reauthorization() {
+    let dir = temp_dir("reauth-refresh");
+    let server = start_mock(Mode::PendingThenSuccess, 1).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    let account_id = finished.account.expect("summary").account_id;
+    server.state.lock().unwrap().refresh_invalid_grant = true;
+    let mut request = ylmcl_contract::LaunchRequest::new("1.20.1", dir.join("game"));
+    request.account_id = Some(account_id);
+    let error = service.launch(request).await.expect_err("refresh rejected");
+    assert_eq!(error.code, ylmcl_contract::ErrorCode::NeedsReauth);
+    let accounts = service.accounts().expect("accounts");
+    assert!(
+        accounts.accounts[0].needs_reauth,
+        "the account is now signed out"
+    );
+    let mut again = ylmcl_contract::LaunchRequest::new("1.20.1", dir.join("game"));
+    again.account_id = Some(accounts.accounts[0].account_id.clone());
+    let error = service
+        .launch(again)
+        .await
+        .expect_err("needs reauthorization");
+    assert_eq!(error.code, ylmcl_contract::ErrorCode::NeedsReauth);
+    assert!(
+        error.message.contains("authorized again"),
+        "{}",
+        error.message
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_selected_account_is_used_when_the_request_names_none() {
+    let dir = temp_dir("selection");
+    let server = start_mock(Mode::PendingThenSuccess, 86_400).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    let account_id = finished.account.expect("summary").account_id;
+    service
+        .select_account(&ylmcl_contract::AccountTargetRequest {
+            account_id: account_id.clone(),
+        })
+        .expect("select");
+    let request = ylmcl_contract::LaunchRequest::new("1.20.1", dir.join("game"));
+    let error = service.launch(request).await.expect_err("not installed");
+    assert!(
+        error.message.contains("is not installed"),
+        "the selected account resolved and the launch failed on the missing version: {}",
         error.message
     );
     let _ = std::fs::remove_dir_all(&dir);
