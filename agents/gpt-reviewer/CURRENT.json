@@ -1,14 +1,14 @@
 {
   "schema_version": 1,
   "role": "gpt-reviewer",
-  "revision": 36,
-  "updated_at": "2026-11-01T10:04:17.239Z",
-  "baseline_commit": "26309df1d17888cdb4a9450c61867018958ac789",
+  "revision": 40,
+  "updated_at": "2026-11-01T10:05:57.955Z",
+  "baseline_commit": "924024fd2f684dfb84350624769ff6ddeb19ff45",
   "session": null,
   "task": {
     "id": "M1-local-git-integration",
-    "stage": "本地集成提交",
-    "status": "in_progress",
+    "stage": "本地集成已提交并快进main",
+    "status": "done",
     "objective": "权限解除后继续用户已授权的本地集成；不推送。",
     "scope": [
       "docs/GITHUB-UPLOAD.md",
@@ -20,9 +20,12 @@
       "宣称自己的修复获得独立复核",
       "更改系统安全设置或操作无关应用"
     ],
-    "completed": [],
+    "completed": [
+      "完整暂存检查104文件，无构建/实例大文件和令牌样式。",
+      "924024f集成提交已在codex/m1-integration生成并快进main，未推送。"
+    ],
     "next_actions": [
-      "检查完整暂存内容，在codex分支形成集成提交并快进main。"
+      "按GitHub教程关联/核对远端并上传；继续保留CPU/干净Windows发布门。"
     ],
     "blockers": [],
     "dependencies": [
@@ -67,10 +70,10 @@
     }
   ],
   "handoff": {
-    "summary": "11-01总体集成已交付：M1固定产物功能链接受，完整M1-5发布门尚未通过（CPU/干净Windows）；不能自称全部M1已认证。当前源129文件指纹dd21a8ef…，本轮只有模块注释/TS类型与文档接合，完整世界链沿用0ca报告，未冒认新exe。根377/0/1、front57/0、native cargo check/clippy/fmt通过；标准Vite受上层目录权限阻止，同native模式runner构建通过。.git只读未add/commit/merge/push。教程在docs/GITHUB-UPLOAD.md；契约索引INTERFACES。全部命令已结束，无后台生产写入。",
-    "last_log": "W-065",
+    "summary": "Git权限已解除，用户已授权集成于924024f完成；codex/m1-integration已快进main。104文件完整提交，工作区当时干净，未推送。后续仅追加本完成记录提交。产品代码未再修改，M1功能/性能/环境结论仍按11-01验收报告。",
+    "last_log": "W-066",
     "bootstrap_confirmed_by_owner": true,
-    "released_session": "878250bc-635f-4e8b-8925-6619b41e1d76",
-    "released_at": "2026-11-01T10:04:17.239Z"
+    "released_session": "a30659fc-f3df-4275-b64e-73053ee1a317",
+    "released_at": "2026-11-01T10:05:57.955Z"
   }
 }

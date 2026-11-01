@@ -222,3 +222,15 @@
 - 工作范围：docs/GITHUB-UPLOAD.md、docs/ACCEPTANCE-2026-11-01.md、agents/gpt-reviewer/。
 - 后续计划：完整暂存检查后提交codex分支并快进main。
 - 未决或分歧：提交/快进结果待实际命令确认；M1性能和环境门仍开放。
+
+
+## W-066 · 2026-11-01 18:05 · M1本地集成提交与main快进完成
+
+- 表达类型：本地集成、结果记录。
+- 主题与状态：M1-local-git-integration；done。
+- 内容：此前未执行是环境权限判断，不是Git合并错误；权限解除后提交和快进成功。
+- 工程影响：完整保留三方交付及其归属记录，不重写历史或代改原审查结论。
+- 依据：git log/show 924024f；git merge --ff-only输出；docs/ACCEPTANCE-2026-11-01.md。
+- 工作范围：docs/GITHUB-UPLOAD.md、docs/ACCEPTANCE-2026-11-01.md、agents/gpt-reviewer/。
+- 后续计划：本记录另作收尾提交；用户按GitHub教程上传。
+- 未决或分歧：远端上传/CI未执行；CPU与干净Windows门仍开放。
