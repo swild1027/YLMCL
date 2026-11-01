@@ -77,3 +77,15 @@
 - 我改判的：第 19 轮我把 natives 恢复信任绝对路径判成结构上无法校验；本轮 `validate` 已按派生兄弟名重算路径，这条降为“根级而非实例级”的残余，不再按原级别计。
 - 我承认的边界：复核结束前 `crates/ylmcl-cli/src/main.rs` 被 ds-executor 改写（23:29:49），本报告与 368/0/1 等数字只对应旧指纹 `ffa1c1b8…`；CLI 来源字段与信号取消结论不贴到新内容。W-050 自动记录头沿用了更新前的 `quality-M1-0-1/needs_review`，当前交接以 `quality-M1-R23/done` 和报告为准。
 - 计数口径：每个 target 取 `test result` 行逐 target 相加，31 个 target、24 个非空、368 passed / 0 failed / 1 ignored；默认系统 TMP 下同一命令 34/1，是 `tempfile` 权限环境问题，不混入产品断言。
+
+
+## W-067 · 2026-11-01 21:34 · 公开 README 发布与工程入口整理
+
+- 表达类型：修改、验证。
+- 主题与状态：docs-github-public-readme-2026-11-01；done。
+- 内容：公开 README 明确离线内部 Alpha、已验证组合与未实现项，不再沿用旧英文 README 的微软登录/加载器/整合包/8 主题等未实现表述；所有相对链接存在，diff 无空白错误。
+- 工程影响：GitHub 首屏现在是产品/贡献者入口；工程/AI 入口退到 docs/DEVELOPMENT.md，历史快照保持原样。
+- 依据：git diff --check；node target/check-doc-links.mjs；git commit 8565915；git push 0408670..8565915；git ls-remote origin main=8565915。
+- 工作范围：README.md、docs/DEVELOPMENT.md、AGENTS.md、CONTRIBUTING.md、docs/ENGINEERING.md、docs/ARCHITECTURE.md、docs/SERVER-SUITE.md、docs/GITHUB-UPLOAD.md、agents/README.md、agents/PROJECT.json、agents/ds-reviewer/、target/review-probes/。
+- 后续计划：用户决定许可证后补 LICENSE；解除标记后核对 GitHub 页面、Actions 与 clone 构建。
+- 未决或分歧：许可证仍未选择；仓库仍处于 flagged，公开页面匿名 404、Actions 结果需解除后复核；发行包未构建。

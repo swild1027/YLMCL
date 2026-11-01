@@ -897,3 +897,17 @@
 结论：集成提交924024f，104文件；暂存扫描0产物大文件/0令牌样式，diff检查通过；未推送，未改产品代码，沿用已记录验证。
 遗留：远端上传/CI未执行；CPU与干净Windows门仍开放。
 下一步：本记录另作收尾提交；用户按GitHub教程上传。
+
+
+## W-067 · 2026-11-01 21:34 · 公开 README 发布与工程入口整理
+
+工作轮数：W-067
+时间：2026-11-01 21:34
+执行者：ds-reviewer
+审查人：ds-reviewer
+审查对象文件：README.md、docs/DEVELOPMENT.md、AGENTS.md、CONTRIBUTING.md、docs/ENGINEERING.md、docs/ARCHITECTURE.md、docs/SERVER-SUITE.md、docs/GITHUB-UPLOAD.md、agents/README.md、agents/PROJECT.json、agents/ds-reviewer/、target/review-probes/
+修改：根 README 改为 GitHub 公开说明；原工程入口迁到 docs/DEVELOPMENT.md；更新 AGENTS/CONTRIBUTING/ARCHITECTURE/ENGINEERING/SERVER-SUITE/GITHUB-UPLOAD 当前引用；历史审查快照未改。
+发现：公开 README 明确离线内部 Alpha、已验证组合与未实现项，不再沿用旧英文 README 的微软登录/加载器/整合包/8 主题等未实现表述；所有相对链接存在，diff 无空白错误。
+结论：文档调整完成；提交 8565915 已推送 origin/main（0408670..8565915）。未改业务代码，未运行 Rust/前端测试，不以文档检查代替产品验证。
+遗留：许可证仍未选择；仓库仍处于 flagged，公开页面匿名 404、Actions 结果需解除后复核；发行包未构建。
+下一步：用户决定许可证后补 LICENSE；解除标记后核对 GitHub 页面、Actions 与 clone 构建。
