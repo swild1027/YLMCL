@@ -1,3 +1,6 @@
+//! ARCH-BOUNDARY(core): Pure version/rule/plan authority. Extend VersionGraph and
+//! LoaderAdapter/Registry here; never add shell, account storage or task ownership.
+//! See docs/ARCHITECTURE.md for the cross-module maintenance index.
 mod arguments;
 mod context;
 mod error;
@@ -24,3 +27,4 @@ pub use libraries::{
     maven_path, resolve_library, resolve_native_classifier, LibraryUrlPolicy, ResolvedLibrary,
     DEFAULT_MAVEN_BASE,
 };
+pub use values::{offline_uuid, safe_name};

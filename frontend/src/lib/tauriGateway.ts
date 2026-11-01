@@ -1,3 +1,6 @@
+// ARCH-BOUNDARY(wire mirror): Rust serde in ylmcl-contract is authoritative.
+// Invoke envelope uses camelCase; nested DTOs use snake_case. Unknown enum/type
+// changes require coordinated versioning, not a local UI fallback or guessed state.
 import type { LauncherGateway } from "./types";
 
 // Wire shapes from ylmcl-contract/src/commands.rs; never instance view models.
@@ -5,6 +8,7 @@ export interface StartInstallRequest {
   version: string;
   game_dir: string;
   cache?: string;
+  instance_id?: string;
   source_mode?: "auto" | "official" | "bmclapi";
   concurrency?: "auto" | "guarded" | { fixed: { level: number } };
 }

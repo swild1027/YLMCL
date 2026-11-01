@@ -14,9 +14,8 @@ use ylmcl_contract::{
     StartInstallRequest,
 };
 use ylmcl_core::{
-    apply_asset_index, resolve_install_plan, resolve_instance_document, ChecksumPolicy,
-    InstallRequest, InstanceOverrides, LaunchProfile, LoaderSelection, PlanPaths, RuleEnvironment,
-    VersionGraph,
+    resolve_install_plan, resolve_instance_document, ChecksumPolicy, InstallRequest,
+    InstanceOverrides, LaunchProfile, LoaderSelection, PlanPaths, RuleEnvironment, VersionGraph,
 };
 use ylmcl_download::{CancelToken, DownloadManager, DownloadSourceMode};
 use ylmcl_orchestrator::{
@@ -29,26 +28,74 @@ use crate::{AppConfig, JobEvent, JobOutcome};
 
 /// The per-request values, with service defaults applied and invalid values
 /// rejected once, at the boundary.
+#[derive(Clone)]
 pub(crate) struct Settings {
     pub(crate) root: PathBuf,
     pub(crate) version: String,
     pub(crate) cache: Option<PathBuf>,
     pub(crate) concurrency: ConcurrencyLimit,
     pub(crate) source_mode: SourceMode,
+    /// The persisted instance this job installs for, when it is not an
+    /// ad-hoc game directory.
+    pub(crate) instance: Option<crate::instances::LoadedInstance>,
+    /// The scope whose runtime lock this job owns until it terminates.
+    pub(crate) scope: crate::runtime::SessionScope,
 }
 
 impl Settings {
     pub(crate) fn resolve(
         config: &AppConfig,
         request: &StartInstallRequest,
+        instance: Option<crate::instances::LoadedInstance>,
     ) -> Result<Self, CommandError> {
-        let version = request.version.trim();
-        if version.is_empty() {
-            return Err(CommandError::invalid_argument("version must not be empty"));
-        }
-        if request.game_dir.as_os_str().is_empty() {
-            return Err(CommandError::invalid_argument("game_dir must not be empty"));
-        }
+        let requested_version = request.version.trim();
+        let (root, version, scope) = match instance.as_ref() {
+            Some(instance) => {
+                let version = instance.game_version()?;
+                if !requested_version.is_empty() && requested_version != version {
+                    return Err(CommandError::invalid_argument(format!(
+                        "instance {} is for version {version}, not {requested_version}; the request was not silently rewritten",
+                        instance.id()
+                    )));
+                }
+                let game_dir = instance.game_dir();
+                if !request.game_dir.as_os_str().is_empty() {
+                    let requested = std::path::absolute(&request.game_dir)
+                        .unwrap_or_else(|_| request.game_dir.clone());
+                    let expected =
+                        std::path::absolute(&game_dir).unwrap_or_else(|_| game_dir.clone());
+                    if requested != expected {
+                        return Err(CommandError::invalid_argument(format!(
+                            "instance {} lives at {}, not {}; the request was not silently rewritten",
+                            instance.id(),
+                            expected.display(),
+                            requested.display()
+                        )));
+                    }
+                }
+                (
+                    game_dir,
+                    version,
+                    crate::runtime::SessionScope::for_instance(instance),
+                )
+            }
+            None => {
+                if requested_version.is_empty() {
+                    return Err(CommandError::invalid_argument(
+                        "version must not be empty when no instance is named",
+                    ));
+                }
+                if request.game_dir.as_os_str().is_empty() {
+                    return Err(CommandError::invalid_argument(
+                        "game_dir must not be empty when no instance is named",
+                    ));
+                }
+                let root = std::path::absolute(&request.game_dir)
+                    .unwrap_or_else(|_| request.game_dir.clone());
+                let scope = crate::runtime::SessionScope::for_game_dir(&root);
+                (root, requested_version.to_string(), scope)
+            }
+        };
         let concurrency = request.concurrency.unwrap_or(config.default_concurrency);
         if let ConcurrencyLimit::Fixed { level } = concurrency {
             if !(1..=256).contains(&level) {
@@ -58,11 +105,13 @@ impl Settings {
             }
         }
         Ok(Self {
-            root: request.game_dir.clone(),
-            version: version.to_string(),
+            root,
+            version,
             cache: request.cache.clone().or_else(|| config.cache.clone()),
             concurrency,
             source_mode: request.source_mode.unwrap_or(config.default_source_mode),
+            instance,
+            scope,
         })
     }
 }
@@ -113,23 +162,11 @@ fn download_source(mode: SourceMode) -> DownloadSourceMode {
     }
 }
 
-/// How often a cancellation watcher re-reads the flag. CancelToken is an
-/// atomic flag without a notification hook, so the pipeline polls it while it
-/// waits on network work; 25 ms keeps a cancelled job from sitting through a
-/// 60 s metadata timeout.
-const CANCEL_POLL: Duration = Duration::from_millis(25);
-
 fn cancellation_error(stage: &str) -> CommandError {
     CommandError::new(
         ErrorCode::Cancelled,
         format!("the install was cancelled {stage}"),
     )
-}
-
-async fn wait_for_cancel(cancel: &CancelToken) {
-    while !cancel.is_cancelled() {
-        tokio::time::sleep(CANCEL_POLL).await;
-    }
 }
 
 fn check_cancel(cancel: &CancelToken, stage: &str) -> Result<(), CommandError> {
@@ -151,7 +188,7 @@ async fn fetch_json_cancellable(
     check_cancel(cancel, "before a metadata request")?;
     tokio::select! {
         biased;
-        _ = wait_for_cancel(cancel) => Err(cancellation_error("while fetching metadata")),
+        _ = cancel.wait() => Err(cancellation_error("while fetching metadata")),
         result = crate::metadata::fetch_json(client, url) => result,
     }
 }
@@ -178,7 +215,22 @@ async fn prepare(
     let manifest = fetch_json_cancellable(client, &config.manifest_url, cancel).await?;
     let version_url = crate::metadata::manifest_version_url(&manifest, &settings.version)?;
     check_cancel(cancel, "before fetching the version document")?;
-    let version_json = fetch_json_cancellable(client, &version_url, cancel).await?;
+    let expected_sha1 = manifest
+        .get("versions")
+        .and_then(serde_json::Value::as_array)
+        .and_then(|versions| {
+            versions.iter().find(|entry| {
+                entry.get("id").and_then(serde_json::Value::as_str)
+                    == Some(settings.version.as_str())
+            })
+        })
+        .and_then(|entry| entry.get("sha1"))
+        .and_then(serde_json::Value::as_str);
+    let version_json = tokio::select! {
+        biased;
+        _ = cancel.wait() => return Err(cancellation_error("while fetching version metadata")),
+        result = crate::metadata::fetch_json_verified(client, &version_url, expected_sha1) => result?,
+    };
 
     let mut graph = VersionGraph::new();
     graph
@@ -198,27 +250,12 @@ async fn prepare(
         loader: LoaderSelection::Auto,
         launch: LaunchProfile::default(),
     };
-    let mut plan = resolve_install_plan(&graph, &request).map_err(|error| {
+    let plan = resolve_install_plan(&graph, &request).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
             format!("cannot plan install: {error}"),
         )
     })?;
-    if let Some(index) = plan.asset_index.clone() {
-        let Some(source) = index.file.sources.first() else {
-            return Err(CommandError::new(
-                ErrorCode::InstallFailed,
-                format!("asset index {} has no download url", index.id),
-            ));
-        };
-        let index_json = fetch_json_cancellable(client, &source.url, cancel).await?;
-        apply_asset_index(&mut plan, &index_json).map_err(|error| {
-            CommandError::new(
-                ErrorCode::InstallFailed,
-                format!("cannot read asset index: {error}"),
-            )
-        })?;
-    }
     let instance = resolve_instance_document(&graph, &request).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -269,7 +306,6 @@ async fn forward_events(
     mut receiver: mpsc::Receiver<InstallEvent>,
     channel_dropped: Arc<std::sync::atomic::AtomicU64>,
 ) {
-    let job_id = job.id.clone();
     let mut coalescer = EventCoalescer::new(COALESCE_INTERVAL, COALESCE_CAPACITY);
     let mut delivered_dropped = 0u64;
     let mut ticker = tokio::time::interval(COALESCE_INTERVAL);
@@ -279,11 +315,11 @@ async fn forward_events(
         tokio::select! {
             queued = receiver.recv() => match queued {
                 Some(event) => {
-                    job.record(&event);
+
                     if !accept_event(
                         &mut coalescer,
                         event,
-                        &job_id,
+                        &job,
                         &events,
                         &mut delivered_dropped,
                         &channel_dropped,
@@ -297,7 +333,7 @@ async fn forward_events(
             _ = ticker.tick() => {
                 flush_batch(
                     &mut coalescer,
-                    &job_id,
+                    &job,
                     &events,
                     &mut delivered_dropped,
                     &channel_dropped,
@@ -308,7 +344,7 @@ async fn forward_events(
     // Flush the tail: the held terminal event and the final drop count.
     flush_batch(
         &mut coalescer,
-        &job_id,
+        &job,
         &events,
         &mut delivered_dropped,
         &channel_dropped,
@@ -321,7 +357,7 @@ async fn forward_events(
 fn accept_event(
     coalescer: &mut EventCoalescer,
     event: InstallEvent,
-    job_id: &str,
+    job: &Job,
     events: &broadcast::Sender<JobEvent>,
     delivered_dropped: &mut u64,
     channel_dropped: &std::sync::atomic::AtomicU64,
@@ -330,13 +366,7 @@ fn accept_event(
         match coalescer.try_push(event.clone(), Instant::now()) {
             PushOutcome::Closed => return false,
             PushOutcome::Backpressure => {
-                flush_batch(
-                    coalescer,
-                    job_id,
-                    events,
-                    delivered_dropped,
-                    channel_dropped,
-                );
+                flush_batch(coalescer, job, events, delivered_dropped, channel_dropped);
             }
             _ => return true,
         }
@@ -348,26 +378,32 @@ fn accept_event(
 /// flush.
 fn flush_batch(
     coalescer: &mut EventCoalescer,
-    job_id: &str,
+    job: &Job,
     events: &broadcast::Sender<JobEvent>,
     delivered_dropped: &mut u64,
     channel_dropped: &std::sync::atomic::AtomicU64,
 ) {
     for event in coalescer.take() {
-        let _ = events.send(JobEvent::Progress {
-            job_id: job_id.to_string(),
-            event,
-        });
+        job.deliver_progress(
+            events,
+            JobEvent::Progress {
+                job_id: job.id.clone(),
+                event,
+            },
+        );
     }
     // Two loss sources, one report: events the orchestrator could not enqueue
     // (queue full) and events the coalescer displaced. A subscriber that adds
     // delivered + dropped gets the number of events the install produced.
     let dropped = coalescer.dropped() + channel_dropped.load(std::sync::atomic::Ordering::Relaxed);
     if dropped > *delivered_dropped {
-        let _ = events.send(JobEvent::ProgressDropped {
-            job_id: job_id.to_string(),
-            dropped: dropped - *delivered_dropped,
-        });
+        job.deliver_progress(
+            events,
+            JobEvent::ProgressDropped {
+                job_id: job.id.clone(),
+                dropped: dropped - *delivered_dropped,
+            },
+        );
         *delivered_dropped = dropped;
     }
 }
@@ -412,7 +448,11 @@ pub(crate) async fn run(
         progress_receiver,
         Arc::clone(&channel_dropped),
     ));
+    let fact_job = Arc::clone(&job);
     let options = InstallOptions {
+        facts: Some(ylmcl_orchestrator::FactSink::new(move |event| {
+            fact_job.record(event)
+        })),
         cancel: job.cancel.clone(),
         progress: Some(progress_sender),
         progress_dropped: Some(Arc::clone(&channel_dropped)),
@@ -424,9 +464,15 @@ pub(crate) async fn run(
     // that sees `Finished` has already seen every progress event.
     let _ = forwarder.await;
     match result {
-        Ok(outcome) => JobOutcome::Succeeded(Box::new(outcome)),
+        Ok(outcome) => {
+            job.settle_failed_files(&[]);
+            JobOutcome::Succeeded(Box::new(outcome))
+        }
         Err(OrchestratorError::Cancelled) => JobOutcome::Cancelled,
-        Err(error) => JobOutcome::Failed(CommandError::from(error)),
+        Err(error) => {
+            job.settle_failed_files(error.failed_files());
+            JobOutcome::Failed(CommandError::from(error))
+        }
     }
 }
 
@@ -445,6 +491,41 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn a_late_forwarder_cannot_publish_after_the_job_terminal() {
+        let job = Arc::new(Job::new("panic-tail".into(), PathBuf::from("assets")));
+        let (sender, receiver) = mpsc::channel(4);
+        let (events, mut observer) = broadcast::channel(16);
+        sender.send(staged(1)).await.unwrap();
+        drop(sender);
+        job.finish(JobOutcome::Cancelled);
+        assert!(
+            !job.request_cancel(),
+            "terminal jobs cannot acknowledge another cancel"
+        );
+        events
+            .send(JobEvent::Finished {
+                job_id: job.id.clone(),
+                outcome: JobOutcome::Cancelled,
+            })
+            .unwrap();
+        forward_events(
+            job,
+            events,
+            receiver,
+            Arc::new(std::sync::atomic::AtomicU64::new(0)),
+        )
+        .await;
+        assert!(matches!(
+            observer.recv().await.unwrap(),
+            JobEvent::Finished { .. }
+        ));
+        assert!(
+            observer.try_recv().is_err(),
+            "the terminal event must remain last"
+        );
+    }
+
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_file_storm_is_coalesced_into_a_bounded_batch_and_reported() {
         let (sender, receiver) = mpsc::channel(65_536);
@@ -459,6 +540,11 @@ mod tests {
         ));
 
         let total = 5000usize;
+        job.record(&InstallEvent::Planned {
+            files: total,
+            bytes: 0,
+            asset_objects: 0,
+        });
         sender
             .send(InstallEvent::Planned {
                 files: total,
@@ -468,6 +554,7 @@ mod tests {
             .await
             .unwrap();
         for id in 0..total {
+            job.record(&staged(id));
             sender.send(staged(id)).await.unwrap();
         }
         sender

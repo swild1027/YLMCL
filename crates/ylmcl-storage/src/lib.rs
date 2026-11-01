@@ -1,3 +1,6 @@
+//! ARCH-BOUNDARY(storage): Own bytes, atomic publication and durable transaction
+//! evidence, not UI outcomes. Retain evidence until every participant settles,
+//! including failure/rollback; callers explicitly own receipt cleanup.
 //! Filesystem primitives for the YLMCL migration.
 //!
 //! The crate is intentionally independent of the UI and of HTTP. It owns the
@@ -11,7 +14,9 @@ pub mod download;
 pub mod error;
 pub mod install;
 pub mod json;
+pub mod lease;
 
+pub use atomic::{write_atomic, write_atomic_blocking};
 pub use checksum::{sha1_digest, sha1_file, sha1_hex, ExpectedSha1, Integrity};
 pub use download::{fetch_to_atomic, DownloadOptions};
 pub use error::StorageError;
@@ -20,3 +25,4 @@ pub use install::{
     state_dir_for, transaction_commit_state, transaction_dirs, CommitState, InstallTransaction,
     RecoveryOutcome, RecoveryReport,
 };
+pub use lease::FileLease;

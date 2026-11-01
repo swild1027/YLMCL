@@ -428,6 +428,26 @@
 遗留：单安装任务、只保留 4 个已结束任务；事件合并仅在服务侧，Tauri `Channel` 适配未做；无账号校验；未观测“进入游戏”类状态。
 下一步：Tauri 壳与 React Gateway 接同一 `AppService`；实例/任务持久化、多任务调度与账号在后续轮次。
 
+## W-033 · 2026-10-30 13:17 · 第 19 轮验收（服务终态、natives 跟随提交、真实启动）
+
+工作轮数：W-033
+时间：2026-10-30 13:17
+执行者：ds-reviewer
+修改：无源码改动。只追加本日志条目与 `agents/ds-reviewer/NOTES.md` 的一节立场。未改 `crates/`、`frontend/`、`docs/`、`fixtures/`、`README.md`。
+结论：第 19 轮五条关键点全部落地，另有 1 条 P1 与 2 条 P2 未收口。
+- 测试（我按 target 逐个跑最新二进制，`--test-threads=1`）：**293 passed / 0 failed / 1 ignored（21 target）**，与 `README.md:191` 一致。关键 target：`ylmcl_app` lib 12、`ylmcl_cli` lib 15 + bin 4、`ylmcl_contract` 30、`ylmcl_orchestrator` lib 28、`install_orchestrator` 47(+1 ignored)、`cli_args` 25、`download` 22。二进制 mtime 1793292168 晚于最新源码 1793292143，跑的是当前提交。
+- 关键点①：`crates/ylmcl-app/src/lib.rs:213-224` 嵌套 `tokio::spawn` + `JoinError::is_panic()` → `JobOutcome::Failed(ErrorCode::InstallFailed, "internal error: …panicked")`，随后 `finish` 与 `JobEvent::Finished`，已死任务仍能回答 `status`/`wait`。
+- 关键点②：`crates/ylmcl-orchestrator/src/natives.rs` `publish`(:105)/`finish`(:129)/`rollback`(:134)/`recover`(:398)；编排接线 `crates/ylmcl-orchestrator/src/lib.rs:752` 槽位、`:1468` publish、commit 失败 `:784` rollback、成功 `:798` finish、启动时 `:953` recover（顺序在 `InstallTransaction::recover` 之后，与文件头注释一致）、`:1357` 清旧 `previous-<pid>`。
+- 关键点③：出口端有界且可合并（`crates/ylmcl-app/src/install.rs:272` `EventCoalescer::new(20ms, 256)`、`crates/ylmcl-app/src/lib.rs:153` `broadcast::channel(event_capacity.max(16))`），订阅端处理 `Lagged`（`crates/ylmcl-cli/src/main.rs:162`）。
+- 关键点④：`crates/ylmcl-app/src/launch.rs` 探测 Java（`:169` 带来源与候选、`:331` 解析主版本）→ spawn → `wait_for_exit`(:103) 返回 `(LaunchState::Exited, exit_code, timed_out)`；文件头 :1-6 明写不声称游戏内部状态。
+- 关键点⑤：`crates/ylmcl-cli/Cargo.toml` 已去掉 `ylmcl-download`/`ylmcl-orchestrator`；命令面齐全（`crates/ylmcl-contract/src/commands.rs` 的 `StartInstallRequest`/`StartInstallResponse`/`CancelResponse`/`LaunchRequest`/`LaunchReport`/`LaunchState`/`JobStatusSnapshot`）；`AppService` 暴露 `list_versions`(:166)/`launch`(:173)/`start_install`(:179)/`cancel`(:249)/`status`(:265)/`wait`(:283)/`subscribe`(:296)。
+- 测试删除核对：本轮 `install_orchestrator` 少了两条集成测试（`publishing_natives_replaces_the_old_directory_in_one_swap`、`a_failed_swap_keeps_the_previous_natives_directory`），但语义由 `crates/ylmcl-orchestrator/src/natives.rs:605` `publish_swaps_the_tree_and_leaves_the_journal` 与 `:617` `a_failed_swap_keeps_the_previous_tree` 接手，**不判为偷删测试**。
+- **P1-1 恢复盲信日志里的绝对路径**：`crates/ylmcl-orchestrator/src/natives.rs:409` 解码出的 `destination`/`staged`/`previous` 是绝对路径（`:38` 注释自述），`:286` `rollback_tree` 对其直接 `remove_dir_all` + `rename`；`recover(state_dir)` 只拿到状态目录，结构上无法校验路径归属。对照 manifest 侧 `crates/ylmcl-storage/src/install.rs` 已有 `validate_relative` + expected_root。后果：本地篡改或未来编码 bug 会删/换任意目录，顶破“不删用户已有文件”这条不变量。
+- **P2-1 提交判据两层两套答案**：`crates/ylmcl-orchestrator/src/lib.rs:1464` 用实例文档字节的 sha1 当提交信号，`natives.rs:335` `marker_matches` 只比内容相等；而 `crates/ylmcl-storage/src/install.rs:1113` 的 `a_matching_marker_from_an_older_install_does_not_prove_commit` 明确否定过这个办法。同版本同文档重装时旧 marker 内容相同，崩在换名与 commit 之间会被判成已提交并 finish 前进（丢备份）。
+- **P2-2 中间段仍无界**：`crates/ylmcl-app/src/install.rs:378` `mpsc::unbounded_channel()`。真机 4669 文件内存 67–72 MB 稳定是转发够快的结果，不是结构保证。
+遗留：上述 1 条 P1 与 2 条 P2；`frontend/` 与 `frontend/src-tauri/` 的 37 项未提交改动属 gpt-executor 工作面，本轮未审。构建环境仍起不了 `cargo`（`ring` → `cc-rs` → `cl.exe` 不可用），全部结论用预编译二进制与源码直读；`clippy`/`fmt` 我无法独立验证，采信 README 自报。
+下一步：第 20 轮——恢复可自证、提交真相单一所有者、中间队列有界，然后 Tauri 壳与 `Channel` 接线（指挥卡已在会话中交给人类）。
+
 ## W-034 · 2026-10-30 13:18 · gpt-executor 原生基线与四命令接通
 
 工作轮数：W-034
@@ -437,6 +457,34 @@
 结论：前端39 passed / 0 failed / 0 skipped；native生产构建exit0；原生release --offline --locked构建exit0；Rust格式与git diff --check exit0。真实Windows窗口经UIA/截图确认，读取921个官方版本；真实job-1793337240564-0首次status=running，后为failed（测试版本不存在），cancel正确返回未受理已结束任务。按本轮人类判据，四命令真实任务状态闭环接通；不宣称完整Minecraft安装成功。证据为frontend/NATIVE-RUNBOOK.md与native-real-task.png。
 遗留：Tauri Channel、真实实例/账号/设置仓库、运行中取消受理及完整GUI安装未验收；暂停/恢复/资源安装不可用，游戏启动/授权/服务端页面未接。默认WebView目录在受限执行环境中拒绝访问，本次显式指定工作区目录。Windows错误记录指向GamePPSDK的GPP64.dll，用户授权临时结束GamePPLite/GPPPlatform后release验收通过；未解决叠加层兼容性，未改安全设置或服务启动类型，debug开发窗口未宣布通过。
 下一步：本人后续在当前固定端口上接Channel及真实页面仓库；本轮保持业务状态归AppService，页面仅展示响应快照。
+
+
+## W-035 · 2026-10-30 14:30 · R20 前后端总体验收与工作区整理
+
+工作轮数：W-035
+时间：2026-10-30 14:30
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：crates/ylmcl-{app,contract,storage,download,orchestrator,cli}；frontend/src{,-tauri} 的接合入口；README/docs/agents 索引。
+修改：新增 AGENTS 与 ACCEPTANCE-2026-10-30；精简 README、归档 R20 快照、更新 ROADMAP/前端运行说明；删除 18 个一次性本地文件（94,892,833 bytes），未改业务/测试/锁文件/fixtures。
+发现：A01–A06 索引见验收报告：提交证据提前清理、迟订阅漏终态、busy 阻塞取消、采样事实与快照不一致、共享缓存旧风险、前端事件无界。
+结论：基线 dcb31d0；Rust 306/0/1（21 非空 target）、前端 39/0/0；preview/native build、壳 check、双 fmt、根 clippy 均 exit 0；当前文档链接缺失 0。共享 app 可接续，完整 GUI/M1 未通过。
+遗留：实际 R20 Channel/取消/断连、真实 GUI 安装与世界/再启动未验；首次 MSVC D8050 用工作区 TMP/TEMP 与临时关闭 debug 信息后重跑通过；未改他人记录或提交。
+下一步：本人沿 A01/A05 安全边界、订阅接合与真实实例/启动切片复核最终交付，不扩写插件框架。
+
+
+## W-036 · 2026-10-30 14:52 · M1 两条执行主线与全流程兼容规划
+
+工作轮数：W-036
+时间：2026-10-30 14:52
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：ROADMAP、COMPATIBILITY、AGENTS/README；core 版本/loader/Java 模型与 app 安装/启动入口。
+修改：ROADMAP 修订版 3，明确后端/前端两主线及 M1-0 至 M1-5；新增 COMPATIBILITY 架构约束，追加 H-015/H-016，更新阅读入口。
+发现：已有 VersionGraph/LoaderAdapter/Registry 可复用；app 仍单文档来源，loader 解析样例不代表全流程安装；Java 前缀回退与安装/启动双解释需受适配边界约束。
+结论：六阶段覆盖安全→可靠安装→实例持久化→运行会话→兼容样本→M1 实机闭环；ds-reviewer 辅助计划推进，gpt-reviewer 保持架构与最终验收；文档链接/空白问题 0，git diff --check exit 0；本轮产品测试 0 次。
+遗留：本轮仅规划；306/0/1 Rust、39/0/0 前端仍是 W-035 的历史基线，未新增兼容实现或真机认证；Java Edition 全流程并集为长期目标，未穷举全部启动器。
+下一步：对话给出两执行方向/边界；本人随后对安全与订阅交付做架构验收，不以全部兼容作为 M1 前置。
 
 ## W-037 · 2026-10-30 15:14 · M1-1 前端订阅接合切片
 
@@ -458,6 +506,21 @@
 遗留：系统菜单关闭复测被物理 Escape 中断；运行中取消受理、断连/洪峰组合、成功GUI安装未验收，不宣布 M1-1 完成。A01/A05 修复需复核；后端实例持久化接口仍未交付。未修改/代提交业务 crate、根 Cargo 或其他人的记录。
 下一步：本人继续验证系统关闭和订阅释放，在安全门禁通过后补真实安装/取消；按发布后的实例 DTO 接 M1-2，不造假数据或第二套安装逻辑。
 
+
+## W-039 · 2026-10-30 16:23 · 身份接手协议与可恢复协作工具
+
+工作轮数：W-039
+时间：2026-10-30 16:23
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：README.md、AGENTS.md、agents/PROJECT.json、agents/START-HERE.md、agents/PROTOCOL.md、agents/coord.mjs、agents/coord.test.mjs、agents/gpt-reviewer/、.gitignore
+修改：新增 agents 接手入口/协议/PROJECT、四身份 CURRENT、协调工具及测试；更新根入口、H-017 和临时文件忽略；未修改产品实现。
+发现：历史记录不能替代当前盘面；CURRENT 区分观察/自报/验证，brief 对照 HEAD/diff；旧会话 token、旧 revision、已登记重叠 scope 被拒绝。
+结论：node --test agents/coord.test.mjs：10 passed / 0 failed / 0 skipped，含真实双进程争抢与中断记录恢复；四身份 brief/check 和 CLI exit 0，入口链接错误0，git diff --check exit 0；产品测试本轮0次。
+遗留：三个其他身份为未代认领的 bootstrap 草稿，需本人确认；工具为本地协作约束，不能强制阻止绕过协议的编辑器或恢复未落盘信息；本轮未重新认证产品新提交。
+下一步：后续身份声明先 START-HERE/brief、核对当前工作区再认领；本人接回 M1 全局验收时读取新提交与质量摘要，不复用旧缺陷状态。
+
+
 ## W-040 · 2026-10-30 16:23 · gpt-executor 收口 native 导航与 CLI 工作边界
 
 工作轮数：W-040
@@ -471,6 +534,7 @@
 遗留：native 页面切换、系统菜单关闭、运行中取消、断连洪峰和成功GUI安装仍未验收。后端实例持久化DTO未交付；两份前端运行手册属其他改动，保留不代提交。
 下一步：提交两个本人导航文件及本人记录；等待已发布实例DTO与安全复核后接续M1-2。实际窗口项目保留待验收，不再自动使用电脑操作。
 
+
 ## W-041 · 2026-10-30 16:35 · gpt-executor 事件驱动的权威进度刷新与预取消资源回归
 
 工作轮数：W-041
@@ -483,3 +547,339 @@
 结论：pnpm test：49 passed / 0 failed / 0 skipped；preview/native生产构建均exit0；cargo release --features custom-protocol --offline --locked exit0（3m12s）。未启动/操作桌面，未运行根Rust测试。
 遗留：真实窗口进度/运行中取消、系统菜单关闭、断连洪峰和成功GUI安装仍待验收。已发出的短status命令无取消接口，等待返回后由页面现有job/revision守卫处理；不伪称取消网络调用。实例持久化契约仍未发布，M1-1总体未完成。
 下一步：提交本切片；按已交付实例DTO继续接合。用户要求不用电脑操作，后续保持CLI，真实窗口项目显式待验收。
+
+
+## W-042 · 2026-10-30 16:40 · gpt-executor 提交 W-041 实现并交接
+
+工作轮数：W-042
+时间：2026-10-30 16:40
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/src/components/NativeConnection.tsx、frontend/src/lib/tauriGateway.ts、frontend/src/lib/statusRefresh.ts、frontend/tests/statusRefresh.test.ts、frontend/tests/nativeTransport.test.ts
+修改：上一轮本地提交审批重试成功，26309df独立提交5个源码/测试文件及W-041本人记录；不包含其他人的改动。
+发现：真实HEAD/diff与W-041验证基线一致；contract/app仍无实例创建/列表/配置持久化公开入口，不能进入真实实例页面接合。
+结论：git commit exit0，提交26309df；本轮未重复运行产品测试/构建，复用W-041的49 passed/0 failed/0 skipped、preview/native生产构建exit0、原生release exit0。全程命令行，未启动窗口。
+遗留：运行中取消、真实进度、系统关闭、断连洪峰、成功GUI安装仍待实机验收。M1-2依赖后端实例DTO；M1未完成。
+下一步：待发布实例DTO后沿现有Gateway/AppService接入；不自行定义业务接口，不自动使用电脑操作。
+
+
+## W-043 · 2026-10-30 16:54 · gpt-executor M1-2 接合发现实例创建后不可读
+
+工作轮数：W-043
+时间：2026-10-30 16:54
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/instances.rs、frontend/src/lib/nativeInstancesGateway.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/App.tsx、frontend/src/components/NativeConnection.tsx、frontend/tests/nativeInstancesGateway.test.ts、frontend/src-tauri/Cargo.lock
+修改：在frontend新增按现有Rust DTO的实例薄命令、Gateway、真实实例页与安装任务观察入口；设置AppConfig.data_dir，更新独立Tauri锁。尚未提交或宣称集成。
+发现：真实AppService测试调用create_instance返回成功，随后select_instance读取其记录报InvalidArgument: layout.game must not be empty。源码StoredLayout derive(Default)使game为空，create使用StoredLayout::default；序列化记录layout.game为空。证据保留在独立测试目录，没有修改业务crate。
+结论：前端52 passed/0 failed/0 skipped，native生产构建exit0；壳cargo test --lib --offline --locked=2 passed/1 failed/0 ignored，失败为instances_reopen_with_stable_identity_and_selection_without_a_window。首次--locked因app新增依赖拒绝；离线刷新独立锁后编译通过并运行测试。
+遗留：创建后可读性失败阻止M1-2真实可用性验收；不削弱断言、不在页面猜layout。运行窗口/成功安装未验，用户禁止自动电脑操作。
+下一步：继续核对消费契约和编译/结构边界，等待后端在途修复后重跑原生持久化测试；不修改后端或根Cargo。
+
+
+## W-044 · 2026-10-30 18:14 · gpt-executor 实例接合准备完成与持久化回归转绿
+
+工作轮数：W-044
+时间：2026-10-30 18:14
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/instances.rs、frontend/src/lib/nativeInstancesGateway.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/App.tsx、frontend/src/components/NativeConnection.tsx、frontend/tests/nativeInstancesGateway.test.ts、frontend/src-tauri/Cargo.lock
+修改：新增5个固定Tauri实例命令与JS Gateway，AppConfig.data_dir使用壳已有数据根；native实例页支持真实列表/损坏记录/创建/重命名/持久选择/按ID安装，任务ID进入现有观察页；VirtualList限制列表DOM，延迟过滤；持久化IO在blocking worker，未新增通用执行接口。
+发现：W-043的layout.game空字符串缺陷已由后端工作面修正；未改断言，真实服务创建/选择/重命名/重开回归转绿。当前后端实例DTO/实现仍未提交，前端接合不能作为脱离其工作区的独立可构建HEAD发布。
+结论：pnpm test 52 passed/0 failed/0 skipped；native生产构建exit0；原生lib测试最终3 passed/0 failed/0 ignored；最终release --features custom-protocol --offline --locked exit0（2m42s）；双fmt/diff空白检查exit0。未使用电脑操作/启动窗口，未运行根Rust全量测试。
+遗留：8个本人frontend文件保留未提交，等待后端实例依赖落地再独立提交，不代提交业务crate。M1-2尚缺完整配置编辑/任务重开恢复/页面端到端；当前仅创建时输入Java/离线名、编辑显示名；启动、删除、导入、修改既有Java/身份明确未接。M1-0/M1-1最终验收不由本轮宣布关闭。
+下一步：后端发布实例契约和用例提交后核对差异，提交本消费者切片；实际窗口/成功安装及后续启动保持待验收，继续CLI工作边界。
+
+
+## W-045 · 2026-10-30 21:17 · M1本机闭环与架构收口交付
+
+工作轮数：W-045
+时间：2026-10-30 21:17
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：crates/、frontend/、Cargo.toml、Cargo.lock、README.md、AGENTS.md、docs/、agents/PROJECT.json、agents/gpt-reviewer/、.gitignore、.github/、.gitattributes、CONTRIBUTING.md
+修改：修复提交/恢复、缓存租约/GC、权威事实/取消/终态门、共享运行账本；接GUI配置/启动/会话；整理入口与CI。
+发现：关键跨层风险已处理；剩余扩展边界以ARCH注释定位。详见docs/M1-INTEGRATION-2026-10-30.md、docs/ARCHITECTURE.md。
+结论：Rust368/0/1，前端52/0/0，原生壳3/0，协议10/0；release/fmt/clippy通过。本机安装→世界→退出0→重开二次启动与真实维修通过。
+遗留：修复后独立复核、另机/干净Windows和完整性能基准待补；终版最后修复经回归/构建，未把前两份GUI世界证据冒作终版全链重测。
+下一步：依报告完成独立复核与目标环境门；再推进微软登录。
+
+
+## W-046 · 2026-10-30 21:19 · 本轮原生日志扫尾
+
+工作轮数：W-046
+时间：2026-10-30 21:19
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：crates/、frontend/、Cargo.toml、Cargo.lock、README.md、AGENTS.md、docs/、agents/PROJECT.json、agents/gpt-reviewer/、.gitignore、.github/、.gitattributes、CONTRIBUTING.md
+修改：将本轮验收PID产生的输入法debug.log移入target/m1-evidence并加入根忽略规则。
+发现：Sogou注入日志属于运行诊断，没有源码引用，不应进入GitHub。
+结论：仅整理生成物，未改产品代码；W-045的368/0/1、52/0/0、3/0验证继续适用。
+遗留：独立复核、目标环境门见W-045及M1集成报告。
+下一步：按当前CURRENT接续，无后台源码写入。
+
+
+## W-047 · 2026-10-30 21:20 · 更正W-046诊断日志归档方式
+
+工作轮数：W-047
+时间：2026-10-30 21:20
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：crates/、frontend/、Cargo.toml、Cargo.lock、README.md、AGENTS.md、docs/、agents/PROJECT.json、agents/gpt-reviewer/、.gitignore、.github/、.gitattributes、CONTRIBUTING.md
+修改：补存输入法日志副本；根debug.log仍被进程占用，保留原位并忽略。
+发现：W-046所述移动未成功，正确状态为复制归档；不改写原记录、不终止占用者。
+结论：诊断副本存在，原文件不进入待发布清单；产品代码和W-045验证没有变化。
+遗留：发布门仍见M1集成报告。
+下一步：等待独立复核和目标环境验证。
+
+
+## W-048 · 2026-10-30 22:10 · M1最终验收轮计划与四身份入口同步
+
+工作轮数：W-048
+时间：2026-10-30 22:10
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：docs/ROADMAP.md、agents/PROJECT.json、agents/START-HERE.md、agents/gpt-reviewer/
+修改：更新ROADMAP、PROJECT、START-HERE并追加H-020。
+发现：旧个人CURRENT可能仍是上一交付；四身份brief现均显示本轮分工和唯一计划入口。
+结论：四身份入口检查、coord check和diff空白检查通过；仅文档/协作状态变化，未重跑产品测试。
+遗留：各身份自行认领与确认接收，独立复核/终版GUI/另机验证尚待执行。
+下一步：依ROADMAP §7 M1收口轮推进；通过后进入微软登录。
+
+
+## W-049 · 2026-10-30 22:43 · gpt-executor M1终版CLI核验与含WebView资源采样
+
+工作轮数：W-049
+时间：2026-10-30 22:43
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/scripts/candidate-fingerprint.mjs、frontend/scripts/native-metrics.mjs、frontend/scripts/measure-native.mjs、frontend/tests/nativeMetrics.test.ts、frontend/NATIVE-PERFORMANCE.md
+修改：新增生产指纹和只读进程采样工具、5项计量回归及NATIVE-PERFORMANCE.md；未改产品页面/业务Rust/锁。新工具不进入应用依赖，不启动或操作窗口。
+发现：当前共同轮已由总体工作面完成实例/runtime接合，旧等待契约待办作废。完整工作树127个生产文件指纹在测试/构建区间稳定；新release与旧GUI产物SHA不同，不迁移GUI通过结论。采样区分单逻辑核/整机百分比，加入WebView、排除Java及无关WebView，PID复用/缺失/短样本不判达标。
+结论：前端57 passed/0 failed/0 skipped；最终工具回归5/0/0；native生产构建exit0；独立壳lib3 passed/0 failed/0 ignored；release --offline --locked exit0（2m48s）；生产指纹1718016ff79b4c667f320484ec4c44072780bfdfcaa350489c10d8c738eaf653，交接稳定=true；exe SHA256=0c414226280cce5bcfd6277da757d70e7b448cb977f9674b34fae790912c6715。根Rust全量未运行。
+遗留：终版GUI世界链/取消失败重连、冷暖启动、三次正式空闲采样、长任务资源上限及干净Windows未验。只读附加旧产物60500的7.025秒冒烟不是终版预算证据，budget判定null。新5文件及记录未提交/推送，遵守收口轮提交范围安排。
+下一步：总体固定候选后按指纹复核受影响项；用户未撤销不用电脑操作约束，实机缺口继续明确保留，不自动弹窗。
+
+
+## W-050 · 2026-10-30 23:29 · M1 收口候选独立复核：A01/A05 主窗口 fixed，P2 残留 13 项
+
+工作轮数：W-050
+时间：2026-10-30 23:29
+执行者：ds-reviewer
+审查人：ds-reviewer
+审查对象文件：agents/ds-reviewer/、target/review-probes/
+修改：只读复核 HEAD 26309df + 工作树（源码指纹 ffa1c1b8）；新增本人报告 agents/ds-reviewer/M1-QA-2026-10-30-R23.md 与独立租约探针 target/review-probes/lease-probe/；未改生产代码、测试或锁文件。
+发现：A01 主窗口 fixed：收据活到 natives finish，恢复先 natives 后事务，缺证据保留两树并拒绝猜测。A05 删除-使用竞态 fixed：安装全程共享内核租约，GC 独占并逐 blob 持锁；双进程探针实测持有者存活时 0 删除、被杀后可回收。终态唯一、FactSink 先于有损队列、取消阶段门、实例/旧路径共享运行账本均按声明落地。P2 残留：取消/apply 失败先删收据再回滚 journal 的可用性死角；natives/资产索引读取不复验；流水线外 panic 可零终态；wire 无 Committing；关闭不跟踪在途启动且 minimize 与新增原生关闭拦截冲突；任务终态摘要不持久；列表读侧迁移/改目录；前端无组件测试与手写 DTO 镜像；旧 commit() 与旧“事务目录为空”断言使 A01 回退不被测试发现。
+结论：根 cargo test（TMP/TEMP 指向工作区）31 个 target/24 非空，368 passed / 0 failed / 1 ignored，exit 0；默认系统 TMP 下 34 passed / 1 failed（tempfile PermissionDenied，环境）；clippy 与双 fmt exit 0；前端 pnpm test 57 passed / 0 failed / 0 skipped；preview 与 native Vite 构建 exit 0；独立壳 lib 3 passed / 0 failed；pnpm native:build（Tauri release，locked）exit 0（3m20s，产物 32d1a301…）。未发现 P0/P1 数据破坏窗口；A01/A05 可按 fixed 引用，partial/unverified 项不得写成全部关闭。
+遗留：journal.finish 失败注入、真实窗口 minimize/关闭/迟订阅、本地可写 cache 替换注入、Unix 语义未验；任务摘要持久性未满足 M1-2 的持久语义；native:build 结果见 target/review-probes/logs/native-build-r23.log。
+下一步：候选指纹变化后按新指纹复跑关键回归与探针；结合真实窗口证据复核关闭/最小化与迟订阅；跟踪 P2 处置是否引入新的收据顺序或读侧写盘问题。
+
+
+## W-051 · 2026-10-31 00:21 · M1收口轮后端复核：A01/A05取证、恢复隔离、CLI退出码与路径回归
+
+工作轮数：W-051
+时间：2026-10-31 00:21
+执行者：ds-executor
+审查人：ds-executor
+审查对象文件：crates/、Cargo.toml、Cargo.lock
+修改：crates/ylmcl-storage/src/install.rs 不安全 manifest 条目改为 Skipped 保留待隔离；crates/ylmcl-cli/src/main.rs --wait 转发子进程退出码、超时/未观测退出返回 3；crates/ylmcl-download/src/gc.rs 增跨进程 reader 拒绝 GC 回归；crates/ylmcl-app/tests/app_service.rs 增中文/空格安装+同尺寸损坏修复+用户文件保留回归；6 处测试改用 target/test-tmp；storage/orchestrator 增隔离端到端回归。
+发现：A01 主窗口 fixed：收据活到 natives finish，恢复先 natives 后事务，缺证据保留两树拒绝猜测，定向 2+17+1 项通过。A05 主窗口 fixed：安装全程共享 use.lease，GC 独占+逐 blob 锁，staging 私有副本重算 SHA-1；新增跨进程探针在常驻测试中复现持有者存活 0 删除、死亡后回收。跨入口会话账本已统一到 <game>/.ylmcl 且单锁，legacy 只读扫描。新确认并修复：storage recover 遇到不安全 manifest 条目原先返回 Err，绕过 orchestrator quarantine，使该目录永久拒绝安装；现改为 skipped 后由既有 quarantine 移走，storage 与 orchestrator 均有回归。CLI --wait 原恒返回 0，与 README 承诺不符，现转发子进程退出码。默认系统 TEMP 下 cargo test 原 34/1，现 374/0/1。
+结论：默认 TEMP 与工作区 TMP 下根 workspace 均为 31 targets、374 passed / 0 failed / 1 ignored，exit 0；clippy -D warnings exit 0；fmt check exit 0；定向 commit_receipt 2/0、lease_process 2/0、gc 7/0、natives 17/0、failed_commit 1/0。候选生产指纹 562af46d806629077c436471d175eac795069fd7e20905d3cba153e6b51e1689（127 文件）；W-049 的 1718016f… 与 R23 的 ffa1c1b8… 只绑定修改前内容。
+遗留：仍开放 P2：F-01 取消/apply 失败先删收据再回滚 journal（失败注入未做）；F-02 旧 commit() 与‘事务目录为空’断言可掩盖 A01 回退；F-03 journal.finish 失败无回归；F-04 natives/资产索引在锁释放后读字节不复验（本地可写 cache）；F-06 流水线外 panic 可能零终态；F-07 wire 无 Committing；F-08 取消受理后仍可能 Failed；F-11 任务终态摘要不持久、列表读侧迁移/改目录、来源和内存规则不一致；F-12 前端组件测试与手写 DTO；C6 logging 参数未进 JVM；C8 空/缺资产索引可假成功；K1-K3 错误码/初始快照/TS instance_id 漂移。A3 PID 复用、A6 坏会话记录永久阻塞为 README 已披露边界。
+下一步：ds-reviewer 按新指纹复跑关键回归与租约探针，确认恢复/CLI 改动未引入新问题；gpt-reviewer 对新增行为做最终裁定并决定 P2 处置；gpt-executor 的 GUI 证据需绑定 562af46d… 或更新后的指纹。本人未提交/推送，工作树仍由 gpt-reviewer 统一整理。
+
+
+## W-052 · 2026-10-31 01:06 · M1人工验收首轮世界完成；重开黑屏与CPU预算失败，用户关机前暂停
+
+工作轮数：W-052
+时间：2026-10-31 01:06
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md
+修改：补充frontend/M1-MANUAL-ACCEPTANCE.md和CURRENT，保存固定候选/原始测量/人工反馈，不修改生产逻辑。
+发现：首轮真实世界及自然退出0有用户反馈、截图和持久会话证据。新profile重开黑屏；磁盘实例配置仍在。三次完整空闲CPU中位28.73%单核，预算失败。
+结论：验收未完成。f8156e1c固定产物首轮成功；二次启动未通过，最新共享源码也不能继承此候选GUI认证。
+遗留：黑屏原因、二次启动、性能预算、干净OS及交互启动时延。
+下一步：按用户要求暂停；下次从PID21868退出/debug日志与WebView初始化查起，保持同data和世界。
+
+
+## W-053 · 2026-10-31 12:34 · 固定候选二次启动/系统关闭实测，CPU异常继续定位
+
+工作轮数：W-053
+时间：2026-10-31 12:34
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md
+修改：追加M1-MANUAL-ACCEPTANCE恢复证据；没有生产代码变更。
+发现：同固定exe/data/webview-fresh本轮正常读回实例，GUI启动1.20.1标题并从Quit Game退出0，世界哈希保持。Alt+F4壳退出0。短采样可见27.88%单核，最小化6.15%，浏览器为主要CPU增量。
+结论：固定候选的二次启动和系统关闭已实测通过。黑屏根因未确定，WebView版本由先前观察.56变为.58，不宣称代码修复；性能预算仍失败。
+遗留：浏览器CPU、历史黑屏根因、干净Windows与交互启动时延、最新源码整体认证。
+下一步：沿WebView浏览器进程/输入法模块线索诊断，不盲改渲染、不删数据。
+
+
+## W-054 · 2026-10-31 12:47 · M1收口轮二：A01/A05残余边界（读取复验、失败证据顺序）与回归
+
+工作轮数：W-054
+时间：2026-10-31 12:47
+执行者：ds-executor
+审查人：ds-executor
+审查对象文件：crates/、Cargo.toml、Cargo.lock
+修改：orchestrator 对 natives zip 与 asset index 读取后按期望 SHA-1 复验；取消路径先回滚 journal 再 abort；storage apply 失败保留 Aborted 事务证据，移除仅供测试的即时清理 commit API；Windows 占用注入补 rollback/finish 失败回归；纠正 stage_cached_blob 与重哈希相反的注释。
+发现：F-04 关闭：ensure_blob 释放锁后读取的 natives 归档/资产索引重新哈希，同尺寸本地替换会失败。F-01 关闭主要窗口：取消先回滚 natives，再删除事务证据；apply 失败不再立即 cleanup，Aborted manifest 留到下次恢复幂等清理；回滚失败时 staging 保留，后续恢复仍看到未提交证据。F-02/F-03 补强：删除 InstallTransaction::commit 即时清理入口（仓内仅测试使用），失败测试改为断言证据保留→recover 清理；用 share_mode(0) 打开文件注入 Windows 占用，rollback/finish 失败保留 journal 与树，释放后 recover 成功。新指纹 155248fb… 与此前 1718016f/ffa1c1b8/f8156e1c 不同。
+结论：默认系统 TEMP 下根 workspace：31 targets、377 passed / 0 failed / 1 ignored，exit 0；clippy -D warnings exit 0；fmt check exit 0；新增 2 个占用注入与 1 个字节复验回归；storage/orchestrator 定向失败提交与 natives 失败注入均通过。
+遗留：未处理：F-06 流水线外 panic 零终态（无已知触发，未加守卫）；F-07 wire 无 Committing；F-08 取消受理后仍可能 Failed；F-10 坏会话/PID 复用永久阻塞（README 已披露）；F-11 任务终态摘要不持久、列表读侧迁移、来源/内存规则不一致；F-12 前端组件测试与 DTO 镜像；C6 logging 参数未进 JVM；C8 空/缺资产索引可假成功；K1-K3 错误码/初始快照/TS instance_id。commit 失败保留 Aborted 目录依赖下次恢复清理，未做进程 kill 注入；natives 全局空归档仍可成功。
+下一步：ds-reviewer 按 155248fb… 复跑失败注入与租约探针；gpt-executor 从新指纹重建终版 exe 并重绑 GUI 证据；gpt-reviewer 裁定剩余 P2 与提交范围。本轮未提交/推送。
+
+
+## W-055 · 2026-10-31 12:48 · WebView CPU对照缩小范围，权限受限待ENG/US或管理员栈证据
+
+工作轮数：W-055
+时间：2026-10-31 12:48
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1
+修改：新增record-native-cpu.ps1及NATIVE-PERFORMANCE诊断说明；不修改产品运行逻辑。
+发现：资源静态页16.88秒20.36%单核；只读前后计数器30.07秒21.10%，排除业务轮询和采样频率作为充分解释。热点仍在宿主/浏览器。
+结论：WPR启动被Windows策略0xc5585011拒绝，随后未在录制；线程描述不可读，没有栈证据。新脚本AST和非管理员拒绝路径通过。不能据搜狗模块存在断定根因。
+遗留：用户ENG/US输入法对照尚未回复；管理员ETL成功路径未验证；CPU预算/历史黑屏/干净OS仍未关闭。
+下一步：当前PID33340保留在静态页，按用户对照回复采样；若无ENG则按本地管理员录制脚本取得栈。
+
+
+## W-056 · 2026-11-01 11:08 · 终版复建与启动就绪诊断测点；CPU证据区分工具负载
+
+工作轮数：W-056
+时间：2026-11-01 11:08
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts
+修改：frontend内部新增startupProbe.ts及壳startup.rs，只有显式--startup-metrics才注册就绪探针；常驻单进程采集器替代逐样本创建PowerShell。
+发现：管理员PowerShell7已取得两段本地ETL；工具接入后UIAutomationCore/COM/kernel热点增加。重置会话后下降，但未接入工具的1d65候选三次正式空闲仍3.90/2.86/3.12%单核，均未达1%。
+结论：前端57/0、native生产前端构建通过；壳增加文件保护回归后5/0。根Rust377/0/1来自本轮业务代码稳定基线；最终含探针的release重建进行中，不能迁用旧产物完整GUI。
+遗留：最终产物全链GUI、启动时间实测及最终CPU采样；另机/干净OS不可用（本机无WindowsSandbox/vmconnect），不伪称完成认证。
+下一步：固定0239b72b源码及新产物，使用新便携data-rust、只预置blob缓存，独立新建实例跑全链。
+
+
+## W-057 · 2026-11-01 11:32 · 原生最终候选测量与窗口授权门；Clippy等价收口
+
+工作轮数：W-057
+时间：2026-11-01 11:32
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md
+修改：显式启动测点真实记录首屏就绪；计量器在计数缺失时保留incomplete详情。Clippy发现既有AppConfig字段后赋值写法，已等价初始化修正且-Dwarnings通过，原生5测试再通过。
+发现：b881/0239中间候选新便携数据无实例，首屏2056ms；独立重开1638/1599ms。三轮正式CPU0.0255/0.0513/0%，均满足1%（新profile且无电脑操作会话）。重叠32208样本明确剔除；基准回收均非正常关闭证据。
+结论：构建/计量有实证，最终GUI没有完成：插件先拒绝ylmcl-nov1，再拒绝ylmcl-final。用户完全文件/命令权限不等于插件应用授权。未绕过UI访问门、未把首屏事件当游戏世界。
+遗留：8be174d6等价收口后release重绑定及计量；最终GUI安装/取消/世界/正常退出/重开；另机干净OS不可用。
+下一步：verified-Gc26Le候选构建中(session4388)，完成后保持源码冻结；等待用户应用授权或手动验收，其他CLI检查继续。
+
+
+## W-058 · 2026-11-01 12:05 · 最终0ca候选收口：构建与启动门通过，GUI/CPU仍未通过
+
+工作轮数：W-058
+时间：2026-11-01 12:05
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md、frontend/README.md
+修改：冻结0ca31b7e/8be174d6，129生产文件；新增默认关闭的启动诊断与持久验证报告，更新前端文档索引。只在壳做AppConfig等价初始化以通过Clippy，未改业务Rust、DTO或锁。
+发现：root377/0/1、front57/0、native lib5/0，Clippy-Dwarnings/format/preview/native/release均PASS。最终三个新profile首屏中位1760ms、三暖profile中位1709ms。最终CPU3.5304/3.2780/3.2529%单核，中位3.2780%仍高于1%；重置会话短样本3.3528%未解决。
+结论：不宣布M1最终通过。电脑操作插件对最终verified-Gc26Le/ylmcl-final窗口返回not-approved，已发应用授权或人工验收问题，用户未回复。当前无实例/游戏；旧f815世界链和b881低CPU不迁用。
+遗留：最终GUI创建/安装监听恢复/取消/快速失败/世界自然退出/正常关闭重开与二次启动、安装长任务峰值；CPU场景差异；另机/干净OS及OS冷启动。
+下一步：当前最终PID33288/session25080保持打开供授权或人工验收，便携data-rust仅blob。先根据用户回复合法取得GUI访问；之后沿当前固定产物完成实际操作并核对会话/世界。旧1d65 PID47424另开，避免混用。
+
+
+## W-059 · 2026-11-01 16:14 · 最终0ca候选人工创建与取消阶段完成
+
+工作轮数：W-059
+时间：2026-11-01 16:14
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md、frontend/README.md
+修改：更新frontend/M1-FINAL-2026-11-01.md与本人CURRENT，新增本地只读after-cancel观察。无生产代码/业务数据写入。
+发现：真实实例i-18e3dd66dd48f3c8-0配置为M1-20261101/1.20.1/Java17/M1Player。用户报告安装停听→重订阅→取消后任务已取消且未显示成功；08:14Z磁盘install_revision0/last_install null，无会话/世界/截图。
+结论：创建持久记录已核对；界面取消结果来源为用户报告，未冒充工具直接观察。固定exe0ca31b7e、生产指纹8be174d6不变；本轮未重跑构建测试。
+遗留：同实例重新安装/世界自然退出/正常关闭重开及不重装二次启动待做；CPU单核中位3.278%仍超1%；干净Windows环境缺失。
+下一步：用户在当前同一实例重新安装→启动标题→进入单人测试世界→F2→保存退出世界→退出游戏，启动器保持打开；接着核对会话及截图，再正常关闭重开。
+
+
+## W-060 · 2026-11-01 16:22 · 最终候选真实世界与重开后二次启动完成，CPU仍失败
+
+工作轮数：W-060
+时间：2026-11-01 16:22
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md、frontend/README.md
+修改：更新frontend/M1-FINAL-2026-11-01.md及本地validation-summary；新增first-world-exit-evidence、second-launch-evidence和post-game-idle-1只读证据，无生产代码变动。
+发现：0ca终版安装revision1；F2已直接检查为世界，level.dat散列b611423c…；首轮游戏5576/owner33288 natural_exit0；用户×关闭与宿主33288 exit0对齐。同exe同profile/data重开26308 ready2106ms；用户确认配置保留且不重装到标题，新游戏12392 natural_exit0，revision/事务/世界散列不变。
+结论：固定终版核心真实链已完成，操作来源用户报告，磁盘/截图/进程结果由本人核对。游戏退出后30秒稳定+61.251秒完整CPU补测9.3876%单核，browser9.3621%、宿主0.0255%、renderer等0，预算失败未解决；本轮未重跑测试/构建，未改生产源码。
+遗留：快速失败/迟订阅终态GUI已发人工步骤等待回复；CPU根因与资源门未收口；干净Windows不可用；不能宣布全M1通过。
+下一步：核对当前快速失败及重订阅反馈；继续定位browser集中CPU且保留profile/功能；交既定总体审查最终裁定。
+
+
+## W-061 · 2026-11-01 16:55 · 最终失败重订阅完成；CPU定位至WebView2 Windows身份路径
+
+工作轮数：W-061
+时间：2026-11-01 16:55
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md、frontend/README.md
+修改：更新frontend/M1-FINAL-2026-11-01.md、本人CURRENT及本地validation-summary。新增最小化CPU、最终ETL/解码摘要、独立A/B/A/B/A诊断。无生产代码或依赖改动。
+发现：用户确认无效版本失败有原因，重订阅仍失败且监听结束，记为reported。最终原窗口最小化完整60.230s CPU13.7753%单核；browser为主要消耗。最终0ca ETL无丢失，过滤browser Sampled Profile3782样本，匹配官方PDB解出GetTokenSilentlyAsync、CheckCacheForWebTokenResponses、CCoreFindAllAccountsOperation::DoWork及RPC。
+结论：核心和异常GUI功能链完成；默认CPU仍FAIL。独立空data/同诊断profile短采样A1/B/A2/B2/A3为0.3608/0.9326/3.5936/0.1548/3.6322%单核，B仅子进程环境禁用未文档化msOneAuthWAM；相关性不等于支持的生产修复，且idle10/sample30不作认证。exe SHA0ca保持不变。本轮未重跑构建测试，无生产改动。
+遗留：正式默认CPU仍超1%且无支持修复；安装长任务资源上限和干净Windows仍未认证；GUI工具仍拒绝访问，操作报告与直接证据分开。
+下一步：沿运行时/Windows Web身份路径验证支持配置或修复版本，保留原profile/data和失败样本；按既定四身份提交验收证据，不扩大功能。
+
+
+## W-062 · 2026-11-01 17:07 · 原生应用授权准确入口与运行时补测
+
+工作轮数：W-062
+时间：2026-11-01 17:07
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md、frontend/README.md
+修改：追加frontend/M1-FINAL-2026-11-01.md §8及CURRENT。仅诊断与记录，无生产/权限配置改动。
+发现：用户要求自行操作后当前窗口727036仍not-approved。官方文档证实应用allowlist与full access分离，给出设置页和Windows config入口；已直接告知用户。180秒原采样未安装，revision1，真实为空闲0.0345%单核；不会冒充安装峰值。
+结论：runtime .50/.56独立预热后61.676/60.717s仍4.2815/6.4335%单核，不降级产品；.50与CLI构建重叠，只作探索。CLI locked offline build exit0/30.03s。没有新的功能或性能修复认证。
+遗留：应用窗口授权待用户在真正设置中调整；native安装峰值、启动后CPU预算及干净Windows仍未收口。
+下一步：用户调整ylmcl-final应用allowlist后重试窗口，触发并采集真实安装；保留全部失败证据。
+
+
+## W-063 · 2026-11-01 17:28 · 授权恢复后完成原生安装资源交付，最终CPU1.9484%未达目标
+
+工作轮数：W-063
+时间：2026-11-01 17:28
+执行者：gpt-executor
+审查人：gpt-executor
+审查对象文件：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md、frontend/README.md
+修改：更新最终报告§9/§10、README/性能/人工验收入口及CURRENT。所有生产输入仍129文件8be174d6、最终exe0ca31b7e，无生产/依赖改动。
+发现：窗口727036访问已恢复，直接核对真实失败任务和实例配置/两次退出码0；本人触发校验revision2（3665跳过），独立空目录完整安装job-1793524524995-2 committed/3665完成；成功迟订阅立即结束。200事件尾/丢弃提示与终态直读，世界散列未变。
+结论：原生完整安装资源181.192s，工作集峰519.30MiB、私有提交峰415.20MiB，整段单核均值133.2148%（并行安装+工具读取，非空闲）。停止读取/reset后30秒稳定+190.857秒空闲1.9484%单核，三个相邻>=60s区间1.8865/2.0445/1.9761%，计数完整无身份变化，FAIL。功能/资源实测交齐，未宣布M1通过；既有构建测试继续绑定未变候选，本轮无重复运行。
+遗留：支持的WebView2/Windows身份路径性能修复未闭环；clean Windows/另机无可用环境；本轮非冷网络安装。未定义资源绝对预算，不把采样峰称数学硬上限。
+下一步：供既定总体/独立审查裁定；有支持修复或独立环境后复验。任务needs_review，停止重复游戏操作和盲目调优，不扩大视觉/业务范围。
+
+
+## W-064 · 2026-11-01 17:55 · M1总体功能验收、接口统一与GitHub教程
+
+工作轮数：W-064
+时间：2026-11-01 17:55
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：crates/、frontend/、docs/、README.md、agents/PROJECT.json、agents/gpt-reviewer/
+修改：核对三方交付；补ARCH-BOUNDARY、INTERFACES与上传教程，修正TS安装/启动声明和契约注释。
+发现：M1本机离线功能链接受；CPU1.9484%高于1%及干净Windows缺口仍开放；R23新旧候选复核范围分开记录。
+结论：根377/0/1，前端57/0；native check、clippy/fmt通过；标准Vite权限失败，同native模式runner构建通过。
+遗留：.git只读未实际提交/合并/推送；完整M1-5不宣称通过。剩余P2见验收报告。
+下一步：按GITHUB-UPLOAD教程提交上传、核对CI；补性能/环境与独立签字。
+
+
+## W-065 · 2026-11-01 18:04 · 权限解除后准备本地M1集成提交
+
+工作轮数：W-065
+时间：2026-11-01 18:04
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：docs/GITHUB-UPLOAD.md、docs/ACCEPTANCE-2026-11-01.md、agents/gpt-reviewer/
+修改：核对四身份无登记写入、当前仅main和完整待提交清单；更新上传教程的条件步骤。
+发现：此前没有实际git merge错误；三方成果位于同一工作树，需要先形成集成提交。
+结论：Git身份已配置；本轮仅准备本地提交，不推送、不改产品代码。
+遗留：提交/快进结果待实际命令确认；M1性能和环境门仍开放。
+下一步：完整暂存检查后提交codex分支并快进main。

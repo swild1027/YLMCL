@@ -139,3 +139,27 @@
 工作范围：`crates/**`、`Cargo.lock`、`README.md`、`agents/LOG.md`、本文件。未动 `frontend/**`、`docs/ROADMAP.md`、`docs/*.md`、`.gitignore`。
 后续计划：Tauri `Channel` 适配；实例与任务持久化（先定实例 id 稳定性、状态目录、job 保留条数）；多任务调度；账号与皮肤校验。
 未决或分歧：`in_game` 状态我按卡片要求刻意没有发明，是否要根据日志/窗口观测引入由质量工作面裁决；`frontend/**` 的未提交改动仍属 gpt-executor，我不并入自己的提交。
+
+
+## W-051 · 2026-10-31 00:21 · M1收口轮后端复核：A01/A05取证、恢复隔离、CLI退出码与路径回归
+
+- 表达类型：修改、验证、发现。
+- 主题与状态：backend-M1-final-round；needs_review。
+- 内容：A01 主窗口 fixed：收据活到 natives finish，恢复先 natives 后事务，缺证据保留两树拒绝猜测，定向 2+17+1 项通过。A05 主窗口 fixed：安装全程共享 use.lease，GC 独占+逐 blob 锁，staging 私有副本重算 SHA-1；新增跨进程探针在常驻测试中复现持有者存活 0 删除、死亡后回收。跨入口会话账本已统一到 <game>/.ylmcl 且单锁，legacy 只读扫描。新确认并修复：storage recover 遇到不安全 manifest 条目原先返回 Err，绕过 orchestrator quarantine，使该目录永久拒绝安装；现改为 skipped 后由既有 quarantine 移走，storage 与 orchestrator 均有回归。CLI --wait 原恒返回 0，与 README 承诺不符，现转发子进程退出码。默认系统 TEMP 下 cargo test 原 34/1，现 374/0/1。
+- 工程影响：恢复行为：损坏/不安全事务从永久阻塞改为隔离后继续安装，仍不执行任何不安全路径。CLI 行为：--wait 现在兑现 README 的退出码承诺，0 与 3 的语义按实际子进程/未观测退出区分。测试行为：默认 cargo test 不再依赖系统 TEMP 权限；新增回归覆盖跨进程 GC 与中文路径修复保留。
+- 依据：target/ds-executor-default-tmp-test.log；target/ds-executor-final-test2.log；target/ds-executor-final-clippy.log；target/ds-executor-targeted.log；target/m1-final-cli/candidate.json；crates/ylmcl-orchestrator/src/lib.rs:837-870；crates/ylmcl-storage/src/install.rs:490-547、818-838；crates/ylmcl-orchestrator/src/natives.rs:493-549；crates/ylmcl-orchestrator/src/lib.rs:1148-1167；crates/ylmcl-download/src/gc.rs:89-149、175-247；crates/ylmcl-app/src/runtime.rs:81-118、507-546；crates/ylmcl-cli/src/main.rs:483-492、608-665。
+- 工作范围：crates/、Cargo.toml、Cargo.lock。
+- 后续计划：ds-reviewer 按新指纹复跑关键回归与租约探针，确认恢复/CLI 改动未引入新问题；gpt-reviewer 对新增行为做最终裁定并决定 P2 处置；gpt-executor 的 GUI 证据需绑定 562af46d… 或更新后的指纹。本人未提交/推送，工作树仍由 gpt-reviewer 统一整理。
+- 未决或分歧：仍开放 P2：F-01 取消/apply 失败先删收据再回滚 journal（失败注入未做）；F-02 旧 commit() 与‘事务目录为空’断言可掩盖 A01 回退；F-03 journal.finish 失败无回归；F-04 natives/资产索引在锁释放后读字节不复验（本地可写 cache）；F-06 流水线外 panic 可能零终态；F-07 wire 无 Committing；F-08 取消受理后仍可能 Failed；F-11 任务终态摘要不持久、列表读侧迁移/改目录、来源和内存规则不一致；F-12 前端组件测试与手写 DTO；C6 logging 参数未进 JVM；C8 空/缺资产索引可假成功；K1-K3 错误码/初始快照/TS instance_id 漂移。A3 PID 复用、A6 坏会话记录永久阻塞为 README 已披露边界。
+
+
+## W-054 · 2026-10-31 12:47 · M1收口轮二：A01/A05残余边界（读取复验、失败证据顺序）与回归
+
+- 表达类型：修改、验证。
+- 主题与状态：backend-M1-final-round-2；needs_review。
+- 内容：F-04 关闭：ensure_blob 释放锁后读取的 natives 归档/资产索引重新哈希，同尺寸本地替换会失败。F-01 关闭主要窗口：取消先回滚 natives，再删除事务证据；apply 失败不再立即 cleanup，Aborted manifest 留到下次恢复幂等清理；回滚失败时 staging 保留，后续恢复仍看到未提交证据。F-02/F-03 补强：删除 InstallTransaction::commit 即时清理入口（仓内仅测试使用），失败测试改为断言证据保留→recover 清理；用 share_mode(0) 打开文件注入 Windows 占用，rollback/finish 失败保留 journal 与树，释放后 recover 成功。新指纹 155248fb… 与此前 1718016f/ffa1c1b8/f8156e1c 不同。
+- 工程影响：完整性：natives DLL 与资产索引在消费前复验，关闭本地 cache 替换执行面。失败语义：取消时的 journal 回滚失败会返回 Natives/Storage 错误而不是 Cancelled，且保留证据；commit 失败会留下 Aborted 事务到下一次恢复。API：InstallTransaction::commit 被移除，仓内调用已改用 commit_retained + 显式 cleanup。
+- 依据：target/ds-executor-r2-test.log；target/ds-executor-r2-clippy.log；target/m1-final-cli/candidate.json；crates/ylmcl-orchestrator/src/lib.rs:829-840,1212-1219,1538-1542,2478-2490；crates/ylmcl-storage/src/install.rs:484-490,516-528；crates/ylmcl-orchestrator/src/natives.rs:663-733；crates/ylmcl-storage/tests/install_transaction.rs:110-160。
+- 工作范围：crates/、Cargo.toml、Cargo.lock。
+- 后续计划：ds-reviewer 按 155248fb… 复跑失败注入与租约探针；gpt-executor 从新指纹重建终版 exe 并重绑 GUI 证据；gpt-reviewer 裁定剩余 P2 与提交范围。本轮未提交/推送。
+- 未决或分歧：未处理：F-06 流水线外 panic 零终态（无已知触发，未加守卫）；F-07 wire 无 Committing；F-08 取消受理后仍可能 Failed；F-10 坏会话/PID 复用永久阻塞（README 已披露）；F-11 任务终态摘要不持久、列表读侧迁移、来源/内存规则不一致；F-12 前端组件测试与 DTO 镜像；C6 logging 参数未进 JVM；C8 空/缺资产索引可假成功；K1-K3 错误码/初始快照/TS instance_id。commit 失败保留 Aborted 目录依赖下次恢复清理，未做进程 kill 注入；natives 全局空归档仍可成功。

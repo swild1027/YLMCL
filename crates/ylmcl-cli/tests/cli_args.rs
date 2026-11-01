@@ -566,6 +566,21 @@ fn the_launch_command_parses_its_own_flags() {
 }
 
 #[test]
+fn a_timeout_without_wait_is_rejected_instead_of_silently_ignored() {
+    let error = parse_args(&argv(&[
+        "launch",
+        "--version",
+        "1.8.9",
+        "--game-dir",
+        "C:/game",
+        "--timeout",
+        "20000",
+    ]))
+    .unwrap_err();
+    assert!(error.to_string().contains("--wait"), "{error}");
+}
+
+#[test]
 fn install_flags_are_refused_by_launch() {
     let error = parse_args(&argv(&[
         "launch",

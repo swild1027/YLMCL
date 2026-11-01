@@ -1,3 +1,6 @@
+//! ARCH-BOUNDARY(app): Single business entry for CLI/Tauri. Job owns terminal
+//! truth; runtime owns Child/scope; instances owns persistence. Transports must
+//! not reconstruct these states. shutdown awaits install, not all in-flight launches.
 //! The shared application service: one place that turns the four command DTOs
 //! into real work.
 //!
@@ -18,21 +21,24 @@
 //!   CLI downloading and parsing it a second time.
 
 mod install;
+mod instance_service;
+mod instances;
 mod job;
 mod launch;
 mod metadata;
+mod runtime;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::broadcast;
 use ylmcl_contract::{
     CancelResponse, CommandError, ConcurrencyLimit, ErrorCode, JobStatus, JobStatusSnapshot,
-    LaunchReport, LaunchRequest, ListVersionsResponse, SourceMode, StartInstallRequest,
-    StartInstallResponse,
+    LaunchReport, LaunchRequest, ListSessionsResponse, ListVersionsResponse, SourceMode,
+    StartInstallRequest, StartInstallResponse,
 };
-use ylmcl_download::{CacheGcPolicy, CancelToken};
+use ylmcl_download::CacheGcPolicy;
 
 pub use job::{job_event_to_dto, JobEvent, JobOutcome};
 pub use metadata::DEFAULT_MANIFEST_URL;
@@ -87,6 +93,10 @@ pub struct AppConfig {
     /// Never set outside tests.
     #[doc(hidden)]
     pub launch_test_hook: Option<LaunchTestHook>,
+    /// Root under which persisted instances live (`<data_dir>/instances/`).
+    /// Instance commands require it; the legacy install/launch commands do
+    /// not, so the shell can keep its current configuration.
+    pub data_dir: Option<PathBuf>,
 }
 
 /// Test-only replacement for the real Java command line.
@@ -117,11 +127,13 @@ impl Default for AppConfig {
             user_agent: None,
             test_panic: None,
             launch_test_hook: None,
+            data_dir: None,
         }
     }
 }
 
 struct ServiceState {
+    shutting_down: bool,
     /// The only job that may be running (or the most recently finished one,
     /// until another job replaces it).
     current: Option<Arc<Job>>,
@@ -140,6 +152,7 @@ pub struct AppService {
     config: AppConfig,
     events: broadcast::Sender<JobEvent>,
     inner: Mutex<ServiceState>,
+    coordination: runtime::SharedCoordination,
 }
 
 impl AppService {
@@ -162,9 +175,11 @@ impl AppService {
             config,
             events,
             inner: Mutex::new(ServiceState {
+                shutting_down: false,
                 current: None,
                 finished: Vec::new(),
             }),
+            coordination: runtime::new_coordination(),
         })
     }
 
@@ -175,20 +190,75 @@ impl AppService {
     }
 
     /// Start one installed version. Returns after the child is spawned, or
-    /// after it exits when the request asked to wait.
+    /// after it exits when the request asked to wait. Every launch creates an
+    /// owned runtime session, whether it names an instance or an ad-hoc game
+    /// directory.
     pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchReport, CommandError> {
-        launch::launch(&self.config, request).await
+        if self.inner.lock().unwrap().shutting_down {
+            return Err(CommandError::invalid_argument("launcher is shutting down"));
+        }
+        runtime::launch(&self.config, &self.coordination, request).await
+    }
+
+    /// Runtime sessions of one persisted instance, including terminal records
+    /// written by earlier launcher processes.
+    pub fn list_instance_sessions(
+        &self,
+        instance_id: &str,
+    ) -> Result<ListSessionsResponse, CommandError> {
+        runtime::list_instance_sessions(&self.config, &self.coordination, instance_id)
+    }
+
+    /// Runtime sessions of an ad-hoc game directory.
+    pub fn list_game_sessions(
+        &self,
+        game_dir: &Path,
+    ) -> Result<ListSessionsResponse, CommandError> {
+        runtime::list_game_sessions(&self.coordination, game_dir)
+    }
+
+    fn require_data_dir(&self) -> Result<&Path, CommandError> {
+        self.config.data_dir.as_deref().ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::InvalidArgument,
+                "this service has no data directory; instance commands require one",
+            )
+        })
     }
 
     /// Accept one install job and return its id immediately. Call
     /// `subscribe` before this if the caller must not miss events.
+    ///
+    /// The job owns the instance/game-directory scope until it terminates. A
+    /// launch on the same scope is rejected while it runs, and a previous
+    /// session whose game process may still be alive is rejected instead of
+    /// being overwritten.
     pub fn start_install(
         &self,
         request: StartInstallRequest,
     ) -> Result<StartInstallResponse, CommandError> {
-        let settings = install::Settings::resolve(&self.config, &request)?;
+        let instance = match request.instance_id.as_deref() {
+            Some(instance_id) => {
+                let registry = instances::find(self.require_data_dir()?, instance_id)?;
+                let instance = registry
+                    .find(instance_id)
+                    .ok_or_else(|| {
+                        CommandError::invalid_argument("instance disappeared; refresh and retry")
+                    })?
+                    .clone();
+                instance.ensure_supported_install()?;
+                Some(instance)
+            }
+            None => None,
+        };
+        let settings = install::Settings::resolve(&self.config, &request, instance)?;
+        let job_id = job::next_id();
+        let owner = runtime::BusyOwner::Install(job_id.clone());
         let job = {
             let mut state = self.inner.lock().unwrap();
+            if state.shutting_down {
+                return Err(CommandError::invalid_argument("launcher is shutting down"));
+            }
             if let Some(current) = state.current.as_ref() {
                 if !current.is_finished() {
                     return Err(CommandError::invalid_argument(format!(
@@ -197,13 +267,20 @@ impl AppService {
                     )));
                 }
             }
+            runtime::acquire_scope(&self.coordination, &settings.scope, owner.clone())?;
+            if let Err(error) =
+                runtime::ensure_previous_session_is_settled(&self.coordination, &settings.scope)
+            {
+                runtime::release_scope(&self.coordination, &settings.scope, &owner);
+                return Err(error);
+            }
             if let Some(finished) = state.current.take() {
                 state.finished.push(finished);
                 if state.finished.len() > RETAINED_JOBS {
                     state.finished.remove(0);
                 }
             }
-            let job = Arc::new(Job::new(job::next_id(), settings.root.join("assets")));
+            let job = Arc::new(Job::new(job_id, settings.root.join("assets")));
             state.current = Some(Arc::clone(&job));
             job
         };
@@ -211,8 +288,12 @@ impl AppService {
         let client = self.client.clone();
         let config = self.config.clone();
         let events = self.events.clone();
+        let coordination = Arc::clone(&self.coordination);
         let job_for_task = Arc::clone(&job);
         let job_id = job.id.clone();
+        let settings_for_record = settings.clone();
+        let scope = settings.scope.clone();
+        let owner_for_task = owner.clone();
         tokio::spawn(async move {
             // The pipeline runs in its own task so that a panic inside it is
             // observable: a task that panics never returns a value, and a job
@@ -235,6 +316,17 @@ impl AppService {
                     JobOutcome::Failed(CommandError::new(ErrorCode::InstallFailed, message))
                 }
             };
+            if let (Some(instance), JobOutcome::Succeeded(install)) =
+                (settings_for_record.instance.as_ref(), &outcome)
+            {
+                if let Err(error) = instances::record_install(instance, install).await {
+                    eprintln!(
+                        "instance {} installed, but its record could not be updated: {error}",
+                        instance.id()
+                    );
+                }
+            }
+            runtime::release_scope(&coordination, &scope, &owner_for_task);
             job_for_task.finish(outcome.clone());
             // `install::run` awaited its event forwarder, so every progress
             // event is already queued ahead of this terminal notification.
@@ -254,12 +346,7 @@ impl AppService {
     /// that case, and the caller should read `status` for the real outcome.
     pub fn cancel(&self, job_id: &str) -> Result<CancelResponse, CommandError> {
         let job = self.find(job_id).ok_or_else(|| unknown_job(job_id))?;
-        let cancelled = if job.is_finished() {
-            false
-        } else {
-            job.cancel.cancel();
-            true
-        };
+        let cancelled = !job.is_finished() && job.request_cancel();
         Ok(CancelResponse {
             job_id: job.id.clone(),
             cancelled,
@@ -308,10 +395,23 @@ impl AppService {
         Ok(job.wait().await)
     }
 
-    /// The job's cancellation flag, for a signal handler that cannot await.
+    /// Stop new work and await installation cancellation or durable commit.
+    /// Games continue running when the launcher exits.
+    pub async fn shutdown(&self) {
+        let current = {
+            let mut state = self.inner.lock().unwrap();
+            state.shutting_down = true;
+            state.current.clone()
+        };
+        if let Some(job) = current {
+            job.request_cancel();
+            job.wait().await;
+        }
+    }
+
+    /// The job's cancellation handle, sharing the pre-commit cancellation gate.
     pub fn cancel_handle(&self, job_id: &str) -> Option<CancelHandle> {
-        self.find(job_id)
-            .map(|job| CancelHandle::new(job.cancel.clone()))
+        self.find(job_id).map(|job| CancelHandle { job })
     }
 
     /// Subscribe to every job event. The receiver sees events for all jobs and
@@ -357,20 +457,16 @@ impl AppService {
 /// on `ylmcl-download` to cancel a service job.
 #[derive(Clone)]
 pub struct CancelHandle {
-    cancel: CancelToken,
+    job: Arc<Job>,
 }
 
 impl CancelHandle {
-    fn new(cancel: CancelToken) -> Self {
-        Self { cancel }
-    }
-
     pub fn cancel(&self) {
-        self.cancel.cancel();
+        self.job.request_cancel();
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.cancel.is_cancelled()
+        self.job.cancel.is_cancelled()
     }
 }
 

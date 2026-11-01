@@ -9,8 +9,8 @@
 //! 2. the intent (paths plus the sha1 of the instance marker this install is
 //!    about to write) is written to `.ylmcl/natives-pending.json` and synced;
 //! 3. the destination is renamed aside and the staged tree renamed in;
-//! 4. after `transaction.commit()` succeeds the journal, the backup and the
-//!    staged tree are removed.
+//! 4. after `transaction.commit_retained()` succeeds the journal, backup and
+//!    staged tree are removed; only then may the transaction receipt be cleaned.
 //!
 //! A crash at any point leaves the journal behind. The next run asks the
 //! install transaction itself whether it reached its commit point: the journal
@@ -112,6 +112,12 @@ impl NativesJournal {
         mut record: NativesRecord,
     ) -> Result<Self, OrchestratorError> {
         record.had_destination = record.destination.exists();
+        if record.previous.exists() {
+            return Err(natives_error(
+                &record.previous,
+                "unsettled previous natives tree; refusing to overwrite the current tree",
+            ));
+        }
         let journal = journal_path(state_dir);
         if journal.exists() {
             // A journal that is still here means an earlier recovery refused to
@@ -519,7 +525,11 @@ pub(crate) fn recover(
     let committed =
         match ylmcl_storage::transaction_commit_state(state_dir, &record.transaction_id)? {
             Some(ylmcl_storage::CommitState::Committed) => true,
-            Some(ylmcl_storage::CommitState::Uncommitted) | None => false,
+            Some(ylmcl_storage::CommitState::Uncommitted) => false,
+            None => return Err(OrchestratorError::NativesJournalUnverified {
+                journal: journal.clone(),
+                reason: format!("transaction {} has no durable commit evidence; natives and journal were preserved for inspection", record.transaction_id),
+            }),
         };
     if !committed {
         // The bytes matching is exactly what a same-version reinstall produces;
@@ -632,6 +642,96 @@ mod tests {
         std::fs::read_to_string(path.join("content.txt")).unwrap()
     }
 
+    fn write_tree_file(path: &Path) {
+        std::fs::write(path, b"held open").unwrap();
+    }
+
+    /// Windows refuses to delete a file another handle opened without delete
+    /// sharing; this is the same failure a loaded DLL or antivirus scan causes.
+    #[cfg(windows)]
+    fn hold_file_open(path: &Path) -> std::fs::File {
+        use std::os::windows::fs::OpenOptionsExt;
+        std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(path)
+            .unwrap()
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_blocked_rollback_keeps_the_journal_and_retries_after_release() {
+        let fixture = Fixture::new("rollback-blocked");
+        fixture.commit_state("Applying");
+        write_tree(&fixture.destination, "old");
+        write_tree(&fixture.staged, "new");
+        let journal = NativesJournal::publish(&fixture.state_dir(), fixture.record()).unwrap();
+        let blocker = fixture.destination.join("hold.bin");
+        write_tree_file(&blocker);
+        let hold = hold_file_open(&blocker);
+        let error = journal.rollback().unwrap_err();
+        assert!(
+            matches!(error, OrchestratorError::Natives { .. }),
+            "{error}"
+        );
+        assert!(
+            fixture.journal().is_file(),
+            "a failed rollback must keep its evidence"
+        );
+        assert_eq!(
+            tree(&fixture.previous),
+            "old",
+            "the previous tree must survive a blocked rollback"
+        );
+
+        drop(hold);
+        std::fs::remove_file(&blocker).unwrap();
+        let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
+            .unwrap()
+            .unwrap();
+        assert!(!outcome.committed);
+        assert_eq!(tree(&fixture.destination), "old");
+        assert!(!fixture.previous.exists());
+        assert!(!fixture.journal().exists());
+    }
+
+    #[test]
+    #[cfg(windows)]
+    fn a_blocked_finish_keeps_evidence_and_retries_after_release() {
+        let fixture = Fixture::new("finish-blocked");
+        fixture.commit_state("Committed");
+        write_tree(&fixture.destination, "old");
+        write_tree(&fixture.staged, "new");
+        let journal = NativesJournal::publish(&fixture.state_dir(), fixture.record()).unwrap();
+        let blocker = fixture.previous.join("hold.bin");
+        write_tree_file(&blocker);
+        let hold = hold_file_open(&blocker);
+        let error = journal.finish().unwrap_err();
+        assert!(
+            matches!(error, OrchestratorError::Natives { .. }),
+            "{error}"
+        );
+        assert!(
+            fixture.journal().is_file(),
+            "a failed finish must keep its evidence"
+        );
+        assert_eq!(
+            tree(&fixture.destination),
+            "new",
+            "the committed tree must stay live"
+        );
+
+        drop(hold);
+        std::fs::remove_file(&blocker).unwrap();
+        let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
+            .unwrap()
+            .unwrap();
+        assert!(outcome.committed);
+        assert_eq!(tree(&fixture.destination), "new");
+        assert!(!fixture.previous.exists());
+        assert!(!fixture.journal().exists());
+    }
+
     #[test]
     fn finish_keeps_the_new_tree_and_drops_the_backup() {
         let fixture = Fixture::new("finish");
@@ -663,6 +763,7 @@ mod tests {
     #[test]
     fn recover_rolls_back_when_the_transaction_never_committed() {
         let fixture = Fixture::new("recover-uncommitted");
+        fixture.commit_state("Applying");
         write_tree(&fixture.destination, "old");
         write_tree(&fixture.staged, "new");
         let journal = NativesJournal::publish(&fixture.state_dir(), fixture.record()).unwrap();
@@ -694,6 +795,23 @@ mod tests {
         assert_eq!(tree(&fixture.destination), "new");
         assert!(!fixture.previous.exists());
         assert!(!fixture.journal().exists());
+    }
+
+    #[test]
+    fn missing_commit_evidence_preserves_both_trees_and_refuses_to_guess() {
+        let fixture = Fixture::new("missing-commit-evidence");
+        write_tree(&fixture.destination, "old");
+        write_tree(&fixture.staged, "new");
+        let journal = NativesJournal::publish(&fixture.state_dir(), fixture.record()).unwrap();
+        std::mem::forget(journal);
+        let error = recover(&fixture.state_dir(), &fixture.natives_root()).unwrap_err();
+        assert!(matches!(
+            error,
+            OrchestratorError::NativesJournalUnverified { .. }
+        ));
+        assert_eq!(tree(&fixture.destination), "new");
+        assert_eq!(tree(&fixture.previous), "old");
+        assert!(fixture.journal().is_file());
     }
 
     /// A same-version reinstall writes the very same marker bytes, so those
@@ -773,6 +891,7 @@ mod tests {
     #[test]
     fn recover_removes_the_tree_this_run_created() {
         let fixture = Fixture::new("recover-fresh");
+        fixture.commit_state("Applying");
         write_tree(&fixture.staged, "new");
         let journal = NativesJournal::publish(&fixture.state_dir(), fixture.record()).unwrap();
         std::mem::forget(journal);
@@ -840,5 +959,45 @@ mod tests {
         assert_eq!(tree(&fixture.destination), "old");
         assert!(!fixture.previous.exists());
         assert!(!fixture.journal().exists());
+    }
+    #[tokio::test]
+    async fn a_real_committed_transaction_survives_a_crash_before_native_finish() {
+        let f = Fixture::new("real-commit-window");
+        write_tree(&f.destination, "old");
+        write_tree(&f.staged, "new");
+        let mut tx = ylmcl_storage::InstallTransaction::begin(&f.root)
+            .await
+            .unwrap();
+        let mut record = f.record();
+        record.transaction_id = tx.id().to_string();
+        let value = "test";
+        record.marker_sha1 = sha1_hex(b"\"test\"");
+        tx.stage_json(f.marker.strip_prefix(&f.root).unwrap(), &value)
+            .await
+            .unwrap();
+        let journal = NativesJournal::publish(&f.state_dir(), record).unwrap();
+        let receipt = tx.commit_retained().await.unwrap();
+        drop(journal);
+        drop(receipt);
+        let recovery = recover(&f.state_dir(), &f.natives_root()).unwrap().unwrap();
+        assert!(recovery.committed);
+        assert_eq!(
+            std::fs::read_to_string(f.destination.join("content.txt")).unwrap(),
+            "new"
+        );
+        assert!(!f.previous.exists());
+    }
+
+    #[test]
+    fn a_stale_previous_tree_cannot_replace_the_untouched_current_tree() {
+        let f = Fixture::new("previous-refusal");
+        write_tree(&f.destination, "current");
+        write_tree(&f.previous, "stale");
+        write_tree(&f.staged, "next");
+        assert!(NativesJournal::publish(&f.state_dir(), f.record()).is_err());
+        assert_eq!(
+            std::fs::read_to_string(f.destination.join("content.txt")).unwrap(),
+            "current"
+        );
     }
 }

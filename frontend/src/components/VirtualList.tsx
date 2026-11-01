@@ -3,6 +3,7 @@ import { useLayoutEffect, useRef, useState, type ReactNode } from "react";
 interface Props<T> {
   items: T[];
   rowHeight?: number;
+  maxVisibleRows?: number;
   renderItem: (item: T, index: number) => ReactNode;
   className?: string;
   ariaLabel?: string;
@@ -12,6 +13,7 @@ interface Props<T> {
 export function VirtualList<T>({
   items,
   rowHeight = 96,
+  maxVisibleRows,
   renderItem,
   className = "",
   ariaLabel = "列表",
@@ -37,6 +39,15 @@ export function VirtualList<T>({
     <div
       ref={ref}
       className={`virtual-list ${className}`}
+      style={
+        maxVisibleRows
+          ? {
+              height:
+                Math.max(1, Math.min(items.length, maxVisibleRows)) * rowHeight,
+              minHeight: 0,
+            }
+          : undefined
+      }
       aria-label={ariaLabel}
       role="list"
       tabIndex={0}

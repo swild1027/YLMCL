@@ -1,5 +1,4 @@
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -35,15 +34,26 @@ pub(crate) const BLOB_PART_META_SUFFIX: &str = ".blob.part.meta";
 
 /// A cooperative cancellation flag shared by the UI and one download task.
 #[derive(Clone, Debug, Default)]
-pub struct CancelToken(Arc<AtomicBool>);
-
+/// ARCH-BOUNDARY(cancel): Cooperative stop signal, not proof that rollback
+/// succeeded. App owns cancellation admission and the final business outcome.
+pub struct CancelToken(AbortHandle);
 impl CancelToken {
     pub fn cancel(&self) {
-        self.0.store(true, Ordering::SeqCst);
+        self.0.abort();
     }
-
     pub fn is_cancelled(&self) -> bool {
-        self.0.load(Ordering::SeqCst)
+        self.0.is_aborted()
+    }
+    pub fn wait(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
+        let signal = self.0.clone();
+        async move { signal.wait().await }
+    }
+}
+
+async fn wait_optional_cancel(token: Option<CancelToken>) {
+    match token {
+        Some(token) => token.wait().await,
+        None => std::future::pending::<()>().await,
     }
 }
 
@@ -337,7 +347,7 @@ impl DownloadManager {
         if let Some(expected_size) = state.expected.size() {
             if part_len > expected_size {
                 state.discard().await?;
-            } else if part_len == expected_size {
+            } else if part_len == expected_size && state.part.is_file() {
                 match state.verify_and_publish(0, 0, part_len, &sources[0]).await {
                     Ok(mut report) => {
                         report.elapsed = Duration::ZERO;
@@ -394,7 +404,12 @@ impl DownloadManager {
             }
             tokio::select! {
                 biased;
-                _ = self.abort.wait() => {
+                _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                    return Err(DownloadError::Cancelled {
+                        url: sources[0].clone(),
+                    });
+            }
+            _ = self.abort.wait() => {
                     return Err(DownloadError::CircuitOpen {
                         url: sources[0].clone(),
                     });
@@ -414,6 +429,11 @@ impl DownloadManager {
         // away from files whose sources are healthy.
         let _permit = tokio::select! {
             biased;
+            _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                return Err(DownloadError::Cancelled {
+                    url: sources[0].clone(),
+                });
+            }
             _ = self.abort.wait() => {
                 return Err(DownloadError::CircuitOpen {
                     url: sources[0].clone(),
@@ -479,8 +499,14 @@ impl DownloadManager {
                         let retry_after = error.retry_after();
                         let retryable = error.is_retryable();
                         let fatal = error.is_fatal();
+                        let affects_host = matches!(
+                            &error,
+                            DownloadError::Http { .. } | DownloadError::NetworkTimeout { .. }
+                        ) || matches!(&error, DownloadError::Status { status, .. } if *status >= 500 || *status == 429);
                         last_error = Some(error);
-                        if let Some(cooldown) = self.health.record_failure(&source, Instant::now())
+                        if let Some(cooldown) = affects_host
+                            .then(|| self.health.record_failure(&source, Instant::now()))
+                            .flatten()
                         {
                             eprintln!(
                                 "download source cooled down: {} for {}s after repeated failures",
@@ -504,26 +530,36 @@ impl DownloadManager {
                         {
                             checksum_retried = true;
                             tokio::select! {
-                                biased;
-                                _ = self.abort.wait() => {
-                                    return Err(DownloadError::CircuitOpen {
-                                        url: source.clone(),
-                                    });
-                                }
-                                _ = self.sleep_before_retry(attempt, None) => {}
+                                                biased;
+                                                _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                                                    return Err(DownloadError::Cancelled {
+                                                        url: source.clone(),
+                                                    });
                             }
+                            _ = self.abort.wait() => {
+                                                    return Err(DownloadError::CircuitOpen {
+                                                        url: source.clone(),
+                                                    });
+                                                }
+                                                _ = self.sleep_before_retry(attempt, None) => {}
+                                            }
                             continue;
                         }
                         if retryable && attempt < self.config.max_attempts {
                             tokio::select! {
-                                biased;
-                                _ = self.abort.wait() => {
-                                    return Err(DownloadError::CircuitOpen {
-                                        url: source.clone(),
-                                    });
-                                }
-                                _ = self.sleep_before_retry(attempt, retry_after) => {}
+                                                biased;
+                                                _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                                                    return Err(DownloadError::Cancelled {
+                                                        url: source.clone(),
+                                                    });
                             }
+                            _ = self.abort.wait() => {
+                                                    return Err(DownloadError::CircuitOpen {
+                                                        url: source.clone(),
+                                                    });
+                                                }
+                                                _ = self.sleep_before_retry(attempt, retry_after) => {}
+                                            }
                             continue;
                         }
                         break;
@@ -574,6 +610,11 @@ impl DownloadManager {
 
         let response = tokio::select! {
             biased;
+            _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                return Err(DownloadError::Cancelled {
+                    url: source.to_string(),
+                });
+            }
             _ = self.abort.wait() => {
                 return Err(DownloadError::CircuitOpen {
                     url: source.to_string(),
@@ -711,7 +752,13 @@ impl DownloadManager {
             let wait_started = Instant::now();
             let next = tokio::select! {
                 biased;
-                _ = self.abort.wait() => {
+                _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                    let _ = file.flush().await;
+                    return Err(DownloadError::Cancelled {
+                        url: source.to_string(),
+                    });
+            }
+            _ = self.abort.wait() => {
                     let _ = file.flush().await;
                     return Err(DownloadError::CircuitOpen {
                         url: source.to_string(),

@@ -1,3 +1,6 @@
+//! ARCH-BOUNDARY(transport): Fixed invoke names, Rust DTOs and AppService only.
+//! camelCase outer invoke arguments are Tauri adaptation; DTO payloads stay snake_case.
+//! Channel loss/unsubscribe ends observation, never the business job.
 //! Transport-only adapters. All job state and installation live in AppService.
 use tauri::ipc::Channel;
 use tauri::State;

@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 
-use tauri::Manager;
+use tauri::{Listener, Manager};
+mod instances;
 mod service;
+mod startup;
 mod subscriptions;
 
 /// Where the desktop shell keeps its own state (download cache, logs).
@@ -24,8 +26,12 @@ pub struct ShellPaths {
     pub data_dir: PathBuf,
 }
 
+#[derive(Default)]
+struct Closing(std::sync::atomic::AtomicU8);
+
 /// Desktop transport owns no installation or task-state logic.
 pub fn run() -> tauri::Result<()> {
+    let probe = startup::StartupProbe::from_args(std::time::Instant::now())?;
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
@@ -36,23 +42,67 @@ pub fn run() -> tauri::Result<()> {
             service::status,
             service::subscribe_job,
             service::unsubscribe_job,
-            service::data_directory
+            service::data_directory,
+            instances::create_instance,
+            instances::list_instances,
+            instances::rename_instance,
+            instances::select_instance,
+            instances::start_instance_install,
+            instances::update_instance_config,
+            instances::launch_instance,
+            instances::list_instance_sessions,
+            instances::instance_log_tail
         ])
         .manage(subscriptions::Subscriptions::default())
+        .manage(Closing::default())
         .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                use std::sync::atomic::Ordering;
+                let closing = window.state::<Closing>();
+                if closing.0.load(Ordering::Acquire) != 2 {
+                    api.prevent_close();
+                    if closing
+                        .0
+                        .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                        .is_ok()
+                    {
+                        let window = window.clone();
+                        tauri::async_runtime::spawn(async move {
+                            window.state::<ylmcl_app::AppService>().shutdown().await;
+                            window.state::<Closing>().0.store(2, Ordering::Release);
+                            let _ = window.close();
+                        });
+                    }
+                }
+            }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window
                     .state::<subscriptions::Subscriptions>()
                     .remove_window(window.label());
             }
         })
-        .setup(|app| {
-            let data_dir = shell_data_dir();
+        .setup(move |app| {
+            let data_dir = match std::env::args()
+                .find_map(|a| a.strip_prefix("--data-dir=").map(PathBuf::from))
+            {
+                Some(path) if path.is_absolute() => path,
+                Some(_) => {
+                    return Err(std::io::Error::new(
+                        std::io::ErrorKind::InvalidInput,
+                        "--data-dir must be absolute",
+                    )
+                    .into())
+                }
+                None => shell_data_dir(),
+            };
             std::fs::create_dir_all(&data_dir)?;
-            let mut config = ylmcl_app::AppConfig::default();
             // Jobs that do not name a cache use the shell's own data directory
             // instead of writing downloads beside the executable.
-            config.cache = Some(data_dir.join("cache"));
+            let config = ylmcl_app::AppConfig {
+                cache: Some(data_dir.join("cache")),
+                data_dir: Some(data_dir.clone()),
+                ..Default::default()
+            };
             let service = ylmcl_app::AppService::new(config)
                 .map_err(|error| std::io::Error::other(error.message))?;
             app.manage(service);
@@ -78,6 +128,14 @@ pub fn run() -> tauri::Result<()> {
                     .into());
                 }
                 window = window.data_directory(directory);
+            }
+            if let Some(probe) = probe {
+                app.listen(startup::READY_EVENT, move |_| {
+                    if let Err(error) = probe.record() {
+                        eprintln!("startup measurement failed: {error}");
+                    }
+                });
+                window = window.initialization_script("window.__YLMCL_STARTUP_PROBE__ = true;");
             }
             window.build()?;
             Ok(())

@@ -1,0 +1,396 @@
+//! Instance and runtime-session payloads.
+//!
+//! These types are additive to contract version 1: no existing command, field
+//! or wire string changed. They describe a persisted launcher instance (stable
+//! identity, source, components, Java choice and offline identity) and an
+//! owned game-process session. The shell and the CLI read the same shapes.
+//!
+//! Added in engineering round 21 (wire protocol version 1).
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+/// The instance document schema this build writes and can read directly.
+///
+/// Schema version 0 is a legacy document without `schema_version`; it is
+/// migrated on read. A newer schema is preserved and reported, never silently
+/// rewritten.
+pub const INSTANCE_SCHEMA_VERSION: u32 = 1;
+
+/// Where an instance's game files came from.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InstanceSourceKind {
+    #[default]
+    Official,
+    Local,
+    ThirdParty,
+}
+
+impl std::fmt::Display for InstanceSourceKind {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Official => "official",
+            Self::Local => "local",
+            Self::ThirdParty => "third_party",
+        })
+    }
+}
+
+impl std::str::FromStr for InstanceSourceKind {
+    type Err = String;
+
+    fn from_str(value: &str) -> Result<Self, Self::Err> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "official" => Ok(Self::Official),
+            "local" => Ok(Self::Local),
+            "third_party" | "third-party" => Ok(Self::ThirdParty),
+            other => Err(format!(
+                "instance source must be official, local, or third_party, not {other:?}"
+            )),
+        }
+    }
+}
+
+/// A source record that survives restarts.
+///
+/// `id` names the concrete source (a manifest, a loader API, a local directory).
+/// `adapter` names the resolver revision that produced it, so a future repair
+/// can tell which interpretation was used without guessing from the version id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceSource {
+    pub kind: InstanceSourceKind,
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub adapter: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub note: Option<String>,
+}
+
+impl Default for InstanceSource {
+    fn default() -> Self {
+        Self {
+            kind: InstanceSourceKind::Official,
+            id: "mojang".to_string(),
+            adapter: Some("mojang-version-manifest-v2".to_string()),
+            note: None,
+        }
+    }
+}
+
+/// One installed component and the exact version that was resolved.
+///
+/// `game` is the base version; loaders and patches get their own ids instead of
+/// overloading a global loader flag.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceComponent {
+    pub id: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<String>,
+}
+
+/// The user's Java choice. `major` is filled when it has been observed; a
+/// missing major is an unknown, not an implicit match.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceJava {
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub major: Option<i32>,
+}
+
+/// An offline player identity: a display name plus the stable offline UUID the
+/// game receives. It is not a Microsoft credential and never claims to be one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfflineIdentity {
+    pub name: String,
+    pub uuid: String,
+}
+
+/// Arguments of the `create_instance` use case.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateInstanceRequest {
+    pub name: String,
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<InstanceSource>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<i32>,
+}
+
+impl CreateInstanceRequest {
+    pub fn new(name: impl Into<String>, version: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            version: version.into(),
+            source: None,
+            java: None,
+            player_name: None,
+            memory_mb: None,
+        }
+    }
+}
+
+/// One instance as recovered from its persisted document plus disk facts.
+///
+/// `id` is the stable identity; `name` is only a display label. The game
+/// directory is derived from `id`, so renaming does not move files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceSummary {
+    pub schema_version: u32,
+    pub id: String,
+    pub name: String,
+    pub game_dir: PathBuf,
+    pub source: InstanceSource,
+    pub components: Vec<InstanceComponent>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java: Option<InstanceJava>,
+    pub identity: OfflineIdentity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory_mb: Option<i32>,
+    #[serde(default)]
+    pub install_revision: u64,
+    /// True when the installed version marker exists on disk.
+    #[serde(default)]
+    pub installed: bool,
+    #[serde(default)]
+    pub selected: bool,
+    pub created_unix_ms: u64,
+    pub updated_unix_ms: u64,
+}
+
+impl InstanceSummary {
+    /// The base game version this instance resolves. Components use namespaced
+    /// ids; the base game is always `game`.
+    pub fn game_version(&self) -> Option<&str> {
+        self.components
+            .iter()
+            .find(|component| component.id == "game")
+            .map(|component| component.version.as_str())
+    }
+}
+
+/// One document that could not be read or migrated. The file is left as it is;
+/// an operator can inspect it and decide, instead of the launcher guessing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstanceIssue {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListInstancesResponse {
+    pub instances: Vec<InstanceSummary>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<InstanceIssue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_instance_id: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RenameInstanceRequest {
+    pub instance_id: String,
+    pub name: String,
+}
+
+/// Mutable user configuration; instance identity and installed components stay fixed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateInstanceConfigRequest {
+    pub instance_id: String,
+    pub java: Option<PathBuf>,
+    pub player_name: String,
+    pub memory_mb: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SelectInstanceRequest {
+    pub instance_id: String,
+}
+
+/// The durable launcher-level choice. Selection is separate from instance
+/// documents so renaming or moving one instance cannot rewrite another.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LauncherStateDto {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selected_instance_id: Option<String>,
+}
+
+/// The observable lifecycle of one game process.
+///
+/// `Lost` means this launcher no longer owns the session (for example after a
+/// restart). It is not a claim that the process exited; `process_alive` carries
+/// that separate observation when it could be made.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionState {
+    Started,
+    Exited,
+    Terminated,
+    Lost,
+}
+
+impl SessionState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Exited => "exited",
+            Self::Terminated => "terminated",
+            Self::Lost => "lost",
+        }
+    }
+}
+
+/// Why a session stopped. A natural exit is not a termination; a timeout is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionEndReason {
+    NaturalExit,
+    Timeout,
+    LauncherLost,
+}
+
+impl SessionEndReason {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::NaturalExit => "natural_exit",
+            Self::Timeout => "timeout",
+            Self::LauncherLost => "launcher_lost",
+        }
+    }
+}
+
+/// One runtime session, including its terminal facts after the process ended.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SessionReport {
+    pub session_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    pub pid: u32,
+    /// The launcher process that owned the session when it started.
+    pub owner_pid: u32,
+    pub state: SessionState,
+    pub started_unix_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended_unix_ms: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exit_code: Option<i32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reason: Option<SessionEndReason>,
+    /// A separate observation: is the game pid still alive? `None` means this
+    /// build could not observe it, not that the process exited.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub process_alive: Option<bool>,
+    pub log_path: PathBuf,
+    /// False for a session recovered from disk that this process does not own.
+    #[serde(default)]
+    pub owned_by_this_process: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListSessionsResponse {
+    pub sessions: Vec<SessionReport>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<InstanceIssue>,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_instance_summary_round_trips_and_keeps_the_game_component() {
+        let summary = InstanceSummary {
+            schema_version: INSTANCE_SCHEMA_VERSION,
+            id: "i-0123456789abcdef".to_string(),
+            name: "My Build".to_string(),
+            game_dir: PathBuf::from("C:/data/instances/i-0123456789abcdef/game"),
+            source: InstanceSource::default(),
+            components: vec![InstanceComponent {
+                id: "game".to_string(),
+                version: "1.20.1".to_string(),
+                source: Some("official".to_string()),
+            }],
+            java: Some(InstanceJava {
+                path: PathBuf::from("C:/jdk/bin/java.exe"),
+                major: Some(17),
+            }),
+            identity: OfflineIdentity {
+                name: "Alex".to_string(),
+                uuid: "00000000-0000-3000-8000-000000000000".to_string(),
+            },
+            memory_mb: Some(4096),
+            install_revision: 2,
+            installed: true,
+            selected: true,
+            created_unix_ms: 1,
+            updated_unix_ms: 2,
+        };
+        let text = serde_json::to_string(&summary).expect("serialize");
+        let back: InstanceSummary = serde_json::from_str(&text).expect("round trip");
+        assert_eq!(back, summary);
+        assert_eq!(back.game_version(), Some("1.20.1"));
+    }
+
+    #[test]
+    fn a_session_report_round_trips_every_terminal_fact() {
+        let report = SessionReport {
+            session_id: "s-1".to_string(),
+            instance_id: Some("i-1".to_string()),
+            pid: 4242,
+            owner_pid: 100,
+            state: SessionState::Terminated,
+            started_unix_ms: 10,
+            ended_unix_ms: Some(20),
+            exit_code: None,
+            reason: Some(SessionEndReason::Timeout),
+            process_alive: Some(false),
+            log_path: PathBuf::from("C:/data/instances/i-1/logs/s-1.log"),
+            owned_by_this_process: true,
+        };
+        let text = serde_json::to_string(&report).expect("serialize");
+        assert!(text.contains(r#""state":"terminated""#), "{text}");
+        assert!(text.contains(r#""reason":"timeout""#), "{text}");
+        let back: SessionReport = serde_json::from_str(&text).expect("round trip");
+        assert_eq!(back, report);
+    }
+
+    #[test]
+    fn a_minimal_session_report_omits_unknown_optional_facts() {
+        let report = SessionReport {
+            session_id: "s-1".to_string(),
+            instance_id: None,
+            pid: 1,
+            owner_pid: 2,
+            state: SessionState::Lost,
+            started_unix_ms: 10,
+            ended_unix_ms: None,
+            exit_code: None,
+            reason: Some(SessionEndReason::LauncherLost),
+            process_alive: None,
+            log_path: PathBuf::from("s.log"),
+            owned_by_this_process: false,
+        };
+        let text = serde_json::to_string(&report).expect("serialize");
+        for absent in ["instance_id", "ended_unix_ms", "exit_code", "process_alive"] {
+            assert!(!text.contains(absent), "{absent} must be omitted: {text}");
+        }
+    }
+
+    #[test]
+    fn the_source_kind_has_one_text_form() {
+        for (value, kind) in [
+            ("official", InstanceSourceKind::Official),
+            ("local", InstanceSourceKind::Local),
+            ("third_party", InstanceSourceKind::ThirdParty),
+        ] {
+            assert_eq!(value.parse::<InstanceSourceKind>().unwrap(), kind);
+            assert_eq!(kind.to_string(), value);
+        }
+        assert!("ftp".parse::<InstanceSourceKind>().is_err());
+    }
+}

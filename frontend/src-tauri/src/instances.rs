@@ -1,0 +1,161 @@
+//! ARCH-BOUNDARY(instances transport): Delegate identity/config/locks to AppService.
+//! spawn_blocking isolates filesystem IO, not a second persistence or validation layer.
+//! Fixed instance commands; persistence and identity belong to AppService.
+use tauri::{AppHandle, Manager};
+use ylmcl_app::AppService;
+use ylmcl_contract::{
+    CommandError, CreateInstanceRequest, ErrorCode, InstanceSummary, LauncherStateDto,
+    ListInstancesResponse, RenameInstanceRequest, SelectInstanceRequest, StartInstallResponse,
+};
+
+// Persistence performs filesystem IO; keep it off the window thread and
+// async executor workers. This closure is internal, never an IPC argument.
+async fn with_service<T: Send + 'static>(
+    app: AppHandle,
+    operation: impl FnOnce(&AppService) -> Result<T, CommandError> + Send + 'static,
+) -> Result<T, CommandError> {
+    tauri::async_runtime::spawn_blocking(move || operation(&app.state::<AppService>()))
+        .await
+        .map_err(|error| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("desktop instance worker failed: {error}"),
+            )
+        })?
+}
+
+#[tauri::command]
+pub async fn create_instance(
+    app: AppHandle,
+    request: CreateInstanceRequest,
+) -> Result<InstanceSummary, CommandError> {
+    with_service(app, move |service| service.create_instance(request)).await
+}
+
+#[tauri::command]
+pub async fn list_instances(app: AppHandle) -> Result<ListInstancesResponse, CommandError> {
+    with_service(app, |service| service.list_instances()).await
+}
+
+#[tauri::command]
+pub async fn rename_instance(
+    app: AppHandle,
+    request: RenameInstanceRequest,
+) -> Result<InstanceSummary, CommandError> {
+    with_service(app, move |service| service.rename_instance(request)).await
+}
+
+#[tauri::command]
+pub async fn select_instance(
+    app: AppHandle,
+    request: SelectInstanceRequest,
+) -> Result<LauncherStateDto, CommandError> {
+    with_service(app, move |service| service.select_instance(request)).await
+}
+
+#[tauri::command]
+pub async fn start_instance_install(
+    app: AppHandle,
+    instance_id: String,
+) -> Result<StartInstallResponse, CommandError> {
+    with_service(app, move |service| {
+        service.start_instance_install(&instance_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn update_instance_config(
+    app: AppHandle,
+    request: ylmcl_contract::UpdateInstanceConfigRequest,
+) -> Result<InstanceSummary, CommandError> {
+    with_service(app, move |service| service.update_instance_config(request)).await
+}
+
+#[tauri::command]
+pub async fn launch_instance(
+    app: AppHandle,
+    instance_id: String,
+) -> Result<ylmcl_contract::LaunchReport, CommandError> {
+    let service_app = app.clone();
+    tauri::async_runtime::spawn(async move {
+        service_app
+            .state::<AppService>()
+            .launch(ylmcl_contract::LaunchRequest::for_instance(instance_id))
+            .await
+    })
+    .await
+    .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn list_instance_sessions(
+    app: AppHandle,
+    instance_id: String,
+) -> Result<ylmcl_contract::ListSessionsResponse, CommandError> {
+    with_service(app, move |service| {
+        service.list_instance_sessions(&instance_id)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn instance_log_tail(
+    app: AppHandle,
+    instance_id: String,
+) -> Result<String, CommandError> {
+    with_service(app, move |service| service.instance_log_tail(&instance_id)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ylmcl_app::AppConfig;
+
+    #[test]
+    fn instances_reopen_with_stable_identity_and_selection_without_a_window() {
+        let unique = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let data_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("target/test-tmp")
+            .join(format!("desktop-instances-{}-{unique}", std::process::id()));
+        let config = AppConfig {
+            data_dir: Some(data_dir),
+            ..Default::default()
+        };
+        let original = {
+            let service = AppService::new(config.clone()).unwrap();
+            let original = service
+                .create_instance(CreateInstanceRequest::new("Before rename", "1.20.1"))
+                .unwrap();
+            service
+                .select_instance(SelectInstanceRequest {
+                    instance_id: original.id.clone(),
+                })
+                .unwrap();
+            service
+                .rename_instance(RenameInstanceRequest {
+                    instance_id: original.id.clone(),
+                    name: "After rename".into(),
+                })
+                .unwrap();
+            original
+        };
+        let reopened = AppService::new(config).unwrap().list_instances().unwrap();
+        assert!(reopened.issues.is_empty());
+        assert_eq!(reopened.instances.len(), 1);
+        let actual = &reopened.instances[0];
+        assert_eq!(actual.id, original.id);
+        assert_eq!(actual.game_dir, original.game_dir);
+        assert_eq!(actual.identity, original.identity);
+        assert_eq!(actual.name, "After rename");
+        assert!(actual.selected);
+        assert_eq!(
+            reopened.selected_instance_id.as_deref(),
+            Some(original.id.as_str())
+        );
+        assert!(!actual.installed);
+    }
+}

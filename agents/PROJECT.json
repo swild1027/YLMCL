@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-11-01T09:50:14.219Z",
+  "goal": "Windows x64 离线内部 M1：原版 1.20.1 + 手选 Java 17，真实安装→标题/测试世界→退出→重开后二次启动；微软登录随后。",
+  "constraints": [
+    "CLI/Tauri 共用 AppService；Rust contract 为 DTO/序列化权威。",
+    "必要功能内建，仍须低耦合高内聚；沿现有 LoaderAdapter/Registry 演进全流程兼容。",
+    "默认客户端不携带服务端套件；不扩大 M1 到全部加载器/平台。",
+    "实施交付、独立复核、最终验收分别记录；不把测试或 spawn 当作真实可玩性证据。",
+    "共享工作区一文件一写入者；历史 NOTES/LOG/H 决定只追加；未登记不代表无人正在写。",
+    "当前轮：ROADMAP §7「M1 收口轮」。ds-reviewer独立质量复核；gpt-executor终版GUI/环境/资源验证；ds-executor确认缺陷修复；gpt-reviewer基线统筹与最终验收。旧CURRENT待办以本轮用户决定和该节重建，各身份自行认领。"
+  ],
+  "authority": {
+    "plan": "docs/ROADMAP.md",
+    "compatibility": "docs/COMPATIBILITY.md",
+    "user_decisions": "agents/README.md",
+    "handoff_rules": "agents/PROTOCOL.md",
+    "review_snapshot": "docs/ACCEPTANCE-2026-11-01.md",
+    "current_round": "docs/ROADMAP.md#m1-final-round"
+  },
+  "roles": {
+    "ds-executor": {
+      "checkpoint": "agents/ds-executor/CURRENT.json",
+      "allowed_scope": [
+        "crates/",
+        "Cargo.toml",
+        "Cargo.lock"
+      ]
+    },
+    "ds-reviewer": {
+      "checkpoint": "agents/ds-reviewer/CURRENT.json",
+      "allowed_scope": [
+        "agents/ds-reviewer/",
+        "target/review-probes/"
+      ]
+    },
+    "gpt-executor": {
+      "checkpoint": "agents/gpt-executor/CURRENT.json",
+      "allowed_scope": [
+        "frontend/"
+      ]
+    },
+    "gpt-reviewer": {
+      "checkpoint": "agents/gpt-reviewer/CURRENT.json",
+      "allowed_scope": [
+        "README.md",
+        "AGENTS.md",
+        "docs/",
+        "agents/PROJECT.json",
+        "agents/START-HERE.md",
+        "agents/PROTOCOL.md",
+        "agents/coord.mjs",
+        "agents/coord.test.mjs",
+        "agents/gpt-reviewer/",
+        ".gitignore",
+        "crates/",
+        "frontend/",
+        "Cargo.toml",
+        "Cargo.lock",
+        ".github/",
+        ".gitattributes",
+        "CONTRIBUTING.md",
+        "scripts/"
+      ]
+    }
+  },
+  "bootstrap_note": "初始 CURRENT 由 gpt-reviewer 按工作区/记录观察建立，不是其他三个代号已认领、停止或已验收的声明；首次接手核对 HEAD/diff、前任活动与目标后自行确认。"
+}

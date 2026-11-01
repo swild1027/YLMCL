@@ -86,6 +86,13 @@ pub async fn gc_download_cache(
         });
     }
 
+    let Some(_collector) =
+        ylmcl_storage::FileLease::try_acquire(&cache.join(".ylmcl").join("use.lease"), false)?
+    else {
+        report.kept = candidates.len();
+        report.locked_kept = candidates.len();
+        return Ok(report);
+    };
     // Age first: a file untouched for longer than max_idle is garbage unless
     // the caller says the current install still needs it, or another launcher
     // holds the cross-process cache lock for it right now. "Holds" means the
@@ -95,10 +102,10 @@ pub async fn gc_download_cache(
         if keep.contains(&candidate.sha) {
             continue;
         }
-        if crate::lock::is_locked(cache, &candidate.sha, crate::lock::STALE_LOCK, now) {
+        let Some(_blob_guard) = crate::lock::BlobLock::try_acquire(cache, &candidate.sha)? else {
             report.locked_kept += 1;
             continue;
-        }
+        };
         let idle = now
             .duration_since(candidate.mtime)
             .map(|age| age > policy.max_idle)
@@ -128,10 +135,11 @@ pub async fn gc_download_cache(
             if keep.contains(&candidate.sha) {
                 continue;
             }
-            if crate::lock::is_locked(cache, &candidate.sha, crate::lock::STALE_LOCK, now) {
+            let Some(_blob_guard) = crate::lock::BlobLock::try_acquire(cache, &candidate.sha)?
+            else {
                 report.locked_kept += 1;
                 continue;
-            }
+            };
             if fs::remove_file(&candidate.path).is_ok() {
                 total -= candidate.bytes;
                 report.bytes_freed += candidate.bytes;
@@ -168,11 +176,70 @@ fn cache_key(name: &str) -> Option<String> {
 mod tests {
     use super::*;
     use std::io::Write;
+    use std::process::{Command, Stdio};
+    use std::time::Instant;
 
     fn cache_dir() -> tempfile::TempDir {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
         fs::create_dir_all(&base).unwrap();
         tempfile::tempdir_in(base).unwrap()
+    }
+
+    /// Child process for the cross-process exclusion test. It holds the same
+    /// shared cache-use lease an install holds while it copies blobs.
+    #[test]
+    fn child_cache_reader_fixture() {
+        let Some(cache) = std::env::var_os("YLMCL_TEST_CACHE_READER") else {
+            return;
+        };
+        let cache = PathBuf::from(cache);
+        let lease =
+            ylmcl_storage::FileLease::try_acquire(&cache.join(".ylmcl").join("use.lease"), true)
+                .unwrap()
+                .unwrap();
+        fs::write(cache.join("reader.ready"), b"ready").unwrap();
+        std::thread::sleep(Duration::from_secs(10));
+        drop(lease);
+    }
+
+    #[tokio::test]
+    async fn a_reader_in_another_process_blocks_collection_until_it_exits() {
+        let dir = cache_dir();
+        let now = SystemTime::now();
+        let blob = dir.path().join(format!("{}.blob", sha('7')));
+        write_file(&blob, b"busy", now - Duration::from_secs(100 * 24 * 3600));
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "gc::tests::child_cache_reader_fixture"])
+            .env("YLMCL_TEST_CACHE_READER", dir.path())
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .unwrap();
+        let started = Instant::now();
+        let ready_path = dir.path().join("reader.ready");
+        while !ready_path.exists() && started.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert!(ready_path.exists(), "the reader must hold the lease first");
+        let policy = CacheGcPolicy {
+            max_idle: Duration::from_secs(24 * 3600),
+            max_bytes: u64::MAX,
+        };
+        let report = gc_download_cache(dir.path(), &policy, &HashSet::new(), now)
+            .await
+            .unwrap();
+        assert!(blob.exists(), "a live reader keeps its blobs");
+        assert_eq!(report.kept, 1);
+        assert!(report.locked_kept >= 1);
+
+        let _ = child.kill();
+        child.wait().unwrap();
+        let report = gc_download_cache(dir.path(), &policy, &HashSet::new(), now)
+            .await
+            .unwrap();
+        assert!(!blob.exists(), "process death releases the shared lease");
+        assert_eq!(report.deleted, vec![blob]);
     }
 
     fn sha(byte: char) -> String {

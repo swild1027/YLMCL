@@ -1,3 +1,7 @@
+//! ARCH-BOUNDARY(contract): Rust serde is wire authority; protocol version and
+//! engineering round are distinct. Keep one DTO/error vocabulary across CLI/Tauri.
+//! No task/process/persistence owner here; update TS mirrors and compatibility tests
+//! together when fields/enums change. See docs/INTERFACES.md.
 //! The backend/frontend contract, version 1.
 //!
 //! This crate is the single place where install events become JSON, where IPC
@@ -32,12 +36,20 @@ use ylmcl_orchestrator::{
 pub use ylmcl_orchestrator::{InstallEvent, InstallState};
 
 mod commands;
+mod instances;
 
 pub use commands::{
     check_peer_version, compatibility, CancelResponse, Compatibility, ConcurrencyLimit, FailedFile,
     JavaCandidate, JobEventDto, JobOutcomeDto, JobProgress, JobStatusSnapshot, LaunchReport,
     LaunchRequest, LaunchState, ListVersionsResponse, SourceMode, StartInstallRequest,
     StartInstallResponse, CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,
+};
+pub use instances::{
+    CreateInstanceRequest, InstanceComponent, InstanceIssue, InstanceJava, InstanceSource,
+    InstanceSourceKind, InstanceSummary, LauncherStateDto, ListInstancesResponse,
+    ListSessionsResponse, OfflineIdentity, RenameInstanceRequest, SelectInstanceRequest,
+    SessionEndReason, SessionReport, SessionState, UpdateInstanceConfigRequest,
+    INSTANCE_SCHEMA_VERSION,
 };
 
 /// Bumped when a breaking command/event shape change lands.
@@ -477,7 +489,7 @@ pub fn launch_report_to_json(report: &LaunchReport) -> Value {
             })
         })
         .collect();
-    json!({
+    let mut value = json!({
         "state": report.state.as_str(),
         "version": report.version,
         "game_dir": report.game_dir,
@@ -491,7 +503,17 @@ pub fn launch_report_to_json(report: &LaunchReport) -> Value {
         "timed_out": report.timed_out,
         "elapsed_ms": report.elapsed_ms,
         "candidates": candidates,
-    })
+    });
+    if let Some(session_id) = report.session_id.as_deref() {
+        value["session_id"] = Value::String(session_id.to_string());
+    }
+    if let Some(instance_id) = report.instance_id.as_deref() {
+        value["instance_id"] = Value::String(instance_id.to_string());
+    }
+    if let Some(log_path) = report.log_path.as_deref() {
+        value["log_path"] = Value::String(log_path.to_string_lossy().into_owned());
+    }
+    value
 }
 
 pub fn done_line(outcome: &InstallOutcome) -> Value {
@@ -1290,8 +1312,14 @@ mod tests {
             timed_out: false,
             elapsed_ms: 5,
             candidates: Vec::new(),
+            session_id: Some("s-1".to_string()),
+            instance_id: Some("i-1".to_string()),
+            log_path: Some(std::path::PathBuf::from("C:/data/logs/s-1.log")),
         };
         let value = launch_report_to_json(&report);
+        assert_eq!(value["session_id"], "s-1");
+        assert_eq!(value["instance_id"], "i-1");
+        assert_eq!(value["log_path"], "C:/data/logs/s-1.log");
         assert_eq!(value["state"], "process_started");
         assert_eq!(value["exit_code"], Value::Null);
 

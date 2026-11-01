@@ -367,58 +367,51 @@ fn resolve_internal(paths: &LaunchPaths, folder: &str, depth: usize) -> PlanResu
     };
 
     if !inherits_from.is_empty() {
-        match resolve_internal(paths, &inherits_from, depth + 1) {
-            Ok(parent) => {
-                resolved.libraries = merge_libraries(&parent.libraries, &child_libraries);
-                resolved.game_arguments = parent.game_arguments.clone();
-                resolved.game_arguments.extend(child_game_arguments);
-                resolved.jvm_arguments = parent.jvm_arguments.clone();
-                resolved.jvm_arguments.extend(child_jvm_arguments);
-                resolved.default_user_jvm_arguments = parent.default_user_jvm_arguments.clone();
-                resolved
-                    .default_user_jvm_arguments
-                    .extend(child_default_user_jvm_arguments);
+        {
+            let parent = resolve_internal(paths, &inherits_from, depth + 1)?;
+            resolved.libraries = merge_libraries(&parent.libraries, &child_libraries);
+            resolved.game_arguments = parent.game_arguments.clone();
+            resolved.game_arguments.extend(child_game_arguments);
+            resolved.jvm_arguments = parent.jvm_arguments.clone();
+            resolved.jvm_arguments.extend(child_jvm_arguments);
+            resolved.default_user_jvm_arguments = parent.default_user_jvm_arguments.clone();
+            resolved
+                .default_user_jvm_arguments
+                .extend(child_default_user_jvm_arguments);
 
-                if resolved.main_class.is_empty() {
-                    resolved.main_class = parent.main_class.clone();
-                }
-                if resolved.assets.is_empty() {
-                    resolved.assets = parent.assets.clone();
-                }
-                if resolved.asset_index.is_none() {
-                    resolved.asset_index = parent.asset_index.clone();
-                }
-                if resolved.minecraft_arguments.is_empty() {
-                    resolved.minecraft_arguments = parent.minecraft_arguments.clone();
-                }
-                if resolved.version_type.is_empty() {
-                    resolved.version_type = parent.version_type.clone();
-                }
-                if resolved.release_time.is_empty() {
-                    resolved.release_time = parent.release_time.clone();
-                }
-                resolved.java_major = if child_java_major > 0 {
-                    child_java_major
-                } else {
-                    parent.java_major
-                };
+            if resolved.main_class.is_empty() {
+                resolved.main_class = parent.main_class.clone();
+            }
+            if resolved.assets.is_empty() {
+                resolved.assets = parent.assets.clone();
+            }
+            if resolved.asset_index.is_none() {
+                resolved.asset_index = parent.asset_index.clone();
+            }
+            if resolved.minecraft_arguments.is_empty() {
+                resolved.minecraft_arguments = parent.minecraft_arguments.clone();
+            }
+            if resolved.version_type.is_empty() {
+                resolved.version_type = parent.version_type.clone();
+            }
+            if resolved.release_time.is_empty() {
+                resolved.release_time = parent.release_time.clone();
+            }
+            resolved.java_major = if child_java_major > 0 {
+                child_java_major
+            } else {
+                parent.java_major
+            };
 
-                let jar = get_str_or(&json, "jar", "");
-                resolved.jar_id = if !jar.is_empty() {
-                    jar
-                } else if has_own_client(&json) {
-                    resolved.id.clone()
-                } else {
-                    parent.jar_id.clone()
-                };
-                resolved.isolation = parent.isolation;
-            }
-            Err(_) => {
-                resolved.libraries = child_libraries;
-                resolved.game_arguments = child_game_arguments;
-                resolved.jvm_arguments = child_jvm_arguments;
-                resolved.default_user_jvm_arguments = child_default_user_jvm_arguments;
-            }
+            let jar = get_str_or(&json, "jar", "");
+            resolved.jar_id = if !jar.is_empty() {
+                jar
+            } else if has_own_client(&json) {
+                resolved.id.clone()
+            } else {
+                parent.jar_id.clone()
+            };
+            resolved.isolation = parent.isolation;
         }
     } else {
         resolved.libraries = child_libraries;

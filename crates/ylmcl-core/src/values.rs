@@ -62,6 +62,9 @@ pub(crate) fn get_java_major(json: &Value) -> i32 {
         .unwrap_or(0) as i32
 }
 
+// ARCH(JAVA-LEGACY): only a fallback for metadata without javaVersion.
+// New/special version adapters must declare requirements; do not grow this
+// prefix list into the authoritative compatibility registry.
 pub(crate) fn legacy_java_major(id: &str) -> i32 {
     let id = id.to_lowercase();
     if id.starts_with("1.17") {

@@ -2,6 +2,7 @@ use std::fmt;
 use std::path::{Path, PathBuf};
 
 pub mod config;
+pub mod instance;
 pub mod update;
 pub mod version;
 
@@ -278,6 +279,11 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
     {
         return Err(CliError::Args(
             "--java, --player-name, --memory-mb, --wait and --timeout are launch-only".to_string(),
+        ));
+    }
+    if timeout_ms.is_some() && !wait {
+        return Err(CliError::Args(
+            "--timeout only applies together with --wait".to_string(),
         ));
     }
     Ok(Args {

@@ -8,5 +8,7 @@ export function selectGateway(mode: string) {
 }
 // Build-time choice; an IPC failure never selects preview.
 export const gateway = selectGateway(
-  import.meta.env?.VITE_GATEWAY_MODE ?? "preview",
+  typeof __YLMCL_NATIVE__ !== "undefined" && __YLMCL_NATIVE__
+    ? "native"
+    : "preview",
 );

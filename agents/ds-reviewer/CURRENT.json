@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "role": "ds-reviewer",
+  "revision": 5,
+  "updated_at": "2026-10-30T15:35:45.513Z",
+  "baseline_commit": "26309df1d17888cdb4a9450c61867018958ac789",
+  "session": null,
+  "task": {
+    "id": "quality-M1-R23",
+    "stage": "M1 收口轮 / M1-0..M1-2",
+    "status": "done",
+    "objective": "独立复核 M1 收口候选的提交收据/natives、缓存租约/GC、终态/取消、运行账本/关闭、前端生命周期与实例持久化，输出 fixed/partial/unverified、严重度与证据入口。",
+    "scope": [
+      "agents/ds-reviewer/",
+      "target/review-probes/"
+    ],
+    "non_goals": [
+      "同轮修改被审生产代码或测试",
+      "另起总体路线或新增身份",
+      "把静态推断写成实测",
+      "把测试通过当真实窗口或世界证据"
+    ],
+    "completed": [
+      "R23 报告已写入 agents/ds-reviewer/M1-QA-2026-10-30-R23.md，绑定 HEAD 26309df 与源码指纹 ffa1c1b8。",
+      "独立复跑根 workspace 368/0/1（31 target/24 非空）、clippy/fmt exit 0、前端 57/0/0、壳 lib 3/0/0、preview/native Vite 构建 exit 0。",
+      "自建双进程租约探针：共享租约与逐 blob 锁在持有者存活时阻止 GC，持有者被杀后可回收。",
+      "逐项复核 A01-A06：A01/A05 主窗口 fixed；A02/A03/A06 代码层 fixed（页面无可执行组件证据）；A04 fixed/partial。"
+    ],
+    "next_actions": [
+      "候选源码指纹变化后按新指纹复跑关键回归与租约探针。",
+      "真实窗口交付后复核关闭/最小化、迟订阅与运行中取消的运行证据。",
+      "跟踪 P2 处置是否引入新的收据删除顺序或列表读侧写盘问题。"
+    ],
+    "blockers": [
+      "journal.finish 失败注入需要 orchestrator 内部可见性或改码，超出只读范围。",
+      "真实窗口、另机/干净 Windows 与本地 cache 替换注入不在本轮只读复核范围。"
+    ],
+    "dependencies": [
+      "gpt-executor 的真实 GUI/环境证据，用于关闭、最小化与迟订阅结论。",
+      "gpt-reviewer 对 P2 与最终验收的裁定。",
+      "ds-executor 对实例摘要持久性、来源/内存规则等 P2 的处置。"
+    ]
+  },
+  "read_next": [
+    "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+    "docs/ROADMAP.md",
+    "docs/M1-INTEGRATION-2026-10-30.md",
+    "agents/ds-reviewer/NOTES.md"
+  ],
+  "working_copy": {
+    "attribution": "本人本轮只写 agents/ds-reviewer/ 与 target/review-probes/；其余未提交生产源码、前端与锁文件属本轮其他身份/前序集成，未由本人确认归属，不代提交。",
+    "paths": [
+      "agents/ds-reviewer/NOTES.md",
+      "agents/ds-reviewer/CURRENT.json",
+      "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "target/review-probes/"
+    ],
+    "note": "候选整体仍未提交；报告与探针为本地质量证据，不进入发布清单。",
+    "observed_at": "2026-10-30T15:30:00.000Z"
+  },
+  "evidence": [
+    {
+      "kind": "observed",
+      "ref": "HEAD 26309df + git status；源码指纹 ffa1c1b868f7cbfd524726f91a83a140996d05930d0535df86d2a7dd5a482d5f（129 文件聚合），status 指纹 b8c46011…",
+      "summary": "本轮结论绑定该工作树；HEAD 之外的新增/修改均计入候选。"
+    },
+    {
+      "kind": "verified",
+      "ref": "cargo test --workspace --offline --locked -- --test-threads=1（TMP/TEMP=target/review-probes/tmp；日志 cargo-test-r23-worktmp.log）",
+      "summary": "31 个 target、24 个非空：368 passed / 0 failed / 1 ignored，exit 0；ignored 为需 Mojang 网络的既有用例。"
+    },
+    {
+      "kind": "observed",
+      "ref": "同一测试命令使用默认系统 TEMP（cargo-test-r23.log）",
+      "summary": "34 passed / 1 failed，exit 101；失败为 tempfile::tempdir() PermissionDenied（runtime.rs:1467），属环境可复现性问题。"
+    },
+    {
+      "kind": "verified",
+      "ref": "cargo clippy --workspace --all-targets --offline --locked -- -D warnings；根与壳 cargo fmt -- --check",
+      "summary": "clippy exit 0；两个 fmt 检查 exit 0。"
+    },
+    {
+      "kind": "verified",
+      "ref": "frontend: pnpm test；pnpm run build；pnpm run build:native；pnpm native:build",
+      "summary": "57 passed / 0 failed / 0 skipped；两组 Vite 构建 exit 0；Tauri release（locked）exit 0，3m20s，产物 32d1a301…（Node 24.21.0 内置 runtime）。"
+    },
+    {
+      "kind": "verified",
+      "ref": "cargo test --manifest-path frontend/src-tauri/Cargo.toml --offline --locked --lib",
+      "summary": "3 passed / 0 failed / 0 ignored，exit 0。"
+    },
+    {
+      "kind": "verified",
+      "ref": "target/review-probes/lease-probe/ 与 probe-*.log",
+      "summary": "共享租约存活时 GC DELETED=0 KEPT=1 LOCKED=1；杀后可回收 DELETED=1；逐 blob 锁存活时 DELETED=0 LOCKED=2；杀后可回收。"
+    },
+    {
+      "kind": "observed",
+      "ref": "复核期间并发写入：crates/ylmcl-cli/src/main.rs mtime 2026-10-30 23:29:49；当前 status 指纹 6d6f0904…，源码指纹 c2868a68…",
+      "summary": "报告与全部命令绑定修改前指纹 ffa1c1b8；CLI 切片（来源字段/信号取消）未对新内容认证，最终验收需在写入结束后按稳定指纹重跑。"
+    },
+    {
+      "kind": "unverified",
+      "ref": "journal.finish 失败注入；真实窗口关闭/最小化/迟订阅；本地 cache 替换；Unix 语义",
+      "summary": "只读与外部探针无法构造，需对应 owner 的注入或真实窗口证据。"
+    }
+  ],
+  "handoff": {
+    "summary": "R23 独立复核完成并写报告：A01/A05 主窗口 fixed，终态/取消/共享账本按声明落地；P2 残留集中在失败路径收据顺序、读取复验、关闭/最小化、任务摘要持久性与前端可执行证据。复核结束前 ds-executor 开始修改 crates/ylmcl-cli/src/main.rs，CLI 结论只绑定旧指纹 ffa1c1b8，最终候选需按稳定指纹复跑。未改生产代码，候选仍未提交。",
+    "last_log": "W-050",
+    "bootstrap_confirmed_by_owner": true,
+    "released_session": "4009ba6e-975b-4db6-9016-bbc9798a5ecf",
+    "released_at": "2026-10-30T15:35:45.513Z"
+  }
+}

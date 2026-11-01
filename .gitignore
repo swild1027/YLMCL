@@ -1,2 +1,15 @@
 /target/
 **/*.rs.bk
+/.taste-skill/
+/agents/.coord.lock
+/agents/.coord-record.json
+/agents/.coord-record.json.*.tmp
+/agents/*/CURRENT.json.*.tmp
+
+# Local secrets/configuration; examples remain publishable.
+.env
+.env.*
+!.env.example
+
+# Native input methods may emit this into the working directory.
+/debug.log

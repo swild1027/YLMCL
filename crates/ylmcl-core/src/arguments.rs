@@ -125,10 +125,26 @@ pub(crate) fn build_replacements(
 }
 
 pub(crate) fn apply(arg: &str, replacements: &[(String, String)]) -> String {
-    let mut result = arg.to_string();
-    for (key, value) in replacements {
-        result = result.replace(key, value);
+    let mut result = String::with_capacity(arg.len());
+    let mut rest = arg;
+    while let Some(start) = rest.find("${") {
+        result.push_str(&rest[..start]);
+        let tail = &rest[start..];
+        let Some(end) = tail.find('}') else {
+            result.push_str(tail);
+            return result;
+        };
+        let key = &tail[..=end];
+        result.push_str(
+            replacements
+                .iter()
+                .find(|(candidate, _)| candidate == key)
+                .map(|(_, value)| value.as_str())
+                .unwrap_or(key),
+        );
+        rest = &tail[end + 1..];
     }
+    result.push_str(rest);
     result
 }
 
@@ -518,5 +534,19 @@ mod tests {
         .unwrap();
         assert!(args.iter().any(|arg| arg == "-XX:+UseG1GC"));
         assert!(!args.iter().any(|arg| arg == "-XX:+UseZGC"));
+    }
+    #[test]
+    fn replacement_values_are_not_evaluated_as_another_placeholder() {
+        let replacements = vec![
+            (
+                "${auth_player_name}".to_string(),
+                "${auth_access_token}".to_string(),
+            ),
+            ("${auth_access_token}".to_string(), "secret".to_string()),
+        ];
+        assert_eq!(
+            apply("${auth_player_name}", &replacements),
+            "${auth_access_token}"
+        );
     }
 }

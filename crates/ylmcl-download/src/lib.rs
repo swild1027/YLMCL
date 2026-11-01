@@ -1,3 +1,6 @@
+//! ARCH-BOUNDARY(download): Transport/integrity/cache only. Cooperating readers
+//! and GC must share the lease protocol; a download success is not an installed
+//! instance. Cancellation does not authorize deletion of user game files.
 //! HTTP download pipeline for YLMCL.
 //!
 //! This crate owns retries, mirror fallback, resumable part files, and the

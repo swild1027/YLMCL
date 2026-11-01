@@ -1,0 +1,76 @@
+{
+  "schema_version": 1,
+  "role": "gpt-reviewer",
+  "revision": 36,
+  "updated_at": "2026-11-01T10:04:17.239Z",
+  "baseline_commit": "26309df1d17888cdb4a9450c61867018958ac789",
+  "session": null,
+  "task": {
+    "id": "M1-local-git-integration",
+    "stage": "本地集成提交",
+    "status": "in_progress",
+    "objective": "权限解除后继续用户已授权的本地集成；不推送。",
+    "scope": [
+      "docs/GITHUB-UPLOAD.md",
+      "docs/ACCEPTANCE-2026-11-01.md",
+      "agents/gpt-reviewer/"
+    ],
+    "non_goals": [
+      "代提交其他 agent 的改动或公开上传",
+      "宣称自己的修复获得独立复核",
+      "更改系统安全设置或操作无关应用"
+    ],
+    "completed": [],
+    "next_actions": [
+      "检查完整暂存内容，在codex分支形成集成提交并快进main。"
+    ],
+    "blockers": [],
+    "dependencies": [
+      "R22独立质量报告、已有实例与runtime实现。"
+    ]
+  },
+  "read_next": [
+    "docs/ACCEPTANCE-2026-11-01.md",
+    "docs/INTERFACES.md",
+    "docs/GITHUB-UPLOAD.md",
+    "docs/ROADMAP.md"
+  ],
+  "working_copy": {
+    "attribution": "保留本轮开始前的后端/前端交付；gpt-reviewer按用户最新授权实施跨层修复、真实GUI接合与仓库整理。没有代提交他人改动。",
+    "paths": [
+      "crates/",
+      "frontend/",
+      "docs/M1-INTEGRATION-2026-10-30.md",
+      "docs/ARCHITECTURE.md",
+      "docs/ROADMAP.md",
+      "README.md",
+      "AGENTS.md",
+      "CONTRIBUTING.md",
+      ".github/workflows/check.yml",
+      ".gitattributes",
+      ".gitignore",
+      "agents/PROJECT.json",
+      "agents/gpt-reviewer/CURRENT.json"
+    ],
+    "note": "全部交付仍在共享工作树。不要只提交壳而遗漏未跟踪的实例/运行时/契约源码。真实数据与缓存在target，保留且不上传。"
+  },
+  "evidence": [
+    {
+      "kind": "verified",
+      "ref": "docs/ACCEPTANCE-2026-11-01.md",
+      "summary": "本轮结果、三方证据绑定与局限、开放发布门及候选指纹。"
+    },
+    {
+      "kind": "verified",
+      "ref": "target/m1-acceptance-20261101-publish-scan.json",
+      "summary": "229文本启发式扫描0令牌样式/0大文件/0入口坏链；不替代历史安全审计。"
+    }
+  ],
+  "handoff": {
+    "summary": "11-01总体集成已交付：M1固定产物功能链接受，完整M1-5发布门尚未通过（CPU/干净Windows）；不能自称全部M1已认证。当前源129文件指纹dd21a8ef…，本轮只有模块注释/TS类型与文档接合，完整世界链沿用0ca报告，未冒认新exe。根377/0/1、front57/0、native cargo check/clippy/fmt通过；标准Vite受上层目录权限阻止，同native模式runner构建通过。.git只读未add/commit/merge/push。教程在docs/GITHUB-UPLOAD.md；契约索引INTERFACES。全部命令已结束，无后台生产写入。",
+    "last_log": "W-065",
+    "bootstrap_confirmed_by_owner": true,
+    "released_session": "878250bc-635f-4e8b-8925-6619b41e1d76",
+    "released_at": "2026-11-01T10:04:17.239Z"
+  }
+}

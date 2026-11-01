@@ -10,7 +10,15 @@ pub const DEFAULT_MANIFEST_URL: &str =
 /// Fetch and parse one JSON document. Network and parsing failures both carry
 /// the URL, so a log line names the host that failed.
 pub(crate) async fn fetch_json(client: &reqwest::Client, url: &str) -> Result<Value, CommandError> {
-    let response = client.get(url).send().await.map_err(|error| {
+    fetch_json_verified(client, url, None).await
+}
+
+pub(crate) async fn fetch_json_verified(
+    client: &reqwest::Client,
+    url: &str,
+    expected_sha1: Option<&str>,
+) -> Result<Value, CommandError> {
+    let mut response = client.get(url).send().await.map_err(|error| {
         CommandError::new(
             ErrorCode::NetworkFailed,
             format!("GET {url} failed: {error}"),
@@ -23,12 +31,31 @@ pub(crate) async fn fetch_json(client: &reqwest::Client, url: &str) -> Result<Va
             format!("GET {url} returned http {status}"),
         ));
     }
-    let bytes = response.bytes().await.map_err(|error| {
+    const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
         CommandError::new(
             ErrorCode::NetworkFailed,
             format!("GET {url} failed while reading the body: {error}"),
         )
-    })?;
+    })? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_METADATA_BYTES {
+            return Err(CommandError::new(
+                ErrorCode::NetworkFailed,
+                format!("GET {url} metadata exceeds 16 MiB"),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    if let Some(expected) = expected_sha1 {
+        let actual = ylmcl_storage::sha1_hex(&bytes);
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Err(CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("version metadata checksum mismatch for {url}"),
+            ));
+        }
+    }
     serde_json::from_slice(&bytes).map_err(|error| {
         CommandError::new(
             ErrorCode::NetworkFailed,

@@ -11,7 +11,9 @@
     "format": "prettier --write src tests *.json *.ts",
     "tauri": "tauri",
     "native:dev": "tauri dev",
-    "native:build": "tauri build --no-bundle -- --locked"
+    "native:build": "tauri build --no-bundle -- --locked",
+    "build:native": "tsc -b && vite build --mode native",
+    "dev:native": "vite --mode native --host 127.0.0.1 --port 1420 --strictPort"
   },
   "dependencies": {
     "@tauri-apps/api": "2.12.4",

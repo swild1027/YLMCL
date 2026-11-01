@@ -115,3 +115,183 @@
 - 工作范围：frontend/src/components/NativeConnection.tsx、frontend/src/lib/tauriGateway.ts、frontend/src/lib/statusRefresh.ts、frontend/tests/statusRefresh.test.ts、frontend/tests/nativeTransport.test.ts。
 - 后续计划：提交本切片；按已交付实例DTO继续接合。用户要求不用电脑操作，后续保持CLI，真实窗口项目显式待验收。
 - 未决或分歧：真实窗口进度/运行中取消、系统菜单关闭、断连洪峰和成功GUI安装仍待验收。已发出的短status命令无取消接口，等待返回后由页面现有job/revision守卫处理；不伪称取消网络调用。实例持久化契约仍未发布，M1-1总体未完成。
+
+
+## W-042 · 2026-10-30 16:40 · gpt-executor 提交 W-041 实现并交接
+
+- 表达类型：验证、交接。
+- 主题与状态：frontend-M1-1；in_progress。
+- 内容：真实HEAD/diff与W-041验证基线一致；contract/app仍无实例创建/列表/配置持久化公开入口，不能进入真实实例页面接合。
+- 工程影响：未新增生产改动；沿W-041保持React→Gateway→AppService耦合方向，业务事实由服务持有，刷新器只持有计时/请求资源，无重复进度计算或序列化。
+- 依据：26309df；agents/LOG.md W-041；crates/ylmcl-app/src/lib.rs公开入口与crates/ylmcl-contract/src/commands.rs精确搜索无实例CRUD入口。
+- 工作范围：frontend/src/components/NativeConnection.tsx、frontend/src/lib/tauriGateway.ts、frontend/src/lib/statusRefresh.ts、frontend/tests/statusRefresh.test.ts、frontend/tests/nativeTransport.test.ts。
+- 后续计划：待发布实例DTO后沿现有Gateway/AppService接入；不自行定义业务接口，不自动使用电脑操作。
+- 未决或分歧：运行中取消、真实进度、系统关闭、断连洪峰、成功GUI安装仍待实机验收。M1-2依赖后端实例DTO；M1未完成。
+
+
+## W-043 · 2026-10-30 16:54 · gpt-executor M1-2 接合发现实例创建后不可读
+
+- 表达类型：发现、验证、进行中。
+- 主题与状态：frontend-M1-1；in_progress。
+- 内容：真实AppService测试调用create_instance返回成功，随后select_instance读取其记录报InvalidArgument: layout.game must not be empty。源码StoredLayout derive(Default)使game为空，create使用StoredLayout::default；序列化记录layout.game为空。证据保留在独立测试目录，没有修改业务crate。
+- 工程影响：仅新增薄适配，持久化/布局/UUID/安装判据仍归AppService；页面不迁移preview数据。失败样例是应用服务真实调用，非IPC mock测试，仍不是窗口端到端。
+- 依据：frontend/src-tauri/src/instances.rs:75；crates/ylmcl-app/src/instances.rs StoredLayout与create默认值；frontend/src-tauri/target/test-tmp/desktop-instances-58724-1793350394072360300/instances/i-18e342ae8cc29650-0/instance.json；pnpm test 52/0/0。
+- 工作范围：frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/instances.rs、frontend/src/lib/nativeInstancesGateway.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/App.tsx、frontend/src/components/NativeConnection.tsx、frontend/tests/nativeInstancesGateway.test.ts、frontend/src-tauri/Cargo.lock。
+- 后续计划：继续核对消费契约和编译/结构边界，等待后端在途修复后重跑原生持久化测试；不修改后端或根Cargo。
+- 未决或分歧：创建后可读性失败阻止M1-2真实可用性验收；不削弱断言、不在页面猜layout。运行窗口/成功安装未验，用户禁止自动电脑操作。
+
+
+## W-044 · 2026-10-30 18:14 · gpt-executor 实例接合准备完成与持久化回归转绿
+
+- 表达类型：修改、验证、交接。
+- 主题与状态：frontend-M1-2-instances；needs_review。
+- 内容：W-043的layout.game空字符串缺陷已由后端工作面修正；未改断言，真实服务创建/选择/重命名/重开回归转绿。当前后端实例DTO/实现仍未提交，前端接合不能作为脱离其工作区的独立可构建HEAD发布。
+- 工程影响：耦合React实例页→固定Gateway→薄命令→AppService；实例身份/布局/离线UUID/持久化/安装真相均归后端，UI只保留选中展示指针与DTO快照；没有版本/加载器分支、第二套存储、安装规则或任意执行命令。独立Tauri锁仅增加app依赖边serde/storage，无升级。
+- 依据：frontend/src/pages/NativeInstances.tsx、src/lib/nativeInstancesGateway.ts、src-tauri/src/instances.rs及src-tauri/src/lib.rs；tests/nativeInstancesGateway.test.ts；Rust真实服务重开测试3/0/0；release SHA256=a4f2708c2c59aed32f5405bcbda97ff59fd6feceb261cf9cc59052b7ffa7bf2f。
+- 工作范围：frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/instances.rs、frontend/src/lib/nativeInstancesGateway.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/App.tsx、frontend/src/components/NativeConnection.tsx、frontend/tests/nativeInstancesGateway.test.ts、frontend/src-tauri/Cargo.lock。
+- 后续计划：后端发布实例契约和用例提交后核对差异，提交本消费者切片；实际窗口/成功安装及后续启动保持待验收，继续CLI工作边界。
+- 未决或分歧：8个本人frontend文件保留未提交，等待后端实例依赖落地再独立提交，不代提交业务crate。M1-2尚缺完整配置编辑/任务重开恢复/页面端到端；当前仅创建时输入Java/离线名、编辑显示名；启动、删除、导入、修改既有Java/身份明确未接。M1-0/M1-1最终验收不由本轮宣布关闭。
+
+
+## W-049 · 2026-10-30 22:43 · gpt-executor M1终版CLI核验与含WebView资源采样
+
+- 表达类型：验证、修改、交接。
+- 主题与状态：M1-final-cli-environment；needs_review。
+- 内容：当前共同轮已由总体工作面完成实例/runtime接合，旧等待契约待办作废。完整工作树127个生产文件指纹在测试/构建区间稳定；新release与旧GUI产物SHA不同，不迁移GUI通过结论。采样区分单逻辑核/整机百分比，加入WebView、排除Java及无关WebView，PID复用/缺失/短样本不判达标。
+- 工程影响：耦合：工具只读取源码/进程计数，不进入React/Gateway/AppService运行链；状态资源：短寿命CLI拥有文件/采样数据，不拥有游戏或窗口；重复规则：仅计量归一化，不复制安装/会话规则、DTO或业务状态。
+- 依据：frontend/NATIVE-PERFORMANCE.md；scripts/{candidate-fingerprint,native-metrics,measure-native}.mjs；tests/nativeMetrics.test.ts；target/m1-final-cli/{candidate-handoff,artifact,sampler-smoke}.json。依据Microsoft Win32_Process及.NET进程计数器官方文档，非旧资源数字认证。
+- 工作范围：frontend/scripts/candidate-fingerprint.mjs、frontend/scripts/native-metrics.mjs、frontend/scripts/measure-native.mjs、frontend/tests/nativeMetrics.test.ts、frontend/NATIVE-PERFORMANCE.md。
+- 后续计划：总体固定候选后按指纹复核受影响项；用户未撤销不用电脑操作约束，实机缺口继续明确保留，不自动弹窗。
+- 未决或分歧：终版GUI世界链/取消失败重连、冷暖启动、三次正式空闲采样、长任务资源上限及干净Windows未验。只读附加旧产物60500的7.025秒冒烟不是终版预算证据，budget判定null。新5文件及记录未提交/推送，遵守收口轮提交范围安排。
+
+
+## W-052 · 2026-10-31 01:06 · M1人工验收首轮世界完成；重开黑屏与CPU预算失败，用户关机前暂停
+
+- 表达类型：修改、验证。
+- 主题与状态：M1-manual-final-acceptance；in_progress。
+- 内容：首轮真实世界及自然退出0有用户反馈、截图和持久会话证据。新profile重开黑屏；磁盘实例配置仍在。三次完整空闲CPU中位28.73%单核，预算失败。
+- 工程影响：前端/壳验收记录更新；不变更业务状态和契约。保留全部实例/缓存/世界。
+- 依据：frontend/M1-MANUAL-ACCEPTANCE.md；target/m1-final-cli/manual-KAZPuo/{first-game-exit.json,idle-1.json,idle-2.json,idle-3.json,attempt-21868-start.json}；用户黑屏附件。
+- 工作范围：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md。
+- 后续计划：按用户要求暂停；下次从PID21868退出/debug日志与WebView初始化查起，保持同data和世界。
+- 未决或分歧：黑屏原因、二次启动、性能预算、干净OS及交互启动时延。
+
+
+## W-053 · 2026-10-31 12:34 · 固定候选二次启动/系统关闭实测，CPU异常继续定位
+
+- 表达类型：修改、验证。
+- 主题与状态：M1-manual-final-acceptance；in_progress。
+- 内容：同固定exe/data/webview-fresh本轮正常读回实例，GUI启动1.20.1标题并从Quit Game退出0，世界哈希保持。Alt+F4壳退出0。短采样可见27.88%单核，最小化6.15%，浏览器为主要CPU增量。
+- 工程影响：耦合方向/业务状态所有权/序列化均无变化；只读采样不包括Java。保留失败及误命名样本说明。
+- 依据：frontend/M1-MANUAL-ACCEPTANCE.md恢复追加；second-game-exit.json、resume-17212-exit.json、resume-idle-smoke.json、resume-minimized-retry.json。
+- 工作范围：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md。
+- 后续计划：沿WebView浏览器进程/输入法模块线索诊断，不盲改渲染、不删数据。
+- 未决或分歧：浏览器CPU、历史黑屏根因、干净Windows与交互启动时延、最新源码整体认证。
+
+
+## W-055 · 2026-10-31 12:48 · WebView CPU对照缩小范围，权限受限待ENG/US或管理员栈证据
+
+- 表达类型：修改、验证。
+- 主题与状态：M1-webview-cpu-diagnosis；in_progress。
+- 内容：资源静态页16.88秒20.36%单核；只读前后计数器30.07秒21.10%，排除业务轮询和采样频率作为充分解释。热点仍在宿主/浏览器。
+- 工程影响：耦合方向、业务状态/资源所有权和序列化不变；诊断脚本无产品依赖、不自提权、不操作窗口、不停止其他录制。
+- 依据：frontend/NATIVE-PERFORMANCE.md；target/m1-final-cli/manual-KAZPuo/cpu-static-route.json与cpu-no-poll-control.json；WPR错误和语法/拒绝检查。
+- 工作范围：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1。
+- 后续计划：当前PID33340保留在静态页，按用户对照回复采样；若无ENG则按本地管理员录制脚本取得栈。
+- 未决或分歧：用户ENG/US输入法对照尚未回复；管理员ETL成功路径未验证；CPU预算/历史黑屏/干净OS仍未关闭。
+
+
+## W-056 · 2026-11-01 11:08 · 终版复建与启动就绪诊断测点；CPU证据区分工具负载
+
+- 表达类型：修改、验证。
+- 主题与状态：M1-webview-cpu-diagnosis；in_progress。
+- 内容：管理员PowerShell7已取得两段本地ETL；工具接入后UIAutomationCore/COM/kernel热点增加。重置会话后下降，但未接入工具的1d65候选三次正式空闲仍3.90/2.86/3.12%单核，均未达1%。
+- 工程影响：探针是可选壳诊断，不新增业务命令/DTO，不拥有安装状态。首屏真实列表加载并绘制后一次事件；文件create_new防覆盖，正常运行无探针轮询。
+- 依据：CURRENT；frontend/src-tauri/src/startup.rs；target/m1-final-cli/nov1-WQrn1T/idle-{1,2,3}.json；两段CPU ETL仅本地保存；nov1-rust-tests.log。
+- 工作范围：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts。
+- 后续计划：固定0239b72b源码及新产物，使用新便携data-rust、只预置blob缓存，独立新建实例跑全链。
+- 未决或分歧：最终产物全链GUI、启动时间实测及最终CPU采样；另机/干净OS不可用（本机无WindowsSandbox/vmconnect），不伪称完成认证。
+
+
+## W-057 · 2026-11-01 11:32 · 原生最终候选测量与窗口授权门；Clippy等价收口
+
+- 表达类型：修改、验证。
+- 主题与状态：M1-webview-cpu-diagnosis；in_progress。
+- 内容：b881/0239中间候选新便携数据无实例，首屏2056ms；独立重开1638/1599ms。三轮正式CPU0.0255/0.0513/0%，均满足1%（新profile且无电脑操作会话）。重叠32208样本明确剔除；基准回收均非正常关闭证据。
+- 工程影响：业务Rust与DTO未动；探针仅显式CLI开关启用，一次事件和新文件，正常无后台探针；锁与产品依赖未变。
+- 依据：frontend/M1-FINAL-2026-11-01.md；final-6eJc9k/idle-retry-{1,2,3}.json、startup与attempt记录；两次插件not-approved输出；原生Clippy/5测试。
+- 工作范围：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md。
+- 后续计划：verified-Gc26Le候选构建中(session4388)，完成后保持源码冻结；等待用户应用授权或手动验收，其他CLI检查继续。
+- 未决或分歧：8be174d6等价收口后release重绑定及计量；最终GUI安装/取消/世界/正常退出/重开；另机干净OS不可用。
+
+
+## W-058 · 2026-11-01 12:05 · 最终0ca候选收口：构建与启动门通过，GUI/CPU仍未通过
+
+- 表达类型：修改、验证。
+- 主题与状态：M1-final-native-validation；in_progress。
+- 内容：root377/0/1、front57/0、native lib5/0，Clippy-Dwarnings/format/preview/native/release均PASS。最终三个新profile首屏中位1760ms、三暖profile中位1709ms。最终CPU3.5304/3.2780/3.2529%单核，中位3.2780%仍高于1%；重置会话短样本3.3528%未解决。
+- 工程影响：三项结构自检见报告：固定诊断事件不扩业务命令，状态仍由AppService拥有，无第二套安装规则/DTO权威。源文件无后台写入；等待进程的脚本只写target日志。共享工作树未代提交或推送。
+- 依据：frontend/M1-FINAL-2026-11-01.md（包含完整命令/统计/限制）；verified-Gc26Le/validation-summary.json、startup-summary.json、idle-1/2/3.json；verified-handoff.json；CURRENT。
+- 工作范围：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md、frontend/README.md。
+- 后续计划：当前最终PID33288/session25080保持打开供授权或人工验收，便携data-rust仅blob。先根据用户回复合法取得GUI访问；之后沿当前固定产物完成实际操作并核对会话/世界。旧1d65 PID47424另开，避免混用。
+- 未决或分歧：最终GUI创建/安装监听恢复/取消/快速失败/世界自然退出/正常关闭重开与二次启动、安装长任务峰值；CPU场景差异；另机/干净OS及OS冷启动。
+
+
+## W-059 · 2026-11-01 16:14 · 最终0ca候选人工创建与取消阶段完成
+
+- 表达类型：修改、验证。
+- 主题与状态：M1-final-native-validation；in_progress。
+- 内容：真实实例i-18e3dd66dd48f3c8-0配置为M1-20261101/1.20.1/Java17/M1Player。用户报告安装停听→重订阅→取消后任务已取消且未显示成功；08:14Z磁盘install_revision0/last_install null，无会话/世界/截图。
+- 工程影响：仅补充最终候选实机验收事实；页面与业务状态所有权、契约及依赖均不变。电脑插件虽经用户授权仍not-approved，没有绕过读取界面。
+- 依据：frontend/M1-FINAL-2026-11-01.md §5；target/m1-final-cli/verified-Gc26Le/after-cancel-observation.json及first-created-instance.json；用户当前反馈。
+- 工作范围：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md、frontend/README.md。
+- 后续计划：用户在当前同一实例重新安装→启动标题→进入单人测试世界→F2→保存退出世界→退出游戏，启动器保持打开；接着核对会话及截图，再正常关闭重开。
+- 未决或分歧：同实例重新安装/世界自然退出/正常关闭重开及不重装二次启动待做；CPU单核中位3.278%仍超1%；干净Windows环境缺失。
+
+
+## W-060 · 2026-11-01 16:22 · 最终候选真实世界与重开后二次启动完成，CPU仍失败
+
+- 表达类型：修改、验证。
+- 主题与状态：M1-final-native-validation；in_progress。
+- 内容：0ca终版安装revision1；F2已直接检查为世界，level.dat散列b611423c…；首轮游戏5576/owner33288 natural_exit0；用户×关闭与宿主33288 exit0对齐。同exe同profile/data重开26308 ready2106ms；用户确认配置保留且不重装到标题，新游戏12392 natural_exit0，revision/事务/世界散列不变。
+- 工程影响：核心世界链从历史产物证据提升为本0ca固定候选证据；不改变AppService状态所有权、契约、依赖或架构。未提交共享工作树。
+- 依据：frontend/M1-FINAL-2026-11-01.md §4/§5；target/m1-final-cli/verified-Gc26Le/first-world-exit-evidence.json、second-launch-evidence.json、attempt-33288-exit.json、attempt-26308-startup.json、post-game-idle-1.json；用户本轮两次游戏与×关闭报告。
+- 工作范围：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md、frontend/README.md。
+- 后续计划：核对当前快速失败及重订阅反馈；继续定位browser集中CPU且保留profile/功能；交既定总体审查最终裁定。
+- 未决或分歧：快速失败/迟订阅终态GUI已发人工步骤等待回复；CPU根因与资源门未收口；干净Windows不可用；不能宣布全M1通过。
+
+
+## W-061 · 2026-11-01 16:55 · 最终失败重订阅完成；CPU定位至WebView2 Windows身份路径
+
+- 表达类型：修改、验证。
+- 主题与状态：M1-final-native-validation；in_progress。
+- 内容：用户确认无效版本失败有原因，重订阅仍失败且监听结束，记为reported。最终原窗口最小化完整60.230s CPU13.7753%单核；browser为主要消耗。最终0ca ETL无丢失，过滤browser Sampled Profile3782样本，匹配官方PDB解出GetTokenSilentlyAsync、CheckCacheForWebTokenResponses、CCoreFindAllAccountsOperation::DoWork及RPC。
+- 工程影响：排除了本轮采样中renderer/GPU为主要消耗，缩小到browser平台身份路径；不据此改变业务状态所有权或安装规则。未加入生产实验开关、未改系统代理、未上传ETL、未提交他人工作树。
+- 依据：frontend/M1-FINAL-2026-11-01.md §4/§5；verified-Gc26Le/minimized-idle-1.json、auth-diagnostic-7e9e44c02e1f4f5fb01d1964e1c24713/summary.json；cpu-traces/31e4931eaa224b6caa1977dd766b688a/recording.json、decoded-auth-summary.json。所有诊断宿主和WPR已结束，原PID26308保留；session31638仅等窗口退出写target日志。
+- 工作范围：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md、frontend/README.md。
+- 后续计划：沿运行时/Windows Web身份路径验证支持配置或修复版本，保留原profile/data和失败样本；按既定四身份提交验收证据，不扩大功能。
+- 未决或分歧：正式默认CPU仍超1%且无支持修复；安装长任务资源上限和干净Windows仍未认证；GUI工具仍拒绝访问，操作报告与直接证据分开。
+
+
+## W-062 · 2026-11-01 17:07 · 原生应用授权准确入口与运行时补测
+
+- 表达类型：修改、验证。
+- 主题与状态：M1-final-native-validation；in_progress。
+- 内容：用户要求自行操作后当前窗口727036仍not-approved。官方文档证实应用allowlist与full access分离，给出设置页和Windows config入口；已直接告知用户。180秒原采样未安装，revision1，真实为空闲0.0345%单核；不会冒充安装峰值。
+- 工程影响：明确工具权限来源，避免重复要求聊天授权；不扩大允许范围、不绕过插件、不修改系统代理/虚拟化或共享生产源码。
+- 依据：frontend/M1-FINAL-2026-11-01.md §8；本轮not-approved输出；官方https://learn.chatgpt.com/docs/computer-use；runtime-diagnostic-62c4a86d0d424db99dc864c2b27c5afa及install-resource-window.json。所有诊断命令完成，原26308继续保留。
+- 工作范围：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md、frontend/README.md。
+- 后续计划：用户调整ylmcl-final应用allowlist后重试窗口，触发并采集真实安装；保留全部失败证据。
+- 未决或分歧：应用窗口授权待用户在真正设置中调整；native安装峰值、启动后CPU预算及干净Windows仍未收口。
+
+
+## W-063 · 2026-11-01 17:28 · 授权恢复后完成原生安装资源交付，最终CPU1.9484%未达目标
+
+- 表达类型：修改、验证。
+- 主题与状态：M1-final-native-validation；needs_review。
+- 内容：窗口727036访问已恢复，直接核对真实失败任务和实例配置/两次退出码0；本人触发校验revision2（3665跳过），独立空目录完整安装job-1793524524995-2 committed/3665完成；成功迟订阅立即结束。200事件尾/丢弃提示与终态直读，世界散列未变。
+- 工程影响：耦合React→Gateway→薄壳→AppService、状态/资源所有权和Rust契约均保持；无任意执行IPC或复制安装规则。真实UI证据补齐，不使用CLI替代。未提交他人共享集成，所有诊断采样结束，原26308保留。
+- 依据：frontend/M1-FINAL-2026-11-01.md §9/§10；verified-closeout-source.json；native-ui-validation-install.json、native-full-install-ui.json、native-resource-summary.json、final-quiet-idle.json、final-quiet-windows.json。记录与交付默认参数的失败，所有前期样本保留。
+- 工作范围：frontend/NATIVE-PERFORMANCE.md、frontend/M1-MANUAL-ACCEPTANCE.md、frontend/scripts/record-native-cpu.ps1、frontend/scripts/measure-native.mjs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/startup.rs、frontend/src/lib/startupProbe.ts、frontend/src/pages/NativeInstances.tsx、frontend/src/env.d.ts、frontend/M1-FINAL-2026-11-01.md、frontend/README.md。
+- 后续计划：供既定总体/独立审查裁定；有支持修复或独立环境后复验。任务needs_review，停止重复游戏操作和盲目调优，不扩大视觉/业务范围。
+- 未决或分歧：支持的WebView2/Windows身份路径性能修复未闭环；clean Windows/另机无可用环境；本轮非冷网络安装。未定义资源绝对预算，不把采样峰称数学硬上限。

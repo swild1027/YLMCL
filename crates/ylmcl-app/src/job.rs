@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -10,7 +10,7 @@ use ylmcl_contract::{
     JobOutcomeDto, JobProgress,
 };
 use ylmcl_download::CancelToken;
-use ylmcl_orchestrator::{InstallEvent, InstallOutcome};
+use ylmcl_orchestrator::{InstallEvent, InstallOutcome, InstallState};
 
 /// The one terminal state of a job. Every job records exactly one, once.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,6 +75,8 @@ pub(crate) struct Job {
     /// Claims the one terminal write. A late cancel, a retry wrapper or a
     /// second caller must not rewrite what the job already published.
     finished: AtomicBool,
+    delivery: Mutex<()>,
+    cancel_phase: AtomicU8,
     terminal: watch::Sender<Option<JobOutcome>>,
 }
 
@@ -89,6 +91,8 @@ impl Job {
             failed_files: Mutex::new(FailedFiles::default()),
             reason: Mutex::new(None),
             finished: AtomicBool::new(false),
+            delivery: Mutex::new(()),
+            cancel_phase: AtomicU8::new(0),
             terminal,
         }
     }
@@ -97,7 +101,20 @@ impl Job {
     /// from the planned file count. Detailed progress stays on the event
     /// stream; this snapshot is for a shell that polls.
     pub(crate) fn record(&self, event: &InstallEvent) {
+        let _delivery = self.delivery.lock().unwrap();
+        if self.finished.load(Ordering::Acquire) {
+            return;
+        }
         match event {
+            InstallEvent::StateChanged(InstallState::Committing) => {
+                if self
+                    .cancel_phase
+                    .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                    == Err(2)
+                {
+                    self.cancel.cancel();
+                }
+            }
             InstallEvent::Planned { files, .. } => {
                 *self.progress.lock().unwrap() = Some(JobProgress {
                     completed: 0,
@@ -130,8 +147,40 @@ impl Job {
         }
     }
 
+    pub(crate) fn request_cancel(&self) -> bool {
+        let _delivery = self.delivery.lock().unwrap();
+        if self.finished.load(Ordering::Acquire) {
+            return false;
+        }
+        match self
+            .cancel_phase
+            .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) | Err(2) => {
+                self.cancel.cancel();
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub(crate) fn progress(&self) -> Option<JobProgress> {
         *self.progress.lock().unwrap()
+    }
+
+    /// Final failures come from the business result, including targets that
+    /// never entered the display queue. Retried successes are not failures.
+    pub(crate) fn settle_failed_files(&self, files: &[ylmcl_orchestrator::FailedFile]) {
+        let mut failed = self.failed_files.lock().unwrap();
+        failed.files = files
+            .iter()
+            .take(MAX_FAILED_FILES)
+            .map(|file| FailedFile {
+                path: file.target.display().to_string(),
+                message: file.message.clone(),
+            })
+            .collect();
+        failed.dropped = files.len().saturating_sub(MAX_FAILED_FILES) as u64;
     }
 
     /// The capped per-file failure list and how many failures did not fit.
@@ -154,6 +203,7 @@ impl Job {
     }
 
     pub(crate) fn finish(&self, outcome: JobOutcome) {
+        let _delivery = self.delivery.lock().unwrap();
         // One terminal write per job: the first caller wins, everyone after it
         // is a no-op, so a cancel racing a failure cannot rewrite the answer a
         // subscriber or a snapshot already read.
@@ -172,6 +222,19 @@ impl Job {
         // send_replace stores the outcome even before anyone subscribes, so a
         // job that finishes before `wait` is called still answers immediately.
         self.terminal.send_replace(Some(outcome));
+    }
+
+    /// A detached forwarder may outlive a panicking pipeline. Serialize its
+    /// sends with finish so no sampled business event can follow the outcome.
+    pub(crate) fn deliver_progress(
+        &self,
+        events: &tokio::sync::broadcast::Sender<JobEvent>,
+        event: JobEvent,
+    ) {
+        let _delivery = self.delivery.lock().unwrap();
+        if !self.finished.load(Ordering::Acquire) {
+            let _ = events.send(event);
+        }
     }
 
     pub(crate) async fn wait(&self) -> JobOutcome {

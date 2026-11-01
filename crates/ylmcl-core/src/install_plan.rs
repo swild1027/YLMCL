@@ -406,6 +406,8 @@ impl VersionGraph {
     }
 }
 
+/// ARCH-BOUNDARY(adapter): Describe version/loader differences as plans and
+/// capabilities. Do not perform downloads, mutate instances, or register tasks here.
 pub trait LoaderAdapter {
     fn kind(&self) -> LoaderKind;
 
@@ -779,6 +781,10 @@ fn merge_instance_arguments(parent: Option<&Value>, child: Option<&Value>) -> Op
     Some(Value::Object(merged))
 }
 
+// ARCH(COMPAT-MERGE): raw persisted libraries retain versions/rules; the launch
+// view applies replacement keys after rule evaluation. Before new loader
+// overrides, prove both views select the same effective artifacts. Do not patch
+// CLI/Tauri independently or weaken legacy golden data.
 fn merge_instance_libraries(
     parent: Option<&Vec<Value>>,
     child: Option<&Vec<Value>>,

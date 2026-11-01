@@ -251,6 +251,16 @@ pub fn legacy_lock_path(parent: &Path) -> PathBuf {
     parent.join(LEGACY_LOCK_FILE_NAME)
 }
 
+/// A durable commit receipt. Cleanup is explicit, never performed by Drop.
+pub struct CommittedInstall {
+    transaction: InstallTransaction,
+}
+impl CommittedInstall {
+    pub async fn cleanup(self) -> Result<(), StorageError> {
+        self.transaction.cleanup().await
+    }
+}
+
 impl InstallTransaction {
     pub async fn begin(target_root: impl Into<PathBuf>) -> Result<Self, StorageError> {
         let target_root = absolute_path(&target_root.into())?;
@@ -416,46 +426,9 @@ impl InstallTransaction {
         part: impl AsRef<Path>,
         integrity: Integrity,
     ) -> Result<(), StorageError> {
-        self.ensure_staging()?;
-        let relative = relative.as_ref();
-        validate_relative(relative, &self.target_root)?;
-        self.ensure_unique(relative)?;
-        let Some(expected) = integrity.expected_sha1().cloned() else {
-            return Err(StorageError::MissingChecksum {
-                target: self.target_root.join(relative),
-            });
-        };
-        let part = absolute_path(part.as_ref())?;
-        let size = fs::metadata(&part)
-            .await
-            .map_err(|source| io_error("stat_verified_part", &part, source))?
-            .len();
-        if let Some(expected_size) = expected.size() {
-            if size != expected_size {
-                let _ = fs::remove_file(&part).await;
-                return Err(StorageError::SizeMismatch {
-                    target: self.target_root.join(relative),
-                    expected: expected_size,
-                    actual: size,
-                });
-            }
-        }
-
-        let staged = self.staging_root.join(STAGED_FILES_DIR_NAME).join(relative);
-        if let Some(parent) = staged.parent() {
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|source| io_error("create_staging", parent, source))?;
-        }
-        publish_part(&part, &staged).await?;
-
-        self.entries.push(Entry {
-            relative: relative.to_path_buf(),
-            sha1: expected.hex().to_string(),
-            size,
-            is_marker: false,
-        });
-        Ok(())
+        // A cache path is not a capability proving the copied bytes. Verify the
+        // private staging copy once before publication, including same-size edits.
+        self.stage_part(relative, part, integrity).await
     }
 
     pub async fn stage_json<T: Serialize>(
@@ -508,7 +481,11 @@ impl InstallTransaction {
         Ok(())
     }
 
-    pub async fn commit(mut self) -> Result<(), StorageError> {
+    /// Retain durable commit evidence until all external participants settle.
+    /// Dropping the receipt intentionally preserves it for crash recovery.
+    /// Callers that have no external participant must call
+    /// [`CommittedInstall::cleanup`] explicitly after the commit returns.
+    pub async fn commit_retained(mut self) -> Result<CommittedInstall, StorageError> {
         if self.state != TxnState::Staging {
             return Err(StorageError::TransactionState {
                 id: self.id.clone(),
@@ -546,7 +523,10 @@ impl InstallTransaction {
                 }
                 self.state = TxnState::Aborted;
                 let _ = self.write_manifest().await;
-                let _ = self.cleanup().await;
+                // Keep the Aborted manifest until the caller settles external
+                // participants. Recovery rolls it back again (idempotent) and
+                // removes it; deleting it here would make a natives journal
+                // that outlives this call impossible to answer.
                 return Err(error);
             }
             applied.push(entry);
@@ -555,9 +535,14 @@ impl InstallTransaction {
         // This write is the commit point. If it fails, leave the staging
         // directory in place: recovery sees Applying and restores the backups.
         self.state = TxnState::Committed;
-        self.write_manifest().await?;
-        let _ = self.cleanup().await;
-        Ok(())
+        if let Err(error) = self.write_manifest().await {
+            self.state = TxnState::Applying;
+            self.rollback_entries(&applied).await?;
+            self.state = TxnState::Aborted;
+            let _ = self.write_manifest().await;
+            return Err(error);
+        }
+        Ok(CommittedInstall { transaction: self })
     }
 
     pub async fn abort(mut self) -> Result<(), StorageError> {
@@ -833,7 +818,20 @@ async fn recover_in(
             });
             continue;
         }
-        validate_manifest_entries(&manifest)?;
+        // An unsafe entry can never be executed: rollback would touch a path
+        // outside the target root. Keep the transaction intact and report it as
+        // skipped so the caller can quarantine it instead of blocking every
+        // later install on a recovery error.
+        if let Err(error) = validate_manifest_entries(&manifest) {
+            report.skipped += 1;
+            report.outcomes.push(RecoveryOutcome::Skipped {
+                id: manifest.id,
+                reason: format!(
+                    "the manifest contains an unsafe entry ({error}); the transaction was kept for quarantine"
+                ),
+            });
+            continue;
+        }
 
         // Only the recorded state proves that this transaction reached its
         // commit point. A target marker with the expected bytes can be left
@@ -1059,6 +1057,14 @@ async fn rollback_entry(
 /// first and rename that within the volume. The original part is removed only
 /// after the staged copy is durable.
 async fn publish_part(part: &Path, staged: &Path) -> Result<(), StorageError> {
+    fs::OpenOptions::new()
+        .write(true)
+        .open(part)
+        .await
+        .map_err(|source| io_error("open_staged_for_sync", part, source))?
+        .sync_all()
+        .await
+        .map_err(|source| io_error("sync_staged", part, source))?;
     match atomic_replace(part, staged).await {
         Ok(()) => Ok(()),
         Err(_first) => {
@@ -1077,9 +1083,14 @@ async fn publish_part(part: &Path, staged: &Path) -> Result<(), StorageError> {
             fs::copy(part, &incoming)
                 .await
                 .map_err(|source| io_error("copy_from_other_volume", &incoming, source))?;
-            if let Ok(file) = fs::File::open(&incoming).await {
-                let _ = file.sync_all().await;
-            }
+            fs::OpenOptions::new()
+                .write(true)
+                .open(&incoming)
+                .await
+                .map_err(|source| io_error("open_copy_for_sync", &incoming, source))?
+                .sync_all()
+                .await
+                .map_err(|source| io_error("sync_copy", &incoming, source))?;
             atomic_replace(&incoming, staged).await?;
             let _ = fs::remove_file(part).await;
             Ok(())

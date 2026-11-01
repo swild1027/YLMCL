@@ -131,6 +131,11 @@ pub enum ConcurrencyLimit {
 }
 
 /// Arguments of the `start_install` command.
+///
+/// Added in engineering round 21 (wire protocol version 1) the request may name a persisted instance. When
+/// `instance_id` is set, the instance's own directory and game version decide
+/// where and what is installed; a conflicting `game_dir` or `version` is
+/// rejected instead of being silently overridden.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartInstallRequest {
     pub version: String,
@@ -141,6 +146,9 @@ pub struct StartInstallRequest {
     pub concurrency: Option<ConcurrencyLimit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_mode: Option<SourceMode>,
+    /// Added in engineering round 21 (wire protocol version 1). Additive: older peers never see it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
 }
 
 impl StartInstallRequest {
@@ -151,6 +159,7 @@ impl StartInstallRequest {
             cache: None,
             concurrency: None,
             source_mode: None,
+            instance_id: None,
         }
     }
 }
@@ -163,7 +172,8 @@ pub struct StartInstallResponse {
 }
 
 /// `cancel` acknowledges that the request reached a job. `cancelled` is false
-/// when the job had already reached a terminal state and could not be cancelled;
+/// when committing has started or the job has already ended; false alone does
+/// not distinguish those cases. Query status; do not fabricate a terminal outcome;
 /// no terminal event is fabricated in that case.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CancelResponse {
@@ -176,6 +186,10 @@ pub struct CancelResponse {
 /// This is not an install job: the call returns after the process is spawned
 /// (or, with `wait`, after it exits). A spawned process is only "started"; the
 /// report never claims the game reached its title screen.
+///
+/// Added in engineering round 21 (wire protocol version 1) the request may name a persisted instance. The
+/// instance supplies the game directory, base version, Java choice and offline
+/// identity; a conflicting request field is rejected, not silently replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchRequest {
     pub version: String,
@@ -190,6 +204,9 @@ pub struct LaunchRequest {
     pub wait: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub timeout_ms: Option<u64>,
+    /// Added in engineering round 21 (wire protocol version 1). Additive.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
 }
 
 impl LaunchRequest {
@@ -202,6 +219,22 @@ impl LaunchRequest {
             memory_mb: None,
             wait: false,
             timeout_ms: None,
+            instance_id: None,
+        }
+    }
+
+    /// A launch request whose target is a persisted instance instead of a
+    /// caller-supplied game directory.
+    pub fn for_instance(instance_id: impl Into<String>) -> Self {
+        Self {
+            version: String::new(),
+            game_dir: PathBuf::new(),
+            java: None,
+            player_name: None,
+            memory_mb: None,
+            wait: false,
+            timeout_ms: None,
+            instance_id: Some(instance_id.into()),
         }
     }
 }
@@ -248,6 +281,18 @@ pub struct LaunchReport {
     pub timed_out: bool,
     pub elapsed_ms: u64,
     pub candidates: Vec<JavaCandidate>,
+    /// The owned runtime session that now tracks this process. Engineering round
+    /// 21 addition; optional within wire protocol version 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session_id: Option<String>,
+    /// The persisted instance this launch belongs to, when it was not an
+    /// ad-hoc game directory. Added in engineering round 21 (wire protocol version 1).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    /// Where this session's stdout/stderr was written. Engineering round
+    /// 21 addition; optional within wire protocol version 1.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub log_path: Option<PathBuf>,
 }
 
 /// Coarse progress for a status snapshot; detailed progress stays on the event
@@ -388,6 +433,7 @@ mod tests {
             cache: Some(PathBuf::from("C:/cache")),
             concurrency: Some(ConcurrencyLimit::Fixed { level: 64 }),
             source_mode: Some(SourceMode::Bmclapi),
+            instance_id: Some("i-1".to_string()),
         };
         let text = serde_json::to_string(&request).expect("serialize");
         let back: StartInstallRequest = serde_json::from_str(&text).expect("round trip");
@@ -636,6 +682,9 @@ mod tests {
                 major: Some(8),
                 note: "1.8.0_402".to_string(),
             }],
+            session_id: Some("s-1".to_string()),
+            instance_id: Some("i-1".to_string()),
+            log_path: Some(PathBuf::from("C:/data/logs/s-1.log")),
         };
         assert_eq!(
             serde_json::from_str::<LaunchReport>(
@@ -644,5 +693,31 @@ mod tests {
             .expect("round trip"),
             report
         );
+
+        let old = r#"{
+            "version":"1.8.9","game_dir":"C:/game","java":"C:/jdk/bin/java.exe",
+            "java_major":8,"java_source":"explicit --java",
+            "main_class":"net.minecraft.client.main.Main","classpath_entries":42,
+            "pid":4242,"state":"exited","exit_code":0,"timed_out":false,
+            "elapsed_ms":1234,"candidates":[]
+        }"#;
+        let parsed: LaunchReport = serde_json::from_str(old).expect("old report parses");
+        assert!(parsed.session_id.is_none());
+        assert!(parsed.instance_id.is_none());
+        assert!(parsed.log_path.is_none());
+    }
+
+    #[test]
+    fn instance_targeting_is_additive_on_the_existing_requests() {
+        let text = r#"{"version":"1.8.9","game_dir":"C:/game"}"#;
+        let install: StartInstallRequest = serde_json::from_str(text).expect("old install parses");
+        assert!(install.instance_id.is_none());
+        let launch: LaunchRequest = serde_json::from_str(text).expect("old launch parses");
+        assert!(launch.instance_id.is_none());
+
+        let instance_launch = LaunchRequest::for_instance("i-1");
+        let encoded = serde_json::to_string(&instance_launch).expect("serialize");
+        assert!(encoded.contains("\"instance_id\":\"i-1\""), "{encoded}");
+        assert!(encoded.contains("\"version\":\"\""), "{encoded}");
     }
 }

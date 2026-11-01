@@ -40,6 +40,7 @@ const Runtime = lazy(() => import("./pages/Runtime"));
 const Tools = lazy(() => import("./pages/Tools"));
 const NativeConnection = lazy(() => import("./components/NativeConnection"));
 const NativeUnavailable = lazy(() => import("./components/NativeUnavailable"));
+const NativeInstances = lazy(() => import("./pages/NativeInstances"));
 const InstanceDialog = lazy(() => import("./components/InstanceDialog"));
 const CreateDialog = lazy(() => import("./components/CreateDialog"));
 const AccountDialog = lazy(() => import("./components/AccountDialog"));
@@ -83,6 +84,7 @@ export default function App() {
   const { account, settings, tasks, instances, error, refresh, mode } =
     useLauncher();
   const [route, setRoute] = useState(getRoute);
+  const [nativeJobId, setNativeJobId] = useState("");
   const [selectedId, setSelectedId] = useState(getSelectedId);
   const [dialog, setDialog] = useState<
     "create" | "import" | "account" | "command" | "player" | null
@@ -394,8 +396,18 @@ export default function App() {
             )}
             <Suspense fallback={<PageSkeleton />}>
               {mode === "native" ? (
-                route === "home" ? (
-                  <NativeConnection />
+                route === "downloads" ? (
+                  <NativeConnection
+                    key={nativeJobId}
+                    initialJobId={nativeJobId}
+                  />
+                ) : route === "instances" || route === "home" ? (
+                  <NativeInstances
+                    onOpenJob={(id) => {
+                      setNativeJobId(id);
+                      navigate("downloads");
+                    }}
+                  />
                 ) : (
                   <NativeUnavailable
                     route={route}
@@ -427,7 +439,7 @@ export default function App() {
               <span className="status-dot" />
               {mode === "preview"
                 ? "本地模拟工作区"
-                : "真实模式 · 四命令服务入口"}{" "}
+                : "真实模式 · 应用服务"}{" "}
               <span className="status-divider">|</span>{" "}
               {mode === "preview" ? "尚未接入后端" : "未实现的能力不可用"}
             </span>
@@ -435,7 +447,7 @@ export default function App() {
               <ArrowDownToLine size={12} />
               {mode === "preview"
                 ? `${instances.length} 个实例`
-                : "实例仓库待接入"}
+                : "实例以服务记录为准"}
               <span className="status-divider">|</span>
               v0.1.0
             </span>

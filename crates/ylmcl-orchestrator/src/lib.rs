@@ -1,3 +1,6 @@
+//! ARCH-BOUNDARY(orchestrator): The installation transaction owner. Consume core
+//! plans; keep format/loader rules out of this state machine. FactSink records
+//! authoritative facts before lossy display delivery; settle natives before receipts.
 //! Installation orchestration for YLMCL.
 //!
 //! The orchestrator owns the order of operations, never the rules of the
@@ -312,6 +315,8 @@ impl fmt::Display for Sha1Hex {
     }
 }
 
+/// ARCH-BOUNDARY(sidecar): Resolve declared integrity only; caller owns timeout,
+/// cancellation and transaction lifetime. Do not turn unknown checksum into success.
 pub trait SidecarResolver: Send + Sync {
     fn resolve_sha1<'a>(
         &'a self,
@@ -462,8 +467,21 @@ pub fn offer_progress(
     }
 }
 
+type OnInstallFact = dyn Fn(&InstallEvent) + Send + Sync;
+#[derive(Clone)]
+/// ARCH-BOUNDARY(facts): Synchronous narrow callback before sampling; it must not
+/// block on UI or call back into the install pipeline. This is not an event bus.
+pub struct FactSink(std::sync::Arc<OnInstallFact>);
+impl FactSink {
+    pub fn new(observer: impl Fn(&InstallEvent) + Send + Sync + 'static) -> Self {
+        Self(std::sync::Arc::new(observer))
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct InstallOptions {
+    /// Records authoritative facts synchronously, before lossy display sampling.
+    pub facts: Option<FactSink>,
     pub cancel: CancelToken,
     /// Bounded progress queue. The orchestrator never blocks on it: when the
     /// consumer falls behind it drops the event and bumps `progress_dropped`,
@@ -697,7 +715,10 @@ impl InstallOrchestrator {
         if let Some(wait) = wait {
             if wait <= self.config.retry_cooldown_limit {
                 let sleep_for = wait + Duration::from_millis(50);
-                tokio::time::sleep(sleep_for).await;
+                tokio::select! {
+                    _ = options.cancel.wait() => return Err(OrchestratorError::Cancelled),
+                    _ = tokio::time::sleep(sleep_for) => {}
+                }
                 if options.cancel.is_cancelled() {
                     return Err(OrchestratorError::Cancelled);
                 }
@@ -811,30 +832,52 @@ impl InstallOrchestrator {
                 // Keep the lock alive through commit; a second installer must
                 // not begin recovering or writing while this one publishes.
                 let _lock = lock;
-                let commit_started = timing.as_ref().map(|_| Instant::now());
-                if let Err(source) = transaction.commit().await {
-                    let error = OrchestratorError::from(source);
-                    // The marker never landed, so the natives must go back.
+                if options.cancel.is_cancelled() {
+                    // Restore the natives before removing the transaction
+                    // evidence. If the rollback cannot finish, dropping the
+                    // transaction keeps its staging directory so the next
+                    // recovery still sees an uncommitted transaction and can
+                    // retry the rollback instead of refusing forever.
                     if let Some(journal) = natives_slot.take() {
-                        if let Err(rollback) = journal.rollback() {
-                            eprintln!("warning: restoring the previous natives failed: {rollback}");
-                        }
+                        journal.rollback()?;
                     }
-                    if announce_failure {
-                        self.emit_failed(&options, &error);
-                    }
-                    return Err(error);
+                    transaction.abort().await?;
+                    return Err(OrchestratorError::Cancelled);
                 }
+                let commit_started = timing.as_ref().map(|_| Instant::now());
+                let committed = match transaction.commit_retained().await {
+                    Ok(committed) => committed,
+                    Err(source) => {
+                        let error = OrchestratorError::from(source);
+                        // The marker never landed, so the natives must go back.
+                        if let Some(journal) = natives_slot.take() {
+                            if let Err(rollback) = journal.rollback() {
+                                eprintln!(
+                                    "warning: restoring the previous natives failed: {rollback}"
+                                );
+                            }
+                        }
+                        if announce_failure {
+                            self.emit_failed(&options, &error);
+                        }
+                        return Err(error);
+                    }
+                };
                 if let (Some(timing), Some(started)) = (&timing, commit_started) {
                     InstallTiming::add(&timing.commit_nanos, started);
                 }
                 // The commit is final: the new natives win, the backup goes.
+                let mut participants_settled = true;
                 if let Some(journal) = natives_slot.take() {
                     if let Err(error) = journal.finish() {
+                        participants_settled = false;
                         eprintln!(
                             "warning: dropping the previous natives failed; the next run                              finishes the cleanup: {error}"
                         );
                     }
+                }
+                if participants_settled {
+                    let _ = committed.cleanup().await;
                 }
                 // Cache retention is best-effort: a GC failure must never
                 // turn a committed install into a failure.
@@ -914,6 +957,9 @@ impl InstallOrchestrator {
         }
     }
 
+    // ARCH(INSTALL-PIPELINE): this is the transaction owner. Format/loader
+    // behavior belongs in core adapters. Extract a cohesive phase helper before
+    // adding another layout branch; do not duplicate commit/recovery state.
     async fn install_inner(
         &self,
         input: &InstallInput,
@@ -992,14 +1038,8 @@ impl InstallOrchestrator {
                 }
             }
             Ok(None) => {}
-            Err(OrchestratorError::NativesJournalUnverified { journal, reason }) => {
-                eprintln!(
-                    "warning: the natives journal {} was not settled ({}); it was kept and this \
-                     install will not overwrite it",
-                    journal.display(),
-                    reason
-                );
-            }
+            // Do not delete transaction evidence underneath an unsettled
+            // participant, or start another installation on an ambiguous tree.
             Err(error) => return Err(error),
         }
 
@@ -1072,7 +1112,10 @@ impl InstallOrchestrator {
         for file in &all_planned {
             if let ChecksumRef::MavenSidecarSha1 { sidecar_url } = &file.checksum {
                 if !sidecars.contains_key(sidecar_url) {
-                    let sha = self.sidecars.resolve_sha1(sidecar_url).await?;
+                    let sha = tokio::select! {
+                        _ = options.cancel.wait() => return Err(OrchestratorError::Cancelled),
+                        result = self.sidecars.resolve_sha1(sidecar_url) => result?,
+                    };
                     self.emit(
                         options,
                         InstallEvent::SidecarResolved {
@@ -1113,6 +1156,26 @@ impl InstallOrchestrator {
             InstallEvent::StateChanged(InstallState::Downloading),
         );
 
+        // Readers share one cache-use lease; GC must own it exclusively.
+        // Keep it through all copies and native extraction, not only download.
+        let _cache_reader = loop {
+            check_cancelled(options)?;
+            match ylmcl_storage::FileLease::try_acquire(
+                &cache.join(".ylmcl").join("use.lease"),
+                true,
+            ) {
+                Ok(Some(lease)) => break lease,
+                Ok(None) => tokio::time::sleep(Duration::from_millis(25)).await,
+                Err(source) => {
+                    return Err(StorageError::Io {
+                        op: "lock_cache_use",
+                        path: cache.clone(),
+                        source,
+                    }
+                    .into())
+                }
+            }
+        };
         let mut bytes_downloaded = 0u64;
         let mut plan = input.plan.clone();
         let mut index_entry: Option<Entry> = None;
@@ -1150,6 +1213,15 @@ impl InstallOrchestrator {
                     path: blob.clone(),
                     source,
                 })?;
+            // The blob lock ends with ensure_blob; rehash the bytes actually
+            // consumed so a local cache writer cannot swap the index in the
+            // window between verification and parsing.
+            verified_blob_bytes(&entry.sha, &index_bytes).map_err(|reason| {
+                OrchestratorError::AssetIndex {
+                    url: entry.sources.first().cloned().unwrap_or_default(),
+                    reason,
+                }
+            })?;
             let value: serde_json::Value =
                 serde_json::from_slice(&index_bytes).map_err(|source| {
                     OrchestratorError::AssetIndex {
@@ -1468,10 +1540,28 @@ impl InstallOrchestrator {
                 archive: blob.clone(),
                 reason: source.to_string(),
             })?;
+            // Native archives are executed by the JVM; verify the bytes that
+            // are about to be extracted, after the per-sha lock has ended.
+            verified_blob_bytes(&sha, &bytes).map_err(|reason| OrchestratorError::Natives {
+                archive: blob.clone(),
+                reason,
+            })?;
             let files = match zip::extract_zip(&bytes, &natives_staged, &native.excludes) {
                 Ok(files) => files,
                 Err(reason) => {
-                    let _ = std::fs::remove_dir_all(&natives_staged);
+                    std::fs::remove_dir_all(&natives_staged)
+                        .or_else(|error| {
+                            if error.kind() == std::io::ErrorKind::NotFound {
+                                Ok(())
+                            } else {
+                                Err(error)
+                            }
+                        })
+                        .map_err(|source| StorageError::Io {
+                            op: "clear_staged_natives",
+                            path: natives_staged.clone(),
+                            source,
+                        })?;
                     return Err(OrchestratorError::Natives {
                         archive: blob.clone(),
                         reason,
@@ -1912,9 +2002,10 @@ impl InstallOrchestrator {
                 path: incoming.clone(),
                 source,
             })?;
-        // The download layer hashed these bytes when it published the blob, and
-        // the cache path verified them again on a cache hit. Re-reading every
-        // byte here would hash the same 146 MiB a third time.
+        // The download layer verified the blob, but this private copy is what
+        // the transaction publishes. stage_part_verified rehashes it, so a
+        // same-size replacement between verification and the copy cannot reach
+        // the target.
         transaction
             .stage_part_verified(relative, &incoming, Integrity::sha1(sha.as_str(), size)?)
             .await?;
@@ -1979,14 +2070,11 @@ impl InstallOrchestrator {
         // in-process flight tracker only deduplicates within this launcher, so
         // a second launcher sharing the cache needs a real file lock. It stays
         // held through the cache check and the download, never the staging.
-        let _cache_lock = BlobLock::acquire_async(
-            cache,
-            sha.as_str(),
-            self.config.cache_lock_timeout,
-            STALE_LOCK,
-        )
-        .await
-        .map_err(|source| StorageError::Io {
+        let claim = tokio::select! {
+            _ = options.cancel.wait() => return Err(OrchestratorError::Cancelled),
+            result = BlobLock::acquire_async(cache, sha.as_str(), self.config.cache_lock_timeout, STALE_LOCK) => result,
+        };
+        let _cache_lock = claim.map_err(|source| StorageError::Io {
             op: "acquire_cache_lock",
             path: lock_path(cache, sha.as_str()),
             source,
@@ -2047,6 +2135,9 @@ impl InstallOrchestrator {
     }
 
     fn emit(&self, options: &InstallOptions, event: InstallEvent) {
+        if let Some(facts) = &options.facts {
+            (facts.0)(&event);
+        }
         if let Some(sender) = &options.progress {
             offer_progress(sender, options.progress_dropped.as_deref(), event);
         }
@@ -2384,6 +2475,25 @@ fn validate_virtual_path(value: &str) -> Result<(), OrchestratorError> {
     })
 }
 
+/// Rehash bytes read after the per-sha cache lock was released.
+///
+/// `ensure_blob` proves the blob while the lock is held, then returns a path.
+/// Natives archives and the asset index are parsed or extracted after that, so
+/// a writer with local access to the cache could otherwise replace them with
+/// same-size bytes. The expected SHA-1 is cheap to recompute against what is
+/// actually consumed.
+fn verified_blob_bytes(sha: &Sha1Hex, bytes: &[u8]) -> Result<(), String> {
+    let actual = ylmcl_storage::sha1_hex(bytes);
+    if actual == sha.as_str() {
+        Ok(())
+    } else {
+        Err(format!(
+            "the cached bytes changed after verification (expected {}, computed {actual})",
+            sha.as_str()
+        ))
+    }
+}
+
 fn resolve_checksum(
     checksum: &ChecksumRef,
     sidecars: &HashMap<String, Sha1Hex>,
@@ -2531,6 +2641,21 @@ mod circuit_tests {
                 .is_some_and(|reason| reason.contains("4 of 10")),
             "four failures in ten files is over thirty percent: {:?}",
             circuit.reason()
+        );
+    }
+}
+
+#[cfg(test)]
+mod blob_integrity_tests {
+    use super::*;
+
+    #[test]
+    fn changed_bytes_are_rejected_even_at_the_same_size() {
+        let sha = Sha1Hex::parse(ylmcl_storage::sha1_hex(b"good")).unwrap();
+        assert!(verified_blob_bytes(&sha, b"good").is_ok());
+        assert!(
+            verified_blob_bytes(&sha, b"evil").is_err(),
+            "same-size replacement after verification must fail"
         );
     }
 }

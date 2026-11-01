@@ -2,6 +2,9 @@ use std::io::Write;
 use std::path::PathBuf;
 
 use ylmcl_app::{AppConfig, AppService, JobEvent, JobOutcome};
+use ylmcl_cli::instance::{
+    instance_usage, parse_instance_args, parse_sessions_args, InstanceAction, InstanceArgs,
+};
 use ylmcl_cli::{
     cancelled_line, classify, config, display_target, done_line, event_to_json, failure_line,
     format_size, human_state, parse_args, role_name, usage, version, Args, Command,
@@ -9,8 +12,10 @@ use ylmcl_cli::{
     EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
 };
 use ylmcl_contract::{
-    launch_report_to_json, CommandError, ConcurrencyLimit, ErrorCode, InstallEvent, LaunchReport,
-    LaunchRequest, LaunchState, SourceMode, StartInstallRequest,
+    launch_report_to_json, CommandError, ConcurrencyLimit, CreateInstanceRequest, ErrorCode,
+    InstallEvent, InstanceSource, InstanceSummary, LaunchReport, LaunchRequest, LaunchState,
+    ListSessionsResponse, RenameInstanceRequest, SelectInstanceRequest, SourceMode,
+    StartInstallRequest,
 };
 
 #[tokio::main]
@@ -37,6 +42,12 @@ async fn run(raw: &[String]) -> i32 {
     if matches!(raw, [flag] if flag == "--version" || flag == "-V") {
         println!("{}", version::version_line());
         return EXIT_OK;
+    }
+    if raw.first().map(String::as_str) == Some("instance") {
+        return run_instance(&raw[1..]).await;
+    }
+    if raw.first().map(String::as_str) == Some("sessions") {
+        return run_sessions(&raw[1..]).await;
     }
     let args = match parse_args(raw) {
         Ok(args) => args,
@@ -102,26 +113,39 @@ async fn run(raw: &[String]) -> i32 {
     };
     let service = match AppService::new(app_config) {
         Ok(service) => service,
-        Err(error) => return report_failure(&args, error.to_string(), EXIT_INSTALL, &terminal),
+        Err(error) => return report_failure(args.json, error.to_string(), EXIT_INSTALL, &terminal),
     };
     if args.command == Command::Launch {
         return run_launch(&args, &service, &terminal).await;
     }
 
-    // Subscribe before starting: a job may finish before we get to `wait`.
-    let mut events = service.subscribe();
     let request = StartInstallRequest {
         version: args.version.clone(),
         game_dir: game_dir.clone(),
         cache: None,
         concurrency: Some(concurrency_limit(resolved.request)),
         source_mode: Some(source_mode(resolved_source.mode)),
+        instance_id: None,
     };
+    run_install_job(&service, request, game_dir, args.json, terminal).await
+}
+
+/// Subscribe before starting, render the job, and report one terminal result.
+/// Both the legacy `install` command and `instance install` share this path so
+/// neither can invent a different terminal rule.
+async fn run_install_job(
+    service: &AppService,
+    request: StartInstallRequest,
+    game_dir: PathBuf,
+    json: bool,
+    terminal: JobTerminal,
+) -> i32 {
+    let mut events = service.subscribe();
     let started = match service.start_install(request) {
         Ok(started) => started,
         Err(error) => {
             return report_failure(
-                &args,
+                json,
                 error.to_string(),
                 command_error_exit_code(&error),
                 &terminal,
@@ -136,15 +160,10 @@ async fn run(raw: &[String]) -> i32 {
     let filter_id = job_id.clone();
     let writer_game_dir = game_dir.clone();
     let writer_assets_dir = game_dir.join("assets");
-    let writer_json = args.json;
     let writer_terminal = terminal.clone();
     let writer = tokio::spawn(async move {
-        let mut writer = EventWriter::new(
-            writer_json,
-            writer_game_dir,
-            writer_assets_dir,
-            writer_terminal,
-        );
+        let mut writer =
+            EventWriter::new(json, writer_game_dir, writer_assets_dir, writer_terminal);
         loop {
             match events.recv().await {
                 Ok(JobEvent::Progress { job_id, event }) if job_id == filter_id => {
@@ -171,7 +190,7 @@ async fn run(raw: &[String]) -> i32 {
         Ok(outcome) => outcome,
         Err(error) => {
             return report_failure(
-                &args,
+                json,
                 error.to_string(),
                 command_error_exit_code(&error),
                 &terminal,
@@ -184,7 +203,7 @@ async fn run(raw: &[String]) -> i32 {
 
     match outcome {
         JobOutcome::Succeeded(outcome) => {
-            if args.json {
+            if json {
                 if terminal.claim(TerminalOutcome::Done) {
                     write_json(&done_line(&outcome));
                 }
@@ -200,14 +219,336 @@ async fn run(raw: &[String]) -> i32 {
             EXIT_OK
         }
         JobOutcome::Cancelled => {
-            if args.json && terminal.claim(TerminalOutcome::Cancelled) {
+            if json && terminal.claim(TerminalOutcome::Cancelled) {
                 write_json(&cancelled_line());
             }
             eprintln!("error: cancelled");
             EXIT_CANCELLED
         }
         JobOutcome::Failed(error) => report_failure(
-            &args,
+            json,
+            error.to_string(),
+            command_error_exit_code(&error),
+            &terminal,
+        ),
+    }
+}
+
+fn load_cli_config(
+    explicit: Option<&std::path::Path>,
+) -> Result<config::Config, ylmcl_cli::CliError> {
+    match explicit {
+        Some(path) => config::load_explicit(path),
+        None => config::load(config::default_config_path().as_deref()),
+    }
+}
+
+fn instance_config(args: &InstanceArgs, loaded: &config::Config) -> AppConfig {
+    let resolved = config::resolve(args.concurrency, loaded);
+    let resolved_source = config::resolve_source(args.download_source, loaded);
+    let data_dir = std::path::absolute(&args.data_dir).unwrap_or_else(|_| args.data_dir.clone());
+    AppConfig {
+        data_dir: Some(data_dir),
+        cache: args.cache.clone(),
+        lock_timeout: args.lock_timeout,
+        verbose: args.verbose,
+        user_agent: Some(version::user_agent()),
+        default_concurrency: concurrency_limit(resolved.request),
+        default_source_mode: source_mode(resolved_source.mode),
+        ..AppConfig::default()
+    }
+}
+
+fn print_instance(summary: &InstanceSummary) {
+    println!("id: {}", summary.id);
+    println!("name: {}", summary.name);
+    println!("version: {}", summary.game_version().unwrap_or("-"));
+    println!("game_dir: {}", summary.game_dir.display());
+    println!("source: {} ({})", summary.source.kind, summary.source.id);
+    match summary.java.as_ref() {
+        Some(java) => println!(
+            "java: {}{}",
+            java.path.display(),
+            java.major
+                .map(|major| format!(" (Java {major})"))
+                .unwrap_or_default()
+        ),
+        None => println!("java: -"),
+    }
+    println!(
+        "identity: {} ({})",
+        summary.identity.name, summary.identity.uuid
+    );
+    println!("installed: {}", summary.installed);
+    println!("selected: {}", summary.selected);
+    println!("install_revision: {}", summary.install_revision);
+}
+
+fn print_session(report: &ylmcl_contract::SessionReport) {
+    println!(
+        "session {} instance={} state={} pid={} exit={} reason={} alive={} owned={}",
+        report.session_id,
+        report.instance_id.as_deref().unwrap_or("-"),
+        report.state.as_str(),
+        report.pid,
+        report
+            .exit_code
+            .map(|code| code.to_string())
+            .unwrap_or_else(|| "-".to_string()),
+        report.reason.map(|reason| reason.as_str()).unwrap_or("-"),
+        report
+            .process_alive
+            .map(|alive| alive.to_string())
+            .unwrap_or_else(|| "unknown".to_string()),
+        report.owned_by_this_process
+    );
+    println!("  log: {}", report.log_path.display());
+}
+
+fn print_sessions(response: ListSessionsResponse, session_filter: Option<&str>, json: bool) -> i32 {
+    let sessions: Vec<_> = response
+        .sessions
+        .into_iter()
+        .filter(|session| {
+            session_filter
+                .map(|wanted| session.session_id == wanted)
+                .unwrap_or(true)
+        })
+        .collect();
+    if json {
+        let filtered = ListSessionsResponse {
+            sessions,
+            issues: response.issues,
+        };
+        write_json(&serde_json::to_value(&filtered).expect("sessions serialize"));
+        return EXIT_OK;
+    }
+    if sessions.is_empty() {
+        match session_filter {
+            Some(wanted) => println!("no session {wanted}"),
+            None => println!("sessions: 0"),
+        }
+    } else {
+        println!("sessions: {}", sessions.len());
+        for session in &sessions {
+            print_session(session);
+        }
+    }
+    for issue in &response.issues {
+        eprintln!(
+            "warning: session record {}: {}",
+            issue.path.display(),
+            issue.message
+        );
+    }
+    EXIT_OK
+}
+
+async fn run_instance(raw: &[String]) -> i32 {
+    let terminal = JobTerminal::default();
+    let args = match parse_instance_args(raw) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("error: {error}");
+            eprintln!("{}", instance_usage());
+            return error.exit_code();
+        }
+    };
+    if args.help {
+        println!("{}", instance_usage());
+        return EXIT_OK;
+    }
+    let loaded = match load_cli_config(args.config.as_deref()) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            return report_failure(args.json, error.to_string(), error.exit_code(), &terminal)
+        }
+    };
+    let service = match AppService::new(instance_config(&args, &loaded)) {
+        Ok(service) => service,
+        Err(error) => return report_failure(args.json, error.to_string(), EXIT_INSTALL, &terminal),
+    };
+    let instance_id = args.id.as_deref().unwrap_or_default();
+    let result: Result<i32, CommandError> = match args.action {
+        InstanceAction::Create => {
+            let source = args.source.map(|kind| InstanceSource {
+                kind,
+                id: kind.to_string(),
+                adapter: Some("cli-instance-create".to_string()),
+                note: None,
+            });
+            service
+                .create_instance(CreateInstanceRequest {
+                    name: args.name.clone().unwrap_or_default(),
+                    version: args.version.clone().unwrap_or_default(),
+                    source,
+                    java: args.java.clone(),
+                    player_name: args.player_name.clone(),
+                    memory_mb: args.memory_mb,
+                })
+                .map(|summary| {
+                    if args.json {
+                        write_json(&serde_json::to_value(&summary).expect("instance serialize"));
+                    } else {
+                        print_instance(&summary);
+                    }
+                    EXIT_OK
+                })
+        }
+        InstanceAction::List => service.list_instances().map(|response| {
+            if args.json {
+                write_json(&serde_json::to_value(&response).expect("instances serialize"));
+            } else {
+                println!(
+                    "instances: {} selected={}",
+                    response.instances.len(),
+                    response.selected_instance_id.as_deref().unwrap_or("-")
+                );
+                for instance in &response.instances {
+                    println!(
+                        "{} name={:?} version={} installed={} selected={} dir={}",
+                        instance.id,
+                        instance.name,
+                        instance.game_version().unwrap_or("-"),
+                        instance.installed,
+                        instance.selected,
+                        instance.game_dir.display()
+                    );
+                }
+                for issue in &response.issues {
+                    eprintln!(
+                        "warning: instance document {}: {}",
+                        issue.path.display(),
+                        issue.message
+                    );
+                }
+            }
+            EXIT_OK
+        }),
+        InstanceAction::Show => service.instance(instance_id).map(|summary| {
+            if args.json {
+                write_json(&serde_json::to_value(&summary).expect("instance serialize"));
+            } else {
+                print_instance(&summary);
+            }
+            EXIT_OK
+        }),
+        InstanceAction::Rename => service
+            .rename_instance(RenameInstanceRequest {
+                instance_id: instance_id.to_string(),
+                name: args.name.clone().unwrap_or_default(),
+            })
+            .map(|summary| {
+                if args.json {
+                    write_json(&serde_json::to_value(&summary).expect("instance serialize"));
+                } else {
+                    print_instance(&summary);
+                }
+                EXIT_OK
+            }),
+        InstanceAction::Select => service
+            .select_instance(SelectInstanceRequest {
+                instance_id: instance_id.to_string(),
+            })
+            .map(|state| {
+                if args.json {
+                    write_json(&serde_json::to_value(&state).expect("launcher state serialize"));
+                } else {
+                    println!(
+                        "selected: {}",
+                        state.selected_instance_id.as_deref().unwrap_or("-")
+                    );
+                }
+                EXIT_OK
+            }),
+        InstanceAction::Install => match service.instance_install_request(instance_id) {
+            Ok(request) => {
+                let game_dir = match service.instance(instance_id) {
+                    Ok(summary) => summary.game_dir,
+                    Err(error) => {
+                        return report_failure(
+                            args.json,
+                            error.to_string(),
+                            command_error_exit_code(&error),
+                            &terminal,
+                        )
+                    }
+                };
+                return run_install_job(&service, request, game_dir, args.json, terminal).await;
+            }
+            Err(error) => Err(error),
+        },
+        InstanceAction::Launch => {
+            let mut request = LaunchRequest::for_instance(instance_id);
+            request.wait = args.wait;
+            request.timeout_ms = args.timeout_ms;
+            service.launch(request).await.map(|report| {
+                if args.json {
+                    write_json(&launch_report_to_json(&report));
+                } else {
+                    print_launch(&report);
+                }
+                launch_exit_code(&report)
+            })
+        }
+        InstanceAction::Sessions => service
+            .list_instance_sessions(instance_id)
+            .map(|response| print_sessions(response, args.session.as_deref(), args.json)),
+    };
+    match result {
+        Ok(code) => code,
+        Err(error) => report_failure(
+            args.json,
+            error.to_string(),
+            command_error_exit_code(&error),
+            &terminal,
+        ),
+    }
+}
+
+async fn run_sessions(raw: &[String]) -> i32 {
+    let terminal = JobTerminal::default();
+    let args = match parse_sessions_args(raw) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("error: {error}");
+            eprintln!("{}", instance_usage());
+            return error.exit_code();
+        }
+    };
+    if args.help {
+        println!("{}", instance_usage());
+        return EXIT_OK;
+    }
+    let result = if let Some(game_dir) = args.game_dir.as_deref() {
+        let service = match AppService::new(AppConfig {
+            user_agent: Some(version::user_agent()),
+            ..AppConfig::default()
+        }) {
+            Ok(service) => service,
+            Err(error) => {
+                return report_failure(args.json, error.to_string(), EXIT_INSTALL, &terminal)
+            }
+        };
+        service.list_game_sessions(game_dir)
+    } else {
+        let data_dir = args.data_dir.clone().unwrap_or_default();
+        let service = match AppService::new(AppConfig {
+            data_dir: Some(data_dir),
+            user_agent: Some(version::user_agent()),
+            ..AppConfig::default()
+        }) {
+            Ok(service) => service,
+            Err(error) => {
+                return report_failure(args.json, error.to_string(), EXIT_INSTALL, &terminal)
+            }
+        };
+        service.list_instance_sessions(args.instance.as_deref().unwrap_or_default())
+    };
+    match result {
+        Ok(response) => print_sessions(response, args.session.as_deref(), args.json),
+        Err(error) => report_failure(
+            args.json,
             error.to_string(),
             command_error_exit_code(&error),
             &terminal,
@@ -278,12 +619,22 @@ async fn run_launch(args: &Args, service: &AppService, terminal: &JobTerminal) -
             } else {
                 print_launch(&report);
             }
-            EXIT_OK
+            launch_exit_code(&report)
         }
         Err(error) => {
             let code = command_error_exit_code(&error);
-            report_failure(args, error.message, code, terminal)
+            report_failure(args.json, error.message, code, terminal)
         }
+    }
+}
+
+/// `--wait` promises the child's exit code. A process that was killed by the
+/// timeout, or one whose exit was never observed, has no code to forward; it
+/// is a launch failure (3), not a successful launch.
+fn launch_exit_code(report: &LaunchReport) -> i32 {
+    match report.state {
+        LaunchState::ProcessStarted => EXIT_OK,
+        LaunchState::Exited => report.exit_code.unwrap_or(EXIT_INSTALL),
     }
 }
 
@@ -301,15 +652,31 @@ fn print_launch(report: &LaunchReport) {
     match report.state {
         LaunchState::Exited => match report.exit_code {
             Some(code) => println!("process {} exited with code {code}", report.pid),
-            None => println!(
+            None if report.timed_out => println!(
                 "process {} did not exit within {} ms and was terminated",
                 report.pid, report.elapsed_ms
             ),
+            None => println!(
+                "process {} exited but its exit code was not observed",
+                report.pid
+            ),
         },
-        LaunchState::ProcessStarted => println!(
-            "process {} started (not tracked any further; pass --wait to see its exit code)",
-            report.pid
-        ),
+        LaunchState::ProcessStarted => match report.session_id.as_deref() {
+            Some(session_id) => println!(
+                "process {} started; session {session_id} owns it (pass --wait to see its exit code)",
+                report.pid
+            ),
+            None => println!("process {} started", report.pid),
+        },
+    }
+    if let Some(session_id) = report.session_id.as_deref() {
+        println!("session: {session_id}");
+    }
+    if let Some(instance_id) = report.instance_id.as_deref() {
+        println!("instance: {instance_id}");
+    }
+    if let Some(log) = report.log_path.as_deref() {
+        println!("log: {}", log.display());
     }
 }
 
@@ -352,11 +719,11 @@ fn command_error_exit_code(error: &CommandError) -> i32 {
 }
 
 fn install_failure(args: &Args, terminal: &JobTerminal, message: String) -> i32 {
-    report_failure(args, message, EXIT_INSTALL, terminal)
+    report_failure(args.json, message, EXIT_INSTALL, terminal)
 }
 
-fn report_failure(args: &Args, message: String, exit_code: i32, terminal: &JobTerminal) -> i32 {
-    if args.json && terminal.claim(TerminalOutcome::Failed) {
+fn report_failure(json: bool, message: String, exit_code: i32, terminal: &JobTerminal) -> i32 {
+    if json && terminal.claim(TerminalOutcome::Failed) {
         write_json(&failure_line(&message));
     }
     eprintln!("error: {message}");
@@ -522,6 +889,51 @@ mod tests {
         assert_eq!(
             source_mode(DownloadSourceMode::Bmclapi),
             SourceMode::Bmclapi
+        );
+    }
+
+    fn launch_report(state: LaunchState, exit_code: Option<i32>, timed_out: bool) -> LaunchReport {
+        LaunchReport {
+            version: "1.20.1".to_string(),
+            game_dir: PathBuf::from("C:/game"),
+            java: PathBuf::from("C:/java/bin/java.exe"),
+            java_major: 17,
+            java_source: "explicit --java".to_string(),
+            main_class: "net.minecraft.client.main.Main".to_string(),
+            classpath_entries: 1,
+            pid: 42,
+            state,
+            exit_code,
+            timed_out,
+            elapsed_ms: 1,
+            candidates: Vec::new(),
+            session_id: None,
+            instance_id: None,
+            log_path: None,
+        }
+    }
+
+    #[test]
+    fn a_waiting_launch_returns_the_child_exit_code() {
+        assert_eq!(
+            launch_exit_code(&launch_report(LaunchState::Exited, Some(0), false)),
+            EXIT_OK
+        );
+        assert_eq!(
+            launch_exit_code(&launch_report(LaunchState::Exited, Some(7), false)),
+            7
+        );
+    }
+
+    #[test]
+    fn a_launch_without_an_observed_exit_is_a_failure() {
+        assert_eq!(
+            launch_exit_code(&launch_report(LaunchState::Exited, None, true)),
+            EXIT_INSTALL
+        );
+        assert_eq!(
+            launch_exit_code(&launch_report(LaunchState::ProcessStarted, None, false)),
+            EXIT_OK
         );
     }
 }

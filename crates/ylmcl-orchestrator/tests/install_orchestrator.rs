@@ -710,7 +710,18 @@ async fn two_launchers_sharing_a_cache_download_a_blob_once() {
     );
     let locks = home.join("cache/.ylmcl/locks");
     assert!(
-        !locks.exists() || std::fs::read_dir(&locks).unwrap().next().is_none(),
+        !locks.exists()
+            || std::fs::read_dir(&locks).unwrap().all(|entry| {
+                let path = entry.unwrap().path();
+                assert_ne!(
+                    path.extension().and_then(|s| s.to_str()),
+                    Some("lock"),
+                    "diagnostic owner must be removed"
+                );
+                ylmcl_storage::FileLease::try_acquire(&path, false)
+                    .unwrap()
+                    .is_some()
+            }),
         "cache locks must not leak after an install"
     );
 }
@@ -1423,6 +1434,62 @@ async fn legacy_transaction_skips_are_not_swallowed() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_unsafe_transaction_is_quarantined_instead_of_blocking_recovery() {
+    let (dir, root, home) = temp_root();
+    let staging = root.join(".ylmcl").join(".ylmcl-txn-traversal");
+    std::fs::create_dir_all(&staging).unwrap();
+    let manifest = serde_json::json!({
+        "version": 1,
+        "id": "traversal",
+        "target_root": root,
+        "marker": null,
+        "entries": [
+            {"relative": "../../unsafe-escape.txt", "sha1": sha1_hex(b"evil"), "size": 4, "is_marker": false}
+        ],
+        "state": "Applying"
+    });
+    std::fs::write(
+        staging.join(MANIFEST_FILE_NAME),
+        serde_json::to_vec_pretty(&manifest).unwrap(),
+    )
+    .unwrap();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let plan = base_plan(&root, &home, client);
+    let outcome = orchestrator(FakeSidecars::failing())
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome.files_installed, 1);
+    assert!(
+        !root.join("../../unsafe-escape.txt").exists(),
+        "an unsafe manifest entry must never be executed"
+    );
+    assert_eq!(outcome.quarantined.len(), 1);
+    assert!(
+        root.join(".ylmcl")
+            .join("quarantine")
+            .join(".ylmcl-txn-traversal")
+            .is_dir(),
+        "the unusable transaction must be moved aside"
+    );
+    assert_no_transaction_leftovers(&root);
+    assert_parent_has_no_legacy_artifacts(dir.path());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn install_reports_cache_gc_deletions() {
     let (_dir, root, home) = temp_root();
     let cache = root.join(".ylmcl-download-cache");
@@ -1769,6 +1836,7 @@ async fn cancellation_between_files_returns_cancelled() {
     let cancel = CancelToken::default();
     let (events, mut received) = tokio::sync::mpsc::channel(65_536);
     let options = InstallOptions {
+        facts: None,
         cancel: cancel.clone(),
         progress: Some(events),
         progress_dropped: None,
@@ -1836,6 +1904,7 @@ async fn cancellation_during_a_failing_request_wins_over_the_transport_error() {
     let cancel = CancelToken::default();
     let (events, mut received) = tokio::sync::mpsc::channel(65_536);
     let options = InstallOptions {
+        facts: None,
         cancel: cancel.clone(),
         progress: Some(events),
         progress_dropped: None,

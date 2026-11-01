@@ -1,5 +1,7 @@
 # Windows 原生基线与 Gateway 接入
 
+当前状态对照 R20/dcb31d0，独立验收见 [2026-10-30 总体验收](../docs/ACCEPTANCE-2026-10-30.md)。Channel 已有代码接线；下文“四命令”真机结果是 R19、Channel 接线之前的历史运行证据，不覆盖 R20 的订阅与断连行为。
+
 ## 干净环境
 
 在 frontend/ 执行。Node >=22.12，固定 pnpm 11.25.0；本机验证环境 Node 24.22.1、Rust/Cargo 1.99.1、Windows x64、MSVC Community 2026、WebView2 156。安装 Rust MSVC 工具链、C++ Build Tools/Windows SDK 与 WebView2 Runtime 后：
@@ -21,18 +23,18 @@ pnpm-lock.yaml 与 src-tauri/Cargo.lock 分别约束 JS 与 Rust 依赖。原生
 
 ## 模式与边界
 
-- .env 显式设定 preview，保留既有主题/人物/交互。createPreviewGateway 是演示实现，所有演示操作仍有标识。
-- 真模式构建：`$env:VITE_GATEWAY_MODE='native'` 后 `pnpm native:build`。切回预览可移除该环境变量并重建。未知模式拒绝启动；连接失败不会选择preview。
-- runtimeGateway.ts 是唯一模式选择入口。既有页面不直接引用预览单例，native 模式不渲染示例业务页面。暂停、恢复、资源安装、游戏启动、授权均不制造成功。
-- tauriGateway.ts 根据 ylmcl-contract/commands.rs 提供四个明确的 DesktopTransport 方法：listVersions/startInstall/cancel/status。测试替身仅用于测试；生产 nativeTransport 通过固定命令名 invoke，不提供任意命令执行接口。
-- UI实例/账号/设置模型不是四命令DTO；尚缺这些应用服务时，native页面适配器明确不可用，不拿版本目录冒充已安装实例，不生成任务ID或状态。
-- Rust 壳现已直接持有 AppService，由四个窄命令转发契约DTO；不复制安装逻辑、不启动CLI子进程。只有实际从原生窗口成功取得真实任务状态，才记录业务接通。
+- pnpm dev / pnpm build 是 preview；pnpm native:dev / pnpm native:build 的 hook 强制 mode=native。编译期 __YLMCL_NATIVE__ 是唯一选择点，不需要 .env；IPC 失败不回退。
+- NativeInstances → 固定实例 Gateway → 壳薄适配 → 同一 AppService；NativeRuntime 观察会话，不拥有 Child；NativeConnection 观察四命令与 Channel。
+- 创建/配置/选择/安装/启动读取真实实例；微软账号、Java 自动下载、备份/资源管理仍按 ROADMAP，不把 preview 记录迁成安装事实。
+- 关闭窗口等待安装取消或提交收尾；已运行游戏默认继续。运行任务的权威结果在 app，页面卸载只释放订阅。
+- 默认便携/用户目录策略不变。可用绝对路径 --data-dir=...、--webview-data-dir=... 验证隔离数据；相对路径拒绝。
+- 最新本机流程、产物与限制见 [M1 集成记录](../docs/M1-INTEGRATION-2026-10-30.md)。下方 R19/R20 结果均是历史快照，旧环境变量命令不再是当前构建前提。
 
 ## 分项证据
 
 前端测试、生产构建、原生编译与实际窗口各自记录；浏览器截图、类型检查、mock传输测试不证明原生运行或真实业务接通。当前构建结果以本轮交付记录为准，未完成项不升级为“已验证”。
 
-## 2026-10-30 验收结果
+## 2026-10-30 R19 真机结果（历史快照）
 
 | 验收对象 | 本轮结果 |
 | --- | --- |
@@ -54,3 +56,21 @@ $nativeWebViewProfile = Join-Path (Get-Location).Path '.native-release-webview'
 ```
 
 参数必须是绝对路径，也可显式设置YLMCL_WEBVIEW_DATA_DIR；未设置时仍遵循Tauri默认用户目录，不做静默目录回退。两个开发缓存目录均已忽略。原生任务截图保存在本轮visualizations目录的native-real-task.png。
+
+## R20 独立检查与 MSVC 恢复参数
+
+本轮前端测试为 39 passed / 0 failed / 0 skipped，preview/native 生产构建均 exit 0，壳 `cargo check --offline --locked` exit 0。未重新运行 release 窗口，也未认证真实 Channel、完整 GUI 安装或运行中取消。
+
+本机首次检查 ring 遇到 MSVC D8050（调试记录失败）。在仓库根目录，使用当前进程临时环境后通过检查；不修改全局系统配置或项目编译配置。以下环境设置两项合用已验证，未区分哪一项单独解决：
+
+```powershell
+New-Item -ItemType Directory -Force target/acceptance-tmp | Out-Null
+$env:TMP = Join-Path (Get-Location).Path 'target/acceptance-tmp'
+$env:TEMP = $env:TMP
+$env:CARGO_PROFILE_DEV_DEBUG = '0'
+$env:CARGO_PROFILE_TEST_DEBUG = '0'
+cargo test --workspace --offline --locked -- --test-threads=1
+cargo check --manifest-path frontend/src-tauri/Cargo.toml --offline --locked
+```
+
+这组检查关闭调试信息，不证明带调试信息的原生 dev 窗口可正常运行。关闭当前终端即可恢复这些临时环境变量。

@@ -194,6 +194,67 @@ impl Drop for AtomicFile {
     }
 }
 
+/// Write a whole document with the same temp + rename rule as every other
+/// atomic write. Used by small launcher state documents (instances, sessions)
+/// that are not install transactions.
+pub async fn write_atomic(target: impl AsRef<Path>, bytes: &[u8]) -> Result<(), StorageError> {
+    let mut file = AtomicFile::create(target, Integrity::None).await?;
+    file.write_all(bytes).await?;
+    file.commit().await
+}
+
+/// Blocking form of [`write_atomic`] for synchronous callers that already own
+/// a small document in memory.
+pub fn write_atomic_blocking(target: impl AsRef<Path>, bytes: &[u8]) -> Result<(), StorageError> {
+    let target = absolute_path(target.as_ref())?;
+    let parent = target.parent().ok_or_else(|| StorageError::InvalidPath {
+        path: target.clone(),
+        reason: "target has no parent directory",
+    })?;
+    std::fs::create_dir_all(parent).map_err(|source| io_error("create_dir_all", parent, source))?;
+
+    let mut last_collision = None;
+    for attempt in 0..TEMP_ATTEMPTS {
+        let counter = TEMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let temp = parent.join(format!(
+            ".ylmcl-{}-{}-{}.tmp",
+            std::process::id(),
+            counter,
+            attempt
+        ));
+        let mut file = match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temp)
+        {
+            Ok(file) => file,
+            Err(source) if source.kind() == std::io::ErrorKind::AlreadyExists => {
+                last_collision = Some(temp);
+                continue;
+            }
+            Err(source) => return Err(io_error("create_temp", &temp, source)),
+        };
+        let result = (|| {
+            use std::io::Write;
+            file.write_all(bytes)
+                .map_err(|source| io_error("write_temp", &temp, source))?;
+            file.sync_all()
+                .map_err(|source| io_error("sync_temp", &temp, source))?;
+            drop(file);
+            atomic_replace_blocking(&temp, &target)
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temp);
+        }
+        return result;
+    }
+
+    Err(StorageError::TempCollision {
+        target: last_collision.unwrap_or(target),
+        attempts: TEMP_ATTEMPTS,
+    })
+}
+
 /// Replace target with temp in one filesystem operation.
 ///
 /// On Windows tokio::fs::rename maps to MoveFileExW with

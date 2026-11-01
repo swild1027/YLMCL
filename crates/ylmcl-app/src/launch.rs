@@ -11,45 +11,79 @@ use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ylmcl_contract::{
-    CommandError, ErrorCode, JavaCandidate, LaunchReport, LaunchRequest, LaunchState,
-};
-use ylmcl_core::{resolve_legacy_launch_plan, LaunchOptions, LaunchPaths, LaunchPlan};
+use ylmcl_contract::{CommandError, ErrorCode, JavaCandidate, LaunchState};
+use ylmcl_core::{resolve_legacy_launch_plan, safe_name, LaunchOptions, LaunchPaths};
 
 use crate::AppConfig;
 
 const ALLOWED_SCAN_DEPTH: usize = 2;
 const MAX_CANDIDATES: usize = 24;
 
-pub(crate) async fn launch(
+pub(crate) fn game_command(program: &Path) -> Command {
+    let mut command = Command::new(program);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000); // CREATE_NO_WINDOW; game owns its GUI.
+    }
+    command
+}
+
+/// Everything the caller decided about one launch before Java or the plan is
+/// inspected. The runtime layer builds this from a request or an instance
+/// document; this module never consults persisted state itself.
+#[derive(Clone)]
+pub(crate) struct LaunchSpec {
+    pub(crate) game_dir: PathBuf,
+    pub(crate) version: String,
+    pub(crate) player_name: String,
+    pub(crate) memory_mb: i32,
+    pub(crate) uuid: Option<String>,
+    pub(crate) java: Option<PathBuf>,
+}
+
+/// A fully resolved command. Starting the child and owning it belongs to the
+/// runtime session layer, not here.
+#[derive(Debug)]
+pub(crate) struct PreparedLaunch {
+    pub(crate) version: String,
+    pub(crate) game_dir: PathBuf,
+    pub(crate) program: PathBuf,
+    pub(crate) args: Vec<String>,
+    pub(crate) java: PathBuf,
+    pub(crate) java_major: i32,
+    pub(crate) java_source: String,
+    pub(crate) main_class: String,
+    pub(crate) classpath_entries: usize,
+    pub(crate) candidates: Vec<JavaCandidate>,
+}
+
+pub(crate) fn prepare(
     config: &AppConfig,
-    request: LaunchRequest,
-) -> Result<LaunchReport, CommandError> {
-    let game_dir =
-        std::path::absolute(&request.game_dir).unwrap_or_else(|_| request.game_dir.clone());
+    spec: &LaunchSpec,
+) -> Result<PreparedLaunch, CommandError> {
+    let game_dir = std::path::absolute(&spec.game_dir).unwrap_or_else(|_| spec.game_dir.clone());
     let marker = game_dir
         .join("versions")
-        .join(&request.version)
-        .join(format!("{}.json", request.version));
+        .join(safe_name(&spec.version))
+        .join(format!("{}.json", safe_name(&spec.version)));
     if !marker.is_file() {
         return Err(CommandError::invalid_argument(format!(
             "version {} is not installed in {}: {} is missing",
-            request.version,
+            spec.version,
             game_dir.display(),
             marker.display()
         )));
     }
     let path_options = LaunchOptions {
-        player_name: request
-            .player_name
-            .clone()
-            .unwrap_or_else(|| "Player".to_string()),
-        memory_mb: request.memory_mb.unwrap_or(4096),
+        player_name: spec.player_name.clone(),
+        memory_mb: spec.memory_mb,
+        uuid: spec.uuid.clone(),
         ..LaunchOptions::default()
     };
     let paths = LaunchPaths::new(&game_dir, &game_dir);
     let plan =
-        resolve_legacy_launch_plan(&paths, &request.version, &path_options).map_err(|error| {
+        resolve_legacy_launch_plan(&paths, &spec.version, &path_options).map_err(|error| {
             CommandError::new(
                 ErrorCode::InstallFailed,
                 format!("cannot plan launch: {error}"),
@@ -62,49 +96,64 @@ pub(crate) async fn launch(
         ));
     }
 
-    let started = Instant::now();
+    if config.launch_test_hook.is_none() {
+        if let Some(missing) = plan.classpath.iter().find(|path| !path.is_file()) {
+            return Err(CommandError::new(
+                ErrorCode::InstallFailed,
+                format!(
+                    "required library is missing: {}; run install/verify before launching",
+                    missing.display()
+                ),
+            ));
+        }
+    }
     let (program, args, java, java_major, java_source, candidates) =
-        resolve_program(config, &request, &plan)?;
-    let mut command = Command::new(&program);
-    command.args(&args);
-    command.current_dir(&plan.game_dir);
-    command.stdin(Stdio::null());
-    command.stdout(Stdio::inherit());
-    command.stderr(Stdio::inherit());
-    let mut child = command.spawn().map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot start {}: {error}", program.display()),
-        )
-    })?;
-    let pid = child.id();
-    let (state, exit_code, timed_out) = if request.wait {
-        wait_for_exit(&mut child, request.timeout_ms).await?
-    } else {
-        (LaunchState::ProcessStarted, None, false)
+        resolve_program(config, spec.java.as_deref(), &plan)?;
+    let args = {
+        let mut cleaned = Vec::new();
+        let mut source = args.into_iter().peekable();
+        while let Some(arg) = source.next() {
+            if matches!(arg.as_str(), "--clientId" | "--xuid") {
+                match source.peek() {
+                    None => continue,
+                    Some(value) if value.is_empty() => {
+                        source.next();
+                        continue;
+                    }
+                    Some(value) if value.starts_with("--") => continue,
+                    _ => {}
+                }
+            }
+            cleaned.push(arg);
+        }
+        cleaned
     };
-    Ok(LaunchReport {
+    Ok(PreparedLaunch {
         version: plan.id.clone(),
         game_dir: plan.game_dir.clone(),
+        program,
+        args,
         java,
         java_major,
         java_source,
         main_class: plan.main_class.clone(),
         classpath_entries: plan.classpath.len(),
-        pid,
-        state,
-        exit_code,
-        timed_out,
-        elapsed_ms: started.elapsed().as_millis() as u64,
         candidates,
     })
 }
 
-async fn wait_for_exit(
+pub(crate) async fn wait_for_exit(
     child: &mut Child,
     timeout_ms: Option<u64>,
 ) -> Result<(LaunchState, Option<i32>, bool), CommandError> {
-    let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
+    let deadline = match timeout_ms {
+        Some(ms) => Some(
+            Instant::now()
+                .checked_add(Duration::from_millis(ms))
+                .ok_or_else(|| CommandError::invalid_argument("timeout is too large"))?,
+        ),
+        None => None,
+    };
     loop {
         match child.try_wait() {
             Ok(Some(status)) => return Ok((LaunchState::Exited, status.code(), false)),
@@ -118,9 +167,21 @@ async fn wait_for_exit(
         }
         if let Some(deadline) = deadline {
             if Instant::now() >= deadline {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Ok((LaunchState::Exited, None, true));
+                if let Ok(Some(status)) = child.try_wait() {
+                    return Ok((LaunchState::Exited, status.code(), false));
+                }
+                let kill_error = child.kill().err();
+                match child.wait() {
+                    Ok(_) => return Ok((LaunchState::Exited, None, true)),
+                    Err(wait_error) => {
+                        return Err(CommandError::new(
+                            ErrorCode::InstallFailed,
+                            format!(
+                                "cannot terminate the game process after the timeout: kill={kill_error:?}, wait={wait_error}"
+                            ),
+                        ))
+                    }
+                }
             }
         }
         tokio::time::sleep(Duration::from_millis(25)).await;
@@ -138,8 +199,8 @@ type ResolvedProgram = (
 
 fn resolve_program(
     config: &AppConfig,
-    request: &LaunchRequest,
-    plan: &LaunchPlan,
+    explicit_java: Option<&Path>,
+    plan: &ylmcl_core::LaunchPlan,
 ) -> Result<ResolvedProgram, CommandError> {
     let mut args = plan.jvm_args.clone();
     args.push(plan.main_class.clone());
@@ -155,7 +216,7 @@ fn resolve_program(
         ));
     }
     let (java, java_major, java_source, candidates) =
-        discover_java(request.java.as_deref(), plan.java_major)?;
+        discover_java(explicit_java, plan.java_major)?;
     Ok((
         java.clone(),
         args,
@@ -279,26 +340,27 @@ fn inspect_candidates(
             break;
         }
         let is_explicit = source == "explicit --java";
-        let major = if path.is_file() {
-            probe_major(&path)
+        if explicit.is_some() && !is_explicit {
+            continue;
+        }
+        let probe = if path.is_file() {
+            probe_java(&path)
         } else {
             None
         };
+        let major = probe.as_ref().map(|(major, _)| *major);
+        let architecture = probe.as_ref().and_then(|(_, arch)| arch.as_deref());
+        let compatible_arch = architecture.map(normalize_arch) == Some(std::env::consts::ARCH);
         let note = match major {
-            Some(major) => format!("Java {major}"),
+            Some(major) => format!(
+                "Java {major}, architecture {} (requires {})",
+                architecture.unwrap_or("unknown"),
+                std::env::consts::ARCH
+            ),
             None if !path.is_file() => "no such executable".to_string(),
             None => "did not answer -version".to_string(),
         };
-        if explicit.is_some() && !is_explicit {
-            candidates.push(JavaCandidate {
-                path,
-                source,
-                major,
-                note,
-            });
-            continue;
-        }
-        let matched = major == Some(required_major);
+        let matched = major == Some(required_major) && compatible_arch;
         candidates.push(JavaCandidate {
             path,
             source,
@@ -311,21 +373,65 @@ fn inspect_candidates(
         });
         if matched && exact.is_none() {
             exact = Some(candidates.len() - 1);
+            break;
         }
     }
     (candidates, exact)
 }
 
-fn probe_major(path: &Path) -> Option<i32> {
-    let output = Command::new(path)
-        .arg("-version")
+fn probe_java(path: &Path) -> Option<(i32, Option<String>)> {
+    use std::io::Read;
+    let mut child = game_command(path)
+        .args(["-XshowSettings:properties", "-version"])
         .stdin(Stdio::null())
-        .output()
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
         .ok()?;
-    let mut text = String::from_utf8_lossy(&output.stderr).into_owned();
-    text.push('\n');
-    text.push_str(&String::from_utf8_lossy(&output.stdout));
-    parse_java_major(&text)
+    let stdout = child.stdout.take()?;
+    let stderr = child.stderr.take()?;
+    let out = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = stdout.take(16384).read_to_end(&mut b);
+        b
+    });
+    let err = std::thread::spawn(move || {
+        let mut b = Vec::new();
+        let _ = stderr.take(16384).read_to_end(&mut b);
+        b
+    });
+    let started = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if started.elapsed() < Duration::from_secs(3) => {
+                std::thread::sleep(Duration::from_millis(10))
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                break;
+            }
+        }
+    }
+    let mut text = String::from_utf8_lossy(&err.join().ok()?).into_owned();
+    text.push_str(&String::from_utf8_lossy(&out.join().ok()?));
+    Some((parse_java_major(&text)?, java_arch(&text)))
+}
+
+fn java_arch(text: &str) -> Option<String> {
+    text.lines().find_map(|line| {
+        let (key, value) = line.trim().split_once('=')?;
+        (key.trim() == "os.arch").then(|| value.trim().to_string())
+    })
+}
+fn normalize_arch(arch: &str) -> &str {
+    match arch {
+        "amd64" | "x86_64" => "x86_64",
+        "i386" | "i486" | "i586" | "i686" | "x86" => "x86",
+        "arm64" | "aarch64" => "aarch64",
+        other => other,
+    }
 }
 
 /// Parse the major from \`java -version\` output: \`version "1.8.0_402"\` is 8,
@@ -439,23 +545,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_timeout_terminates_the_child_and_says_so() {
-        let (program, args) = if cfg!(windows) {
-            (
-                PathBuf::from(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string())),
-                vec![
-                    "/c".to_string(),
-                    "ping".to_string(),
-                    "-n".to_string(),
-                    "30".to_string(),
-                    "127.0.0.1".to_string(),
-                ],
-            )
-        } else {
-            (
-                PathBuf::from("/bin/sh"),
-                vec!["-c".to_string(), "sleep 30".to_string()],
-            )
-        };
+        let program = std::env::current_exe().unwrap();
+        let args = vec![
+            "--exact".to_string(),
+            "launch::tests::sleeping_child_fixture".to_string(),
+        ];
         let mut child = Command::new(program)
             .args(args)
             .stdout(Stdio::null())
@@ -468,13 +562,41 @@ mod tests {
         assert!(timed_out);
     }
 
-    #[tokio::test]
-    async fn an_uninstalled_version_is_rejected_before_any_process() {
+    #[test]
+    fn an_uninstalled_version_is_rejected_before_any_process() {
         let dir = temp_dir("uninstalled");
-        let request = LaunchRequest::new("1.8.9", &dir);
-        let error = launch(&AppConfig::default(), request).await.unwrap_err();
+        let spec = LaunchSpec {
+            game_dir: dir,
+            version: "1.8.9".to_string(),
+            player_name: "Player".to_string(),
+            memory_mb: 4096,
+            uuid: None,
+            java: None,
+        };
+        let error = prepare(&AppConfig::default(), &spec).unwrap_err();
         let message = error.to_string();
         assert!(message.contains("is not installed"), "{message}");
         assert!(message.contains("1.8.9.json"), "{message}");
+    }
+    #[test]
+    fn sleeping_child_fixture() {
+        std::thread::sleep(Duration::from_secs(2));
+    }
+}
+
+#[cfg(test)]
+mod architecture_tests {
+    use super::*;
+    #[test]
+    fn architecture_aliases_and_unknown_are_explicit() {
+        assert_eq!(
+            java_arch("    os.arch = amd64\n")
+                .as_deref()
+                .map(normalize_arch),
+            Some("x86_64")
+        );
+        assert_eq!(normalize_arch("i386"), "x86");
+        assert_eq!(normalize_arch("arm64"), "aarch64");
+        assert_eq!(java_arch("version \"17\""), None);
     }
 }

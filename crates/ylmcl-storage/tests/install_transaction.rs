@@ -6,7 +6,8 @@ use tokio::fs;
 use ylmcl_storage::checksum::{sha1_hex, ExpectedSha1};
 use ylmcl_storage::error::StorageError;
 use ylmcl_storage::install::{
-    transaction_dirs, InstallTransaction, MANIFEST_FILE_NAME, STAGED_FILES_DIR_NAME,
+    transaction_dirs, InstallTransaction, RecoveryOutcome, MANIFEST_FILE_NAME,
+    STAGED_FILES_DIR_NAME,
 };
 use ylmcl_storage::Integrity;
 
@@ -44,7 +45,7 @@ async fn commit_publishes_artifacts_and_the_json_marker() {
     tx.stage_json("1.20.1.json", &json!({"id": "1.20.1"}))
         .await
         .unwrap();
-    tx.commit().await.unwrap();
+    tx.commit_retained().await.unwrap().cleanup().await.unwrap();
 
     assert_eq!(
         fs::read(instance.join("client.jar")).await.unwrap(),
@@ -134,7 +135,10 @@ async fn a_failed_commit_rolls_back_already_applied_files() {
         .await
         .unwrap();
 
-    let error = tx.commit().await.unwrap_err();
+    let error = match tx.commit_retained().await {
+        Ok(_) => panic!("the commit must fail"),
+        Err(error) => error,
+    };
     assert!(matches!(
         error,
         StorageError::Io { .. } | StorageError::AtomicReplace { .. }
@@ -144,7 +148,19 @@ async fn a_failed_commit_rolls_back_already_applied_files() {
         b"old"
     );
     assert!(!instance.join("1.20.1.json").exists());
+    assert_eq!(
+        transaction_dirs(&instance.join(".ylmcl")).len(),
+        1,
+        "a failed commit keeps its evidence until recovery settles it"
+    );
+    InstallTransaction::recover(&instance.join(".ylmcl"))
+        .await
+        .unwrap();
     assert!(transaction_dirs(&instance.join(".ylmcl")).is_empty());
+    assert_eq!(
+        fs::read(instance.join("libraries/a.jar")).await.unwrap(),
+        b"old"
+    );
 }
 
 #[tokio::test]
@@ -289,7 +305,7 @@ async fn recover_leaves_a_correct_target_that_was_never_applied() {
 }
 
 #[tokio::test]
-async fn recover_rejects_manifest_path_traversal_without_touching_anything() {
+async fn recover_skips_manifest_path_traversal_without_touching_anything() {
     let dir = test_dir();
     let versions = dir.path().join("versions");
     let instance = std::path::absolute(versions.join("1.20.1")).unwrap();
@@ -314,11 +330,18 @@ async fn recover_rejects_manifest_path_traversal_without_touching_anything() {
     .await
     .unwrap();
 
-    let error = InstallTransaction::recover(&state_dir).await.unwrap_err();
-    assert!(matches!(error, StorageError::InvalidPath { .. }));
+    let report = InstallTransaction::recover(&state_dir).await.unwrap();
+    assert_eq!(report.skipped, 1);
+    assert!(matches!(
+        &report.outcomes[0],
+        RecoveryOutcome::Skipped { reason, .. } if reason.contains("unsafe entry")
+    ));
     assert!(!dir.path().join("evil.txt").exists());
     assert!(!instance.join("evil.txt").exists());
-    assert!(staging.exists());
+    assert!(
+        staging.exists(),
+        "the unusable transaction is kept for quarantine, not deleted"
+    );
 }
 
 #[tokio::test]
@@ -368,7 +391,7 @@ async fn stage_part_renames_the_part_into_staging_and_commits() {
     tx.stage_json("1.20.1.json", &json!({"id": "1.20.1"}))
         .await
         .unwrap();
-    tx.commit().await.unwrap();
+    tx.commit_retained().await.unwrap().cleanup().await.unwrap();
     assert_eq!(
         fs::read(instance.join("client.jar")).await.unwrap(),
         b"part-bytes"

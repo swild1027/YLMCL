@@ -11,11 +11,15 @@ import "../pages/secondary.css";
 import { appendEventTail, EVENT_LIMIT } from "../lib/eventTail";
 import { createStatusRefresh } from "../lib/statusRefresh";
 const service = new TauriGateway(nativeTransport);
-export default function NativeConnection() {
+export default function NativeConnection({
+  initialJobId = "",
+}: {
+  initialJobId?: string;
+}) {
   const [versions, setVersions] = useState<string[]>([]),
     [version, setVersion] = useState(""),
     [directory, setDirectory] = useState(""),
-    [jobId, setJobId] = useState("");
+    [jobId, setJobId] = useState(initialJobId);
   const [snapshot, setSnapshot] = useState<JobStatusSnapshot | null>(null),
     [error, setError] = useState(""),
     [busy, setBusy] = useState(false),
@@ -25,7 +29,7 @@ export default function NativeConnection() {
     [streaming, setStreaming] = useState(false);
   const subscription = useRef<AbortController | null>(null);
   const mounted = useRef(true);
-  const currentJob = useRef("");
+  const currentJob = useRef(initialJobId);
   const readRevision = useRef(0);
   const [cancelling, setCancelling] = useState(false);
   useEffect(() => {
@@ -115,12 +119,22 @@ export default function NativeConnection() {
       }
     })();
   };
+  // The parent keys this view by initialJobId, so a new task remounts it and
+  // disposes the previous subscription. The id is only a view pointer.
+  useEffect(() => {
+    if (initialJobId) {
+      followJob(initialJobId);
+      void readStatus(initialJobId).catch((cause) => {
+        if (mounted.current) setError(getErrorMessage(cause));
+      });
+    }
+  }, []);
   return (
     <section className="secondary-page" aria-label="真实安装服务">
       <h1>真实安装服务</h1>
       <p>
         通过桌面壳直接连接 Rust
-        应用服务。实例管理、暂停、恢复和资源安装尚不可用。
+        应用服务。实例入口位于“游戏实例”；暂停、恢复和资源安装尚不可用。
       </p>
       {error && (
         <p role="alert" className="inline-error">
@@ -177,7 +191,11 @@ export default function NativeConnection() {
               setJobId(result.job_id);
               setSnapshot(null);
               setEvents([]);
-              await readStatus(result.job_id);
+              try {
+                await readStatus(result.job_id);
+              } catch (cause) {
+                setError(getErrorMessage(cause));
+              }
               followJob(result.job_id);
             })
           }

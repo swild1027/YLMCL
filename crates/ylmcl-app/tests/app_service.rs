@@ -6,6 +6,7 @@
 //! whole pipeline the CLI used to own.
 
 use std::collections::HashMap;
+use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,9 +17,10 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::broadcast;
 use tokio::task::JoinHandle;
 
-use ylmcl_app::{AppConfig, AppService, JobEvent, JobOutcome};
+use ylmcl_app::{AppConfig, AppService, JobEvent, JobOutcome, LaunchTestHook};
 use ylmcl_contract::{
-    CommandError, ConcurrencyLimit, ErrorCode, JobOutcomeDto, JobStatus, StartInstallRequest,
+    CommandError, ConcurrencyLimit, CreateInstanceRequest, ErrorCode, JobOutcomeDto, JobStatus,
+    LaunchRequest, LaunchState, SessionEndReason, SessionReport, SessionState, StartInstallRequest,
     VersionSummary,
 };
 use ylmcl_orchestrator::InstallEvent;
@@ -268,6 +270,7 @@ fn request(game: &std::path::Path) -> StartInstallRequest {
         cache: None,
         concurrency: Some(ConcurrencyLimit::Fixed { level: 1 }),
         source_mode: None,
+        instance_id: None,
     }
 }
 
@@ -311,6 +314,47 @@ async fn wait_for_first_file(events: &mut broadcast::Receiver<JobEvent>, job_id:
 // ---------------------------------------------------------------------------
 // Tests
 // ---------------------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_cancels_preparation_and_rejects_new_installs() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    server.set_delayed(
+        "/manifest.json",
+        manifest_document(&server, VERSION),
+        Duration::from_secs(30),
+    );
+    let service = AppService::new(config(&server)).unwrap();
+    let started = service.start_install(request(dir.path())).unwrap();
+    tokio::time::timeout(Duration::from_secs(2), service.shutdown())
+        .await
+        .unwrap();
+    assert!(matches!(
+        service.wait(&started.job_id).await.unwrap(),
+        JobOutcome::Cancelled
+    ));
+    assert!(service.start_install(request(dir.path())).is_err());
+    assert!(!dir.path().join("versions").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn corrupt_version_metadata_fails_before_installing() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let mut manifest: serde_json::Value =
+        serde_json::from_slice(&manifest_document(&server, VERSION)).unwrap();
+    manifest["versions"][0]["sha1"] = json!("0000000000000000000000000000000000000000");
+    server.set("/manifest.json", serde_json::to_vec(&manifest).unwrap());
+    let service = AppService::new(config(&server)).unwrap();
+    let started = service.start_install(request(dir.path())).unwrap();
+    let outcome = service.wait(&started.job_id).await.unwrap();
+    let JobOutcome::Failed(error) = outcome else {
+        panic!("expected checksum failure");
+    };
+    assert!(error.message.contains("checksum mismatch"));
+    assert!(!dir.path().join("versions").exists());
+}
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn list_versions_projects_the_manifest() {
@@ -368,6 +412,61 @@ async fn a_successful_install_reports_a_committed_snapshot() {
         .join(&sha1_hex(OBJECT)[..2])
         .join(sha1_hex(OBJECT));
     assert_eq!(std::fs::read(object).unwrap(), OBJECT);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_and_repair_preserve_user_files_on_a_chinese_path() {
+    let base = scratch_game_dir();
+    let game = base.path().join("中文 空格").join("游戏");
+    let saves = game.join("saves").join("世界");
+    std::fs::create_dir_all(&saves).unwrap();
+    let level = saves.join("level.dat");
+    std::fs::write(&level, b"level-dat").unwrap();
+    let options = game.join("options.txt");
+    std::fs::write(&options, b"lang:zh_CN\n").unwrap();
+    let sentinel = game.join("mods").join("keep.txt");
+    std::fs::create_dir_all(sentinel.parent().unwrap()).unwrap();
+    std::fs::write(&sentinel, b"user-sentinel").unwrap();
+
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let service = AppService::new(config(&server)).unwrap();
+    let started = service.start_install(request(&game)).unwrap();
+    match service.wait(&started.job_id).await.unwrap() {
+        JobOutcome::Succeeded(install) => {
+            assert_eq!(install.files_installed, 4, "client, library, index, object")
+        }
+        other => panic!("expected a committed install, got {other:?}"),
+    }
+    let jar = game
+        .join("versions")
+        .join(VERSION)
+        .join(format!("{VERSION}.jar"));
+    assert_eq!(std::fs::read(&jar).unwrap(), CLIENT);
+    assert_eq!(std::fs::read(&level).unwrap(), b"level-dat");
+    assert_eq!(std::fs::read(&options).unwrap(), b"lang:zh_CN\n");
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"user-sentinel");
+
+    // A same-size corruption must be re-downloaded, not skipped as present.
+    std::fs::write(&jar, b"corruptjar").unwrap();
+    assert_eq!(std::fs::read(&jar).unwrap().len(), CLIENT.len());
+    let repair = AppService::new(AppConfig {
+        verify_existing: true,
+        ..config(&server)
+    })
+    .unwrap();
+    let repaired = repair.start_install(request(&game)).unwrap();
+    match repair.wait(&repaired.job_id).await.unwrap() {
+        JobOutcome::Succeeded(install) => assert!(
+            install.files_installed >= 1,
+            "the corrupted client jar must be replaced, got {install:?}"
+        ),
+        other => panic!("expected a repaired install, got {other:?}"),
+    }
+    assert_eq!(std::fs::read(&jar).unwrap(), CLIENT);
+    assert_eq!(std::fs::read(&level).unwrap(), b"level-dat");
+    assert_eq!(std::fs::read(&options).unwrap(), b"lang:zh_CN\n");
+    assert_eq!(std::fs::read(&sentinel).unwrap(), b"user-sentinel");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -851,4 +950,305 @@ async fn a_reconnect_after_the_end_reads_the_terminal_fact_from_the_snapshot() {
         snapshot,
         "the snapshot stays the same after a late cancel"
     );
+}
+
+// ---------------------------------------------------------------------------
+// Instances and owned runtime sessions
+// ---------------------------------------------------------------------------
+
+fn instance_config(
+    server: &MockServer,
+    data_dir: &std::path::Path,
+    long_run: bool,
+    verify_existing: bool,
+) -> AppConfig {
+    AppConfig {
+        manifest_url: server.url("/manifest.json"),
+        assets_base_url: Some(server.base.clone()),
+        verify_existing,
+        http_timeout: Duration::from_secs(10),
+        event_capacity: 4096,
+        data_dir: Some(data_dir.to_path_buf()),
+        launch_test_hook: if long_run {
+            Some(long_run_hook())
+        } else {
+            None
+        },
+        ..AppConfig::default()
+    }
+}
+
+fn long_run_hook() -> LaunchTestHook {
+    if cfg!(windows) {
+        LaunchTestHook {
+            program: std::path::PathBuf::from(
+                std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string()),
+            ),
+            args: vec![
+                "/c".to_string(),
+                "ping".to_string(),
+                "-n".to_string(),
+                "4".to_string(),
+                "127.0.0.1".to_string(),
+            ],
+        }
+    } else {
+        LaunchTestHook {
+            program: std::path::PathBuf::from("/bin/sh"),
+            args: vec!["-c".to_string(), "sleep 3".to_string()],
+        }
+    }
+}
+
+fn write_installed_marker(service: &AppService, instance_id: &str) {
+    let summary = service.instance(instance_id).expect("instance exists");
+    let version = summary.game_version().expect("game version").to_string();
+    let dir = summary.game_dir.join("versions").join(&version);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(
+        dir.join(format!("{version}.json")),
+        serde_json::to_vec(&json!({
+            "id": version,
+            "mainClass": "net.minecraft.client.main.Main",
+            "assets": "legacy",
+            "type": "release"
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(dir.join(format!("{version}.jar")), b"client").unwrap();
+}
+
+async fn wait_for_session(
+    service: &AppService,
+    instance_id: &str,
+    wanted: SessionState,
+) -> SessionReport {
+    for _ in 0..120 {
+        let response = service
+            .list_instance_sessions(instance_id)
+            .expect("list sessions");
+        if let Some(session) = response.sessions.into_iter().find(|s| s.state == wanted) {
+            return session;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("session never reached {wanted:?}");
+}
+
+fn finished_pid() -> u32 {
+    let mut command = if cfg!(windows) {
+        let mut command =
+            Command::new(std::env::var("COMSPEC").unwrap_or_else(|_| "cmd.exe".to_string()));
+        command.args(["/c", "exit", "0"]);
+        command
+    } else {
+        let mut command = Command::new("/bin/sh");
+        command.args(["-c", "exit 0"]);
+        command
+    };
+    let mut child = command.spawn().unwrap();
+    let pid = child.id();
+    child.wait().unwrap();
+    pid
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn install_and_run_on_the_same_instance_are_mutually_exclusive() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/slow-client");
+    server.set_delayed("/slow-client", CLIENT, Duration::from_millis(800));
+    let service =
+        AppService::new(instance_config(&server, dir.path(), true, false)).expect("service");
+    let instance = service
+        .create_instance(CreateInstanceRequest::new("mutex", VERSION))
+        .expect("create instance");
+    write_installed_marker(&service, &instance.id);
+
+    let run = service
+        .launch(LaunchRequest::for_instance(&instance.id))
+        .await
+        .expect("launch the instance");
+    assert_eq!(run.state, LaunchState::ProcessStarted);
+    let session_id = run.session_id.clone().expect("a session id");
+    let install_error = service
+        .start_instance_install(&instance.id)
+        .expect_err("an install must not start while the instance runs");
+    assert_eq!(install_error.code, ErrorCode::InvalidArgument);
+    assert!(
+        install_error.message.contains(&session_id),
+        "the conflict names the session: {}",
+        install_error.message
+    );
+    // The legacy entry point must reach the same scope for the same game tree.
+    let legacy_install = StartInstallRequest {
+        version: VERSION.to_string(),
+        game_dir: instance.game_dir.clone(),
+        cache: None,
+        concurrency: None,
+        source_mode: None,
+        instance_id: None,
+    };
+    let legacy_error = service
+        .start_install(legacy_install)
+        .expect_err("a legacy install of the same game tree must conflict");
+    assert!(
+        legacy_error.message.contains(&session_id) || legacy_error.message.contains("busy"),
+        "the legacy entry sees the same session: {}",
+        legacy_error.message
+    );
+
+    let ended = wait_for_session(&service, &instance.id, SessionState::Exited).await;
+    assert_eq!(ended.session_id, session_id);
+    assert!(
+        ended.exit_code.is_some(),
+        "a natural exit records the child's code, even when the helper process returns non-zero"
+    );
+
+    let started = service
+        .start_instance_install(&instance.id)
+        .expect("install after the session ends");
+    let launch_error = service
+        .launch(LaunchRequest::for_instance(&instance.id))
+        .await
+        .expect_err("a launch must not start while the instance installs");
+    assert_eq!(launch_error.code, ErrorCode::InvalidArgument);
+    assert!(
+        launch_error.message.contains(&started.job_id),
+        "the conflict names the install job: {}",
+        launch_error.message
+    );
+    let legacy_launch = LaunchRequest::new(VERSION, instance.game_dir.clone());
+    let legacy_launch_error = service
+        .launch(legacy_launch)
+        .await
+        .expect_err("a legacy launch of the same game tree must conflict");
+    assert!(
+        legacy_launch_error.message.contains(&started.job_id)
+            || legacy_launch_error.message.contains("busy"),
+        "the legacy launch sees the same install: {}",
+        legacy_launch_error.message
+    );
+    assert!(service.cancel(&started.job_id).unwrap().cancelled);
+    assert!(matches!(
+        service.wait(&started.job_id).await.unwrap(),
+        JobOutcome::Cancelled
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_restarted_service_reports_the_previous_session_as_lost() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    let service =
+        AppService::new(instance_config(&server, dir.path(), false, false)).expect("service");
+    let instance = service
+        .create_instance(CreateInstanceRequest::new("restart", VERSION))
+        .expect("create instance");
+    let instance_dir = instance.game_dir.parent().expect("instance directory");
+    let sessions = instance_dir.join("runtime").join("sessions");
+    std::fs::create_dir_all(&sessions).unwrap();
+    let pid = finished_pid();
+    let record = json!({
+        "schema_version": 1,
+        "session_id": "s-previous",
+        "instance_id": instance.id,
+        "pid": pid,
+        "owner_pid": pid,
+        "state": "started",
+        "started_unix_ms": 1,
+        "log_path": "logs/s-previous.log"
+    });
+    std::fs::write(
+        sessions.join("s-previous.json"),
+        serde_json::to_vec_pretty(&record).unwrap(),
+    )
+    .unwrap();
+
+    let restarted =
+        AppService::new(instance_config(&server, dir.path(), false, false)).expect("service");
+    let response = restarted
+        .list_instance_sessions(&instance.id)
+        .expect("list sessions after restart");
+    assert!(response.issues.is_empty(), "{:?}", response.issues);
+    let report = response.sessions.first().expect("the record survives");
+    assert_eq!(report.state, SessionState::Lost);
+    assert_eq!(report.reason, Some(SessionEndReason::LauncherLost));
+    assert_eq!(report.process_alive, Some(false));
+    assert_eq!(report.exit_code, None);
+    assert!(!report.owned_by_this_process);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_instance_install_records_its_revision_and_the_second_run_skips() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let service =
+        AppService::new(instance_config(&server, dir.path(), false, true)).expect("service");
+    let instance = service
+        .create_instance(CreateInstanceRequest::new("twice", VERSION))
+        .expect("create instance");
+
+    let first = service
+        .start_instance_install(&instance.id)
+        .expect("first install starts");
+    let first_outcome = service.wait(&first.job_id).await.expect("first outcome");
+    match first_outcome {
+        JobOutcome::Succeeded(outcome) => {
+            assert_eq!(outcome.files_installed, 4);
+        }
+        other => panic!("expected a committed install, got {other:?}"),
+    }
+    let after_first = service.instance(&instance.id).unwrap();
+    assert!(after_first.installed);
+    assert_eq!(after_first.install_revision, 1);
+
+    let second = service
+        .start_instance_install(&instance.id)
+        .expect("second install starts");
+    let second_outcome = service.wait(&second.job_id).await.expect("second outcome");
+    match second_outcome {
+        JobOutcome::Succeeded(outcome) => {
+            assert_eq!(outcome.files_installed, 0);
+            assert_eq!(outcome.files_skipped, 4);
+        }
+        other => panic!("expected a skipped second install, got {other:?}"),
+    }
+    let after_second = service.instance(&instance.id).unwrap();
+    assert_eq!(after_second.install_revision, 2);
+    assert_eq!(after_second.game_version(), Some(VERSION));
+}
+
+#[tokio::test]
+async fn editing_runtime_configuration_preserves_identity_and_reopens() {
+    let temp = scratch_game_dir();
+    let config = AppConfig {
+        data_dir: Some(temp.path().to_path_buf()),
+        ..Default::default()
+    };
+    let service = AppService::new(config.clone()).unwrap();
+    let original = service
+        .create_instance(CreateInstanceRequest::new("Test", "1.20.1"))
+        .unwrap();
+    let changed = service
+        .update_instance_config(ylmcl_contract::UpdateInstanceConfigRequest {
+            instance_id: original.id.clone(),
+            java: Some(std::path::PathBuf::from("C:/JDK/bin/java.exe")),
+            player_name: "M1Player".into(),
+            memory_mb: 2048,
+        })
+        .unwrap();
+    assert_eq!(changed.id, original.id);
+    assert_eq!(changed.game_dir, original.game_dir);
+    assert_eq!(changed.identity.name, "M1Player");
+    assert_ne!(changed.identity.uuid, original.identity.uuid);
+    let reopened = AppService::new(config)
+        .unwrap()
+        .instance(&original.id)
+        .unwrap();
+    assert_eq!(reopened.identity, changed.identity);
+    assert_eq!(reopened.java, changed.java);
+    assert_eq!(reopened.memory_mb, Some(2048));
 }

@@ -1,0 +1,64 @@
+//! Kernel-owned leases. Files remain in place; ownership ends with the handle,
+//! never by a timeout or unlink that could invalidate a successor's lock.
+use std::fs::{File, OpenOptions, TryLockError};
+use std::io;
+use std::path::Path;
+
+#[derive(Debug)]
+pub struct FileLease {
+    _file: File,
+}
+
+impl FileLease {
+    pub fn try_acquire(path: &Path, shared: bool) -> io::Result<Option<Self>> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let mut options = OpenOptions::new();
+        options.create(true).truncate(false).read(true).write(true);
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            // Cooperating users can open the persistent lock file, not unlink it.
+            options.share_mode(3);
+        }
+        let file = options.open(path)?;
+        let result = if shared {
+            file.try_lock_shared()
+        } else {
+            file.try_lock()
+        };
+        match result {
+            Ok(()) => Ok(Some(Self { _file: file })),
+            Err(TryLockError::WouldBlock) => Ok(None),
+            Err(TryLockError::Error(error)) => Err(error),
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp_dir() -> tempfile::TempDir {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/storage");
+        std::fs::create_dir_all(&base).unwrap();
+        tempfile::tempdir_in(&base).unwrap()
+    }
+
+    #[test]
+    fn readers_exclude_collection_until_the_last_handle_closes() {
+        let temp = temp_dir();
+        let path = temp.path().join("use.lease");
+        let first = FileLease::try_acquire(&path, true).unwrap().unwrap();
+        let second = FileLease::try_acquire(&path, true).unwrap().unwrap();
+        assert!(FileLease::try_acquire(&path, false).unwrap().is_none());
+        drop(first);
+        assert!(FileLease::try_acquire(&path, false).unwrap().is_none());
+        drop(second);
+        let collector = FileLease::try_acquire(&path, false).unwrap().unwrap();
+        assert!(FileLease::try_acquire(&path, true).unwrap().is_none());
+        drop(collector);
+        assert!(path.exists(), "persistent lock identity is never unlinked");
+    }
+}
