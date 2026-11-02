@@ -2,6 +2,10 @@
 
 先读 [README](README.md)（项目定位）与 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)（构建与工程入口），以及 AGENTS 和 ROADMAP 当前阶段。AI 接手依照 agents/START-HERE；人工改动同样遵守共享工作区的归属边界。
 
+分支、worktree、精确暂存、集成与故障恢复见 [Git 工作流程](docs/GIT-WORKFLOW.md)。提交前运行 `node scripts/git-doctor.mjs --check --staged`；本地 Git Bash/Kimi 依赖也在该指南说明。共享目录不批量暂存他人成果，不用切分支隔离同时写入。
+
+本地与 CI 共用 `scripts/check.mjs`，按 repository/rust/frontend/native/all 选择范围；模块/契约变化的验证边界见 Git 指南。可选 pre-commit 仅做快速只读检查，不代替独立复核或完整集成检查。
+
 - 使用 Rust ≥1.89（文件内核锁 API；以锁文件实际所需工具链为准）、Node ≥22.12、项目锁定的 pnpm。根 workspace 与 Tauri workspace 分开验证。
 - 标准验证见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。提交同时包含源码、必要 fixtures 和锁文件；不要提交游戏实例、Java 分发包、账号信息、缓存和构建产物。
 - 必要功能内建，但职责保持单一。业务规则归 core/app；CLI 和 Tauri 只适配入口；不要复制序列化、安装状态或注册中心。

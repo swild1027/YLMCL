@@ -27,32 +27,16 @@ jobs:
           rustup component add rustfmt clippy
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           npm install --global pnpm@11.25.0
+      - name: Repository hygiene
+        run: node scripts/check.mjs --scope repository
       - name: Locked frontend dependencies
         working-directory: frontend
         run: pnpm install --frozen-lockfile
-      - name: Rust format
-        run: |
-          cargo fmt --all --check
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo fmt --manifest-path frontend/src-tauri/Cargo.toml --check
       - name: Rust tests and lint
-        run: |
-          cargo test --workspace --locked -- --test-threads=1
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo clippy --workspace --all-targets --locked -- -D warnings
-      - name: Coordination protocol
-        run: node --test agents/coord.test.mjs
+        run: node scripts/check.mjs --scope rust
       - name: Frontend tests and preview build
-        working-directory: frontend
-        run: |
-          pnpm test
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          pnpm build
+        run: node scripts/check.mjs --scope frontend
       - name: Native mode build and shell tests
-        working-directory: frontend
-        run: |
-          pnpm build:native
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cargo test --manifest-path src-tauri/Cargo.toml --locked --lib
+        run: node scripts/check.mjs --scope native
 
 # UI/title/world evidence remains a separate manual Windows acceptance.

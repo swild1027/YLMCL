@@ -75,11 +75,14 @@ git push -u origin main
 
 ## 更新代码
 
+首次上传结束后的持续开发采用 [Git 工作流程](GIT-WORKFLOW.md)。共享工作区只暂存本人具体路径；上面的完整交付 `git add -A` 仅适用于已确认归属的首次整体集成，不是日常默认操作。
+
 ~~~powershell
 git status --short
-git add -A
+git add -- '本次负责的具体文件或目录'
 git diff --cached --stat
 git diff --cached --check
+node scripts/git-doctor.mjs --check --staged
 git commit -m "描述这次具体变化"
 git push
 ~~~

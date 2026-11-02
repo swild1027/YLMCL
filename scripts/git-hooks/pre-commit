@@ -1,0 +1,3 @@
+#!/bin/sh
+# Fast index checks only. Never format, stage, install dependencies or run builds.
+exec node scripts/git-doctor.mjs --check --staged

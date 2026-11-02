@@ -18,6 +18,9 @@ Minecraft 启动器：Rust 内核与应用服务、CLI、Tauri 桌面壳和 Reac
 - [R20 独立验收快照](ACCEPTANCE-2026-10-30.md) / [修复前 R22 深审](CODE-REVIEW-2026-10-30-R22.md)：历史基线与问题来源。
 - [前端运行](../frontend/README.md) / [原生构建与模式](../frontend/NATIVE-RUNBOOK.md)。
 - [协作规则](../agents/README.md) / [共享日志](../agents/LOG.md)：四个固定代号、用户决定与每轮记录。
+- [Git 开发流程与 Kimi/Bash 排障](GIT-WORKFLOW.md)：分支/worktree、精确提交、只读诊断、集成与恢复。
+
+统一验证入口为 `node scripts/check.mjs --scope repository|rust|frontend|native|all`（任选一个实际范围）；加 `--plan` 仅查看。CI 调用同一命令定义。模块切片如何选择范围与提交前快速检查见 Git 开发流程，不以脚本通过代替真实业务验收。
 
 ## 工程边界
 

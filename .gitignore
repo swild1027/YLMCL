@@ -13,3 +13,9 @@
 
 # Native input methods may emit this into the working directory.
 /debug.log
+
+# Local acceptance instances and WebView profiles (not source fixtures).
+/data-rust/
+/webview/
+/.DS_Store
+Thumbs.db
