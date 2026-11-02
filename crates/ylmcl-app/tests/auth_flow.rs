@@ -27,6 +27,7 @@ struct MockState {
     refresh_calls: usize,
     mc_expires_in: u64,
     refresh_invalid_grant: bool,
+    refresh_delay_ms: u64,
 }
 
 struct Mock {
@@ -43,6 +44,7 @@ async fn start_mock(mode: Mode, mc_expires_in: u64) -> Mock {
         refresh_calls: 0,
         mc_expires_in,
         refresh_invalid_grant: false,
+        refresh_delay_ms: 0,
     }));
     let shared = Arc::clone(&state);
     tokio::spawn(async move {
@@ -90,6 +92,17 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<MockState>>) -> std::io:
                 .and_then(|line| line.split_whitespace().nth(1))
                 .unwrap_or("/")
                 .to_string();
+            let delay = {
+                let state = state.lock().unwrap();
+                if path == "/token" && body.contains("grant_type=refresh_token") {
+                    state.refresh_delay_ms
+                } else {
+                    0
+                }
+            };
+            if delay > 0 {
+                tokio::time::sleep(Duration::from_millis(delay)).await;
+            }
             let (status, payload) = route(&path, &body, &state);
             let response = format!(
                 "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{payload}",
@@ -449,6 +462,76 @@ async fn a_selected_account_is_used_when_the_request_names_none() {
         error.message.contains("is not installed"),
         "the selected account resolved and the launch failed on the missing version: {}",
         error.message
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_removed_account_never_gets_its_credential_back() {
+    let dir = temp_dir("remove-during-refresh");
+    let server = start_mock(Mode::PendingThenSuccess, 1).await;
+    let service = Arc::new(AppService::new(config(&dir, &server)).expect("service"));
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    let account_id = finished.account.expect("summary").account_id;
+    server.state.lock().unwrap().refresh_delay_ms = 800;
+    let credential = dir
+        .join("auth")
+        .join("credentials")
+        .join(format!("{account_id}.json"));
+    assert!(
+        credential.is_file(),
+        "the login session wrote the credential"
+    );
+    let mut request = ylmcl_contract::LaunchRequest::new("1.20.1", dir.join("game"));
+    request.account_id = Some(account_id.clone());
+    let launching = Arc::clone(&service);
+    let launch = tokio::spawn(async move { launching.launch(request).await });
+    tokio::time::sleep(Duration::from_millis(250)).await;
+    service
+        .remove_account(&ylmcl_contract::AccountTargetRequest {
+            account_id: account_id.clone(),
+        })
+        .expect("remove");
+    let error = launch
+        .await
+        .expect("joined")
+        .expect_err("the removed account cannot launch");
+    assert_eq!(error.code, ylmcl_contract::ErrorCode::InvalidArgument);
+    assert!(
+        error
+            .message
+            .contains("removed while its credential was refreshing"),
+        "{}",
+        error.message
+    );
+    assert!(service.accounts().expect("accounts").accounts.is_empty());
+    assert!(
+        !credential.is_file(),
+        "the in-flight refresh must not recreate the removed credential"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_index_write_failure_leaves_no_credential_behind() {
+    let dir = temp_dir("index-failure");
+    let server = start_mock(Mode::PendingThenSuccess, 86_400).await;
+    std::fs::create_dir_all(dir.join("auth")).expect("auth dir");
+    // The index path is a directory: publishing the account must fail after
+    // the credential write, and the write must be compensated away.
+    std::fs::create_dir_all(dir.join("auth").join("accounts.json")).expect("blocker");
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    assert_eq!(finished.state, AuthState::Failed, "{finished:?}");
+    let credential = dir
+        .join("auth")
+        .join("credentials")
+        .join("msa-069a79f444e94726a5befca90e38aaf5.json");
+    assert!(
+        !credential.is_file(),
+        "the orphan credential must be removed"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

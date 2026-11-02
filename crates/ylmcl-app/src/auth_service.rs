@@ -166,6 +166,10 @@ impl MicrosoftAccounts {
                     }
                     let summary = identity.summary();
                     if let Err(error) = this.accounts.upsert(&summary) {
+                        // The index is the only reader of this credential; if the
+                        // account cannot be recorded, drop the newly written secret
+                        // instead of leaving an unreachable orphan.
+                        let _ = this.credentials.remove(&identity.account_id);
                         Self::settle(&attempt_state, AuthState::Failed, None, Some(error));
                         return;
                     }
@@ -266,7 +270,15 @@ impl MicrosoftAccounts {
         self.accounts.remove(&request.account_id)?;
         self.cache.lock().unwrap().remove(&request.account_id);
         self.generation.fetch_add(1, Ordering::SeqCst);
-        self.credentials.remove(&request.account_id)?;
+        if let Err(error) = self.credentials.remove(&request.account_id) {
+            return Err(CommandError::new(
+                error.code,
+                format!(
+                    "account {} was removed from the list, but its credential file could not be deleted: {}; retry remove",
+                    request.account_id, error.message
+                ),
+            ));
+        }
         self.accounts.list()
     }
 
@@ -325,6 +337,9 @@ impl MicrosoftAccounts {
             Ok(id) => id,
             Err(error) => return Err(error),
         };
+        // A removal during the refresh must win: the rotated credential is not
+        // written back for an account that no longer exists.
+        let generation = self.generation.load(Ordering::SeqCst);
         let outcome = match self.flow.refresh(&refresh_token, &client_id).await {
             Ok(outcome) => outcome,
             Err(error) => {
@@ -334,10 +349,27 @@ impl MicrosoftAccounts {
                 return Err(error);
             }
         };
+        if self.generation.load(Ordering::SeqCst) != generation {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "account {account_id} was removed while its credential was refreshing; pick an account again"
+                ),
+            ));
+        }
         // Persist the rotated refresh token before the old one is discarded.
         self.credentials.save(&account_id, &outcome.refresh_token)?;
         let summary = outcome.identity.summary();
-        self.accounts.upsert(&summary)?;
+        if let Err(error) = self.accounts.upsert(&summary) {
+            let _ = self.credentials.remove(&account_id);
+            return Err(CommandError::new(
+                error.code,
+                format!(
+                    "cannot record the account after refreshing it: {}",
+                    error.message
+                ),
+            ));
+        }
         let identity = LaunchIdentity::from_outcome(&outcome.identity);
         self.cache.lock().unwrap().insert(
             account_id,
