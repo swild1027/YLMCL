@@ -19,8 +19,11 @@ Minecraft 启动器：Rust 内核与应用服务、CLI、Tauri 桌面壳和 Reac
 - [前端运行](../frontend/README.md) / [原生构建与模式](../frontend/NATIVE-RUNBOOK.md)。
 - [协作规则](../agents/README.md) / [共享日志](../agents/LOG.md)：四个固定代号、用户决定与每轮记录。
 - [Git 开发流程与 Kimi/Bash 排障](GIT-WORKFLOW.md)：分支/worktree、精确提交、只读诊断、集成与恢复。
+- [Windows 宿主/覆盖层兼容](NATIVE-COMPATIBILITY.md)：崩溃链证据、可选宿主隔离及影响边界。
 
 统一验证入口为 `node scripts/check.mjs --scope repository|rust|frontend|native|all`（任选一个实际范围）；加 `--plan` 仅查看。CI 调用同一命令定义。模块切片如何选择范围与提交前快速检查见 Git 开发流程，不以脚本通过代替真实业务验收。
+
+Windows 原生验收先检查产物的完整性标签。当前开发工作区继承 Low 标签，直接运行其中的 exe 会以 Low 启动，与普通桌面发行环境不同。成功构建后，可用普通用户 PowerShell 执行 `pwsh -File scripts/stage-native.ps1 -SourceExe '本次构建的确切exe路径'`；工具创建默认安全属性的独立用户构建副本并验证 SHA-256，不修改源权限、不提权、不关闭用户软件、不启动程序。按输出路径运行并记录实际进程完整性与共存结果，不能将 Low 工作区失败直接外推为普通发行版失败。详细因果与限制见 NATIVE-COMPATIBILITY。
 
 ## 工程边界
 

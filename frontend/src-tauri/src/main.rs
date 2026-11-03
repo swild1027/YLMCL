@@ -1,6 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod host_compatibility;
+
 fn main() {
+    if let Err(error) = host_compatibility::configure(std::env::args()) {
+        report_startup_error(&format!("宿主兼容模式初始化失败：{error}"));
+        std::process::exit(1);
+    }
     if let Err(error) = ylmcl_desktop::run() {
         report_startup_error(&error.to_string());
         std::process::exit(1);

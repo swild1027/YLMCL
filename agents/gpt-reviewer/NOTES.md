@@ -234,3 +234,39 @@
 - 工作范围：docs/GITHUB-UPLOAD.md、docs/ACCEPTANCE-2026-11-01.md、agents/gpt-reviewer/。
 - 后续计划：本记录另作收尾提交；用户按GitHub教程上传。
 - 未决或分歧：远端上传/CI未执行；CPU与干净Windows门仍开放。
+
+
+## W-082 · 2026-11-03 12:25 · 覆盖层故障链与可选宿主隔离兼容
+
+- 表达类型：发现、修改、验证。
+- 主题与状态：native-overlay-compatibility；done。
+- 内容：dump首故障GPP64+9abb6空指针，后异常重入；禁GPU无效。Windows旧扩展点隔离可阻断宿主故障链。
+- 工程影响：以宿主进程边界处理同类旧钩子冲突，不关GamePP/不加栈掩盖；有旧IME等兼容代价，保持opt-in。
+- 依据：docs/NATIVE-COMPATIBILITY.md；target/review-probes/overlay-20261103/；final候选SHA7a5733e32ccb207aec87b3afd75899d7590c99a774b65bdc8e5dd3844ee1c13f。
+- 工作范围：frontend/src-tauri/src/main.rs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/Cargo.toml、frontend/src-tauri/build.rs、docs/、agents/gpt-reviewer/、scripts/。
+- 后续计划：用已验证候选显式isolated启动；独立复核影响边界后扩大回归。
+- 未决或分歧：默认冲突未解决；输入法/辅助功能/真实游戏及独立复核待验；原release被占用，cargo最终覆盖失败，未提交推送。
+
+
+## W-083 · 2026-11-03 13:56 · 定位Low产物标签并恢复默认桌面共存
+
+- 表达类型：发现、修改、验证、纠正。
+- 主题与状态：default-overlay-compatibility-root-cause；implemented。
+- 内容：子进程实际Low而非父进程Medium；Low标签使IPC访问拒绝，纯C也复现。同字节在正常目录Medium可加载GPP64并正常退出。
+- 工程影响：解决本机差异触发的发布/验收条件，不关闭覆盖层/不默认隔离/不改工作区安全设置。
+- 依据：docs/NATIVE-COMPATIBILITY.md续查；target/review-probes/overlay-root-20261103/；stage工具3/0；H-029
+- 工作范围：frontend/src-tauri/src/main.rs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/host_compatibility.rs、frontend/src-tauri/build.rs、frontend/src-tauri/examples/、scripts/、docs/NATIVE-COMPATIBILITY.md、agents/gpt-reviewer/。
+- 后续计划：按正常目录/真实RID验收并交独立复核，避免重复把Low环境当普通桌面失败。
+- 未决或分歧：独立复核、输入/辅助功能/真实游戏/长时未验；Low沙箱内覆盖层容错未修；未提交推送。
+
+
+## W-084 · 2026-11-03 14:51 · 游戏加加兼容性切片收口校验
+
+- 表达类型：整理,验证,提交准备。
+- 主题与状态：default-overlay-compatibility-root-cause；implemented。
+- 内容：默认共存修复依赖普通Medium产物环境；isolated保持显式诊断。账号/前端及其他身份改动不纳入本次提交。
+- 工程影响：不改源ACL、不提权、不关闭GamePP；本次只固化已实现的兼容切片。
+- 依据：docs/NATIVE-COMPATIBILITY.md；node scripts/check.mjs --scope repository；cargo test --manifest-path frontend/src-tauri/Cargo.toml --locked --offline --bin ylmcl-desktop host_compatibility::tests
+- 工作范围：frontend/src-tauri/src/main.rs、frontend/src-tauri/src/host_compatibility.rs、scripts/check.mjs、scripts/windows-integrity.cs、scripts/stage-native.ps1、scripts/stage-native.test.ps1、docs/NATIVE-COMPATIBILITY.md、docs/DEVELOPMENT.md、agents/gpt-reviewer/。
+- 后续计划：完成精确暂存与提交，按git log/show核对提交结果；后续继续独立复核和真实业务验收。
+- 未决或分歧：输入/账号/真实游戏/长时共存与独立复核未关闭；仅本地Git提交，不推送。

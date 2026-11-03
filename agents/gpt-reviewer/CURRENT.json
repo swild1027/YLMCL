@@ -1,79 +1,90 @@
 {
   "schema_version": 1,
   "role": "gpt-reviewer",
-  "revision": 40,
-  "updated_at": "2026-11-01T10:05:57.955Z",
-  "baseline_commit": "924024fd2f684dfb84350624769ff6ddeb19ff45",
+  "revision": 84,
+  "updated_at": "2026-11-03T06:52:42.149Z",
+  "baseline_commit": "288f1200f3b4d982a594ffe8ba656064b6e6da65",
   "session": null,
   "task": {
-    "id": "M1-local-git-integration",
-    "stage": "本地集成已提交并快进main",
-    "status": "done",
-    "objective": "权限解除后继续用户已授权的本地集成；不推送。",
+    "id": "default-overlay-compatibility-root-cause",
+    "stage": "兼容性切片校验与整理完成；本地提交以Git历史为准",
+    "status": "needs_review",
+    "objective": "按用户要求，仅提交游戏加加兼容性修复、验收工具和相关记录，不混入其他工作面。",
     "scope": [
-      "docs/GITHUB-UPLOAD.md",
-      "docs/ACCEPTANCE-2026-11-01.md",
+      "frontend/src-tauri/src/main.rs",
+      "frontend/src-tauri/src/host_compatibility.rs",
+      "scripts/check.mjs",
+      "scripts/windows-integrity.cs",
+      "scripts/stage-native.ps1",
+      "scripts/stage-native.test.ps1",
+      "docs/NATIVE-COMPATIBILITY.md",
+      "docs/DEVELOPMENT.md",
       "agents/gpt-reviewer/"
     ],
     "non_goals": [
-      "代提交其他 agent 的改动或公开上传",
-      "宣称自己的修复获得独立复核",
-      "更改系统安全设置或操作无关应用"
+      "关闭GamePP或改其配置",
+      "用故障模块名代替根因",
+      "覆盖账号业务/其他身份交付"
     ],
     "completed": [
-      "完整暂存检查104文件，无构建/实例大文件和令牌样式。",
-      "924024f集成提交已在codex/m1-integration生成并快进main，未推送。"
+      "纯Rust Win32与MSVC纯C窗口均复现，排除Tauri/WebView/React/Rust运行时作为必要条件。",
+      "实际子进程RID4096且IPC先于hook失败，工作区及exe继承Low标签；同字节在普通用户目录RID8192、GPP加载、正常退出。",
+      "完整exe默认standard两次正常目录共存：PID54976 30秒、PID46480 45秒；均GPP加载/GamePP8进程/exit0，后者首屏1508.166ms。",
+      "新增Windows标签只读查询和stage-native暂存工具/3项有效集成测试；repository 16/0 + Windows3/0，2文档0坏链。",
+      "提交前重跑：repository Node16/0、Windows暂存3/0、locked/offline原生bin兼容参数2/0；rustfmt/diff检查exit0。"
     ],
     "next_actions": [
-      "按GitHub教程关联/核对远端并上传；继续保留CPU/干净Windows发布门。"
+      "独立复核暂存工具及普通环境输入/账号/真实游戏与长时共存。",
+      "原生验收先记录文件标签/进程完整性；低环境的isolated只保留显式诊断，不作默认修复。"
     ],
     "blockers": [],
     "dependencies": [
-      "R22独立质量报告、已有实例与runtime实现。"
+      "普通Medium用户目录成功不代表Low沙箱内任意覆盖层可用；GamePP内部空指针容错仍属未修部分。"
     ]
   },
   "read_next": [
-    "docs/ACCEPTANCE-2026-11-01.md",
-    "docs/INTERFACES.md",
-    "docs/GITHUB-UPLOAD.md",
-    "docs/ROADMAP.md"
+    "docs/NATIVE-COMPATIBILITY.md",
+    "scripts/stage-native.ps1",
+    "scripts/stage-native.test.ps1",
+    "docs/DEVELOPMENT.md"
   ],
   "working_copy": {
-    "attribution": "保留本轮开始前的后端/前端交付；gpt-reviewer按用户最新授权实施跨层修复、真实GUI接合与仓库整理。没有代提交他人改动。",
+    "attribution": "本轮只新增/修改验收工具与兼容证据；保留既有auth、视觉回退与各身份成果。临时Tauri例子已归入target，无生产例子残留。",
     "paths": [
-      "crates/",
-      "frontend/",
-      "docs/M1-INTEGRATION-2026-10-30.md",
-      "docs/ARCHITECTURE.md",
-      "docs/ROADMAP.md",
-      "README.md",
-      "AGENTS.md",
-      "CONTRIBUTING.md",
-      ".github/workflows/check.yml",
-      ".gitattributes",
-      ".gitignore",
-      "agents/PROJECT.json",
-      "agents/gpt-reviewer/CURRENT.json"
+      "frontend/src-tauri/src/main.rs",
+      "frontend/src-tauri/src/host_compatibility.rs",
+      "scripts/check.mjs",
+      "scripts/windows-integrity.cs",
+      "scripts/stage-native.ps1",
+      "scripts/stage-native.test.ps1",
+      "docs/NATIVE-COMPATIBILITY.md",
+      "docs/DEVELOPMENT.md",
+      "agents/gpt-reviewer/"
     ],
-    "note": "全部交付仍在共享工作树。不要只提交壳而遗漏未跟踪的实例/运行时/契约源码。真实数据与缓存在target，保留且不上传。"
+    "note": "本问题按用户授权精确提交；提交结果以本轮Git历史为准，账号/前端及其他工作面保持原样；未推送。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "docs/ACCEPTANCE-2026-11-01.md",
-      "summary": "本轮结果、三方证据绑定与局限、开放发布门及候选指纹。"
+      "ref": "docs/NATIVE-COMPATIBILITY.md",
+      "summary": "续查包含低标签因果链、相同hash对照、纯C/Rust和默认完整exe两次共存，纠正上一轮只查父进程的证据缺口。"
     },
     {
       "kind": "verified",
-      "ref": "target/m1-acceptance-20261101-publish-scan.json",
-      "summary": "229文本启发式扫描0令牌样式/0大文件/0入口坏链；不替代历史安全审计。"
+      "ref": "target/review-probes/overlay-root-20261103/staged-smoke-path.txt",
+      "summary": "指向普通LocalAppData暂存产物的45秒结果：PID46480，RID8192，GPP=true，GamePP8，首屏1508.166ms/exit0；SHA7a5733e3…"
+    },
+    {
+      "kind": "verified",
+      "ref": "scripts/stage-native.test.ps1",
+      "summary": "3 passed/0 failed：幂等及源标签不变、拒绝workspace目标、拒绝篡改产物覆盖；repositoryNode16/0。"
     }
   ],
   "handoff": {
-    "summary": "Git权限已解除，用户已授权集成于924024f完成；codex/m1-integration已快进main。104文件完整提交，工作区当时干净，未推送。后续仅追加本完成记录提交。产品代码未再修改，M1功能/性能/环境结论仍按11-01验收报告。",
-    "last_log": "W-066",
     "bootstrap_confirmed_by_owner": true,
-    "released_session": "a30659fc-f3df-4275-b64e-73053ee1a317",
-    "released_at": "2026-11-01T10:05:57.955Z"
+    "last_log": "W-084",
+    "summary": "本问题兼容切片已整理并通过提交前检查；只提交相关文件/本人相关日志，具体SHA看Git历史。默认Medium环境可与GPP共存，isolated只作显式诊断；独立复核及真实游戏仍待验。",
+    "released_session": "85ae0669-83b6-4d8f-9301-e6c644541581",
+    "released_at": "2026-11-03T06:52:42.149Z"
   }
 }

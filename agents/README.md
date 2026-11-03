@@ -167,3 +167,8 @@ agents/
 ### H-022 · 2026-11-01 · 公开 README 与工程入口整理
 
 用户要求以 ds-reviewer 身份把面向 AI/工程的根 README 改名，重写一份面向 GitHub 的公开 README，整理项目入口后提交并推送。据此授权 ds-reviewer 在本轮写 README.md、AGENTS.md、CONTRIBUTING.md、docs/、agents/README.md 与 agents/PROJECT.json；公开 README 只陈述已实现能力与开放门，不沿用旧英文 README 中未实现的微软登录、加载器、整合包、自动 Java 或 8 主题等说法；工程入口移至 docs/DEVELOPMENT.md，公开说明与开发说明分离。
+
+
+### H-029 · 2026-11-03 · 默认共存续查与产物完整性边界
+
+用户要求继续解决游戏加加轻量版默认共存，不能以隔离参数代替修复。续查证明工作区/产物Low标签导致子进程Low，纯C/Rust探针均可复现IPC拒绝与崩溃；同字节程序在正常目录Medium运行时默认模式/GPP64共存通过。新增只读标签查询及显式产物暂存/校验，不改源ACL、不提权、不关闭GamePP。后续原生验收记录实际进程完整性，低标签工作区失败不直接外推到普通发行环境。详见NATIVE-COMPATIBILITY续查，未扩大为全部游戏/输入验收通过。

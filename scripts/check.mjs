@@ -9,6 +9,8 @@ export function checksFor(scope) {
   const repository = [
     task('node', ['scripts/git-doctor.mjs', '--check']),
     task('node', ['--test', 'scripts/git-doctor.test.mjs', 'scripts/check.test.mjs', 'agents/coord.test.mjs']),
+    ...(process.platform === 'win32'
+      ? [task('pwsh', ['-NoProfile', '-File', 'scripts/stage-native.test.ps1'])] : []),
   ];
   const rust = [
     task('cargo', ['fmt', '--all', '--check']),

@@ -911,3 +911,45 @@
 结论：文档调整完成；提交 8565915 已推送 origin/main（0408670..8565915）。未改业务代码，未运行 Rust/前端测试，不以文档检查代替产品验证。
 遗留：许可证仍未选择；仓库仍处于 flagged，公开页面匿名 404、Actions 结果需解除后复核；发行包未构建。
 下一步：用户决定许可证后补 LICENSE；解除标记后核对 GitHub 页面、Actions 与 clone 构建。
+
+
+## W-082 · 2026-11-03 12:25 · 覆盖层故障链与可选宿主隔离兼容
+
+工作轮数：W-082
+时间：2026-11-03 12:25
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：frontend/src-tauri/src/main.rs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/Cargo.toml、frontend/src-tauri/build.rs、docs/、agents/gpt-reviewer/、scripts/
+修改：新增host_compatibility及main早期接线、兼容证据文档；无业务/视觉改动。
+发现：dump首故障GPP64+9abb6空指针，后异常重入；禁GPU无效。Windows旧扩展点隔离可阻断宿主故障链。
+结论：参数测试2/0；Clippy/fmt通过；旧exe隔离151秒，最终候选首屏1013.262ms/30秒存活/exit0，GamePP8进程保持运行。
+遗留：默认冲突未解决；输入法/辅助功能/真实游戏及独立复核待验；原release被占用，cargo最终覆盖失败，未提交推送。
+下一步：用已验证候选显式isolated启动；独立复核影响边界后扩大回归。
+
+
+## W-083 · 2026-11-03 13:56 · 定位Low产物标签并恢复默认桌面共存
+
+工作轮数：W-083
+时间：2026-11-03 13:56
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：frontend/src-tauri/src/main.rs、frontend/src-tauri/src/lib.rs、frontend/src-tauri/src/host_compatibility.rs、frontend/src-tauri/build.rs、frontend/src-tauri/examples/、scripts/、docs/NATIVE-COMPATIBILITY.md、agents/gpt-reviewer/
+修改：新增windows-integrity/stage-native及3项集成检查，接repository入口；兼容文档追加纠正与对照。
+发现：子进程实际Low而非父进程Medium；Low标签使IPC访问拒绝，纯C也复现。同字节在正常目录Medium可加载GPP64并正常退出。
+结论：完整exe默认模式两次30/45秒共存通过，GPP=true/GamePP8/exit0；最后首屏1508.166ms。repository16/0+Windows3/0，文档2份0坏链。
+遗留：独立复核、输入/辅助功能/真实游戏/长时未验；Low沙箱内覆盖层容错未修；未提交推送。
+下一步：按正常目录/真实RID验收并交独立复核，避免重复把Low环境当普通桌面失败。
+
+
+## W-084 · 2026-11-03 14:51 · 游戏加加兼容性切片收口校验
+
+工作轮数：W-084
+时间：2026-11-03 14:51
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：frontend/src-tauri/src/main.rs、frontend/src-tauri/src/host_compatibility.rs、scripts/check.mjs、scripts/windows-integrity.cs、scripts/stage-native.ps1、scripts/stage-native.test.ps1、docs/NATIVE-COMPATIBILITY.md、docs/DEVELOPMENT.md、agents/gpt-reviewer/
+修改：仅整理宿主兼容选项、原生暂存/完整性工具、测试与兼容文档；精确暂存本问题记录。
+发现：默认共存修复依赖普通Medium产物环境；isolated保持显式诊断。账号/前端及其他身份改动不纳入本次提交。
+结论：288f120共享工作树：repository Node16/0、Windows暂存3/0；locked/offline原生bin兼容参数2/0；rustfmt和相关diff检查exit0。此次未重做真实窗口/游戏验收。
+遗留：输入/账号/真实游戏/长时共存与独立复核未关闭；仅本地Git提交，不推送。
+下一步：完成精确暂存与提交，按git log/show核对提交结果；后续继续独立复核和真实业务验收。
