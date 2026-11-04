@@ -64,7 +64,7 @@ node frontend/scripts/measure-native.mjs --pid 12345 --idle 30 --seconds 60 --ou
 如需此路线，在管理员PowerShell中执行（先确认实际PID，以下为本次33340）：
 
 ```powershell
-& '<profile>\Documents\deepseek-harness\default-workspace\ylmcl-rust\frontend\scripts\record-native-cpu.ps1' -LauncherPid 33340 -Seconds 20
+& 'frontend\scripts\record-native-cpu.ps1' -LauncherPid <实际PID> -Seconds 20
 ```
 
 输出位于仓库忽略的 `target/m1-final-cli/cpu-traces/<唯一ID>/`，含候选散列、PID/创建时间、录制结果及 `cpu.etl`。CPU ETW含系统范围的进程、线程和模块元数据；原始ETL只保存在本地，不上传或提交。录制会引入开销，不用于空闲1%预算或交互启动时间认证。分析时只汇总启动器及其WebView进程树的栈；其他进程的诊断信息不写入公开日志。
@@ -81,3 +81,91 @@ node frontend/scripts/measure-native.mjs --pid 12345 --idle 30 --seconds 60 --ou
 
 
 最终补充：应用授权已恢复，完成本人原生实例校验和独立空目录完整安装的资源采样。完整窗口181.192s，工作集峰519.30MiB、私有提交峰415.20MiB（缓存复用，部分含UI Automation）。停止界面读取并重置工具会话后，30秒稳定+190.857秒安静CPU为1.9484%单核，仍FAIL；保留所有前期失败，不以长期静置低样本或实验开关转为PASS。完整结论及原始证据索引见最终报告§9/§10。
+
+## 2026-11-03 M3 W0 R2 原生基线（gpt-executor）
+
+性质：本轮只建立当前候选的启动与空闲资源基线，不关闭 R2 发布门，不替代真实账号、安装、游戏或干净 Windows 验收。
+
+### 候选与环境
+
+- 源码候选：HEAD `7d91b66` 加共享工作树；构建前后 `production_sha256` 均为 `b72e61f6a0ede16250e6798caff77c7e726addd751031816e8f0c7ee99c5f1c6`（142 个生产文件，一致）。
+- release：`frontend/src-tauri/target/release/ylmcl-desktop.exe`，SHA-256 `739a9f6e8bde08dd174460d4fd162703eb36e3f1e6b008cf84231fdbc4163034`，构建时间 `2026-11-03T11:12:52Z`；native 前端 1642 modules；Rust 1.99.1、Node 24.22.1。
+- 环境：AMD Ryzen 9 9955HX3D / 32 逻辑处理器 / Windows 11 家庭版中文 / WebView2 156.0.4314.58；采样期间 GamePP 9 个进程保持运行，未关闭第三方程序、未改系统设置。
+- 完整性：工作区内 exe 文件标签 RID 4096（Low），直接从工作区启动 6 次均在首屏前退出 `-1073741819`（0xC0000005）且无 startup metrics；按既有 `stage-native` 口径把相同字节暂存到 `%LOCALAPPDATA%\YLMCL\dev-builds\739a…\`，暂存文件无 Low 标签，运行时实测 RID 8192（Medium）。以下启动与 CPU 数据均来自该暂存路径，源文件散列未变。
+
+### 启动
+
+以 `--startup-metrics` 记录从 `Start-Process` 前 UTC 毫秒到 `instances-first-paint`：
+
+| 场景 | 三次结果（ms） | 中位数（ms） |
+| --- | --- | --- |
+| 新 WebView profile + 新 data | 1224 / 1217 / 1131 | 1217 |
+| 同 profile/data 暖启动 | 1181 / 1143 / 1105 | 1143 |
+| 三次独立启动（同 profile/data） | 987 / 1093 / 1010 | 1010 |
+
+均低于 3 秒预算。OS 文件/运行时缓存未清空，不能称 OS 冷启动认证；该测点是实例页首屏就绪，不等于控件、安装或业务验收。
+
+### 空闲 CPU 与内存
+
+单逻辑核预算比较 1%；每次等待 30 秒后连续采样约 60 秒，只计根 YLMCL 与其 `msedgewebview2.exe` 后代：
+
+| 口径 | 三次结果（% 单逻辑核） | 中位数（%） | 结果 |
+| --- | --- | --- | --- |
+| 同一进程连续三次 | 0.5713 / 0.1779 / 0.1041 | 0.1779 | 三次均 ≤1% |
+| 三次独立启动各一次 | 0.2805 / 0.5677 / 0.1560 | 0.2805 | 三次均 ≤1% |
+
+样本时长 60.02–61.49s，`sampleCount` 39–40，`unmatchedProcesses=0`、`disappearedProcesses=0`、每样本均含 WebView。整机归一化 0.0033–0.0177%。工作集均值约 457–515 MiB、峰值最高 517.09 MiB；私有提交均值约 479–519 MiB、峰值最高 520.15 MiB。未定义内存绝对预算，不宣称内存门通过。
+
+这组数据来自空实例/账号数据目录，不等于带账号刷新、安装任务、长时间运行或真实游戏后的 CPU 认证；1% 结果只针对本次采样口径。
+
+### 黑屏与边界
+
+- 暂存路径下共 10 次启动（6 次分组启动、3 次独立轮次、1 次空闲采样启动）均到达首屏就绪并保持进程/窗口，本轮未复现历史黑屏。
+- 未做截图/交互读取，不能由首屏信号宣称视觉或输入通过；没有建立新的黑屏修复结论。
+- 不关闭 R2 门：仍缺 OS 冷缓存口径、受控负载、账号/安装/游戏后长时资源、干净 Windows 与第二用户证据。
+
+原始证据在 `frontend/test-results/r2-baseline/20261103T110913Z/`（本地忽略）：`candidate-{before,after}.json`、`startup-*.json`、`startup-summary*.json`、`cpu-*.json`、`rounds-summary.json`、`idle-summary.json`、`staged-artifact.json`、`environment.json`。工作区 Low 启动的 6 次失败保留在 `startup-summary-workspace-low.json`，不并入基线。
+
+## 2026-11-04 W5 原生候选与真实实例展示（gpt-executor）
+
+性质：W5 可做的前端发布证据。绑定当前 W4 候选，补充真实 Forge/NeoForge/FO 实例的只读展示、启动与空闲基线；不关闭 R2/R3，也不代替游戏内、干净 Windows 或第二用户验收。
+
+### 候选与环境
+
+- release：`frontend/src-tauri/target/release/ylmcl-desktop.exe`，SHA-256 `e9b7ba44aad65e0244226cba5de912f1636ac66032560788508d1b121684dba1`，13,624,320 bytes；暂存到 `%LOCALAPPDATA%\YLMCL\dev-builds\e9b7ba44…` 后运行时 RID 8192。
+- 源码候选：`production_sha256=1d59739428a7d503b337bbb9bb01d7068323eccbba4e1e94c8eaaea8fc541a75`（152 个生产文件）；性能采样前后一致。
+- 环境：AMD Ryzen 9 9955HX3D / 32 逻辑处理器 / Windows 11 家庭版 中文版 / WebView2 156.0.4314.58；其他用户程序保持运行。
+
+### 启动
+
+| 场景 | 三次结果（ms） | 中位数（ms） |
+| --- | --- | --- |
+| 新 WebView profile + 新 data | 1199 / 1253 / 1228 | 1228 |
+| 同 profile/data 暖启动 | 1154 / 1259 / 1207 | 1207 |
+
+测点为实例页首屏就绪；OS 文件/运行时缓存未清空，不能称 OS 冷缓存认证。
+
+### 空闲 CPU 与内存
+
+每次等待 30 秒后连续采样约 60 秒，只计根 YLMCL 与其 `msedgewebview2.exe` 后代：
+
+| 样本 | 单逻辑核（%） | 整机（%） | 工作集均值 MiB | 私有提交均值 MiB | 预算 |
+| --- | --- | --- | --- | --- | --- |
+| 1 | 0.5383 | 0.0168 | 494.1 | 496.2 | eligible / below |
+| 2 | 0.6674 | 0.0209 | 482.9 | 494.2 | eligible / below |
+| 3 | 0.3827 | 0.0120 | 486.8 | 498.7 | eligible / below |
+| 中位数 | 0.5383 | — | — | — | 三次均 ≤1% |
+
+样本 60.87–61.24s、41 个快照；`unmatchedProcesses=0`、`disappearedProcesses=0`、每样本均含 WebView。数据目录为空实例/账号目录，不代表安装、账号刷新或游戏后资源。
+
+### 真实实例展示（只读）
+
+- `target/m3-e2e/data`（原目录只读）：列表显示 `m3-1201`（`forge 47.2.0`，修订 3）、`m3-1211`（`neoforge 21.1.265`，修订 2）、`m3-189`（`1.8.9`，修订 1），均为“后端检测到安装标记”；四份 instance/launcher 散列前后不变。
+- `target/m4-e2e/data`（原目录只读）：列表显示 `FO 5.4.1`（`fabric 0.14.23（mrpack）`，修订 1，来源 `local/mrpack-3be3b915…`）；instance/launcher 散列前后不变。
+- 只验证列表/详情与安装标记；未启动游戏、未进入世界、未导入新包。
+
+### 证据与未关闭项
+
+原始证据在 `frontend/test-results/r2-w5/20261104T063006Z/`（本地忽略）：`candidate-{before,after}.json`、`startup-cold-*/startup.json`、`startup-warm-*/startup.json`、`idle*/cpu.json`、`real-instances/*.png`、`rounds-summary.json`。
+
+R2/R3 仍开放：OS 冷缓存口径、受控负载、账号/安装/游戏后长时资源、干净 Windows 与第二用户 DPAPI 均无本轮证据；真实 Forge/NeoForge/FO 的标题/世界/重开需用户授权后实测。

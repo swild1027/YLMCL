@@ -30,6 +30,8 @@ import Home from "./pages/Home";
 import Dialog from "./components/Dialog";
 import ErrorBoundary from "./components/ErrorBoundary";
 import PlayerModel from "./components/PlayerModel";
+import NativeAccountControls from "./components/NativeAccountControls";
+import "./components/account-native.css";
 import { interceptClose, isDesktop, windowAction } from "./window";
 
 const Instances = lazy(() => import("./pages/Instances"));
@@ -44,6 +46,7 @@ const NativeInstances = lazy(() => import("./pages/NativeInstances"));
 const InstanceDialog = lazy(() => import("./components/InstanceDialog"));
 const CreateDialog = lazy(() => import("./components/CreateDialog"));
 const AccountDialog = lazy(() => import("./components/AccountDialog"));
+const NativeAccountDialog = lazy(() => import("./components/NativeAccountDialog"));
 const LaunchDialog = lazy(() => import("./components/LaunchDialog"));
 const PlayerPreviewDialog = lazy(
   () => import("./components/PlayerPreviewDialog"),
@@ -308,6 +311,7 @@ export default function App() {
               </div>
             )}
           </div>
+          {mode === "native" && <NativeAccountControls onAccounts={() => setDialog("account")} />}
         </aside>
         <div className="workspace">
           <header className="titlebar">
@@ -484,7 +488,9 @@ export default function App() {
               notify={notify}
             />
           ) : dialog === "account" ? (
-            <AccountDialog onClose={() => setDialog(null)} notify={notify} />
+            mode === "native" ? (
+              <NativeAccountDialog onClose={() => setDialog(null)} notify={notify} />
+            ) : <AccountDialog onClose={() => setDialog(null)} notify={notify} />
           ) : dialog === "player" ? (
             <PlayerPreviewDialog
               profile={account}

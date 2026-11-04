@@ -1,16 +1,26 @@
 # AI 工程入口
 
+## 强制 Git 开发门禁
+
+Git 是本项目的底层版本管理方式。所有 AI 对代码、测试、fixtures、配置或文档的实际写入，都必须先阅读并遵守 `agents/GIT.md`：确认真实 HEAD/diff、完成身份认领、取得本人分支与独立 worktree，并限定写入 scope；未完成这些门禁只能只读，不得先写后补 Git。纯只读审查不要求创建分支。
+
+每个新开发切片必须一个 owner、一个分支、一个 worktree；完成后由 owner 精确暂存并提交本人成果，交付提交 SHA、验证证据和剩余未提交归属。没有可核对的提交 SHA，主控不接收为完成开发。既有未提交成果保持原样，由主控在接续/集成时补齐分支与提交，不 reset、不覆盖、不代提交他人改动。
+
+主控直接与用户对接，在用户需求范围内拥有最大的本地 Git 管理权限，可自主创建/接入/调整 worktree 和分支、组织并行开发、提交已接管切片、合并与处理冲突；开发 agent 不越权集成。最大权限仍受数据安全与可恢复性约束：密钥、凭据和真实个人信息不得提交，不覆盖归属不明成果；推送默认需要用户明确命令，产品 release 只有用户明确命令创建时才允许主控执行，开发 agent 禁止创建。`coord.mjs release` 仅释放协作会话，不是产品 release。
+
 ## 身份触发与无上下文接手
 
 用户说“你是某某某”、中途替换、旧会话返回或压缩后继续时，先读 `agents/START-HERE.md`，运行 `node agents/coord.mjs brief <身份>`。以该身份 CURRENT.json、真实 HEAD/diff 和最新用户决定重建当前任务，再按 PROTOCOL 认领；不按旧记忆直接写入。
 
 四身份可更换模型/会话，当前分工不因代号永久固定。会话 token、revision 和写入 scope 用于防止旧会话/旧快照覆盖；没有登记也不证明没有外部写入者。结束前更新检查点、用 record 追加共享与本人记录、release 释放登记。共同方法由用户本轮授权写在 agents/PROTOCOL.md，执行指挥卡仍只在对话中交给用户。
 
+独立 Git worktree 不会自动带来主工作树未提交的代码、最新文档或协作状态。AI 接入前先按 `docs/GIT-WORKFLOW.md`「AI 直接接入 linked worktree」执行 `scripts/worktree-bootstrap.mjs` 的 plan/bootstrap；完成后再运行本地 `agents/coord.mjs brief <身份>`。没有完成快照接入时，不把 HEAD 中的旧计划/旧 CURRENT 当作当前任务，也不将源工作树的活动 session 复制成目标写入权。不同工作树的锁和记录不自动共享。
+
 ## 最小阅读集
 
 1. `README.md`：项目定位与公开说明；工程目录、构建与维护入口见 `docs/DEVELOPMENT.md`。
-2. `docs/ROADMAP.md` §2、§7：当前基线、M1-0 至 M1-5 的实施顺序与验收目标；其余章节按任务读取。版本/加载器/导入/运行时兼容改动另读 `docs/COMPATIBILITY.md`，不把长期覆盖清单全塞进 M1。
-3. `docs/M1-INTEGRATION-2026-10-30.md`：当前集成、验证和剩余门；`docs/ARCHITECTURE.md`：职责与热点。R20/R22 是历史审查快照，按报告追证，不把旧问题自动认作当前缺陷。
+2. `docs/ROADMAP.md` §2、§7「M3/M4 当前轮」与 §9：当前基线、M3/M4 阶段状态和两主线边界；`docs/M3-M4-PLAN.md` 细化交付包、依赖和验收。M1/M2 部分保留验收来源。版本/加载器/导入/运行时兼容改动另读 `docs/COMPATIBILITY.md`，不把长期覆盖清单全塞进当前轮。
+3. `docs/RELEASE-V0.1.0.md`：v0.1.0 当前集成、原生窗口、成品与未关闭门；`docs/ACCEPTANCE-M2-2026-11-03.md` 保留 M2 历史证据。`docs/ARCHITECTURE.md`、`docs/INTERFACES.md` 说明职责与接口。M1 集成及 R20/R22/R23 是历史快照，按证据追查，不把旧问题自动认作当前缺陷。
 4. `agents/START-HERE.md`、本身份 CURRENT.json 与 `agents/README.md` 最新 H 决定；共同接手规约在 PROTOCOL.md。只读取与当前切片有关的 NOTES/日志段落，不默认遍历全部历史。
 
 ROADMAP 是唯一现行计划；日期报告是当时审查快照，历史结论不自动等于当前缺陷。`docs/archive/`、`docs/ENGINEERING.md` 和旧审查按需查证，不进入默认上下文。不要把 `target/`、`node_modules/`、`dist/`、WebView 目录或 `.taste-skill/` 纳入递归源码搜索。

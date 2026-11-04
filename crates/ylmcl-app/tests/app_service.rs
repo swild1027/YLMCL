@@ -271,6 +271,8 @@ fn request(game: &std::path::Path) -> StartInstallRequest {
         concurrency: Some(ConcurrencyLimit::Fixed { level: 1 }),
         source_mode: None,
         instance_id: None,
+        installer_java: None,
+        installer_sha1: None,
     }
 }
 
@@ -1089,6 +1091,8 @@ async fn install_and_run_on_the_same_instance_are_mutually_exclusive() {
         concurrency: None,
         source_mode: None,
         instance_id: None,
+        installer_java: None,
+        installer_sha1: None,
     };
     let legacy_error = service
         .start_install(legacy_install)

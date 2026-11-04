@@ -16,8 +16,15 @@ use ylmcl_contract::{AuthAttemptSnapshot, AuthAttemptTargetRequest, AuthState};
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Mode {
     PendingThenSuccess,
+    SlowDownThenSuccess,
     Reject,
     Expired,
+    XboxRestricted,
+    NoEntitlement,
+    NoProfile,
+    RateLimited,
+    Timeout,
+    OversizedDeviceCode,
 }
 
 #[derive(Debug)]
@@ -96,6 +103,8 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<MockState>>) -> std::io:
                 let state = state.lock().unwrap();
                 if path == "/token" && body.contains("grant_type=refresh_token") {
                     state.refresh_delay_ms
+                } else if path == "/token" && state.mode == Mode::Timeout {
+                    200
                 } else {
                     0
                 }
@@ -117,16 +126,22 @@ async fn handle(mut stream: TcpStream, state: Arc<Mutex<MockState>>) -> std::io:
 
 fn route(path: &str, body: &str, state: &Arc<Mutex<MockState>>) -> (u16, String) {
     match path {
-        "/devicecode" => (
-            200,
-            r#"{"user_code":"ABCD-EFGH","device_code":"DEVICE","verification_uri":"https://microsoft.com/devicelogin","interval":1,"expires_in":900}"#.to_string(),
-        ),
+        "/devicecode" => {
+            if state.lock().unwrap().mode == Mode::OversizedDeviceCode {
+                return (
+                    200,
+                    format!("{{\"padding\":\"{}\"}}", "x".repeat(256 * 1024)),
+                );
+            }
+            (
+                200,
+                r#"{"user_code":"ABCD-EFGH","device_code":"DEVICE","verification_uri":"https://microsoft.com/devicelogin","interval":1,"expires_in":900}"#.to_string(),
+            )
+        }
         "/token" => {
             let mut state = state.lock().unwrap();
             if body.contains("grant_type=refresh_token") {
                 state.refresh_calls += 1;
-                // The refreshed session is long-lived; the cache must accept it
-                // so a waiting launch does not refresh a second time.
                 state.mc_expires_in = 86_400;
                 if state.refresh_invalid_grant {
                     return (
@@ -139,33 +154,40 @@ fn route(path: &str, body: &str, state: &Arc<Mutex<MockState>>) -> (u16, String)
                     r#"{"access_token":"ms-refreshed","refresh_token":"ROTATED"}"#.to_string(),
                 );
             }
+            state.token_calls += 1;
             match state.mode {
                 Mode::Reject => (
                     400,
                     r#"{"error":"access_denied","error_description":"declined"}"#.to_string(),
                 ),
                 Mode::Expired => (400, r#"{"error":"expired_token"}"#.to_string()),
-                Mode::PendingThenSuccess => {
-                    state.token_calls += 1;
-                    if state.token_calls == 1 {
-                        (400, r#"{"error":"authorization_pending"}"#.to_string())
-                    } else {
-                        (
-                            200,
-                            r#"{"access_token":"ms-token","refresh_token":"REFRESH-1"}"#.to_string(),
-                        )
-                    }
+                Mode::RateLimited => (429, r#"{"error":"temporarily_unavailable"}"#.to_string()),
+                Mode::PendingThenSuccess if state.token_calls == 1 => {
+                    (400, r#"{"error":"authorization_pending"}"#.to_string())
                 }
+                Mode::SlowDownThenSuccess if state.token_calls == 1 => {
+                    (400, r#"{"error":"slow_down"}"#.to_string())
+                }
+                _ => (
+                    200,
+                    r#"{"access_token":"ms-token","refresh_token":"REFRESH-1"}"#.to_string(),
+                ),
             }
         }
         "/xbl" => (
             200,
             r#"{"Token":"XBL-TOKEN","DisplayClaims":{"xui":[{"uhs":"UHS-1"}]}}"#.to_string(),
         ),
-        "/xsts" => (
-            200,
-            r#"{"Token":"XSTS-TOKEN","DisplayClaims":{"xui":[{"xid":"999","uhs":"UHS-1"}]}}"#.to_string(),
-        ),
+        "/xsts" => {
+            if state.lock().unwrap().mode == Mode::XboxRestricted {
+                (401, r#"{"XErr":2148916233}"#.to_string())
+            } else {
+                (
+                    200,
+                    r#"{"Token":"XSTS-TOKEN","DisplayClaims":{"xui":[{"xid":"999","uhs":"UHS-1"}]}}"#.to_string(),
+                )
+            }
+        }
         "/mc" => {
             let expires = state.lock().unwrap().mc_expires_in;
             (
@@ -173,14 +195,27 @@ fn route(path: &str, body: &str, state: &Arc<Mutex<MockState>>) -> (u16, String)
                 format!(r#"{{"access_token":"MC-TOKEN","expires_in":{expires}}}"#),
             )
         }
-        "/entitlements" => (
-            200,
-            r#"{"items":[{"name":"product_minecraft"}]}"#.to_string(),
-        ),
-        "/profile" => (
-            200,
-            r#"{"id":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"TestPlayer"}"#.to_string(),
-        ),
+        "/entitlements" => {
+            if state.lock().unwrap().mode == Mode::NoEntitlement {
+                (200, r#"{"items":[]}"#.to_string())
+            } else {
+                (
+                    200,
+                    r#"{"items":[{"name":"product_minecraft"}]}"#.to_string(),
+                )
+            }
+        }
+        "/profile" => {
+            if state.lock().unwrap().mode == Mode::NoProfile {
+                (404, r#"{"error":"not_found"}"#.to_string())
+            } else {
+                (
+                    200,
+                    r#"{"id":"069a79f4-44e9-4726-a5be-fca90e38aaf5","name":"TestPlayer"}"#
+                        .to_string(),
+                )
+            }
+        }
         _ => (404, r#"{"error":"not_found"}"#.to_string()),
     }
 }
@@ -444,9 +479,9 @@ async fn an_invalid_grant_marks_the_account_for_reauthorization() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_selected_account_is_used_when_the_request_names_none() {
+async fn a_selected_account_does_not_change_the_legacy_offline_default() {
     let dir = temp_dir("selection");
-    let server = start_mock(Mode::PendingThenSuccess, 86_400).await;
+    let server = start_mock(Mode::PendingThenSuccess, 1).await;
     let service = AppService::new(config(&dir, &server)).expect("service");
     let started = service.start_auth(Default::default()).await.expect("start");
     let finished = wait_terminal(&service, &started.attempt_id).await;
@@ -460,9 +495,17 @@ async fn a_selected_account_is_used_when_the_request_names_none() {
     let error = service.launch(request).await.expect_err("not installed");
     assert!(
         error.message.contains("is not installed"),
-        "the selected account resolved and the launch failed on the missing version: {}",
+        "the legacy offline launch failed on the missing version: {}",
         error.message
     );
+    assert_eq!(
+        server.state.lock().unwrap().refresh_calls,
+        0,
+        "a selected UI account must not change an unnamed legacy launch"
+    );
+    let cleared = service.clear_account_selection().expect("clear selection");
+    assert_eq!(cleared.accounts.len(), 1);
+    assert!(cleared.selected_account_id.is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -488,20 +531,19 @@ async fn a_removed_account_never_gets_its_credential_back() {
     let launching = Arc::clone(&service);
     let launch = tokio::spawn(async move { launching.launch(request).await });
     tokio::time::sleep(Duration::from_millis(250)).await;
-    service
+    let other = AppService::new(config(&dir, &server)).expect("second entry point");
+    other
         .remove_account(&ylmcl_contract::AccountTargetRequest {
             account_id: account_id.clone(),
         })
-        .expect("remove");
+        .expect("remove from another entry point");
     let error = launch
         .await
         .expect("joined")
         .expect_err("the removed account cannot launch");
     assert_eq!(error.code, ylmcl_contract::ErrorCode::InvalidArgument);
     assert!(
-        error
-            .message
-            .contains("removed while its credential was refreshing"),
+        error.message.contains("late result was discarded"),
         "{}",
         error.message
     );
@@ -513,15 +555,27 @@ async fn a_removed_account_never_gets_its_credential_back() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+#[cfg(windows)]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_index_write_failure_leaves_no_credential_behind() {
+    use std::os::windows::fs::OpenOptionsExt;
+
     let dir = temp_dir("index-failure");
     let server = start_mock(Mode::PendingThenSuccess, 86_400).await;
-    std::fs::create_dir_all(dir.join("auth")).expect("auth dir");
-    // The index path is a directory: publishing the account must fail after
-    // the credential write, and the write must be compensated away.
-    std::fs::create_dir_all(dir.join("auth").join("accounts.json")).expect("blocker");
     let service = AppService::new(config(&dir, &server)).expect("service");
+    service.accounts().expect("initial readable empty index");
+    let index = dir.join("auth").join("accounts.json");
+    std::fs::write(
+        &index,
+        br#"{"schema_version":1,"accounts":[],"generation":0}"#,
+    )
+    .expect("readable index");
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(1)
+        .open(&index)
+        .expect("hold the readable index without delete sharing");
     let started = service.start_auth(Default::default()).await.expect("start");
     let finished = wait_terminal(&service, &started.attempt_id).await;
     assert_eq!(finished.state, AuthState::Failed, "{finished:?}");
@@ -533,5 +587,215 @@ async fn an_index_write_failure_leaves_no_credential_behind() {
         !credential.is_file(),
         "the orphan credential must be removed"
     );
+    drop(held);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_reopened_service_reconciles_missing_and_orphan_credentials() {
+    let dir = temp_dir("reconcile-reopen");
+    let server = start_mock(Mode::PendingThenSuccess, 86_400).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    assert_eq!(finished.state, AuthState::Succeeded, "{finished:?}");
+    let account_id = finished.account.expect("summary").account_id;
+    let credentials = dir.join("auth").join("credentials");
+    let credential = credentials.join(format!("{account_id}.json"));
+    assert!(credential.is_file());
+    std::fs::remove_file(&credential).expect("drop the credential");
+    let orphan = credentials.join("msa-orphan.json");
+    std::fs::write(&orphan, b"{}").expect("write an orphan");
+
+    let reopened = AppService::new(config(&dir, &server)).expect("reopened service");
+    let listed = reopened.accounts().expect("accounts after reopen");
+    let missing = listed
+        .accounts
+        .iter()
+        .find(|account| account.account_id == account_id)
+        .expect("the indexed account stays visible");
+    assert!(
+        missing.needs_reauth,
+        "an account without a credential must ask for authorization again"
+    );
+    assert!(!orphan.exists(), "the orphan credential must be removed");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn slow_down_backs_off_the_backend_device_poll() {
+    let dir = temp_dir("slow-down");
+    let server = start_mock(Mode::SlowDownThenSuccess, 86_400).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let began = std::time::Instant::now();
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    assert_eq!(finished.state, AuthState::Succeeded, "{finished:?}");
+    assert_eq!(server.state.lock().unwrap().token_calls, 2);
+    assert!(
+        began.elapsed() >= Duration::from_secs(6),
+        "the backend did not honor slow_down: {:?}",
+        began.elapsed()
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn xbox_entitlement_and_profile_failures_have_stable_error_codes() {
+    for (mode, code) in [
+        (
+            Mode::XboxRestricted,
+            ylmcl_contract::ErrorCode::XboxRestricted,
+        ),
+        (
+            Mode::NoEntitlement,
+            ylmcl_contract::ErrorCode::NoEntitlement,
+        ),
+        (Mode::NoProfile, ylmcl_contract::ErrorCode::NoEntitlement),
+    ] {
+        let dir = temp_dir("service-failure");
+        let server = start_mock(mode, 86_400).await;
+        let service = AppService::new(config(&dir, &server)).expect("service");
+        let started = service.start_auth(Default::default()).await.expect("start");
+        let finished = wait_terminal(&service, &started.attempt_id).await;
+        assert_eq!(finished.state, AuthState::Failed, "{mode:?}: {finished:?}");
+        assert_eq!(finished.error.expect("error").code, code, "{mode:?}");
+        assert!(service.accounts().expect("accounts").accounts.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rate_limiting_stops_instead_of_polluting_the_service_with_retries() {
+    let dir = temp_dir("rate-limit");
+    let server = start_mock(Mode::RateLimited, 86_400).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    assert_eq!(finished.state, AuthState::Failed, "{finished:?}");
+    assert_eq!(
+        finished.error.expect("error").code,
+        ylmcl_contract::ErrorCode::NetworkFailed
+    );
+    assert_eq!(server.state.lock().unwrap().token_calls, 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_authentication_timeout_is_a_network_failure_not_a_new_account() {
+    let dir = temp_dir("timeout");
+    let server = start_mock(Mode::Timeout, 86_400).await;
+    let mut configuration = config(&dir, &server);
+    configuration.http_timeout = Duration::from_millis(50);
+    let service = AppService::new(configuration).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let finished = wait_terminal(&service, &started.attempt_id).await;
+    assert_eq!(finished.state, AuthState::Failed, "{finished:?}");
+    assert_eq!(
+        finished.error.expect("error").code,
+        ylmcl_contract::ErrorCode::NetworkFailed
+    );
+    assert!(service.accounts().expect("accounts").accounts.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_oversized_authentication_response_is_rejected_before_json_parsing() {
+    let dir = temp_dir("oversized");
+    let server = start_mock(Mode::OversizedDeviceCode, 86_400).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let error = service.start_auth(Default::default()).await.unwrap_err();
+    assert_eq!(error.code, ylmcl_contract::ErrorCode::NetworkFailed);
+    assert!(error.message.contains("byte limit"), "{}", error.message);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_corrupt_credential_never_becomes_an_offline_launch() {
+    let dir = temp_dir("corrupt-credential");
+    let server = start_mock(Mode::PendingThenSuccess, 1).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let account_id = wait_terminal(&service, &started.attempt_id)
+        .await
+        .account
+        .expect("account")
+        .account_id;
+    let credential = dir
+        .join("auth")
+        .join("credentials")
+        .join(format!("{account_id}.json"));
+    std::fs::write(&credential, b"not a protected credential").expect("corrupt");
+    let mut request = ylmcl_contract::LaunchRequest::new("1.20.1", dir.join("game"));
+    request.account_id = Some(account_id);
+    let error = service
+        .launch(request)
+        .await
+        .expect_err("corrupt credential");
+    assert_eq!(
+        error.code,
+        ylmcl_contract::ErrorCode::CredentialStorageFailed
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_credential_delete_can_be_retried_without_resurrecting_the_account() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let dir = temp_dir("delete-retry");
+    let server = start_mock(Mode::PendingThenSuccess, 86_400).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    let account_id = wait_terminal(&service, &started.attempt_id)
+        .await
+        .account
+        .expect("account")
+        .account_id;
+    let credential = dir
+        .join("auth")
+        .join("credentials")
+        .join(format!("{account_id}.json"));
+    let held = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .share_mode(1)
+        .open(&credential)
+        .expect("hold the credential without delete sharing");
+    let error = service
+        .remove_account(&ylmcl_contract::AccountTargetRequest {
+            account_id: account_id.clone(),
+        })
+        .expect_err("Windows must reject deletion while the file is held");
+    assert_eq!(
+        error.code,
+        ylmcl_contract::ErrorCode::CredentialStorageFailed
+    );
+    assert!(service.accounts().expect("accounts").accounts.is_empty());
+    drop(held);
+    let remaining = service
+        .remove_account(&ylmcl_contract::AccountTargetRequest { account_id })
+        .expect("retry removes only the orphaned credential");
+    assert!(remaining.accounts.is_empty());
+    assert!(!credential.exists());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_cancels_authorization_and_a_late_response_adds_nothing() {
+    let dir = temp_dir("shutdown");
+    let server = start_mock(Mode::PendingThenSuccess, 86_400).await;
+    let service = AppService::new(config(&dir, &server)).expect("service");
+    let started = service.start_auth(Default::default()).await.expect("start");
+    service.shutdown().await;
+    let cancelled = service
+        .auth_status(&AuthAttemptTargetRequest {
+            attempt_id: started.attempt_id,
+        })
+        .expect("cancelled status");
+    assert_eq!(cancelled.state, AuthState::Cancelled);
+    tokio::time::sleep(Duration::from_millis(1_200)).await;
+    assert!(service.accounts().expect("accounts").accounts.is_empty());
     let _ = std::fs::remove_dir_all(&dir);
 }

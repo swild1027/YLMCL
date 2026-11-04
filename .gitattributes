@@ -15,3 +15,6 @@
 scripts/git-hooks/* text eol=lf
 *.png binary
 *.ico binary
+
+# Preserve this upstream fixture's original trailing spaces.
+fixtures/m4/forge-1.20.1-47.2.0/version.json whitespace=-trailing-space

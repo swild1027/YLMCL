@@ -14,7 +14,7 @@
 use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Component, Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
@@ -811,7 +811,7 @@ fn resolve_target(
             .expect("find returned a registry containing the instance")
             .clone();
         instance.ensure_supported_components()?;
-        let version = instance.game_version()?;
+        let version = instance.runtime_version()?;
         let requested_version = request.version.trim();
         if !requested_version.is_empty() && requested_version != version {
             return Err(CommandError::new(
@@ -889,6 +889,7 @@ fn resolve_target(
                 },
                 client_id: identity.map(|who| who.client_id.clone()),
                 xuid: identity.and_then(|who| who.xuid.clone()),
+                isolation: instance.effective_isolation(),
                 java: request.java.clone().or_else(|| {
                     instance
                         .document
@@ -935,6 +936,7 @@ fn resolve_target(
                 },
                 client_id: identity.map(|who| who.client_id.clone()),
                 xuid: identity.and_then(|who| who.xuid.clone()),
+                isolation: None,
                 java: request.java.clone(),
             },
         })
@@ -1068,6 +1070,7 @@ async fn launch_owned(
     let monitor_owner = owner.clone();
     let monitor_record = record.clone();
     let monitor_log = log_path.clone();
+    let monitor_secrets = launch_secrets(&prepared.args);
     tokio::spawn(async move {
         monitor_session(
             child,
@@ -1076,6 +1079,7 @@ async fn launch_owned(
             monitor_coordination,
             monitor_owner,
             monitor_log,
+            monitor_secrets,
             if wait { timeout_ms } else { None },
             sender,
         )
@@ -1163,6 +1167,7 @@ async fn monitor_session(
     coordination: SharedCoordination,
     owner: BusyOwner,
     log_path: PathBuf,
+    secrets: Vec<String>,
     timeout_ms: Option<u64>,
     sender: Option<oneshot::Sender<SessionReport>>,
 ) {
@@ -1173,7 +1178,12 @@ async fn monitor_session(
         loop {
             tokio::select! {
                 result = &mut waiting => break result,
-                _ = ticker.tick() => cap_session_log(&log_path),
+                _ = ticker.tick() => {
+                    cap_session_log(&log_path);
+                    if let Err(error) = redact_session_log(&log_path, &secrets) {
+                        eprintln!("session log redaction failed: {error}");
+                    }
+                },
             }
         }
     };
@@ -1219,6 +1229,9 @@ async fn monitor_session(
         );
     }
     cap_session_log(&log_path);
+    if let Err(error) = redact_session_log(&log_path, &secrets) {
+        eprintln!("session log redaction failed: {error}");
+    }
     append_log_footer(&log_path, &record, process_alive);
     prune_terminal_sessions(&scope);
     release_scope(&coordination, &scope, &owner);
@@ -1241,6 +1254,93 @@ fn cap_session_log(path: &Path) {
         }
     }
 }
+
+fn launch_secrets(args: &[String]) -> Vec<String> {
+    args.windows(2)
+        .filter(|pair| {
+            matches!(
+                pair[0].as_str(),
+                "--accessToken" | "--access_token" | "--auth_session"
+            )
+        })
+        .map(|pair| pair[1].clone())
+        .filter(|value| value.len() >= 8)
+        .collect()
+}
+
+fn redact_session_log(path: &Path, secrets: &[String]) -> std::io::Result<()> {
+    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
+    let mut original = Vec::new();
+    file.read_to_end(&mut original)?;
+    let redacted = redact_bytes(&original, secrets);
+    if redacted != original {
+        file.seek(SeekFrom::Start(0))?;
+        file.write_all(&redacted)?;
+        file.flush()?;
+    }
+    Ok(())
+}
+
+pub(crate) fn redact_log_for_display(bytes: &[u8]) -> String {
+    String::from_utf8_lossy(&redact_bytes(bytes, &[])).into_owned()
+}
+
+fn redact_bytes(original: &[u8], secrets: &[String]) -> Vec<u8> {
+    let mut bytes = original.to_vec();
+    for secret in secrets.iter().filter(|secret| secret.len() >= 8) {
+        replace_bytes(&mut bytes, secret.as_bytes(), b'*');
+    }
+    for flag in [
+        b"--accessToken".as_slice(),
+        b"--access_token".as_slice(),
+        b"--auth_session".as_slice(),
+    ] {
+        let mut cursor = 0;
+        while cursor < bytes.len() {
+            let Some(relative) = find_bytes(&bytes[cursor..], flag) else {
+                break;
+            };
+            let flag_start = cursor + relative;
+            let mut start = flag_start + flag.len();
+            while start < bytes.len() && matches!(bytes[start], b' ' | b'\t' | b'=' | b'"') {
+                start += 1;
+            }
+            let mut end = start;
+            while end < bytes.len()
+                && !matches!(bytes[end], b' ' | b'\t' | b'\r' | b'\n' | b',' | b'"')
+            {
+                end += 1;
+            }
+            if end > start {
+                bytes[start..end].fill(b'*');
+            }
+            cursor = end.max(flag_start + flag.len());
+        }
+    }
+    bytes
+}
+
+fn replace_bytes(bytes: &mut [u8], needle: &[u8], replacement: u8) {
+    if needle.is_empty() {
+        return;
+    }
+    let mut cursor = 0;
+    while cursor + needle.len() <= bytes.len() {
+        let Some(relative) = find_bytes(&bytes[cursor..], needle) else {
+            return;
+        };
+        let start = cursor + relative;
+        bytes[start..start + needle.len()].fill(replacement);
+        cursor = start + needle.len();
+    }
+}
+
+fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|window| window == needle)
+}
+
 fn prune_terminal_sessions(scope: &SessionScope) {
     let Ok((records, _)) = read_session_records_from(scope) else {
         return;
@@ -1266,8 +1366,9 @@ fn prune_terminal_sessions(scope: &SessionScope) {
 // never permission to kill. Add process creation identity before reattachment
 // or stop/restart support; PID reuse can otherwise block a stale ledger.
 // ARCH(DETACHED-LOG): direct inherited files keep the game alive after launcher
-// exit. The 8 MiB cap runs only while supervised; a detached process cannot be
-// bounded without a persistent owner. Do not add an unbounded pipe/drain queue.
+// exit. The 8 MiB cap and same-length token redaction run only while supervised;
+// a detached process cannot be bounded or continuously filtered without a persistent
+// owner. Public reads also redact flag-shaped echoes. Do not add an unbounded pipe.
 
 fn append_log_footer(path: &Path, record: &SessionRecord, process_alive: Option<bool>) {
     let Ok(mut file) = OpenOptions::new().append(true).open(path) else {
@@ -1333,7 +1434,10 @@ pub(crate) fn list_instance_sessions(
             "this service has no data directory; instance sessions require one",
         )
     })?;
-    let registry = instances::find(data_dir, instance_id)?;
+    // Session observation is a read-only view: it must not finish a legacy
+    // migration or rename the instance directory just because the detail page
+    // asked for its sessions.
+    let registry = instances::find_read_only(data_dir, instance_id)?;
     let instance = registry
         .find(instance_id)
         .expect("find returned a registry containing the instance");
@@ -1464,6 +1568,33 @@ mod tests {
     }
 
     #[test]
+    fn listing_instance_sessions_does_not_migrate_a_legacy_instance() {
+        let data = temp_dir("session-legacy-read");
+        let legacy = data.path().join("instances").join("legacy-1201");
+        std::fs::create_dir_all(&legacy).unwrap();
+        let file = legacy.join("instance.json");
+        let bytes = br#"{"name":"Legacy","version":"1.20.1"}"#;
+        std::fs::write(&file, bytes).unwrap();
+        let listed = instances::list(data.path()).unwrap();
+        let id = listed
+            .instances
+            .first()
+            .expect("legacy instance listed")
+            .id
+            .clone();
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+        list_instance_sessions(&config, &new_coordination(), &id).unwrap();
+        assert!(
+            legacy.exists(),
+            "the read-only session listing must not rename the legacy directory"
+        );
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    }
+
+    #[test]
     fn an_unreadable_session_record_is_preserved_and_reported() {
         let dir = temp_dir("bad-session");
         let scope = SessionScope::for_game_dir(dir.path());
@@ -1519,5 +1650,30 @@ mod log_bound_tests {
         assert!(std::fs::read_to_string(&path)
             .unwrap()
             .ends_with("new output"));
+    }
+
+    #[test]
+    fn game_output_redaction_masks_secrets_and_flag_echoes_without_resizing() {
+        let original = b"MC-SECRET --accessToken OTHER-SECRET\n";
+        let redacted = redact_bytes(original, &["MC-SECRET".to_string()]);
+        assert_eq!(redacted.len(), original.len());
+        let text = String::from_utf8(redacted).unwrap();
+        assert!(!text.contains("MC-SECRET"), "{text}");
+        assert!(!text.contains("OTHER-SECRET"), "{text}");
+        assert!(text.contains("--accessToken"), "{text}");
+    }
+
+    #[test]
+    fn redacted_log_files_accept_later_output_at_the_same_length() {
+        let dir = temp_dir();
+        let path = dir.path().join("redacted.log");
+        std::fs::write(&path, b"MC-SECRET").unwrap();
+        redact_session_log(&path, &["MC-SECRET".to_string()]).unwrap();
+        let mut writer = OpenOptions::new().append(true).open(&path).unwrap();
+        writer.write_all(b"\nnew output").unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.len(), b"MC-SECRET\nnew output".len());
+        assert!(!String::from_utf8_lossy(&bytes).contains("MC-SECRET"));
+        assert!(bytes.ends_with(b"new output"));
     }
 }

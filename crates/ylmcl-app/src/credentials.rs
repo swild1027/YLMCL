@@ -159,6 +159,47 @@ impl CredentialStore {
             ))),
         }
     }
+
+    /// Account ids that currently have a credential file. Used by the reopen
+    /// reconciliation to detect both missing and orphaned credentials.
+    pub(crate) fn stored_account_ids(&self) -> Result<Vec<String>, CommandError> {
+        let entries = match std::fs::read_dir(&self.dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(storage_failure(format!(
+                    "cannot list credentials {}: {error}",
+                    self.dir.display()
+                )))
+            }
+        };
+        let mut ids = Vec::new();
+        for entry in entries {
+            let entry = entry.map_err(|error| {
+                storage_failure(format!(
+                    "cannot read a credential entry in {}: {error}",
+                    self.dir.display()
+                ))
+            })?;
+            if !entry
+                .file_type()
+                .map(|kind| kind.is_file())
+                .unwrap_or(false)
+            {
+                continue;
+            }
+            let path = entry.path();
+            if path.extension().and_then(|extension| extension.to_str()) != Some("json") {
+                continue;
+            }
+            if let Some(stem) = path.file_stem().and_then(|stem| stem.to_str()) {
+                if !stem.is_empty() {
+                    ids.push(stem.to_string());
+                }
+            }
+        }
+        Ok(ids)
+    }
 }
 
 fn storage_failure(message: impl Into<String>) -> CommandError {

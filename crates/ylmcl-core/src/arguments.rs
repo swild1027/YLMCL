@@ -48,20 +48,32 @@ pub(crate) fn build_replacements(
     classpath: &str,
     paths: &ReplacementPaths<'_>,
     offline_uuid: &str,
-) -> Vec<(String, String)> {
+) -> Result<Vec<(String, String)>, PlanError> {
     let index_name = version.assets_index_name();
     let account_type = launch.account_type.to_lowercase();
-    let logged_in = (account_type == "littleskin" || account_type == "microsoft")
-        && launch
-            .access_token
-            .as_deref()
-            .map(|s| !s.is_empty())
-            .unwrap_or(false)
-        && launch
-            .uuid
-            .as_deref()
-            .map(|s| !s.is_empty())
-            .unwrap_or(false);
+    let logged_in = match account_type.as_str() {
+        "microsoft" | "littleskin" => true,
+        "offline" => false,
+        _ => return Err(PlanError::InvalidIdentity {
+            account_type,
+            reason:
+                "unsupported account type; choose explicit offline or a supported online identity"
+                    .to_string(),
+        }),
+    };
+    if logged_in {
+        for (field, present) in [
+            ("access token", launch.access_token.as_deref()),
+            ("UUID", launch.uuid.as_deref()),
+        ] {
+            if !present.is_some_and(|value| !value.is_empty()) {
+                return Err(PlanError::InvalidIdentity {
+                    account_type,
+                    reason: format!("an online identity requires a non-empty {field}; refusing an offline fallback"),
+                });
+            }
+        }
+    }
     let auth_uuid = if logged_in {
         launch.uuid.clone().unwrap_or_default()
     } else {
@@ -121,7 +133,7 @@ pub(crate) fn build_replacements(
     add("${clientid}", launch.client_id.clone().unwrap_or_default());
     add("${auth_xuid}", launch.xuid.clone().unwrap_or_default());
     add("${quickPlayPath}", String::new());
-    map
+    Ok(map)
 }
 
 pub(crate) fn apply(arg: &str, replacements: &[(String, String)]) -> String {

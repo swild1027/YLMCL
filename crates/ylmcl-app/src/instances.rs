@@ -22,9 +22,10 @@ use serde_json::Value;
 use ylmcl_contract::{
     CommandError, CreateInstanceRequest, ErrorCode, InstanceComponent, InstanceIssue, InstanceJava,
     InstanceSource, InstanceSourceKind, InstanceSummary, LauncherStateDto, ListInstancesResponse,
-    OfflineIdentity, RenameInstanceRequest, SelectInstanceRequest, INSTANCE_SCHEMA_VERSION,
+    OfflineIdentity, RenameInstanceRequest, SelectInstanceRequest, SetInstanceIsolationRequest,
+    SetInstanceLoaderRequest, SetLauncherIsolationRequest, INSTANCE_SCHEMA_VERSION,
 };
-use ylmcl_core::{offline_uuid, safe_name};
+use ylmcl_core::{offline_uuid, safe_name, IsolationFacts, IsolationPolicy};
 use ylmcl_orchestrator::InstallOutcome;
 use ylmcl_storage::{write_atomic, write_atomic_blocking};
 
@@ -33,6 +34,16 @@ pub(crate) const INSTANCE_FILE: &str = "instance.json";
 const LAUNCHER_FILE: &str = "launcher.json";
 const LAUNCHER_SCHEMA_VERSION: u32 = 1;
 const GAME_COMPONENT: &str = "game";
+
+/// Reading a registry either only observes disk or may finish pending
+/// migrations. Listing/status must never write; operations that change an
+/// instance (install, launch, rename, config) use `Migrate` so their later
+/// write has a schema-1 document to update.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RegistryWrite {
+    ReadOnly,
+    Migrate,
+}
 const LEGACY_KEYS: &[&str] = &[
     "schema_version",
     "id",
@@ -52,6 +63,8 @@ const LEGACY_KEYS: &[&str] = &[
     "identity",
     "memory_mb",
     "layout",
+    "isolation_policy",
+    "resolved_isolation",
     "install_revision",
     "created_unix_ms",
     "updated_unix_ms",
@@ -100,6 +113,15 @@ pub(crate) struct StoredInstance {
     pub(crate) identity: OfflineIdentity,
     #[serde(default)]
     pub(crate) memory_mb: Option<i32>,
+    /// `None` inherits the launcher default. An explicit `Off` is kept as a
+    /// per-instance opt-out, not rewritten back to `None`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) isolation_policy: Option<IsolationPolicy>,
+    /// The decision the last successful install used. Launch prefers this
+    /// exact fact, so a later default-policy change cannot move existing
+    /// instances without an explicit action.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(crate) resolved_isolation: Option<bool>,
     #[serde(default)]
     layout: StoredLayout,
     #[serde(default)]
@@ -160,31 +182,56 @@ impl LoadedInstance {
         Ok(first.version.clone())
     }
 
-    /// This build can install and launch the base game component only. A
-    /// persisted loader/local component is kept in the document, but using it
-    /// as vanilla would be a silent lie.
+    /// The id the installed marker was written under. A loader profile gets its
+    /// own id, so launching must not assume the base game version. The marker
+    /// recorded by the last successful install decides; an older document falls
+    /// back to the base game version.
+    pub(crate) fn runtime_version(&self) -> Result<String, CommandError> {
+        let game_version = self.game_version()?;
+        let Some(last) = self.document.last_install.as_ref() else {
+            return Ok(game_version);
+        };
+        let marker = Path::new(&last.marker);
+        let Some(stem) = marker.file_stem().and_then(|stem| stem.to_str()) else {
+            return Ok(game_version);
+        };
+        if stem.is_empty() || !self.marker_path(stem).is_file() {
+            return Ok(game_version);
+        }
+        Ok(stem.to_string())
+    }
+
+    /// This build can install and launch the base game plus one exact Fabric,
+    /// Forge, or NeoForge loader. Any other persisted component is kept in the
+    /// document but not executed as if it were vanilla.
     pub(crate) fn ensure_supported_components(&self) -> Result<(), CommandError> {
-        if let Some(component) = self
-            .document
-            .components
-            .iter()
-            .find(|component| component.id != GAME_COMPONENT)
-        {
-            return Err(invalid_argument(format!(
-                "instance {} declares component {} {}, which this build cannot install or launch yet; refusing to run it as vanilla",
-                self.id(),
-                component.id,
-                component.version
-            )));
+        for component in &self.document.components {
+            let loader = matches!(
+                component.id.as_str(),
+                crate::source::FABRIC_COMPONENT
+                    | crate::source::FORGE_COMPONENT
+                    | crate::source::NEOFORGE_COMPONENT
+            );
+            let supported =
+                component.id == GAME_COMPONENT || (loader && !component.version.trim().is_empty());
+            if !supported {
+                return Err(invalid_argument(format!(
+                    "instance {} declares component {} {}, which this build cannot install or launch yet; refusing to run it as vanilla",
+                    self.id(),
+                    component.id,
+                    component.version
+                )));
+            }
         }
         Ok(())
     }
 
     /// Installation additionally needs a source adapter this build actually
-    /// has. The official manifest path is the only one implemented in M1.
+    /// has: the official manifest, or the Fabric loader profile endpoint.
     pub(crate) fn ensure_supported_install(&self) -> Result<(), CommandError> {
         self.ensure_supported_components()?;
-        if self.document.source.kind != InstanceSourceKind::Official {
+        let supported = crate::source::source_supports_install(&self.document.source);
+        if !supported {
             return Err(invalid_argument(format!(
                 "instance {} uses source {} ({}), which this build cannot install from; the instance was not treated as an official install",
                 self.id(),
@@ -196,7 +243,7 @@ impl LoadedInstance {
     }
 
     pub(crate) fn is_installed(&self) -> bool {
-        let Ok(version) = self.game_version() else {
+        let Ok(version) = self.runtime_version() else {
             return false;
         };
         let marker = self.marker_path(&version);
@@ -228,6 +275,75 @@ impl LoadedInstance {
             .join(format!("{}.jar", safe_name(jar_id)))
     }
 
+    /// True when a component that can load mods is present. This is the real
+    /// component relation, not a `mods` directory or a version name.
+    pub(crate) fn has_mod_capable_component(&self) -> bool {
+        self.document.components.iter().any(|component| {
+            matches!(
+                component.id.as_str(),
+                crate::source::FABRIC_COMPONENT
+                    | crate::source::FORGE_COMPONENT
+                    | crate::source::NEOFORGE_COMPONENT
+            )
+        })
+    }
+
+    /// The version metadata type of the installed marker, when it is readable.
+    fn version_is_release(&self) -> Option<bool> {
+        let version = self.runtime_version().ok()?;
+        let bytes = fs::read(self.marker_path(&version)).ok()?;
+        let value: Value = serde_json::from_slice(&bytes).ok()?;
+        value
+            .get("type")
+            .and_then(Value::as_str)
+            .map(|value| value.eq_ignore_ascii_case("release"))
+    }
+
+    pub(crate) fn isolation_facts(&self) -> IsolationFacts {
+        IsolationFacts {
+            mod_capable: self.has_mod_capable_component(),
+            release: self.version_is_release(),
+        }
+    }
+
+    /// The effective decision this instance already has: the recorded install
+    /// fact first, then an explicitly chosen policy resolved from disk facts.
+    /// `None` means the instance never took part in the policy (old layout),
+    /// and launch keeps its legacy directory heuristic.
+    pub(crate) fn effective_isolation(&self) -> Option<bool> {
+        if let Some(decision) = self.document.resolved_isolation {
+            return Some(decision);
+        }
+        let policy = self.document.isolation_policy?;
+        policy.resolve(self.isolation_facts()).ok()
+    }
+
+    /// The writable layout currently on disk, for change guards.
+    pub(crate) fn detected_isolation(&self) -> bool {
+        if let Some(decision) = self.document.resolved_isolation {
+            return decision;
+        }
+        let Ok(entries) = fs::read_dir(self.game_dir().join("versions")) else {
+            return false;
+        };
+        entries
+            .flatten()
+            .any(|entry| entry.path().join("game").is_dir())
+    }
+
+    /// True when either candidate layout already holds user-owned data.
+    fn has_any_user_files(&self) -> bool {
+        if dir_has_user_files(&self.game_dir()) {
+            return true;
+        }
+        let Ok(entries) = fs::read_dir(self.game_dir().join("versions")) else {
+            return false;
+        };
+        entries
+            .flatten()
+            .any(|entry| dir_has_user_files(&entry.path().join("game")))
+    }
+
     pub(crate) fn summary(&self, selected: bool) -> InstanceSummary {
         InstanceSummary {
             schema_version: self.document.schema_version,
@@ -239,6 +355,8 @@ impl LoadedInstance {
             java: self.document.java.clone(),
             identity: self.document.identity.clone(),
             memory_mb: self.document.memory_mb,
+            isolation_policy: self.document.isolation_policy,
+            effective_isolation: self.effective_isolation(),
             install_revision: self.document.install_revision,
             installed: self.is_installed(),
             selected,
@@ -246,6 +364,45 @@ impl LoadedInstance {
             updated_unix_ms: self.document.updated_unix_ms,
         }
     }
+}
+
+/// User-owned entries whose presence means a layout change must not happen
+/// implicitly. Launcher-managed libraries, assets and caches are not listed.
+const USER_FILE_NAMES: &[&str] = &[
+    "mods",
+    "config",
+    "saves",
+    "options.txt",
+    "servers.dat",
+    "resourcepacks",
+    "shaderpacks",
+];
+
+fn dir_has_user_files(path: &Path) -> bool {
+    USER_FILE_NAMES.iter().any(|name| path.join(name).exists())
+}
+
+/// Refuse to switch an instance to a different writable layout while user
+/// files exist. No file is ever moved or merged automatically.
+pub(crate) fn ensure_isolation_change(
+    instance: &LoadedInstance,
+    decision: bool,
+) -> Result<(), CommandError> {
+    let existing = instance.detected_isolation();
+    if existing == decision {
+        return Ok(());
+    }
+    if instance.has_any_user_files() {
+        return Err(invalid_argument(format!(
+            "instance {} already has user files in its {} layout; switching to an {} layout is \
+             not applied automatically and no files are moved or merged. Create a new instance, \
+             or choose a policy that keeps the current layout",
+            instance.id(),
+            if existing { "isolated" } else { "shared" },
+            if decision { "isolated" } else { "shared" },
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Default)]
@@ -281,6 +438,8 @@ struct LauncherDocument {
     schema_version: u32,
     #[serde(default)]
     selected_instance_id: Option<String>,
+    #[serde(default)]
+    isolation_policy: IsolationPolicy,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
@@ -548,10 +707,11 @@ fn ensure_dir_matches_id(dir: &Path, document: &StoredInstance) -> Result<PathBu
     rename_dir_to_id(dir, &document.id)
 }
 
-// ARCH(INSTANCE-MIGRATION): legacy read migration currently performs writes.
-// Before supporting concurrent imports, move it behind a registry transaction;
-// never add more migration writes to list/status or rename active game roots.
-fn load_instance_dir(dir: &Path) -> Result<LoadedInstance, InstanceIssue> {
+// ARCH(INSTANCE-MIGRATION): a read-only registry never renames a directory or
+// rewrites a document; only operations that own an instance use `Migrate`.
+// Do not add write fallbacks to list/status, and do not rename an active game
+// root from a plain read.
+fn load_instance_dir(dir: &Path, write: RegistryWrite) -> Result<LoadedInstance, InstanceIssue> {
     let file = dir.join(INSTANCE_FILE);
     let bytes = fs::read(&file).map_err(|error| {
         issue(
@@ -606,7 +766,10 @@ fn load_instance_dir(dir: &Path) -> Result<LoadedInstance, InstanceIssue> {
         ));
     }
     if schema == 0 {
-        return migrate_schema_zero(dir, &file, value);
+        return match write {
+            RegistryWrite::ReadOnly => read_schema_zero(dir, &file, value),
+            RegistryWrite::Migrate => migrate_schema_zero(dir, &file, value),
+        };
     }
 
     let document: StoredInstance = serde_json::from_value(value).map_err(|error| {
@@ -627,7 +790,10 @@ fn load_instance_dir(dir: &Path) -> Result<LoadedInstance, InstanceIssue> {
         ));
     }
     validate_layout(&document.layout).map_err(|message| issue(&file, message))?;
-    let dir = ensure_dir_matches_id(dir, &document)?;
+    let dir = match write {
+        RegistryWrite::ReadOnly => dir.to_path_buf(),
+        RegistryWrite::Migrate => ensure_dir_matches_id(dir, &document)?,
+    };
     Ok(LoadedInstance { dir, document })
 }
 
@@ -636,6 +802,38 @@ fn migrate_schema_zero(
     file: &Path,
     value: Value,
 ) -> Result<LoadedInstance, InstanceIssue> {
+    let document = parse_schema_zero(dir, file, value)?;
+    // Move the directory before writing the upgraded document: a failed move
+    // then leaves the old document exactly where it was, and a crash after the
+    // move is retried on the next explicit operation.
+    let dir = rename_dir_to_id(dir, &document.id)?;
+    let file = dir.join(INSTANCE_FILE);
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|error| issue(&file, format!("cannot encode migrated instance: {error}")))?;
+    write_atomic_blocking(&file, &bytes)
+        .map_err(|error| issue(&file, format!("cannot write migrated instance: {error}")))?;
+    Ok(LoadedInstance { dir, document })
+}
+
+/// A read-only listing parses a legacy document into the current shape in
+/// memory. It never renames the directory or writes the file.
+fn read_schema_zero(
+    dir: &Path,
+    file: &Path,
+    value: Value,
+) -> Result<LoadedInstance, InstanceIssue> {
+    let document = parse_schema_zero(dir, file, value)?;
+    Ok(LoadedInstance {
+        dir: dir.to_path_buf(),
+        document,
+    })
+}
+
+fn parse_schema_zero(
+    dir: &Path,
+    file: &Path,
+    value: Value,
+) -> Result<StoredInstance, InstanceIssue> {
     let object = value.as_object().ok_or_else(|| {
         issue(
             file,
@@ -657,22 +855,14 @@ fn migrate_schema_zero(
                 )
             })?;
 
-    let parent = dir.parent().ok_or_else(|| {
-        issue(
-            file,
-            format!("legacy instance directory {} has no parent", dir.display()),
-        )
-    })?;
     let layout = parse_legacy_layout(object.get("layout"))
         .map_err(|message| issue(file, format!("legacy layout is invalid: {message}")))?;
-    let requested_id =
-        string_field(object, &["id", "instance_id"]).filter(|id| valid_instance_id(id));
-    let id = requested_id.unwrap_or_else(|| new_instance_id(parent));
-    // Move the directory before writing the upgraded document: a failed move
-    // then leaves the old document exactly where it was, and a crash after the
-    // move is retried on the next read.
-    let dir = rename_dir_to_id(dir, &id)?;
-    let file = dir.join(INSTANCE_FILE);
+    // A document without a safe id gets one derived from its directory and
+    // content. The same value is used by a read-only listing and by the later
+    // migration, so the id does not change when the directory is renamed.
+    let id = string_field(object, &["id", "instance_id"])
+        .filter(|id| valid_instance_id(id))
+        .unwrap_or_else(|| legacy_instance_id(dir, &name, &version));
 
     let identity_object = object.get("identity").and_then(Value::as_object);
     let player_name = object
@@ -747,6 +937,10 @@ fn migrate_schema_zero(
             .get("memory_mb")
             .and_then(Value::as_i64)
             .map(|value| value as i32),
+        isolation_policy: object
+            .get("isolation_policy")
+            .and_then(|value| serde_json::from_value(value.clone()).ok()),
+        resolved_isolation: None,
         layout: layout.unwrap_or_default(),
         install_revision: object
             .get("install_revision")
@@ -760,14 +954,28 @@ fn migrate_schema_zero(
         updated_unix_ms: now,
         extra,
     };
-    let bytes = serde_json::to_vec_pretty(&document)
-        .map_err(|error| issue(&file, format!("cannot encode migrated instance: {error}")))?;
-    write_atomic_blocking(&file, &bytes)
-        .map_err(|error| issue(&file, format!("cannot write migrated instance: {error}")))?;
-    Ok(LoadedInstance { dir, document })
+    Ok(document)
 }
 
-pub(crate) fn load_registry(data_dir: &Path) -> Result<Registry, CommandError> {
+/// A stable id for a legacy document that did not carry one. It is derived
+/// from the old directory name, display name and game version: listing and
+/// migration agree on it without touching disk.
+fn legacy_instance_id(dir: &Path, name: &str, version: &str) -> String {
+    let directory = dir.file_name().and_then(|name| name.to_str()).unwrap_or("");
+    let seed = format!("{directory}\u{0}{name}\u{0}{version}");
+    let uuid = offline_uuid(&seed);
+    let hex: String = uuid
+        .chars()
+        .filter(|character| character.is_ascii_hexdigit())
+        .take(16)
+        .collect();
+    format!("i-{hex}")
+}
+
+pub(crate) fn load_registry(
+    data_dir: &Path,
+    write: RegistryWrite,
+) -> Result<Registry, CommandError> {
     let root = instances_root(data_dir);
     let mut registry = Registry::default();
     match load_launcher_state(data_dir) {
@@ -789,7 +997,7 @@ pub(crate) fn load_registry(data_dir: &Path) -> Result<Registry, CommandError> {
         .collect();
     dirs.sort();
     for dir in dirs {
-        match load_instance_dir(&dir) {
+        match load_instance_dir(&dir, write) {
             Ok(instance) => {
                 if registry.find(instance.id()).is_some() {
                     registry.issues.push(issue(
@@ -854,22 +1062,31 @@ fn read_launcher_document(data_dir: &Path) -> Result<Option<LauncherDocument>, C
 }
 
 fn load_launcher_state(data_dir: &Path) -> Result<LauncherStateDto, CommandError> {
+    let document = read_launcher_document(data_dir)?;
     Ok(LauncherStateDto {
-        selected_instance_id: read_launcher_document(data_dir)?
-            .and_then(|document| document.selected_instance_id),
+        selected_instance_id: document
+            .as_ref()
+            .and_then(|document| document.selected_instance_id.clone()),
+        isolation_policy: document
+            .map(|document| document.isolation_policy)
+            .unwrap_or_default(),
     })
 }
 
-fn write_launcher_selection(data_dir: &Path, selected: Option<&str>) -> Result<(), CommandError> {
+/// Read-modify-write the launcher document, preserving additive fields and the
+/// selection. An unsupported schema is rejected before this runs.
+fn update_launcher_document(
+    data_dir: &Path,
+    update: impl FnOnce(&mut LauncherDocument),
+) -> Result<(), CommandError> {
     let file = launcher_file(data_dir);
-    // Preserve additive fields written by a compatible peer; an unsupported
-    // schema is rejected before this function is called.
     let mut document = read_launcher_document(data_dir)?.unwrap_or(LauncherDocument {
         schema_version: LAUNCHER_SCHEMA_VERSION,
         selected_instance_id: None,
+        isolation_policy: IsolationPolicy::default(),
         extra: BTreeMap::new(),
     });
-    document.selected_instance_id = selected.map(str::to_string);
+    update(&mut document);
     let bytes = serde_json::to_vec_pretty(&document).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -877,6 +1094,18 @@ fn write_launcher_selection(data_dir: &Path, selected: Option<&str>) -> Result<(
         )
     })?;
     write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))
+}
+
+fn write_launcher_selection(data_dir: &Path, selected: Option<&str>) -> Result<(), CommandError> {
+    update_launcher_document(data_dir, |document| {
+        document.selected_instance_id = selected.map(str::to_string);
+    })
+}
+
+fn write_launcher_policy(data_dir: &Path, policy: IsolationPolicy) -> Result<(), CommandError> {
+    update_launcher_document(data_dir, |document| {
+        document.isolation_policy = policy;
+    })
 }
 
 pub(crate) fn create(
@@ -895,6 +1124,31 @@ pub(crate) fn create(
         if memory < 256 {
             return Err(invalid_argument(format!(
                 "instance memory must be at least 256 MiB, got {memory}"
+            )));
+        }
+    }
+    if let Some(component) = request
+        .components
+        .iter()
+        .find(|component| component.id == GAME_COMPONENT)
+    {
+        return Err(invalid_argument(format!(
+            "component {} {} conflicts with the create request's version {}; the base game comes from `version` only",
+            component.id, component.version, version
+        )));
+    }
+    let loader_kind =
+        crate::source::loader_component(&request.components)?.map(|component| component.id.clone());
+    if let (Some(loader_id), Some(source)) = (loader_kind.as_deref(), request.source.as_ref()) {
+        if !crate::source::loader_matches_source(loader_id, source.adapter.as_deref()) {
+            let expected = match loader_id {
+                crate::source::FORGE_COMPONENT => crate::source::FORGE_SOURCE_ID,
+                crate::source::NEOFORGE_COMPONENT => crate::source::NEOFORGE_SOURCE_ID,
+                _ => crate::source::FABRIC_SOURCE_ID,
+            };
+            return Err(invalid_argument(format!(
+                "loader {loader_id} comes from {expected}, not from source {} ({}); the instance was not created with a conflicting record",
+                source.kind, source.id
             )));
         }
     }
@@ -930,23 +1184,45 @@ pub(crate) fn create(
         .filter(|name| !name.is_empty())
         .unwrap_or("Player")
         .to_string();
+    let mut components = request.components;
+    for component in &mut components {
+        if component.id == crate::source::FABRIC_COMPONENT && component.source.is_none() {
+            component.source = Some(crate::source::FABRIC_SOURCE_ID.to_string());
+        }
+    }
+    let mut all_components = vec![InstanceComponent {
+        id: GAME_COMPONENT.to_string(),
+        version: version.to_string(),
+        source: Some("create-instance".to_string()),
+    }];
+    all_components.extend(components);
+    let source = request
+        .source
+        .unwrap_or_else(|| match loader_kind.as_deref() {
+            Some(crate::source::FABRIC_COMPONENT) => crate::source::fabric_source(),
+            Some(crate::source::FORGE_COMPONENT) => {
+                crate::source::installer_source(ylmcl_core::LoaderKind::Forge)
+            }
+            Some(crate::source::NEOFORGE_COMPONENT) => {
+                crate::source::installer_source(ylmcl_core::LoaderKind::NeoForge)
+            }
+            _ => InstanceSource::default(),
+        });
     let now = now_unix_ms();
     let document = StoredInstance {
         schema_version: INSTANCE_SCHEMA_VERSION,
         id,
         name: name.to_string(),
-        source: request.source.unwrap_or_default(),
-        components: vec![InstanceComponent {
-            id: GAME_COMPONENT.to_string(),
-            version: version.to_string(),
-            source: Some("create-instance".to_string()),
-        }],
+        source,
+        components: all_components,
         java: request.java.map(|path| InstanceJava {
             path: absolute_or_original(path),
             major: None,
         }),
         identity: default_identity(&player_name),
         memory_mb: request.memory_mb,
+        isolation_policy: None,
+        resolved_isolation: None,
         layout: StoredLayout::default(),
         install_revision: 0,
         last_install: None,
@@ -980,7 +1256,17 @@ pub(crate) fn create(
 }
 
 pub(crate) fn find(data_dir: &Path, id: &str) -> Result<Registry, CommandError> {
-    let registry = load_registry(data_dir)?;
+    find_in(data_dir, id, RegistryWrite::Migrate)
+}
+
+/// One instance for a read-only view. Show must not finish a migration just
+/// because a shell asked for its details.
+pub(crate) fn find_read_only(data_dir: &Path, id: &str) -> Result<Registry, CommandError> {
+    find_in(data_dir, id, RegistryWrite::ReadOnly)
+}
+
+fn find_in(data_dir: &Path, id: &str, write: RegistryWrite) -> Result<Registry, CommandError> {
+    let registry = load_registry(data_dir, write)?;
     if registry.find(id).is_some() {
         return Ok(registry);
     }
@@ -1003,7 +1289,7 @@ pub(crate) fn find(data_dir: &Path, id: &str) -> Result<Registry, CommandError> 
 }
 
 pub(crate) fn list(data_dir: &Path) -> Result<ListInstancesResponse, CommandError> {
-    Ok(load_registry(data_dir)?.into_response())
+    Ok(load_registry(data_dir, RegistryWrite::ReadOnly)?.into_response())
 }
 
 pub(crate) fn rename(
@@ -1021,6 +1307,61 @@ pub(crate) fn rename(
         .clone();
     let mut document = loaded.document.clone();
     document.name = name.to_string();
+    document.updated_unix_ms = now_unix_ms();
+    let bytes = serde_json::to_vec_pretty(&document).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot encode instance: {error}"),
+        )
+    })?;
+    let file = loaded.instance_file();
+    write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))?;
+    Ok(LoadedInstance {
+        dir: loaded.dir,
+        document,
+    }
+    .summary(registry.selected_instance_id.as_deref() == Some(&request.instance_id)))
+}
+
+pub(crate) fn launcher_isolation_policy(data_dir: &Path) -> Result<IsolationPolicy, CommandError> {
+    Ok(load_launcher_state(data_dir)?.isolation_policy)
+}
+
+pub(crate) fn set_launcher_isolation_policy(
+    data_dir: &Path,
+    request: SetLauncherIsolationRequest,
+) -> Result<LauncherStateDto, CommandError> {
+    write_launcher_policy(data_dir, request.policy)?;
+    load_launcher_state(data_dir)
+}
+
+/// Change one instance's explicit policy (or return it to inheriting the
+/// launcher default). The layout change guard refuses to rewrite an instance
+/// that already holds user files, so no directory is ever moved implicitly.
+pub(crate) fn set_isolation(
+    data_dir: &Path,
+    request: SetInstanceIsolationRequest,
+) -> Result<InstanceSummary, CommandError> {
+    let registry = find(data_dir, &request.instance_id)?;
+    let loaded = registry
+        .find(&request.instance_id)
+        .ok_or_else(|| invalid_argument("instance disappeared; refresh and retry"))?
+        .clone();
+    let default_policy = launcher_isolation_policy(data_dir)?;
+    let policy = request.policy.unwrap_or(default_policy);
+    let decision = policy.resolve(loaded.isolation_facts()).map_err(|error| {
+        invalid_argument(format!(
+            "cannot set isolation policy {} for instance {}: {error}",
+            policy,
+            loaded.id()
+        ))
+    })?;
+    ensure_isolation_change(&loaded, decision)?;
+    let mut document = loaded.document.clone();
+    document.isolation_policy = request.policy;
+    // An installed instance records the exact decision launch must use. An
+    // instance that is not installed yet decides at its first install.
+    document.resolved_isolation = loaded.is_installed().then_some(decision);
     document.updated_unix_ms = now_unix_ms();
     let bytes = serde_json::to_vec_pretty(&document).map_err(|error| {
         CommandError::new(
@@ -1089,9 +1430,105 @@ pub(crate) fn select(
         )));
     }
     write_launcher_selection(data_dir, Some(&request.instance_id))?;
-    Ok(LauncherStateDto {
-        selected_instance_id: Some(request.instance_id),
-    })
+    load_launcher_state(data_dir)
+}
+
+/// Set or clear the one loader component. This rewrites the desired
+/// composition and its source record; the installed marker is not touched,
+/// so the previous revision keeps launching until the next install commits.
+pub(crate) fn set_loader(
+    data_dir: &Path,
+    request: SetInstanceLoaderRequest,
+) -> Result<InstanceSummary, CommandError> {
+    let registry = find(data_dir, &request.instance_id)?;
+    let loaded = registry
+        .find(&request.instance_id)
+        .ok_or_else(|| invalid_argument(format!("unknown instance: {}", request.instance_id)))?;
+    let game_version = loaded.game_version()?;
+    let game_component = loaded
+        .document
+        .components
+        .iter()
+        .find(|component| component.id == GAME_COMPONENT)
+        .cloned()
+        .ok_or_else(|| {
+            invalid_argument(format!(
+                "instance {} has no '{GAME_COMPONENT}' component",
+                loaded.id()
+            ))
+        })?;
+    let (components, source) = match request.loader {
+        None => (vec![game_component], InstanceSource::default()),
+        Some(loader) => {
+            let loader_id = loader.id.trim().to_string();
+            if !matches!(
+                loader_id.as_str(),
+                crate::source::FABRIC_COMPONENT
+                    | crate::source::FORGE_COMPONENT
+                    | crate::source::NEOFORGE_COMPONENT
+            ) {
+                return Err(invalid_argument(format!(
+                    "loader {loader_id} is not supported by this build; only fabric, forge and neoforge can be selected"
+                )));
+            }
+            if !plain_segment(loader.version.trim()) {
+                return Err(invalid_argument(format!(
+                    "loader {loader_id} needs one exact version, not {:?}",
+                    loader.version
+                )));
+            }
+            let source = match loader_id.as_str() {
+                crate::source::FABRIC_COMPONENT => crate::source::fabric_source(),
+                crate::source::FORGE_COMPONENT => {
+                    crate::source::installer_source(ylmcl_core::LoaderKind::Forge)
+                }
+                _ => crate::source::installer_source(ylmcl_core::LoaderKind::NeoForge),
+            };
+            let mut loader = loader;
+            loader.id = loader_id;
+            loader.version = loader.version.trim().to_string();
+            (vec![game_component, loader], source)
+        }
+    };
+    if game_version.trim().is_empty() {
+        return Err(invalid_argument(format!(
+            "instance {} has an empty game version",
+            loaded.id()
+        )));
+    }
+    let mut document = loaded.document.clone();
+    document.schema_version = INSTANCE_SCHEMA_VERSION;
+    document.components = components;
+    document.source = source;
+    document.updated_unix_ms = now_unix_ms();
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|error| invalid_argument(error.to_string()))?;
+    let file = loaded.instance_file();
+    write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))?;
+    let updated = LoadedInstance {
+        dir: loaded.dir.clone(),
+        document,
+    };
+    Ok(updated
+        .summary(registry.selected_instance_id.as_deref() == Some(request.instance_id.as_str())))
+}
+
+fn plain_segment(value: &str) -> bool {
+    !value.is_empty()
+        && value.len() <= 64
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+'))
+}
+
+/// Remove a partially imported instance. Only the importer calls this, and
+/// only before the instance can have an install marker.
+pub(crate) fn delete_failed_import(data_dir: &Path, id: &str) -> Result<(), CommandError> {
+    if !valid_instance_id(id) {
+        return Err(invalid_argument(format!("invalid instance id: {id}")));
+    }
+    let dir = instances_root(data_dir).join(id);
+    fs::remove_dir_all(&dir).map_err(|error| storage_error(&dir, "remove", error))
 }
 
 pub(crate) fn launcher_state(data_dir: &Path) -> Result<LauncherStateDto, CommandError> {
@@ -1136,6 +1573,26 @@ pub(crate) async fn record_install(
         bytes_downloaded: outcome.bytes_downloaded,
         installed_unix_ms: document.updated_unix_ms,
     });
+    // Record the exact layout decision this install used. Launch prefers this
+    // fact, so a later default-policy change cannot move the instance without
+    // an explicit action.
+    if let Some(data_dir) = instance
+        .dir
+        .parent()
+        .and_then(|instances| instances.parent())
+    {
+        let default_policy = load_launcher_state(data_dir)
+            .map(|state| state.isolation_policy)
+            .unwrap_or_default();
+        let policy = document.isolation_policy.unwrap_or(default_policy);
+        let updated = LoadedInstance {
+            dir: instance.dir.clone(),
+            document: document.clone(),
+        };
+        if let Ok(decision) = policy.resolve(updated.isolation_facts()) {
+            document.resolved_isolation = Some(decision);
+        }
+    }
     let encoded = serde_json::to_vec_pretty(&document).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -1234,13 +1691,14 @@ mod tests {
     }
 
     #[test]
-    fn a_legacy_instance_document_is_migrated_to_the_current_schema() {
+    fn listing_a_legacy_document_reports_it_without_writing() {
         let data = data_dir("legacy");
         let instances = instances_root(data.path());
         let old_dir = instances.join("My Build");
         std::fs::create_dir_all(&old_dir).unwrap();
+        let old_file = old_dir.join(INSTANCE_FILE);
         std::fs::write(
-            old_dir.join(INSTANCE_FILE),
+            &old_file,
             serde_json::to_vec_pretty(&json!({
                 "name": "My Build",
                 "version": "1.20.1",
@@ -1256,7 +1714,10 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
+        let before = std::fs::read(&old_file).unwrap();
 
+        // Listing is a read-only view: the legacy document is projected in
+        // memory and its directory name and bytes stay untouched.
         let response = list(data.path()).unwrap();
         assert!(response.issues.is_empty(), "{:?}", response.issues);
         assert_eq!(response.instances.len(), 1);
@@ -1271,11 +1732,19 @@ mod tests {
         assert_eq!(summary.identity.name, "Alex");
         assert_ne!(summary.id, "My Build");
         assert_ne!(summary.id, "1.20.1");
-        assert!(
-            !old_dir.exists(),
-            "the legacy directory must move to the id"
+        assert!(old_dir.exists(), "listing must not rename the directory");
+        assert_eq!(
+            std::fs::read(&old_file).unwrap(),
+            before,
+            "listing must not rewrite the document"
         );
-        let new_dir = instances.join(&summary.id);
+        let id = summary.id.clone();
+
+        // An explicit operation that owns the instance finishes the migration.
+        let registry = find(data.path(), &id).unwrap();
+        let loaded = registry.find(&id).unwrap();
+        assert!(!old_dir.exists(), "the legacy directory moves to the id");
+        let new_dir = instances.join(&id);
         assert!(new_dir.join(INSTANCE_FILE).is_file());
         let stored: StoredInstance =
             serde_json::from_slice(&std::fs::read(new_dir.join(INSTANCE_FILE)).unwrap()).unwrap();
@@ -1294,9 +1763,7 @@ mod tests {
             .iter()
             .any(|component| component.id == "loader" && component.version == "0.15.0"));
         assert_eq!(stored.layout.game, "minecraft");
-        assert_eq!(summary.game_dir, new_dir.join("minecraft"));
-        let loaded = find(data.path(), &summary.id).unwrap();
-        let loaded = loaded.find(&summary.id).unwrap();
+        assert_eq!(loaded.summary(false).game_dir, new_dir.join("minecraft"));
         let error = loaded.ensure_supported_install().unwrap_err();
         assert!(
             error.message.contains("loader") && error.message.contains("0.15.0"),
@@ -1334,20 +1801,31 @@ mod tests {
     }
 
     #[test]
-    fn a_schema_one_document_moves_to_the_directory_its_id_names() {
+    fn a_read_only_listing_does_not_move_a_mismatched_directory() {
         let data = data_dir("dir-mismatch");
         let created = create(data.path(), create_request("Moved", "1.20.1")).unwrap();
         let id = created.id().to_string();
         let wrong = created.dir.with_file_name("some-old-directory");
         std::fs::rename(&created.dir, &wrong).unwrap();
+        let expected = instances_root(data.path()).join(&id);
 
         let response = list(data.path()).unwrap();
         assert!(response.issues.is_empty(), "{:?}", response.issues);
         assert_eq!(response.instances.len(), 1);
         assert_eq!(response.instances[0].id, id);
-        let expected = instances_root(data.path()).join(&id);
-        assert!(expected.join(INSTANCE_FILE).is_file());
+        assert!(
+            wrong.join(INSTANCE_FILE).is_file(),
+            "listing must leave the mismatched directory where it is"
+        );
+        assert!(
+            !expected.exists(),
+            "listing must not rename a directory it only read"
+        );
+
+        // Install/launch own the instance and may finish the move.
+        find(data.path(), &id).unwrap();
         assert!(!wrong.exists());
+        assert!(expected.join(INSTANCE_FILE).is_file());
     }
 
     #[test]
@@ -1405,5 +1883,379 @@ mod tests {
             .instances
             .iter()
             .any(|instance| instance.name == "Second" && instance.selected));
+    }
+
+    #[test]
+    fn a_fabric_component_is_recorded_with_its_exact_source() {
+        let data = data_dir("fabric-component");
+        let request = CreateInstanceRequest {
+            name: "Fabric".to_string(),
+            version: "1.20.1".to_string(),
+            source: None,
+            java: None,
+            player_name: None,
+            memory_mb: None,
+            components: vec![InstanceComponent {
+                id: "fabric".to_string(),
+                version: "0.20.1".to_string(),
+                source: None,
+            }],
+        };
+        let created = create(data.path(), request).unwrap();
+        let summary = created.summary(false);
+        assert_eq!(
+            summary.game_version(),
+            Some("1.20.1"),
+            "the base game stays the version"
+        );
+        let loader = summary
+            .components
+            .iter()
+            .find(|component| component.id == "fabric")
+            .expect("the loader component is persisted");
+        assert_eq!(loader.version, "0.20.1");
+        assert_eq!(loader.source.as_deref(), Some("fabric-meta"));
+        assert_eq!(summary.source.kind, InstanceSourceKind::ThirdParty);
+        assert_eq!(
+            summary.source.adapter.as_deref(),
+            Some("fabric-loader-profile-v2")
+        );
+        assert!(created.ensure_supported_install().is_ok());
+    }
+
+    #[test]
+    fn a_conflicting_source_record_is_refused_for_a_fabric_component() {
+        let data = data_dir("fabric-source-conflict");
+        let request = CreateInstanceRequest {
+            name: "Confused".to_string(),
+            version: "1.20.1".to_string(),
+            source: Some(InstanceSource {
+                kind: InstanceSourceKind::Official,
+                id: "mojang".to_string(),
+                adapter: Some("mojang-version-manifest-v2".to_string()),
+                note: None,
+            }),
+            java: None,
+            player_name: None,
+            memory_mb: None,
+            components: vec![InstanceComponent {
+                id: "fabric".to_string(),
+                version: "0.20.1".to_string(),
+                source: None,
+            }],
+        };
+        let error = create(data.path(), request).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("fabric-meta"), "{}", error.message);
+        assert!(list(data.path()).unwrap().instances.is_empty());
+    }
+
+    #[test]
+    fn a_create_request_cannot_duplicate_the_base_game_component() {
+        let data = data_dir("duplicate-game");
+        let request = CreateInstanceRequest {
+            name: "Confused".to_string(),
+            version: "1.20.1".to_string(),
+            source: None,
+            java: None,
+            player_name: None,
+            memory_mb: None,
+            components: vec![InstanceComponent {
+                id: "game".to_string(),
+                version: "1.8.9".to_string(),
+                source: None,
+            }],
+        };
+        let error = create(data.path(), request).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("base game"), "{}", error.message);
+    }
+
+    #[test]
+    fn an_unknown_component_is_refused_before_a_directory_is_created() {
+        let data = data_dir("unknown-component");
+        let request = CreateInstanceRequest {
+            name: "Forge".to_string(),
+            version: "1.20.1".to_string(),
+            source: None,
+            java: None,
+            player_name: None,
+            memory_mb: None,
+            components: vec![InstanceComponent {
+                id: "optifine".to_string(),
+                version: "H9".to_string(),
+                source: None,
+            }],
+        };
+        let error = create(data.path(), request).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("not supported"), "{}", error.message);
+        assert!(list(data.path()).unwrap().instances.is_empty());
+    }
+
+    #[test]
+    fn runtime_version_follows_the_committed_marker_not_the_base_game() {
+        let data = data_dir("runtime-version");
+        let created = create(
+            data.path(),
+            CreateInstanceRequest {
+                name: "Fabric".to_string(),
+                version: "1.20.1".to_string(),
+                source: None,
+                java: None,
+                player_name: None,
+                memory_mb: None,
+                components: vec![InstanceComponent {
+                    id: "fabric".to_string(),
+                    version: "0.20.1".to_string(),
+                    source: None,
+                }],
+            },
+        )
+        .unwrap();
+        let marker = created.marker_path("fabric-loader-0.20.1-1.20.1");
+        std::fs::create_dir_all(marker.parent().unwrap()).unwrap();
+        std::fs::write(
+            &marker,
+            br#"{"id":"fabric-loader-0.20.1-1.20.1","jar":"1.20.1"}"#,
+        )
+        .unwrap();
+        let mut document = created.document.clone();
+        document.last_install = Some(LastInstall {
+            transaction_id: "t-1".to_string(),
+            marker: marker.to_string_lossy().into_owned(),
+            files_installed: 1,
+            files_skipped: 0,
+            bytes_downloaded: 1,
+            installed_unix_ms: 1,
+        });
+        std::fs::write(
+            created.instance_file(),
+            serde_json::to_vec_pretty(&document).unwrap(),
+        )
+        .unwrap();
+        let registry = find(data.path(), created.id()).unwrap();
+        let reloaded = registry.find(created.id()).unwrap();
+        assert_eq!(
+            reloaded.runtime_version().unwrap(),
+            "fabric-loader-0.20.1-1.20.1"
+        );
+    }
+
+    #[test]
+    fn selecting_a_forge_loader_updates_the_source_and_keeps_the_old_marker() {
+        let data = data_dir("set-loader-forge");
+        let created = create(data.path(), create_request("Forge", "1.20.1")).unwrap();
+        let registry = find(data.path(), created.id()).unwrap();
+        let before = registry.find(created.id()).unwrap();
+        assert!(before.document.last_install.is_none());
+
+        let summary = set_loader(
+            data.path(),
+            SetInstanceLoaderRequest {
+                instance_id: created.id().to_string(),
+                loader: Some(InstanceComponent {
+                    id: "forge".to_string(),
+                    version: "47.2.0".to_string(),
+                    source: Some("forge-maven".to_string()),
+                }),
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.components.len(), 2);
+        assert_eq!(summary.components[0].id, "game");
+        assert_eq!(summary.components[1].id, "forge");
+        assert_eq!(summary.components[1].version, "47.2.0");
+        assert_eq!(
+            summary.source.adapter.as_deref(),
+            Some(crate::source::FORGE_PROFILE_ADAPTER)
+        );
+
+        let registry = find(data.path(), created.id()).unwrap();
+        let reloaded = registry.find(created.id()).unwrap();
+        assert_eq!(reloaded.ensure_supported_install(), Ok(()));
+        // Declaring the composition does not claim an install: the old marker
+        // (here, none) is untouched.
+        assert!(reloaded.document.last_install.is_none());
+        assert!(!reloaded.is_installed());
+    }
+
+    #[test]
+    fn clearing_a_loader_returns_to_the_official_source() {
+        let data = data_dir("clear-loader");
+        let created = create(data.path(), create_request("Fabric", "1.20.1")).unwrap();
+        set_loader(
+            data.path(),
+            SetInstanceLoaderRequest {
+                instance_id: created.id().to_string(),
+                loader: Some(InstanceComponent {
+                    id: "fabric".to_string(),
+                    version: "0.20.1".to_string(),
+                    source: None,
+                }),
+            },
+        )
+        .unwrap();
+        let summary = set_loader(
+            data.path(),
+            SetInstanceLoaderRequest {
+                instance_id: created.id().to_string(),
+                loader: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.components.len(), 1);
+        assert_eq!(summary.components[0].id, "game");
+        assert_eq!(summary.source.kind, InstanceSourceKind::Official);
+        assert_eq!(summary.source.id, "mojang");
+    }
+
+    #[test]
+    fn an_unsupported_or_unsafe_loader_is_refused() {
+        let data = data_dir("unsupported-loader");
+        let created = create(data.path(), create_request("Refused", "1.20.1")).unwrap();
+        let unknown = set_loader(
+            data.path(),
+            SetInstanceLoaderRequest {
+                instance_id: created.id().to_string(),
+                loader: Some(InstanceComponent {
+                    id: "optifine".to_string(),
+                    version: "H9".to_string(),
+                    source: None,
+                }),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(unknown.code, ErrorCode::InvalidArgument);
+        let unsafe_version = set_loader(
+            data.path(),
+            SetInstanceLoaderRequest {
+                instance_id: created.id().to_string(),
+                loader: Some(InstanceComponent {
+                    id: "forge".to_string(),
+                    version: "../escape".to_string(),
+                    source: None,
+                }),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(unsafe_version.code, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn an_explicit_isolation_policy_is_persisted_and_reported() {
+        let data = data_dir("isolation-policy");
+        let created = create(data.path(), create_request("Isolated", "1.20.1")).unwrap();
+        let summary = set_isolation(
+            data.path(),
+            SetInstanceIsolationRequest {
+                instance_id: created.id().to_string(),
+                policy: Some(IsolationPolicy::All),
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.isolation_policy, Some(IsolationPolicy::All));
+        assert_eq!(summary.effective_isolation, Some(true));
+        let reloaded = find_read_only(data.path(), created.id()).unwrap();
+        let summary = reloaded.find(created.id()).unwrap().summary(false);
+        assert_eq!(summary.isolation_policy, Some(IsolationPolicy::All));
+        assert_eq!(summary.effective_isolation, Some(true));
+    }
+
+    #[test]
+    fn returning_an_instance_to_the_launcher_default_clears_the_override() {
+        let data = data_dir("isolation-inherit");
+        let created = create(data.path(), create_request("Inherit", "1.20.1")).unwrap();
+        set_isolation(
+            data.path(),
+            SetInstanceIsolationRequest {
+                instance_id: created.id().to_string(),
+                policy: Some(IsolationPolicy::All),
+            },
+        )
+        .unwrap();
+        let summary = set_isolation(
+            data.path(),
+            SetInstanceIsolationRequest {
+                instance_id: created.id().to_string(),
+                policy: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(summary.isolation_policy, None);
+        assert_eq!(
+            summary.effective_isolation, None,
+            "an instance without a decision keeps the legacy layout until it installs"
+        );
+    }
+
+    #[test]
+    fn a_policy_change_that_would_move_user_files_is_refused() {
+        let data = data_dir("isolation-guard");
+        let created = create(data.path(), create_request("Guarded", "1.20.1")).unwrap();
+        std::fs::create_dir_all(created.game_dir().join("mods")).unwrap();
+        std::fs::write(created.game_dir().join("mods/example.jar"), b"user mod").unwrap();
+        let error = set_isolation(
+            data.path(),
+            SetInstanceIsolationRequest {
+                instance_id: created.id().to_string(),
+                policy: Some(IsolationPolicy::All),
+            },
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(
+            error.message.contains("not applied automatically"),
+            "{}",
+            error.message
+        );
+        let reloaded = find_read_only(data.path(), created.id()).unwrap();
+        let summary = reloaded.find(created.id()).unwrap().summary(false);
+        assert_eq!(
+            summary.isolation_policy, None,
+            "the policy was not rewritten"
+        );
+
+        // Once the instance holds no user files, the same policy is allowed.
+        std::fs::remove_dir_all(created.game_dir().join("mods")).unwrap();
+        set_isolation(
+            data.path(),
+            SetInstanceIsolationRequest {
+                instance_id: created.id().to_string(),
+                policy: Some(IsolationPolicy::All),
+            },
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn the_launcher_default_is_persisted_without_losing_the_selection() {
+        let data = data_dir("isolation-launcher-default");
+        let first = create(data.path(), create_request("First", "1.20.1")).unwrap();
+        let second = create(data.path(), create_request("Second", "1.20.1")).unwrap();
+        select(
+            data.path(),
+            SelectInstanceRequest {
+                instance_id: second.id().to_string(),
+            },
+        )
+        .unwrap();
+        let state = set_launcher_isolation_policy(
+            data.path(),
+            SetLauncherIsolationRequest {
+                policy: IsolationPolicy::ModCapable,
+            },
+        )
+        .unwrap();
+        assert_eq!(state.isolation_policy, IsolationPolicy::ModCapable);
+        assert_eq!(
+            state.selected_instance_id.as_deref(),
+            Some(second.id()),
+            "changing the default must not rewrite the selection"
+        );
+        assert_ne!(first.id(), second.id());
+        let reread = launcher_state(data.path()).unwrap();
+        assert_eq!(reread.isolation_policy, IsolationPolicy::ModCapable);
+        assert_eq!(reread.selected_instance_id.as_deref(), Some(second.id()));
     }
 }

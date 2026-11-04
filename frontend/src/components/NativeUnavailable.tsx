@@ -5,7 +5,7 @@ const reasons: Record<string, string> = {
   resources: "资源搜索与安装服务尚未接入。",
   downloads:
     "真实任务列表尚未接入。当前可在安装服务页按任务 ID 查询、订阅和请求取消。",
-  java: "Java 检测、选择及实例绑定服务尚未接入。",
+  java: "独立的 Java 环境页尚未接入；当前可在实例运行配置中指定 Java 路径，实例详情展示已观测主版本。",
   tools: "真实实例的备份、恢复与诊断服务尚未接入。",
   settings: "真实设置的读取与保存服务尚未接入。",
 };

@@ -6,10 +6,18 @@
 //! deletion is reported separately so a failed cleanup is visible instead of
 //! being hidden behind a clean list.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use ylmcl_contract::{AccountSummary, AccountsResponse, CommandError, ErrorCode};
+
+/// How long one account-index update waits for another process. The writer only
+/// re-reads, edits and publishes one small JSON file, so contention should last
+/// milliseconds; a longer wait means the other writer is stuck.
+const INDEX_LOCK_WAIT: Duration = Duration::from_secs(10);
+const INDEX_LOCK_POLL: Duration = Duration::from_millis(20);
 
 pub(crate) const ACCOUNTS_SCHEMA_VERSION: u32 = 1;
 
@@ -43,6 +51,8 @@ struct AccountsFile {
     accounts: Vec<AccountRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected_account_id: Option<String>,
+    #[serde(default)]
+    generation: u64,
 }
 
 /// One JSON index under the auth directory. Reads are tolerant of a missing
@@ -50,13 +60,58 @@ struct AccountsFile {
 #[derive(Debug, Clone)]
 pub(crate) struct AccountsStore {
     path: PathBuf,
+    lock: PathBuf,
 }
 
 impl AccountsStore {
     pub(crate) fn new(auth_dir: &Path) -> Self {
         Self {
             path: auth_dir.join("accounts.json"),
+            lock: auth_dir.join("locks").join("accounts.lease"),
         }
+    }
+
+    /// Serialize every read-modify-write of the index across processes. The
+    /// lease ends with the handle, so a crashed writer never leaves a stale
+    /// lock behind.
+    fn lock(&self) -> Result<ylmcl_storage::FileLease, CommandError> {
+        let deadline = Instant::now() + INDEX_LOCK_WAIT;
+        loop {
+            match ylmcl_storage::FileLease::try_acquire(&self.lock, false) {
+                Ok(Some(lease)) => return Ok(lease),
+                Ok(None) => {}
+                Err(error) => {
+                    return Err(CommandError::new(
+                        ErrorCode::CredentialStorageFailed,
+                        format!(
+                            "cannot open the account index lock {}: {error}",
+                            self.lock.display()
+                        ),
+                    ))
+                }
+            }
+            if Instant::now() >= deadline {
+                return Err(CommandError::new(
+                    ErrorCode::CredentialStorageFailed,
+                    format!(
+                        "timed out waiting for another launcher process to finish updating {}",
+                        self.path.display()
+                    ),
+                ));
+            }
+            std::thread::sleep(INDEX_LOCK_POLL);
+        }
+    }
+
+    fn update<T>(
+        &self,
+        change: impl FnOnce(&mut AccountsFile) -> Result<T, CommandError>,
+    ) -> Result<T, CommandError> {
+        let _lease = self.lock()?;
+        let mut file = self.read()?;
+        let value = change(&mut file)?;
+        self.write(&file)?;
+        Ok(value)
     }
 
     fn read(&self) -> Result<AccountsFile, CommandError> {
@@ -85,6 +140,7 @@ impl AccountsStore {
                 schema_version: ACCOUNTS_SCHEMA_VERSION,
                 accounts: Vec::new(),
                 selected_account_id: None,
+                generation: 0,
             }),
             Err(error) => Err(invalid(format!(
                 "cannot read account index {}: {error}",
@@ -138,30 +194,71 @@ impl AccountsStore {
 
     /// Insert or refresh one account. A re-authorization keeps the original
     /// `added_at` so the index order stays stable.
+    #[cfg(test)]
     pub(crate) fn upsert(&self, account: &AccountSummary) -> Result<(), CommandError> {
-        let mut file = self.read()?;
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_secs())
-            .unwrap_or(0);
-        if let Some(existing) = file
-            .accounts
-            .iter_mut()
-            .find(|record| record.account_id == account.account_id)
-        {
-            existing.player_name = account.player_name.clone();
-            existing.player_uuid = account.player_uuid.clone();
-            existing.needs_reauth = account.needs_reauth;
+        self.update(|file| {
+            upsert_in(file, account);
+            Ok(())
+        })
+    }
+
+    pub(crate) fn generation(&self) -> Result<u64, CommandError> {
+        Ok(self.read()?.generation)
+    }
+
+    pub(crate) fn expect_generation(&self, expected: u64) -> Result<(), CommandError> {
+        if self.generation()? == expected {
+            Ok(())
         } else {
-            file.accounts.push(AccountRecord {
-                account_id: account.account_id.clone(),
-                player_name: account.player_name.clone(),
-                player_uuid: account.player_uuid.clone(),
-                needs_reauth: account.needs_reauth,
-                added_at_unix: now,
-            });
+            Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                "accounts changed while the launch identity was being resolved; retry the launch",
+            ))
         }
-        self.write(&file)
+    }
+
+    /// Publish a credential and its index entry under the same cross-process
+    /// lease. The generation check makes a remove that happened during the
+    /// network exchange win over a late authorization or refresh response.
+    pub(crate) fn upsert_credential(
+        &self,
+        expected_generation: u64,
+        account: &AccountSummary,
+        require_existing: bool,
+        save: impl FnOnce() -> Result<(), CommandError>,
+        discard: impl FnOnce() -> Result<(), CommandError>,
+    ) -> Result<(), CommandError> {
+        let _lease = self.lock()?;
+        let mut file = self.read()?;
+        if file.generation != expected_generation {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                "accounts changed while authorization was in flight; the late result was discarded",
+            ));
+        }
+        if require_existing
+            && !file
+                .accounts
+                .iter()
+                .any(|record| record.account_id == account.account_id)
+        {
+            return Err(unknown_account(&account.account_id));
+        }
+        save()?;
+        upsert_in(&mut file, account);
+        if let Err(error) = self.write(&file) {
+            return match discard() {
+                Ok(()) => Err(error),
+                Err(cleanup) => Err(CommandError::new(
+                    ErrorCode::CredentialStorageFailed,
+                    format!(
+                        "{}; the unindexed credential could not be removed: {}",
+                        error.message, cleanup.message
+                    ),
+                )),
+            };
+        }
+        Ok(())
     }
 
     pub(crate) fn mark_needs_reauth(
@@ -169,36 +266,43 @@ impl AccountsStore {
         account_id: &str,
         needs_reauth: bool,
     ) -> Result<(), CommandError> {
-        let mut file = self.read()?;
-        let Some(record) = file
-            .accounts
-            .iter_mut()
-            .find(|record| record.account_id == account_id)
-        else {
-            return Err(unknown_account(account_id));
-        };
-        if record.needs_reauth == needs_reauth {
-            return Ok(());
-        }
-        record.needs_reauth = needs_reauth;
-        self.write(&file)
+        self.update(|file| {
+            let Some(record) = file
+                .accounts
+                .iter_mut()
+                .find(|record| record.account_id == account_id)
+            else {
+                return Err(unknown_account(account_id));
+            };
+            if record.needs_reauth != needs_reauth {
+                record.needs_reauth = needs_reauth;
+            }
+            Ok(())
+        })
     }
 
     /// Set the explicit selection. Returns the previous id, if any.
     pub(crate) fn select(&self, account_id: &str) -> Result<Option<String>, CommandError> {
-        let mut file = self.read()?;
-        if !file
-            .accounts
-            .iter()
-            .any(|record| record.account_id == account_id)
-        {
-            return Err(unknown_account(account_id));
-        }
-        let previous = file.selected_account_id.replace(account_id.to_string());
-        self.write(&file)?;
-        Ok(previous)
+        self.update(|file| {
+            if !file
+                .accounts
+                .iter()
+                .any(|record| record.account_id == account_id)
+            {
+                return Err(unknown_account(account_id));
+            }
+            Ok(file.selected_account_id.replace(account_id.to_string()))
+        })
     }
 
+    pub(crate) fn clear_selection(&self) -> Result<(), CommandError> {
+        self.update(|file| {
+            file.selected_account_id = None;
+            Ok(())
+        })
+    }
+
+    #[cfg(test)]
     pub(crate) fn selected(&self) -> Result<Option<AccountSummary>, CommandError> {
         let file = self.read()?;
         let Some(id) = file.selected_account_id.as_deref() else {
@@ -213,22 +317,105 @@ impl AccountsStore {
 
     /// Remove one account from the index. The selection is cleared when it
     /// pointed at the removed account. Returns the removed summary.
+    #[cfg(test)]
     pub(crate) fn remove(&self, account_id: &str) -> Result<AccountSummary, CommandError> {
+        self.update(|file| remove_in(file, account_id))
+    }
+
+    /// Remove the index and credential under one lease. Repeating the operation
+    /// after a credential-delete failure is safe and does not resurrect the index.
+    pub(crate) fn remove_with(
+        &self,
+        account_id: &str,
+        remove_credential: impl FnOnce() -> Result<bool, CommandError>,
+    ) -> Result<bool, CommandError> {
+        let _lease = self.lock()?;
         let mut file = self.read()?;
-        let Some(index) = file
+        let indexed = file
             .accounts
             .iter()
-            .position(|record| record.account_id == account_id)
-        else {
-            return Err(unknown_account(account_id));
-        };
-        let removed = file.accounts.remove(index).summary();
-        if file.selected_account_id.as_deref() == Some(account_id) {
-            file.selected_account_id = None;
+            .any(|record| record.account_id == account_id);
+        if indexed {
+            remove_in(&mut file, account_id)?;
+            self.write(&file)?;
         }
-        self.write(&file)?;
-        Ok(removed)
+        let credential_existed = remove_credential()?;
+        Ok(indexed || credential_existed)
     }
+
+    /// Reconcile the index with the credential files that actually exist. Both
+    /// the directory scan and repair hold the same lease as credential publication.
+    pub(crate) fn reconcile(
+        &self,
+        stored_ids: impl FnOnce() -> Result<Vec<String>, CommandError>,
+        remove_orphan: impl Fn(&str) -> Result<(), CommandError>,
+    ) -> Result<(), CommandError> {
+        let _lease = self.lock()?;
+        let stored_ids = stored_ids()?;
+        let mut file = self.read()?;
+        let stored: HashSet<&str> = stored_ids.iter().map(String::as_str).collect();
+        let mut changed = false;
+        for record in &mut file.accounts {
+            if !stored.contains(record.account_id.as_str()) && !record.needs_reauth {
+                record.needs_reauth = true;
+                changed = true;
+            }
+        }
+        if changed {
+            self.write(&file)?;
+        }
+        let indexed: HashSet<&str> = file
+            .accounts
+            .iter()
+            .map(|record| record.account_id.as_str())
+            .collect();
+        for id in stored_ids {
+            if !indexed.contains(id.as_str()) {
+                remove_orphan(&id)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn upsert_in(file: &mut AccountsFile, account: &AccountSummary) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|duration| duration.as_secs())
+        .unwrap_or(0);
+    if let Some(existing) = file
+        .accounts
+        .iter_mut()
+        .find(|record| record.account_id == account.account_id)
+    {
+        existing.player_name = account.player_name.clone();
+        existing.player_uuid = account.player_uuid.clone();
+        existing.needs_reauth = account.needs_reauth;
+    } else {
+        file.accounts.push(AccountRecord {
+            account_id: account.account_id.clone(),
+            player_name: account.player_name.clone(),
+            player_uuid: account.player_uuid.clone(),
+            needs_reauth: account.needs_reauth,
+            added_at_unix: now,
+        });
+    }
+}
+
+fn remove_in(file: &mut AccountsFile, account_id: &str) -> Result<AccountSummary, CommandError> {
+    let Some(index) = file
+        .accounts
+        .iter()
+        .position(|record| record.account_id == account_id)
+    else {
+        return Err(unknown_account(account_id));
+    };
+    let removed = file.accounts.remove(index).summary();
+    if file.selected_account_id.as_deref() == Some(account_id) {
+        file.selected_account_id = None;
+    }
+    file.generation = file.generation.saturating_add(1);
+    Ok(removed)
 }
 
 fn unknown_account(account_id: &str) -> CommandError {
@@ -333,6 +520,20 @@ mod tests {
     }
 
     #[test]
+    fn a_future_index_schema_is_rejected_and_left_untouched() {
+        let dir = temp_dir("future-schema");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("accounts.json");
+        let original = br#"{"schema_version":99,"accounts":[],"selected_account_id":null}"#;
+        std::fs::write(&path, original).unwrap();
+        let store = AccountsStore::new(&dir);
+        let error = store.list().expect_err("a newer schema is not readable");
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert_eq!(std::fs::read(&path).unwrap(), original);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn needs_reauth_is_visible_and_clears_on_reauthorization() {
         let dir = temp_dir("reauth");
         let store = AccountsStore::new(&dir);
@@ -343,6 +544,152 @@ mod tests {
         refreshed.needs_reauth = false;
         store.upsert(&refreshed).unwrap();
         assert!(!store.find("msa-1").unwrap().unwrap().needs_reauth);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_index_update_waits_for_another_holders_lease() {
+        let dir = temp_dir("lock-wait");
+        let store = AccountsStore::new(&dir);
+        let lease =
+            ylmcl_storage::FileLease::try_acquire(&dir.join("locks").join("accounts.lease"), false)
+                .unwrap()
+                .expect("the test holds the index lease");
+        let writer = {
+            let store = store.clone();
+            std::thread::spawn(move || store.upsert(&account("msa-1", "First")))
+        };
+        std::thread::sleep(Duration::from_millis(150));
+        assert!(
+            !writer.is_finished(),
+            "the index update must wait for the other lease"
+        );
+        drop(lease);
+        writer.join().unwrap().expect("update after release");
+        assert_eq!(store.list().unwrap().accounts.len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconciliation_marks_missing_credentials_and_removes_orphans() {
+        let dir = temp_dir("reconcile");
+        let store = AccountsStore::new(&dir);
+        store.upsert(&account("msa-1", "NoCredential")).unwrap();
+        store.upsert(&account("msa-2", "WithCredential")).unwrap();
+        let credentials = dir.join("credentials");
+        std::fs::create_dir_all(&credentials).unwrap();
+        std::fs::write(credentials.join("msa-2.json"), b"{}").unwrap();
+        std::fs::write(credentials.join("msa-orphan.json"), b"{}").unwrap();
+        store
+            .reconcile(
+                || Ok(vec!["msa-2".to_string(), "msa-orphan".to_string()]),
+                |id| {
+                    std::fs::remove_file(credentials.join(format!("{id}.json")))
+                        .map_err(|error| invalid(error.to_string()))
+                },
+            )
+            .unwrap();
+        let response = store.list().unwrap();
+        assert_eq!(response.accounts.len(), 2);
+        let missing = response
+            .accounts
+            .iter()
+            .find(|account| account.account_id == "msa-1")
+            .expect("indexed account stays visible");
+        assert!(missing.needs_reauth);
+        assert!(
+            !response
+                .accounts
+                .iter()
+                .find(|account| account.account_id == "msa-2")
+                .expect("account with a credential")
+                .needs_reauth
+        );
+        assert!(!credentials.join("msa-orphan.json").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_late_credential_commit_cannot_cross_a_persistent_remove_generation() {
+        let dir = temp_dir("generation");
+        let store = AccountsStore::new(&dir);
+        store.upsert(&account("msa-1", "First")).unwrap();
+        let generation = store.generation().unwrap();
+        store.remove("msa-1").unwrap();
+        let mut saved = false;
+        let error = store
+            .upsert_credential(
+                generation,
+                &account("msa-1", "Late"),
+                false,
+                || {
+                    saved = true;
+                    Ok(())
+                },
+                || Ok(()),
+            )
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(!saved, "a late response must not write the secret");
+        assert!(store.list().unwrap().accounts.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn reconciliation_waits_for_the_credential_publication_transaction() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        let dir = temp_dir("reconcile-lock");
+        let store = AccountsStore::new(&dir);
+        let generation = store.generation().unwrap();
+        let summary = account("msa-1", "First");
+        // Wait for the writer to actually hold the publication lease instead of
+        // guessing with a sleep. Under a loaded test runner a 30 ms head start
+        // is not a guaranteed ordering.
+        let publishing = std::sync::Arc::new(AtomicBool::new(false));
+        let writer = {
+            let store = store.clone();
+            let summary = summary.clone();
+            let publishing = std::sync::Arc::clone(&publishing);
+            std::thread::spawn(move || {
+                store.upsert_credential(
+                    generation,
+                    &summary,
+                    false,
+                    || {
+                        publishing.store(true, Ordering::SeqCst);
+                        std::thread::sleep(Duration::from_millis(150));
+                        Ok(())
+                    },
+                    || Ok(()),
+                )
+            })
+        };
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while !publishing.load(Ordering::SeqCst) {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the writer never entered its publication closure"
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let reader = {
+            let store = store.clone();
+            std::thread::spawn(move || {
+                store.reconcile(
+                    || {
+                        assert!(
+                            writer.is_finished(),
+                            "the scan must start after publication releases the lease"
+                        );
+                        Ok(vec!["msa-1".to_string()])
+                    },
+                    |_| panic!("the published credential is not an orphan"),
+                )
+            })
+        };
+        reader.join().unwrap().expect("reconcile after publication");
+        assert!(!store.list().unwrap().accounts[0].needs_reauth);
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

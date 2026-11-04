@@ -20,7 +20,7 @@ node agents/coord.mjs brief gpt-reviewer
 
 ## 当前共同轮次
 
-当前为 [ROADMAP §7：M1 收口轮](../docs/ROADMAP.md#m1-final-round)。brief 的 authority.current_round 和 constraints 会显示本轮四身份安排。旧 CURRENT 的任务可能仍停在上次交付；先按本轮计划和真实差异重建，再由本人认领更新，不直接重做旧待办。共同计划已发布不代表任何身份已开工或已确认接收。
+当前为 [ROADMAP §7：M3/M4 当前轮](../docs/ROADMAP.md#m3-m4-current-round)：M2 账号功能已验收，后续按 [M3/M4 交付计划](../docs/M3-M4-PLAN.md) 推进少量标准原版/Java、Fabric、Forge/NeoForge 与本地整合包，保持现有 AppService、contract、下载/事务/任务和 Gateway 边界。M1/M2 CPU、干净 Windows、在线与第二用户发布门独立保留。brief 显示本轮安排。旧 CURRENT 可能停在 M2 或上次规划；按本轮计划和真实差异重建后本人认领，不直接重做旧待办。计划发布不代表已开工或确认接收。
 
 ## 最小读取顺序
 
@@ -29,6 +29,8 @@ node agents/coord.mjs brief gpt-reviewer
 3. 本身份 `read_next` 中与当前任务直接有关的证据段落；按 `handoff.last_log` 精确定位共享记录，不整本塞进上下文。
 4. `git status --short`，以及 `baseline_commit..HEAD` 和未提交 diff 中与当前 scope 有关的变化。记录可能陈旧；代码反映实际行为，用户/计划规定预期行为，两者冲突需要复核。
 5. PROTOCOL 中的认领/交接步骤；准备变更、认领或更新状态时遵守，不把整套规约复制到每条日志。
+
+**所有 AI 开发写入强制执行 [GIT.md](GIT.md) §0：完成 brief/claim、真实 HEAD/diff 核对、本人分支与独立 worktree 后才可写；交付必须由 owner 提交并给出 SHA。没有完成 Git 门禁时只能只读。纯只读审查不建分支；密钥/个人信息不入 Git，产品 release 仍须用户明确命令。**
 
 brief 指出 HEAD 前进时，先判定变更是否影响当前结论；不盲目重做全部历史验证，也不将旧测试数字写成当前认证。target 只有本地辅助证据时，要在持久记录中保留命令/基线/结果。
 

@@ -7,7 +7,7 @@
 
 use std::path::PathBuf;
 
-use ylmcl_contract::InstanceSourceKind;
+use ylmcl_contract::{InstanceComponent, InstanceSourceKind};
 
 use crate::config::ConcurrencyRequest;
 use crate::{CliError, DownloadSourceMode};
@@ -19,8 +19,10 @@ pub enum InstanceAction {
     Show,
     Rename,
     Select,
+    Import,
     Install,
     Launch,
+    Loader,
     Sessions,
 }
 
@@ -29,10 +31,21 @@ pub struct InstanceArgs {
     pub action: InstanceAction,
     pub data_dir: PathBuf,
     pub id: Option<String>,
+    /// Import only: the local `.mrpack` path.
+    pub file: Option<PathBuf>,
     pub name: Option<String>,
     pub version: Option<String>,
     pub source: Option<InstanceSourceKind>,
+    pub loader: Option<InstanceComponent>,
+    /// Loader action only: return the instance to vanilla.
+    pub clear_loader: bool,
     pub java: Option<PathBuf>,
+    /// Launch only: the explicit stored account ID; None keeps the offline default.
+    pub account: Option<String>,
+    /// Install only: an explicit Java for an external Forge/NeoForge installer.
+    pub installer_java: Option<PathBuf>,
+    /// Install only: an explicitly trusted installer SHA-1.
+    pub installer_sha1: Option<String>,
     pub player_name: Option<String>,
     pub memory_mb: Option<i32>,
     pub wait: bool,
@@ -59,7 +72,7 @@ pub struct SessionsArgs {
 }
 
 pub fn instance_usage() -> &'static str {
-    "ylmcl-cli instance create --data-dir <DIR> --name <NAME> --version <VERSION> [--source <official|local|third_party>] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--json]\n       ylmcl-cli instance list --data-dir <DIR> [--json]\n       ylmcl-cli instance show --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance rename --data-dir <DIR> --id <ID> --name <NAME> [--json]\n       ylmcl-cli instance select --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance install --data-dir <DIR> --id <ID> [--json] [--cache <DIR>] [--concurrency <N|auto|low|balanced|fast|max>] [--download-source <auto|official|bmclapi>]\n       ylmcl-cli instance launch --data-dir <DIR> --id <ID> [--json] [--wait] [--timeout <MS>]\n       ylmcl-cli instance sessions --data-dir <DIR> --id <ID> [--session <ID>] [--json]\n       ylmcl-cli sessions --game-dir <DIR> [--session <ID>] [--json]\n       ylmcl-cli sessions --data-dir <DIR> --instance <ID> [--session <ID>] [--json]"
+    "ylmcl-cli instance create --data-dir <DIR> --name <NAME> --version <VERSION> [--loader <KIND:VERSION>] [--source <official|local|third_party>] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--json]\n       ylmcl-cli instance list --data-dir <DIR> [--json]\n       ylmcl-cli instance show --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance rename --data-dir <DIR> --id <ID> --name <NAME> [--json]\n       ylmcl-cli instance select --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance import --data-dir <DIR> --file <PATH.mrpack> [--name <NAME>] [--java <EXE>] [--json]\n       ylmcl-cli instance loader --data-dir <DIR> --id <ID> --loader <KIND:VERSION> | --clear-loader [--json]\n       ylmcl-cli instance install --data-dir <DIR> --id <ID> [--json] [--cache <DIR>] [--concurrency <N|auto|low|balanced|fast|max>] [--download-source <auto|official|bmclapi>] [--installer-java <EXE>] [--installer-sha1 <HEX>]\n       ylmcl-cli instance launch --data-dir <DIR> --id <ID> [--json] [--account <ID>] [--wait] [--timeout <MS>]\n       ylmcl-cli instance sessions --data-dir <DIR> --id <ID> [--session <ID>] [--json]\n       ylmcl-cli sessions --game-dir <DIR> [--session <ID>] [--json]\n       ylmcl-cli sessions --data-dir <DIR> --instance <ID> [--session <ID>] [--json]"
 }
 
 fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {
@@ -76,10 +89,16 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
     let mut action = None;
     let mut data_dir = None;
     let mut id = None;
+    let mut file = None;
     let mut name = None;
     let mut version = None;
     let mut source = None;
+    let mut loader = None;
+    let mut clear_loader = false;
     let mut java = None;
+    let mut account = None;
+    let mut installer_java = None;
+    let mut installer_sha1 = None;
     let mut player_name = None;
     let mut memory_mb = None;
     let mut wait = false;
@@ -98,8 +117,8 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
     while index < args.len() {
         let arg = args[index].as_str();
         match arg {
-            "create" | "list" | "show" | "rename" | "select" | "install" | "launch"
-            | "sessions" => {
+            "create" | "list" | "show" | "rename" | "select" | "import" | "install" | "launch"
+            | "loader" | "sessions" => {
                 if action.is_some() {
                     return Err(CliError::Args(
                         "expected exactly one instance action".to_string(),
@@ -111,8 +130,10 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
                     "show" => InstanceAction::Show,
                     "rename" => InstanceAction::Rename,
                     "select" => InstanceAction::Select,
+                    "import" => InstanceAction::Import,
                     "install" => InstanceAction::Install,
                     "launch" => InstanceAction::Launch,
+                    "loader" => InstanceAction::Loader,
                     _ => InstanceAction::Sessions,
                 });
                 index += 1;
@@ -133,6 +154,10 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
                 id = Some(take_value(args, index, "--id")?);
                 index += 2;
             }
+            "--file" => {
+                file = Some(PathBuf::from(take_value(args, index, "--file")?));
+                index += 2;
+            }
             "--name" => {
                 name = Some(take_value(args, index, "--name")?);
                 index += 2;
@@ -146,9 +171,44 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
                 source = Some(raw.parse::<InstanceSourceKind>().map_err(CliError::Args)?);
                 index += 2;
             }
+            "--loader" => {
+                let raw = take_value(args, index, "--loader")?;
+                let (kind, version) = raw.split_once(':').ok_or_else(|| {
+                    CliError::Args(format!("--loader expects <kind>:<version>, got {raw}"))
+                })?;
+                let kind = kind.trim();
+                let version = version.trim();
+                if kind.is_empty() || version.is_empty() {
+                    return Err(CliError::Args(format!(
+                        "--loader expects <kind>:<version>, got {raw}"
+                    )));
+                }
+                loader = Some(InstanceComponent {
+                    id: kind.to_string(),
+                    version: version.to_string(),
+                    source: None,
+                });
+                index += 2;
+            }
             "--java" => {
                 java = Some(PathBuf::from(take_value(args, index, "--java")?));
                 index += 2;
+            }
+            "--account" => {
+                account = Some(take_value(args, index, "--account")?);
+                index += 2;
+            }
+            "--installer-java" => {
+                installer_java = Some(PathBuf::from(take_value(args, index, "--installer-java")?));
+                index += 2;
+            }
+            "--installer-sha1" => {
+                installer_sha1 = Some(take_value(args, index, "--installer-sha1")?);
+                index += 2;
+            }
+            "--clear-loader" => {
+                clear_loader = true;
+                index += 1;
             }
             "--player-name" => {
                 player_name = Some(take_value(args, index, "--player-name")?);
@@ -224,10 +284,16 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
             action: action.unwrap_or(InstanceAction::List),
             data_dir: data_dir.unwrap_or_default(),
             id,
+            file,
             name,
             version,
             source,
+            loader,
+            clear_loader,
             java,
+            account,
+            installer_java,
+            installer_sha1,
             player_name,
             memory_mb,
             wait,
@@ -260,6 +326,7 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
             | InstanceAction::Select
             | InstanceAction::Install
             | InstanceAction::Launch
+            | InstanceAction::Loader
             | InstanceAction::Sessions
     );
     if needs_id && id.as_deref().map(str::trim).unwrap_or_default().is_empty() {
@@ -297,17 +364,47 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
         return Err(CliError::Args("--name is required for rename".to_string()));
     }
 
-    let create_flags =
-        java.is_some() || player_name.is_some() || memory_mb.is_some() || source.is_some();
-    if action != InstanceAction::Create && create_flags {
+    let configure_new_instance = matches!(action, InstanceAction::Create | InstanceAction::Import);
+    if !configure_new_instance && (java.is_some() || player_name.is_some() || memory_mb.is_some()) {
         return Err(CliError::Args(
-            "--source, --java, --player-name and --memory-mb configure create and are not supported by this action"
+            "--java, --player-name and --memory-mb configure create/import and are not supported by this action"
                 .to_string(),
         ));
     }
-    if action != InstanceAction::Launch && (wait || timeout_ms.is_some()) {
+    if action != InstanceAction::Create && (source.is_some() || loader.is_some()) {
         return Err(CliError::Args(
-            "--wait and --timeout are launch-only".to_string(),
+            "--source and --loader configure create and are not supported by this action"
+                .to_string(),
+        ));
+    }
+    if action == InstanceAction::Import && file.is_none() {
+        return Err(CliError::Args(
+            "import needs --file <PATH.mrpack>".to_string(),
+        ));
+    }
+    if action != InstanceAction::Import && file.is_some() {
+        return Err(CliError::Args(
+            "--file is only supported by the import action".to_string(),
+        ));
+    }
+    if action == InstanceAction::Loader && loader.is_some() && clear_loader {
+        return Err(CliError::Args(
+            "--loader and --clear-loader cannot be combined".to_string(),
+        ));
+    }
+    if action == InstanceAction::Loader && loader.is_none() && !clear_loader {
+        return Err(CliError::Args(
+            "loader needs --loader <kind:version> or --clear-loader".to_string(),
+        ));
+    }
+    if action != InstanceAction::Loader && clear_loader {
+        return Err(CliError::Args(
+            "--clear-loader is only supported by the loader action".to_string(),
+        ));
+    }
+    if action != InstanceAction::Launch && (wait || timeout_ms.is_some() || account.is_some()) {
+        return Err(CliError::Args(
+            "--wait, --timeout and --account are launch-only".to_string(),
         ));
     }
     if action == InstanceAction::Launch && timeout_ms.is_some() && !wait {
@@ -316,10 +413,14 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
         ));
     }
     if action != InstanceAction::Install
-        && (cache.is_some() || concurrency.is_some() || download_source.is_some())
+        && (cache.is_some()
+            || concurrency.is_some()
+            || download_source.is_some()
+            || installer_java.is_some()
+            || installer_sha1.is_some())
     {
         return Err(CliError::Args(
-            "--cache, --concurrency and --download-source configure install and are not supported by this action"
+            "--cache, --concurrency, --download-source, --installer-java and --installer-sha1 configure install and are not supported by this action"
                 .to_string(),
         ));
     }
@@ -350,10 +451,16 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
         action,
         data_dir,
         id,
+        file,
         name,
         version,
         source,
+        loader,
+        clear_loader,
         java,
+        account,
+        installer_java,
+        installer_sha1,
         player_name,
         memory_mb,
         wait,
@@ -514,14 +621,74 @@ mod tests {
             "C:/data",
             "--id",
             "i-1",
+            "--account",
+            "msa-explicit",
             "--wait",
             "--timeout",
             "5000",
         ]))
         .unwrap();
         assert_eq!(launch.action, InstanceAction::Launch);
+        assert_eq!(launch.account.as_deref(), Some("msa-explicit"));
         assert!(launch.wait);
         assert_eq!(launch.timeout_ms, Some(5000));
+
+        let error = parse_instance_args(&argv(&[
+            "list",
+            "--data-dir",
+            "C:/data",
+            "--account",
+            "msa-explicit",
+        ]))
+        .unwrap_err();
+        assert!(error.to_string().contains("launch-only"), "{error}");
+    }
+
+    #[test]
+    fn a_create_loader_flag_is_one_kind_and_one_exact_version() {
+        let args = parse_instance_args(&argv(&[
+            "create",
+            "--data-dir",
+            "C:/data",
+            "--name",
+            "fabric",
+            "--version",
+            "1.20.1",
+            "--loader",
+            "fabric:0.20.1",
+        ]))
+        .unwrap();
+        let loader = args.loader.expect("the loader component is parsed");
+        assert_eq!(loader.id, "fabric");
+        assert_eq!(loader.version, "0.20.1");
+        assert!(loader.source.is_none());
+
+        for raw in ["fabric", "fabric:", ":0.20.1", " : "] {
+            let error = parse_instance_args(&argv(&[
+                "create",
+                "--data-dir",
+                "C:/data",
+                "--name",
+                "fabric",
+                "--version",
+                "1.20.1",
+                "--loader",
+                raw,
+            ]))
+            .unwrap_err();
+            assert!(error.to_string().contains("--loader"), "{raw}: {error}");
+        }
+        let error = parse_instance_args(&argv(&[
+            "install",
+            "--data-dir",
+            "C:/data",
+            "--id",
+            "i-1",
+            "--loader",
+            "fabric:0.20.1",
+        ]))
+        .unwrap_err();
+        assert!(error.to_string().contains("create"), "{error}");
     }
 
     #[test]

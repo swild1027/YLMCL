@@ -12,7 +12,7 @@
 //! callback in this build.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use ylmcl_contract::{CommandError, ErrorCode};
@@ -86,7 +86,7 @@ impl AuthSettings {
 /// What the UI may show while the user authorizes. The device code itself is
 /// deliberately not part of this struct's public surface beyond the field
 /// needed for polling; it never leaves the backend process.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct DeviceCodeStart {
     pub device_code: String,
     pub user_code: String,
@@ -95,9 +95,22 @@ pub(crate) struct DeviceCodeStart {
     pub expires_in_seconds: u64,
 }
 
+impl std::fmt::Debug for DeviceCodeStart {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("DeviceCodeStart")
+            .field("device_code", &"<redacted>")
+            .field("user_code", &self.user_code)
+            .field("verification_uri", &self.verification_uri)
+            .field("interval_seconds", &self.interval_seconds)
+            .field("expires_in_seconds", &self.expires_in_seconds)
+            .finish()
+    }
+}
+
 /// One successfully authorized account, short-lived: the Minecraft access token
 /// is used only to build launch arguments.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct AuthOutcome {
     pub identity: MinecraftIdentity,
     /// Rotated refresh credential; the caller persists it before replacing the
@@ -105,7 +118,17 @@ pub(crate) struct AuthOutcome {
     pub refresh_token: String,
 }
 
-#[derive(Debug, Clone)]
+impl std::fmt::Debug for AuthOutcome {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("AuthOutcome")
+            .field("identity", &self.identity)
+            .field("refresh_token", &"<redacted>")
+            .finish()
+    }
+}
+
+#[derive(Clone)]
 pub(crate) struct MinecraftIdentity {
     pub account_id: String,
     pub player_name: String,
@@ -113,7 +136,22 @@ pub(crate) struct MinecraftIdentity {
     pub access_token: String,
     pub xuid: Option<String>,
     pub client_id: String,
-    pub expires_at_unix_ms: i64,
+    pub expires_at: Instant,
+}
+
+impl std::fmt::Debug for MinecraftIdentity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MinecraftIdentity")
+            .field("account_id", &self.account_id)
+            .field("player_name", &self.player_name)
+            .field("player_uuid", &self.player_uuid)
+            .field("access_token", &"<redacted>")
+            .field("xuid", &self.xuid)
+            .field("client_id", &self.client_id)
+            .field("expires_at", &self.expires_at)
+            .finish()
+    }
 }
 
 impl MinecraftIdentity {
@@ -152,7 +190,7 @@ impl AuthFlow {
             .await
             .map_err(network_failure)?;
         let status = response.status();
-        let body: Value = response.json().await.map_err(|error| {
+        let body: Value = read_json_response(response).await.map_err(|error| {
             network_failure(format!("device code response is not JSON: {error}"))
         })?;
         if !status.is_success() {
@@ -242,8 +280,7 @@ impl AuthFlow {
                 .await
                 .map_err(network_failure)?;
             let status = response.status();
-            let body: Value = response
-                .json()
+            let body: Value = read_json_response(response)
                 .await
                 .map_err(|error| network_failure(format!("token response is not JSON: {error}")))?;
             if status.is_success() {
@@ -329,8 +366,7 @@ impl AuthFlow {
             .await
             .map_err(network_failure)?;
         let status = response.status();
-        let body: Value = response
-            .json()
+        let body: Value = read_json_response(response)
             .await
             .map_err(|error| network_failure(format!("refresh response is not JSON: {error}")))?;
         if !status.is_success() {
@@ -380,7 +416,11 @@ impl AuthFlow {
         let mc = self.minecraft_login(&xsts_token, &xbl.uhs).await?;
         self.require_entitlement(&mc.access_token).await?;
         let profile = self.profile(&mc.access_token).await?;
-        let expires_at_unix_ms = now_unix_ms() + (mc.expires_in_seconds.max(60) as i64) * 1000;
+        let expires_at = Instant::now()
+            .checked_add(Duration::from_secs(mc.expires_in_seconds.max(60)))
+            .ok_or_else(|| {
+                network_failure("Minecraft session expiry is outside the supported range")
+            })?;
         Ok(AuthOutcome {
             identity: MinecraftIdentity {
                 account_id: account_id_for(&profile.uuid),
@@ -389,7 +429,7 @@ impl AuthFlow {
                 access_token: mc.access_token,
                 xuid,
                 client_id: client_id.to_string(),
-                expires_at_unix_ms,
+                expires_at,
             },
             refresh_token,
         })
@@ -413,7 +453,7 @@ impl AuthFlow {
             .await
             .map_err(network_failure)?;
         let status = response.status();
-        let value: Value = response.json().await.map_err(|error| {
+        let value: Value = read_json_response(response).await.map_err(|error| {
             network_failure(format!("Xbox user token response is not JSON: {error}"))
         })?;
         if !status.is_success() {
@@ -459,8 +499,7 @@ impl AuthFlow {
             .await
             .map_err(network_failure)?;
         let status = response.status();
-        let value: Value = response
-            .json()
+        let value: Value = read_json_response(response)
             .await
             .map_err(|error| network_failure(format!("XSTS response is not JSON: {error}")))?;
         if !status.is_success() {
@@ -491,7 +530,7 @@ impl AuthFlow {
             .await
             .map_err(network_failure)?;
         let status = response.status();
-        let value: Value = response.json().await.map_err(|error| {
+        let value: Value = read_json_response(response).await.map_err(|error| {
             network_failure(format!("Minecraft login response is not JSON: {error}"))
         })?;
         if !status.is_success() {
@@ -542,7 +581,7 @@ impl AuthFlow {
                 format!("cannot check Minecraft entitlements (HTTP {status})"),
             ));
         }
-        let value: Value = response.json().await.map_err(|error| {
+        let value: Value = read_json_response(response).await.map_err(|error| {
             network_failure(format!("entitlements response is not JSON: {error}"))
         })?;
         let owned = value
@@ -587,8 +626,7 @@ impl AuthFlow {
                 format!("Minecraft profile request failed (HTTP {status})"),
             ));
         }
-        let value: Value = response
-            .json()
+        let value: Value = read_json_response(response)
             .await
             .map_err(|error| network_failure(format!("profile response is not JSON: {error}")))?;
         let uuid = text(&value, "id")?;
@@ -688,11 +726,28 @@ fn account_id_for(uuid: &str) -> String {
     }
 }
 
-fn now_unix_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
+const MAX_AUTH_RESPONSE_BYTES: usize = 256 * 1024;
+
+async fn read_json_response(mut response: reqwest::Response) -> Result<Value, CommandError> {
+    if response
+        .content_length()
+        .is_some_and(|length| length > MAX_AUTH_RESPONSE_BYTES as u64)
+    {
+        return Err(network_failure(format!(
+            "authentication response exceeds the {MAX_AUTH_RESPONSE_BYTES}-byte limit"
+        )));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(network_failure)? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_AUTH_RESPONSE_BYTES {
+            return Err(network_failure(format!(
+                "authentication response exceeds the {MAX_AUTH_RESPONSE_BYTES}-byte limit"
+            )));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&bytes)
+        .map_err(|error| network_failure(format!("authentication response is not JSON: {error}")))
 }
 
 #[cfg(test)]
@@ -738,5 +793,34 @@ mod tests {
         assert_eq!(display_claim(&value, "uhs").as_deref(), Some("u"));
         assert_eq!(display_claim(&value, "xid").as_deref(), Some("123"));
         assert!(display_claim(&value, "missing").is_none());
+    }
+
+    #[test]
+    fn auth_debug_output_redacts_every_token() {
+        let start = DeviceCodeStart {
+            device_code: "DEVICE-SECRET".to_string(),
+            user_code: "ABCD-EFGH".to_string(),
+            verification_uri: "https://www.microsoft.com/link".to_string(),
+            interval_seconds: 5,
+            expires_in_seconds: 900,
+        };
+        let identity = MinecraftIdentity {
+            account_id: "msa-1".to_string(),
+            player_name: "Player".to_string(),
+            player_uuid: "uuid".to_string(),
+            access_token: "ACCESS-SECRET".to_string(),
+            xuid: Some("123".to_string()),
+            client_id: "client".to_string(),
+            expires_at: Instant::now(),
+        };
+        let outcome = AuthOutcome {
+            identity,
+            refresh_token: "REFRESH-SECRET".to_string(),
+        };
+        let rendered = format!("{start:?} {outcome:?}");
+        assert!(!rendered.contains("DEVICE-SECRET"), "{rendered}");
+        assert!(!rendered.contains("ACCESS-SECRET"), "{rendered}");
+        assert!(!rendered.contains("REFRESH-SECRET"), "{rendered}");
+        assert!(rendered.contains("ABCD-EFGH"), "{rendered}");
     }
 }

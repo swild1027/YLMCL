@@ -1,10 +1,10 @@
 # Integration checks: no compiler, downloaded packages, elevation or exe launch.
 $ErrorActionPreference = 'Stop'
-if (-not $IsWindows) { throw 'Windows-only acceptance staging checks.' }
+if ($env:OS -ne 'Windows_NT') { throw 'Windows-only acceptance staging checks.' }
 $testParent = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'YLMCL\dev-tool-tests'
 $testRoot = Join-Path $testParent ([Guid]::NewGuid().ToString('N'))
 $script = Join-Path $PSScriptRoot 'stage-native.ps1'
-$source = Join-Path $PSHOME 'pwsh.exe'
+$source = (Get-Process -Id $PID).Path
 $originalHash = (Get-FileHash -LiteralPath $source -Algorithm SHA256).Hash
 function Assert-That([bool]$condition, [string]$message) { if (-not $condition) { throw $message } }
 try {

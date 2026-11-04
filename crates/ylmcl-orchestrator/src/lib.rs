@@ -8,9 +8,13 @@
 //! document into an atomic, crash-recoverable installation.
 
 mod adaptive;
+pub mod installer;
+pub mod installer_java;
+pub mod installer_package;
+pub mod installer_run;
 mod lock;
 mod natives;
-mod zip;
+pub mod zip;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -621,6 +625,18 @@ pub enum InstallEvent {
         archive: Sha1Hex,
         files: usize,
     },
+    /// One completed installer processor step. Emitted by the installer
+    /// adapter before the install transaction starts; it never carries a
+    /// path, tool order is the plan's order.
+    InstallerStep {
+        index: usize,
+        total: usize,
+        tool: String,
+        /// False when every declared output was already valid.
+        ran: bool,
+        outputs: usize,
+        output_truncated: bool,
+    },
     /// One completed adaptive window. Not terminal and not a state change.
     Concurrency(ConcurrencyDecision),
     Committed {
@@ -1030,12 +1046,18 @@ impl InstallOrchestrator {
         // the install later refuses to overwrite it.
         let natives_root = input.plan.layout.cache_dir.join("natives");
         match natives::recover(&state_dir, &natives_root) {
-            Ok(Some(natives_report)) => {
-                if natives_report.committed {
-                    eprintln!("natives recovery: kept the tree the finished commit published");
-                } else {
-                    eprintln!("natives recovery: restored the previous natives tree");
-                }
+            Ok(Some(natives::NativesRecovery::Committed)) => {
+                eprintln!("natives recovery: kept the tree the finished commit published");
+            }
+            Ok(Some(natives::NativesRecovery::RolledBack)) => {
+                eprintln!("natives recovery: restored the previous natives tree");
+            }
+            Ok(Some(natives::NativesRecovery::Orphaned { journal, .. })) => {
+                eprintln!(
+                    "natives recovery: the owning transaction was already settled; kept the live tree \
+                     and quarantined the journal at {}",
+                    journal.display()
+                );
             }
             Ok(None) => {}
             // Do not delete transaction evidence underneath an unsettled

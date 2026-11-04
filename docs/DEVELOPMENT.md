@@ -4,16 +4,17 @@
 
 Minecraft 启动器：Rust 内核与应用服务、CLI、Tauri 桌面壳和 React 前端。必要功能保持内建，工程内部保持低耦合、高内聚；服务端管理是后续按需分发的独立套件。
 
-已接通真实实例、离线身份、安装任务、手选 Java、启动和运行会话。Windows x64 / 原版 1.20.1 / Java 17 的本机 GUI 安装→标题→测试世界→退出码 0→重开后二次启动已实测。当前是离线内部 Alpha；微软登录及更广覆盖仍按 ROADMAP 推进。最新交付已复核本机功能链；CPU预算未达和干净Windows验证仍是开放发布门，见最新验收。
+已接通真实实例、离线身份、安装任务、手选 Java、启动和运行会话；M2 代码已加入 Microsoft 设备码授权、CurrentUser DPAPI 凭据、账号选择/移除、按需刷新和显式正版启动身份。Windows x64 / 原版 1.20.1 / Java 17 的 M1 本机 GUI 安装→标题→测试世界→退出码 0→重开后二次启动已实测。M2 的真实授权/在线会话、CPU预算和干净Windows仍按当轮验收证据区分，不以故障注入或预览冒充实机结果；最新裁定见 [M2 总验收](ACCEPTANCE-M2-2026-11-03.md)。
 
-当前总体裁定见 [2026-11-01 集成验收](ACCEPTANCE-2026-11-01.md)；[接口统一与维护索引](INTERFACES.md)；[GitHub上传教程](GITHUB-UPLOAD.md)。
+当前功能裁定见 [M2 总验收](ACCEPTANCE-M2-2026-11-03.md)；[接口统一与维护索引](INTERFACES.md)；[GitHub上传教程](GITHUB-UPLOAD.md)。
 
 ## 先读什么
 
 - [AGENTS.md](../AGENTS.md)：AI 阅读顺序、改动入口与工作区边界。
 - [按身份接手](../agents/START-HERE.md)：新 agent 加入或旧 agent 返回时，定位当前工作、边界和下一步。
 - [当前计划与阶段状态](ROADMAP.md)：目标、职责边界和实施顺序的唯一计划来源。
-- [全流程兼容设计](COMPATIBILITY.md)：新旧版本、加载器与外部实例的适配边界；当前至 M1 的六个阶段仍在 ROADMAP §7。
+- [M3/M4 交付计划](M3-M4-PLAN.md)：当前轮的固定组合、短切片依赖、发布门与架构门禁。
+- [全流程兼容设计](COMPATIBILITY.md)：新旧版本、加载器与外部实例的适配边界；M3/M4 阶段状态只在 ROADMAP §7。
 - [当前架构与维护入口](ARCHITECTURE.md) / [M1 集成与实机证据](M1-INTEGRATION-2026-10-30.md)。
 - [R20 独立验收快照](ACCEPTANCE-2026-10-30.md) / [修复前 R22 深审](CODE-REVIEW-2026-10-30-R22.md)：历史基线与问题来源。
 - [前端运行](../frontend/README.md) / [原生构建与模式](../frontend/NATIVE-RUNBOOK.md)。
@@ -23,7 +24,7 @@ Minecraft 启动器：Rust 内核与应用服务、CLI、Tauri 桌面壳和 Reac
 
 统一验证入口为 `node scripts/check.mjs --scope repository|rust|frontend|native|all`（任选一个实际范围）；加 `--plan` 仅查看。CI 调用同一命令定义。模块切片如何选择范围与提交前快速检查见 Git 开发流程，不以脚本通过代替真实业务验收。
 
-Windows 原生验收先检查产物的完整性标签。当前开发工作区继承 Low 标签，直接运行其中的 exe 会以 Low 启动，与普通桌面发行环境不同。成功构建后，可用普通用户 PowerShell 执行 `pwsh -File scripts/stage-native.ps1 -SourceExe '本次构建的确切exe路径'`；工具创建默认安全属性的独立用户构建副本并验证 SHA-256，不修改源权限、不提权、不关闭用户软件、不启动程序。按输出路径运行并记录实际进程完整性与共存结果，不能将 Low 工作区失败直接外推为普通发行版失败。详细因果与限制见 NATIVE-COMPATIBILITY。
+Windows 原生验收先检查产物的完整性标签。当前开发工作区继承 Low 标签，直接运行其中的 exe 会以 Low 启动，与普通桌面发行环境不同。成功构建后，可用普通用户 PowerShell 执行 `pwsh -File scripts/stage-native.ps1 -SourceExe '本次构建的确切exe路径'`；没有 pwsh 时可使用 Windows PowerShell 的 `powershell.exe -File`，脚本同时兼容两者。工具创建默认安全属性的独立用户构建副本并验证 SHA-256，不修改源权限、不提权、不关闭用户软件、不启动程序。按输出路径运行并记录实际进程完整性与共存结果，不能将 Low 工作区失败直接外推为普通发行版失败。详细因果与限制见 NATIVE-COMPATIBILITY。
 
 ## 工程边界
 

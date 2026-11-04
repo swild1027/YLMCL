@@ -1,0 +1,71 @@
+{
+  "schema": "ylmcl-m3-samples/v1",
+  "fetched_at": "2026-11-03T19:06:00+08:00",
+  "manifest": {
+    "url": "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+    "purpose": "provenance only; the samples below are the frozen inputs"
+  },
+  "samples": [
+    {
+      "combination": "vanilla-1.8.9-java8",
+      "file": "vanilla-1.8.9.json",
+      "source_url": "https://piston-meta.mojang.com/v1/packages/d546f1707a3f2b7d034eece5ea2e311eda875787/1.8.9.json",
+      "manifest_sha1": "d546f1707a3f2b7d034eece5ea2e311eda875787",
+      "sha256": "341af5f47a6b5bc137bfe681f4f3533e081041290aabbf9d7ebeae9881de768f",
+      "bytes": 18244,
+      "game_version": "1.8.9",
+      "loader": null,
+      "java_major": 8,
+      "assets_index": "1.8",
+      "arguments_style": "minecraftArguments"
+    },
+    {
+      "combination": "vanilla-1.20.1-java17",
+      "file": "vanilla-1.20.1.json",
+      "source_url": "https://piston-meta.mojang.com/v1/packages/fff64d6821a97cf12ce5f16df58dd5db0ed210b3/1.20.1.json",
+      "manifest_sha1": "fff64d6821a97cf12ce5f16df58dd5db0ed210b3",
+      "sha256": "5a60bf164ed8c8af0d7547ec2e619b91a37bca2b566bdaa06acf796e85e95f1e",
+      "bytes": 34974,
+      "game_version": "1.20.1",
+      "loader": null,
+      "java_major": 17,
+      "assets_index": "5",
+      "arguments_style": "arguments"
+    },
+    {
+      "combination": "vanilla-1.21.1-java21",
+      "file": "vanilla-1.21.1.json",
+      "source_url": "https://piston-meta.mojang.com/v1/packages/018296bcb207bea6fd25b05f08eee3942dcec406/1.21.1.json",
+      "manifest_sha1": "018296bcb207bea6fd25b05f08eee3942dcec406",
+      "sha256": "5603a965deddb519da59866f3df784ed11c4fef81953d22781e76cebefac8c3",
+      "bytes": 38408,
+      "game_version": "1.21.1",
+      "loader": null,
+      "java_major": 21,
+      "assets_index": "17",
+      "arguments_style": "arguments"
+    },
+    {
+      "combination": "fabric-1.20.1-loader-0.20.1",
+      "file": "fabric-1.20.1-loader-0.20.1.json",
+      "source_url": "https://meta.fabricmc.net/v2/versions/loader/1.20.1/0.20.1/profile/json",
+      "manifest_sha1": null,
+      "sha256": "ee6469d86ced5529924f56062affcc85ede3dd7894e72348f085a254ae6cd3c6",
+      "bytes": 2862,
+      "game_version": "1.20.1",
+      "loader": {
+        "kind": "fabric",
+        "version": "0.20.1"
+      },
+      "java_major": 17,
+      "inherits_from": "1.20.1",
+      "arguments_style": "arguments-from-parent"
+    }
+  ],
+  "target_environment": {
+    "os": "windows",
+    "os_arch": "x64",
+    "cpu": "x86_64",
+    "java_selection": "explicit path per instance; no automatic JDK download or system Java change"
+  }
+}

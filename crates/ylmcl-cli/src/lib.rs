@@ -53,6 +53,11 @@ pub struct Args {
     pub verbose: bool,
     /// Launch only: an explicit java.exe; None means discovery.
     pub java: Option<PathBuf>,
+    /// Install only: an explicit Java for an external Forge/NeoForge installer.
+    pub installer_java: Option<PathBuf>,
+    /// Install only: an explicitly trusted installer SHA-1 when the source
+    /// host serves no sidecar. The bytes are still verified.
+    pub installer_sha1: Option<String>,
     /// Launch only: the player name passed to the game.
     pub player_name: Option<String>,
     /// Launch only: the heap size passed to the game.
@@ -93,7 +98,7 @@ impl fmt::Display for CliError {
 }
 
 pub fn usage() -> &'static str {
-    "ylmcl-cli install --version <VERSION> --game-dir <DIR> [--json] [--assets-base <URL>] [--cache <DIR>] [--lock-timeout <SECS>] [--concurrency <N|auto|low|balanced|fast|max>] [--config <FILE>] [--download-source <auto|official|bmclapi>] [--verbose]\n       ylmcl-cli launch --version <VERSION> --game-dir <DIR> [--json] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--account <ID>] [--wait] [--timeout <MS>] [--config <FILE>] [--verbose]\n       ylmcl-cli --version"
+    "ylmcl-cli install --version <VERSION> --game-dir <DIR> [--json] [--assets-base <URL>] [--cache <DIR>] [--lock-timeout <SECS>] [--concurrency <N|auto|low|balanced|fast|max>] [--config <FILE>] [--download-source <auto|official|bmclapi>] [--installer-java <EXE>] [--installer-sha1 <HEX>] [--verbose]\n       ylmcl-cli launch --version <VERSION> --game-dir <DIR> [--json] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--account <ID>] [--wait] [--timeout <MS>] [--config <FILE>] [--verbose]\n       ylmcl-cli --version"
 }
 
 fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {
@@ -120,6 +125,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
     let mut help = false;
     let mut command: Option<Command> = None;
     let mut java = None;
+    let mut installer_java = None;
+    let mut installer_sha1 = None;
     let mut player_name = None;
     let mut memory_mb = None;
     let mut wait = false;
@@ -200,6 +207,14 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
                 java = Some(PathBuf::from(take_value(args, index, "--java")?));
                 index += 2;
             }
+            "--installer-java" => {
+                installer_java = Some(PathBuf::from(take_value(args, index, "--installer-java")?));
+                index += 2;
+            }
+            "--installer-sha1" => {
+                installer_sha1 = Some(take_value(args, index, "--installer-sha1")?);
+                index += 2;
+            }
             "--player-name" => {
                 player_name = Some(take_value(args, index, "--player-name")?);
                 index += 2;
@@ -250,6 +265,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
             download_source,
             verbose,
             java,
+            installer_java,
+            installer_sha1,
             player_name,
             memory_mb,
             account,
@@ -273,6 +290,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
             ("--cache", cache.is_some()),
             ("--concurrency", concurrency.is_some()),
             ("--download-source", download_source.is_some()),
+            ("--installer-java", installer_java.is_some()),
+            ("--installer-sha1", installer_sha1.is_some()),
         ]
         .into_iter()
         .find(|(_, present)| *present)
@@ -310,6 +329,8 @@ pub fn parse_args(args: &[String]) -> Result<Args, CliError> {
         download_source,
         verbose,
         java,
+        installer_java,
+        installer_sha1,
         player_name,
         memory_mb,
         account,

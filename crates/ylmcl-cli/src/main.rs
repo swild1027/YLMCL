@@ -1,5 +1,7 @@
 use std::io::Write;
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use std::time::Duration;
 use ylmcl_app::{AppConfig, AppService, JobEvent, JobOutcome};
@@ -16,9 +18,9 @@ use ylmcl_cli::{
 use ylmcl_contract::{
     launch_report_to_json, AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot,
     AuthAttemptTargetRequest, AuthState, CommandError, ConcurrencyLimit, CreateInstanceRequest,
-    ErrorCode, InstallEvent, InstanceSource, InstanceSummary, LaunchReport, LaunchRequest,
-    LaunchState, ListSessionsResponse, RenameInstanceRequest, SelectInstanceRequest, SourceMode,
-    StartAuthRequest, StartInstallRequest,
+    ErrorCode, ImportModpackRequest, InstallEvent, InstanceSource, InstanceSummary, LaunchReport,
+    LaunchRequest, LaunchState, ListSessionsResponse, RenameInstanceRequest, SelectInstanceRequest,
+    SetInstanceLoaderRequest, SourceMode, StartAuthRequest, StartInstallRequest,
 };
 
 #[tokio::main]
@@ -132,6 +134,8 @@ async fn run(raw: &[String]) -> i32 {
         concurrency: Some(concurrency_limit(resolved.request)),
         source_mode: Some(source_mode(resolved_source.mode)),
         instance_id: None,
+        installer_java: args.installer_java.clone(),
+        installer_sha1: args.installer_sha1.clone(),
     };
     run_install_job(&service, request, game_dir, args.json, terminal).await
 }
@@ -391,6 +395,7 @@ async fn run_instance(raw: &[String]) -> i32 {
                     java: args.java.clone(),
                     player_name: args.player_name.clone(),
                     memory_mb: args.memory_mb,
+                    components: args.loader.clone().into_iter().collect(),
                 })
                 .map(|summary| {
                     if args.json {
@@ -452,6 +457,50 @@ async fn run_instance(raw: &[String]) -> i32 {
                 }
                 EXIT_OK
             }),
+        InstanceAction::Import => service
+            .import_modpack(ImportModpackRequest {
+                path: args.file.clone().unwrap_or_default(),
+                name: args.name.clone(),
+                java: args.java.clone(),
+            })
+            .await
+            .map(|response| {
+                if args.json {
+                    write_json(
+                        &serde_json::to_value(&response).expect("import response serialize"),
+                    );
+                } else {
+                    print_instance(&response.instance);
+                    println!(
+                        "imported: {} managed file(s), {} override(s){}",
+                        response.managed_files,
+                        response.overrides,
+                        response
+                            .loader
+                            .as_ref()
+                            .map(|loader| format!("; loader {}", loader.id))
+                            .unwrap_or_default()
+                    );
+                }
+                EXIT_OK
+            }),
+        InstanceAction::Loader => service
+            .set_instance_loader(SetInstanceLoaderRequest {
+                instance_id: instance_id.to_string(),
+                loader: if args.clear_loader {
+                    None
+                } else {
+                    args.loader.clone()
+                },
+            })
+            .map(|summary| {
+                if args.json {
+                    write_json(&serde_json::to_value(&summary).expect("instance serialize"));
+                } else {
+                    print_instance(&summary);
+                }
+                EXIT_OK
+            }),
         InstanceAction::Select => service
             .select_instance(SelectInstanceRequest {
                 instance_id: instance_id.to_string(),
@@ -467,25 +516,34 @@ async fn run_instance(raw: &[String]) -> i32 {
                 }
                 EXIT_OK
             }),
-        InstanceAction::Install => match service.instance_install_request(instance_id) {
-            Ok(request) => {
-                let game_dir = match service.instance(instance_id) {
-                    Ok(summary) => summary.game_dir,
-                    Err(error) => {
-                        return report_failure(
-                            args.json,
-                            error.to_string(),
-                            command_error_exit_code(&error),
-                            &terminal,
-                        )
-                    }
-                };
-                return run_install_job(&service, request, game_dir, args.json, terminal).await;
+        InstanceAction::Install => {
+            match service
+                .instance_install_request(instance_id)
+                .map(|mut request| {
+                    request.installer_java = args.installer_java.clone();
+                    request.installer_sha1 = args.installer_sha1.clone();
+                    request
+                }) {
+                Ok(request) => {
+                    let game_dir = match service.instance(instance_id) {
+                        Ok(summary) => summary.game_dir,
+                        Err(error) => {
+                            return report_failure(
+                                args.json,
+                                error.to_string(),
+                                command_error_exit_code(&error),
+                                &terminal,
+                            )
+                        }
+                    };
+                    return run_install_job(&service, request, game_dir, args.json, terminal).await;
+                }
+                Err(error) => Err(error),
             }
-            Err(error) => Err(error),
-        },
+        }
         InstanceAction::Launch => {
             let mut request = LaunchRequest::for_instance(instance_id);
+            request.account_id = args.account.clone();
             request.wait = args.wait;
             request.timeout_ms = args.timeout_ms;
             service.launch(request).await.map(|report| {
@@ -720,9 +778,31 @@ async fn run_auth(raw: &[String]) -> i32 {
                 return auth_snapshot_exit(&snapshot);
             }
             let attempt_id = snapshot.attempt_id.clone();
+            let cancel = Arc::new(AtomicBool::new(false));
+            install_auth_cancel(Arc::clone(&cancel));
             let interval = Duration::from_secs(snapshot.interval_seconds.max(1));
             loop {
-                tokio::time::sleep(interval).await;
+                // Poll the cancellation flag often enough that Ctrl+C does not
+                // have to wait for a full device-code interval.
+                let deadline = tokio::time::Instant::now() + interval;
+                while tokio::time::Instant::now() < deadline {
+                    if cancel.load(Ordering::SeqCst) {
+                        let target = AuthAttemptTargetRequest {
+                            attempt_id: attempt_id.clone(),
+                        };
+                        let snapshot = match service.cancel_auth(&target) {
+                            Ok(snapshot) => snapshot,
+                            Err(error) => {
+                                let code = command_error_exit_code(&error);
+                                return report_failure(json, error.message, code, &terminal);
+                            }
+                        };
+                        print_auth_snapshot(&snapshot, json);
+                        return auth_snapshot_exit(&snapshot);
+                    }
+                    let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
+                    tokio::time::sleep(remaining.min(Duration::from_millis(100))).await;
+                }
                 let snapshot = match service.auth_status(&AuthAttemptTargetRequest {
                     attempt_id: attempt_id.clone(),
                 }) {
@@ -817,11 +897,11 @@ fn auth_snapshot_exit(snapshot: &AuthAttemptSnapshot) -> i32 {
 }
 #[cfg(windows)]
 mod console_ctrl {
-    use std::sync::Mutex;
+    use std::sync::{Arc, Mutex};
 
     use ylmcl_app::CancelHandle;
 
-    static TOKEN: Mutex<Option<CancelHandle>> = Mutex::new(None);
+    static CALLBACK: Mutex<Option<Arc<dyn Fn() + Send + Sync>>> = Mutex::new(None);
 
     #[link(name = "kernel32")]
     extern "system" {
@@ -832,21 +912,26 @@ mod console_ctrl {
     }
 
     unsafe extern "system" fn handler(_ctrl_type: u32) -> i32 {
-        if let Ok(guard) = TOKEN.lock() {
-            if let Some(token) = guard.as_ref() {
-                token.cancel();
+        if let Ok(guard) = CALLBACK.lock() {
+            if let Some(callback) = guard.as_ref() {
+                callback();
             }
         }
         1
     }
 
-    pub fn install(token: &CancelHandle) {
-        if let Ok(mut guard) = TOKEN.lock() {
-            *guard = Some(token.clone());
+    pub fn install_callback(callback: Arc<dyn Fn() + Send + Sync>) {
+        if let Ok(mut guard) = CALLBACK.lock() {
+            *guard = Some(callback);
         }
         unsafe {
             SetConsoleCtrlHandler(Some(handler), 1);
         }
+    }
+
+    pub fn install(token: &CancelHandle) {
+        let token = token.clone();
+        install_callback(Arc::new(move || token.cancel()));
     }
 }
 
@@ -857,6 +942,14 @@ fn install_ctrl_c_handler(token: &ylmcl_app::CancelHandle) {
 
 #[cfg(not(windows))]
 fn install_ctrl_c_handler(_token: &ylmcl_app::CancelHandle) {}
+
+#[cfg(windows)]
+fn install_auth_cancel(cancel: Arc<AtomicBool>) {
+    console_ctrl::install_callback(Arc::new(move || cancel.store(true, Ordering::SeqCst)));
+}
+
+#[cfg(not(windows))]
+fn install_auth_cancel(_cancel: Arc<AtomicBool>) {}
 
 /// Replace the default panic output with one bounded terminal NDJSON line.
 /// The shared gate still wins only once, so a panic after `failed` or `done`

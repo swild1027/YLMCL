@@ -149,6 +149,18 @@ pub struct StartInstallRequest {
     /// Added in engineering round 21 (wire protocol version 1). Additive: older peers never see it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub instance_id: Option<String>,
+    /// Added for installer-backed loaders (Forge/NeoForge). An explicit Java
+    /// for the external installer. It is never derived from the game version;
+    /// absent means the service's configured candidates are used, and their
+    /// absence is an error rather than a guess.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_java: Option<PathBuf>,
+    /// Added for installer-backed loaders. An explicitly trusted SHA-1 for
+    /// this installer jar, used only when the source host cannot serve its
+    /// `.sha1` sidecar. It still verifies the downloaded bytes; it never
+    /// disables verification.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_sha1: Option<String>,
 }
 
 impl StartInstallRequest {
@@ -160,6 +172,8 @@ impl StartInstallRequest {
             concurrency: None,
             source_mode: None,
             instance_id: None,
+            installer_java: None,
+            installer_sha1: None,
         }
     }
 }
@@ -533,6 +547,8 @@ mod tests {
             concurrency: Some(ConcurrencyLimit::Fixed { level: 64 }),
             source_mode: Some(SourceMode::Bmclapi),
             instance_id: Some("i-1".to_string()),
+            installer_java: Some(PathBuf::from("C:/jdk/bin/java.exe")),
+            installer_sha1: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
         };
         let text = serde_json::to_string(&request).expect("serialize");
         let back: StartInstallRequest = serde_json::from_str(&text).expect("round trip");

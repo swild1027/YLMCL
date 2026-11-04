@@ -1,6 +1,6 @@
 # Git 开发与 Windows 工具环境
 
-Git 是本仓库的版本管理工具；Kimi 的 Bash 是本机运行依赖。`git.exe` 可用不代表已安装 Bash，修改分支/提交不能修复缺少 Bash。此文是维护指南，阶段计划仍只有 ROADMAP。
+Git 是本仓库的版本管理工具；Kimi 的 Bash 是本机运行依赖。`git.exe` 可用不代表已安装 Bash，修改分支/提交不能修复缺少 Bash。此文是维护指南，阶段计划仍只有 ROADMAP。Agent 的开发/主控权限、并行 worktree、敏感信息和产品 release 门禁另见 [agents/GIT.md](../agents/GIT.md)。
 
 ## Kimi 提示 Git Bash was not found
 
@@ -36,14 +36,30 @@ node scripts/git-doctor.mjs --require-bash
 
 先 `git status --short`、`git log -5 --oneline`，再读 agents 接手入口并认领。脏工作区先确认归属；不为了拉取或切分支而 reset、自动 stash 或覆盖别人的文件。
 
-本仓库约定短期分支 `codex/<topic>`，一个分支对应一个可验收切片。共享文件夹一次只有一个当前分支；在里面创建四个分支不能隔离四个人的文件。已有并行写入时保持当前分支，由协调规约划分文件；需要独立分支时从另一个目录创建 worktree：
+本仓库约定短期分支 `codex/<topic>`，一个分支对应一个可验收切片。共享文件夹一次只有一个当前分支；在里面创建四个分支不能隔离四个人的文件。已有并行写入时保持当前分支，由协调规约划分文件；需要独立分支时从另一个目录创建 worktree。
+
+### AI 直接接入 linked worktree
+
+普通 `git worktree add` 只取得目标 HEAD，**不会带来主工作树未提交的 M2/M3 代码、最新计划和协作状态**。不能只凭目标目录里的旧 AGENTS/CURRENT 开始新阶段。先在权威主工作树运行：
 
 ```powershell
-git worktree add -b codex/m2-account-ui ../ylmcl-m2-account-ui main
-git worktree list
+git worktree add --detach ../ylmcl-m3 HEAD
+node scripts/worktree-bootstrap.mjs --target ../ylmcl-m3 --plan
+node scripts/worktree-bootstrap.mjs --target ../ylmcl-m3
 ```
 
-目标目录/分支存在时先检查，不强制覆盖。worktree 不会复制未提交成果、忽略数据或运行凭据；新工作面重新核对依赖/接手状态。不同工作树的协调快照不是跨目录锁，仍需明确源文件 owner 和集成方。结束前确认所有改动已保留，才移除明确不用的工作树；不运行带强制参数的批量清理。
+需要短期分支时，把第一条改为 `git worktree add -b codex/<topic> ../ylmcl-m3 HEAD`。目标目录/分支存在时先检查，不强制覆盖。然后让 AI 直接进入目标目录，按通常入口接手：
+
+```powershell
+cd ../ylmcl-m3
+node agents/coord.mjs brief <身份>
+```
+
+bootstrap 只接受同一 Git common dir、相同 HEAD 且没有已跟踪或未跟踪修改的目标。它应用主工作树的 tracked diff，复制允许范围内的未提交源码、文档和 fixtures；忽略目录、未知根文件、明显秘密/凭据文件、实例、`target/`、`node_modules/` 和 WebView 不复制。`--plan` 只检查不写目标；正式同步记录 `target/ai-worktree/bootstrap.json` 和快照 SHA-256，并检查源文件在复制期间没有变化。失败时不自动删除或回滚目标现场。
+
+复制来的活动 session 在目标中清除，revision 保留，目标 AI 重新 brief/claim；源工作树 session 不变。两个工作树的 CURRENT/LOG 仍是各自快照，**不是跨目录锁或自动同步**。源文件 owner、集成方和后续改动归属必须明确；不能两边把同一文件当独立成果重复集成。目标里的快照修改也不能 reset/stash 当垃圾清理。
+
+已有完整提交基线时可直接使用 worktree，不必复制旧未提交成果。结束前确认所有改动已保留，才移除明确不用的工作树；不运行带强制参数的批量清理。
 
 提交前只暂存自己负责的具体路径，避免共享工作区 `git add -A`。例如只提交本次 Git 工具：
 

@@ -73,7 +73,7 @@ Rust 线后续数据目录沿用现有项目约束：便携 `data-rust`，系统
 
 ## native 入口
 
-开始游戏/游戏实例页读取真实持久记录；下载任务页观察真实任务。Java/资源/工具等尚无对应真实能力的页面明确不可用。native 不访问演示 localStorage 作为实例事实。
+开始游戏/游戏实例页读取真实持久记录；下载任务页观察真实任务；账号弹窗接真实 Microsoft 设备授权、账号选择/清除/移除，启动只显式传后端账号 ID。Java/资源/工具等尚无对应真实能力的页面明确不可用。native 不访问演示 localStorage 作为实例、账号或凭据事实。
 
 `pnpm native:dev` / `pnpm native:build` 自动调用 mode=native 的 Vite 命令，无需环境变量；`pnpm dev` / `pnpm build` 保持浏览器 preview。原生断连不会退回演示实现。
 

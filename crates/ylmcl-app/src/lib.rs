@@ -25,12 +25,15 @@ mod auth;
 mod auth_service;
 mod credentials;
 mod install;
+mod installer;
 mod instance_service;
 mod instances;
 mod job;
 mod launch;
 mod metadata;
+mod modpack;
 mod runtime;
+mod source;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -39,8 +42,9 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use ylmcl_contract::{
     AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot, AuthAttemptTargetRequest,
-    CancelResponse, CommandError, ConcurrencyLimit, ErrorCode, JobStatus, JobStatusSnapshot,
-    LaunchReport, LaunchRequest, ListSessionsResponse, ListVersionsResponse, SourceMode,
+    CancelResponse, CommandError, ConcurrencyLimit, ErrorCode, ImportModpackRequest,
+    ImportModpackResponse, JobStatus, JobStatusSnapshot, LaunchReport, LaunchRequest,
+    ListSessionsResponse, ListVersionsResponse, SetInstanceLoaderRequest, SourceMode,
     StartAuthRequest, StartInstallRequest, StartInstallResponse,
 };
 use ylmcl_download::CacheGcPolicy;
@@ -48,6 +52,7 @@ use ylmcl_download::CacheGcPolicy;
 pub use auth::AuthSettings;
 pub use job::{job_event_to_dto, JobEvent, JobOutcome};
 pub use metadata::DEFAULT_MANIFEST_URL;
+pub use source::{DEFAULT_FABRIC_META_URL, DEFAULT_FORGE_MAVEN_URL, DEFAULT_NEOFORGE_MAVEN_URL};
 
 use job::Job;
 
@@ -58,10 +63,25 @@ use job::Job;
 pub struct AppConfig {
     /// The version manifest host. Tests point this at a local HTTP fixture.
     pub manifest_url: String,
+    /// The Fabric loader profile host. Tests point this at a local HTTP fixture.
+    pub fabric_meta_url: String,
+    /// Forge's Maven host; the installer jar lives under
+    /// `net/minecraftforge/forge/<game>-<forge>/`.
+    pub forge_maven_url: String,
+    /// NeoForge's Maven host (including the `releases` segment).
+    pub neoforge_maven_url: String,
     /// Timeout for metadata requests (manifest, version document, index).
     pub http_timeout: Duration,
     /// Timeout for sidecar (Maven metadata) resolution during an install.
     pub sidecar_timeout: Duration,
+    /// Installer Java candidates, tried in order only when the request names
+    /// no explicit installer Java. The game Java is never one of these unless
+    /// the operator put the same path here deliberately.
+    pub installer_java_candidates: Vec<PathBuf>,
+    /// Lifetime of one external installer processor step.
+    pub installer_timeout: Duration,
+    /// Combined stdout/stderr limit for one installer processor step.
+    pub installer_output_limit: usize,
     /// Optional mirror base for asset objects, forwarded to the orchestrator.
     pub assets_base_url: Option<String>,
     /// Default download cache. A request may override it.
@@ -122,8 +142,14 @@ impl Default for AppConfig {
     fn default() -> Self {
         Self {
             manifest_url: DEFAULT_MANIFEST_URL.to_string(),
+            fabric_meta_url: DEFAULT_FABRIC_META_URL.to_string(),
+            forge_maven_url: DEFAULT_FORGE_MAVEN_URL.to_string(),
+            neoforge_maven_url: DEFAULT_NEOFORGE_MAVEN_URL.to_string(),
             http_timeout: Duration::from_secs(60),
             sidecar_timeout: Duration::from_secs(30),
+            installer_java_candidates: Vec::new(),
+            installer_timeout: Duration::from_secs(600),
+            installer_output_limit: 1024 * 1024,
             assets_base_url: None,
             cache: None,
             lock_timeout: Duration::from_secs(30),
@@ -183,7 +209,7 @@ impl AppService {
         }
         let client = builder.build().map_err(|error| {
             CommandError::new(
-                ErrorCode::InstallFailed,
+                ErrorCode::NetworkFailed,
                 format!("cannot build http client: {error}"),
             )
         })?;
@@ -228,8 +254,19 @@ impl AppService {
         &self,
         request: StartAuthRequest,
     ) -> Result<AuthAttemptSnapshot, CommandError> {
+        if self.inner.lock().unwrap().shutting_down {
+            return Err(CommandError::new(
+                ErrorCode::Cancelled,
+                "launcher is shutting down",
+            ));
+        }
         let auth = self.require_auth()?;
-        auth.start(request.client_id.as_deref()).await
+        let snapshot = auth.start(request.client_id.as_deref()).await?;
+        if self.inner.lock().unwrap().shutting_down {
+            let cancelled = auth.cancel(&snapshot.attempt_id)?;
+            return Ok(cancelled);
+        }
+        Ok(snapshot)
     }
 
     pub fn auth_status(
@@ -264,10 +301,33 @@ impl AppService {
         self.require_auth()?.remove(request)
     }
 
+    pub fn clear_account_selection(&self) -> Result<AccountsResponse, CommandError> {
+        self.require_auth()?.clear_selection()
+    }
+
     /// The shared manifest fetch used by `list_versions` and `start_install`.
     pub async fn list_versions(&self) -> Result<ListVersionsResponse, CommandError> {
         let manifest = metadata::fetch_json(&self.client, &self.config.manifest_url).await?;
         metadata::list_versions(&manifest)
+    }
+
+    /// Declare or clear an instance's loader component. The previous marker
+    /// keeps launching until the next install commits.
+    pub fn set_instance_loader(
+        &self,
+        request: SetInstanceLoaderRequest,
+    ) -> Result<ylmcl_contract::InstanceSummary, CommandError> {
+        instances::set_loader(self.require_data_dir()?, request)
+    }
+
+    /// Import one local Modrinth `.mrpack` as a new managed instance. Managed
+    /// files are verified and overrides copied; the instance still needs the
+    /// normal install job before it can launch.
+    pub async fn import_modpack(
+        &self,
+        request: ImportModpackRequest,
+    ) -> Result<ImportModpackResponse, CommandError> {
+        modpack::import(&self.config, self.require_data_dir()?, request).await
     }
 
     /// Start one installed version. Returns after the child is spawned, or
@@ -488,9 +548,12 @@ impl AppService {
         Ok(job.wait().await)
     }
 
-    /// Stop new work and await installation cancellation or durable commit.
-    /// Games continue running when the launcher exits.
+    /// Stop new work, cancel interactive authorization and await installation
+    /// cancellation or durable commit. Games continue running when the launcher exits.
     pub async fn shutdown(&self) {
+        if let Some(auth) = self.auth.as_ref() {
+            auth.shutdown();
+        }
         let current = {
             let mut state = self.inner.lock().unwrap();
             state.shutting_down = true;

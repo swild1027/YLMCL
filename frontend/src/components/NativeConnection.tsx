@@ -2,10 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import {
   TauriGateway,
   nativeTransport,
-  type JobEventDto,
   type JobStatusSnapshot,
 } from "../lib/tauriGateway";
 import { getErrorMessage } from "../lib/gateway";
+import { describeJobEvent } from "../lib/jobEventText";
 import "../pages/secondary.css";
 
 import { appendEventTail, EVENT_LIMIT } from "../lib/eventTail";
@@ -100,7 +100,7 @@ export default function NativeConnection({
           (message) => {
             if (!isCurrent()) return;
             setEvents((previous) =>
-              appendEventTail(previous, describe(message)),
+              appendEventTail(previous, describeJobEvent(message)),
             );
             if (message.kind !== "finished") refresh.request();
           },
@@ -319,24 +319,4 @@ export default function NativeConnection({
       </div>
     </section>
   );
-}
-
-function describe(message: JobEventDto): string {
-  switch (message.kind) {
-    case "progress": {
-      const event = message.event;
-      return String(event.event ?? "progress");
-    }
-    case "progress_dropped":
-      return `丢弃了 ${message.dropped} 条中间进度（有界采样）`;
-    case "finished":
-      switch (message.outcome.state) {
-        case "succeeded":
-          return "已提交（succeeded）";
-        case "cancelled":
-          return "已取消（cancelled）";
-        case "failed":
-          return `失败：${message.outcome.error.message}`;
-      }
-  }
 }

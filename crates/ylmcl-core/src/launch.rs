@@ -48,7 +48,7 @@ impl LaunchPaths {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LaunchOptions {
     pub player_name: String,
     pub memory_mb: i32,
@@ -70,6 +70,36 @@ pub struct LaunchOptions {
     pub java_major_override: i32,
     pub authlib_injector_path: Option<String>,
     pub yggdrasil_api_root: Option<String>,
+    /// An explicit version-isolation decision. `None` keeps the legacy
+    /// directory heuristic; the application passes `Some` only after it has
+    /// resolved the instance's policy, so install and launch share one fact.
+    pub isolation: Option<bool>,
+}
+
+impl std::fmt::Debug for LaunchOptions {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LaunchOptions")
+            .field("player_name", &self.player_name)
+            .field("memory_mb", &self.memory_mb)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("fullscreen", &self.fullscreen)
+            .field("demo", &self.demo)
+            .field("server", &self.server)
+            .field("extra_jvm", &"<redacted>")
+            .field("extra_game", &"<redacted>")
+            .field("account_type", &self.account_type)
+            .field("access_token", &"<redacted>")
+            .field("uuid", &self.uuid)
+            .field("client_id", &self.client_id)
+            .field("xuid", &self.xuid)
+            .field("java_major_override", &self.java_major_override)
+            .field("authlib_injector_path", &self.authlib_injector_path)
+            .field("yggdrasil_api_root", &self.yggdrasil_api_root)
+            .field("isolation", &self.isolation)
+            .finish()
+    }
 }
 
 impl Default for LaunchOptions {
@@ -92,11 +122,12 @@ impl Default for LaunchOptions {
             java_major_override: 0,
             authlib_injector_path: None,
             yggdrasil_api_root: None,
+            isolation: None,
         }
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LaunchPlan {
     pub folder: String,
     pub id: String,
@@ -111,6 +142,33 @@ pub struct LaunchPlan {
     pub game_args: Vec<String>,
     pub natives_dir: PathBuf,
     pub client_jar: PathBuf,
+}
+
+impl std::fmt::Debug for LaunchPlan {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LaunchPlan")
+            .field("folder", &self.folder)
+            .field("id", &self.id)
+            .field("main_class", &self.main_class)
+            .field("java_major", &self.java_major)
+            .field("isolation", &self.isolation)
+            .field("game_dir", &self.game_dir)
+            .field("jar_id", &self.jar_id)
+            .field("assets_index", &self.assets_index)
+            .field("classpath", &self.classpath)
+            .field(
+                "jvm_args",
+                &format!("<{} arguments redacted>", self.jvm_args.len()),
+            )
+            .field(
+                "game_args",
+                &format!("<{} arguments redacted>", self.game_args.len()),
+            )
+            .field("natives_dir", &self.natives_dir)
+            .field("client_jar", &self.client_jar)
+            .finish()
+    }
 }
 
 impl LaunchPlan {
@@ -165,9 +223,20 @@ pub fn resolve_legacy_launch_plan(
     folder: &str,
     options: &LaunchOptions,
 ) -> PlanResult<LaunchPlan> {
-    let resolved = resolve_internal(paths, folder, 0)?;
+    let mut resolved = resolve_internal(paths, folder, 0)?;
     if resolved.main_class.is_empty() {
         return Err(PlanError::MissingMainClass(folder.to_string()));
+    }
+    // An explicit decision from the application wins over the legacy
+    // `mods`/`YLMCL.json` heuristic, so a policy-driven install and its launch
+    // use exactly the same writable directory.
+    if let Some(isolation) = options.isolation {
+        resolved.isolation = isolation;
+        resolved.game_dir = if isolation {
+            paths.instance_dir(folder).join("game")
+        } else {
+            paths.game_dir.clone()
+        };
     }
 
     let safe_folder = safe_name(folder);
@@ -248,7 +317,7 @@ pub fn resolve_legacy_launch_plan(
             log_config: None,
         },
         &uuid,
-    );
+    )?;
     let jvm_args = build_jvm_args(
         &VersionView {
             id: &resolved.id,

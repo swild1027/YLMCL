@@ -1,11 +1,15 @@
 //! ARCH-BOUNDARY(instances transport): Delegate identity/config/locks to AppService.
 //! spawn_blocking isolates filesystem IO, not a second persistence or validation layer.
 //! Fixed instance commands; persistence and identity belong to AppService.
+use std::path::PathBuf;
+
 use tauri::{AppHandle, Manager};
 use ylmcl_app::AppService;
 use ylmcl_contract::{
-    CommandError, CreateInstanceRequest, ErrorCode, InstanceSummary, LauncherStateDto,
-    ListInstancesResponse, RenameInstanceRequest, SelectInstanceRequest, StartInstallResponse,
+    CommandError, CreateInstanceRequest, ErrorCode, ImportModpackRequest, ImportModpackResponse,
+    InstanceSummary, LauncherStateDto, ListInstancesResponse, RenameInstanceRequest,
+    SelectInstanceRequest, SetInstanceIsolationRequest, SetInstanceLoaderRequest,
+    SetLauncherIsolationRequest, StartInstallResponse,
 };
 
 // Persistence performs filesystem IO; keep it off the window thread and
@@ -54,14 +58,61 @@ pub async fn select_instance(
 }
 
 #[tauri::command]
+pub async fn set_instance_isolation(
+    app: AppHandle,
+    request: SetInstanceIsolationRequest,
+) -> Result<InstanceSummary, CommandError> {
+    with_service(app, move |service| service.set_instance_isolation(request)).await
+}
+
+#[tauri::command]
+pub async fn set_launcher_isolation_policy(
+    app: AppHandle,
+    request: SetLauncherIsolationRequest,
+) -> Result<LauncherStateDto, CommandError> {
+    with_service(app, move |service| {
+        service.set_launcher_isolation_policy(request)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn launcher_state(app: AppHandle) -> Result<LauncherStateDto, CommandError> {
+    with_service(app, |service| service.launcher_state()).await
+}
+
+#[tauri::command]
 pub async fn start_instance_install(
     app: AppHandle,
     instance_id: String,
+    installer_java: Option<String>,
+    installer_sha1: Option<String>,
 ) -> Result<StartInstallResponse, CommandError> {
     with_service(app, move |service| {
-        service.start_instance_install(&instance_id)
+        // The instance document owns version, directory and loader. Only the
+        // explicit installer overrides come from this transport request.
+        let mut request = service.instance_install_request(&instance_id)?;
+        request.installer_java = installer_java.map(PathBuf::from);
+        request.installer_sha1 = installer_sha1;
+        service.start_install(request)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn set_instance_loader(
+    app: AppHandle,
+    request: SetInstanceLoaderRequest,
+) -> Result<InstanceSummary, CommandError> {
+    with_service(app, move |service| service.set_instance_loader(request)).await
+}
+
+#[tauri::command]
+pub async fn import_modpack(
+    app: AppHandle,
+    request: ImportModpackRequest,
+) -> Result<ImportModpackResponse, CommandError> {
+    app.state::<AppService>().import_modpack(request).await
 }
 
 #[tauri::command]
@@ -76,13 +127,13 @@ pub async fn update_instance_config(
 pub async fn launch_instance(
     app: AppHandle,
     instance_id: String,
+    account_id: Option<String>,
 ) -> Result<ylmcl_contract::LaunchReport, CommandError> {
     let service_app = app.clone();
     tauri::async_runtime::spawn(async move {
-        service_app
-            .state::<AppService>()
-            .launch(ylmcl_contract::LaunchRequest::for_instance(instance_id))
-            .await
+        let mut request = ylmcl_contract::LaunchRequest::for_instance(instance_id);
+        request.account_id = account_id;
+        service_app.state::<AppService>().launch(request).await
     })
     .await
     .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?

@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use tauri::{Listener, Manager};
+pub mod accounts;
 mod instances;
 mod service;
 mod startup;
@@ -43,11 +44,24 @@ pub fn run() -> tauri::Result<()> {
             service::subscribe_job,
             service::unsubscribe_job,
             service::data_directory,
+            accounts::start_auth,
+            accounts::auth_status,
+            accounts::cancel_auth,
+            accounts::list_accounts,
+            accounts::select_account,
+            accounts::remove_account,
+            accounts::clear_account_selection,
+            accounts::open_auth_verification,
             instances::create_instance,
             instances::list_instances,
             instances::rename_instance,
             instances::select_instance,
+            instances::set_instance_isolation,
+            instances::set_launcher_isolation_policy,
+            instances::launcher_state,
             instances::start_instance_install,
+            instances::set_instance_loader,
+            instances::import_modpack,
             instances::update_instance_config,
             instances::launch_instance,
             instances::list_instance_sessions,

@@ -2,32 +2,57 @@
 
 A small, independent, non-commercial Minecraft: Java Edition launcher for Windows, built with Rust, Tauri and React.
 
-> **Status: offline internal alpha.** The current build is verified on Windows x64 with vanilla Minecraft 1.20.1 and a manually selected Java 17. Microsoft sign-in, loader/modpack installs and prebuilt binaries are not available yet. See [Project status](#project-status).
+> **v0.1.0 is an early preview release.** The code integrates Microsoft accounts, desktop instances, multi-version metadata, real Forge/NeoForge installers, local Modrinth packs and version-isolation policies. Not every combination has completed title-screen, world, online-session or clean-Windows verification. See the [v0.1.0 release report](docs/RELEASE-V0.1.0.md) for exact evidence and limitations.
 
 ## Why YLMCL
 
-YLMCL is an experiment in building a launcher with clear boundaries: a Rust core owns version, install and launch rules; one application service is shared by the CLI and the desktop shell; and the React UI presents state instead of owning a second copy of it.
+YLMCL uses clear boundaries rather than separate business implementations for each frontend: a Rust core owns version, install and launch rules; one application service is shared by the CLI and desktop shell; and React presents authoritative state instead of keeping a second business model.
 
-## What works today
+## What is implemented
 
-- Native Windows desktop shell (Tauri + React) and a headless CLI sharing the same `ylmcl-app` service.
-- Create and persist instances with stable IDs and offline player identities.
-- Install vanilla Minecraft; the verified combination is 1.20.1, with atomic, cancellable and recoverable install jobs.
-- Select an existing Java 17 installation manually; launch the game and track runtime sessions and logs.
-- Content cache with leases and garbage collection; instance, install and runtime state survives restarts.
-- Verified on the development machine: GUI install → title screen → test world → natural exit 0 → relaunch.
-- Dark/light/system UI themes; preview and native modes are explicit, and native mode never silently falls back to mock data.
+- A native Windows desktop shell and a headless CLI sharing `ylmcl-app` and the same wire contract.
+- Persistent instances with stable IDs, explicit offline identities, Java selection, component declarations and install revisions.
+- Microsoft device-code authorization, Xbox/Minecraft entitlement and Java-profile checks, explicit account selection/removal and on-demand refresh.
+- CurrentUser DPAPI credential storage. Clearing account selection preserves the account while allowing an explicit offline launch; an account-read failure never silently selects an online or offline identity.
+- Atomic, cancellable and recoverable installation with verified content caches, leases and garbage collection.
+- Standard-version metadata for the sampled vanilla 1.8.9, 1.20.1 and 1.21.1 combinations. Real installation evidence exists; 1.8.9 launch still requires a Java 8 environment.
+- Fabric source/component resolution and installation. The sampled Fabric 0.20.1 combination currently stops in the loader's remap write path and is not claimed as playable.
+- Real Forge 1.20.1-47.2.0 and NeoForge 1.21.1-21.1.265 installer execution with validated products. Their full in-game flows remain separate evidence items.
+- Local Modrinth `.mrpack` parsing and import into a new managed instance, including hash verification and user-owned overrides.
+- Five version-isolation policies with an instance override. Writable game data can be separated while libraries, assets and verified caches remain shared; existing user files are never silently migrated or merged.
+- Explicit preview/native separation. Native mode does not silently fall back to mock data.
+
+The [support matrix](fixtures/m3/support-matrix.json) records the evidence level of each sampled combination. Parsing, installation, process creation, reaching a title screen and entering a world are deliberately different claims.
 
 ## Not yet implemented
 
-- Microsoft account sign-in (OAuth device code) and online services.
-- Fabric/Forge/NeoForge/Quilt/OptiFine installation.
-- Mod, modpack, resource pack, shader or datapack browsing and installation.
-- Automatic Java discovery/download; Java must be selected manually.
-- Import from other launchers, server management and non-Windows platforms.
-- Prebuilt installers or binaries.
+- Quilt/OptiFine support, arbitrary loader combinations or complete mod dependency management.
+- Community resource browsing, automatic Java discovery/download, online modpack browsing or import from other launchers.
+- Server management, non-Windows packages, signed installers, automatic updates or a public update service.
 
-UI preview pages are not claims of backend support. The current plan and delivery order are in [docs/ROADMAP.md](docs/ROADMAP.md).
+## Download
+
+The v0.1.0 package contains a portable Windows x64 desktop executable, a CLI and SHA-256 checksums. It is not a signed installer and does not certify another machine or a clean Windows installation. Exact local artifact paths and verification results are indexed in the [v0.1.0 release report](docs/RELEASE-V0.1.0.md).
+
+## Build from source
+
+Prerequisites:
+
+- Windows x64
+- Rust 1.89+ with the MSVC toolchain, C++ Build Tools and Windows SDK
+- Node.js 22.12+ and the pnpm version pinned by the repository
+- WebView2 runtime for the native shell
+- A compatible, manually selected Java runtime for each game or external installer
+
+```powershell
+cargo build --release -p ylmcl-cli --locked
+
+cd frontend
+pnpm install --frozen-lockfile
+pnpm native:build
+```
+
+The native build runs the real backend; browser preview is a separate mode. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for locked validation and runtime notes.
 
 ## Architecture
 
@@ -41,53 +66,26 @@ The shell adapts system and transport concerns only; business rules, task state 
 
 | Component | Responsibility |
 |---|---|
-| `ylmcl-core` | Version graph, loader adapters/registry, install and launch plans, instance schema |
-| `ylmcl-storage` | Atomic files, verification, install transactions, committed-install receipts, file leases |
+| `ylmcl-core` | Version graph, loader adapters/registry, install/launch plans and isolation decisions |
+| `ylmcl-storage` | Atomic files, verification, install transactions, committed-install receipts and file leases |
 | `ylmcl-download` | Downloads, retries, source health, content cache and GC |
-| `ylmcl-orchestrator` | Install orchestration, transaction ordering and natives publication |
+| `ylmcl-orchestrator` | Install orchestration, constrained installer execution, transaction ordering and natives publication |
 | `ylmcl-contract` | Cross-entry DTOs, errors and shared serialization |
-| `ylmcl-app` | Shared application service: install, instance, Java and launch/runtime use cases |
+| `ylmcl-app` | Shared account, install, instance, import, Java and launch/runtime use cases |
 | `ylmcl-cli` | Headless CLI adapter |
 | `frontend/` | React UI plus the Tauri shell (independent workspace) |
 
-See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) for ownership and boundary details.
-
-## Download
-
-No prebuilt binaries are published yet. Build from source below; release packaging is planned.
-
-## Build from source
-
-Prerequisites:
-
-- Windows x64
-- Rust 1.89+ with the MSVC toolchain, C++ Build Tools and Windows SDK
-- Node.js 22.12+ and the pnpm version pinned by the repository
-- WebView2 runtime for the native shell
-
-```powershell
-cargo build --release -p ylmcl-cli --locked
-
-cd frontend
-pnpm install --frozen-lockfile
-pnpm native:build
-```
-
-The native build runs the real backend; the browser preview is a separate mode. See [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for the full workspace commands, offline/locked validation and runtime notes.
+See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/INTERFACES.md](docs/INTERFACES.md) for ownership and compatibility boundaries.
 
 ## Documentation
 
 - [Roadmap](docs/ROADMAP.md) — current stage and delivery order
-- [Architecture](docs/ARCHITECTURE.md) — crate boundaries, state ownership and hotspots
-- [Compatibility](docs/COMPATIBILITY.md) — version, loader, import and runtime compatibility plan
-- [Interfaces](docs/INTERFACES.md) — cross-module contract index
+- [M3/M4 delivery plan](docs/M3-M4-PLAN.md) — compatibility and isolation packages
+- [M5 plan](docs/M5-DOWNLOAD-COMMUNITY-PLAN.md) — planned download, community and assistance features; not v0.1.0 commitments
+- [Compatibility](docs/COMPATIBILITY.md) — full-flow compatibility constraints
 - [Development guide](docs/DEVELOPMENT.md) — build, test and maintenance entry
-- [Contributing](CONTRIBUTING.md) — scope and verification expectations
-- [Verification notes](docs/ACCEPTANCE-2026-11-01.md) — current acceptance snapshot and open release gates
-
-## Project status
-
-YLMCL is an offline internal alpha, not a finished public release. The current Windows x64 + vanilla 1.20.1 + Java 17 path has been verified on the development machine. The CPU budget and clean-Windows validation gates are still open; Microsoft sign-in is the next planned milestone. See the [roadmap](docs/ROADMAP.md) and [acceptance notes](docs/ACCEPTANCE-2026-11-01.md) before treating any build as a supported release.
+- [M2 verification notes](docs/ACCEPTANCE-M2-2026-11-03.md) — historical Microsoft-account evidence
+- [v0.1.0 release report](docs/RELEASE-V0.1.0.md) — current integrated evidence and limitations
 
 ## Contributing
 
@@ -103,4 +101,4 @@ YLMCL is an independent community project. It is not affiliated with, endorsed b
 
 ## 中文简介
 
-YLMCL 是一个面向 Windows 的 Minecraft Java 版启动器，使用 Rust、Tauri 和 React 构建。当前处于离线内部 Alpha：已在本机验证 Windows x64 + 原版 1.20.1 + 手选 Java 17 的安装、启动、进入世界和二次启动链路；微软登录、加载器、整合包、自动 Java 和预编译发行包尚未完成。工程与构建说明见 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)。
+YLMCL 是一个面向 Windows 的 Minecraft Java 版启动器，使用 Rust、Tauri 和 React。v0.1.0 是早期预览版，集成微软账号、受保护凭据、实例管理、多版本元数据、真实 Forge/NeoForge 安装器、本地 Modrinth 整合包导入与版本隔离策略。不同组合的启动、世界、在线会话和干净 Windows 验证范围不同，详见 [v0.1.0 发布报告](docs/RELEASE-V0.1.0.md)；不要把预览版当作所有组合均已通过的可玩性认证。
