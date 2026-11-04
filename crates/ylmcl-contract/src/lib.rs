@@ -35,9 +35,13 @@ use ylmcl_orchestrator::{
 /// depending on the orchestrator crate directly.
 pub use ylmcl_orchestrator::{InstallEvent, InstallState};
 
+mod appearance;
 mod commands;
 mod instances;
 
+pub use appearance::{
+    AppearanceSnapshot, AppearanceSource, AppearanceTarget, SkinModel, UpdateAppearanceRequest,
+};
 pub use commands::{
     check_peer_version, compatibility, AccountSummary, AccountTargetRequest, AccountsResponse,
     AuthAttemptSnapshot, AuthAttemptTargetRequest, AuthState, CancelResponse, Compatibility,

@@ -1,90 +1,95 @@
 {
   "schema_version": 1,
   "role": "gpt-reviewer",
-  "revision": 84,
-  "updated_at": "2026-11-03T06:52:42.149Z",
-  "baseline_commit": "288f1200f3b4d982a594ffe8ba656064b6e6da65",
-  "session": null,
+  "revision": 90,
+  "updated_at": "2026-11-04T15:16:08.655Z",
+  "baseline_commit": "43b0a21182ab94da1d71f5dc2f8b8c7230b4b222",
+  "session": {
+    "id": "2ffa1fee-af51-4597-bb9f-6bd5aa52447e",
+    "started_at": "2026-11-04T14:28:02.983Z",
+    "previous": null,
+    "replacement_reason": null
+  },
   "task": {
-    "id": "default-overlay-compatibility-root-cause",
-    "stage": "兼容性切片校验与整理完成；本地提交以Git历史为准",
+    "id": "native-product-ui-restoration",
+    "stage": "真实界面修复完成，等待本地集成与人工拖放复核",
     "status": "needs_review",
-    "objective": "按用户要求，仅提交游戏加加兼容性修复、验收工具和相关记录，不混入其他工作面。",
+    "objective": "恢复真实人物与皮肤管理，补齐现有实例/安装/运行界面，支持本地 Modrinth 包拖入后进入安装任务。",
     "scope": [
-      "frontend/src-tauri/src/main.rs",
-      "frontend/src-tauri/src/host_compatibility.rs",
-      "scripts/check.mjs",
-      "scripts/windows-integrity.cs",
-      "scripts/stage-native.ps1",
-      "scripts/stage-native.test.ps1",
-      "docs/NATIVE-COMPATIBILITY.md",
-      "docs/DEVELOPMENT.md",
-      "agents/gpt-reviewer/"
+      "frontend/src/",
+      "frontend/src-tauri/",
+      "frontend/tests/",
+      "frontend/NATIVE-RUNBOOK.md",
+      "crates/ylmcl-contract/src/",
+      "crates/ylmcl-app/src/lib.rs",
+      "crates/ylmcl-app/src/instances.rs",
+      "crates/ylmcl-app/src/appearance.rs",
+      "docs/INTERFACES.md",
+      "docs/M3-M4-PLAN.md",
+      "docs/RELEASE-V0.1.0.md",
+      "agents/gpt-reviewer/",
+      "agents/README.md"
     ],
     "non_goals": [
-      "关闭GamePP或改其配置",
-      "用故障模块名代替根因",
-      "覆盖账号业务/其他身份交付"
+      "不重写兼容内核、下载器、事务或账号认证",
+      "不实现官方在线皮肤上传、社区资源和 M5 辅助功能",
+      "不推送、不创建或替换产品 release",
+      "不触发真实游戏或账号登录"
     ],
     "completed": [
-      "纯Rust Win32与MSVC纯C窗口均复现，排除Tauri/WebView/React/Rust运行时作为必要条件。",
-      "实际子进程RID4096且IPC先于hook失败，工作区及exe继承Low标签；同字节在普通用户目录RID8192、GPP加载、正常退出。",
-      "完整exe默认standard两次正常目录共存：PID54976 30秒、PID46480 45秒；均GPP加载/GamePP8进程/exit0，后者首屏1508.166ms。",
-      "新增Windows标签只读查询和stage-native暂存工具/3项有效集成测试；repository 16/0 + Windows3/0，2文档0坏链。",
-      "提交前重跑：repository Node16/0、Windows暂存3/0、locked/offline原生bin兼容参数2/0；rustfmt/diff检查exit0。"
+      "真实首页、实例创建/选择/编辑、组件/隔离、安装、运行和日志均经固定 Gateway 接 AppService，不再由 NativeUnavailable 替代全部页面。",
+      "恢复人物跟随/旋转，新增真实外观契约和本地 PNG 原子持久化，按账号或实例归属，不把默认/本地皮肤说成在线皮肤。",
+      "启用 Tauri 原生拖放，输入校验后导入、选择并启动既有安装任务；下载页展示真实进度、取消和终态。",
+      "Rust 514/0/1 ignored，前端 94/0，Tauri 9/0；双模式构建、严格 Clippy 和原生构建通过。",
+      "Medium 隔离窗口实际完成创建、人物切换、PNG 保存与重开恢复；窗口正常关闭，不操作真实账号/既有实例。"
     ],
     "next_actions": [
-      "独立复核暂存工具及普通环境输入/账号/真实游戏与长时共存。",
-      "原生验收先记录文件标签/进程完整性；低环境的isolated只保留显式诊断，不作默认修复。"
+      "精确暂存并提交当前切片，在干净 main 工作树 ff-only 集成。",
+      "由用户在正常桌面把实际 .mrpack 拖入新原生窗口，复核真实鼠标拖放；不把自动化未送达写成通过。"
     ],
     "blockers": [],
     "dependencies": [
-      "普通Medium用户目录成功不代表Low沙箱内任意覆盖层可用；GamePP内部空指针容错仍属未修部分。"
+      "保持 contract v2 加法式演进和现有账号/实例/运行时所有权。",
+      "旧 v0.1.0 制品与标签保持旧提交；本次不是新产品 release。"
     ]
   },
   "read_next": [
-    "docs/NATIVE-COMPATIBILITY.md",
-    "scripts/stage-native.ps1",
-    "scripts/stage-native.test.ps1",
-    "docs/DEVELOPMENT.md"
+    "docs/RELEASE-V0.1.0.md",
+    "frontend/NATIVE-RUNBOOK.md",
+    "frontend/src/App.tsx",
+    "frontend/src/components/NativeWorkspace.tsx"
   ],
   "working_copy": {
-    "attribution": "本轮只新增/修改验收工具与兼容证据；保留既有auth、视觉回退与各身份成果。临时Tauri例子已归入target，无生产例子残留。",
+    "attribution": "当前分支内改动均为本人此切片；无关格式化已剔除，其他工作树与旧现场未覆盖。",
     "paths": [
-      "frontend/src-tauri/src/main.rs",
-      "frontend/src-tauri/src/host_compatibility.rs",
-      "scripts/check.mjs",
-      "scripts/windows-integrity.cs",
-      "scripts/stage-native.ps1",
-      "scripts/stage-native.test.ps1",
-      "docs/NATIVE-COMPATIBILITY.md",
-      "docs/DEVELOPMENT.md",
-      "agents/gpt-reviewer/"
+      "frontend/src/",
+      "frontend/src-tauri/",
+      "frontend/tests/",
+      "frontend/NATIVE-RUNBOOK.md",
+      "crates/ylmcl-contract/src/",
+      "crates/ylmcl-app/src/lib.rs",
+      "crates/ylmcl-app/src/appearance.rs",
+      "docs/INTERFACES.md",
+      "docs/M3-M4-PLAN.md",
+      "docs/RELEASE-V0.1.0.md",
+      "agents/"
     ],
-    "note": "本问题按用户授权精确提交；提交结果以本轮Git历史为准，账号/前端及其他工作面保持原样；未推送。"
+    "note": "target 内只有隔离测试/临时校验文件和本地缓存，不提交；无真实账号、个人信息截图或凭据进入 Git。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "docs/NATIVE-COMPATIBILITY.md",
-      "summary": "续查包含低标签因果链、相同hash对照、纯C/Rust和默认完整exe两次共存，纠正上一轮只查父进程的证据缺口。"
+      "ref": "docs/RELEASE-V0.1.0.md",
+      "summary": "原生界面缺陷更正与修复证据；Rust514/0/1、前端94/0、Tauri9/0、真实创建/人物/皮肤/重开和正常关闭。"
     },
     {
-      "kind": "verified",
-      "ref": "target/review-probes/overlay-root-20261103/staged-smoke-path.txt",
-      "summary": "指向普通LocalAppData暂存产物的45秒结果：PID46480，RID8192，GPP=true，GamePP8，首屏1508.166ms/exit0；SHA7a5733e3…"
-    },
-    {
-      "kind": "verified",
-      "ref": "scripts/stage-native.test.ps1",
-      "summary": "3 passed/0 failed：幂等及源标签不变、拒绝workspace目标、拒绝篡改产物覆盖；repositoryNode16/0。"
+      "kind": "unverified",
+      "ref": "frontend/src/lib/nativeModpackDrop.ts",
+      "summary": "真实路径事件和导入安装顺序已实现/有回归，但自动化跨窗口拖放未送达有效业务事件，需人工复核。"
     }
   ],
   "handoff": {
-    "bootstrap_confirmed_by_owner": true,
-    "last_log": "W-084",
-    "summary": "本问题兼容切片已整理并通过提交前检查；只提交相关文件/本人相关日志，具体SHA看Git历史。默认Medium环境可与GPP共存，isolated只作显式诊断；独立复核及真实游戏仍待验。",
-    "released_session": "85ae0669-83b6-4d8f-9301-e6c644541581",
-    "released_at": "2026-11-03T06:52:42.149Z"
+    "summary": "本次纠正原生测试壳交付错误，真实人物/皮肤/实例功能已接通并实测；实际鼠标拖包保留为待人工复核，不伪报。",
+    "last_log": "W-086"
   }
 }

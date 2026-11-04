@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ChevronLeft,
   ChevronRight,
@@ -16,14 +16,19 @@ import "./skin-preview.css";
 
 export default function PlayerPreviewDialog({
   profile,
+  profiles,
+  skinPanel,
   onClose,
   onAccounts,
 }: {
   profile: Account;
+  profiles?: Account[];
+  skinPanel?: ReactNode;
   onClose: () => void;
   onAccounts: () => void;
 }) {
-  const { accounts } = useLauncher();
+  const { accounts: previewAccounts } = useLauncher();
+  const accounts = profiles ?? previewAccounts;
   const account =
     accounts.find(
       (item) => accountIdentity(item) === accountIdentity(profile),
@@ -201,7 +206,7 @@ export default function PlayerPreviewDialog({
             {account.skin
               ? skin.origin === "account"
                 ? "账号缓存皮肤"
-                : "此账号的本地预览皮肤"
+                : "此身份的本地外观"
               : account.type === "offline"
                 ? "尚未设置本地皮肤，使用默认 Steve。"
                 : "在线皮肤尚未同步，目前显示默认 Steve。"}
@@ -224,9 +229,13 @@ export default function PlayerPreviewDialog({
             <Users size={16} />
             账号管理
           </button>
-          {change && (
-            <SkinChangePanel key={accountIdentity(account)} account={account} />
-          )}
+          {change &&
+            (skinPanel ?? (
+              <SkinChangePanel
+                key={accountIdentity(account)}
+                account={account}
+              />
+            ))}
         </aside>
       </div>
     </Dialog>

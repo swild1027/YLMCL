@@ -1,0 +1,518 @@
+.native-page-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 24px;
+  margin-bottom: 26px;
+}
+.native-page-heading h1 {
+  font-size: 27px;
+  letter-spacing: -0.6px;
+}
+.native-page-heading p {
+  margin-top: 5px;
+  font-size: 13px;
+}
+.native-page-actions,
+.native-first-run-actions {
+  display: flex;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.native-error {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 18px;
+  padding: 12px 16px;
+  background: var(--surface);
+  color: var(--danger);
+  border-radius: 8px;
+  margin-bottom: 18px;
+}
+.native-current-instance {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: 32px;
+  align-items: center;
+  min-height: 250px;
+  padding: 30px;
+  background: var(--surface);
+  border-radius: 12px;
+}
+.native-eyebrow {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+  margin-bottom: 10px;
+}
+.native-current-copy h2 {
+  font-size: 27px;
+  letter-spacing: -0.6px;
+  overflow-wrap: anywhere;
+}
+.native-current-copy > p {
+  margin-top: 7px;
+}
+.native-instance-facts {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+  margin-top: 27px;
+}
+.native-instance-facts dt {
+  color: var(--faint);
+  font-size: 12px;
+}
+.native-instance-facts dd {
+  margin: 4px 0 0;
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.native-current-actions {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  min-width: 200px;
+}
+.native-current-actions .button {
+  width: 100%;
+  min-height: 40px;
+}
+.native-runtime-compact .secondary-intro {
+  font-size: 11px;
+  text-align: center;
+}
+.native-first-run {
+  display: flex;
+  gap: 22px;
+  align-items: center;
+  padding: 32px;
+  background: var(--surface);
+  border-radius: 12px;
+}
+.native-first-run > svg {
+  flex-shrink: 0;
+  color: var(--muted);
+}
+.native-first-run > div:nth-child(2) {
+  flex: 1;
+}
+.native-first-run h2 {
+  font-size: 20px;
+}
+.native-first-run p {
+  margin-top: 7px;
+  max-width: 580px;
+}
+.native-library {
+  margin-top: 28px;
+}
+.native-section-heading {
+  display: flex;
+  justify-content: space-between;
+  gap: 20px;
+  align-items: center;
+  margin-bottom: 16px;
+}
+.native-section-heading h2 {
+  font-size: 17px;
+}
+.native-section-heading h2 span {
+  color: var(--faint);
+  font-weight: 400;
+  margin-left: 6px;
+}
+.native-section-heading p {
+  font-size: 12px;
+  margin-top: 4px;
+}
+.native-search {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 245px;
+  padding: 0 11px;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  color: var(--muted);
+}
+.native-search input {
+  border: 0;
+  min-height: 35px;
+  padding-inline: 0;
+  width: 100%;
+  outline: none;
+}
+.native-instance-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 16px;
+}
+.native-instance-card {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+  min-height: 135px;
+  background: var(--surface);
+  border-radius: 9px;
+  border: 1px solid transparent;
+}
+.native-instance-card.selected {
+  border-color: var(--accent);
+}
+.native-instance-select {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 5px;
+  flex: 1;
+  min-width: 0;
+  min-height: 135px;
+  text-align: left;
+  padding: 20px;
+}
+.native-instance-select > svg {
+  color: var(--muted);
+  margin-bottom: 3px;
+}
+.native-instance-select strong {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 14px;
+}
+.native-instance-select span,
+.native-instance-select small {
+  color: var(--muted);
+  font-size: 12px;
+}
+.native-instance-card > .icon-button {
+  align-self: center;
+  margin-right: 7px;
+}
+.native-instance-row {
+  display: flex;
+  align-items: center;
+  height: 76px;
+  padding: 10px 12px;
+  gap: 10px;
+  border-bottom: 1px solid var(--border);
+}
+.native-instance-row.selected {
+  background: var(--surface);
+}
+.native-row-select {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  text-align: left;
+}
+.native-row-select strong {
+  font-size: 14px;
+}
+.native-row-select span {
+  color: var(--muted);
+  font-size: 12px;
+}
+.native-list-loading,
+.native-empty-row {
+  padding: 24px 0;
+  color: var(--muted);
+}
+.native-record-issues {
+  margin-top: 22px;
+}
+.native-record-issues li {
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.native-player-area {
+  border-top: 1px solid var(--border);
+  padding-top: 5px;
+}
+.native-player-identity {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  width: 100%;
+  padding: 6px 7px;
+  border-radius: 7px;
+}
+.native-player-identity:hover {
+  background: var(--surface-hover);
+}
+.native-player-identity > span:nth-child(2) {
+  min-width: 0;
+  flex: 1;
+}
+.native-player-identity strong,
+.native-player-identity small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.native-player-identity strong {
+  font-size: 12px;
+}
+.native-player-identity small {
+  font-size: 10px;
+}
+.native-player-identity > svg {
+  color: var(--muted);
+}
+.native-account-link {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  width: 100%;
+  padding: 6px 8px 3px;
+  font-size: 11px;
+  color: var(--muted);
+}
+.native-account-link:hover {
+  color: var(--text);
+}
+.native-player-error {
+  padding: 8px;
+  font-size: 11px;
+  color: var(--danger);
+  overflow-wrap: anywhere;
+}
+.native-appearance-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 13px;
+  margin-top: 15px;
+}
+.native-appearance-panel > p,
+.native-appearance-panel > small {
+  font-size: 12px;
+}
+.native-import-instruction {
+  padding: 14px 0 24px;
+}
+.native-import-instruction > svg {
+  color: var(--muted);
+  margin-bottom: 12px;
+}
+.native-import-instruction h3 {
+  font-size: 18px;
+}
+.native-import-instruction p {
+  margin-top: 6px;
+}
+.native-disclosure-body {
+  padding-top: 16px;
+}
+.native-editor-tabs {
+  display: flex;
+  gap: 24px;
+  border-bottom: 1px solid var(--border);
+  padding: 0 25px;
+}
+.native-editor-tabs button {
+  padding: 16px 0;
+  color: var(--muted);
+  border-bottom: 2px solid transparent;
+}
+.native-editor-tabs button[aria-selected="true"] {
+  color: var(--text);
+  border-bottom-color: var(--text);
+}
+.native-editor-content {
+  padding: 25px;
+  max-height: 65vh;
+  overflow-y: auto;
+}
+.native-editor-section {
+  margin-block: 25px;
+  padding-top: 20px;
+  border-top: 1px solid var(--border);
+}
+.native-save {
+  align-self: flex-start;
+}
+.native-editor-facts {
+  display: flex;
+  gap: 28px;
+  margin-bottom: 25px;
+}
+.native-editor-facts dt {
+  color: var(--faint);
+  font-size: 12px;
+}
+.native-editor-facts dd {
+  margin: 4px 0 0;
+  overflow-wrap: anywhere;
+}
+.native-runtime h3 {
+  margin-bottom: 14px;
+}
+.native-runtime > .secondary-intro {
+  margin-top: 14px;
+}
+.native-log {
+  max-height: 280px;
+  overflow: auto;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  padding: 14px;
+  background: var(--surface);
+  border-radius: 6px;
+}
+.native-settings-section {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr);
+  gap: 40px;
+  padding: 24px;
+  background: var(--surface);
+  border-radius: 10px;
+}
+.native-settings-section p {
+  margin-top: 8px;
+}
+.native-drop-overlay {
+  position: fixed;
+  inset: 12px;
+  z-index: 80;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-direction: column;
+  gap: 10px;
+  background: var(--surface);
+  border: 2px dashed var(--accent);
+  border-radius: 12px;
+  pointer-events: none;
+}
+.native-drop-overlay strong {
+  font-size: 24px;
+}
+.native-drop-overlay span {
+  color: var(--muted);
+}
+@media (max-width: 1000px) {
+  .native-current-instance {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .native-current-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+  }
+  .native-current-actions .native-runtime-compact {
+    flex: 1;
+    min-width: 220px;
+  }
+  .native-instance-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+@media (max-width: 650px) {
+  .native-page-heading,
+  .native-section-heading {
+    align-items: flex-start;
+    flex-direction: column;
+    gap: 14px;
+  }
+  .native-current-instance {
+    padding: 22px;
+  }
+  .native-instance-facts {
+    grid-template-columns: 1fr;
+    gap: 10px;
+  }
+  .native-instance-grid {
+    grid-template-columns: 1fr;
+  }
+  .native-search {
+    width: 100%;
+  }
+  .native-first-run {
+    flex-direction: column;
+    align-items: flex-start;
+  }
+  .native-settings-section {
+    grid-template-columns: 1fr;
+    gap: 20px;
+  }
+  .native-editor-tabs {
+    gap: 18px;
+    overflow-x: auto;
+  }
+}
+
+.native-job {
+  padding: 24px;
+  background: var(--surface);
+  border-radius: 10px;
+}
+.native-job-heading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 20px;
+}
+.native-job-heading code {
+  display: block;
+  margin-top: 6px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.native-job-progress {
+  margin: 22px 0;
+}
+.native-job-progress progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--accent);
+}
+.native-job-progress span {
+  display: block;
+  margin-top: 8px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.native-job-success {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  color: var(--accent);
+}
+.native-job-log {
+  margin-top: 20px;
+}
+.native-job-log ol {
+  max-height: 260px;
+  overflow: auto;
+  padding-left: 24px;
+  color: var(--muted);
+}
+.native-job-failures {
+  overflow-wrap: anywhere;
+  color: var(--danger);
+}
+.native-diagnostics-select {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  max-width: 400px;
+  margin-bottom: 24px;
+}
+.native-diagnostics-select select {
+  min-width: 260px;
+}
+.native-instance-list {
+  background: var(--surface);
+  border-radius: 9px;
+  padding-inline: 12px;
+}

@@ -27,10 +27,10 @@ export default function NativeUnavailable({
       </header>
       <p>{reasons[route]}</p>
       <p className="secondary-intro">
-        当前可用的是版本目录、安装请求、任务状态和取消。演示工作区与真实模式独立。
+        当前可用的是真实实例、账号、安装任务与运行记录。演示工作区与真实模式独立。
       </p>
       <a className="button" href="#home">
-        前往真实安装服务
+        返回开始游戏
       </a>
     </section>
   );

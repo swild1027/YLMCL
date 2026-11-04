@@ -270,3 +270,27 @@
 - 工作范围：frontend/src-tauri/src/main.rs、frontend/src-tauri/src/host_compatibility.rs、scripts/check.mjs、scripts/windows-integrity.cs、scripts/stage-native.ps1、scripts/stage-native.test.ps1、docs/NATIVE-COMPATIBILITY.md、docs/DEVELOPMENT.md、agents/gpt-reviewer/。
 - 后续计划：完成精确暂存与提交，按git log/show核对提交结果；后续继续独立复核和真实业务验收。
 - 未决或分歧：输入/账号/真实游戏/长时共存与独立复核未关闭；仅本地Git提交，不推送。
+
+
+## W-085 · 2026-11-04 23:14 · 纠正原生测试壳并恢复真实人物、皮肤与实例业务
+
+- 表达类型：修改、验证、交付纠正。
+- 主题与状态：native-product-ui-restoration；needs_review。
+- 内容：人物代码未丢失但 App 仅 preview 渲染，真实路由大量被 NativeUnavailable 替代，皮肤仍只在 preview store，dragDropEnabled=false。此为旧完成口径的实际缺口。
+- 工程影响：保留 AppService 和 contract v2，账号/实例/外观/运行状态各自归属；不引入前端业务真相、第二套任务状态或任意下载/命令入口。
+- 依据：docs/RELEASE-V0.1.0.md §7；真实隔离测试目录和截图均留在 target/会话本地证据，不提交个人信息或账号数据。
+- 工作范围：frontend/src/、frontend/src-tauri/、frontend/tests/、frontend/NATIVE-RUNBOOK.md、crates/ylmcl-contract/src/、crates/ylmcl-app/src/lib.rs、crates/ylmcl-app/src/instances.rs、crates/ylmcl-app/src/appearance.rs、docs/INTERFACES.md、docs/M3-M4-PLAN.md、docs/RELEASE-V0.1.0.md、agents/gpt-reviewer/、agents/README.md。
+- 后续计划：精确暂存/检查/提交本人分支，在干净 main 工作树 ff-only 集成；不替换旧 v0.1.0 制品、不推送或发布。
+- 未决或分歧：原生鼠标拖放因自动化工具跨窗口坐标/焦点限制未取得有效业务证据，保留人工复核；官方在线皮肤上传、社区资源、M5辅助功能与旧发布门不自动关闭。
+
+
+## W-086 · 2026-11-04 23:16 · 记录仓库基线的 worktree-bootstrap 独立失败
+
+- 表达类型：验证、边界。
+- 主题与状态：native-product-ui-restoration；needs_review。
+- 内容：repository 统一入口的 scripts/worktree-bootstrap.test.mjs 在 coordinator.workspace().root 断言处得到 undefined。干净 main 43b0a21 同样失败，因此不是本次 UI 修复引入。
+- 工程影响：不影响本切片实际独立 worktree 的已执行开发，但仓库统一 repository 门仍应记为存在此失败。
+- 依据：当前分支与 main 的 node --test scripts/worktree-bootstrap.test.mjs 均在同一断言失败。
+- 工作范围：frontend/src/、frontend/src-tauri/、frontend/tests/、frontend/NATIVE-RUNBOOK.md、crates/ylmcl-contract/src/、crates/ylmcl-app/src/lib.rs、crates/ylmcl-app/src/instances.rs、crates/ylmcl-app/src/appearance.rs、docs/INTERFACES.md、docs/M3-M4-PLAN.md、docs/RELEASE-V0.1.0.md、agents/gpt-reviewer/、agents/README.md。
+- 后续计划：完成本次精确提交/本地集成；若用户继续要求完善工作树，再独立修复该基线问题。
+- 未决或分歧：worktree-bootstrap 根路径归属需要单独切片定位，不能由本次 UI 交付宣称已修复。

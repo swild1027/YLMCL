@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 
 use tauri::{Listener, Manager};
 pub mod accounts;
+mod appearance;
 mod instances;
 mod service;
 mod startup;
@@ -65,7 +66,9 @@ pub fn run() -> tauri::Result<()> {
             instances::update_instance_config,
             instances::launch_instance,
             instances::list_instance_sessions,
-            instances::instance_log_tail
+            instances::instance_log_tail,
+            appearance::get_appearance,
+            appearance::update_appearance
         ])
         .manage(subscriptions::Subscriptions::default())
         .manage(Closing::default())

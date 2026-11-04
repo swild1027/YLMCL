@@ -17,15 +17,16 @@ pnpm native:build
 
 pnpm-lock.yaml 与 src-tauri/Cargo.lock 分别约束 JS 与 Rust 依赖。原生顶层四个 Tauri 包固定精确版本。首次依赖下载需要网络；代理问题可在当前 PowerShell 临时设置 `$env:CARGO_HTTP_MULTIPLEXING='false'` 后重试，不改全局 Cargo 配置。开发窗口用 `pnpm native:dev`，由壳启动 Vite；已有1420端口服务时先关闭它，避免 strictPort 冲突。
 
-快速检查嵌入生产资源的 debug 二进制：先 `pnpm run build`，再 `cargo build --manifest-path src-tauri/Cargo.toml --features custom-protocol --locked`，运行 `src-tauri/target/debug/ylmcl-desktop.exe`。它与浏览器预览是两个验收对象。
+快速检查嵌入生产资源的 debug 二进制：先 `pnpm run build:native`，再 `cargo build --manifest-path src-tauri/Cargo.toml --features custom-protocol --locked`，运行 `src-tauri/target/debug/ylmcl-desktop.exe`。它与浏览器预览是两个验收对象。
 
 可选下载恢复：Cargo已生成锁文件、默认下载地址停滞但标准官方`.crate`地址可访问时，用Python >=3.11运行 `python scripts/cache-native-deps.py`，再加`--offline --locked`构建。脚本只补Cargo缓存，按锁文件逐包核对SHA-256，不改全局源或TLS验证，不属于产品运行时。标准构建不依赖Python。
 
 ## 模式与边界
 
 - pnpm dev / pnpm build 是 preview；pnpm native:dev / pnpm native:build 的 hook 强制 mode=native。编译期 __YLMCL_NATIVE__ 是唯一选择点，不需要 .env；IPC 失败不回退。
-- NativeInstances → 固定实例 Gateway → 壳薄适配 → 同一 AppService；NativeRuntime 观察会话，不拥有 Child；NativeConnection 观察四命令与 Channel。
-- 创建/配置/选择/安装/启动读取真实实例；微软账号、Java 自动下载、备份/资源管理仍按 ROADMAP，不把 preview 记录迁成安装事实。
+- NativeWorkspace/NativeInstances → 固定实例 Gateway → 壳薄适配 → 同一 AppService；NativeRuntime 观察会话，不拥有 Child；NativeConnection 观察任务与 Channel。
+- NativePlayer 复用 WebGL 人物；本地皮肤经 nativeAppearanceGateway 和 AppService 按账号/实例持久化，不再存入 preview store。PNG 仅改变启动器本地外观，不冒充官方上传。
+- 原生窗口接受一个本地 .mrpack 拖放，导入成功后选择新实例并进入安装任务；无 mock 回退。创建/配置/选择/安装/启动读取真实实例；Java 自动下载、备份/资源管理仍按 ROADMAP，不把 preview 记录迁成安装事实。
 - 关闭窗口等待安装取消或提交收尾；已运行游戏默认继续。运行任务的权威结果在 app，页面卸载只释放订阅。
 - 默认便携/用户目录策略不变。可用绝对路径 --data-dir=...、--webview-data-dir=... 验证隔离数据；相对路径拒绝。
 - 最新本机流程、产物与限制见 [M1 集成记录](../docs/M1-INTEGRATION-2026-10-30.md)。下方 R19/R20 结果均是历史快照，旧环境变量命令不再是当前构建前提。

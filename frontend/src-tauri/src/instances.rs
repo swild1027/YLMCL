@@ -14,7 +14,7 @@ use ylmcl_contract::{
 
 // Persistence performs filesystem IO; keep it off the window thread and
 // async executor workers. This closure is internal, never an IPC argument.
-async fn with_service<T: Send + 'static>(
+pub(crate) async fn with_service<T: Send + 'static>(
     app: AppHandle,
     operation: impl FnOnce(&AppService) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {

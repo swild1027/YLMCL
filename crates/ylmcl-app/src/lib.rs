@@ -21,6 +21,7 @@
 //!   CLI downloading and parsing it a second time.
 
 mod accounts;
+mod appearance;
 mod auth;
 mod auth_service;
 mod credentials;

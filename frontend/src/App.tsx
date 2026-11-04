@@ -30,7 +30,12 @@ import Home from "./pages/Home";
 import Dialog from "./components/Dialog";
 import ErrorBoundary from "./components/ErrorBoundary";
 import PlayerModel from "./components/PlayerModel";
-import NativeAccountControls from "./components/NativeAccountControls";
+import NativePlayer from "./components/NativePlayer";
+const NativePlayerPreview = lazy(
+  () => import("./components/NativePlayerPreview"),
+);
+import type { AppearanceTarget } from "./lib/nativeAppearanceGateway";
+import { useNativeModpackDrop } from "./lib/nativeModpackDrop";
 import "./components/account-native.css";
 import { interceptClose, isDesktop, windowAction } from "./window";
 
@@ -41,12 +46,13 @@ const Settings = lazy(() => import("./pages/Settings"));
 const Runtime = lazy(() => import("./pages/Runtime"));
 const Tools = lazy(() => import("./pages/Tools"));
 const NativeConnection = lazy(() => import("./components/NativeConnection"));
-const NativeUnavailable = lazy(() => import("./components/NativeUnavailable"));
-const NativeInstances = lazy(() => import("./pages/NativeInstances"));
+const NativeWorkspace = lazy(() => import("./components/NativeWorkspace"));
 const InstanceDialog = lazy(() => import("./components/InstanceDialog"));
 const CreateDialog = lazy(() => import("./components/CreateDialog"));
 const AccountDialog = lazy(() => import("./components/AccountDialog"));
-const NativeAccountDialog = lazy(() => import("./components/NativeAccountDialog"));
+const NativeAccountDialog = lazy(
+  () => import("./components/NativeAccountDialog"),
+);
 const LaunchDialog = lazy(() => import("./components/LaunchDialog"));
 const PlayerPreviewDialog = lazy(
   () => import("./components/PlayerPreviewDialog"),
@@ -58,7 +64,7 @@ const routes = [
   { id: "resources", label: "发现资源", icon: Compass },
   { id: "downloads", label: "下载任务", icon: Download },
   { id: "java", label: "Java 环境", icon: Coffee },
-  { id: "tools", label: "备份与诊断", icon: Terminal },
+  { id: "tools", label: "运行与诊断", icon: Terminal },
   { id: "settings", label: "设置", icon: SettingsIcon },
 ];
 function getRoute() {
@@ -88,6 +94,9 @@ export default function App() {
     useLauncher();
   const [route, setRoute] = useState(getRoute);
   const [nativeJobId, setNativeJobId] = useState("");
+  const [playerTarget, setPlayerTarget] = useState<AppearanceTarget | null>(
+    null,
+  );
   const [selectedId, setSelectedId] = useState(getSelectedId);
   const [dialog, setDialog] = useState<
     "create" | "import" | "account" | "command" | "player" | null
@@ -113,6 +122,14 @@ export default function App() {
     location.hash = r;
     setDialog(null);
   }, []);
+  const modpackDrop = useNativeModpackDrop(
+    mode === "native",
+    (id) => {
+      setNativeJobId(id);
+      navigate("downloads");
+    },
+    notify,
+  );
   useEffect(() => {
     const listener = () => setRoute(getRoute());
     window.addEventListener("hashchange", listener);
@@ -310,8 +327,17 @@ export default function App() {
                 </button>
               </div>
             )}
+            {mode === "native" && (
+              <NativePlayer
+                onAccounts={() => setDialog("account")}
+                onPlayer={(target) => {
+                  setPlayerTarget(target);
+                  setDialog("player");
+                }}
+                reduceMotion={settings.reduceMotion || dialog !== null}
+              />
+            )}
           </div>
-          {mode === "native" && <NativeAccountControls onAccounts={() => setDialog("account")} />}
         </aside>
         <div className="workspace">
           <header className="titlebar">
@@ -405,17 +431,13 @@ export default function App() {
                     key={nativeJobId}
                     initialJobId={nativeJobId}
                   />
-                ) : route === "instances" || route === "home" ? (
-                  <NativeInstances
+                ) : (
+                  <NativeWorkspace
+                    route={route}
                     onOpenJob={(id) => {
                       setNativeJobId(id);
                       navigate("downloads");
                     }}
-                  />
-                ) : (
-                  <NativeUnavailable
-                    route={route}
-                    title={routes.find((item) => item.id === route)!.label}
                   />
                 )
               ) : route === "home" ? (
@@ -489,14 +511,27 @@ export default function App() {
             />
           ) : dialog === "account" ? (
             mode === "native" ? (
-              <NativeAccountDialog onClose={() => setDialog(null)} notify={notify} />
-            ) : <AccountDialog onClose={() => setDialog(null)} notify={notify} />
+              <NativeAccountDialog
+                onClose={() => setDialog(null)}
+                notify={notify}
+              />
+            ) : (
+              <AccountDialog onClose={() => setDialog(null)} notify={notify} />
+            )
           ) : dialog === "player" ? (
-            <PlayerPreviewDialog
-              profile={account}
-              onClose={() => setDialog(null)}
-              onAccounts={() => setDialog("account")}
-            />
+            mode === "native" && playerTarget ? (
+              <NativePlayerPreview
+                target={playerTarget}
+                onClose={() => setDialog(null)}
+                onAccounts={() => setDialog("account")}
+              />
+            ) : (
+              <PlayerPreviewDialog
+                profile={account}
+                onClose={() => setDialog(null)}
+                onAccounts={() => setDialog("account")}
+              />
+            )
           ) : null}
           {managed && (
             <InstanceDialog
@@ -532,7 +567,9 @@ export default function App() {
             <div className="command-results">
               {[
                 ...routes,
-                { id: "create", label: "创建游戏实例", icon: Box },
+                ...(mode === "preview"
+                  ? [{ id: "create", label: "创建游戏实例", icon: Box }]
+                  : []),
                 { id: "account", label: "切换玩家账号", icon: Command },
               ]
                 .filter(
@@ -559,6 +596,18 @@ export default function App() {
               Tab 切换选项 · Enter 打开 · Esc 关闭
             </div>
           </Dialog>
+        )}
+        {(modpackDrop.dragging || modpackDrop.busy) && (
+          <div className="native-drop-overlay" role="status" aria-live="polite">
+            <strong>
+              {modpackDrop.busy ? "正在导入整合包" : "松开以导入整合包"}
+            </strong>
+            <span>
+              {modpackDrop.busy
+                ? "正在校验文件并准备实例安装，请勿重复拖入。"
+                : "支持本地 Modrinth .mrpack；随后进入真实安装任务。"}
+            </span>
+          </div>
         )}
         <div
           className={`toast ${toast ? "toast-visible" : ""}`}

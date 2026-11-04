@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { Play, Wrench } from "lucide-react";
 import {
   nativeInstances,
   type InstanceSummary,
@@ -7,55 +8,60 @@ import {
 import { getErrorMessage } from "../lib/gateway";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
 
-/** The service owns the process. This component owns only its visible observer. */
 export default function NativeRuntime({
   instance,
+  compact = false,
+  onInstall,
 }: {
   instance: InstanceSummary;
+  compact?: boolean;
+  onInstall?: () => void;
 }) {
   const accounts = useNativeAccounts();
   const active = useRef(true);
-  useEffect(() => {
-    active.current = true;
-    return () => {
-      active.current = false;
-    };
-  }, []);
   const [sessions, setSessions] = useState<SessionReport[]>([]);
   const [launching, setLaunching] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   const [log, setLog] = useState("");
   useEffect(() => {
-    let active = true;
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  useEffect(() => {
+    let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
     const observe = async () => {
       try {
         const result = await nativeInstances.sessions(instance.id);
-        if (!active) return;
+        if (!current) return;
         setSessions(result.sessions);
         if (result.issues?.length)
-          setError(result.issues.map((i) => i.message).join("；"));
+          setError(result.issues.map((issue) => issue.message).join("；"));
         if (
           result.sessions.some(
-            (s) => s.state === "started" || s.process_alive === true,
+            (session) =>
+              session.state === "started" || session.process_alive === true,
           )
         )
           timer = setTimeout(() => void observe(), 1500);
       } catch (cause) {
-        if (active) setError(getErrorMessage(cause));
+        if (current) setError(getErrorMessage(cause));
       }
     };
     void observe();
     return () => {
-      active = false;
+      current = false;
       clearTimeout(timer);
     };
   }, [instance.id, refresh]);
   const running = sessions.some(
-    (s) => s.state === "started" || s.process_alive === true,
+    (session) => session.state === "started" || session.process_alive === true,
   );
-  const accountUnavailable = accounts.loading || accounts.refreshing || Boolean(accounts.error);
+  const accountUnavailable =
+    accounts.loading || accounts.refreshing || Boolean(accounts.error);
   const launch = async (offline = false) => {
     setLaunching(true);
     setError("");
@@ -72,7 +78,7 @@ export default function NativeRuntime({
     } finally {
       if (!active.current) return;
       setLaunching(false);
-      setRefresh((v) => v + 1);
+      setRefresh((value) => value + 1);
     }
   };
   const labels: Record<SessionReport["state"], string> = {
@@ -81,95 +87,107 @@ export default function NativeRuntime({
     terminated: "已终止",
     lost: "已失去监督连接",
   };
+  const identity = accounts.error
+    ? "账号状态不可用，正版启动已暂停；可明确使用实例离线身份"
+    : accounts.loading || accounts.refreshing
+      ? "正在确认启动身份…"
+      : accounts.selectedAccount
+        ? `启动身份：${accounts.selectedAccount.player_name} · 微软正版`
+        : `启动身份：${instance.identity.name} · 实例离线身份`;
   return (
-    <section aria-label="游戏运行">
-      <h3>运行游戏</h3>
+    <section
+      className={compact ? "native-runtime-compact" : "native-runtime"}
+      aria-label={`运行 ${instance.name}`}
+    >
+      {!compact && <h3>运行游戏</h3>}
       <div className="button-group">
-        <button
-          className="button"
-          disabled={!instance.installed || launching || running || accountUnavailable}
-          onClick={() => void launch()}
-        >
-          {launching
-            ? "正在检查 Java 与启动参数…"
-            : running
-              ? "游戏进程仍在运行"
-              : "启动游戏"}
-        </button>
-        {accounts.error && (
+        {instance.installed ? (
+          <button
+            data-action="launch"
+            className="button button-primary"
+            disabled={launching || running || accountUnavailable}
+            onClick={() => void launch()}
+          >
+            <Play size={16} />{" "}
+            {launching
+              ? "正在准备启动…"
+              : running
+                ? "游戏正在运行"
+                : "启动游戏"}
+          </button>
+        ) : (
+          <button
+            className="button button-primary"
+            disabled={!onInstall || launching}
+            onClick={onInstall}
+          >
+            <Wrench size={16} /> 安装 / 校验实例
+          </button>
+        )}
+        {accounts.error && instance.installed && (
           <button
             className="button"
-            disabled={!instance.installed || launching || running}
+            disabled={launching || running}
             onClick={() => void launch(true)}
           >
             使用实例离线身份启动
           </button>
         )}
-        <button
-          className="button"
-          disabled={launching}
-          onClick={() => {
-            setError("");
-            setRefresh((v) => v + 1);
-          }}
-        >
-          刷新运行状态
-        </button>
-        <button
-          className="button"
-          onClick={() =>
-            void nativeInstances
-              .log(instance.id)
-              .then((value) => {
-                if (active.current) setLog(value);
-              })
-              .catch((e) => {
-                if (active.current) setError(getErrorMessage(e));
-              })
-          }
-        >
-          读取最近日志
-        </button>
+        {!compact && (
+          <>
+            <button
+              className="button"
+              disabled={launching}
+              onClick={() => {
+                setError("");
+                setRefresh((value) => value + 1);
+              }}
+            >
+              刷新运行状态
+            </button>
+            <button
+              className="button"
+              onClick={() =>
+                void nativeInstances
+                  .log(instance.id)
+                  .then((value) => {
+                    if (active.current) setLog(value);
+                  })
+                  .catch((cause) => {
+                    if (active.current) setError(getErrorMessage(cause));
+                  })
+              }
+            >
+              读取最近日志
+            </button>
+          </>
+        )}
       </div>
-      {!instance.installed && <p>请先安装或校验此实例。</p>}
-      <p className="secondary-intro">
-        {accounts.error
-          ? "账号状态不可用，正版启动已暂停；可重试账号读取，也可明确使用实例离线身份。"
-          : accounts.loading || accounts.refreshing
-            ? "正在确认启动身份…"
-            : accounts.selectedAccount
-              ? `启动身份：${accounts.selectedAccount.player_name} · 微软正版。`
-              : "离线内部验证。"}
-        进程启动不代表已进入游戏；请在游戏中正常退出。关闭启动器不会默认终止游戏。
-      </p>
+      <p className="secondary-intro">{identity}。进程启动不代表已进入游戏。</p>
       {error && (
         <p className="inline-error" role="alert">
           {error}
         </p>
       )}
-      <div role="status" aria-live="polite">
-        {sessions.slice(0, 4).map((s) => (
-          <p key={s.session_id}>
-            {labels[s.state]} · PID {s.pid}
-            {s.exit_code !== undefined ? ` · 退出码 ${s.exit_code}` : ""}
-            {s.state === "lost"
-              ? ` · 进程${s.process_alive === true ? "仍在运行" : s.process_alive === false ? "已结束" : "状态未知"}`
-              : ""}
-          </p>
-        ))}
-      </div>
+      {!compact && (
+        <div role="status" aria-live="polite">
+          {sessions.slice(0, 4).map((session) => (
+            <p key={session.session_id}>
+              {labels[session.state]} · PID {session.pid}
+              {session.exit_code !== undefined
+                ? ` · 退出码 ${session.exit_code}`
+                : ""}
+              {session.state === "lost"
+                ? ` · 进程${session.process_alive === true ? "仍在运行" : session.process_alive === false ? "已结束" : "状态未知"}`
+                : ""}
+            </p>
+          ))}
+        </div>
+      )}
       {log && (
         <details open>
           <summary>最近会话日志（最多 32 KiB）</summary>
-          <pre
-            tabIndex={0}
-            style={{
-              maxHeight: 280,
-              overflow: "auto",
-              whiteSpace: "pre-wrap",
-              overflowWrap: "anywhere",
-            }}
-          >
+          <pre className="native-log" tabIndex={0}>
             {log}
           </pre>
         </details>

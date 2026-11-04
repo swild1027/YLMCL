@@ -24,7 +24,7 @@
         "decorations": false,
         "resizable": true,
         "transparent": false,
-        "dragDropEnabled": false
+        "dragDropEnabled": true
       }
     ],
     "security": {

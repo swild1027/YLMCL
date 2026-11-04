@@ -9,6 +9,8 @@ Rust serde 是 wire 权威。当前 `CONTRACT_VERSION=2`；工程轮号与协议
 - 版本隔离（M4-4B）：`IsolationPolicy`（off / mod_capable / non_release / mod_capable_or_non_release / all）、`IsolationFacts` 与 `resolve` 在 core/isolation.rs；`InstanceSummary.isolation_policy` 为显式策略（缺省=继承启动器默认），`effective_isolation` 为已记录安装事实或显式策略解析结果（缺省=尚未决定）。`SetInstanceIsolationRequest`、`SetLauncherIsolationRequest` 与 `LauncherStateDto.isolation_policy` 是加法式入口。安装用合并版本的 `type` 判定 release、用实际 loader 组件判定 mod_capable；启动优先使用安装记录的 resolved 事实，旧实例无策略时保持原目录启发式。布局切换遇到 mods/saves/config 等用户文件时拒绝，不自动搬移或合并。
 - 启动：LaunchRequest/LaunchReport（commands.rs）；SessionReport/ListSessionsResponse（instances.rs）。launch.rs 准备命令，runtime.rs 持有 Child、锁、会话及日志。process_started 仅代表进程启动。
 - 账号：StartAuthRequest、AuthAttemptTargetRequest、AuthAttemptSnapshot、AccountTargetRequest、AccountSummary、AccountsResponse 与 AuthState；AppService 提供开始/查询/取消授权、列表、选择、清除选择、移除。Tauri accounts.rs 和 TS nativeAccountsGateway.ts 只做固定命令适配；open_auth_verification 只接受后端快照中的官方设备页。
+- 玩家外观：contract/src/appearance.rs 的 `AppearanceTarget`、`AppearanceSnapshot` 与 `UpdateAppearanceRequest` 以 account/instance/全局离线身份为边界；app/appearance.rs 校验 PNG、原子保存并返回安全摘要。Tauri 只转发 `get_appearance`/`update_appearance`。默认或本地外观不等于官方在线皮肤同步。
+- 本地整合包：Tauri `dragDropEnabled=true` 时，原生 `onDragDropEvent` 只传递实际路径给既有 `import_modpack`；导入成功后选择新实例并调用 `start_instance_install`，不手工拼接下载或安装状态。
 - 订阅：JobEventDto/JobOutcomeDto 与 job_event_to_dto 是共同序列化出口。Tauri subscribe_job/unsubscribe_job 仅管理观察者；CLI 使用同一 AppService 结果和共享序列化。
 - 启动性能探针：startup.rs/startupProbe.ts 是默认关闭的诊断接口，不是业务任务完成/游戏就绪协议，不加入安装状态机。
 

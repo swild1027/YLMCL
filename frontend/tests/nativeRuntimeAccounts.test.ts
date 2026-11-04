@@ -10,7 +10,8 @@ import { nativeAccountStore } from "../src/lib/nativeAccountStore";
 
 registerHooks({
   load(url, context, nextLoad) {
-    if (url.endsWith(".css")) return { format: "module", shortCircuit: true, source: "" };
+    if (url.endsWith(".css"))
+      return { format: "module", shortCircuit: true, source: "" };
     return nextLoad(url, context);
   },
 });
@@ -20,7 +21,10 @@ import type { InstanceSummary } from "../src/lib/nativeInstancesGateway";
 let previous: PropertyDescriptor | undefined;
 beforeEach(() => {
   previous = Object.getOwnPropertyDescriptor(globalThis, "window");
-  Object.defineProperty(globalThis, "window", { configurable: true, value: { crypto: globalThis.crypto } });
+  Object.defineProperty(globalThis, "window", {
+    configurable: true,
+    value: { crypto: globalThis.crypto },
+  });
 });
 afterEach(() => {
   clearMocks();
@@ -43,10 +47,18 @@ const instance: InstanceSummary = {
   updated_unix_ms: 2,
 };
 const selected: AccountsResponse = {
-  accounts: [{ account_id: "msa-1", player_name: "JavaPlayer", player_uuid: "069a79f4-44e9-4726-a5be-fca90e38aaf5", needs_reauth: false }],
+  accounts: [
+    {
+      account_id: "msa-1",
+      player_name: "JavaPlayer",
+      player_uuid: "069a79f4-44e9-4726-a5be-fca90e38aaf5",
+      needs_reauth: false,
+    },
+  ],
   selected_account_id: "msa-1",
 };
-const render = () => renderToStaticMarkup(createElement(NativeRuntime, { instance }));
+const render = () =>
+  renderToStaticMarkup(createElement(NativeRuntime, { instance }));
 
 test("the launch identity names the selected Microsoft account instead of claiming offline", async () => {
   mockIPC((command) => {
@@ -60,15 +72,21 @@ test("the launch identity names the selected Microsoft account instead of claimi
 });
 
 test("an account-list failure keeps Microsoft launch disabled and offers explicit offline launch", async () => {
-  mockIPC(() => { throw { code: "credential_storage_failed", message: "backend unavailable" }; });
+  mockIPC(() => {
+    throw { code: "credential_storage_failed", message: "backend unavailable" };
+  });
   await assert.rejects(nativeAccountStore.refresh());
   const html = render();
   assert.match(html, /账号状态不可用/);
   assert.match(html, /可明确使用实例离线身份/);
   assert.doesNotMatch(html, /离线内部验证/);
-  const attributes = html.match(/<button class="button"([^>]*)>启动游戏<\/button>/)?.[1] ?? "";
+  const attributes =
+    html.match(/<button[^>]*data-action="launch"([^>]*)>/)?.[1] ?? "";
   assert.match(attributes, /disabled/);
-  const offline = html.match(/<button class="button"([^>]*)>使用实例离线身份启动<\/button>/)?.[1] ?? "";
+  const offline =
+    html.match(
+      /<button class="button"([^>]*)>使用实例离线身份启动<\/button>/,
+    )?.[1] ?? "";
   assert.doesNotMatch(offline, /disabled/);
 });
 
@@ -79,8 +97,9 @@ test("an explicitly empty account selection preserves the instance offline ident
   });
   await nativeAccountStore.refresh();
   const html = render();
-  assert.match(html, /离线内部验证/);
-  const attributes = html.match(/<button class="button"([^>]*)>启动游戏<\/button>/)?.[1] ?? "";
+  assert.match(html, /OfflinePlayer · 实例离线身份/);
+  const attributes =
+    html.match(/<button[^>]*data-action="launch"([^>]*)>/)?.[1] ?? "";
   assert.doesNotMatch(attributes, /disabled/);
 });
 
@@ -90,8 +109,14 @@ test("a failed account read remains unconfirmed while its retry is pending", asy
   mockIPC((command) => {
     assert.equal(command, "list_accounts");
     reads += 1;
-    if (reads === 1) throw { code: "credential_storage_failed", message: "backend unavailable" };
-    return new Promise<AccountsResponse>((resolve) => { resolveList = resolve; });
+    if (reads === 1)
+      throw {
+        code: "credential_storage_failed",
+        message: "backend unavailable",
+      };
+    return new Promise<AccountsResponse>((resolve) => {
+      resolveList = resolve;
+    });
   });
   await assert.rejects(nativeAccountStore.refresh());
   const retry = nativeAccountStore.refresh();
@@ -99,13 +124,22 @@ test("a failed account read remains unconfirmed while its retry is pending", asy
     const html = render();
     assert.match(html, /正在确认启动身份/);
     assert.doesNotMatch(html, /离线内部验证/);
-    const attributes = html.match(/<button class="button"([^>]*)>启动游戏<\/button>/)?.[1] ?? "";
+    const attributes =
+      html.match(/<button[^>]*data-action="launch"([^>]*)>/)?.[1] ?? "";
     assert.match(attributes, /disabled/);
-    const controls = renderToStaticMarkup(createElement(NativeAccountControls, { onAccounts: () => {} }));
+    const controls = renderToStaticMarkup(
+      createElement(NativeAccountControls, { onAccounts: () => {} }),
+    );
     assert.match(controls, /正在确认账号/);
     assert.doesNotMatch(controls, /实例离线身份/);
-    const { default: NativeAccountDialog } = await import("../src/components/NativeAccountDialog");
-    const dialog = renderToStaticMarkup(createElement(NativeAccountDialog, { onClose: () => {}, notify: () => {} }));
+    const { default: NativeAccountDialog } =
+      await import("../src/components/NativeAccountDialog");
+    const dialog = renderToStaticMarkup(
+      createElement(NativeAccountDialog, {
+        onClose: () => {},
+        notify: () => {},
+      }),
+    );
     assert.match(dialog, /正在读取本机账号/);
     assert.doesNotMatch(dialog, /当前使用实例离线身份/);
   } finally {

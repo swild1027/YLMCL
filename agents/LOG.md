@@ -953,3 +953,31 @@
 结论：288f120共享工作树：repository Node16/0、Windows暂存3/0；locked/offline原生bin兼容参数2/0；rustfmt和相关diff检查exit0。此次未重做真实窗口/游戏验收。
 遗留：输入/账号/真实游戏/长时共存与独立复核未关闭；仅本地Git提交，不推送。
 下一步：完成精确暂存与提交，按git log/show核对提交结果；后续继续独立复核和真实业务验收。
+
+
+## W-085 · 2026-11-04 23:14 · 纠正原生测试壳并恢复真实人物、皮肤与实例业务
+
+工作轮数：W-085
+时间：2026-11-04 23:14
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：frontend/src/、frontend/src-tauri/、frontend/tests/、frontend/NATIVE-RUNBOOK.md、crates/ylmcl-contract/src/、crates/ylmcl-app/src/lib.rs、crates/ylmcl-app/src/instances.rs、crates/ylmcl-app/src/appearance.rs、docs/INTERFACES.md、docs/M3-M4-PLAN.md、docs/RELEASE-V0.1.0.md、agents/gpt-reviewer/、agents/README.md
+修改：真实模式改接 NativeWorkspace 与共享实例快照；恢复 WebGL 人物，新增 contract/app/Tauri 外观持久化，启用 .mrpack 原生拖放并接续安装；更新接口、运行手册、H-039 和 RELEASE-V0.1.0 更正。
+发现：人物代码未丢失但 App 仅 preview 渲染，真实路由大量被 NativeUnavailable 替代，皮肤仍只在 preview store，dragDropEnabled=false。此为旧完成口径的实际缺口。
+结论：Rust 全量 514 passed/0 failed/1 ignored；前端94/0；Tauri9/0；fmt、Clippy、preview/native构建与原生构建通过。Medium隔离窗口实测创建实例、角色/旋转、PNG保存、重开恢复及正常关闭。
+遗留：原生鼠标拖放因自动化工具跨窗口坐标/焦点限制未取得有效业务证据，保留人工复核；官方在线皮肤上传、社区资源、M5辅助功能与旧发布门不自动关闭。
+下一步：精确暂存/检查/提交本人分支，在干净 main 工作树 ff-only 集成；不替换旧 v0.1.0 制品、不推送或发布。
+
+
+## W-086 · 2026-11-04 23:16 · 记录仓库基线的 worktree-bootstrap 独立失败
+
+工作轮数：W-086
+时间：2026-11-04 23:16
+执行者：gpt-reviewer
+审查人：gpt-reviewer
+审查对象文件：frontend/src/、frontend/src-tauri/、frontend/tests/、frontend/NATIVE-RUNBOOK.md、crates/ylmcl-contract/src/、crates/ylmcl-app/src/lib.rs、crates/ylmcl-app/src/instances.rs、crates/ylmcl-app/src/appearance.rs、docs/INTERFACES.md、docs/M3-M4-PLAN.md、docs/RELEASE-V0.1.0.md、agents/gpt-reviewer/、agents/README.md
+修改：未修改 worktree-bootstrap 或测试；仅在当前分支与干净 main 分别复现。
+发现：repository 统一入口的 scripts/worktree-bootstrap.test.mjs 在 coordinator.workspace().root 断言处得到 undefined。干净 main 43b0a21 同样失败，因此不是本次 UI 修复引入。
+结论：与本切片相关的 Rust、前端和 Tauri 验证已通过；基线 worktree 问题不隐藏也不借机扩大实现范围。
+遗留：worktree-bootstrap 根路径归属需要单独切片定位，不能由本次 UI 交付宣称已修复。
+下一步：完成本次精确提交/本地集成；若用户继续要求完善工作树，再独立修复该基线问题。
