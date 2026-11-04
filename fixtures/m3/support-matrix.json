@@ -1,0 +1,168 @@
+{
+  "schema": "ylmcl-m3-support-matrix/v1",
+  "stage": "M4",
+  "updated": "2026-11-04",
+  "meaning": "No combination is supported until download, install, management and launch each have real evidence. Planned/parsed is not supported.",
+  "combinations": [
+    {
+      "combination": "vanilla-1.8.9-java8",
+      "edition": "java",
+      "game_version": "1.8.9",
+      "loader": null,
+      "target": { "os": "windows", "arch": "x86_64", "java_major": 8 },
+      "stages": {
+        "metadata": "sample-frozen",
+        "plan": "offline-sample",
+        "download": "verified",
+        "install": "verified",
+        "launch": "unverified-missing-java8",
+        "management": "unverified"
+      },
+      "evidence": {
+        "install": "files_installed=760, asset_objects=734, bytes_downloaded=145856984"
+      },
+      "gaps": [
+        "No Java 8 runtime on this host; launch with Java 21 fails with no Java 8 runtime answered (no auto-download)",
+        "Title, playable scene, natural exit and relaunch are unverified; 1.8.9 uses minecraftArguments and legacy assets layout"
+      ]
+    },
+    {
+      "combination": "vanilla-1.20.1-java17",
+      "edition": "java",
+      "game_version": "1.20.1",
+      "loader": null,
+      "target": { "os": "windows", "arch": "x86_64", "java_major": 17 },
+      "stages": {
+        "metadata": "sample-frozen",
+        "plan": "offline-sample",
+        "download": "verified",
+        "install": "verified",
+        "launch": "partial-title-only-timeout",
+        "management": "unverified"
+      },
+      "evidence": {
+        "install": "files_installed=3642, asset_objects=3598, bytes_downloaded=735961282",
+        "launch": "Java 17 selected, classpath=44, client log reached OpenAL/atlas; 60s timeout terminated, no world"
+      },
+      "gaps": [
+        "Playable world, natural exit and relaunch are unverified; the 60s run was terminated by the timeout",
+        "A repeated install was refused because this host left .ylmcl/natives-pending.json and quarantine directories behind; idempotent reinstall is unverified here"
+      ]
+    },
+    {
+      "combination": "vanilla-1.21.1-java21",
+      "edition": "java",
+      "game_version": "1.21.1",
+      "loader": null,
+      "target": { "os": "windows", "arch": "x86_64", "java_major": 21 },
+      "stages": {
+        "metadata": "sample-frozen",
+        "plan": "offline-sample",
+        "download": "verified",
+        "install": "verified",
+        "launch": "partial-title-only-timeout",
+        "management": "unverified"
+      },
+      "evidence": {
+        "install": "files_installed=3961, asset_objects=3911, bytes_downloaded=920055625",
+        "launch": "Java 21 selected, classpath=47, client log reached gui atlas; 60s timeout terminated, no world"
+      },
+      "gaps": [
+        "Playable world, natural exit and relaunch are unverified; the 60s run was terminated by the timeout"
+      ]
+    },
+    {
+      "combination": "fabric-1.20.1-loader-0.20.1",
+      "edition": "java",
+      "game_version": "1.20.1",
+      "loader": { "kind": "fabric", "version": "0.20.1" },
+      "target": { "os": "windows", "arch": "x86_64", "java_major": 17 },
+      "stages": {
+        "metadata": "sample-frozen",
+        "plan": "plan-proven-offline-with-sidecar-policy",
+        "download": "verified",
+        "install": "verified",
+        "launch": "failed-loader-remap-write",
+        "management": "unverified"
+      },
+      "evidence": {
+        "install": "files_installed=3650, files_skipped=23, asset_objects=3598, bytes_downloaded=740458837, marker=versions/fabric-loader-0.20.1-1.20.1/fabric-loader-0.20.1-1.20.1.json; instance records game 1.20.1 + fabric 0.20.1 and source fabric-meta",
+        "launch": "Java 17 and Java 21 both started KnotClient and loaded Fabric 0.20.1, then Fabric's own remapper failed writing .fabric/remappedJars/minecraft-1.20.1-0.20.1/client-intermediary.jar.tmp (exit 1, ~4.4s); a Java ZIP-write probe and zipfs isReadOnly check on the same path succeeded"
+      },
+      "gaps": [
+        "The loader remap failure is inside Fabric 0.20.1 (OutputConsumerPath reports 'can't be written'); it is not caused by the launcher's classpath, Java selection or file permissions, and needs a loader-version or environment follow-up before launch can be claimed",
+        "Title, playable world, natural exit and relaunch are unverified for this combination; management/repair is not implemented",
+        "The source adapter and loader-component request exist; real install is proven, but no game session has reached the title screen"
+      ]
+    },
+    {
+      "combination": "forge-1.20.1-47.2.0-java17",
+      "edition": "java",
+      "game_version": "1.20.1",
+      "loader": { "kind": "forge", "version": "47.2.0" },
+      "target": { "os": "windows", "arch": "x86_64", "java_major": 17 },
+      "stages": {
+        "metadata": "sample-frozen",
+        "plan": "plan-proven-real-installer",
+        "download": "verified",
+        "install": "verified",
+        "launch": "unverified",
+        "management": "unverified"
+      },
+      "evidence": {
+        "install": "six client processors with java-runtime-gamma-snapshot; slim/extra/patched client SHA-1 matched de86b035/8c5a95cb/3e175b01; marker=versions/1.20.1-forge-47.2.0/1.20.1-forge-47.2.0.json (170 installed / 96,522,498 bytes); re-run 0 downloads / 0 commits"
+      },
+      "gaps": [
+        "Title screen, playable world, natural exit, relaunch and repair are unverified; the user will open the instance for the final in-game check",
+        "The Forge profile declares outputs for only one processor, so a re-run repeats six deterministic steps with no download",
+        "Installer Java is solved explicitly for the installer only; game Java remains the selected 17"
+      ]
+    },
+    {
+      "combination": "neoforge-1.21.1-21.1.265-java21",
+      "edition": "java",
+      "game_version": "1.21.1",
+      "loader": { "kind": "neoforge", "version": "21.1.265" },
+      "target": { "os": "windows", "arch": "x86_64", "java_major": 21 },
+      "stages": {
+        "metadata": "sample-frozen",
+        "plan": "plan-proven-real-installer",
+        "download": "verified",
+        "install": "verified",
+        "launch": "unverified",
+        "management": "unverified"
+      },
+      "evidence": {
+        "install": "six client processors with java-runtime-delta through the bmclapi Maven mirror; installer SHA-1 25ce1d35 verified from explicit digest; marker=versions/neoforge-21.1.265/neoforge-21.1.265.json (143 installed / 91,423,006 bytes)"
+      },
+      "gaps": [
+        "Title screen, playable world, natural exit, relaunch and repair are unverified; the user will open the instance for the final in-game check",
+        "maven.neoforged.net was unreachable from this host; the install used the bmclapi mirror and must be re-verified against the official coordinates when reachable",
+        "Installer Java is solved explicitly for the installer only; game Java remains the selected 21"
+      ]
+    },
+    {
+      "combination": "fabulously-optimized-5.4.1-fabric-0.14.23-java17",
+      "edition": "java",
+      "game_version": "1.20.1",
+      "loader": { "kind": "fabric", "version": "0.14.23" },
+      "target": { "os": "windows", "arch": "x86_64", "java_major": 17 },
+      "stages": {
+        "metadata": "sample-frozen",
+        "plan": "plan-proven-real-import",
+        "download": "verified",
+        "install": "verified",
+        "launch": "unverified",
+        "management": "unverified"
+      },
+      "evidence": {
+        "install": "local .mrpack created source local/modrinth-mrpack-v1 with components game 1.20.1 + fabric 0.14.23; 51 managed files (48 mods, 3 resourcepacks) SHA-1 checked; 27 overrides copied as user data; then marker=versions/fabric-loader-0.14.23-1.20.1/fabric-loader-0.14.23-1.20.1.json (12 installed / 5,475,381 bytes)"
+      },
+      "gaps": [
+        "The pack's declared fabric-loader 0.14.23 was kept exactly; it is not substituted with the M3-proven 0.20.1",
+        "Title screen, playable world, natural exit and relaunch are unverified; Fabric 0.14.23's launch remap is still unverified",
+        "Import, install, repair and revision history have backend support only; no shared-UI flow has been exercised"
+      ]
+    }
+  ]
+}

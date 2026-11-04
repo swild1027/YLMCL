@@ -75,6 +75,7 @@ test("create/rename/select/install keep opaque values and use stable instance id
     version: "opaque-version",
     java: "C:/Java With Spaces/bin/java.exe",
     player_name: "OfflinePlayer",
+    components: [{ id: "fabric", version: "0.20.1" }],
   };
   assert.strictEqual(await nativeInstances.create(request), instance);
   await nativeInstances.rename({
@@ -94,9 +95,161 @@ test("create/rename/select/install keep opaque values and use stable instance id
       { request: { instance_id: instance.id, name: "New display name" } },
     ],
     ["select_instance", { request: { instance_id: instance.id } }],
-    ["start_instance_install", { instanceId: instance.id }],
+    ["start_instance_install", {
+      instanceId: instance.id,
+      installerJava: null,
+      installerSha1: null,
+    }],
   ]);
   assert.equal(instance.name, "Renamable name");
+});
+
+test("loader declaration and modpack import use closed commands with exact references", async () => {
+  const calls: unknown[] = [];
+  mockIPC((command, args) => {
+    calls.push([command, args]);
+    if (command === "import_modpack")
+      return {
+        instance,
+        managed_files: 51,
+        overrides: 27,
+        loader: { id: "fabric", version: "0.14.23-1.20.1" },
+      };
+    if (command === "start_instance_install")
+      return { job_id: "installer-job" };
+    return instance;
+  });
+  assert.strictEqual(
+    await nativeInstances.setLoader({
+      instance_id: instance.id,
+      loader: { id: "forge", version: "47.2.0" },
+    }),
+    instance,
+  );
+  await nativeInstances.setLoader({ instance_id: instance.id, loader: null });
+  const imported = await nativeInstances.importModpack({
+    path: "C:/packs/FO 5.4.1.mrpack",
+    name: "FO 5.4.1",
+    java: "C:/Java 17/bin/java.exe",
+  });
+  assert.equal(imported.managed_files, 51);
+  assert.equal(imported.overrides, 27);
+  assert.equal(imported.loader?.version, "0.14.23-1.20.1");
+  assert.deepEqual(
+    await nativeInstances.install(instance.id, {
+      installer_java: "C:/Java 17/bin/java.exe",
+      installer_sha1: "0123456789abcdef0123456789abcdef01234567",
+    }),
+    { job_id: "installer-job" },
+  );
+  assert.deepEqual(calls, [
+    [
+      "set_instance_loader",
+      {
+        request: {
+          instance_id: instance.id,
+          loader: { id: "forge", version: "47.2.0" },
+        },
+      },
+    ],
+    [
+      "set_instance_loader",
+      { request: { instance_id: instance.id, loader: null } },
+    ],
+    [
+      "import_modpack",
+      {
+        request: {
+          path: "C:/packs/FO 5.4.1.mrpack",
+          name: "FO 5.4.1",
+          java: "C:/Java 17/bin/java.exe",
+        },
+      },
+    ],
+    [
+      "start_instance_install",
+      {
+        instanceId: instance.id,
+        installerJava: "C:/Java 17/bin/java.exe",
+        installerSha1: "0123456789abcdef0123456789abcdef01234567",
+      },
+    ],
+  ]);
+});
+
+test("launch passes an explicit account id or preserves the offline default", async () => {
+  const calls: unknown[] = [];
+  mockIPC((command, args) => {
+    calls.push([command, args]);
+    return {
+      version: "1.20.1",
+      game_dir: instance.game_dir,
+      java: "C:/Java/bin/java.exe",
+      java_major: 17,
+      java_source: "user",
+      main_class: "net.minecraft.client.main.Main",
+      classpath_entries: 1,
+      pid: 42,
+      state: "process_started",
+      timed_out: false,
+      elapsed_ms: 10,
+      candidates: [],
+    };
+  });
+  await nativeInstances.launch(instance.id, "msa-real-1");
+  await nativeInstances.launch(instance.id);
+  assert.deepEqual(calls, [
+    [
+      "launch_instance",
+      { instanceId: instance.id, accountId: "msa-real-1" },
+    ],
+    ["launch_instance", { instanceId: instance.id }],
+  ]);
+});
+
+test("isolation commands mirror contract field names and null inheritance", async () => {
+  const calls: unknown[] = [];
+  mockIPC((command, args) => {
+    calls.push([command, args]);
+    if (command === "launcher_state")
+      return { selected_instance_id: instance.id, isolation_policy: "off" };
+    if (command === "set_launcher_isolation_policy")
+      return {
+        selected_instance_id: instance.id,
+        isolation_policy: "non_release",
+      };
+    return { ...instance, isolation_policy: "all", effective_isolation: true };
+  });
+  const isolated = await nativeInstances.setInstanceIsolation({
+    instance_id: instance.id,
+    policy: "all",
+  });
+  assert.equal(isolated.isolation_policy, "all");
+  assert.equal(isolated.effective_isolation, true);
+  await nativeInstances.setInstanceIsolation({
+    instance_id: instance.id,
+    policy: null,
+  });
+  assert.deepEqual(await nativeInstances.launcherState(), {
+    selected_instance_id: instance.id,
+    isolation_policy: "off",
+  });
+  const launcher = await nativeInstances.setLauncherIsolationPolicy({
+    policy: "non_release",
+  });
+  assert.equal(launcher.isolation_policy, "non_release");
+  assert.deepEqual(calls, [
+    [
+      "set_instance_isolation",
+      { request: { instance_id: instance.id, policy: "all" } },
+    ],
+    [
+      "set_instance_isolation",
+      { request: { instance_id: instance.id, policy: null } },
+    ],
+    ["launcher_state", {}],
+    ["set_launcher_isolation_policy", { request: { policy: "non_release" } }],
+  ]);
 });
 
 test("missing backend capabilities reject unchanged without creating preview instances", async () => {
@@ -113,6 +266,19 @@ test("missing backend capabilities reject unchanged without creating preview ins
     () => nativeInstances.select({ instance_id: "missing" }),
     () => nativeInstances.rename({ instance_id: "missing", name: "New" }),
     () => nativeInstances.install("missing"),
+    () =>
+      nativeInstances.setLoader({
+        instance_id: "missing",
+        loader: { id: "forge", version: "47.2.0" },
+      }),
+    () => nativeInstances.importModpack({ path: "C:/missing.mrpack" }),
+    () => nativeInstances.launcherState(),
+    () =>
+      nativeInstances.setInstanceIsolation({
+        instance_id: "missing",
+        policy: "all",
+      }),
+    () => nativeInstances.setLauncherIsolationPolicy({ policy: "off" }),
   ])
     await assert.rejects(operation(), (cause) => cause === failure);
 });

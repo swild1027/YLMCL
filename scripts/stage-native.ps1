@@ -6,7 +6,7 @@ param(
     [string]$DestinationRoot = (Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'YLMCL\dev-builds')
 )
 $ErrorActionPreference = 'Stop'
-if (-not $IsWindows) { throw 'Requires PowerShell 7 on Windows.' }
+if ($env:OS -ne 'Windows_NT') { throw 'Requires Windows PowerShell or PowerShell 7 on Windows.' }
 if (-not ('Ylmcl.DevTools.WindowsIntegrity' -as [type])) {
     Add-Type -Path (Join-Path $PSScriptRoot 'windows-integrity.cs')
 }

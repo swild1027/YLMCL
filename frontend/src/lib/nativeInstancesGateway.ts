@@ -1,11 +1,23 @@
 // ARCH-BOUNDARY(instance wire): Consumer mirror only; identity, paths and installation
 // truth come from AppService. Keep fields in sync with contract, never localStorage.
 // Exact consumer shapes of ylmcl-contract/src/instances.rs (engineering round 21; wire protocol v1).
+/** The five wire policies; names are part of the contract. */
+export type IsolationPolicy =
+  | "off"
+  | "mod_capable"
+  | "non_release"
+  | "mod_capable_or_non_release"
+  | "all";
 export interface InstanceSource {
   kind: "official" | "local" | "third_party";
   id: string;
   adapter?: string;
   note?: string;
+}
+export interface InstanceComponent {
+  id: string;
+  version: string;
+  source?: string;
 }
 export interface CreateInstanceRequest {
   name: string;
@@ -14,6 +26,8 @@ export interface CreateInstanceRequest {
   java?: string;
   player_name?: string;
   memory_mb?: number;
+  /** Exact extra components, e.g. `fabric` at 0.20.1. The base game is version. */
+  components?: InstanceComponent[];
 }
 export interface InstanceSummary {
   schema_version: number;
@@ -21,20 +35,61 @@ export interface InstanceSummary {
   name: string;
   game_dir: string;
   source: InstanceSource;
-  components: { id: string; version: string; source?: string }[];
+  components: InstanceComponent[];
   java?: { path: string; major?: number };
   identity: { name: string; uuid: string };
   memory_mb?: number;
+  /** Explicit policy; omitted means the instance inherits the launcher default. */
+  isolation_policy?: IsolationPolicy;
+  /** Decision recorded by the last install; omitted means not decided yet. */
+  effective_isolation?: boolean;
   install_revision: number;
   installed: boolean;
   selected: boolean;
   created_unix_ms: number;
   updated_unix_ms: number;
 }
+/** Declares or clears the one loader component; it does not claim an install. */
+export interface SetInstanceLoaderRequest {
+  instance_id: string;
+  /** `null` or omitted clears the loader and returns the instance to vanilla. */
+  loader?: InstanceComponent | null;
+}
+export interface ImportModpackRequest {
+  path: string;
+  name?: string;
+  java?: string;
+}
+export interface ImportModpackResponse {
+  instance: InstanceSummary;
+  managed_files: number;
+  overrides: number;
+  loader?: InstanceComponent;
+}
+export interface InstallOptions {
+  /** Explicit Java for the external installer; never derived from the game. */
+  installer_java?: string;
+  /** Trusted SHA-1 used only when the host cannot serve its sidecar. */
+  installer_sha1?: string;
+}
 export interface ListInstancesResponse {
   instances: InstanceSummary[];
   issues?: { path: string; message: string }[];
   selected_instance_id?: string;
+}
+/** The durable launcher-level state; selection never rewrites instance documents. */
+export interface LauncherStateDto {
+  selected_instance_id?: string;
+  isolation_policy: IsolationPolicy;
+}
+/** `policy: null` or omitted returns the instance to the launcher default. */
+export interface SetInstanceIsolationRequest {
+  instance_id: string;
+  policy?: IsolationPolicy | null;
+}
+/** Changes the launcher default; existing instances are not migrated. */
+export interface SetLauncherIsolationRequest {
+  policy: IsolationPolicy;
 }
 export interface SessionReport {
   session_id: string;
@@ -75,7 +130,7 @@ export interface InstancesGateway {
     player_name: string;
     memory_mb: number;
   }): Promise<InstanceSummary>;
-  launch(instanceId: string): Promise<LaunchReport>;
+  launch(instanceId: string, accountId?: string): Promise<LaunchReport>;
   sessions(instanceId: string): Promise<{
     sessions: SessionReport[];
     issues?: { path: string; message: string }[];
@@ -89,8 +144,20 @@ export interface InstancesGateway {
   }): Promise<InstanceSummary>;
   select(request: {
     instance_id: string;
-  }): Promise<{ selected_instance_id?: string }>;
-  install(instanceId: string): Promise<{ job_id: string }>;
+  }): Promise<LauncherStateDto>;
+  setInstanceIsolation(
+    request: SetInstanceIsolationRequest,
+  ): Promise<InstanceSummary>;
+  setLauncherIsolationPolicy(
+    request: SetLauncherIsolationRequest,
+  ): Promise<LauncherStateDto>;
+  launcherState(): Promise<LauncherStateDto>;
+  install(
+    instanceId: string,
+    options?: InstallOptions,
+  ): Promise<{ job_id: string }>;
+  setLoader(request: SetInstanceLoaderRequest): Promise<InstanceSummary>;
+  importModpack(request: ImportModpackRequest): Promise<ImportModpackResponse>;
 }
 
 /** Closed command surface; no arbitrary command or frontend persistence API. */
@@ -99,9 +166,12 @@ export const nativeInstances: InstancesGateway = {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("update_instance_config", { request });
   },
-  async launch(instanceId) {
+  async launch(instanceId, accountId) {
     const { invoke } = await import("@tauri-apps/api/core");
-    return invoke("launch_instance", { instanceId });
+    return invoke("launch_instance", {
+      instanceId,
+      ...(accountId === undefined ? {} : { accountId }),
+    });
   },
   async sessions(instanceId) {
     const { invoke } = await import("@tauri-apps/api/core");
@@ -127,8 +197,32 @@ export const nativeInstances: InstancesGateway = {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("select_instance", { request });
   },
-  async install(instanceId) {
+  async setInstanceIsolation(request) {
     const { invoke } = await import("@tauri-apps/api/core");
-    return invoke("start_instance_install", { instanceId });
+    return invoke("set_instance_isolation", { request });
+  },
+  async setLauncherIsolationPolicy(request) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke("set_launcher_isolation_policy", { request });
+  },
+  async launcherState() {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke("launcher_state");
+  },
+  async install(instanceId, options) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke("start_instance_install", {
+      instanceId,
+      installerJava: options?.installer_java || null,
+      installerSha1: options?.installer_sha1 || null,
+    });
+  },
+  async setLoader(request) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke("set_instance_loader", { request });
+  },
+  async importModpack(request) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke("import_modpack", { request });
   },
 };

@@ -10,18 +10,22 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc};
 use ylmcl_contract::{
-    CommandError, ConcurrencyLimit, ErrorCode, EventCoalescer, PushOutcome, SourceMode,
-    StartInstallRequest,
+    CommandError, ConcurrencyLimit, ErrorCode, EventCoalescer, InstanceComponent, PushOutcome,
+    SourceMode, StartInstallRequest,
 };
 use ylmcl_core::{
-    resolve_install_plan, resolve_instance_document, ChecksumPolicy, InstallRequest,
-    InstanceOverrides, LaunchProfile, LoaderSelection, PlanPaths, RuleEnvironment, VersionGraph,
+    resolve_install_plan, resolve_instance_document, InstallRequest, InstanceOverrides,
+    IsolationFacts, IsolationPolicy, LaunchProfile, PlanPaths, RuleEnvironment, VersionGraph,
 };
 use ylmcl_download::{CancelToken, DownloadManager, DownloadSourceMode};
+use ylmcl_orchestrator::installer_java::{InstallerJava, InstallerJavaRequest};
+use ylmcl_orchestrator::installer_run::StepProgress;
 use ylmcl_orchestrator::{
     AdaptiveConfig, HttpSidecarResolver, InstallEvent, InstallInput, InstallOptions,
     InstallOrchestrator, OrchestratorConfig, OrchestratorError,
 };
+
+use crate::source::InstallerMaterial;
 
 use crate::job::Job;
 use crate::{AppConfig, JobEvent, JobOutcome};
@@ -31,7 +35,11 @@ use crate::{AppConfig, JobEvent, JobOutcome};
 #[derive(Clone)]
 pub(crate) struct Settings {
     pub(crate) root: PathBuf,
+    /// The base game version the source resolves. A Fabric profile gets its
+    /// own installed id, but it still inherits from this version.
     pub(crate) version: String,
+    /// Components beyond the base game, taken from the persisted instance.
+    pub(crate) components: Vec<InstanceComponent>,
     pub(crate) cache: Option<PathBuf>,
     pub(crate) concurrency: ConcurrencyLimit,
     pub(crate) source_mode: SourceMode,
@@ -40,6 +48,16 @@ pub(crate) struct Settings {
     pub(crate) instance: Option<crate::instances::LoadedInstance>,
     /// The scope whose runtime lock this job owns until it terminates.
     pub(crate) scope: crate::runtime::SessionScope,
+    /// An explicit Java for an installer-backed loader; never the game Java
+    /// unless the caller named that same path as the installer Java.
+    pub(crate) installer_java: Option<PathBuf>,
+    /// An explicitly trusted installer SHA-1, used only when the source host
+    /// cannot serve a sidecar. The bytes are still verified.
+    pub(crate) installer_sha1: Option<String>,
+    /// The instance's explicit policy (`None` inherits the launcher default).
+    pub(crate) isolation_policy: Option<IsolationPolicy>,
+    /// The launcher-level default applied when the instance has no override.
+    pub(crate) launcher_isolation_policy: IsolationPolicy,
 }
 
 impl Settings {
@@ -104,14 +122,30 @@ impl Settings {
                 )));
             }
         }
+        let launcher_isolation_policy = config
+            .data_dir
+            .as_deref()
+            .map(crate::instances::launcher_isolation_policy)
+            .transpose()?
+            .unwrap_or_default();
         Ok(Self {
             root,
             version,
+            components: instance
+                .as_ref()
+                .map(|instance| instance.document.components.clone())
+                .unwrap_or_default(),
             cache: request.cache.clone().or_else(|| config.cache.clone()),
             concurrency,
             source_mode: request.source_mode.unwrap_or(config.default_source_mode),
+            isolation_policy: instance
+                .as_ref()
+                .and_then(|instance| instance.document.isolation_policy),
+            launcher_isolation_policy,
             instance,
             scope,
+            installer_java: request.installer_java.clone(),
+            installer_sha1: request.installer_sha1.clone(),
         })
     }
 }
@@ -154,42 +188,11 @@ impl AppConfig {
     }
 }
 
-fn download_source(mode: SourceMode) -> DownloadSourceMode {
+pub(crate) fn download_source(mode: SourceMode) -> DownloadSourceMode {
     match mode {
         SourceMode::Auto => DownloadSourceMode::Auto,
         SourceMode::Official => DownloadSourceMode::Official,
         SourceMode::Bmclapi => DownloadSourceMode::Bmclapi,
-    }
-}
-
-fn cancellation_error(stage: &str) -> CommandError {
-    CommandError::new(
-        ErrorCode::Cancelled,
-        format!("the install was cancelled {stage}"),
-    )
-}
-
-fn check_cancel(cancel: &CancelToken, stage: &str) -> Result<(), CommandError> {
-    if cancel.is_cancelled() {
-        Err(cancellation_error(stage))
-    } else {
-        Ok(())
-    }
-}
-
-/// One metadata request that stops as soon as the job is cancelled. Dropping
-/// the request future aborts the in-flight HTTP exchange, so a cancelled job
-/// does not wait out the client timeout.
-async fn fetch_json_cancellable(
-    client: &reqwest::Client,
-    url: &str,
-    cancel: &CancelToken,
-) -> Result<serde_json::Value, CommandError> {
-    check_cancel(cancel, "before a metadata request")?;
-    tokio::select! {
-        biased;
-        _ = cancel.wait() => Err(cancellation_error("while fetching metadata")),
-        result = crate::metadata::fetch_json(client, url) => result,
     }
 }
 
@@ -203,6 +206,20 @@ fn prepare_game_dir(path: &std::path::Path) -> Result<PathBuf, CommandError> {
     Ok(std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf()))
 }
 
+/// Everything one job prepared before the first file is staged.
+struct PreparedInstall {
+    orchestrator: InstallOrchestrator,
+    input: InstallInput,
+    /// Forge/NeoForge only: the verified installer and the downloader to
+    /// fetch its inputs. Vanilla and Fabric have none.
+    installer: Option<InstallerPhase>,
+}
+
+struct InstallerPhase {
+    material: InstallerMaterial,
+    download: DownloadManager,
+}
+
 /// Fetch metadata, resolve the plan and the asset index, and build the one
 /// orchestrator this job uses.
 async fn prepare(
@@ -210,46 +227,74 @@ async fn prepare(
     config: &AppConfig,
     settings: &Settings,
     cancel: &CancelToken,
-) -> Result<(InstallOrchestrator, InstallInput), CommandError> {
+) -> Result<PreparedInstall, CommandError> {
     let game_dir = prepare_game_dir(&settings.root)?;
-    let manifest = fetch_json_cancellable(client, &config.manifest_url, cancel).await?;
-    let version_url = crate::metadata::manifest_version_url(&manifest, &settings.version)?;
-    check_cancel(cancel, "before fetching the version document")?;
-    let expected_sha1 = manifest
-        .get("versions")
-        .and_then(serde_json::Value::as_array)
-        .and_then(|versions| {
-            versions.iter().find(|entry| {
-                entry.get("id").and_then(serde_json::Value::as_str)
-                    == Some(settings.version.as_str())
-            })
-        })
-        .and_then(|entry| entry.get("sha1"))
-        .and_then(serde_json::Value::as_str);
-    let version_json = tokio::select! {
-        biased;
-        _ = cancel.wait() => return Err(cancellation_error("while fetching version metadata")),
-        result = crate::metadata::fetch_json_verified(client, &version_url, expected_sha1) => result?,
-    };
-
+    // The source owns which documents a combination needs: the official
+    // manifest chain for vanilla, or a Fabric profile plus its inherited game
+    // version. The planner stays offline and only sees the finished graph.
+    let resolved = crate::source::resolve(
+        client,
+        config,
+        &settings.version,
+        &settings.components,
+        settings.installer_sha1.as_deref(),
+        settings.source_mode,
+        cancel,
+    )
+    .await?;
+    let installer_material = resolved.installer;
     let mut graph = VersionGraph::new();
-    graph
-        .insert(settings.version.clone(), version_json)
-        .map_err(|error| {
+    let mut seen = std::collections::HashSet::new();
+    for (loaded, (id, json)) in resolved.documents.iter().enumerate() {
+        crate::metadata::accept_chain_document(id, json, &mut seen, loaded)?;
+        graph.insert(id.clone(), json.clone()).map_err(|error| {
             CommandError::new(
                 ErrorCode::InstallFailed,
-                format!("invalid version {}: {error}", settings.version),
+                format!("invalid version {id}: {error}"),
             )
         })?;
-    let request = InstallRequest {
-        root_id: settings.version.clone(),
+    }
+    let mut request = InstallRequest {
+        root_id: resolved.root_id.clone(),
         environment: RuleEnvironment::default(),
         paths: PlanPaths::new(game_dir.clone(), game_dir.clone()),
         instance: InstanceOverrides::default(),
-        checksum_policy: ChecksumPolicy::RequireDeclared,
-        loader: LoaderSelection::Auto,
+        checksum_policy: resolved.checksum_policy,
+        loader: resolved.loader,
         launch: LaunchProfile::default(),
     };
+    // Read the merged version type from the identity facts first: isolation
+    // only changes where the writable directory lives, never the identity.
+    let probe = resolve_install_plan(&graph, &request).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot plan install: {error}"),
+        )
+    })?;
+    let policy = settings
+        .isolation_policy
+        .unwrap_or(settings.launcher_isolation_policy);
+    // An ad-hoc install names no instance and has no policy; it keeps the
+    // legacy layout instead of inheriting the launcher default.
+    let isolation = if settings.instance.is_some() {
+        let mod_capable = crate::source::loader_component(&settings.components)?.is_some();
+        let facts = IsolationFacts {
+            mod_capable,
+            release: Some(probe.identity.version_type.eq_ignore_ascii_case("release")),
+        };
+        policy.resolve(facts).map_err(|error| {
+            CommandError::new(
+                ErrorCode::InvalidArgument,
+                format!("cannot decide isolation policy {policy}: {error}"),
+            )
+        })?
+    } else {
+        false
+    };
+    if let Some(instance) = settings.instance.as_ref() {
+        crate::instances::ensure_isolation_change(instance, isolation)?;
+    }
+    request.instance.isolation = isolation;
     let plan = resolve_install_plan(&graph, &request).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -276,10 +321,63 @@ async fn prepare(
             format!("cannot start sidecar resolver: {error}"),
         )
     })?;
-    Ok((
-        InstallOrchestrator::new(download, Arc::new(sidecars), orchestrator_config),
-        InstallInput { plan, instance },
-    ))
+    let installer = installer_material.map(|material| InstallerPhase {
+        material,
+        download: download.clone(),
+    });
+    Ok(PreparedInstall {
+        orchestrator: InstallOrchestrator::new(download, Arc::new(sidecars), orchestrator_config),
+        input: InstallInput { plan, instance },
+        installer,
+    })
+}
+
+/// Resolve the installer Java and run one verified installer to its staging
+/// publish. Step events are sent immediately; the install transaction and its
+/// coalesced file events start afterwards.
+async fn run_installer_phase(
+    job: &Arc<Job>,
+    events: &broadcast::Sender<JobEvent>,
+    config: &AppConfig,
+    settings: &Settings,
+    phase: InstallerPhase,
+) -> Result<(), CommandError> {
+    let java = InstallerJava::resolve(&InstallerJavaRequest {
+        explicit: settings.installer_java.clone(),
+        candidates: config.installer_java_candidates.clone(),
+    })
+    .map_err(|error| CommandError::new(ErrorCode::InvalidArgument, error.to_string()))?;
+    let job_for_step = Arc::clone(job);
+    let events_for_step = events.clone();
+    let mut observe = move |step: &StepProgress| {
+        let event = InstallEvent::InstallerStep {
+            index: step.index,
+            total: step.total,
+            tool: step.tool.clone(),
+            ran: step.ran,
+            outputs: step.outputs,
+            output_truncated: step.output_truncated,
+        };
+        job_for_step.record(&event);
+        let _ = events_for_step.send(JobEvent::Progress {
+            job_id: job_for_step.id.clone(),
+            event,
+        });
+    };
+    crate::installer::run(
+        config,
+        &phase.download,
+        crate::installer::InstallerJob {
+            game_dir: &settings.root,
+            job_id: &job.id,
+            material: &phase.material,
+            installer_java: java.path(),
+        },
+        &job.cancel,
+        &mut observe,
+    )
+    .await?;
+    Ok(())
 }
 
 /// Delivery cadence for buffered progress. Long enough that a file storm is
@@ -423,7 +521,11 @@ pub(crate) async fn run(
     if job.cancel.is_cancelled() {
         return JobOutcome::Cancelled;
     }
-    let (orchestrator, input) = match prepare(&client, &config, &settings, &job.cancel).await {
+    let PreparedInstall {
+        orchestrator,
+        input,
+        installer,
+    } = match prepare(&client, &config, &settings, &job.cancel).await {
         Ok(prepared) => prepared,
         // A cancelled job reports Cancelled even when the request that lost the
         // race failed first: the user asked to stop, not to fail.
@@ -435,6 +537,21 @@ pub(crate) async fn run(
             }
         }
     };
+
+    // Forge/NeoForge processors run before the file transaction. They stage
+    // their outputs and publish only files under libraries/ and versions/;
+    // the normal install below still owns the marker, so a failure here
+    // leaves the previous revision usable.
+    if let Some(phase) = installer {
+        let result = run_installer_phase(&job, &events, &config, &settings, phase).await;
+        if let Err(error) = result {
+            return if job.cancel.is_cancelled() {
+                JobOutcome::Cancelled
+            } else {
+                JobOutcome::Failed(error)
+            };
+        }
+    }
 
     // A bounded queue: the orchestrator drops (and counts) events instead of
     // blocking, so a consumer that stalls cannot grow this install's memory

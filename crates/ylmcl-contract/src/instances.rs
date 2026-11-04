@@ -10,6 +10,7 @@
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use ylmcl_core::IsolationPolicy;
 
 /// The instance document schema this build writes and can read directly.
 ///
@@ -121,6 +122,11 @@ pub struct CreateInstanceRequest {
     pub player_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mb: Option<i32>,
+    /// Components beyond the base game, e.g. `fabric` at an exact loader
+    /// version. The base `game` component is always derived from `version`;
+    /// naming it here is rejected instead of being silently merged.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub components: Vec<InstanceComponent>,
 }
 
 impl CreateInstanceRequest {
@@ -132,6 +138,7 @@ impl CreateInstanceRequest {
             java: None,
             player_name: None,
             memory_mb: None,
+            components: Vec::new(),
         }
     }
 }
@@ -153,6 +160,14 @@ pub struct InstanceSummary {
     pub identity: OfflineIdentity,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory_mb: Option<i32>,
+    /// The explicit isolation policy. `None` inherits the launcher default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation_policy: Option<IsolationPolicy>,
+    /// The decision recorded by the last install, or an explicit policy
+    /// resolved from available facts. `None` means the instance has not
+    /// reached a decision yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effective_isolation: Option<bool>,
     #[serde(default)]
     pub install_revision: u64,
     /// True when the installed version marker exists on disk.
@@ -212,12 +227,68 @@ pub struct SelectInstanceRequest {
     pub instance_id: String,
 }
 
+/// Declare (or clear) the one loader component of an instance.
+///
+/// This changes the desired composition and its source record; it does not
+/// claim an install. The previous marker keeps launching until the new install
+/// commits, so a failed upgrade leaves the old revision usable. `loader: None`
+/// returns the instance to vanilla.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetInstanceLoaderRequest {
+    pub instance_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<InstanceComponent>,
+}
+
+/// Import one local Modrinth `.mrpack` as a new managed instance.
+///
+/// The pack's declared loader and game version become the instance's
+/// components; its managed files are downloaded and verified, and its
+/// `overrides/` tree is copied as user-owned data. Import does not install the
+/// game or write an install marker.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportModpackRequest {
+    pub path: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportModpackResponse {
+    pub instance: InstanceSummary,
+    pub managed_files: usize,
+    pub overrides: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<InstanceComponent>,
+}
+
 /// The durable launcher-level choice. Selection is separate from instance
 /// documents so renaming or moving one instance cannot rewrite another.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LauncherStateDto {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_instance_id: Option<String>,
+    /// The default isolation policy inherited by instances that do not name an
+    /// explicit one. Changing it never rewrites or moves existing instances.
+    #[serde(default)]
+    pub isolation_policy: IsolationPolicy,
+}
+
+/// Set one instance's explicit isolation policy, or `None` to inherit the
+/// launcher default again.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetInstanceIsolationRequest {
+    pub instance_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<IsolationPolicy>,
+}
+
+/// Change the launcher-level default isolation policy.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetLauncherIsolationRequest {
+    pub policy: IsolationPolicy,
 }
 
 /// The observable lifecycle of one game process.
@@ -324,6 +395,8 @@ mod tests {
                 uuid: "00000000-0000-3000-8000-000000000000".to_string(),
             },
             memory_mb: Some(4096),
+            isolation_policy: None,
+            effective_isolation: None,
             install_revision: 2,
             installed: true,
             selected: true,
@@ -392,5 +465,36 @@ mod tests {
             assert_eq!(kind.to_string(), value);
         }
         assert!("ftp".parse::<InstanceSourceKind>().is_err());
+    }
+
+    #[test]
+    fn a_create_request_without_components_still_parses() {
+        let old = serde_json::json!({ "name": "Vanilla", "version": "1.20.1" });
+        let request: CreateInstanceRequest =
+            serde_json::from_value(old).expect("the pre-component request must parse");
+        assert!(request.components.is_empty());
+        let text = serde_json::to_string(&CreateInstanceRequest::new("Vanilla", "1.20.1")).unwrap();
+        assert!(!text.contains("components"), "{text}");
+    }
+
+    #[test]
+    fn a_create_request_keeps_the_exact_loader_component() {
+        let request = CreateInstanceRequest {
+            name: "Fabric".to_string(),
+            version: "1.20.1".to_string(),
+            source: None,
+            java: None,
+            player_name: None,
+            memory_mb: None,
+            components: vec![InstanceComponent {
+                id: "fabric".to_string(),
+                version: "0.20.1".to_string(),
+                source: Some("fabric-meta".to_string()),
+            }],
+        };
+        let text = serde_json::to_string(&request).expect("serialize");
+        let back: CreateInstanceRequest = serde_json::from_str(&text).expect("round trip");
+        assert_eq!(back, request);
+        assert_eq!(back.components[0].version, "0.20.1");
     }
 }

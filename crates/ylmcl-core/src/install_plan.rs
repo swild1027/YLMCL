@@ -201,7 +201,7 @@ pub enum PlanWarning {
     ExternalAssets(PathBuf),
 }
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct InstallPlan {
     pub identity: PlanIdentity,
     pub java: JavaRequirement,
@@ -216,6 +216,33 @@ pub struct InstallPlan {
     pub jvm_args: Vec<String>,
     pub game_args: Vec<String>,
     pub warnings: Vec<PlanWarning>,
+}
+
+impl std::fmt::Debug for InstallPlan {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("InstallPlan")
+            .field("identity", &self.identity)
+            .field("java", &self.java)
+            .field("layout", &self.layout)
+            .field("client", &self.client)
+            .field("libraries", &self.libraries)
+            .field("natives", &self.natives)
+            .field("asset_index", &self.asset_index)
+            .field("assets", &self.assets)
+            .field("logging", &self.logging)
+            .field("classpath", &self.classpath)
+            .field(
+                "jvm_args",
+                &format!("<{} arguments redacted>", self.jvm_args.len()),
+            )
+            .field(
+                "game_args",
+                &format!("<{} arguments redacted>", self.game_args.len()),
+            )
+            .field("warnings", &self.warnings)
+            .finish()
+    }
 }
 
 impl InstallPlan {
@@ -1146,7 +1173,7 @@ fn build_plan(
             log_config: log_config.as_deref(),
         },
         &uuid,
-    );
+    )?;
     let jvm_args = arguments::build_jvm_args(
         &version,
         &launch,
@@ -1369,7 +1396,13 @@ fn checksum_for_library(
     if let Some(sha1) = library.sha1.as_deref().filter(|v| !v.is_empty()) {
         return parse_sha1(sha1, &library.name);
     }
-    if policy == ChecksumPolicy::AllowMavenSidecar && is_loader_library(&library.name) {
+    if policy == ChecksumPolicy::AllowMavenSidecar {
+        // The policy is chosen by a source that owns a Maven repository for
+        // every artifact it declares. Old loader profiles (Fabric 0.14.x) list
+        // their whole dependency set with a base URL and no SHA-1 at all, so
+        // restricting the sidecar to a few "loader" names would reject a real
+        // combination. The sidecar is still a declared checksum: no file is
+        // accepted without one.
         let base = if library.maven_base.ends_with('/') {
             library.maven_base.clone()
         } else {
@@ -1382,14 +1415,6 @@ fn checksum_for_library(
     Err(PlanError::MissingChecksum {
         path: library.name.clone(),
     })
-}
-
-fn is_loader_library(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    lower.starts_with("net.fabricmc:fabric-loader")
-        || lower.starts_with("org.quiltmc:quilt-loader")
-        || lower.starts_with("net.minecraftforge:forge")
-        || lower.starts_with("net.neoforged:neoforge")
 }
 
 fn require_sha1(value: Option<&str>, path: &str) -> Result<ChecksumRef, PlanError> {

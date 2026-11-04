@@ -1,0 +1,136 @@
+.native-account-control {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 62px;
+  padding: 10px;
+  text-align: left;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  transition: border-color 150ms, background 150ms;
+}
+.native-account-control:hover { background: var(--surface-hover); border-color: var(--provider-color); }
+.native-account-control.provider-microsoft, .provider-badge.provider-microsoft { --provider-color: var(--gold, #e3b65b); }
+.native-account-control.provider-offline { --provider-color: var(--muted); }
+.native-account-control.needs-reauth { --provider-color: var(--danger); }
+.account-provider-icon {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  color: var(--provider-color);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+}
+.native-account-copy { min-width: 0; }
+.native-account-copy strong, .native-account-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.native-account-copy strong { font-size: 12px; }
+.native-account-copy small { margin-top: 2px; font-size: 10px; }
+.native-account-layout { padding: 0 24px 20px; }
+.native-account-intro {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 20px;
+  padding: 22px 0 18px;
+  border-bottom: 1px solid var(--border);
+}
+.native-account-intro h3 { font-size: 20px; }
+.native-account-intro p:not(.eyebrow) { margin-top: 6px; max-width: 520px; font-size: 12px; }
+.provider-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 4px 8px;
+  color: var(--provider-color);
+  border: 1px solid var(--border);
+  border-radius: 5px;
+  white-space: nowrap;
+  font-size: 11px;
+}
+.native-account-list-section { padding-top: 18px; }
+.native-account-list { display: grid; gap: 8px; }
+.native-account-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  padding: 7px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.native-account-row.selected { border-color: var(--provider-color); }
+.native-account-row.needs-reauth { --provider-color: var(--danger); }
+.native-account-select {
+  display: flex;
+  flex: 1 1 320px;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  min-height: 48px;
+  padding: 5px 8px;
+  text-align: left;
+  color: var(--provider-color);
+}
+.native-account-select:disabled { opacity: 1; cursor: default; }
+.native-account-select > span { flex: 1; min-width: 0; }
+.native-account-select strong, .native-account-select code { display: block; }
+.native-account-select strong { color: var(--text); font-size: 13px; }
+.native-account-select code { margin-top: 3px; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.account-current { display: inline-flex; align-items: center; gap: 4px; color: var(--accent); font-size: 11px; }
+.account-reauth { color: var(--danger); }
+.account-empty-state {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 20px;
+  color: var(--muted);
+  border: 1px dashed var(--border);
+  border-radius: 8px;
+}
+.account-empty-state h3 { color: var(--text); }
+.account-empty-state p { margin-top: 4px; font-size: 12px; }
+.device-auth-workspace { padding-top: 20px; }
+.device-auth-steps {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  padding: 0;
+  list-style: none;
+}
+.device-auth-steps li { display: flex; align-items: center; gap: 7px; color: var(--faint); font-size: 11px; }
+.device-auth-steps li > span { display: grid; place-items: center; width: 22px; height: 22px; border: 1px solid var(--border); border-radius: 4px; }
+.device-auth-steps li.complete { color: var(--accent); }
+.device-auth-steps li.current { color: var(--gold, #e3b65b); }
+.device-code-panel {
+  margin-top: 22px;
+  padding: 20px;
+  text-align: center;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.device-code-panel > span { color: var(--muted); font-size: 11px; }
+.device-code-panel > div { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 8px 0; }
+.device-code-panel code { color: var(--gold, #e3b65b); font: 700 30px/1.2 "Cascadia Mono", Consolas, monospace; letter-spacing: 4px; }
+.device-verification-actions { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
+.device-verification-actions > code { min-width: 0; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
+.auth-observation { margin-top: 18px; padding-left: 12px; border-left: 2px solid var(--gold, #e3b65b); font-size: 12px; }
+.auth-result { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 16px; padding: 22px; border: 1px solid var(--border); border-radius: 8px; }
+.auth-result p { margin-top: 5px; overflow-wrap: anywhere; }
+.auth-success { color: var(--accent); }
+.auth-failure { color: var(--danger); }
+.auth-result h3 { color: var(--text); }
+@media (max-width: 680px) {
+  .native-account-intro { flex-direction: column; gap: 12px; }
+  .device-auth-steps { grid-template-columns: 1fr; }
+  .device-verification-actions { align-items: flex-start; flex-direction: column; }
+  .auth-result { grid-template-columns: auto minmax(0, 1fr); }
+  .auth-result .button { grid-column: 1 / -1; }
+  .device-code-panel code { font-size: 24px; letter-spacing: 2px; }
+}

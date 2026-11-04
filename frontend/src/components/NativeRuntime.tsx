@@ -5,6 +5,7 @@ import {
   type SessionReport,
 } from "../lib/nativeInstancesGateway";
 import { getErrorMessage } from "../lib/gateway";
+import { useNativeAccounts } from "../lib/nativeAccountStore";
 
 /** The service owns the process. This component owns only its visible observer. */
 export default function NativeRuntime({
@@ -12,6 +13,7 @@ export default function NativeRuntime({
 }: {
   instance: InstanceSummary;
 }) {
+  const accounts = useNativeAccounts();
   const active = useRef(true);
   useEffect(() => {
     active.current = true;
@@ -53,12 +55,18 @@ export default function NativeRuntime({
   const running = sessions.some(
     (s) => s.state === "started" || s.process_alive === true,
   );
-  const launch = async () => {
+  const accountUnavailable = accounts.loading || accounts.refreshing || Boolean(accounts.error);
+  const launch = async (offline = false) => {
     setLaunching(true);
     setError("");
     setLog("");
     try {
-      await nativeInstances.launch(instance.id);
+      if (!offline && accountUnavailable)
+        throw new Error("账号状态尚未确认，请稍后重试。");
+      await nativeInstances.launch(
+        instance.id,
+        offline ? undefined : accounts.selectedAccountId || undefined,
+      );
     } catch (cause) {
       if (active.current) setError(getErrorMessage(cause));
     } finally {
@@ -79,7 +87,7 @@ export default function NativeRuntime({
       <div className="button-group">
         <button
           className="button"
-          disabled={!instance.installed || launching || running}
+          disabled={!instance.installed || launching || running || accountUnavailable}
           onClick={() => void launch()}
         >
           {launching
@@ -88,6 +96,15 @@ export default function NativeRuntime({
               ? "游戏进程仍在运行"
               : "启动游戏"}
         </button>
+        {accounts.error && (
+          <button
+            className="button"
+            disabled={!instance.installed || launching || running}
+            onClick={() => void launch(true)}
+          >
+            使用实例离线身份启动
+          </button>
+        )}
         <button
           className="button"
           disabled={launching}
@@ -116,7 +133,14 @@ export default function NativeRuntime({
       </div>
       {!instance.installed && <p>请先安装或校验此实例。</p>}
       <p className="secondary-intro">
-        离线内部验证。进程启动不代表已进入游戏；请在游戏中正常退出。关闭启动器不会默认终止游戏。
+        {accounts.error
+          ? "账号状态不可用，正版启动已暂停；可重试账号读取，也可明确使用实例离线身份。"
+          : accounts.loading || accounts.refreshing
+            ? "正在确认启动身份…"
+            : accounts.selectedAccount
+              ? `启动身份：${accounts.selectedAccount.player_name} · 微软正版。`
+              : "离线内部验证。"}
+        进程启动不代表已进入游戏；请在游戏中正常退出。关闭启动器不会默认终止游戏。
       </p>
       {error && (
         <p className="inline-error" role="alert">

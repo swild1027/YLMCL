@@ -62,11 +62,21 @@ pub(crate) struct NativesJournal {
 }
 
 /// What `recover` did, for callers that want to report it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) struct NativesRecovery {
-    /// True when the commit finished and the backup was dropped; false when
-    /// the previous natives were restored.
-    pub committed: bool,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NativesRecovery {
+    /// The commit finished and the backup was dropped.
+    Committed,
+    /// The commit never happened and the previous tree was restored.
+    RolledBack,
+    /// The owning transaction directory is already gone, so an earlier
+    /// recovery settled the transaction and there is no commit record left to
+    /// read. The tree the instance can still use was kept; the journal and any
+    /// leftover siblings were moved into quarantine instead of blocking every
+    /// later install behind evidence that can never be resolved.
+    Orphaned {
+        journal: PathBuf,
+        moved: Vec<PathBuf>,
+    },
 }
 
 pub(crate) fn journal_path(state_dir: &Path) -> PathBuf {
@@ -522,31 +532,79 @@ pub(crate) fn recover(
         }
     };
     validate(&journal, &record, natives_root)?;
-    let committed =
-        match ylmcl_storage::transaction_commit_state(state_dir, &record.transaction_id)? {
-            Some(ylmcl_storage::CommitState::Committed) => true,
-            Some(ylmcl_storage::CommitState::Uncommitted) => false,
-            None => return Err(OrchestratorError::NativesJournalUnverified {
-                journal: journal.clone(),
-                reason: format!("transaction {} has no durable commit evidence; natives and journal were preserved for inspection", record.transaction_id),
-            }),
-        };
-    if !committed {
-        // The bytes matching is exactly what a same-version reinstall produces;
-        // saying so out loud keeps the reason visible when someone wonders why
-        // a "finished" install was rolled back.
-        if marker_matches(&record).unwrap_or(false) {
-            eprintln!(
-                "natives recovery: the marker bytes match but transaction {} never committed; \
-                 rolling the natives back",
-                record.transaction_id
-            );
+    match ylmcl_storage::transaction_commit_state(state_dir, &record.transaction_id)? {
+        Some(ylmcl_storage::CommitState::Committed) => {
+            finish_record(&record, &journal)?;
+            Ok(Some(NativesRecovery::Committed))
         }
-        rollback_record(&record, &journal)?;
-    } else {
-        finish_record(&record, &journal)?;
+        Some(ylmcl_storage::CommitState::Uncommitted) => {
+            // The bytes matching is exactly what a same-version reinstall
+            // produces; saying so out loud keeps the reason visible when
+            // someone wonders why a "finished" install was rolled back.
+            if marker_matches(&record).unwrap_or(false) {
+                eprintln!(
+                    "natives recovery: the marker bytes match but transaction {} never committed; \
+                     rolling the natives back",
+                    record.transaction_id
+                );
+            }
+            rollback_record(&record, &journal)?;
+            Ok(Some(NativesRecovery::RolledBack))
+        }
+        None => {
+            // An earlier recovery already settled this transaction and removed
+            // its directory, so the commit record this journal points at no
+            // longer exists. Nothing can ever resolve that evidence again; the
+            // only honest options are to keep the usable tree and move the
+            // evidence out of the way, never to refuse every future install.
+            let (journal_target, moved) = quarantine_orphan(&journal, &record)?;
+            Ok(Some(NativesRecovery::Orphaned {
+                journal: journal_target,
+                moved,
+            }))
+        }
     }
-    Ok(Some(NativesRecovery { committed }))
+}
+
+/// Keep whichever tree the instance can still use and move everything else
+/// that belongs to a settled-but-unreadable transaction into quarantine.
+///
+/// A missing destination with a `previous` tree means the swap never finished
+/// (the old tree was renamed aside and the new one never landed), so the old
+/// tree is restored. When the destination exists it is the live tree and is
+/// left untouched. The journal itself, plus any leftover `staged`/`previous`
+/// siblings, are preserved under `<state>/quarantine` so a later install can
+/// start instead of colliding with them.
+fn quarantine_orphan(
+    journal: &Path,
+    record: &NativesRecord,
+) -> Result<(PathBuf, Vec<PathBuf>), OrchestratorError> {
+    let state_dir = journal.parent().unwrap_or_else(|| Path::new("."));
+    let quarantine = state_dir.join("quarantine");
+    std::fs::create_dir_all(&quarantine)
+        .map_err(|error| natives_io_error(&quarantine, "create the quarantine directory", error))?;
+    let stamp = unix_nanos();
+    if !record.destination.exists() && record.previous.exists() {
+        std::fs::rename(&record.previous, &record.destination).map_err(|error| {
+            natives_io_error(&record.previous, "restore the previous natives", error)
+        })?;
+        sync_parent(&record.destination)?;
+    }
+    let mut moved = Vec::new();
+    for (path, label) in [(&record.staged, "staged"), (&record.previous, "previous")] {
+        if !path.exists() {
+            continue;
+        }
+        let target = quarantine.join(format!("natives-{label}-{stamp}"));
+        std::fs::rename(path, &target)
+            .map_err(|error| natives_io_error(path, "quarantine a natives tree", error))?;
+        moved.push(target);
+    }
+    let journal_target = quarantine.join(format!("{JOURNAL_NAME}.orphaned-{stamp}"));
+    std::fs::rename(journal, &journal_target)
+        .map_err(|error| natives_io_error(journal, "quarantine the natives journal", error))?;
+    moved.push(journal_target.clone());
+    Ok((journal_target, moved))
 }
 
 fn unix_nanos() -> u128 {
@@ -689,7 +747,7 @@ mod tests {
         let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
             .unwrap()
             .unwrap();
-        assert!(!outcome.committed);
+        assert!(matches!(outcome, NativesRecovery::RolledBack));
         assert_eq!(tree(&fixture.destination), "old");
         assert!(!fixture.previous.exists());
         assert!(!fixture.journal().exists());
@@ -726,7 +784,7 @@ mod tests {
         let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
             .unwrap()
             .unwrap();
-        assert!(outcome.committed);
+        assert!(matches!(outcome, NativesRecovery::Committed));
         assert_eq!(tree(&fixture.destination), "new");
         assert!(!fixture.previous.exists());
         assert!(!fixture.journal().exists());
@@ -771,7 +829,7 @@ mod tests {
         let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
             .unwrap()
             .unwrap();
-        assert!(!outcome.committed);
+        assert!(matches!(outcome, NativesRecovery::RolledBack));
         assert_eq!(tree(&fixture.destination), "old");
         assert!(!fixture.journal().exists());
         assert!(!fixture.previous.exists());
@@ -791,27 +849,67 @@ mod tests {
         let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
             .unwrap()
             .unwrap();
-        assert!(outcome.committed);
+        assert!(matches!(outcome, NativesRecovery::Committed));
         assert_eq!(tree(&fixture.destination), "new");
         assert!(!fixture.previous.exists());
         assert!(!fixture.journal().exists());
     }
 
+    /// The transaction directory can be gone while its journal remains when an
+    /// earlier recovery already settled the transaction. No commit record is
+    /// left to read, so that evidence can never be resolved; refusing forever
+    /// would block every later install. Keep the tree the instance can still
+    /// use, quarantine the journal and leftovers, and let the install proceed.
     #[test]
-    fn missing_commit_evidence_preserves_both_trees_and_refuses_to_guess() {
-        let fixture = Fixture::new("missing-commit-evidence");
+    fn an_orphaned_journal_keeps_the_live_tree_and_quarantines_its_evidence() {
+        let fixture = Fixture::new("orphaned-quarantine");
         write_tree(&fixture.destination, "old");
         write_tree(&fixture.staged, "new");
         let journal = NativesJournal::publish(&fixture.state_dir(), fixture.record()).unwrap();
         std::mem::forget(journal);
-        let error = recover(&fixture.state_dir(), &fixture.natives_root()).unwrap_err();
-        assert!(matches!(
-            error,
-            OrchestratorError::NativesJournalUnverified { .. }
-        ));
-        assert_eq!(tree(&fixture.destination), "new");
-        assert_eq!(tree(&fixture.previous), "old");
-        assert!(fixture.journal().is_file());
+        let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
+            .unwrap()
+            .unwrap();
+        let NativesRecovery::Orphaned {
+            journal: kept,
+            moved,
+        } = outcome
+        else {
+            panic!("expected an orphaned journal, got {outcome:?}");
+        };
+        assert_eq!(tree(&fixture.destination), "new", "keep the live tree");
+        assert!(!fixture.previous.exists());
+        assert!(!fixture.staged.exists());
+        assert!(!fixture.journal().exists());
+        assert!(kept.is_file(), "the journal evidence must be preserved");
+        assert!(moved.contains(&kept));
+
+        // The next install is no longer blocked by evidence that cannot settle.
+        write_tree(&fixture.staged, "next");
+        let mut record = fixture.record();
+        record.transaction_id = "tx-2".to_string();
+        let next = NativesJournal::publish(&fixture.state_dir(), record).unwrap();
+        next.finish().unwrap();
+        assert_eq!(tree(&fixture.destination), "next");
+    }
+
+    /// A missing destination with a previous tree means the swap never
+    /// finished; the old tree is still the usable one and is restored.
+    #[test]
+    fn an_orphaned_journal_restores_the_previous_tree_when_the_destination_is_missing() {
+        let fixture = Fixture::new("orphaned-restore");
+        write_tree(&fixture.destination, "old");
+        write_tree(&fixture.staged, "new");
+        let journal = NativesJournal::publish(&fixture.state_dir(), fixture.record()).unwrap();
+        std::mem::forget(journal);
+        std::fs::remove_dir_all(&fixture.destination).unwrap();
+        let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
+            .unwrap()
+            .unwrap();
+        assert!(matches!(outcome, NativesRecovery::Orphaned { .. }));
+        assert_eq!(tree(&fixture.destination), "old");
+        assert!(!fixture.previous.exists());
+        assert!(!fixture.journal().exists());
     }
 
     /// A same-version reinstall writes the very same marker bytes, so those
@@ -834,7 +932,7 @@ mod tests {
         let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
             .unwrap()
             .unwrap();
-        assert!(!outcome.committed);
+        assert!(matches!(outcome, NativesRecovery::RolledBack));
         assert_eq!(tree(&fixture.destination), "old");
         assert!(!fixture.journal().exists());
     }
@@ -898,7 +996,7 @@ mod tests {
         let outcome = recover(&fixture.state_dir(), &fixture.natives_root())
             .unwrap()
             .unwrap();
-        assert!(!outcome.committed);
+        assert!(matches!(outcome, NativesRecovery::RolledBack));
         assert!(!fixture.destination.exists());
         assert!(!fixture.journal().exists());
     }
@@ -980,7 +1078,7 @@ mod tests {
         drop(journal);
         drop(receipt);
         let recovery = recover(&f.state_dir(), &f.natives_root()).unwrap().unwrap();
-        assert!(recovery.committed);
+        assert!(matches!(recovery, NativesRecovery::Committed));
         assert_eq!(
             std::fs::read_to_string(f.destination.join("content.txt")).unwrap(),
             "new"

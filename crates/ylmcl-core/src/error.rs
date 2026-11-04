@@ -14,16 +14,40 @@ pub enum PlanError {
     InheritanceTooDeep(String),
     MissingMainClass(String),
     MissingClientDownload(String),
-    MissingChecksum { path: String },
-    InvalidChecksum { path: String, value: String },
-    UnsafePath { value: String, reason: String },
-    InvalidLibrary { name: String, reason: String },
-    InvalidVersion { id: String, reason: String },
+    MissingChecksum {
+        path: String,
+    },
+    InvalidChecksum {
+        path: String,
+        value: String,
+    },
+    UnsafePath {
+        value: String,
+        reason: String,
+    },
+    InvalidLibrary {
+        name: String,
+        reason: String,
+    },
+    InvalidVersion {
+        id: String,
+        reason: String,
+    },
     LoaderConflict(String),
     ConflictingGc(String),
+    InvalidIdentity {
+        account_type: String,
+        reason: String,
+    },
     VersionNotFound(String),
-    VersionJsonRead { path: String, reason: String },
-    VersionJsonParse { path: String, reason: String },
+    VersionJsonRead {
+        path: String,
+        reason: String,
+    },
+    VersionJsonParse {
+        path: String,
+        reason: String,
+    },
 }
 
 impl fmt::Display for PlanError {
@@ -52,6 +76,12 @@ impl fmt::Display for PlanError {
                 f,
                 "版本 {id} 同时启用了 UseZGC 与 UseG1GC，无法确定垃圾收集器"
             ),
+            PlanError::InvalidIdentity {
+                account_type,
+                reason,
+            } => {
+                write!(f, "启动身份 {account_type:?} 无效：{reason}")
+            }
             PlanError::VersionNotFound(folder) => write!(f, "找不到版本 JSON：{folder}"),
             PlanError::VersionJsonRead { path, reason } => {
                 write!(f, "读取 {path} 失败：{reason}")

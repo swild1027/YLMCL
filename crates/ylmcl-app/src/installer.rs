@@ -1,0 +1,448 @@
+//! Run one Forge/NeoForge installer for an instance.
+//!
+//! This module owns the installer's materials and staging, not the instance
+//! transaction: it downloads the verified installer jar, its tools and the
+//! base client jar, runs the processors inside a staging root, then publishes
+//! the changed `libraries/` and `versions/` files. The normal install pipeline
+//! commits the marker afterwards; until that commits, an old instance keeps
+//! working.
+
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::Value;
+use ylmcl_contract::{CommandError, ErrorCode};
+use ylmcl_core::safe_name;
+use ylmcl_download::{CancelToken, DownloadError, DownloadManager, DownloadOptions, DownloadSpec};
+use ylmcl_orchestrator::installer::{InstallerProfile, InstallerSide};
+use ylmcl_orchestrator::installer_run::{
+    changed_artifacts, publish_artifacts, run_profile_observed, snapshot_tree, InstallerRunConfig,
+    InstallerRunError, StepProgress,
+};
+
+use crate::source::{cancellation_error, InstallerMaterial};
+use crate::AppConfig;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct InstallerOutcome {
+    pub published: usize,
+    pub steps: usize,
+}
+
+/// One library the installer profile declares; its downloaded copy is also the
+/// processor classpath entry.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ToolLibrary {
+    path: String,
+    url: Option<String>,
+    sha1: Option<String>,
+    size: Option<u64>,
+}
+
+/// One installer execution's fixed inputs.
+pub(crate) struct InstallerJob<'a> {
+    pub(crate) game_dir: &'a Path,
+    pub(crate) job_id: &'a str,
+    pub(crate) material: &'a InstallerMaterial,
+    pub(crate) installer_java: &'a Path,
+}
+
+/// Execute the installer for `material` and publish its generated files.
+pub(crate) async fn run(
+    config: &AppConfig,
+    download: &DownloadManager,
+    job: InstallerJob<'_>,
+    cancel: &CancelToken,
+    observe: &mut (dyn FnMut(&StepProgress) + Send),
+) -> Result<InstallerOutcome, CommandError> {
+    let InstallerJob {
+        game_dir,
+        job_id,
+        material,
+        installer_java,
+    } = job;
+    let profile = InstallerProfile::parse(&material.install_profile).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("installer profile is unusable: {error}"),
+        )
+    })?;
+    let libraries = game_dir.join("libraries");
+    std::fs::create_dir_all(&libraries).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot create {}: {error}", libraries.display()),
+        )
+    })?;
+
+    // Tool libraries are inputs; they live in the instance library tree so a
+    // later repair reuses them instead of downloading them again.
+    let tools = profile_libraries(&material.install_profile)?;
+    for tool in &tools {
+        let target = libraries.join(safe_relative(&tool.path)?);
+        let Some(url) = tool.url.as_deref() else {
+            return Err(CommandError::new(
+                ErrorCode::InstallFailed,
+                format!(
+                    "installer tool library {} has no download url; refusing to guess one",
+                    tool.path
+                ),
+            ));
+        };
+        let Some(sha1) = tool.sha1.as_deref() else {
+            return Err(CommandError::new(
+                ErrorCode::InstallFailed,
+                format!(
+                    "installer tool library {} declares no SHA-1; refusing an unverified installer input",
+                    tool.path
+                ),
+            ));
+        };
+        ensure_downloaded(download, url, sha1, tool.size, &target, cancel).await?;
+    }
+
+    // The installer reads the base client jar; it is also the client the
+    // later install plan expects, so a verified copy is not downloaded twice.
+    let base = safe_name(&material.base_version);
+    let base_jar = game_dir
+        .join("versions")
+        .join(&base)
+        .join(format!("{base}.jar"));
+    let (client_url, client_sha1, client_size) = base_client(&material.base_document)?;
+    ensure_downloaded(
+        download,
+        &client_url,
+        &client_sha1,
+        client_size,
+        &base_jar,
+        cancel,
+    )
+    .await?;
+
+    let cache = game_dir
+        .join(".ylmcl")
+        .join("installers")
+        .join(format!("{}.jar", material.sha1));
+    if !cache.is_file() {
+        if let Some(parent) = cache.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("cannot create {}: {error}", parent.display()),
+                )
+            })?;
+        }
+        ylmcl_storage::write_atomic(&cache, &material.bytes)
+            .await
+            .map_err(|error| {
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("cannot cache installer {}: {error}", material.url),
+                )
+            })?;
+    }
+
+    let staging = game_dir
+        .join(".ylmcl")
+        .join("installer")
+        .join(safe_name(job_id));
+    // The job id is unique, so a leftover staging directory belongs to an
+    // interrupted attempt of this job and can be discarded. A failure to
+    // remove it is ignored: the new staging root is created below and the old
+    // files are never read.
+    let _ = std::fs::remove_dir_all(&staging);
+    let staging_libraries = staging.join("libraries");
+    std::fs::create_dir_all(&staging_libraries).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot create {}: {error}", staging_libraries.display()),
+        )
+    })?;
+    for tool in &tools {
+        let relative = safe_relative(&tool.path)?;
+        let source = libraries.join(&relative);
+        let target = staging_libraries.join(&relative);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| {
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("cannot create {}: {error}", parent.display()),
+                )
+            })?;
+        }
+        std::fs::copy(&source, &target).map_err(|error| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!(
+                    "cannot copy installer input {} to its staging root: {error}",
+                    source.display()
+                ),
+            )
+        })?;
+    }
+
+    let before = snapshot_tree(&staging).map_err(map_run_error)?;
+    let log_dir = game_dir
+        .join(".ylmcl")
+        .join("logs")
+        .join(format!("installer-{}", safe_name(job_id)));
+    let run_config = InstallerRunConfig {
+        side: InstallerSide::Client,
+        java: installer_java.to_path_buf(),
+        root: staging.clone(),
+        installer_jar: cache,
+        minecraft_jar: base_jar,
+        libraries: staging_libraries,
+        log_dir,
+        timeout: config.installer_timeout,
+        output_limit_bytes: config.installer_output_limit,
+    };
+    let report = run_profile_observed(&profile, &run_config, cancel, observe)
+        .await
+        .map_err(map_run_error)?;
+
+    // Only published game files are candidates: the extracted installer data
+    // and tool jars stay staging details.
+    let artifacts = changed_artifacts(&staging, &before).map_err(map_run_error)?;
+    let artifacts = artifacts
+        .into_iter()
+        .filter(|artifact| installed_path(&artifact.relative))
+        .collect::<Vec<_>>();
+    let published = publish_artifacts(game_dir, &artifacts)
+        .await
+        .map_err(map_run_error)?;
+    // A leftover staging tree is recoverable garbage, not an install result.
+    let _ = std::fs::remove_dir_all(&staging);
+    Ok(InstallerOutcome {
+        published,
+        steps: report.steps.len(),
+    })
+}
+
+fn installed_path(relative: &Path) -> bool {
+    matches!(
+        relative.components().next(),
+        Some(Component::Normal(first))
+            if first == "libraries" || first == "versions"
+    )
+}
+
+fn profile_libraries(profile: &Value) -> Result<Vec<ToolLibrary>, CommandError> {
+    let Some(value) = profile.get("libraries") else {
+        return Ok(Vec::new());
+    };
+    let array = value.as_array().ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            "installer profile libraries is not an array",
+        )
+    })?;
+    let mut libraries = Vec::with_capacity(array.len());
+    for entry in array {
+        let path = entry
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|path| !path.is_empty())
+            .ok_or_else(|| {
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    "installer profile names a library without a name",
+                )
+            })?;
+        // The artifact path is the file layout; the name is only identity.
+        let artifact = entry
+            .get("downloads")
+            .and_then(|downloads| downloads.get("artifact"));
+        let path = artifact
+            .and_then(|artifact| artifact.get("path"))
+            .and_then(Value::as_str)
+            .unwrap_or(path);
+        libraries.push(ToolLibrary {
+            path: path.to_string(),
+            url: artifact
+                .and_then(|artifact| artifact.get("url"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            sha1: artifact
+                .and_then(|artifact| artifact.get("sha1"))
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            size: artifact
+                .and_then(|artifact| artifact.get("size"))
+                .and_then(Value::as_u64),
+        });
+    }
+    Ok(libraries)
+}
+
+fn base_client(document: &Value) -> Result<(String, String, Option<u64>), CommandError> {
+    let client = document
+        .get("downloads")
+        .and_then(|downloads| downloads.get("client"))
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                "the base version document declares no client download",
+            )
+        })?;
+    let url = client
+        .get("url")
+        .and_then(Value::as_str)
+        .filter(|url| !url.is_empty())
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                "the base client download has no url",
+            )
+        })?;
+    let sha1 = client
+        .get("sha1")
+        .and_then(Value::as_str)
+        .filter(|sha1| !sha1.is_empty())
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                "the base client download has no SHA-1; refusing an unverified installer input",
+            )
+        })?;
+    Ok((
+        url.to_string(),
+        sha1.to_string(),
+        client.get("size").and_then(Value::as_u64),
+    ))
+}
+
+async fn ensure_downloaded(
+    download: &DownloadManager,
+    url: &str,
+    sha1: &str,
+    size: Option<u64>,
+    target: &Path,
+    cancel: &CancelToken,
+) -> Result<(), CommandError> {
+    if target.is_file() {
+        if let Ok(actual) = ylmcl_storage::sha1_file(target).await {
+            if actual.eq_ignore_ascii_case(sha1) {
+                return Ok(());
+            }
+        }
+    }
+    let spec = DownloadSpec::new([url], sha1, size);
+    download
+        .download(
+            &spec,
+            target,
+            DownloadOptions {
+                cancel: Some(cancel.clone()),
+                ..DownloadOptions::default()
+            },
+        )
+        .await
+        .map_err(|error| match error {
+            DownloadError::Cancelled { .. } => {
+                cancellation_error("while downloading installer input")
+            }
+            other => CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("cannot download installer input: {other}"),
+            ),
+        })?;
+    Ok(())
+}
+
+fn safe_relative(value: &str) -> Result<PathBuf, CommandError> {
+    let path = Path::new(value);
+    let mut safe = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => safe.push(part),
+            Component::CurDir => {}
+            _ => {
+                return Err(CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("installer library path {value:?} escapes the library tree"),
+                ))
+            }
+        }
+    }
+    if safe.as_os_str().is_empty() {
+        return Err(CommandError::new(
+            ErrorCode::InstallFailed,
+            "installer library path is empty",
+        ));
+    }
+    Ok(safe)
+}
+
+fn map_run_error(error: InstallerRunError) -> CommandError {
+    let (code, message) = match &error {
+        InstallerRunError::Cancelled { .. } => (ErrorCode::Cancelled, error.to_string()),
+        _ => (ErrorCode::InstallFailed, error.to_string()),
+    };
+    CommandError::new(code, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn profile_libraries_keep_the_artifact_path_and_checksum() {
+        let profile = json!({
+            "libraries": [{
+                "name": "net.minecraftforge:installertools:1.3.0",
+                "downloads": { "artifact": {
+                    "path": "net/minecraftforge/installertools/1.3.0/installertools-1.3.0.jar",
+                    "url": "https://example.test/tool.jar",
+                    "sha1": "0123456789abcdef0123456789abcdef01234567",
+                    "size": 10
+                }}
+            }]
+        });
+        let tools = profile_libraries(&profile).unwrap();
+        assert_eq!(tools.len(), 1);
+        assert_eq!(
+            tools[0].path,
+            "net/minecraftforge/installertools/1.3.0/installertools-1.3.0.jar"
+        );
+        assert_eq!(tools[0].size, Some(10));
+    }
+
+    #[test]
+    fn a_library_path_may_not_escape_the_library_tree() {
+        assert!(safe_relative("../escape.jar").is_err());
+        assert!(safe_relative("C:/absolute.jar").is_err());
+        assert!(safe_relative("").is_err());
+        assert_eq!(
+            safe_relative("net/example/lib.jar").unwrap(),
+            PathBuf::from("net/example/lib.jar")
+        );
+    }
+
+    #[test]
+    fn the_base_client_needs_a_declared_checksum() {
+        let document = json!({
+            "downloads": { "client": { "url": "https://example.test/client.jar", "sha1": "abc" } }
+        });
+        assert_eq!(
+            base_client(&document).unwrap().0,
+            "https://example.test/client.jar"
+        );
+        let no_checksum = json!({
+            "downloads": { "client": { "url": "https://example.test/client.jar" } }
+        });
+        assert!(base_client(&no_checksum).is_err());
+    }
+
+    #[test]
+    fn only_game_files_are_published_from_staging() {
+        assert!(installed_path(Path::new("libraries/net/example/lib.jar")));
+        assert!(installed_path(Path::new("versions/1.20.1/1.20.1.jar")));
+        assert!(!installed_path(Path::new(
+            ".ylmcl-installer/data/client.lzma"
+        )));
+        assert!(!installed_path(Path::new(".ylmcl-tools/0/tool.jar")));
+        assert!(!installed_path(Path::new("run.sh")));
+    }
+}

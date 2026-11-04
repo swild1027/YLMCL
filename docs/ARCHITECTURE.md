@@ -10,8 +10,8 @@ React → 固定 Gateway/DTO → Tauri → AppService。CLI → 同一 AppServic
 - storage：校验、原子文件、事务、CommittedInstall 收据、内核 FileLease。
 - download：下载/重试/源健康、内容缓存和 GC。不能决定实例是否安装成功。
 - orchestrator：单次安装的事务与 natives 发布顺序，复用下载及存储原语。新版本差异先落 core 的来源/格式/加载器/运行时/布局边界。
-- app：lib 管任务门面；install 管一次用例；job 管权威终态/快照；instance_service 组合实例用例；instances 管持久文件；launch 只准备命令/检查 Java；runtime 拥有 Child、运行账本与互斥。
-- frontend：NativeInstances 是真实实例表单，NativeRuntime 是观察器，NativeConnection 是安装任务观察器；演示页面/存储保留在 preview 模式。
+- app：lib 管任务门面；install 管一次用例；job 管权威终态/快照；instance_service 组合实例用例；instances 管持久文件；launch 只准备命令/检查 Java；runtime 拥有 Child、运行账本与互斥。accounts/auth/credentials 分别拥有账号索引、认证网络和秘密字节，auth_service 组合其生命周期。
+- frontend：NativeInstances 是真实实例表单，NativeRuntime 是观察器，NativeConnection 是安装任务观察器；NativeAccountDialog/store 只展示安全 DTO 与交互状态；演示页面/存储保留在 preview 模式。
 
 ## 状态与资源所有权
 
@@ -21,7 +21,8 @@ React → 固定 Gateway/DTO → Tauri → AppService。CLI → 同一 AppServic
 - 安装事务先留下 durable Committed，再收尾 natives，最后清理事务收据。收据丢弃不会自动删除恢复证据。
 - 同一个 canonical game_dir 的实例/旧路径入口使用同一运行 key、锁和账本。runtime 持有 Child 到退出；重开只能观察历史进程，不凭 PID 杀进程。
 - 缓存 .lease 文件保留身份，由内核释放持有权；.lock 仅是诊断元数据。安装全程持共享使用租约，GC 持独占租约并逐 blob 持锁到删除结束。
-- 关闭桌面拒绝新的安装/启动请求并等待安装收尾（已经进入准备的启动尚未统一等待）；已运行游戏保持默认独立存活。
+- 账号索引有持久代次，写索引、发布凭据、移除和重开对账共用账号文件租约；刷新单飞管进程内网络请求，代次管跨入口迟到响应。短期令牌仅在内存按单调时钟续期，refresh credential 仅以 CurrentUser DPAPI 密文落盘。
+- 关闭桌面取消在途认证，拒绝新的安装/启动请求并等待安装收尾（已经进入准备的启动尚未统一等待）；已运行游戏保持默认独立存活。
 
 ## 约束与热点
 
@@ -31,7 +32,7 @@ React → 固定 Gateway/DTO → Tauri → AppService。CLI → 同一 AppServic
 - COMPAT-MERGE：原始库的持久保留与有效 classpath 替换是两个视图。新增 loader 覆盖前证明二者有效产物一致，不分别在壳补丁。
 - JAVA-LEGACY：缺 javaVersion 的旧版本回退尚有历史前缀逻辑；新/奇怪版本需由 adapter 声明要求，不能不断扩张前缀表。
 - RUNTIME-IDENTITY：历史记录仍以 PID 作保守存活观察；进程创建身份尚未持久化。增加重接/停止前必须补足，当前未知/复用会保守阻止重开，不误杀。
-- DETACHED-LOG：监督期间 stdout/stderr 每秒检查 8 MiB 上限，保留 8 个正常终态会话；异常/旧账本保留作诊断。退出启动器后直接继承的文件不再受此上限控制，后续若要求全时上限需常驻 owner，不能简单添加无界管道线程。
+- DETACHED-LOG：监督期间 stdout/stderr 每秒检查 8 MiB 上限并做同长度秘密掩码，保留 8 个正常终态会话；公共日志读取另走脱敏投影。退出启动器后直接继承的文件不再有持续上限/过滤，若要求全时保证需常驻 owner，不能简单添加无界管道线程。
 - INSTALL-PIPELINE：orchestrator 仍是较大的事务编排体；先提取内聚的阶段函数再增加布局分支，不另造第二套安装状态机。单纯按行数拆文件不等于降低耦合。
 
 微软认证、加载器实际安装、Java 自动下载、全流程导入及服务端套件继续沿 ROADMAP；服务端依赖不加入客户端默认图。没有证据的全版本/多平台支持不对外宣称。

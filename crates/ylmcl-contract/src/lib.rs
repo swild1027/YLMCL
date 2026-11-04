@@ -47,12 +47,14 @@ pub use commands::{
     MIN_CONTRACT_VERSION,
 };
 pub use instances::{
-    CreateInstanceRequest, InstanceComponent, InstanceIssue, InstanceJava, InstanceSource,
-    InstanceSourceKind, InstanceSummary, LauncherStateDto, ListInstancesResponse,
-    ListSessionsResponse, OfflineIdentity, RenameInstanceRequest, SelectInstanceRequest,
-    SessionEndReason, SessionReport, SessionState, UpdateInstanceConfigRequest,
-    INSTANCE_SCHEMA_VERSION,
+    CreateInstanceRequest, ImportModpackRequest, ImportModpackResponse, InstanceComponent,
+    InstanceIssue, InstanceJava, InstanceSource, InstanceSourceKind, InstanceSummary,
+    LauncherStateDto, ListInstancesResponse, ListSessionsResponse, OfflineIdentity,
+    RenameInstanceRequest, SelectInstanceRequest, SessionEndReason, SessionReport, SessionState,
+    SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
+    UpdateInstanceConfigRequest, INSTANCE_SCHEMA_VERSION,
 };
+pub use ylmcl_core::IsolationPolicy;
 
 /// Bumped when a breaking command/event shape change lands.
 pub const CONTRACT_VERSION: u32 = 2;
@@ -92,6 +94,7 @@ pub fn classify(event: &InstallEvent) -> TerminalKind {
         | InstallEvent::RetryStarted { .. }
         | InstallEvent::RetrySkipped { .. }
         | InstallEvent::NativesExtracted { .. }
+        | InstallEvent::InstallerStep { .. }
         | InstallEvent::Concurrency(_)
         | InstallEvent::Committed { .. } => TerminalKind::NotTerminal,
     }
@@ -377,6 +380,22 @@ pub fn event_to_json(event: &InstallEvent, assets_dir: &Path) -> Value {
             "archive": archive.to_string(),
             "files": files,
         }),
+        InstallEvent::InstallerStep {
+            index,
+            total,
+            tool,
+            ran,
+            outputs,
+            output_truncated,
+        } => json!({
+            "event": "installer_step",
+            "index": index,
+            "total": total,
+            "tool": event_message(tool),
+            "ran": ran,
+            "outputs": outputs,
+            "output_truncated": output_truncated,
+        }),
         InstallEvent::Concurrency(decision) => concurrency_decision_to_json(decision),
         InstallEvent::Committed {
             transaction_id,
@@ -562,6 +581,7 @@ pub fn event_class(event: &InstallEvent) -> EventClass {
         | InstallEvent::Recovery(_)
         | InstallEvent::Planned { .. }
         | InstallEvent::SidecarResolved { .. }
+        | InstallEvent::InstallerStep { .. }
         | InstallEvent::Concurrency(_)
         | InstallEvent::Committed { .. } => EventClass::Control,
     }
@@ -805,6 +825,8 @@ pub enum ErrorCode {
     Cancelled,
     Committed,
     InstallFailed,
+    /// A local authorization operation failed before a service result was available.
+    AuthFailed,
     /// No Microsoft application registration is configured for this build.
     AuthNotConfigured,
     /// The user refused the Microsoft consent page, or the service rejected the
@@ -832,6 +854,7 @@ impl ErrorCode {
             Self::Cancelled => "cancelled",
             Self::Committed => "committed",
             Self::InstallFailed => "install_failed",
+            Self::AuthFailed => "auth_failed",
             Self::AuthNotConfigured => "auth_not_configured",
             Self::AuthRejected => "auth_rejected",
             Self::NeedsReauth => "needs_reauth",

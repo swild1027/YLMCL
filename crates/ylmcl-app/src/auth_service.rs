@@ -21,17 +21,27 @@ use crate::accounts::AccountsStore;
 use crate::auth::{AuthFlow, AuthSettings, MinecraftIdentity};
 use crate::credentials::CredentialStore;
 
-/// How far ahead of the Minecraft token's expiry a launch refreshes it.
-const REFRESH_MARGIN_MS: i64 = 60_000;
-
 /// The identity facts one launch needs. No refresh credential.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub(crate) struct LaunchIdentity {
     pub player_name: String,
     pub player_uuid: String,
     pub access_token: String,
     pub client_id: String,
     pub xuid: Option<String>,
+}
+
+impl std::fmt::Debug for LaunchIdentity {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LaunchIdentity")
+            .field("player_name", &self.player_name)
+            .field("player_uuid", &self.player_uuid)
+            .field("access_token", &"<redacted>")
+            .field("client_id", &self.client_id)
+            .field("xuid", &self.xuid)
+            .finish()
+    }
 }
 
 impl LaunchIdentity {
@@ -56,7 +66,7 @@ struct AttemptState {
 }
 
 struct CachedToken {
-    expires_at_unix_ms: i64,
+    expires_at: std::time::Instant,
     identity: LaunchIdentity,
 }
 
@@ -73,6 +83,9 @@ pub(crate) struct MicrosoftAccounts {
     /// racing a single-use credential.
     refreshes: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     generation: AtomicU64,
+    /// The index/credential reconciliation runs once per process, before the
+    /// first account operation can add or remove anything.
+    reconciled: Mutex<bool>,
 }
 
 impl MicrosoftAccounts {
@@ -86,7 +99,24 @@ impl MicrosoftAccounts {
             cache: Mutex::new(HashMap::new()),
             refreshes: Mutex::new(HashMap::new()),
             generation: AtomicU64::new(0),
+            reconciled: Mutex::new(false),
         }
+    }
+
+    /// Repair the index/credential pair after an interrupted save or removal.
+    /// Runs once; a failure stays retryable on the next account operation
+    /// instead of being reported as an empty or healthy account list.
+    fn ensure_reconciled(&self) -> Result<(), CommandError> {
+        let mut done = self.reconciled.lock().unwrap();
+        if *done {
+            return Ok(());
+        }
+        self.accounts.reconcile(
+            || self.credentials.stored_account_ids(),
+            |account_id| self.credentials.remove(account_id).map(|_| ()),
+        )?;
+        *done = true;
+        Ok(())
     }
 
     /// Begin one authorization. A previous attempt, if still running, is
@@ -95,6 +125,8 @@ impl MicrosoftAccounts {
         self: &Arc<Self>,
         explicit_client_id: Option<&str>,
     ) -> Result<AuthAttemptSnapshot, CommandError> {
+        self.ensure_reconciled()?;
+        let account_generation = self.accounts.generation()?;
         let client_id = self.settings.resolve_client_id(explicit_client_id)?;
         let previous = { self.attempt.lock().unwrap().clone() };
         if let Some(previous) = previous {
@@ -157,26 +189,26 @@ impl MicrosoftAccounts {
                         return;
                     }
                     let identity = outcome.identity;
-                    if let Err(error) = this
-                        .credentials
-                        .save(&identity.account_id, &outcome.refresh_token)
-                    {
-                        Self::settle(&attempt_state, AuthState::Failed, None, Some(error));
-                        return;
-                    }
                     let summary = identity.summary();
-                    if let Err(error) = this.accounts.upsert(&summary) {
-                        // The index is the only reader of this credential; if the
-                        // account cannot be recorded, drop the newly written secret
-                        // instead of leaving an unreachable orphan.
-                        let _ = this.credentials.remove(&identity.account_id);
+                    let committed = this.accounts.upsert_credential(
+                        account_generation,
+                        &summary,
+                        false,
+                        || {
+                            this.credentials
+                                .save(&identity.account_id, &outcome.refresh_token)
+                        },
+                        || this.credentials.remove(&identity.account_id).map(|_| ()),
+                    );
+                    if let Err(error) = committed {
+                        *this.reconciled.lock().unwrap() = false;
                         Self::settle(&attempt_state, AuthState::Failed, None, Some(error));
                         return;
                     }
                     this.cache.lock().unwrap().insert(
                         identity.account_id.clone(),
                         CachedToken {
-                            expires_at_unix_ms: identity.expires_at_unix_ms,
+                            expires_at: identity.expires_at,
                             identity: LaunchIdentity::from_outcome(&identity),
                         },
                     );
@@ -250,6 +282,7 @@ impl MicrosoftAccounts {
     }
 
     pub(crate) fn list(&self) -> Result<AccountsResponse, CommandError> {
+        self.ensure_reconciled()?;
         self.accounts.list()
     }
 
@@ -257,8 +290,31 @@ impl MicrosoftAccounts {
         &self,
         request: &AccountTargetRequest,
     ) -> Result<AccountsResponse, CommandError> {
+        self.ensure_reconciled()?;
         self.accounts.select(&request.account_id)?;
         self.accounts.list()
+    }
+
+    pub(crate) fn clear_selection(&self) -> Result<AccountsResponse, CommandError> {
+        self.ensure_reconciled()?;
+        self.accounts.clear_selection()?;
+        self.accounts.list()
+    }
+
+    pub(crate) fn shutdown(&self) {
+        let attempt = self.attempt.lock().unwrap().clone();
+        if let Some(attempt) = attempt {
+            attempt.cancel.store(true, Ordering::SeqCst);
+            Self::settle(
+                &attempt,
+                AuthState::Cancelled,
+                None,
+                Some(CommandError::new(
+                    ErrorCode::Cancelled,
+                    "launcher shutdown cancelled the authorization attempt",
+                )),
+            );
+        }
     }
 
     /// Remove one account: index first, then the credential. A failed credential
@@ -267,32 +323,46 @@ impl MicrosoftAccounts {
         &self,
         request: &AccountTargetRequest,
     ) -> Result<AccountsResponse, CommandError> {
-        self.accounts.remove(&request.account_id)?;
+        self.ensure_reconciled()?;
+        let result = self.accounts.remove_with(&request.account_id, || {
+            self.credentials.remove(&request.account_id)
+        });
         self.cache.lock().unwrap().remove(&request.account_id);
         self.generation.fetch_add(1, Ordering::SeqCst);
-        if let Err(error) = self.credentials.remove(&request.account_id) {
-            return Err(CommandError::new(
-                error.code,
+        match result {
+            Ok(true) => Ok(self.accounts.list()?),
+            Ok(false) => Err(CommandError::new(
+                ErrorCode::InvalidArgument,
                 format!(
-                    "account {} was removed from the list, but its credential file could not be deleted: {}; retry remove",
-                    request.account_id, error.message
+                    "no stored account matches {:?}; refresh the account list",
+                    request.account_id
                 ),
-            ));
+            )),
+            Err(error) => {
+                Err(CommandError::new(
+                    error.code,
+                    format!(
+                        "account {} was removed from the list, but its credential file could not be deleted: {}; retry remove",
+                        request.account_id, error.message
+                    ),
+                ))
+            }
         }
-        self.accounts.list()
     }
 
-    /// The identity one launch should use. An explicit id wins; otherwise the
-    /// stored selection applies; no selection keeps the legacy offline path.
+    /// Only an explicit account id selects an online identity. Omitting it keeps
+    /// the legacy offline behavior even when the UI has a selected account.
     pub(crate) async fn launch_identity(
         &self,
         explicit_account_id: Option<&str>,
     ) -> Result<Option<LaunchIdentity>, CommandError> {
-        let account_id = match explicit_account_id {
-            Some(id) if !id.trim().is_empty() => Some(id.trim().to_string()),
-            _ => self.accounts.selected()?.map(|summary| summary.account_id),
-        };
-        let Some(account_id) = account_id else {
+        self.ensure_reconciled()?;
+        let account_generation = self.accounts.generation()?;
+        let Some(account_id) = explicit_account_id
+            .map(str::trim)
+            .filter(|id| !id.is_empty())
+            .map(str::to_string)
+        else {
             return Ok(None);
         };
         let summary = self.accounts.find(&account_id)?.ok_or_else(|| {
@@ -311,6 +381,7 @@ impl MicrosoftAccounts {
             ));
         }
         if let Some(cached) = self.fresh_cached(&account_id) {
+            self.accounts.expect_generation(account_generation)?;
             return Ok(Some(cached));
         }
         // Single-flight: the winner refreshes and publishes the rotated
@@ -322,6 +393,7 @@ impl MicrosoftAccounts {
         };
         let _guard = gate.lock().await;
         if let Some(cached) = self.fresh_cached(&account_id) {
+            self.accounts.expect_generation(account_generation)?;
             return Ok(Some(cached));
         }
         let refresh_token = self.credentials.load(&account_id).map_err(|error| {
@@ -337,8 +409,6 @@ impl MicrosoftAccounts {
             Ok(id) => id,
             Err(error) => return Err(error),
         };
-        // A removal during the refresh must win: the rotated credential is not
-        // written back for an account that no longer exists.
         let generation = self.generation.load(Ordering::SeqCst);
         let outcome = match self.flow.refresh(&refresh_token, &client_id).await {
             Ok(outcome) => outcome,
@@ -357,11 +427,15 @@ impl MicrosoftAccounts {
                 ),
             ));
         }
-        // Persist the rotated refresh token before the old one is discarded.
-        self.credentials.save(&account_id, &outcome.refresh_token)?;
         let summary = outcome.identity.summary();
-        if let Err(error) = self.accounts.upsert(&summary) {
-            let _ = self.credentials.remove(&account_id);
+        if let Err(error) = self.accounts.upsert_credential(
+            account_generation,
+            &summary,
+            true,
+            || self.credentials.save(&account_id, &outcome.refresh_token),
+            || self.credentials.remove(&account_id).map(|_| ()),
+        ) {
+            *self.reconciled.lock().unwrap() = false;
             return Err(CommandError::new(
                 error.code,
                 format!(
@@ -374,7 +448,7 @@ impl MicrosoftAccounts {
         self.cache.lock().unwrap().insert(
             account_id,
             CachedToken {
-                expires_at_unix_ms: outcome.identity.expires_at_unix_ms,
+                expires_at: outcome.identity.expires_at,
                 identity: identity.clone(),
             },
         );
@@ -382,22 +456,19 @@ impl MicrosoftAccounts {
     }
 
     fn fresh_cached(&self, account_id: &str) -> Option<LaunchIdentity> {
-        let now = now_unix_ms();
+        let now = std::time::Instant::now();
         let cache = self.cache.lock().unwrap();
         let cached = cache.get(account_id)?;
-        if cached.expires_at_unix_ms - REFRESH_MARGIN_MS > now {
+        if cached
+            .expires_at
+            .checked_sub(std::time::Duration::from_secs(60))
+            .is_some_and(|refresh_at| refresh_at > now)
+        {
             Some(cached.identity.clone())
         } else {
             None
         }
     }
-}
-
-fn now_unix_ms() -> i64 {
-    SystemTime::now()
-        .duration_since(SystemTime::UNIX_EPOCH)
-        .map(|d| d.as_millis() as i64)
-        .unwrap_or(0)
 }
 
 fn next_attempt_id() -> String {
@@ -429,30 +500,39 @@ mod tests {
             access_token: "token".to_string(),
             xuid: None,
             client_id: "client".to_string(),
-            expires_at_unix_ms: now_unix_ms() + 3_600_000,
+            expires_at: std::time::Instant::now() + std::time::Duration::from_secs(3_600),
         }
     }
 
     #[test]
-    fn launch_identities_carry_no_refresh_token() {
+    fn launch_identities_carry_no_refresh_token_and_redact_debug() {
         let identity = LaunchIdentity::from_outcome(&identity("u1"));
         assert_eq!(identity.player_name, "Player");
         assert_eq!(identity.access_token, "token");
         assert_eq!(identity.client_id, "client");
+        let rendered = format!("{identity:?}");
+        assert!(!rendered.contains("token\""), "{rendered}");
+        assert!(rendered.contains("<redacted>"), "{rendered}");
     }
 
     #[test]
-    fn the_refresh_margin_is_respected() {
-        let now = now_unix_ms();
+    fn the_refresh_margin_uses_a_monotonic_deadline() {
+        let now = std::time::Instant::now();
         let fresh = CachedToken {
-            expires_at_unix_ms: now + REFRESH_MARGIN_MS + 1_000,
+            expires_at: now + std::time::Duration::from_secs(61),
             identity: LaunchIdentity::from_outcome(&identity("u1")),
         };
-        assert!(fresh.expires_at_unix_ms - REFRESH_MARGIN_MS > now);
+        assert!(fresh
+            .expires_at
+            .checked_sub(std::time::Duration::from_secs(60))
+            .is_some_and(|refresh_at| refresh_at > now));
         let stale = CachedToken {
-            expires_at_unix_ms: now + REFRESH_MARGIN_MS - 1_000,
+            expires_at: now + std::time::Duration::from_secs(59),
             identity: LaunchIdentity::from_outcome(&identity("u2")),
         };
-        assert!(!(stale.expires_at_unix_ms - REFRESH_MARGIN_MS > now));
+        assert!(!stale
+            .expires_at
+            .checked_sub(std::time::Duration::from_secs(60))
+            .is_some_and(|refresh_at| refresh_at > now));
     }
 }

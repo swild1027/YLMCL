@@ -1,11 +1,17 @@
 //! Version metadata: the one manifest fetch and the small mappings from the
 //! Piston manifest to the contract version summary.
 
+use std::collections::HashSet;
+
 use serde_json::Value;
 use ylmcl_contract::{CommandError, ErrorCode, ListVersionsResponse, VersionSummary};
 
 pub const DEFAULT_MANIFEST_URL: &str =
     "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json";
+
+/// The version graph refuses a chain longer than 16 documents; fetching beyond
+/// that would download metadata the planner can never use.
+pub(crate) const MAX_VERSION_DOCUMENTS: usize = 16;
 
 /// Fetch and parse one JSON document. Network and parsing failures both carry
 /// the URL, so a log line names the host that failed.
@@ -64,12 +70,118 @@ pub(crate) async fn fetch_json_verified(
     })
 }
 
-/// The version document URL for one id. A version a user asked for that the
-/// manifest does not list is an argument error, matching the CLI exit code.
-pub(crate) fn manifest_version_url(
-    manifest: &Value,
-    version: &str,
+/// Fetch a small text document, such as a Maven `.sha1` sidecar.
+///
+/// The body is trimmed and bounded: a sidecar is one checksum, and a host that
+/// returns a page instead must not be mistaken for a checksum.
+pub(crate) async fn fetch_text(
+    client: &reqwest::Client,
+    url: &str,
 ) -> Result<String, CommandError> {
+    let mut response = client.get(url).send().await.map_err(|error| {
+        CommandError::new(
+            ErrorCode::NetworkFailed,
+            format!("GET {url} failed: {error}"),
+        )
+    })?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(CommandError::new(
+            ErrorCode::NetworkFailed,
+            format!("GET {url} returned http {status}"),
+        ));
+    }
+    const MAX_TEXT_BYTES: usize = 1024 * 1024;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        CommandError::new(
+            ErrorCode::NetworkFailed,
+            format!("GET {url} failed while reading the body: {error}"),
+        )
+    })? {
+        if bytes.len().saturating_add(chunk.len()) > MAX_TEXT_BYTES {
+            return Err(CommandError::new(
+                ErrorCode::NetworkFailed,
+                format!("GET {url} exceeds 1 MiB"),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    Ok(String::from_utf8_lossy(&bytes).trim().to_string())
+}
+
+/// Fetch a binary artifact and verify the declared SHA-1 before returning it.
+///
+/// Used for the installer jar, whose profile and version document travel
+/// inside it. `label` names the artifact in errors instead of leaking the
+/// whole URL into a user-facing message.
+pub(crate) async fn fetch_bytes_verified(
+    client: &reqwest::Client,
+    url: &str,
+    expected_sha1: &str,
+    max_bytes: usize,
+    label: &str,
+) -> Result<Vec<u8>, CommandError> {
+    // The client timeout is tuned for metadata. An installer jar is several
+    // megabytes and a slow mirror must not be mistaken for a failure, so this
+    // one request carries a longer bound.
+    let mut response = client
+        .get(url)
+        .timeout(std::time::Duration::from_secs(300))
+        .send()
+        .await
+        .map_err(|error| {
+            CommandError::new(
+                ErrorCode::NetworkFailed,
+                format!("GET {label} failed: {error}"),
+            )
+        })?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(CommandError::new(
+            ErrorCode::NetworkFailed,
+            format!("GET {label} returned http {status}"),
+        ));
+    }
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| {
+        CommandError::new(
+            ErrorCode::NetworkFailed,
+            format!("GET {label} failed while reading the body: {error}"),
+        )
+    })? {
+        if bytes.len().saturating_add(chunk.len()) > max_bytes {
+            return Err(CommandError::new(
+                ErrorCode::NetworkFailed,
+                format!("{label} exceeds its size limit of {max_bytes} bytes"),
+            ));
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let actual = ylmcl_storage::sha1_hex(&bytes);
+    if !actual.eq_ignore_ascii_case(expected_sha1) {
+        return Err(CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("{label} checksum mismatch: expected {expected_sha1}, got {actual}"),
+        ));
+    }
+    Ok(bytes)
+}
+
+/// One manifest entry's download location and declared checksum. The checksum
+/// stays optional because not every source declares one up front.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ManifestVersion<'a> {
+    pub(crate) url: &'a str,
+    pub(crate) sha1: Option<&'a str>,
+}
+
+/// The manifest entry for one id. A version a user asked for that the manifest
+/// does not list is an argument error, matching the CLI exit code.
+pub(crate) fn manifest_version<'a>(
+    manifest: &'a Value,
+    version: &str,
+) -> Result<ManifestVersion<'a>, CommandError> {
     let entries = manifest
         .get("versions")
         .and_then(Value::as_array)
@@ -85,16 +197,51 @@ pub(crate) fn manifest_version_url(
         .ok_or_else(|| {
             CommandError::invalid_argument(format!("version {version} is not in the manifest"))
         })?;
-    entry
-        .get("url")
+    let url = entry.get("url").and_then(Value::as_str).ok_or_else(|| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("version {version} has no url"),
+        )
+    })?;
+    Ok(ManifestVersion {
+        url,
+        sha1: entry.get("sha1").and_then(Value::as_str),
+    })
+}
+
+/// A document's declared parent, trimmed; an empty string means standalone.
+pub(crate) fn inherited_parent(json: &Value) -> Option<String> {
+    json.get("inheritsFrom")
         .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|parent| !parent.is_empty())
         .map(str::to_string)
-        .ok_or_else(|| {
-            CommandError::new(
-                ErrorCode::InstallFailed,
-                format!("version {version} has no url"),
-            )
-        })
+}
+
+/// One chain step shared by the fetch loop and its offline tests: refuse a
+/// duplicate id (cycle) and a chain the planner would reject as too deep.
+/// Returns the declared parent of `json`, if any.
+pub(crate) fn accept_chain_document(
+    id: &str,
+    json: &Value,
+    seen: &mut HashSet<String>,
+    loaded: usize,
+) -> Result<Option<String>, CommandError> {
+    if loaded >= MAX_VERSION_DOCUMENTS {
+        return Err(CommandError::new(
+            ErrorCode::InstallFailed,
+            format!(
+                "version inheritance is deeper than {MAX_VERSION_DOCUMENTS} documents at {id}; refusing to fetch more"
+            ),
+        ));
+    }
+    if !seen.insert(id.to_string()) {
+        return Err(CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("version inheritance cycle: {id} appears more than once"),
+        ));
+    }
+    Ok(inherited_parent(json))
 }
 
 /// Project the manifest onto the command's version summary. Unknown or absent
@@ -152,16 +299,16 @@ mod tests {
     }
 
     #[test]
-    fn manifest_version_url_finds_the_requested_version() {
+    fn manifest_version_finds_the_requested_version() {
         assert_eq!(
-            manifest_version_url(&manifest(), "1.21").unwrap(),
+            manifest_version(&manifest(), "1.21").unwrap().url,
             "https://example.test/1.21.json"
         );
     }
 
     #[test]
-    fn manifest_version_url_rejects_an_unknown_version_as_an_argument_error() {
-        let error = manifest_version_url(&manifest(), "1.20.9").unwrap_err();
+    fn manifest_version_rejects_an_unknown_version_as_an_argument_error() {
+        let error = manifest_version(&manifest(), "1.20.9").unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgument);
         assert!(
             error.message.contains("not in the manifest"),
@@ -171,8 +318,8 @@ mod tests {
     }
 
     #[test]
-    fn manifest_version_url_requires_a_versions_array() {
-        let error = manifest_version_url(&json!({}), "1.21").unwrap_err();
+    fn manifest_version_requires_a_versions_array() {
+        let error = manifest_version(&json!({}), "1.21").unwrap_err();
         assert_eq!(error.code, ErrorCode::InstallFailed);
         assert!(
             error.message.contains("no versions array"),
@@ -182,11 +329,94 @@ mod tests {
     }
 
     #[test]
-    fn manifest_version_url_requires_a_url() {
+    fn manifest_version_requires_a_url() {
         let document = json!({ "versions": [{ "id": "1.21" }] });
-        let error = manifest_version_url(&document, "1.21").unwrap_err();
+        let error = manifest_version(&document, "1.21").unwrap_err();
         assert_eq!(error.code, ErrorCode::InstallFailed);
         assert!(error.message.contains("has no url"), "{}", error.message);
+    }
+
+    #[test]
+    fn manifest_version_keeps_the_declared_checksum() {
+        let document = json!({
+            "versions": [
+                {
+                    "id": "1.21",
+                    "url": "https://example.test/1.21.json",
+                    "sha1": "0123456789abcdef0123456789abcdef01234567"
+                }
+            ]
+        });
+        let entry = manifest_version(&document, "1.21").unwrap();
+        assert_eq!(entry.url, "https://example.test/1.21.json");
+        assert_eq!(entry.sha1, Some("0123456789abcdef0123456789abcdef01234567"));
+        assert_eq!(
+            manifest_version(&document, "missing").unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+    }
+
+    #[test]
+    fn inherited_parent_trims_and_treats_empty_as_standalone() {
+        assert_eq!(
+            inherited_parent(&json!({"inheritsFrom": " 1.20.1 " })),
+            Some("1.20.1".to_string())
+        );
+        assert_eq!(inherited_parent(&json!({"inheritsFrom": "   "})), None);
+        assert_eq!(inherited_parent(&json!({})), None);
+        assert_eq!(inherited_parent(&json!({"inheritsFrom": 7})), None);
+    }
+
+    #[test]
+    fn the_chain_step_refuses_a_cycle() {
+        let mut seen = HashSet::new();
+        let a = json!({"inheritsFrom": "b"});
+        let b = json!({"inheritsFrom": "c"});
+        let c = json!({"inheritsFrom": "a"});
+        assert_eq!(
+            accept_chain_document("a", &a, &mut seen, 0)
+                .unwrap()
+                .as_deref(),
+            Some("b")
+        );
+        assert_eq!(
+            accept_chain_document("b", &b, &mut seen, 1)
+                .unwrap()
+                .as_deref(),
+            Some("c")
+        );
+        assert_eq!(
+            accept_chain_document("c", &c, &mut seen, 2)
+                .unwrap()
+                .as_deref(),
+            Some("a")
+        );
+        let error = accept_chain_document("a", &a, &mut seen, 3).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InstallFailed);
+        assert!(error.message.contains("cycle"), "{}", error.message);
+    }
+
+    #[test]
+    fn the_chain_step_stops_at_the_planner_limit() {
+        let mut seen = HashSet::new();
+        for index in 0..MAX_VERSION_DOCUMENTS {
+            let parent = format!("d{}", index + 1);
+            let json = json!({ "inheritsFrom": parent });
+            assert_eq!(
+                accept_chain_document(&format!("d{index}"), &json, &mut seen, index)
+                    .unwrap()
+                    .as_deref(),
+                Some(parent.as_str())
+            );
+        }
+        let error =
+            accept_chain_document("d16", &json!({}), &mut seen, MAX_VERSION_DOCUMENTS).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InstallFailed);
+        assert!(
+            error.message.contains("deeper than 16"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]

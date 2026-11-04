@@ -1,0 +1,505 @@
+//! Import one local Modrinth `.mrpack` as a new managed instance.
+//!
+//! The pack document is parsed by core; this module owns the file work: read
+//! the container, create the instance, download its managed files, copy its
+//! `overrides/` tree, and remove the instance if any step fails. An imported
+//! instance has no install marker, so it cannot launch until the normal
+//! install job commits.
+
+use std::path::{Component, Path, PathBuf};
+
+use serde_json::Value;
+use tokio::task::JoinSet;
+use ylmcl_contract::{
+    CommandError, CreateInstanceRequest, ErrorCode, ImportModpackRequest, ImportModpackResponse,
+    InstanceComponent, InstanceSource, InstanceSourceKind,
+};
+use ylmcl_core::{
+    overrides_prefix, parse_index, IsolationFacts, ModpackError, ModpackPlan, MODRINTH_INDEX_ENTRY,
+};
+use ylmcl_download::{DownloadConfig, DownloadError, DownloadManager, DownloadSpec};
+
+use crate::source::{cancellation_error, MODRINTH_ADAPTER};
+use crate::{instances, AppConfig};
+
+const MAX_PACK_BYTES: usize = 512 * 1024 * 1024;
+const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) async fn import(
+    config: &AppConfig,
+    data_dir: &Path,
+    request: ImportModpackRequest,
+) -> Result<ImportModpackResponse, CommandError> {
+    let bytes = read_pack(&request.path).await?;
+    let index_bytes =
+        ylmcl_orchestrator::zip::read_zip_entry(&bytes, MODRINTH_INDEX_ENTRY, MAX_INDEX_BYTES)
+            .map_err(|error| {
+                CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    format!(
+                        "{} is not a readable .mrpack: {error}",
+                        request.path.display()
+                    ),
+                )
+            })?;
+    let index_json: Value = serde_json::from_slice(&index_bytes).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "{} has an invalid {MODRINTH_INDEX_ENTRY}: {error}",
+                request.path.display()
+            ),
+        )
+    })?;
+    let plan = parse_index(&index_json).map_err(modpack_error)?;
+    let overrides = checked_overrides_prefix(&index_json)?;
+    let pack_sha1 = ylmcl_storage::sha1_hex(&bytes);
+    let name = request
+        .name
+        .as_deref()
+        .map(str::trim)
+        .filter(|name| !name.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            request
+                .path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "Modpack".to_string());
+    let loader_component = plan.loader.as_ref().map(|loader| InstanceComponent {
+        id: loader.id.clone(),
+        version: loader.version.clone(),
+        source: Some("mrpack".to_string()),
+    });
+
+    // An imported pack's overrides are written before the install root (and
+    // therefore the isolated writable directory) is known. Applying an
+    // isolating policy here would silently split user data, so refuse instead
+    // of guessing. Any undecidable policy is refused for the same reason.
+    let policy = instances::launcher_isolation_policy(data_dir)?;
+    match policy.resolve(IsolationFacts {
+        mod_capable: loader_component.is_some(),
+        release: None,
+    }) {
+        Ok(false) => {}
+        Ok(true) => {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "the launcher isolation policy {policy} would put the imported pack in an \
+                     isolated writable directory, but its overrides are copied before the install \
+                     root is known; choose Off for this import, or create and install the instance explicitly"
+                ),
+            ))
+        }
+        Err(error) => {
+            return Err(CommandError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "the launcher isolation policy {policy} cannot be applied to an imported \
+                     pack: {error}"
+                ),
+            ))
+        }
+    }
+
+    let instance = instances::create(
+        data_dir,
+        CreateInstanceRequest {
+            name,
+            version: plan.minecraft.clone(),
+            source: Some(InstanceSource {
+                kind: InstanceSourceKind::Local,
+                id: format!("mrpack-{pack_sha1}"),
+                adapter: Some(MODRINTH_ADAPTER.to_string()),
+                note: request
+                    .path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .map(str::to_string),
+            }),
+            java: request.java,
+            player_name: None,
+            memory_mb: None,
+            components: loader_component.clone().into_iter().collect(),
+        },
+    )
+    .map_err(|error| {
+        CommandError::new(
+            error.code,
+            format!(
+                "cannot create an instance for {}: {}",
+                request.path.display(),
+                error.message
+            ),
+        )
+    })?;
+
+    let game_dir = instance.game_dir();
+    let result = populate(config, &game_dir, &bytes, &overrides.dir, &plan).await;
+    match result {
+        Ok(stats) => Ok(ImportModpackResponse {
+            instance: instance.summary(false),
+            managed_files: stats.files,
+            overrides: stats.overrides,
+            loader: loader_component,
+        }),
+        Err(error) => {
+            // No install marker exists yet, so this half-imported instance is
+            // never launchable. Remove it; if the filesystem refuses, keep the
+            // original error and leave the directory out of the registry.
+            let cleanup = instances::delete_failed_import(data_dir, instance.id());
+            let _ = cleanup;
+            Err(error)
+        }
+    }
+}
+
+struct PopulateStats {
+    files: usize,
+    overrides: usize,
+}
+
+struct OverridesDir {
+    dir: String,
+}
+
+async fn populate(
+    config: &AppConfig,
+    game_dir: &Path,
+    bytes: &[u8],
+    overrides: &str,
+    plan: &ModpackPlan,
+) -> Result<PopulateStats, CommandError> {
+    let staging = game_dir.join(format!(".import-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&staging);
+    ylmcl_orchestrator::zip::extract_zip(bytes, &staging, &[]).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot extract the modpack container: {error}"),
+        )
+    })?;
+    let mut overrides_count = 0usize;
+    let source = staging.join(overrides);
+    if source.is_dir() {
+        overrides_count = merge_directory(&source, game_dir)?;
+    }
+    let _ = std::fs::remove_dir_all(&staging);
+
+    let download_config = DownloadConfig {
+        source_mode: crate::install::download_source(config.default_source_mode),
+        verbose: config.verbose,
+        ..DownloadConfig::default()
+    };
+    let download = DownloadManager::new(download_config).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot start the modpack downloader: {error}"),
+        )
+    })?;
+
+    let mut set = JoinSet::new();
+    for file in &plan.files {
+        let download = download.clone();
+        let game_dir = game_dir.to_path_buf();
+        let target = game_dir.join(&file.path);
+        let sha1 = file.sha1.clone();
+        let size = file.size;
+        let sources = file.downloads.clone();
+        set.spawn(async move {
+            if target.is_file() {
+                if let Ok(actual) = ylmcl_storage::sha1_file(&target).await {
+                    if actual.eq_ignore_ascii_case(&sha1) {
+                        return Ok::<(), CommandError>(());
+                    }
+                }
+            }
+            if let Some(parent) = target.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("cannot create {}: {error}", parent.display()),
+                    )
+                })?;
+            }
+            let spec = DownloadSpec::new(sources, sha1, size);
+            download
+                .download(&spec, &target, Default::default())
+                .await
+                .map(|_| ())
+                .map_err(|error| match error {
+                    DownloadError::Cancelled { .. } => {
+                        cancellation_error("while downloading a pack file")
+                    }
+                    other => CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("cannot download pack file {}: {other}", target.display()),
+                    ),
+                })
+        });
+    }
+    while let Some(joined) = set.join_next().await {
+        match joined {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => return Err(error),
+            Err(error) => {
+                return Err(CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("pack download task failed: {error}"),
+                ))
+            }
+        }
+    }
+    Ok(PopulateStats {
+        files: plan.files.len(),
+        overrides: overrides_count,
+    })
+}
+
+fn merge_directory(source: &Path, destination: &Path) -> Result<usize, CommandError> {
+    let mut files = 0usize;
+    let entries = std::fs::read_dir(source).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot read overrides {}: {error}", source.display()),
+        )
+    })?;
+    for entry in entries {
+        let entry = entry.map_err(|error| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("cannot read an overrides entry: {error}"),
+            )
+        })?;
+        let from = entry.path();
+        let to = destination.join(entry.file_name());
+        let metadata = entry.metadata().map_err(|error| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("cannot stat {}: {error}", from.display()),
+            )
+        })?;
+        if metadata.is_dir() {
+            if !to.is_dir() {
+                std::fs::create_dir_all(&to).map_err(|error| {
+                    CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("cannot create {}: {error}", to.display()),
+                    )
+                })?;
+            }
+            files += merge_directory(&from, &to)?;
+        } else if metadata.is_file() {
+            if let Some(parent) = to.parent() {
+                std::fs::create_dir_all(parent).map_err(|error| {
+                    CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("cannot create {}: {error}", parent.display()),
+                    )
+                })?;
+            }
+            match std::fs::rename(&from, &to) {
+                Ok(()) => files += 1,
+                Err(_) => {
+                    std::fs::copy(&from, &to).map_err(|error| {
+                        CommandError::new(
+                            ErrorCode::InstallFailed,
+                            format!("cannot copy overrides {}: {error}", from.display()),
+                        )
+                    })?;
+                    files += 1;
+                }
+            }
+        }
+    }
+    Ok(files)
+}
+
+fn checked_overrides_prefix(index: &Value) -> Result<OverridesDir, CommandError> {
+    let prefix = overrides_prefix(index);
+    let path = Path::new(&prefix);
+    let mut safe = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::Normal(part) => safe.push(part),
+            Component::CurDir => {}
+            _ => {
+                return Err(CommandError::new(
+                    ErrorCode::InvalidArgument,
+                    format!("modpack overrides prefix {prefix:?} is not a safe path"),
+                ))
+            }
+        }
+    }
+    if safe.as_os_str().is_empty() {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            "modpack overrides prefix is empty",
+        ));
+    }
+    Ok(OverridesDir {
+        dir: safe.to_string_lossy().into_owned(),
+    })
+}
+
+async fn read_pack(path: &Path) -> Result<Vec<u8>, CommandError> {
+    let metadata = tokio::fs::metadata(path).await.map_err(|error| {
+        CommandError::new(
+            ErrorCode::InvalidArgument,
+            format!("cannot read {}: {error}", path.display()),
+        )
+    })?;
+    if !metadata.is_file() {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            format!("{} is not a file", path.display()),
+        ));
+    }
+    if metadata.len() > MAX_PACK_BYTES as u64 {
+        return Err(CommandError::new(
+            ErrorCode::InvalidArgument,
+            format!(
+                "{} is larger than the {MAX_PACK_BYTES}-byte .mrpack limit",
+                path.display()
+            ),
+        ));
+    }
+    tokio::fs::read(path).await.map_err(|error| {
+        CommandError::new(
+            ErrorCode::InvalidArgument,
+            format!("cannot read {}: {error}", path.display()),
+        )
+    })
+}
+
+fn modpack_error(error: ModpackError) -> CommandError {
+    CommandError::new(
+        ErrorCode::InvalidArgument,
+        format!("modpack cannot be imported: {error}"),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn data_dir() -> tempfile::TempDir {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/modpack");
+        std::fs::create_dir_all(&base).unwrap();
+        tempfile::tempdir_in(base).unwrap()
+    }
+
+    /// A stored (uncompressed) zip with the given entries.
+    fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut local = Vec::new();
+        let mut central = Vec::new();
+        for (name, content) in entries {
+            let offset = local.len() as u32;
+            local.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+            local.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            local.extend_from_slice(&(content.len() as u32).to_le_bytes());
+            local.extend_from_slice(&(content.len() as u32).to_le_bytes());
+            local.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            local.extend_from_slice(&[0, 0]);
+            local.extend_from_slice(name.as_bytes());
+            local.extend_from_slice(content);
+
+            central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            central.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            central.extend_from_slice(&(content.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(content.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let directory_offset = local.len() as u32;
+        let directory_size = central.len() as u32;
+        let mut bytes = local;
+        bytes.extend_from_slice(&central);
+        bytes.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06, 0, 0, 0, 0]);
+        bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        bytes.extend_from_slice(&directory_size.to_le_bytes());
+        bytes.extend_from_slice(&directory_offset.to_le_bytes());
+        bytes.extend_from_slice(&[0, 0]);
+        bytes
+    }
+
+    fn pack(index: &str, overrides: bool) -> Vec<u8> {
+        let mut entries: Vec<(&str, &[u8])> = vec![(MODRINTH_INDEX_ENTRY, index.as_bytes())];
+        if overrides {
+            entries.push(("overrides/config/example.txt", b"user data"));
+        }
+        zip(&entries)
+    }
+
+    #[tokio::test]
+    async fn an_empty_pack_creates_a_managed_instance_with_its_overrides() {
+        let data = data_dir();
+        let path = data.path().join("empty.mrpack");
+        let index = r#"{"formatVersion":1,"game":"minecraft","dependencies":{"minecraft":"1.20.1","fabric-loader":"0.14.23"},"files":[]}"#;
+        std::fs::write(&path, pack(index, true)).unwrap();
+        let response = import(
+            &AppConfig::default(),
+            data.path(),
+            ImportModpackRequest {
+                path,
+                name: Some("Imported pack".to_string()),
+                java: None,
+            },
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.instance.components.len(), 2);
+        assert_eq!(response.instance.components[1].id, "fabric");
+        assert_eq!(response.instance.components[1].version, "0.14.23");
+        assert_eq!(response.instance.source.kind, InstanceSourceKind::Local);
+        assert_eq!(
+            response.instance.source.adapter.as_deref(),
+            Some(MODRINTH_ADAPTER)
+        );
+        assert!(
+            !response.instance.installed,
+            "an import has no install marker"
+        );
+        assert_eq!(response.overrides, 1);
+        assert_eq!(
+            std::fs::read_to_string(response.instance.game_dir.join("config/example.txt")).unwrap(),
+            "user data"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_bad_pack_leaves_no_instance_behind() {
+        let data = data_dir();
+        let path = data.path().join("bad.mrpack");
+        std::fs::write(&path, pack("not json", false)).unwrap();
+        let error = import(
+            &AppConfig::default(),
+            data.path(),
+            ImportModpackRequest {
+                path,
+                name: None,
+                java: None,
+            },
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(
+            instances::list(data.path()).unwrap().instances.is_empty(),
+            "a rejected pack must not create an instance"
+        );
+    }
+
+    #[test]
+    fn the_overrides_prefix_may_not_escape_the_game_directory() {
+        let index = serde_json::json!({ "overrides": "../escape" });
+        assert!(checked_overrides_prefix(&index).is_err());
+        let index = serde_json::json!({ "overrides": "overrides" });
+        assert!(checked_overrides_prefix(&index).is_ok());
+    }
+}

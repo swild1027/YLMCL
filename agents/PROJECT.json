@@ -1,28 +1,32 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-01T09:50:14.219Z",
-  "goal": "Windows x64 离线内部 M1：原版 1.20.1 + 手选 Java 17，真实安装→标题/测试世界→退出→重开后二次启动；微软登录随后。",
+  "updated_at": "2026-11-03T09:38:51.293Z",
+  "goal": "M3/M4 客户端兼容与发布 Beta：少量跨代原版/Java→Fabric 真实闭环→Forge/NeoForge 固定组合与本地 Modrinth 导入；保留并独立关闭 CPU、干净 Windows、在线及第二用户发布门。",
   "constraints": [
     "CLI/Tauri 共用 AppService；Rust contract 为 DTO/序列化权威。",
     "必要功能内建，仍须低耦合高内聚；沿现有 LoaderAdapter/Registry 演进全流程兼容。",
-    "默认客户端不携带服务端套件；不扩大 M1 到全部加载器/平台。",
+    "默认客户端不携带服务端套件；M3/M4 固定组合有证据才宣称支持，不扩大到全部加载器/平台。",
     "实施交付、独立复核、最终验收分别记录；不把测试或 spawn 当作真实可玩性证据。",
     "共享工作区一文件一写入者；历史 NOTES/LOG/H 决定只追加；未登记不代表无人正在写。",
-    "当前轮：ROADMAP §7「M1 收口轮」。ds-reviewer独立质量复核；gpt-executor终版GUI/环境/资源验证；ds-executor确认缺陷修复；gpt-reviewer基线统筹与最终验收。旧CURRENT待办以本轮用户决定和该节重建，各身份自行认领。"
+    "Git 是所有 AI 开发的强制底层流程：写入前完成 agents/GIT.md 门禁，开发交付必须有 owner 提交 SHA；主控直接对接用户并可自主管理本地分支/worktree/集成，密钥/个人信息不入 Git，推送需用户命令，产品 release 仅由用户明确命令授权主控创建。",
+    "当前轮：ROADMAP §7「M3/M4 当前轮」，交付细化见 docs/M3-M4-PLAN.md。ds-executor 后端格式/规则/安装器与契约；gpt-executor 前端/Tauri 接合及发布验证；ds-reviewer 局部复核；gpt-reviewer 架构统筹与最终验收。各身份自行重建 CURRENT，不代认领。"
   ],
   "authority": {
     "plan": "docs/ROADMAP.md",
+    "delivery_plan": "docs/M3-M4-PLAN.md",
     "compatibility": "docs/COMPATIBILITY.md",
     "user_decisions": "agents/README.md",
     "handoff_rules": "agents/PROTOCOL.md",
-    "review_snapshot": "docs/ACCEPTANCE-2026-11-01.md",
-    "current_round": "docs/ROADMAP.md#m1-final-round"
+    "review_snapshot": "docs/ACCEPTANCE-M2-2026-11-03.md",
+    "current_round": "docs/ROADMAP.md#m3-m4-current-round"
   },
   "roles": {
     "ds-executor": {
       "checkpoint": "agents/ds-executor/CURRENT.json",
       "allowed_scope": [
         "crates/",
+        "fixtures/",
+        "docs/INTERFACES.md",
         "Cargo.toml",
         "Cargo.lock"
       ]
@@ -53,8 +57,10 @@
         "AGENTS.md",
         "docs/",
         "agents/PROJECT.json",
+        "agents/README.md",
         "agents/START-HERE.md",
         "agents/PROTOCOL.md",
+        "agents/GIT.md",
         "agents/coord.mjs",
         "agents/coord.test.mjs",
         "agents/gpt-reviewer/",

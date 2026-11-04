@@ -10,6 +10,15 @@
 .env
 .env.*
 !.env.example
+.git-credentials
+.netrc
+_netrc
+*.pem
+*.pfx
+*.p12
+*.key
+*.keystore
+*.kdbx
 
 # Native input methods may emit this into the working directory.
 /debug.log

@@ -47,11 +47,14 @@ pub(crate) struct LaunchSpec {
     pub(crate) client_id: Option<String>,
     pub(crate) xuid: Option<String>,
     pub(crate) java: Option<PathBuf>,
+    /// The effective isolation decision resolved from the instance document.
+    /// `None` keeps the legacy directory heuristic for instances that never
+    /// took part in the policy.
+    pub(crate) isolation: Option<bool>,
 }
 
 /// A fully resolved command. Starting the child and owning it belongs to the
 /// runtime session layer, not here.
-#[derive(Debug)]
 pub(crate) struct PreparedLaunch {
     pub(crate) version: String,
     pub(crate) game_dir: PathBuf,
@@ -65,6 +68,29 @@ pub(crate) struct PreparedLaunch {
     pub(crate) candidates: Vec<JavaCandidate>,
 }
 
+/// The game arguments contain the Minecraft access token. Never render them
+/// through a generic debug formatter.
+impl std::fmt::Debug for PreparedLaunch {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("PreparedLaunch")
+            .field("version", &self.version)
+            .field("game_dir", &self.game_dir)
+            .field("program", &self.program)
+            .field(
+                "args",
+                &format!("<{} arguments; tokens redacted>", self.args.len()),
+            )
+            .field("java", &self.java)
+            .field("java_major", &self.java_major)
+            .field("java_source", &self.java_source)
+            .field("main_class", &self.main_class)
+            .field("classpath_entries", &self.classpath_entries)
+            .field("candidates", &self.candidates)
+            .finish()
+    }
+}
+
 /// Translate the resolved launch identity into core options. Kept separate so
 /// the identity mapping is testable without a real JDK or game arguments.
 pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
@@ -76,6 +102,7 @@ pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
         account_type: spec.account_type.clone(),
         client_id: spec.client_id.clone(),
         xuid: spec.xuid.clone(),
+        isolation: spec.isolation,
         ..LaunchOptions::default()
     }
 }
@@ -592,6 +619,7 @@ mod tests {
             client_id: Some("client-1".to_string()),
             xuid: Some("12345".to_string()),
             java: None,
+            isolation: None,
         };
         let options = options_for(&spec);
         assert_eq!(options.account_type, "microsoft");
@@ -619,6 +647,7 @@ mod tests {
             client_id: None,
             xuid: None,
             java: None,
+            isolation: None,
         };
         let error = prepare(&AppConfig::default(), &spec).unwrap_err();
         let message = error.to_string();
@@ -645,5 +674,27 @@ mod architecture_tests {
         assert_eq!(normalize_arch("i386"), "x86");
         assert_eq!(normalize_arch("arm64"), "aarch64");
         assert_eq!(java_arch("version \"17\""), None);
+    }
+
+    #[test]
+    fn prepared_launch_debug_never_prints_the_access_token() {
+        let prepared = PreparedLaunch {
+            version: "1.20.1".to_string(),
+            game_dir: PathBuf::from("game"),
+            program: PathBuf::from("java.exe"),
+            args: vec![
+                "--accessToken".to_string(),
+                "SUPER-SECRET-TOKEN".to_string(),
+            ],
+            java: PathBuf::from("java.exe"),
+            java_major: 17,
+            java_source: "managed".to_string(),
+            main_class: "net.minecraft.client.main.Main".to_string(),
+            classpath_entries: 1,
+            candidates: Vec::new(),
+        };
+        let rendered = format!("{prepared:?}");
+        assert!(!rendered.contains("SUPER-SECRET-TOKEN"), "{rendered}");
+        assert!(rendered.contains("tokens redacted"), "{rendered}");
     }
 }

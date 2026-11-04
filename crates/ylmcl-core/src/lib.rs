@@ -5,11 +5,14 @@ mod arguments;
 mod context;
 mod error;
 pub mod install_plan;
+pub mod isolation;
 pub mod launch;
 pub mod libraries;
+pub mod modrinth;
 mod values;
 
 pub use error::{PlanError, PlanResult};
+pub use isolation::{IsolationFacts, IsolationPolicy, IsolationUnknown};
 
 pub use install_plan::{
     apply_asset_index, resolve_install_plan, resolve_instance_document, AssetIndexPlan,
@@ -26,5 +29,9 @@ pub use launch::{
 pub use libraries::{
     maven_path, resolve_library, resolve_native_classifier, LibraryUrlPolicy, ResolvedLibrary,
     DEFAULT_MAVEN_BASE,
+};
+pub use modrinth::{
+    count_by_top_level, overrides_prefix, parse_index, ModpackError, ModpackPlan, PackFile,
+    PackLoader, MODRINTH_INDEX_ENTRY, MODRINTH_OVERRIDES_DIR,
 };
 pub use values::{offline_uuid, safe_name};

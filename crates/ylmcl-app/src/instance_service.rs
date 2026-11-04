@@ -3,7 +3,8 @@
 use crate::{instances, runtime, AppService};
 use ylmcl_contract::{
     CommandError, CreateInstanceRequest, ErrorCode, InstanceSummary, LauncherStateDto,
-    ListInstancesResponse, RenameInstanceRequest, SelectInstanceRequest, StartInstallRequest,
+    ListInstancesResponse, RenameInstanceRequest, SelectInstanceRequest,
+    SetInstanceIsolationRequest, SetLauncherIsolationRequest, StartInstallRequest,
     StartInstallResponse,
 };
 
@@ -17,7 +18,7 @@ impl AppService {
     ) -> Result<InstanceSummary, CommandError> {
         let data_dir = self.require_data_dir()?;
         let created = instances::create(data_dir, request)?;
-        let registry = instances::load_registry(data_dir)?;
+        let registry = instances::load_registry(data_dir, instances::RegistryWrite::ReadOnly)?;
         Ok(created.summary(registry.selected_instance_id.as_deref() == Some(created.id())))
     }
 
@@ -29,7 +30,7 @@ impl AppService {
 
     /// One instance as persisted, with disk facts (installed) and selection.
     pub fn instance(&self, instance_id: &str) -> Result<InstanceSummary, CommandError> {
-        let registry = instances::find(self.require_data_dir()?, instance_id)?;
+        let registry = instances::find_read_only(self.require_data_dir()?, instance_id)?;
         let instance = registry.find(instance_id).ok_or_else(|| {
             CommandError::invalid_argument("instance disappeared; refresh and retry")
         })?;
@@ -108,7 +109,7 @@ impl AppService {
         file.take(32768)
             .read_to_end(&mut bytes)
             .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
-        Ok(String::from_utf8_lossy(&bytes).into_owned())
+        Ok(runtime::redact_log_for_display(&bytes))
     }
 
     /// Persist which instance the launcher opens next.
@@ -121,6 +122,25 @@ impl AppService {
 
     pub fn launcher_state(&self) -> Result<LauncherStateDto, CommandError> {
         instances::launcher_state(self.require_data_dir()?)
+    }
+
+    /// Set one instance's explicit isolation policy, or return it to the
+    /// launcher default. An instance that already holds user files refuses a
+    /// layout change instead of moving anything.
+    pub fn set_instance_isolation(
+        &self,
+        request: SetInstanceIsolationRequest,
+    ) -> Result<InstanceSummary, CommandError> {
+        instances::set_isolation(self.require_data_dir()?, request)
+    }
+
+    /// Change the launcher-level default. Existing instances keep the decision
+    /// recorded by their last install; nothing is migrated implicitly.
+    pub fn set_launcher_isolation_policy(
+        &self,
+        request: SetLauncherIsolationRequest,
+    ) -> Result<LauncherStateDto, CommandError> {
+        instances::set_launcher_isolation_policy(self.require_data_dir()?, request)
     }
 
     /// The install request an instance's own document implies. A transport
@@ -142,6 +162,8 @@ impl AppService {
             concurrency: None,
             source_mode: None,
             instance_id: Some(instance_id.to_string()),
+            installer_java: None,
+            installer_sha1: None,
         })
     }
 

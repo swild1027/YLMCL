@@ -3,7 +3,7 @@ use regex::Regex;
 use serde_json::Value;
 
 /// Launch options shared by the installer and the launcher.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct LaunchProfile {
     pub player_name: String,
     pub memory_mb: i32,
@@ -23,6 +23,30 @@ pub struct LaunchProfile {
     pub xuid: Option<String>,
     pub authlib_injector_path: Option<String>,
     pub yggdrasil_api_root: Option<String>,
+}
+
+impl std::fmt::Debug for LaunchProfile {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LaunchProfile")
+            .field("player_name", &self.player_name)
+            .field("memory_mb", &self.memory_mb)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("fullscreen", &self.fullscreen)
+            .field("demo", &self.demo)
+            .field("server", &self.server)
+            .field("extra_jvm", &"<redacted>")
+            .field("extra_game", &"<redacted>")
+            .field("account_type", &self.account_type)
+            .field("access_token", &"<redacted>")
+            .field("uuid", &self.uuid)
+            .field("client_id", &self.client_id)
+            .field("xuid", &self.xuid)
+            .field("authlib_injector_path", &self.authlib_injector_path)
+            .field("yggdrasil_api_root", &self.yggdrasil_api_root)
+            .finish()
+    }
 }
 
 impl Default for LaunchProfile {

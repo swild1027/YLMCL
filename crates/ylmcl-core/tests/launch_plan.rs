@@ -105,6 +105,7 @@ fn assert_scenario(name: &str) {
         java_major_override: 0,
         authlib_injector_path: None,
         yggdrasil_api_root: None,
+        isolation: None,
     };
     let paths = LaunchPaths::new(&game, &home).with_temp_dir(&temp);
     let plan = resolve_legacy_launch_plan(&paths, folder, &options).unwrap_or_else(|e| {
@@ -228,6 +229,41 @@ fn a_1024mb_plan_drops_the_version_default_initial_heap() {
 }
 
 #[test]
+fn an_explicit_isolation_decision_moves_only_the_writable_directory() {
+    let root = fixtures();
+    let game = fs::canonicalize(root.join("game")).unwrap();
+    let home_path = root.join("home");
+    fs::create_dir_all(&home_path).unwrap();
+    let home = fs::canonicalize(&home_path).unwrap();
+    let temp_path = root.join("temp");
+    fs::create_dir_all(&temp_path).unwrap();
+    let temp = fs::canonicalize(&temp_path).unwrap();
+    let paths = LaunchPaths::new(&game, &home).with_temp_dir(&temp);
+
+    let mut options = LaunchOptions {
+        isolation: Some(false),
+        ..LaunchOptions::default()
+    };
+    let shared = resolve_legacy_launch_plan(&paths, "1.20.1", &options).unwrap();
+    options.isolation = Some(true);
+    let isolated = resolve_legacy_launch_plan(&paths, "1.20.1", &options).unwrap();
+
+    assert!(!shared.isolation);
+    assert!(isolated.isolation);
+    assert_eq!(shared.game_dir, game);
+    assert_eq!(
+        isolated.game_dir,
+        game.join("versions").join("1.20.1").join("game")
+    );
+    assert_eq!(
+        shared.classpath, isolated.classpath,
+        "isolation must not duplicate the shared library classpath"
+    );
+    assert_eq!(shared.natives_dir, isolated.natives_dir);
+    assert_eq!(shared.assets_index, isolated.assets_index);
+}
+
+#[test]
 fn matches_legacy_launch_plans() {
     for name in [
         "vanilla-1.20.1",
@@ -238,4 +274,54 @@ fn matches_legacy_launch_plans() {
     ] {
         assert_scenario(name);
     }
+}
+
+#[test]
+fn an_incomplete_online_identity_is_an_error_not_an_offline_fallback() {
+    let paths = LaunchPaths::new(fixtures().join("game"), fixtures().join("home"))
+        .with_temp_dir(fixtures().join("temp"));
+    for options in [
+        LaunchOptions {
+            account_type: "microsoft".to_string(),
+            access_token: Some("token".to_string()),
+            uuid: None,
+            ..Default::default()
+        },
+        LaunchOptions {
+            account_type: "microsoft".to_string(),
+            access_token: None,
+            uuid: Some("069a79f4-44e9-4726-a5be-fca90e38aaf5".to_string()),
+            ..Default::default()
+        },
+    ] {
+        let error = resolve_legacy_launch_plan(&paths, "1.20.1", &options).unwrap_err();
+        assert!(
+            matches!(error, ylmcl_core::PlanError::InvalidIdentity { .. }),
+            "{error}"
+        );
+    }
+}
+
+#[test]
+fn launch_debug_projections_never_contain_credentials_or_raw_arguments() {
+    let options = LaunchOptions {
+        account_type: "microsoft".to_string(),
+        access_token: Some("MC-SECRET".to_string()),
+        uuid: Some("069a79f4-44e9-4726-a5be-fca90e38aaf5".to_string()),
+        extra_jvm: Some("-Dsecret=JVM-SECRET".to_string()),
+        extra_game: Some("--secret GAME-SECRET".to_string()),
+        ..Default::default()
+    };
+    let profile = ylmcl_core::LaunchProfile {
+        access_token: Some("MC-SECRET".to_string()),
+        ..Default::default()
+    };
+    let paths = LaunchPaths::new(fixtures().join("game"), fixtures().join("home"))
+        .with_temp_dir(fixtures().join("temp"));
+    let plan = resolve_legacy_launch_plan(&paths, "1.20.1", &options).unwrap();
+    let rendered = format!("{options:?} {profile:?} {plan:?}");
+    for secret in ["MC-SECRET", "JVM-SECRET", "GAME-SECRET"] {
+        assert!(!rendered.contains(secret), "{rendered}");
+    }
+    assert!(rendered.contains("redacted"), "{rendered}");
 }
