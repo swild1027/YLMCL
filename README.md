@@ -84,7 +84,7 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/INTERFACES.md](docs/I
 - [M5 plan](docs/M5-DOWNLOAD-COMMUNITY-PLAN.md) — planned download, community and assistance features; not v0.1.0 commitments
 - [Compatibility](docs/COMPATIBILITY.md) — full-flow compatibility constraints
 - [Development guide](docs/DEVELOPMENT.md) — build, test and maintenance entry
-- [M2 verification notes](docs/ACCEPTANCE-M2-2026-11-03.md) — historical Microsoft-account evidence
+- [M2 verification notes](docs/archive/ACCEPTANCE-M2-2026-11-03.md) — historical Microsoft-account evidence
 - [v0.1.0 release report](docs/RELEASE-V0.1.0.md) — current integrated evidence and limitations
 
 ## Contributing

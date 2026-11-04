@@ -50,7 +50,7 @@
   "read_next": [
     "README.md",
     "docs/ROADMAP.md",
-    "docs/ACCEPTANCE-2026-11-01.md",
+    "docs/archive/ACCEPTANCE-2026-11-01.md",
     "docs/ARCHITECTURE.md",
     "CONTRIBUTING.md"
   ],
@@ -77,7 +77,7 @@
     },
     {
       "kind": "reported",
-      "ref": "docs/ACCEPTANCE-2026-11-01.md",
+      "ref": "docs/archive/ACCEPTANCE-2026-11-01.md",
       "summary": "公开 README 只陈述离线 M1 本机验证；CPU 预算、干净 Windows 与微软登录仍为开放项。"
     }
   ],

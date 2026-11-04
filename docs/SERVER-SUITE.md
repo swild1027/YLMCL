@@ -1,7 +1,7 @@
 # 服务端套件设计边界
 
 状态：第 17 轮设计文档（只读产出，未改代码）。基线 HEAD `f7af8f4`（第 16 轮 `6f02969`）。
-依据：`docs/ROADMAP.md:14-58`、`docs/REVIEW-2026-10-29.md`、`docs/DEVELOPMENT.md`、`docs/ENGINEERING.md` 与各 crate 源码；行号以当前工作区为准。
+依据：`docs/ROADMAP.md:14-58`、`docs/archive/REVIEW-2026-10-29.md`、`docs/DEVELOPMENT.md`、`docs/archive/ENGINEERING.md` 与各 crate 源码；行号以当前工作区为准。
 
 一句话结论：服务端套件是**可选扩展**；主程序只做扩展宿主与受控桥接；服务端拥有独立安装计划、运行状态与备份策略；首版只做停服备份，在线备份后置；SHA-256 与真实验签必须在扩展通道先补齐。
 
@@ -95,7 +95,7 @@
 **决定**（逐项定义输入/输出/失败语义）
 - 清单 `manifest.json`（bundle 内 + 宿主缓存副本）：`schema`、`id`、`version`、`kind`、`host{min,max,contract}`、`platform{os,arch}`、`bin`、`ui.entry`、`files[]{path,sha256,size}`、`bundle{sha256,size}`、`signature{alg,key_id,value}`、`capabilities[]`、`server_types[]`。
 - 安装输入：bundle 文件 + 来源元数据。输出：`extensions/<id>/<version>/` 目录与 `current.json` 指针。失败：指针不变、staging 清理、返回错误码（`InvalidSignature`/`UnsupportedSchema`/`IncompatibleHost`/`CorruptBundle`/`TooLarge`）。
-- 验签：Ed25519 对 canonical manifest 字节（去掉 `signature`）验签；`key_id` 支持轮换；先验签、后逐文件比对 `files[].sha256+size`，最后校验 `bundle.sha256`。现有 `update.json` 只做形状校验（`crates/ylmcl-cli/src/update.rs:137-139` 校验 sha256 长度/hex，`:140-143` 只保存 signature 字符串；`docs/ENGINEERING.md:149` 记“只保留字符串不验签”）——扩展路径不得沿用。
+- 验签：Ed25519 对 canonical manifest 字节（去掉 `signature`）验签；`key_id` 支持轮换；先验签、后逐文件比对 `files[].sha256+size`，最后校验 `bundle.sha256`。现有 `update.json` 只做形状校验（`crates/ylmcl-cli/src/update.rs:137-139` 校验 sha256 长度/hex，`:140-143` 只保存 signature 字符串；`docs/archive/ENGINEERING.md:149` 记“只保留字符串不验签”）——扩展路径不得沿用。
 - 原子安装：bundle 落临时文件 → sha256/验签 → 解压到同卷 `.staging-<version>/` → 逐文件校验 → 复制 manifest → `rename` 为版本目录 → `JsonTransaction` 提交 `current.json`（`crates/ylmcl-storage/src/json.rs:73`）→ 旧版本保留 2 份用于回滚。
 - 升级失败恢复：`current.json` 仍指向旧版本；启动发现指针目录缺失/校验失败 → 回退到最近完整版本并告警（只读降级，不自动重装）。
 - 握手：管理进程启动后经 IPC 发 `hello{protocol:1, ext_id, ext_version, nonce, host_pid}`，宿主 5s 内回 `ready`；版本/协议不匹配即停进程并标记 `incompatible`；运行期心跳超时按崩溃处理。
@@ -144,14 +144,14 @@
 1. 取实例备份锁：独立 `backup.lock`（复用 `crates/ylmcl-orchestrator/src/lock.rs:9-15` 的跨进程锁模式，锁内记录 pid/启动时间/心跳，超时判定 stale）。
 2. 停服：控制台 `stop`（或 RCON）→ 等待退出（超时 60s 后 kill 并标记 `forced`）→ 确认进程退出、安装锁/运行锁已释放。
 3. 冻结：确认无写者；对世界目录与 `server.properties`/`eula.txt`/插件列表生成文件清单。
-4. 快照：在备份目录同卷创建 `.staging-<id>/`，复制世界目录（不跟随 junction/符号链接，路径检查见 F02，`docs/REVIEW-2026-10-29.md:38`）。
+4. 快照：在备份目录同卷创建 `.staging-<id>/`，复制世界目录（不跟随 junction/符号链接，路径检查见 F02，`docs/archive/REVIEW-2026-10-29.md:38`）。
 5. 校验：逐文件 `sha256+size` 写 manifest；打包后计算归档 `sha256`；fsync 文件与目录项。
 6. 提交：`.staging-<id>/` 原子 `rename` 为 `backups/<utc>-<trigger>/`，再用 JSON 事务提交 `index.json`（新条目 + 保留决策）。
 7. 保留：提交后按策略删旧备份；先删索引再删目录，失败留孤儿，下次启动 GC。
 8. 失败回滚：删 staging、状态 `failed`、旧索引与旧备份不动；已 rename 但索引未提交 → 启动时识别孤儿目录（通过校验则纳入，否则删除）。
 9. 恢复：停服 → 解压到 `.restore-<id>/` → 校验 → 现有世界目录改名 `.pre-restore-<utc>/` → 恢复目录改名到位；失败反向改名回滚。
 
-**理由**：`docs/ROADMAP.md:37` 要求停服备份先提供完整性基线；F01/F02（`docs/REVIEW-2026-10-29.md:28,38`）说明恢复顺序与路径边界必须先定义。
+**理由**：`docs/ROADMAP.md:37` 要求停服备份先提供完整性基线；F01/F02（`docs/archive/REVIEW-2026-10-29.md:28,38`）说明恢复顺序与路径边界必须先定义。
 
 **未决项**：`session.lock`/`logs/` 是否进备份（推荐 session.lock 进、logs 可选）；备份格式目录副本 vs zip；是否允许服务端未运行时离线备份（推荐允许，标 `consistency=offline_no_server`）。
 

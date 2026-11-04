@@ -57,7 +57,7 @@
   },
   "read_next": [
     "docs/ROADMAP.md",
-    "frontend/M1-FINAL-2026-11-01.md",
+    "docs/archive/frontend/M1-FINAL-2026-11-01.md",
     "frontend/NATIVE-PERFORMANCE.md",
     "agents/gpt-executor/NOTES.md",
     "agents/PROTOCOL.md"
@@ -87,7 +87,7 @@
     },
     {
       "kind": "verified",
-      "ref": "frontend/M1-FINAL-2026-11-01.md §2",
+      "ref": "docs/archive/frontend/M1-FINAL-2026-11-01.md §2",
       "summary": "本轮root377/0/1、front57/0、native lib5/0、native Clippy/format/build PASS；release4m09s。根业务代码在后续前端/壳改动中未变。"
     },
     {
@@ -147,7 +147,7 @@
     },
     {
       "kind": "verified",
-      "ref": "frontend/M1-FINAL-2026-11-01.md §9/§10；verified-Gc26Le/native-resource-summary.json、final-quiet-idle.json、final-quiet-windows.json",
+      "ref": "docs/archive/frontend/M1-FINAL-2026-11-01.md §9/§10；verified-Gc26Le/native-resource-summary.json、final-quiet-idle.json、final-quiet-windows.json",
       "summary": "电脑授权已恢复；直接校验和独立空目录完整安装均committed/3665完成，成功迟订阅结束、失败任务直接观察。有界200尾；资源峰519.30MiB工作集/415.20MiB私有。最后安静CPU1.9484% FAIL，原世界散列不变。源129文件8be/exe0ca不变，本轮无生产改动，无测试重复宣称。"
     }
   ],

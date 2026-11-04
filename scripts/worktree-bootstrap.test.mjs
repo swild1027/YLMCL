@@ -7,7 +7,7 @@ import { spawnSync } from 'node:child_process';
 import { bootstrapWorktree, isTransferableSource } from './worktree-bootstrap.mjs';
 import { Coordinator } from '../agents/coord.mjs';
 
-const roles = ['ds-executor', 'ds-reviewer', 'gpt-executor', 'gpt-reviewer'];
+const roles = ['ds-executor', 'ds-reviewer', 'gpt-executor', 'leader'];
 
 function checkpoint(role) {
   return {
@@ -81,9 +81,9 @@ test('real linked worktree receives current context without transferring session
   fs.writeFileSync(path.join(source, 'notes.txt'), 'unknown untracked files are not copied\n');
   fs.mkdirSync(path.join(source, 'target'), { recursive: true });
   fs.writeFileSync(path.join(source, 'target', 'local.json'), '{}\n');
-  const active = checkpoint('gpt-reviewer');
+  const active = checkpoint('leader');
   active.session = { id: 'source-active-session', started_at: '2026-11-03T00:00:00.000Z' };
-  fs.writeFileSync(path.join(source, 'agents', 'gpt-reviewer', 'CURRENT.json'), JSON.stringify(active));
+  fs.writeFileSync(path.join(source, 'agents', 'leader', 'CURRENT.json'), JSON.stringify(active));
   const sourceStatus = git(source, ['status', '--porcelain', '--untracked-files=all']);
 
   const planned = bootstrapWorktree({ source, target, plan: true });
@@ -96,7 +96,7 @@ test('real linked worktree receives current context without transferring session
 
   const result = bootstrapWorktree({ source, target });
   assert.equal(result.coordination.active_sessions, 0);
-  assert.deepEqual(result.sessions_reset, ['gpt-reviewer']);
+  assert.deepEqual(result.sessions_reset, ['leader']);
   assert.equal(fs.readFileSync(path.join(target, 'AGENTS.md'), 'utf8'), 'current AI context\n');
   assert.equal(fs.readFileSync(path.join(target, 'docs', 'M3-M4-PLAN.md'), 'utf8'), 'current plan\n');
   assert.equal(fs.readFileSync(path.join(target, 'crates', 'new.rs'), 'utf8'), 'pub const CURRENT: bool = true;\n');
@@ -105,8 +105,8 @@ test('real linked worktree receives current context without transferring session
   assert.equal(fs.existsSync(path.join(target, 'target', 'ai-worktree', 'bootstrap.json')), true);
   assert.equal(git(source, ['status', '--porcelain', '--untracked-files=all']), sourceStatus);
 
-  const sourceState = JSON.parse(fs.readFileSync(path.join(source, 'agents', 'gpt-reviewer', 'CURRENT.json'), 'utf8'));
-  const targetState = JSON.parse(fs.readFileSync(path.join(target, 'agents', 'gpt-reviewer', 'CURRENT.json'), 'utf8'));
+  const sourceState = JSON.parse(fs.readFileSync(path.join(source, 'agents', 'leader', 'CURRENT.json'), 'utf8'));
+  const targetState = JSON.parse(fs.readFileSync(path.join(target, 'agents', 'leader', 'CURRENT.json'), 'utf8'));
   assert.equal(sourceState.session.id, 'source-active-session');
   assert.equal(sourceState.revision, 9);
   assert.equal(targetState.session, null);
@@ -114,8 +114,8 @@ test('real linked worktree receives current context without transferring session
   const coordinator = new Coordinator(target);
   assert.equal(coordinator.check().active_sessions, 0);
   assert.equal(coordinator.workspace().root, target);
-  coordinator.claim('gpt-reviewer', 9);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(source, 'agents', 'gpt-reviewer', 'CURRENT.json'), 'utf8')).revision, 9);
+  coordinator.claim('leader', 9);
+  assert.equal(JSON.parse(fs.readFileSync(path.join(source, 'agents', 'leader', 'CURRENT.json'), 'utf8')).revision, 9);
   assert.throws(() => bootstrapWorktree({ source, target }), /must be clean/);
 
   for (const name of ['docs/M3-M4-PLAN.md', 'frontend/src/new.ts', 'agents/ds-reviewer/REVIEW.md']) {

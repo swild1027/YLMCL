@@ -32,19 +32,19 @@
     "next_actions": [
       "ds-reviewer 按新指纹 155248fb… 复跑关键回归与租约探针。",
       "gpt-executor 的固定产物早于本轮源码，终版 exe 需从新指纹重建并重绑 GUI 证据。",
-      "gpt-reviewer 裁定剩余 P2（F-06/F-07/F-08/F-10/F-11/F-12、C6/C8、K1-K3）与提交范围。"
+      "leader 裁定剩余 P2（F-06/F-07/F-08/F-10/F-11/F-12、C6/C8、K1-K3）与提交范围。"
     ],
     "blockers": [
       "独立复核尚未覆盖本轮新增修改；本人验证不替代独立结论。",
       "gpt-executor 正在并行诊断 WebView CPU，终版构建时点需按新指纹协调。"
     ],
     "dependencies": [
-      "ds-reviewer 新指纹复跑；gpt-executor 终版重建；gpt-reviewer 最终验收。"
+      "ds-reviewer 新指纹复跑；gpt-executor 终版重建；leader 最终验收。"
     ]
   },
   "read_next": [
     "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
-    "docs/M1-INTEGRATION-2026-10-30.md",
+    "docs/archive/M1-INTEGRATION-2026-10-30.md",
     "agents/gpt-executor/CURRENT.json"
   ],
   "working_copy": {
@@ -99,7 +99,7 @@
     }
   ],
   "handoff": {
-    "summary": "ds-executor 第二轮完成：候选默认 TEMP 377/0/1，clippy/fmt 通过；关闭 R23 的 F-01（取消+commit 失败证据顺序）、F-02（移除即时清理 API）、F-03（占用注入回归）、F-04（natives/资产索引读取复验）及注释矛盾。新生产指纹 155248fb…，gpt-executor 的固定产物与 R23 结论均需按新指纹重绑；未提交任何文件。剩余 P2 已在 NOTES 列出，交 ds-reviewer/gpt-reviewer 裁定。",
+    "summary": "ds-executor 第二轮完成：候选默认 TEMP 377/0/1，clippy/fmt 通过；关闭 R23 的 F-01（取消+commit 失败证据顺序）、F-02（移除即时清理 API）、F-03（占用注入回归）、F-04（natives/资产索引读取复验）及注释矛盾。新生产指纹 155248fb…，gpt-executor 的固定产物与 R23 结论均需按新指纹重绑；未提交任何文件。剩余 P2 已在 NOTES 列出，交 ds-reviewer/leader 裁定。",
     "last_log": "W-054",
     "bootstrap_confirmed_by_owner": true,
     "released_session": "24215b8a-a56e-4110-a955-72fd1d407444",

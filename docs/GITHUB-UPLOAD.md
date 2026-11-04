@@ -1,6 +1,6 @@
 # 把当前仓库上传 GitHub（Windows / PowerShell）
 
-本仓库已有 .git 与 main，不需要 git init。先用 git status 和 git log 核对当前状态：若交付已有本地提交且工作树干净，可直接进入远端关联步骤；否则先提交完整源码再推送。源码上传与发布可执行安装包分开；本轮尚无安装器/签名。验收状态见 ACCEPTANCE-2026-11-01.md。
+本仓库已有 .git 与 main，不需要 git init。先用 git status 和 git log 核对当前状态：若交付已有本地提交且工作树干净，可直接进入远端关联步骤；否则先提交完整源码再推送。源码上传与发布可执行安装包分开；本轮尚无安装器/签名。验收状态见 archive/ACCEPTANCE-2026-11-01.md。
 
 ## 1. 准备空远端
 

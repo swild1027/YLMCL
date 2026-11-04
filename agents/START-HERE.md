@@ -1,13 +1,13 @@
 # 按身份立即接手
 
-适用触发：用户说“你是 ds-executor / ds-reviewer / gpt-executor / gpt-reviewer”，或旧 agent 返回、上下文压缩后继续、会话中途替换。固定代号代表可交接的工作槽位，不绑定某个模型/会话，也不永久限定职责。
+适用触发：用户说“你是 ds-executor / ds-reviewer / gpt-executor / leader”，或旧 agent 返回、上下文压缩后继续、会话中途替换。固定代号代表可交接的工作槽位，不绑定某个模型/会话，也不永久限定职责。
 
 ## 第一个动作
 
 在仓库根目录运行（Node ≥22.12，使用现有开发依赖，不安装包）：
 
 ```powershell
-node agents/coord.mjs brief gpt-reviewer
+node agents/coord.mjs brief leader
 ```
 
 把末尾身份换成用户指定代号。输出同时包含：
@@ -39,7 +39,7 @@ brief 指出 HEAD 前进时，先判定变更是否影响当前结论；不盲�
 确认前任停止、未提交改动归属及授权任务后，用刚读到的 revision 认领。例如初始 revision=1：
 
 ```powershell
-node agents/coord.mjs claim gpt-reviewer --expect 1
+node agents/coord.mjs claim leader --expect 1
 ```
 
 保存返回的 `session.id` 和新 revision；它们用于本会话的 checkpoint/record/release。每次写入前重新读取当前修订，不能盲目重试旧 patch。

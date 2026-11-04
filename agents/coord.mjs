@@ -5,7 +5,7 @@ import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
-const ROLES = ['ds-executor', 'ds-reviewer', 'gpt-executor', 'gpt-reviewer'];
+const ROLES = ['ds-executor', 'ds-reviewer', 'gpt-executor', 'leader'];
 const STATES = ['planned', 'in_progress', 'implemented', 'needs_review', 'blocked', 'done'];
 const PATCH_KEYS = ['baseline_commit', 'task', 'read_next', 'working_copy', 'evidence', 'handoff'];
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
@@ -55,7 +55,7 @@ export class Coordinator {
   project() { return read(path.join(this.directory, 'PROJECT.json')); }
   workspace() {
     const git = args => execFileSync('git', args, { cwd: this.root, encoding: 'utf8', maxBuffer: 4 * 1024 * 1024 }).trimEnd();
-    return { head: git(['rev-parse', 'HEAD']), branch: git(['branch', '--show-current']), dirty: git(['status', '--short']) };
+    return { root: this.root, head: git(['rev-parse', 'HEAD']), branch: git(['branch', '--show-current']), dirty: git(['status', '--short']) };
   }
   validateState(state) {
     assert(state.schema_version === 1 && ROLES.includes(state.role), 'Invalid checkpoint schema/role');
@@ -75,8 +75,10 @@ export class Coordinator {
     assert(state.working_copy && filled(state.working_copy.attribution) && Array.isArray(state.working_copy.paths), 'Missing dirty-work attribution');
     assert(state.handoff && filled(state.handoff.summary) && filled(state.handoff.last_log), 'Missing handoff summary/log');
     assert(state.session === null || (filled(state.session.id) && filled(state.session.started_at)), 'Invalid session');
-    const allowed = this.project().roles[state.role].allowed_scope;
-    for (const s of task.scope) assert(allowed.some(p => contains(p, s)), 'Scope outside role boundary: ' + s);
+    if (state.role !== 'leader') {
+      const allowed = this.project().roles[state.role].allowed_scope;
+      for (const s of task.scope) assert(allowed.some(p => contains(p, s)), 'Scope outside role boundary: ' + s);
+    }
   }
   check() {
     const states = ROLES.map(role => this.state(role));

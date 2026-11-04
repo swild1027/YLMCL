@@ -4,9 +4,9 @@
 
 Minecraft 启动器：Rust 内核与应用服务、CLI、Tauri 桌面壳和 React 前端。必要功能保持内建，工程内部保持低耦合、高内聚；服务端管理是后续按需分发的独立套件。
 
-已接通真实实例、离线身份、安装任务、手选 Java、启动和运行会话；M2 代码已加入 Microsoft 设备码授权、CurrentUser DPAPI 凭据、账号选择/移除、按需刷新和显式正版启动身份。Windows x64 / 原版 1.20.1 / Java 17 的 M1 本机 GUI 安装→标题→测试世界→退出码 0→重开后二次启动已实测。M2 的真实授权/在线会话、CPU预算和干净Windows仍按当轮验收证据区分，不以故障注入或预览冒充实机结果；最新裁定见 [M2 总验收](ACCEPTANCE-M2-2026-11-03.md)。
+已接通真实实例、离线身份、安装任务、手选 Java、启动和运行会话；M2 代码已加入 Microsoft 设备码授权、CurrentUser DPAPI 凭据、账号选择/移除、按需刷新和显式正版启动身份。Windows x64 / 原版 1.20.1 / Java 17 的 M1 本机 GUI 安装→标题→测试世界→退出码 0→重开后二次启动已实测。真实授权/在线会话、CPU预算和干净Windows仍按当轮验收证据区分，不以故障注入或预览冒充实机结果。
 
-当前功能裁定见 [M2 总验收](ACCEPTANCE-M2-2026-11-03.md)；[接口统一与维护索引](INTERFACES.md)；[GitHub上传教程](GITHUB-UPLOAD.md)。
+当前成品与限制见 [v0.1.0 验收和 Release 报告](RELEASE-V0.1.0.md)；[M2 总验收](archive/ACCEPTANCE-M2-2026-11-03.md) 保留历史证据；另见 [接口统一与维护索引](INTERFACES.md) 和 [GitHub上传教程](GITHUB-UPLOAD.md)。
 
 ## 先读什么
 
@@ -15,8 +15,8 @@ Minecraft 启动器：Rust 内核与应用服务、CLI、Tauri 桌面壳和 Reac
 - [当前计划与阶段状态](ROADMAP.md)：目标、职责边界和实施顺序的唯一计划来源。
 - [M3/M4 交付计划](M3-M4-PLAN.md)：当前轮的固定组合、短切片依赖、发布门与架构门禁。
 - [全流程兼容设计](COMPATIBILITY.md)：新旧版本、加载器与外部实例的适配边界；M3/M4 阶段状态只在 ROADMAP §7。
-- [当前架构与维护入口](ARCHITECTURE.md) / [M1 集成与实机证据](M1-INTEGRATION-2026-10-30.md)。
-- [R20 独立验收快照](ACCEPTANCE-2026-10-30.md) / [修复前 R22 深审](CODE-REVIEW-2026-10-30-R22.md)：历史基线与问题来源。
+- [当前架构与维护入口](ARCHITECTURE.md) / [M1 集成与实机证据](archive/M1-INTEGRATION-2026-10-30.md)。
+- [R20 独立验收快照](archive/ACCEPTANCE-2026-10-30.md) / [修复前 R22 深审](archive/CODE-REVIEW-2026-10-30-R22.md)：历史基线与问题来源。
 - [前端运行](../frontend/README.md) / [原生构建与模式](../frontend/NATIVE-RUNBOOK.md)。
 - [协作规则](../agents/README.md) / [共享日志](../agents/LOG.md)：四个固定代号、用户决定与每轮记录。
 - [Git 开发流程与 Kimi/Bash 排障](GIT-WORKFLOW.md)：分支/worktree、精确提交、只读诊断、集成与恢复。
@@ -113,8 +113,8 @@ target\debug\ylmcl-cli.exe sessions --game-dir <DIR> --json   # 旧式 ad-hoc la
 - 无法解析的会话记录会阻塞该 game 目录；本轮不提供强制结算命令，只能在确认无游戏进程后手动移走该记录。
 - `.ylmcl-runtime.lock` 会留在 game 目录根部（避免 unlink 竞态），不含用户数据。
 - 实例内 `versions/<version>` 仍是标准游戏内容布局；Windows 保留名版本的目录清洗尚未单独加固。
-- 本轮真机为 1.8.9（Zulu 8）与 1.20.1（Zulu 17）；两个进程均完成资源加载，但未人工进入标题画面/测试世界，不据此声明 M1 完成。后续 M1-5 已完成标题/测试世界链，见 [2026-11-01 验收](ACCEPTANCE-2026-11-01.md)。
-- 四类支持证据、命令与关键输出见 [R21 支持证据台账](SUPPORT-EVIDENCE-2026-10-30-R21.md)。`target/r21-evidence/` 是本轮本地证据目录，不属于源码或默认测试输入。
+- 本轮真机为 1.8.9（Zulu 8）与 1.20.1（Zulu 17）；两个进程均完成资源加载，但未人工进入标题画面/测试世界，不据此声明 M1 完成。后续 M1-5 已完成标题/测试世界链，见 [2026-11-01 验收](archive/ACCEPTANCE-2026-11-01.md)。
+- 四类支持证据、命令与关键输出见 [R21 支持证据台账](archive/SUPPORT-EVIDENCE-2026-10-30-R21.md)。`target/r21-evidence/` 是本轮本地证据目录，不属于源码或默认测试输入。
 
 ## 文档与本地产物
 

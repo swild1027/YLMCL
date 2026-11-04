@@ -294,3 +294,15 @@
 - 工作范围：frontend/src/、frontend/src-tauri/、frontend/tests/、frontend/NATIVE-RUNBOOK.md、crates/ylmcl-contract/src/、crates/ylmcl-app/src/lib.rs、crates/ylmcl-app/src/instances.rs、crates/ylmcl-app/src/appearance.rs、docs/INTERFACES.md、docs/M3-M4-PLAN.md、docs/RELEASE-V0.1.0.md、agents/gpt-reviewer/、agents/README.md。
 - 后续计划：完成本次精确提交/本地集成；若用户继续要求完善工作树，再独立修复该基线问题。
 - 未决或分歧：worktree-bootstrap 根路径归属需要单独切片定位，不能由本次 UI 交付宣称已修复。
+
+
+## W-087 · 2026-11-04 23:58 · 仓库历史可读化、leader迁移与资料归档
+
+- 表达类型：仓库整理、历史改写、协作迁移、验证。
+- 主题与状态：repository-history-and-workspace-cleanup；done。
+- 内容：历史改写只改变提交说明和引用，未改变树内容、作者、时间、合并拓扑或工作树状态。旧LOG/NOTES/H记录保留原代号；其他工作树已有协作改动未覆盖。
+- 工程影响：后续AI以leader和docs当前入口接手，历史报告只在docs/archive按需查证；旧SHA可通过新提交正文X-Original-Commit追溯。
+- 依据：node scripts/check.mjs --scope repository；node scripts/git-doctor.mjs --check --staged；git fsck --no-dangling --full；target/repository-cleanup/{pre-reword.bundle,commit-map.json,rewrite-result.json,worktrees-after.json}。
+- 工作范围：agents/、docs/、quality-reports/、frontend/docs/、scripts/worktree-bootstrap.test.mjs、AGENTS.md、README.md、.gitignore、debug.log。
+- 后续计划：由owner提交当前整理切片并快进main，保留本地恢复bundle和新旧SHA映射，不推送。
+- 未决或分歧：远端origin未同步，后续公开改写需明确force-push授权；既有Release制品未替换。真实实例、截图、测试数据和构建缓存保留，不做递归清理。

@@ -981,3 +981,17 @@
 结论：与本切片相关的 Rust、前端和 Tauri 验证已通过；基线 worktree 问题不隐藏也不借机扩大实现范围。
 遗留：worktree-bootstrap 根路径归属需要单独切片定位，不能由本次 UI 交付宣称已修复。
 下一步：完成本次精确提交/本地集成；若用户继续要求完善工作树，再独立修复该基线问题。
+
+
+## W-087 · 2026-11-04 23:58 · 仓库历史可读化、leader迁移与资料归档
+
+工作轮数：W-087
+时间：2026-11-04 23:58
+执行者：leader
+审查人：leader
+审查对象文件：agents/、docs/、quality-reports/、frontend/docs/、scripts/worktree-bootstrap.test.mjs、AGENTS.md、README.md、.gitignore、debug.log
+修改：51个旧提交逐一改为可读中文说明并保留原SHA；主控迁移为leader且可在授权任务内负责全仓；修复workspace.root；历史报告和迁移期资料归入docs/archive；删除确认的输入法debug.log并脱敏本机路径。
+发现：历史改写只改变提交说明和引用，未改变树内容、作者、时间、合并拓扑或工作树状态。旧LOG/NOTES/H记录保留原代号；其他工作树已有协作改动未覆盖。
+结论：repository检查Node 18/18、Windows staging 3/3通过；12项角色/工作树测试包含在内；22个现行Markdown文件链接有效；staged git-doctor、bundle verify与git fsck均通过。
+遗留：远端origin未同步，后续公开改写需明确force-push授权；既有Release制品未替换。真实实例、截图、测试数据和构建缓存保留，不做递归清理。
+下一步：由owner提交当前整理切片并快进main，保留本地恢复bundle和新旧SHA映射，不推送。

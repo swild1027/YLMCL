@@ -7,7 +7,7 @@ import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { Coordinator, scopePath } from './coord.mjs';
 
-const roles = ['ds-executor', 'ds-reviewer', 'gpt-executor', 'gpt-reviewer'];
+const roles = ['ds-executor', 'ds-reviewer', 'gpt-executor', 'leader'];
 
 function fixture(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ylmcl-coord-test-'));
@@ -97,6 +97,13 @@ test('unsafe paths, out-of-bound scopes and protected fields fail without writin
   assert.equal(c.state('ds-executor').revision, 2);
 });
 
+test('leader can own any concrete repository scope without weakening other roles', t => {
+  const c = fixture(t), s = c.claim('leader', 1);
+  const next = c.checkpoint('leader', s.session.id, 2, { task: { ...s.task, scope: ['foreign/file.txt'] } });
+  assert.deepEqual(next.task.scope, ['foreign/file.txt']);
+  assert.equal(c.state('leader').revision, 3);
+});
+
 test('existing command guard is never stolen because it looks old', t => {
   const c = fixture(t);
   fs.writeFileSync(c.lock, '{"pid":1,"created_at":"1900-01-01"}');
@@ -106,19 +113,19 @@ test('existing command guard is never stolen because it looks old', t => {
 });
 
 test('record chooses current maximum, writes both indexes and advances checkpoint', t => {
-  const c = fixture(t), s = c.claim('gpt-reviewer', 1);
+  const c = fixture(t), s = c.claim('leader', 1);
   const entry = { title: 'audit', changes: 'docs', findings: 'facts', conclusion: '8 passed / 0 failed', remaining: 'GUI unverified', next: 'review delivery', impact: 'handoff', evidence: 'command and result' };
-  const result = c.record('gpt-reviewer', s.session.id, 2, entry);
+  const result = c.record('leader', s.session.id, 2, entry);
   assert.equal(result.id, 'W-008');
   assert.ok(fs.readFileSync(path.join(c.directory, 'LOG.md'), 'utf8').includes('## W-008'));
-  assert.ok(fs.readFileSync(path.join(c.directory, 'gpt-reviewer', 'NOTES.md'), 'utf8').includes('## W-008'));
-  assert.equal(c.state('gpt-reviewer').handoff.last_log, 'W-008');
+  assert.ok(fs.readFileSync(path.join(c.directory, 'leader', 'NOTES.md'), 'utf8').includes('## W-008'));
+  assert.equal(c.state('leader').handoff.last_log, 'W-008');
   assert.equal(c.check().pending_record, false);
 });
 
 test('interrupted partial record recovers once without truncating later foreign append', t => {
-  const c = fixture(t), s = c.claim('gpt-reviewer', 1);
-  const logFile = path.join(c.directory, 'LOG.md'), notesFile = path.join(c.directory, 'gpt-reviewer', 'NOTES.md');
+  const c = fixture(t), s = c.claim('leader', 1);
+  const logFile = path.join(c.directory, 'LOG.md'), notesFile = path.join(c.directory, 'leader', 'NOTES.md');
   const logBefore = fs.readFileSync(logFile), notesBefore = fs.readFileSync(notesFile);
   const log = '\n## W-008 · recovered\n', notes = '\n## W-008 · recovered note\n';
   const state = { ...s, revision: 3, handoff: { ...s.handoff, last_log: 'W-008' } };
@@ -135,7 +142,7 @@ test('interrupted partial record recovers once without truncating later foreign 
 });
 
 test('conflicting append is preserved and leaves recovery journal for investigation', t => {
-  const c = fixture(t), s = c.claim('gpt-reviewer', 1);
+  const c = fixture(t), s = c.claim('leader', 1);
   const logFile = path.join(c.directory, 'LOG.md'), notesFile = path.join(c.directory, s.role, 'NOTES.md');
   const logBefore = fs.readFileSync(logFile), notesBefore = fs.readFileSync(notesFile);
   const before = b => ({ bytes: b.length, sha256: crypto.createHash('sha256').update(b).digest('hex') });

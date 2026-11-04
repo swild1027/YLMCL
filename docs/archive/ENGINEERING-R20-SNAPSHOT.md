@@ -55,7 +55,7 @@ export NO_PROXY=127.0.0.1,localhost
 
 本机已验证过的工具链（仅作参考，不是项目硬编码）：
 
-- cargo：`<profile>/.cargo/bin/cargo.exe`
+- cargo：`C:/Users/<用户>/.cargo/bin/cargo.exe`
 - MSVC：`A:/Engineering Softwares/VS/VC/Tools/MSVC/14.51.36231`
 - Windows SDK：`A:/Windows Kits/10`
 - C 编译器 wrapper：`_handoff_build/YLMCL_2.0_AI_HANDOFF_2026-10-27/env/ylmcl_cc_wrapper.bat`
@@ -245,7 +245,7 @@ B（契约闭环，`08c55cc`）：
 3. 最小应用服务已存在（`ylmcl-app`，第 18 轮），CLI 已改走同一入口；Tauri 壳与 React Gateway 下一步接它，不重做页面。Java/实例/进程先按模块组织，按实际复用再拆 crate。
    这里的模块化指职责分层；安装、Java、账号与运行等必要功能保留内建并直接复用，不做逐功能插件化。
 4. 服务端套件保留正式需求，放在客户端闭环后：按需安装、扫描/导入、模块管理、手动备份与恢复；随后自动备份/Paper、模组服务端。默认包不携带服务端业务产物。
-5. 四 agent 的 owner/reviewer、模块所有权、B0–B5 门禁及可并行范围以路线图为准；核查证据见 [`docs/ARCHITECTURE-AUDIT-2026-10-29.md`](../../docs/ARCHITECTURE-AUDIT-2026-10-29.md)。
+5. 四 agent 的 owner/reviewer、模块所有权、B0–B5 门禁及可并行范围以路线图为准；核查证据见 [`docs/ARCHITECTURE-AUDIT-2026-10-29.md`](ARCHITECTURE-AUDIT-2026-10-29.md)。
 
 ## 4. 架构
 
@@ -545,11 +545,11 @@ ylmcl-rust/
 ## 9. 文档与维护约定
 
 - [`docs/ROADMAP.md`](../../docs/ROADMAP.md)：当前目标、模块边界、交付阶段与四 agent 协作的唯一计划来源。
-- [`docs/ARCHITECTURE-AUDIT-2026-10-29.md`](../../docs/ARCHITECTURE-AUDIT-2026-10-29.md)：本轮全局核查快照、验证边界与方向风险。
+- [`docs/ARCHITECTURE-AUDIT-2026-10-29.md`](ARCHITECTURE-AUDIT-2026-10-29.md)：本轮全局核查快照、验证边界与方向风险。
 
 - 本 README：状态、开发进程、架构、逐文件索引、测试地图、边界。
-- [`docs/ENGINEERING.md`](../../docs/ENGINEERING.md)：第 9–14 轮详细工程汇报（stage/commit/scope/delta/evidence/status/residual/next/review）、真机数字、验收记录。
-- [`docs/REVIEW-2026-10-29.md`](../../docs/REVIEW-2026-10-29.md)：全仓审查报告 F01–F19，含干净检出与 fixtures 缺口。
+- [`docs/ENGINEERING.md`](ENGINEERING.md)：第 9–14 轮详细工程汇报（stage/commit/scope/delta/evidence/status/residual/next/review）、真机数字、验收记录。
+- [`docs/REVIEW-2026-10-29.md`](REVIEW-2026-10-29.md)：全仓审查报告 F01–F19，含干净检出与 fixtures 缺口。
 - [`agents/README.md`](../../agents/README.md)：人类命令的“共同大事”、四 agent 分工与协作规则。
 - [`agents/LOG.md`](../../agents/LOG.md)：四 agent 共享的顺序日志（W-001 起），每轮五段式索引，不写详细过程。
 - `agents/<agent>/NOTES.md`：各 agent 的立场、`file:line` 证据与分歧；只追加。

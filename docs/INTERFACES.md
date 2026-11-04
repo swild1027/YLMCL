@@ -43,4 +43,4 @@ cancelled=false 可表示提交已开始或已经结束，当前 status 没有 C
 
 错误码存在兼容映射：版本规划错误/实例IO/worker失败并非精细统一分类；保持现有 wire 字符串，不悄悄改调用者退出码。任务摘要跨重启持久化、在途启动关闭、minimize设置冲突、列表读侧迁移仍按R23记录保留，不能以接口注释宣称实现。
 
-未来演进先补对应兼容/故障回归，再改协议。详见 ARCHITECTURE.md、ACCEPTANCE-2026-11-01.md 和本轮 M2 总验收报告。
+未来演进先补对应兼容/故障回归，再改协议。详见 ARCHITECTURE.md、archive/ACCEPTANCE-2026-11-01.md 和本轮 M2 总验收报告。
