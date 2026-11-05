@@ -330,3 +330,15 @@
 - 工作范围：AGENTS.md、agents/PROTOCOL.md、agents/README.md、agents/leader/。
 - 后续计划：独立规则提交快进main；后续主控调度照此执行。
 - 未决或分歧：已存在的工作树不会自动同步，接续须读取规则提交。
+
+
+## W-127 · 2026-11-05 18:31 · 总工作区收拢到 ylmcl-rust
+
+- 表达类型：工作区整理、Git worktree、协作通知、验证。
+- 主题与状态：workspace-root-consolidation；done。
+- 内容：ylmcl-ds-review-w6 与 ylmcl-gpt-m5-0 被活动句柄占用，Git 与 OS 级移动均安全失败并回滚；未丢失任何分支、未提交改动或 target。
+- 工程影响：后续新 worktree 统一放 workspaces/，执行者不再依赖 default-workspace 同级路径；总入口固定为 ylmcl-rust。
+- 依据：git worktree list --porcelain；node scripts/check.mjs --scope repository；node target/main-v0-1-0/repository-cleanup/check-current-links.mjs；workspaces/ylmcl-pre-v0-1-0-main git status。
+- 工作范围：AGENTS.md、.gitignore、docs/GIT-WORKFLOW.md、agents/README.md、agents/leader/、WORKSPACE-NOTICE.md。
+- 后续计划：各位按 WORKSPACE-NOTICE.md 接手；释放两个句柄后执行通知中的 git worktree move，不强制删除。
+- 未决或分歧：两个旧路径等待占用释放后迁移；布局提交尚未按本轮推送。

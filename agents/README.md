@@ -270,3 +270,8 @@ agents/
 ### H-044 · 2026-11-05 · 调度安排默认在工作区可见
 
 用户要求主控之后的调度与安排也在工作区写明白，使执行者知道发生了什么、下一步、边界和顺序；能直接会话交流时例外。AGENTS 与 PROTOCOL 固化默认落盘、逐对象直达例外及跨工作树可见性，不把只写未共享分支或只发给用户当作执行者已收到。
+
+
+### H-045 · 2026-11-05 · 总工作区收拢到 ylmcl-rust
+
+用户要求总工作区固定为 `ylmcl-rust`，不要再向 default-workspace 同级扩散，并通知已停止的执行者工作位置。正式布局为：`ylmcl-rust` 根目录是权威主工作树并承载 `main`，并行 linked worktree 统一放 `ylmcl-rust/workspaces/ylmcl-*`。迁移保留各工作树未提交改动与 `target/`；旧 main sibling 的 target 备份到根目录，根目录外部质量报告改动迁到 `workspaces/ylmcl-pre-v0-1-0-main`。`ylmcl-ds-review-w6` 与 `ylmcl-gpt-m5-0` 因目录仍被活动句柄占用暂留旧路径，成果未丢，释放后可再迁移；不得以强制删除处理。新工作树默认创建在 `workspaces/` 内，具体映射见根 `WORKSPACE-NOTICE.md`。

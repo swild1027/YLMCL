@@ -18,7 +18,7 @@ Git 是本项目的底层版本管理方式。所有 AI 对代码、测试、fix
 
 四身份可更换模型/会话，当前分工不因代号永久固定。会话 token、revision 和写入 scope 用于防止旧会话/旧快照覆盖；没有登记也不证明没有外部写入者。结束前更新检查点、用 record 追加共享与本人记录、release 释放登记。共同方法由用户本轮授权写在 agents/PROTOCOL.md，执行指挥卡仍只在对话中交给用户。
 
-独立 Git worktree 不会自动带来主工作树未提交的代码、最新文档或协作状态。AI 接入前先按 `docs/GIT-WORKFLOW.md`「AI 直接接入 linked worktree」执行 `scripts/worktree-bootstrap.mjs` 的 plan/bootstrap；完成后再运行本地 `agents/coord.mjs brief <身份>`。没有完成快照接入时，不把 HEAD 中的旧计划/旧 CURRENT 当作当前任务，也不将源工作树的活动 session 复制成目标写入权。不同工作树的锁和记录不自动共享。
+`ylmcl-rust` 根目录是权威主工作树，并行 linked worktree 统一放在 `ylmcl-rust/workspaces/`，不要再在 default-workspace 下新建同级目录。独立 Git worktree 不会自动带来主工作树未提交的代码、最新文档或协作状态。AI 接入前先按 `docs/GIT-WORKFLOW.md`「AI 直接接入 linked worktree」执行 `scripts/worktree-bootstrap.mjs` 的 plan/bootstrap；完成后再运行本地 `agents/coord.mjs brief <身份>`。没有完成快照接入时，不把 HEAD 中的旧计划/旧 CURRENT 当作当前任务，也不将源工作树的活动 session 复制成目标写入权。不同工作树的锁和记录不自动共享。
 
 ## 最小阅读集
 

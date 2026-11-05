@@ -1023,3 +1023,17 @@
 结论：文档diff检查与coord check通过；仅规则和本人记录，不运行产品测试。
 遗留：已存在的工作树不会自动同步，接续须读取规则提交。
 下一步：独立规则提交快进main；后续主控调度照此执行。
+
+
+## W-127 · 2026-11-05 18:31 · 总工作区收拢到 ylmcl-rust
+
+工作轮数：W-127
+时间：2026-11-05 18:31
+执行者：leader
+审查人：leader
+审查对象文件：AGENTS.md、.gitignore、docs/GIT-WORKFLOW.md、agents/README.md、agents/leader/、WORKSPACE-NOTICE.md
+修改：ylmcl-rust 根目录接管正式 main；16个 linked worktree 迁入 ylmcl-rust/workspaces；旧 main target 备份到根 target；根目录质量报告改动迁到 pre-v0-1-0-main 工作树；更新 AGENTS、GIT-WORKFLOW、.gitignore、H-045 和 WORKSPACE-NOTICE。
+发现：ylmcl-ds-review-w6 与 ylmcl-gpt-m5-0 被活动句柄占用，Git 与 OS 级移动均安全失败并回滚；未丢失任何分支、未提交改动或 target。
+结论：git worktree list 核对根目录为 main，16个工作树已在新布局，仅两个例外在通知中明确；repository检查Node 18/18、staging 3/3，现行Markdown链接22个文件全部有效。
+遗留：两个旧路径等待占用释放后迁移；布局提交尚未按本轮推送。
+下一步：各位按 WORKSPACE-NOTICE.md 接手；释放两个句柄后执行通知中的 git worktree move，不强制删除。

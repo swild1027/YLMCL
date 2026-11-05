@@ -36,22 +36,22 @@ node scripts/git-doctor.mjs --require-bash
 
 先 `git status --short`、`git log -5 --oneline`，再读 agents 接手入口并认领。脏工作区先确认归属；不为了拉取或切分支而 reset、自动 stash 或覆盖别人的文件。
 
-本仓库约定短期分支 `codex/<topic>`，一个分支对应一个可验收切片。共享文件夹一次只有一个当前分支；在里面创建四个分支不能隔离四个人的文件。已有并行写入时保持当前分支，由协调规约划分文件；需要独立分支时从另一个目录创建 worktree。
+本仓库约定短期分支 `codex/<topic>`，一个分支对应一个可验收切片。共享文件夹一次只有一个当前分支；在里面创建四个分支不能隔离四个人的文件。已有并行写入时保持当前分支，由协调规约划分文件；需要独立分支时在 `ylmcl-rust/workspaces/` 内创建 linked worktree，不要再扩散到 default-workspace 的同级目录。
 
 ### AI 直接接入 linked worktree
 
-普通 `git worktree add` 只取得目标 HEAD，**不会带来主工作树未提交的 M2/M3 代码、最新计划和协作状态**。不能只凭目标目录里的旧 AGENTS/CURRENT 开始新阶段。先在权威主工作树运行：
+普通 `git worktree add` 只取得目标 HEAD，**不会带来主工作树未提交的代码、最新计划和协作状态**。不能只凭目标目录里的旧 AGENTS/CURRENT 开始新阶段。先在权威主工作树 `ylmcl-rust` 运行：
 
 ```powershell
-git worktree add --detach ../ylmcl-m3 HEAD
-node scripts/worktree-bootstrap.mjs --target ../ylmcl-m3 --plan
-node scripts/worktree-bootstrap.mjs --target ../ylmcl-m3
+git worktree add --detach workspaces/ylmcl-<topic> HEAD
+node scripts/worktree-bootstrap.mjs --target workspaces/ylmcl-<topic> --plan
+node scripts/worktree-bootstrap.mjs --target workspaces/ylmcl-<topic>
 ```
 
-需要短期分支时，把第一条改为 `git worktree add -b codex/<topic> ../ylmcl-m3 HEAD`。目标目录/分支存在时先检查，不强制覆盖。然后让 AI 直接进入目标目录，按通常入口接手：
+需要短期分支时，把第一条改为 `git worktree add -b codex/<topic> workspaces/ylmcl-<topic> HEAD`。目标目录/分支存在时先检查，不强制覆盖。然后让 AI 直接进入目标目录，按通常入口接手：
 
 ```powershell
-cd ../ylmcl-m3
+cd workspaces/ylmcl-<topic>
 node agents/coord.mjs brief <身份>
 ```
 

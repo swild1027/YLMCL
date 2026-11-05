@@ -28,3 +28,7 @@ _netrc
 /webview/
 /.DS_Store
 Thumbs.db
+
+# Linked development worktrees and local assistant runtime state.
+/workspaces/
+/.workbuddy/
