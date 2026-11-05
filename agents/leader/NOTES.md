@@ -49,3 +49,15 @@
 - 工作范围：docs/ROADMAP.md、agents/LOG.md、agents/leader/。
 - 后续计划：两执行者本人认领开工；后端交小SHA，leader接入后通知前端消费。
 - 未决或分歧：W6未验保留；未推送发布；其他身份CURRENT快照不提交。
+
+
+## W-137 · 2026-11-05 20:58 · M5两端首批静态验收
+
+- 表达类型：修改、验证。
+- 主题与状态：m5-first-acceptance；done。
+- 内容：P1原生创建入口移除且新流程disabled；P2冲突预览可提交。
+- 工程影响：保护既有功能和冲突提交边界。
+- 依据：M5-FIRST-REVIEW.md所列文件/行为。
+- 工作范围：docs/M5-FIRST-REVIEW.md、docs/ROADMAP.md、agents/LOG.md、agents/leader/。
+- 后续计划：两端先修上述问题，leader再组合接收。
+- 未决或分歧：等待两追加SHA及定向复核，窗口与真实获取未验。
