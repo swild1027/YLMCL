@@ -6,23 +6,19 @@ Minecraft 启动器：Rust 内核与应用服务、CLI、Tauri 桌面壳和 Reac
 
 已接通真实实例、离线身份、安装任务、手选 Java、启动和运行会话；M2 代码已加入 Microsoft 设备码授权、CurrentUser DPAPI 凭据、账号选择/移除、按需刷新和显式正版启动身份。Windows x64 / 原版 1.20.1 / Java 17 的 M1 本机 GUI 安装→标题→测试世界→退出码 0→重开后二次启动已实测。真实授权/在线会话、CPU预算和干净Windows仍按当轮验收证据区分，不以故障注入或预览冒充实机结果。
 
-当前成品与限制见 [v0.1.0 验收和 Release 报告](RELEASE-V0.1.0.md)；[M2 总验收](archive/ACCEPTANCE-M2-2026-11-03.md) 保留历史证据；另见 [接口统一与维护索引](INTERFACES.md) 和 [GitHub上传教程](GITHUB-UPLOAD.md)。
+当前成品与限制见 [v0.1.0 验收和 Release 报告](RELEASE-V0.1.0.md)；[M2 总验收](archive/verification/ACCEPTANCE-M2-2026-11-03.md) 保留历史证据；另见 [接口统一与维护索引](INTERFACES.md) 和 [GitHub上传教程](GITHUB-UPLOAD.md)。
 
-## 先读什么
+## 接手与维护入口
 
-- [AGENTS.md](../AGENTS.md)：AI 阅读顺序、改动入口与工作区边界。
-- [按身份接手](../agents/START-HERE.md)：新 agent 加入或旧 agent 返回时，定位当前工作、边界和下一步。
-- [当前计划与阶段状态](ROADMAP.md)：目标、职责边界和实施顺序的唯一计划来源。
-- [M3/M4 交付计划](M3-M4-PLAN.md)：当前轮的固定组合、短切片依赖、发布门与架构门禁。
-- [全流程兼容设计](COMPATIBILITY.md)：新旧版本、加载器与外部实例的适配边界；M3/M4 阶段状态只在 ROADMAP §7。
-- [当前架构与维护入口](ARCHITECTURE.md) / [M1 集成与实机证据](archive/M1-INTEGRATION-2026-10-30.md)。
-- [R20 独立验收快照](archive/ACCEPTANCE-2026-10-30.md) / [修复前 R22 深审](archive/CODE-REVIEW-2026-10-30-R22.md)：历史基线与问题来源。
-- [前端运行](../frontend/README.md) / [原生构建与模式](../frontend/NATIVE-RUNBOOK.md)。
-- [协作规则](../agents/README.md) / [共享日志](../agents/LOG.md)：四个固定代号、用户决定与每轮记录。
-- [Git 开发流程与 Kimi/Bash 排障](GIT-WORKFLOW.md)：分支/worktree、精确提交、只读诊断、集成与恢复。
-- [Windows 宿主/覆盖层兼容](NATIVE-COMPATIBILITY.md)：崩溃链证据、可选宿主隔离及影响边界。
+- [START-HERE](../agents/START-HERE.md) 与 brief：先恢复身份和真实工作树。
+- [ROADMAP §2/§9](ROADMAP.md#2-当前基线)：main、候选、证据边界和当前接点；M5尚未整体完成。
+- [ARCHITECTURE](ARCHITECTURE.md)、[INTERFACES](INTERFACES.md)、[COMPATIBILITY](COMPATIBILITY.md)：按本次切片读取，不先遍历历史。
+- [Git流程](GIT-WORKFLOW.md)、[前端运行](../frontend/README.md)、[原生模式](../frontend/NATIVE-RUNBOOK.md)：具体命令。
+- [W6证据](W6-INTEGRATION.md)、[旧Release](RELEASE-V0.1.0.md)、[历史索引](archive/README.md)：只查需要的SHA/阶段。
 
 统一验证入口为 `node scripts/check.mjs --scope repository|rust|frontend|native|all`（任选一个实际范围）；加 `--plan` 仅查看。CI 调用同一命令定义。模块切片如何选择范围与提交前快速检查见 Git 开发流程，不以脚本通过代替真实业务验收。
+
+repository 范围包含当前导航链接/章节、归档哈希和协调工具回归；单独检查资料可运行 `node scripts/check-context.mjs`。检查只读，不扫描历史正文中的旧相对链接，不访问网络，也不自动修复档案。
 
 Windows 原生验收先检查产物的完整性标签。当前开发工作区继承 Low 标签，直接运行其中的 exe 会以 Low 启动，与普通桌面发行环境不同。成功构建后，可用普通用户 PowerShell 执行 `pwsh -File scripts/stage-native.ps1 -SourceExe '本次构建的确切exe路径'`；没有 pwsh 时可使用 Windows PowerShell 的 `powershell.exe -File`，脚本同时兼容两者。工具创建默认安全属性的独立用户构建副本并验证 SHA-256，不修改源权限、不提权、不关闭用户软件、不启动程序。按输出路径运行并记录实际进程完整性与共存结果，不能将 Low 工作区失败直接外推为普通发行版失败。详细因果与限制见 NATIVE-COMPATIBILITY。
 
@@ -113,12 +109,12 @@ target\debug\ylmcl-cli.exe sessions --game-dir <DIR> --json   # 旧式 ad-hoc la
 - 无法解析的会话记录会阻塞该 game 目录；本轮不提供强制结算命令，只能在确认无游戏进程后手动移走该记录。
 - `.ylmcl-runtime.lock` 会留在 game 目录根部（避免 unlink 竞态），不含用户数据。
 - 实例内 `versions/<version>` 仍是标准游戏内容布局；Windows 保留名版本的目录清洗尚未单独加固。
-- 本轮真机为 1.8.9（Zulu 8）与 1.20.1（Zulu 17）；两个进程均完成资源加载，但未人工进入标题画面/测试世界，不据此声明 M1 完成。后续 M1-5 已完成标题/测试世界链，见 [2026-11-01 验收](archive/ACCEPTANCE-2026-11-01.md)。
-- 四类支持证据、命令与关键输出见 [R21 支持证据台账](archive/SUPPORT-EVIDENCE-2026-10-30-R21.md)。`target/r21-evidence/` 是本轮本地证据目录，不属于源码或默认测试输入。
+- 本轮真机为 1.8.9（Zulu 8）与 1.20.1（Zulu 17）；两个进程均完成资源加载，但未人工进入标题画面/测试世界，不据此声明 M1 完成。后续 M1-5 已完成标题/测试世界链，见 [2026-11-01 验收](archive/verification/ACCEPTANCE-2026-11-01.md)。
+- 四类支持证据、命令与关键输出见 [R21 支持证据台账](archive/verification/SUPPORT-EVIDENCE-2026-10-30-R21.md)。`target/r21-evidence/` 是本轮本地证据目录，不属于源码或默认测试输入。
 
 ## 文档与本地产物
 
-当前计划看 ROADMAP，具体审查结论看带日期的报告；LOG/NOTES 和 [R20 工程快照](archive/ENGINEERING-R20-SNAPSHOT.md) 是历史证据。历史条目的 `file:line` 对照当时提交，不据此判断当前实现。
+当前计划看 ROADMAP，具体审查结论看带日期的报告；LOG/NOTES 和 [R20 工程快照](archive/planning/ENGINEERING-R20-SNAPSHOT.md) 是历史证据。历史条目的 `file:line` 对照当时提交，不据此判断当前实现。
 
 `target/`、前端构建目录、WebView 配置和 `.taste-skill/` 为忽略的本地产物。源码、锁文件、fixtures、资源来源说明与审查证据不作为垃圾删除；本地产物也可能含真实测试实例，不整目录清空。
 

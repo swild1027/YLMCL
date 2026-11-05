@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import crypto from 'node:crypto';
 import { spawn } from 'node:child_process';
-import { Coordinator, scopePath } from './coord.mjs';
+import { Coordinator, scopePath, conciseBrief } from './coord.mjs';
 
 const roles = ['ds-executor', 'ds-reviewer', 'gpt-executor', 'leader'];
 
@@ -33,6 +33,32 @@ function fixture(t) {
   }
   return new Coordinator(root);
 }
+
+test('brief preserves write gates and a full recovery path without mutating history', t => {
+  const c = fixture(t), state = c.claim('ds-executor', 1);
+  state.task.completed = Array.from({length:80}, (_, i) => `old result ${i}`);
+  const full = {identity:'ds-executor', checkpoint:state, workspace:{head:'new',dirty:' M shared/file'}, warnings:['baseline differs']};
+  const before = JSON.stringify(full), brief = conciseBrief(full);
+  assert.equal(JSON.stringify(full), before);
+  assert.deepEqual(brief.checkpoint.session, state.session);
+  assert.equal(brief.checkpoint.revision, state.revision);
+  assert.deepEqual(brief.checkpoint.task.scope, state.task.scope);
+  assert.deepEqual(brief.checkpoint.task.blockers, state.task.blockers);
+  assert.deepEqual(brief.workspace, full.workspace);
+  assert.deepEqual(brief.warnings, full.warnings);
+  assert.equal(brief.checkpoint.task.completed, undefined);
+  assert.equal(brief.detail_sources.checkpoint, 'agents/ds-executor/CURRENT.json');
+  assert.match(brief.detail_sources.full_command, /--full$/);
+  assert.ok(JSON.stringify(brief).length < before.length);
+});
+
+test('decision ids remain unique across old tables and readable headings', t => {
+  const c = fixture(t), filename = path.join(c.root, 'agents', 'README.md');
+  fs.writeFileSync(filename, '| H-001 | old decision |\n### H-002 · new decision\n');
+  assert.equal(c.check().roles, 4);
+  fs.appendFileSync(filename, '### H-001 · duplicate\n');
+  assert.throws(() => c.check(), /Duplicate record ids/);
+});
 
 test('one active session and optimistic revision reject concurrent/stale claims', t => {
   const c = fixture(t), s = c.claim('ds-executor', 1);

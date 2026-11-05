@@ -1,95 +1,101 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 108,
-  "updated_at": "2026-11-05T10:31:48.618Z",
-  "baseline_commit": "d7001187a96e7964a4b2e882dbfea8dc8b6d982a",
+  "revision": 114,
+  "updated_at": "2026-11-05T11:31:27.562Z",
+  "baseline_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
   "session": null,
   "task": {
-    "id": "workspace-root-consolidation",
-    "stage": "根目录已接管 main，工作树通知和布局规则已更新",
     "status": "done",
-    "objective": "按用户指示把总工作区固定为 ylmcl-rust，收拢 default-workspace 下蔓延的 linked worktree，保留各执行者成果并通知所有身份。",
-    "scope": [
-      "AGENTS.md",
-      ".gitignore",
-      "docs/GIT-WORKFLOW.md",
-      "agents/README.md",
-      "agents/leader/",
-      "WORKSPACE-NOTICE.md"
-    ],
+    "id": "context-cleanup",
+    "blockers": [],
+    "objective": "整合日志/规则/通知，保留来源及编号，区分main与W6候选，消除过期信息和信息断层",
     "non_goals": [
-      "不修改产品代码、fixtures、依赖或 M5/W6 业务结论",
-      "不删除任何未提交成果、target 实例、测试证据或工作树",
-      "不强制移动仍被活动句柄占用的目录",
-      "不推送远端"
+      "不修改产品代码/依赖/fixtures",
+      "不接收未验M5生产代码",
+      "不改其他身份CURRENT或活动工作树",
+      "不删除实例/凭据/测试数据/缓存/未提交成果",
+      "不推送/发布"
     ],
     "completed": [
-      "ylmcl-rust 根目录已切换为正式 main，旧 sibling main 工作树已安全移除，其 target 备份到 target/main-v0-1-0。",
-      "16 个 linked worktree 已迁入 ylmcl-rust/workspaces/，分支、未提交改动和 target 随行保留。",
-      "根目录外部质量报告改动已迁入 workspaces/ylmcl-pre-v0-1-0-main，根目录不再承载该历史切片改动。",
-      "ylmcl-ds-review-w6 与 ylmcl-gpt-m5-0 因目录级活动句柄暂留旧路径，已多次安全重试并回滚；通知中给出后续移动命令。",
-      "AGENTS、GIT-WORKFLOW、.gitignore、agents README 和 WORKSPACE-NOTICE 已更新，规定新 worktree 一律创建在 workspaces/。"
+      "现行入口按用途分离；main2aaf与W6候选b9ae3ef/0889b6d及未验明确分开",
+      "36来源记录归为33正文；三份去重已验证所有非空行按序保留，源SHA/路径/双哈希可追溯",
+      "旧路径保留跳转；225导航/章节及档案哈希通过，协调状态有效",
+      "brief默认摘要且--full恢复完整，H新旧格式查重；repository Node22/0、Windows暂存3/0"
+    ],
+    "scope": [
+      "AGENTS.md",
+      "README.md",
+      "CONTRIBUTING.md",
+      "WORKSPACE-NOTICE.md",
+      "docs/",
+      "agents/PROJECT.json",
+      "agents/README.md",
+      "agents/START-HERE.md",
+      "agents/PROTOCOL.md",
+      "agents/GIT.md",
+      "agents/LOG.md",
+      "agents/leader/",
+      "agents/ds-executor/NOTES.md",
+      "agents/ds-reviewer/NOTES.md",
+      "agents/gpt-executor/NOTES.md",
+      "agents/gpt-executor/FRONTEND.md",
+      "agents/gpt-executor/M1-1.md",
+      "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "agents/server-designer/",
+      "agents/contract-executor/",
+      "agents/coord.mjs",
+      "agents/coord.test.mjs",
+      "scripts/check.mjs",
+      "scripts/check-context.mjs",
+      "frontend/README.md",
+      "frontend/NATIVE-RUNBOOK.md",
+      "scripts/check-context.test.mjs"
     ],
     "next_actions": [
-      "释放两个旧目录的占用句柄后按 WORKSPACE-NOTICE 中命令迁移；不要强制删除。",
-      "被停下的执行者按 WORKSPACE-NOTICE.md 的新路径接手；后续推送仍需用户明确命令。"
+      "主控将本资料切片ff-only合入干净main；产品W6仍按ROADMAP §9补验再裁定"
     ],
-    "blockers": [
-      "两个旧 sibling 工作树仍被活动句柄占用，无法在本轮安全移动。"
-    ],
-    "dependencies": [
-      "当前 main 本地已领先 origin/main 1 个既有提交；本轮布局提交尚未推送。"
-    ]
+    "stage": "资料分类、连续性与工具回归完成",
+    "dependencies": []
   },
   "read_next": [
-    "WORKSPACE-NOTICE.md",
-    "AGENTS.md",
-    "docs/GIT-WORKFLOW.md",
-    "agents/README.md",
-    "agents/leader/NOTES.md"
+    "agents/START-HERE.md",
+    "docs/ROADMAP.md",
+    "agents/PROTOCOL.md"
   ],
   "working_copy": {
-    "attribution": "工作区迁移、布局规则和通知记录均由本会话完成；未改动产品源码。",
     "paths": [
-      ".gitignore",
       "AGENTS.md",
-      "docs/GIT-WORKFLOW.md",
-      "agents/README.md",
-      "agents/leader/CURRENT.json",
-      "agents/leader/NOTES.md",
-      "agents/LOG.md",
-      "WORKSPACE-NOTICE.md"
+      "README.md",
+      "WORKSPACE-NOTICE.md",
+      "agents/",
+      "docs/",
+      "frontend/README.md",
+      "frontend/NATIVE-RUNBOOK.md",
+      "scripts/check.mjs",
+      "scripts/check-context.mjs",
+      "scripts/check-context.test.mjs"
     ],
-    "note": "释放后提交布局记录；两个被占用目录按通知暂留旧路径。"
+    "attribution": "leader接手资料切片；ds-executor/ds-reviewer/gpt-executor CURRENT仅bootstrap快照，保持未暂存不代交",
+    "note": "不改产品源码/依赖/fixtures或其他工作树，不推送/发布"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "git worktree list --porcelain",
-      "summary": "根目录为 main；16 个 linked worktree 位于 ylmcl-rust/workspaces，仅两个已声明例外仍在旧路径。"
-    },
-    {
-      "kind": "verified",
       "ref": "node scripts/check.mjs --scope repository",
-      "summary": "Node 18 passed / 0 failed；Windows staging 3 passed / 0 failed。"
+      "summary": "基线2aaf4c9+本资料diff；exit0；导航55文档/225链接/36来源/33档案零错误；Node22/0；Windows暂存3/0。首次Windows检查因继承的PSModulePath缺模块失败，本次进程补系统WindowsPowerShell Modules路径后通过，未改全局；没有重跑产品测试或真实窗口。"
     },
     {
       "kind": "verified",
-      "ref": "target/main-v0-1-0/repository-cleanup/check-current-links.mjs",
-      "summary": "现行 Markdown 22 个文件链接有效。"
-    },
-    {
-      "kind": "verified",
-      "ref": "workspaces/ylmcl-pre-v0-1-0-main git status",
-      "summary": "外部质量报告两个修改和一个新 round 文件已完整迁移并保留。"
+      "ref": "docs/archive/context-2026-11-05/manifest.json",
+      "summary": "六入口1399→290行（约79%）；gpt-executor brief完整15600B→摘要6026B，写入门禁与--full保留；长度按本次快照，dirty列表/后续日志会改变输出。三份去重已核对非空行有序包含。"
     }
   ],
   "handoff": {
+    "summary": "资料按现行规则/唯一计划/近期交接/分类历史组织，保留源和未验；只合本次文档工具提交，不把未合W6生产当main。",
     "bootstrap_confirmed_by_owner": true,
-    "last_log": "W-127",
-    "summary": "总工作区已固定为 ylmcl-rust，执行者迁移通知已写入 WORKSPACE-NOTICE.md；待 owner 提交布局记录。",
-    "released_session": "eb4be67a-9a71-4b3d-8c35-2c4661c0323c",
-    "released_at": "2026-11-05T10:31:48.618Z"
+    "last_log": "W-132",
+    "released_session": "52f41fb4-b5f4-474f-bae0-efc716bd3a13",
+    "released_at": "2026-11-05T11:31:27.562Z"
   }
 }

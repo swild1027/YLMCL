@@ -1,6 +1,6 @@
 # YLMCL 桌面前端
 
-React + TypeScript + Vite，配套独立 Tauri workspace。native 已接 AppService 的实例、配置、安装/取消/Channel、启动、会话和日志；preview 保留演示。当前本机离线闭环与验证边界见 [M1 集成记录](../docs/archive/M1-INTEGRATION-2026-10-30.md)，内部职责见 [架构入口](../docs/ARCHITECTURE.md)。
+React + TypeScript + Vite，配套独立 Tauri workspace。native 调用共享 AppService；preview 保留演示。当前主线、未合候选、下一步和验证边界统一见 [ROADMAP](../docs/ROADMAP.md#2-当前基线)，内部职责见 [架构入口](../docs/ARCHITECTURE.md)。
 
 ## 运行
 
@@ -61,11 +61,11 @@ pnpm native:build
 
 这些是实现策略，不是内存/CPU 的实测承诺。正式性能验收需原生 release 构建与目标设备数据。
 
-## 后续组装
+## 接口与维护
 
-前端类型与 mock 边界见 [`../docs/archive/FRONTEND-MOCK.md`](../docs/archive/FRONTEND-MOCK.md)。`src/lib/types.ts` 是前端展示模型，`src/lib/gateway.ts` 是可替换的 mock 数据来源；二者不构成后端 IPC 协议。第 20 轮已有事件流接线：`src/lib/tauriGateway.ts` 的 `nativeTransport.subscribeJob` 用 `tauri::ipc::Channel` 收 `JobEventDto`（progress / progress_dropped / finished），传输不支持时显式报错；数据目录由壳在启动时定好，前端只调 `data_directory` 读取。后续先关闭总体验收的接合问题，再接真实实例页面并验证完整安装；接线完成不等于实际窗口事件流已验证。
+`src/lib/types.ts` 是展示模型，Rust contract 是 wire 权威；Gateway/Tauri 只适配，不另建业务状态。任务通过 Channel 订阅；壳确定数据目录，前端只读取。接口及所有权见 [INTERFACES](../docs/INTERFACES.md)。旧 mock 设计在[历史前端目录](../docs/archive/frontend/README.md)，不作为待接合清单。当前任务只按 ROADMAP §9 认领。
 
-Rust 线后续数据目录沿用现有项目约束：便携 `data-rust`，系统 `%APPDATA%\YLMCL-rust`，不复用旧版 C# 数据目录。
+数据目录沿用现有项目约束：便携 `data-rust`，系统 `%APPDATA%\YLMCL-rust`，不复用旧版 C# 数据目录。
 
 ## 原生运行与真实模式
 
@@ -79,4 +79,4 @@ Rust 线后续数据目录沿用现有项目约束：便携 `data-rust`，系统
 
 ## 2026-11-01 固定候选验证
 
-最新固定候选的分项验收见[M1-FINAL-2026-11-01](../docs/archive/frontend/M1-FINAL-2026-11-01.md)：构建、真实安装/取消/失败重订阅、世界/自然退出、×关闭重开及不重装二次启动链已完成；电脑操作授权已恢复，另补直接原生完整安装与资源采样。早期CPU预算失败与干净Windows缺口保留，最后安静状态样本单列，不用诊断开关或历史产物冒充通过。
+历史候选的分项证据见[M1-FINAL-2026-11-01](../docs/archive/frontend/M1-FINAL-2026-11-01.md)。该报告不覆盖后续改动；当前验收状态和未关闭发布门见 ROADMAP。

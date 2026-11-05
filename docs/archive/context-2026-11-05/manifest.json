@@ -1,0 +1,349 @@
+{
+  "schema_version": 1,
+  "date": "2026-11-05",
+  "note": "历史正文不作现行指令。transformations记录脱敏、去重、链接/格式迁移；原字节按source_commit:source_path在Git恢复。",
+  "files": [
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "AGENTS.md",
+      "archive_path": "docs/archive/governance/2026-11-05-main-AGENTS.md",
+      "source_sha256": "ee6babfa525774ddd1f0d765a6bc086e40329298db0453dae82939b1c7776e19",
+      "archive_sha256": "ee6babfa525774ddd1f0d765a6bc086e40329298db0453dae82939b1c7776e19",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "WORKSPACE-NOTICE.md",
+      "archive_path": "docs/archive/governance/2026-11-05-main-WORKSPACE-NOTICE.md",
+      "source_sha256": "6c8685a08acec0cfb76b750650b81edf7962b595e5eba0c65b3b33011fcd493c",
+      "archive_sha256": "bed7ed1f51eb5aa26ef0c459b73a731b65b12c75cfdc003db149b8b565b26f84",
+      "redacted": true,
+      "transformations": [
+        "redact_local_identifiers"
+      ]
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/START-HERE.md",
+      "archive_path": "docs/archive/governance/2026-11-05-main-START-HERE.md",
+      "source_sha256": "7cb962cad702bb71bba3199d1150f7203113e4bad36264a447cf6cfa88fab533",
+      "archive_sha256": "7cb962cad702bb71bba3199d1150f7203113e4bad36264a447cf6cfa88fab533",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/README.md",
+      "archive_path": "docs/archive/governance/2026-11-05-w6-README.md",
+      "source_sha256": "8404205152a24f73d3e70628e1ad7b05f48a5fc4b579192a1a27bccb18390201",
+      "archive_sha256": "cb9f8b10f9109717e189037346c5c36759593657f6fe83f387ca05c3d9ad3d48",
+      "redacted": false,
+      "representation": "ordered superset: every nonblank source line retained in original order; exact source bytes remain in Git",
+      "transformations": [
+        "retain_fuller_snapshot"
+      ]
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/journals/2026-11-05-w6-LOG.md",
+      "source_sha256": "1a3217fc5ab3c3b977eb4d91dc32b53f52456b84288ea4970e436ef325ff5a1f",
+      "archive_sha256": "0f20b9bb056897fd08f22e64a6d501b900c2a88d1cee18b8ad2c625f4ca971e0",
+      "redacted": false,
+      "representation": "ordered superset: every nonblank source line retained in original order; exact source bytes remain in Git",
+      "transformations": [
+        "retain_fuller_snapshot"
+      ]
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/PROTOCOL.md",
+      "archive_path": "docs/archive/governance/2026-11-05-main-PROTOCOL.md",
+      "source_sha256": "8a1a24261159322a0e94e26ab5f298d10be911b4d9bd9406224e6fcda8374f20",
+      "archive_sha256": "8a1a24261159322a0e94e26ab5f298d10be911b4d9bd9406224e6fcda8374f20",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/GIT.md",
+      "archive_path": "docs/archive/governance/2026-11-05-main-GIT.md",
+      "source_sha256": "606aa600c91fb40891d8533e8774225174e19e59cccb9802811fd07c6560516c",
+      "archive_sha256": "606aa600c91fb40891d8533e8774225174e19e59cccb9802811fd07c6560516c",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/PROJECT.json",
+      "archive_path": "docs/archive/governance/2026-11-05-main-PROJECT.json",
+      "source_sha256": "eacb59b32bf90ee18746c45144a9e335f989036917138a4b9631d7932a6f22ec",
+      "archive_sha256": "eacb59b32bf90ee18746c45144a9e335f989036917138a4b9631d7932a6f22ec",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/ROADMAP.md",
+      "archive_path": "docs/archive/planning/2026-11-05-main-ROADMAP.md",
+      "source_sha256": "083d5be3b34c896df12750e14c0afc331e67e705abb9c650966328d29b0ad7b4",
+      "archive_sha256": "083d5be3b34c896df12750e14c0afc331e67e705abb9c650966328d29b0ad7b4",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/DEVELOPMENT.md",
+      "archive_path": "docs/archive/governance/2026-11-05-main-DEVELOPMENT.md",
+      "source_sha256": "29c904db3f0eebd61754702faa7415a624aa032e885a64075d906bfa566a830e",
+      "archive_sha256": "29c904db3f0eebd61754702faa7415a624aa032e885a64075d906bfa566a830e",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/README.md",
+      "archive_path": "docs/archive/governance/2026-11-05-main-README.md",
+      "source_sha256": "24232acdb962c89d2e85e16d065fcc9719d91a2c461ff1899042a531bf64b312",
+      "archive_sha256": "24232acdb962c89d2e85e16d065fcc9719d91a2c461ff1899042a531bf64b312",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/leader/NOTES.md",
+      "archive_path": "docs/archive/journals/2026-11-05-w6-leader-NOTES.md",
+      "source_sha256": "2f2e9cffb20f2c26bc59a7042e40a640533a38aabba685df311dfa0bf2d76d9e",
+      "archive_sha256": "b35c77a58a82105c162ca3eb8616b3057a13fad23a31a48a35cfee9b3d33323b",
+      "redacted": false,
+      "representation": "ordered superset: every nonblank source line retained in original order; exact source bytes remain in Git",
+      "transformations": [
+        "retain_fuller_snapshot"
+      ]
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/ds-executor/NOTES.md",
+      "archive_path": "docs/archive/journals/2026-11-05-main-ds-executor-NOTES.md",
+      "source_sha256": "e57c2c1a83201915f982766b9d47057b1c7d24d8213f55c2c7c44dea40bcb65a",
+      "archive_sha256": "e57c2c1a83201915f982766b9d47057b1c7d24d8213f55c2c7c44dea40bcb65a",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/ds-reviewer/NOTES.md",
+      "archive_path": "docs/archive/journals/2026-11-05-main-ds-reviewer-NOTES.md",
+      "source_sha256": "319dc7c2da90969d84ad4e30745f83b2dff78b272483e1eaa0c08e70b4b6a595",
+      "archive_sha256": "319dc7c2da90969d84ad4e30745f83b2dff78b272483e1eaa0c08e70b4b6a595",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/gpt-executor/NOTES.md",
+      "archive_path": "docs/archive/journals/2026-11-05-main-gpt-executor-NOTES.md",
+      "source_sha256": "e6b1e85c0c0a62cd79d33f4226c6bc087970c813824e5fc3df37a26c6c20ba23",
+      "archive_sha256": "e6b1e85c0c0a62cd79d33f4226c6bc087970c813824e5fc3df37a26c6c20ba23",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/server-designer/NOTES.md",
+      "archive_path": "docs/archive/planning/2026-11-05-main-server-designer-NOTES.md",
+      "source_sha256": "3350a383e599910d77a8792f24706e933525909bc252d2d3cd73a1c0706bf5d7",
+      "archive_sha256": "3350a383e599910d77a8792f24706e933525909bc252d2d3cd73a1c0706bf5d7",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/contract-executor/NOTES.md",
+      "archive_path": "docs/archive/planning/2026-11-05-main-contract-executor-NOTES.md",
+      "source_sha256": "c51c2f98d3abc495f43918e6cc6f07482268ed565aa060792f624df88e2572a2",
+      "archive_sha256": "c51c2f98d3abc495f43918e6cc6f07482268ed565aa060792f624df88e2572a2",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/gpt-executor/FRONTEND.md",
+      "archive_path": "docs/archive/frontend/2026-11-05-main-gpt-executor-FRONTEND.md",
+      "source_sha256": "fb6db9fa6bd7704883ba80cc917b83e7103321e080fb05afc118b99eb33e7214",
+      "archive_sha256": "fb6db9fa6bd7704883ba80cc917b83e7103321e080fb05afc118b99eb33e7214",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/gpt-executor/M1-1.md",
+      "archive_path": "docs/archive/frontend/2026-11-05-main-gpt-executor-M1-1.md",
+      "source_sha256": "e0b9cf89e12fd036822c10f2f99a255f3d5aabfee6375242ca6a8b553474fb84",
+      "archive_sha256": "e0b9cf89e12fd036822c10f2f99a255f3d5aabfee6375242ca6a8b553474fb84",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "archive_path": "docs/archive/verification/2026-11-05-main-ds-reviewer-M1-QA-2026-10-30-R23.md",
+      "source_sha256": "636b7968aadf2d4b4b4b56a8efbbfcf0a2b8362f511dba09af050bf51cb4f6bd",
+      "archive_sha256": "636b7968aadf2d4b4b4b56a8efbbfcf0a2b8362f511dba09af050bf51cb4f6bd",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "0889b6d3a90571bd978c2dedbc5ac7ea17ac72e5",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/journals/2026-11-05-w6-LOG.md",
+      "source_sha256": "0f20b9bb056897fd08f22e64a6d501b900c2a88d1cee18b8ad2c625f4ca971e0",
+      "archive_sha256": "0f20b9bb056897fd08f22e64a6d501b900c2a88d1cee18b8ad2c625f4ca971e0",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "0889b6d3a90571bd978c2dedbc5ac7ea17ac72e5",
+      "source_path": "agents/README.md",
+      "archive_path": "docs/archive/governance/2026-11-05-w6-README.md",
+      "source_sha256": "cb9f8b10f9109717e189037346c5c36759593657f6fe83f387ca05c3d9ad3d48",
+      "archive_sha256": "cb9f8b10f9109717e189037346c5c36759593657f6fe83f387ca05c3d9ad3d48",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "0889b6d3a90571bd978c2dedbc5ac7ea17ac72e5",
+      "source_path": "agents/leader/NOTES.md",
+      "archive_path": "docs/archive/journals/2026-11-05-w6-leader-NOTES.md",
+      "source_sha256": "b35c77a58a82105c162ca3eb8616b3057a13fad23a31a48a35cfee9b3d33323b",
+      "archive_sha256": "b35c77a58a82105c162ca3eb8616b3057a13fad23a31a48a35cfee9b3d33323b",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "0889b6d3a90571bd978c2dedbc5ac7ea17ac72e5",
+      "source_path": "docs/ROADMAP.md",
+      "archive_path": "docs/archive/planning/2026-11-05-w6-ROADMAP.md",
+      "source_sha256": "6369766d60df56364d91e7ac39c4a1887d2d7fbce0f7e486de02a4c8a19bfa99",
+      "archive_sha256": "6369766d60df56364d91e7ac39c4a1887d2d7fbce0f7e486de02a4c8a19bfa99",
+      "redacted": false,
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/ACCEPTANCE-2026-10-30.md",
+      "archive_path": "docs/archive/verification/ACCEPTANCE-2026-10-30.md",
+      "source_sha256": "ac044570c6178564134c91d78687b26232879617a03fcfa2dca512ba506b1f78",
+      "redacted": false,
+      "archive_sha256": "ac044570c6178564134c91d78687b26232879617a03fcfa2dca512ba506b1f78",
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/ACCEPTANCE-2026-11-01.md",
+      "archive_path": "docs/archive/verification/ACCEPTANCE-2026-11-01.md",
+      "source_sha256": "4e93bd0921e0ac703b5b5824f878faced754cb63ef9450d4e3815ef9fa4000d3",
+      "redacted": false,
+      "archive_sha256": "4e93bd0921e0ac703b5b5824f878faced754cb63ef9450d4e3815ef9fa4000d3",
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/ACCEPTANCE-M2-2026-11-03.md",
+      "archive_path": "docs/archive/verification/ACCEPTANCE-M2-2026-11-03.md",
+      "source_sha256": "9e3ef7597a5745ce9be2eb8316eac4d87c2e2d9a0b57465f7195412dca30d09f",
+      "redacted": false,
+      "archive_sha256": "9e3ef7597a5745ce9be2eb8316eac4d87c2e2d9a0b57465f7195412dca30d09f",
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/ARCHITECTURE-AUDIT-2026-10-29.md",
+      "archive_path": "docs/archive/verification/ARCHITECTURE-AUDIT-2026-10-29.md",
+      "source_sha256": "1ee2af9d9717bee4f90d80f1991cb7113d17ee86761a90ac6b97db13721e5833",
+      "redacted": false,
+      "archive_sha256": "1ee2af9d9717bee4f90d80f1991cb7113d17ee86761a90ac6b97db13721e5833",
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/CODE-REVIEW-2026-10-30-R22.md",
+      "archive_path": "docs/archive/verification/CODE-REVIEW-2026-10-30-R22.md",
+      "source_sha256": "c98a4e706d0b1b25af9a5423c873091fabf2f9c79f8ae360bb8752c1a8df85d3",
+      "redacted": false,
+      "archive_sha256": "c98a4e706d0b1b25af9a5423c873091fabf2f9c79f8ae360bb8752c1a8df85d3",
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/CONTRACT-REVIEW-R17.md",
+      "archive_path": "docs/archive/verification/CONTRACT-REVIEW-R17.md",
+      "source_sha256": "f429b90b53145cf622fce2c4a684037a22ad9cbcfe2fc3b495ecc09bb90b2ffe",
+      "redacted": false,
+      "archive_sha256": "f429b90b53145cf622fce2c4a684037a22ad9cbcfe2fc3b495ecc09bb90b2ffe",
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/ENGINEERING-R20-SNAPSHOT.md",
+      "archive_path": "docs/archive/planning/ENGINEERING-R20-SNAPSHOT.md",
+      "source_sha256": "7a9c6cffba6e90fcd01c2ba1f78d85b12c913f354a7b5dd36d6e57af9ae74d71",
+      "redacted": false,
+      "archive_sha256": "77907c7790a294c62637644838ce3aa864e385fc8d926bff91006b040ea99b45",
+      "transformations": [
+        "rebase_links_or_checkout_line_endings"
+      ]
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/ENGINEERING.md",
+      "archive_path": "docs/archive/planning/ENGINEERING.md",
+      "source_sha256": "53867142ee21fdf0b67cd1f2b062916698feedd30a0b7eab907b0ea6e7bc437f",
+      "redacted": false,
+      "archive_sha256": "a253e4f61a4b4d7c8e259c15d288f514964c124fde80d4659c547711b24409ac",
+      "transformations": [
+        "rebase_links_or_checkout_line_endings"
+      ]
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/FRONTEND-MOCK.md",
+      "archive_path": "docs/archive/frontend/FRONTEND-MOCK.md",
+      "source_sha256": "f610630fd027819f4446cbb311435bd768fc3a2687d39e7baf2f50b491fef301",
+      "redacted": false,
+      "archive_sha256": "f610630fd027819f4446cbb311435bd768fc3a2687d39e7baf2f50b491fef301",
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/M1-INTEGRATION-2026-10-30.md",
+      "archive_path": "docs/archive/verification/M1-INTEGRATION-2026-10-30.md",
+      "source_sha256": "55a12bedc4e0582c24bd25031e5110350f6e9b6eb9aae6a0cd36e26708adf7da",
+      "redacted": false,
+      "archive_sha256": "55a12bedc4e0582c24bd25031e5110350f6e9b6eb9aae6a0cd36e26708adf7da",
+      "transformations": []
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/REVIEW-2026-10-29.md",
+      "archive_path": "docs/archive/verification/REVIEW-2026-10-29.md",
+      "source_sha256": "b64d186cee47ee46223d69cf06e79be3e6c2a7535b14c0b243f7b8ccbbd982a1",
+      "redacted": false,
+      "archive_sha256": "d4540ef2b4debbd24c499fb6235747017dcb73d579707fe4420c9b12f17c5c3b",
+      "transformations": [
+        "markdown_hard_breaks_to_backslashes"
+      ]
+    },
+    {
+      "source_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+      "source_path": "docs/archive/SUPPORT-EVIDENCE-2026-10-30-R21.md",
+      "archive_path": "docs/archive/verification/SUPPORT-EVIDENCE-2026-10-30-R21.md",
+      "source_sha256": "e488297f8d0609d0986f3f1495fed0aac57f2059cc71214b02245d0c32c0e124",
+      "redacted": false,
+      "archive_sha256": "e488297f8d0609d0986f3f1495fed0aac57f2059cc71214b02245d0c32c0e124",
+      "transformations": []
+    }
+  ],
+  "layout": "governance: rules/decisions; planning: roadmaps/design; journals: chronological role/work records; verification: acceptance/audits; frontend and quality-reports retain their topic directories"
+}

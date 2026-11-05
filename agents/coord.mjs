@@ -87,7 +87,7 @@ export class Coordinator {
       if (!states[i].session || !states[j].session) continue;
       assert(!states[i].task.scope.some(a => states[j].task.scope.some(b => overlaps(a, b))), 'Active write-scope conflict');
     }
-    for (const [filename, regex] of [['LOG.md', /^## (W-\d+)/gm], ['README.md', /^\| (H-\d+)/gm]]) {
+    for (const [filename, regex] of [['LOG.md', /^## (W-\d+)/gm], ['README.md', /^(?:\| |#{2,3} )(H-\d+)(?=\s|$)/gm]]) {
       const ids = [...fs.readFileSync(path.join(this.directory, filename), 'utf8').matchAll(regex)].map(m => m[1]);
       assert(ids.length === new Set(ids).size, 'Duplicate record ids in ' + filename);
     }
@@ -219,6 +219,26 @@ export class Coordinator {
   }
 }
 
+// Keep mutation/API snapshots complete; CLI discovery need not replay history.
+export function conciseBrief(result) {
+  const state = result.checkpoint;
+  const { id, stage, status, objective, scope, non_goals, next_actions, blockers, dependencies } = state.task;
+  return {
+    ...result,
+    checkpoint: {
+      role: state.role, revision: state.revision, updated_at: state.updated_at,
+      baseline_commit: state.baseline_commit, session: state.session,
+      task: { id, stage, status, objective, scope, non_goals, next_actions, blockers, dependencies },
+      read_next: state.read_next, last_log: state.handoff.last_log,
+    },
+    detail_sources: {
+      checkpoint: `agents/${result.identity}/CURRENT.json`,
+      full_command: `node agents/coord.mjs brief ${result.identity} --full`,
+      note: '摘要不改变本地状态；写前读完整CURRENT。旧阶段/旧SHA先按authority.plan定位当前交付，勿重派已交工作。',
+    },
+  };
+}
+
 function cli() {
   const [command, role, ...args] = process.argv.slice(2);
   const coordinator = new Coordinator(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
@@ -226,7 +246,12 @@ function cli() {
   const json = flag => read(path.resolve(option(flag) ?? ''));
   let result;
   switch (command) {
-    case 'brief': result = coordinator.brief(role); break;
+    case 'brief': {
+      if (args.some(arg => arg !== '--full')) throw new Error('Usage: brief ROLE [--full]');
+      const full = coordinator.brief(role);
+      result = args.includes('--full') ? full : conciseBrief(full);
+      break;
+    }
     case 'check': result = coordinator.check(); break;
     case 'claim': result = coordinator.claim(role, option('--expect')); break;
     case 'takeover': result = coordinator.claim(role, option('--expect'), { previous: option('--previous'), stopped: args.includes('--previous-stopped'), reason: option('--reason') }); break;
