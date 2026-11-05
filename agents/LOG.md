@@ -995,3 +995,17 @@
 结论：repository检查Node 18/18、Windows staging 3/3通过；12项角色/工作树测试包含在内；22个现行Markdown文件链接有效；staged git-doctor、bundle verify与git fsck均通过。
 遗留：远端origin未同步，后续公开改写需明确force-push授权；既有Release制品未替换。真实实例、截图、测试数据和构建缓存保留，不做递归清理。
 下一步：由owner提交当前整理切片并快进main，保留本地恢复bundle和新旧SHA映射，不推送。
+
+
+## W-088 · 2026-11-05 12:52 · GitHub SSH 上传 main 与 v0.1.0
+
+工作轮数：W-088
+时间：2026-11-05 12:52
+执行者：leader
+审查人：leader
+审查对象文件：agents/leader/、agents/LOG.md
+修改：按用户命令通过既有 SSH 远端上传正式 main 与 v0.1.0；旧远端 main 为 db24e53，使用带旧 SHA 租约的安全强推更新到 a7eb97d，并创建标签 7392b83。
+发现：普通快进推送因本地历史可读化改写必然被拒；远端没有 v0.1.0 标签。SSH 认证成功，未发现需要改用 token 或其他远端。
+结论：git push --force-with-lease 与 tag push 成功；fetch 后 ls-remote 核对 main a7eb97d、tag 7392b83 与本地一致，正式工作树干净。
+遗留：远端 Actions 尚未作为本轮通过证据确认；旧远端历史仍可由本地 pre-reword.bundle 恢复。除 leader 协作记录外无源码改动。
+下一步：提交本记录并普通推送；后续按用户授权继续，不默认再次强推。

@@ -306,3 +306,15 @@
 - 工作范围：agents/、docs/、quality-reports/、frontend/docs/、scripts/worktree-bootstrap.test.mjs、AGENTS.md、README.md、.gitignore、debug.log。
 - 后续计划：由owner提交当前整理切片并快进main，保留本地恢复bundle和新旧SHA映射，不推送。
 - 未决或分歧：远端origin未同步，后续公开改写需明确force-push授权；既有Release制品未替换。真实实例、截图、测试数据和构建缓存保留，不做递归清理。
+
+
+## W-088 · 2026-11-05 12:52 · GitHub SSH 上传 main 与 v0.1.0
+
+- 表达类型：远程同步、Git、验证。
+- 主题与状态：github-ssh-upload；done。
+- 内容：普通快进推送因本地历史可读化改写必然被拒；远端没有 v0.1.0 标签。SSH 认证成功，未发现需要改用 token 或其他远端。
+- 工程影响：GitHub 公开 main 已携带可读提交说明和归档入口，接手者不再看到旧远端未同步状态。
+- 依据：ssh -T git@github.com；git push --force-with-lease=refs/heads/main:db24e53de4ca0122278f088a7677d3867e140186；git ls-remote origin refs/heads/main refs/tags/v0.1.0。
+- 工作范围：agents/leader/、agents/LOG.md。
+- 后续计划：提交本记录并普通推送；后续按用户授权继续，不默认再次强推。
+- 未决或分歧：远端 Actions 尚未作为本轮通过证据确认；旧远端历史仍可由本地 pre-reword.bundle 恢复。除 leader 协作记录外无源码改动。

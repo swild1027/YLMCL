@@ -1,99 +1,77 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 96,
-  "updated_at": "2026-11-04T15:59:10.449Z",
-  "baseline_commit": "6d84ff9f021689550ce163f2d5d6e633aacc549d",
+  "revision": 100,
+  "updated_at": "2026-11-05T04:52:39.012Z",
+  "baseline_commit": "a7eb97d9ef9a6b45e840d7371ae072ee572131b4",
   "session": null,
   "task": {
-    "id": "repository-history-and-workspace-cleanup",
-    "stage": "历史可读化、leader迁移、资料归档与仓库检查完成",
+    "id": "github-ssh-upload",
+    "stage": "SSH 上传 main 与 v0.1.0 完成，等待记录同步",
     "status": "done",
-    "objective": "按用户指示把主控 gpt-reviewer 更名为 leader，并明确主控在用户授权任务内拥有全仓修改职责；逐个改写本地全部提交说明，归档历史报告并清理确认无效的工作区产物。",
+    "objective": "按用户明确指示使用现有 SSH 远端上传正式 main 与 v0.1.0 标签，并在远端核对一致后更新协作交接。",
     "scope": [
-      "agents/",
-      "docs/",
-      "quality-reports/",
-      "frontend/docs/",
-      "scripts/worktree-bootstrap.test.mjs",
-      "AGENTS.md",
-      "README.md",
-      ".gitignore",
-      "debug.log"
+      "agents/leader/",
+      "agents/LOG.md"
     ],
     "non_goals": [
-      "不修改产品业务行为、测试断言、fixtures 或依赖",
-      "不推送、不强推、不新建或替换产品 Release",
-      "不删除构建缓存、真实实例、账号数据或有效验收证据",
-      "不改写 agents/LOG.md、agents/README.md 和各身份 NOTES.md 的既有历史内容",
-      "主控全仓职责不等同于绕过用户授权、数据安全或远程发布门禁"
+      "不改产品代码、fixtures、依赖或历史提交说明",
+      "不新建或替换 GitHub Release/制品",
+      "不推送无关历史分支",
+      "不使用 HTTP token 或把凭据写入远端 URL"
     ],
     "completed": [
-      "51 个旧提交已逐个改成具体中文说明，6 个本地分支和 v0.1.0 标签已更新；原 SHA 保存在提交正文，新旧树和各工作树状态一致。",
-      "主控已迁移为 agents/leader 与 leader 角色，可在授权任务内负责任意具体仓库路径；现行文档、协调工具和测试已统一。",
-      "workspace.root 已补齐，真实 linked worktree 接入回归通过；现行 Markdown 22 个文件的相对链接全部有效。",
-      "历史审查/验收、前端阶段报告、自动质量巡视和迁移期工程记录已集中到 docs/archive；现行计划与 Release 的过时状态表述已修正。",
-      "原主目录输入法 debug.log 已删除；导入报告中的本机用户路径已脱敏，实例、截图、测试数据和构建缓存保留。",
-      "仓库检查通过：Node 18/18、Windows staging 3/3；coord check、diff check、staged git-doctor 和 git fsck 均通过。"
+      "SSH 到 GitHub 成功认证为 Swild1029；fetch 后确认旧远端 main 为 db24e53。",
+      "使用 --force-with-lease=refs/heads/main:db24e53 将 main 安全强推到 a7eb97d。",
+      "创建远端 v0.1.0 标签 7392b83，与本地标签一致。",
+      "推送后 fetch 与 git ls-remote 核对 main/tag SHA 完全一致；正式工作树无未提交源码。"
     ],
     "next_actions": [
-      "提交当前整理切片并在干净 main 快进集成；恢复 bundle 与提交映射继续保留在本地 target。",
-      "远端仍保持原状；若以后公开同步改写历史，需用户另行明确授权 force push 并评估克隆/标签影响。"
+      "提交并普通推送本协作记录；后续远端 CI 结果按 Actions 实际运行另行核对。",
+      "公开历史已改写完成，后续普通推送不得再默认强推。"
     ],
     "blockers": [],
     "dependencies": [
-      "其他历史工作树已有的协作记录改动不属于本切片，保持原样。"
+      "旧远端 main 的完整历史仍保留在本地 pre-reword.bundle 与旧提交对象中。"
     ]
   },
   "read_next": [
-    "AGENTS.md",
+    "docs/GITHUB-UPLOAD.md",
+    "docs/RELEASE-V0.1.0.md",
     "agents/GIT.md",
-    "docs/DEVELOPMENT.md",
-    "docs/ROADMAP.md",
-    "docs/archive/README.md",
-    "docs/RELEASE-V0.1.0.md"
+    "agents/leader/NOTES.md"
   ],
   "working_copy": {
-    "attribution": "整理、规则迁移、归档和最终记录均已由本会话完成；没有纳入其他工作树或本地运行数据。",
+    "attribution": "GitHub SSH 上传和协作记录均由本会话完成；无生产代码或本地运行数据改动。",
     "paths": [
-      "AGENTS.md",
-      "README.md",
-      "agents/",
-      "docs/",
-      "frontend/NATIVE-PERFORMANCE.md",
-      "frontend/NATIVE-RUNBOOK.md",
-      "frontend/README.md",
-      "scripts/worktree-bootstrap.test.mjs"
+      "agents/leader/CURRENT.json",
+      "agents/leader/NOTES.md",
+      "agents/LOG.md"
     ],
-    "note": "释放后由 owner 提交当前分支并快进 main；target 恢复资料不提交。"
+    "note": "释放后提交协作记录并普通推送；远端标签与产品内容不变。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "node scripts/check.mjs --scope repository",
-      "summary": "Node 18 passed / 0 failed；PowerShell staging 3 passed / 0 failed；退出码0。"
+      "ref": "ssh -T git@github.com",
+      "summary": "GitHub SSH 认证返回 Hi Swild1029；认证成功，GitHub 不提供 shell 属预期。"
     },
     {
       "kind": "verified",
-      "ref": "target/repository-cleanup/rewrite-result.json; commit-map.json; worktrees-after.json",
-      "summary": "51 commits、6 branches、1 annotated tag；树内容和全部工作树状态在改写前后一致。"
+      "ref": "git push --force-with-lease=refs/heads/main:db24e53de4ca0122278f088a7677d3867e140186",
+      "summary": "远端 main 从 db24e53 安全更新到 a7eb97d；v0.1.0 标签创建为 7392b83。"
     },
     {
       "kind": "verified",
-      "ref": "target/repository-cleanup/pre-reword.bundle; git fsck --no-dangling --full",
-      "summary": "bundle verify 完整且可用；fsck 无错误。未执行 GC/prune。"
-    },
-    {
-      "kind": "verified",
-      "ref": "node scripts/git-doctor.mjs --check --staged; target/check-current-links.mjs",
-      "summary": "暂存检查0失败；22个现行Markdown文件链接有效；无凭据或私有产物进入暂存。"
+      "ref": "git fetch origin && git ls-remote origin refs/heads/main refs/tags/v0.1.0",
+      "summary": "远端 main/tag 与本地 rev-parse 完全一致；main 与 origin/main 不再分叉。"
     }
   ],
   "handoff": {
     "bootstrap_confirmed_by_owner": true,
-    "last_log": "W-087",
-    "summary": "历史可读化、leader迁移、权限规则、归档和验证均完成；当前分支是待提交成品，远端未修改。",
-    "released_session": "55262980-9721-44fa-a9d7-bffb3dda5eec",
-    "released_at": "2026-11-04T15:59:10.449Z"
+    "last_log": "W-088",
+    "summary": "GitHub main 与 v0.1.0 已通过 SSH 上传并核对一致；本记录提交后远端 main 前进一个协作提交。",
+    "released_session": "506c0b90-a7a1-4457-b7ec-a01f5b2a4454",
+    "released_at": "2026-11-05T04:52:39.012Z"
   }
 }
