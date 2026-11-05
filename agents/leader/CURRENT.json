@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 114,
-  "updated_at": "2026-11-05T11:31:27.562Z",
+  "revision": 116,
+  "updated_at": "2026-11-05T11:34:22.529Z",
   "baseline_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
   "session": null,
   "task": {
@@ -53,7 +53,7 @@
       "scripts/check-context.test.mjs"
     ],
     "next_actions": [
-      "主控将本资料切片ff-only合入干净main；产品W6仍按ROADMAP §9补验再裁定"
+      "按ROADMAP §9补W6同版设置恢复和业务观察，满足后再裁定产品接入main；不重复重做M5-0/M5-1"
     ],
     "stage": "资料分类、连续性与工具回归完成",
     "dependencies": []
@@ -65,19 +65,12 @@
   ],
   "working_copy": {
     "paths": [
-      "AGENTS.md",
-      "README.md",
-      "WORKSPACE-NOTICE.md",
-      "agents/",
-      "docs/",
-      "frontend/README.md",
-      "frontend/NATIVE-RUNBOOK.md",
-      "scripts/check.mjs",
-      "scripts/check-context.mjs",
-      "scripts/check-context.test.mjs"
+      "agents/ds-executor/CURRENT.json",
+      "agents/ds-reviewer/CURRENT.json",
+      "agents/gpt-executor/CURRENT.json"
     ],
-    "attribution": "leader接手资料切片；ds-executor/ds-reviewer/gpt-executor CURRENT仅bootstrap快照，保持未暂存不代交",
-    "note": "不改产品源码/依赖/fixtures或其他工作树，不推送/发布"
+    "attribution": "本资料切片1846347已提交并ff-only接收至根main；本树剩余三份CURRENT为bootstrap快照，保持未暂存，不代提交",
+    "note": "根main干净；无产品变更；无推送或发布"
   },
   "evidence": [
     {
@@ -89,13 +82,18 @@
       "kind": "verified",
       "ref": "docs/archive/context-2026-11-05/manifest.json",
       "summary": "六入口1399→290行（约79%）；gpt-executor brief完整15600B→摘要6026B，写入门禁与--full保留；长度按本次快照，dirty列表/后续日志会改变输出。三份去重已核对非空行有序包含。"
+    },
+    {
+      "kind": "verified",
+      "ref": "18463479cc4f1a504aa027ffc9e0e6a18f7c5269",
+      "summary": "根main已ff-only接收；在根树复核225导航/33档案及协调状态通过，无活动session；产品源码、fixtures、两端依赖相较2aaf完全不变，git status干净。"
     }
   ],
   "handoff": {
-    "summary": "资料按现行规则/唯一计划/近期交接/分类历史组织，保留源和未验；只合本次文档工具提交，不把未合W6生产当main。",
+    "summary": "资料整理1846347已本地合入main并复核；当前产品后续直接看ROADMAP §9。其他工作树不自动同步，接手先读取main入口；没有产品W6合入或远端推送。",
     "bootstrap_confirmed_by_owner": true,
     "last_log": "W-132",
-    "released_session": "52f41fb4-b5f4-474f-bae0-efc716bd3a13",
-    "released_at": "2026-11-05T11:31:27.562Z"
+    "released_session": "5f33ff9b-cbf8-4ffd-bf07-636a4e771da9",
+    "released_at": "2026-11-05T11:34:22.529Z"
   }
 }
