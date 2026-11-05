@@ -25,3 +25,27 @@
 - 工作范围：docs/ROADMAP.md、docs/M5-DOWNLOAD-COMMUNITY-PLAN.md、docs/PLAYER-FLOWS.md、agents/PROJECT.json、agents/README.md、agents/LOG.md、agents/leader/。
 - 后续计划：leader以0889b6d和main规划组成共同SHA，再启动后端2A与前端导航，冻结后逐包联调。
 - 未决或分歧：本轮未实现新功能/运行窗口；W6原有未验保留，未来全组件覆盖须逐项交付；其他三份CURRENT不提交。
+
+
+## W-134 · 2026-11-05 20:23 · 固定M5共同输入
+
+- 表达类型：修改、验证。
+- 主题与状态：m5-center-dispatch；done。
+- 内容：共同输入生产与0889b6d一致，状态/资料冲突采用最新main并保留来源。
+- 工程影响：统一两端输入，避免旧main/来源树各自推演接口。
+- 依据：7735a0d；git diff产品exit0；check-context、coord check。
+- 工作范围：crates/、fixtures/、frontend/、docs/、AGENTS.md、.gitignore、WORKSPACE-NOTICE.md、agents/、scripts/。
+- 后续计划：创建两执行树，main公布确切SHA及边界。
+- 未决或分歧：W6设置重开与公网观察未验；执行者未认领；生产未进main。
+
+
+## W-135 · 2026-11-05 20:25 · 发布M5两端并行启动接点
+
+- 表达类型：修改、验证。
+- 主题与状态：m5-dispatch-notice；done。
+- 内容：树已plan/bootstrap，执行者未认领；前端导航可与后端2A并行，真实消费等冻结SHA。
+- 工程影响：避免不同基线和重叠scope，明确可立即做与需等待的工作。
+- 依据：4a44d9f；两个worktree HEAD与bootstrap记录；ROADMAP §9。
+- 工作范围：docs/ROADMAP.md、agents/LOG.md、agents/leader/。
+- 后续计划：两执行者本人认领开工；后端交小SHA，leader接入后通知前端消费。
+- 未决或分歧：W6未验保留；未推送发布；其他身份CURRENT快照不提交。

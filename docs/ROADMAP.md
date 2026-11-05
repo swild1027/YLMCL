@@ -70,14 +70,16 @@ Rust内核、共享AppService、CLI/Tauri与React构成客户端；下载中心�
 
 ## 9. 当前调度与交付接点
 
-**先由leader给共同实现基线，再两端按契约短接点并行。** 本次只更新计划；以下是待本人认领的安排，不代表已发送、已接收或已开工。
+**共同基线与两执行树已准备，可以并行启动。** 本通知已落盘，执行卡由用户转发；尚不声称执行者已接收/认领/开工。
 
-- leader：以 workspaces/ylmcl-w6-integration / codex/integration-w6 的0889b6d为产品输入，先接入main最新规划/资料并公布共同SHA；产品尚未进入main。确认W6窗口验收owner后接收证据、裁定集成；当前发布门不因改计划关闭。不代改来源树CURRENT或继承其session。
-- ds-executor：共同SHA明确后开启M5-2A独立分支/worktree，唯一负责contract/app/core/source及fixtures的获取契约/能力样本；不改React/Tauri。先交小SHA供前端消费，再推进2B目录/一次安装用例。2C资源依赖与2D组件适配接续，每次另定唯一scope，不同时占用多个实施包。
-- gpt-executor：W6只补同版重开设置/非法反馈/任务观察，独占其测试窗口；可同时准备下载中心导航/交互样本，保持既有主题/人物/视觉。新的真实消费从M5-2A冻结SHA接入，负责React/Gateway/Tauri薄适配，不定义Rust业务DTO或实现来源解析。旧创建/资源/任务路由迁移，共用获取入口；不继续扩大旧的独立创建流程。
+共同输入：`4a44d9fbe990f89e824fadce45bd3c1147440b3c`（`codex/m5-center-base`）。它合并W6候选0889b6d与main规划7c69355；生产/fixtures/锁与W6相同，仅更新资料/协调快照，未新增产品验证、未合入main产品。
+
+- leader：共同输入已组装；负责接收后端2A冻结SHA并通知前端接入、组合验收与最终集成。W6原窗口补验单列，来源树不改变，不继承其session。
+- ds-executor：已准备 `workspaces/ylmcl-ds-m5-2a` / `codex/ds-executor-m5-2a`，HEAD为共同输入，开始M5-2A；唯一负责contract/app/core/source及fixtures的获取契约/能力样本；不改React/Tauri。先交小SHA供前端消费，再推进2B目录/一次安装用例。2C资源依赖与2D组件适配接续，每次另定唯一scope，不同时占用多个实施包。
+- gpt-executor：已准备 `workspaces/ylmcl-gpt-download-center` / `codex/gpt-executor-download-center`，HEAD为共同输入；先做下载中心导航/六类视图、上下文与旧路由迁移和样本测试，保持既有主题/人物/视觉。W6原候选补验另记，不在新树改完UI后声称旧版验收通过。新的真实消费从M5-2A冻结SHA接入，负责React/Gateway/Tauri薄适配，不定义Rust业务DTO或实现来源解析。旧创建/资源/任务路由迁移，共用获取入口；不继续扩大旧的独立创建流程。
 - ds-reviewer：辅助2A失败/兼容样本和2B可找性/目标/重复提交复核；W6仅新缺陷/新SHA定向回归，不再全仓巡视，不代写两端功能、不同时操控前端验收窗口。
 
-此前 workspaces/ylmcl-ds-w6-download-fix 已交be2cd89/594cd22、前端 workspaces/ylmcl-gpt-w6-second 已交159de9b，均不重复派修。旧树存在不等于可直接写；实际会话本人brief核对。新切片由leader安排根workspaces内唯一树/分支，基线未公布前可只读准备，不在旧main臆造新接口。
+此前 workspaces/ylmcl-ds-w6-download-fix 已交be2cd89/594cd22、前端 workspaces/ylmcl-gpt-w6-second 已交159de9b，均不重复派修。旧树存在不等于可直接写；实际会话本人brief核对。本轮两执行树已完成plan/bootstrap，未预先认领任何执行者。直接进入指定树brief/认领并重建本切片CURRENT；bootstrap产生的其他身份快照不提交，不依旧M1待办行动。初次开始另读根main的ROADMAP §9（`git show main:docs/ROADMAP.md`），树内旧调度由本通知替代；不在根main或旧来源树写本轮代码。
 
 顺序：共同基线→后端2A与前端导航/样本并行→2A冻结→两端逐包实现/联调→质量定向复核→leader接收。W6同版窗口补验可并行；发现缺陷回原owner单独修补，保持该验收候选与新功能分离。
 

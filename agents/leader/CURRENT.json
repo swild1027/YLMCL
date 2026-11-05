@@ -1,38 +1,31 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 121,
-  "updated_at": "2026-11-05T12:07:23.285Z",
-  "baseline_commit": "b8bc11ea69480f32beadd623be4644d5b2c04d6f",
+  "revision": 126,
+  "updated_at": "2026-11-05T12:25:50.695Z",
+  "baseline_commit": "7c69355337bba770db4f8ba5a3b5537b95ff1643",
   "session": null,
   "task": {
-    "id": "player-download-flow-plan",
-    "stage": "玩家流程核对与M5重排完成",
+    "id": "m5-dispatch-notice",
+    "stage": "发布共同输入与两执行树",
     "status": "done",
-    "objective": "盘点原功能与当前计划差距，统一下载中心及资源/版本/加载器分类，重排交付与协作边界",
+    "objective": "将已准备的共同SHA和两端边界公布到main，供用户转发启动",
     "scope": [
       "docs/ROADMAP.md",
-      "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md",
-      "docs/PLAYER-FLOWS.md",
-      "agents/PROJECT.json",
-      "agents/README.md",
       "agents/LOG.md",
       "agents/leader/"
     ],
     "non_goals": [
-      "不修改生产代码/样式/依赖",
-      "不代改其他身份CURRENT",
-      "不把未合候选或mock列为已实现",
-      "不推送/发布"
+      "不修改产品或代认领执行者",
+      "不推送发布"
     ],
     "completed": [
-      "核对真实原生/preview与W6候选，记录创建安装割裂、loader精确版本输入、社区获取及内容管理缺口",
-      "统一下载中心六类导航、上下文筛选与实例/世界目标；启动组件开放覆盖不设示例白名单",
-      "更新PLAYER-FLOWS、M5-2A至F、M5-3及ROADMAP责任边界；首契约后逐包并行，不声称已派发",
-      "SkillHub发现的information-architect经GitHub归档安装并阅读；链接/档案与repository22+3通过"
+      "4a44d9f共同基线生产与W6相同，资料/接口来源已对齐",
+      "两执行树建好并完成plan/bootstrap，未代认领",
+      "main通知明确路径/分支/输入与并行/冻结边界"
     ],
     "next_actions": [
-      "leader将W6候选0889b6d与main最新规划组成共同实现SHA，再分配M5-2A及前端导航切片；W6补验并行"
+      "用户转发两份执行卡；后端先交2A冻结SHA，前端导航同时实施，真实消费随后接入"
     ],
     "blockers": [],
     "dependencies": []
@@ -43,36 +36,22 @@
     "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md"
   ],
   "working_copy": {
-    "paths": [
-      "agents/ds-executor/CURRENT.json",
-      "agents/ds-reviewer/CURRENT.json",
-      "agents/gpt-executor/CURRENT.json"
-    ],
-    "attribution": "三份其他身份CURRENT仅bootstrap接入快照，保持未暂存不提交；本规划切片由leader精确提交并ff-only接收至main",
-    "note": "未修改产品源码/界面/依赖或真实数据；新功能未开始实施，未推送/发布"
+    "paths": [],
+    "attribution": "leader通知切片；三份其他身份CURRENT仅bootstrap不提交",
+    "note": "共同基线为4a44d9f，生产未进main"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "docs/PLAYER-FLOWS.md#1-核对结论与能力缺口",
-      "summary": "源码静态对照基线b8bc11e；候选b9ae3ef/0889b6d证据单列，不将preview或目录识别计为原生全流程。未做本轮窗口或游戏验证。"
-    },
-    {
-      "kind": "verified",
-      "ref": "node scripts/check.mjs --scope repository",
-      "summary": "本规划diff，exit0；56导航文档/229链接、36源/33档案校验零错误，Node22/0、Windows暂存3/0；本进程PSModulePath补系统模块，未改全局。"
-    },
-    {
-      "kind": "verified",
-      "ref": "docs/PLAYER-FLOWS.md#7-方法与来源",
-      "summary": "information-architect已从GitHub codeload归档安装，SKILL.md SHA256128f4515e36f5ec0c4a877a2cb0f41fab0ccf288e6f57e4526628a058625fd8b；读分类/筛选/反模式参考。impeccable引擎下载失败，按fallback直接读取FRONTEND-DESIGN；未执行外部技能脚本。"
+      "ref": "4a44d9fbe990f89e824fadce45bd3c1147440b3c",
+      "summary": "基线生产/fixtures/锁与0889b6d一致；两目标HEAD均此SHA，plan/bootstrap成功。新产品与原生窗口未重验。"
     }
   ],
   "handoff": {
-    "summary": "本轮只调整计划：六类统一下载中心、动态启动组件全覆盖目标、一次安装/依赖/目标/恢复与内容管理均有交付包。下一步leader先公布共同实现基线，两端再按最小契约并行；其他CURRENT未代改，W6未验不关闭。",
-    "last_log": "W-133",
+    "summary": "基线与执行树已准备，main §9为本次调度入口；用户转发后两端可同时开始；未声称已认领/开工。",
+    "last_log": "W-135",
     "bootstrap_confirmed_by_owner": true,
-    "released_session": "110096bf-cde7-4aaa-91b6-b7a2aece8304",
-    "released_at": "2026-11-05T12:07:23.285Z"
+    "released_session": "6e972340-41b1-406e-ad3f-532117f954f0",
+    "released_at": "2026-11-05T12:25:50.695Z"
   }
 }
