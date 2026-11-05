@@ -1009,3 +1009,17 @@
 结论：git push --force-with-lease 与 tag push 成功；fetch 后 ls-remote 核对 main a7eb97d、tag 7392b83 与本地一致，正式工作树干净。
 遗留：远端 Actions 尚未作为本轮通过证据确认；旧远端历史仍可由本地 pre-reword.bundle 恢复。除 leader 协作记录外无源码改动。
 下一步：提交本记录并普通推送；后续按用户授权继续，不默认再次强推。
+
+
+## W-126 · 2026-11-05 17:56 · 主控调度落盘与直达规则
+
+工作轮数：W-126
+时间：2026-11-05 17:56
+执行者：leader
+审查人：leader
+审查对象文件：AGENTS.md、agents/PROTOCOL.md、agents/README.md、agents/leader/
+修改：AGENTS/PROTOCOL写入调度默认落盘、直接会话例外和跨工作树可读入口，H-044登记用户决定。
+发现：主控须让每位执行者看见现状、owner、下一步、边界、顺序及等待条件；发送不等于接收或开工。
+结论：文档diff检查与coord check通过；仅规则和本人记录，不运行产品测试。
+遗留：已存在的工作树不会自动同步，接续须读取规则提交。
+下一步：独立规则提交快进main；后续主控调度照此执行。

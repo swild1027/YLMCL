@@ -1,77 +1,51 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 100,
-  "updated_at": "2026-11-05T04:52:39.012Z",
-  "baseline_commit": "a7eb97d9ef9a6b45e840d7371ae072ee572131b4",
+  "revision": 104,
+  "updated_at": "2026-11-05T09:56:49.723Z",
+  "baseline_commit": "5ce8434ffb7e51784a2b23aa9e5141de5546f1bd",
   "session": null,
   "task": {
-    "id": "github-ssh-upload",
-    "stage": "SSH 上传 main 与 v0.1.0 完成，等待记录同步",
     "status": "done",
-    "objective": "按用户明确指示使用现有 SSH 远端上传正式 main 与 v0.1.0 标签，并在远端核对一致后更新协作交接。",
-    "scope": [
-      "agents/leader/",
-      "agents/LOG.md"
-    ],
+    "id": "dispatch-visibility-rule",
+    "objective": "主控安排默认写入工作区，能直接会话交流时可直接分发；说明接收状态与工作树可见性",
     "non_goals": [
-      "不改产品代码、fixtures、依赖或历史提交说明",
-      "不新建或替换 GitHub Release/制品",
-      "不推送无关历史分支",
-      "不使用 HTTP token 或把凭据写入远端 URL"
+      "不修改产品代码或M5验收结论",
+      "不推送/发布"
     ],
     "completed": [
-      "SSH 到 GitHub 成功认证为 Swild1029；fetch 后确认旧远端 main 为 db24e53。",
-      "使用 --force-with-lease=refs/heads/main:db24e53 将 main 安全强推到 a7eb97d。",
-      "创建远端 v0.1.0 标签 7392b83，与本地标签一致。",
-      "推送后 fetch 与 git ls-remote 核对 main/tag SHA 完全一致；正式工作树无未提交源码。"
+      "共同入口和协议已增加规则，H-044/W-126已追加；diff与coord检查通过"
     ],
-    "next_actions": [
-      "提交并普通推送本协作记录；后续远端 CI 结果按 Actions 实际运行另行核对。",
-      "公开历史已改写完成，后续普通推送不得再默认强推。"
+    "dependencies": [],
+    "scope": [
+      "AGENTS.md",
+      "agents/PROTOCOL.md",
+      "agents/README.md",
+      "agents/leader/"
     ],
     "blockers": [],
-    "dependencies": [
-      "旧远端 main 的完整历史仍保留在本地 pre-reword.bundle 与旧提交对象中。"
-    ]
+    "next_actions": [
+      "后续调度默认写共同工作区，直接会话逐对象例外",
+      "M5仍从codex/integration-w6接续；本规则提交不构成M5验收"
+    ],
+    "stage": "规则已固化，待本地提交与main快进"
   },
   "read_next": [
-    "docs/GITHUB-UPLOAD.md",
-    "docs/RELEASE-V0.1.0.md",
-    "agents/GIT.md",
-    "agents/leader/NOTES.md"
+    "agents/PROTOCOL.md",
+    "AGENTS.md",
+    "docs/ROADMAP.md"
   ],
   "working_copy": {
-    "attribution": "GitHub SSH 上传和协作记录均由本会话完成；无生产代码或本地运行数据改动。",
-    "paths": [
-      "agents/leader/CURRENT.json",
-      "agents/leader/NOTES.md",
-      "agents/LOG.md"
-    ],
-    "note": "释放后提交协作记录并普通推送；远端标签与产品内容不变。"
+    "paths": [],
+    "attribution": "leader独立规则工作树，仅本人规则与记录",
+    "note": "不代提交其他身份bootstrap快照"
   },
-  "evidence": [
-    {
-      "kind": "verified",
-      "ref": "ssh -T git@github.com",
-      "summary": "GitHub SSH 认证返回 Hi Swild1029；认证成功，GitHub 不提供 shell 属预期。"
-    },
-    {
-      "kind": "verified",
-      "ref": "git push --force-with-lease=refs/heads/main:db24e53de4ca0122278f088a7677d3867e140186",
-      "summary": "远端 main 从 db24e53 安全更新到 a7eb97d；v0.1.0 标签创建为 7392b83。"
-    },
-    {
-      "kind": "verified",
-      "ref": "git fetch origin && git ls-remote origin refs/heads/main refs/tags/v0.1.0",
-      "summary": "远端 main/tag 与本地 rev-parse 完全一致；main 与 origin/main 不再分叉。"
-    }
-  ],
+  "evidence": [],
   "handoff": {
     "bootstrap_confirmed_by_owner": true,
-    "last_log": "W-088",
-    "summary": "GitHub main 与 v0.1.0 已通过 SSH 上传并核对一致；本记录提交后远端 main 前进一个协作提交。",
-    "released_session": "506c0b90-a7a1-4457-b7ec-a01f5b2a4454",
-    "released_at": "2026-11-05T04:52:39.012Z"
+    "summary": "本轮仅交付调度可见性规则，快进main只包含规则/记录，不包含M5产品候选。M5从codex/integration-w6继续，旧测试仍绑定原SHA。",
+    "last_log": "W-126",
+    "released_session": "5454964d-1399-412b-8ec4-03a0e99ecf0d",
+    "released_at": "2026-11-05T09:56:49.723Z"
   }
 }

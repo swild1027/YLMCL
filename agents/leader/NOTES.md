@@ -318,3 +318,15 @@
 - 工作范围：agents/leader/、agents/LOG.md。
 - 后续计划：提交本记录并普通推送；后续按用户授权继续，不默认再次强推。
 - 未决或分歧：远端 Actions 尚未作为本轮通过证据确认；旧远端历史仍可由本地 pre-reword.bundle 恢复。除 leader 协作记录外无源码改动。
+
+
+## W-126 · 2026-11-05 17:56 · 主控调度落盘与直达规则
+
+- 表达类型：修改、验证。
+- 主题与状态：dispatch-visibility-rule；in_progress。
+- 内容：主控须让每位执行者看见现状、owner、下一步、边界、顺序及等待条件；发送不等于接收或开工。
+- 工程影响：ROADMAP仍为唯一现行计划，不重复堆积指挥卡或代认领执行者。
+- 依据：AGENTS.md；agents/PROTOCOL.md；H-044
+- 工作范围：AGENTS.md、agents/PROTOCOL.md、agents/README.md、agents/leader/。
+- 后续计划：独立规则提交快进main；后续主控调度照此执行。
+- 未决或分歧：已存在的工作树不会自动同步，接续须读取规则提交。
