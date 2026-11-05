@@ -1,67 +1,46 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 116,
-  "updated_at": "2026-11-05T11:34:22.529Z",
-  "baseline_commit": "2aaf4c90d1f996cff5f461c5e10ff98d73257764",
+  "revision": 121,
+  "updated_at": "2026-11-05T12:07:23.285Z",
+  "baseline_commit": "b8bc11ea69480f32beadd623be4644d5b2c04d6f",
   "session": null,
   "task": {
+    "id": "player-download-flow-plan",
+    "stage": "玩家流程核对与M5重排完成",
     "status": "done",
-    "id": "context-cleanup",
-    "blockers": [],
-    "objective": "整合日志/规则/通知，保留来源及编号，区分main与W6候选，消除过期信息和信息断层",
+    "objective": "盘点原功能与当前计划差距，统一下载中心及资源/版本/加载器分类，重排交付与协作边界",
+    "scope": [
+      "docs/ROADMAP.md",
+      "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md",
+      "docs/PLAYER-FLOWS.md",
+      "agents/PROJECT.json",
+      "agents/README.md",
+      "agents/LOG.md",
+      "agents/leader/"
+    ],
     "non_goals": [
-      "不修改产品代码/依赖/fixtures",
-      "不接收未验M5生产代码",
-      "不改其他身份CURRENT或活动工作树",
-      "不删除实例/凭据/测试数据/缓存/未提交成果",
+      "不修改生产代码/样式/依赖",
+      "不代改其他身份CURRENT",
+      "不把未合候选或mock列为已实现",
       "不推送/发布"
     ],
     "completed": [
-      "现行入口按用途分离；main2aaf与W6候选b9ae3ef/0889b6d及未验明确分开",
-      "36来源记录归为33正文；三份去重已验证所有非空行按序保留，源SHA/路径/双哈希可追溯",
-      "旧路径保留跳转；225导航/章节及档案哈希通过，协调状态有效",
-      "brief默认摘要且--full恢复完整，H新旧格式查重；repository Node22/0、Windows暂存3/0"
-    ],
-    "scope": [
-      "AGENTS.md",
-      "README.md",
-      "CONTRIBUTING.md",
-      "WORKSPACE-NOTICE.md",
-      "docs/",
-      "agents/PROJECT.json",
-      "agents/README.md",
-      "agents/START-HERE.md",
-      "agents/PROTOCOL.md",
-      "agents/GIT.md",
-      "agents/LOG.md",
-      "agents/leader/",
-      "agents/ds-executor/NOTES.md",
-      "agents/ds-reviewer/NOTES.md",
-      "agents/gpt-executor/NOTES.md",
-      "agents/gpt-executor/FRONTEND.md",
-      "agents/gpt-executor/M1-1.md",
-      "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
-      "agents/server-designer/",
-      "agents/contract-executor/",
-      "agents/coord.mjs",
-      "agents/coord.test.mjs",
-      "scripts/check.mjs",
-      "scripts/check-context.mjs",
-      "frontend/README.md",
-      "frontend/NATIVE-RUNBOOK.md",
-      "scripts/check-context.test.mjs"
+      "核对真实原生/preview与W6候选，记录创建安装割裂、loader精确版本输入、社区获取及内容管理缺口",
+      "统一下载中心六类导航、上下文筛选与实例/世界目标；启动组件开放覆盖不设示例白名单",
+      "更新PLAYER-FLOWS、M5-2A至F、M5-3及ROADMAP责任边界；首契约后逐包并行，不声称已派发",
+      "SkillHub发现的information-architect经GitHub归档安装并阅读；链接/档案与repository22+3通过"
     ],
     "next_actions": [
-      "按ROADMAP §9补W6同版设置恢复和业务观察，满足后再裁定产品接入main；不重复重做M5-0/M5-1"
+      "leader将W6候选0889b6d与main最新规划组成共同实现SHA，再分配M5-2A及前端导航切片；W6补验并行"
     ],
-    "stage": "资料分类、连续性与工具回归完成",
+    "blockers": [],
     "dependencies": []
   },
   "read_next": [
-    "agents/START-HERE.md",
     "docs/ROADMAP.md",
-    "agents/PROTOCOL.md"
+    "docs/PLAYER-FLOWS.md",
+    "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md"
   ],
   "working_copy": {
     "paths": [
@@ -69,31 +48,31 @@
       "agents/ds-reviewer/CURRENT.json",
       "agents/gpt-executor/CURRENT.json"
     ],
-    "attribution": "本资料切片1846347已提交并ff-only接收至根main；本树剩余三份CURRENT为bootstrap快照，保持未暂存，不代提交",
-    "note": "根main干净；无产品变更；无推送或发布"
+    "attribution": "三份其他身份CURRENT仅bootstrap接入快照，保持未暂存不提交；本规划切片由leader精确提交并ff-only接收至main",
+    "note": "未修改产品源码/界面/依赖或真实数据；新功能未开始实施，未推送/发布"
   },
   "evidence": [
     {
       "kind": "verified",
+      "ref": "docs/PLAYER-FLOWS.md#1-核对结论与能力缺口",
+      "summary": "源码静态对照基线b8bc11e；候选b9ae3ef/0889b6d证据单列，不将preview或目录识别计为原生全流程。未做本轮窗口或游戏验证。"
+    },
+    {
+      "kind": "verified",
       "ref": "node scripts/check.mjs --scope repository",
-      "summary": "基线2aaf4c9+本资料diff；exit0；导航55文档/225链接/36来源/33档案零错误；Node22/0；Windows暂存3/0。首次Windows检查因继承的PSModulePath缺模块失败，本次进程补系统WindowsPowerShell Modules路径后通过，未改全局；没有重跑产品测试或真实窗口。"
+      "summary": "本规划diff，exit0；56导航文档/229链接、36源/33档案校验零错误，Node22/0、Windows暂存3/0；本进程PSModulePath补系统模块，未改全局。"
     },
     {
       "kind": "verified",
-      "ref": "docs/archive/context-2026-11-05/manifest.json",
-      "summary": "六入口1399→290行（约79%）；gpt-executor brief完整15600B→摘要6026B，写入门禁与--full保留；长度按本次快照，dirty列表/后续日志会改变输出。三份去重已核对非空行有序包含。"
-    },
-    {
-      "kind": "verified",
-      "ref": "18463479cc4f1a504aa027ffc9e0e6a18f7c5269",
-      "summary": "根main已ff-only接收；在根树复核225导航/33档案及协调状态通过，无活动session；产品源码、fixtures、两端依赖相较2aaf完全不变，git status干净。"
+      "ref": "docs/PLAYER-FLOWS.md#7-方法与来源",
+      "summary": "information-architect已从GitHub codeload归档安装，SKILL.md SHA256128f4515e36f5ec0c4a877a2cb0f41fab0ccf288e6f57e4526628a058625fd8b；读分类/筛选/反模式参考。impeccable引擎下载失败，按fallback直接读取FRONTEND-DESIGN；未执行外部技能脚本。"
     }
   ],
   "handoff": {
-    "summary": "资料整理1846347已本地合入main并复核；当前产品后续直接看ROADMAP §9。其他工作树不自动同步，接手先读取main入口；没有产品W6合入或远端推送。",
+    "summary": "本轮只调整计划：六类统一下载中心、动态启动组件全覆盖目标、一次安装/依赖/目标/恢复与内容管理均有交付包。下一步leader先公布共同实现基线，两端再按最小契约并行；其他CURRENT未代改，W6未验不关闭。",
+    "last_log": "W-133",
     "bootstrap_confirmed_by_owner": true,
-    "last_log": "W-132",
-    "released_session": "5f33ff9b-cbf8-4ffd-bf07-636a4e771da9",
-    "released_at": "2026-11-05T11:34:22.529Z"
+    "released_session": "110096bf-cde7-4aaa-91b6-b7a2aece8304",
+    "released_at": "2026-11-05T12:07:23.285Z"
   }
 }

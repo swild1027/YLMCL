@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-05T00:00:00Z",
-  "goal": "W6/M5下载候选已实现，先补同版业务验收；main与未合候选分开，后续社区能力不从空页面扩张。",
+  "updated_at": "2026-11-05T12:04:03.333Z",
+  "goal": "围绕玩家任务交付客户端：统一下载中心、按版本发现和适配启动组件、资源准确安装到实例/世界；当前安排与main/候选边界只看ROADMAP。",
   "constraints": [
     "Rust contract为wire权威；CLI/Tauri共用AppService；preview/native分开。",
     "低耦合、高内聚、状态/资源唯一owner；复用既有版本/下载/事务机制。",
@@ -17,7 +17,8 @@
     "user_decisions": "agents/README.md",
     "handoff_rules": "agents/PROTOCOL.md",
     "review_snapshot": "docs/W6-INTEGRATION.md",
-    "current_round": "docs/ROADMAP.md#9-当前调度与交付接点"
+    "current_round": "docs/ROADMAP.md#9-当前调度与交付接点",
+    "player_flows": "docs/PLAYER-FLOWS.md"
   },
   "roles": {
     "ds-executor": {

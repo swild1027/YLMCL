@@ -28,3 +28,17 @@
 结论：55文档/225链接和哈希通过；repository Node22/0、Windows暂存3/0；六入口1399→290行。
 遗留：W6重开设置展示、非法输入和公网业务仍未验，未纳入main产品；三份其他身份CURRENT快照不提交。
 下一步：接收本资料提交；后续只按ROADMAP §9补候选验收，不重派已交实现。
+
+
+## W-133 · 2026-11-05 20:07 · 按玩家任务重排下载中心与组件适配计划
+
+工作轮数：W-133
+时间：2026-11-05 20:07
+执行者：leader
+审查人：leader
+审查对象文件：docs/ROADMAP.md、docs/M5-DOWNLOAD-COMMUNITY-PLAN.md、docs/PLAYER-FLOWS.md、agents/PROJECT.json、agents/README.md、agents/LOG.md、agents/leader/
+修改：新增PLAYER-FLOWS；修订ROADMAP/M5、PROJECT和H047，统一六类获取入口及动态组件覆盖。
+发现：原生创建后另装、loader版本手填；资源分类多为preview，缺真实目标/依赖/内容管理。示例组件不能构成支持白名单。
+结论：规划与缺口已落盘；56文档/229链接、36源/33档案通过，repository Node22/0+Windows3/0。
+遗留：本轮未实现新功能/运行窗口；W6原有未验保留，未来全组件覆盖须逐项交付；其他三份CURRENT不提交。
+下一步：leader以0889b6d和main规划组成共同SHA，再启动后端2A与前端导航，冻结后逐包联调。
