@@ -1,6 +1,6 @@
 # 当前路线与接续
 
-更新：2026-11-05。唯一现行计划；本轮按玩家下载/安装流程重排功能布局，不合入未验生产代码。历史长路线与原编号见[归档索引](archive/context-2026-11-05/README.md)。
+更新：2026-11-06。唯一现行计划；本轮按玩家下载/安装流程重排功能布局，不合入未验生产代码。历史长路线与原编号见[归档索引](archive/context-2026-11-05/README.md)。
 
 ## 1. 目标与成功口径
 
@@ -14,7 +14,9 @@ Rust内核、共享AppService、CLI/Tauri与React构成客户端；下载中心�
 - **真实原生**：两次进程RID8192；设置页保存成功，独立launcher.json确认仅官方、并发16、1MiB/s及测试目录；正常退出后重开。重开设置页遭工具几何信息错误，恢复显示、非法反馈与公网任务仍未验。前端来源 `159de9b` / W-130。
 - **旧制品**：v0.1.0标签/成品不随新源码自动更新；见 [Release报告](RELEASE-V0.1.0.md)。本轮不推送、不创建Release。
 
-当前证据细节见 [W6验收快照](W6-INTEGRATION.md)。主线、候选、已生成制品、已公开发布四件事分别核对。
+- **下一轮共同开发候选**：4b19b17813144154da0f8978d1692a5a7528fd02，已组合W6、2A及修补后的下载中心导航；后端冻结来源25181ac，前端修补a4dd345。两处阻塞已关闭，主控组合验证root589/0/1、front97/0、Tauri9/0、双构建与IPC替身回归通过。详见 [2A组合验收](M5-2A-ACCEPTANCE.md)。这是候选接收与代码冻结，真实获取/一次安装尚未实现，产品没有因此进入main。
+
+当前W6历史证据细节见 [W6验收快照](W6-INTEGRATION.md)。主线、候选、已生成制品、已公开发布四件事分别核对。
 
 ## 3. 不变的架构边界
 
@@ -48,10 +50,10 @@ Rust内核、共享AppService、CLI/Tauri与React构成客户端；下载中心�
 ## 7. 当前轮与后续
 
 <a id="m5-download-community"></a>
-**当前转为“统一下载中心与玩家流程”主线；W6已实现候选仍需定向收口。** M5-0/M5-1不从零重派。当前问题是技术切片完成与玩家任务完成没有对齐；缺口和功能布局见 [PLAYER-FLOWS](PLAYER-FLOWS.md)，交付依赖见 [M5专项](M5-DOWNLOAD-COMMUNITY-PLAN.md)。
+**2A契约与导航候选已接收；当前推进2B-1真实目录和前端冻结样本消费。** W6未验单独保留。 M5-0/M5-1不从零重派。当前问题是技术切片完成与玩家任务完成没有对齐；缺口和功能布局见 [PLAYER-FLOWS](PLAYER-FLOWS.md)，交付依赖见 [M5专项](M5-DOWNLOAD-COMMUNITY-PLAN.md)。
 
-- M5-2A：最小获取契约/能力与失败样本；后端先冻接点，前端可并行做导航和测试样本。
-- M5-2B：中心选游戏版本与兼容组件版本，一次确认创建并安装；先交原版和既有loader的可用切片。
+- M5-2A：形状与失败样本已冻结，来源25181ac；导航回归已修补，来源a4dd345。两端进入下述2B-1/消费切片，不重复修旧问题。
+- M5-2B：先2B-1真实游戏/组件目录与可调用接点，再2B-2一次确认创建安装、幂等/失败继续。前者通过不代表后者已实现；原版和已有loader先形成垂直闭环。
 - M5-2C：真实模组查询/版本文件/依赖及目标安装；新游戏初始模组复用同一流程。
 - M5-2D：所有可发现/合法获取的启动组件逐来源/代际适配，记录全流程缺口；Fabric/NeoForge/OptiFine等仅为例子。没有该版本、未适配、来源受限与互斥分别说明，不承诺任意组合。
 - M5-2E/2F：在线/本地整合包、光影/材质/数据包及统一任务；按资源类型与实例/世界目标安装。六类布局都要交，首来源通过不等于全部完成。
@@ -70,24 +72,20 @@ Rust内核、共享AppService、CLI/Tauri与React构成客户端；下载中心�
 
 ## 9. 当前调度与交付接点
 
-**第一批两端已交，静态验收发现两处阻塞，先由原owner修补再冻结。** 本通知已落盘，执行卡由用户转发；尚不声称执行者已接收/认领/开工。
+**可开始下一轮：后端2B-1与前端2A消费并行，真实目录接线等后端先交小SHA。** 已准备树并完成plan/bootstrap；以下通知由用户转发，尚未声称目标已接收/认领/开工。两处旧阻塞已关闭，证据见[组合验收](M5-2A-ACCEPTANCE.md)。
 
-验收来源：后端54b383e、前端968acac；结论与证据见 [第一批审查](M5-FIRST-REVIEW.md)。ds-executor仅修Ready+冲突仍可提交的判据并加回归；gpt-executor仅修原生新建入口被disabled占位替换的回归；两人并行追加提交，暂不推进2B或真实契约消费。ds-reviewer定向复核，leader收到修补后组合再裁定。以下原实施分工用于边界参考，修补优先于后续步骤。
+共同输入：4b19b17813144154da0f8978d1692a5a7528fd02 / codex/leader-m5-2a-accept。三树HEAD相同；不要在旧交付树继续堆新包。进入指定树先brief、核对真实HEAD/diff并自行认领/重建CURRENT；旧任务与bootstrap快照不代表本轮写权限。开始时运行 git show main:docs/ROADMAP.md 读取本节，树内旧暂停安排由本通知替代；其他身份CURRENT快照不提交。
 
-共同输入：`4a44d9fbe990f89e824fadce45bd3c1147440b3c`（`codex/m5-center-base`）。它合并W6候选0889b6d与main规划7c69355；生产/fixtures/锁与W6相同，仅更新资料/协调快照，未新增产品验证、未合入main产品。
+- leader：2A冻结/组合验收已完成；接收后端首个目录服务签名/请求错误样例SHA，确认后交前端接线，并集成定向复验。W6原生重开/公网未验继续单列；产品候选与main/Release分开。
+- ds-executor：workspaces/ylmcl-ds-m5-2b1 / codex/ds-executor-m5-2b1。唯一拥有crates/的contract/app/metadata/source、必要core规则、CLI调用与fixtures/m5、docs/INTERFACES。先冻结可调用的目录请求/服务签名与错误小提交，再实现官方游戏目录及按精确游戏版本查询的真实组件目录。复用既有source/LoaderRegistry与设置策略，不新建注册中心。先完成一个真实来源的纵向能力，其他组件的无发行/未适配/受限/未知如实展示，不写死支持全集。返回能力须来自真实元数据，未知/无结果/网络失败分开。此包不实现社区模组获取、全部组件安装或一次创建安装；2B-2另排。
+- gpt-executor：workspaces/ylmcl-gpt-m5-contract-consume / codex/gpt-executor-m5-contract-consume。唯一拥有frontend/src、frontend/tests与后续必要src-tauri薄适配。现在可做2A形状镜像与fixture守卫、路由类别到wire的集中映射、目录/可用性/选择失效与冲突显示；原fixture的Ready+conflicts是负例，不能变成可提交。后端首SHA确认前不猜invoke命令、native不混测试数据，继续保留真实创建/安装过渡入口。后端签名确认后再接Tauri命令/注册和native目录请求；不改Rust业务DTO或解析/安装规则。既有视觉风格保持。
+- ds-reviewer：workspaces/ylmcl-ds-m5-2b-quality / codex/ds-reviewer-m5-2b-quality。先核对2A负例、类别映射与版本失效/冲突场景，准备2B-1无发行/限流/超时/坏响应/未知组件样本；新SHA到位后定向复核。只读/测试与质量记录，不代写生产功能，不全仓巡检；新增测试仍须本人scope且不改golden/断言。真实窗口由前端独占测试，不能抢桌面。
 
-- leader：共同输入已组装；负责接收后端2A冻结SHA并通知前端接入、组合验收与最终集成。W6原窗口补验单列，来源树不改变，不继承其session。
-- ds-executor：已准备 `workspaces/ylmcl-ds-m5-2a` / `codex/ds-executor-m5-2a`，HEAD为共同输入，开始M5-2A；唯一负责contract/app/core/source及fixtures的获取契约/能力样本；不改React/Tauri。先交小SHA供前端消费，再推进2B目录/一次安装用例。2C资源依赖与2D组件适配接续，每次另定唯一scope，不同时占用多个实施包。
-- gpt-executor：已准备 `workspaces/ylmcl-gpt-download-center` / `codex/gpt-executor-download-center`，HEAD为共同输入；先做下载中心导航/六类视图、上下文与旧路由迁移和样本测试，保持既有主题/人物/视觉。W6原候选补验另记，不在新树改完UI后声称旧版验收通过。新的真实消费从M5-2A冻结SHA接入，负责React/Gateway/Tauri薄适配，不定义Rust业务DTO或实现来源解析。旧创建/资源/任务路由迁移，共用获取入口；不继续扩大旧的独立创建流程。
-- ds-reviewer：辅助2A失败/兼容样本和2B可找性/目标/重复提交复核；W6仅新缺陷/新SHA定向回归，不再全仓巡视，不代写两端功能、不同时操控前端验收窗口。
+先后接点：后端服务签名小SHA→leader确认→前端native接线；此前两端各自工作不互等。后端目录实现与前端样本/状态展示同时进行。2B-1退出要求：目录调用可达、版本变化清除失效选择、错误不伪装空结果、来源/兼容限制明确，且前端/native实际消费一致。真实公网验证与受控HTTP分别报；没测不宣称通过。
 
-此前 workspaces/ylmcl-ds-w6-download-fix 已交be2cd89/594cd22、前端 workspaces/ylmcl-gpt-w6-second 已交159de9b，均不重复派修。旧树存在不等于可直接写；实际会话本人brief核对。本轮两执行树已完成plan/bootstrap，未预先认领任何执行者。直接进入指定树brief/认领并重建本切片CURRENT；bootstrap产生的其他身份快照不提交，不依旧M1待办行动。初次开始另读根main的ROADMAP §9（`git show main:docs/ROADMAP.md`），树内旧调度由本通知替代；不在根main或旧来源树写本轮代码。
+后续2B-2才交一次“下载并安装”及后端持久幂等/失败继续；不能以dedupe_key字符串或按钮存在算完成。2C初始模组、2D持续组件覆盖、2E/2F其他资源与M5-3已安装内容管理仍按专项接续，不被本轮小包挤掉。
 
-顺序：共同基线→后端2A与前端导航/样本并行→2A冻结→两端逐包实现/联调→质量定向复核→leader接收。W6同版窗口补验可并行；发现缺陷回原owner单独修补，保持该验收候选与新功能分离。
-
-共享wire由后端唯一owner定义，前端消费固定样例；新接口先小提交，后端实现与前端消费随后并行。交付：SHA、scope、接口变化、检查统计、未验及未提交归属。日志重号用来源提交+身份区分，不能据编号猜先后。
-
-实际目录以 `git worktree list --porcelain` 为准。新树统一 `workspaces/`；旧 sibling `ylmcl-ds-review-w6` / `ylmcl-gpt-m5-0` 曾被占用，没确认释放就保留。目录移动不证明任务完成，静态CURRENT无session也不证明无人写入。
+来源树ylmcl-ds-m5-2a与ylmcl-gpt-download-center的未提交协作记录/其他CURRENT继续保留，不代提交/覆盖。实际路径以git worktree list为准，新的树统一在根workspaces/；不同树的记录/锁不自动共享，编号重号按来源SHA+身份追溯。
 
 ## 10. 验证与维护
 

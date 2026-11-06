@@ -61,3 +61,27 @@
 - 工作范围：docs/M5-FIRST-REVIEW.md、docs/ROADMAP.md、agents/LOG.md、agents/leader/。
 - 后续计划：两端先修上述问题，leader再组合接收。
 - 未决或分歧：等待两追加SHA及定向复核，窗口与真实获取未验。
+
+
+## W-139 · 2026-11-06 12:35 · 接收M5-2A修补与导航组合
+
+- 表达类型：修改、验证。
+- 主题与状态：m5-2a-joint-acceptance；done。
+- 内容：冲突提交和native创建回归均关闭；原样本preview保留为负例，真实获取尚未实现。
+- 工程影响：冻结接点并保持旧能力，资源/任务/序列化未另建权威。
+- 依据：M5-2A-ACCEPTANCE；485c5c0与target/joint-*日志。
+- 工作范围：crates/、frontend/、fixtures/、docs/、agents/、scripts/、AGENTS.md、WORKSPACE-NOTICE.md、.gitignore。
+- 后续计划：从本候选建2B-1与2A消费独立树，主线公布SHA及顺序。
+- 未决或分歧：真实窗口/公网/游戏未验；来源dirty不代交，生产未进main。
+
+
+## W-140 · 2026-11-06 12:39 · 发布2B-1与2A消费并行调度
+
+- 表达类型：修改、验证。
+- 主题与状态：m5-2b-dispatch；done。
+- 内容：两旧阻塞已关闭；2A仅形状/样本与导航，一次安装和真实来源仍需实现。
+- 工程影响：固定输入与唯一owner，避免同文件重叠或空猜新命令。
+- 依据：M5-2A-ACCEPTANCE；ROADMAP §9；三树plan/bootstrap与共同HEAD。
+- 工作范围：docs/M5-2A-ACCEPTANCE.md、docs/ROADMAP.md、docs/M5-DOWNLOAD-COMMUNITY-PLAN.md、agents/LOG.md、agents/leader/、agents/PROJECT.json。
+- 后续计划：转发两执行卡和质量辅助；leader先接后端签名再通知前端接线。
+- 未决或分歧：未代认领或声称接收开工；产品未进main，真实窗口/网络/游戏未验。

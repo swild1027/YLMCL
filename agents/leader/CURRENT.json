@@ -1,56 +1,70 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 131,
-  "updated_at": "2026-11-05T12:58:13.043Z",
-  "baseline_commit": "7c69355337bba770db4f8ba5a3b5537b95ff1643",
+  "revision": 137,
+  "updated_at": "2026-11-06T04:39:16.462Z",
+  "baseline_commit": "593eed1e00acacbf24b705d54f73c1d2b88a1de3",
   "session": null,
   "task": {
-    "id": "m5-first-acceptance",
-    "stage": "审查两端第一批交付",
+    "id": "m5-2b-dispatch",
+    "stage": "验收与下一轮调度已发布",
     "status": "done",
-    "objective": "核对54b383e与968acac，记录阻塞和复核边界，不修改生产",
+    "objective": "将2A冻结和下一轮共同SHA/三工作面边界公开到main，产品保留集成候选",
     "scope": [
-      "docs/M5-FIRST-REVIEW.md",
+      "docs/M5-2A-ACCEPTANCE.md",
       "docs/ROADMAP.md",
+      "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md",
       "agents/LOG.md",
-      "agents/leader/"
+      "agents/leader/",
+      "agents/PROJECT.json"
     ],
     "non_goals": [
-      "不修改两端代码或其他CURRENT",
-      "不合入未验产品",
+      "不修改产品/来源树/其他CURRENT",
       "不推送发布"
     ],
     "completed": [
-      "按已提交SHA核对两端，发现并记录P1原生创建回归、P2冲突预览可提交"
+      "2A与导航组合4b19b178已冻结接收，原两处代码阻塞关闭",
+      "3个下一轮独立树均为4b19b178并plan/bootstrap，不代认领",
+      "主线报告、路线、2B-1/2B-2依赖和机器入口更新"
     ],
     "next_actions": [
-      "两原owner并行小范围修补，ds-reviewer定向复核；leader再裁定冻结"
+      "用户转发任务，后端2B-1与前端2A消费同时开始；后端首签名SHA确认后前端接native",
+      "ds-reviewer样本与新SHA定向复核，leader组合接收；2B-2另排"
     ],
     "blockers": [],
     "dependencies": []
   },
   "read_next": [
-    "docs/M5-FIRST-REVIEW.md",
-    "docs/ROADMAP.md"
+    "docs/ROADMAP.md",
+    "docs/M5-2A-ACCEPTANCE.md",
+    "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md"
   ],
   "working_copy": {
-    "paths": [],
-    "attribution": "本地 worktree 快照；原 owner 与集成关系须重新核对。leader通知切片；三份其他身份CURRENT仅bootstrap不提交",
-    "note": "共同基线为4a44d9f，生产未进main"
+    "paths": [
+      "agents/ds-executor/CURRENT.json",
+      "agents/ds-reviewer/CURRENT.json",
+      "agents/gpt-executor/CURRENT.json"
+    ],
+    "attribution": "本树三份其他CURRENT仅bootstrap快照不提交；验收/计划/本人记录由leader提交至main",
+    "note": "产品代码留4b19b178候选，主线只接通知；不推送发布"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "docs/M5-FIRST-REVIEW.md",
-      "summary": "静态行为证据，未复跑产品检查或窗口；报告的588/0/1与前端97为owner证据"
+      "ref": "docs/M5-2A-ACCEPTANCE.md",
+      "summary": "主控组合485c5c0 root589/0/1、front97/0、Tauri9/0、preview/native构建、IPC替身回归、repository22+3均通过；真实Tauri/网络/世界未验。"
+    },
+    {
+      "kind": "verified",
+      "ref": "4b19b17813144154da0f8978d1692a5a7528fd02",
+      "summary": "三目标HEAD均为该输入，plan/bootstrap成功；文档58/234/36源33档案与协调检查通过，目标未认领。"
     }
   ],
   "handoff": {
-    "summary": "暂缓两端整体接收，修补范围/owner在main计划，生产未合入",
-    "last_log": "W-137",
+    "summary": "2A与修补导航候选接收；当前转为2B-1目录服务和前端冻结样本消费。先服务签名小SHA后native接线；三树准备，任务由用户转发。",
+    "last_log": "W-140",
     "bootstrap_confirmed_by_owner": true,
-    "released_session": "f4da40f5-cf68-4adc-9f95-116573444a56",
-    "released_at": "2026-11-05T12:58:13.043Z"
+    "released_session": "11b4ab22-d529-4349-b1cb-02fa2b5e2580",
+    "released_at": "2026-11-06T04:39:16.462Z"
   }
 }

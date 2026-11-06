@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-05T12:04:03.333Z",
+  "updated_at": "2026-11-06T04:38:03.213Z",
   "goal": "围绕玩家任务交付客户端：统一下载中心、按版本发现和适配启动组件、资源准确安装到实例/世界；当前安排与main/候选边界只看ROADMAP。",
   "constraints": [
     "Rust contract为wire权威；CLI/Tauri共用AppService；preview/native分开。",
@@ -16,7 +16,7 @@
     "compatibility": "docs/COMPATIBILITY.md",
     "user_decisions": "agents/README.md",
     "handoff_rules": "agents/PROTOCOL.md",
-    "review_snapshot": "docs/W6-INTEGRATION.md",
+    "review_snapshot": "docs/M5-2A-ACCEPTANCE.md",
     "current_round": "docs/ROADMAP.md#9-当前调度与交付接点",
     "player_flows": "docs/PLAYER-FLOWS.md"
   },
