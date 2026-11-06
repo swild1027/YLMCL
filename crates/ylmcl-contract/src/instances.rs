@@ -12,6 +12,8 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 use ylmcl_core::IsolationPolicy;
 
+use crate::settings::LauncherSettings;
+
 /// The instance document schema this build writes and can read directly.
 ///
 /// Schema version 0 is a legacy document without `schema_version`; it is
@@ -274,6 +276,10 @@ pub struct LauncherStateDto {
     /// explicit one. Changing it never rewrites or moves existing instances.
     #[serde(default)]
     pub isolation_policy: IsolationPolicy,
+    /// M5 grouped settings. Additive: a document written before M5 has no
+    /// `settings` key and reads as the pre-M5 defaults.
+    #[serde(default)]
+    pub settings: LauncherSettings,
 }
 
 /// Set one instance's explicit isolation policy, or `None` to inherit the

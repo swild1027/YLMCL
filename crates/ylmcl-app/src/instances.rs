@@ -21,9 +21,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ylmcl_contract::{
     CommandError, CreateInstanceRequest, ErrorCode, InstanceComponent, InstanceIssue, InstanceJava,
-    InstanceSource, InstanceSourceKind, InstanceSummary, LauncherStateDto, ListInstancesResponse,
-    OfflineIdentity, RenameInstanceRequest, SelectInstanceRequest, SetInstanceIsolationRequest,
-    SetInstanceLoaderRequest, SetLauncherIsolationRequest, INSTANCE_SCHEMA_VERSION,
+    InstanceSource, InstanceSourceKind, InstanceSummary, LauncherSettings, LauncherStateDto,
+    ListInstancesResponse, OfflineIdentity, RenameInstanceRequest, SelectInstanceRequest,
+    SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
+    SetLauncherSettingsRequest, INSTANCE_SCHEMA_VERSION,
 };
 use ylmcl_core::{offline_uuid, safe_name, IsolationFacts, IsolationPolicy};
 use ylmcl_orchestrator::InstallOutcome;
@@ -440,6 +441,10 @@ struct LauncherDocument {
     selected_instance_id: Option<String>,
     #[serde(default)]
     isolation_policy: IsolationPolicy,
+    /// Only explicitly saved M5 settings override service defaults. Keep absence
+    /// through unrelated writes; display defaults are supplied by the DTO read.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    settings: Option<LauncherSettings>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
@@ -1068,7 +1073,11 @@ fn load_launcher_state(data_dir: &Path) -> Result<LauncherStateDto, CommandError
             .as_ref()
             .and_then(|document| document.selected_instance_id.clone()),
         isolation_policy: document
+            .as_ref()
             .map(|document| document.isolation_policy)
+            .unwrap_or_default(),
+        settings: document
+            .and_then(|document| document.settings)
             .unwrap_or_default(),
     })
 }
@@ -1084,6 +1093,7 @@ fn update_launcher_document(
         schema_version: LAUNCHER_SCHEMA_VERSION,
         selected_instance_id: None,
         isolation_policy: IsolationPolicy::default(),
+        settings: None,
         extra: BTreeMap::new(),
     });
     update(&mut document);
@@ -1335,6 +1345,20 @@ pub(crate) fn set_launcher_isolation_policy(
     load_launcher_state(data_dir)
 }
 
+/// Replace the grouped M5 settings after validating them once. Absent fields
+/// were already folded into the old defaults by serde, so an old caller can
+/// send `{}` and keep the pre-M5 behaviour. Existing instances are not touched.
+pub(crate) fn set_launcher_settings(
+    data_dir: &Path,
+    request: SetLauncherSettingsRequest,
+) -> Result<LauncherStateDto, CommandError> {
+    request.settings.validate()?;
+    update_launcher_document(data_dir, |document| {
+        document.settings = Some(request.settings);
+    })?;
+    load_launcher_state(data_dir)
+}
+
 /// Change one instance's explicit policy (or return it to inheriting the
 /// launcher default). The layout change guard refuses to rewrite an instance
 /// that already holds user files, so no directory is ever moved implicitly.
@@ -1533,6 +1557,20 @@ pub(crate) fn delete_failed_import(data_dir: &Path, id: &str) -> Result<(), Comm
 
 pub(crate) fn launcher_state(data_dir: &Path) -> Result<LauncherStateDto, CommandError> {
     load_launcher_state(data_dir)
+}
+
+/// The persisted M5 settings, read once when a job starts. A later settings
+/// change therefore affects the next job, never one already running.
+pub(crate) fn launcher_settings(data_dir: &Path) -> Result<LauncherSettings, CommandError> {
+    Ok(load_launcher_state(data_dir)?.settings)
+}
+
+/// The actual persisted override, without synthesizing display defaults for
+/// new directories or pre-M5 documents.
+pub(crate) fn persisted_launcher_settings(
+    data_dir: &Path,
+) -> Result<Option<LauncherSettings>, CommandError> {
+    Ok(read_launcher_document(data_dir)?.and_then(|document| document.settings))
 }
 
 pub(crate) async fn record_install(
@@ -2257,5 +2295,160 @@ mod tests {
         let reread = launcher_state(data.path()).unwrap();
         assert_eq!(reread.isolation_policy, IsolationPolicy::ModCapable);
         assert_eq!(reread.selected_instance_id.as_deref(), Some(second.id()));
+    }
+
+    #[test]
+    fn a_pre_m5_launcher_document_reads_the_old_defaults_without_a_rewrite() {
+        use ylmcl_contract::{LauncherSettings, SourcePreference};
+
+        let data = data_dir("m5-old-launcher");
+        let file = launcher_file(data.path());
+        let original = std::fs::read(
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/m5/launcher-pre-m5.json"),
+        )
+        .unwrap();
+        std::fs::write(&file, &original).unwrap();
+
+        let state = launcher_state(data.path()).unwrap();
+        assert_eq!(state.selected_instance_id.as_deref(), Some("demo-instance"));
+        assert_eq!(state.isolation_policy, IsolationPolicy::All);
+        assert_eq!(state.settings, LauncherSettings::default());
+        assert_eq!(
+            state.settings.sources.file_downloads,
+            SourcePreference::OfficialFirst
+        );
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            original,
+            "a read must not rewrite or migrate a pre-M5 document"
+        );
+    }
+
+    #[test]
+    fn selection_and_isolation_writes_do_not_materialize_absent_settings() {
+        for old_document in [false, true] {
+            let data = data_dir("m5-implicit-settings");
+            let file = launcher_file(data.path());
+            if old_document {
+                std::fs::write(
+                    &file,
+                    br#"{"schema_version":1,"future_field":{"kept":true}}"#,
+                )
+                .unwrap();
+            }
+            write_launcher_selection(data.path(), Some("demo-instance")).unwrap();
+            write_launcher_policy(data.path(), IsolationPolicy::All).unwrap();
+            let document: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
+            assert!(
+                document.get("settings").is_none(),
+                "unrelated writes must preserve settings absence"
+            );
+            assert_eq!(document["selected_instance_id"], "demo-instance");
+            assert_eq!(document["isolation_policy"], "all");
+            if old_document {
+                assert_eq!(document["future_field"]["kept"], true);
+            }
+            assert_eq!(
+                launcher_state(data.path()).unwrap().settings,
+                LauncherSettings::default()
+            );
+        }
+    }
+
+    #[test]
+    fn the_m5_settings_persist_without_losing_selection_policy_or_unknown_fields() {
+        use ylmcl_contract::{
+            ConcurrencyLimit, DisplaySettings, DownloadSettings, LauncherSettings, ModNameStyle,
+            SourcePreference, SourceSettings, SpeedLimit,
+        };
+
+        let data = data_dir("m5-settings-round-trip");
+        std::fs::write(
+            launcher_file(data.path()),
+            serde_json::to_vec_pretty(&json!({
+                "schema_version": 1,
+                "selected_instance_id": "inst-1",
+                "isolation_policy": "mod_capable",
+                "future_field": {"kept": true}
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+
+        let settings = LauncherSettings {
+            sources: SourceSettings {
+                file_downloads: SourcePreference::MirrorFirst,
+                version_list: SourcePreference::OfficialOnly,
+                community_resources: SourcePreference::OfficialFirst,
+            },
+            download: DownloadSettings {
+                concurrency: ConcurrencyLimit::Fixed { level: 64 },
+                speed_limit: SpeedLimit::BytesPerSecond {
+                    bytes_per_second: 4 * 1024 * 1024,
+                },
+                target_dir: Some(PathBuf::from("<workspace>/downloads")),
+                cache_dir: None,
+            },
+            display: DisplaySettings {
+                mod_name_style: ModNameStyle::TranslatedThenFile,
+                hide_quilt_mods: true,
+            },
+            auxiliary: Default::default(),
+        };
+        let state = set_launcher_settings(
+            data.path(),
+            SetLauncherSettingsRequest {
+                settings: settings.clone(),
+            },
+        )
+        .unwrap();
+        assert_eq!(state.settings, settings);
+        assert_eq!(state.selected_instance_id.as_deref(), Some("inst-1"));
+        assert_eq!(state.isolation_policy, IsolationPolicy::ModCapable);
+
+        let reread = launcher_state(data.path()).unwrap();
+        assert_eq!(reread.settings, settings);
+        assert_eq!(reread.selected_instance_id.as_deref(), Some("inst-1"));
+        assert_eq!(reread.isolation_policy, IsolationPolicy::ModCapable);
+
+        let document: Value =
+            serde_json::from_slice(&std::fs::read(launcher_file(data.path())).unwrap()).unwrap();
+        assert_eq!(
+            document["future_field"]["kept"], true,
+            "an unknown top-level field must survive the settings write"
+        );
+        assert_eq!(
+            document["settings"]["download"]["concurrency"]["fixed"]["level"],
+            64
+        );
+    }
+
+    #[test]
+    fn invalid_settings_are_rejected_before_the_document_changes() {
+        let data = data_dir("m5-invalid-settings");
+        let file = launcher_file(data.path());
+        std::fs::write(
+            &file,
+            serde_json::to_vec_pretty(&json!({
+                "schema_version": 1,
+                "selected_instance_id": "inst-1",
+                "isolation_policy": "off"
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let before = std::fs::read(&file).unwrap();
+
+        let mut settings = LauncherSettings::default();
+        settings.download.concurrency = ylmcl_contract::ConcurrencyLimit::Fixed { level: 300 };
+        let error = set_launcher_settings(data.path(), SetLauncherSettingsRequest { settings })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("between 1 and 256"), "{error}");
+        assert_eq!(
+            std::fs::read(&file).unwrap(),
+            before,
+            "a rejected settings request must not rewrite launcher.json"
+        );
     }
 }

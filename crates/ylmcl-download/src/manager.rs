@@ -21,6 +21,7 @@ use ylmcl_storage::{ExpectedSha1, Integrity, StorageError};
 use crate::error::DownloadError;
 use crate::health::{SourceHealth, SourceHealthConfig};
 use crate::mirror::{expand_sources, DownloadSourceMode};
+use crate::rate::RateLimiter;
 
 const COPY_BUFFER: usize = 64 * 1024;
 
@@ -158,6 +159,9 @@ pub struct DownloadConfig {
     /// source is unavailable. Cooldowns are recoverable, so a short wait is
     /// better than failing the file; a long one would stall the whole install.
     pub cooldown_wait_limit: Duration,
+    /// One aggregate byte rate for the whole manager (one job), or `None` when
+    /// unlimited. It is a task total, not a per-file or per-connection limit.
+    pub speed_limit: Option<u64>,
 }
 
 impl Default for DownloadConfig {
@@ -174,6 +178,7 @@ impl Default for DownloadConfig {
             source_mode: DownloadSourceMode::Auto,
             verbose: false,
             cooldown_wait_limit: Duration::from_secs(60),
+            speed_limit: None,
         }
     }
 }
@@ -215,6 +220,8 @@ pub struct DownloadManager {
     permits: Arc<Semaphore>,
     abort: AbortHandle,
     health: Arc<SourceHealth>,
+    /// One limiter per manager: every download this job starts shares it.
+    limiter: Option<Arc<RateLimiter>>,
 }
 
 impl DownloadManager {
@@ -232,6 +239,14 @@ impl DownloadManager {
         if config.max_backoff < config.base_backoff {
             config.max_backoff = config.base_backoff;
         }
+        if config.speed_limit == Some(0) {
+            return Err(DownloadError::InvalidConfig {
+                reason: "speed_limit must be greater than zero",
+            });
+        }
+        let limiter = config
+            .speed_limit
+            .map(|bytes_per_second| Arc::new(RateLimiter::new(bytes_per_second)));
 
         let client = Client::builder()
             .use_rustls_tls()
@@ -247,6 +262,7 @@ impl DownloadManager {
             config: Arc::new(config),
             abort: AbortHandle::default(),
             health: Arc::new(SourceHealth::new(SourceHealthConfig::default())),
+            limiter,
         })
     }
 
@@ -283,7 +299,31 @@ impl DownloadManager {
         destination: impl AsRef<Path>,
         options: DownloadOptions,
     ) -> Result<DownloadReport, DownloadError> {
-        let requested = destination.as_ref().to_path_buf();
+        self.download_inner(spec, destination.as_ref(), options, None)
+            .await
+    }
+
+    /// Download an artifact with a hard upper bound even when its exact size
+    /// is unknown. Uses the same permits, task byte bucket and integrity gate.
+    pub async fn download_bounded(
+        &self,
+        spec: &DownloadSpec,
+        destination: impl AsRef<Path>,
+        options: DownloadOptions,
+        max_bytes: u64,
+    ) -> Result<DownloadReport, DownloadError> {
+        self.download_inner(spec, destination.as_ref(), options, Some(max_bytes))
+            .await
+    }
+
+    async fn download_inner(
+        &self,
+        spec: &DownloadSpec,
+        destination: &Path,
+        options: DownloadOptions,
+        max_bytes: Option<u64>,
+    ) -> Result<DownloadReport, DownloadError> {
+        let requested = destination.to_path_buf();
         let destination = std::path::absolute(&requested).map_err(|source| {
             DownloadError::Storage(StorageError::Io {
                 op: "absolute",
@@ -329,6 +369,7 @@ impl DownloadManager {
             spec: spec.clone(),
             expected,
             options,
+            max_bytes,
         };
 
         if state.is_cancelled() {
@@ -344,6 +385,11 @@ impl DownloadManager {
 
         state.clean_stale_meta().await?;
         let part_len = state.part_len().await?;
+        if let Some(maximum) = max_bytes {
+            if part_len > maximum {
+                state.discard().await?;
+            }
+        }
         if let Some(expected_size) = state.expected.size() {
             if part_len > expected_size {
                 state.discard().await?;
@@ -783,6 +829,17 @@ impl DownloadManager {
                     });
                 }
                 Ok(Some(Ok(chunk))) => {
+                    if let Some(maximum) = state.max_bytes {
+                        if downloaded.saturating_add(chunk.len() as u64) > maximum {
+                            drop(file);
+                            state.discard().await?;
+                            return Err(DownloadError::Storage(StorageError::SizeMismatch {
+                                target: state.destination.clone(),
+                                expected: maximum,
+                                actual: downloaded.saturating_add(chunk.len() as u64),
+                            }));
+                        }
+                    }
                     if let Some(expected_size) = state.expected.size() {
                         if downloaded + chunk.len() as u64 > expected_size {
                             drop(file);
@@ -792,6 +849,43 @@ impl DownloadManager {
                                 expected: expected_size,
                                 actual: downloaded + chunk.len() as u64,
                             }));
+                        }
+                    }
+                    if let Some(limiter) = self.limiter.as_deref() {
+                        // Keep the file permit while waiting: this bounds in-flight
+                        // connections, buffers and part writers. No bucket mutex
+                        // is held across the cancellable sleep.
+                        // Consume the task-wide bucket in bounded slices so a
+                        // low rate can always admit a complete slice. A
+                        // cancellation or circuit trip stops the wait instead
+                        // of sleeping out the whole file.
+                        let mut remaining = chunk.len() as u64;
+                        while remaining > 0 {
+                            let slice = remaining.min(crate::rate::slice_size());
+                            loop {
+                                match limiter.reserve(slice) {
+                                    Ok(()) => break,
+                                    Err(wait) => {
+                                        tokio::select! {
+                                            biased;
+                                            _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                                                let _ = file.flush().await;
+                                                return Err(DownloadError::Cancelled {
+                                                    url: source.to_string(),
+                                                });
+                                            }
+                                            _ = self.abort.wait() => {
+                                                let _ = file.flush().await;
+                                                return Err(DownloadError::CircuitOpen {
+                                                    url: source.to_string(),
+                                                });
+                                            }
+                                            _ = tokio::time::sleep(wait) => {}
+                                        }
+                                    }
+                                }
+                            }
+                            remaining -= slice;
                         }
                     }
                     if let Err(source_error) = file.write_all(&chunk).await {
@@ -881,6 +975,7 @@ struct PartState {
     spec: DownloadSpec,
     expected: ExpectedSha1,
     options: DownloadOptions,
+    max_bytes: Option<u64>,
 }
 
 impl PartState {

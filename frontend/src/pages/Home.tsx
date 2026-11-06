@@ -42,7 +42,7 @@ export default function Home({
         </div>
         <button className="button" onClick={onCreate}>
           <Plus size={16} />
-          创建实例
+          下载游戏
         </button>
       </header>
       {loading ? (
@@ -107,9 +107,9 @@ export default function Home({
         <section className="empty-state">
           <Box size={32} />
           <h2>从第一个世界开始</h2>
-          <p>创建一个游戏实例，把版本、模组和存档放在一起。</p>
+          <p>下载游戏，将版本、模组和存档放在一起。</p>
           <button className="button button-primary" onClick={onCreate}>
-            创建实例
+            下载游戏
           </button>
         </section>
       )}

@@ -57,6 +57,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         source_mode: ylmcl_download::DownloadSourceMode::Official,
         verbose: false,
         cooldown_wait_limit: Duration::from_secs(60),
+        speed_limit: None,
     })?;
     let report = manager
         .download(

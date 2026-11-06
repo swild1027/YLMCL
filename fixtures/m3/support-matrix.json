@@ -1,7 +1,7 @@
 {
   "schema": "ylmcl-m3-support-matrix/v1",
   "stage": "M4",
-  "updated": "2026-11-04",
+  "updated": "2026-11-05",
   "meaning": "No combination is supported until download, install, management and launch each have real evidence. Planned/parsed is not supported.",
   "combinations": [
     {
@@ -82,17 +82,17 @@
         "plan": "plan-proven-offline-with-sidecar-policy",
         "download": "verified",
         "install": "verified",
-        "launch": "failed-loader-remap-write",
+        "launch": "partial-title-only-medium",
         "management": "unverified"
       },
       "evidence": {
         "install": "files_installed=3650, files_skipped=23, asset_objects=3598, bytes_downloaded=740458837, marker=versions/fabric-loader-0.20.1-1.20.1/fabric-loader-0.20.1-1.20.1.json; instance records game 1.20.1 + fabric 0.20.1 and source fabric-meta",
-        "launch": "Java 17 and Java 21 both started KnotClient and loaded Fabric 0.20.1, then Fabric's own remapper failed writing .fabric/remappedJars/minecraft-1.20.1-0.20.1/client-intermediary.jar.tmp (exit 1, ~4.4s); a Java ZIP-write probe and zipfs isReadOnly check on the same path succeeded"
+        "launch": "2026-11-05 Medium run with the v0.1.0 release CLI (session s-18e513d4289bd670-0): Fabric remap succeeded and wrote .fabric/remappedJars/minecraft-1.20.1-0.20.1/client-intermediary.jar (24,733,509 bytes); the log then reached resource-manager reload, sound engine and texture-atlas creation before a 60s timeout terminated the client (61,460ms, no exit code). Prior failures used target/debug/ylmcl-cli.exe and the game tree carried Low mandatory labels (NW); that Low child cannot write the remap ZIP, which is the earlier 'can't be written' cause."
       },
       "gaps": [
-        "The loader remap failure is inside Fabric 0.20.1 (OutputConsumerPath reports 'can't be written'); it is not caused by the launcher's classpath, Java selection or file permissions, and needs a loader-version or environment follow-up before launch can be claimed",
-        "Title, playable world, natural exit and relaunch are unverified for this combination; management/repair is not implemented",
-        "The source adapter and loader-component request exist; real install is proven, but no game session has reached the title screen"
+        "The earlier loader-remap-write failure was an environment integrity issue, not a Fabric or launcher code defect: target/debug/ylmcl-cli.exe and the game directory carried Mandatory Label Low (NW), so the Low game child could not write the remap ZIP. A Medium release-CLI run remapped successfully",
+        "Visual title confirmation, playable world, natural exit and relaunch are unverified for this combination; management/repair is not implemented",
+        "The source adapter and loader-component request exist and real install is proven; the Medium session reached title-screen initialization but was terminated by the timeout"
       ]
     },
     {
@@ -114,7 +114,7 @@
       },
       "gaps": [
         "Title screen, playable world, natural exit, relaunch and repair are unverified; the user will open the instance for the final in-game check",
-        "The Forge profile declares outputs for only one processor, so a re-run repeats six deterministic steps with no download",
+        "A repair now skips all six Forge processors when the recorded product hashes still match (2026-11-05: six installer_step events ran=false, 0 installed, 0 bytes, 3694 skipped); a mismatch or missing product reruns the step",
         "Installer Java is solved explicitly for the installer only; game Java remains the selected 17"
       ]
     },
@@ -138,6 +138,7 @@
       "gaps": [
         "Title screen, playable world, natural exit, relaunch and repair are unverified; the user will open the instance for the final in-game check",
         "maven.neoforged.net was unreachable from this host; the install used the bmclapi mirror and must be re-verified against the official coordinates when reachable",
+        "A repair skips all six NeoForge processors, whose profile declares no outputs, when the recorded derived product hashes still match (2026-11-05: six installer_step events ran=false, 0 installed, 0 bytes, 4020 skipped)",
         "Installer Java is solved explicitly for the installer only; game Java remains the selected 21"
       ]
     },

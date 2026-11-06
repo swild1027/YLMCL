@@ -29,12 +29,14 @@ export default function NativeInstances({
   onImport,
   onEdit,
   onInstall,
+  onBrowseMods,
 }: {
   home?: boolean;
   onCreate: () => void;
   onImport: () => void;
   onEdit: (id: string) => void;
   onInstall: (id: string) => void;
+  onBrowseMods: (id: string) => void;
 }) {
   const store = useNativeInstances();
   const [focused, setFocused] = useState("");
@@ -93,7 +95,7 @@ export default function NativeInstances({
             <PackagePlus size={16} /> 导入整合包
           </button>
           <button className="button button-primary" onClick={onCreate}>
-            <Plus size={16} /> 创建实例
+            <Plus size={16} /> 下载游戏
           </button>
         </div>
       </header>
@@ -143,6 +145,12 @@ export default function NativeInstances({
               compact
               onInstall={() => void install(selected)}
             />
+            <button
+              className="button"
+              onClick={() => onBrowseMods(selected.id)}
+            >
+              获取模组
+            </button>
             <button className="button" onClick={() => onEdit(selected.id)}>
               <Settings2 size={16} /> 管理实例
             </button>
@@ -155,13 +163,13 @@ export default function NativeInstances({
           <div>
             <h2>从第一个世界开始</h2>
             <p>
-              创建一个游戏实例，或直接把 .mrpack
+              下载游戏，或直接把 .mrpack
               整合包拖入窗口。导入后会进入真实安装任务。
             </p>
           </div>
           <div className="native-first-run-actions">
             <button className="button button-primary" onClick={onCreate}>
-              <Play size={16} /> 创建第一个实例
+              <Play size={16} /> 下载游戏
             </button>
             <button className="button" onClick={onImport}>
               导入本地整合包
@@ -240,6 +248,12 @@ export default function NativeInstances({
                       {describeInstanceComponents(item.components)} ·{" "}
                       {describeInstanceInstallState(item)}
                     </span>
+                  </button>
+                  <button
+                    className="button"
+                    onClick={() => onBrowseMods(item.id)}
+                  >
+                    获取模组
                   </button>
                   <button className="button" onClick={() => void install(item)}>
                     <Wrench size={14} />{" "}

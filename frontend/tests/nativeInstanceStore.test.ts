@@ -1,10 +1,19 @@
 import test from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { createNativeInstanceStore } from "../src/lib/nativeInstanceStore";
 import type {
   InstanceSummary,
   InstancesGateway,
+  LauncherSettings,
 } from "../src/lib/nativeInstancesGateway";
+
+const settings: LauncherSettings = JSON.parse(
+  readFileSync(
+    new URL("../../fixtures/m5/settings-defaults.json", import.meta.url),
+    "utf8",
+  ),
+);
 
 const instance: InstanceSummary = {
   schema_version: 1,
@@ -33,13 +42,18 @@ function gateway(overrides: Partial<InstancesGateway> = {}) {
       return { instances: [instance], selected_instance_id: "i-fixture" };
     },
     async launcherState() {
-      return { selected_instance_id: "i-fixture", isolation_policy: "off" };
+      return {
+        selected_instance_id: "i-fixture",
+        isolation_policy: "off",
+        settings,
+      };
     },
     async select(request) {
       calls.push(`select:${request.instance_id}`);
       return {
         selected_instance_id: request.instance_id,
         isolation_policy: "off",
+        settings,
       };
     },
     async importModpack(request) {
@@ -63,7 +77,10 @@ function gateway(overrides: Partial<InstancesGateway> = {}) {
       return instance;
     },
     async setLauncherIsolationPolicy(request) {
-      return { isolation_policy: request.policy };
+      return { isolation_policy: request.policy, settings };
+    },
+    async setLauncherSettings(request) {
+      return { isolation_policy: "off", settings: request.settings };
     },
     async setLoader() {
       return instance;

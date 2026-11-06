@@ -13,6 +13,7 @@ pub mod health;
 pub mod lock;
 pub mod manager;
 pub mod mirror;
+mod rate;
 
 pub use error::DownloadError;
 pub use gc::{gc_download_cache, CacheGcPolicy, GcReport};

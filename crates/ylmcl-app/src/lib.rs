@@ -21,9 +21,11 @@
 //!   CLI downloading and parsing it a second time.
 
 mod accounts;
+mod acquisition;
 mod appearance;
 mod auth;
 mod auth_service;
+mod catalog;
 mod credentials;
 mod install;
 mod installer;
@@ -43,13 +45,15 @@ use std::time::Duration;
 use tokio::sync::broadcast;
 use ylmcl_contract::{
     AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot, AuthAttemptTargetRequest,
-    CancelResponse, CommandError, ConcurrencyLimit, ErrorCode, ImportModpackRequest,
+    CancelResponse, CatalogSnapshot, CommandError, ComponentCatalogRequest, ConcurrencyLimit,
+    ErrorCode, GameCatalogRequest, GameCatalogSnapshot, ImportModpackRequest,
     ImportModpackResponse, JobStatus, JobStatusSnapshot, LaunchReport, LaunchRequest,
     ListSessionsResponse, ListVersionsResponse, SetInstanceLoaderRequest, SourceMode,
-    StartAuthRequest, StartInstallRequest, StartInstallResponse,
+    SourcePreference, StartAuthRequest, StartInstallRequest, StartInstallResponse,
 };
 use ylmcl_download::CacheGcPolicy;
 
+pub use acquisition::{existing_use_cases, task_ref_from_start_install, validate_target};
 pub use auth::AuthSettings;
 pub use job::{job_event_to_dto, JobEvent, JobOutcome};
 pub use metadata::DEFAULT_MANIFEST_URL;
@@ -306,10 +310,44 @@ impl AppService {
         self.require_auth()?.clear_selection()
     }
 
-    /// The shared manifest fetch used by `list_versions` and `start_install`.
+    /// The persisted `sources.version_list` preference. Without a data
+    /// directory the frozen default applies; every catalog reader uses this
+    /// one place so the three source families stay independent.
+    fn version_list_preference(&self) -> Result<SourcePreference, CommandError> {
+        match self.config.data_dir.as_deref() {
+            Some(data_dir) => Ok(instances::launcher_settings(data_dir)?.sources.version_list),
+            None => Ok(SourcePreference::default()),
+        }
+    }
+
+    /// The version-list manifest, using the persisted `sources.version_list`
+    /// preference. Without a data directory it keeps the frozen default.
     pub async fn list_versions(&self) -> Result<ListVersionsResponse, CommandError> {
-        let manifest = metadata::fetch_json(&self.client, &self.config.manifest_url).await?;
+        let preference = self.version_list_preference()?;
+        let manifest =
+            source::fetch_version_manifest(&self.client, &self.config, preference).await?;
         metadata::list_versions(&manifest)
+    }
+
+    /// M5-2B-1: the official game version catalog. The same manifest fetch and
+    /// version-list preference as `list_versions`; a failed fetch stays an
+    /// error instead of becoming an empty catalog.
+    pub async fn game_catalog(
+        &self,
+        request: GameCatalogRequest,
+    ) -> Result<GameCatalogSnapshot, CommandError> {
+        let preference = self.version_list_preference()?;
+        catalog::game_catalog(&self.client, &self.config, preference, request).await
+    }
+
+    /// M5-2B-1: the component catalog for one exact game version. Discovery
+    /// only; the one-confirmation install remains a 2B-2 use case.
+    pub async fn component_catalog(
+        &self,
+        request: ComponentCatalogRequest,
+    ) -> Result<CatalogSnapshot, CommandError> {
+        let preference = self.version_list_preference()?;
+        catalog::component_catalog(&self.client, &self.config, preference, request).await
     }
 
     /// Declare or clear an instance's loader component. The previous marker

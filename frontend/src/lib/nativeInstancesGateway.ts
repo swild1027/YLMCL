@@ -3,11 +3,7 @@
 // Exact consumer shapes of ylmcl-contract/src/instances.rs (engineering round 21; wire protocol v1).
 /** The five wire policies; names are part of the contract. */
 export type IsolationPolicy =
-  | "off"
-  | "mod_capable"
-  | "non_release"
-  | "mod_capable_or_non_release"
-  | "all";
+  "off" | "mod_capable" | "non_release" | "mod_capable_or_non_release" | "all";
 export interface InstanceSource {
   kind: "official" | "local" | "third_party";
   id: string;
@@ -77,10 +73,44 @@ export interface ListInstancesResponse {
   issues?: { path: string; message: string }[];
   selected_instance_id?: string;
 }
+/** Exact M5 wire values; defaults are supplied by the Rust service. */
+export type SourcePreference =
+  "official_first" | "mirror_first" | "official_only";
+export type ConcurrencyLimit =
+  "auto" | "guarded" | { fixed: { level: number } };
+export type SpeedLimit =
+  "unlimited" | { bytes_per_second: { bytes_per_second: number } };
+export interface LauncherSettings {
+  sources: {
+    file_downloads: SourcePreference;
+    version_list: SourcePreference;
+    community_resources: SourcePreference;
+  };
+  download: {
+    concurrency: ConcurrencyLimit;
+    speed_limit: SpeedLimit;
+    target_dir?: string;
+    cache_dir?: string;
+  };
+  display: {
+    mod_name_style: "translated_then_file" | "file_then_translated";
+    hide_quilt_mods: boolean;
+  };
+  auxiliary: {
+    game_update_prompts: { release: boolean; snapshot: boolean };
+    chinese_for_new_instances: boolean;
+    launcher_update: "off" | "notify";
+    announcements: "off" | "unread_only" | "all";
+  };
+}
+export interface SetLauncherSettingsRequest {
+  settings: LauncherSettings;
+}
 /** The durable launcher-level state; selection never rewrites instance documents. */
 export interface LauncherStateDto {
   selected_instance_id?: string;
   isolation_policy: IsolationPolicy;
+  settings: LauncherSettings;
 }
 /** `policy: null` or omitted returns the instance to the launcher default. */
 export interface SetInstanceIsolationRequest {
@@ -142,9 +172,7 @@ export interface InstancesGateway {
     instance_id: string;
     name: string;
   }): Promise<InstanceSummary>;
-  select(request: {
-    instance_id: string;
-  }): Promise<LauncherStateDto>;
+  select(request: { instance_id: string }): Promise<LauncherStateDto>;
   setInstanceIsolation(
     request: SetInstanceIsolationRequest,
   ): Promise<InstanceSummary>;
@@ -152,6 +180,9 @@ export interface InstancesGateway {
     request: SetLauncherIsolationRequest,
   ): Promise<LauncherStateDto>;
   launcherState(): Promise<LauncherStateDto>;
+  setLauncherSettings(
+    request: SetLauncherSettingsRequest,
+  ): Promise<LauncherStateDto>;
   install(
     instanceId: string,
     options?: InstallOptions,
@@ -208,6 +239,10 @@ export const nativeInstances: InstancesGateway = {
   async launcherState() {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("launcher_state");
+  },
+  async setLauncherSettings(request) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke("set_launcher_settings", { request });
   },
   async install(instanceId, options) {
     const { invoke } = await import("@tauri-apps/api/core");

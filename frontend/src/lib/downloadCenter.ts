@@ -1,0 +1,34 @@
+export const downloadCategories = [
+  ["game", "游戏"],
+  ["mod", "模组"],
+  ["modpack", "整合包"],
+  ["shader", "光影包"],
+  ["resourcepack", "材质包"],
+  ["datapack", "数据包"],
+  ["tasks", "任务"],
+] as const;
+export type DownloadCategory = (typeof downloadCategories)[number][0];
+export function parseDownloadHash(hash: string): {
+  category: DownloadCategory;
+  instance: string;
+} {
+  const [path, query = ""] = hash.replace(/^#/, "").split("?", 2);
+  const params = new URLSearchParams(query);
+  const requested = params.get("category");
+  const category = downloadCategories.some(([id]) => id === requested)
+    ? (requested as DownloadCategory)
+    : path === "downloads"
+      ? "tasks"
+      : path === "resources"
+        ? "mod"
+        : "game";
+  return { category, instance: params.get("instance") ?? "" };
+}
+export function downloadHash(
+  category: DownloadCategory,
+  instance = "",
+): string {
+  const params = new URLSearchParams({ category });
+  if (instance) params.set("instance", instance);
+  return "download?" + params.toString();
+}

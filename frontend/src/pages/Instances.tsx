@@ -124,7 +124,7 @@ export default function Instances({
           </button>
           <button className="button button-primary" onClick={onCreate}>
             <Plus size={16} />
-            创建实例
+            下载游戏
           </button>
         </div>
       </header>
@@ -196,7 +196,7 @@ export default function Instances({
           <p>
             {instances.length
               ? "试试其他关键词，或切换到全部实例。"
-              : "创建一个实例，开始你的方块世界。"}
+              : "下载游戏，开始你的方块世界。"}
           </p>
           <button
             className="button"
@@ -209,7 +209,7 @@ export default function Instances({
                 : onCreate
             }
           >
-            {instances.length ? "清除筛选" : "创建实例"}
+            {instances.length ? "清除筛选" : "下载游戏"}
           </button>
         </div>
       ) : layout === "list" ? (

@@ -39,6 +39,8 @@ pub fn run() -> tauri::Result<()> {
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
             service::list_versions,
+            service::list_game_catalog,
+            service::query_component_catalog,
             service::start_install,
             service::cancel,
             service::status,
@@ -60,6 +62,7 @@ pub fn run() -> tauri::Result<()> {
             instances::set_instance_isolation,
             instances::set_launcher_isolation_policy,
             instances::launcher_state,
+            instances::set_launcher_settings,
             instances::start_instance_install,
             instances::set_instance_loader,
             instances::import_modpack,

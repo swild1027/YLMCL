@@ -19,11 +19,20 @@ pub(crate) async fn fetch_json(client: &reqwest::Client, url: &str) -> Result<Va
     fetch_json_verified(client, url, None).await
 }
 
-pub(crate) async fn fetch_json_verified(
+/// One bounded metadata document. The status and headers are retained so a
+/// catalog source can tell "no release" (404), "restricted" (403/429), a
+/// malformed answer and a transport failure apart instead of collapsing them
+/// all into an empty result.
+pub(crate) struct FetchedDocument {
+    pub(crate) status: reqwest::StatusCode,
+    pub(crate) headers: reqwest::header::HeaderMap,
+    pub(crate) bytes: Vec<u8>,
+}
+
+pub(crate) async fn fetch_document(
     client: &reqwest::Client,
     url: &str,
-    expected_sha1: Option<&str>,
-) -> Result<Value, CommandError> {
+) -> Result<FetchedDocument, CommandError> {
     let mut response = client.get(url).send().await.map_err(|error| {
         CommandError::new(
             ErrorCode::NetworkFailed,
@@ -31,11 +40,15 @@ pub(crate) async fn fetch_json_verified(
         )
     })?;
     let status = response.status();
+    let headers = response.headers().clone();
+    // Preserve the original early return: a non-success response is not read
+    // into memory as if it were metadata.
     if !status.is_success() {
-        return Err(CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("GET {url} returned http {status}"),
-        ));
+        return Ok(FetchedDocument {
+            status,
+            headers,
+            bytes: Vec::new(),
+        });
     }
     const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
     let mut bytes = Vec::new();
@@ -53,6 +66,40 @@ pub(crate) async fn fetch_json_verified(
         }
         bytes.extend_from_slice(&chunk);
     }
+    Ok(FetchedDocument {
+        status,
+        headers,
+        bytes,
+    })
+}
+
+/// Source-provided freshness marker (`Date`, else `Last-Modified`). Absent is
+/// reported as absent; the launcher never invents a local timestamp.
+pub(crate) fn document_as_of(document: &FetchedDocument) -> Option<String> {
+    for name in ["date", "last-modified"] {
+        if let Some(value) = document.headers.get(name).and_then(|v| v.to_str().ok()) {
+            let trimmed = value.trim();
+            if !trimmed.is_empty() {
+                return Some(trimmed.to_string());
+            }
+        }
+    }
+    None
+}
+
+pub(crate) async fn fetch_json_verified(
+    client: &reqwest::Client,
+    url: &str,
+    expected_sha1: Option<&str>,
+) -> Result<Value, CommandError> {
+    let document = fetch_document(client, url).await?;
+    if !document.status.is_success() {
+        return Err(CommandError::new(
+            ErrorCode::NetworkFailed,
+            format!("GET {url} returned http {}", document.status),
+        ));
+    }
+    let bytes = document.bytes;
     if let Some(expected) = expected_sha1 {
         let actual = ylmcl_storage::sha1_hex(&bytes);
         if !actual.eq_ignore_ascii_case(expected) {
@@ -108,64 +155,6 @@ pub(crate) async fn fetch_text(
         bytes.extend_from_slice(&chunk);
     }
     Ok(String::from_utf8_lossy(&bytes).trim().to_string())
-}
-
-/// Fetch a binary artifact and verify the declared SHA-1 before returning it.
-///
-/// Used for the installer jar, whose profile and version document travel
-/// inside it. `label` names the artifact in errors instead of leaking the
-/// whole URL into a user-facing message.
-pub(crate) async fn fetch_bytes_verified(
-    client: &reqwest::Client,
-    url: &str,
-    expected_sha1: &str,
-    max_bytes: usize,
-    label: &str,
-) -> Result<Vec<u8>, CommandError> {
-    // The client timeout is tuned for metadata. An installer jar is several
-    // megabytes and a slow mirror must not be mistaken for a failure, so this
-    // one request carries a longer bound.
-    let mut response = client
-        .get(url)
-        .timeout(std::time::Duration::from_secs(300))
-        .send()
-        .await
-        .map_err(|error| {
-            CommandError::new(
-                ErrorCode::NetworkFailed,
-                format!("GET {label} failed: {error}"),
-            )
-        })?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("GET {label} returned http {status}"),
-        ));
-    }
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
-        CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("GET {label} failed while reading the body: {error}"),
-        )
-    })? {
-        if bytes.len().saturating_add(chunk.len()) > max_bytes {
-            return Err(CommandError::new(
-                ErrorCode::NetworkFailed,
-                format!("{label} exceeds its size limit of {max_bytes} bytes"),
-            ));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    let actual = ylmcl_storage::sha1_hex(&bytes);
-    if !actual.eq_ignore_ascii_case(expected_sha1) {
-        return Err(CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("{label} checksum mismatch: expected {expected_sha1}, got {actual}"),
-        ));
-    }
-    Ok(bytes)
 }
 
 /// One manifest entry's download location and declared checksum. The checksum

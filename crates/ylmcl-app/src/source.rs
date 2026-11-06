@@ -10,10 +10,11 @@ use std::collections::HashSet;
 
 use serde_json::Value;
 use ylmcl_contract::{
-    CommandError, ErrorCode, InstanceComponent, InstanceSource, InstanceSourceKind, SourceMode,
+    CommandError, ErrorCode, InstanceComponent, InstanceSource, InstanceSourceKind,
+    SourcePreference,
 };
 use ylmcl_core::{ChecksumPolicy, LoaderKind, LoaderSelection};
-use ylmcl_download::{mirror::mirror_url, CancelToken};
+use ylmcl_download::{mirror::expand_sources, CancelToken};
 
 use crate::AppConfig;
 
@@ -49,9 +50,9 @@ pub(crate) fn loader_matches_source(loader_id: &str, adapter: Option<&str>) -> b
 
 /// The verified installer jar and the documents it carries.
 ///
-/// The bytes stay in memory for this job only. The executor writes them to a
-/// per-instance installer cache; nothing here touches an instance or a
-/// download cache.
+/// The source downloads to the per-instance installer cache through the job
+/// manager and verifies the digest before reading its embedded documents.
+/// The executor reuses that verified jar; it still owns installer execution.
 pub(crate) struct InstallerMaterial {
     pub(crate) url: String,
     pub(crate) sha1: String,
@@ -108,6 +109,99 @@ async fn fetch_json_cancellable(
     }
 }
 
+/// Ordered metadata URLs for one version-list preference.
+///
+/// Only hosts with a known mirror mapping get a second candidate; an unknown
+/// host keeps its single official URL instead of inventing a mirror. Each
+/// candidate is still verified against the manifest's SHA-1, so a fallback
+/// never weakens integrity.
+pub(crate) fn metadata_candidates(url: &str, preference: SourcePreference) -> Vec<String> {
+    expand_sources(&[url.to_string()], preference.download_source_mode(), true)
+}
+
+/// Fetch one metadata document, trying the preferred source order. A failed
+/// candidate (network, status, parse) is followed by the next one; a
+/// cancellation stops immediately instead of walking the list.
+async fn fetch_json_preferred(
+    client: &reqwest::Client,
+    url: &str,
+    preference: SourcePreference,
+    cancel: &CancelToken,
+) -> Result<Value, CommandError> {
+    let mut last_error = None;
+    for candidate in metadata_candidates(url, preference) {
+        match fetch_json_cancellable(client, &candidate, cancel).await {
+            Ok(value) => return Ok(value),
+            Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
+            Err(error) => {
+                last_error = Some(CommandError::new(
+                    error.code,
+                    format!("{candidate}: {}", error.message),
+                ))
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        CommandError::new(
+            ErrorCode::NetworkFailed,
+            format!("no source served metadata {url}"),
+        )
+    }))
+}
+
+/// The checksum-verified counterpart of [`fetch_json_preferred`]. A corrupt
+/// mirror that fails its SHA-1 is not accepted, and the next candidate is
+/// tried; the declared checksum is never disabled to make a mirror succeed.
+async fn fetch_json_verified_preferred(
+    client: &reqwest::Client,
+    url: &str,
+    expected_sha1: Option<&str>,
+    preference: SourcePreference,
+    cancel: &CancelToken,
+) -> Result<Value, CommandError> {
+    check_cancel(cancel, "before fetching version metadata")?;
+    let mut last_error = None;
+    for candidate in metadata_candidates(url, preference) {
+        let result = tokio::select! {
+            biased;
+            _ = cancel.wait() => return Err(cancellation_error("while fetching version metadata")),
+            result = crate::metadata::fetch_json_verified(client, &candidate, expected_sha1) => result,
+        };
+        match result {
+            Ok(value) => return Ok(value),
+            Err(error) => {
+                last_error = Some(CommandError::new(
+                    error.code,
+                    format!("{candidate}: {}", error.message),
+                ))
+            }
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        CommandError::new(
+            ErrorCode::NetworkFailed,
+            format!("no source served version metadata {url}"),
+        )
+    }))
+}
+
+/// The version-list manifest, fetched with the version-source preference.
+/// `list_versions` has no cancellation token of its own, so it passes an
+/// untouched one; the install path keeps its job token.
+pub(crate) async fn fetch_version_manifest(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    preference: SourcePreference,
+) -> Result<Value, CommandError> {
+    fetch_json_preferred(
+        client,
+        &config.manifest_url,
+        preference,
+        &CancelToken::default(),
+    )
+    .await
+}
+
 /// The source record for a Fabric loader profile.
 pub(crate) fn fabric_source() -> InstanceSource {
     InstanceSource {
@@ -154,6 +248,16 @@ pub(crate) fn loader_component(
     Ok(found)
 }
 
+/// One job's file transport/cache plus its independent metadata preference.
+/// The manager already holds the file-source policy and task byte bucket; a
+/// community choice must never reorder these or official authentication.
+#[derive(Clone, Copy)]
+pub(crate) struct SourceChoices<'a> {
+    pub(crate) download: &'a ylmcl_download::DownloadManager,
+    pub(crate) installer_dir: &'a std::path::Path,
+    pub(crate) version: SourcePreference,
+}
+
 /// Resolve the requested game version (plus optional loader component) into
 /// the root document and its parent chain.
 pub(crate) async fn resolve(
@@ -162,7 +266,7 @@ pub(crate) async fn resolve(
     game_version: &str,
     components: &[InstanceComponent],
     installer_sha1: Option<&str>,
-    source_mode: SourceMode,
+    choices: SourceChoices<'_>,
     cancel: &CancelToken,
 ) -> Result<ResolvedSource, CommandError> {
     let game_version = game_version.trim();
@@ -174,6 +278,7 @@ pub(crate) async fn resolve(
                 config,
                 game_version,
                 component.version.trim(),
+                choices.version,
                 cancel,
             )
             .await
@@ -187,13 +292,15 @@ pub(crate) async fn resolve(
                     loader_id: component.id.as_str(),
                     loader_version: component.version.trim(),
                     installer_sha1,
-                    source_mode,
+                    download: choices.download,
+                    installer_dir: choices.installer_dir,
+                    version_source: choices.version,
                 },
                 cancel,
             )
             .await
         }
-        None => resolve_vanilla(client, config, game_version, cancel).await,
+        None => resolve_vanilla(client, config, game_version, choices.version, cancel).await,
     }
 }
 
@@ -201,18 +308,24 @@ async fn resolve_vanilla(
     client: &reqwest::Client,
     config: &AppConfig,
     game_version: &str,
+    version_source: SourcePreference,
     cancel: &CancelToken,
 ) -> Result<ResolvedSource, CommandError> {
-    let manifest = fetch_json_cancellable(client, &config.manifest_url, cancel).await?;
+    let manifest =
+        fetch_json_preferred(client, &config.manifest_url, version_source, cancel).await?;
     let root = crate::metadata::manifest_version(&manifest, game_version)?;
     check_cancel(cancel, "before fetching the version document")?;
-    let root_json = tokio::select! {
-        biased;
-        _ = cancel.wait() => return Err(cancellation_error("while fetching version metadata")),
-        result = crate::metadata::fetch_json_verified(client, root.url, root.sha1) => result?,
-    };
-    let documents =
-        fetch_document_chain(client, &manifest, game_version, root_json, cancel).await?;
+    let root_json =
+        fetch_json_verified_preferred(client, root.url, root.sha1, version_source, cancel).await?;
+    let documents = fetch_document_chain(
+        client,
+        &manifest,
+        game_version,
+        root_json,
+        version_source,
+        cancel,
+    )
+    .await?;
     Ok(ResolvedSource {
         root_id: game_version.to_string(),
         documents,
@@ -227,14 +340,18 @@ async fn resolve_fabric(
     config: &AppConfig,
     game_version: &str,
     loader_version: &str,
+    version_source: SourcePreference,
     cancel: &CancelToken,
 ) -> Result<ResolvedSource, CommandError> {
     let profile_url = fabric_profile_url(&config.fabric_meta_url, game_version, loader_version)?;
-    let profile = fetch_json_cancellable(client, &profile_url, cancel).await?;
+    let profile = fetch_json_preferred(client, &profile_url, version_source, cancel).await?;
     let root_id = fabric_root_id(&profile)?;
     fabric_requires_parent(&profile, game_version)?;
-    let manifest = fetch_json_cancellable(client, &config.manifest_url, cancel).await?;
-    let documents = fetch_document_chain(client, &manifest, &root_id, profile, cancel).await?;
+    fabric_declares_loader(&profile, loader_version)?;
+    let manifest =
+        fetch_json_preferred(client, &config.manifest_url, version_source, cancel).await?;
+    let documents =
+        fetch_document_chain(client, &manifest, &root_id, profile, version_source, cancel).await?;
     Ok(ResolvedSource {
         root_id,
         documents,
@@ -257,7 +374,9 @@ struct InstallerSourceRequest<'a> {
     loader_id: &'a str,
     loader_version: &'a str,
     installer_sha1: Option<&'a str>,
-    source_mode: SourceMode,
+    download: &'a ylmcl_download::DownloadManager,
+    installer_dir: &'a std::path::Path,
+    version_source: SourcePreference,
 }
 
 async fn resolve_installer(
@@ -271,7 +390,9 @@ async fn resolve_installer(
         loader_id,
         loader_version,
         installer_sha1,
-        source_mode,
+        download,
+        installer_dir,
+        version_source,
     } = request;
     let loader = match loader_id {
         FORGE_COMPONENT => LoaderKind::Forge,
@@ -297,50 +418,10 @@ async fn resolve_installer(
         }
     };
     check_cancel(cancel, "before downloading the installer")?;
-    // Some mirrors do not serve checksum sidecars, so an operator can name the
-    // trusted digest explicitly. The download still verifies those bytes.
-    let mut candidates = vec![url.clone()];
-    if let Some(mirror) = mirror_url(&url) {
-        candidates.push(mirror);
-    }
-    if source_mode == SourceMode::Bmclapi {
-        candidates.reverse();
-    }
-    let mut bytes = None;
-    let mut last_error = None;
-    for candidate in candidates {
-        check_cancel(cancel, "before downloading the installer")?;
-        match tokio::select! {
-            biased;
-            _ = cancel.wait() => return Err(cancellation_error("while downloading the installer")),
-            result = crate::metadata::fetch_bytes_verified(
-                client,
-                &candidate,
-                &sha1,
-                32 * 1024 * 1024,
-                "installer jar",
-            ) => result,
-        } {
-            Ok(value) => {
-                bytes = Some(value);
-                break;
-            }
-            Err(error) => {
-                last_error = Some(CommandError::new(
-                    error.code,
-                    format!("{candidate}: {}", error.message),
-                ))
-            }
-        }
-    }
-    let Some(bytes) = bytes else {
-        return Err(last_error.unwrap_or_else(|| {
-            CommandError::new(
-                ErrorCode::NetworkFailed,
-                format!("no source served the installer jar {url}"),
-            )
-        }));
-    };
+    // Metadata sidecars remain small requests; the jar uses this task's file
+    // transport, source ordering, retries, cancellation and shared byte bucket.
+    let destination = installer_dir.join(format!("{sha1}.jar"));
+    let bytes = fetch_installer_artifact(download, &destination, &url, &sha1, cancel).await?;
     let package =
         ylmcl_orchestrator::installer_package::read_installer_package(&bytes).map_err(|error| {
             CommandError::new(
@@ -404,9 +485,17 @@ async fn resolve_installer(
             ));
         }
     }
-    let manifest = fetch_json_cancellable(client, &config.manifest_url, cancel).await?;
-    let documents =
-        fetch_document_chain(client, &manifest, &root_id, package.version, cancel).await?;
+    let manifest =
+        fetch_json_preferred(client, &config.manifest_url, version_source, cancel).await?;
+    let documents = fetch_document_chain(
+        client,
+        &manifest,
+        &root_id,
+        package.version,
+        version_source,
+        cancel,
+    )
+    .await?;
     let base_document = documents
         .iter()
         .find(|(id, _)| id == game_version)
@@ -431,6 +520,72 @@ async fn resolve_installer(
             base_document,
         }),
     })
+}
+
+// Installer artifacts are files, even though their embedded JSON is needed
+// during source resolution. The caller supplies the job's shared manager.
+async fn fetch_installer_artifact(
+    download: &ylmcl_download::DownloadManager,
+    destination: &std::path::Path,
+    url: &str,
+    sha1: &str,
+    cancel: &CancelToken,
+) -> Result<Vec<u8>, CommandError> {
+    const MAX_INSTALLER_BYTES: u64 = 32 * 1024 * 1024;
+    let parent = destination
+        .parent()
+        .expect("installer destination has a parent");
+    let failure = |error: String| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot download installer jar: {error}"),
+        )
+    };
+    // Reuse the existing cache lease protocol; two jobs resolving the same
+    // digest must not race on the manager's resumable part files.
+    let _lease = loop {
+        check_cancel(cancel, "while waiting for installer cache")?;
+        match ylmcl_download::lock::BlobLock::try_acquire(parent, sha1)
+            .map_err(|error| failure(error.to_string()))?
+        {
+            Some(lease) => break lease,
+            None => tokio::select! {
+                biased;
+                _ = cancel.wait() => return Err(cancellation_error("while waiting for installer cache")),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(25)) => {},
+            },
+        }
+    };
+    let cached = match tokio::fs::metadata(destination).await {
+        Ok(meta) if meta.len() <= MAX_INSTALLER_BYTES => ylmcl_storage::sha1_file(destination)
+            .await
+            .map(|actual| actual.eq_ignore_ascii_case(sha1))
+            .unwrap_or(false),
+        _ => false,
+    };
+    if !cached {
+        download
+            .download_bounded(
+                &ylmcl_download::DownloadSpec::new([url], sha1, None),
+                destination,
+                ylmcl_download::DownloadOptions {
+                    cancel: Some(cancel.clone()),
+                    ..Default::default()
+                },
+                MAX_INSTALLER_BYTES,
+            )
+            .await
+            .map_err(|error| match error {
+                ylmcl_download::DownloadError::Cancelled { .. } => {
+                    cancellation_error("while downloading installer jar")
+                }
+                other => failure(other.to_string()),
+            })?;
+    }
+    check_cancel(cancel, "before reading installer jar")?;
+    tokio::fs::read(destination)
+        .await
+        .map_err(|error| failure(error.to_string()))
 }
 
 /// The exact installer jar location for one fixed combination.
@@ -514,6 +669,24 @@ pub(crate) fn source_supports_install(source: &InstanceSource) -> bool {
     }
 }
 
+/// The Fabric meta endpoint that lists loader versions for one **exact**
+/// Minecraft version. The base is the same configured host used by
+/// `fabric_profile_url`; the game version is a validated plain segment so a
+/// request cannot inject a path or query into the URL.
+pub(crate) fn fabric_loader_versions_url(
+    base: &str,
+    game_version: &str,
+) -> Result<String, CommandError> {
+    let base = base.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err(CommandError::invalid_argument(
+            "the fabric meta base url must not be empty",
+        ));
+    }
+    validate_segment(game_version, "game version")?;
+    Ok(format!("{base}/{game_version}"))
+}
+
 /// The official Fabric meta profile endpoint for one fixed combination.
 pub(crate) fn fabric_profile_url(
     base: &str,
@@ -569,6 +742,50 @@ pub(crate) fn fabric_requires_parent(
     }
 }
 
+/// The profile must declare the loader version it is asked to install: a URL
+/// that names a combination is not proof that the document is that
+/// combination. This is the loader coordinate, separate from the game
+/// identity checked by `fabric_requires_parent`.
+pub(crate) fn fabric_declares_loader(
+    profile: &Value,
+    loader_version: &str,
+) -> Result<(), CommandError> {
+    let expected = format!("net.fabricmc:fabric-loader:{loader_version}");
+    let declared = profile
+        .get("libraries")
+        .and_then(Value::as_array)
+        .map(|libraries| {
+            libraries.iter().any(|library| {
+                library.get("name").and_then(Value::as_str) == Some(expected.as_str())
+            })
+        })
+        .unwrap_or(false);
+    if !declared {
+        return Err(CommandError::invalid_argument(format!(
+            "the fabric loader profile does not depend on {expected}; refusing a combination the profile does not declare"
+        )));
+    }
+    Ok(())
+}
+
+/// A profile that still installs `net.fabricmc:intermediary` is an obfuscated
+/// combination. Fabric Meta publishes an empty `0.0.0` mapping only when no
+/// intermediary library is needed, so this separates the two shapes.
+pub(crate) fn fabric_adds_intermediary(profile: &Value) -> bool {
+    profile
+        .get("libraries")
+        .and_then(Value::as_array)
+        .map(|libraries| {
+            libraries.iter().any(|library| {
+                library
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .is_some_and(|name| name.starts_with("net.fabricmc:intermediary:"))
+            })
+        })
+        .unwrap_or(false)
+}
+
 /// Walk the declared parent chain, fetching each document from the official
 /// manifest and bounding it with the same depth and cycle rules as the planner.
 async fn fetch_document_chain(
@@ -576,6 +793,7 @@ async fn fetch_document_chain(
     manifest: &Value,
     root_id: &str,
     root_json: Value,
+    version_source: SourcePreference,
     cancel: &CancelToken,
 ) -> Result<Vec<(String, Value)>, CommandError> {
     let mut documents = Vec::new();
@@ -593,17 +811,15 @@ async fn fetch_document_chain(
         };
         check_cancel(cancel, "before fetching inherited version metadata")?;
         let entry = crate::metadata::manifest_version(manifest, &parent)?;
-        current_json = tokio::select! {
-            biased;
-            _ = cancel.wait() => return Err(cancellation_error("while fetching inherited version metadata")),
-            result = crate::metadata::fetch_json_verified(client, entry.url, entry.sha1) => result?,
-        };
+        current_json =
+            fetch_json_verified_preferred(client, entry.url, entry.sha1, version_source, cancel)
+                .await?;
         current_id = parent;
     }
     Ok(documents)
 }
 
-fn validate_segment(value: &str, what: &str) -> Result<(), CommandError> {
+pub(crate) fn validate_segment(value: &str, what: &str) -> Result<(), CommandError> {
     if value.is_empty()
         || value.len() > 64
         || !value
@@ -626,6 +842,40 @@ mod tests {
             id: id.to_string(),
             version: version.to_string(),
             source: None,
+        }
+    }
+
+    #[test]
+    fn version_metadata_follows_its_own_source_preference() {
+        let official = "https://meta.fabricmc.net/v2/versions/loader/1.20.1/0.20.1/profile/json";
+        let official_first = metadata_candidates(official, SourcePreference::OfficialFirst);
+        assert_eq!(official_first[0], official);
+        assert_eq!(official_first.len(), 2, "{official_first:?}");
+        assert!(official_first[1].starts_with("https://bmclapi2.bangbang93.com"));
+
+        let mirror_first = metadata_candidates(official, SourcePreference::MirrorFirst);
+        assert!(mirror_first[0].starts_with("https://bmclapi2.bangbang93.com"));
+        assert_eq!(mirror_first[1], official);
+
+        assert_eq!(
+            metadata_candidates(official, SourcePreference::OfficialOnly),
+            vec![official.to_string()]
+        );
+    }
+
+    #[test]
+    fn an_unknown_metadata_host_has_no_invented_mirror() {
+        let unknown = "https://example.test/manifest.json";
+        for preference in [
+            SourcePreference::OfficialFirst,
+            SourcePreference::MirrorFirst,
+            SourcePreference::OfficialOnly,
+        ] {
+            assert_eq!(
+                metadata_candidates(unknown, preference),
+                vec![unknown.to_string()],
+                "{preference:?}"
+            );
         }
     }
 
@@ -704,6 +954,46 @@ mod tests {
     }
 
     #[test]
+    fn the_fabric_profile_must_declare_the_loader_version_it_installs() {
+        let profile = serde_json::json!({
+            "id": "fabric-loader-0.20.1-26.3",
+            "inheritsFrom": "26.3",
+            "libraries": [
+                {"name": "org.ow2.asm:asm:9.10.1"},
+                {"name": "net.fabricmc:fabric-loader:0.20.1"}
+            ]
+        });
+        // A non-obfuscated game: inherits from itself and installs no mapping.
+        assert!(fabric_requires_parent(&profile, "26.3").is_ok());
+        assert!(fabric_declares_loader(&profile, "0.20.1").is_ok());
+        assert!(!fabric_adds_intermediary(&profile));
+
+        let wrong_loader = fabric_declares_loader(&profile, "0.20.0").unwrap_err();
+        assert_eq!(wrong_loader.code, ErrorCode::InvalidArgument);
+        assert!(
+            wrong_loader.message.contains("fabric-loader:0.20.0"),
+            "{}",
+            wrong_loader.message
+        );
+        assert!(
+            fabric_declares_loader(&serde_json::json!({ "id": "fabric" }), "0.20.1").is_err(),
+            "a profile without libraries proves no loader coordinate"
+        );
+
+        // An obfuscated game keeps its intermediary library.
+        let obfuscated = serde_json::json!({
+            "id": "fabric-loader-0.20.1-1.20.1",
+            "inheritsFrom": "1.20.1",
+            "libraries": [
+                {"name": "net.fabricmc:intermediary:1.20.1"},
+                {"name": "net.fabricmc:fabric-loader:0.20.1"}
+            ]
+        });
+        assert!(fabric_adds_intermediary(&obfuscated));
+        assert!(fabric_requires_parent(&obfuscated, "1.20.1").is_ok());
+    }
+
+    #[test]
     fn installer_urls_name_one_exact_combination() {
         let config = AppConfig::default();
         assert_eq!(
@@ -758,5 +1048,116 @@ mod tests {
             "fabric-loader-0.20.1-1.20.1"
         );
         assert!(fabric_requires_parent(&profile, "1.20.1").is_ok());
+    }
+    async fn artifact_server(body: Vec<u8>) -> (String, tokio::task::JoinHandle<()>) {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/installer.jar", listener.local_addr().unwrap());
+        let task = tokio::spawn(async move {
+            loop {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let body = body.clone();
+                tokio::spawn(async move {
+                    let mut request = [0; 4096];
+                    let _ = socket.read(&mut request).await;
+                    let header = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        body.len()
+                    );
+                    let _ = socket.write_all(header.as_bytes()).await;
+                    let _ = socket.write_all(&body).await;
+                });
+            }
+        });
+        (url, task)
+    }
+
+    #[tokio::test]
+    async fn installer_artifact_and_later_files_share_the_task_byte_budget() {
+        let body = vec![b'x'; 16 * 1024];
+        let sha1 = ylmcl_storage::sha1_hex(&body);
+        let (url, server) = artifact_server(body.clone()).await;
+        let download = ylmcl_download::DownloadManager::new(ylmcl_download::DownloadConfig {
+            speed_limit: Some(32 * 1024),
+            ..Default::default()
+        })
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let started = std::time::Instant::now();
+        let bytes = fetch_installer_artifact(
+            &download,
+            &dir.path().join("installer.jar"),
+            &url,
+            &sha1,
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(bytes, body);
+        download
+            .download(
+                &ylmcl_download::DownloadSpec::new([url], sha1, Some(body.len() as u64)),
+                dir.path().join("client.jar"),
+                Default::default(),
+            )
+            .await
+            .unwrap();
+        assert!(
+            started.elapsed() >= std::time::Duration::from_millis(900),
+            "installer and client must share 32 KiB/s, elapsed {:?}",
+            started.elapsed()
+        );
+        server.abort();
+    }
+    #[tokio::test]
+    async fn installer_artifact_rejects_a_bad_sha1_and_preserves_existing_file() {
+        let (url, server) = artifact_server(b"corrupt jar".to_vec()).await;
+        let download = ylmcl_download::DownloadManager::new(Default::default()).unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("installer.jar");
+        std::fs::write(&target, b"previous file").unwrap();
+        let error = fetch_installer_artifact(
+            &download,
+            &target,
+            &url,
+            &ylmcl_storage::sha1_hex(b"trusted jar"),
+            &CancelToken::default(),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InstallFailed);
+        assert!(error.message.contains("checksum"), "{error}");
+        assert_eq!(std::fs::read(&target).unwrap(), b"previous file");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn installer_artifact_cancels_during_low_rate_wait() {
+        let body = vec![b'x'; 16 * 1024];
+        let sha1 = ylmcl_storage::sha1_hex(&body);
+        let (url, server) = artifact_server(body).await;
+        let download = ylmcl_download::DownloadManager::new(ylmcl_download::DownloadConfig {
+            speed_limit: Some(1),
+            ..Default::default()
+        })
+        .unwrap();
+        let dir = tempfile::tempdir().unwrap();
+        let target = dir.path().join("installer.jar");
+        let cancel = CancelToken::default();
+        let task_cancel = cancel.clone();
+        let task_target = target.clone();
+        let task = tokio::spawn(async move {
+            fetch_installer_artifact(&download, &task_target, &url, &sha1, &task_cancel).await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        cancel.cancel();
+        let error = tokio::time::timeout(std::time::Duration::from_secs(1), task)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::Cancelled);
+        assert!(!target.exists());
+        server.abort();
     }
 }

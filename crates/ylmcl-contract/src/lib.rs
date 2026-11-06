@@ -35,10 +35,24 @@ use ylmcl_orchestrator::{
 /// depending on the orchestrator crate directly.
 pub use ylmcl_orchestrator::{InstallEvent, InstallState};
 
+mod acquisition;
 mod appearance;
 mod commands;
 mod instances;
+mod settings;
 
+/// M5-2A frozen acquisition wire shapes: categories/capabilities, query,
+/// concrete files, targets, change preview, task references and failures.
+pub use acquisition::{
+    AcquisitionAvailability, AcquisitionCategory, AcquisitionError, AcquisitionFailureReason,
+    AcquisitionTaskKind, AcquisitionTaskRef, CatalogSnapshot, CategoryAvailability,
+    CategoryCapability, ChangePreview, ComponentCatalogEntry, ComponentCatalogRequest,
+    DependencyKind, GameCatalogRequest, GameCatalogSnapshot, GameReleaseChannel, GameVersionEntry,
+    InstallTarget, PageInfo, PageRequest, PreviewStatus, ResourceChecksum, ResourceDependency,
+    ResourceFile, ResourceFileRef, ResourceProject, ResourceQuery, ResourceQueryResult,
+    CATALOG_COMPONENT_COMMAND, CATALOG_GAME_COMMAND, GAME_CATALOG_LIMIT_MAX, PAGE_LIMIT_DEFAULT,
+    PAGE_LIMIT_MAX,
+};
 pub use appearance::{
     AppearanceSnapshot, AppearanceSource, AppearanceTarget, SkinModel, UpdateAppearanceRequest,
 };
@@ -57,6 +71,11 @@ pub use instances::{
     RenameInstanceRequest, SelectInstanceRequest, SessionEndReason, SessionReport, SessionState,
     SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
     UpdateInstanceConfigRequest, INSTANCE_SCHEMA_VERSION,
+};
+pub use settings::{
+    AnnouncementPolicy, AuxiliarySettings, DisplaySettings, DownloadSettings, GameUpdatePrompts,
+    LauncherSettings, LauncherUpdatePolicy, ModNameStyle, SetLauncherSettingsRequest,
+    SourcePreference, SourceSettings, SpeedLimit,
 };
 pub use ylmcl_core::IsolationPolicy;
 

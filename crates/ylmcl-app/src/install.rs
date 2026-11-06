@@ -4,14 +4,14 @@
 //! manifest, parse the version document or download the asset index itself; it
 //! hands a request to the service and prints the events and the outcome.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc};
 use ylmcl_contract::{
     CommandError, ConcurrencyLimit, ErrorCode, EventCoalescer, InstanceComponent, PushOutcome,
-    SourceMode, StartInstallRequest,
+    SourceMode, SourcePreference, SpeedLimit, StartInstallRequest,
 };
 use ylmcl_core::{
     resolve_install_plan, resolve_instance_document, InstallRequest, InstanceOverrides,
@@ -43,6 +43,11 @@ pub(crate) struct Settings {
     pub(crate) cache: Option<PathBuf>,
     pub(crate) concurrency: ConcurrencyLimit,
     pub(crate) source_mode: SourceMode,
+    /// Where version-list metadata may come from. It is independent of the
+    /// file-download policy and is never used for authentication.
+    pub(crate) version_source: SourcePreference,
+    /// One task-wide byte rate for every download of this job.
+    pub(crate) speed_limit: SpeedLimit,
     /// The persisted instance this job installs for, when it is not an
     /// ad-hoc game directory.
     pub(crate) instance: Option<crate::instances::LoadedInstance>,
@@ -67,6 +72,14 @@ impl Settings {
         instance: Option<crate::instances::LoadedInstance>,
     ) -> Result<Self, CommandError> {
         let requested_version = request.version.trim();
+        // The persisted M5 settings are snapshotted here, when the job starts.
+        // A later settings edit affects the next job; this job keeps the values
+        // it began with. Precedence is request > persisted settings > the
+        // legacy AppConfig default used by headless/older callers.
+        let persisted = match config.data_dir.as_deref() {
+            Some(data_dir) => crate::instances::persisted_launcher_settings(data_dir)?,
+            None => None,
+        };
         let (root, version, scope) = match instance.as_ref() {
             Some(instance) => {
                 let version = instance.game_version()?;
@@ -103,18 +116,37 @@ impl Settings {
                         "version must not be empty when no instance is named",
                     ));
                 }
-                if request.game_dir.as_os_str().is_empty() {
-                    return Err(CommandError::invalid_argument(
-                        "game_dir must not be empty when no instance is named",
-                    ));
-                }
-                let root = std::path::absolute(&request.game_dir)
-                    .unwrap_or_else(|_| request.game_dir.clone());
+                let root = if request.game_dir.as_os_str().is_empty() {
+                    // An ad-hoc install may fall back to the persisted target
+                    // directory, but only when the request names no directory.
+                    // An existing instance always keeps its own directory.
+                    match persisted
+                        .as_ref()
+                        .and_then(|settings| settings.download.target_dir.as_deref())
+                    {
+                        Some(target) => prepare_setting_directory(target, "target_dir")?,
+                        None => {
+                            return Err(CommandError::invalid_argument(
+                                "game_dir must not be empty when no instance is named",
+                            ))
+                        }
+                    }
+                } else {
+                    std::path::absolute(&request.game_dir)
+                        .unwrap_or_else(|_| request.game_dir.clone())
+                };
                 let scope = crate::runtime::SessionScope::for_game_dir(&root);
                 (root, requested_version.to_string(), scope)
             }
         };
-        let concurrency = request.concurrency.unwrap_or(config.default_concurrency);
+        let concurrency = request
+            .concurrency
+            .or_else(|| {
+                persisted
+                    .as_ref()
+                    .map(|settings| settings.download.concurrency)
+            })
+            .unwrap_or(config.default_concurrency);
         if let ConcurrencyLimit::Fixed { level } = concurrency {
             if !(1..=256).contains(&level) {
                 return Err(CommandError::invalid_argument(format!(
@@ -122,6 +154,38 @@ impl Settings {
                 )));
             }
         }
+        let source_mode = request
+            .source_mode
+            .or_else(|| {
+                persisted
+                    .as_ref()
+                    .map(|settings| settings.sources.file_downloads.source_mode())
+            })
+            .unwrap_or(config.default_source_mode);
+        // The community policy is deliberately not read here: official
+        // authentication and these file/version sources never consume it.
+        let version_source = persisted
+            .as_ref()
+            .map(|settings| settings.sources.version_list)
+            .unwrap_or_default();
+        let speed_limit = persisted
+            .as_ref()
+            .map(|settings| settings.download.speed_limit)
+            .unwrap_or_default();
+        // Cache precedence: request > persisted setting > legacy AppConfig.
+        // Only the persisted directory is a new user-selected location, so it
+        // is created and probed here; an existing cache is never moved or
+        // deleted, and a running job keeps the path it started with.
+        let cache = if let Some(cache) = request.cache.clone() {
+            Some(cache)
+        } else if let Some(cache_dir) = persisted
+            .as_ref()
+            .and_then(|settings| settings.download.cache_dir.as_deref())
+        {
+            Some(prepare_setting_directory(cache_dir, "cache_dir")?)
+        } else {
+            config.cache.clone()
+        };
         let launcher_isolation_policy = config
             .data_dir
             .as_deref()
@@ -135,9 +199,11 @@ impl Settings {
                 .as_ref()
                 .map(|instance| instance.document.components.clone())
                 .unwrap_or_default(),
-            cache: request.cache.clone().or_else(|| config.cache.clone()),
+            cache,
             concurrency,
-            source_mode: request.source_mode.unwrap_or(config.default_source_mode),
+            source_mode,
+            version_source,
+            speed_limit,
             isolation_policy: instance
                 .as_ref()
                 .and_then(|instance| instance.document.isolation_policy),
@@ -167,6 +233,7 @@ impl AppConfig {
             ..OrchestratorConfig::default()
         };
         config.download.source_mode = download_source(settings.source_mode);
+        config.download.speed_limit = speed_limit_bytes(settings.speed_limit);
         config.download.verbose = self.verbose;
         match settings.concurrency {
             ConcurrencyLimit::Fixed { level } => {
@@ -185,6 +252,71 @@ impl AppConfig {
             }
         }
         config
+    }
+}
+
+/// A persisted target/cache directory is created if needed and probed once at
+/// job start. A file at that path, an un-creatable path or an unwritable path
+/// is an argument error before any download or transaction starts; the old
+/// directory is never touched.
+fn prepare_setting_directory(path: &Path, what: &str) -> Result<PathBuf, CommandError> {
+    if path.as_os_str().is_empty() {
+        return Err(CommandError::invalid_argument(format!(
+            "{what} must not be empty"
+        )));
+    }
+    let absolute = std::path::absolute(path).map_err(|error| {
+        CommandError::invalid_argument(format!("cannot resolve {what} {}: {error}", path.display()))
+    })?;
+    if let Ok(metadata) = std::fs::metadata(&absolute) {
+        if !metadata.is_dir() {
+            return Err(CommandError::invalid_argument(format!(
+                "{what} {} is not a directory",
+                absolute.display()
+            )));
+        }
+    }
+    std::fs::create_dir_all(&absolute).map_err(|error| {
+        CommandError::invalid_argument(format!(
+            "cannot create {what} {}: {error}",
+            absolute.display()
+        ))
+    })?;
+    static PROBE_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let sequence = PROBE_SEQUENCE.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let probe = absolute.join(format!(
+        ".ylmcl-write-probe-{}-{stamp}-{sequence}",
+        std::process::id()
+    ));
+    probe_directory_exclusive(&probe).map_err(|error| {
+        CommandError::invalid_argument(format!(
+            "{what} {} is not writable: {error}",
+            absolute.display()
+        ))
+    })?;
+    Ok(absolute)
+}
+
+/// Only remove a probe after this call exclusively created it. A collision
+/// (including a user file or symlink) is an error and leaves the path intact.
+fn probe_directory_exclusive(probe: &Path) -> std::io::Result<()> {
+    let file = std::fs::OpenOptions::new()
+        .create_new(true)
+        .write(true)
+        .open(probe)?;
+    drop(file);
+    std::fs::remove_file(probe)
+}
+
+/// Map the settings vocabulary onto the downloader's optional byte rate.
+pub(crate) fn speed_limit_bytes(limit: SpeedLimit) -> Option<u64> {
+    match limit {
+        SpeedLimit::Unlimited => None,
+        SpeedLimit::BytesPerSecond { bytes_per_second } => Some(bytes_per_second),
     }
 }
 
@@ -229,6 +361,13 @@ async fn prepare(
     cancel: &CancelToken,
 ) -> Result<PreparedInstall, CommandError> {
     let game_dir = prepare_game_dir(&settings.root)?;
+    let orchestrator_config = config.orchestrator_config(settings);
+    let download = DownloadManager::new(orchestrator_config.download.clone()).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot start downloader: {error}"),
+        )
+    })?;
     // The source owns which documents a combination needs: the official
     // manifest chain for vanilla, or a Fabric profile plus its inherited game
     // version. The planner stays offline and only sees the finished graph.
@@ -238,7 +377,11 @@ async fn prepare(
         &settings.version,
         &settings.components,
         settings.installer_sha1.as_deref(),
-        settings.source_mode,
+        crate::source::SourceChoices {
+            download: &download,
+            installer_dir: &game_dir.join(".ylmcl").join("installers"),
+            version: settings.version_source,
+        },
         cancel,
     )
     .await?;
@@ -308,13 +451,6 @@ async fn prepare(
         )
     })?;
 
-    let orchestrator_config = config.orchestrator_config(settings);
-    let download = DownloadManager::new(orchestrator_config.download.clone()).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot start downloader: {error}"),
-        )
-    })?;
     let sidecars = HttpSidecarResolver::new(config.sidecar_timeout).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -757,5 +893,466 @@ mod tests {
         );
         drop(sender);
         assert!(receiver.recv().await.is_some());
+    }
+
+    fn request() -> StartInstallRequest {
+        StartInstallRequest::new("1.20.1", "C:/game")
+    }
+
+    fn persist_settings(dir: &Path, settings: &ylmcl_contract::LauncherSettings) {
+        std::fs::create_dir_all(dir).unwrap();
+        std::fs::write(
+            dir.join("launcher.json"),
+            serde_json::to_vec_pretty(&serde_json::json!({
+                "schema_version": 1,
+                "settings": settings
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    fn settings_with(
+        file: SourcePreference,
+        version: SourcePreference,
+        community: SourcePreference,
+        concurrency: ConcurrencyLimit,
+    ) -> ylmcl_contract::LauncherSettings {
+        ylmcl_contract::LauncherSettings {
+            sources: ylmcl_contract::SourceSettings {
+                file_downloads: file,
+                version_list: version,
+                community_resources: community,
+            },
+            download: ylmcl_contract::DownloadSettings {
+                concurrency,
+                ..Default::default()
+            },
+            ..Default::default()
+        }
+    }
+
+    fn assert_custom_config_is_inherited(data_dir: &Path) {
+        let config = AppConfig {
+            data_dir: Some(data_dir.to_path_buf()),
+            default_concurrency: ConcurrencyLimit::Fixed { level: 4 },
+            default_source_mode: SourceMode::Official,
+            ..AppConfig::default()
+        };
+        let settings = Settings::resolve(&config, &request(), None).unwrap();
+        assert_eq!(settings.concurrency, ConcurrencyLimit::Fixed { level: 4 });
+        assert_eq!(settings.source_mode, SourceMode::Official);
+        assert_eq!(settings.version_source, SourcePreference::OfficialFirst);
+    }
+
+    #[test]
+    fn absent_settings_in_a_new_data_dir_inherit_custom_config() {
+        let data = tempfile::tempdir().unwrap();
+        let new_dir = data.path().join("new-data");
+        assert_custom_config_is_inherited(&new_dir);
+        assert!(
+            !new_dir.exists(),
+            "resolving must not create launcher state"
+        );
+    }
+
+    #[test]
+    fn absent_settings_in_an_old_document_inherit_custom_config_without_rewriting() {
+        let data = tempfile::tempdir().unwrap();
+        let file = data.path().join("launcher.json");
+        let original = br#"{"schema_version":1,"future_field":{"kept":true}}"#;
+        std::fs::write(&file, original).unwrap();
+        assert_custom_config_is_inherited(data.path());
+        assert_eq!(std::fs::read(file).unwrap(), original);
+    }
+
+    #[test]
+    fn absent_settings_after_an_isolation_update_still_inherit_custom_config() {
+        let data = tempfile::tempdir().unwrap();
+        std::fs::write(
+            data.path().join("launcher.json"),
+            br#"{"schema_version":1,"selected_instance_id":"demo"}"#,
+        )
+        .unwrap();
+        crate::instances::set_launcher_isolation_policy(
+            data.path(),
+            ylmcl_contract::SetLauncherIsolationRequest {
+                policy: IsolationPolicy::All,
+            },
+        )
+        .unwrap();
+        assert_custom_config_is_inherited(data.path());
+    }
+
+    #[test]
+    fn explicitly_saved_default_settings_override_custom_config() {
+        let data = tempfile::tempdir().unwrap();
+        crate::instances::set_launcher_settings(
+            data.path(),
+            ylmcl_contract::SetLauncherSettingsRequest {
+                settings: Default::default(),
+            },
+        )
+        .unwrap();
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            default_concurrency: ConcurrencyLimit::Fixed { level: 4 },
+            default_source_mode: SourceMode::Official,
+            ..AppConfig::default()
+        };
+        let settings = Settings::resolve(&config, &request(), None).unwrap();
+        assert_eq!(settings.concurrency, ConcurrencyLimit::Guarded);
+        assert_eq!(settings.source_mode, SourceMode::Auto);
+    }
+
+    #[test]
+    fn a_job_snapshots_the_persisted_sources_and_fixed_concurrency() {
+        let data = tempfile::tempdir().unwrap();
+        persist_settings(
+            data.path(),
+            &settings_with(
+                SourcePreference::MirrorFirst,
+                SourcePreference::OfficialOnly,
+                SourcePreference::MirrorFirst,
+                ConcurrencyLimit::Fixed { level: 64 },
+            ),
+        );
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+
+        let settings = Settings::resolve(&config, &request(), None).unwrap();
+        assert_eq!(settings.concurrency, ConcurrencyLimit::Fixed { level: 64 });
+        assert_eq!(settings.source_mode, SourceMode::Bmclapi);
+        assert_eq!(settings.version_source, SourcePreference::OfficialOnly);
+    }
+
+    #[test]
+    fn the_task_speed_limit_is_snapshotted_from_the_persisted_settings() {
+        let data = tempfile::tempdir().unwrap();
+        let mut settings = settings_with(
+            SourcePreference::OfficialFirst,
+            SourcePreference::OfficialFirst,
+            SourcePreference::OfficialFirst,
+            ConcurrencyLimit::Guarded,
+        );
+        settings.download.speed_limit = SpeedLimit::BytesPerSecond {
+            bytes_per_second: 4 * 1024 * 1024,
+        };
+        persist_settings(data.path(), &settings);
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+
+        let resolved = Settings::resolve(&config, &request(), None).unwrap();
+        assert_eq!(
+            resolved.speed_limit,
+            SpeedLimit::BytesPerSecond {
+                bytes_per_second: 4 * 1024 * 1024
+            }
+        );
+        assert_eq!(
+            speed_limit_bytes(resolved.speed_limit),
+            Some(4 * 1024 * 1024),
+            "the download engine receives the same task-wide rate"
+        );
+    }
+
+    #[test]
+    fn an_unlimited_setting_leaves_the_download_engine_unbounded() {
+        assert_eq!(speed_limit_bytes(SpeedLimit::Unlimited), None);
+    }
+
+    #[test]
+    fn a_request_override_beats_the_persisted_values() {
+        let data = tempfile::tempdir().unwrap();
+        persist_settings(
+            data.path(),
+            &settings_with(
+                SourcePreference::MirrorFirst,
+                SourcePreference::OfficialOnly,
+                SourcePreference::MirrorFirst,
+                ConcurrencyLimit::Fixed { level: 64 },
+            ),
+        );
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+        let mut request = request();
+        request.concurrency = Some(ConcurrencyLimit::Fixed { level: 8 });
+        request.source_mode = Some(SourceMode::Official);
+
+        let settings = Settings::resolve(&config, &request, None).unwrap();
+        assert_eq!(settings.concurrency, ConcurrencyLimit::Fixed { level: 8 });
+        assert_eq!(settings.source_mode, SourceMode::Official);
+        assert_eq!(
+            settings.version_source,
+            SourcePreference::OfficialOnly,
+            "the version-list policy has no per-request override"
+        );
+    }
+
+    #[test]
+    fn the_community_policy_never_reorders_files_or_version_listing() {
+        let data = tempfile::tempdir().unwrap();
+        persist_settings(
+            data.path(),
+            &settings_with(
+                SourcePreference::OfficialOnly,
+                SourcePreference::OfficialFirst,
+                SourcePreference::MirrorFirst,
+                ConcurrencyLimit::Guarded,
+            ),
+        );
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+
+        let settings = Settings::resolve(&config, &request(), None).unwrap();
+        assert_eq!(settings.source_mode, SourceMode::Official);
+        assert_eq!(settings.version_source, SourcePreference::OfficialFirst);
+    }
+
+    #[test]
+    fn without_a_data_dir_the_legacy_config_defaults_still_apply() {
+        let config = AppConfig {
+            default_concurrency: ConcurrencyLimit::Fixed { level: 4 },
+            default_source_mode: SourceMode::Bmclapi,
+            ..AppConfig::default()
+        };
+
+        let settings = Settings::resolve(&config, &request(), None).unwrap();
+        assert_eq!(settings.concurrency, ConcurrencyLimit::Fixed { level: 4 });
+        assert_eq!(settings.source_mode, SourceMode::Bmclapi);
+        assert_eq!(settings.version_source, SourcePreference::OfficialFirst);
+    }
+
+    #[test]
+    fn a_later_settings_edit_does_not_change_a_running_jobs_snapshot() {
+        let data = tempfile::tempdir().unwrap();
+        let original = settings_with(
+            SourcePreference::OfficialOnly,
+            SourcePreference::OfficialOnly,
+            SourcePreference::OfficialOnly,
+            ConcurrencyLimit::Fixed { level: 32 },
+        );
+        persist_settings(data.path(), &original);
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+        let snapshot = Settings::resolve(&config, &request(), None).unwrap();
+
+        persist_settings(
+            data.path(),
+            &settings_with(
+                SourcePreference::MirrorFirst,
+                SourcePreference::MirrorFirst,
+                SourcePreference::MirrorFirst,
+                ConcurrencyLimit::Fixed { level: 128 },
+            ),
+        );
+        assert_eq!(snapshot.concurrency, ConcurrencyLimit::Fixed { level: 32 });
+        assert_eq!(snapshot.source_mode, SourceMode::Official);
+        assert_eq!(snapshot.version_source, SourcePreference::OfficialOnly);
+    }
+
+    #[test]
+    fn a_persisted_out_of_range_concurrency_is_rejected_at_job_start() {
+        let data = tempfile::tempdir().unwrap();
+        persist_settings(
+            data.path(),
+            &settings_with(
+                SourcePreference::OfficialFirst,
+                SourcePreference::OfficialFirst,
+                SourcePreference::OfficialFirst,
+                ConcurrencyLimit::Fixed { level: 300 },
+            ),
+        );
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+        let Err(error) = Settings::resolve(&config, &request(), None) else {
+            panic!("an out-of-range persisted concurrency must be rejected");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("between 1 and 256"), "{error}");
+    }
+
+    fn ad_hoc_request(game_dir: impl Into<PathBuf>) -> StartInstallRequest {
+        let mut request = StartInstallRequest::new("1.20.1", "");
+        request.game_dir = game_dir.into();
+        request
+    }
+
+    #[test]
+    fn an_ad_hoc_install_falls_back_to_the_persisted_target_directory() {
+        let data = tempfile::tempdir().unwrap();
+        let target = data.path().join("downloads/new-game");
+        let mut settings = settings_with(
+            SourcePreference::OfficialFirst,
+            SourcePreference::OfficialFirst,
+            SourcePreference::OfficialFirst,
+            ConcurrencyLimit::Guarded,
+        );
+        settings.download.target_dir = Some(target.clone());
+        persist_settings(data.path(), &settings);
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+
+        let resolved = Settings::resolve(&config, &ad_hoc_request(PathBuf::new()), None).unwrap();
+        assert_eq!(resolved.root, std::path::absolute(&target).unwrap());
+        assert!(target.is_dir(), "the new target directory is prepared");
+    }
+
+    #[test]
+    fn an_explicit_game_dir_beats_the_persisted_target_directory() {
+        let data = tempfile::tempdir().unwrap();
+        let persisted_target = data.path().join("downloads/persisted-game");
+        let mut settings = settings_with(
+            SourcePreference::OfficialFirst,
+            SourcePreference::OfficialFirst,
+            SourcePreference::OfficialFirst,
+            ConcurrencyLimit::Guarded,
+        );
+        settings.download.target_dir = Some(persisted_target.clone());
+        persist_settings(data.path(), &settings);
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+
+        let resolved =
+            Settings::resolve(&config, &ad_hoc_request(PathBuf::from("C:/game")), None).unwrap();
+        assert_eq!(resolved.root, std::path::absolute("C:/game").unwrap());
+        assert!(
+            !persisted_target.exists(),
+            "an unused persisted target must not be created"
+        );
+    }
+
+    #[test]
+    fn a_persisted_cache_directory_is_prepared_and_snapshotted() {
+        let data = tempfile::tempdir().unwrap();
+        let cache = data.path().join("cache/new-location");
+        let mut settings = settings_with(
+            SourcePreference::OfficialFirst,
+            SourcePreference::OfficialFirst,
+            SourcePreference::OfficialFirst,
+            ConcurrencyLimit::Guarded,
+        );
+        settings.download.cache_dir = Some(cache.clone());
+        persist_settings(data.path(), &settings);
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+
+        let snapshot =
+            Settings::resolve(&config, &ad_hoc_request(PathBuf::from("C:/game")), None).unwrap();
+        assert_eq!(snapshot.cache, Some(std::path::absolute(&cache).unwrap()));
+        assert!(cache.is_dir());
+
+        let other = data.path().join("cache/other-location");
+        settings.download.cache_dir = Some(other.clone());
+        persist_settings(data.path(), &settings);
+        assert_eq!(
+            snapshot.cache,
+            Some(std::path::absolute(&cache).unwrap()),
+            "a later edit must not rewrite the running job's cache path"
+        );
+        assert!(!other.exists());
+    }
+
+    #[test]
+    fn a_request_cache_beats_the_persisted_cache_directory() {
+        let data = tempfile::tempdir().unwrap();
+        let persisted_cache = data.path().join("cache/persisted");
+        let request_cache = data.path().join("cache/request");
+        let mut settings = settings_with(
+            SourcePreference::OfficialFirst,
+            SourcePreference::OfficialFirst,
+            SourcePreference::OfficialFirst,
+            ConcurrencyLimit::Guarded,
+        );
+        settings.download.cache_dir = Some(persisted_cache.clone());
+        persist_settings(data.path(), &settings);
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+        let mut request = ad_hoc_request(PathBuf::from("C:/game"));
+        request.cache = Some(request_cache.clone());
+
+        let resolved = Settings::resolve(&config, &request, None).unwrap();
+        assert_eq!(resolved.cache, Some(request_cache));
+        assert!(
+            !persisted_cache.exists(),
+            "an unused persisted cache must not be created"
+        );
+    }
+
+    #[test]
+    fn a_persisted_directory_that_is_a_file_is_refused_before_the_job() {
+        let data = tempfile::tempdir().unwrap();
+        let not_a_directory = data.path().join("cache-file");
+        std::fs::write(&not_a_directory, b"not a directory").unwrap();
+        let mut settings = settings_with(
+            SourcePreference::OfficialFirst,
+            SourcePreference::OfficialFirst,
+            SourcePreference::OfficialFirst,
+            ConcurrencyLimit::Guarded,
+        );
+        settings.download.cache_dir = Some(not_a_directory);
+        persist_settings(data.path(), &settings);
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+
+        let Err(error) =
+            Settings::resolve(&config, &ad_hoc_request(PathBuf::from("C:/game")), None)
+        else {
+            panic!("a file at the cache path must be rejected");
+        };
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("not a directory"), "{error}");
+    }
+    #[test]
+    fn directory_probe_preserves_preexisting_user_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir
+            .path()
+            .join(format!(".ylmcl-write-probe-{}", std::process::id()));
+        std::fs::write(&probe, b"user content").unwrap();
+        prepare_setting_directory(dir.path(), "cache_dir").unwrap();
+        assert_eq!(std::fs::read(&probe).unwrap(), b"user content");
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 1);
+    }
+
+    #[test]
+    fn directory_probe_cleans_its_own_file() {
+        let dir = tempfile::tempdir().unwrap();
+        prepare_setting_directory(dir.path(), "target_dir").unwrap();
+        assert_eq!(std::fs::read_dir(dir.path()).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn directory_probe_collision_does_not_delete_or_truncate() {
+        let dir = tempfile::tempdir().unwrap();
+        let probe = dir.path().join(".ylmcl-write-probe-collision");
+        std::fs::write(&probe, b"user content").unwrap();
+        assert_eq!(
+            probe_directory_exclusive(&probe).unwrap_err().kind(),
+            std::io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(std::fs::read(&probe).unwrap(), b"user content");
     }
 }

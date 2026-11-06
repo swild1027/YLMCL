@@ -8,8 +8,9 @@ use tauri::State;
 use crate::ShellPaths;
 use ylmcl_app::{AppService, JobEvent};
 use ylmcl_contract::{
-    CancelResponse, CommandError, JobEventDto, JobStatusSnapshot, ListVersionsResponse,
-    StartInstallRequest, StartInstallResponse,
+    CancelResponse, CatalogSnapshot, CommandError, ComponentCatalogRequest, GameCatalogRequest,
+    GameCatalogSnapshot, JobEventDto, JobStatusSnapshot, ListVersionsResponse, StartInstallRequest,
+    StartInstallResponse,
 };
 
 #[tauri::command]
@@ -17,6 +18,22 @@ pub async fn list_versions(
     service: State<'_, AppService>,
 ) -> Result<ListVersionsResponse, CommandError> {
     service.list_versions().await
+}
+
+#[tauri::command]
+pub async fn list_game_catalog(
+    service: State<'_, AppService>,
+    request: GameCatalogRequest,
+) -> Result<GameCatalogSnapshot, CommandError> {
+    service.game_catalog(request).await
+}
+
+#[tauri::command]
+pub async fn query_component_catalog(
+    service: State<'_, AppService>,
+    request: ComponentCatalogRequest,
+) -> Result<CatalogSnapshot, CommandError> {
+    service.component_catalog(request).await
 }
 
 #[tauri::command]
@@ -128,4 +145,19 @@ pub fn unsubscribe_job(
     subscription_id: u64,
 ) {
     subscriptions.cancel(window.label(), subscription_id);
+}
+
+#[cfg(test)]
+mod catalog_tests {
+    #[test]
+    fn catalog_command_names_match_contract() {
+        assert_eq!(
+            stringify!(list_game_catalog),
+            ylmcl_contract::CATALOG_GAME_COMMAND
+        );
+        assert_eq!(
+            stringify!(query_component_catalog),
+            ylmcl_contract::CATALOG_COMPONENT_COMMAND
+        );
+    }
 }

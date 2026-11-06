@@ -21,6 +21,7 @@ fn config() -> DownloadConfig {
         source_mode: ylmcl_download::DownloadSourceMode::Auto,
         verbose: false,
         cooldown_wait_limit: Duration::from_secs(60),
+        speed_limit: None,
     }
 }
 
@@ -614,6 +615,36 @@ async fn cancellation_keeps_part_for_resume() {
 }
 
 #[tokio::test]
+async fn a_task_limit_slows_the_whole_download() {
+    let body = range_body();
+    let server = MockServer::start().await;
+    let manager = DownloadManager::new(DownloadConfig {
+        speed_limit: Some(200_000),
+        ..config()
+    })
+    .unwrap();
+    let dir = temp_dir();
+    let destination = dir.path().join("rate-limited.bin");
+
+    let started = Instant::now();
+    manager
+        .download(
+            &spec(&server, &["/no-range"], &body),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    let elapsed = started.elapsed();
+
+    assert_eq!(tokio::fs::read(&destination).await.unwrap(), body);
+    assert!(
+        elapsed >= Duration::from_millis(250),
+        "64 KiB at 200 KB/s must take about 0.32s, took {elapsed:?}"
+    );
+}
+
+#[tokio::test]
 async fn enforces_concurrency_limit() {
     let server = MockServer::start().await;
     let manager = DownloadManager::new(DownloadConfig {
@@ -665,4 +696,117 @@ async fn rejects_an_empty_source_list_without_touching_disk() {
 
     assert!(matches!(error, DownloadError::NoSources { .. }));
     assert!(!destination.exists());
+}
+
+#[tokio::test]
+async fn bounded_unknown_size_rejects_overflow_without_replacing_a_good_file() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let target = dir.path().join("bounded.jar");
+    tokio::fs::write(&target, b"previous good file")
+        .await
+        .unwrap();
+    let mut artifact = spec(&server, &["/ok"], b"hello world");
+    artifact.size = None;
+    let error = manager()
+        .download_bounded(&artifact, &target, Default::default(), 5)
+        .await
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        DownloadError::Storage(ylmcl_storage::StorageError::SizeMismatch { .. })
+    ));
+    assert_eq!(
+        tokio::fs::read(&target).await.unwrap(),
+        b"previous good file"
+    );
+    assert!(!part_of(&target).exists());
+}
+
+#[tokio::test]
+async fn parallel_files_share_one_bucket() {
+    let body = range_body();
+    let server = MockServer::start().await;
+    let download = DownloadManager::new(DownloadConfig {
+        speed_limit: Some(128 * 1024),
+        ..config()
+    })
+    .unwrap();
+    let dir = temp_dir();
+    let artifact = spec(&server, &["/no-range"], &body);
+    let started = Instant::now();
+    let (first, second) = tokio::join!(
+        download.download(&artifact, dir.path().join("one"), Default::default()),
+        download.download(&artifact, dir.path().join("two"), Default::default()),
+    );
+    first.unwrap();
+    second.unwrap();
+    assert!(
+        started.elapsed() >= Duration::from_millis(900),
+        "two 64 KiB files at 128 KiB/s: {:?}",
+        started.elapsed()
+    );
+}
+
+#[tokio::test]
+async fn low_rate_wait_holds_a_bounded_slot_and_both_waits_cancel_promptly() {
+    let body = range_body();
+    let server = MockServer::start().await;
+    let download = DownloadManager::new(DownloadConfig {
+        concurrency: 1,
+        speed_limit: Some(1),
+        ..config()
+    })
+    .unwrap();
+    let dir = temp_dir();
+    let artifact = spec(&server, &["/no-range"], &body);
+    let cancel = CancelToken::default();
+    let mut tasks = Vec::new();
+    for index in 0..4 {
+        let download = download.clone();
+        let cancel = cancel.clone();
+        let artifact = artifact.clone();
+        let target = dir.path().join(format!("slow-{index}"));
+        tasks.push(tokio::spawn(async move {
+            download
+                .download(
+                    &artifact,
+                    &target,
+                    DownloadOptions {
+                        cancel: Some(cancel),
+                        ..Default::default()
+                    },
+                )
+                .await
+        }));
+    }
+    tokio::time::timeout(Duration::from_secs(2), async {
+        while server.hits("/no-range") == 0 {
+            tokio::task::yield_now().await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        server.hits("/no-range"),
+        1,
+        "queued downloads must not open more connections while the byte bucket waits"
+    );
+    assert_eq!(download.available_permits(), 0);
+    cancel.cancel();
+    tokio::time::timeout(Duration::from_secs(1), async {
+        for task in tasks {
+            assert!(matches!(
+                task.await.unwrap(),
+                Err(DownloadError::Cancelled { .. })
+            ));
+        }
+    })
+    .await
+    .expect("rate wait and permit queue must both interrupt cancellation");
+    assert_eq!(download.available_permits(), 1);
+    for index in 0..4 {
+        assert!(!dir.path().join(format!("slow-{index}")).exists());
+    }
 }

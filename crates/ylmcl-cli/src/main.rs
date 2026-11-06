@@ -9,16 +9,17 @@ use ylmcl_cli::instance::{
     instance_usage, parse_instance_args, parse_sessions_args, InstanceAction, InstanceArgs,
 };
 use ylmcl_cli::{
-    cancelled_line, classify, config, display_target, done_line, event_to_json, failure_line,
-    format_size, human_state, parse_args, role_name, usage, version, Args, Command,
-    ConcurrencyRequest, DownloadSourceMode, JobTerminal, TerminalKind, TerminalOutcome, EXIT_ARGS,
-    EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
+    cancelled_line, catalog_usage, classify, config, display_target, done_line, event_to_json,
+    failure_line, format_size, human_state, parse_args, parse_catalog_args, role_name, usage,
+    version, Args, CatalogAction, Command, ConcurrencyRequest, DownloadSourceMode, JobTerminal,
+    TerminalKind, TerminalOutcome, EXIT_ARGS, EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
 };
 
 use ylmcl_contract::{
     launch_report_to_json, AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot,
-    AuthAttemptTargetRequest, AuthState, CommandError, ConcurrencyLimit, CreateInstanceRequest,
-    ErrorCode, ImportModpackRequest, InstallEvent, InstanceSource, InstanceSummary, LaunchReport,
+    AuthAttemptTargetRequest, AuthState, CatalogSnapshot, CommandError, ComponentCatalogRequest,
+    ConcurrencyLimit, CreateInstanceRequest, ErrorCode, GameCatalogRequest, GameCatalogSnapshot,
+    ImportModpackRequest, InstallEvent, InstanceSource, InstanceSummary, LaunchReport,
     LaunchRequest, LaunchState, ListSessionsResponse, RenameInstanceRequest, SelectInstanceRequest,
     SetInstanceLoaderRequest, SourceMode, StartAuthRequest, StartInstallRequest,
 };
@@ -56,6 +57,9 @@ async fn run(raw: &[String]) -> i32 {
     }
     if raw.first().map(String::as_str) == Some("auth") {
         return run_auth(&raw[1..]).await;
+    }
+    if raw.first().map(String::as_str) == Some("catalog") {
+        return run_catalog(&raw[1..]).await;
     }
     let args = match parse_args(raw) {
         Ok(args) => args,
@@ -1088,6 +1092,143 @@ fn write_json(value: &serde_json::Value) {
     let mut stdout = std::io::stdout().lock();
     let _ = writeln!(stdout, "{text}");
     let _ = stdout.flush();
+}
+
+/// M5-2B-1: both catalog actions go through the shared AppService. The CLI
+/// only chooses the request values and renders the source's answer; it never
+/// reconstructs a catalog from local names.
+async fn run_catalog(raw: &[String]) -> i32 {
+    let terminal = JobTerminal::default();
+    let args = match parse_catalog_args(raw) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("error: {error}");
+            eprintln!("{}", catalog_usage());
+            return error.exit_code();
+        }
+    };
+    if args.help {
+        println!("{}", catalog_usage());
+        return EXIT_OK;
+    }
+    let mut app_config = AppConfig {
+        user_agent: Some(version::user_agent()),
+        data_dir: args.data_dir.clone(),
+        ..AppConfig::default()
+    };
+    // Diagnostic host overrides: controlled tests and operators can point at
+    // a local fixture without changing the persisted source settings.
+    if let Some(url) = &args.manifest_url {
+        app_config.manifest_url = url.clone();
+    }
+    if let Some(url) = &args.fabric_meta_url {
+        app_config.fabric_meta_url = url.clone();
+    }
+    let service = match AppService::new(app_config) {
+        Ok(service) => service,
+        Err(error) => {
+            return report_failure(args.json, error.message, EXIT_INSTALL, &terminal);
+        }
+    };
+    let result: Result<i32, CommandError> = match args.action {
+        CatalogAction::Games => {
+            let request = GameCatalogRequest {
+                channel: args.channel,
+                limit: args.limit,
+            };
+            match service.game_catalog(request).await {
+                Ok(snapshot) => {
+                    print_catalog_games(&snapshot, args.json);
+                    Ok(EXIT_OK)
+                }
+                Err(error) => Err(error),
+            }
+        }
+        CatalogAction::Components => {
+            let request = ComponentCatalogRequest {
+                game_version: args.game_version.clone().unwrap_or_default(),
+                component_ids: args.component_ids.clone(),
+            };
+            match service.component_catalog(request).await {
+                Ok(snapshot) => {
+                    print_catalog_components(&snapshot, args.json);
+                    Ok(EXIT_OK)
+                }
+                Err(error) => Err(error),
+            }
+        }
+    };
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            let code = command_error_exit_code(&error);
+            report_failure(args.json, error.message, code, &terminal)
+        }
+    }
+}
+
+fn print_catalog_games(snapshot: &GameCatalogSnapshot, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(snapshot).expect("game catalog serializes"));
+        return;
+    }
+    println!(
+        "source: {} as_of: {} latest_release: {} latest_snapshot: {}",
+        snapshot.source_id,
+        snapshot.as_of.as_deref().unwrap_or("-"),
+        snapshot.latest_release.as_deref().unwrap_or("-"),
+        snapshot.latest_snapshot.as_deref().unwrap_or("-")
+    );
+    println!("versions: {}", snapshot.versions.len());
+    // The service already projected channel/limit. The shell never applies a
+    // second filter or reimplements the source's ordering.
+    for version in &snapshot.versions {
+        println!(
+            "  {} [{}] {}",
+            version.id,
+            version.channel.as_str(),
+            version.released
+        );
+    }
+    if let Some(reason) = &snapshot.empty_reason {
+        println!("empty_reason: {reason}");
+    }
+}
+
+fn print_catalog_components(snapshot: &CatalogSnapshot, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(snapshot).expect("component catalog serializes"));
+        return;
+    }
+    println!(
+        "game_version: {} source: {} as_of: {}",
+        snapshot.game_version,
+        snapshot.source_id,
+        snapshot.as_of.as_deref().unwrap_or("-")
+    );
+    println!("components: {}", snapshot.components.len());
+    for component in &snapshot.components {
+        println!(
+            "  {} [{}] {} versions={} source={} note={}",
+            component.id,
+            component.group,
+            component.availability.as_str(),
+            component.versions.len(),
+            component.source_id,
+            component.note.as_deref().unwrap_or("-")
+        );
+    }
+    for failure in &snapshot.failures {
+        eprintln!(
+            "warning: {} ({}): {}",
+            failure.reason.as_str(),
+            failure.code.as_str(),
+            failure.message
+        );
+    }
+    if let Some(reason) = &snapshot.empty_reason {
+        println!("empty_reason: {reason}");
+    }
 }
 
 struct EventWriter {

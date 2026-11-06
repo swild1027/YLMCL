@@ -36,6 +36,13 @@ pub struct InstallerRunConfig {
     pub log_dir: PathBuf,
     pub timeout: Duration,
     pub output_limit_bytes: usize,
+    /// The published root of the previous install (the game directory). It is
+    /// read only to seed products whose recorded SHA-1 still matches; nothing
+    /// else is copied and no file is trusted without that check.
+    pub previous_root: Option<PathBuf>,
+    /// Product hashes recorded after a previous successful installer run, keyed
+    /// by the path relative to both the staging and the published root.
+    pub recorded_products: BTreeMap<PathBuf, String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -57,6 +64,20 @@ pub struct StepReport {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct InstallerRunReport {
     pub steps: Vec<StepReport>,
+    /// Every product this run wrote or restored, relative to the staging root,
+    /// with its actual SHA-1. The caller persists it so a later repair can
+    /// prove a no-outputs step still owns the same bytes before skipping it.
+    pub products: BTreeMap<PathBuf, String>,
+}
+
+/// One file a step writes through a declared output or an output flag.
+///
+/// Only Maven products and literal paths under the staging root have a shared
+/// staging/published layout; anything else cannot be seeded or skipped safely.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StepProduct {
+    relative: PathBuf,
+    declared_sha1: Option<String>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -145,7 +166,21 @@ pub async fn run_profile_observed(
 
     let mut report = InstallerRunReport::default();
     for (index, step) in steps.iter().enumerate() {
-        if outputs_are_valid(step, config).await? {
+        let products = step_products(step, config);
+        let already_valid = match &products {
+            Some(products) => {
+                if products_are_valid(products, config).await? {
+                    true
+                } else {
+                    seed_products(products, config).await?
+                        && products_are_valid(products, config).await?
+                }
+            }
+            // A step with an unmappable declared output keeps the pre-existing
+            // declared-only check; it is never skipped on a partial product set.
+            None => outputs_are_valid(step, config).await?,
+        };
+        if already_valid {
             let step_report = StepReport {
                 tool: step.tool.clone(),
                 ran: false,
@@ -153,6 +188,9 @@ pub async fn run_profile_observed(
                 outputs: output_reports(step, config).await?,
                 output_truncated: false,
             };
+            if let Some(products) = products.as_deref() {
+                record_products(products, config, &mut report.products).await?;
+            }
             observe(&StepProgress {
                 index,
                 total: steps.len(),
@@ -210,6 +248,9 @@ pub async fn run_profile_observed(
             outputs: output_reports(step, config).await?,
             output_truncated: outcome.truncated,
         };
+        if let Some(products) = products.as_deref() {
+            record_products(products, config, &mut report.products).await?;
+        }
         observe(&StepProgress {
             index,
             total: steps.len(),
@@ -355,6 +396,155 @@ async fn outputs_are_valid(
         }
     }
     Ok(!step.outputs.is_empty())
+}
+
+/// The products a step owns, or `None` when a declared output cannot be mapped
+/// onto the shared staging/published layout.
+///
+/// Only output flags whose value is a Maven coordinate become products: that
+/// path is identical in `staging/libraries` and `game/libraries`. A processor
+/// that writes an unlisted side file is therefore never skipped on an
+/// incomplete product set; profiles in this build declare or flag every
+/// published output.
+fn step_products(step: &PlannedStep, config: &InstallerRunConfig) -> Option<Vec<StepProduct>> {
+    let mut products: BTreeMap<PathBuf, Option<String>> = BTreeMap::new();
+    for output in &step.outputs {
+        let relative = product_relative(&output.target, config)?;
+        products
+            .entry(relative)
+            .or_insert_with(|| output.sha1.clone());
+    }
+    let mut output_value = false;
+    for arg in &step.args {
+        if output_value {
+            if let PlanArg::Maven(coordinate) = arg {
+                if let Some(relative) = maven_product_relative(coordinate) {
+                    products.entry(relative).or_insert(None);
+                }
+            }
+        }
+        output_value = matches!(arg, PlanArg::Text(text) if is_output_flag(text));
+    }
+    Some(
+        products
+            .into_iter()
+            .map(|(relative, declared_sha1)| StepProduct {
+                relative,
+                declared_sha1,
+            })
+            .collect(),
+    )
+}
+
+fn product_relative(target: &PlanArg, config: &InstallerRunConfig) -> Option<PathBuf> {
+    match target {
+        PlanArg::Maven(coordinate) => maven_product_relative(coordinate),
+        PlanArg::Text(text) => Path::new(text)
+            .strip_prefix(&config.root)
+            .ok()
+            .map(Path::to_path_buf),
+        PlanArg::InstallerEntry(_) => None,
+    }
+}
+
+fn maven_product_relative(coordinate: &str) -> Option<PathBuf> {
+    let coordinate = coordinate
+        .trim()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    maven_path(coordinate).map(|relative| Path::new("libraries").join(relative))
+}
+
+/// True only when every product exists with a declared or recorded SHA-1 that
+/// matches. A product without either hash keeps the step running: existence
+/// alone does not prove the bytes are the ones the installer intended.
+async fn products_are_valid(
+    products: &[StepProduct],
+    config: &InstallerRunConfig,
+) -> Result<bool, InstallerRunError> {
+    if products.is_empty() {
+        return Ok(false);
+    }
+    for product in products {
+        let path = config.root.join(&product.relative);
+        if !path.is_file() {
+            return Ok(false);
+        }
+        let expected = product.declared_sha1.as_deref().or_else(|| {
+            config
+                .recorded_products
+                .get(&product.relative)
+                .map(String::as_str)
+        });
+        let Some(expected) = expected else {
+            return Ok(false);
+        };
+        let actual = sha1_file(&path)
+            .await
+            .map_err(|error| InstallerRunError::Io(error.to_string()))?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+/// Copy recorded products from the previous install into staging. Returns true
+/// only when every product was present and matched its recorded hash; a
+/// partial copy is harmless because the step runs and overwrites it.
+async fn seed_products(
+    products: &[StepProduct],
+    config: &InstallerRunConfig,
+) -> Result<bool, InstallerRunError> {
+    let Some(previous_root) = config.previous_root.as_deref() else {
+        return Ok(false);
+    };
+    if products.is_empty() {
+        return Ok(false);
+    }
+    for product in products {
+        let Some(expected) = config.recorded_products.get(&product.relative) else {
+            return Ok(false);
+        };
+        let source = previous_root.join(&product.relative);
+        if !source.is_file() {
+            return Ok(false);
+        }
+        let actual = sha1_file(&source)
+            .await
+            .map_err(|error| InstallerRunError::Io(error.to_string()))?;
+        if !actual.eq_ignore_ascii_case(expected) {
+            return Ok(false);
+        }
+        let target = config.root.join(&product.relative);
+        if let Some(parent) = target.parent() {
+            std::fs::create_dir_all(parent)
+                .map_err(|error| InstallerRunError::Io(error.to_string()))?;
+        }
+        std::fs::copy(&source, &target)
+            .map_err(|error| InstallerRunError::Io(error.to_string()))?;
+    }
+    Ok(true)
+}
+
+/// Hash every product the step left in staging, including restored ones, so the
+/// next repair can reuse exactly these bytes.
+async fn record_products(
+    products: &[StepProduct],
+    config: &InstallerRunConfig,
+    recorded: &mut BTreeMap<PathBuf, String>,
+) -> Result<(), InstallerRunError> {
+    for product in products {
+        let path = config.root.join(&product.relative);
+        if !path.is_file() {
+            continue;
+        }
+        let sha1 = sha1_file(&path)
+            .await
+            .map_err(|error| InstallerRunError::Io(error.to_string()))?;
+        recorded.insert(product.relative.clone(), sha1);
+    }
+    Ok(())
 }
 
 async fn verify_output(
@@ -721,6 +911,8 @@ mod tests {
             log_dir: root.join("logs"),
             timeout: Duration::from_secs(5),
             output_limit_bytes: 1024,
+            previous_root: None,
+            recorded_products: BTreeMap::new(),
         }
     }
 
@@ -821,6 +1013,129 @@ mod tests {
         assert!(
             matches!(error, InstallerRunError::MissingOutput { .. }),
             "{error}"
+        );
+    }
+
+    fn step_with_maven_output() -> PlannedStep {
+        PlannedStep {
+            tool: "net.minecraftforge:ForgeAutoRenamingTool:0.1.22:all".to_string(),
+            classpath: Vec::new(),
+            args: vec![
+                PlanArg::Text("--output".to_string()),
+                PlanArg::Maven("net.minecraftforge:forge:1.20.1-47.2.0:shrunk".to_string()),
+            ],
+            outputs: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn an_output_flag_value_becomes_a_maven_product() {
+        let data = data_dir();
+        let config = config(data.path());
+        let products = step_products(&step_with_maven_output(), &config).unwrap();
+        assert_eq!(products.len(), 1);
+        assert_eq!(
+            products[0].relative,
+            PathBuf::from(
+                "libraries/net/minecraftforge/forge/1.20.1-47.2.0/forge-1.20.1-47.2.0-shrunk.jar"
+            )
+        );
+        assert_eq!(products[0].declared_sha1, None);
+    }
+
+    #[test]
+    fn an_unmappable_declared_output_disables_product_skipping() {
+        let data = data_dir();
+        let config = config(data.path());
+        let step = step_with_output(Path::new("C:/outside.bin"), None);
+        assert!(step_products(&step, &config).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_recorded_product_is_seeded_from_the_previous_install_without_a_rerun() {
+        let data = data_dir();
+        let staging = data.path().join("staging");
+        let previous = data.path().join("game");
+        std::fs::create_dir_all(&staging).unwrap();
+        let products = step_products(&step_with_maven_output(), &config(&staging)).unwrap();
+        let relative = products[0].relative.clone();
+        let source = previous.join(&relative);
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"patched").unwrap();
+
+        let mut config = config(&staging);
+        config.previous_root = Some(previous);
+        config
+            .recorded_products
+            .insert(relative.clone(), ylmcl_storage::sha1_hex(b"patched"));
+
+        assert!(seed_products(&products, &config).await.unwrap());
+        assert_eq!(
+            std::fs::read(staging.join(&relative)).unwrap(),
+            b"patched",
+            "a matching recorded product is restored into staging"
+        );
+        assert!(products_are_valid(&products, &config).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_recorded_product_with_other_bytes_is_not_reused() {
+        let data = data_dir();
+        let staging = data.path().join("staging");
+        let previous = data.path().join("game");
+        std::fs::create_dir_all(&staging).unwrap();
+        let products = step_products(&step_with_maven_output(), &config(&staging)).unwrap();
+        let relative = products[0].relative.clone();
+        let source = previous.join(&relative);
+        std::fs::create_dir_all(source.parent().unwrap()).unwrap();
+        std::fs::write(&source, b"patched").unwrap();
+
+        let mut config = config(&staging);
+        config.previous_root = Some(previous);
+        config
+            .recorded_products
+            .insert(relative.clone(), ylmcl_storage::sha1_hex(b"different"));
+
+        assert!(
+            !seed_products(&products, &config).await.unwrap(),
+            "a hash mismatch must keep the step running"
+        );
+        assert!(!staging.join(&relative).exists());
+        assert!(!products_are_valid(&products, &config).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_product_without_a_hash_is_never_skipped_on_existence_alone() {
+        let data = data_dir();
+        let staging = data.path().join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let products = step_products(&step_with_maven_output(), &config(&staging)).unwrap();
+        let relative = products[0].relative.clone();
+        std::fs::create_dir_all(staging.join(relative.parent().unwrap())).unwrap();
+        std::fs::write(staging.join(&relative), b"unverified").unwrap();
+
+        let config = config(&staging);
+        assert!(!products_are_valid(&products, &config).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn products_left_in_staging_are_hashed_for_the_next_run() {
+        let data = data_dir();
+        let staging = data.path().join("staging");
+        std::fs::create_dir_all(&staging).unwrap();
+        let products = step_products(&step_with_maven_output(), &config(&staging)).unwrap();
+        let relative = products[0].relative.clone();
+        std::fs::create_dir_all(staging.join(relative.parent().unwrap())).unwrap();
+        std::fs::write(staging.join(&relative), b"fresh").unwrap();
+
+        let config = config(&staging);
+        let mut recorded = BTreeMap::new();
+        record_products(&products, &config, &mut recorded)
+            .await
+            .unwrap();
+        assert_eq!(
+            recorded.get(&relative).map(String::as_str),
+            Some(ylmcl_storage::sha1_hex(b"fresh").as_str())
         );
     }
 

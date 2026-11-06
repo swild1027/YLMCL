@@ -9,7 +9,7 @@ use ylmcl_contract::{
     CommandError, CreateInstanceRequest, ErrorCode, ImportModpackRequest, ImportModpackResponse,
     InstanceSummary, LauncherStateDto, ListInstancesResponse, RenameInstanceRequest,
     SelectInstanceRequest, SetInstanceIsolationRequest, SetInstanceLoaderRequest,
-    SetLauncherIsolationRequest, StartInstallResponse,
+    SetLauncherIsolationRequest, SetLauncherSettingsRequest, StartInstallResponse,
 };
 
 // Persistence performs filesystem IO; keep it off the window thread and
@@ -74,6 +74,14 @@ pub async fn set_launcher_isolation_policy(
         service.set_launcher_isolation_policy(request)
     })
     .await
+}
+
+#[tauri::command]
+pub async fn set_launcher_settings(
+    app: AppHandle,
+    request: SetLauncherSettingsRequest,
+) -> Result<LauncherStateDto, CommandError> {
+    with_service(app, move |service| service.set_launcher_settings(request)).await
 }
 
 #[tauri::command]

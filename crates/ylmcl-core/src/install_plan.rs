@@ -482,6 +482,14 @@ impl LoaderRegistry {
         }
     }
 
+    /// The loader kinds this build can detect, in selection order. The catalog
+    /// reports its coverage from this list instead of hardcoding a component
+    /// whitelist: registering a new adapter here extends the catalog without
+    /// changing the contract or adding a second registry.
+    pub fn kinds(&self) -> Vec<LoaderKind> {
+        self.adapters.iter().map(|adapter| adapter.kind()).collect()
+    }
+
     pub fn select(&self, documents: &[&VersionDocument]) -> &dyn LoaderAdapter {
         for adapter in &self.adapters {
             if adapter.detect(documents) {

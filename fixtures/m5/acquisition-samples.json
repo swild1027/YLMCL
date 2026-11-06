@@ -1,0 +1,437 @@
+{
+  "contract_version": 2,
+  "catalog": {
+    "game_version": "1.20.1",
+    "source_id": "example-catalog-v1",
+    "as_of": "2026-11-05T00:00:00Z",
+    "categories": [
+      {
+        "category": "game",
+        "availability": "first_slice",
+        "filter_dimensions": ["game_version", "release_channel"]
+      },
+      {
+        "category": "mod",
+        "availability": "first_slice",
+        "filter_dimensions": ["game_version", "loader", "category", "source", "sort"]
+      },
+      {
+        "category": "modpack",
+        "availability": "extension_pending",
+        "extension": "M5-2E",
+        "filter_dimensions": ["game_version", "loader", "release_channel", "source"]
+      },
+      {
+        "category": "shader_pack",
+        "availability": "extension_pending",
+        "extension": "M5-2F",
+        "filter_dimensions": ["game_version", "shader_engine"]
+      },
+      {
+        "category": "resource_pack",
+        "availability": "extension_pending",
+        "extension": "M5-2F",
+        "filter_dimensions": ["game_version", "resource_format", "resolution"]
+      },
+      {
+        "category": "data_pack",
+        "availability": "extension_pending",
+        "extension": "M5-2F",
+        "filter_dimensions": ["game_version", "data_format", "world"]
+      }
+    ],
+    "components": [
+      {
+        "id": "example-loader-a",
+        "display_name": "Example Loader A",
+        "game_version": "1.20.1",
+        "group": "loader",
+        "versions": ["0.20.1"],
+        "source_id": "example-loader-meta",
+        "availability": "supported"
+      },
+      {
+        "id": "example-loader-b",
+        "display_name": "Example Loader B",
+        "game_version": "1.20.1",
+        "group": "loader",
+        "source_id": "example-loader-maven",
+        "availability": "not_released_for_game_version",
+        "note": "no release of this component for 1.20.1"
+      },
+      {
+        "id": "example-bridge",
+        "display_name": "Example Compatibility Bridge",
+        "game_version": "1.20.1",
+        "group": "compatibility",
+        "versions": ["1.0.0"],
+        "source_id": "example-community",
+        "availability": "not_adapted",
+        "note": "discovered, but this launcher has no acquisition/install adapter yet"
+      },
+      {
+        "id": "optifine",
+        "display_name": "OptiFine (sample only)",
+        "game_version": "1.20.1",
+        "group": "performance",
+        "versions": ["HD_U_I9"],
+        "source_id": "example-restricted",
+        "availability": "source_restricted",
+        "note": "sample name only, not a whitelist; acquisition requires source-side permission"
+      },
+      {
+        "id": "example-legacy-component",
+        "display_name": "Example Legacy Component",
+        "game_version": "1.20.1",
+        "group": "performance",
+        "versions": ["1.0"],
+        "source_id": "example-community",
+        "availability": "combination_conflict",
+        "note": "cannot coexist with example-loader-a for 1.20.1"
+      },
+      {
+        "id": "example-unknown-component",
+        "display_name": "Example Unknown Component",
+        "game_version": "1.20.1",
+        "group": "other",
+        "versions": ["0.1"],
+        "source_id": "example-community",
+        "availability": "compatibility_unknown"
+      }
+    ]
+  },
+  "query": {
+    "category": "mod",
+    "search": "example mod",
+    "game_version": "1.20.1",
+    "loader": "example-loader-a",
+    "page": {
+      "offset": 0,
+      "limit": 20
+    }
+  },
+  "query_result": {
+    "category": "mod",
+    "page": {
+      "offset": 0,
+      "limit": 20,
+      "total": 2,
+      "has_more": false
+    },
+    "items": [
+      {
+        "source_id": "example-community",
+        "project_id": "proj-example-001",
+        "title": "Example Mod One",
+        "summary": "fictional sample project",
+        "game_versions": ["1.20.1"],
+        "loaders": ["example-loader-a"]
+      },
+      {
+        "source_id": "example-community",
+        "project_id": "proj-example-002",
+        "title": "Example Mod Two"
+      }
+    ]
+  },
+  "empty_result": {
+    "category": "mod",
+    "page": {
+      "offset": 0,
+      "limit": 20,
+      "total": 0,
+      "has_more": false
+    },
+    "items": [],
+    "empty_reason": "no project matched game_version 1.20.1 with loader example-loader-a; clear a filter to browse again"
+  },
+  "file": {
+    "source_id": "example-community",
+    "project_id": "proj-example-001",
+    "version_id": "ver-example-001",
+    "file_id": "file-example-001",
+    "file_name": "example-mod-1.0.0.jar",
+    "game_versions": ["1.20.1"],
+    "loaders": ["example-loader-a"],
+    "release_channel": "release",
+    "checksum": {
+      "algorithm": "sha1",
+      "value": "0000000000000000000000000000000000000000"
+    },
+    "size_bytes": 4096,
+    "dependencies": [
+      {
+        "project_id": "proj-example-lib",
+        "kind": "required"
+      },
+      {
+        "project_id": "proj-example-lib",
+        "file_id": "file-example-lib-001",
+        "kind": "optional"
+      },
+      {
+        "project_id": "proj-example-conflict",
+        "kind": "incompatible"
+      }
+    ],
+    "availability": "supported"
+  },
+  "preview": {
+    "target": {
+      "kind": "existing_instance",
+      "instance_id": "inst-example-001"
+    },
+    "files": [
+      {
+        "source_id": "example-community",
+        "project_id": "proj-example-001",
+        "file_id": "file-example-001"
+      }
+    ],
+    "required_dependencies": [
+      {
+        "source_id": "example-community",
+        "project_id": "proj-example-lib",
+        "file_id": "file-example-lib-001"
+      }
+    ],
+    "conflicts": ["example-legacy-component conflicts with example-loader-a for 1.20.1"],
+    "fingerprint": "fp-example-preview-001",
+    "status": "ready"
+  },
+  "task": {
+    "job_id": "job-example-001",
+    "kind": "create_and_install",
+    "dedupe_key": "dedupe:new-game-1-20-1",
+    "resume_of": "job-example-000",
+    "target": {
+      "kind": "new_instance",
+      "name": "Example New Game"
+    }
+  },
+  "errors": [
+    {
+      "code": "invalid_argument",
+      "reason": "no_target_selected",
+      "message": "choose a new instance, an existing instance or a world before installing",
+      "retryable": false
+    },
+    {
+      "code": "invalid_argument",
+      "reason": "target_changed",
+      "message": "the previewed instance changed; re-resolve the change summary",
+      "retryable": false
+    },
+    {
+      "code": "install_failed",
+      "reason": "no_compatible_file",
+      "message": "the project matched the search, but no file matches this game version and loader",
+      "retryable": false
+    },
+    {
+      "code": "install_failed",
+      "reason": "not_released_for_game_version",
+      "message": "this component has no release for Minecraft 1.20.1",
+      "retryable": false
+    },
+    {
+      "code": "install_failed",
+      "reason": "not_adapted",
+      "message": "the component is discoverable but not yet adapted by this launcher",
+      "retryable": false
+    },
+    {
+      "code": "install_failed",
+      "reason": "source_restricted",
+      "message": "the source restricts this file; the launcher will not bypass its conditions",
+      "retryable": false
+    },
+    {
+      "code": "install_failed",
+      "reason": "combination_conflict",
+      "message": "the selected components cannot coexist for this game version",
+      "retryable": false
+    },
+    {
+      "code": "install_failed",
+      "reason": "compatibility_unknown",
+      "message": "the source does not provide enough compatibility metadata for this combination",
+      "retryable": false
+    },
+    {
+      "code": "install_failed",
+      "reason": "dependency_missing",
+      "message": "a required dependency file could not be resolved",
+      "retryable": true
+    },
+    {
+      "code": "install_failed",
+      "reason": "dependency_conflict",
+      "message": "two required dependencies declare incompatible versions",
+      "retryable": false
+    },
+    {
+      "code": "install_failed",
+      "reason": "checksum_mismatch",
+      "message": "the downloaded file failed its declared checksum verification",
+      "retryable": false
+    },
+    {
+      "code": "install_failed",
+      "reason": "install_busy",
+      "message": "one install job is already running; keep the draft and try again afterwards",
+      "retryable": true
+    },
+    {
+      "code": "invalid_argument",
+      "reason": "duplicate_submission",
+      "message": "this dedupe key was already submitted; query the existing task instead",
+      "retryable": false
+    },
+    {
+      "code": "install_failed",
+      "reason": "create_succeeded_install_failed",
+      "message": "the instance exists but installation did not finish; resume it instead of creating a second instance",
+      "retryable": true,
+      "task": {
+        "job_id": "job-example-001",
+        "kind": "create_and_install",
+        "dedupe_key": "dedupe:new-game-1-20-1",
+        "resume_of": "job-example-000",
+        "target": {
+          "kind": "new_instance",
+          "name": "Example New Game"
+        }
+      }
+    },
+    {
+      "code": "invalid_argument",
+      "reason": "category_extension_pending",
+      "message": "shader packs are recognized but their fields are added in M5-2F",
+      "retryable": false
+    },
+    {
+      "code": "network_failed",
+      "reason": "catalog_unavailable",
+      "message": "the catalog source could not be reached; an empty result is not a valid substitute",
+      "retryable": true
+    },
+    {
+      "code": "network_failed",
+      "reason": "catalog_response_invalid",
+      "message": "the catalog source returned invalid json; this is a source failure, not an empty catalog",
+      "retryable": false
+    },
+    {
+      "code": "install_failed",
+      "reason": "source_restricted",
+      "message": "the component catalog source returned http 429; the launcher will not bypass the rate limit",
+      "retryable": false
+    },
+    {
+      "code": "install_failed",
+      "reason": "compatibility_unknown",
+      "message": "the component source did not declare compatibility metadata for this game version",
+      "retryable": false
+    }
+  ],
+  "game_catalog_request": {
+    "channel": "release",
+    "limit": 3
+  },
+  "game_catalog": {
+    "source_id": "example-official-manifest-v2",
+    "as_of": "2026-11-05T00:00:00Z",
+    "latest_release": "1.20.1",
+    "latest_snapshot": "26w01a",
+    "versions": [
+      {"id": "1.20.1", "channel": "release", "released": "2023-06-12T08:59:15+00:00"},
+      {"id": "26w01a", "channel": "snapshot", "released": "2026-01-07T12:00:00+00:00"},
+      {"id": "b1.7.3", "channel": "historical", "released": "2011-07-08T00:00:00+00:00"}
+    ]
+  },
+  "component_catalog_request": {
+    "game_version": "1.20.1"
+  },
+  "component_catalog": {
+    "game_version": "1.20.1",
+    "source_id": "example-component-source-v1",
+    "as_of": "2026-11-05T00:00:00Z",
+    "categories": [
+      {"category": "game", "availability": "first_slice", "filter_dimensions": ["game_version", "release_channel"]},
+      {"category": "mod", "availability": "first_slice", "filter_dimensions": ["game_version", "loader"]},
+      {"category": "modpack", "availability": "extension_pending", "extension": "M5-2E"},
+      {"category": "shader_pack", "availability": "extension_pending", "extension": "M5-2F"},
+      {"category": "resource_pack", "availability": "extension_pending", "extension": "M5-2F"},
+      {"category": "data_pack", "availability": "extension_pending", "extension": "M5-2F"}
+    ],
+    "components": [
+      {
+        "id": "example-loader-a",
+        "display_name": "Example Loader A",
+        "game_version": "1.20.1",
+        "group": "loader",
+        "versions": ["0.20.1"],
+        "source_id": "example-loader-meta",
+        "availability": "supported",
+        "installable": true,
+        "note": "sample data only; real versions come from the source"
+      },
+      {
+        "id": "example-loader-b",
+        "display_name": "Example Loader B",
+        "game_version": "1.20.1",
+        "group": "loader",
+        "source_id": "example-loader-maven",
+        "availability": "not_released_for_game_version",
+        "note": "the source declares no release for 1.20.1"
+      },
+      {
+        "id": "example-bridge",
+        "display_name": "Example Compatibility Bridge",
+        "game_version": "1.20.1",
+        "group": "compatibility",
+        "source_id": "example-community",
+        "availability": "not_adapted",
+        "note": "discovered, but this launcher has no acquisition/install adapter yet"
+      },
+      {
+        "id": "example-restricted",
+        "display_name": "Example Restricted Component",
+        "game_version": "1.20.1",
+        "group": "other",
+        "source_id": "example-restricted-source",
+        "availability": "source_restricted",
+        "note": "http 429 from the source; the launcher does not bypass its conditions"
+      },
+      {
+        "id": "example-unknown",
+        "display_name": "Example Unknown Component",
+        "game_version": "1.20.1",
+        "group": "other",
+        "source_id": "example-community",
+        "availability": "compatibility_unknown",
+        "note": "the source response lacked compatibility metadata; absent installable stays conservative"
+      },
+      {
+        "id": "example-tryable",
+        "display_name": "Example Tryable Component",
+        "game_version": "1.20.1",
+        "group": "loader",
+        "versions": ["2.0.0"],
+        "source_id": "example-loader-meta",
+        "availability": "compatibility_unknown",
+        "installable": true,
+        "note": "real versions and an existing install path, but no full-flow evidence; offer as an attempt, not as verified support"
+      }
+    ],
+    "failures": [
+      {
+        "code": "network_failed",
+        "reason": "catalog_unavailable",
+        "message": "example helper source timed out; its components are not silently omitted",
+        "retryable": true
+      }
+    ]
+  }
+}

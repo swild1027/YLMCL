@@ -1,0 +1,94 @@
+// Run against `pnpm dev:native`; PLAYWRIGHT_MODULE and BROWSER_EXECUTABLE
+// identify an existing Playwright installation and Chromium-compatible browser.
+import { createRequire } from "node:module";
+import assert from "node:assert/strict";
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
+const browser = await chromium.launch({
+  headless: true,
+  executablePath: process.env.BROWSER_EXECUTABLE,
+});
+try {
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    const calls = [];
+    let instances = [];
+    let selected = "";
+    const state = () => ({
+      selected_instance_id: selected,
+      isolation_policy: "off",
+      settings: {},
+    });
+    window.__testCalls = calls;
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: () => 1,
+      convertFileSrc: (path) => path,
+      invoke: async (cmd, args) => {
+        calls.push({ cmd, args });
+        if (cmd === "list_instances")
+          return { instances, issues: [], selected_instance_id: selected };
+        if (cmd === "launcher_state") return state();
+        if (cmd === "list_versions")
+          return {
+            versions: [{ id: "1.20.1", kind: "release", released: "" }],
+          };
+        if (cmd === "create_instance") {
+          const request = args.request;
+          const item = {
+            id: "test-instance",
+            name: request.name,
+            schema_version: 1,
+            game_dir: "test",
+            source: { kind: "official", id: request.version },
+            components: [{ id: "minecraft", version: request.version }],
+            identity: { name: "Player", uuid: "test" },
+            install_revision: 0,
+            installed: false,
+            selected: false,
+            created_unix_ms: 0,
+            updated_unix_ms: 0,
+          };
+          instances = [item];
+          return item;
+        }
+        if (cmd === "select_instance") {
+          selected = args.request.instance_id;
+          return state();
+        }
+        if (cmd === "start_instance_install") return { job_id: "test-job" };
+        if (cmd === "status") return { job_id: "test-job", state: "running" };
+        throw new Error("Unmocked command: " + cmd);
+      },
+    };
+  });
+  await page.goto("http://127.0.0.1:1420/#home");
+  await page.getByRole("heading", { name: "从第一个世界开始" }).waitFor();
+  await page
+    .getByRole("button", { name: "下载游戏", exact: true })
+    .first()
+    .click();
+  await page.getByRole("heading", { name: "下载中心" }).waitFor();
+  await page.getByRole("button", { name: "创建游戏实例", exact: true }).click();
+  const dialog = page.getByRole("dialog", { name: "创建游戏实例" });
+  await dialog.getByLabel("实例名称").fill("Test instance");
+  await dialog.getByLabel("Minecraft 精确版本").fill("1.20.1");
+  await dialog.getByRole("button", { name: "创建实例", exact: true }).click();
+  await page.getByRole("heading", { name: "游戏实例", exact: true }).waitFor();
+  await page.getByRole("button", { name: "安装", exact: true }).click();
+  await page.waitForFunction(() =>
+    window.__testCalls.some((call) => call.cmd === "start_instance_install"),
+  );
+  const calls = await page.evaluate(() => window.__testCalls);
+  const create = calls.find((call) => call.cmd === "create_instance");
+  assert.deepEqual(create.args.request, {
+    name: "Test instance",
+    version: "1.20.1",
+  });
+  const install = calls.find((call) => call.cmd === "start_instance_install");
+  assert.equal(install.args.instanceId, "test-instance");
+  console.log(
+    "PASS: native empty instance → center → create → existing install command",
+  );
+} finally {
+  await browser.close();
+}

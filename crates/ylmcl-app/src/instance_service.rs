@@ -4,8 +4,8 @@ use crate::{instances, runtime, AppService};
 use ylmcl_contract::{
     CommandError, CreateInstanceRequest, ErrorCode, InstanceSummary, LauncherStateDto,
     ListInstancesResponse, RenameInstanceRequest, SelectInstanceRequest,
-    SetInstanceIsolationRequest, SetLauncherIsolationRequest, StartInstallRequest,
-    StartInstallResponse,
+    SetInstanceIsolationRequest, SetLauncherIsolationRequest, SetLauncherSettingsRequest,
+    StartInstallRequest, StartInstallResponse,
 };
 
 impl AppService {
@@ -141,6 +141,16 @@ impl AppService {
         request: SetLauncherIsolationRequest,
     ) -> Result<LauncherStateDto, CommandError> {
         instances::set_launcher_isolation_policy(self.require_data_dir()?, request)
+    }
+
+    /// Freeze-side setter for the M5 grouped settings. It validates the values
+    /// and persists them in `launcher.json`; no download or instance behaviour
+    /// changes until M5-1 wires the consumers.
+    pub fn set_launcher_settings(
+        &self,
+        request: SetLauncherSettingsRequest,
+    ) -> Result<LauncherStateDto, CommandError> {
+        instances::set_launcher_settings(self.require_data_dir()?, request)
     }
 
     /// The install request an instance's own document implies. A transport

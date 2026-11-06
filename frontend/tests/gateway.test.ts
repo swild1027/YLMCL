@@ -80,6 +80,7 @@ test("malformed JSON, unsupported schema and invalid settings recover a usable p
       instances: await fresh.listInstances(),
       tasks: await fresh.listTasks(),
       account: await fresh.getAccount(),
+      accounts: await fresh.listAccounts(),
       settings: { ...DEFAULT_SETTINGS, memoryMb: -1 },
     }),
   );
@@ -97,6 +98,7 @@ test("duplicate persisted IDs and impossible task progress cannot enter the stat
     instances: [instances[0], instances[0]],
     tasks: await fresh.listTasks(),
     account: await fresh.getAccount(),
+    accounts: await fresh.listAccounts(),
     settings: await fresh.getSettings(),
   };
   const storage = new MemoryStorage();
@@ -611,37 +613,33 @@ test("multiple mock accounts persist, switch without duplicates, and remove with
   );
 });
 
-test("legacy single-account data migrates without losing settings or instances and strips credential fields", async () => {
+test("persisted account lists reject inconsistent input and strip extra credential fields", async () => {
   const storage = new MemoryStorage();
   const gateway = createPreviewGateway(storage);
-  await gateway.saveAccount({ name: "Legacy_Miner", type: "offline" });
-  await gateway.saveSettings({
-    ...DEFAULT_SETTINGS,
-    biome: "snow",
-    theme: "light",
-  });
-  const before = await gateway.listInstances();
+  await gateway.saveAccount({ name: "Test_Miner", type: "offline" });
   const saved = JSON.parse(storage.getItem(PREVIEW_STORAGE_KEY)!);
-  delete saved.accounts;
-  saved.account.token = "not-a-real-token";
-  saved.account.password = "not-a-real-password";
+  for (const accounts of [undefined, [], [saved.account, saved.account]]) {
+    storage.setItem(
+      PREVIEW_STORAGE_KEY,
+      JSON.stringify({ ...saved, accounts }),
+    );
+    assert.deepEqual(
+      await createPreviewGateway(storage).getAccount(),
+      await createPreviewGateway().getAccount(),
+    );
+  }
+  saved.account.token = "fixture-token";
+  saved.accounts[1].password = "fixture-password";
   storage.setItem(PREVIEW_STORAGE_KEY, JSON.stringify(saved));
-  const migrated = createPreviewGateway(storage);
-  assert.deepEqual(await migrated.listAccounts(), [
-    { name: "Legacy_Miner", type: "offline" },
-  ]);
-  assert.deepEqual(await migrated.getAccount(), {
-    name: "Legacy_Miner",
+  const restored = createPreviewGateway(storage);
+  await restored.saveSettings(await restored.getSettings());
+  const persisted = storage.getItem(PREVIEW_STORAGE_KEY)!;
+  assert.ok(!persisted.includes("fixture-token"));
+  assert.ok(!persisted.includes("fixture-password"));
+  assert.deepEqual(await restored.getAccount(), {
+    name: "Test_Miner",
     type: "offline",
   });
-  assert.deepEqual(await migrated.listInstances(), before);
-  assert.equal((await migrated.getSettings()).biome, "snow");
-  assert.equal((await migrated.getSettings()).theme, "light");
-  await migrated.saveAccount({ name: "Another_Miner", type: "offline" });
-  const persisted = storage.getItem(PREVIEW_STORAGE_KEY)!;
-  assert.ok(!persisted.includes("not-a-real-token"));
-  assert.ok(!persisted.includes("not-a-real-password"));
-  assert.equal((await createPreviewGateway(storage).listAccounts()).length, 2);
 });
 
 test("account list reads are isolated and failed removals do not partially switch the current profile", async () => {

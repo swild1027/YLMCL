@@ -1,7 +1,6 @@
 import { useState } from "react";
 import { PackagePlus } from "lucide-react";
 import Dialog from "./Dialog";
-import NativeCreateDialog from "./NativeCreateDialog";
 import NativeInstanceEditor from "./NativeInstanceEditor";
 import NativeUnavailable from "./NativeUnavailable";
 import NativeInstances from "../pages/NativeInstances";
@@ -13,19 +12,24 @@ import { getErrorMessage } from "../lib/gateway";
 export default function NativeWorkspace({
   route,
   onOpenJob,
+  onDownloadGame,
+  onBrowseMods,
 }: {
   route: string;
   onOpenJob: (id: string) => void;
+  onDownloadGame: () => void;
+  onBrowseMods: (id: string) => void;
 }) {
   const store = useNativeInstances();
-  const [dialog, setDialog] = useState<"create" | "import" | null>(null);
+  const [dialog, setDialog] = useState<"import" | null>(null);
   const [editing, setEditing] = useState("");
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const instance = store.instances.find((item) => item.id === editing) ?? null;
   const shared = {
-    onCreate: () => setDialog("create"),
+    onCreate: onDownloadGame,
+    onBrowseMods,
     onImport: () => setDialog("import"),
     onEdit: setEditing,
     onInstall: onOpenJob,
@@ -40,12 +44,6 @@ export default function NativeWorkspace({
         <NativeMaintenance mode={route} onEdit={setEditing} />
       ) : (
         <NativeUnavailable route={route} title="发现资源" />
-      )}
-      {dialog === "create" && (
-        <NativeCreateDialog
-          onClose={() => setDialog(null)}
-          onCreated={setEditing}
-        />
       )}
       {dialog === "import" && (
         <Dialog

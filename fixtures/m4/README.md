@@ -56,10 +56,20 @@ These are execution records from the shared worktree, not new golden inputs.
   The install transaction committed marker
   `versions/1.20.1-forge-47.2.0/1.20.1-forge-47.2.0.json` (170 installed,
   3524 skipped, 96,522,498 bytes downloaded).
-- **Forge re-run.** A second run downloaded and committed nothing (0 files,
-  0 bytes); the six processors ran again because the Forge profile declares
-  outputs for only one of them. Their outputs are deterministic and the
-  marker transaction stayed valid.
+- **Forge re-run (2026-11-04).** A second run downloaded and committed nothing
+  (0 files, 0 bytes); the six processors ran again because the Forge profile
+  declares outputs for only one of them. Their outputs are deterministic and
+  the marker transaction stayed valid.
+- **Installer re-run reuse (2026-11-05).** Each installer now records its
+  published products under `.ylmcl/installers/<installer-sha1>.products.json`.
+  A repair seeds only `libraries/` files whose recorded SHA-1 still matches and
+  skips a step when every declared or `--slim/--extra/--output/--to` Maven
+  product is proven. Measured on the existing M3 instances: the Forge second
+  run reported all six `installer_step` events with `ran=false` (0 installed,
+  0 bytes, 3694 skipped, committed); NeoForge, whose profile declares no
+  outputs, reported all six `ran=false` (0 installed, 0 bytes, 4020 skipped,
+  committed). A hash mismatch, an unmappable declared output or a missing
+  product keeps the step running; no product is skipped on existence alone.
 - **NeoForge 1.21.1 client, six processors.** Installed through the bmclapi
   Maven mirror because `maven.neoforged.net` was unreachable; the installer
   SHA-1 `25ce1d35…` is recorded in `sources.json` (the mirror serves no

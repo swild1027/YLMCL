@@ -122,12 +122,17 @@ impl std::str::FromStr for SourceMode {
 
 /// An explicit concurrency guardrail request. `Guarded` starts at its ceiling
 /// and may only go down; `Auto` may climb to its profile maximum.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ConcurrencyLimit {
     Auto,
+    /// The pre-M5 launcher default: a guardrail profile that starts high and
+    /// only steps down on failures.
+    #[default]
     Guarded,
-    Fixed { level: usize },
+    Fixed {
+        level: usize,
+    },
 }
 
 /// Arguments of the `start_install` command.

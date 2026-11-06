@@ -11,8 +11,8 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::Value;
 use tokio::task::JoinSet;
 use ylmcl_contract::{
-    CommandError, CreateInstanceRequest, ErrorCode, ImportModpackRequest, ImportModpackResponse,
-    InstanceComponent, InstanceSource, InstanceSourceKind,
+    CommandError, ConcurrencyLimit, CreateInstanceRequest, ErrorCode, ImportModpackRequest,
+    ImportModpackResponse, InstanceComponent, InstanceSource, InstanceSourceKind,
 };
 use ylmcl_core::{
     overrides_prefix, parse_index, IsolationFacts, ModpackError, ModpackPlan, MODRINTH_INDEX_ENTRY,
@@ -157,6 +157,38 @@ pub(crate) async fn import(
     }
 }
 
+/// The downloader settings for an import. Explicitly persisted settings apply
+/// the file-source policy and fixed concurrency; absent settings preserve the
+/// legacy defaults. The adaptive Guarded/Auto profiles are install-job
+/// only, so an import keeps the downloader's own fixed default for them.
+fn download_config_for(config: &AppConfig) -> Result<DownloadConfig, CommandError> {
+    let settings = config
+        .data_dir
+        .as_deref()
+        .map(instances::persisted_launcher_settings)
+        .transpose()?
+        .flatten();
+    let Some(settings) = settings else {
+        return Ok(DownloadConfig {
+            source_mode: crate::install::download_source(config.default_source_mode),
+            verbose: config.verbose,
+            ..DownloadConfig::default()
+        });
+    };
+    settings.validate()?;
+    let concurrency = match settings.download.concurrency {
+        ConcurrencyLimit::Fixed { level } => level,
+        ConcurrencyLimit::Auto | ConcurrencyLimit::Guarded => DownloadConfig::default().concurrency,
+    };
+    Ok(DownloadConfig {
+        concurrency,
+        source_mode: settings.sources.file_downloads.download_source_mode(),
+        speed_limit: crate::install::speed_limit_bytes(settings.download.speed_limit),
+        verbose: config.verbose,
+        ..DownloadConfig::default()
+    })
+}
+
 struct PopulateStats {
     files: usize,
     overrides: usize,
@@ -188,11 +220,7 @@ async fn populate(
     }
     let _ = std::fs::remove_dir_all(&staging);
 
-    let download_config = DownloadConfig {
-        source_mode: crate::install::download_source(config.default_source_mode),
-        verbose: config.verbose,
-        ..DownloadConfig::default()
-    };
+    let download_config = download_config_for(config)?;
     let download = DownloadManager::new(download_config).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -389,6 +417,134 @@ mod tests {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/modpack");
         std::fs::create_dir_all(&base).unwrap();
         tempfile::tempdir_in(base).unwrap()
+    }
+
+    #[test]
+    fn an_import_uses_the_persisted_file_source_and_fixed_concurrency() {
+        let data = data_dir();
+        std::fs::write(
+            data.path().join("launcher.json"),
+            serde_json::to_vec(&serde_json::json!({
+                "schema_version": 1,
+                "settings": {
+                    "sources": {"file_downloads": "mirror_first"},
+                    "download": {
+                        "concurrency": {"fixed": {"level": 32}},
+                        "speed_limit": {"bytes_per_second": {"bytes_per_second": 2097152}}
+                    }
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        };
+        let download = download_config_for(&config).unwrap();
+        assert_eq!(
+            download.source_mode,
+            ylmcl_download::DownloadSourceMode::Bmclapi
+        );
+        assert_eq!(download.concurrency, 32);
+        assert_eq!(download.speed_limit, Some(2 * 1024 * 1024));
+    }
+
+    #[test]
+    fn an_import_without_a_data_dir_keeps_the_legacy_default() {
+        let config = AppConfig {
+            default_source_mode: ylmcl_contract::SourceMode::Bmclapi,
+            ..AppConfig::default()
+        };
+        let download = download_config_for(&config).unwrap();
+        assert_eq!(
+            download.source_mode,
+            ylmcl_download::DownloadSourceMode::Bmclapi
+        );
+        assert_eq!(download.concurrency, DownloadConfig::default().concurrency);
+    }
+
+    fn assert_absent_settings_keep_import_defaults(data_dir: &Path) {
+        let config = AppConfig {
+            data_dir: Some(data_dir.to_path_buf()),
+            default_source_mode: ylmcl_contract::SourceMode::Official,
+            default_concurrency: ConcurrencyLimit::Fixed { level: 4 },
+            ..AppConfig::default()
+        };
+        let download = download_config_for(&config).unwrap();
+        assert_eq!(
+            download.source_mode,
+            ylmcl_download::DownloadSourceMode::Official
+        );
+        assert_eq!(download.concurrency, DownloadConfig::default().concurrency);
+    }
+
+    #[test]
+    fn an_import_with_absent_settings_in_a_new_directory_keeps_config_source() {
+        let data = data_dir();
+        let new_dir = data.path().join("new-data");
+        assert_absent_settings_keep_import_defaults(&new_dir);
+        assert!(!new_dir.exists());
+    }
+
+    #[test]
+    fn an_import_with_absent_settings_in_an_old_document_keeps_config_source() {
+        let data = data_dir();
+        let file = data.path().join("launcher.json");
+        let original = br#"{"schema_version":1,"future_field":{"kept":true}}"#;
+        std::fs::write(&file, original).unwrap();
+        assert_absent_settings_keep_import_defaults(data.path());
+        assert_eq!(std::fs::read(file).unwrap(), original);
+    }
+
+    #[test]
+    fn an_import_with_absent_settings_after_selection_and_isolation_keeps_config_source() {
+        let data = data_dir();
+        let instance = instances::create(
+            data.path(),
+            ylmcl_contract::CreateInstanceRequest::new("Demo", "1.20.1"),
+        )
+        .unwrap();
+        instances::select(
+            data.path(),
+            ylmcl_contract::SelectInstanceRequest {
+                instance_id: instance.id().to_string(),
+            },
+        )
+        .unwrap();
+        assert_absent_settings_keep_import_defaults(data.path());
+        instances::set_launcher_isolation_policy(
+            data.path(),
+            ylmcl_contract::SetLauncherIsolationRequest {
+                policy: ylmcl_core::IsolationPolicy::All,
+            },
+        )
+        .unwrap();
+        assert_absent_settings_keep_import_defaults(data.path());
+    }
+
+    #[test]
+    fn an_import_with_explicit_default_settings_overrides_config_source() {
+        let data = data_dir();
+        instances::set_launcher_settings(
+            data.path(),
+            ylmcl_contract::SetLauncherSettingsRequest {
+                settings: Default::default(),
+            },
+        )
+        .unwrap();
+        let config = AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            default_source_mode: ylmcl_contract::SourceMode::Official,
+            default_concurrency: ConcurrencyLimit::Fixed { level: 4 },
+            ..AppConfig::default()
+        };
+        let download = download_config_for(&config).unwrap();
+        assert_eq!(
+            download.source_mode,
+            ylmcl_download::DownloadSourceMode::Auto
+        );
+        assert_eq!(download.concurrency, DownloadConfig::default().concurrency);
     }
 
     /// A stored (uncompressed) zip with the given entries.

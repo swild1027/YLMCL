@@ -1,11 +1,13 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+pub mod catalog;
 pub mod config;
 pub mod instance;
 pub mod update;
 pub mod version;
 
+pub use catalog::{catalog_usage, parse_catalog_args, CatalogAction, CatalogArgs};
 pub use config::{ConcurrencyRequest, DEFAULT_LEVEL};
 use std::time::Duration;
 pub use update::{FetchFailure, UpdateError, UpdateManifest, UpdateOutcome, Version};
@@ -101,7 +103,7 @@ pub fn usage() -> &'static str {
     "ylmcl-cli install --version <VERSION> --game-dir <DIR> [--json] [--assets-base <URL>] [--cache <DIR>] [--lock-timeout <SECS>] [--concurrency <N|auto|low|balanced|fast|max>] [--config <FILE>] [--download-source <auto|official|bmclapi>] [--installer-java <EXE>] [--installer-sha1 <HEX>] [--verbose]\n       ylmcl-cli launch --version <VERSION> --game-dir <DIR> [--json] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--account <ID>] [--wait] [--timeout <MS>] [--config <FILE>] [--verbose]\n       ylmcl-cli --version"
 }
 
-fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {
+pub(crate) fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {
     let Some(value) = args.get(index + 1) else {
         return Err(CliError::Args(format!("{flag} requires a value")));
     };

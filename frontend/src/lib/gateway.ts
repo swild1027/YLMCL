@@ -235,9 +235,8 @@ function readState(storage?: PreviewStorage): PreviewState {
       !saved.instances.every(validInstance) ||
       !saved.tasks.every(validTask) ||
       !validAccount(saved.account) ||
-      (saved.accounts !== undefined &&
-        (!Array.isArray(saved.accounts) ||
-          !saved.accounts.every(validAccount))) ||
+      !Array.isArray(saved.accounts) ||
+      !saved.accounts.every(validAccount) ||
       new Set(saved.instances.map((item) => item.id)).size !==
         saved.instances.length ||
       new Set(saved.tasks.map((item) => item.id)).size !== saved.tasks.length
@@ -247,24 +246,14 @@ function readState(storage?: PreviewStorage): PreviewState {
     const restored = saved as unknown as PreviewState;
     restored.settings.biome ??= "forest";
     const current = normalizeAccount(restored.account);
-    restored.accounts = [
-      ...new Map(
-        (restored.accounts ?? [current]).map((profile) => {
-          const clean = normalizeAccount(profile);
-          return [accountKey(clean), clean];
-        }),
-      ).values(),
-    ];
+    restored.accounts = restored.accounts.map(normalizeAccount);
+    const keys = restored.accounts.map(accountKey);
     if (
-      !restored.accounts.some(
-        (profile) => accountKey(profile) === accountKey(current),
-      )
-    ) {
-      restored.accounts.push(current);
-    }
-    restored.account = restored.accounts.find(
-      (profile) => accountKey(profile) === accountKey(current),
-    )!;
+      new Set(keys).size !== keys.length ||
+      !keys.includes(accountKey(current))
+    )
+      return initialState();
+    restored.account = current;
     return restored;
   } catch {
     // Stale or damaged preview data never prevents the shell from opening.

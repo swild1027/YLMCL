@@ -7,6 +7,7 @@
 //! commits the marker afterwards; until that commits, an old instance keeps
 //! working.
 
+use std::collections::BTreeMap;
 use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
@@ -141,6 +142,15 @@ pub(crate) async fn run(
             })?;
     }
 
+    // Products of the previous successful run for this exact installer jar.
+    // A corrupt or missing cache only means the steps run again; it never
+    // weakens verification.
+    let product_manifest = game_dir
+        .join(".ylmcl")
+        .join("installers")
+        .join(format!("{}.products.json", material.sha1));
+    let recorded_products = read_product_manifest(&product_manifest);
+
     let staging = game_dir
         .join(".ylmcl")
         .join("installer")
@@ -195,6 +205,8 @@ pub(crate) async fn run(
         log_dir,
         timeout: config.installer_timeout,
         output_limit_bytes: config.installer_output_limit,
+        previous_root: Some(game_dir.to_path_buf()),
+        recorded_products,
     };
     let report = run_profile_observed(&profile, &run_config, cancel, observe)
         .await
@@ -210,6 +222,10 @@ pub(crate) async fn run(
     let published = publish_artifacts(game_dir, &artifacts)
         .await
         .map_err(map_run_error)?;
+    // A cache write failure is not an install failure: the published files are
+    // already verified, and a missing manifest only means a later repair reruns
+    // the processor steps instead of reusing them.
+    write_product_manifest(&product_manifest, &report.products).await;
     // A leftover staging tree is recoverable garbage, not an install result.
     let _ = std::fs::remove_dir_all(&staging);
     Ok(InstallerOutcome {
@@ -374,6 +390,64 @@ fn safe_relative(value: &str) -> Result<PathBuf, CommandError> {
     Ok(safe)
 }
 
+/// Read one installer's recorded product hashes. Anything malformed, unsafe or
+/// outside `libraries/` is dropped: the manifest only accelerates a repair and
+/// never becomes an input the installer trusts by itself.
+fn read_product_manifest(path: &Path) -> BTreeMap<PathBuf, String> {
+    let Ok(bytes) = std::fs::read(path) else {
+        return BTreeMap::new();
+    };
+    let Ok(value) = serde_json::from_slice::<Value>(&bytes) else {
+        return BTreeMap::new();
+    };
+    let Some(products) = value.get("products").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    products
+        .iter()
+        .filter_map(|(relative, sha1)| {
+            let relative = library_relative(relative)?;
+            let sha1 = sha1.as_str()?;
+            is_sha1(sha1).then(|| (relative, sha1.to_ascii_lowercase()))
+        })
+        .collect()
+}
+
+/// Persist the products of a successful run. The write is best-effort: it is a
+/// cache, and its absence only means the next repair reruns the processors.
+async fn write_product_manifest(path: &Path, products: &BTreeMap<PathBuf, String>) {
+    if products.is_empty() {
+        return;
+    }
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let Ok(bytes) = serde_json::to_vec(&serde_json::json!({ "products": products })) else {
+        return;
+    };
+    let _ = ylmcl_storage::write_atomic(path, &bytes).await;
+}
+
+fn library_relative(value: &str) -> Option<PathBuf> {
+    let mut safe = PathBuf::new();
+    for component in Path::new(value).components() {
+        match component {
+            Component::Normal(part) => safe.push(part),
+            Component::CurDir => {}
+            _ => return None,
+        }
+    }
+    matches!(
+        safe.components().next(),
+        Some(Component::Normal(first)) if first == "libraries"
+    )
+    .then_some(safe)
+}
+
+fn is_sha1(value: &str) -> bool {
+    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn map_run_error(error: InstallerRunError) -> CommandError {
     let (code, message) = match &error {
         InstallerRunError::Cancelled { .. } => (ErrorCode::Cancelled, error.to_string()),
@@ -407,6 +481,41 @@ mod tests {
             "net/minecraftforge/installertools/1.3.0/installertools-1.3.0.jar"
         );
         assert_eq!(tools[0].size, Some(10));
+    }
+
+    #[test]
+    fn a_product_manifest_keeps_only_safe_library_hashes() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("products.json");
+        std::fs::write(
+            &path,
+            serde_json::to_vec(&json!({
+                "products": {
+                    "libraries/net/example/lib.jar": "0123456789ABCDEF0123456789ABCDEF01234567",
+                    "libraries/../escape.jar": "0123456789abcdef0123456789abcdef01234567",
+                    "versions/custom.jar": "0123456789abcdef0123456789abcdef01234567",
+                    "libraries/bad-sha.jar": "not-a-sha1"
+                }
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        let products = read_product_manifest(&path);
+        assert_eq!(
+            products.get(&PathBuf::from("libraries/net/example/lib.jar")),
+            Some(&"0123456789abcdef0123456789abcdef01234567".to_string()),
+            "only a safe libraries/ path with a full SHA-1 is accepted"
+        );
+        assert_eq!(products.len(), 1);
+    }
+
+    #[test]
+    fn a_missing_or_corrupt_product_manifest_reads_as_empty() {
+        let data = tempfile::tempdir().unwrap();
+        assert!(read_product_manifest(&data.path().join("missing.json")).is_empty());
+        let path = data.path().join("corrupt.json");
+        std::fs::write(&path, b"{not json").unwrap();
+        assert!(read_product_manifest(&path).is_empty());
     }
 
     #[test]

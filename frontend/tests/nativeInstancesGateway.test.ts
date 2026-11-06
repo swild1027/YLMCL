@@ -1,10 +1,12 @@
 import test, { beforeEach, afterEach } from "node:test";
+import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
 import {
   nativeInstances,
   type CreateInstanceRequest,
   type InstanceSummary,
+  type LauncherSettings,
 } from "../src/lib/nativeInstancesGateway";
 
 let previous: PropertyDescriptor | undefined;
@@ -95,11 +97,14 @@ test("create/rename/select/install keep opaque values and use stable instance id
       { request: { instance_id: instance.id, name: "New display name" } },
     ],
     ["select_instance", { request: { instance_id: instance.id } }],
-    ["start_instance_install", {
-      instanceId: instance.id,
-      installerJava: null,
-      installerSha1: null,
-    }],
+    [
+      "start_instance_install",
+      {
+        instanceId: instance.id,
+        installerJava: null,
+        installerSha1: null,
+      },
+    ],
   ]);
   assert.equal(instance.name, "Renamable name");
 });
@@ -199,10 +204,7 @@ test("launch passes an explicit account id or preserves the offline default", as
   await nativeInstances.launch(instance.id, "msa-real-1");
   await nativeInstances.launch(instance.id);
   assert.deepEqual(calls, [
-    [
-      "launch_instance",
-      { instanceId: instance.id, accountId: "msa-real-1" },
-    ],
+    ["launch_instance", { instanceId: instance.id, accountId: "msa-real-1" }],
     ["launch_instance", { instanceId: instance.id }],
   ]);
 });
@@ -281,4 +283,46 @@ test("missing backend capabilities reject unchanged without creating preview ins
     () => nativeInstances.setLauncherIsolationPolicy({ policy: "off" }),
   ])
     await assert.rejects(operation(), (cause) => cause === failure);
+});
+
+test("M5 settings fixtures cross the fixed transport unchanged and errors propagate", async () => {
+  const defaults: LauncherSettings = JSON.parse(
+    readFileSync(
+      new URL("../../fixtures/m5/settings-defaults.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const full: LauncherSettings = JSON.parse(
+    readFileSync(
+      new URL("../../fixtures/m5/settings-full.json", import.meta.url),
+      "utf8",
+    ),
+  );
+  const calls: unknown[] = [];
+  const failure = { code: "invalid_argument", message: "invalid settings" };
+  let reject = false;
+  mockIPC((command, args) => {
+    calls.push([command, args]);
+    if (command === "launcher_state")
+      return { isolation_policy: "off", settings: defaults };
+    if (command === "set_launcher_settings") {
+      if (reject) throw failure;
+      return { isolation_policy: "off", settings: full };
+    }
+    throw new Error("unexpected command");
+  });
+  assert.deepEqual((await nativeInstances.launcherState()).settings, defaults);
+  assert.deepEqual(
+    (await nativeInstances.setLauncherSettings({ settings: full })).settings,
+    full,
+  );
+  assert.deepEqual(calls, [
+    ["launcher_state", {}],
+    ["set_launcher_settings", { request: { settings: full } }],
+  ]);
+  reject = true;
+  await assert.rejects(
+    () => nativeInstances.setLauncherSettings({ settings: defaults }),
+    (cause) => cause === failure,
+  );
 });

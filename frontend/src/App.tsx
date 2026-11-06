@@ -13,7 +13,6 @@ import {
   Box,
   ChevronDown,
   Command,
-  Compass,
   Coffee,
   Download,
   Home as HomeIcon,
@@ -36,12 +35,13 @@ const NativePlayerPreview = lazy(
 );
 import type { AppearanceTarget } from "./lib/nativeAppearanceGateway";
 import { useNativeModpackDrop } from "./lib/nativeModpackDrop";
+import { parseDownloadHash } from "./lib/downloadCenter";
 import "./components/account-native.css";
 import { interceptClose, isDesktop, windowAction } from "./window";
 
 const Instances = lazy(() => import("./pages/Instances"));
 const Downloads = lazy(() => import("./pages/Downloads"));
-const Resources = lazy(() => import("./pages/Resources"));
+const DownloadCenter = lazy(() => import("./pages/DownloadCenter"));
 const Settings = lazy(() => import("./pages/Settings"));
 const Runtime = lazy(() => import("./pages/Runtime"));
 const Tools = lazy(() => import("./pages/Tools"));
@@ -61,14 +61,14 @@ const PlayerPreviewDialog = lazy(
 const routes = [
   { id: "home", label: "开始游戏", icon: HomeIcon },
   { id: "instances", label: "游戏实例", icon: Box },
-  { id: "resources", label: "发现资源", icon: Compass },
-  { id: "downloads", label: "下载任务", icon: Download },
+  { id: "download", label: "下载中心", icon: Download },
   { id: "java", label: "Java 环境", icon: Coffee },
   { id: "tools", label: "运行与诊断", icon: Terminal },
   { id: "settings", label: "设置", icon: SettingsIcon },
 ];
 function getRoute() {
   const r = location.hash.slice(1).split("?")[0];
+  if (r === "resources" || r === "downloads") return "download";
   return routes.some((item) => item.id === r) ? r : "home";
 }
 function getSelectedId() {
@@ -93,6 +93,12 @@ export default function App() {
   const { account, settings, tasks, instances, error, refresh, mode } =
     useLauncher();
   const [route, setRoute] = useState(getRoute);
+  const [centerLocation, setCenterLocation] = useState(() =>
+    parseDownloadHash(location.hash),
+  );
+  const [centerVisited, setCenterVisited] = useState(
+    () => getRoute() === "download",
+  );
   const [nativeJobId, setNativeJobId] = useState("");
   const [playerTarget, setPlayerTarget] = useState<AppearanceTarget | null>(
     null,
@@ -131,7 +137,14 @@ export default function App() {
     notify,
   );
   useEffect(() => {
-    const listener = () => setRoute(getRoute());
+    const listener = () => {
+      const next = getRoute();
+      setRoute(next);
+      if (next === "download") {
+        setCenterVisited(true);
+        setCenterLocation(parseDownloadHash(location.hash));
+      }
+    };
     window.addEventListener("hashchange", listener);
     return () => window.removeEventListener("hashchange", listener);
   }, []);
@@ -191,7 +204,7 @@ export default function App() {
         event.key.toLowerCase() === "n"
       ) {
         event.preventDefault();
-        setDialog("create");
+        navigate("download?category=game");
       } else if ((event.ctrlKey || event.metaKey) && event.key === ",") {
         event.preventDefault();
         navigate("settings");
@@ -226,7 +239,7 @@ export default function App() {
   const homeProps = {
     selectedId: activeSelectedId,
     onSelect: select,
-    onCreate: () => setDialog("create"),
+    onCreate: () => navigate("download?category=game"),
     onManage: setManaged,
     onLaunch: setLaunch,
     onNavigate: navigate,
@@ -259,7 +272,7 @@ export default function App() {
           </div>
           <nav aria-label="主导航">
             <div className="nav-group-label">游玩</div>
-            {routes.slice(0, 4).map(({ id, label, icon: Icon }) => (
+            {routes.slice(0, 3).map(({ id, label, icon: Icon }) => (
               <a
                 href={`#${id}`}
                 key={id}
@@ -269,7 +282,7 @@ export default function App() {
               >
                 <Icon size={18} />
                 <span>{label}</span>
-                {id === "downloads" &&
+                {id === "download" &&
                   tasks.some((t) => t.status === "downloading") && (
                     <span className="nav-badge">
                       {tasks.filter((t) => t.status === "downloading").length}
@@ -278,7 +291,7 @@ export default function App() {
               </a>
             ))}
             <div className="nav-group-label manage-label">管理</div>
-            {routes.slice(4, 6).map(({ id, label, icon: Icon }) => (
+            {routes.slice(3, 5).map(({ id, label, icon: Icon }) => (
               <a
                 href={`#${id}`}
                 key={id}
@@ -425,21 +438,40 @@ export default function App() {
               </div>
             )}
             <Suspense fallback={<PageSkeleton />}>
-              {mode === "native" ? (
-                route === "downloads" ? (
-                  <NativeConnection
-                    key={nativeJobId}
-                    initialJobId={nativeJobId}
-                  />
-                ) : (
-                  <NativeWorkspace
-                    route={route}
-                    onOpenJob={(id) => {
-                      setNativeJobId(id);
-                      navigate("downloads");
-                    }}
-                  />
-                )
+              {centerVisited && (
+                <div hidden={route !== "download"}>
+                  <DownloadCenter
+                    category={centerLocation.category}
+                    instance={centerLocation.instance}
+                    mode={mode}
+                    onNavigate={navigate}
+                  >
+                    {mode === "native" ? (
+                      <NativeConnection
+                        key={nativeJobId}
+                        initialJobId={nativeJobId}
+                      />
+                    ) : (
+                      <Downloads notify={notify} />
+                    )}
+                  </DownloadCenter>
+                </div>
+              )}
+              {route === "download" ? null : mode === "native" ? (
+                <NativeWorkspace
+                  route={route}
+                  onDownloadGame={() => navigate("download?category=game")}
+                  onBrowseMods={(id) =>
+                    navigate(
+                      "download?category=mod&instance=" +
+                        encodeURIComponent(id),
+                    )
+                  }
+                  onOpenJob={(id) => {
+                    setNativeJobId(id);
+                    navigate("downloads");
+                  }}
+                />
               ) : route === "home" ? (
                 <Home {...homeProps} />
               ) : route === "instances" ? (
@@ -447,10 +479,6 @@ export default function App() {
                   {...homeProps}
                   onImport={() => setDialog("import")}
                 />
-              ) : route === "resources" ? (
-                <Resources notify={notify} />
-              ) : route === "downloads" ? (
-                <Downloads notify={notify} />
               ) : route === "java" ? (
                 <Runtime notify={notify} />
               ) : route === "tools" ? (
@@ -568,7 +596,7 @@ export default function App() {
               {[
                 ...routes,
                 ...(mode === "preview"
-                  ? [{ id: "create", label: "创建游戏实例", icon: Box }]
+                  ? [{ id: "create", label: "下载游戏", icon: Box }]
                   : []),
                 { id: "account", label: "切换玩家账号", icon: Command },
               ]
@@ -581,7 +609,8 @@ export default function App() {
                   <button
                     key={id}
                     onClick={() => {
-                      if (id === "create" || id === "account") setDialog(id);
+                      if (id === "create") navigate("download?category=game");
+                      else if (id === "account") setDialog(id);
                       else navigate(id);
                       setCommand("");
                     }}
