@@ -415,6 +415,33 @@ pub(crate) fn instances_root(data_dir: &Path) -> PathBuf {
     data_dir.join(INSTANCES_DIR)
 }
 
+/// Undo one instance directory this process has just created and never handed
+/// to the player. It exists for a single case: the create/install dedupe record
+/// could not be persisted, so keeping the instance would let an identical
+/// retry create a second instance with the same name. The id must be one plain
+/// segment, so the removal can never escape the instances root, and a missing
+/// directory is already the desired state.
+pub(crate) fn remove_fresh(data_dir: &Path, instance_id: &str) -> std::io::Result<()> {
+    let plain = !instance_id.is_empty()
+        && instance_id.len() <= 64
+        && instance_id != "."
+        && instance_id != ".."
+        && instance_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.'));
+    if !plain {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            format!("{instance_id:?} is not a plain instance id"),
+        ));
+    }
+    match fs::remove_dir_all(instances_root(data_dir).join(instance_id)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
 fn launcher_file(data_dir: &Path) -> PathBuf {
     data_dir.join(LAUNCHER_FILE)
 }

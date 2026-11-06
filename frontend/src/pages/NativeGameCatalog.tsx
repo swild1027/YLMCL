@@ -1,3 +1,4 @@
+import NativeAcquireForm from "../components/NativeAcquireForm";
 import { useEffect, useState } from "react";
 import { getErrorMessage } from "../lib/gateway";
 import { nativeCatalogGateway } from "../lib/nativeCatalogGateway";
@@ -11,7 +12,11 @@ import {
   type GameCatalogRequest,
 } from "../lib/acquisition";
 
-export default function NativeGameCatalog() {
+export default function NativeGameCatalog({
+  onOpenJob,
+}: {
+  onOpenJob: (id: string) => void;
+}) {
   const [games, setGames] = useState<GameCatalogSnapshot | null>(null);
   const [gameError, setGameError] = useState("");
   const [gameReload, setGameReload] = useState(0);
@@ -138,6 +143,19 @@ export default function NativeGameCatalog() {
       {version && (
         <div aria-live="polite">
           <h3>启动组件</h3>
+          <button
+            className="button"
+            aria-pressed={!selection.componentId}
+            onClick={() =>
+              setSelection((old) => ({
+                ...old,
+                componentId: "",
+                componentVersion: "",
+              }))
+            }
+          >
+            原版
+          </button>
           {componentLoading && <p>正在读取组件目录…</p>}
           {componentError && (
             <p role="alert">
@@ -189,11 +207,14 @@ export default function NativeGameCatalog() {
                 ))}
             </div>
           ))}
-          {currentComponents && (
-            <p>目录显示发现结果；新安装流程尚未接入，请使用下方创建入口。</p>
-          )}
         </div>
       )}
+      <NativeAcquireForm
+        version={version}
+        componentId={selection.componentId}
+        componentVersion={selection.componentVersion}
+        onOpenJob={onOpenJob}
+      />
     </section>
   );
 }

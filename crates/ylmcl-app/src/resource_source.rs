@@ -1,0 +1,683 @@
+//! DOWNLOAD-PACK M2: real community source queries (first contact).
+//!
+//! ARCH-BOUNDARY(app): this module translates one real source (Modrinth v2)
+//! into the frozen 2A wire shapes. It owns no install job, no file receipt and
+//! no second registry: search hits and concrete files stay separate, declared
+//! hashes are carried through unchanged, and a failed request is an error
+//! rather than an empty result. Installation/managed receipts are a later M2
+//! slice, explicitly not claimed here.
+
+use serde_json::Value;
+use ylmcl_contract::{
+    AcquisitionAvailability, AcquisitionCategory, AcquisitionError, AcquisitionFailureReason,
+    CommandError, DependencyKind, PageInfo, ResourceChecksum, ResourceDependency, ResourceFile,
+    ResourceFilesRequest, ResourceFilesResponse, ResourceProject, ResourceQuery,
+    ResourceQueryResult,
+};
+
+use crate::{metadata, AppConfig};
+
+pub const DEFAULT_MODRINTH_API_URL: &str = "https://api.modrinth.com/v2";
+pub const MODRINTH_SOURCE_ID: &str = "modrinth-v2";
+
+fn source_error(reason: AcquisitionFailureReason, message: impl Into<String>) -> CommandError {
+    AcquisitionError::new(reason, message).to_command_error()
+}
+
+fn base_url(config: &AppConfig) -> Result<String, CommandError> {
+    let base = config.modrinth_api_url.trim().trim_end_matches('/');
+    if base.is_empty() {
+        return Err(CommandError::invalid_argument(
+            "the community source base url must not be empty",
+        ));
+    }
+    Ok(base.to_string())
+}
+
+/// One bounded source request. 404 means "no such project"; 403/429 is a
+/// source restriction; transport/5xx is a network failure; a bad 2xx body is
+/// an invalid response. None of them is an empty result.
+async fn fetch_source(
+    client: &reqwest::Client,
+    url: &reqwest::Url,
+) -> Result<Option<Value>, CommandError> {
+    let document = metadata::fetch_document(client, url.as_str()).await?;
+    if !document.status.is_success() {
+        let status = document.status.as_u16();
+        if status == 404 {
+            return Ok(None);
+        }
+        let reason = if status == 403 || status == 429 {
+            AcquisitionFailureReason::SourceRestricted
+        } else {
+            AcquisitionFailureReason::CatalogUnavailable
+        };
+        return Err(source_error(
+            reason,
+            format!("GET {url} returned http {status}; an empty result is not a substitute"),
+        ));
+    }
+    let value: Value = serde_json::from_slice(&document.bytes).map_err(|error| {
+        source_error(
+            AcquisitionFailureReason::CatalogResponseInvalid,
+            format!("GET {url} returned invalid json: {error}"),
+        )
+    })?;
+    Ok(Some(value))
+}
+
+fn query_url(config: &AppConfig, query: &ResourceQuery) -> Result<reqwest::Url, CommandError> {
+    let mut url = reqwest::Url::parse(&format!("{}/search", base_url(config)?))
+        .map_err(|error| CommandError::invalid_argument(format!("bad source url: {error}")))?;
+    let mut facets: Vec<Vec<String>> = Vec::new();
+    if let Some(version) = &query.game_version {
+        facets.push(vec![format!("versions:{version}")]);
+    }
+    if let Some(loader) = &query.loader {
+        facets.push(vec![format!("categories:{loader}")]);
+    }
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair("query", &query.search);
+        pairs.append_pair("limit", &query.page.limit.to_string());
+        pairs.append_pair("offset", &query.page.offset.to_string());
+        if !facets.is_empty() {
+            pairs.append_pair("facets", &serde_json::to_string(&facets).unwrap());
+        }
+    }
+    Ok(url)
+}
+
+fn files_url(
+    config: &AppConfig,
+    request: &ResourceFilesRequest,
+) -> Result<reqwest::Url, CommandError> {
+    let mut url = reqwest::Url::parse(&format!(
+        "{}/project/{}/version",
+        base_url(config)?,
+        request.project_id
+    ))
+    .map_err(|error| CommandError::invalid_argument(format!("bad source url: {error}")))?;
+    {
+        let mut pairs = url.query_pairs_mut();
+        pairs.append_pair(
+            "game_versions",
+            &serde_json::to_string(&[&request.game_version]).unwrap(),
+        );
+        if let Some(loader) = &request.loader {
+            pairs.append_pair("loaders", &serde_json::to_string(&[loader]).unwrap());
+        }
+    }
+    Ok(url)
+}
+
+fn project_from_hit(hit: &Value) -> Option<ResourceProject> {
+    let project_id = hit.get("project_id").and_then(Value::as_str)?;
+    if project_id.is_empty() {
+        return None;
+    }
+    Some(ResourceProject {
+        source_id: MODRINTH_SOURCE_ID.to_string(),
+        project_id: project_id.to_string(),
+        title: hit
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or(project_id)
+            .to_string(),
+        summary: hit
+            .get("description")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        game_versions: strings(hit.get("versions")),
+        loaders: strings(hit.get("categories")),
+    })
+}
+
+fn strings(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn dependency_kind(value: &str) -> DependencyKind {
+    match value {
+        "required" => DependencyKind::Required,
+        "optional" => DependencyKind::Optional,
+        "incompatible" => DependencyKind::Incompatible,
+        _ => DependencyKind::Embedded,
+    }
+}
+
+fn file_from_version(version: &Value, request: &ResourceFilesRequest) -> Option<ResourceFile> {
+    let version_id = version.get("id").and_then(Value::as_str)?;
+    let game_versions = strings(version.get("game_versions"));
+    let loaders = strings(version.get("loaders"));
+    // A real file is only listed when the source declares compatibility for
+    // the exact game version and loader the player selected.
+    if !game_versions.iter().any(|v| v == &request.game_version) {
+        return None;
+    }
+    if let Some(loader) = &request.loader {
+        if !loaders.iter().any(|value| value == loader) {
+            return None;
+        }
+    }
+    let files = version.get("files").and_then(Value::as_array)?;
+    let primary = files
+        .iter()
+        .find(|file| file.get("primary").and_then(Value::as_bool) == Some(true))
+        .or_else(|| files.first())?;
+    let file_name = primary.get("filename").and_then(Value::as_str)?;
+    let sha1 = primary
+        .get("hashes")
+        .and_then(|hashes| hashes.get("sha1"))
+        .and_then(Value::as_str)?;
+    let dependencies = strings_of_dependencies(version.get("dependencies"));
+    Some(ResourceFile {
+        source_id: MODRINTH_SOURCE_ID.to_string(),
+        project_id: request.project_id.clone(),
+        version_id: version_id.to_string(),
+        file_id: version_id.to_string(),
+        file_name: file_name.to_string(),
+        game_versions,
+        loaders,
+        release_channel: version
+            .get("version_type")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        checksum: ResourceChecksum {
+            algorithm: "sha1".to_string(),
+            value: sha1.to_string(),
+        },
+        size_bytes: primary.get("size").and_then(Value::as_u64),
+        dependencies,
+        // Discovery + declared hash is not full-flow evidence. The install
+        // slice upgrades this only when it has real install/launch proof.
+        availability: AcquisitionAvailability::CompatibilityUnknown,
+    })
+}
+
+fn strings_of_dependencies(value: Option<&Value>) -> Vec<ResourceDependency> {
+    value
+        .and_then(Value::as_array)
+        .map(|items| {
+            items
+                .iter()
+                .filter_map(|item| {
+                    let project_id = item
+                        .get("project_id")
+                        .and_then(Value::as_str)
+                        .unwrap_or_default();
+                    if project_id.is_empty() {
+                        return None;
+                    }
+                    Some(ResourceDependency {
+                        project_id: project_id.to_string(),
+                        file_id: item
+                            .get("file_id")
+                            .and_then(Value::as_str)
+                            .map(str::to_string),
+                        kind: dependency_kind(
+                            item.get("dependency_type")
+                                .and_then(Value::as_str)
+                                .unwrap_or_default(),
+                        ),
+                    })
+                })
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+pub(crate) async fn search_resources(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    query: ResourceQuery,
+) -> Result<ResourceQueryResult, CommandError> {
+    query.validate()?;
+    let url = query_url(config, &query)?;
+    let Some(value) = fetch_source(client, &url).await? else {
+        return Ok(ResourceQueryResult {
+            category: query.category,
+            page: PageInfo {
+                offset: query.page.offset,
+                limit: query.page.limit,
+                total: Some(0),
+                has_more: false,
+            },
+            items: Vec::new(),
+            empty_reason: Some("the source has no project matching this request".into()),
+        });
+    };
+    let hits = value.get("hits").and_then(Value::as_array).ok_or_else(|| {
+        source_error(
+            AcquisitionFailureReason::CatalogResponseInvalid,
+            format!("GET {url} has no hits array"),
+        )
+    })?;
+    let items: Vec<ResourceProject> = hits.iter().filter_map(project_from_hit).collect();
+    let total = value
+        .get("total_hits")
+        .and_then(Value::as_u64)
+        .unwrap_or(items.len() as u64);
+    let offset = query.page.offset;
+    let limit = query.page.limit;
+    let empty_reason = if items.is_empty() {
+        Some(format!(
+            "no project matches search {:?} with the active game/loader filters",
+            query.search
+        ))
+    } else {
+        None
+    };
+    Ok(ResourceQueryResult {
+        category: query.category,
+        page: PageInfo {
+            offset,
+            limit,
+            total: Some(total),
+            has_more: total > u64::from(offset + limit),
+        },
+        items,
+        empty_reason,
+    })
+}
+
+pub(crate) async fn list_resource_files(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    request: ResourceFilesRequest,
+) -> Result<ResourceFilesResponse, CommandError> {
+    request.validate()?;
+    let url = files_url(config, &request)?;
+    let Some(value) = fetch_source(client, &url).await? else {
+        return Ok(ResourceFilesResponse {
+            source_id: MODRINTH_SOURCE_ID.to_string(),
+            project_id: request.project_id.clone(),
+            game_version: request.game_version.clone(),
+            loader: request.loader.clone(),
+            page: PageInfo {
+                offset: request.page.offset,
+                limit: request.page.limit,
+                total: Some(0),
+                has_more: false,
+            },
+            files: Vec::new(),
+            empty_reason: Some("the source has no such project".into()),
+            failures: Vec::new(),
+        });
+    };
+    let versions = value.as_array().ok_or_else(|| {
+        source_error(
+            AcquisitionFailureReason::CatalogResponseInvalid,
+            format!("GET {url} did not return a version array"),
+        )
+    })?;
+    let mut files: Vec<ResourceFile> = versions
+        .iter()
+        .filter_map(|version| file_from_version(version, &request))
+        .collect();
+    let total = files.len() as u64;
+    let offset = request.page.offset as usize;
+    let limit = request.page.limit as usize;
+    files = files.into_iter().skip(offset).take(limit).collect();
+    let response = ResourceFilesResponse {
+        source_id: MODRINTH_SOURCE_ID.to_string(),
+        project_id: request.project_id.clone(),
+        game_version: request.game_version.clone(),
+        loader: request.loader.clone(),
+        page: PageInfo {
+            offset: request.page.offset,
+            limit: request.page.limit,
+            total: Some(total),
+            has_more: total > (offset + limit) as u64,
+        },
+        empty_reason: if files.is_empty() {
+            Some(format!(
+                "the source has no concrete file compatible with Minecraft {} and the selected loader",
+                request.game_version
+            ))
+        } else {
+            None
+        },
+        files,
+        failures: Vec::new(),
+    };
+    response.validate()?;
+    Ok(response)
+}
+
+/// The exact bytes behind one `file_id`, resolved again at install time.
+pub(crate) struct ResolvedFile {
+    pub url: String,
+    pub file_name: String,
+    pub sha1: String,
+    pub size: u64,
+    /// Declared dependencies travel with the same answer as the bytes.
+    pub dependencies: Vec<ResourceDependency>,
+}
+
+/// Fetch one source version by id and insist it still belongs to the project
+/// the player saw. Both the mod and the modpack paths start here, so the
+/// ownership check cannot drift between them.
+async fn fetch_version(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    project_id: &str,
+    file_id: &str,
+) -> Result<(Value, reqwest::Url), CommandError> {
+    if file_id.is_empty()
+        || file_id.len() > 64
+        || !file_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(CommandError::invalid_argument(
+            "the resource file id is not a plain source id",
+        ));
+    }
+    let url = reqwest::Url::parse(&format!("{}/version/{file_id}", base_url(config)?))
+        .map_err(|error| CommandError::invalid_argument(format!("bad source url: {error}")))?;
+    let Some(version) = fetch_source(client, &url).await? else {
+        return Err(source_error(
+            AcquisitionFailureReason::NoCompatibleFile,
+            format!("the source no longer publishes file {file_id}"),
+        ));
+    };
+    let declared_project = version
+        .get("project_id")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    if declared_project != project_id {
+        return Err(CommandError::invalid_argument(format!(
+            "file {file_id} belongs to project {declared_project}, not {project_id}"
+        )));
+    }
+    Ok((version, url))
+}
+
+/// The primary artifact plus its declared hash, or a clear source error.
+fn primary_artifact(version: &Value, url: &reqwest::Url) -> Result<ResolvedFile, CommandError> {
+    let files = version
+        .get("files")
+        .and_then(Value::as_array)
+        .ok_or_else(|| {
+            source_error(
+                AcquisitionFailureReason::CatalogResponseInvalid,
+                format!("GET {url} has no files array"),
+            )
+        })?;
+    let primary = files
+        .iter()
+        .find(|file| file.get("primary").and_then(Value::as_bool) == Some(true))
+        .or_else(|| files.first())
+        .ok_or_else(|| {
+            source_error(
+                AcquisitionFailureReason::NoCompatibleFile,
+                format!("{url} declares no downloadable artifact"),
+            )
+        })?;
+    let file_name = primary
+        .get("filename")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let download_url = primary
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let sha1 = primary
+        .get("hashes")
+        .and_then(|hashes| hashes.get("sha1"))
+        .and_then(Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    let size = primary.get("size").and_then(Value::as_u64).unwrap_or(0);
+    if file_name.is_empty() || download_url.is_empty() || sha1.len() != 40 {
+        return Err(source_error(
+            AcquisitionFailureReason::CatalogResponseInvalid,
+            format!("GET {url} has an unusable primary file"),
+        ));
+    }
+    Ok(ResolvedFile {
+        url: download_url,
+        file_name,
+        sha1,
+        size,
+        dependencies: strings_of_dependencies(version.get("dependencies")),
+    })
+}
+
+/// Resolve the concrete download for one mod version/file id. A listing answer
+/// is not a download authorization: the source is asked again and the result
+/// must still name the same project, the exact game version and the loader.
+pub(crate) async fn resolve_file(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    project_id: &str,
+    game_version: &str,
+    loader: Option<&str>,
+    file_id: &str,
+) -> Result<ResolvedFile, CommandError> {
+    let (version, url) = fetch_version(client, config, project_id, file_id).await?;
+    if !strings(version.get("game_versions"))
+        .iter()
+        .any(|value| value == game_version)
+    {
+        return Err(CommandError::invalid_argument(format!(
+            "file {file_id} is not declared for Minecraft {game_version}"
+        )));
+    }
+    if let Some(loader) = loader {
+        if !strings(version.get("loaders"))
+            .iter()
+            .any(|value| value == loader)
+        {
+            return Err(CommandError::invalid_argument(format!(
+                "file {file_id} is not declared for loader {loader}"
+            )));
+        }
+    }
+    primary_artifact(&version, &url)
+}
+
+/// Resolve one online modpack artifact. The pack document owns the game and
+/// loader facts, so only the container type is checked here: an installable
+/// modpack must actually be a `.mrpack`.
+pub(crate) async fn resolve_pack(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    project_id: &str,
+    file_id: &str,
+) -> Result<ResolvedFile, CommandError> {
+    let (version, url) = fetch_version(client, config, project_id, file_id).await?;
+    let resolved = primary_artifact(&version, &url)?;
+    if !resolved.file_name.to_ascii_lowercase().ends_with(".mrpack") {
+        return Err(CommandError::invalid_argument(format!(
+            "file {file_id} is {} and not a .mrpack modpack",
+            resolved.file_name
+        )));
+    }
+    Ok(resolved)
+}
+
+/// What kind of project the source says this is. The navigation category and
+/// the install target must agree with it, otherwise a shader could be written
+/// into `mods/` and never load.
+pub(crate) async fn project_category(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    project_id: &str,
+) -> Result<AcquisitionCategory, CommandError> {
+    if project_id.is_empty()
+        || project_id.len() > 64
+        || !project_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Err(CommandError::invalid_argument(
+            "the project id is not a plain source id",
+        ));
+    }
+    let url = reqwest::Url::parse(&format!("{}/project/{project_id}", base_url(config)?))
+        .map_err(|error| CommandError::invalid_argument(format!("bad source url: {error}")))?;
+    let Some(project) = fetch_source(client, &url).await? else {
+        return Err(source_error(
+            AcquisitionFailureReason::NoCompatibleFile,
+            format!("the source no longer publishes project {project_id}"),
+        ));
+    };
+    let project_type = project
+        .get("project_type")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
+    // A data pack is a `mod` project tagged with the datapack category, not a
+    // separate project type.
+    let categories = strings(project.get("categories"));
+    let category = match project_type {
+        "mod" if categories.iter().any(|value| value == "datapack") => {
+            AcquisitionCategory::DataPack
+        }
+        "mod" => AcquisitionCategory::Mod,
+        "shader" => AcquisitionCategory::ShaderPack,
+        "resourcepack" => AcquisitionCategory::ResourcePack,
+        "modpack" => AcquisitionCategory::Modpack,
+        other => {
+            return Err(source_error(
+                AcquisitionFailureReason::CategoryExtensionPending,
+                format!("project {project_id} reports the unsupported type {other:?}"),
+            ))
+        }
+    };
+    Ok(category)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    use ylmcl_contract::{AcquisitionCategory, ErrorCode, PageRequest};
+
+    fn config() -> AppConfig {
+        AppConfig {
+            modrinth_api_url: "http://example.test/v2".into(),
+            ..AppConfig::default()
+        }
+    }
+
+    #[test]
+    fn search_url_carries_exact_filters_without_inventing_a_registry() {
+        let query = ResourceQuery {
+            category: AcquisitionCategory::Mod,
+            search: "sodium".into(),
+            game_version: Some("1.20.1".into()),
+            loader: Some("fabric".into()),
+            page: PageRequest {
+                offset: 20,
+                limit: 10,
+            },
+        };
+        let url = query_url(&config(), &query).unwrap();
+        let pairs: Vec<(String, String)> = url
+            .query_pairs()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        assert!(pairs.iter().any(|(k, v)| k == "query" && v == "sodium"));
+        assert!(pairs.iter().any(|(k, v)| k == "offset" && v == "20"));
+        assert!(pairs.iter().any(|(k, v)| k == "limit" && v == "10"));
+        assert!(pairs
+            .iter()
+            .any(|(k, v)| k == "facets" && v.contains("versions:1.20.1")));
+    }
+
+    #[test]
+    fn a_real_version_produces_one_concrete_file_with_declared_hash_and_dependencies() {
+        let request = ResourceFilesRequest {
+            project_id: "AANobbMI".into(),
+            game_version: "1.20.1".into(),
+            loader: Some("fabric".into()),
+            page: PageRequest::default(),
+        };
+        let version = json!({
+            "id": "OihdIimA",
+            "game_versions": ["1.20.1"],
+            "loaders": ["fabric", "quilt"],
+            "version_type": "release",
+            "files": [{
+                "primary": true,
+                "filename": "sodium.jar",
+                "size": 971552,
+                "hashes": {"sha1": "bcdbf37d9494e405cba210d7a80ed58e756297b5"}
+            }],
+            "dependencies": [
+                {"project_id": "P7dR8mSH", "dependency_type": "required"},
+                {"project_id": "optional-proj", "dependency_type": "optional"},
+                {"project_id": "blocked-proj", "dependency_type": "incompatible"}
+            ]
+        });
+        let file = file_from_version(&version, &request).unwrap();
+        assert_eq!(file.file_id, "OihdIimA");
+        assert_eq!(file.checksum.algorithm, "sha1");
+        assert_eq!(
+            file.availability,
+            AcquisitionAvailability::CompatibilityUnknown
+        );
+        assert_eq!(file.dependencies.len(), 3);
+        assert!(file
+            .dependencies
+            .iter()
+            .any(|d| d.kind == DependencyKind::Required));
+        assert!(file
+            .dependencies
+            .iter()
+            .any(|d| d.kind == DependencyKind::Incompatible));
+        file.validate().unwrap();
+    }
+
+    #[test]
+    fn a_version_for_another_game_or_loader_is_not_offered() {
+        let request = ResourceFilesRequest {
+            project_id: "AANobbMI".into(),
+            game_version: "1.20.1".into(),
+            loader: Some("fabric".into()),
+            page: PageRequest::default(),
+        };
+        let wrong_game = json!({
+            "id": "v", "game_versions": ["1.21.1"], "loaders": ["fabric"],
+            "files": [{"primary": true, "filename": "a.jar", "hashes": {"sha1": "a"}}]
+        });
+        assert!(file_from_version(&wrong_game, &request).is_none());
+        let wrong_loader = json!({
+            "id": "v", "game_versions": ["1.20.1"], "loaders": ["forge"],
+            "files": [{"primary": true, "filename": "a.jar", "hashes": {"sha1": "a"}}]
+        });
+        assert!(file_from_version(&wrong_loader, &request).is_none());
+    }
+
+    #[test]
+    fn an_invalid_request_is_refused_before_a_network_call() {
+        let mut request = ResourceFilesRequest {
+            project_id: " ".into(),
+            game_version: "1.20.1".into(),
+            loader: None,
+            page: PageRequest::default(),
+        };
+        assert_eq!(
+            request.validate().unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+        request.project_id = "AANobbMI".into();
+        request.page.limit = 0;
+        assert_eq!(
+            request.validate().unwrap_err().code,
+            ErrorCode::InvalidArgument
+        );
+    }
+}

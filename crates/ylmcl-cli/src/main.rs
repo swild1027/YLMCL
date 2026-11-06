@@ -9,19 +9,24 @@ use ylmcl_cli::instance::{
     instance_usage, parse_instance_args, parse_sessions_args, InstanceAction, InstanceArgs,
 };
 use ylmcl_cli::{
-    cancelled_line, catalog_usage, classify, config, display_target, done_line, event_to_json,
-    failure_line, format_size, human_state, parse_args, parse_catalog_args, role_name, usage,
-    version, Args, CatalogAction, Command, ConcurrencyRequest, DownloadSourceMode, JobTerminal,
-    TerminalKind, TerminalOutcome, EXIT_ARGS, EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
+    cancelled_line, catalog_usage, classify, config, create_install_usage, display_target,
+    done_line, event_to_json, failure_line, format_size, human_state, parse_args,
+    parse_catalog_args, parse_create_install_args, parse_resources_args, resources_usage,
+    role_name, usage, version, Args, CatalogAction, Command, ConcurrencyRequest,
+    DownloadSourceMode, JobTerminal, ResourcesAction, TerminalKind, TerminalOutcome, EXIT_ARGS,
+    EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
 };
 
 use ylmcl_contract::{
     launch_report_to_json, AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot,
     AuthAttemptTargetRequest, AuthState, CatalogSnapshot, CommandError, ComponentCatalogRequest,
-    ConcurrencyLimit, CreateInstanceRequest, ErrorCode, GameCatalogRequest, GameCatalogSnapshot,
-    ImportModpackRequest, InstallEvent, InstanceSource, InstanceSummary, LaunchReport,
-    LaunchRequest, LaunchState, ListSessionsResponse, RenameInstanceRequest, SelectInstanceRequest,
-    SetInstanceLoaderRequest, SourceMode, StartAuthRequest, StartInstallRequest,
+    ConcurrencyLimit, CreateAndInstallRequest, CreateInstanceRequest, ErrorCode,
+    GameCatalogRequest, GameCatalogSnapshot, ImportModpackRequest, InstallEvent, InstanceSource,
+    InstanceSummary, LaunchReport, LaunchRequest, LaunchState, ListSessionsResponse,
+    ModpackInstallRequest, PageRequest, RenameInstanceRequest, ResourceFilesRequest,
+    ResourceHandleRequest, ResourceInstallRequest, ResourceQuery, ResourceSetEnabledRequest,
+    SelectInstanceRequest, SetInstanceLoaderRequest, SourceMode, StartAuthRequest,
+    StartInstallRequest,
 };
 
 #[tokio::main]
@@ -60,6 +65,12 @@ async fn run(raw: &[String]) -> i32 {
     }
     if raw.first().map(String::as_str) == Some("catalog") {
         return run_catalog(&raw[1..]).await;
+    }
+    if raw.first().map(String::as_str) == Some("create-install") {
+        return run_create_install(&raw[1..]);
+    }
+    if raw.first().map(String::as_str) == Some("resources") {
+        return run_resources(&raw[1..]).await;
     }
     let args = match parse_args(raw) {
         Ok(args) => args,
@@ -1160,6 +1171,187 @@ async fn run_catalog(raw: &[String]) -> i32 {
     };
     match result {
         Ok(code) => code,
+        Err(error) => {
+            let code = command_error_exit_code(&error);
+            report_failure(args.json, error.message, code, &terminal)
+        }
+    }
+}
+
+/// M2 first contact: real community search/files through the shared service.
+/// The shell only chooses request values; it never parses source semantics.
+async fn run_resources(raw: &[String]) -> i32 {
+    let terminal = JobTerminal::default();
+    let args = match parse_resources_args(raw) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("error: {error}");
+            eprintln!("{}", resources_usage());
+            return error.exit_code();
+        }
+    };
+    if args.help {
+        println!("{}", resources_usage());
+        return EXIT_OK;
+    }
+    let mut app_config = AppConfig {
+        user_agent: Some(version::user_agent()),
+        data_dir: args.data_dir.clone(),
+        ..AppConfig::default()
+    };
+    if let Some(url) = &args.modrinth_url {
+        app_config.modrinth_api_url = url.clone();
+    }
+    let service = match AppService::new(app_config) {
+        Ok(service) => service,
+        Err(error) => return report_failure(args.json, error.message, EXIT_INSTALL, &terminal),
+    };
+    let page = PageRequest {
+        offset: args.offset,
+        limit: args.limit,
+    };
+    let result: Result<serde_json::Value, CommandError> = match args.action {
+        ResourcesAction::Search => {
+            let query = ResourceQuery {
+                category: args.category,
+                search: args.search.clone(),
+                game_version: args.game_version.clone(),
+                loader: args.loader.clone(),
+                page,
+            };
+            service
+                .search_resources(query)
+                .await
+                .map(|value| serde_json::to_value(&value).expect("query result serializes"))
+        }
+        ResourcesAction::Files => {
+            let request = ResourceFilesRequest {
+                project_id: args.project_id.clone().unwrap_or_default(),
+                game_version: args.game_version.clone().unwrap_or_default(),
+                loader: args.loader.clone(),
+                page,
+            };
+            service
+                .list_resource_files(request)
+                .await
+                .map(|value| serde_json::to_value(&value).expect("file result serializes"))
+        }
+        ResourcesAction::Install => {
+            let request = ResourceInstallRequest {
+                instance_id: args.instance.clone().unwrap_or_default(),
+                project_id: args.project_id.clone().unwrap_or_default(),
+                game_version: args.game_version.clone().unwrap_or_default(),
+                loader: args.loader.clone(),
+                file_id: args.file_id.clone().unwrap_or_default(),
+                expected_sha1: args.sha1.clone(),
+                target: args.install_target(),
+            };
+            service
+                .install_resource(request)
+                .await
+                .map(|value| serde_json::to_value(&value).expect("install result serializes"))
+        }
+        ResourcesAction::Installed => service
+            .list_installed_resources(args.instance.as_deref().unwrap_or_default())
+            .map(|value| serde_json::to_value(&value).expect("installed result serializes")),
+        ResourcesAction::Remove => service
+            .remove_resource(ResourceHandleRequest {
+                instance_id: args.instance.clone().unwrap_or_default(),
+                receipt_id: args.receipt.clone().unwrap_or_default(),
+            })
+            .map(|value| serde_json::to_value(&value).expect("installed result serializes")),
+        ResourcesAction::Pack => {
+            let request = ModpackInstallRequest {
+                project_id: args.project_id.clone().unwrap_or_default(),
+                file_id: args.file_id.clone().unwrap_or_default(),
+                name: args.name.clone(),
+                expected_sha1: args.sha1.clone(),
+                java: None,
+            };
+            service
+                .install_modpack(request)
+                .await
+                .map(|value| serde_json::to_value(&value).expect("import result serializes"))
+        }
+        ResourcesAction::Enable | ResourcesAction::Disable => service
+            .set_resource_enabled(ResourceSetEnabledRequest {
+                instance_id: args.instance.clone().unwrap_or_default(),
+                receipt_id: args.receipt.clone().unwrap_or_default(),
+                enabled: matches!(args.action, ResourcesAction::Enable),
+            })
+            .map(|value| serde_json::to_value(&value).expect("receipt serializes")),
+    };
+    match result {
+        Ok(value) => {
+            if args.json {
+                write_json(&value);
+            } else {
+                println!("{}", serde_json::to_string_pretty(&value).unwrap());
+            }
+            EXIT_OK
+        }
+        Err(error) => {
+            let code = command_error_exit_code(&error);
+            report_failure(args.json, error.message, code, &terminal)
+        }
+    }
+}
+
+/// M1: the CLI sends the same one-confirmation DTO that a Tauri shell would.
+/// It never builds instance creation, retry state or a second job tracker.
+fn run_create_install(raw: &[String]) -> i32 {
+    let terminal = JobTerminal::default();
+    let args = match parse_create_install_args(raw) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("error: {error}");
+            eprintln!("{}", create_install_usage());
+            return error.exit_code();
+        }
+    };
+    if args.help {
+        println!("{}", create_install_usage());
+        return EXIT_OK;
+    }
+    let mut app_config = AppConfig {
+        user_agent: Some(version::user_agent()),
+        data_dir: args.data_dir.clone(),
+        ..AppConfig::default()
+    };
+    if let Some(url) = &args.manifest_url {
+        app_config.manifest_url = url.clone();
+    }
+    let service = match AppService::new(app_config) {
+        Ok(service) => service,
+        Err(error) => return report_failure(args.json, error.message, EXIT_INSTALL, &terminal),
+    };
+    let mut instance = CreateInstanceRequest::new(args.name.clone(), args.game_version.clone());
+    instance.components = args.components.clone();
+    let request = CreateAndInstallRequest {
+        dedupe_key: args.dedupe_key.clone(),
+        instance,
+        game_dir: None,
+        source_mode: args.source_mode,
+    };
+    match service.create_and_install(request) {
+        Ok(response) => {
+            if args.json {
+                write_json(
+                    &serde_json::to_value(&response).expect("create/install response serializes"),
+                );
+            } else {
+                println!(
+                    "dedupe_key: {} instance: {} job: {} created_now: {} resumed: {}",
+                    response.dedupe_key,
+                    response.instance_id,
+                    response.job_id,
+                    response.created_now,
+                    response.resumed
+                );
+                println!("query the terminal state with `status {}`", response.job_id);
+            }
+            EXIT_OK
+        }
         Err(error) => {
             let code = command_error_exit_code(&error);
             report_failure(args.json, error.message, code, &terminal)

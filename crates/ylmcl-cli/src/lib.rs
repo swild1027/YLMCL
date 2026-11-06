@@ -3,12 +3,16 @@ use std::path::{Path, PathBuf};
 
 pub mod catalog;
 pub mod config;
+pub mod create_install;
 pub mod instance;
+pub mod resources;
 pub mod update;
 pub mod version;
 
 pub use catalog::{catalog_usage, parse_catalog_args, CatalogAction, CatalogArgs};
 pub use config::{ConcurrencyRequest, DEFAULT_LEVEL};
+pub use create_install::{create_install_usage, parse_create_install_args, CreateInstallArgs};
+pub use resources::{parse_resources_args, resources_usage, ResourcesAction, ResourcesArgs};
 use std::time::Duration;
 pub use update::{FetchFailure, UpdateError, UpdateManifest, UpdateOutcome, Version};
 pub use version::{PRODUCT, VERSION};

@@ -445,6 +445,10 @@ export default function App() {
                     instance={centerLocation.instance}
                     mode={mode}
                     onNavigate={navigate}
+                    onOpenJob={(id) => {
+                      setNativeJobId(id);
+                      navigate("downloads");
+                    }}
                   >
                     {mode === "native" ? (
                       <NativeConnection

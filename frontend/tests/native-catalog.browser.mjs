@@ -125,6 +125,7 @@ try {
     calls.map((c) => c.args),
     [{ request: { game_version: "A" } }, { request: { game_version: "B" } }],
   );
+  await page.getByText("手动创建实例", { exact: true }).click();
   assert.equal(
     await page
       .getByRole("button", { name: "创建游戏实例", exact: true })

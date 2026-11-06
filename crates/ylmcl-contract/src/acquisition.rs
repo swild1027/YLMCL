@@ -29,10 +29,11 @@
 //! pretending those flows exist.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
-use crate::{CommandError, ErrorCode};
+use crate::{CommandError, CreateInstanceRequest, ErrorCode, SourceMode};
 
 fn require_text(value: &str, what: &str) -> Result<(), CommandError> {
     if value.trim().is_empty() {
@@ -329,6 +330,18 @@ impl CatalogSnapshot {
 /// command vocabulary.
 pub const CATALOG_GAME_COMMAND: &str = "list_game_catalog";
 pub const CATALOG_COMPONENT_COMMAND: &str = "query_component_catalog";
+
+/// M2 community resources. The shells register exactly these invoke names, so
+/// neither transport invents an alias for the same AppService method.
+pub const RESOURCE_SEARCH_COMMAND: &str = "search_resources";
+pub const RESOURCE_FILES_COMMAND: &str = "list_resource_files";
+pub const RESOURCE_INSTALL_COMMAND: &str = "install_resource_file";
+pub const RESOURCE_INSTALLED_COMMAND: &str = "list_installed_resources";
+pub const RESOURCE_REMOVE_COMMAND: &str = "remove_resource_file";
+pub const RESOURCE_ENABLED_COMMAND: &str = "set_resource_enabled";
+/// M3: install an online modpack by downloading its `.mrpack` and importing it
+/// through the existing local pipeline.
+pub const MODPACK_INSTALL_COMMAND: &str = "install_modpack";
 
 /// The official manifest's own release classification. `Unknown` keeps a new
 /// source type visible instead of silently folding it into `Release`.
@@ -821,6 +834,434 @@ impl ChangePreview {
     pub fn is_submittable(&self) -> bool {
         self.status == PreviewStatus::Ready && !self.files.is_empty() && self.conflicts.is_empty()
     }
+}
+
+// ---------------------------------------------------------------------------
+// DOWNLOAD-PACK M1: one-confirmation create + install (additive)
+// ---------------------------------------------------------------------------
+
+/// The one request a shell sends for "download and install this game".
+/// The app owns the stable dedupe key and its persisted record; a shell never
+/// rebuilds instance creation, retry state or a second install state machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateAndInstallRequest {
+    /// Stable id of one player confirmation. Repeating the **same** request
+    /// with this key is idempotent; a different request must use a new key.
+    pub dedupe_key: String,
+    pub instance: CreateInstanceRequest,
+    /// Optional explicit game directory. Absent means the instance's own
+    /// persisted directory; a retry never moves an existing instance.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_dir: Option<PathBuf>,
+    /// Optional install source policy; the persisted settings remain the
+    /// default when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_mode: Option<SourceMode>,
+}
+
+impl CreateAndInstallRequest {
+    pub fn validate(&self) -> Result<(), CommandError> {
+        let key = self.dedupe_key.trim();
+        if key.is_empty() || key.len() > 128 {
+            return Err(CommandError::invalid_argument(
+                "create/install dedupe_key must be 1..=128 characters",
+            ));
+        }
+        if !key.bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b':' | b';')
+        }) {
+            return Err(CommandError::invalid_argument(
+                "create/install dedupe_key must be a plain id without path separators",
+            ));
+        }
+        require_text(&self.instance.name, "create/install instance name")?;
+        require_text(&self.instance.version, "create/install game version")?;
+        if self
+            .instance
+            .components
+            .iter()
+            .any(|component| component.id == "game")
+        {
+            return Err(CommandError::invalid_argument(
+                "the base game comes from `version`; do not name a `game` component",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// The immediate result of one confirmation. Terminal truth still comes from
+/// `status(job_id)` / `JobStatusSnapshot` and the job event channel; this
+/// response never claims the install finished.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CreateAndInstallResponse {
+    pub dedupe_key: String,
+    pub instance_id: String,
+    pub job_id: String,
+    /// False when an earlier identical request already created the instance.
+    pub created_now: bool,
+    /// True when creation already happened and only the install job was
+    /// (re)started after a failure or a restart.
+    pub resumed: bool,
+    /// Fingerprint of the exact request, so a different request cannot reuse
+    /// this key without an explicit error.
+    pub request_fingerprint: String,
+}
+
+// ---------------------------------------------------------------------------
+// DOWNLOAD-PACK M2: real community source queries (additive)
+// ---------------------------------------------------------------------------
+
+/// List concrete files for one project on one **exact** game version. A
+/// search hit is not a file choice; this request resolves the real versions,
+/// loader compatibility, declared hash and dependencies from the source.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceFilesRequest {
+    pub project_id: String,
+    pub game_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<String>,
+    #[serde(default)]
+    pub page: PageRequest,
+}
+
+impl ResourceFilesRequest {
+    pub fn validate(&self) -> Result<(), CommandError> {
+        require_text(&self.project_id, "resource files project_id")?;
+        require_text(&self.game_version, "resource files game_version")?;
+        self.page.validate()?;
+        if let Some(loader) = &self.loader {
+            require_text(loader, "resource files loader")?;
+        }
+        Ok(())
+    }
+}
+
+/// Concrete files from one real source. `empty_reason` explains a genuine
+/// "no compatible file" result; a failed source request is a network error
+/// instead of an empty list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceFilesResponse {
+    pub source_id: String,
+    pub project_id: String,
+    pub game_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<String>,
+    pub page: PageInfo,
+    pub files: Vec<ResourceFile>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub empty_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub failures: Vec<AcquisitionError>,
+}
+
+impl ResourceFilesResponse {
+    pub fn validate(&self) -> Result<(), CommandError> {
+        require_text(&self.source_id, "resource files source_id")?;
+        require_text(&self.project_id, "resource files project_id")?;
+        for file in &self.files {
+            file.validate()?;
+            if !file.game_versions.iter().any(|v| v == &self.game_version) {
+                return Err(CommandError::invalid_argument(format!(
+                    "file {} was resolved for {:?}, not {}; re-resolve the selection",
+                    file.file_id, file.game_versions, self.game_version
+                )));
+            }
+            if let Some(loader) = &self.loader {
+                if !file.loaders.iter().any(|value| value == loader) {
+                    return Err(CommandError::invalid_argument(format!(
+                        "file {} does not match loader {loader}",
+                        file.file_id
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// DOWNLOAD-PACK M2: managed install of one concrete file (additive)
+// ---------------------------------------------------------------------------
+
+/// Where one file is installed. Categories are not interchangeable: each has
+/// its own directory, a data pack belongs to one world, and the launcher must
+/// never write into a world that is currently running.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum ResourceInstallTarget {
+    Mods {
+        instance_id: String,
+    },
+    ShaderPacks {
+        instance_id: String,
+    },
+    ResourcePacks {
+        instance_id: String,
+    },
+    DataPacks {
+        instance_id: String,
+        world_id: String,
+    },
+}
+
+impl ResourceInstallTarget {
+    pub fn instance_id(&self) -> &str {
+        match self {
+            Self::Mods { instance_id }
+            | Self::ShaderPacks { instance_id }
+            | Self::ResourcePacks { instance_id }
+            | Self::DataPacks { instance_id, .. } => instance_id,
+        }
+    }
+
+    pub fn validate(&self) -> Result<(), CommandError> {
+        match self {
+            Self::Mods { instance_id }
+            | Self::ShaderPacks { instance_id }
+            | Self::ResourcePacks { instance_id } => {
+                require_text(instance_id, "target instance_id")
+            }
+            Self::DataPacks {
+                instance_id,
+                world_id,
+            } => {
+                require_text(instance_id, "target instance_id")?;
+                require_text(world_id, "target world_id")?;
+                if world_id.contains(['/', '\\', ':'])
+                    || world_id.contains("..")
+                    || world_id.trim() != world_id
+                {
+                    return Err(CommandError::invalid_argument(
+                        "target world_id must be one plain world directory name",
+                    ));
+                }
+                Ok(())
+            }
+        }
+    }
+
+    /// The one mapping from a target to the category the source must report.
+    pub fn category(&self) -> AcquisitionCategory {
+        match self {
+            Self::Mods { .. } => AcquisitionCategory::Mod,
+            Self::ShaderPacks { .. } => AcquisitionCategory::ShaderPack,
+            Self::ResourcePacks { .. } => AcquisitionCategory::ResourcePack,
+            Self::DataPacks { .. } => AcquisitionCategory::DataPack,
+        }
+    }
+
+    /// Directory inside the instance's game directory.
+    pub fn relative_dir(&self) -> String {
+        match self {
+            Self::Mods { .. } => "mods".to_string(),
+            Self::ShaderPacks { .. } => "shaderpacks".to_string(),
+            Self::ResourcePacks { .. } => "resourcepacks".to_string(),
+            Self::DataPacks { world_id, .. } => format!("saves/{world_id}/datapacks"),
+        }
+    }
+}
+
+/// Install one concrete file that a previous `list_resource_files` answer
+/// returned. The source is asked again for the exact bytes, so a listing is
+/// never treated as a download authorization.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceInstallRequest {
+    pub instance_id: String,
+    pub project_id: String,
+    pub game_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<String>,
+    /// The `file_id` of the exact version/file the player chose.
+    pub file_id: String,
+    /// The `sha1` the player saw. The install refuses when the source now
+    /// reports different bytes instead of silently installing them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha1: Option<String>,
+    /// Absent means a mod: the M2 wire keeps working unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<ResourceInstallTarget>,
+}
+
+impl ResourceInstallRequest {
+    pub fn validate(&self) -> Result<(), CommandError> {
+        require_text(&self.instance_id, "install instance_id")?;
+        if let Some(target) = &self.target {
+            target.validate()?;
+            if target.instance_id() != self.instance_id {
+                return Err(CommandError::invalid_argument(
+                    "the install target names a different instance than the request",
+                ));
+            }
+        }
+        require_text(&self.project_id, "install project_id")?;
+        require_text(&self.game_version, "install game_version")?;
+        require_text(&self.file_id, "install file_id")?;
+        if let Some(loader) = &self.loader {
+            require_text(loader, "install loader")?;
+        }
+        if let Some(sha1) = &self.expected_sha1 {
+            if sha1.len() != 40 || !sha1.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(CommandError::invalid_argument(
+                    "install expected_sha1 must be 40 hexadecimal characters",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// What one declared dependency means for this instance right now. A required
+/// dependency that is not installed blocks the install; the player resolves it
+/// explicitly rather than the launcher bundling something they did not choose.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DependencyState {
+    Installed,
+    Missing,
+    Incompatible,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DependencyReport {
+    pub project_id: String,
+    pub kind: DependencyKind,
+    pub state: DependencyState,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+/// The managed receipt for one installed file. It names the exact bytes and
+/// the exact relative path, so enable/disable/remove act on evidence instead
+/// of guessing from file names.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceReceipt {
+    pub receipt_id: String,
+    pub instance_id: String,
+    pub source_id: String,
+    pub project_id: String,
+    pub version_id: String,
+    pub file_id: String,
+    pub file_name: String,
+    /// Relative to the instance's game directory, e.g. `mods/example.jar`.
+    pub relative_path: String,
+    pub sha1: String,
+    pub size_bytes: u64,
+    pub game_version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<String>,
+    /// False when the file is kept on disk but renamed out of the active set.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    pub installed_unix_ms: u64,
+}
+
+impl ResourceReceipt {
+    pub fn validate(&self) -> Result<(), CommandError> {
+        require_text(&self.receipt_id, "receipt receipt_id")?;
+        require_text(&self.instance_id, "receipt instance_id")?;
+        require_text(&self.source_id, "receipt source_id")?;
+        require_text(&self.project_id, "receipt project_id")?;
+        require_text(&self.file_id, "receipt file_id")?;
+        require_text(&self.file_name, "receipt file_name")?;
+        require_text(&self.relative_path, "receipt relative_path")?;
+        if self.sha1.len() != 40 {
+            return Err(CommandError::invalid_argument(
+                "receipt sha1 must be 40 hexadecimal characters",
+            ));
+        }
+        if self.relative_path.starts_with('/') || self.relative_path.contains("..") {
+            return Err(CommandError::invalid_argument(
+                "receipt relative_path must stay inside the instance",
+            ));
+        }
+        Ok(())
+    }
+}
+
+/// Install one online modpack. The pack document owns the game and loader
+/// facts, so no game version or loader is supplied here: the request names the
+/// exact source file and the import pipeline does the rest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ModpackInstallRequest {
+    pub project_id: String,
+    pub file_id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    /// The `sha1` the caller saw; a changed source hash is refused before the
+    /// pack is downloaded.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expected_sha1: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java: Option<PathBuf>,
+}
+
+impl ModpackInstallRequest {
+    pub fn validate(&self) -> Result<(), CommandError> {
+        require_text(&self.project_id, "modpack project_id")?;
+        require_text(&self.file_id, "modpack file_id")?;
+        if let Some(name) = &self.name {
+            require_text(name, "modpack name")?;
+        }
+        if let Some(sha1) = &self.expected_sha1 {
+            if sha1.len() != 40 || !sha1.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+                return Err(CommandError::invalid_argument(
+                    "modpack expected_sha1 must be 40 hexadecimal characters",
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Name one managed file by its receipt. Removing or toggling acts on the
+/// receipt, never on a guess from a file name.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceHandleRequest {
+    pub instance_id: String,
+    pub receipt_id: String,
+}
+
+impl ResourceHandleRequest {
+    pub fn validate(&self) -> Result<(), CommandError> {
+        require_text(&self.instance_id, "resource instance_id")?;
+        require_text(&self.receipt_id, "resource receipt_id")
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceSetEnabledRequest {
+    pub instance_id: String,
+    pub receipt_id: String,
+    pub enabled: bool,
+}
+
+impl ResourceSetEnabledRequest {
+    pub fn validate(&self) -> Result<(), CommandError> {
+        require_text(&self.instance_id, "resource instance_id")?;
+        require_text(&self.receipt_id, "resource receipt_id")
+    }
+}
+
+/// Every managed file of one instance. Unmanaged files are not listed: the
+/// launcher reports what it wrote, not what it guessed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceInstalledResponse {
+    pub instance_id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub receipts: Vec<ResourceReceipt>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResourceInstallResponse {
+    pub instance_id: String,
+    pub receipt: ResourceReceipt,
+    /// True when the same bytes were already installed, so no download ran.
+    pub reused: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<DependencyReport>,
 }
 
 // ---------------------------------------------------------------------------

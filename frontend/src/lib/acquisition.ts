@@ -76,6 +76,16 @@ export interface ResourceProject {
   game_versions?: string[];
   loaders?: string[];
 }
+export interface ResourceFilesResponse {
+  source_id: string;
+  project_id: string;
+  game_version: string;
+  loader?: string;
+  page: PageInfo;
+  files: ResourceFile[];
+  failures?: AcquisitionError[];
+  empty_reason?: string;
+}
 export interface ResourceQueryResult {
   category: AcquisitionCategory;
   page: PageInfo;

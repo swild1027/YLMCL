@@ -1,0 +1,126 @@
+import { createRequire } from "node:module";
+import assert from "node:assert/strict";
+const require = createRequire(import.meta.url);
+const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
+const browser = await chromium.launch({
+  headless: true,
+  executablePath: process.env.BROWSER_EXECUTABLE,
+});
+try {
+  const page = await browser.newPage();
+  await page.addInitScript(() => {
+    window.__calls = [];
+    window.__TAURI_INTERNALS__ = {
+      transformCallback: () => 1,
+      convertFileSrc: (p) => p,
+      invoke: async (cmd, args) => {
+        window.__calls.push({ cmd, args });
+        if (cmd === "list_instances") return { instances: [] };
+        if (cmd === "launcher_state")
+          return { isolation_policy: "off", settings: {} };
+        if (cmd === "list_game_catalog")
+          return {
+            source_id: "official",
+            versions: [{ id: "1.20.1", channel: "release" }],
+          };
+        if (cmd === "query_component_catalog")
+          return {
+            game_version: "1.20.1",
+            source_id: "official",
+            categories: [],
+            components: [
+              {
+                id: "fabric",
+                display_name: "Fabric",
+                game_version: "1.20.1",
+                source_id: "official",
+                availability: "compatibility_unknown",
+                installable: true,
+                versions: ["0.20.1"],
+              },
+            ],
+          };
+        if (cmd === "create_and_install") {
+          const count = Number(sessionStorage.getItem("attempts") || 0) + 1;
+          sessionStorage.setItem("attempts", String(count));
+          if (count === 1) {
+            sessionStorage.setItem(
+              "firstRequest",
+              JSON.stringify(args.request),
+            );
+            await new Promise((r) => setTimeout(r, 100));
+            throw { message: "受控安装失败" };
+          }
+          return {
+            dedupe_key: args.request.dedupe_key,
+            instance_id: "same-instance",
+            job_id: "real-job",
+            created_now: false,
+            resumed: true,
+            request_fingerprint: "test",
+          };
+        }
+        if (cmd === "status")
+          return {
+            job_id: "real-job",
+            state: "failed",
+            error: { message: "受控任务失败" },
+          };
+        if (cmd === "subscribe_job" || cmd === "unsubscribe_job") return;
+        throw Error("unmocked " + cmd);
+      },
+    };
+  });
+  await page.goto("http://127.0.0.1:1420/#download?category=game");
+  await page.getByRole("combobox", { name: /游戏版本/ }).selectOption("1.20.1");
+  await page
+    .getByRole("button", { name: "0.20.1 · 可尝试（未验证）", exact: true })
+    .click();
+  await page
+    .getByRole("textbox", { name: "实例名称", exact: true })
+    .fill("Survival");
+  await page.getByRole("button", { name: "下载并安装", exact: true }).click();
+  await page
+    .locator('section[aria-label="游戏版本目录"] form')
+    .evaluate((form) => form.requestSubmit());
+  await page.getByText("受控安装失败", { exact: true }).waitFor();
+  assert.equal(
+    await page.evaluate(
+      () => window.__calls.filter((c) => c.cmd === "create_and_install").length,
+    ),
+    1,
+  );
+  await page.reload();
+  await page
+    .getByRole("button", { name: "继续安装 / 查看任务", exact: true })
+    .click();
+  await page.waitForFunction(() => window.location.hash.includes("downloads"));
+  const sent = await page.evaluate(
+    () =>
+      window.__calls.find((c) => c.cmd === "create_and_install").args.request,
+  );
+  const first = await page.evaluate(() =>
+    JSON.parse(sessionStorage.getItem("firstRequest")),
+  );
+  assert.deepEqual(sent, first);
+  assert.equal(sent.instance.name, "Survival");
+  assert.equal(sent.instance.version, "1.20.1");
+  assert.deepEqual(sent.instance.components, [
+    { id: "fabric", version: "0.20.1" },
+  ]);
+  assert.ok(sent.dedupe_key);
+  assert.equal(
+    await page.evaluate(() =>
+      window.__calls.some(
+        (c) =>
+          c.cmd === "create_instance" || c.cmd === "start_instance_install",
+      ),
+    ),
+    false,
+  );
+  console.log(
+    "PASS: native empty-user catalog confirmation, persisted retry identity and existing task observer navigation",
+  );
+} finally {
+  await browser.close();
+}

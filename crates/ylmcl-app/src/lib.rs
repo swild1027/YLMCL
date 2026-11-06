@@ -28,6 +28,7 @@ mod auth_service;
 mod catalog;
 mod credentials;
 mod install;
+mod install_request;
 mod installer;
 mod instance_service;
 mod instances;
@@ -35,6 +36,8 @@ mod job;
 mod launch;
 mod metadata;
 mod modpack;
+mod resource_install;
+mod resource_source;
 mod runtime;
 mod source;
 
@@ -48,8 +51,9 @@ use ylmcl_contract::{
     CancelResponse, CatalogSnapshot, CommandError, ComponentCatalogRequest, ConcurrencyLimit,
     ErrorCode, GameCatalogRequest, GameCatalogSnapshot, ImportModpackRequest,
     ImportModpackResponse, JobStatus, JobStatusSnapshot, LaunchReport, LaunchRequest,
-    ListSessionsResponse, ListVersionsResponse, SetInstanceLoaderRequest, SourceMode,
-    SourcePreference, StartAuthRequest, StartInstallRequest, StartInstallResponse,
+    ListSessionsResponse, ListVersionsResponse, ResourceFilesRequest, ResourceFilesResponse,
+    ResourceQuery, ResourceQueryResult, SetInstanceLoaderRequest, SourceMode, SourcePreference,
+    StartAuthRequest, StartInstallRequest, StartInstallResponse,
 };
 use ylmcl_download::CacheGcPolicy;
 
@@ -57,6 +61,7 @@ pub use acquisition::{existing_use_cases, task_ref_from_start_install, validate_
 pub use auth::AuthSettings;
 pub use job::{job_event_to_dto, JobEvent, JobOutcome};
 pub use metadata::DEFAULT_MANIFEST_URL;
+pub use resource_source::DEFAULT_MODRINTH_API_URL;
 pub use source::{DEFAULT_FABRIC_META_URL, DEFAULT_FORGE_MAVEN_URL, DEFAULT_NEOFORGE_MAVEN_URL};
 
 use job::Job;
@@ -70,6 +75,9 @@ pub struct AppConfig {
     pub manifest_url: String,
     /// The Fabric loader profile host. Tests point this at a local HTTP fixture.
     pub fabric_meta_url: String,
+    /// M2: the community resource source host. Tests point this at a local
+    /// HTTP fixture; it is not a second registry or a business rule owner.
+    pub modrinth_api_url: String,
     /// Forge's Maven host; the installer jar lives under
     /// `net/minecraftforge/forge/<game>-<forge>/`.
     pub forge_maven_url: String,
@@ -148,6 +156,7 @@ impl Default for AppConfig {
         Self {
             manifest_url: DEFAULT_MANIFEST_URL.to_string(),
             fabric_meta_url: DEFAULT_FABRIC_META_URL.to_string(),
+            modrinth_api_url: resource_source::DEFAULT_MODRINTH_API_URL.to_string(),
             forge_maven_url: DEFAULT_FORGE_MAVEN_URL.to_string(),
             neoforge_maven_url: DEFAULT_NEOFORGE_MAVEN_URL.to_string(),
             http_timeout: Duration::from_secs(60),
@@ -202,6 +211,10 @@ pub struct AppService {
     /// directory keeps working for installs and offline launches, and answers
     /// account commands with an explicit error instead of a fake account.
     auth: Option<Arc<auth_service::MicrosoftAccounts>>,
+    /// M1: serializes create-and-install confirmations so two clicks (or two
+    /// processes sharing the record via an atomic write) cannot both create
+    /// the same instance. The install job keeps its own single-job gate.
+    install_request_lock: Mutex<()>,
 }
 
 impl AppService {
@@ -241,6 +254,7 @@ impl AppService {
             }),
             coordination: runtime::new_coordination(),
             auth,
+            install_request_lock: Mutex::new(()),
         })
     }
 
@@ -327,6 +341,24 @@ impl AppService {
         let manifest =
             source::fetch_version_manifest(&self.client, &self.config, preference).await?;
         metadata::list_versions(&manifest)
+    }
+
+    /// M2 first contact: real community search into the frozen 2A query DTO.
+    /// A failed source is an error; an empty result is explained, never faked.
+    pub async fn search_resources(
+        &self,
+        query: ResourceQuery,
+    ) -> Result<ResourceQueryResult, CommandError> {
+        resource_source::search_resources(&self.client, &self.config, query).await
+    }
+
+    /// M2 first contact: concrete files for one exact game version/loader,
+    /// with source-declared hashes and dependencies. Not an install receipt.
+    pub async fn list_resource_files(
+        &self,
+        request: ResourceFilesRequest,
+    ) -> Result<ResourceFilesResponse, CommandError> {
+        resource_source::list_resource_files(&self.client, &self.config, request).await
     }
 
     /// M5-2B-1: the official game version catalog. The same manifest fetch and

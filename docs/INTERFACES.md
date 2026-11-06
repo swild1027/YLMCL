@@ -73,3 +73,47 @@ cancelled=false 可表示提交已开始或已经结束，当前 status 没有 C
 - 目录只取当前游戏来源元数据，正常解析版本/错误并返回可尝试状态；不预取安装profile，也不在官方有效后继续审计镜像。来源失败时沿允许候选回退，官方403不绕过。
 - 真正安装选定组合时，由source统一校验profile的`inheritsFrom`和loader坐标；React/CLI不各自验证一遍，目录不以附加网络请求重复安装检查。
 - 无旧用户格式兼容义务；自有格式变化直接同步Rust/CLI/Tauri/TS。支持证据仍逐组合区分目录、安装和启动，列出版本不宣称已全流程验证。
+
+## DOWNLOAD-PACK M1（ds-executor，已重放到 greenfield 基线）
+
+发布者/输入：ds-executor，`codex/ds-download-pack`，新基线 main `60dfb54`（含 M0 集成 `69bb033` 与 greenfield 精简 `943ebf2`）。M1 原提交 `80c1daa` 与持久性修补 `e2819f4` 已在新区线重放，`CONTRACT_VERSION=2` 与记录格式不变。新增 `<data_dir>/acquisition/requests/<sha1(dedupe_key)>.json` 是 app 私有持久记录，不进 wire、不含凭据或真实个人信息。
+
+- 唯一入口：`AppService::create_and_install(CreateAndInstallRequest) -> Result<CreateAndInstallResponse, CommandError>`；CLI `create-install`；Tauri 以 `{ request }` 包裹同一 DTO。三者共用，不新建安装状态机。
+- 请求：`dedupe_key`（1–128 安全字符，不参与路径拼接）、复用的 `CreateInstanceRequest`、可选 `game_dir` 与 `source_mode`。响应：`dedupe_key` / `instance_id` / `job_id` / `created_now` / `resumed` / `request_fingerprint`。**终态仍查 `status(job_id)` / `JobStatusSnapshot` 与 job channel**，响应不宣称安装完成。
+- owner/默认：app 唯一持有去重键、持久记录、实例创建与重试决策；`storage::write_atomic_blocking` 原子写；React 只保存草稿。旧实例/旧 job/旧命令行为不变；记录不可读时报错保留现场，不覆盖。
+- 幂等/失败继续：相同 key + 相同 fingerprint 复用实例；运行中/已提交复用同一 job；失败、取消或重开后 job 未知时只重启安装（`resumed=true`），绝不重建实例；不同请求复用同 key 返回 `invalid_argument`。创建后立即持久化；记录写失败时回滚本次刚创建的实例，因此不存在「有实例、无记录」；启动后写 `job_id` 失败无法回滚，错误信息带 `job_id` 供继续 `status(job_id)`，单 job 门阻止二次安装。
+- 消费者与检查：gpt-executor 消费 `CreateAndInstallRequest/Response` 并用 `job_id` 查既有状态；ds-reviewer 按重复点击/并发/失败继续/重开与取消临界组装候选。受控测试不替代真实公网安装、进入世界或原生窗口证据。
+- 已发布 SHA：M1 `80c1daa` + 持久性 `e2819f4`；本次重放提交见本人 CURRENT。前端已消费至 `3e28a15` / `1c106a5`（其树内等价行 `0170f3d` / `645d326`）。中间状态与未验项以本人 CURRENT 为准。
+
+## DOWNLOAD-PACK M2 首接点（ds-executor）
+
+发布者/输入：ds-executor，`codex/ds-download-pack`；加法于 `CONTRACT_VERSION=2`，复用 2A 冻结的 `ResourceQuery`/`ResourceQueryResult`/`ResourceFile`/`ResourceDependency`/`ResourceChecksum`，不新增第二套 DTO 或来源注册中心。首来源为真实 Modrinth v2（`DEFAULT_MODRINTH_API_URL` 可由 `AppConfig`/CLI 诊断覆盖）。
+
+- 最小请求/结果：`ResourceQuery`（分页、精确 game_version/loader、search）→ `ResourceQueryResult`；新增 `ResourceFilesRequest`（project_id + 精确 game_version + 可选 loader + 分页）→ `ResourceFilesResponse`（source/project/version/file 身份、`game_versions`/`loaders`、来源声明的 sha1、必需/可选/互斥依赖、分页与 `empty_reason`/`failures`）。搜索命中不等于存在可安装的具体文件。
+- 唯一入口：`AppService::search_resources` / `AppService::list_resource_files`，CLI `resources search|files`，Tauri 后续以 `{ request }` 包裹同一 DTO。前端不解析来源响应、不从文件名重建事实。
+- 默认/兼容：新字段全可选；旧 2A wire 与样本不变。404 表示「无此项目」并给 `empty_reason`；403/429 与传输/5xx 是 `CommandError`，坏响应是 `catalog_response_invalid`；**网络失败绝不降级为空结果**。只有来源声明同时匹配精确游戏版本与所选 loader 的具体文件才列入；hash 算法为来源声明的 `sha1`，不因接来源关闭既有校验。
+- 支持状态：真实文件目前一律 `compatibility_unknown`（发现 + 声明 hash，不冒充全流程已验证）；`supported` 需要下载/安装/管理/启动证据，由后续安装切片按实际结果升级。依赖按 `required`/`optional`/`incompatible`/`embedded` 分别表达，不捆绑、不静默忽略互斥。
+- 受管安装（本切片已交）：`ResourceInstallRequest`（instance_id / project_id / game_version / 可选 loader / file_id / 可选 expected_sha1）→ `ResourceInstallResponse`（instance_id / `ResourceReceipt` / reused / `DependencyReport[]`）；`AppService::install_resource`，CLI `resources install`，Tauri 命令名 `RESOURCE_INSTALL_COMMAND="install_resource_file"`。列出文件不等于下载授权：安装时用 `file_id` 重新向来源确认 project、精确游戏版本、loader、主文件 URL 与声明 sha1；`expected_sha1` 与来源现值不符即拒绝（`target_changed`，提示重新解析），不静默装新字节。
+- 受管规则：只写 `<instance game_dir>/mods/<安全文件名>`（文件名去掉分隔符，收据路径不得含 `..`）；用既有 `DownloadManager` 与声明 sha1 校验，字节不符不写收据；同 sha1 已装且磁盘文件仍一致则 `reused=true` 不重复下载；同名文件存在但无收据视为玩家文件，拒绝覆盖；收据 `resource_receipts` 写于 `<data_dir>/acquisition/receipts/`，原子写。依赖按 `required`/`optional`/`incompatible`/`embedded` 报告：缺必需依赖返回 `dependency_missing` 且不下载，已装不兼容依赖返回 `dependency_conflict`，不自动捆绑玩家未选的组件。
+- 管理已装内容（本切片已交）：`list_installed_resources`（`RESOURCE_INSTALLED_COMMAND`）/`remove_resource_file`（`RESOURCE_REMOVE_COMMAND`）/`set_resource_enabled`（`RESOURCE_ENABLED_COMMAND`）；DTO `ResourceInstalledResponse`、`ResourceHandleRequest`、`ResourceSetEnabledRequest`，`ResourceReceipt.enabled`（缺省 true，旧收据按启用解释）。CLI `resources installed|remove|enable|disable`。只列本启动器写过的收据，不猜玩家文件。
+- 启停只改扩展名（`<file>.disabled`）并更新收据，不重下载；移除只在磁盘文件仍与收据 sha1 一致时删除，否则拒绝并保留（玩家已改过）；收据与实例不匹配时拒绝跨实例操作；这三者都占用 game_dir 协调锁，不与安装/启动抢写。
+- **仍未包含**：初始模组与已有实例共用流程的端到端验证、循环依赖、取消，以及真实启动进入世界的证据。受控测试只证明传输、hash、保护、依赖与启停判定，不替代真实安装/启动证据。已发布 SHA 与证据见本人 CURRENT；组合绿灯由 ds-reviewer 绑定具体候选 SHA 确认。
+
+## DOWNLOAD-PACK M3 在线整合包（ds-executor，已交）
+
+- 唯一入口：`AppService::install_modpack(ModpackInstallRequest) -> ImportModpackResponse`；命令常量 `MODPACK_INSTALL_COMMAND="install_modpack"`；CLI `resources pack --data-dir --project --file-id [--name] [--sha1]`。
+- 请求只给来源文件身份（project/file），**不传游戏版本或 loader**：包清单拥有这些事实，避免调用方与包声明互相矛盾。`expected_sha1` 与来源现值不符时在下载前拒绝（`target_changed`）。
+- 流程：`resolve_pack` 重新向来源确认归属与主文件、要求容器确为 `.mrpack`；用既有 `DownloadManager` 校验下载到 `<data_dir>/acquisition/downloads/<sha1>.mrpack`（同 sha1 已缓存则复用）；随后交给**既有** `modpack::import`，默认新建实例、尊重包声明的游戏/组件与 overrides；导入结束删除临时容器。不执行包内脚本，不覆盖既有实例。
+- 分类查询：`resources search --category modpack` 走同一 `ResourceQuery`（真实来源 facet `project_type:modpack`），具体包版本沿用 `list_resource_files`。
+- 受控测试：非 `.mrpack` 文件被拒且不下载；损坏容器导入失败且不留实例、临时容器已清理；`expected_sha1` 漂移下载前拒绝。真实证据（2026-11-06）：`Simply Optimized & Up to Date 1.20.1`（`IWnOJA2V`/`W2X8ij3C`，17572 字节容器）安装为实例 `i-18e577bd855ebde4-0`，17 个受管模组 + 22 个 overrides，fabric `0.18.4` 取自包声明。
+- 未包含：整合包内文件缺失/来源受限时的逐项提示、包内依赖冲突的用户决策、真实启动进入世界。
+
+## DOWNLOAD-PACK M4 光影/材质/数据包（ds-executor，已交）
+
+- 复用同一安装入口：`ResourceInstallRequest.target: Option<ResourceInstallTarget>`（tagged `kind`）。缺省即 M2 的 `mods`，旧 wire 与调用方不变。变体：`mods` / `shader_packs` / `resource_packs` / `data_packs { world_id }`。
+- 目录唯一映射在 contract：`mods/`、`shaderpacks/`、`resourcepacks/`、`saves/<world>/datapacks/`；`target.instance_id` 必须与请求实例一致，`world_id` 必须是单段目录名（拒绝 `/`、`\`、`:`、`..`）。
+- 类别不互换：安装前用 `source::project_category` 读来源 `project_type`（数据包是带 `datapack` 分类的 `mod`），与 target 期望类别不符即拒绝，且**不下载**——避免光影被写进 `mods/` 后永不加载。
+- 数据包必须落在**已存在**的世界：`saves/<world>` 不存在即拒绝，不凭空建世界；运行中的世界不直接写入（安装占 game_dir 协调锁，与安装/启动互斥）。
+- 收据与启停/移除沿用 M2 机制（`relative_path` 通用），列出时区分目录。
+- 受控测试：光影落 `shaderpacks`、类别错配拒绝且不下载、数据包缺世界拒绝并在世界存在时落到 `saves/<world>/datapacks`、跨实例 target 与 `../escape` world 拒绝。真实证据（2026-11-06）：`Complementary Shaders - Reimagined`（`HVnmMxH1`/`Bqen1mJX`，553397 字节）落到实例 `i-18e574b1dbe7b148-0` 的 `shaderpacks/`，与既有 mod 收据并列。
+- 未包含：光影引擎的具体约束（如需要 Iris/OptiFine 才生效）、材质包格式版本判定、数据包在运行中世界的热加载与冲突提示。

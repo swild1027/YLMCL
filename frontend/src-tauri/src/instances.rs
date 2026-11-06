@@ -6,10 +6,11 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager};
 use ylmcl_app::AppService;
 use ylmcl_contract::{
-    CommandError, CreateInstanceRequest, ErrorCode, ImportModpackRequest, ImportModpackResponse,
-    InstanceSummary, LauncherStateDto, ListInstancesResponse, RenameInstanceRequest,
-    SelectInstanceRequest, SetInstanceIsolationRequest, SetInstanceLoaderRequest,
-    SetLauncherIsolationRequest, SetLauncherSettingsRequest, StartInstallResponse,
+    CommandError, CreateAndInstallRequest, CreateAndInstallResponse, CreateInstanceRequest,
+    ErrorCode, ImportModpackRequest, ImportModpackResponse, InstanceSummary, LauncherStateDto,
+    ListInstancesResponse, RenameInstanceRequest, SelectInstanceRequest,
+    SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
+    SetLauncherSettingsRequest, StartInstallResponse,
 };
 
 // Persistence performs filesystem IO; keep it off the window thread and
@@ -26,6 +27,14 @@ pub(crate) async fn with_service<T: Send + 'static>(
                 format!("desktop instance worker failed: {error}"),
             )
         })?
+}
+
+#[tauri::command]
+pub async fn create_and_install(
+    app: AppHandle,
+    request: CreateAndInstallRequest,
+) -> Result<CreateAndInstallResponse, CommandError> {
+    with_service(app, move |service| service.create_and_install(request)).await
 }
 
 #[tauri::command]

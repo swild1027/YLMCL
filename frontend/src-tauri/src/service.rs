@@ -9,8 +9,11 @@ use crate::ShellPaths;
 use ylmcl_app::{AppService, JobEvent};
 use ylmcl_contract::{
     CancelResponse, CatalogSnapshot, CommandError, ComponentCatalogRequest, GameCatalogRequest,
-    GameCatalogSnapshot, JobEventDto, JobStatusSnapshot, ListVersionsResponse, StartInstallRequest,
-    StartInstallResponse,
+    GameCatalogSnapshot, ImportModpackResponse, JobEventDto, JobStatusSnapshot,
+    ListVersionsResponse, ModpackInstallRequest, ResourceFilesRequest, ResourceFilesResponse,
+    ResourceHandleRequest, ResourceInstallRequest, ResourceInstallResponse,
+    ResourceInstalledResponse, ResourceQuery, ResourceQueryResult, ResourceReceipt,
+    ResourceSetEnabledRequest, StartInstallRequest, StartInstallResponse,
 };
 
 #[tauri::command]
@@ -34,6 +37,55 @@ pub async fn query_component_catalog(
     request: ComponentCatalogRequest,
 ) -> Result<CatalogSnapshot, CommandError> {
     service.component_catalog(request).await
+}
+
+#[tauri::command]
+pub async fn search_resources(
+    service: State<'_, AppService>,
+    request: ResourceQuery,
+) -> Result<ResourceQueryResult, CommandError> {
+    service.search_resources(request).await
+}
+
+#[tauri::command]
+pub async fn list_resource_files(
+    service: State<'_, AppService>,
+    request: ResourceFilesRequest,
+) -> Result<ResourceFilesResponse, CommandError> {
+    service.list_resource_files(request).await
+}
+
+#[tauri::command]
+pub async fn install_resource_file(
+    service: State<'_, AppService>,
+    request: ResourceInstallRequest,
+) -> Result<ResourceInstallResponse, CommandError> {
+    service.install_resource(request).await
+}
+
+#[tauri::command]
+pub async fn list_installed_resources(
+    app: tauri::AppHandle,
+    instance_id: String,
+) -> Result<ResourceInstalledResponse, CommandError> {
+    crate::instances::with_service(app, move |service| {
+        service.list_installed_resources(&instance_id)
+    })
+    .await
+}
+#[tauri::command]
+pub async fn set_resource_enabled(
+    app: tauri::AppHandle,
+    request: ResourceSetEnabledRequest,
+) -> Result<ResourceReceipt, CommandError> {
+    crate::instances::with_service(app, move |service| service.set_resource_enabled(request)).await
+}
+#[tauri::command]
+pub async fn remove_resource_file(
+    app: tauri::AppHandle,
+    request: ResourceHandleRequest,
+) -> Result<ResourceInstalledResponse, CommandError> {
+    crate::instances::with_service(app, move |service| service.remove_resource(request)).await
 }
 
 #[tauri::command]
@@ -160,4 +212,12 @@ mod catalog_tests {
             ylmcl_contract::CATALOG_COMPONENT_COMMAND
         );
     }
+}
+
+#[tauri::command]
+pub async fn install_modpack(
+    service: State<'_, AppService>,
+    request: ModpackInstallRequest,
+) -> Result<ImportModpackResponse, CommandError> {
+    service.install_modpack(request).await
 }

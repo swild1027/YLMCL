@@ -9,6 +9,7 @@ import { useNativeInstances } from "../lib/nativeInstanceStore";
 import { useLauncher } from "../lib/store";
 import NativeCreateDialog from "../components/NativeCreateDialog";
 import NativeGameCatalog from "./NativeGameCatalog";
+import NativeResourceSearch from "./NativeResourceSearch";
 import "./secondary.css";
 import "./download-center.css";
 
@@ -21,6 +22,7 @@ type Props = {
   instance: string;
   mode: "native" | "preview";
   onNavigate: (hash: string) => void;
+  onOpenJob: (id: string) => void;
   children: ReactNode;
 };
 function NativeTargets({
@@ -80,6 +82,7 @@ export default function DownloadCenter({
   instance,
   mode,
   onNavigate,
+  onOpenJob,
   children,
 }: Props) {
   const [creating, setCreating] = useState(false);
@@ -144,8 +147,17 @@ export default function DownloadCenter({
               <AcquisitionSample />
             </Suspense>
           )}
-          {category === "game" && mode === "native" && <NativeGameCatalog />}
-          {category === "datapack" && (
+          {category === "game" && mode === "native" && (
+            <NativeGameCatalog onOpenJob={onOpenJob} />
+          )}
+          {mode === "native" && category !== "game" && (
+            <NativeResourceSearch
+              instanceId={instance}
+              category={category}
+              onOpenJob={onOpenJob}
+            />
+          )}
+          {category === "datapack" && mode === "preview" && (
             <label className="field">
               目标世界
               <select disabled>
@@ -153,7 +165,7 @@ export default function DownloadCenter({
               </select>
             </label>
           )}
-          {(category !== "game" || mode === "preview") && (
+          {mode === "preview" && (
             <div className="resource-filters">
               <label className="resource-search">
                 <Search size={17} aria-hidden="true" />
@@ -181,37 +193,36 @@ export default function DownloadCenter({
               </label>
             </div>
           )}
-          <div className="secondary-empty center-pending" role="status">
-            <h2>
-              {category === "game"
-                ? "游戏下载流程正在接入"
-                : label + "目录正在接入"}
-            </h2>
-            <p>
-              {category === "game"
-                ? "可查看版本与组件目录；一次确认安装流程正在接入。"
-                : "搜索与筛选为交互样本，目录、兼容性及安装能力尚未接入。"}
-            </p>
-            {category === "game" && (
-              <>
-                <button className="button button-primary" disabled>
-                  下载并安装
-                </button>
-                {mode === "native" && (
-                  <div>
-                    <p>新流程接入前，可先创建实例，再在实例页安装。</p>
-                    <button
-                      className="button"
-                      onClick={() => setCreating(true)}
-                    >
-                      创建游戏实例
-                    </button>
-                  </div>
-                )}
-              </>
-            )}
-          </div>
+          {mode === "preview" && (
+            <div className="secondary-empty center-pending" role="status">
+              <h2>
+                {category === "game"
+                  ? "游戏下载流程正在接入"
+                  : label + "目录正在接入"}
+              </h2>
+              <p>
+                {category === "game"
+                  ? "可查看版本与组件目录；一次确认安装流程正在接入。"
+                  : "搜索与筛选为交互样本，目录、兼容性及安装能力尚未接入。"}
+              </p>
+              {category === "game" && (
+                <>
+                  <button className="button button-primary" disabled>
+                    下载并安装
+                  </button>
+                </>
+              )}
+            </div>
+          )}
         </div>
+      )}
+      {mode === "native" && category === "game" && (
+        <details>
+          <summary>手动创建实例</summary>
+          <button className="button" onClick={() => setCreating(true)}>
+            创建游戏实例
+          </button>
+        </details>
       )}
       {mode === "native" && creating && (
         <NativeCreateDialog
