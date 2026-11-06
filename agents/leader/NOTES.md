@@ -109,3 +109,15 @@
 - 工作范围：AGENTS.md、agents/GIT.md、agents/PROTOCOL.md、agents/PROJECT.json、agents/README.md、agents/LOG.md、agents/leader/、docs/DOWNLOAD-PACK.md、docs/M5-2B1-ACCEPTANCE.md、docs/ROADMAP.md、docs/M5-DOWNLOAD-COMMUNITY-PLAN.md、docs/DOWNLOAD-INTERFACES.md。
 - 后续计划：两端直接接明确接口SHA，质量M0绿灯后连续推进；关键语义/兼容变化由leader及时裁定。
 - 未决或分歧：组合前端98/3与目录语义/回退仍待原owner按前置决策闭合；未合产品、未推送发布。
+
+
+## W-145 · 2026-11-06 14:49 · 裁定Fabric空映射语义并同步外部协作入口
+
+- 表达类型：修改、验证。
+- 主题与状态：m0-fabric-source-boundary；in_progress。
+- 内容：官方0.0.0为非混淆no-op；旧等值校验不适用于全部版本。原路径故障只有环境对照，无首异常根因。
+- 工程影响：保持来源adapter内聚与真实游戏身份校验，不在React散布版本特判。
+- 依据：FabricMC/fabric-meta@14c83c0 Reference/VersionDatabase/ProfileHandler/EndpointsV2；前端9129689报告；本树repository分项检查。
+- 工作范围：docs/DOWNLOAD-INTERFACES.md、docs/ROADMAP.md、agents/LOG.md、agents/leader/。
+- 后续计划：文档入main；后端唯一修复，前端严格消费，质量按精确SHA复核。
+- 未决或分歧：后端Fabric来源/安装修复及质量组合待交付；新增裁定尚无后端/质量回执。

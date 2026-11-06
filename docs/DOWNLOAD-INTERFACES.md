@@ -20,6 +20,14 @@ React页面→frontend单一acquisition/catalog Gateway→Tauri薄命令→AppSe
 - 组件请求：精确game_version及可选component_ids，空过滤表示查来源能发现的组件。返回game_version/source_id/as_of/categories/components及加法failures/empty_reason；每条组件都绑定本次游戏版本。前端换版本时清除失效选择并用请求代次阻止迟到结果覆盖新版本。
 - 路由shader/resourcepack/datapack分别映射wire shader_pack/resource_pack/data_pack，集中一次转换；tasks是视图，不是资源类别。
 
+### Fabric映射坐标与游戏身份
+
+2026-11-06来源语义裁定：`intermediary.version`是映射坐标，不能作为所有游戏版本的身份。Fabric Meta在非混淆且没有专用映射时使用`net.fabricmc:intermediary:0.0.0`空映射；官方profile的`inheritsFrom`仍是实际游戏id，且不加入intermediary库。依据为官方提交`14c83c077b6d9a81c494fb559833f93ce108a5b4`的[常量](https://github.com/FabricMC/fabric-meta/blob/14c83c077b6d9a81c494fb559833f93ce108a5b4/src/main/java/net/fabricmc/meta/utils/Reference.java#L38)、[来源分支](https://github.com/FabricMC/fabric-meta/blob/14c83c077b6d9a81c494fb559833f93ce108a5b4/src/main/java/net/fabricmc/meta/data/VersionDatabase.java#L110-L123)与[安装profile](https://github.com/FabricMC/fabric-meta/blob/14c83c077b6d9a81c494fb559833f93ce108a5b4/src/main/java/net/fabricmc/meta/web/ProfileHandler.java#L102-L118)。
+
+- ds-executor在既有Fabric来源及安装adapter内修正，游戏身份、映射坐标分离；请求/缓存/结果绑定精确游戏id，实际选定profile的`inheritsFrom`与loader坐标校验不得省略。不在React增加`26.x`/`0.0.0`特判，不把此规则扩到其他来源，不新增通用注册中心。
+- no-op只按已识别的Fabric来源语义处理；旧混淆版本真实映射错配、异常坐标、错误profile仍拒绝，不能仅凭HTTP 200或任意`0.0.0`放行。覆盖旧版正常/错配、非混淆no-op与错配profile；同时检查目录和安装路径，避免只修列表。
+- 官方[列表实现](https://github.com/FabricMC/fabric-meta/blob/14c83c077b6d9a81c494fb559833f93ce108a5b4/src/main/java/net/fabricmc/meta/web/EndpointsV2.java#L98-L110)会枚举loader集合；条目出现不证明该组合可启动。沿下节区分发现、安装通路和全流程验证，质量按后端修复SHA与前端消费SHA复核。
+
 ## 3. M0必须统一的支持语义
 
 现有`availability=supported`保持原契约含义：该版本/组合的全流程有证据。**发现发行+存在adapter不足以返回该值**；不得只改注释让两端自行理解。
