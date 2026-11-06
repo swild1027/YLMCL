@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-06T06:16:56.605Z",
+  "updated_at": "2026-11-06T10:37:23.6931712Z",
   "goal": "围绕玩家任务交付客户端：统一下载中心、按版本发现和适配启动组件、资源准确安装到实例/世界；当前安排与main/候选边界只看ROADMAP。",
   "constraints": [
     "Rust contract为wire权威；CLI/Tauri共用AppService；preview/native分开。",
@@ -8,7 +8,8 @@
     "唯一owner/分支/worktree，交付SHA；调度默认工作区可见或直接会话。",
     "main与候选证据分开；测试/启动不等于世界或发布验收。",
     "不覆盖其他成果/真实数据；密钥和个人信息不入Git。",
-    "推送需命令；产品Release需单独明确命令；当前安排只在ROADMAP。"
+    "推送需命令；产品Release需单独明确命令；当前安排只在ROADMAP。",
+    "Greenfield：不维护本软件未发布旧格式；按真实依赖并行，质量决定接收而非无关工作开工。"
   ],
   "authority": {
     "plan": "docs/ROADMAP.md",
@@ -20,7 +21,8 @@
     "current_round": "docs/ROADMAP.md#9-当前调度与交付接点",
     "player_flows": "docs/PLAYER-FLOWS.md",
     "work_package": "docs/DOWNLOAD-PACK.md",
-    "interface_design": "docs/DOWNLOAD-INTERFACES.md"
+    "interface_design": "docs/DOWNLOAD-INTERFACES.md",
+    "temporary_communication": "agents/comm.mjs"
   },
   "roles": {
     "ds-executor": {

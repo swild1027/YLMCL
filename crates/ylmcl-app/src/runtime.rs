@@ -55,11 +55,10 @@ pub(crate) struct SessionScope {
     /// Stable key used by the in-process coordination map.
     pub(crate) key: String,
     pub(crate) instance_id: Option<String>,
-    /// The instance directory, or `<game>/.ylmcl` for an ad-hoc launch.
+    /// The single `<game>/.ylmcl` runtime directory for every entry point.
     pub(crate) root: PathBuf,
     pub(crate) sessions_dir: PathBuf,
     pub(crate) logs_dir: PathBuf,
-    legacy_roots: Vec<PathBuf>,
     /// The one lock file for the writable game tree. Both the instance and the
     /// legacy entry point resolve the same game directory to this path.
     lock_path: PathBuf,
@@ -67,19 +66,14 @@ pub(crate) struct SessionScope {
 
 impl SessionScope {
     pub(crate) fn for_instance(instance: &LoadedInstance) -> Self {
-        Self::new(
-            instance.dir.clone(),
-            Some(instance.id().to_string()),
-            instance.game_dir(),
-        )
+        Self::new(Some(instance.id().to_string()), instance.game_dir())
     }
 
     pub(crate) fn for_game_dir(game_dir: &Path) -> Self {
-        let game_dir = std::path::absolute(game_dir).unwrap_or_else(|_| game_dir.to_path_buf());
-        Self::new(game_dir.join(".ylmcl"), None, game_dir)
+        Self::new(None, game_dir.to_path_buf())
     }
 
-    fn new(legacy_root: PathBuf, instance_id: Option<String>, game_dir: PathBuf) -> Self {
+    fn new(instance_id: Option<String>, game_dir: PathBuf) -> Self {
         let game_dir = std::fs::canonicalize(&game_dir)
             .unwrap_or_else(|_| std::path::absolute(&game_dir).unwrap_or(game_dir));
         // Both entry points must land on one key for the same game directory:
@@ -90,30 +84,13 @@ impl SessionScope {
         let root = game_dir.join(".ylmcl");
         let sessions_dir = root.join("runtime").join("sessions");
         let logs_dir = root.join("logs");
-        let mut legacy_roots = Vec::new();
-        let previous_root = std::fs::canonicalize(&legacy_root).unwrap_or(legacy_root);
-        if previous_root != root {
-            legacy_roots.push(previous_root);
-        }
-        for ancestor in game_dir.ancestors().skip(1).take(8) {
-            if ancestor.join("instance.json").is_file() {
-                if !legacy_roots.iter().any(|p| p == ancestor) {
-                    legacy_roots.push(ancestor.to_path_buf());
-                }
-                break;
-            }
-        }
-        let absolute_game_dir = std::path::absolute(&game_dir).unwrap_or_else(|_| game_dir.clone());
-        let canonical_game_dir =
-            std::fs::canonicalize(&absolute_game_dir).unwrap_or(absolute_game_dir);
-        let lock_path = canonical_game_dir.join(".ylmcl-runtime.lock");
+        let lock_path = game_dir.join(".ylmcl-runtime.lock");
         Self {
             key,
             instance_id,
             root,
             sessions_dir,
             logs_dir,
-            legacy_roots,
             lock_path,
         }
     }
@@ -505,48 +482,7 @@ async fn write_session(scope: &SessionScope, record: &SessionRecord) -> Result<(
         .map_err(|error| io_error("write the session record", &path, error.to_string()))
 }
 
-// Compatibility is isolated at the ledger boundary: both entry points also
-// inspect pre-unification records, without moving files or rewriting history.
 fn read_session_records(
-    scope: &SessionScope,
-) -> Result<(Vec<SessionRecord>, Vec<InstanceIssue>), CommandError> {
-    let (mut records, mut issues) = read_session_records_from(scope)?;
-    let mut ids: std::collections::HashSet<String> =
-        records.iter().map(|r| r.session_id.clone()).collect();
-    let mut visited = std::collections::HashSet::new();
-    visited.insert(
-        scope
-            .root
-            .canonicalize()
-            .unwrap_or_else(|_| scope.root.clone()),
-    );
-    for root in &scope.legacy_roots {
-        if !visited.insert(root.canonicalize().unwrap_or_else(|_| root.clone())) {
-            continue;
-        }
-        let mut legacy = scope.clone();
-        legacy.root = root.clone();
-        legacy.sessions_dir = root.join("runtime").join("sessions");
-        let (previous, problems) = read_session_records_from(&legacy)?;
-        issues.extend(problems);
-        for mut record in previous {
-            if ids.insert(record.session_id.clone()) {
-                if record.log_path.is_relative() {
-                    record.log_path = root.join(&record.log_path);
-                }
-                records.push(record);
-            }
-        }
-    }
-    records.sort_by(|a, b| {
-        b.started_unix_ms
-            .cmp(&a.started_unix_ms)
-            .then_with(|| b.session_id.cmp(&a.session_id))
-    });
-    Ok((records, issues))
-}
-
-fn read_session_records_from(
     scope: &SessionScope,
 ) -> Result<(Vec<SessionRecord>, Vec<InstanceIssue>), CommandError> {
     let mut records = Vec::new();
@@ -1342,7 +1278,7 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
 }
 
 fn prune_terminal_sessions(scope: &SessionScope) {
-    let Ok((records, _)) = read_session_records_from(scope) else {
+    let Ok((records, _)) = read_session_records(scope) else {
         return;
     };
     for record in records
@@ -1434,10 +1370,8 @@ pub(crate) fn list_instance_sessions(
             "this service has no data directory; instance sessions require one",
         )
     })?;
-    // Session observation is a read-only view: it must not finish a legacy
-    // migration or rename the instance directory just because the detail page
-    // asked for its sessions.
-    let registry = instances::find_read_only(data_dir, instance_id)?;
+    // Session observation only reads the current instance document.
+    let registry = instances::find(data_dir, instance_id)?;
     let instance = registry
         .find(instance_id)
         .expect("find returned a registry containing the instance");
@@ -1565,33 +1499,6 @@ mod tests {
         assert_eq!(report.exit_code, None);
         assert!(!report.owned_by_this_process);
         assert_eq!(report.instance_id.as_deref(), Some("i-test"));
-    }
-
-    #[test]
-    fn listing_instance_sessions_does_not_migrate_a_legacy_instance() {
-        let data = temp_dir("session-legacy-read");
-        let legacy = data.path().join("instances").join("legacy-1201");
-        std::fs::create_dir_all(&legacy).unwrap();
-        let file = legacy.join("instance.json");
-        let bytes = br#"{"name":"Legacy","version":"1.20.1"}"#;
-        std::fs::write(&file, bytes).unwrap();
-        let listed = instances::list(data.path()).unwrap();
-        let id = listed
-            .instances
-            .first()
-            .expect("legacy instance listed")
-            .id
-            .clone();
-        let config = AppConfig {
-            data_dir: Some(data.path().to_path_buf()),
-            ..AppConfig::default()
-        };
-        list_instance_sessions(&config, &new_coordination(), &id).unwrap();
-        assert!(
-            legacy.exists(),
-            "the read-only session listing must not rename the legacy directory"
-        );
-        assert_eq!(std::fs::read(&file).unwrap(), bytes);
     }
 
     #[test]

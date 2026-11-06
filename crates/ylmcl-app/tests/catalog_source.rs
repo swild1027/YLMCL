@@ -522,34 +522,6 @@ async fn the_service_projects_channel_limit_and_labels_a_legitimate_empty_set() 
     assert!(empty.empty_reason.is_some());
 }
 
-/// The real Fabric profile for a non-obfuscated game: it inherits from the
-/// game and installs no intermediary library.
-fn no_op_profile(game_version: &str, loader_version: &str) -> Value {
-    json!({
-        "id": format!("fabric-loader-{loader_version}-{game_version}"),
-        "inheritsFrom": game_version,
-        "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
-        "libraries": [
-            {"name": "org.ow2.asm:asm:9.10.1"},
-            {"name": format!("net.fabricmc:fabric-loader:{loader_version}")}
-        ]
-    })
-}
-
-/// The real Fabric profile for an obfuscated game: it still installs the
-/// intermediary mapping, so an empty coordinate would contradict it.
-fn obfuscated_profile(game_version: &str, loader_version: &str) -> Value {
-    json!({
-        "id": format!("fabric-loader-{loader_version}-{game_version}"),
-        "inheritsFrom": game_version,
-        "mainClass": "net.fabricmc.loader.impl.launch.knot.KnotClient",
-        "libraries": [
-            {"name": format!("net.fabricmc:intermediary:{game_version}")},
-            {"name": format!("net.fabricmc:fabric-loader:{loader_version}")}
-        ]
-    })
-}
-
 fn no_op_entries() -> Vec<u8> {
     json!([
         {"loader": {"version": "0.20.1"}, "intermediary": {"version": "0.0.0"}},
@@ -578,96 +550,33 @@ fn refused(snapshot: &CatalogSnapshot) -> &ylmcl_contract::ComponentCatalogEntry
 }
 
 #[tokio::test]
-async fn an_empty_mapping_is_a_verified_no_op_not_a_missing_release() {
-    // Real Fabric Meta answers a non-obfuscated game (e.g. 26.3) with
-    // `intermediary.version = 0.0.0` for every loader version. That is the
-    // official empty mapping, not "no release": the identity lives in the
-    // loader profile's `inheritsFrom`.
+async fn a_no_op_catalog_does_not_download_an_installation_profile() {
     let server = MockServer::start().await;
-    prepare(&server, 200, no_op_entries());
-    server.set(
-        "/loader/1.20.1/0.20.1/profile/json",
-        no_op_profile("1.20.1", "0.20.1").to_string(),
-    );
+    let mut game_manifest = manifest();
+    game_manifest["latest"]["release"] = json!("26.3");
+    game_manifest["versions"][0]["id"] = json!("26.3");
+    server.set("/manifest.json", game_manifest.to_string());
+    server.set("/loader/26.3", no_op_entries());
+    // No profile route exists. Browsing still works and leaves actual profile
+    // validation to installation instead of adding another network dependency.
     let snapshot = service(&server)
-        .component_catalog(component_request("1.20.1"))
+        .component_catalog(component_request("26.3"))
         .await
         .unwrap();
     snapshot.validate().unwrap();
     let entry = fabric(&snapshot);
     assert_eq!(
         entry.availability,
-        AcquisitionAvailability::CompatibilityUnknown,
-        "a no-op mapping is attemptable, not fully verified"
+        AcquisitionAvailability::CompatibilityUnknown
     );
     assert_eq!(entry.installable, Some(true));
     assert_eq!(
         entry.versions,
         vec!["0.20.1".to_string(), "0.20.0".to_string()]
     );
-    assert!(entry.note.as_deref().unwrap().contains("0.0.0"));
-    assert!(
-        snapshot.failures.is_empty(),
-        "a verified no-op is not a source failure"
-    );
-    assert_eq!(
-        server.hits("/loader/1.20.1/0.20.1/profile/json"),
-        1,
-        "the profile is verified once per candidate, not per entry"
-    );
-}
-
-#[tokio::test]
-async fn an_empty_mapping_with_a_profile_for_another_game_is_refused() {
-    let server = MockServer::start().await;
-    prepare(&server, 200, no_op_entries());
-    // The profile answers for a different game: an empty coordinate cannot be
-    // used to smuggle another game's answer in.
-    server.set(
-        "/loader/1.20.1/0.20.1/profile/json",
-        no_op_profile("1.21.1", "0.20.1").to_string(),
-    );
-    let snapshot = service(&server)
-        .component_catalog(component_request("1.20.1"))
-        .await
-        .unwrap();
-    let entry = refused(&snapshot);
-    assert_ne!(
-        entry.availability,
-        AcquisitionAvailability::NotReleasedForGameVersion,
-        "a wrong profile is not a missing release"
-    );
-}
-
-#[tokio::test]
-async fn an_empty_mapping_that_still_installs_intermediary_is_refused() {
-    let server = MockServer::start().await;
-    prepare(&server, 200, no_op_entries());
-    server.set(
-        "/loader/1.20.1/0.20.1/profile/json",
-        obfuscated_profile("1.20.1", "0.20.1").to_string(),
-    );
-    let snapshot = service(&server)
-        .component_catalog(component_request("1.20.1"))
-        .await
-        .unwrap();
-    refused(&snapshot);
-}
-
-#[tokio::test]
-async fn an_empty_mapping_with_a_wrong_loader_coordinate_is_refused() {
-    let server = MockServer::start().await;
-    prepare(&server, 200, no_op_entries());
-    // The URL names 0.20.1 but the document declares another loader version.
-    server.set(
-        "/loader/1.20.1/0.20.1/profile/json",
-        no_op_profile("1.20.1", "0.20.0").to_string(),
-    );
-    let snapshot = service(&server)
-        .component_catalog(component_request("1.20.1"))
-        .await
-        .unwrap();
-    refused(&snapshot);
+    assert!(snapshot.failures.is_empty());
+    assert_eq!(server.hits("/loader/26.3"), 1);
+    assert_eq!(server.hits("/loader/26.3/0.20.1/profile/json"), 0);
 }
 
 #[tokio::test]
@@ -684,10 +593,6 @@ async fn a_mixed_answer_is_refused_instead_of_becoming_no_release() {
         .to_string()
         .into_bytes(),
     );
-    server.set(
-        "/loader/1.20.1/0.20.1/profile/json",
-        no_op_profile("1.20.1", "0.20.1").to_string(),
-    );
     let snapshot = service(&server)
         .component_catalog(component_request("1.20.1"))
         .await
@@ -701,18 +606,6 @@ async fn a_mixed_answer_is_refused_instead_of_becoming_no_release() {
         server.hits("/loader/1.20.1/0.20.1/profile/json") == 0,
         "a mixed answer is refused before it is explained as a no-op"
     );
-}
-
-#[tokio::test]
-async fn an_unverifiable_no_op_is_refused_without_becoming_an_empty_catalog() {
-    let server = MockServer::start().await;
-    prepare(&server, 200, no_op_entries());
-    // No profile route: the no-op cannot be confirmed, so it is not accepted.
-    let snapshot = service(&server)
-        .component_catalog(component_request("1.20.1"))
-        .await
-        .unwrap();
-    refused(&snapshot);
 }
 
 #[tokio::test]

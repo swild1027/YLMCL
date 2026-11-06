@@ -16,9 +16,8 @@ use crate::settings::LauncherSettings;
 
 /// The instance document schema this build writes and can read directly.
 ///
-/// Schema version 0 is a legacy document without `schema_version`; it is
-/// migrated on read. A newer schema is preserved and reported, never silently
-/// rewritten.
+/// Greenfield: only this format is read; no launcher-history migration.
+/// Unreadable documents are reported without modifying their files.
 pub const INSTANCE_SCHEMA_VERSION: u32 = 1;
 
 /// Where an instance's game files came from.

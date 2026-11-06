@@ -45,7 +45,7 @@ AuthAttemptSnapshot 只含短期展示所需的 user_code、官方验证地址�
 
 cancelled=false 可表示提交已开始或已经结束，当前 status 没有 Committing 枚举；取消受理也不保证回滚IO必定成功，必要时报告失败并保留现场。不得根据 false 猜测成功/取消。
 
-错误码存在兼容映射：版本规划错误/实例IO/worker失败并非精细统一分类；保持现有 wire 字符串，不悄悄改调用者退出码。任务摘要跨重启持久化、在途启动关闭、minimize设置冲突、列表读侧迁移仍按R23记录保留，不能以接口注释宣称实现。
+版本规划/实例IO/worker错误仍沿既有ErrorCode投影，分类调整时同步当前调用者。其余未验项以ROADMAP为准；实例读侧迁移已由greenfield精简删除。
 
 未来演进先补对应兼容/故障回归，再改协议。详见 ARCHITECTURE.md、archive/ACCEPTANCE-2026-11-01.md 和本轮 M2 总验收报告。
 ## DOWNLOAD-PACK M0 接口加法（ds-executor 首接点）
@@ -56,27 +56,20 @@ cancelled=false 可表示提交已开始或已经结束，当前 status 没有 C
 - 集中判据 `ComponentCatalogEntry::can_try_install()`：旧 wire 缺省时只有 `supported` 沿旧判据可尝试；`compatibility_unknown` 缺省保守为不可尝试，须显式 `installable=true` 才进 `CatalogSnapshot::installable_components()`。所有目录筛选/组件选择共用此判据，前端不得另算或用 note 覆盖。
 - `GameCatalogSnapshot.empty_reason: Option<String>`（加法，缺省省略）：`versions` 是服务按请求 `channel`/`limit` 投影后的结果；排序/筛选统一由 app 调用 `GameCatalogSnapshot::projected()` 完成，CLI/React 不再各实现一套。源清单失效是 `network_failed` 错误；请求筛选后的合法空集带 `empty_reason` 且 `validate` 通过，无理由的空列表仍被拒绝。
 - 已冻结但必须同步消费的错误：`catalog_unavailable`（可重试）与 `catalog_response_invalid`（不可重试）均映射既有 `network_failed`；TS `FailureReason` union/oneOf、运行时守卫、展示与 retryable 规则须与 `fixtures/m5/acquisition-samples.json` 的 `errors` 段一致。保留严格未知枚举拒绝与 Ready+conflicts 负例，不删样本或放宽为任意字符串；这是组合 98/3 红灯的前端闭合项。
-- 镜像回退（由 M0 实现 SHA 交付）：`source::metadata_candidates` 给出的候选全部核对，任一候选的 404/空数组/429/坏响应不得冒充官方结论；官方 403 不被镜像结果绕过，官方 404/空数组才定「该版本无发行」，所有候选失败为顶层 `catalog_unavailable` 错误。判定与诊断统一在 app，前端不自行切源重写业务结果。
-- 受影响消费者：gpt-executor（TS 镜像/守卫/显示、Tauri 参数与命令注册）、ds-reviewer（组合检查与负例样本）、CLI（不再本地投影）。缺省/兼容：新字段全可选，旧响应与 2A 冻结样本按旧判据解释；命令名仍取 `CATALOG_GAME_COMMAND`/`CATALOG_COMPONENT_COMMAND`，参数仍包裹 `{ request }`。
+- 镜像回退：按`source::metadata_candidates`顺序查询，官方成功或明确403即结束，不为诊断额外访问后续镜像。失败时沿允许候选继续；镜像404/空数组/429/坏响应不冒充官方结论，所有候选失败为顶层`catalog_unavailable`。判定统一在app，前端不另写切源规则。
+- 受影响消费者：gpt-executor（TS 镜像/守卫/显示、Tauri 参数与命令注册）、ds-reviewer（组合检查与负例样本）、CLI（不再本地投影）。Greenfield当前字段与消费者同步；可选字段只表达当前业务的未知/未指定，不承诺未发布旧响应兼容；命令名仍取 `CATALOG_GAME_COMMAND`/`CATALOG_COMPONENT_COMMAND`，参数仍包裹 `{ request }`。
 
 ### M0 实现口径（ds-executor）
 
 - 已发布首接点 `2025da7a5d9b2bcc5b0f64a96884e7d6ee5df075`（wire/判据/样本）；紧随的实现提交 SHA 由包内发布记录与本人 CURRENT 给出。
 - `AppService::game_catalog` 返回按请求投影后的 `versions`（`GameCatalogSnapshot::projected()`），CLI 已改为直接消费、不再本地筛选；合法空集带 `empty_reason`，清单失效仍是 `network_failed` 错误。
 - Fabric 目录不再返回 `supported`：真实版本 + 既有 adapter/安装通路为 `compatibility_unknown` + `installable=true`（可尝试、未验证）；无通路为 `not_adapted` + `installable=false`；注册表派生条目全部 `installable=false` 且无编造版本。
-- 组件来源探测遍历 `metadata_candidates` 的**全部**候选，每个候选分类为有效/无发行/受限/坏响应/不可用；官方 403 不被镜像结果绕过；无有效结果时只有官方候选能下「无发行/受限/兼容未知」结论；全候选失败为顶层 `catalog_unavailable` 网络错误。非成功候选的受限/坏响应/不可用诊断写入 `CatalogSnapshot.failures`，404/空数组作为源事实写入条目 note。
+- 组件来源探测按策略顺序探测 `metadata_candidates`，官方有效或明确403即结束，不额外请求后续镜像，每个候选分类为有效/无发行/受限/坏响应/不可用；官方 403 不被镜像结果绕过；无有效结果时只有官方候选能下「无发行/受限/兼容未知」结论；全候选失败为顶层 `catalog_unavailable` 网络错误。非成功候选的受限/坏响应/不可用诊断写入 `CatalogSnapshot.failures`，404/空数组作为源事实写入条目 note。
 - 受控回归：镜像 404/429/坏响应/5xx + 官方有效、官方 403 不绕过、全失败顶层错误、真实 HTTP 双候选遍历、服务侧投影与合法空集、集中判据与矛盾形状。组合绿灯仍由 ds-reviewer 绑定具体候选 SHA 确认，后端不宣称组合通过。
 
-### M0 Fabric 映射坐标语义（替换 `918e808` 的错误结论）
+### Fabric目录与安装边界（greenfield精简后）
 
-- 依据 main `df8f11f` 与本轮必读设计 `main:docs/DOWNLOAD-INTERFACES.md`「Fabric映射坐标与游戏身份」节（该文件只在 main，本分支树不复制）：`intermediary.version` 是**映射坐标**，不是游戏身份。非混淆且无专用映射时官方使用 `net.fabricmc:intermediary:0.0.0` 空映射，真实身份在 loader profile 的 `inheritsFrom`。
-- 已撤回 `918e808` 的结论（`0.0.0` 一律判「无发行」是错的）。现语义：
-  - 映射坐标 `== 游戏版本` → 旧混淆版本，正常。
-  - 映射坐标 `== 0.0.0` → 非混淆 no-op。**必须**用同一候选主机的 `{...}/{game}/{loader}/profile/json` 验证：`inheritsFrom` 等于请求的游戏版本、`libraries` 声明 `net.fabricmc:fabric-loader:<所请求 loader 版本>`、且**不含** `net.fabricmc:intermediary:*`。验证通过 → `compatibility_unknown` + `installable=true`（可尝试、未验全流程），版本列表照实返回。
-  - 真实映射指向**其他**游戏版本 → `catalog_response_invalid` 拒绝，绝不复用。
-  - 同一答案内混合 no-op 与真实错配 → 整体拒绝，**不得**塌缩成「无发行」；混合答案不会被 no-op 分支遮蔽。
-  - 缺 loader 版本或缺映射坐标 → 异常坐标，拒绝。
-  - no-op 无法验证（profile 404/传输失败/坏 JSON/身份或 loader 坐标不符）→ 拒绝并记 `catalog_response_invalid`（403/429 记 `source_restricted`），绝不降级为空目录。
-- 只有**官方候选**能下「无发行」（HTTP 404 或空数组）结论；`0.0.0` 永远不是该结论的依据。
-- 安装路径同样校验：`resolve_fabric` 除 `inheritsFrom` 外新增要求 profile 声明所请求的 `net.fabricmc:fabric-loader:<版本>`。目录与安装两侧都不省略游戏身份和 loader 坐标。
-- 前端无需 `26.x`/`0.0.0` 特判、无需放宽未知枚举或删样本；按结构化状态展示即可。真实证据：`26.3` 返回 255 个真实 loader 版本且 `installable=true`、`failures=0`；`1.20.1` 仍为 255 个且无 no-op 说明；`9.9.9` 仍在查询来源前被拒。
+- `918e808`将`0.0.0`判无发行的结论已纠正；它是来源声明的no-op映射，游戏身份与映射坐标分离。
+- 目录只取当前游戏来源元数据，正常解析版本/错误并返回可尝试状态；不预取安装profile，也不在官方有效后继续审计镜像。来源失败时沿允许候选回退，官方403不绕过。
+- 真正安装选定组合时，由source统一校验profile的`inheritsFrom`和loader坐标；React/CLI不各自验证一遍，目录不以附加网络请求重复安装检查。
+- 无旧用户格式兼容义务；自有格式变化直接同步Rust/CLI/Tauri/TS。支持证据仍逐组合区分目录、安装和启动，列出版本不宣称已全流程验证。

@@ -2,6 +2,8 @@
 
 范围：内建客户端能力与可维护的内部边界。现行阶段计划只在 ROADMAP；本文件解释代码归属，不维护第二份路线。
 
+Greenfield：当前只有一代程序自有格式。直接同步Rust/CLI/Tauri/TS，不为未发布旧接口维护迁移、双写或回退。Minecraft旧版本、外部整合包及第三方来源格式是实际兼容需求；用户输入、下载文件、网络和普通磁盘失败只在相应边界处理。可信内部数据不层层防御，不为假设的未来状态造注册中心/状态机。
+
 ## 依赖方向
 
 React → 固定 Gateway/DTO → Tauri → AppService。CLI → 同一 AppService。app 组合 core、orchestrator、download、storage；领域/文件/下载层不引用壳。contract 对现有内核结果提供 wire 投影，不拥有任务。Tauri 是独立 workspace，根 Rust 检查不包含它。
@@ -28,7 +30,7 @@ React → 固定 Gateway/DTO → Tauri → AppService。CLI → 同一 AppServic
 
 用源码 ARCH(...) 注释定位仍需小心的扩展点：
 
-- INSTANCE-MIGRATION：旧记录迁移仍可能在列表读取时写盘。并发导入前移入显式 registry 事务，不能继续增加读侧副作用。
+- INSTANCE-STORAGE：实例只读当前schema；列出、详情和操作准备共用无副作用的读取，不迁移格式或自动重命名目录。runtime只读`<game>/.ylmcl`这一份账本，不向祖先目录扫描历史记录。
 - COMPAT-MERGE：原始库的持久保留与有效 classpath 替换是两个视图。新增 loader 覆盖前证明二者有效产物一致，不分别在壳补丁。
 - JAVA-LEGACY：缺 javaVersion 的旧版本回退尚有历史前缀逻辑；新/奇怪版本需由 adapter 声明要求，不能不断扩张前缀表。
 - RUNTIME-IDENTITY：历史记录仍以 PID 作保守存活观察；进程创建身份尚未持久化。增加重接/停止前必须补足，当前未知/复用会保守阻止重开，不误杀。

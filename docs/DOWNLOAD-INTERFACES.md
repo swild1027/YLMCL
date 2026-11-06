@@ -24,19 +24,19 @@ React页面→frontend单一acquisition/catalog Gateway→Tauri薄命令→AppSe
 
 2026-11-06来源语义裁定：`intermediary.version`是映射坐标，不能作为所有游戏版本的身份。Fabric Meta在非混淆且没有专用映射时使用`net.fabricmc:intermediary:0.0.0`空映射；官方profile的`inheritsFrom`仍是实际游戏id，且不加入intermediary库。依据为官方提交`14c83c077b6d9a81c494fb559833f93ce108a5b4`的[常量](https://github.com/FabricMC/fabric-meta/blob/14c83c077b6d9a81c494fb559833f93ce108a5b4/src/main/java/net/fabricmc/meta/utils/Reference.java#L38)、[来源分支](https://github.com/FabricMC/fabric-meta/blob/14c83c077b6d9a81c494fb559833f93ce108a5b4/src/main/java/net/fabricmc/meta/data/VersionDatabase.java#L110-L123)与[安装profile](https://github.com/FabricMC/fabric-meta/blob/14c83c077b6d9a81c494fb559833f93ce108a5b4/src/main/java/net/fabricmc/meta/web/ProfileHandler.java#L102-L118)。
 
-- ds-executor在既有Fabric来源及安装adapter内修正，游戏身份、映射坐标分离；请求/缓存/结果绑定精确游戏id，实际选定profile的`inheritsFrom`与loader坐标校验不得省略。不在React增加`26.x`/`0.0.0`特判，不把此规则扩到其他来源，不新增通用注册中心。
-- no-op只按已识别的Fabric来源语义处理；旧混淆版本真实映射错配、异常坐标、错误profile仍拒绝，不能仅凭HTTP 200或任意`0.0.0`放行。覆盖旧版正常/错配、非混淆no-op与错配profile；同时检查目录和安装路径，避免只修列表。
+- 游戏身份、映射坐标分离；目录请求/结果绑定精确游戏id，按已识别Fabric来源的`0.0.0`声明列出no-op版本，不在React加版本特判或新增注册中心。
+- **Greenfield精简裁定**：撤销目录预取profile的安装级门控。目录解析真实来源元数据即可；安装时才拉取并校验实际选定profile的`inheritsFrom`和loader坐标。目录外部JSON/真实版本错配仍在来源边界处理，不为假设的伪造no-op增加第二次网络请求。测试证明列目录不请求profile，安装验证沿现有source测试。
 - 官方[列表实现](https://github.com/FabricMC/fabric-meta/blob/14c83c077b6d9a81c494fb559833f93ce108a5b4/src/main/java/net/fabricmc/meta/web/EndpointsV2.java#L98-L110)会枚举loader集合；条目出现不证明该组合可启动。沿下节区分发现、安装通路和全流程验证，质量按后端修复SHA与前端消费SHA复核。
 
 ## 3. M0必须统一的支持语义
 
 现有`availability=supported`保持原契约含义：该版本/组合的全流程有证据。**发现发行+存在adapter不足以返回该值**；不得只改注释让两端自行理解。
 
-本轮最小加法设计：在ComponentCatalogEntry新增Rust `Option<bool>`、wire可选布尔字段`installable`（缺省未知，None序列化省略），单独表达当前安装通路能否尝试；旧字段/旧枚举字符串不改。后端落实Rust定义/注释/fixture及集中判据，前端同步镜像/守卫/显示。该字段现在尚未实现，不能先假定服务已返回。
+当前ComponentCatalogEntry以`installable`表达是否有安装通路（缺省未知），由Rust集中判据决定；前端消费同版字段。用户明确greenfield，自有wire可直接演进并同步当前消费者，不要求兼容未发布旧字段。
 
 - supported表示已验证支持；若没有完整证据但已取得版本且有真实安装通路，availability保守为compatibility_unknown、installable=true，UI显示可尝试但未验证，不显示已全面支持。
 - 没有发行、未适配、来源受限、组合冲突均不可尝试；这些状态与installable=true并存为矛盾输入，应拒绝/保守禁用，不让前端猜哪一个优先。
-- 新响应缺省installable时，只有旧supported可沿旧判据；unknown不自动变可安装。修改组件/版本或实际提交前后端仍须重求约束，目录可选不是提交授权。
+- 缺省installable表示信息不足；supported本身有完整支持证据，unknown不自动变可安装。修改组件/版本或实际提交前仍须求约束，目录可选不是提交授权。
 - 所有目录可安装筛选/组件选择共用该业务判据，不能只补UI标签而留下CatalogSnapshot旧过滤路径。来源ID及组件类型继续开放，以上不是组件名称白名单。
 - 条目的判据必须对它列出的versions集合成立；集合内只有个别版本验证过时不能整条标supported。精确游戏/组件组合的验证结果不能被组件名字或来源目录代替。
 
@@ -53,9 +53,9 @@ React页面→frontend单一acquisition/catalog Gateway→Tauri薄命令→AppSe
 - M1创建安装请求由app持有稳定请求去重键、明确目标和安装选项；相同键/相同请求返回同一实例/操作，不同请求不得偷复用。创建后失败与重开继续必须持久化，不由React重建；终态沿既有job，不引入第二业务状态机。
 - M2文件选择以source/project/version/file身份、真实兼容及依赖为准；受管清单/收据由app/storage拥有，下载结果不等于安装/启用成功。初始模组和给已有实例加模组共享用例。
 - M3包清单拥有游戏/组件事实，默认新实例；M4光影引擎、材质包格式、数据包世界目标分开校验，不把所有资源一律扔进mods。
-- 每个里程碑实现前，后端在INTERFACES列最小请求/结果、目标/状态owner、错误/默认/幂等/迁移及消费者；前端确认可消费，质量确认样本。沿上述方向的加法接点可直接推进，不等leader逐小SHA确认；若改变这些语义、不兼容wire/持久格式或职责方向，立即交leader裁定后再扩展。
+- 接点先明确最小请求/结果、owner和真实错误路径；两端用短消息确认，确定后写INTERFACES。普通当前格式变动直接同步消费者，质量并行验证，不重复等待四方逐项确认；改变职责/核心语义才交leader裁定。
 - 关键沟通只报变化与影响：发布者/输入SHA、变更项、受影响消费者、缺省/兼容、需要对方动作及验收结果。没有直达会话则写INTERFACES及各自CURRENT，不能只留聊天，也不能以未收到leader转发为停工理由。leader负责主动检查关键接点有无歧义，不把责任推给最终测试。
-- 每个里程碑首个对外接点都向leader提供一次简短设计/变更摘要，包含尚未确定的语义及双方确认情况；符合本文已定方向的实现可继续，通知不变成逐小SHA审批。偏离方向或有关键歧义时先裁定，不等整包结束才报告。
+- 临时问答/提案和提交通知用`agents/comm.mjs`共享消息；只把结论落持久文档。真实依赖未定才暂停该路径，其他工作继续；静态探针不是功能验收门。
 
 ## 6. 每个接口接点的组合检查
 

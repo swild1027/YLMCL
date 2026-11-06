@@ -21,8 +21,8 @@
 //! - Registry-derived entries never carry invented versions.
 //! - Fabric's `intermediary.version` is a mapping coordinate, not a game
 //!   identity. `0.0.0` is the official empty mapping for a non-obfuscated
-//!   game: it is accepted only after the loader profile proves `inheritsFrom`,
-//!   the loader coordinate and the absence of an intermediary library. A real
+//!   game. Catalog browsing uses source metadata; the installation path checks
+//!   the actual profile and loader coordinate when needed. A real
 //!   mapping for another game, or a mixed answer, is refused — never turned
 //!   into "no release".
 
@@ -180,7 +180,7 @@ struct CandidateProbe {
     versions: Vec<String>,
     as_of: Option<String>,
     /// This answer used the official empty (`0.0.0`) mapping coordinate, so
-    /// its game identity came from the loader profile rather than the mapping.
+    /// it is not a missing release. Profile validation belongs to installation.
     no_op: bool,
     detail: String,
 }
@@ -294,7 +294,7 @@ async fn probe_candidate(
     };
     let answer = classify_fabric_entries(items, game_version);
     probe.versions = answer.versions;
-    probe.no_op = answer.no_op_versions > 0;
+    probe.no_op = answer.no_op;
 
     // A real mapping for another game version is a mismatch, and a mixed
     // answer must not be explained away as "no release": the whole candidate
@@ -313,19 +313,8 @@ async fn probe_candidate(
         return probe;
     }
 
-    // `intermediary.version = 0.0.0` is the official empty mapping for a
-    // non-obfuscated game, not a missing release. It is accepted only after
-    // the loader profile proves the game identity, the loader coordinate and
-    // the absence of an intermediary library.
-    if let Some(loader_version) = answer.first_no_op {
-        if let Err((state, detail)) =
-            verify_no_op_profile(client, candidate, game_version, &loader_version).await
-        {
-            probe.state = state;
-            probe.detail = detail;
-            return probe;
-        }
-    }
+    // Browsing does not fetch installation profiles. The install source
+    // validates the exact selected game/loader when the player installs it.
     probe.state = CandidateState::Ok;
     probe
 }
@@ -337,10 +326,8 @@ const NO_OP_INTERMEDIARY: &str = "0.0.0";
 #[derive(Debug, Default)]
 struct FabricAnswer {
     versions: Vec<String>,
-    /// Loader versions whose mapping coordinate is the official empty mapping.
-    no_op_versions: usize,
-    /// One such loader version, used to verify the profile once.
-    first_no_op: Option<String>,
+    /// Whether the source declares a no-remapping game.
+    no_op: bool,
     /// Entries declaring a real mapping for a different game version.
     mismatched: usize,
     /// Entries without a loader version or without any mapping coordinate.
@@ -372,12 +359,9 @@ fn classify_fabric_entries(items: &[Value], game_version: &str) -> FabricAnswer 
         match coordinate {
             // An obfuscated game whose mapping is named after the game itself.
             Some(declared) if declared == game_version => {}
-            // A non-obfuscated game: no dedicated mapping exists yet.
+            // A non-obfuscated game needs no remapping.
             Some(declared) if declared == NO_OP_INTERMEDIARY => {
-                answer.no_op_versions += 1;
-                if answer.first_no_op.is_none() {
-                    answer.first_no_op = Some(loader_version.to_string());
-                }
+                answer.no_op = true;
             }
             // A real mapping for another game must never be reused.
             Some(_) => {
@@ -397,59 +381,6 @@ fn classify_fabric_entries(items: &[Value], game_version: &str) -> FabricAnswer 
     answer
 }
 
-/// Confirm the loader profile really is the requested combination before an
-/// empty mapping is accepted. `inheritsFrom` is the game identity, the profile
-/// must depend on the requested loader version, and a profile that still pulls
-/// in an intermediary library is an obfuscated game pretending to be a no-op.
-async fn verify_no_op_profile(
-    client: &reqwest::Client,
-    candidate: &str,
-    game_version: &str,
-    loader_version: &str,
-) -> Result<(), (CandidateState, String)> {
-    if let Err(error) = source::validate_segment(loader_version, "fabric loader version") {
-        return Err((CandidateState::Invalid, error.message));
-    }
-    let url = format!("{candidate}/{loader_version}/profile/json");
-    let document = metadata::fetch_document(client, &url)
-        .await
-        .map_err(|error| (CandidateState::Unavailable, error.message))?;
-    if !document.status.is_success() {
-        let state = match document.status.as_u16() {
-            403 | 429 => CandidateState::Restricted,
-            _ => CandidateState::Invalid,
-        };
-        return Err((
-            state,
-            format!(
-                "the loader profile {url} returned http {}; an empty mapping cannot be accepted without it",
-                document.status
-            ),
-        ));
-    }
-    let profile: Value = serde_json::from_slice(&document.bytes).map_err(|error| {
-        (
-            CandidateState::Invalid,
-            format!("the loader profile {url} is not json: {error}"),
-        )
-    })?;
-    if let Err(error) = source::fabric_requires_parent(&profile, game_version) {
-        return Err((CandidateState::Invalid, error.message));
-    }
-    if let Err(error) = source::fabric_declares_loader(&profile, loader_version) {
-        return Err((CandidateState::Invalid, error.message));
-    }
-    if source::fabric_adds_intermediary(&profile) {
-        return Err((
-            CandidateState::Invalid,
-            format!(
-                "the loader profile for {game_version} still installs an intermediary mapping; an empty 0.0.0 coordinate is not a no-op here"
-            ),
-        ));
-    }
-    Ok(())
-}
-
 async fn probe_candidates(
     client: &reqwest::Client,
     candidates: &[String],
@@ -458,9 +389,15 @@ async fn probe_candidates(
 ) -> Vec<CandidateProbe> {
     let mut probes = Vec::with_capacity(candidates.len());
     for candidate in candidates {
-        probes.push(
-            probe_candidate(client, candidate, candidate == official_url, game_version).await,
-        );
+        let probe =
+            probe_candidate(client, candidate, candidate == official_url, game_version).await;
+        // An authoritative success needs no mirror audit on the browsing path.
+        let complete =
+            probe.is_official && (probe.state == CandidateState::Ok || probe.status == 403);
+        probes.push(probe);
+        if complete {
+            break;
+        }
     }
     probes
 }
@@ -562,7 +499,7 @@ fn decide(
                     "{count} real loader versions from {} for Minecraft {game_version}; install path exists={install_path};{} per-version full-flow evidence is not claimed. Other candidates: {}",
                     winner.url,
                     if winner.no_op {
-                        " this game version uses the official empty 0.0.0 mapping, verified against the loader profile;"
+                        " the source declares the official empty 0.0.0 mapping;"
                     } else {
                         ""
                     },
@@ -1058,16 +995,21 @@ mod tests {
     /// answering 404 must be followed by the official candidate.
     #[tokio::test]
     async fn a_lagging_mirror_is_really_retried_before_the_official_answer() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::Arc;
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
         use tokio::net::TcpListener;
 
         let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let base = format!("http://{}", listener.local_addr().unwrap());
+        let mirror_hits = Arc::new(AtomicUsize::new(0));
+        let server_hits = Arc::clone(&mirror_hits);
         let task = tokio::spawn(async move {
             loop {
                 let Ok((mut socket, _)) = listener.accept().await else {
                     break;
                 };
+                let connection_hits = Arc::clone(&server_hits);
                 tokio::spawn(async move {
                     let mut buffer = [0_u8; 1024];
                     let read = socket.read(&mut buffer).await.unwrap_or(0);
@@ -1078,6 +1020,7 @@ mod tests {
                         .and_then(|line| line.split_whitespace().nth(1))
                         .unwrap_or("/");
                     let (status, body) = if path == "/mirror" {
+                        connection_hits.fetch_add(1, Ordering::SeqCst);
                         ("404 Not Found", "not found")
                     } else {
                         (
@@ -1097,7 +1040,7 @@ mod tests {
         let official_url = candidates[1].clone();
         let client = reqwest::Client::new();
         let probes = probe_candidates(&client, &candidates, &official_url, "1.20.1").await;
-        assert_eq!(probes.len(), 2, "every allowed candidate is probed");
+        assert_eq!(probes.len(), 2, "a failed mirror falls back to official");
         assert_eq!(probes[0].state, CandidateState::NoRelease);
         assert_eq!(probes[1].state, CandidateState::Ok);
         let outcome = decide(&probes, "1.20.1", &official_url).unwrap();
@@ -1108,6 +1051,14 @@ mod tests {
         );
         assert_eq!(outcome.entry.installable, Some(true));
         assert!(outcome.failures.is_empty());
+        let official_first = vec![official_url.clone(), candidates[0].clone()];
+        let probes = probe_candidates(&client, &official_first, &official_url, "1.20.1").await;
+        assert_eq!(probes.len(), 1);
+        assert_eq!(
+            mirror_hits.load(Ordering::SeqCst),
+            1,
+            "official success must not query the mirror again"
+        );
         task.abort();
     }
 }

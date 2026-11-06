@@ -768,24 +768,6 @@ pub(crate) fn fabric_declares_loader(
     Ok(())
 }
 
-/// A profile that still installs `net.fabricmc:intermediary` is an obfuscated
-/// combination. Fabric Meta publishes an empty `0.0.0` mapping only when no
-/// intermediary library is needed, so this separates the two shapes.
-pub(crate) fn fabric_adds_intermediary(profile: &Value) -> bool {
-    profile
-        .get("libraries")
-        .and_then(Value::as_array)
-        .map(|libraries| {
-            libraries.iter().any(|library| {
-                library
-                    .get("name")
-                    .and_then(Value::as_str)
-                    .is_some_and(|name| name.starts_with("net.fabricmc:intermediary:"))
-            })
-        })
-        .unwrap_or(false)
-}
-
 /// Walk the declared parent chain, fetching each document from the official
 /// manifest and bounding it with the same depth and cycle rules as the planner.
 async fn fetch_document_chain(
@@ -966,7 +948,6 @@ mod tests {
         // A non-obfuscated game: inherits from itself and installs no mapping.
         assert!(fabric_requires_parent(&profile, "26.3").is_ok());
         assert!(fabric_declares_loader(&profile, "0.20.1").is_ok());
-        assert!(!fabric_adds_intermediary(&profile));
 
         let wrong_loader = fabric_declares_loader(&profile, "0.20.0").unwrap_err();
         assert_eq!(wrong_loader.code, ErrorCode::InvalidArgument);
@@ -989,7 +970,7 @@ mod tests {
                 {"name": "net.fabricmc:fabric-loader:0.20.1"}
             ]
         });
-        assert!(fabric_adds_intermediary(&obfuscated));
+        assert!(fabric_declares_loader(&obfuscated, "0.20.1").is_ok());
         assert!(fabric_requires_parent(&obfuscated, "1.20.1").is_ok());
     }
 

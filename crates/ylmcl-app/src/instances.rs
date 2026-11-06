@@ -6,10 +6,8 @@
 //! version id such as `1.20.1` (or `CON`) never becomes the instance's
 //! identity. The game files stay under `<instance>/game` by default.
 //!
-//! Schema version 1 is the current document. Schema 0 (a document without
-//! `schema_version`) is migrated on read. A newer or malformed document is
-//! reported and left byte-for-byte untouched; the launcher never guesses at a
-//! shape it does not understand.
+//! Greenfield: one current document format, with no launcher-history migration.
+//! Reading a registry never renames directories or rewrites documents.
 
 use std::collections::BTreeMap;
 use std::fs;
@@ -21,10 +19,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ylmcl_contract::{
     CommandError, CreateInstanceRequest, ErrorCode, InstanceComponent, InstanceIssue, InstanceJava,
-    InstanceSource, InstanceSourceKind, InstanceSummary, LauncherSettings, LauncherStateDto,
-    ListInstancesResponse, OfflineIdentity, RenameInstanceRequest, SelectInstanceRequest,
-    SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
-    SetLauncherSettingsRequest, INSTANCE_SCHEMA_VERSION,
+    InstanceSource, InstanceSummary, LauncherSettings, LauncherStateDto, ListInstancesResponse,
+    OfflineIdentity, RenameInstanceRequest, SelectInstanceRequest, SetInstanceIsolationRequest,
+    SetInstanceLoaderRequest, SetLauncherIsolationRequest, SetLauncherSettingsRequest,
+    INSTANCE_SCHEMA_VERSION,
 };
 use ylmcl_core::{offline_uuid, safe_name, IsolationFacts, IsolationPolicy};
 use ylmcl_orchestrator::InstallOutcome;
@@ -35,42 +33,6 @@ pub(crate) const INSTANCE_FILE: &str = "instance.json";
 const LAUNCHER_FILE: &str = "launcher.json";
 const LAUNCHER_SCHEMA_VERSION: u32 = 1;
 const GAME_COMPONENT: &str = "game";
-
-/// Reading a registry either only observes disk or may finish pending
-/// migrations. Listing/status must never write; operations that change an
-/// instance (install, launch, rename, config) use `Migrate` so their later
-/// write has a schema-1 document to update.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum RegistryWrite {
-    ReadOnly,
-    Migrate,
-}
-const LEGACY_KEYS: &[&str] = &[
-    "schema_version",
-    "id",
-    "instance_id",
-    "name",
-    "display_name",
-    "title",
-    "version",
-    "game_version",
-    "minecraft_version",
-    "gameVersion",
-    "java",
-    "player_name",
-    "player",
-    "source",
-    "components",
-    "identity",
-    "memory_mb",
-    "layout",
-    "isolation_policy",
-    "resolved_isolation",
-    "install_revision",
-    "created_unix_ms",
-    "updated_unix_ms",
-    "last_install",
-];
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -549,92 +511,8 @@ fn default_identity(name: &str) -> OfflineIdentity {
     }
 }
 
-fn string_field(object: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
-    keys.iter().find_map(|key| {
-        object
-            .get(*key)
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-    })
-}
-
-fn parse_source(value: Option<&Value>) -> InstanceSource {
-    match value {
-        Some(Value::String(kind)) => match kind.parse::<InstanceSourceKind>() {
-            Ok(kind) => InstanceSource {
-                kind,
-                id: kind.to_string(),
-                ..InstanceSource::default()
-            },
-            // An unrecognised source label is kept as a third-party id rather
-            // than silently relabelled as official.
-            Err(_) => InstanceSource {
-                kind: InstanceSourceKind::ThirdParty,
-                id: kind.clone(),
-                ..InstanceSource::default()
-            },
-        },
-        Some(value) => {
-            serde_json::from_value::<InstanceSource>(value.clone()).unwrap_or_else(|_| {
-                // Keep an unrecognised source form instead of relabelling it as
-                // the official source.
-                InstanceSource {
-                    kind: InstanceSourceKind::ThirdParty,
-                    id: "unrecognised-source".to_string(),
-                    adapter: None,
-                    note: Some(value.to_string()),
-                }
-            })
-        }
-        None => InstanceSource::default(),
-    }
-}
-
 fn absolute_or_original(path: PathBuf) -> PathBuf {
     std::path::absolute(&path).unwrap_or(path)
-}
-
-fn parse_legacy_java(value: Option<&Value>) -> Option<InstanceJava> {
-    match value {
-        Some(Value::String(path)) if !path.is_empty() => Some(InstanceJava {
-            path: absolute_or_original(PathBuf::from(path)),
-            major: None,
-        }),
-        Some(Value::Object(object)) => {
-            let path = object
-                .get("path")?
-                .as_str()
-                .filter(|path| !path.is_empty())?;
-            Some(InstanceJava {
-                path: absolute_or_original(PathBuf::from(path)),
-                major: object
-                    .get("major")
-                    .and_then(Value::as_i64)
-                    .map(|value| value as i32),
-            })
-        }
-        _ => None,
-    }
-}
-
-fn parse_legacy_layout(value: Option<&Value>) -> Result<Option<StoredLayout>, String> {
-    let Some(value) = value else {
-        return Ok(None);
-    };
-    let game = match value {
-        Value::String(game) => game.clone(),
-        Value::Object(object) => object
-            .get("game")
-            .and_then(Value::as_str)
-            .map(str::to_string)
-            .ok_or_else(|| "legacy layout has no game directory name".to_string())?,
-        _ => return Err("legacy layout is neither a string nor an object".to_string()),
-    };
-    let layout = StoredLayout { game };
-    validate_layout(&layout)?;
-    Ok(Some(layout))
 }
 
 fn validate_layout(layout: &StoredLayout) -> Result<(), String> {
@@ -658,329 +536,40 @@ fn validate_layout(layout: &StoredLayout) -> Result<(), String> {
     Ok(())
 }
 
-fn rename_dir_to_id(dir: &Path, id: &str) -> Result<PathBuf, InstanceIssue> {
-    if !valid_instance_id(id) {
-        return Err(issue(
-            dir,
-            format!(
-                "instance id {id:?} is not a safe directory name; the document is left unchanged"
-            ),
-        ));
-    }
-    let matches = dir
-        .file_name()
-        .and_then(|name| name.to_str())
-        .map(|name| name == id)
-        .unwrap_or(false);
-    if matches {
-        return Ok(dir.to_path_buf());
-    }
-    let parent = dir.parent().ok_or_else(|| {
-        issue(
-            dir,
-            format!(
-                "instance directory {} has no parent; cannot derive {id}",
-                dir.display()
-            ),
-        )
-    })?;
-    let target = parent.join(id);
-    if target.exists() {
-        return Err(issue(
-            dir,
-            format!(
-                "instance {id} is stored in {}, but {} already exists; refusing to overwrite it",
-                dir.display(),
-                target.display()
-            ),
-        ));
-    }
-    fs::rename(dir, &target).map_err(|error| {
-        issue(
-            dir,
-            format!(
-                "cannot move instance {id} from {} to {}: {error}",
-                dir.display(),
-                target.display()
-            ),
-        )
-    })?;
-    Ok(target)
-}
-
-fn ensure_dir_matches_id(dir: &Path, document: &StoredInstance) -> Result<PathBuf, InstanceIssue> {
-    rename_dir_to_id(dir, &document.id)
-}
-
-// ARCH(INSTANCE-MIGRATION): a read-only registry never renames a directory or
-// rewrites a document; only operations that own an instance use `Migrate`.
-// Do not add write fallbacks to list/status, and do not rename an active game
-// root from a plain read.
-fn load_instance_dir(dir: &Path, write: RegistryWrite) -> Result<LoadedInstance, InstanceIssue> {
+// ARCH-BOUNDARY: one current persisted shape. Reads have no repair/migration side effects.
+fn load_instance_dir(dir: &Path) -> Result<LoadedInstance, InstanceIssue> {
     let file = dir.join(INSTANCE_FILE);
-    let bytes = fs::read(&file).map_err(|error| {
-        issue(
-            &file,
-            format!(
-                "instance directory {} has no readable {INSTANCE_FILE}: {error}",
-                dir.display()
-            ),
-        )
-    })?;
+    let bytes =
+        fs::read(&file).map_err(|error| issue(&file, format!("cannot read instance: {error}")))?;
     let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
         issue(
             &file,
             format!("instance document is not valid JSON ({error}); left unchanged"),
         )
     })?;
-    let object = value.as_object().ok_or_else(|| {
-        issue(
-            &file,
-            "instance document is not a JSON object; left unchanged",
-        )
-    })?;
-    let schema = match object.get("schema_version") {
-        None => 0,
-        Some(Value::Number(number)) => {
-            let value = number.as_u64().ok_or_else(|| {
-                issue(
-                    &file,
-                    "schema_version is not a non-negative integer; left unchanged",
-                )
-            })?;
-            u32::try_from(value).map_err(|_| {
-                issue(
-                    &file,
-                    format!("schema_version {value} is too large; left unchanged"),
-                )
-            })?
-        }
-        Some(_) => {
-            return Err(issue(
-                &file,
-                "schema_version is not a non-negative integer; left unchanged",
-            ))
-        }
-    };
-    if schema > INSTANCE_SCHEMA_VERSION {
-        return Err(issue(
-            &file,
-            format!(
-                "instance document uses unknown schema_version {schema} (this build supports 0..={INSTANCE_SCHEMA_VERSION}); left unchanged"
-            ),
-        ));
+    let schema = value.get("schema_version").and_then(Value::as_u64);
+    if schema != Some(u64::from(INSTANCE_SCHEMA_VERSION)) {
+        return Err(issue(&file, format!("instance document uses unknown schema_version {} (expected {INSTANCE_SCHEMA_VERSION}); left unchanged", schema.map(|value| value.to_string()).unwrap_or_else(|| "missing".to_string()))));
     }
-    if schema == 0 {
-        return match write {
-            RegistryWrite::ReadOnly => read_schema_zero(dir, &file, value),
-            RegistryWrite::Migrate => migrate_schema_zero(dir, &file, value),
-        };
-    }
-
     let document: StoredInstance = serde_json::from_value(value).map_err(|error| {
         issue(
             &file,
             format!(
-                "instance document does not match schema {INSTANCE_SCHEMA_VERSION} ({error}); left unchanged"
+                "instance document does not match the current format ({error}); left unchanged"
             ),
         )
     })?;
-    if document.schema_version != INSTANCE_SCHEMA_VERSION {
-        return Err(issue(
-            &file,
-            format!(
-                "instance document declares schema {} but was parsed as schema {INSTANCE_SCHEMA_VERSION}; left unchanged",
-                document.schema_version
-            ),
-        ));
+    if !valid_instance_id(&document.id) {
+        return Err(issue(&file, "instance id is not a safe directory name"));
     }
     validate_layout(&document.layout).map_err(|message| issue(&file, message))?;
-    let dir = match write {
-        RegistryWrite::ReadOnly => dir.to_path_buf(),
-        RegistryWrite::Migrate => ensure_dir_matches_id(dir, &document)?,
-    };
-    Ok(LoadedInstance { dir, document })
-}
-
-fn migrate_schema_zero(
-    dir: &Path,
-    file: &Path,
-    value: Value,
-) -> Result<LoadedInstance, InstanceIssue> {
-    let document = parse_schema_zero(dir, file, value)?;
-    // Move the directory before writing the upgraded document: a failed move
-    // then leaves the old document exactly where it was, and a crash after the
-    // move is retried on the next explicit operation.
-    let dir = rename_dir_to_id(dir, &document.id)?;
-    let file = dir.join(INSTANCE_FILE);
-    let bytes = serde_json::to_vec_pretty(&document)
-        .map_err(|error| issue(&file, format!("cannot encode migrated instance: {error}")))?;
-    write_atomic_blocking(&file, &bytes)
-        .map_err(|error| issue(&file, format!("cannot write migrated instance: {error}")))?;
-    Ok(LoadedInstance { dir, document })
-}
-
-/// A read-only listing parses a legacy document into the current shape in
-/// memory. It never renames the directory or writes the file.
-fn read_schema_zero(
-    dir: &Path,
-    file: &Path,
-    value: Value,
-) -> Result<LoadedInstance, InstanceIssue> {
-    let document = parse_schema_zero(dir, file, value)?;
     Ok(LoadedInstance {
         dir: dir.to_path_buf(),
         document,
     })
 }
 
-fn parse_schema_zero(
-    dir: &Path,
-    file: &Path,
-    value: Value,
-) -> Result<StoredInstance, InstanceIssue> {
-    let object = value.as_object().ok_or_else(|| {
-        issue(
-            file,
-            "legacy instance document is not a JSON object; left unchanged",
-        )
-    })?;
-    let name = string_field(object, &["name", "display_name", "title"]).ok_or_else(|| {
-        issue(
-            file,
-            "legacy instance document has no name; left unchanged (add name/display_name and retry)",
-        )
-    })?;
-    let version =
-        string_field(object, &["version", "game_version", "minecraft_version", "gameVersion"])
-            .ok_or_else(|| {
-                issue(
-                    file,
-                    "legacy instance document has no game version; left unchanged (add version/game_version and retry)",
-                )
-            })?;
-
-    let layout = parse_legacy_layout(object.get("layout"))
-        .map_err(|message| issue(file, format!("legacy layout is invalid: {message}")))?;
-    // A document without a safe id gets one derived from its directory and
-    // content. The same value is used by a read-only listing and by the later
-    // migration, so the id does not change when the directory is renamed.
-    let id = string_field(object, &["id", "instance_id"])
-        .filter(|id| valid_instance_id(id))
-        .unwrap_or_else(|| legacy_instance_id(dir, &name, &version));
-
-    let identity_object = object.get("identity").and_then(Value::as_object);
-    let player_name = object
-        .get("player_name")
-        .and_then(Value::as_str)
-        .or_else(|| object.get("player").and_then(Value::as_str))
-        .or_else(|| {
-            identity_object
-                .and_then(|identity| identity.get("name"))
-                .and_then(Value::as_str)
-        })
-        .filter(|name| !name.is_empty())
-        .unwrap_or("Player")
-        .to_string();
-    let uuid = identity_object
-        .and_then(|identity| identity.get("uuid"))
-        .and_then(Value::as_str)
-        .filter(|uuid| !uuid.is_empty())
-        .map(str::to_string)
-        .unwrap_or_else(|| offline_uuid(&player_name));
-
-    let java = parse_legacy_java(object.get("java"));
-    let source = parse_source(object.get("source"));
-    let parsed_components: Option<Vec<InstanceComponent>> = object
-        .get("components")
-        .and_then(|value| serde_json::from_value(value.clone()).ok());
-    let mut components = parsed_components.clone().unwrap_or_default();
-    // The legacy top-level version is the one this migration validated; any
-    // loader components are kept, but a conflicting old game component is not
-    // allowed to become a second truth.
-    components.retain(|component| component.id != GAME_COMPONENT);
-    components.insert(
-        0,
-        InstanceComponent {
-            id: GAME_COMPONENT.to_string(),
-            version,
-            source: Some("legacy-document".to_string()),
-        },
-    );
-
-    let mut extra = object.clone();
-    for key in LEGACY_KEYS {
-        extra.remove(*key);
-    }
-    if parsed_components.is_none() {
-        if let Some(raw) = object.get("components") {
-            extra.insert("legacy_components".to_string(), raw.clone());
-        }
-    }
-    if java.is_none() {
-        if let Some(raw) = object.get("java") {
-            extra.insert("legacy_java".to_string(), raw.clone());
-        }
-    }
-    if let Some(raw) = object.get("last_install") {
-        extra.insert("legacy_last_install".to_string(), raw.clone());
-    }
-    let extra: BTreeMap<String, Value> = extra.into_iter().collect();
-    let now = now_unix_ms();
-    let document = StoredInstance {
-        schema_version: INSTANCE_SCHEMA_VERSION,
-        id,
-        name,
-        source,
-        components,
-        java,
-        identity: OfflineIdentity {
-            name: player_name,
-            uuid,
-        },
-        memory_mb: object
-            .get("memory_mb")
-            .and_then(Value::as_i64)
-            .map(|value| value as i32),
-        isolation_policy: object
-            .get("isolation_policy")
-            .and_then(|value| serde_json::from_value(value.clone()).ok()),
-        resolved_isolation: None,
-        layout: layout.unwrap_or_default(),
-        install_revision: object
-            .get("install_revision")
-            .and_then(Value::as_u64)
-            .unwrap_or(0),
-        last_install: None,
-        created_unix_ms: object
-            .get("created_unix_ms")
-            .and_then(Value::as_u64)
-            .unwrap_or(now),
-        updated_unix_ms: now,
-        extra,
-    };
-    Ok(document)
-}
-
-/// A stable id for a legacy document that did not carry one. It is derived
-/// from the old directory name, display name and game version: listing and
-/// migration agree on it without touching disk.
-fn legacy_instance_id(dir: &Path, name: &str, version: &str) -> String {
-    let directory = dir.file_name().and_then(|name| name.to_str()).unwrap_or("");
-    let seed = format!("{directory}\u{0}{name}\u{0}{version}");
-    let uuid = offline_uuid(&seed);
-    let hex: String = uuid
-        .chars()
-        .filter(|character| character.is_ascii_hexdigit())
-        .take(16)
-        .collect();
-    format!("i-{hex}")
-}
-
-pub(crate) fn load_registry(
-    data_dir: &Path,
-    write: RegistryWrite,
-) -> Result<Registry, CommandError> {
+pub(crate) fn load_registry(data_dir: &Path) -> Result<Registry, CommandError> {
     let root = instances_root(data_dir);
     let mut registry = Registry::default();
     match load_launcher_state(data_dir) {
@@ -1002,7 +591,7 @@ pub(crate) fn load_registry(
         .collect();
     dirs.sort();
     for dir in dirs {
-        match load_instance_dir(&dir, write) {
+        match load_instance_dir(&dir) {
             Ok(instance) => {
                 if registry.find(instance.id()).is_some() {
                     registry.issues.push(issue(
@@ -1266,17 +855,7 @@ pub(crate) fn create(
 }
 
 pub(crate) fn find(data_dir: &Path, id: &str) -> Result<Registry, CommandError> {
-    find_in(data_dir, id, RegistryWrite::Migrate)
-}
-
-/// One instance for a read-only view. Show must not finish a migration just
-/// because a shell asked for its details.
-pub(crate) fn find_read_only(data_dir: &Path, id: &str) -> Result<Registry, CommandError> {
-    find_in(data_dir, id, RegistryWrite::ReadOnly)
-}
-
-fn find_in(data_dir: &Path, id: &str, write: RegistryWrite) -> Result<Registry, CommandError> {
-    let registry = load_registry(data_dir, write)?;
+    let registry = load_registry(data_dir)?;
     if registry.find(id).is_some() {
         return Ok(registry);
     }
@@ -1299,7 +878,7 @@ fn find_in(data_dir: &Path, id: &str, write: RegistryWrite) -> Result<Registry, 
 }
 
 pub(crate) fn list(data_dir: &Path) -> Result<ListInstancesResponse, CommandError> {
-    Ok(load_registry(data_dir, RegistryWrite::ReadOnly)?.into_response())
+    Ok(load_registry(data_dir)?.into_response())
 }
 
 pub(crate) fn rename(
@@ -1646,6 +1225,7 @@ pub(crate) async fn record_install(
 mod tests {
     use super::*;
     use serde_json::json;
+    use ylmcl_contract::InstanceSourceKind;
 
     fn data_dir(tag: &str) -> tempfile::TempDir {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/instances");
@@ -1729,88 +1309,6 @@ mod tests {
     }
 
     #[test]
-    fn listing_a_legacy_document_reports_it_without_writing() {
-        let data = data_dir("legacy");
-        let instances = instances_root(data.path());
-        let old_dir = instances.join("My Build");
-        std::fs::create_dir_all(&old_dir).unwrap();
-        let old_file = old_dir.join(INSTANCE_FILE);
-        std::fs::write(
-            &old_file,
-            serde_json::to_vec_pretty(&json!({
-                "name": "My Build",
-                "version": "1.20.1",
-                "java": "C:/jdk/bin/java.exe",
-                "player_name": "Alex",
-                "layout": {"game": "minecraft"},
-                "components": [
-                    {"id": "game", "version": "0.0.0"},
-                    {"id": "loader", "version": "0.15.0", "source": "fabric"}
-                ],
-                "custom_field": {"kept": true}
-            }))
-            .unwrap(),
-        )
-        .unwrap();
-        let before = std::fs::read(&old_file).unwrap();
-
-        // Listing is a read-only view: the legacy document is projected in
-        // memory and its directory name and bytes stay untouched.
-        let response = list(data.path()).unwrap();
-        assert!(response.issues.is_empty(), "{:?}", response.issues);
-        assert_eq!(response.instances.len(), 1);
-        let summary = &response.instances[0];
-        assert_eq!(summary.schema_version, INSTANCE_SCHEMA_VERSION);
-        assert_eq!(summary.name, "My Build");
-        assert_eq!(summary.game_version(), Some("1.20.1"));
-        assert_eq!(
-            summary.java.as_ref().map(|java| java.path.clone()),
-            Some(PathBuf::from("C:/jdk/bin/java.exe"))
-        );
-        assert_eq!(summary.identity.name, "Alex");
-        assert_ne!(summary.id, "My Build");
-        assert_ne!(summary.id, "1.20.1");
-        assert!(old_dir.exists(), "listing must not rename the directory");
-        assert_eq!(
-            std::fs::read(&old_file).unwrap(),
-            before,
-            "listing must not rewrite the document"
-        );
-        let id = summary.id.clone();
-
-        // An explicit operation that owns the instance finishes the migration.
-        let registry = find(data.path(), &id).unwrap();
-        let loaded = registry.find(&id).unwrap();
-        assert!(!old_dir.exists(), "the legacy directory moves to the id");
-        let new_dir = instances.join(&id);
-        assert!(new_dir.join(INSTANCE_FILE).is_file());
-        let stored: StoredInstance =
-            serde_json::from_slice(&std::fs::read(new_dir.join(INSTANCE_FILE)).unwrap()).unwrap();
-        assert_eq!(stored.extra["custom_field"]["kept"], true);
-        assert_eq!(
-            stored
-                .components
-                .iter()
-                .filter(|component| component.id == GAME_COMPONENT)
-                .count(),
-            1,
-            "the legacy top-level version replaces a conflicting game component"
-        );
-        assert!(stored
-            .components
-            .iter()
-            .any(|component| component.id == "loader" && component.version == "0.15.0"));
-        assert_eq!(stored.layout.game, "minecraft");
-        assert_eq!(loaded.summary(false).game_dir, new_dir.join("minecraft"));
-        let error = loaded.ensure_supported_install().unwrap_err();
-        assert!(
-            error.message.contains("loader") && error.message.contains("0.15.0"),
-            "a persisted loader must be refused, not installed as vanilla: {}",
-            error.message
-        );
-    }
-
-    #[test]
     fn an_unknown_instance_schema_is_preserved_and_reported() {
         let data = data_dir("unknown-schema");
         let dir = instances_root(data.path()).join("i-future");
@@ -1860,10 +1358,11 @@ mod tests {
             "listing must not rename a directory it only read"
         );
 
-        // Install/launch own the instance and may finish the move.
-        find(data.path(), &id).unwrap();
-        assert!(!wrong.exists());
-        assert!(expected.join(INSTANCE_FILE).is_file());
+        // Every registry read uses the current directory; no hidden repair pass.
+        let registry = find(data.path(), &id).unwrap();
+        assert_eq!(registry.find(&id).unwrap().dir, wrong);
+        assert!(wrong.join(INSTANCE_FILE).is_file());
+        assert!(!expected.exists());
     }
 
     #[test]
@@ -2194,7 +1693,7 @@ mod tests {
         .unwrap();
         assert_eq!(summary.isolation_policy, Some(IsolationPolicy::All));
         assert_eq!(summary.effective_isolation, Some(true));
-        let reloaded = find_read_only(data.path(), created.id()).unwrap();
+        let reloaded = find(data.path(), created.id()).unwrap();
         let summary = reloaded.find(created.id()).unwrap().summary(false);
         assert_eq!(summary.isolation_policy, Some(IsolationPolicy::All));
         assert_eq!(summary.effective_isolation, Some(true));
@@ -2247,7 +1746,7 @@ mod tests {
             "{}",
             error.message
         );
-        let reloaded = find_read_only(data.path(), created.id()).unwrap();
+        let reloaded = find(data.path(), created.id()).unwrap();
         let summary = reloaded.find(created.id()).unwrap().summary(false);
         assert_eq!(
             summary.isolation_policy, None,

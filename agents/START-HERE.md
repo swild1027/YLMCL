@@ -8,6 +8,8 @@
 2. 读 [ROADMAP §2](../docs/ROADMAP.md#2-当前基线) 与 [§9](../docs/ROADMAP.md#9-当前调度与交付接点)。**main 与候选分开；根树中的其他身份仍可能是旧M1快照。先找实际工作树，不按旧CURRENT重做。**
 3. 只查本切片的接口/证据；能说明“现在是什么、我做什么、下一步、边界、等谁、哪些未验”后，按 [PROTOCOL](PROTOCOL.md) 认领，按 [GIT](GIT.md) 完成独立分支/worktree门禁再写。
 
+brief中的messages是所有worktree共用的临时交流。`node agents/comm.mjs read <身份>`取信并标已读；等待依赖时先查消息和真实提交，不按旧CURRENT空等。没有API直达时不承诺自动唤醒外部应用。
+
 ## 工作树
 
 - 权威主树为仓库根目录；并行树在 `workspaces/`。用 `git worktree list --porcelain` 核对实际位置，不凭聊天中的旧绝对路径。

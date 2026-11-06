@@ -1150,8 +1150,11 @@ async fn a_restarted_service_reports_the_previous_session_as_lost() {
     let instance = service
         .create_instance(CreateInstanceRequest::new("restart", VERSION))
         .expect("create instance");
-    let instance_dir = instance.game_dir.parent().expect("instance directory");
-    let sessions = instance_dir.join("runtime").join("sessions");
+    let sessions = instance
+        .game_dir
+        .join(".ylmcl")
+        .join("runtime")
+        .join("sessions");
     std::fs::create_dir_all(&sessions).unwrap();
     let pid = finished_pid();
     let record = json!({

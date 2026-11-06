@@ -40,7 +40,7 @@ node scripts/git-doctor.mjs --require-bash
 
 ### AI 直接接入 linked worktree
 
-普通 `git worktree add` 只取得目标 HEAD，**不会带来主工作树未提交的代码、最新计划和协作状态**。不能只凭目标目录里的旧 AGENTS/CURRENT 开始新阶段。先在权威主工作树 `ylmcl-rust` 运行：
+普通 `git worktree add` 只取得目标 HEAD，不传未提交内容。输入已完整提交时直接建树、核对HEAD/status并接手即可；同一主线后续复用工作树。**只有确需带入必要未提交输入时**，在权威主树按下面步骤plan/bootstrap；不能凭源活动session获得写权限：
 
 ```powershell
 git worktree add --detach workspaces/ylmcl-<topic> HEAD

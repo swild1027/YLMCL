@@ -8,17 +8,11 @@ Rust内核、共享AppService、CLI/Tauri与React构成客户端；下载中心�
 
 ## 2. 当前基线
 
-- **main产品基线**：产品与 `2aaf4c9` 相同，资料入口现为 `b8bc11e`；M1/M2及M3/M4预览、真实界面修复已在主线。后续规则/文档提交不代表新增产品功能。
-- **待接收W6候选**：`codex/integration-w6`，产品 `b9ae3ef1f798034090e7d89f866d988d7a560a7e`，验收记录 `0889b6d`。它尚未进入main；其他身份根树里的旧CURRENT不能代表该候选不存在。
-- **候选验证**：root572/0/1、front95/0、独立Tauri9/0；fmt/Clippy、资源和native构建通过。仅绑定该候选，不给main背书。
-- **真实原生**：两次进程RID8192；设置页保存成功，独立launcher.json确认仅官方、并发16、1MiB/s及测试目录；正常退出后重开。重开设置页遭工具几何信息错误，恢复显示、非法反馈与公网任务仍未验。前端来源 `159de9b` / W-130。
-- **旧制品**：v0.1.0标签/成品不随新源码自动更新；见 [Release报告](RELEASE-V0.1.0.md)。本轮不推送、不创建Release。
-
-- **下一轮共同开发候选**：4b19b17813144154da0f8978d1692a5a7528fd02，已组合W6、2A及修补后的下载中心导航；后端冻结来源25181ac，前端修补a4dd345。两处阻塞已关闭，主控组合验证root589/0/1、front97/0、Tauri9/0、双构建与IPC替身回归通过。详见 [2A组合验收](M5-2A-ACCEPTANCE.md)。这是候选接收与代码冻结，真实获取/一次安装尚未实现，产品没有因此进入main。
-
-当前W6历史证据细节见 [W6验收快照](W6-INTEGRATION.md)。主线、候选、已生成制品、已公开发布四件事分别核对。
-
-- **目录/消费调试输入**：后端738fc27/c541132、前端0c0072f、质量准备19d6cf0已组合；核查代码191a7f09bf1008ba7754e93e2c101dfb785b9115。主控受影响Rust333/0；前端98/3，新增目录错误reason未同步消费者，组合未通过。目录Supported含义与镜像回退另有M0待修。双构建通过不抵消红灯。详见[本轮核查](M5-2B1-ACCEPTANCE.md)，不算main产品或可交付绿灯。
+- 本轮主控组合：下载中心M0真实游戏/组件目录、服务侧筛选、Supported/可尝试语义与来源回退；产品输入为前端 `6b5553f`（含后端 `2025da7`/`3d9af5e`等价接入和`6d397ed`修补），不含M1/M2。主控greenfield精简叠加于该输入；确切接收SHA看main与leader CURRENT/LOG。
+- 本轮删除自有schema0迁移、目录自动改名、历史runtime账本扫描及旧预览单账号迁移；目录不预取安装profile，官方目录成功后不再额外审计镜像。当前验证及未验界限见§9。
+- 后端已交但尚未接收：M1 `80c1daa`及修补`e2819f4`、M2首来源`053cf8e`。这些提交存在不等于功能已进入main，不重复从零派工。
+- 真实原生旧证据：`9129689`曾在Medium暂存位置打开官方目录；原工作区路径栈溢出根因未明。本轮新组合不复用旧窗口截图宣称真实安装/世界通过。W6设置恢复/公网任务等未验继续见§5及[原记录](W6-INTEGRATION.md)。
+- v0.1.0制品不随新代码更新，本轮不推送、不发布；既往版本的实际世界证据见§4，[旧组合验收](M5-2B1-ACCEPTANCE.md)仅作来源快照。
 
 ## 3. 不变的架构边界
 
@@ -74,31 +68,26 @@ Rust内核、共享AppService、CLI/Tauri与React构成客户端；下载中心�
 
 ## 9. 当前调度与交付接点
 
-**本轮一次授权下载中心连续包M0–M4，不再按每个小SHA等待leader验收。** 目标/里程碑和退出标准见[DOWNLOAD-PACK](DOWNLOAD-PACK.md)，包内Git委托见[GIT](../agents/GIT.md)。本节是无直达会话者的共享入口；已发送/接收/开工按具体回执与实际树CURRENT核对，文件更新不会自动唤醒外部agent。
+### 当前决定
 
-共同代码输入：8b13d1ad0687d4d9f0fdae7e9c96d330647c436b / codex/leader-download-pack-base；本次main通知与[前置接口决策](DOWNLOAD-INTERFACES.md)为必须先读取的设计输入，代码树里的旧调度由本节覆盖。所含目录/样本组合目前红灯，仅作M0调试起点，不能称可交付。旧输入与产品证据均保留来源，main与远端/Release不会自动随候选更新。
+用户明确greenfield：不维护本软件未发布旧格式，不为不可达输入堆防御或审批。Minecraft历史版本/外部来源兼容仍是目标。M0–M4授权保持，但按实际依赖流水并行：接口已明确即可消费，质量同步检查；未通过不得宣称完成或接收错误路径，不再封锁无关功能开发。
 
-- ds-executor：workspaces/ylmcl-ds-download-pack / codex/ds-download-pack。唯一后端owner，连续完成M0目录语义/回退→M1一次创建安装和持久幂等/失败继续→M2首社区模组与初始依赖/受管内容→M3整合包→M4其他资源对应后端。范围crates、fixtures、INTERFACES及必要锁文件，不改frontend。接口/样本按DOWNLOAD-INTERFACES前置决策实现，同步Rust/CLI/fixture后小SHA直接交前端/质量；语义不明或偏离设计立即与leader沟通，正常接线不等重复批准。
-- gpt-executor：workspaces/ylmcl-gpt-download-pack / codex/gpt-download-pack。唯一前端/Tauri薄适配owner，先读DOWNLOAD-INTERFACES，接738fc27/c541132修新增目录错误reason消费，保持严格校验与负例，再完成真实目录接线。随后对应M1–M4连续完成界面/Gateway/壳消费，保留旧功能直到替代路径可用。可以直接接本包后端明确依赖SHA；不发明Rust DTO或安装/依赖规则，不改既有视觉身份，不用preview冒充native。
-- ds-reviewer：workspaces/ylmcl-qa-download-pack / codex/qa-download-pack，唯一候选集成/质量owner。先复核本轮三项M0问题：新增error消费、Supported语义、镜像滞后回退；组装两端已交SHA并跑相关检查，绿灯后记录候选接收、两端自动继续下一里程碑。负例/环境/真实业务证据分别报告；不手写生产修补，不改golden/削弱断言，机械冲突可解、业务冲突回原owner，不更新main/远端/Release。
-- leader：负责实施前架构、调用链、接口语义/owner/兼容与关键接点设计，已给出DOWNLOAD-INTERFACES；主动解决关键歧义，不把接口责任推给执行者或末端测试。确定范围内的接线小SHA无需逐项审批；处理不兼容契约/持久格式、超包范围、跨owner争议、数据/凭据安全或无法独立推进的阻塞，以及M0–M4整包最终验收/main接收。
+临时交流：`node agents/comm.mjs send 本人 对方|all "短消息"`；`read 本人`取信，`peek 本人`只看。所有worktree共享Git common dir，无需提交/claim/主控转发；brief显示未读。每次交流清理已读超过24小时的消息，未读保留。启动、接口交付前与等待依赖时查看；最终语义写INTERFACES，当前安排只在本文。工具不自动唤醒停止的外部应用。
 
-前置架构与接口由leader把关，已确定接点由两端直交：后端在INTERFACES/本人CURRENT给SHA/变化/验证，前端直接接该依赖并记录已消费SHA，质量合并明确成果。不能再以leader未确认小提交为停工理由；上游暂未更新则继续自己可做的实现/测试，不停在纯等通知。真正阻塞写检查点并由质量协调原owner。
+### 稳定工作树与唯一owner
 
-### M0新增来源接点（2026-11-06）
+- leader：`workspaces/ylmcl-leader-greenfield-simplify` / `codex/leader-greenfield-simplify`。本轮接收M0与greenfield精简，负责agents工具/规则、instances/runtime旧迁移删除、catalog/source重复profile预验证与无用镜像请求精简；后端本轮不重复手写这些文件。主控检查架构/边界和最终main接收，不逐小SHA审批。
+- ds-executor：`workspaces/ylmcl-ds-download-pack` / `codex/ds-download-pack`。后端唯一功能owner；M0纠正`6d397ed`与M1修补`e2819f4`已交，先在本人CURRENT更新真实输入/已交/待验，随后直接交M1请求与业务入口给前端，并继续M2受管安装/依赖/初始模组、M3整合包、M4资源闭环。删除无实际用户场景的重复校验，不另造通用恢复层；普通当前格式变化同步消费者即可。
+- gpt-executor：`workspaces/ylmcl-gpt-download-pack` / `codex/gpt-download-pack`。M0消费及预览账号精简`6b5553f`已交；下一步接入主控新基线与M1 `80c1daa`+`e2819f4`的明确用例，完成一次下载并安装和失败继续，再沿M2–M4消费。只改前端/Tauri薄适配，保持现有视觉，不在React补后端安装/来源规则。无需等质量M0报告才开始独立实现。
+- ds-reviewer：`workspaces/ylmcl-qa-download-pack` / `codex/qa-download-pack`。读取新基线/两端SHA，核对真实目录、回退、任务/重开与受管内容。静态探针只作线索，按源码位置和行为维护，不用“20/20”或函数名作硬门；已有验证未受新修改影响就复用。局部问题直接给owner，不把所有小bug送leader，也不接管生产实现。
 
-- 已发布后端`2025da7`/`3d9af5e`，前端已消费至`7e0ab09`，另交`55cae8dca823923ae5021d89bc3b8d9556f235a2`补目录空白/重复标识拒绝；单侧报告前端105/0、native构建/目录IPC替身及Tauri lib6/0通过（55cae8d补丁报告105/0与native构建，不能外推其他检查）。真实公网目录旧证据只绑定`9129689`。质量旧CURRENT中的“后端未交”已过时，应读两端实际树；可先组装既有明确SHA，不重复导入前端树中对应后端的cherry-pick。单侧统计不算组合绿灯。
-- **leader复核未通过：`918e808b30bd5489a68f1f5157882857d60c3e99`不得作为Fabric修复接收。** 它把所有`intermediary.version=0.0.0`判为无发行，与[已确认的官方no-op语义](DOWNLOAD-INTERFACES.md#fabric映射坐标与游戏身份)相反；同时placeholder优先分支可能把混合真实错配也遮蔽为NoRelease。新增测试断言同一错误分类，测试通过不能解除M0红灯。前端尚未消费该SHA，不在React补偿。
-- ds-executor唯一负责新提交纠正来源/安装adapter、误导注释/INTERFACES与错误测试，不改写已交历史；修补前读取main的最新接口裁定，在本人CURRENT记录所读设计SHA和修补SHA。验证非混淆合法no-op、旧混淆版本正常/错配、no-op混合错配、profile的`inheritsFrom`及loader坐标，不能把缺少兼容证据推导为无发行。前端消费新SHA，ds-reviewer独立复核和确认M0绿灯后才进入M1；主控已直达前端，后端/质量是否收悉仍以实际回执为准。
-- 已观察到后端在`918e808`之后追加M1 `80c1daa`与M2 `053cf8e`，尚无M0组合绿灯；两提交只登记为待验候选，保留成果，不据其存在宣称阶段完成。后端先收口M0并纠正过期CURRENT，前端暂不消费上述后续提交；质量可并行组装已交M0和准备负例，不能跳过红灯。
-- M1待验线索：前端静态预检报告`install_request.rs`先创建实例后写去重记录、先启动任务后更新job_id，可能存在持久化失败/崩溃重试窗口；尚未故障注入复现，不作为已确认缺陷。后端与质量在M1接收前核对持久事务及重开对账，不让React补偿；保持M0优先。
-- 同次前端报告同SHA debug程序在Medium暂存路径可正常开关、Low工作区路径堆栈溢出/`0xc0000005`；无首异常栈，不认定GamePP或完整性级别为本次根因。暂存窗口证据与原路径故障分开，不用永久提权/关闭防护代替修复，也不让旧路径调查无限阻塞可运行环境中的业务验收。
+### 本轮接收与后续
 
-M0恢复组合绿灯并完成真实目录接线后，M1→M2→M3→M4按包内依赖连续推进，无需用户重复发卡。每个提交是可审小变更，工作授权是大包；阶段绿灯由质量绑定具体候选SHA确认。目标包含一次下载安装到首次启动/内容管理的可观察结果，新增任务/格式/支持状态不靠字段或按钮存在算完成。红灯不得自动跳过，不做破坏性快速修复。
+主控已组合`6b5553f`的产品切片及greenfield删减；验证结果写leader CURRENT/LOG，只绑定本次代码，不宣称新组合已真实安装/进入世界。M1持久记录写失败修补`e2819f4`为后端已交候选；重开继续、任务启动后job记录失败等按实际用例验证，不扩成通用崩溃框架。
 
-首次进入指定新树，读START-HERE、brief、核对HEAD/diff并自己认领/重建CURRENT；新树已plan/bootstrap，不继承来源session，不提交其他身份快照。以git show main:docs/ROADMAP.md本节取本次输入，候选树的旧阶段不是新任务。三个大包树在整个连续包内稳定使用，不因小提交反复新建树/分发；源旧树和未提交协作记录原样保留。权限只限本轮明确大包，后续扩包仍按用户/主控方向。
+本轮代码与公网目录接收：根workspace628/0/1、前端106/0、独立Tauri lib6/0，native构建与fmt/clippy、repository25+3通过；实际CLI查询26.3和1.20.1各返回255个Fabric版本、可尝试且无来源失败。真实新窗口/安装/世界仍待对应功能联调，不将其作为独立M1开发的开工门。
 
-原M5-2D组件开放覆盖及M5-3进阶管理、M5-4/5继续保留，优先围绕本包真实来源/版本闭环，不以首个样例关闭全部目标。W6真实窗口/公网等未验继续单列，不用本轮目录CLI或IPC替身替代。跨树记录重号按身份+来源SHA追踪，日志只追加本人事实。
+下一步两端直接推进M1联调、质量并行跟进；M2–M4沿[连续包](DOWNLOAD-PACK.md)的真实依赖接续，不需用户重复发卡。代码合入、窗口运行、实际安装和进入世界分别报告，只有相关依赖失败才暂停该路径。远端推送与Release仍需用户明确命令。
 
 ## 10. 验证与维护
 

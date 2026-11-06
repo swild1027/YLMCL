@@ -200,3 +200,17 @@
 结论：源码冲突确认，918e808不作M0修复接收；61文档246链接/coord通过，生产测试本轮未跑。
 遗留：后端新修补与接收回执、质量M0组合绿灯待到位；M1/M2不算完成。
 下一步：后端先读main裁定并新提交；质量组装已有明确M0输入后复核修补；前端不做规则补偿。
+
+
+## W-147 · 2026-11-06 18:48 · 接收M0并按greenfield删除冗余迁移和串行门
+
+工作轮数：W-147
+时间：2026-11-06 18:48
+执行者：leader
+审查人：leader
+审查对象文件：AGENTS.md、agents/、docs/、scripts/check.mjs、crates/ylmcl-app/src/instances.rs、crates/ylmcl-app/src/instance_service.rs、crates/ylmcl-app/src/runtime.rs、crates/ylmcl-contract/src/instances.rs、crates/、frontend/、fixtures/、Cargo.toml、Cargo.lock
+修改：接入6b5553产品切片69bb033；删旧schema/账本迁移及目录重复请求，补共享临时消息与H050规则。
+发现：自有旧格式适配、目录安装级预验证、官方成功后全镜像探测及全员阶段等待没有当前需求支撑；保留实际外部/磁盘/任务边界。
+结论：Rust628/0/1、front106/0、Tauri lib6/0、native/fmt/clippy通过；repository25+3与61文档241链接通过；公网两版本目录成功。
+遗留：M1/M2仍为后端候选；新组合窗口/实际安装/世界未验。外部应用不会被文件工具自动唤醒。
+下一步：前后端直接M1联调，质量并行验行为；用临时消息直交，按真实依赖推进M2–M4。

@@ -53,8 +53,8 @@ fn create_instance(data_dir: &Path) -> Value {
     json_stdout(&output)
 }
 
-fn write_session(instance_dir: &Path, owner_pid: u32, game_pid: u32, state: &str) -> PathBuf {
-    let sessions = instance_dir.join("runtime").join("sessions");
+fn write_session(game_dir: &Path, owner_pid: u32, game_pid: u32, state: &str) -> PathBuf {
+    let sessions = game_dir.join(".ylmcl").join("runtime").join("sessions");
     std::fs::create_dir_all(&sessions).unwrap();
     let record = serde_json::json!({
         "schema_version": 1,
@@ -164,13 +164,7 @@ fn the_cli_rejects_an_instance_install_while_a_session_is_unresolved() {
     let created = create_instance(&data);
     let id = created["id"].as_str().expect("id").to_string();
     let game_dir = PathBuf::from(created["game_dir"].as_str().expect("game_dir"));
-    let instance_dir = game_dir.parent().expect("instance directory");
-    write_session(
-        instance_dir,
-        std::process::id(),
-        std::process::id(),
-        "started",
-    );
+    write_session(&game_dir, std::process::id(), std::process::id(), "started");
 
     let output = run(&[
         "instance",
@@ -288,9 +282,8 @@ fn the_cli_reports_a_lost_session_left_by_a_previous_launcher() {
     let created = create_instance(&data);
     let id = created["id"].as_str().expect("id").to_string();
     let game_dir = PathBuf::from(created["game_dir"].as_str().expect("game_dir"));
-    let instance_dir = game_dir.parent().expect("instance directory");
     let pid = finished_pid();
-    write_session(instance_dir, pid, pid, "started");
+    write_session(&game_dir, pid, pid, "started");
 
     let output = run(&[
         "instance",

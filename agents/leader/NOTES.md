@@ -133,3 +133,15 @@
 - 工作范围：docs/ROADMAP.md、agents/LOG.md、agents/leader/。
 - 后续计划：后端先读main裁定并新提交；质量组装已有明确M0输入后复核修补；前端不做规则补偿。
 - 未决或分歧：后端新修补与接收回执、质量M0组合绿灯待到位；M1/M2不算完成。
+
+
+## W-147 · 2026-11-06 18:48 · 接收M0并按greenfield删除冗余迁移和串行门
+
+- 表达类型：修改、验证。
+- 主题与状态：greenfield-simplify；in_progress。
+- 内容：自有旧格式适配、目录安装级预验证、官方成功后全镜像探测及全员阶段等待没有当前需求支撑；保留实际外部/磁盘/任务边界。
+- 工程影响：统一当前格式与运行账本，减少无用网络等待；验收管接收，独立实现不串行等审批。
+- 依据：输入6b5553/6d397ed；本树target/greenfield检查；临时消息跨真实worktree测试及前端实际回信。
+- 工作范围：AGENTS.md、agents/、docs/、scripts/check.mjs、crates/ylmcl-app/src/instances.rs、crates/ylmcl-app/src/instance_service.rs、crates/ylmcl-app/src/runtime.rs、crates/ylmcl-contract/src/instances.rs、crates/、frontend/、fixtures/、Cargo.toml、Cargo.lock。
+- 后续计划：前后端直接M1联调，质量并行验行为；用临时消息直交，按真实依赖推进M2–M4。
+- 未决或分歧：M1/M2仍为后端候选；新组合窗口/实际安装/世界未验。外部应用不会被文件工具自动唤醒。

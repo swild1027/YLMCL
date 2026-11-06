@@ -26,9 +26,11 @@
 
 能直接和目标会话交流可直接发送、免重复写同一摘要；例外逐对象适用，未直达者仍需可读入口。说明分支/worktree、文档路径/提交和接入方法，不能只写本人未共享树。区分已发送/接收/开工。持久接口决定和完成状态仍更新权威来源。
 
-一个文件同一时段一个实施owner。后端定义wire、前端消费冻结样例；按可验证小提交交SHA；本轮连续包由两端直接交接、质量按明确授权组装候选，绿灯后自动进入已授权的下一里程碑。主控先把关架构、接口语义/归属/兼容与关键接点，再做整包最终接收或处理边界/阻塞，各缺陷回原owner。不得再因leader未确认小SHA停止已明确的消费工作。
+一个文件同一时段一个实施owner。主控先确定架构、接口与边界；后端定义wire，前端直接消费明确SHA，质量并行组装候选，缺陷回原owner。验收决定接收，不决定无关工作的开工；只在真实依赖缺失或关键语义冲突时暂停受影响路径。不因leader未确认小SHA停工，也不把阶段红灯扩成全员串行等待。
 
-本轮连续包开始前leader先明确架构、接口计划、owner、受影响消费者、默认/兼容和验证；关键歧义及时少量沟通，不留到末端组合才发现。确定范围内的小接线不反复审批。本轮连续包内：接口owner在INTERFACES及本人CURRENT发布SHA/变更/验证，消费者记录已接入上游SHA，质量CURRENT记录组合输入/检查/当前里程碑。没有直达会话时用这些可读记录交接；发送/接收/开工依事实区分，不要求用户每个小阶段转发。仅不兼容契约/持久格式、超范围/跨owner争议、数据安全或不可独立推进的阻塞再找leader。详细包内权限见GIT和DOWNLOAD-PACK。
+Greenfield不维护本软件旧格式。自有wire/schema可直接更新，owner同步当前消费者和必要样例即可，不因“可能有老用户”另加审批/迁移层。关键语义或职责变化、越界和跨owner争议找leader；普通字段接线由两端直交。接口owner在INTERFACES/本人CURRENT给SHA，消费者记已消费SHA，质量记候选输入与检查，不重复抄整段历史。
+
+临时想法/提问/提交通知用`comm.mjs send FROM TO|all "内容"`；`read ROLE`取信，`peek ROLE`只看不标读。消息放Git common dir的`agent-chat/`，所有linked worktree立即可见，不入Git，不需要scope/session或leader转发。每次send/read清理已读超过24小时的消息；未读保留，也可手动`prune`。取信只代表读到，不等于同意或已执行。开始、接口交付前和等待时读取；关键决定转写唯一权威文档后，临时讨论自然清掉，不另建聊天档案。不发秘密；工具不会自动唤醒停止的AI应用。
 
 ## 4. 检查点与释放
 
@@ -36,7 +38,7 @@ CURRENT保留schema：role/revision/updated_at/baseline_commit、session、task�
 
 working_copy写归属/路径/是否可构建；evidence区分observed/reported/verified/unverified。verified绑定SHA/工作树、命令/统计/退出码/局限或证据文件。handoff给盘面、可执行下一步、last_log。不存推理过程、秘密、长原始日志或虚构结果。
 
-准备重要写入、接口/范围/失败变化、长检查前后、中断或交接时checkpoint；不空写心跳。patch放target，仅替换允许顶层字段；嵌套对象整体替换，先读最新值。不改role/session/revision，不盲改expect重放旧patch。
+仅在任务/范围/接口或阻塞变化、中断交接、收尾时checkpoint；普通编辑、每个小提交和例行检查不反复登记。保持同一并行主线的worktree与session，不为小改动重建整套门禁。patch放target；不改role/session/revision，不盲改expect覆盖新状态。
 
 `checkpoint ROLE --session ID --expect REV --patch FILE`
 
@@ -46,7 +48,7 @@ working_copy写归属/路径/是否可构建；evidence区分observed/reported/v
 
 `record ROLE --session ID --expect REV --entry FILE`。entry含title/changes/findings/conclusion/remaining/next/impact/evidence，可选types；LOG是简短索引，NOTES是本人公开工程表达，不发隐含命令。结论给实际统计，没测写未验。
 
-工具在**同一工作树**锁内取最大W+1、恢复精确前缀追加并更新本身份CURRENT。不同树的锁/日志不自动共享；落笔先核对其他活动树最大号，未提交的新条目撞号只修本人，历史重号保留并用来源SHA+身份定位。H同理；不把本地原子性声称为全局取号保证。
+工具在同一工作树取本地W+1；编号只在该树/来源提交内唯一，不再跨树扫描争抢全局序号。跨树以来源SHA+身份+编号定位，合并保留双方事实，历史编号不重写。H为主控持久决定编号；临时消息不编号、不进LOG。
 
 本轮用户授权归档历史：原文/来源SHA/原路径/摘要哈希见archive manifest；旧入口留短跳转，敏感本机标识仅遮蔽并明确记录。保留最近交接和最大W标题，**不重置编号**。归档不改写过去结论；新日志仍只追加，只有后续明确整理任务才能轮转。不自动清理archive/target。
 
@@ -60,8 +62,8 @@ session、revision、scope能防遵循本协议的旧快照覆盖，不能阻止
 
 ## 7. 验收与表达
 
-owner交SHA、范围、接口/迁移、命令/统计、未验和剩余dirty归属；质量给fixed/partial/unverified及依据；leader裁定组合/方向，不把本人修补当独立审查。
+owner交SHA、范围、接口变化、相关检查和未验；质量给行为结论及依据。每轮只补一次精简交接，不给每个小提交写全套报告。leader裁定方向/组合，不把本人修补当独立审查。
 
-测试/构建、真实窗口、真实授权、实际任务、进入世界分别报告，后续改代码重新绑定证据。三项自检：耦合方向、状态/资源唯一所有者、重复规则/序列化。没有新授权不自动加全局审核。
+按变更影响选检查；旧格式删除时删除仅服务该格式的测试，不能保留虚构兼容需求。外部文件/网络、用户可输入字段、并发任务/取消和普通磁盘失败有实际场景，保留相应边界；可信内部值不层层重复校验。静态源码探针只作线索，不以函数名/测试位置代替行为验收或强制凑闸门数。测试、真实窗口和实际游戏分别报告；没有新变化不重复跑全仓。
 
 自检：`node agents/coord.mjs check`；工具回归：`node --test agents/coord.test.mjs`。历史v1原文见 [归档](../docs/archive/governance/2026-11-05-main-PROTOCOL.md)。

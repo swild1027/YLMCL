@@ -18,19 +18,19 @@ impl AppService {
     ) -> Result<InstanceSummary, CommandError> {
         let data_dir = self.require_data_dir()?;
         let created = instances::create(data_dir, request)?;
-        let registry = instances::load_registry(data_dir, instances::RegistryWrite::ReadOnly)?;
+        let registry = instances::load_registry(data_dir)?;
         Ok(created.summary(registry.selected_instance_id.as_deref() == Some(created.id())))
     }
 
     /// Every readable instance plus an explicit list of documents that could
-    /// not be read or migrated. An unreadable document is never dropped.
+    /// not be read. An unreadable document is never dropped.
     pub fn list_instances(&self) -> Result<ListInstancesResponse, CommandError> {
         instances::list(self.require_data_dir()?)
     }
 
     /// One instance as persisted, with disk facts (installed) and selection.
     pub fn instance(&self, instance_id: &str) -> Result<InstanceSummary, CommandError> {
-        let registry = instances::find_read_only(self.require_data_dir()?, instance_id)?;
+        let registry = instances::find(self.require_data_dir()?, instance_id)?;
         let instance = registry.find(instance_id).ok_or_else(|| {
             CommandError::invalid_argument("instance disappeared; refresh and retry")
         })?;

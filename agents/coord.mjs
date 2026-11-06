@@ -4,6 +4,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { openMailbox } from './comm.mjs';
 
 const ROLES = ['ds-executor', 'ds-reviewer', 'gpt-executor', 'leader'];
 const STATES = ['planned', 'in_progress', 'implemented', 'needs_review', 'blocked', 'done'];
@@ -249,6 +250,7 @@ function cli() {
     case 'brief': {
       if (args.some(arg => arg !== '--full')) throw new Error('Usage: brief ROLE [--full]');
       const full = coordinator.brief(role);
+      full.messages = openMailbox(coordinator.root).peek(role);
       result = args.includes('--full') ? full : conciseBrief(full);
       break;
     }

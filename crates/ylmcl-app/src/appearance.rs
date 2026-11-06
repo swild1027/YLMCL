@@ -70,14 +70,12 @@ impl AppService {
     fn appearance_display_name(&self, target: &AppearanceTarget) -> Result<String, CommandError> {
         match target {
             AppearanceTarget::Offline => Ok("Player".to_string()),
-            AppearanceTarget::Instance(id) => {
-                crate::instances::find_read_only(self.require_data_dir()?, id)?
-                    .find(id)
-                    .map(|instance| instance.summary(false).identity.name)
-                    .ok_or_else(|| {
-                        CommandError::invalid_argument("instance disappeared; refresh and retry")
-                    })
-            }
+            AppearanceTarget::Instance(id) => crate::instances::find(self.require_data_dir()?, id)?
+                .find(id)
+                .map(|instance| instance.summary(false).identity.name)
+                .ok_or_else(|| {
+                    CommandError::invalid_argument("instance disappeared; refresh and retry")
+                }),
             AppearanceTarget::Account(id) => self
                 .accounts()?
                 .accounts

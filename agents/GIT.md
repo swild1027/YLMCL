@@ -6,7 +6,7 @@
 
 代码、测试、fixtures、配置、文档写入前：brief/claim → 核对真实HEAD/diff和归属 → 本人分支/独立worktree → 精确scope。缺项只能只读，不能先写后补。纯只读审查不建分支。
 
-- 一个切片一个owner/分支/worktree；分支前缀codex/，新树只放根目录workspaces/，根树为main。
+- 每条并行主线一个owner/分支/worktree；分支前缀codex/，新树只放根目录workspaces/，根树为main。同一主线连续复用，不为小提交重建树或重复claim/release。
 - 在本人树只写scope，不用主树、stash或切分支代替并行隔离。没有登记也可能有外部写入。
 - 交付必须精确暂存、验证、提交本人成果并给SHA；只有diff不算完成。既有未提交成果保留，主控明确接管后补齐Git，不覆盖或代提交未知成果。
 - 主控只接明确SHA，在专用集成树合并/复验；开发者默认不合并他人分支或更新共享main；本轮连续包按下述窄例外接收明确依赖。接口不稳定先交最小契约，消费者不猜测。
@@ -25,11 +25,11 @@
 
 仅限docs/DOWNLOAD-PACK.md的M0–M4：执行者可在本人独立树接入另一执行者已提交、范围明确的依赖SHA用于本包消费，导入不改变原文件owner，不把对方CURRENT/session当写权限。ds-reviewer可在指定质量候选树合并双方已交SHA、解归属清楚的机械冲突并验证/提交候选；业务冲突由原owner修补，禁止代提交dirty或手写生产功能。
 
-这些候选/依赖接收无需leader逐项确认，其他默认规则仍有效：不得更新main、推送、创建Release或改历史，不越过持久格式/用户数据/凭据安全边界。质量CURRENT区分集成引入与本人测试/记录，注明输入SHA及红灯/绿灯；红灯只作调试输入，不称可交付。PROJECT允许范围的扩大仅为本次候选组装，并非永久转交生产owner。
+这些候选/依赖接收无需leader逐项确认。Greenfield当前格式可由owner直接演进并同步消费者，不要求兼容未发布旧格式。不得更新main、推送、创建Release或改历史；质量注明实际输入/未验，已知缺陷不称通过，但不封锁无关实现。范围扩大只为候选组装，不转交生产owner。
 
 ## 3. 接入工作树
 
-已提交基线：`git worktree add -b codex/<topic> workspaces/<tree> <SHA>`。有必要未提交输入先主控确认，按Git流程plan/bootstrap；目标须同HEAD且干净，失败保留现场不自动删除。无必要输入也按接入检查核对快照，源活动session不继承为写权限。
+已提交基线：`git worktree add -b codex/<topic> workspaces/<tree> <SHA>`，核对HEAD/status后即可接手；只有确需传递未提交输入才plan/bootstrap。源活动session不继承，失败保留现场，不自动删除。
 
 bootstrap不传忽略目录、依赖缓存、WebView、账号凭据或真实实例。依赖按目标锁文件安装/正常复用工具缓存，不复制真实数据提速。移动工作树后以git worktree list和main入口核对路径，别重建已有切片。
 
@@ -39,7 +39,7 @@ bootstrap不传忽略目录、依赖缓存、WebView、账号凭据或真实实�
 
 只 `git add -- <明确本人路径>`；共享脏树禁止add . / add -A。发现他人已暂存内容保留，不擅自unstage。误暂存本人路径可restore --staged；该权限不包含恢复工作文件。
 
-提交前读完整staged diff、`git diff --cached --check`、`node scripts/git-doctor.mjs --check --staged`，同时人工核对秘密/个人信息，路径扫描不是安全证明。
+本人新增/手写改动提交前读staged diff、跑`git diff --cached --check`与`node scripts/git-doctor.mjs --check --staged`，核对秘密。纯接入已交SHA核对来源、范围与冲突，再跑受影响检查，不重复通读已审整包或为同一输入反复全仓验收。
 
 提交采用feat/fix/refactor/test/docs/chore(scope)。交付给出基线/SHA、实际文件、接口迁移、检查统计/退出码、未验、剩余dirty归属。交付后停止写入；修补另加提交，不改写已交历史。
 
