@@ -18,6 +18,8 @@ Rust内核、共享AppService、CLI/Tauri与React构成客户端；下载中心�
 
 当前W6历史证据细节见 [W6验收快照](W6-INTEGRATION.md)。主线、候选、已生成制品、已公开发布四件事分别核对。
 
+- **目录/消费调试输入**：后端738fc27/c541132、前端0c0072f、质量准备19d6cf0已组合；核查代码191a7f09bf1008ba7754e93e2c101dfb785b9115。主控受影响Rust333/0；前端98/3，新增目录错误reason未同步消费者，组合未通过。目录Supported含义与镜像回退另有M0待修。双构建通过不抵消红灯。详见[本轮核查](M5-2B1-ACCEPTANCE.md)，不算main产品或可交付绿灯。
+
 ## 3. 不变的架构边界
 
 - React → Gateway/DTO → Tauri → AppService；CLI → 同一AppService。Rust contract是序列化权威，壳不重建业务规则，preview/native不静默切换。
@@ -50,7 +52,7 @@ Rust内核、共享AppService、CLI/Tauri与React构成客户端；下载中心�
 ## 7. 当前轮与后续
 
 <a id="m5-download-community"></a>
-**2A契约与导航候选已接收；当前推进2B-1真实目录和前端冻结样本消费。** W6未验单独保留。 M5-0/M5-1不从零重派。当前问题是技术切片完成与玩家任务完成没有对齐；缺口和功能布局见 [PLAYER-FLOWS](PLAYER-FLOWS.md)，交付依赖见 [M5专项](M5-DOWNLOAD-COMMUNITY-PLAN.md)。
+**当前改为DOWNLOAD-PACK M0–M4连续交付，先在包内收口组合红灯，再连续推进完整玩家闭环。** W6未验单独保留。 M5-0/M5-1不从零重派。当前问题是技术切片完成与玩家任务完成没有对齐；缺口和功能布局见 [PLAYER-FLOWS](PLAYER-FLOWS.md)，交付依赖见 [M5专项](M5-DOWNLOAD-COMMUNITY-PLAN.md)。
 
 - M5-2A：形状与失败样本已冻结，来源25181ac；导航回归已修补，来源a4dd345。两端进入下述2B-1/消费切片，不重复修旧问题。
 - M5-2B：先2B-1真实游戏/组件目录与可调用接点，再2B-2一次确认创建安装、幂等/失败继续。前者通过不代表后者已实现；原版和已有loader先形成垂直闭环。
@@ -72,20 +74,22 @@ Rust内核、共享AppService、CLI/Tauri与React构成客户端；下载中心�
 
 ## 9. 当前调度与交付接点
 
-**可开始下一轮：后端2B-1与前端2A消费并行，真实目录接线等后端先交小SHA。** 已准备树并完成plan/bootstrap；以下通知由用户转发，尚未声称目标已接收/认领/开工。两处旧阻塞已关闭，证据见[组合验收](M5-2A-ACCEPTANCE.md)。
+**本轮一次授权下载中心连续包M0–M4，不再按每个小SHA等待leader验收。** 目标/里程碑和退出标准见[DOWNLOAD-PACK](DOWNLOAD-PACK.md)，包内Git委托见[GIT](../agents/GIT.md)。已落盘待用户转发，不冒认其他会话已接收/认领/开工。
 
-共同输入：4b19b17813144154da0f8978d1692a5a7528fd02 / codex/leader-m5-2a-accept。三树HEAD相同；不要在旧交付树继续堆新包。进入指定树先brief、核对真实HEAD/diff并自行认领/重建CURRENT；旧任务与bootstrap快照不代表本轮写权限。开始时运行 git show main:docs/ROADMAP.md 读取本节，树内旧暂停安排由本通知替代；其他身份CURRENT快照不提交。
+共同代码输入：8b13d1ad0687d4d9f0fdae7e9c96d330647c436b / codex/leader-download-pack-base；本次main通知与[前置接口决策](DOWNLOAD-INTERFACES.md)为必须先读取的设计输入，代码树里的旧调度由本节覆盖。所含目录/样本组合目前红灯，仅作M0调试起点，不能称可交付。旧输入与产品证据均保留来源，main与远端/Release不会自动随候选更新。
 
-- leader：2A冻结/组合验收已完成；接收后端首个目录服务签名/请求错误样例SHA，确认后交前端接线，并集成定向复验。W6原生重开/公网未验继续单列；产品候选与main/Release分开。
-- ds-executor：workspaces/ylmcl-ds-m5-2b1 / codex/ds-executor-m5-2b1。唯一拥有crates/的contract/app/metadata/source、必要core规则、CLI调用与fixtures/m5、docs/INTERFACES。先冻结可调用的目录请求/服务签名与错误小提交，再实现官方游戏目录及按精确游戏版本查询的真实组件目录。复用既有source/LoaderRegistry与设置策略，不新建注册中心。先完成一个真实来源的纵向能力，其他组件的无发行/未适配/受限/未知如实展示，不写死支持全集。返回能力须来自真实元数据，未知/无结果/网络失败分开。此包不实现社区模组获取、全部组件安装或一次创建安装；2B-2另排。
-- gpt-executor：workspaces/ylmcl-gpt-m5-contract-consume / codex/gpt-executor-m5-contract-consume。唯一拥有frontend/src、frontend/tests与后续必要src-tauri薄适配。现在可做2A形状镜像与fixture守卫、路由类别到wire的集中映射、目录/可用性/选择失效与冲突显示；原fixture的Ready+conflicts是负例，不能变成可提交。后端首SHA确认前不猜invoke命令、native不混测试数据，继续保留真实创建/安装过渡入口。后端签名确认后再接Tauri命令/注册和native目录请求；不改Rust业务DTO或解析/安装规则。既有视觉风格保持。
-- ds-reviewer：workspaces/ylmcl-ds-m5-2b-quality / codex/ds-reviewer-m5-2b-quality。先核对2A负例、类别映射与版本失效/冲突场景，准备2B-1无发行/限流/超时/坏响应/未知组件样本；新SHA到位后定向复核。只读/测试与质量记录，不代写生产功能，不全仓巡检；新增测试仍须本人scope且不改golden/断言。真实窗口由前端独占测试，不能抢桌面。
+- ds-executor：workspaces/ylmcl-ds-download-pack / codex/ds-download-pack。唯一后端owner，连续完成M0目录语义/回退→M1一次创建安装和持久幂等/失败继续→M2首社区模组与初始依赖/受管内容→M3整合包→M4其他资源对应后端。范围crates、fixtures、INTERFACES及必要锁文件，不改frontend。接口/样本按DOWNLOAD-INTERFACES前置决策实现，同步Rust/CLI/fixture后小SHA直接交前端/质量；语义不明或偏离设计立即与leader沟通，正常接线不等重复批准。
+- gpt-executor：workspaces/ylmcl-gpt-download-pack / codex/gpt-download-pack。唯一前端/Tauri薄适配owner，先读DOWNLOAD-INTERFACES，接738fc27/c541132修新增目录错误reason消费，保持严格校验与负例，再完成真实目录接线。随后对应M1–M4连续完成界面/Gateway/壳消费，保留旧功能直到替代路径可用。可以直接接本包后端明确依赖SHA；不发明Rust DTO或安装/依赖规则，不改既有视觉身份，不用preview冒充native。
+- ds-reviewer：workspaces/ylmcl-qa-download-pack / codex/qa-download-pack，唯一候选集成/质量owner。先复核本轮三项M0问题：新增error消费、Supported语义、镜像滞后回退；组装两端已交SHA并跑相关检查，绿灯后记录候选接收、两端自动继续下一里程碑。负例/环境/真实业务证据分别报告；不手写生产修补，不改golden/削弱断言，机械冲突可解、业务冲突回原owner，不更新main/远端/Release。
+- leader：负责实施前架构、调用链、接口语义/owner/兼容与关键接点设计，已给出DOWNLOAD-INTERFACES；主动解决关键歧义，不把接口责任推给执行者或末端测试。确定范围内的接线小SHA无需逐项审批；处理不兼容契约/持久格式、超包范围、跨owner争议、数据/凭据安全或无法独立推进的阻塞，以及M0–M4整包最终验收/main接收。
 
-先后接点：后端服务签名小SHA→leader确认→前端native接线；此前两端各自工作不互等。后端目录实现与前端样本/状态展示同时进行。2B-1退出要求：目录调用可达、版本变化清除失效选择、错误不伪装空结果、来源/兼容限制明确，且前端/native实际消费一致。真实公网验证与受控HTTP分别报；没测不宣称通过。
+前置架构与接口由leader把关，已确定接点由两端直交：后端在INTERFACES/本人CURRENT给SHA/变化/验证，前端直接接该依赖并记录已消费SHA，质量合并明确成果。不能再以leader未确认小提交为停工理由；上游暂未更新则继续自己可做的实现/测试，不停在纯等通知。真正阻塞写检查点并由质量协调原owner。
 
-后续2B-2才交一次“下载并安装”及后端持久幂等/失败继续；不能以dedupe_key字符串或按钮存在算完成。2C初始模组、2D持续组件覆盖、2E/2F其他资源与M5-3已安装内容管理仍按专项接续，不被本轮小包挤掉。
+M0恢复组合绿灯并完成真实目录接线后，M1→M2→M3→M4按包内依赖连续推进，无需用户重复发卡。每个提交是可审小变更，工作授权是大包；阶段绿灯由质量绑定具体候选SHA确认。目标包含一次下载安装到首次启动/内容管理的可观察结果，新增任务/格式/支持状态不靠字段或按钮存在算完成。红灯不得自动跳过，不做破坏性快速修复。
 
-来源树ylmcl-ds-m5-2a与ylmcl-gpt-download-center的未提交协作记录/其他CURRENT继续保留，不代提交/覆盖。实际路径以git worktree list为准，新的树统一在根workspaces/；不同树的记录/锁不自动共享，编号重号按来源SHA+身份追溯。
+首次进入指定新树，读START-HERE、brief、核对HEAD/diff并自己认领/重建CURRENT；新树已plan/bootstrap，不继承来源session，不提交其他身份快照。以git show main:docs/ROADMAP.md本节取本次输入，候选树的旧阶段不是新任务。三个大包树在整个连续包内稳定使用，不因小提交反复新建树/分发；源旧树和未提交协作记录原样保留。权限只限本轮明确大包，后续扩包仍按用户/主控方向。
+
+原M5-2D组件开放覆盖及M5-3进阶管理、M5-4/5继续保留，优先围绕本包真实来源/版本闭环，不以首个样例关闭全部目标。W6真实窗口/公网等未验继续单列，不用本轮目录CLI或IPC替身替代。跨树记录重号按身份+来源SHA追踪，日志只追加本人事实。
 
 ## 10. 验证与维护
 

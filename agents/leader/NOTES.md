@@ -85,3 +85,27 @@
 - 工作范围：docs/M5-2A-ACCEPTANCE.md、docs/ROADMAP.md、docs/M5-DOWNLOAD-COMMUNITY-PLAN.md、agents/LOG.md、agents/leader/、agents/PROJECT.json。
 - 后续计划：转发两执行卡和质量辅助；leader先接后端签名再通知前端接线。
 - 未决或分歧：未代认领或声称接收开工；产品未进main，真实窗口/网络/游戏未验。
+
+
+## W-143 · 2026-11-06 14:09 · 目录消费组合核查与连续大包授权
+
+- 表达类型：修改、验证。
+- 主题与状态：download-pack-accept-and-dispatch；done。
+- 内容：前端新catalog reason未消费导致组合98/3；目录Supported与契约定义冲突，镜像负答提前终止回退。
+- 工程影响：保留质量与安全门，移除不必要主控接口小门禁，扩大一次授权任务。
+- 依据：M5-2B1-ACCEPTANCE、DOWNLOAD-PACK、H048；target/pack-*与只读probe。
+- 工作范围：AGENTS.md、agents/、docs/、crates/、frontend/、fixtures/、scripts/、.gitignore、WORKSPACE-NOTICE.md。
+- 后续计划：准备稳定三树，M0绿灯后自动连做M1-M4；不再逐步等待leader调度。
+- 未决或分歧：M0三项需两owner/质量包内闭合，native接线与真实业务未验，生产未进main。
+
+
+## W-144 · 2026-11-06 14:18 · 发布连续包及leader前置接口决策
+
+- 表达类型：修改、验证。
+- 主题与状态：download-pack-notice；done。
+- 内容：主控必须先统一接口语义/owner/消费矩阵；减少逐小SHA批准不转移设计责任。
+- 工程影响：主控把控架构方向，包内少量关键沟通及自主衔接，避免最后才发现各做一套。
+- 依据：DOWNLOAD-INTERFACES、DOWNLOAD-PACK、M5-2B1-ACCEPTANCE、ROADMAP §9；8b13d1ad。
+- 工作范围：AGENTS.md、agents/GIT.md、agents/PROTOCOL.md、agents/PROJECT.json、agents/README.md、agents/LOG.md、agents/leader/、docs/DOWNLOAD-PACK.md、docs/M5-2B1-ACCEPTANCE.md、docs/ROADMAP.md、docs/M5-DOWNLOAD-COMMUNITY-PLAN.md、docs/DOWNLOAD-INTERFACES.md。
+- 后续计划：两端直接接明确接口SHA，质量M0绿灯后连续推进；关键语义/兼容变化由leader及时裁定。
+- 未决或分歧：组合前端98/3与目录语义/回退仍待原owner按前置决策闭合；未合产品、未推送发布。

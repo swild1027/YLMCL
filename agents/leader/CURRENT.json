@@ -1,43 +1,51 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 137,
-  "updated_at": "2026-11-06T04:39:16.462Z",
-  "baseline_commit": "593eed1e00acacbf24b705d54f73c1d2b88a1de3",
+  "revision": 143,
+  "updated_at": "2026-11-06T06:18:37.226Z",
+  "baseline_commit": "42c8c5e67670d28e716665445b81de32a2d6e5c8",
   "session": null,
   "task": {
-    "id": "m5-2b-dispatch",
-    "stage": "验收与下一轮调度已发布",
+    "id": "download-pack-notice",
+    "stage": "主控前置接口决策与连续包调度发布",
     "status": "done",
-    "objective": "将2A冻结和下一轮共同SHA/三工作面边界公开到main，产品保留集成候选",
+    "objective": "发布连续大包与主控前置架构/接口决策，明确常规直交和关键变更沟通，不转移leader接口责任",
     "scope": [
-      "docs/M5-2A-ACCEPTANCE.md",
-      "docs/ROADMAP.md",
-      "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md",
+      "AGENTS.md",
+      "agents/GIT.md",
+      "agents/PROTOCOL.md",
+      "agents/PROJECT.json",
+      "agents/README.md",
       "agents/LOG.md",
       "agents/leader/",
-      "agents/PROJECT.json"
+      "docs/DOWNLOAD-PACK.md",
+      "docs/M5-2B1-ACCEPTANCE.md",
+      "docs/ROADMAP.md",
+      "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md",
+      "docs/DOWNLOAD-INTERFACES.md"
     ],
     "non_goals": [
-      "不修改产品/来源树/其他CURRENT",
+      "不修改生产或他人CURRENT",
       "不推送发布"
     ],
     "completed": [
-      "2A与导航组合4b19b178已冻结接收，原两处代码阻塞关闭",
-      "3个下一轮独立树均为4b19b178并plan/bootstrap，不代认领",
-      "主线报告、路线、2B-1/2B-2依赖和机器入口更新"
+      "H048连续包与H049主控前置架构/接口责任落盘",
+      "DOWNLOAD-INTERFACES明确命令请求/字段/错误/支持语义、后续owner/幂等边界及消费矩阵",
+      "连续M0-M4稳定三树已plan/bootstrap，代码共同输入8b13d1ad是红灯调试基线",
+      "main仅接文档规则，未将98/3组合当产品通过；repository22+3与61/245资料校验通过"
     ],
     "next_actions": [
-      "用户转发任务，后端2B-1与前端2A消费同时开始；后端首签名SHA确认后前端接native",
-      "ds-reviewer样本与新SHA定向复核，leader组合接收；2B-2另排"
+      "用户转发连续包安排；三人先读main§9与DOWNLOAD-INTERFACES",
+      "按leader前置决策闭合M0组合错误，再由质量里程碑绿灯后自动推进M1-M4；关键语义变化及时找leader"
     ],
     "blockers": [],
     "dependencies": []
   },
   "read_next": [
     "docs/ROADMAP.md",
-    "docs/M5-2A-ACCEPTANCE.md",
-    "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md"
+    "docs/DOWNLOAD-INTERFACES.md",
+    "docs/DOWNLOAD-PACK.md",
+    "docs/M5-2B1-ACCEPTANCE.md"
   ],
   "working_copy": {
     "paths": [
@@ -45,26 +53,31 @@
       "agents/ds-reviewer/CURRENT.json",
       "agents/gpt-executor/CURRENT.json"
     ],
-    "attribution": "本树三份其他CURRENT仅bootstrap快照不提交；验收/计划/本人记录由leader提交至main",
-    "note": "产品代码留4b19b178候选，主线只接通知；不推送发布"
+    "attribution": "三份其他CURRENT仅bootstrap快照不提交；本人规则、接口规划及验收报告提交main",
+    "note": "代码红灯留候选8b13d1ad，不推送发布"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "docs/M5-2A-ACCEPTANCE.md",
-      "summary": "主控组合485c5c0 root589/0/1、front97/0、Tauri9/0、preview/native构建、IPC替身回归、repository22+3均通过；真实Tauri/网络/世界未验。"
+      "ref": "docs/M5-2B1-ACCEPTANCE.md",
+      "summary": "组合受影响Rust333/0；前端98/3并只读probe定位新目录错误reason；双构建和native样本隔离通过；真实窗口/公网/游戏未复验。"
     },
     {
       "kind": "verified",
-      "ref": "4b19b17813144154da0f8978d1692a5a7528fd02",
-      "summary": "三目标HEAD均为该输入，plan/bootstrap成功；文档58/234/36源33档案与协调检查通过，目标未认领。"
+      "ref": "docs/DOWNLOAD-INTERFACES.md",
+      "summary": "leader已前置规定现有命令包裹/请求投影、M0 installable加法语义与支持证据区别、新error消费、M1-M4调用/状态owner和关键变更沟通。仅规格，代码尚未实现，不能直接假定字段存在。"
+    },
+    {
+      "kind": "verified",
+      "ref": "node scripts/check.mjs --scope repository",
+      "summary": "exit0，Node22/0+Windows3/0；61文档245链接/36来源33档案无错误，coord check通过。"
     }
   ],
   "handoff": {
-    "summary": "2A与修补导航候选接收；当前转为2B-1目录服务和前端冻结样本消费。先服务签名小SHA后native接线；三树准备，任务由用户转发。",
-    "last_log": "W-140",
+    "summary": "提速减重复审批不转移leader架构/接口责任；本轮前置设计在DOWNLOAD-INTERFACES。三人大包连续推进，普通接口直交，语义/兼容改变找leader，main/发布与整包验收仍保留。",
+    "last_log": "W-144",
     "bootstrap_confirmed_by_owner": true,
-    "released_session": "11b4ab22-d529-4349-b1cb-02fa2b5e2580",
-    "released_at": "2026-11-06T04:39:16.462Z"
+    "released_session": "a081c712-a8cc-43d3-95fa-61691713db8f",
+    "released_at": "2026-11-06T06:18:37.226Z"
   }
 }

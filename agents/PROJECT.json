@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-06T04:38:03.213Z",
+  "updated_at": "2026-11-06T06:16:56.605Z",
   "goal": "围绕玩家任务交付客户端：统一下载中心、按版本发现和适配启动组件、资源准确安装到实例/世界；当前安排与main/候选边界只看ROADMAP。",
   "constraints": [
     "Rust contract为wire权威；CLI/Tauri共用AppService；preview/native分开。",
@@ -16,9 +16,11 @@
     "compatibility": "docs/COMPATIBILITY.md",
     "user_decisions": "agents/README.md",
     "handoff_rules": "agents/PROTOCOL.md",
-    "review_snapshot": "docs/M5-2A-ACCEPTANCE.md",
+    "review_snapshot": "docs/M5-2B1-ACCEPTANCE.md",
     "current_round": "docs/ROADMAP.md#9-当前调度与交付接点",
-    "player_flows": "docs/PLAYER-FLOWS.md"
+    "player_flows": "docs/PLAYER-FLOWS.md",
+    "work_package": "docs/DOWNLOAD-PACK.md",
+    "interface_design": "docs/DOWNLOAD-INTERFACES.md"
   },
   "roles": {
     "ds-executor": {
@@ -41,8 +43,15 @@
         "README.md",
         "AGENTS.md",
         "CONTRIBUTING.md",
-        "docs/"
-      ]
+        "docs/",
+        "crates/",
+        "frontend/",
+        "fixtures/",
+        "scripts/",
+        "Cargo.toml",
+        "Cargo.lock"
+      ],
+      "scope_note": "H048本包新增范围仅为在指定候选树引入已提交SHA并验证，非生产功能owner；手写生产修补回原owner。其他质量测试/记录仍限本人具体scope。"
     },
     "gpt-executor": {
       "checkpoint": "agents/gpt-executor/CURRENT.json",

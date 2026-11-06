@@ -144,3 +144,31 @@
 结论：验收证据已落盘；后端目录服务与前端样本消费可并行，native调用等签名小SHA。
 遗留：未代认领或声称接收开工；产品未进main，真实窗口/网络/游戏未验。
 下一步：转发两执行卡和质量辅助；leader先接后端签名再通知前端接线。
+
+
+## W-143 · 2026-11-06 14:09 · 目录消费组合核查与连续大包授权
+
+工作轮数：W-143
+时间：2026-11-06 14:09
+执行者：leader
+审查人：leader
+审查对象文件：AGENTS.md、agents/、docs/、crates/、frontend/、fixtures/、scripts/、.gitignore、WORKSPACE-NOTICE.md
+修改：组装三已交来源并新增核查/连续包，更新H048及窄Git候选委托。
+发现：前端新catalog reason未消费导致组合98/3；目录Supported与契约定义冲突，镜像负答提前终止回退。
+结论：不作产品接收，仅红灯调试输入；受影响Rust333/0、双构建及repository22+3通过。
+遗留：M0三项需两owner/质量包内闭合，native接线与真实业务未验，生产未进main。
+下一步：准备稳定三树，M0绿灯后自动连做M1-M4；不再逐步等待leader调度。
+
+
+## W-144 · 2026-11-06 14:18 · 发布连续包及leader前置接口决策
+
+工作轮数：W-144
+时间：2026-11-06 14:18
+执行者：leader
+审查人：leader
+审查对象文件：AGENTS.md、agents/GIT.md、agents/PROTOCOL.md、agents/PROJECT.json、agents/README.md、agents/LOG.md、agents/leader/、docs/DOWNLOAD-PACK.md、docs/M5-2B1-ACCEPTANCE.md、docs/ROADMAP.md、docs/M5-DOWNLOAD-COMMUNITY-PLAN.md、docs/DOWNLOAD-INTERFACES.md
+修改：同步H048/H049、Git窄委托、DOWNLOAD-INTERFACES与M0-M4安排到main。
+发现：主控必须先统一接口语义/owner/消费矩阵；减少逐小SHA批准不转移设计责任。
+结论：三稳定树已备，代码输入8b13d1ad为M0红灯调试起点；规则/资料repository22+3通过。
+遗留：组合前端98/3与目录语义/回退仍待原owner按前置决策闭合；未合产品、未推送发布。
+下一步：两端直接接明确接口SHA，质量M0绿灯后连续推进；关键语义/兼容变化由leader及时裁定。

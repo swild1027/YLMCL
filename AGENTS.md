@@ -12,7 +12,7 @@
 ## 写入与调度
 
 - 写代码、测试、配置或文档前完成 brief/claim、scope、本人分支和独立 worktree；新工作树只放根目录 `workspaces/`。接入/迁移方法见 [Git流程](docs/GIT-WORKFLOW.md)，先 plan/bootstrap，不复制源活动 session 的写权限。
-- main 是权威主线，候选有自己的基线/证据，不能把候选测试算给 main。交付须有 owner 提交 SHA；主控在独立集成树接收明确 SHA。不覆盖、不 reset/stash/代提交他人改动。
+- main 是权威主线，候选有自己的基线/证据，不能把候选测试算给 main。交付须有 owner 提交 SHA；主控在独立集成树接收明确 SHA；本轮DOWNLOAD-PACK另授权执行者接入明确依赖SHA、ds-reviewer组装指定候选（见GIT），共享main仍只由leader最终接收。不覆盖、不 reset/stash/代提交他人改动。
 - 主控安排默认更新工作区 ROADMAP；能直达目标会话时可直接发，未直达者仍须可见文件入口。明确已发送/接收/开工，说明基线、范围、并行/等待和交付；逐字指挥卡只在对话给出。
 - leader 可按用户任务管理全仓本地分支/工作树/集成；推送需用户命令，产品 Release 需单独明确命令。coord release 只释放协作登记。
 - session/revision 拒绝旧会话覆盖；无登记不证明没有外部写入。结束用 checkpoint → record → release，规则详见 PROTOCOL。
