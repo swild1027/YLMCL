@@ -72,13 +72,15 @@ Rust内核、共享AppService、CLI/Tauri与React构成客户端；下载中心�
 
 用户明确greenfield：不维护本软件未发布旧格式，不为不可达输入堆防御或审批。Minecraft历史版本/外部来源兼容仍是目标。M0–M4授权保持，但按实际依赖流水并行：接口已明确即可消费，质量同步检查；未通过不得宣称完成或接收错误路径，不再封锁无关功能开发。
 
-临时交流：`node agents/comm.mjs send 本人 对方|all "短消息"`；`read 本人`取信，`peek 本人`只看。所有worktree共享Git common dir，无需提交/claim/主控转发；brief显示未读。每次交流清理已读超过24小时的消息，未读保留。启动、接口交付前与等待依赖时查看；最终语义写INTERFACES，当前安排只在本文。工具不自动唤醒停止的外部应用。
+主控低频介入：长包M1–M4与边界/关键节点已下发，包内两执行者和质量直接协调，普通进展/接口/局部问题不呼叫主控。关键节点由团队自检，交小阶段后继续下一项；原则或协调冲突经三方仍无法解决时，整理摘要给人类，由人类召回主控。整包准备就绪后集中交主控最终验收，主控不主动轮询和逐段复审。
+
+临时交流：`node agents/comm.mjs send 本人 对方|all "短消息"`；all仅执行团队，不抄送leader。`read 本人`取信，`peek 本人`只看；跨worktree共享，无需提交/claim/主控转发。已读24小时后随收发清理，未读保留。交接/等待时读取，持久结论回接口文档；不自动唤醒外部应用或主控。
 
 ### 稳定工作树与唯一owner
 
-- leader：`workspaces/ylmcl-leader-greenfield-simplify` / `codex/leader-greenfield-simplify`。本轮接收M0与greenfield精简，负责agents工具/规则、instances/runtime旧迁移删除、catalog/source重复profile预验证与无用镜像请求精简；后端本轮不重复手写这些文件。主控检查架构/边界和最终main接收，不逐小SHA审批。
+- leader：`workspaces/ylmcl-leader-greenfield-simplify` / `codex/leader-greenfield-simplify`。M0与greenfield精简已在main943ebf2，原手写scope已释放。接下来不驻场调度，保留长包最终验收/main接收；未决原则冲突由人类召回。
 - ds-executor：`workspaces/ylmcl-ds-download-pack` / `codex/ds-download-pack`。后端唯一功能owner；M0纠正`6d397ed`与M1修补`e2819f4`已交，先在本人CURRENT更新真实输入/已交/待验，随后直接交M1请求与业务入口给前端，并继续M2受管安装/依赖/初始模组、M3整合包、M4资源闭环。删除无实际用户场景的重复校验，不另造通用恢复层；普通当前格式变化同步消费者即可。
-- gpt-executor：`workspaces/ylmcl-gpt-download-pack` / `codex/gpt-download-pack`。M0消费及预览账号精简`6b5553f`已交；下一步接入主控新基线与M1 `80c1daa`+`e2819f4`的明确用例，完成一次下载并安装和失败继续，再沿M2–M4消费。只改前端/Tauri薄适配，保持现有视觉，不在React补后端安装/来源规则。无需等质量M0报告才开始独立实现。
+- gpt-executor：`workspaces/ylmcl-gpt-download-pack` / `codex/gpt-download-pack`。已报告M1生产`3e28a158dca71955eceb098de010c6a1ae87cfbd`及回归`1c106a5`，由质量与后端直接核对，主控本轮未验收该产品。随后继续M2–M4消费，不因小阶段交付停止整个长包。只改前端/Tauri薄适配、保持视觉，不在React补业务规则。
 - ds-reviewer：`workspaces/ylmcl-qa-download-pack` / `codex/qa-download-pack`。读取新基线/两端SHA，核对真实目录、回退、任务/重开与受管内容。静态探针只作线索，按源码位置和行为维护，不用“20/20”或函数名作硬门；已有验证未受新修改影响就复用。局部问题直接给owner，不把所有小bug送leader，也不接管生产实现。
 
 ### 本轮接收与后续
@@ -88,6 +90,8 @@ Rust内核、共享AppService、CLI/Tauri与React构成客户端；下载中心�
 本轮代码与公网目录接收：根workspace628/0/1、前端106/0、独立Tauri lib6/0，native构建与fmt/clippy、repository25+3通过；实际CLI查询26.3和1.20.1各返回255个Fabric版本、可尝试且无来源失败。真实新窗口/安装/世界仍待对应功能联调，不将其作为独立M1开发的开工门。
 
 下一步两端直接推进M1联调、质量并行跟进；M2–M4沿[连续包](DOWNLOAD-PACK.md)的真实依赖接续，不需用户重复发卡。代码合入、窗口运行、实际安装和进入世界分别报告，只有相关依赖失败才暂停该路径。远端推送与Release仍需用户明确命令。
+
+关键节点：接口可消费由两端确认；每个玩家闭环由质量定向验证并反馈owner；M1–M4完成后质量汇总一次验收包给人类安排主控终验。中间状态留各CURRENT与共享临时消息，不要求主控维护实时进度。
 
 ## 10. 验证与维护
 

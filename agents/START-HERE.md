@@ -10,6 +10,8 @@
 
 brief中的messages是所有worktree共用的临时交流。`node agents/comm.mjs read <身份>`取信并标已读；等待依赖时先查消息和真实提交，不按旧CURRENT空等。没有API直达时不承诺自动唤醒外部应用。
 
+执行团队按长包自行协调，不向主控例行汇报或逐节点请求确认；三方无法解决的原则/协调冲突经人类召回主控，整包最后集中终验。`all`仅发执行团队。
+
 ## 工作树
 
 - 权威主树为仓库根目录；并行树在 `workspaces/`。用 `git worktree list --porcelain` 核对实际位置，不凭聊天中的旧绝对路径。

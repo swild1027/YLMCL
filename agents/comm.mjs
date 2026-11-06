@@ -28,7 +28,8 @@ export class Mailbox {
 
   send(from, to, text) {
     role(from);
-    const recipients = to === 'all' ? ROLES.filter(value => value !== from) : [role(to)];
+    // Routine broadcasts stay with the execution team; leader is opt-in.
+    const recipients = to === 'all' ? ROLES.filter(value => value !== from && value !== 'leader') : [role(to)];
     if (!text?.trim()) throw new Error('Message must not be empty');
     const id = randomUUID();
     for (const recipient of recipients) {

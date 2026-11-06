@@ -1,57 +1,44 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 160,
-  "updated_at": "2026-11-06T10:52:34.386Z",
-  "baseline_commit": "69bb03345665135dd0438f714c76fffaa2610428",
+  "revision": 165,
+  "updated_at": "2026-11-06T11:47:36.998Z",
+  "baseline_commit": "943ebf28b7bd09cbb5d0cb6f917fa22c59d8dd80",
   "session": null,
   "task": {
-    "id": "greenfield-simplify",
-    "stage": "M0代码与公网目录接收、greenfield精简交付",
+    "id": "low-frequency-leadership",
+    "stage": "主控低频介入与团队长流程自治",
     "status": "done",
-    "objective": "删除无用户基础的历史迁移和重复防御，按真实依赖并行，提供共享临时消息与明确候选验收",
+    "objective": "将例行通信和阶段协调留给两执行者及质量，主控仅前置长流程与最终验收，未决原则冲突经人类召回",
     "scope": [
       "AGENTS.md",
       "agents/",
-      "docs/",
-      "scripts/check.mjs",
-      "crates/ylmcl-app/src/instances.rs",
-      "crates/ylmcl-app/src/instance_service.rs",
-      "crates/ylmcl-app/src/runtime.rs",
-      "crates/ylmcl-contract/src/instances.rs",
-      "crates/",
-      "frontend/",
-      "fixtures/",
-      "Cargo.toml",
-      "Cargo.lock"
+      "docs/ROADMAP.md",
+      "docs/DOWNLOAD-PACK.md",
+      "docs/DOWNLOAD-INTERFACES.md"
     ],
     "non_goals": [
-      "不重构视觉",
-      "不删除Minecraft版本/加载器兼容",
-      "不动他人未提交成果",
+      "不验收本轮新M1产品或改生产代码",
+      "不增加审批/通信守卫框架",
       "不推送发布"
     ],
     "completed": [
-      "产品切片按6b5553精确接入69bb033，不包含M1/M2",
-      "删除schema0迁移/自动目录改名/历史runtime账本与旧预览账号迁移",
-      "移除目录profile预取与官方成功后的无用镜像探测，安装profile校验保留",
-      "新增跨worktree临时消息与已读24h清理，brief展示未读",
-      "取消全员阶段开工门、旧格式兼容审批、全局日志抢号及无变更重复验证",
-      "根workspace628/0/1，前端106/0，Tauri lib6/0，native构建、fmt/clippy、repository25+3通过",
-      "真实CLI 26.3与1.20.1各255个Fabric版本/unknown+installable/failures0",
-      "已将用户补充的根本不可达corner case连同专用测试删除原则写入AGENTS/H050，并清除现行接口文档残留串行/全源探测表述"
+      "AGENTS/PROTOCOL/长包和接口方向同步低频主控模式，H051记录用户决定",
+      "all广播仅执行团队，leader需显式选择；跨真实worktree路由测试通过",
+      "当前M1交付消息已原样转质量，产品未在本轮复审",
+      "消息与coord16/0，61文档241链接及coord检查通过"
     ],
     "next_actions": [
-      "三方读取main新基线与共享临时消息；前后端直接推进M1联调，质量并行跟进",
-      "M1/M2后端已有候选继续复用，M2–M4按真实依赖流水推进；不重复从零派工"
+      "一次发布并通知执行团队，不要求回执或例行进度",
+      "主控退出常规调度；整包终验或人类明确召回时再接手"
     ],
     "blockers": [],
     "dependencies": []
   },
   "read_next": [
-    "docs/ROADMAP.md",
     "agents/PROTOCOL.md",
-    "agents/GIT.md"
+    "docs/ROADMAP.md",
+    "docs/DOWNLOAD-PACK.md"
   ],
   "working_copy": {
     "paths": [
@@ -59,46 +46,31 @@
       "agents/ds-reviewer/CURRENT.json",
       "agents/gpt-executor/CURRENT.json"
     ],
-    "note": "本轮代码及公网目录接收，不宣称新组合真实安装/窗口/世界验证",
-    "attribution": "仅本树bootstrap快照，保留不提交；生产输入按已交SHA接入，前端精简由原owner提交6b5553"
+    "note": "不复审或修改M1产品",
+    "attribution": "本人树bootstrap快照，保留不提交；本轮只写协作规则与消息路由"
   },
   "evidence": [
     {
-      "ref": "69bb033 / 来源6b5553f9c34d5edbc9fa95c0e129e0ce41aa79b1",
-      "summary": "产品索引与明确来源SHA的crates/frontend/fixtures/锁和INTERFACES完全一致；手写greenfield精简单独追加提交。",
-      "kind": "verified"
+      "ref": "node --test agents/comm.test.mjs agents/coord.test.mjs",
+      "kind": "verified",
+      "summary": "16 passed/0 failed；含跨linked-worktree all广播排除leader、对等成员正常收信。"
     },
     {
-      "ref": "target/greenfield/rust-tests-final.log",
-      "summary": "cargo test --workspace --offline --locked -- --test-threads=1：37组628 passed/0 failed/1 ignored；使用本树target/test-tmp与现有编译缓存。fmt及clippy --all-targets -D warnings通过。",
-      "kind": "verified"
+      "ref": "node scripts/check-context.mjs / node agents/coord.mjs check",
+      "kind": "verified",
+      "summary": "61文档241链接无错误，协作状态有效。"
     },
     {
-      "ref": "pnpm test / pnpm build:native / target/greenfield/tauri-tests.log",
-      "summary": "前端106/0，native构建通过；独立Tauri --offline --locked --lib 6/0。",
-      "kind": "verified"
-    },
-    {
-      "ref": "node scripts/check.mjs --scope repository",
-      "summary": "Node25/0（含真实linked-worktree消息/清理检查），Windows暂存3/0，61文档241链接无错误。",
-      "kind": "verified"
-    },
-    {
-      "ref": "target/greenfield/catalog-26.3.json / catalog-1.20.1.json",
-      "summary": "本轮实际CLI调用AppService，两游戏版本均返回255个Fabric发行、compatibility_unknown、installable=true、failures=0；不代表已实际安装或启动。",
-      "kind": "observed"
-    },
-    {
-      "ref": "新组合窗口/安装/世界、后续M1/M2",
-      "summary": "本轮未新开原生窗口或实际安装/进入世界；M1 80c1daa+e2819f4与M2 053cf8e仍为未接收后端候选，不借代码存在宣称完成。",
-      "kind": "unverified"
+      "ref": "M1前端3e28a158dca71955eceb098de010c6a1ae87cfbd / 1c106a5",
+      "kind": "reported",
+      "summary": "作者交付及未验项已转质量队列；主控本轮未重新验收、未导入产品。"
     }
   ],
   "handoff": {
+    "last_log": "W-148",
     "bootstrap_confirmed_by_owner": true,
-    "summary": "M0与greenfield精简已验证，提交后主线接收；前端已用共享消息实际回信。无本软件旧格式兼容义务，实际Minecraft兼容与用户数据边界保留。后续按真实依赖并行，不再全员阶段等工。",
-    "last_log": "W-147",
-    "released_session": "758b6b96-5051-4ce1-9f06-b1f8f868d1cb",
-    "released_at": "2026-11-06T10:52:34.386Z"
+    "summary": "H051低频主控规则已落盘：长流程前置，三方自协调，all不含leader；普通问题不直达，未决原则冲突经人类召回，整包最终验收。主控不驻场轮询，不重审本轮M1交付。",
+    "released_session": "2985b454-051b-4a18-abf0-21f5ec5acb96",
+    "released_at": "2026-11-06T11:47:36.998Z"
   }
 }

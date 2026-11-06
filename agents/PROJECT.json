@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-06T10:37:23.6931712Z",
+  "updated_at": "2026-11-06T11:45:15.8847628Z",
   "goal": "围绕玩家任务交付客户端：统一下载中心、按版本发现和适配启动组件、资源准确安装到实例/世界；当前安排与main/候选边界只看ROADMAP。",
   "constraints": [
     "Rust contract为wire权威；CLI/Tauri共用AppService；preview/native分开。",
@@ -9,7 +9,8 @@
     "main与候选证据分开；测试/启动不等于世界或发布验收。",
     "不覆盖其他成果/真实数据；密钥和个人信息不入Git。",
     "推送需命令；产品Release需单独明确命令；当前安排只在ROADMAP。",
-    "Greenfield：不维护本软件未发布旧格式；按真实依赖并行，质量决定接收而非无关工作开工。"
+    "Greenfield：不维护本软件未发布旧格式；按真实依赖并行，质量决定接收而非无关工作开工。",
+    "主控仅前置长流程与整包终验；执行团队自协调，例行消息不抄送leader，未决原则冲突经人类召回。"
   ],
   "authority": {
     "plan": "docs/ROADMAP.md",

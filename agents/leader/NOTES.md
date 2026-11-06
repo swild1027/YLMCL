@@ -145,3 +145,15 @@
 - 工作范围：AGENTS.md、agents/、docs/、scripts/check.mjs、crates/ylmcl-app/src/instances.rs、crates/ylmcl-app/src/instance_service.rs、crates/ylmcl-app/src/runtime.rs、crates/ylmcl-contract/src/instances.rs、crates/、frontend/、fixtures/、Cargo.toml、Cargo.lock。
 - 后续计划：前后端直接M1联调，质量并行验行为；用临时消息直交，按真实依赖推进M2–M4。
 - 未决或分歧：M1/M2仍为后端候选；新组合窗口/实际安装/世界未验。外部应用不会被文件工具自动唤醒。
+
+
+## W-148 · 2026-11-06 19:47 · 主控低频介入与长包团队自治
+
+- 表达类型：修改、验证。
+- 主题与状态：low-frequency-leadership；in_progress。
+- 内容：旧关键分歧直达和广播抄送会产生不必要主控调用，改为三方先协调、未决冲突经人类召回。
+- 工程影响：取消例行主控通信与逐节点确认，保留前置架构和最终接收。
+- 依据：用户H051；comm linked-worktree广播路由测试；现有M1消息已转质量。
+- 工作范围：AGENTS.md、agents/、docs/ROADMAP.md、docs/DOWNLOAD-PACK.md、docs/DOWNLOAD-INTERFACES.md。
+- 后续计划：两执行者和质量自行推进M1–M4，主控仅整包终验或人类召回。
+- 未决或分歧：M1交付由质量自行核对，整包最终验收待后续准备。

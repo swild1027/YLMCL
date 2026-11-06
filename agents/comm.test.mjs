@@ -50,5 +50,9 @@ test('real linked worktrees share the mailbox without Git commits or copied CURR
   mainMailbox.send('leader', 'all', 'Shared design note.');
   assert.equal(linkedMailbox.read('gpt-executor')[0].text, 'Shared design note.');
   assert.equal(mainMailbox.peek('ds-executor').length, 1);
+  linkedMailbox.send('ds-executor', 'all', 'Routine delivery for peers.');
+  assert.equal(mainMailbox.peek('leader').length, 0, 'routine broadcasts do not notify leader');
+  assert.equal(mainMailbox.read('gpt-executor')[0].from, 'ds-executor');
+  assert.equal(mainMailbox.peek('ds-reviewer').length, 2);
   assert.equal(git(['status', '--porcelain']).toString(), '');
 });

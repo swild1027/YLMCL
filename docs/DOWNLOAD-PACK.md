@@ -1,6 +1,6 @@
 # 下载中心连续交付包
 
-授权来源：2026-11-06用户要求加快推进，非必要不逐步等待leader验收/调度，一次下发更完整任务。本文定义包内目标与协作方式；当前输入、工作树、进度和等待只在[ROADMAP §9](ROADMAP.md#9-当前调度与交付接点)。实施前须读leader的[DOWNLOAD-INTERFACES](DOWNLOAD-INTERFACES.md)，按其命令/参数/支持语义/错误与消费矩阵实施；遇偏离设计的关键分歧及时找leader。提速免去逐小SHA重复审批，不免去前置接口把关。玩家布局继续以[PLAYER-FLOWS](PLAYER-FLOWS.md)为准，原M5编号及功能需求保留。
+授权来源：2026-11-06用户要求长流程一次下发、团队自协调，降低昂贵主控调用。本文定义包内目标与协作；长流程/owner见[ROADMAP §9](ROADMAP.md#9-当前调度与交付接点)，实时交付见各CURRENT。先读[接口方向](DOWNLOAD-INTERFACES.md)，两执行者与质量自行接线、排错和推进；未决原则冲突经人类召回主控，整包最后由主控验收。玩家布局沿[PLAYER-FLOWS](PLAYER-FLOWS.md)，原M5功能需求保留。
 
 ## 目标与连续里程碑
 
@@ -40,7 +40,7 @@
 
 ## 唯一owner与直接交接
 
-- ds-executor：crates内core/app/contract/source/download/storage/orchestrator/CLI，fixtures与INTERFACES。后端规则/持久化/序列化唯一owner，不改React/Tauri。只扩本包需要的依赖与机制，破坏性格式迁移或架构重置先报leader。
+- ds-executor：crates内core/app/contract/source/download/storage/orchestrator/CLI，fixtures与INTERFACES。后端规则/持久化/序列化唯一owner，不改React/Tauri。包内接口与消费者直接确认；涉及既定原则/范围的改变先由三方讨论，不能决定再请人类召回主控。
 - gpt-executor：frontend内React、展示/Gateway、Tauri薄适配及前端测试；不定义另一套业务规则/DTO、解析依赖或拥有安装结果。保持既有视觉身份。
 - ds-reviewer：候选组装、定向复现/回归、样本与整包证据。仅合并明确已提交SHA，不代写生产修补；问题回原owner，验证不操控前端独占窗口。
 - 后端接口/样本小SHA发出并更新INTERFACES/本人CURRENT后，前端可直接在本人树接入该精确依赖SHA并同步镜像，**不需要leader确认**。来源作者与文件owner不因接入改变；不拷贝源码造平行实现、不拷贝对方活动CURRENT。
@@ -51,8 +51,10 @@
 
 按本轮授权的窄例外见[GIT](../agents/GIT.md)：执行者可接入本包明确依赖SHA，ds-reviewer可组装指定候选，均不准更新main/远端或Release。集成只解归属清晰的机械冲突；业务冲突回原owner。
 
-每个提交运行受影响模块和失败路径检查；wire变动额外跑共享fixture消费，Tauri变动检查独立workspace。每个里程碑由质量确认组合结果，不在每个小提交重跑无关全仓历史。整包候选再做完整统一检查、配置迁移、真实窗口及代表性下载安装管理启动链，未验按组合列出。
+每个提交运行受影响模块和失败路径检查；wire变动额外跑共享fixture消费，Tauri变动检查独立workspace。每个里程碑由质量确认组合结果，不在每个小提交重跑无关全仓历史。整包候选再做完整统一检查、当前配置持久化、真实窗口及代表性下载安装管理启动链，未验按组合列出。
 
-leader负责架构/接口方向和关键分歧；当前自有格式演进由owner同步消费者即可，不另走旧用户兼容审批。越界、跨owner争议、用户数据/凭据安全及不可独立解决的阻塞找leader。main接收与发布边界保留。
+leader只负责前置长流程/边界/关键节点和最终验收，不驻场、不收例行进度、不逐里程碑复审。普通接口、局部问题与工具环境由执行团队解决；三方均不能决定的协调/原则冲突，整理一份摘要给人类，由人类召回主控。main最终接收与发布边界保留。
+
+M1接口可消费、M1玩家闭环、M2–M4逐类闭环是团队自检查点，不是呼叫主控的节点。交一个小阶段SHA后继续包内下一项，不把已授权长包切回“每轮等人类启动”；仅真实依赖缺失时等待该路径并推进独立项。当前已有M1/M2提交优先复用，不从零重做。
 
 本包终点为M0–M4逐项有明确交付及证据、整包检查完成后交leader一次最终验收。某项因真实访问/环境条件不可完成时列明具体边界与可复现证据，不能为了自动前进而伪造绿灯或悄悄删范围。

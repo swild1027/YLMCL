@@ -14,9 +14,10 @@
 - 写代码、测试、配置或文档前完成 brief/claim、scope、本人分支和独立 worktree；新工作树只放根目录 `workspaces/`。接入/迁移方法见 [Git流程](docs/GIT-WORKFLOW.md)，先 plan/bootstrap，不复制源活动 session 的写权限。
 - main 是权威主线，候选有自己的基线/证据，不能把候选测试算给 main。交付须有 owner 提交 SHA；主控在独立集成树接收明确 SHA；本轮DOWNLOAD-PACK另授权执行者接入明确依赖SHA、ds-reviewer组装指定候选（见GIT），共享main仍只由leader最终接收。不覆盖、不 reset/stash/代提交他人改动。
 - 主控安排默认更新工作区 ROADMAP；能直达目标会话时可直接发，未直达者仍须可见文件入口。明确已发送/接收/开工，说明基线、范围、并行/等待和交付；逐字指挥卡只在对话给出。
+- 主控低频介入：前置下发长流程、边界和关键节点，包内由两执行者与质量自行协调；普通进展/接口/局部修补不直呼主控、不逐节点要确认。三方仍无法解决的协调或原则冲突才给人类一份短摘要，由人类召回主控；整包准备好后由主控最终验收。
 - leader 可按用户任务管理全仓本地分支/工作树/集成；推送需用户命令，产品 Release 需单独明确命令。coord release 只释放协作登记。
 - session/revision 拒绝旧会话覆盖；无登记不证明没有外部写入。结束用 checkpoint → record → release，规则详见 PROTOCOL。
-- 临时讨论用 `node agents/comm.mjs send <本人> <对方|all> "内容"`，读信用 `read <本人>`；跨worktree共用本地消息，不需提交/认领。brief显示未读；工作开始、接口提交前和等待依赖时读取。已读24小时后随交流自动清理，持久结论再写INTERFACES/ROADMAP。
+- 临时讨论用 `node agents/comm.mjs send <本人> <对方|all> "内容"`，读信用 `read <本人>`；all只广播执行团队，常规消息不抄送leader。跨worktree共用本地消息，不需提交/认领。工作开始、接口提交前和等待依赖时读取；已读24小时后随交流清理，持久结论再写INTERFACES/ROADMAP。
 
 ## 工程不变量
 
