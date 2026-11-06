@@ -1,37 +1,40 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 148,
-  "updated_at": "2026-11-06T06:49:49.075Z",
-  "baseline_commit": "f5d7db757a9b891d79529e1be8fb31f6891339e4",
+  "revision": 153,
+  "updated_at": "2026-11-06T09:22:01.950Z",
+  "baseline_commit": "ca7b9ac3034ffbc554a237ab9a3f16d9efcf9a4a",
   "session": null,
   "task": {
     "id": "m0-fabric-source-boundary",
-    "stage": "M0来源语义裁定与外部会话可读交接",
+    "stage": "复核并拒绝918e808的错误无发行分类",
     "status": "done",
-    "objective": "确认Fabric no-op映射官方语义，落盘唯一owner和验证边界，区分原生环境对照与已知根因",
+    "objective": "把已确认的来源语义冲突退回后端唯一owner，明确修补/质量接收条件并保持M0红灯",
     "scope": [
-      "docs/DOWNLOAD-INTERFACES.md",
       "docs/ROADMAP.md",
       "agents/LOG.md",
       "agents/leader/"
     ],
     "non_goals": [
-      "不修改生产代码或他人CURRENT",
-      "不扩写通用通信系统",
+      "不修改生产或他人CURRENT",
+      "不改写已交历史",
       "不推送发布"
     ],
     "completed": [
-      "核对官方Fabric no-op与profile语义并直达前端",
-      "接口决策及ROADMAP补充来源owner、严格验证边界和无直达会话入口",
-      "61文档246链接无错误，Node22/0；Windows模块路径补齐后暂存3/0，coord通过"
+      "只读核对918e808 diff，确认no-op误判NoRelease及placeholder掩盖真实错配",
+      "已直达前端，保持不消费918e808",
+      "ROADMAP记录918e808未通过与明确修补条件，登记已有M1/M2为待验候选",
+      "61文档246链接检查无错误；coord检查通过；未运行或修改生产测试"
     ],
     "next_actions": [
-      "后端按main接口裁定交Fabric来源/安装修复SHA",
-      "前端消费；质量按精确输入检查M0，绿灯后沿已授权M1-M4继续"
+      "主控提交裁定并向外部会话发送关键通知；后端先修M0并更新本人CURRENT",
+      "质量按明确SHA组装复核，M0绿灯前后续只保留待验"
     ],
     "blockers": [],
-    "dependencies": []
+    "dependencies": [
+      "后端唯一owner修补918e808",
+      "前端消费与质量M0组合结论"
+    ]
   },
   "read_next": [
     "docs/ROADMAP.md",
@@ -50,25 +53,35 @@
   "evidence": [
     {
       "kind": "verified",
-      "ref": "https://github.com/FabricMC/fabric-meta/tree/14c83c077b6d9a81c494fb559833f93ce108a5b4",
-      "summary": "官方Reference定义no-op 0.0.0，VersionDatabase在非混淆且无专用映射时使用；ProfileHandler用真实game id生成inheritsFrom且不加入intermediary库。"
-    },
-    {
-      "kind": "reported",
-      "ref": "912968981d667c9b8a5a0108af73fb012c96362d",
-      "summary": "前端报告同字节debug程序的Medium暂存窗口正常、Low工作区路径溢出；无首异常栈，不能认定GamePP/完整性为根因。26.3官方目录被intermediary=game校验误拒。"
+      "ref": "918e808b30bd5489a68f1f5157882857d60c3e99:crates/ylmcl-app/src/catalog.rs:296-324",
+      "summary": "任意0.0.0计为placeholder；有placeholder且无有效版本时先判NoRelease，可能同时吞掉真实mismatched；官方no-op不能推导无发行。"
     },
     {
       "kind": "verified",
-      "ref": "node scripts/check.mjs --scope repository",
-      "summary": "Git和61文档246链接检查、Node22/0通过；整套命令在Windows Get-FileHash模块加载处exit1。仅在当前进程补标准PSModulePath后重跑剩余stage-native.test.ps1为3/0，coord check通过；未修改机器全局环境或产品代码。"
+      "ref": "918e808b30bd5489a68f1f5157882857d60c3e99:crates/ylmcl-app/tests/catalog_source.rs:526",
+      "summary": "新增测试对1.20.1请求断言所有0.0.0为无发行，未覆盖已识别非混淆no-op或正确profile。627/0/1仅为作者报告，不证明语义正确。"
+    },
+    {
+      "kind": "verified",
+      "ref": "docs/DOWNLOAD-INTERFACES.md",
+      "summary": "ca7b9ac官方来源裁定保持有效，职责及接口方向不改；本轮只读复核加调度记录，不运行或修改生产测试。"
+    },
+    {
+      "kind": "observed",
+      "ref": "80c1daa / 053cf8e",
+      "summary": "后端实际已追加M1/M2提交，但质量树仍baa1aab、M0无绿灯；保留成果登记待验，阶段不自动前进。"
+    },
+    {
+      "kind": "reported",
+      "ref": "80c1daa:crates/ylmcl-app/src/install_request.rs",
+      "summary": "前端报告create_instance与write_record之间、start_install_for与job_id持久化之间可能存在崩溃幂等窗口，未故障注入；交后端/质量在M1验收前核对。"
     }
   ],
   "handoff": {
-    "last_log": "W-145",
     "bootstrap_confirmed_by_owner": true,
-    "summary": "本切片仅主控文档/交接裁定，提交后快进main；产品M0未绿。已直达前端，后端/质量经ROADMAP读取新增接点。",
-    "released_session": "b6eda0a5-fb47-4144-9a14-ee50d3124939",
-    "released_at": "2026-11-06T06:49:49.075Z"
+    "last_log": "W-146",
+    "summary": "918e808未通过，修补条件和后续待验边界已写ROADMAP；提交至main后通知外部执行/质量会话，不把文件可见当收悉。",
+    "released_session": "4d357e37-951b-4d8f-b024-a6131edb2bc6",
+    "released_at": "2026-11-06T09:22:01.950Z"
   }
 }

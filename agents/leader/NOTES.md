@@ -121,3 +121,15 @@
 - 工作范围：docs/DOWNLOAD-INTERFACES.md、docs/ROADMAP.md、agents/LOG.md、agents/leader/。
 - 后续计划：文档入main；后端唯一修复，前端严格消费，质量按精确SHA复核。
 - 未决或分歧：后端Fabric来源/安装修复及质量组合待交付；新增裁定尚无后端/质量回执。
+
+
+## W-146 · 2026-11-06 17:21 · 拒绝Fabric无发行误判并登记后续候选边界
+
+- 表达类型：修改、验证。
+- 主题与状态：m0-fabric-source-boundary；in_progress。
+- 内容：918e808把合法no-op判无发行且可掩盖混合错配；错误测试不能证明正确。质量交接仍旧；M1幂等窗口仅报告待验。
+- 工程影响：来源事实与安装能力分离，避免用错误分类越过接口和阶段门。
+- 依据：918e808 catalog.rs:296-324及新增测试；ca7b9ac官方语义；实际两端/质量HEAD与CURRENT。
+- 工作范围：docs/ROADMAP.md、agents/LOG.md、agents/leader/。
+- 后续计划：后端先读main裁定并新提交；质量组装已有明确M0输入后复核修补；前端不做规则补偿。
+- 未决或分歧：后端新修补与接收回执、质量M0组合绿灯待到位；M1/M2不算完成。
