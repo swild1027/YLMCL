@@ -24,6 +24,7 @@ import {
 import NativeCreateDialog from "../components/NativeCreateDialog";
 import NativeGameCatalog from "./NativeGameCatalog";
 import NativeResourceSearch from "./NativeResourceSearch";
+import type { ResourceSource } from "../lib/acquisition";
 import "./secondary.css";
 import "./download-center.css";
 
@@ -59,6 +60,7 @@ export default function DownloadCenter({
   children,
 }: Props) {
   const [creating, setCreating] = useState(false);
+  const [source, setSource] = useState<ResourceSource>("modrinth-v2");
   const center = useRef<HTMLElement>(null);
   useLayoutEffect(() => {
     center.current?.closest(".main-content")?.scrollTo(0, 0);
@@ -139,6 +141,8 @@ export default function DownloadCenter({
                 key={category + ":" + instance}
                 instanceId={instance}
                 category={category}
+                source={source}
+                onSourceChange={setSource}
                 onOpenJob={onOpenJob}
               />
             ) : (

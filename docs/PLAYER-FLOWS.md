@@ -10,7 +10,7 @@
 - 新游戏：`NativeCreateDialog.tsx:34`仅把release放入建议列表，`:74`创建/选择后打开管理，未串起安装；`:126`让玩家填写精确加载器版本。`NativeInstances.tsx:246`另有安装按钮。新玩家需理解内部步骤，缺兼容组件目录与一次确认的安装流程。
 - 下载入口：`App.tsx:64`将发现资源与下载任务分为两个顶级入口；原生资源路径在`NativeWorkspace.tsx:42`落到不可用页。`NativeConnection.tsx:118`还要求从实例页安装。
 - 模组/整合包/光影/材质/数据包：`Resources.tsx:18`已有预览分类，`:62`全量读取后本地筛选，`:114`按资源ID模拟安装；`tauriGateway.ts:149`/`:158`原生通用资源接口不可用。缺少真实分页查询、具体文件版本、目标实例/世界、依赖与安装收据。
-- 本地整合包：`nativeInstanceStore.ts:97`已有导入→选择→安装；`nativeModpackDrop.ts:6`当前只接一个本地`.mrpack`。不能据此声称在线整合包、CurseForge包或任意zip已支持。
+- 本地整合包：拖放和导入目前接收单个 `.mrpack`。CurseForge 客户端 ZIP 由下载中心的在线流程按清单处理，本地导入不接受通用 ZIP。
 - 启动组件/初始模组：app `source.rs:124`只接受精确Fabric/Forge/NeoForge组件并约束一个加载器；OptiFine没有对应安装通路。core能识别某loader不等于app可安装。需要按版本发现全部可用组件、组合校验及初始模组安装；这些例子不是产品支持范围白名单。
 - 任务：原生`NativeConnection`观察一个安装job，预览`Downloads.tsx:257`等操作受preview限制；缺统一任务列表和跨入口重开定位。既有取消/status可复用；暂停/恢复须按真实能力展示。
 - Java：`NativeMaintenance.tsx:38`展示实例保存的Java选择与手工设置；不能算自动管理/下载已完成。现有启动求解继续保留。
@@ -28,7 +28,7 @@
 
 旧“发现资源”和“下载任务”路由定向到下载中心的对应视图；首页、实例“添加模组”、拖入整合包等是携带上下文的快捷入口，不能各自再写一套获取/安装流程。切换页面后任务继续；返回保留分类、查询、过滤与滚动位置。调整类别后清理不适用的筛选，并以可见标签说明当前条件。
 
-当前社区目录：进入分类就按下载量浏览，搜索可选。列表显示封面、已知中文名和原名、适用版本、下载量、更新与来源；详情可跳来源或 MC 百科，并按实际 Minecraft 版本、加载器选具体发行版。正式版、测试版、早期测试版混排，最新在前。确认时填写新实例名称或资源保存名，再选择适配的已有实例；数据包另外明确选世界。返回列表保留查询和滚动位置。
+当前社区目录：进入分类就按下载量浏览，搜索可选，可切换 Modrinth 和 CurseForge。列表显示封面、已知中文名和原名、适用版本、下载量、更新与来源；详情可跳来源或 MC 百科，并按实际 Minecraft 版本、加载器选具体发行版。正式版、测试版、早期测试版混排，最新在前。整合包在下载前命名新实例；其他资源直接用来源文件名，选择适配的已有实例即可，数据包还需选世界。来源未开放第三方下载时可打开项目页面。返回列表保留查询和滚动位置。
 
 ## 3. 分类、筛选与安装目标
 
@@ -86,7 +86,7 @@ UI的一次确认不强迫后端变成一个不可恢复的大事务。复用创
 
 - [SkillHub information-architect](https://www.skillhub.club/skills/vadimcomanescu-codex-skills-information-architect)及其[GitHub源](https://github.com/vadimcomanescu/codex-skills/tree/main/skills/.curated/design/information-architect)：已下载安装，SKILL.md SHA256 `128f4515e36f5ec0c4a877a2cb0f41fab0ccf288e6f57e4526628a058625fd8b`。本轮采用稳定分类、条件筛选、上下文导航和可找性检查；为符合仓库信息密度要求合并到本文，未生成多份模板。
 - [GitHub user-flows](https://github.com/kushal-commits/ux-skills/blob/main/skills/user-flows/SKILL.md)：在线阅读，采用失败/中断/重开路径先行核对；未安装此第二套技能。
-- [Modrinth搜索](https://docs.modrinth.com/api/operations/searchprojects/)与[项目版本](https://docs.modrinth.com/api/operations/getprojectversions/)：2026-11-05核对。服务按类别/版本/loader等条件检索，再取版本文件与依赖；数据包等类别按API实际字段映射，不硬套统一枚举。首来源先以Modrinth形成真实闭环，CurseForge保留后续受权限约束接入。
+- [Modrinth 搜索](https://docs.modrinth.com/api/operations/searchprojects/)与[CurseForge 官方 API](https://docs.curseforge.com/rest-api/)：先按类别、游戏版本和加载器查项目，再取具体版本文件与依赖。每个来源使用自己的分类和权限，受限文件可跳项目页。
 - [OptiFine官方FAQ](https://optifine.net/faq)：兼容/冲突和安装差异不能由一个OptiFine标签保证；具体可获取版本与组合在适配切片重新核对，不把本文当全版本支持承诺。
 
 本轮未运行真实窗口，未访谈/测量玩家成功率；以上布局是依据用户明确需求与源码证据制定的可执行规格，实际可找性与完整流程须按§6实测。

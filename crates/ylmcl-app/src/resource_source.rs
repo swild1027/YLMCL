@@ -9,13 +9,13 @@ use ylmcl_contract::{
     AcquisitionAvailability, AcquisitionCategory, AcquisitionError, AcquisitionFailureReason,
     CommandError, DependencyKind, PageInfo, ResourceChecksum, ResourceDependency, ResourceFile,
     ResourceFilesRequest, ResourceFilesResponse, ResourceProject, ResourceQuery,
-    ResourceQueryResult,
+    ResourceQueryResult, ResourceSource,
 };
 
 use crate::{metadata, resource_names, AppConfig};
 
 pub const DEFAULT_MODRINTH_API_URL: &str = "https://api.modrinth.com/v2";
-pub const MODRINTH_SOURCE_ID: &str = "modrinth-v2";
+const MODRINTH_SOURCE_ID: &str = ResourceSource::Modrinth.id();
 
 fn source_error(reason: AcquisitionFailureReason, message: impl Into<String>) -> CommandError {
     AcquisitionError::new(reason, message).to_command_error()
@@ -249,10 +249,10 @@ fn file_from_version(version: &Value, request: &ResourceFilesRequest) -> Option<
             .get("version_type")
             .and_then(Value::as_str)
             .map(str::to_string),
-        checksum: ResourceChecksum {
+        checksum: Some(ResourceChecksum {
             algorithm: "sha1".to_string(),
             value: sha1.to_string(),
-        },
+        }),
         size_bytes: primary.get("size").and_then(Value::as_u64),
         dependencies,
         // Discovery + declared hash is not full-flow evidence. The install
@@ -431,6 +431,34 @@ pub(crate) async fn list_resource_files(
     };
     response.validate()?;
     Ok(response)
+}
+
+/// A file name is taken from the source, so it is reduced to one plain segment
+/// before it becomes part of an instance path.
+pub(crate) fn safe_file_name(name: &str) -> Result<String, CommandError> {
+    let name = name.trim();
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let device = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || base
+            .strip_prefix("COM")
+            .or_else(|| base.strip_prefix("LPT"))
+            .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'0'..=b'9']));
+    if name.is_empty()
+        || name.ends_with('.')
+        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.chars().any(char::is_control)
+        || device
+    {
+        return Err(CommandError::invalid_argument(format!(
+            "{name:?} is not a valid resource file name"
+        )));
+    }
+    Ok(name.to_string())
 }
 
 /// The exact bytes behind one `file_id`, resolved again at install time.
@@ -663,6 +691,7 @@ mod tests {
     #[test]
     fn search_url_carries_exact_filters_without_inventing_a_registry() {
         let query = ResourceQuery {
+            source: Default::default(),
             category: AcquisitionCategory::Mod,
             search: "sodium".into(),
             game_version: Some("1.20.1".into()),
@@ -688,6 +717,7 @@ mod tests {
     #[test]
     fn an_empty_query_browses_popular_projects_and_chinese_names_search_the_source() {
         let mut query = ResourceQuery {
+            source: Default::default(),
             category: AcquisitionCategory::Mod,
             search: String::new(),
             game_version: None,
@@ -715,6 +745,7 @@ mod tests {
     #[test]
     fn a_real_version_produces_one_concrete_file_with_declared_hash_and_dependencies() {
         let request = ResourceFilesRequest {
+            source: Default::default(),
             project_id: "AANobbMI".into(),
             game_version: "1.20.1".into(),
             loader: Some("fabric".into()),
@@ -739,7 +770,7 @@ mod tests {
         });
         let file = file_from_version(&version, &request).unwrap();
         assert_eq!(file.file_id, "OihdIimA");
-        assert_eq!(file.checksum.algorithm, "sha1");
+        assert_eq!(file.checksum.as_ref().unwrap().algorithm, "sha1");
         assert_eq!(
             file.availability,
             AcquisitionAvailability::CompatibilityUnknown
@@ -759,6 +790,7 @@ mod tests {
     #[test]
     fn a_version_for_another_game_or_loader_is_not_offered() {
         let request = ResourceFilesRequest {
+            source: Default::default(),
             project_id: "AANobbMI".into(),
             game_version: "1.20.1".into(),
             loader: Some("fabric".into()),
@@ -786,6 +818,7 @@ mod tests {
             (AcquisitionCategory::DataPack, "mod"),
         ] {
             let query = ResourceQuery {
+                source: Default::default(),
                 category,
                 search: String::new(),
                 game_version: None,
@@ -826,6 +859,7 @@ mod tests {
     #[test]
     fn an_invalid_request_is_refused_before_a_network_call() {
         let mut request = ResourceFilesRequest {
+            source: Default::default(),
             project_id: " ".into(),
             game_version: "1.20.1".into(),
             loader: None,

@@ -12,7 +12,7 @@ test("resource gateway forwards exact search and file request envelopes", async 
     return command === "search_resources"
       ? { category: "mod", page: { offset: 0, limit: 20 }, items: [] }
       : {
-          source_id: "modrinth",
+          source_id: "curseforge-v1",
           project_id: "p",
           game_version: "1.20.1",
           loader: "fabric",
@@ -22,6 +22,7 @@ test("resource gateway forwards exact search and file request envelopes", async 
         };
   });
   const query = {
+    source: "curseforge-v1" as const,
     category: "mod" as const,
     search: "sodium",
     game_version: "1.20.1",
@@ -30,6 +31,7 @@ test("resource gateway forwards exact search and file request envelopes", async 
   };
   await gateway.search(query);
   await gateway.files({
+    source: query.source,
     project_id: "p",
     game_version: "1.20.1",
     loader: "fabric",
@@ -43,15 +45,34 @@ test("resource gateway forwards exact search and file request envelopes", async 
     [
       { request: query },
       {
-        request: { project_id: "p", game_version: "1.20.1", loader: "fabric" },
+        request: {
+          source: query.source,
+          project_id: "p",
+          game_version: "1.20.1",
+          loader: "fabric",
+        },
       },
     ],
   );
 });
 
+test("resource gateway refuses files resolved for a different source with the same ID", async () => {
+  const gateway = createResourceGateway(async () => ({
+    source_id: "curseforge-v1",
+    project_id: "p",
+    game_version: "1.20.1",
+    page: { offset: 0, limit: 20 },
+    files: [],
+  }));
+  await assert.rejects(
+    gateway.files({ project_id: "p", game_version: "1.20.1" }),
+    /不匹配/,
+  );
+});
+
 test("resource gateway refuses files resolved for a stale project or game version", async () => {
   const gateway = createResourceGateway(async () => ({
-    source_id: "modrinth",
+    source_id: "modrinth-v2",
     project_id: "other",
     game_version: "1.21",
     page: { offset: 0, limit: 20 },

@@ -40,6 +40,14 @@ pub async fn query_component_catalog(
 }
 
 #[tauri::command]
+pub async fn configure_curseforge(
+    service: State<'_, AppService>,
+    key: String,
+) -> Result<(), CommandError> {
+    service.configure_curseforge(&key).await
+}
+
+#[tauri::command]
 pub async fn search_resources(
     service: State<'_, AppService>,
     request: ResourceQuery,

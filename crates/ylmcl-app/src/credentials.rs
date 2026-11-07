@@ -227,24 +227,24 @@ fn sanitize_account_id(account_id: &str) -> Option<String> {
 }
 
 #[cfg(windows)]
-fn protect(plaintext: &[u8]) -> Result<Vec<u8>, CommandError> {
+pub(crate) fn protect(plaintext: &[u8]) -> Result<Vec<u8>, CommandError> {
     windows_dpapi::protect(plaintext).map_err(storage_failure)
 }
 
 #[cfg(windows)]
-fn unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, CommandError> {
+pub(crate) fn unprotect(ciphertext: &[u8]) -> Result<Vec<u8>, CommandError> {
     windows_dpapi::unprotect(ciphertext).map_err(storage_failure)
 }
 
 #[cfg(not(windows))]
-fn protect(_plaintext: &[u8]) -> Result<Vec<u8>, CommandError> {
+pub(crate) fn protect(_plaintext: &[u8]) -> Result<Vec<u8>, CommandError> {
     Err(storage_failure(
         "no protected credential store is implemented for this platform; refusing plaintext",
     ))
 }
 
 #[cfg(not(windows))]
-fn unprotect(_ciphertext: &[u8]) -> Result<Vec<u8>, CommandError> {
+pub(crate) fn unprotect(_ciphertext: &[u8]) -> Result<Vec<u8>, CommandError> {
     Err(storage_failure(
         "no protected credential store is implemented for this platform; refusing plaintext",
     ))

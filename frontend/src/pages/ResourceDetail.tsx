@@ -6,10 +6,11 @@ import {
   type RefObject,
 } from "react";
 import { ArrowLeft, ArrowUpRight, ChevronRight } from "lucide-react";
-import type {
-  ResourceFile,
-  ResourceFilesResponse,
-  ResourceProject,
+import {
+  availabilityLabel,
+  type ResourceFile,
+  type ResourceFilesResponse,
+  type ResourceProject,
 } from "../lib/acquisition";
 import { nativeResourceGateway as gateway } from "../lib/nativeResourceGateway";
 import { getErrorMessage } from "../lib/gateway";
@@ -83,9 +84,13 @@ export default function ResourceDetail({
     setError("");
     void gateway
       .files({
+        source: project.source_id,
         project_id: project.project_id,
         game_version: game,
-        loader: category === "datapack" ? "datapack" : loader || undefined,
+        loader:
+          category === "datapack" && project.source_id === "modrinth-v2"
+            ? "datapack"
+            : loader || undefined,
         page: { offset, limit: 30 },
       })
       .then((value) => {
@@ -115,7 +120,15 @@ export default function ResourceDetail({
     return () => {
       active = false;
     };
-  }, [category, project.project_id, game, loader, offset, retry]);
+  }, [
+    category,
+    project.source_id,
+    project.project_id,
+    game,
+    loader,
+    offset,
+    retry,
+  ]);
 
   function resetResults() {
     setLoading(true);
@@ -289,6 +302,8 @@ export default function ResourceDetail({
                       {usesLoader && file.loaders?.length
                         ? file.loaders.map(loaderLabel).join(" / ")
                         : file.file_name}
+                      {file.availability === "source_restricted" &&
+                        ` · ${availabilityLabel.source_restricted}`}
                     </small>
                   </span>
                   <span

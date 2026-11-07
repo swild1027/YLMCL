@@ -17,7 +17,11 @@ export function gameVersions(versions: readonly string[] = []) {
 }
 
 export const sourceLabel = (id: string) =>
-  id === "modrinth-v2" ? "Modrinth" : id;
+  id === "modrinth-v2"
+    ? "Modrinth"
+    : id === "curseforge-v1"
+      ? "CurseForge"
+      : id;
 
 export function downloadsLabel(downloads?: number) {
   return downloads === undefined ? "—" : count.format(downloads);

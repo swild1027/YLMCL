@@ -53,9 +53,9 @@ pub use acquisition::{
     ResourceDependency, ResourceFile, ResourceFileRef, ResourceFilesRequest, ResourceFilesResponse,
     ResourceHandleRequest, ResourceInstallRequest, ResourceInstallResponse, ResourceInstallTarget,
     ResourceInstalledResponse, ResourceProject, ResourceQuery, ResourceQueryResult,
-    ResourceReceipt, ResourceSetEnabledRequest, CATALOG_COMPONENT_COMMAND, CATALOG_GAME_COMMAND,
-    GAME_CATALOG_LIMIT_MAX, MODPACK_INSTALL_COMMAND, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX,
-    RESOURCE_ENABLED_COMMAND, RESOURCE_FILES_COMMAND, RESOURCE_INSTALLED_COMMAND,
+    ResourceReceipt, ResourceSetEnabledRequest, ResourceSource, CATALOG_COMPONENT_COMMAND,
+    CATALOG_GAME_COMMAND, GAME_CATALOG_LIMIT_MAX, MODPACK_INSTALL_COMMAND, PAGE_LIMIT_DEFAULT,
+    PAGE_LIMIT_MAX, RESOURCE_ENABLED_COMMAND, RESOURCE_FILES_COMMAND, RESOURCE_INSTALLED_COMMAND,
     RESOURCE_INSTALL_COMMAND, RESOURCE_REMOVE_COMMAND, RESOURCE_SEARCH_COMMAND,
     RESOURCE_WORLDS_COMMAND,
 };

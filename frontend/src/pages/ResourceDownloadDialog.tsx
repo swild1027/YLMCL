@@ -1,5 +1,5 @@
 import { useEffect, useState, type RefObject } from "react";
-import { Download } from "lucide-react";
+import { ArrowUpRight, Download } from "lucide-react";
 import Dialog from "../components/Dialog";
 import {
   availabilityLabel,
@@ -16,7 +16,7 @@ import {
   nativeResourceGateway as gateway,
   type ResourceTarget,
 } from "../lib/nativeResourceGateway";
-import { loaderLabel } from "../lib/resourcePresentation";
+import { loaderLabel, sourceLabel } from "../lib/resourcePresentation";
 import type { PackDraft, ResourceCategory } from "./NativeResourceSearch";
 
 const targetKinds = {
@@ -131,17 +131,8 @@ export default function ResourceDownloadDialog({
   const [error, setError] = useState("");
   const [targetChoice, setTargetChoice] = useState("");
   const [world, setWorld] = useState("");
-  const dot = file.file_name.lastIndexOf(".");
-  const stem = dot > 0 ? file.file_name.slice(0, dot) : file.file_name;
-  const sourceExtension = dot > 0 ? file.file_name.slice(dot) : "";
-  const extension =
-    isData && sourceExtension.toLowerCase() === ".jar"
-      ? ".zip"
-      : sourceExtension;
   const title = project.localized_title ?? project.title;
-  const [name, setName] = useState(
-    isPack ? `${title} ${file.version_number ?? game}` : stem,
-  );
+  const [name, setName] = useState(`${title} ${file.version_number ?? game}`);
   const targets = isPack
     ? []
     : instances.filter((entry) => {
@@ -170,9 +161,13 @@ export default function ResourceDownloadDialog({
     file.availability === "compatibility_unknown";
   const canDownload =
     downloadable &&
-    Boolean(name.trim()) &&
-    (isPack || Boolean(target && (!isData || world)));
-  const packKey = JSON.stringify([file.project_id, file.file_id, name.trim()]);
+    (isPack ? Boolean(name.trim()) : Boolean(target && (!isData || world)));
+  const packKey = JSON.stringify([
+    file.source_id,
+    file.project_id,
+    file.file_id,
+    name.trim(),
+  ]);
   const resuming = isPack && packDraft.current?.key === packKey;
   const dependencies =
     file.dependencies?.filter((dependency) => dependency.kind !== "embedded") ??
@@ -184,13 +179,14 @@ export default function ResourceDownloadDialog({
     setError("");
     try {
       const expected_sha1 =
-        file.checksum.algorithm.toLowerCase() === "sha1"
+        file.checksum?.algorithm.toLowerCase() === "sha1"
           ? file.checksum.value
           : undefined;
       if (isPack) {
         let created = resuming ? packDraft.current?.instanceId : undefined;
         if (!created) {
           const result = await gateway.pack({
+            source: file.source_id,
             project_id: file.project_id,
             file_id: file.file_id,
             name: name.trim(),
@@ -210,6 +206,7 @@ export default function ResourceDownloadDialog({
         ? { kind: "data_packs", instance_id: target.id, world_id: world }
         : { kind: targetKinds[category], instance_id: target.id };
       const response = await gateway.install({
+        source: file.source_id,
         instance_id: target.id,
         project_id: file.project_id,
         game_version: game,
@@ -218,7 +215,6 @@ export default function ResourceDownloadDialog({
             ? target.components.find((entry) => entry.id !== "game")?.id
             : undefined,
         file_id: file.file_id,
-        file_stem: name.trim() !== stem ? name.trim() : undefined,
         expected_sha1,
         target: destination,
       });
@@ -254,9 +250,9 @@ export default function ResourceDownloadDialog({
             Minecraft {game}
           </p>
         </div>
-        <label className="field">
-          {isPack ? "版本名称" : "保存名称"}
-          <span className="resource-name-input">
+        {isPack && downloadable && (
+          <label className="field">
+            版本名称
             <input
               autoFocus
               required
@@ -264,17 +260,10 @@ export default function ResourceDownloadDialog({
               disabled={busy}
               onChange={(event) => setName(event.target.value)}
             />
-            {!isPack && extension && (
-              <span aria-label={`文件后缀 ${extension}`}>{extension}</span>
-            )}
-          </span>
-          <small>
-            {isPack
-              ? "这个名称会显示在你的游戏实例中。"
-              : "可修改保存名称，文件后缀保持不变。"}
-          </small>
-        </label>
-        {!isPack && (
+            <small>这个名称会显示在你的游戏实例中。</small>
+          </label>
+        )}
+        {!isPack && downloadable && (
           <>
             {targets.length > 0 ? (
               <label className="field">
@@ -354,7 +343,9 @@ export default function ResourceDownloadDialog({
         )}
         {!downloadable && (
           <p className="resource-note">
-            {availabilityLabel[file.availability]}
+            {file.availability === "source_restricted"
+              ? "来源未开放此版本的第三方下载，可以去项目页面查看。"
+              : availabilityLabel[file.availability]}
           </p>
         )}
         {resuming && (
@@ -374,22 +365,40 @@ export default function ResourceDownloadDialog({
             onClick={onClose}
             disabled={busy}
           >
-            取消
+            {downloadable ? "取消" : "关闭"}
           </button>
-          <button
-            className="button button-primary"
-            type="submit"
-            disabled={busy || !canDownload}
-          >
-            <Download size={16} aria-hidden="true" />
-            {busy
-              ? "正在下载…"
-              : resuming
-                ? "继续安装"
-                : isPack
-                  ? "下载整合包并安装"
-                  : "开始下载"}
-          </button>
+          {downloadable && (
+            <button
+              className="button button-primary"
+              type="submit"
+              disabled={busy || !canDownload}
+            >
+              <Download size={16} aria-hidden="true" />
+              {busy
+                ? "正在下载…"
+                : resuming
+                  ? "继续安装"
+                  : isPack
+                    ? "下载整合包并安装"
+                    : "开始下载"}
+            </button>
+          )}
+          {!downloadable && project.project_url && (
+            <button
+              className="button button-primary"
+              type="button"
+              onClick={() => {
+                const url = project.project_url;
+                if (url)
+                  void import("@tauri-apps/plugin-opener")
+                    .then(({ openUrl }) => openUrl(url))
+                    .catch((cause) => setError(getErrorMessage(cause)));
+              }}
+            >
+              查看 {sourceLabel(project.source_id)}
+              <ArrowUpRight size={15} aria-hidden="true" />
+            </button>
+          )}
         </div>
       </form>
     </Dialog>

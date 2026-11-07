@@ -1,0 +1,201 @@
+//! Turn a CurseForge client manifest into the existing managed pack plan.
+//! Resolve required references before creating an instance or copying files.
+
+use std::collections::{HashMap, HashSet};
+
+use serde::Deserialize;
+use ylmcl_contract::CommandError;
+use ylmcl_core::{ModpackPlan, PackFile, PackLoader};
+
+use super::{error, Api, Failure, File, Project};
+use crate::{resource_source::safe_file_name, source::validate_segment};
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Manifest {
+    manifest_type: String,
+    manifest_version: u32,
+    minecraft: Minecraft,
+    overrides: String,
+    files: Vec<Entry>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Minecraft {
+    version: String,
+    mod_loaders: Vec<Loader>,
+}
+
+#[derive(Deserialize)]
+struct Loader {
+    id: String,
+    #[serde(default)]
+    primary: bool,
+}
+
+#[derive(Deserialize)]
+struct Entry {
+    #[serde(rename = "projectID")]
+    project_id: u32,
+    #[serde(rename = "fileID")]
+    file_id: u32,
+    required: bool,
+}
+
+impl Manifest {
+    fn parse(bytes: &[u8]) -> Result<Self, CommandError> {
+        let value: Self = serde_json::from_slice(bytes).map_err(|cause| {
+            CommandError::invalid_argument(format!("CurseForge 整合包清单无效：{cause}"))
+        })?;
+        if value.manifest_type != "minecraftModpack" || value.manifest_version != 1 {
+            return Err(error(
+                Failure::NotAdapted,
+                "仅支持 CurseForge Minecraft 客户端清单版本 1。",
+            ));
+        }
+        validate_segment(&value.minecraft.version, "Minecraft version")?;
+        Ok(value)
+    }
+
+    fn loader(&self) -> Result<Option<PackLoader>, CommandError> {
+        let Some(loader) = self
+            .minecraft
+            .mod_loaders
+            .iter()
+            .find(|loader| loader.primary)
+            .or_else(|| self.minecraft.mod_loaders.first())
+        else {
+            return Ok(None);
+        };
+        let (id, version) = loader.id.split_once('-').ok_or_else(|| {
+            CommandError::invalid_argument("CurseForge 整合包缺少具体加载器版本。")
+        })?;
+        if !matches!(id, "fabric" | "forge" | "neoforge") {
+            return Err(error(
+                Failure::NotAdapted,
+                format!("此整合包需要尚未适配的 {id} 加载器。"),
+            ));
+        }
+        // Some Forge exports carry the Minecraft prefix that the adapter adds.
+        let version = if id == "forge" {
+            version
+                .strip_prefix(self.minecraft.version.as_str())
+                .and_then(|rest| rest.strip_prefix('-'))
+                .unwrap_or(version)
+        } else {
+            version
+        };
+        validate_segment(version, "modpack loader version")?;
+        Ok(Some(PackLoader {
+            id: id.into(),
+            version: version.into(),
+        }))
+    }
+}
+
+pub(crate) async fn prepare(
+    bytes: &[u8],
+    api: &Api<'_>,
+) -> Result<(ModpackPlan, String), CommandError> {
+    let manifest = Manifest::parse(bytes)?;
+    let loader = manifest.loader()?;
+    let mut entries = HashSet::new();
+    let required: Vec<_> = manifest
+        .files
+        .iter()
+        .filter(|entry| entry.required && entries.insert((entry.project_id, entry.file_id)))
+        .collect();
+    let mut project_ids: Vec<_> = required.iter().map(|entry| entry.project_id).collect();
+    project_ids.sort_unstable();
+    project_ids.dedup();
+    let file_ids: Vec<_> = required.iter().map(|entry| entry.file_id).collect();
+    // Full packs can reference hundreds of files. Use the official bulk reads
+    // rather than one round trip per entry.
+    let (projects, files) = tokio::try_join!(
+        async {
+            let mut projects = HashMap::new();
+            for batch in project_ids.chunks(50) {
+                projects.extend(
+                    api.batch_projects(batch)
+                        .await?
+                        .into_iter()
+                        .map(|project| (project.id, project)),
+                );
+            }
+            Ok::<_, CommandError>(projects)
+        },
+        async {
+            let mut files = HashMap::new();
+            for batch in file_ids.chunks(50) {
+                files.extend(
+                    api.batch_files(batch)
+                        .await?
+                        .into_iter()
+                        .map(|file| ((file.mod_id, file.id), file)),
+                );
+            }
+            Ok::<_, CommandError>(files)
+        },
+    )?;
+    let mut paths = HashSet::new();
+    let files = required
+        .into_iter()
+        .map(|entry| {
+            let missing = || {
+                error(
+                    Failure::NoCompatibleFile,
+                    format!(
+                        "CurseForge 整合包的必需文件已不可用：项目 {}，文件 {}。",
+                        entry.project_id, entry.file_id,
+                    ),
+                )
+            };
+            let project = projects.get(&entry.project_id).ok_or_else(missing)?;
+            let file = files
+                .get(&(entry.project_id, entry.file_id))
+                .ok_or_else(missing)?;
+            let file = resolve_entry(project, file)?;
+            if !paths.insert(file.path.to_ascii_lowercase()) {
+                return Err(CommandError::invalid_argument(format!(
+                    "CurseForge 整合包含有重名文件：{}。",
+                    file.path
+                )));
+            }
+            Ok(file)
+        })
+        .collect::<Result<_, _>>()?;
+    Ok((
+        ModpackPlan {
+            minecraft: manifest.minecraft.version,
+            loader,
+            files,
+        },
+        manifest.overrides,
+    ))
+}
+
+fn resolve_entry(project: &Project, file: &File) -> Result<PackFile, CommandError> {
+    let directory = match project.class_id {
+        Some(6) => "mods",
+        Some(12) => "resourcepacks",
+        Some(6552) => "shaderpacks",
+        _ => {
+            return Err(error(
+                Failure::NotAdapted,
+                format!(
+                    "无法确定整合包必需项目「{}」的客户端安装目录。",
+                    project.name
+                ),
+            ))
+        }
+    };
+    let file = file.resolve(project)?;
+    Ok(PackFile {
+        path: format!("{directory}/{}", safe_file_name(&file.file_name)?),
+        size: Some(file.size),
+        sha1: file.sha1,
+        sha512: None,
+        downloads: vec![file.url],
+    })
+}

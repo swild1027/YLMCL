@@ -61,7 +61,10 @@ export interface PageInfo {
   total?: number;
   has_more?: boolean;
 }
+export type ResourceSource = "modrinth-v2" | "curseforge-v1";
+
 export interface ResourceQuery {
+  source?: ResourceSource;
   category: AcquisitionCategory;
   search?: string;
   game_version?: string;
@@ -69,7 +72,7 @@ export interface ResourceQuery {
   page?: PageRequest;
 }
 export interface ResourceProject {
-  source_id: string;
+  source_id: ResourceSource;
   project_id: string;
   title: string;
   localized_title?: string;
@@ -100,7 +103,7 @@ export interface ResourceQueryResult {
   empty_reason?: string;
 }
 export interface ResourceFile {
-  source_id: string;
+  source_id: ResourceSource;
   project_id: string;
   version_id: string;
   file_id: string;
@@ -112,7 +115,7 @@ export interface ResourceFile {
   game_versions?: string[];
   loaders?: string[];
   release_channel?: string;
-  checksum: { algorithm: string; value: string };
+  checksum?: { algorithm: string; value: string };
   size_bytes?: number;
   dependencies?: {
     project_id: string;

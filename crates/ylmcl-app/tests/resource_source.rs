@@ -106,6 +106,7 @@ fn service(source: &MockSource) -> AppService {
 
 fn query() -> ResourceQuery {
     ResourceQuery {
+        source: Default::default(),
         category: AcquisitionCategory::Mod,
         search: "sodium".into(),
         game_version: Some("1.20.1".into()),
@@ -119,6 +120,7 @@ fn query() -> ResourceQuery {
 
 fn files_request() -> ResourceFilesRequest {
     ResourceFilesRequest {
+        source: Default::default(),
         project_id: "AANobbMI".into(),
         game_version: "1.20.1".into(),
         loader: Some("fabric".into()),
@@ -279,9 +281,9 @@ async fn concrete_files_keep_real_hash_dependencies_and_conservative_availabilit
     );
     let file = &result.files[0];
     assert_eq!(file.file_id, "OihdIimA");
-    assert_eq!(file.checksum.algorithm, "sha1");
+    assert_eq!(file.checksum.as_ref().unwrap().algorithm, "sha1");
     assert_eq!(
-        file.checksum.value,
+        file.checksum.as_ref().unwrap().value,
         "bcdbf37d9494e405cba210d7a80ed58e756297b5"
     );
     assert_eq!(

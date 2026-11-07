@@ -41,6 +41,7 @@ pub fn run() -> tauri::Result<()> {
             service::list_versions,
             service::list_game_catalog,
             service::query_component_catalog,
+            service::configure_curseforge,
             service::search_resources,
             service::list_resource_files,
             service::install_resource_file,

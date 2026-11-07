@@ -573,10 +573,36 @@ pub struct PageInfo {
     pub has_more: bool,
 }
 
+/// The community catalog selected for a request. Project and file IDs are
+/// meaningful only within this source.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ResourceSource {
+    #[default]
+    #[serde(rename = "modrinth-v2")]
+    Modrinth,
+    #[serde(rename = "curseforge-v1")]
+    CurseForge,
+}
+
+impl ResourceSource {
+    pub const fn id(self) -> &'static str {
+        match self {
+            Self::Modrinth => "modrinth-v2",
+            Self::CurseForge => "curseforge-v1",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::Modrinth
+    }
+}
+
 /// A search/browsing request. A loader filter is an open string supplied by
 /// the source's capability, never an enum of allowed loaders.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceQuery {
+    #[serde(default, skip_serializing_if = "ResourceSource::is_default")]
+    pub source: ResourceSource,
     pub category: AcquisitionCategory,
     #[serde(default)]
     pub search: String,
@@ -697,7 +723,9 @@ pub struct ResourceFile {
     pub loaders: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub release_channel: Option<String>,
-    pub checksum: ResourceChecksum,
+    /// A restricted or unverifiable release may still be shown in the list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checksum: Option<ResourceChecksum>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub size_bytes: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -712,7 +740,9 @@ impl ResourceFile {
         require_text(&self.version_id, "file version_id")?;
         require_text(&self.file_id, "file file_id")?;
         require_text(&self.file_name, "file file_name")?;
-        self.checksum.validate()?;
+        if let Some(checksum) = &self.checksum {
+            checksum.validate()?;
+        }
         for dependency in &self.dependencies {
             require_text(&dependency.project_id, "dependency project_id")?;
         }
@@ -928,6 +958,8 @@ pub struct CreateAndInstallResponse {
 /// loader compatibility, declared hash and dependencies from the source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceFilesRequest {
+    #[serde(default, skip_serializing_if = "ResourceSource::is_default")]
+    pub source: ResourceSource,
     pub project_id: String,
     pub game_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1081,6 +1113,8 @@ impl ResourceInstallTarget {
 /// never treated as a download authorization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceInstallRequest {
+    #[serde(default, skip_serializing_if = "ResourceSource::is_default")]
+    pub source: ResourceSource,
     pub instance_id: String,
     pub project_id: String,
     pub game_version: String,
@@ -1088,9 +1122,6 @@ pub struct ResourceInstallRequest {
     pub loader: Option<String>,
     /// The `file_id` of the exact version/file the player chose.
     pub file_id: String,
-    /// Optional name without the extension; the source still owns the bytes and format.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file_stem: Option<String>,
     /// The `sha1` the player saw. The install refuses when the source now
     /// reports different bytes instead of silently installing them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1212,6 +1243,8 @@ impl ResourceReceipt {
 /// exact source file and the import pipeline does the rest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModpackInstallRequest {
+    #[serde(default, skip_serializing_if = "ResourceSource::is_default")]
+    pub source: ResourceSource,
     pub project_id: String,
     pub file_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1666,7 +1699,7 @@ mod tests {
     fn a_concrete_file_keeps_ids_hash_and_dependencies() {
         let file: ResourceFile = frozen("file");
         file.validate().unwrap();
-        assert_eq!(file.checksum.algorithm, "sha1");
+        assert_eq!(file.checksum.as_ref().unwrap().algorithm, "sha1");
         assert_eq!(file.availability, AcquisitionAvailability::Supported);
         assert!(file
             .dependencies

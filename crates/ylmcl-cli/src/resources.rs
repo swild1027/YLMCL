@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use ylmcl_contract::{AcquisitionCategory, ResourceInstallTarget};
+use ylmcl_contract::{AcquisitionCategory, ResourceInstallTarget, ResourceSource};
 
 use crate::{take_value, CliError};
 
@@ -18,11 +18,13 @@ pub enum ResourcesAction {
     Enable,
     Disable,
     Pack,
+    CurseForgeKey,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ResourcesArgs {
     pub action: ResourcesAction,
+    pub source: ResourceSource,
     /// Navigation category. One central mapping from the shell's category to
     /// the wire enum; the source dimensions live in the app.
     pub category: AcquisitionCategory,
@@ -39,7 +41,7 @@ pub struct ResourcesArgs {
     pub data_dir: Option<PathBuf>,
     /// Managed-file actions name the receipt they act on.
     pub receipt: Option<String>,
-    /// Modpack instance name or installed resource filename without its extension.
+    /// Modpack instance name.
     pub name: Option<String>,
     /// Install destination: absent/mod means `mods`. Shader, resource and data
     /// packs have their own directories; a data pack also needs a world.
@@ -54,11 +56,12 @@ pub struct ResourcesArgs {
 }
 
 pub fn resources_usage() -> &'static str {
-    "ylmcl-cli resources search [--category <mod|modpack|shader_pack|resource_pack|data_pack>] [--search <TEXT>] [--game-version <V>] [--loader <L>] [--offset N] [--limit N] [--json] [--modrinth-url <URL>]\n       ylmcl-cli resources files --project <ID> --game-version <V> [--loader <L>] [--offset N] [--limit N] [--json] [--modrinth-url <URL>]\n       ylmcl-cli resources installed|worlds --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli resources remove|enable|disable --data-dir <DIR> --instance <ID> --receipt <ID> [--json]\n       ylmcl-cli resources pack --data-dir <DIR> --project <ID> --file-id <ID> [--name <NAME>] [--sha1 <HEX>] [--json]\n       ylmcl-cli resources install --data-dir <DIR> --instance <ID> --project <ID> --game-version <V> --file-id <ID> [--loader <L>] [--name <FILE-STEM>] [--sha1 <HEX>] [--target <mod|shader_pack|resource_pack|data_pack> [--world <ID>]] [--json] [--modrinth-url <URL>]"
+    "ylmcl-cli resources search [--category <mod|modpack|shader_pack|resource_pack|data_pack>] [--search <TEXT>] [--game-version <V>] [--loader <L>] [--offset N] [--limit N] [--json]\n       ylmcl-cli resources files --project <ID> --game-version <V> [--loader <L>] [--offset N] [--limit N] [--json]\n       ylmcl-cli resources installed|worlds --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli resources remove|enable|disable --data-dir <DIR> --instance <ID> --receipt <ID> [--json]\n       ylmcl-cli resources pack --data-dir <DIR> --project <ID> --file-id <ID> [--name <NAME>] [--sha1 <HEX>] [--json]\n       ylmcl-cli resources install --data-dir <DIR> --instance <ID> --project <ID> --game-version <V> --file-id <ID> [--loader <L>] [--sha1 <HEX>] [--target <mod|shader_pack|resource_pack|data_pack> [--world <ID>]] [--json]\n       search|files|pack|install: [--source <modrinth|curseforge>] (default: modrinth)\n       ylmcl-cli resources curseforge-key  (reads the key from a pipe on stdin)"
 }
 
 pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {
     let mut action = None;
+    let mut source = ResourceSource::default();
     let mut category = AcquisitionCategory::Mod;
     let mut search = String::new();
     let mut project_id = None;
@@ -83,7 +86,7 @@ pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {
         let flag = raw[index].as_str();
         match flag {
             "search" | "files" | "install" | "installed" | "remove" | "enable" | "disable"
-            | "pack" | "worlds" => {
+            | "pack" | "worlds" | "curseforge-key" => {
                 if action.is_some() {
                     return Err(CliError::Args(
                         "expected exactly one resources action: search, files or install"
@@ -99,9 +102,22 @@ pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {
                     "remove" => ResourcesAction::Remove,
                     "enable" => ResourcesAction::Enable,
                     "disable" => ResourcesAction::Disable,
+                    "curseforge-key" => ResourcesAction::CurseForgeKey,
                     _ => ResourcesAction::Pack,
                 });
                 index += 1;
+            }
+            "--source" => {
+                source = match take_value(raw, index, flag)?.as_str() {
+                    "modrinth" => ResourceSource::Modrinth,
+                    "curseforge" => ResourceSource::CurseForge,
+                    _ => {
+                        return Err(CliError::Args(
+                            "--source must be modrinth or curseforge".into(),
+                        ))
+                    }
+                };
+                index += 2;
             }
             "--search" => {
                 search = take_value(raw, index, flag)?;
@@ -216,6 +232,7 @@ pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {
     if help {
         return Ok(ResourcesArgs {
             action: action.unwrap_or(ResourcesAction::Search),
+            source,
             category,
             search,
             project_id,
@@ -239,6 +256,11 @@ pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {
     let action = action.ok_or_else(|| {
         CliError::Args("expected a resources action: search, files or install".to_string())
     })?;
+    if name.is_some() && action != ResourcesAction::Pack {
+        return Err(CliError::Args(
+            "--name is only used to name a modpack instance".into(),
+        ));
+    }
     if action == ResourcesAction::Files {
         if project_id.is_none() || game_version.is_none() {
             return Err(CliError::Args(
@@ -325,6 +347,7 @@ pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {
     }
     Ok(ResourcesArgs {
         action,
+        source,
         category,
         search,
         project_id,

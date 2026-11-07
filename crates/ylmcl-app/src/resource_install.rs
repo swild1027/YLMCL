@@ -13,13 +13,13 @@ use ylmcl_contract::{
     AcquisitionFailureReason, CommandError, DependencyKind, DependencyReport, DependencyState,
     ErrorCode, ResourceDependency, ResourceHandleRequest, ResourceInstallRequest,
     ResourceInstallResponse, ResourceInstallTarget, ResourceInstalledResponse, ResourceReceipt,
-    ResourceSetEnabledRequest,
+    ResourceSetEnabledRequest, ResourceSource,
 };
 use ylmcl_contract::{ImportModpackRequest, ImportModpackResponse, ModpackInstallRequest};
 use ylmcl_download::{DownloadManager, DownloadOptions, DownloadSpec};
 use ylmcl_storage::sha1_hex;
 
-use crate::{instances, resource_source, runtime, AppService};
+use crate::{instances, modpack, resource_source, runtime, AppService};
 
 /// Resolve the writable directory once, using the persisted installation's
 /// isolation decision. Resource receipts stay relative to the root game tree.
@@ -48,8 +48,8 @@ fn receipts_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("acquisition").join("receipts")
 }
 
-fn receipt_id(instance_id: &str, file_id: &str, relative_dir: &str) -> String {
-    sha1_hex(format!("{instance_id}:{relative_dir}:{file_id}").as_bytes())
+fn receipt_id(instance_id: &str, source_id: &str, file_id: &str, relative_dir: &str) -> String {
+    sha1_hex(format!("{instance_id}:{relative_dir}:{source_id}:{file_id}").as_bytes())
 }
 
 fn receipt_path(data_dir: &Path, id: &str) -> PathBuf {
@@ -91,34 +91,6 @@ fn instance_receipts(data_dir: &Path, instance_id: &str) -> Vec<ResourceReceipt>
         .filter_map(|entry| read_receipt(&entry.path()))
         .filter(|receipt| receipt.instance_id == instance_id)
         .collect()
-}
-
-/// A file name is taken from the source, so it is reduced to one plain segment
-/// before it becomes part of an instance path.
-fn safe_file_name(name: &str) -> Result<String, CommandError> {
-    let name = name.trim();
-    let base = name
-        .split('.')
-        .next()
-        .unwrap_or_default()
-        .trim_end()
-        .to_ascii_uppercase();
-    let device = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || base
-            .strip_prefix("COM")
-            .or_else(|| base.strip_prefix("LPT"))
-            .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'0'..=b'9']));
-    if name.is_empty()
-        || name.ends_with('.')
-        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
-        || name.chars().any(char::is_control)
-        || device
-    {
-        return Err(CommandError::invalid_argument(format!(
-            "{name:?} is not a valid resource file name"
-        )));
-    }
-    Ok(name.to_string())
 }
 
 fn file_sha1(path: &Path) -> Option<String> {
@@ -199,20 +171,43 @@ impl AppService {
         game_dir: &Path,
         request: ResourceInstallRequest,
     ) -> Result<ResourceInstallResponse, CommandError> {
-        let requested_name = request
-            .file_stem
-            .as_deref()
-            .map(safe_file_name)
-            .transpose()?;
-        let resolved = resource_source::resolve_file(
-            &self.client,
-            &self.config,
-            &request.project_id,
-            &request.game_version,
-            request.loader.as_deref(),
-            &request.file_id,
-        )
-        .await?;
+        let target = request
+            .target
+            .unwrap_or_else(|| ResourceInstallTarget::Mods {
+                instance_id: request.instance_id.clone(),
+            });
+        let resolved = match request.source {
+            ResourceSource::Modrinth => {
+                let file = resource_source::resolve_file(
+                    &self.client,
+                    &self.config,
+                    &request.project_id,
+                    &request.game_version,
+                    request.loader.as_deref(),
+                    &request.file_id,
+                )
+                .await?;
+                resource_source::validate_project_category(
+                    &self.client,
+                    &self.config,
+                    &request.project_id,
+                    target.category(),
+                    &file.loaders,
+                )
+                .await?;
+                file
+            }
+            ResourceSource::CurseForge => {
+                self.curseforge()?
+                    .resolve(
+                        target.category(),
+                        &request.project_id,
+                        &request.file_id,
+                        Some((&request.game_version, request.loader.as_deref())),
+                    )
+                    .await?
+            }
+        };
         if let Some(expected) = &request.expected_sha1 {
             if !expected.eq_ignore_ascii_case(&resolved.sha1) {
                 return Err(ylmcl_contract::AcquisitionError::new(
@@ -226,23 +221,7 @@ impl AppService {
             }
         }
 
-        let mut file_name = safe_file_name(&resolved.file_name)?;
-        let target = request
-            .target
-            .clone()
-            .unwrap_or(ResourceInstallTarget::Mods {
-                instance_id: request.instance_id.clone(),
-            });
-        // The target decides the directory, so the source must agree with it:
-        // a shader written into `mods/` would never load.
-        resource_source::validate_project_category(
-            &self.client,
-            &self.config,
-            &request.project_id,
-            target.category(),
-            &resolved.loaders,
-        )
-        .await?;
+        let mut file_name = resource_source::safe_file_name(&resolved.file_name)?;
         // Hybrid Modrinth artifacts may be .jar archives. Vanilla's PackDetector
         // only discovers .zip files in datapacks; preserve bytes/hash, adapt name.
         if matches!(target, ResourceInstallTarget::DataPacks { .. })
@@ -250,15 +229,6 @@ impl AppService {
         {
             file_name.truncate(file_name.len() - 4);
             file_name.push_str(".zip");
-        }
-        if let Some(stem) = &requested_name {
-            file_name = match Path::new(&file_name)
-                .extension()
-                .and_then(|value| value.to_str())
-            {
-                Some(extension) => format!("{stem}.{extension}"),
-                None => stem.clone(),
-            };
         }
         let (_, writable) = resource_root(data_dir, &request.instance_id)?;
         let relative_dir = writable
@@ -285,20 +255,16 @@ impl AppService {
                 format!("cannot prepare {}: {error}", dir.display()),
             )
         })?;
-        let id = receipt_id(&request.instance_id, &request.file_id, &relative_dir);
+        let source_id = request.source.id();
+        let id = receipt_id(
+            &request.instance_id,
+            source_id,
+            &request.file_id,
+            &relative_dir,
+        );
         let existing = read_receipt(&receipt_path(data_dir, &id));
         if let Some(receipt) = &existing {
-            if requested_name.is_none() {
-                file_name.clone_from(&receipt.file_name);
-            } else if receipt.file_name != file_name
-                && (active_path(game_dir, receipt).exists()
-                    || disabled_path(game_dir, receipt).exists())
-            {
-                return Err(CommandError::invalid_argument(format!(
-                    "this version is already installed as {}; remove it before changing its file name",
-                    receipt.file_name
-                )));
-            }
+            file_name.clone_from(&receipt.file_name);
         }
         let relative_path = format!("{relative_dir}/{file_name}");
         let destination = dir.join(&file_name);
@@ -312,10 +278,11 @@ impl AppService {
             .filter(|receipt| receipt.enabled && active_path(game_dir, receipt).is_file())
             .cloned()
             .collect();
-        let dependencies = dependency_report(&active_receipts, &resolved.dependencies);
+        let dependencies = dependency_report(&active_receipts, source_id, &resolved.dependencies);
         if matches!(target, ResourceInstallTarget::Mods { .. })
             && active_receipts.iter().any(|receipt| {
-                receipt.project_id == request.project_id
+                receipt.source_id == source_id
+                    && receipt.project_id == request.project_id
                     && receipt.file_id != request.file_id
                     && Path::new(&receipt.relative_path).parent()
                         == Path::new(&relative_path).parent()
@@ -366,10 +333,11 @@ impl AppService {
             }
         }
         if let Some(conflict) = active_receipts.iter().find(|receipt| {
-            receipt.dependencies.iter().any(|dependency| {
-                dependency.kind == DependencyKind::Incompatible
-                    && dependency.project_id == request.project_id
-            })
+            receipt.source_id == source_id
+                && receipt.dependencies.iter().any(|dependency| {
+                    dependency.kind == DependencyKind::Incompatible
+                        && dependency.project_id == request.project_id
+                })
         }) {
             return Err(ylmcl_contract::AcquisitionError::new(
                 AcquisitionFailureReason::DependencyConflict,
@@ -422,7 +390,7 @@ impl AppService {
         let receipt = ResourceReceipt {
             receipt_id: id,
             instance_id: request.instance_id.clone(),
-            source_id: crate::resource_source::MODRINTH_SOURCE_ID.to_string(),
+            source_id: source_id.to_string(),
             project_id: request.project_id,
             version_id: request.file_id.clone(),
             file_id: request.file_id,
@@ -459,13 +427,15 @@ impl AppService {
 
 fn dependency_report(
     receipts: &[ResourceReceipt],
+    source_id: &str,
     dependencies: &[ResourceDependency],
 ) -> Vec<DependencyReport> {
     dependencies
         .iter()
         .map(|dependency| {
             let installed = receipts.iter().any(|receipt| {
-                receipt.project_id == dependency.project_id
+                receipt.source_id == source_id
+                    && receipt.project_id == dependency.project_id
                     && dependency
                         .file_id
                         .as_ref()
@@ -518,11 +488,16 @@ fn ensure_not_required(
         .iter()
         .find(|other| {
             other.receipt_id != receipt.receipt_id
+                && other.source_id == receipt.source_id
                 && other.enabled
                 && active_path(game_dir, other).is_file()
                 && other.dependencies.iter().any(|dependency| {
                     dependency.kind == DependencyKind::Required
                         && dependency.project_id == receipt.project_id
+                        && dependency
+                            .file_id
+                            .as_ref()
+                            .is_none_or(|file| file == &receipt.file_id)
                 })
         })
     {
@@ -685,7 +660,7 @@ impl AppService {
                         other.enabled && active_path(&instance.game_dir, other).is_file()
                     })
                     .collect();
-                if dependency_report(&active, &receipt.dependencies)
+                if dependency_report(&active, &receipt.source_id, &receipt.dependencies)
                     .iter()
                     .any(|report| {
                         report.kind == DependencyKind::Required
@@ -696,13 +671,14 @@ impl AppService {
                     return Err(CommandError::invalid_argument("resolve this file's missing or incompatible dependencies before enabling it"));
                 }
                 if active.iter().any(|other| {
-                    other.dependencies.iter().any(|dependency| {
-                        dependency.kind == DependencyKind::Incompatible
-                            && dependency.project_id == receipt.project_id
-                    }) || other.project_id == receipt.project_id
-                        && other.file_id != receipt.file_id
-                        && Path::new(&other.relative_path).parent()
-                            == Path::new(&receipt.relative_path).parent()
+                    other.source_id == receipt.source_id
+                        && (other.dependencies.iter().any(|dependency| {
+                            dependency.kind == DependencyKind::Incompatible
+                                && dependency.project_id == receipt.project_id
+                        }) || other.project_id == receipt.project_id
+                            && other.file_id != receipt.file_id
+                            && Path::new(&other.relative_path).parent()
+                                == Path::new(&receipt.relative_path).parent())
                 }) {
                     return Err(CommandError::invalid_argument(
                         "another active resource conflicts with this file",
@@ -767,13 +743,38 @@ impl AppService {
     ) -> Result<ImportModpackResponse, CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?.to_path_buf();
-        let resolved = resource_source::resolve_pack(
-            &self.client,
-            &self.config,
-            &request.project_id,
-            &request.file_id,
-        )
-        .await?;
+        let curseforge = match request.source {
+            ResourceSource::Modrinth => None,
+            ResourceSource::CurseForge => Some(self.curseforge()?),
+        };
+        let (resolved, extension) = match &curseforge {
+            Some(api) => {
+                let file = api
+                    .resolve(
+                        ylmcl_contract::AcquisitionCategory::Modpack,
+                        &request.project_id,
+                        &request.file_id,
+                        None,
+                    )
+                    .await?;
+                if !file.file_name.to_ascii_lowercase().ends_with(".zip") {
+                    return Err(CommandError::invalid_argument(
+                        "此 CurseForge 文件不是可导入的客户端 .zip 整合包。",
+                    ));
+                }
+                (file, "zip")
+            }
+            None => (
+                resource_source::resolve_pack(
+                    &self.client,
+                    &self.config,
+                    &request.project_id,
+                    &request.file_id,
+                )
+                .await?,
+                "mrpack",
+            ),
+        };
         if let Some(expected) = &request.expected_sha1 {
             if !expected.eq_ignore_ascii_case(&resolved.sha1) {
                 return Err(ylmcl_contract::AcquisitionError::new(
@@ -794,7 +795,7 @@ impl AppService {
                 format!("cannot prepare {}: {error}", downloads.display()),
             )
         })?;
-        let path = downloads.join(format!("{}.mrpack", resolved.sha1));
+        let path = downloads.join(format!("{}.{extension}", resolved.sha1));
         let cached = path.exists()
             && file_sha1(&path).is_some_and(|sha1| sha1.eq_ignore_ascii_case(&resolved.sha1));
         if !cached {
@@ -822,13 +823,20 @@ impl AppService {
                 .map_err(download_error)?;
         }
 
-        let imported = self
-            .import_modpack(ImportModpackRequest {
-                path: path.clone(),
-                name: request.name,
-                java: request.java,
-            })
-            .await;
+        let request = ImportModpackRequest {
+            path: path.clone(),
+            name: request.name.or_else(|| {
+                Path::new(&resolved.file_name)
+                    .file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .map(str::to_owned)
+            }),
+            java: request.java,
+        };
+        let imported = match &curseforge {
+            Some(api) => modpack::import_curseforge(&self.config, &data_dir, request, api).await,
+            None => modpack::import(&self.config, &data_dir, request).await,
+        };
         // The container is only a transport artifact once the import ran.
         let _ = std::fs::remove_file(&path);
         imported

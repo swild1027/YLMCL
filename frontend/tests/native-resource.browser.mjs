@@ -46,6 +46,11 @@ async function setup(page, category, options = {}) {
         mcmod_url: "https://www.mcmod.cn/class/2785.html",
         icon_url: "https://cdn.modrinth.com/data/AANobbMI/test-cover.png",
       };
+      const curseForge = {
+        ...project,
+        source_id: "curseforge-v1",
+        project_url: "https://www.curseforge.com/minecraft/mc-mods/sodium",
+      };
       const ext = { mod: ".jar", modpack: ".mrpack" }[category] || ".zip";
       const checksum = { algorithm: "sha1", value: "0".repeat(40) };
       const releases = [
@@ -85,6 +90,8 @@ async function setup(page, category, options = {}) {
         invoke: async (cmd, args) => {
           window.calls.push({ cmd, args });
           const request = args?.request;
+          const selected =
+            request?.source === "curseforge-v1" ? curseForge : project;
           if (
             [
               "plugin:event|listen",
@@ -119,13 +126,13 @@ async function setup(page, category, options = {}) {
               items: request.page.offset
                 ? [
                     {
-                      ...project,
+                      ...selected,
                       project_id: "second",
                       title: "Other project",
                       localized_title: undefined,
                     },
                   ]
-                : [project],
+                : [selected],
             };
           }
           if (cmd === "list_resource_files") {
@@ -136,14 +143,23 @@ async function setup(page, category, options = {}) {
                 game_version: request.game_version,
                 project_id: request.project_id,
               };
+            const sourceFiles = releases.map((release) => ({
+              ...release,
+              source_id: selected.source_id,
+              ...(options.curseforgeRestricted &&
+              selected === curseForge &&
+              release.file_id === "file"
+                ? { availability: "source_restricted", checksum: undefined }
+                : {}),
+            }));
             const filtered = request.loader
-              ? releases.filter((release) =>
+              ? sourceFiles.filter((release) =>
                   release.loaders.includes(request.loader),
                 )
-              : releases;
+              : sourceFiles;
             const lastPage = !request.loader && request.page.offset > 0;
             return {
-              source_id: project.source_id,
+              source_id: selected.source_id,
               project_id: request.project_id,
               game_version: request.game_version,
               loader: request.loader,
@@ -163,11 +179,11 @@ async function setup(page, category, options = {}) {
           }
           if (cmd === "list_resource_worlds") return ["新世界", "TestWorld"];
           if (cmd === "install_resource_file") {
-            const file_name = request.file_stem + ext;
+            const file_name = request.file_id + ext;
             const receipt = {
               receipt_id: "receipt",
               instance_id: instance.id,
-              source_id: project.source_id,
+              source_id: selected.source_id,
               project_id: project.project_id,
               version_id: "file",
               file_id: "file",
@@ -338,9 +354,14 @@ try {
     await page.getByRole("button", { name: /稳定发行版/ }).click();
     await page.getByText("查看项目依赖（2）").click();
     await page.getByText("必需依赖：needed", { exact: true }).waitFor();
-    await page
-      .getByRole("textbox", { name: kind ? /保存名称/ : /版本名称/ })
-      .fill("我的测试版本");
+    const confirmation = page.getByRole("dialog");
+    if (kind) {
+      assert.equal(await confirmation.getByRole("textbox").count(), 0);
+    } else {
+      await confirmation
+        .getByRole("textbox", { name: /版本名称/ })
+        .fill("我的测试版本");
+    }
     if (category === "datapack") {
       assert.equal(
         await page.getByRole("button", { name: "开始下载" }).isDisabled(),
@@ -365,14 +386,16 @@ try {
       assert.equal(requests.length, 1, "retry reuses the created instance");
       assert.equal(requests[0].request.name, "我的测试版本");
       assert.equal(requests[0].request.file_id, "file");
+      assert.equal(requests[0].request.source, "modrinth-v2");
     } else {
       await page
         .getByRole("status")
-        .filter({ hasText: "已将「我的测试版本" })
+        .filter({ hasText: "已将「file." })
         .waitFor();
       const [{ request }] = await calls(page, "install_resource_file");
       assert.equal(request.file_id, "file");
-      assert.equal(request.file_stem, "我的测试版本");
+      assert.equal(request.source, "modrinth-v2");
+      assert.equal(request.file_stem, undefined);
       assert.equal(request.game_version, "1.20.1");
       assert.equal(request.loader, category === "mod" ? "fabric" : undefined);
       assert.deepEqual(request.target, {
@@ -404,6 +427,58 @@ try {
     }
     await page.close();
     console.log("resource flow passed:", category);
+  }
+
+  {
+    const page = await browser.newPage({
+      viewport: { width: 900, height: 640 },
+    });
+    await setup(page, "mod", { curseforgeRestricted: true });
+    await page.getByRole("button", { name: "查看更多模组" }).click();
+    await page.getByRole("button", { name: /Other project/ }).waitFor();
+    await page
+      .getByLabel("来源", { exact: true })
+      .selectOption("curseforge-v1");
+    await project(page).getByText("CurseForge", { exact: true }).waitFor();
+    assert.equal(
+      await page.getByRole("button", { name: /Other project/ }).count(),
+      0,
+    );
+    const searches = await calls(page, "search_resources");
+    assert.equal(searches.at(-1).request.source, "curseforge-v1");
+    assert.equal(searches.at(-1).request.page.offset, 0);
+    await project(page).click();
+    await version(page).selectOption("1.20.1");
+    await page.getByRole("button", { name: /稳定发行版.*来源受限/ }).click();
+    const dialog = page.getByRole("dialog");
+    assert.equal(
+      await dialog.getByRole("button", { name: "开始下载" }).count(),
+      0,
+    );
+    await dialog.getByRole("button", { name: "查看 CurseForge" }).click();
+    assert.equal(
+      (await calls(page, "plugin:opener|open_url")).at(-1).url,
+      "https://www.curseforge.com/minecraft/mc-mods/sodium",
+    );
+    await dialog
+      .getByRole("button", { name: "关闭", exact: true })
+      .last()
+      .click();
+    await page.getByRole("button", { name: /下一版试验/ }).click();
+    await dialog.getByRole("button", { name: "开始下载" }).click();
+    await page
+      .getByRole("status")
+      .filter({ hasText: "已将「alpha.jar」" })
+      .waitFor();
+    const files = await calls(page, "list_resource_files");
+    const [install] = await calls(page, "install_resource_file");
+    assert.equal(files.at(-1).request.source, "curseforge-v1");
+    assert.equal(install.request.source, "curseforge-v1");
+    assert.equal(install.request.file_id, "alpha");
+    await page.close();
+    console.log(
+      "CurseForge switch, restricted file and original filename passed",
+    );
   }
 
   if (process.env.RESOURCE_CATALOG_SAMPLE && process.env.SCREENSHOT_DIR) {

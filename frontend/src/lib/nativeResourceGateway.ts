@@ -3,6 +3,7 @@ import type {
   ResourceQueryResult,
   ResourceFilesResponse,
   ResourceFile,
+  ResourceSource,
   PageRequest,
 } from "./acquisition";
 import type { ImportModpackResponse } from "./nativeInstancesGateway";
@@ -31,12 +32,12 @@ export type ResourceTarget =
   | { kind: "mods" | "shader_packs" | "resource_packs"; instance_id: string }
   | { kind: "data_packs"; instance_id: string; world_id: string };
 export interface ResourceInstallRequest {
+  source?: ResourceSource;
   instance_id: string;
   project_id: string;
   game_version: string;
   loader?: string;
   file_id: string;
-  file_stem?: string;
   expected_sha1?: string;
   target?: ResourceTarget;
 }
@@ -50,11 +51,15 @@ export interface ResourceInstallResponse {
     state: "installed" | "missing" | "incompatible";
   }[];
 }
-export type ResourceInvokeArgs = { request: object } | { instanceId: string };
+export type ResourceInvokeArgs =
+  { request: object } | { instanceId: string } | { key: string };
 export function createResourceGateway(
   invoke: (command: string, args: ResourceInvokeArgs) => Promise<unknown>,
 ) {
   return {
+    async configureCurseForge(key: string) {
+      await invoke("configure_curseforge", { key });
+    },
     async search(request: ResourceQuery): Promise<ResourceQueryResult> {
       const result = (await invoke("search_resources", {
         request,
@@ -64,6 +69,7 @@ export function createResourceGateway(
       return result;
     },
     async files(request: {
+      source?: ResourceSource;
       project_id: string;
       game_version: string;
       loader?: string;
@@ -73,6 +79,7 @@ export function createResourceGateway(
         request,
       })) as ResourceFilesResponse;
       if (
+        result.source_id !== (request.source ?? "modrinth-v2") ||
         result.project_id !== request.project_id ||
         result.game_version !== request.game_version ||
         result.loader !== request.loader ||
@@ -109,6 +116,7 @@ export function createResourceGateway(
       })) as InstalledResources;
     },
     async pack(request: {
+      source?: ResourceSource;
       project_id: string;
       file_id: string;
       name?: string;

@@ -16,6 +16,7 @@
         { "url": "https://www.minecraft.net/msaprofile/mygames/editskin" },
         { "url": "https://*/user/closet" },
         { "url": "https://modrinth.com/**" },
+        { "url": "https://www.curseforge.com/minecraft/**" },
         { "url": "https://www.mcmod.cn/class/**" },
         { "url": "https://search.mcmod.cn/**" }
       ]

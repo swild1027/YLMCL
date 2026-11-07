@@ -27,6 +27,7 @@ mod auth;
 mod auth_service;
 mod catalog;
 mod credentials;
+mod curseforge;
 mod install;
 mod install_request;
 mod installer;
@@ -53,8 +54,8 @@ use ylmcl_contract::{
     ErrorCode, GameCatalogRequest, GameCatalogSnapshot, ImportModpackRequest,
     ImportModpackResponse, JobStatus, JobStatusSnapshot, LaunchReport, LaunchRequest,
     ListSessionsResponse, ListVersionsResponse, ResourceFilesRequest, ResourceFilesResponse,
-    ResourceQuery, ResourceQueryResult, SetInstanceLoaderRequest, SourceMode, SourcePreference,
-    StartAuthRequest, StartInstallRequest, StartInstallResponse,
+    ResourceQuery, ResourceQueryResult, ResourceSource, SetInstanceLoaderRequest, SourceMode,
+    SourcePreference, StartAuthRequest, StartInstallRequest, StartInstallResponse,
 };
 use ylmcl_download::CacheGcPolicy;
 
@@ -204,6 +205,7 @@ const RETAINED_JOBS: usize = 4;
 /// explicitly synchronized.
 pub struct AppService {
     client: reqwest::Client,
+    curseforge_client: reqwest::Client,
     config: AppConfig,
     events: broadcast::Sender<JobEvent>,
     inner: Mutex<ServiceState>,
@@ -246,6 +248,7 @@ impl AppService {
         });
         Ok(Self {
             client,
+            curseforge_client: curseforge::client(&config)?,
             config,
             events,
             inner: Mutex::new(ServiceState {
@@ -350,7 +353,15 @@ impl AppService {
         &self,
         query: ResourceQuery,
     ) -> Result<ResourceQueryResult, CommandError> {
-        resource_source::search_resources(&self.client, &self.config, query).await
+        match query.source {
+            ResourceSource::Modrinth => {
+                resource_source::search_resources(&self.client, &self.config, query).await
+            }
+            ResourceSource::CurseForge => {
+                query.validate()?;
+                self.curseforge()?.search(query).await
+            }
+        }
     }
 
     /// M2 first contact: concrete files for one exact game version/loader,
@@ -359,7 +370,24 @@ impl AppService {
         &self,
         request: ResourceFilesRequest,
     ) -> Result<ResourceFilesResponse, CommandError> {
-        resource_source::list_resource_files(&self.client, &self.config, request).await
+        match request.source {
+            ResourceSource::Modrinth => {
+                resource_source::list_resource_files(&self.client, &self.config, request).await
+            }
+            ResourceSource::CurseForge => {
+                request.validate()?;
+                self.curseforge()?.files(request).await
+            }
+        }
+    }
+
+    fn curseforge(&self) -> Result<curseforge::Api<'_>, CommandError> {
+        curseforge::Api::configured(&self.curseforge_client)
+    }
+
+    /// Validate and store a user-provided API key in Windows' user-scoped store.
+    pub async fn configure_curseforge(&self, key: &str) -> Result<(), CommandError> {
+        curseforge::configure(&self.curseforge_client, key).await
     }
 
     /// M5-2B-1: the official game version catalog. The same manifest fetch and

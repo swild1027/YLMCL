@@ -33,6 +33,7 @@ pub(crate) const NEOFORGE_PROFILE_ADAPTER: &str = "neoforge-installer-v1";
 /// A local `.mrpack` import. Its loader component comes from the pack's
 /// declared dependency, not from a network profile.
 pub(crate) const MODRINTH_ADAPTER: &str = "modrinth-mrpack-v1";
+pub(crate) const CURSEFORGE_PACK_ADAPTER: &str = "curseforge-pack-v1";
 
 /// Whether one persisted source record is the right origin for a loader id.
 pub(crate) fn loader_matches_source(loader_id: &str, adapter: Option<&str>) -> bool {
@@ -40,7 +41,7 @@ pub(crate) fn loader_matches_source(loader_id: &str, adapter: Option<&str>) -> b
         Some(FABRIC_PROFILE_ADAPTER) => loader_id == FABRIC_COMPONENT,
         Some(FORGE_PROFILE_ADAPTER) => loader_id == FORGE_COMPONENT,
         Some(NEOFORGE_PROFILE_ADAPTER) => loader_id == NEOFORGE_COMPONENT,
-        Some(MODRINTH_ADAPTER) => matches!(
+        Some(MODRINTH_ADAPTER | CURSEFORGE_PACK_ADAPTER) => matches!(
             loader_id,
             FABRIC_COMPONENT | FORGE_COMPONENT | NEOFORGE_COMPONENT
         ),
@@ -663,9 +664,12 @@ pub(crate) fn source_supports_install(source: &InstanceSource) -> bool {
                 | Some(FORGE_PROFILE_ADAPTER)
                 | Some(NEOFORGE_PROFILE_ADAPTER)
         ),
-        // Only the managed mrpack importer produces a Local instance; an
+        // Only a managed pack importer can install a Local instance; an
         // arbitrary local directory has no documents to install from.
-        InstanceSourceKind::Local => source.adapter.as_deref() == Some(MODRINTH_ADAPTER),
+        InstanceSourceKind::Local => matches!(
+            source.adapter.as_deref(),
+            Some(MODRINTH_ADAPTER | CURSEFORGE_PACK_ADAPTER)
+        ),
     }
 }
 

@@ -1,0 +1,738 @@
+//! Official CurseForge catalog adapter. Only these metadata requests receive
+//! the key; resolved files go to the shared downloader without credentials.
+
+use std::path::PathBuf;
+
+use reqwest::{header::HeaderValue, Client, RequestBuilder, Url};
+use serde::{de::DeserializeOwned, Deserialize};
+use ylmcl_contract::{
+    AcquisitionAvailability as Availability, AcquisitionCategory as Category, AcquisitionError,
+    AcquisitionFailureReason as Failure, CommandError, DependencyKind, ErrorCode, PageInfo,
+    ResourceChecksum, ResourceDependency, ResourceFile, ResourceFilesRequest,
+    ResourceFilesResponse, ResourceProject, ResourceQuery, ResourceQueryResult, ResourceSource,
+};
+
+use crate::{credentials, metadata, resource_names, resource_source::ResolvedFile, AppConfig};
+
+pub(crate) mod pack;
+
+const API: &str = "https://api.curseforge.com/v1";
+const SOURCE_ID: &str = ResourceSource::CurseForge.id();
+const GAME_ID: u32 = 432;
+const KEY_ENV: &str = "YLMCL_CURSEFORGE_API_KEY";
+
+fn error(reason: Failure, message: impl Into<String>) -> CommandError {
+    AcquisitionError::new(reason, message).to_command_error()
+}
+
+pub(crate) fn client(config: &AppConfig) -> Result<Client, CommandError> {
+    // x-api-key is a custom header: do not follow redirects with it.
+    let mut builder = Client::builder()
+        .use_rustls_tls()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(config.http_timeout);
+    if let Some(agent) = &config.user_agent {
+        builder = builder.user_agent(agent);
+    }
+    builder.build().map_err(|cause| {
+        CommandError::new(
+            ErrorCode::NetworkFailed,
+            format!("无法连接 CurseForge：{cause}"),
+        )
+    })
+}
+
+fn key_path() -> Option<PathBuf> {
+    ylmcl_contract::system_data_dir().map(|root| root.join("credentials/curseforge.dpapi"))
+}
+
+fn key_header(raw: &str) -> Result<HeaderValue, CommandError> {
+    let key = raw.trim();
+    if key.is_empty() || !key.bytes().all(|byte| byte.is_ascii_graphic()) {
+        return Err(CommandError::invalid_argument(
+            "CurseForge API key 格式无效。",
+        ));
+    }
+    let mut header = HeaderValue::from_str(key)
+        .map_err(|_| CommandError::invalid_argument("CurseForge API key 格式无效。"))?;
+    header.set_sensitive(true);
+    Ok(header)
+}
+
+pub(crate) async fn configure(client: &Client, raw: &str) -> Result<(), CommandError> {
+    let api = Api {
+        client,
+        key: key_header(raw)?,
+    };
+    let _: Envelope<Vec<serde_json::Value>> = api
+        .get(
+            "/categories",
+            &[
+                ("gameId", GAME_ID.to_string()),
+                ("classesOnly", "true".into()),
+            ],
+        )
+        .await?;
+    let path = key_path().ok_or_else(|| {
+        CommandError::invalid_argument(
+            "无法定位当前用户的配置目录；请通过 YLMCL_CURSEFORGE_API_KEY 提供凭据。",
+        )
+    })?;
+    let protected = credentials::protect(api.key.as_bytes())?;
+    ylmcl_storage::write_atomic_blocking(&path, &protected).map_err(|cause| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("无法保存 CurseForge 凭据：{cause}"),
+        )
+    })
+}
+
+pub(crate) struct Api<'a> {
+    client: &'a Client,
+    key: HeaderValue,
+}
+
+impl<'a> Api<'a> {
+    #[cfg(test)]
+    pub(crate) fn fixture(client: &'a Client) -> Self {
+        Self {
+            client,
+            key: HeaderValue::from_static("fixture-key"),
+        }
+    }
+
+    pub(crate) fn configured(client: &'a Client) -> Result<Self, CommandError> {
+        let key = if let Ok(raw) = std::env::var(KEY_ENV) {
+            Some(key_header(&raw)?)
+        } else if let Some(path) = key_path() {
+            match std::fs::read(path) {
+                Ok(ciphertext) => {
+                    let plaintext = credentials::unprotect(&ciphertext).map_err(|_| {
+                        error(
+                            Failure::SourceRestricted,
+                            "无法读取此 Windows 用户的 CurseForge 凭据，请重新配置。",
+                        )
+                    })?;
+                    Some(key_header(std::str::from_utf8(&plaintext).map_err(
+                        |_| {
+                            error(
+                                Failure::SourceRestricted,
+                                "CurseForge 凭据损坏，请重新配置。",
+                            )
+                        },
+                    )?)?)
+                }
+                Err(cause) if cause.kind() == std::io::ErrorKind::NotFound => None,
+                Err(cause) => {
+                    return Err(error(
+                        Failure::SourceRestricted,
+                        format!("无法读取 CurseForge 凭据：{cause}"),
+                    ))
+                }
+            }
+        } else {
+            None
+        };
+        let key = key.ok_or_else(|| {
+            error(
+                Failure::SourceRestricted,
+                "尚未配置 CurseForge API key，请在设置 → CurseForge 中添加。",
+            )
+        })?;
+        Ok(Self { client, key })
+    }
+
+    async fn request<T: DeserializeOwned>(
+        &self,
+        request: RequestBuilder,
+    ) -> Result<T, CommandError> {
+        let response = metadata::fetch_request(
+            request.header("x-api-key", self.key.clone()),
+            "CurseForge API",
+        )
+        .await?;
+        if !response.status.is_success() {
+            let (reason, message) = match response.status.as_u16() {
+                401 | 403 => (
+                    Failure::SourceRestricted,
+                    "CurseForge 未接受此 API key，或未授权访问所选资源。",
+                ),
+                404 => (
+                    Failure::NoCompatibleFile,
+                    "CurseForge 已不提供此项目或文件。",
+                ),
+                429 => (
+                    Failure::SourceRestricted,
+                    "CurseForge 请求太频繁，请稍后重试。",
+                ),
+                _ => (
+                    Failure::CatalogUnavailable,
+                    "CurseForge 暂时无法响应，请稍后重试。",
+                ),
+            };
+            return Err(error(
+                reason,
+                format!("{message}（HTTP {}）", response.status.as_u16()),
+            ));
+        }
+        serde_json::from_slice(&response.bytes).map_err(|_| {
+            error(
+                Failure::CatalogResponseInvalid,
+                "CurseForge 返回了无法读取的资源数据。",
+            )
+        })
+    }
+
+    async fn get<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        query: &[(&str, String)],
+    ) -> Result<T, CommandError> {
+        self.request(self.client.get(format!("{API}{path}")).query(query))
+            .await
+    }
+
+    pub(crate) async fn search(
+        &self,
+        query: ResourceQuery,
+    ) -> Result<ResourceQueryResult, CommandError> {
+        let class = class_id(query.category)?;
+        let mut params = vec![
+            ("gameId", GAME_ID.to_string()),
+            ("classId", class.to_string()),
+            ("index", query.page.offset.to_string()),
+            ("pageSize", query.page.limit.to_string()),
+            ("sortField", "6".into()),
+            ("sortOrder", "desc".into()),
+        ];
+        let term = resource_names::search_term(&query.search);
+        if !term.is_empty() {
+            params.push(("searchFilter", term.into()));
+        }
+        if let Some(game) = &query.game_version {
+            params.push(("gameVersion", game.clone()));
+        }
+        if let Some(loader) = &query.loader {
+            params.push(("modLoaderType", loader_id(loader)?.to_string()));
+        }
+        let page: Page<Project> = self.get("/mods/search", &params).await?;
+        let info = page.info();
+        let items: Vec<_> = page.data.into_iter().map(Project::catalog_entry).collect();
+        Ok(ResourceQueryResult {
+            category: query.category,
+            page: info,
+            empty_reason: items
+                .is_empty()
+                .then(|| "CurseForge 没有符合当前筛选条件的项目。".into()),
+            items,
+        })
+    }
+
+    pub(crate) async fn files(
+        &self,
+        request: ResourceFilesRequest,
+    ) -> Result<ResourceFilesResponse, CommandError> {
+        let id = numeric_id(&request.project_id)?;
+        let mut params = vec![
+            ("gameVersion", request.game_version.clone()),
+            ("index", request.page.offset.to_string()),
+            ("pageSize", request.page.limit.to_string()),
+        ];
+        if let Some(loader) = &request.loader {
+            params.push(("modLoaderType", loader_id(loader)?.to_string()));
+        }
+        let path = format!("/mods/{id}/files");
+        let (project, page): (_, Page<File>) =
+            tokio::try_join!(self.project(id), self.get(&path, &params))?;
+        let info = page.info();
+        let mut available_loaders: Vec<_> = project
+            .latest_files_indexes
+            .iter()
+            .filter(|entry| entry.game_version == request.game_version)
+            .filter_map(|entry| entry.mod_loader.and_then(loader_name))
+            .map(str::to_owned)
+            .collect();
+        let mut files: Vec<_> = page
+            .data
+            .into_iter()
+            .filter(|file| {
+                file.mod_id == id && file.matches(&request.game_version, request.loader.as_deref())
+            })
+            .filter(|file| !file.is_server_pack)
+            .map(|file| {
+                available_loaders.extend(file.loaders());
+                file.catalog_entry(&project, &request.game_version)
+            })
+            .collect();
+        available_loaders.sort_unstable();
+        available_loaders.dedup();
+        files.sort_by(|left, right| right.published_at.cmp(&left.published_at));
+        let response = ResourceFilesResponse {
+            source_id: SOURCE_ID.into(),
+            project_id: request.project_id,
+            game_version: request.game_version,
+            loader: request.loader,
+            available_loaders,
+            page: info,
+            empty_reason: files
+                .is_empty()
+                .then(|| "CurseForge 此页没有符合筛选的客户端发行版。".into()),
+            files,
+            failures: Vec::new(),
+        };
+        response.validate()?;
+        Ok(response)
+    }
+
+    async fn project(&self, id: u32) -> Result<Project, CommandError> {
+        let result: Envelope<Project> = self.get(&format!("/mods/{id}"), &[]).await?;
+        Ok(result.data)
+    }
+
+    pub(crate) async fn resolve(
+        &self,
+        category: Category,
+        project_id: &str,
+        file_id: &str,
+        target: Option<(&str, Option<&str>)>,
+    ) -> Result<ResolvedFile, CommandError> {
+        let project_id = numeric_id(project_id)?;
+        let file_id = numeric_id(file_id)?;
+        let path = format!("/mods/{project_id}/files/{file_id}");
+        let (project, result): (_, Envelope<File>) =
+            tokio::try_join!(self.project(project_id), self.get(&path, &[]))?;
+        if project.id != project_id
+            || project.class_id != Some(class_id(category)?)
+            || result.data.id != file_id
+            || result.data.mod_id != project_id
+            || target.is_some_and(|(game, loader)| !result.data.matches(game, loader))
+        {
+            return Err(CommandError::invalid_argument(
+                "CurseForge 文件与所选项目、游戏版本或加载器不匹配。",
+            ));
+        }
+        result.data.resolve(&project)
+    }
+
+    pub(crate) async fn batch_projects(&self, ids: &[u32]) -> Result<Vec<Project>, CommandError> {
+        let response: Envelope<Vec<Project>> = self
+            .request(
+                self.client
+                    .post(format!("{API}/mods"))
+                    .json(&serde_json::json!({ "modIds": ids })),
+            )
+            .await?;
+        Ok(response.data)
+    }
+
+    pub(crate) async fn batch_files(&self, ids: &[u32]) -> Result<Vec<File>, CommandError> {
+        let response: Envelope<Vec<File>> = self
+            .request(
+                self.client
+                    .post(format!("{API}/mods/files"))
+                    .json(&serde_json::json!({ "fileIds": ids })),
+            )
+            .await?;
+        Ok(response.data)
+    }
+}
+
+fn numeric_id(id: &str) -> Result<u32, CommandError> {
+    id.parse()
+        .map_err(|_| CommandError::invalid_argument("CurseForge 项目和文件 ID 必须为数字。"))
+}
+
+fn class_id(category: Category) -> Result<u32, CommandError> {
+    match category {
+        Category::Mod => Ok(6),
+        Category::Modpack => Ok(4471),
+        Category::ResourcePack => Ok(12),
+        Category::ShaderPack => Ok(6552),
+        Category::DataPack => Ok(6945),
+        Category::Game => Err(CommandError::invalid_argument(
+            "游戏版本不由 CurseForge 提供。",
+        )),
+    }
+}
+
+const LOADERS: &[(u32, &str, &str)] = &[
+    (1, "forge", "Forge"),
+    (2, "cauldron", "Cauldron"),
+    (3, "liteloader", "LiteLoader"),
+    (4, "fabric", "Fabric"),
+    (5, "quilt", "Quilt"),
+    (6, "neoforge", "NeoForge"),
+];
+
+fn loader_name(id: u32) -> Option<&'static str> {
+    LOADERS
+        .iter()
+        .find(|entry| entry.0 == id)
+        .map(|entry| entry.1)
+}
+
+fn loader_id(name: &str) -> Result<u32, CommandError> {
+    LOADERS
+        .iter()
+        .find(|entry| entry.1 == name)
+        .map(|entry| entry.0)
+        .ok_or_else(|| {
+            CommandError::invalid_argument(format!("CurseForge 不提供加载器 {name} 的筛选。"))
+        })
+}
+
+fn version_tag(tag: &str) -> bool {
+    tag.starts_with(|ch: char| ch.is_ascii_digit()) && (tag.contains('.') || tag.contains('w'))
+}
+
+fn https_on(raw: &str, domain: &str) -> bool {
+    Url::parse(raw).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.host_str().is_some_and(|host| {
+                host == domain
+                    || host
+                        .strip_suffix(domain)
+                        .is_some_and(|prefix| prefix.ends_with('.'))
+            })
+    })
+}
+
+#[derive(Deserialize)]
+struct Envelope<T> {
+    data: T,
+}
+
+#[derive(Deserialize)]
+struct Page<T> {
+    data: Vec<T>,
+    pagination: Pagination,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Pagination {
+    index: u32,
+    page_size: u32,
+    result_count: u32,
+    total_count: u64,
+}
+
+impl<T> Page<T> {
+    fn info(&self) -> PageInfo {
+        let p = &self.pagination;
+        PageInfo {
+            offset: p.index,
+            limit: p.page_size,
+            total: Some(p.total_count),
+            has_more: p.result_count > 0
+                && u64::from(p.index) + u64::from(p.result_count) < p.total_count,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Project {
+    pub id: u32,
+    pub class_id: Option<u32>,
+    pub name: String,
+    slug: String,
+    summary: String,
+    download_count: u64,
+    date_modified: String,
+    allow_mod_distribution: Option<bool>,
+    logo: Option<Logo>,
+    links: Links,
+    #[serde(default)]
+    latest_files_indexes: Vec<FileIndex>,
+    #[serde(default)]
+    latest_files: Vec<File>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Logo {
+    thumbnail_url: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Links {
+    website_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FileIndex {
+    game_version: String,
+    mod_loader: Option<u32>,
+}
+
+impl Project {
+    fn catalog_entry(self) -> ResourceProject {
+        let (localized_title, mcmod_url) = resource_names::labels(&self.slug);
+        let mut game_versions: Vec<_> = self
+            .latest_files_indexes
+            .iter()
+            .map(|file| file.game_version.clone())
+            .chain(self.latest_files.iter().flat_map(|file| {
+                file.game_versions
+                    .iter()
+                    .filter(|tag| version_tag(tag))
+                    .cloned()
+            }))
+            .collect();
+        game_versions.sort_unstable();
+        game_versions.dedup();
+        let mut loaders: Vec<_> = self
+            .latest_files_indexes
+            .iter()
+            .filter_map(|file| file.mod_loader.and_then(loader_name))
+            .map(str::to_owned)
+            .chain(self.latest_files.iter().flat_map(File::loaders))
+            .collect();
+        loaders.sort_unstable();
+        loaders.dedup();
+        ResourceProject {
+            source_id: SOURCE_ID.into(),
+            project_id: self.id.to_string(),
+            title: self.name,
+            localized_title,
+            icon_url: self
+                .logo
+                .map(|logo| logo.thumbnail_url)
+                .filter(|url| https_on(url, "forgecdn.net")),
+            project_url: self
+                .links
+                .website_url
+                .filter(|url| https_on(url, "curseforge.com")),
+            mcmod_url,
+            downloads: Some(self.download_count),
+            updated_at: Some(self.date_modified),
+            summary: Some(self.summary),
+            game_versions,
+            loaders,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct File {
+    pub id: u32,
+    pub mod_id: u32,
+    file_name: String,
+    display_name: String,
+    release_type: u8,
+    file_date: String,
+    file_length: u64,
+    download_count: u64,
+    download_url: Option<String>,
+    #[serde(default)]
+    hashes: Vec<Hash>,
+    #[serde(default)]
+    game_versions: Vec<String>,
+    #[serde(default)]
+    dependencies: Vec<Dependency>,
+    is_available: Option<bool>,
+    #[serde(default)]
+    is_server_pack: bool,
+    #[serde(default)]
+    is_early_access_content: bool,
+}
+
+#[derive(Deserialize)]
+struct Hash {
+    value: String,
+    algo: u8,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Dependency {
+    mod_id: u32,
+    relation_type: u8,
+}
+
+impl File {
+    fn loaders(&self) -> Vec<String> {
+        LOADERS
+            .iter()
+            .filter(|entry| self.game_versions.iter().any(|tag| tag == entry.2))
+            .map(|entry| entry.1.to_owned())
+            .collect()
+    }
+
+    fn matches(&self, game: &str, loader: Option<&str>) -> bool {
+        self.game_versions.iter().any(|tag| tag == game)
+            && loader.is_none_or(|wanted| self.loaders().iter().any(|loader| loader == wanted))
+    }
+
+    fn sha1(&self) -> Option<&str> {
+        self.hashes
+            .iter()
+            .find(|hash| {
+                hash.algo == 1
+                    && hash.value.len() == 40
+                    && hash.value.bytes().all(|byte| byte.is_ascii_hexdigit())
+            })
+            .map(|hash| hash.value.as_str())
+    }
+
+    fn url(&self, project: &Project) -> Option<&str> {
+        if project.allow_mod_distribution == Some(false)
+            || self.is_available == Some(false)
+            || self.is_server_pack
+            || self.is_early_access_content
+        {
+            return None;
+        }
+        self.download_url
+            .as_deref()
+            .filter(|url| https_on(url, "forgecdn.net"))
+    }
+
+    fn dependencies(&self) -> Vec<ResourceDependency> {
+        self.dependencies
+            .iter()
+            .filter_map(|dep| {
+                let kind = match dep.relation_type {
+                    1 => DependencyKind::Embedded,
+                    2 => DependencyKind::Optional,
+                    3 => DependencyKind::Required,
+                    5 => DependencyKind::Incompatible,
+                    _ => return None,
+                };
+                Some(ResourceDependency {
+                    project_id: dep.mod_id.to_string(),
+                    file_id: None,
+                    kind,
+                })
+            })
+            .collect()
+    }
+
+    fn catalog_entry(self, project: &Project, selected_game: &str) -> ResourceFile {
+        let availability = if self.url(project).is_none() {
+            Availability::SourceRestricted
+        } else if self.sha1().is_none()
+            || (project.class_id == Some(4471)
+                && !self.file_name.to_ascii_lowercase().ends_with(".zip"))
+        {
+            Availability::NotAdapted
+        } else {
+            Availability::CompatibilityUnknown
+        };
+        let release_channel = match self.release_type {
+            1 => Some("release".into()),
+            2 => Some("beta".into()),
+            3 => Some("alpha".into()),
+            _ => None,
+        };
+        let mut game_versions: Vec<_> = self
+            .game_versions
+            .iter()
+            .filter(|tag| tag.as_str() == selected_game || version_tag(tag))
+            .cloned()
+            .collect();
+        game_versions.sort_unstable();
+        game_versions.dedup();
+        ResourceFile {
+            source_id: SOURCE_ID.into(),
+            project_id: self.mod_id.to_string(),
+            version_id: self.id.to_string(),
+            file_id: self.id.to_string(),
+            version_number: None,
+            checksum: self.sha1().map(|value| ResourceChecksum {
+                algorithm: "sha1".into(),
+                value: value.into(),
+            }),
+            loaders: self.loaders(),
+            dependencies: self.dependencies(),
+            file_name: self.file_name,
+            version_name: Some(self.display_name),
+            published_at: Some(self.file_date),
+            downloads: Some(self.download_count),
+            game_versions,
+            release_channel,
+            size_bytes: Some(self.file_length),
+            availability,
+        }
+    }
+
+    pub(crate) fn resolve(&self, project: &Project) -> Result<ResolvedFile, CommandError> {
+        let url = self.url(project).ok_or_else(|| {
+            error(
+                Failure::SourceRestricted,
+                format!(
+                    "CurseForge 不允许第三方下载「{}」的文件 {}，请前往项目页面。",
+                    project.name, self.file_name
+                ),
+            )
+        })?;
+        let sha1 = self.sha1().ok_or_else(|| {
+            error(
+                Failure::NotAdapted,
+                format!("CurseForge 文件 {} 缺少可验证的 SHA-1。", self.file_name),
+            )
+        })?;
+        Ok(ResolvedFile {
+            url: url.into(),
+            file_name: self.file_name.clone(),
+            sha1: sha1.into(),
+            size: self.file_length,
+            loaders: self.loaders(),
+            dependencies: self.dependencies(),
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    fn release() -> File {
+        serde_json::from_value(json!({
+            "id": 100, "modId": 42, "fileName": "example-1.0.zip",
+            "displayName": "Example 1.0", "releaseType": 2,
+            "fileDate": "2026-10-28T10:00:00Z", "fileLength": 1024, "downloadCount": 15,
+            "downloadUrl": "https://edge.forgecdn.net/files/100/example-1.0.zip",
+            "gameVersions": ["1.20.1", "Fabric", "Client"],
+            "hashes": [{"algo": 1, "value": "0123456789012345678901234567890123456789"}]
+        }))
+        .unwrap()
+    }
+
+    fn project(allow: bool) -> Project {
+        serde_json::from_value(json!({
+            "id": 42, "classId": 12, "name": "Example", "slug": "example", "summary": "",
+            "downloadCount": 1000, "dateModified": "2026-10-28T10:00:00Z",
+            "allowModDistribution": allow, "links": {}
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn an_authors_opt_out_is_honored_even_if_file_metadata_contains_a_url() {
+        let denied = project(false);
+        let file = release();
+        assert!(file.resolve(&denied).is_err());
+        let listed = file.catalog_entry(&denied, "1.20.1");
+        assert_eq!(listed.availability, Availability::SourceRestricted);
+        assert_eq!(listed.release_channel.as_deref(), Some("beta"));
+        assert_eq!(listed.game_versions, ["1.20.1"]);
+        assert!(release().resolve(&project(true)).is_ok());
+    }
+
+    #[test]
+    fn missing_sha1_keeps_the_release_visible_but_uninstallable() {
+        let allowed = project(true);
+        let mut file = release();
+        file.hashes.clear();
+        assert!(file.resolve(&allowed).is_err());
+        let listed = file.catalog_entry(&allowed, "1.20.1");
+        assert_eq!(listed.availability, Availability::NotAdapted);
+        assert!(listed.checksum.is_none());
+    }
+}

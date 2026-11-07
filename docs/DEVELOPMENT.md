@@ -70,6 +70,18 @@ preview/native 是构建时选择；连接失败不会退回 mock。原生步骤
 
 CLI 用法：`cargo run -p ylmcl-cli --offline -- --help`。测试会写 `target/test-tmp`；真实安装、启动和恢复验收使用独立测试目录。
 
+### CurseForge 本机配置
+
+Windows 桌面版在「设置 → CurseForge」验证并保存 key，再到下载中心切换来源。CLI 也能配置同一个当前用户的 DPAPI 凭据；新机器需要单独配置。
+
+```powershell
+$curseForgeSecret = Read-Host 'CurseForge API key' -AsSecureString
+[System.Net.NetworkCredential]::new('', $curseForgeSecret).Password | ylmcl-cli resources curseforge-key
+ylmcl-cli resources search --source curseforge --category mod --search Sodium --json
+```
+
+开发和 CI 可按进程设置 `YLMCL_CURSEFORGE_API_KEY`，优先于本机配置。凭据不写入 Git、构建参数或制品。
+
 ## 实例、运行会话与互斥（R21）
 
 数据目录由使用方显式给出（CLI 的 `--data-dir`，壳按便携/用户目录规则，也支持绝对路径 --data-dir=...）：

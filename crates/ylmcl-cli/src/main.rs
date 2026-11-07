@@ -1,4 +1,4 @@
-use std::io::Write;
+use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
@@ -1213,6 +1213,7 @@ async fn run_resources(raw: &[String]) -> i32 {
     let result: Result<serde_json::Value, CommandError> = match args.action {
         ResourcesAction::Search => {
             let query = ResourceQuery {
+                source: args.source,
                 category: args.category,
                 search: args.search.clone(),
                 game_version: args.game_version.clone(),
@@ -1226,6 +1227,7 @@ async fn run_resources(raw: &[String]) -> i32 {
         }
         ResourcesAction::Files => {
             let request = ResourceFilesRequest {
+                source: args.source,
                 project_id: args.project_id.clone().unwrap_or_default(),
                 game_version: args.game_version.clone().unwrap_or_default(),
                 loader: args.loader.clone(),
@@ -1238,12 +1240,12 @@ async fn run_resources(raw: &[String]) -> i32 {
         }
         ResourcesAction::Install => {
             let request = ResourceInstallRequest {
+                source: args.source,
                 instance_id: args.instance.clone().unwrap_or_default(),
                 project_id: args.project_id.clone().unwrap_or_default(),
                 game_version: args.game_version.clone().unwrap_or_default(),
                 loader: args.loader.clone(),
                 file_id: args.file_id.clone().unwrap_or_default(),
-                file_stem: args.name.clone(),
                 expected_sha1: args.sha1.clone(),
                 target: args.install_target(),
             };
@@ -1266,6 +1268,7 @@ async fn run_resources(raw: &[String]) -> i32 {
             .map(|value| serde_json::to_value(&value).expect("installed result serializes")),
         ResourcesAction::Pack => {
             let request = ModpackInstallRequest {
+                source: args.source,
                 project_id: args.project_id.clone().unwrap_or_default(),
                 file_id: args.file_id.clone().unwrap_or_default(),
                 name: args.name.clone(),
@@ -1276,6 +1279,20 @@ async fn run_resources(raw: &[String]) -> i32 {
                 .install_modpack(request)
                 .await
                 .map(|value| serde_json::to_value(&value).expect("import result serializes"))
+        }
+        ResourcesAction::CurseForgeKey => {
+            let stdin = std::io::stdin();
+            let mut key = String::new();
+            if stdin.is_terminal() || stdin.read_line(&mut key).is_err() {
+                Err(CommandError::invalid_argument(
+                    "pipe the CurseForge API key into stdin; do not pass it as a command-line argument",
+                ))
+            } else {
+                service
+                    .configure_curseforge(&key)
+                    .await
+                    .map(|_| serde_json::json!({ "configured": true }))
+            }
         }
         ResourcesAction::Enable | ResourcesAction::Disable => service
             .set_resource_enabled(ResourceSetEnabledRequest {

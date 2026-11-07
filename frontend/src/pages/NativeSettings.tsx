@@ -11,6 +11,7 @@ import {
   type SourcePreference,
 } from "../lib/nativeInstancesGateway";
 import { getErrorMessage } from "../lib/gateway";
+import { nativeResourceGateway } from "../lib/nativeResourceGateway";
 import "./native-product.css";
 
 export default function NativeSettings() {
@@ -89,8 +90,67 @@ export default function NativeSettings() {
           )}
         </div>
       </form>
+      <CurseForgeSettings />
       <M5Settings />
     </section>
+  );
+}
+
+function CurseForgeSettings() {
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState("");
+  const [saved, setSaved] = useState(false);
+  return (
+    <form
+      className="native-settings-section"
+      onSubmit={(event) => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const key = String(new FormData(form).get("key") ?? "").trim();
+        if (saving || !key) return;
+        setSaving(true);
+        setError("");
+        setSaved(false);
+        void nativeResourceGateway
+          .configureCurseForge(key)
+          .then(() => {
+            form.reset();
+            setSaved(true);
+          })
+          .catch((cause) => setError(getErrorMessage(cause)))
+          .finally(() => setSaving(false));
+      }}
+    >
+      <div>
+        <h2>CurseForge</h2>
+        <p>密钥验证后加密保存在当前 Windows 用户下。在下载中心切换资源来源。</p>
+      </div>
+      <div className="form-stack">
+        <label className="field">
+          CurseForge API Key
+          <input
+            name="key"
+            type="password"
+            autoComplete="off"
+            required
+            disabled={saving}
+          />
+        </label>
+        <button className="button button-primary native-save" disabled={saving}>
+          {saving ? "正在验证…" : "验证并保存"}
+        </button>
+        {error && (
+          <p className="inline-error" role="alert">
+            {error}
+          </p>
+        )}
+        {saved && (
+          <p className="inline-success" role="status">
+            密钥已保存。现在可以在下载中心使用 CurseForge。
+          </p>
+        )}
+      </div>
+    </form>
   );
 }
 
@@ -179,7 +239,7 @@ function M5Settings() {
       .then((state) => {
         apply(state.settings);
         setNotice(
-          "设置已保存；下载偏好用于后续适用的任务，社区、展示和辅助选项目前仅保存。",
+          "设置已保存；下载偏好用于后续适用的任务，展示和辅助选项目前仅保存。",
         );
       })
       .catch((cause) => setError(getErrorMessage(cause)))
@@ -197,7 +257,7 @@ function M5Settings() {
       <div>
         <h2>下载与辅助偏好</h2>
         <p>
-          文件下载来源、版本列表来源和固定并发用于后续适用的任务，不改变正在运行的任务。任务总限速用于后续安装和整合包导入；安装器文件与其他安装下载共用任务额度。安装任务缓存目录只影响后续安装，不搬迁旧缓存。目标目录仅用于未指定目录的独立安装，不影响已有实例。社区、展示和辅助选项目前仅保存，尚未接通。
+          文件下载来源、版本列表来源和固定并发用于后续适用的任务，不改变正在运行的任务。任务总限速用于后续安装和整合包导入；安装器文件与其他安装下载共用任务额度。安装任务缓存目录只影响后续安装，不搬迁旧缓存。目标目录仅用于未指定目录的独立安装，不影响已有实例。展示和辅助选项目前仅保存，尚未接通。
         </p>
       </div>
       <div className="form-stack">
@@ -213,7 +273,6 @@ function M5Settings() {
               [
                 ["file_downloads", "文件下载来源"],
                 ["version_list", "版本列表来源"],
-                ["community_resources", "社区资源来源"],
               ] as const
             ).map(([key, label]) => (
               <label className="field" key={key}>

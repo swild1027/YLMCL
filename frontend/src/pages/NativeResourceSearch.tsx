@@ -6,6 +6,7 @@ import {
   categoryToWire,
   type ResourceProject,
   type ResourceQueryResult,
+  type ResourceSource,
 } from "../lib/acquisition";
 import {
   downloadCategories,
@@ -26,10 +27,14 @@ export type PackDraft = { key: string; instanceId: string };
 export default function NativeResourceSearch({
   category,
   instanceId,
+  source,
+  onSourceChange,
   onOpenJob,
 }: {
   category: ResourceCategory;
   instanceId: string;
+  source: ResourceSource;
+  onSourceChange: (source: ResourceSource) => void;
   onOpenJob: (id: string) => void;
 }) {
   const store = useNativeInstances();
@@ -72,6 +77,7 @@ export default function NativeResourceSearch({
     setError("");
     void gateway
       .search({
+        source,
         category: categoryToWire[category],
         search: query,
         game_version: game,
@@ -97,7 +103,7 @@ export default function NativeResourceSearch({
     return () => {
       active = false;
     };
-  }, [category, criteria, query, game, loader, offset, awaitingTarget]);
+  }, [category, criteria, source, query, game, loader, offset, awaitingTarget]);
 
   useLayoutEffect(() => {
     if (!project && returnTo.current) {
@@ -172,6 +178,22 @@ export default function NativeResourceSearch({
           <button className="button" type="submit">
             搜索
           </button>
+          <label className="catalog-source">
+            <span>来源</span>
+            <select
+              aria-label="来源"
+              value={source}
+              onChange={(event) => {
+                const selected = event.target.value as ResourceSource;
+                if (selected === source) return;
+                onSourceChange(selected);
+                search(query);
+              }}
+            >
+              <option value="modrinth-v2">Modrinth</option>
+              <option value="curseforge-v1">CurseForge</option>
+            </select>
+          </label>
         </form>
         <div className="catalog-results-heading">
           <h3>{query ? "搜索结果" : `热门${label}`}</h3>

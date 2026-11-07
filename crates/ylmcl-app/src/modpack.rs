@@ -1,4 +1,4 @@
-//! Import one local Modrinth `.mrpack` as a new managed instance.
+//! Import a prepared client pack as a new managed instance.
 //!
 //! The pack document is parsed by core; this module owns the file work: read
 //! the container, create the instance, download its managed files, copy its
@@ -12,15 +12,15 @@ use serde_json::Value;
 use tokio::task::JoinSet;
 use ylmcl_contract::{
     CommandError, CreateInstanceRequest, ErrorCode, ImportModpackRequest, ImportModpackResponse,
-    InstanceComponent, InstanceSource, InstanceSourceKind,
+    InstanceComponent, InstanceSource, InstanceSourceKind, ResourceSource,
 };
 use ylmcl_core::{
     overrides_prefix, parse_index, IsolationFacts, ModpackError, ModpackPlan, MODRINTH_INDEX_ENTRY,
 };
 use ylmcl_download::{DownloadError, DownloadManager, DownloadSpec};
 
-use crate::source::{cancellation_error, MODRINTH_ADAPTER};
-use crate::{instances, AppConfig};
+use crate::source::{cancellation_error, CURSEFORGE_PACK_ADAPTER, MODRINTH_ADAPTER};
+use crate::{curseforge, instances, AppConfig};
 
 const MAX_PACK_BYTES: usize = 512 * 1024 * 1024;
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
@@ -52,7 +52,59 @@ pub(crate) async fn import(
         )
     })?;
     let plan = parse_index(&index_json).map_err(modpack_error)?;
-    let overrides = checked_overrides_prefix(&index_json)?;
+    let overrides = checked_overrides_prefix(&overrides_prefix(&index_json))?;
+    import_plan(
+        config,
+        data_dir,
+        request,
+        bytes,
+        plan,
+        overrides,
+        ResourceSource::Modrinth,
+    )
+    .await
+}
+
+pub(crate) async fn import_curseforge(
+    config: &AppConfig,
+    data_dir: &Path,
+    request: ImportModpackRequest,
+    api: &curseforge::Api<'_>,
+) -> Result<ImportModpackResponse, CommandError> {
+    let bytes = read_pack(&request.path).await?;
+    let manifest =
+        ylmcl_orchestrator::zip::read_zip_entry(&bytes, "manifest.json", MAX_INDEX_BYTES).map_err(
+            |error| {
+                CommandError::invalid_argument(format!("无法读取 CurseForge 整合包清单：{error}"))
+            },
+        )?;
+    let (plan, prefix) = curseforge::pack::prepare(&manifest, api).await?;
+    let overrides = checked_overrides_prefix(&prefix)?;
+    import_plan(
+        config,
+        data_dir,
+        request,
+        bytes,
+        plan,
+        overrides,
+        ResourceSource::CurseForge,
+    )
+    .await
+}
+
+async fn import_plan(
+    config: &AppConfig,
+    data_dir: &Path,
+    request: ImportModpackRequest,
+    bytes: Vec<u8>,
+    plan: ModpackPlan,
+    overrides: OverridesDir,
+    source: ResourceSource,
+) -> Result<ImportModpackResponse, CommandError> {
+    let (adapter, format) = match source {
+        ResourceSource::Modrinth => (MODRINTH_ADAPTER, "mrpack"),
+        ResourceSource::CurseForge => (CURSEFORGE_PACK_ADAPTER, "curseforge"),
+    };
     let pack_sha1 = ylmcl_storage::sha1_hex(&bytes);
     let name = request
         .name
@@ -71,7 +123,7 @@ pub(crate) async fn import(
     let loader_component = plan.loader.as_ref().map(|loader| InstanceComponent {
         id: loader.id.clone(),
         version: loader.version.clone(),
-        source: Some("mrpack".to_string()),
+        source: Some(format.into()),
     });
 
     // An imported pack's overrides are written before the install root (and
@@ -112,8 +164,8 @@ pub(crate) async fn import(
             version: plan.minecraft.clone(),
             source: Some(InstanceSource {
                 kind: InstanceSourceKind::Local,
-                id: format!("mrpack-{pack_sha1}"),
-                adapter: Some(MODRINTH_ADAPTER.to_string()),
+                id: format!("{format}-{pack_sha1}"),
+                adapter: Some(adapter.into()),
                 note: request
                     .path
                     .file_name()
@@ -313,9 +365,8 @@ fn merge_directory(source: &Path, destination: &Path) -> Result<usize, CommandEr
     Ok(files)
 }
 
-fn checked_overrides_prefix(index: &Value) -> Result<OverridesDir, CommandError> {
-    let prefix = overrides_prefix(index);
-    let path = Path::new(&prefix);
+fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> {
+    let path = Path::new(prefix);
     let mut safe = PathBuf::new();
     for component in path.components() {
         match component {
@@ -357,7 +408,7 @@ async fn read_pack(path: &Path) -> Result<Vec<u8>, CommandError> {
         return Err(CommandError::new(
             ErrorCode::InvalidArgument,
             format!(
-                "{} is larger than the {MAX_PACK_BYTES}-byte .mrpack limit",
+                "{} is larger than the {MAX_PACK_BYTES}-byte modpack limit",
                 path.display()
             ),
         ));
@@ -599,6 +650,54 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_curseforge_pack_creates_a_named_instance_and_skips_optional_references() {
+        let data = data_dir();
+        let path = data.path().join("client.zip");
+        let manifest = br#"{
+            "manifestType":"minecraftModpack", "manifestVersion":1,
+            "minecraft":{"version":"1.20.1","modLoaders":[{"id":"forge-1.20.1-47.4.0","primary":true}]},
+            "files":[{"projectID":42,"fileID":100,"required":false}],
+            "overrides":"overrides"
+        }"#;
+        std::fs::write(
+            &path,
+            zip(&[
+                ("manifest.json", manifest),
+                ("overrides/config/example.txt", b"user data"),
+            ]),
+        )
+        .unwrap();
+        let config = AppConfig::default();
+        let client = curseforge::client(&config).unwrap();
+        let response = import_curseforge(
+            &config,
+            data.path(),
+            ImportModpackRequest {
+                path,
+                name: Some("My CurseForge pack".into()),
+                java: None,
+            },
+            &curseforge::Api::fixture(&client),
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.instance.name, "My CurseForge pack");
+        assert!(crate::source::source_supports_install(
+            &response.instance.source
+        ));
+        let loader = response.loader.unwrap();
+        assert_eq!(
+            (loader.id.as_str(), loader.version.as_str()),
+            ("forge", "47.4.0")
+        );
+        assert_eq!(response.managed_files, 0);
+        assert_eq!(
+            std::fs::read_to_string(response.instance.game_dir.join("config/example.txt")).unwrap(),
+            "user data"
+        );
+    }
+
+    #[tokio::test]
     async fn a_bad_pack_leaves_no_instance_behind() {
         let data = data_dir();
         let path = data.path().join("bad.mrpack");
@@ -623,9 +722,7 @@ mod tests {
 
     #[test]
     fn the_overrides_prefix_may_not_escape_the_game_directory() {
-        let index = serde_json::json!({ "overrides": "../escape" });
-        assert!(checked_overrides_prefix(&index).is_err());
-        let index = serde_json::json!({ "overrides": "overrides" });
-        assert!(checked_overrides_prefix(&index).is_ok());
+        assert!(checked_overrides_prefix("../escape").is_err());
+        assert!(checked_overrides_prefix("overrides").is_ok());
     }
 }

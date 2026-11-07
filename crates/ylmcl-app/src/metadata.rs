@@ -4,6 +4,7 @@
 use std::collections::HashSet;
 
 use serde_json::Value;
+use std::error::Error;
 use ylmcl_contract::{CommandError, ErrorCode, ListVersionsResponse, VersionSummary};
 
 pub const DEFAULT_MANIFEST_URL: &str =
@@ -33,10 +34,24 @@ pub(crate) async fn fetch_document(
     client: &reqwest::Client,
     url: &str,
 ) -> Result<FetchedDocument, CommandError> {
-    let mut response = client.get(url).send().await.map_err(|error| {
+    fetch_request(client.get(url), &format!("GET {url}")).await
+}
+
+pub(crate) async fn fetch_request(
+    request: reqwest::RequestBuilder,
+    description: &str,
+) -> Result<FetchedDocument, CommandError> {
+    let mut response = request.send().await.map_err(|error| {
+        let mut detail = error.to_string();
+        let mut cause = error.source();
+        while let Some(next) = cause {
+            detail.push_str(": ");
+            detail.push_str(&next.to_string());
+            cause = next.source();
+        }
         CommandError::new(
             ErrorCode::NetworkFailed,
-            format!("GET {url} failed: {error}"),
+            format!("{description} failed: {detail}"),
         )
     })?;
     let status = response.status();
@@ -55,13 +70,13 @@ pub(crate) async fn fetch_document(
     while let Some(chunk) = response.chunk().await.map_err(|error| {
         CommandError::new(
             ErrorCode::NetworkFailed,
-            format!("GET {url} failed while reading the body: {error}"),
+            format!("{description} failed while reading the body: {error}"),
         )
     })? {
         if bytes.len().saturating_add(chunk.len()) > MAX_METADATA_BYTES {
             return Err(CommandError::new(
                 ErrorCode::NetworkFailed,
-                format!("GET {url} metadata exceeds 16 MiB"),
+                format!("{description} metadata exceeds 16 MiB"),
             ));
         }
         bytes.extend_from_slice(&chunk);

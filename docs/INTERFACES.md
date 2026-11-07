@@ -95,7 +95,7 @@ cancelled=false 可表示提交已开始或已经结束，当前 status 没有 C
 - 默认/兼容：新字段全可选；旧 2A wire 与样本不变。404 表示「无此项目」并给 `empty_reason`；403/429 与传输/5xx 是 `CommandError`，坏响应是 `catalog_response_invalid`；**网络失败绝不降级为空结果**。只有来源声明同时匹配精确游戏版本与所选 loader 的具体文件才列入；hash 算法为来源声明的 `sha1`，不因接来源关闭既有校验。
 - 支持状态：真实文件目前一律 `compatibility_unknown`（发现 + 声明 hash，不冒充全流程已验证）；`supported` 需要下载/安装/管理/启动证据，由后续安装切片按实际结果升级。依赖按 `required`/`optional`/`incompatible`/`embedded` 分别表达，不捆绑、不静默忽略互斥。
 - 受管安装（本切片已交）：`ResourceInstallRequest`（instance_id / project_id / game_version / 可选 loader / file_id / 可选 expected_sha1）→ `ResourceInstallResponse`（instance_id / `ResourceReceipt` / reused / `DependencyReport[]`）；`AppService::install_resource`，CLI `resources install`，Tauri 命令名 `RESOURCE_INSTALL_COMMAND="install_resource_file"`。列出文件不等于下载授权：安装时用 `file_id` 重新向来源确认 project、精确游戏版本、loader、主文件 URL 与声明 sha1；`expected_sha1` 与来源现值不符即拒绝（`target_changed`，提示重新解析），不静默装新字节。
-- 下载前命名：可选 `file_stem`（CLI `resources install --name`）只指定安全文件名主体，扩展名沿来源和目标规则，文件 ID、hash、路径所有权与依赖校验不变。不带名称重试复用同一收据路径；已有文件不借重试改名或装第二份。在线整合包仍使用 `ModpackInstallRequest.name` 命名新实例。
+- 文件名由来源决定，数据包仍按游戏要求把混合格式的 `.jar` 后缀改为 `.zip`。只有在线整合包使用 `ModpackInstallRequest.name`（CLI `resources pack --name`）命名新实例。
 - 受管规则：只写 `<instance game_dir>/mods/<安全文件名>`（文件名去掉分隔符，收据路径不得含 `..`）；用既有 `DownloadManager` 与声明 sha1 校验，字节不符不写收据；同 sha1 已装且磁盘文件仍一致则 `reused=true` 不重复下载；同名文件存在但无收据视为玩家文件，拒绝覆盖；收据 `resource_receipts` 写于 `<data_dir>/acquisition/receipts/`，原子写。依赖按 `required`/`optional`/`incompatible`/`embedded` 报告：缺必需依赖返回 `dependency_missing` 且不下载，已装不兼容依赖返回 `dependency_conflict`，不自动捆绑玩家未选的组件。
 - 管理已装内容（本切片已交）：`list_installed_resources`（`RESOURCE_INSTALLED_COMMAND`）/`remove_resource_file`（`RESOURCE_REMOVE_COMMAND`）/`set_resource_enabled`（`RESOURCE_ENABLED_COMMAND`）；DTO `ResourceInstalledResponse`、`ResourceHandleRequest`、`ResourceSetEnabledRequest`，`ResourceReceipt.enabled`（缺省 true，旧收据按启用解释）。CLI `resources installed|remove|enable|disable`。只列本启动器写过的收据，不猜玩家文件。
 - 启停只改扩展名（`<file>.disabled`）并更新收据，不重下载；移除只在磁盘文件仍与收据 sha1 一致时删除，否则拒绝并保留（玩家已改过）；收据与实例不匹配时拒绝跨实例操作；这三者都占用 game_dir 协调锁，不与安装/启动抢写。
@@ -122,7 +122,13 @@ cancelled=false 可表示提交已开始或已经结束，当前 status 没有 C
 
 ## 2026-11-07 终验接点
 
-- 当前资源 wire 沿 `ResourceInstallRequest` / `ResourceReceipt`，没有第二套 DTO。收据 `dependencies` 保存来源声明（可选省略空数组）；file_id 对应 Modrinth version_id，固定依赖也读取来源 version_id。receipt_id 同时绑定实例、目标目录和文件，包含数据包世界。
+- 当前资源 wire 沿 `ResourceInstallRequest` / `ResourceReceipt`，没有第二套 DTO。收据 `dependencies` 保存来源声明；收据、同项目判定和依赖匹配以来源区分 ID。receipt_id 同时绑定来源、实例、目标目录和文件，包含数据包世界。
 - `list_resource_worlds`：Tauri 参数 `{ instanceId }`，返回 `string[]`；薄壳转 `AppService::list_resource_worlds`。CLI `resources worlds --data-dir DIR --instance ID --json`调用同一用例与序列化。枚举实际可写目录内含 level.dat 的世界；不是第二套世界数据库。
 - 模组提交核对实例实际 game/loader；收据与依赖仅由app维护，UI不解析jar/文件名重建事实。隔离资源路径沿当前已安装目录决定，锁仍占根game scope；文件已就绪不代表光影/材质在游戏中已启用。
 - 资源直接异步用例尚未拥有统一job/取消接口，不伪装成既有安装job。当前准确范围见[终验](DOWNLOAD-PACK-ACCEPTANCE.md)；原加法记录中的“旧wire兼容”不构成greenfield新增兼容义务。
+
+## 社区来源：Modrinth / CurseForge
+
+- 搜索、发行版、单文件安装及整合包请求共用 `source`：缺省为 `modrinth-v2`，显式 CurseForge 使用 `curseforge-v1`。项目/发行版返回 `source_id`；UI 原样回传，CLI 用 `--source curseforge`。两个来源都复用 AppService、下载校验与实例管理。
+- CurseForge 元数据走[官方 API](https://docs.curseforge.com/rest-api/)。key 只由 Rust 向官方 API 发送；Tauri 设置和 CLI 经同一个 `AppService::configure_curseforge` 验证后写入 Windows DPAPI，配置见[开发入口](DEVELOPMENT.md#curseforge-本机配置)。作者禁止分发、文件不可用或无官方 URL 时标 `source_restricted`；缺 SHA-1 或容器不支持时标 `not_adapted`。限制状态可列出文件、跳到项目页；不猜 CDN 地址。
+- 在线客户端 `.zip` 按 `minecraftModpack` 清单版本 1 解析游戏、Fabric/Forge/NeoForge、必需文件与 overrides。按官方 ID 批量解析文件并在创建实例前拒绝缺失或受限的必需项；同一导入器负责文件校验和失败清理。整合包可引用模组、材质包和光影包；需要具体世界的文件须由包自己的 overrides 布置。本地文件导入仍为 `.mrpack`。
