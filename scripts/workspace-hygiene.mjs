@@ -15,6 +15,17 @@ export const artifactPaths = Object.freeze([
   'frontend/src-tauri/target',
 ]);
 
+function customCargoArtifacts(root) {
+  const target = path.join(root, 'target');
+  if (!fs.existsSync(target)) return [];
+  return fs.readdirSync(target, { withFileTypes: true })
+    .filter(entry => entry.isDirectory()
+      && fs.existsSync(path.join(target, entry.name, 'CACHEDIR.TAG'))
+      && fs.existsSync(path.join(target, entry.name, '.rustc_info.json')))
+    .map(entry => `target/${entry.name}`)
+    .sort();
+}
+
 export function parseWorktrees(text) {
   const entries = [];
   for (const block of text.trim().split(/\n\n/)) {
@@ -54,7 +65,8 @@ export function cleanWorktreeArtifacts(worktree, options = {}) {
   const now = options.now ?? Date.now();
   const cutoff = now - olderThanDays * 24 * 60 * 60 * 1000;
   const artifacts = [];
-  for (const relative of artifactPaths) {
+  const candidates = new Set([...artifactPaths, ...customCargoArtifacts(worktree.path)]);
+  for (const relative of candidates) {
     const location = path.resolve(worktree.path, relative);
     const relation = path.relative(worktree.path, location);
     if (relation.startsWith('..') || path.isAbsolute(relation)) throw new Error(`Outside worktree: ${relative}`);

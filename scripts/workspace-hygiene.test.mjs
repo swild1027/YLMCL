@@ -44,19 +44,27 @@ test('apply removes only expired artifacts from clean linked trees', t => {
   for (const root of [linked, dirty]) {
     fs.mkdirSync(path.join(root, 'target/debug'), { recursive: true });
     fs.writeFileSync(path.join(root, 'target/debug/build.bin'), 'rebuildable');
+    fs.mkdirSync(path.join(root, 'target/custom-tauri'), { recursive: true });
+    fs.writeFileSync(path.join(root, 'target/custom-tauri/CACHEDIR.TAG'), 'cargo cache');
+    fs.writeFileSync(path.join(root, 'target/custom-tauri/.rustc_info.json'), '{}');
     fs.mkdirSync(path.join(root, 'target/test-tmp'), { recursive: true });
     fs.writeFileSync(path.join(root, 'target/test-tmp/world.dat'), 'keep');
   }
   const now = Date.parse('2026-11-07T00:00:00Z');
   const old = new Date(now - 15 * 24 * 60 * 60 * 1000);
-  for (const root of [linked, dirty]) fs.utimesSync(path.join(root, 'target/debug'), old, old);
+  for (const root of [linked, dirty]) {
+    fs.utimesSync(path.join(root, 'target/debug'), old, old);
+    fs.utimesSync(path.join(root, 'target/custom-tauri'), old, old);
+  }
 
   const plan = cleanWorktreeArtifacts({ path: linked, clean: true, isMain: false }, { now });
   assert.equal(plan[0].eligible, true);
+  assert.ok(plan.some(item => item.path === 'target/custom-tauri' && item.eligible));
   assert.equal(fs.existsSync(path.join(linked, 'target/debug/build.bin')), true);
 
   cleanWorktreeArtifacts({ path: linked, clean: true, isMain: false }, { apply: true, now });
   assert.equal(fs.existsSync(path.join(linked, 'target/debug')), false);
+  assert.equal(fs.existsSync(path.join(linked, 'target/custom-tauri')), false);
   assert.equal(fs.readFileSync(path.join(linked, 'target/test-tmp/world.dat'), 'utf8'), 'keep');
 
   cleanWorktreeArtifacts({ path: dirty, clean: false, isMain: false }, { apply: true, now });

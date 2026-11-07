@@ -69,7 +69,7 @@ bootstrap 只接受同一 Git common dir、相同 HEAD 且没有已跟踪或未�
 node scripts/workspace-hygiene.mjs --apply --older-than-days 1
 ```
 
-`--apply` 只删除干净的 linked worktree 中超过保留期的 `target/debug`、`target/release`、前端依赖/构建目录和独立 Tauri 构建目录；主树、脏树、缺失树及近期产物跳过。工具不自动删除工作树或分支，也不把 `target/test-tmp`、实例、世界、截图和验收证据当缓存。
+`--apply` 只删除干净的 linked worktree 中超过保留期的 `target/debug`、`target/release`、前端依赖/构建目录、独立 Tauri 构建目录，以及 `target/` 下同时带 `CACHEDIR.TAG` 和 `.rustc_info.json` 的一级自定义 Cargo 目录；主树、脏树、缺失树及近期产物跳过。工具不自动删除工作树或分支，也不把 `target/test-tmp`、实例、世界、截图和验收证据当缓存。
 
 切片结束时 owner 先停止写入并交付 SHA。leader 核对提交已进入 `main` 或已由其他引用保留、没有未提交/未跟踪成果、没有仍需保留的忽略文件后，才对明确路径执行 `git worktree remove <path>`；不使用强制批量清理。工作树移除后，仅对 `git branch --merged main` 中确认不再需要的分支执行 `git branch -d <branch>`。未合并、patch 等价关系不明或含唯一引用的分支保留，不用 `git gc/prune` 换取空间。
 
