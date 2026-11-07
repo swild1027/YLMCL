@@ -169,3 +169,15 @@
 - 工作范围：crates/、frontend/、fixtures/、docs/、agents/leader/、agents/LOG.md、agents/PROJECT.json、Cargo.toml、Cargo.lock。
 - 后续计划：本轮结束，无后续调度。
 - 未决或分歧：未实现能力、组合世界和逐像素对照见 docs/DOWNLOAD-PACK-ACCEPTANCE.md。
+
+
+## W-150 · 2026-11-07 14:01 · 下载中心发现与下载确认
+
+- 表达类型：修改、验证。
+- 主题与状态：download-center-discovery；done。
+- 内容：旧文件列表请求超过分页上限；资源浏览从实例选择中解耦。
+- 工程影响：复用同一资源 AppService、收据和安装任务；新增信息只随现有契约传输。
+- 依据：56cb0b9a64b671f7b22a70dc433071811260bfb3；target/acceptance/download-center-*。
+- 工作范围：crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、docs/、agents/leader/、agents/LOG.md。
+- 后续计划：本轮收尾，无新调度。
+- 未决或分歧：完整译名与其他来源未接；原生窗口和进入游戏未验。

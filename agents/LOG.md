@@ -241,3 +241,16 @@
 发现：修复资源分类、依赖及隔离目录错配；收据区分世界，统一下载设置和接口；精修 UI 与物品栏人物。
 结论：定向 Rust、前端 110、Tauri 6 及真实原生窗口和公网数据包样本通过；按已交范围接收，无后续调度。
 遗留：未实现能力、组合世界和逐像素对照见 docs/DOWNLOAD-PACK-ACCEPTANCE.md。
+
+
+## W-150 · 2026-11-07 14:01 · 下载中心发现与下载确认
+
+工作轮数：W-150
+时间：2026-11-07 14:01
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、docs/、agents/leader/、agents/LOG.md
+修改：热门目录、资源详情、先命名后下载；接入 56cb0b9。
+发现：旧文件列表请求超过分页上限；资源浏览从实例选择中解耦。
+结论：受影响 Rust、Tauri、前端及浏览器回归通过；实查 Modrinth 五类。
+遗留：完整译名与其他来源未接；原生窗口和进入游戏未验。

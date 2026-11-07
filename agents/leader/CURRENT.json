@@ -1,49 +1,43 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 174,
-  "updated_at": "2026-11-07T04:54:05.613Z",
-  "baseline_commit": "714a80f8a68ba07737ca3361e83e1923fbe43b93",
+  "revision": 179,
+  "updated_at": "2026-11-07T06:08:29.835Z",
+  "baseline_commit": "56cb0b9a64b671f7b22a70dc433071811260bfb3",
   "session": null,
   "task": {
-    "id": "download-pack-final-acceptance-ui",
-    "stage": "DOWNLOAD-PACK 终验与结尾",
+    "id": "download-center-discovery",
+    "stage": "下载中心探索与资源详情",
     "status": "done",
-    "objective": "接收 M1–M4 已交范围，修复真实的跨模块和使用问题，精修界面，按实际证据结束本轮计划。",
+    "objective": "实现可直接浏览的社区资源目录、双语查找、真实封面和版本信息、分级选择以及确认名称后下载。",
     "scope": [
-      "crates/",
+      "crates/ylmcl-app/",
+      "crates/ylmcl-contract/",
+      "crates/ylmcl-cli/",
       "frontend/",
-      "fixtures/",
       "docs/",
       "agents/leader/",
-      "agents/LOG.md",
-      "agents/PROJECT.json",
-      "Cargo.toml",
-      "Cargo.lock"
+      "agents/LOG.md"
     ],
     "non_goals": [
-      "不引入通用框架或旧格式迁移",
-      "不接管其他身份工作树",
-      "不推送或发布"
+      "不引入新的下载系统或资源来源",
+      "不修改其他身份交接或用户游戏数据",
+      "不发布制品"
     ],
     "completed": [
-      "接收 fc2cc75 产品范围，Rust 对应 a1a5079；产品输入提交 5db7eb2",
-      "修复资源分类、依赖、收据归属、实例目录与共享下载设置；同步 Rust、CLI、Tauri 和 TS 接口",
-      "下载中心、实例与首页 UI 精修；左下人物按 Java 26.2 物品栏输入和渲染规则实现",
-      "按实际交付结尾；缺口与未验证路径见终验记录"
+      "目录默认热门，列表展示封面、已知中文名和来源指标。",
+      "详情按实际游戏版本/加载器读发行版，确认名称后安装到明确目标。",
+      "受影响 Rust、前端、Tauri 和浏览器回归通过；公开来源查询有证据。"
     ],
     "next_actions": [
-      "本轮结尾，无后续调度；从 ROADMAP 与终验记录恢复现状。"
+      "本次需求收尾，无新调度；查 ROADMAP、PLAYER-FLOWS 和 INTERFACES。"
     ],
     "blockers": [],
-    "dependencies": [
-      "fc2cc7510c69c23d4e7e849d619972ee733b7b14",
-      "a1a5079d4c81ad2a2d2c02e9721415a20617a6a7"
-    ]
+    "dependencies": []
   },
   "read_next": [
     "docs/ROADMAP.md",
-    "docs/DOWNLOAD-PACK-ACCEPTANCE.md",
+    "docs/PLAYER-FLOWS.md",
     "docs/INTERFACES.md"
   ],
   "working_copy": {
@@ -52,35 +46,35 @@
       "agents/ds-reviewer/CURRENT.json",
       "agents/gpt-executor/CURRENT.json"
     ],
-    "attribution": "集成树保留其他身份原有 bootstrap 快照，全部排除于交付。",
-    "note": "验证日志、截图及测试数据留在集成树 target/acceptance/。"
+    "attribution": "既有其他身份快照保留在集成树，排除于提交。",
+    "note": "真实来源样本、浏览器截图留在集成树 target/acceptance/。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "714a80f8a68ba07737ca3361e83e1923fbe43b93 / target/acceptance/",
-      "summary": "整合期根 Rust 全量 670/0/1；最终 core 56、资源安装 21、来源 6、CLI 资源 5 均通过；fmt/Clippy 通过。"
+      "ref": "56cb0b9a64b671f7b22a70dc433071811260bfb3",
+      "summary": "Rust 资源安装22、来源集成5/单元7、CLI lib21、contract76；fmt及受影响crate Clippy通过。"
     },
     {
       "kind": "verified",
-      "ref": "714a80f8a68ba07737ca3361e83e1923fbe43b93 / target/acceptance/",
-      "summary": "前端 110/0、native 构建、Tauri lib 6/0、浏览器 IPC 替身回归通过；仓库 Node 25/0，Windows stage 3/0。"
+      "ref": "56cb0b9a64b671f7b22a70dc433071811260bfb3 / target/acceptance/",
+      "summary": "前端110、原生前端和桌面构建、Tauri lib6；浏览器五类资源、游戏获取与手动创建通过，截图覆盖1280/900及浅色。"
     },
     {
       "kind": "observed",
-      "ref": "docs/DOWNLOAD-PACK-ACCEPTANCE.md",
-      "summary": "真实原生窗口及官方目录；Modrinth 五类查询和混合数据包写入模拟世界，SHA-1 一致且重试复用。"
+      "ref": "target/acceptance/download-center-live-sample.json",
+      "summary": "公开 Modrinth 五类热门查询；钠/Sodium同项目、真实封面和带发布时间的具体版本。"
     },
     {
       "kind": "unverified",
-      "ref": "docs/DOWNLOAD-PACK-ACCEPTANCE.md",
-      "summary": "最终组合完整世界链、官方同条件逐像素对照未验；初始模组批选、自动依赖、资源后台取消和隔离 mrpack 仍缺。"
+      "ref": "56cb0b9a64b671f7b22a70dc433071811260bfb3",
+      "summary": "本次未完成独立 WebView2 窗口探针或真实进入游戏；中文别名为已收录项目，未接其他来源。"
     }
   ],
   "handoff": {
-    "summary": "DOWNLOAD-PACK 按已交付范围接收并结束，无新调度。实际功能、实测和缺口见终验记录。",
-    "last_log": "W-149",
-    "released_session": "3f93ab8d-f410-4100-825b-4758689c6093",
-    "released_at": "2026-11-07T04:54:05.613Z"
+    "summary": "下载中心发现和详情已交；沿既有 AppService/安装所有权，无新任务。",
+    "last_log": "W-150",
+    "released_session": "cd62502d-76fd-4981-b05e-7196def859a4",
+    "released_at": "2026-11-07T06:08:29.835Z"
   }
 }
