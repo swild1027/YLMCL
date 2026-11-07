@@ -172,6 +172,35 @@ fn service(source: &MockSource, data_dir: &Path) -> AppService {
     .unwrap()
 }
 
+fn mod_instance(name: &str, version: &str) -> CreateInstanceRequest {
+    let mut request = CreateInstanceRequest::new(name, version);
+    request.components.push(ylmcl_contract::InstanceComponent {
+        id: "fabric".into(),
+        version: "0.18.4".into(),
+        source: None,
+    });
+    request
+}
+
+// A minimal on-disk installation marker for resource-use-case tests. This is
+// not a playable game and is never used as real-world acceptance evidence.
+fn installed_instance(
+    app: &AppService,
+    request: CreateInstanceRequest,
+) -> ylmcl_contract::InstanceSummary {
+    let instance = app.create_instance(request).unwrap();
+    let version = instance.game_version().unwrap();
+    let version_dir = instance.game_dir.join("versions").join(version);
+    std::fs::create_dir_all(&version_dir).unwrap();
+    std::fs::write(
+        version_dir.join(format!("{version}.json")),
+        json!({"id":version,"jar":version,"type":"release"}).to_string(),
+    )
+    .unwrap();
+    std::fs::write(version_dir.join(format!("{version}.jar")), b"fixture only").unwrap();
+    app.instance(&instance.id).unwrap()
+}
+
 fn version_json(
     project: &str,
     game: &str,
@@ -225,9 +254,7 @@ async fn a_declared_file_is_downloaded_verified_and_receipted() {
     let directory = tempfile::tempdir().unwrap();
     let data_dir: PathBuf = directory.path().join("data");
     let app = service(&source, &data_dir);
-    let instance = app
-        .create_instance(CreateInstanceRequest::new("Managed", "1.20.1"))
-        .unwrap();
+    let instance = installed_instance(&app, mod_instance("Managed", "1.20.1"));
     let bytes = b"example mod bytes".to_vec();
     let sha1 = sha1_of(&bytes);
     source.json(
@@ -270,9 +297,7 @@ async fn bytes_that_do_not_match_the_declared_hash_leave_no_receipt() {
     let directory = tempfile::tempdir().unwrap();
     let data_dir = directory.path().join("data");
     let app = service(&source, &data_dir);
-    let instance = app
-        .create_instance(CreateInstanceRequest::new("Mismatch", "1.20.1"))
-        .unwrap();
+    let instance = installed_instance(&app, mod_instance("Mismatch", "1.20.1"));
     let declared = sha1_of(b"what the source promised");
     source.json(
         "/v2/version/ver-001",
@@ -304,14 +329,59 @@ async fn bytes_that_do_not_match_the_declared_hash_leave_no_receipt() {
 }
 
 #[tokio::test]
+async fn a_receipt_write_failure_removes_only_the_new_download_and_allows_retry() {
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let data_dir = directory.path().join("data");
+    let app = service(&source, &data_dir);
+    let instance = installed_instance(&app, mod_instance("Receipt retry", "1.20.1"));
+    let bytes = b"owned new resource";
+    source.json(
+        "/v2/version/ver-001",
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url("/files/example-mod.jar"),
+            &sha1_of(bytes),
+            bytes.len(),
+        ),
+    );
+    source.bytes("/files/example-mod.jar", bytes.to_vec());
+    std::fs::create_dir_all(data_dir.join("acquisition")).unwrap();
+    let blocker = data_dir.join("acquisition/receipts");
+    std::fs::write(&blocker, b"fixture blocks receipt directory").unwrap();
+    assert!(app
+        .install_resource(request(&instance.id, None))
+        .await
+        .unwrap_err()
+        .message
+        .contains("receipt"));
+    assert!(!instance.game_dir.join("mods/example-mod.jar").exists());
+    assert!(blocker.is_file());
+    std::fs::remove_file(blocker).unwrap();
+    assert!(
+        !app.install_resource(request(&instance.id, None))
+            .await
+            .unwrap()
+            .reused
+    );
+    assert_eq!(
+        app.list_installed_resources(&instance.id)
+            .unwrap()
+            .receipts
+            .len(),
+        1
+    );
+}
+
+#[tokio::test]
 async fn an_existing_unmanaged_file_is_never_overwritten() {
     let source = MockSource::start().await;
     let directory = tempfile::tempdir().unwrap();
     let data_dir = directory.path().join("data");
     let app = service(&source, &data_dir);
-    let instance = app
-        .create_instance(CreateInstanceRequest::new("UserFile", "1.20.1"))
-        .unwrap();
+    let instance = installed_instance(&app, mod_instance("UserFile", "1.20.1"));
     let mods = instance.game_dir.join("mods");
     std::fs::create_dir_all(&mods).unwrap();
     let user_file = mods.join("example-mod.jar");
@@ -351,9 +421,7 @@ async fn a_missing_required_dependency_blocks_the_install() {
     let directory = tempfile::tempdir().unwrap();
     let data_dir = directory.path().join("data");
     let app = service(&source, &data_dir);
-    let instance = app
-        .create_instance(CreateInstanceRequest::new("Deps", "1.20.1"))
-        .unwrap();
+    let instance = installed_instance(&app, mod_instance("Deps", "1.20.1"));
     let bytes = b"needs a library".to_vec();
     let sha1 = sha1_of(&bytes);
     let mut version = version_json(
@@ -388,9 +456,7 @@ async fn a_changed_hash_on_the_source_is_refused_before_downloading() {
     let directory = tempfile::tempdir().unwrap();
     let data_dir = directory.path().join("data");
     let app = service(&source, &data_dir);
-    let instance = app
-        .create_instance(CreateInstanceRequest::new("Drift", "1.20.1"))
-        .unwrap();
+    let instance = installed_instance(&app, mod_instance("Drift", "1.20.1"));
     let bytes = b"new bytes".to_vec();
     let current = sha1_of(&bytes);
     source.json(
@@ -421,9 +487,7 @@ async fn installed_fixture() -> (MockSource, tempfile::TempDir, AppService, Stri
     let directory = tempfile::tempdir().unwrap();
     let data_dir = directory.path().join("data");
     let app = service(&source, &data_dir);
-    let instance = app
-        .create_instance(CreateInstanceRequest::new("Manage", "1.20.1"))
-        .unwrap();
+    let instance = installed_instance(&app, mod_instance("Manage", "1.20.1"));
     let bytes = b"managed content".to_vec();
     let sha1 = sha1_of(&bytes);
     source.json(
@@ -528,6 +592,246 @@ async fn a_file_the_player_modified_is_not_removed() {
     assert_eq!(error.code, ErrorCode::InstallFailed);
     assert!(error.message.contains("no longer matches"), "{error}");
     assert_eq!(std::fs::read(&active).unwrap(), b"the player replaced this");
+}
+
+fn publish_dependent(source: &MockSource, kind: &str) {
+    let bytes = b"dependent mod";
+    let mut version = version_json(
+        "dependent",
+        "1.20.1",
+        "fabric",
+        &source.url("/files/dependent.jar"),
+        &sha1_of(bytes),
+        bytes.len(),
+    );
+    version["id"] = json!("dependent-v1");
+    version["files"][0]["filename"] = json!("dependent.jar");
+    version["dependencies"] =
+        json!([{"project_id":"proj-example", "version_id":"ver-001", "dependency_type":kind}]);
+    source.json("/v2/version/dependent-v1", &version);
+    source.bytes("/files/dependent.jar", bytes.to_vec());
+}
+
+fn dependent_request(instance_id: &str) -> ResourceInstallRequest {
+    ResourceInstallRequest {
+        project_id: "dependent".into(),
+        file_id: "dependent-v1".into(),
+        ..request(instance_id, None)
+    }
+}
+
+#[tokio::test]
+async fn dependency_conflicts_and_disabled_requirements_are_enforced_before_download() {
+    let (source, _directory, app, instance_id, receipt_id) = installed_fixture().await;
+    publish_dependent(&source, "incompatible");
+    assert!(app
+        .install_resource(dependent_request(&instance_id))
+        .await
+        .unwrap_err()
+        .message
+        .contains("incompatible"));
+    assert_eq!(source.hits("/files/dependent.jar"), 0);
+    app.set_resource_enabled(ResourceSetEnabledRequest {
+        instance_id: instance_id.clone(),
+        receipt_id,
+        enabled: false,
+    })
+    .unwrap();
+    publish_dependent(&source, "required");
+    assert!(app
+        .install_resource(dependent_request(&instance_id))
+        .await
+        .unwrap_err()
+        .message
+        .contains("requires"));
+    assert_eq!(source.hits("/files/dependent.jar"), 0);
+}
+
+#[tokio::test]
+async fn required_dependencies_cannot_be_disabled_or_removed_and_pin_exact_versions() {
+    let (source, _directory, app, instance_id, receipt_id) = installed_fixture().await;
+    publish_dependent(&source, "required");
+    let mut version = version_json(
+        "dependent",
+        "1.20.1",
+        "fabric",
+        &source.url("/files/dependent.jar"),
+        &sha1_of(b"dependent mod"),
+        13,
+    );
+    version["dependencies"] = json!([{"project_id":"proj-example","version_id":"different-version","dependency_type":"required"}]);
+    source.json("/v2/version/dependent-v1", &version);
+    assert!(app
+        .install_resource(dependent_request(&instance_id))
+        .await
+        .unwrap_err()
+        .message
+        .contains("requires"));
+    publish_dependent(&source, "required");
+    let dependent = app
+        .install_resource(dependent_request(&instance_id))
+        .await
+        .unwrap();
+    assert_eq!(
+        dependent.receipt.dependencies[0].file_id.as_deref(),
+        Some("ver-001")
+    );
+    assert!(app
+        .set_resource_enabled(ResourceSetEnabledRequest {
+            instance_id: instance_id.clone(),
+            receipt_id: receipt_id.clone(),
+            enabled: false
+        })
+        .unwrap_err()
+        .message
+        .contains("required by"));
+    assert!(app
+        .remove_resource(ResourceHandleRequest {
+            instance_id,
+            receipt_id
+        })
+        .unwrap_err()
+        .message
+        .contains("required by"));
+}
+
+#[tokio::test]
+async fn reinstall_preserves_player_changes_and_a_disabled_copy() {
+    let (_source, _directory, app, instance_id, receipt_id) = installed_fixture().await;
+    let game = app.instance(&instance_id).unwrap().game_dir;
+    std::fs::write(game.join("mods/example-mod.jar"), b"player modified").unwrap();
+    assert!(app
+        .install_resource(request(&instance_id, None))
+        .await
+        .is_err());
+    assert_eq!(
+        std::fs::read(game.join("mods/example-mod.jar")).unwrap(),
+        b"player modified"
+    );
+    std::fs::write(game.join("mods/example-mod.jar"), b"managed content").unwrap();
+    app.set_resource_enabled(ResourceSetEnabledRequest {
+        instance_id: instance_id.clone(),
+        receipt_id,
+        enabled: false,
+    })
+    .unwrap();
+    assert!(app
+        .install_resource(request(&instance_id, None))
+        .await
+        .unwrap_err()
+        .message
+        .contains("disabled"));
+    assert!(!game.join("mods/example-mod.jar").exists());
+    assert!(game.join("mods/example-mod.jar.disabled").exists());
+}
+
+#[tokio::test]
+async fn cancelling_an_inflight_call_releases_the_instance_scope() {
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let app = service(&source, &directory.path().join("data"));
+    let instance = installed_instance(&app, mod_instance("Cancelled", "1.20.1"));
+    // The source call suspends after acquiring the game scope. Dropping the
+    // future must permit an ordinary edit immediately, without restarting app.
+    let result = tokio::time::timeout(
+        Duration::ZERO,
+        app.install_resource(request(&instance.id, None)),
+    )
+    .await;
+    assert!(result.is_err());
+    app.rename_instance(ylmcl_contract::RenameInstanceRequest {
+        instance_id: instance.id,
+        name: "Released".into(),
+    })
+    .unwrap();
+}
+
+#[tokio::test]
+async fn mod_installs_use_the_instances_real_game_and_loader() {
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let app = service(&source, &directory.path().join("data"));
+    let pending = app
+        .create_instance(mod_instance("Pending", "1.20.1"))
+        .unwrap();
+    assert!(app
+        .install_resource(request(&pending.id, None))
+        .await
+        .unwrap_err()
+        .message
+        .contains("game installation"));
+    let plain = installed_instance(&app, CreateInstanceRequest::new("Vanilla", "1.20.1"));
+    assert!(app
+        .install_resource(request(&plain.id, None))
+        .await
+        .unwrap_err()
+        .message
+        .contains("mod loader"));
+    let loaded = installed_instance(&app, mod_instance("Fabric", "1.20.1"));
+    let mut wrong = request(&loaded.id, None);
+    wrong.loader = Some("forge".into());
+    assert!(app
+        .install_resource(wrong.clone())
+        .await
+        .unwrap_err()
+        .message
+        .contains("loader does not match"));
+    wrong.game_version = "1.21.1".into();
+    assert!(app
+        .install_resource(wrong)
+        .await
+        .unwrap_err()
+        .message
+        .contains("instance version changed"));
+    assert_eq!(source.hits("/v2/version/ver-001"), 0);
+}
+
+#[tokio::test]
+async fn resource_paths_and_world_lists_follow_the_instances_isolated_game_directory() {
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let app = service(&source, &directory.path().join("data"));
+    let instance = installed_instance(&app, mod_instance("Isolated", "1.20.1"));
+    app.set_instance_isolation(ylmcl_contract::SetInstanceIsolationRequest {
+        instance_id: instance.id.clone(),
+        policy: Some(ylmcl_core::IsolationPolicy::All),
+    })
+    .unwrap();
+    let bytes = b"isolated resource";
+    source.json(
+        "/v2/version/ver-001",
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url("/files/example-mod.jar"),
+            &sha1_of(bytes),
+            bytes.len(),
+        ),
+    );
+    source.bytes("/files/example-mod.jar", bytes.to_vec());
+    let installed = app
+        .install_resource(request(&instance.id, None))
+        .await
+        .unwrap();
+    assert_eq!(
+        installed.receipt.relative_path,
+        "versions/1.20.1/game/mods/example-mod.jar"
+    );
+    assert!(instance
+        .game_dir
+        .join(&installed.receipt.relative_path)
+        .is_file());
+    assert!(!instance.game_dir.join("mods/example-mod.jar").exists());
+    let world = instance
+        .game_dir
+        .join("versions/1.20.1/game/saves/Isolated World");
+    std::fs::create_dir_all(&world).unwrap();
+    std::fs::write(world.join("level.dat"), b"world fixture").unwrap();
+    assert_eq!(
+        app.list_resource_worlds(&instance.id).unwrap(),
+        ["Isolated World"]
+    );
 }
 
 fn pack_request(sha1: Option<String>) -> ModpackInstallRequest {
@@ -658,6 +962,9 @@ async fn a_pack_with_a_changed_hash_is_refused_before_downloading() {
 
 fn with_target(instance_id: &str, target: ResourceInstallTarget) -> ResourceInstallRequest {
     let mut request = request(instance_id, None);
+    if !matches!(target, ResourceInstallTarget::Mods { .. }) {
+        request.loader = None;
+    }
     request.target = Some(target);
     request
 }
@@ -668,9 +975,7 @@ async fn each_category_lands_in_its_own_directory() {
     let directory = tempfile::tempdir().unwrap();
     let data_dir = directory.path().join("data");
     let app = service(&source, &data_dir);
-    let instance = app
-        .create_instance(CreateInstanceRequest::new("Categories", "1.20.1"))
-        .unwrap();
+    let instance = installed_instance(&app, mod_instance("Categories", "1.20.1"));
     let bytes = b"shader bundle".to_vec();
     let sha1 = sha1_of(&bytes);
     source.json(
@@ -716,9 +1021,7 @@ async fn a_target_that_disagrees_with_the_source_category_is_refused() {
     let directory = tempfile::tempdir().unwrap();
     let data_dir = directory.path().join("data");
     let app = service(&source, &data_dir);
-    let instance = app
-        .create_instance(CreateInstanceRequest::new("Mismatch", "1.20.1"))
-        .unwrap();
+    let instance = installed_instance(&app, mod_instance("Mismatch", "1.20.1"));
     let bytes = b"actually a mod".to_vec();
     let sha1 = sha1_of(&bytes);
     source.json(
@@ -759,21 +1062,19 @@ async fn a_data_pack_needs_an_existing_world_and_stays_inside_it() {
     let directory = tempfile::tempdir().unwrap();
     let data_dir = directory.path().join("data");
     let app = service(&source, &data_dir);
-    let instance = app
-        .create_instance(CreateInstanceRequest::new("Worlds", "1.20.1"))
-        .unwrap();
+    let instance = installed_instance(&app, mod_instance("Worlds", "1.20.1"));
     let bytes = b"datapack".to_vec();
     let sha1 = sha1_of(&bytes);
     source.json(
         "/v2/project/proj-example",
-        &json!({"project_type": "mod", "categories": ["datapack"]}),
+        &json!({"project_type": "mod", "categories": ["worldgen"]}),
     );
     source.json(
         "/v2/version/ver-001",
         &version_json(
             "proj-example",
             "1.20.1",
-            "fabric",
+            "datapack",
             &source.url("/files/example-mod.jar"),
             &sha1,
             bytes.len(),
@@ -810,15 +1111,46 @@ async fn a_data_pack_needs_an_existing_world_and_stays_inside_it() {
         .unwrap();
     assert_eq!(
         response.receipt.relative_path,
-        "saves/My World/datapacks/example-mod.jar"
+        "saves/My World/datapacks/example-mod.zip"
     );
     assert!(instance
         .game_dir
         .join("saves")
         .join("My World")
         .join("datapacks")
-        .join("example-mod.jar")
+        .join("example-mod.zip")
         .exists());
+    let other_world = instance.game_dir.join("saves/Second World");
+    std::fs::create_dir_all(&other_world).unwrap();
+    std::fs::write(other_world.join("level.dat"), b"world fixture").unwrap();
+    let other = app
+        .install_resource(with_target(
+            &instance.id,
+            ResourceInstallTarget::DataPacks {
+                instance_id: instance.id.clone(),
+                world_id: "Second World".into(),
+            },
+        ))
+        .await
+        .unwrap();
+    assert_ne!(response.receipt.receipt_id, other.receipt.receipt_id);
+    assert_eq!(
+        app.list_installed_resources(&instance.id)
+            .unwrap()
+            .receipts
+            .len(),
+        2
+    );
+    assert_eq!(
+        app.list_resource_worlds(&instance.id).unwrap(),
+        ["Second World"]
+    );
+    app.remove_resource(ResourceHandleRequest {
+        instance_id: instance.id.clone(),
+        receipt_id: response.receipt.receipt_id,
+    })
+    .unwrap();
+    assert!(other_world.join("datapacks/example-mod.zip").is_file());
 }
 
 #[tokio::test]

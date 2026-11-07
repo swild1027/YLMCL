@@ -11,12 +11,31 @@
   "fontProvider": "assets/minecraft/font/include/default.json / minecraft:font/ascii.png",
   "fontAscent": 7,
   "backgroundDefault": 0.25,
+  "inventory": {
+    "region": [26, 8, 75, 78],
+    "size": 30,
+    "offsetY": 0.0625,
+    "mouseDivisor": 40,
+    "bodyYawMultiplier": 20,
+    "relativeHeadYawMultiplier": 20,
+    "headPitchMultiplier": -20,
+    "scenePitchMultiplier": 20,
+    "diffuseLights": [
+      [0.2, -1, 1],
+      [-0.2, -1, 0]
+    ],
+    "nameTag": false,
+    "projection": "orthographic"
+  },
   "sources": [
     "net/minecraft/client/renderer/SubmitNodeCollection.submitNameTag",
     "net/minecraft/client/renderer/feature/NameTagFeatureRenderer.prepareText",
     "net/minecraft/client/renderer/entity/player/AvatarRenderer.scale",
     "net/minecraft/client/renderer/entity/LivingEntityRenderer.submit",
     "net/minecraft/client/model/player/PlayerModel.createMesh",
-    "com/mojang/blaze3d/font/GlyphBitmap.getTop"
+    "com/mojang/blaze3d/font/GlyphBitmap.getTop",
+    "net/minecraft/client/gui/screens/inventory/InventoryScreen.extractEntityInInventoryFollowsMouse",
+    "net/minecraft/client/gui/render/pip/GuiEntityRenderer.renderToTexture",
+    "com/mojang/blaze3d/platform/Lighting.<clinit> / ENTITY_IN_UI"
   ]
 }

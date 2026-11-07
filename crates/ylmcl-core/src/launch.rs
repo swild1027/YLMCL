@@ -232,11 +232,7 @@ pub fn resolve_legacy_launch_plan(
     // use exactly the same writable directory.
     if let Some(isolation) = options.isolation {
         resolved.isolation = isolation;
-        resolved.game_dir = if isolation {
-            paths.instance_dir(folder).join("game")
-        } else {
-            paths.game_dir.clone()
-        };
+        resolved.game_dir = crate::isolation::writable_game_dir(&paths.game_dir, folder, isolation);
     }
 
     let safe_folder = safe_name(folder);

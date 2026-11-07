@@ -8,6 +8,7 @@ import { shaderProgram, texture } from "./gl";
 import { multiply, perspective, orbit } from "./math";
 import { playerVertices } from "./geometry";
 import { VANILLA_26_2 as V } from "./profile";
+import { inventoryProjection } from "./inventory";
 
 export interface View {
   name: string;
@@ -20,6 +21,7 @@ export interface View {
   headYaw: number;
   headPitch: number;
   distance: number;
+  inventory?: boolean;
 }
 /** Demand-driven renderer. No animation clock and no background frame loop. */
 export class VanillaScene {
@@ -65,9 +67,15 @@ export class VanillaScene {
       gl.vertexAttribPointer(location, size, gl.FLOAT, false, 32, offset);
     }
     this.uniforms = Object.fromEntries(
-      ["uViewProjection", "uLit", "uTexture", "uColor", "uSolid"].map(
-        (name) => [name, gl.getUniformLocation(this.program, name)],
-      ),
+      [
+        "uViewProjection",
+        "uLit",
+        "uTexture",
+        "uColor",
+        "uSolid",
+        "uPitch",
+        "uInventory",
+      ].map((name) => [name, gl.getUniformLocation(this.program, name)]),
     );
     gl.enable(gl.DEPTH_TEST);
     gl.depthFunc(gl.LEQUAL);
@@ -81,14 +89,15 @@ export class VanillaScene {
     gl.disable(gl.CULL_FACE);
     this.observe = new ResizeObserver(() => this.schedule());
     this.observe.observe(canvas);
-    void vanillaFont()
-      .then((font) => {
-        if (this.disposed) return;
-        this.font = font;
-        this.fontTexture = texture(gl, font.image);
-        this.schedule();
-      })
-      .catch((error) => onError(String(error)));
+    if (!view.inventory)
+      void vanillaFont()
+        .then((font) => {
+          if (this.disposed) return;
+          this.font = font;
+          this.fontTexture = texture(gl, font.image);
+          this.schedule();
+        })
+        .catch((error) => onError(String(error)));
     this.update(view);
   }
   update(view: View) {
@@ -101,9 +110,13 @@ export class VanillaScene {
           if (this.disposed || revision !== this.revision) return;
           if (this.skin) this.gl.deleteTexture(this.skin);
           this.skin = texture(this.gl, image);
+          this.onError("");
           this.schedule();
         })
-        .catch(() => this.onError("账号皮肤未能读取，请重新导入 PNG。"));
+        .catch(() => {
+          if (!this.disposed && revision === this.revision)
+            this.onError("账号皮肤未能读取，请重新导入 PNG。");
+        });
     }
     this.schedule();
   }
@@ -115,7 +128,7 @@ export class VanillaScene {
       });
   }
   private draw() {
-    if (this.disposed || !this.skin || !this.font || !this.fontTexture) return;
+    if (this.disposed || !this.skin) return;
     const gl = this.gl,
       rect = this.canvas.getBoundingClientRect();
     if (!rect.width || !rect.height) return;
@@ -133,8 +146,15 @@ export class VanillaScene {
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
     const view = this.view,
       camera = orbit(view.yaw, view.pitch, view.distance),
-      matrix = multiply(perspective(V.fov, w / h), camera.view);
+      matrix = view.inventory
+        ? inventoryProjection(rect.width, rect.height, view.pitch)
+        : multiply(perspective(V.fov, w / h), camera.view);
     gl.uniformMatrix4fv(this.uniforms.uViewProjection, false, matrix);
+    gl.uniform1f(
+      this.uniforms.uPitch,
+      view.inventory ? (-view.pitch * Math.PI) / 180 : 0,
+    );
+    gl.uniform1f(this.uniforms.uInventory, view.inventory ? 1 : 0);
     gl.uniform1i(this.uniforms.uTexture, 0);
     gl.activeTexture(gl.TEXTURE0);
     const mesh = (
@@ -165,6 +185,8 @@ export class VanillaScene {
       [1, 1, 1, 1],
       1,
     );
+    // InventoryScreen suppresses the world name tag, shadow and perspective.
+    if (view.inventory || !this.font || !this.fontTexture) return;
     const text = labelVertices(
         view.name,
         this.font,

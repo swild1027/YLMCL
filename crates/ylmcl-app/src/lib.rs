@@ -1,7 +1,7 @@
 //! ARCH-BOUNDARY(app): Single business entry for CLI/Tauri. Job owns terminal
 //! truth; runtime owns Child/scope; instances owns persistence. Transports must
 //! not reconstruct these states. shutdown awaits install, not all in-flight launches.
-//! The shared application service: one place that turns the four command DTOs
+//! The shared application service: one place that turns command DTOs
 //! into real work.
 //!
 //! The CLI, and later the desktop shell, call this crate instead of composing
@@ -211,9 +211,9 @@ pub struct AppService {
     /// directory keeps working for installs and offline launches, and answers
     /// account commands with an explicit error instead of a fake account.
     auth: Option<Arc<auth_service::MicrosoftAccounts>>,
-    /// M1: serializes create-and-install confirmations so two clicks (or two
-    /// processes sharing the record via an atomic write) cannot both create
-    /// the same instance. The install job keeps its own single-job gate.
+    /// Serializes confirmations within this service; persisted request records
+    /// keep retry identity across restarts. This mutex is not an interprocess
+    /// create lock. Install jobs and game-directory locks retain their owners.
     install_request_lock: Mutex<()>,
 }
 

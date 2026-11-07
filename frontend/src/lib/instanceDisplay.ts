@@ -17,7 +17,9 @@ export function describeInstanceSource(source: InstanceSource): string {
   return parts.join(" · ");
 }
 
-export function describeInstanceComponent(component: InstanceComponent): string {
+export function describeInstanceComponent(
+  component: InstanceComponent,
+): string {
   return component.source
     ? `${component.id}: ${component.version}（${component.source}）`
     : `${component.id}: ${component.version}`;
@@ -33,10 +35,7 @@ export function describeInstanceComponents(
 export function describeInstanceInstallState(
   instance: Pick<InstanceSummary, "installed" | "install_revision">,
 ): string {
-  const marker = instance.installed
-    ? "后端检测到安装标记"
-    : "尚无安装标记";
-  return `${marker} · 安装修订 ${instance.install_revision}`;
+  return instance.installed ? "已安装" : "待安装";
 }
 
 export function describeInstanceJava(java?: InstanceJava): string {

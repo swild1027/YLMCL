@@ -205,6 +205,35 @@ pub(crate) fn release_scope(
     }
 }
 
+/// Lexical ownership for short operations, including an async operation dropped
+/// while waiting for the network. Long-lived jobs keep their existing owner.
+pub(crate) struct ScopeGuard {
+    coordination: SharedCoordination,
+    scope: SessionScope,
+    owner: BusyOwner,
+}
+
+impl ScopeGuard {
+    pub(crate) fn acquire(
+        coordination: &SharedCoordination,
+        scope: SessionScope,
+        owner: BusyOwner,
+    ) -> Result<Self, CommandError> {
+        acquire_scope(coordination, &scope, owner.clone())?;
+        Ok(Self {
+            coordination: Arc::clone(coordination),
+            scope,
+            owner,
+        })
+    }
+}
+
+impl Drop for ScopeGuard {
+    fn drop(&mut self) {
+        release_scope(&self.coordination, &self.scope, &self.owner);
+    }
+}
+
 fn active_session_ids(coordination: &SharedCoordination) -> std::collections::HashSet<String> {
     let state = coordination.lock().expect("coordination lock");
     state

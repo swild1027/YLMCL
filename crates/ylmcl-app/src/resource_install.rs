@@ -16,10 +16,26 @@ use ylmcl_contract::{
     ResourceSetEnabledRequest,
 };
 use ylmcl_contract::{ImportModpackRequest, ImportModpackResponse, ModpackInstallRequest};
-use ylmcl_download::{DownloadConfig, DownloadManager, DownloadOptions, DownloadSpec};
+use ylmcl_download::{DownloadManager, DownloadOptions, DownloadSpec};
 use ylmcl_storage::sha1_hex;
 
-use crate::{resource_source, runtime, AppService};
+use crate::{instances, resource_source, runtime, AppService};
+
+/// Resolve the writable directory once, using the persisted installation's
+/// isolation decision. Resource receipts stay relative to the root game tree.
+fn resource_root(data_dir: &Path, instance_id: &str) -> Result<(PathBuf, PathBuf), CommandError> {
+    let registry = instances::find(data_dir, instance_id)?;
+    let instance = registry
+        .find(instance_id)
+        .ok_or_else(|| CommandError::invalid_argument("instance disappeared"))?;
+    let root = instance.game_dir();
+    let writable = ylmcl_core::isolation::writable_game_dir(
+        &root,
+        &instance.runtime_version()?,
+        instance.effective_isolation() == Some(true),
+    );
+    Ok((root, writable))
+}
 
 fn now_ms() -> u64 {
     SystemTime::now()
@@ -32,8 +48,8 @@ fn receipts_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("acquisition").join("receipts")
 }
 
-fn receipt_id(instance_id: &str, file_id: &str) -> String {
-    sha1_hex(format!("{instance_id}:{file_id}").as_bytes())
+fn receipt_id(instance_id: &str, file_id: &str, relative_dir: &str) -> String {
+    sha1_hex(format!("{instance_id}:{relative_dir}:{file_id}").as_bytes())
 }
 
 fn receipt_path(data_dir: &Path, id: &str) -> PathBuf {
@@ -58,7 +74,9 @@ fn write_receipt(data_dir: &Path, receipt: &ResourceReceipt) -> Result<(), Comma
 
 fn read_receipt(path: &Path) -> Option<ResourceReceipt> {
     let bytes = std::fs::read(path).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    let receipt: ResourceReceipt = serde_json::from_slice(&bytes).ok()?;
+    receipt.validate().ok()?;
+    Some(receipt)
 }
 
 /// Every receipt of one instance. An unreadable receipt is skipped: it can only
@@ -79,12 +97,7 @@ fn instance_receipts(data_dir: &Path, instance_id: &str) -> Vec<ResourceReceipt>
 /// before it becomes part of an instance path.
 fn safe_file_name(name: &str) -> Result<String, CommandError> {
     let name = name.trim();
-    let plain = !name.is_empty()
-        && name.len() <= 128
-        && name != "."
-        && name != ".."
-        && !name.contains(['/', '\\', ':'])
-        && !name.contains("..");
+    let plain = !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']);
     if !plain {
         return Err(CommandError::new(
             ErrorCode::InstallFailed,
@@ -95,16 +108,26 @@ fn safe_file_name(name: &str) -> Result<String, CommandError> {
 }
 
 fn file_sha1(path: &Path) -> Option<String> {
-    let bytes = std::fs::read(path).ok()?;
-    Some(sha1_hex(&bytes))
+    ylmcl_storage::sha1_file_blocking(path).ok()
 }
 
 fn download_error(error: ylmcl_download::DownloadError) -> CommandError {
     let text = error.to_string();
-    let reason = if text.contains("checksum") || text.contains("sha1") {
-        AcquisitionFailureReason::ChecksumMismatch
-    } else {
-        AcquisitionFailureReason::CatalogUnavailable
+    let reason = match error {
+        ylmcl_download::DownloadError::Storage(
+            ylmcl_storage::StorageError::ChecksumMismatch { .. }
+            | ylmcl_storage::StorageError::SizeMismatch { .. },
+        ) => AcquisitionFailureReason::ChecksumMismatch,
+        ylmcl_download::DownloadError::Storage(_) => {
+            return CommandError::new(ErrorCode::InstallFailed, text)
+        }
+        ylmcl_download::DownloadError::Cancelled { .. } => {
+            return CommandError::new(ErrorCode::Cancelled, text)
+        }
+        ylmcl_download::DownloadError::Status {
+            status: 403 | 429, ..
+        } => AcquisitionFailureReason::SourceRestricted,
+        _ => AcquisitionFailureReason::CatalogUnavailable,
     };
     ylmcl_contract::AcquisitionError::new(reason, text).to_command_error()
 }
@@ -118,17 +141,42 @@ impl AppService {
         request.validate()?;
         let data_dir = self.require_data_dir()?.to_path_buf();
         let instance = self.instance(&request.instance_id)?;
+        // The successful game install owns the final loader/isolation path.
+        // Writing earlier can strand files under a provisional version id.
+        if !instance.installed {
+            return Err(CommandError::invalid_argument(
+                "complete this instance's game installation before adding resources",
+            ));
+        }
+        if instance.game_version() != Some(request.game_version.as_str()) {
+            return Err(CommandError::invalid_argument(
+                "the instance version changed; refresh its resources",
+            ));
+        }
+        if matches!(
+            request.target,
+            None | Some(ResourceInstallTarget::Mods { .. })
+        ) {
+            let loader =
+                crate::source::loader_component(&instance.components)?.ok_or_else(|| {
+                    CommandError::invalid_argument(
+                        "install a mod loader in this instance before adding mods",
+                    )
+                })?;
+            if request.loader.as_deref() != Some(loader.id.as_str()) {
+                return Err(CommandError::invalid_argument(
+                    "the selected file loader does not match this instance",
+                ));
+            }
+        }
         let game_dir = instance.game_dir;
         // One writer per game directory: an install job or a running instance
         // must not race a resource write.
         let scope = runtime::SessionScope::for_game_dir(&game_dir);
         let owner = runtime::BusyOwner::Config("resource-install".to_string());
-        runtime::acquire_scope(&self.coordination, &scope, owner.clone())?;
-        let result = self
-            .install_resource_locked(&data_dir, &game_dir, request)
-            .await;
-        runtime::release_scope(&self.coordination, &scope, &owner);
-        result
+        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
+        self.install_resource_locked(&data_dir, &game_dir, request)
+            .await
     }
 
     async fn install_resource_locked(
@@ -159,7 +207,7 @@ impl AppService {
             }
         }
 
-        let file_name = safe_file_name(&resolved.file_name)?;
+        let mut file_name = safe_file_name(&resolved.file_name)?;
         let target = request
             .target
             .clone()
@@ -168,19 +216,29 @@ impl AppService {
             });
         // The target decides the directory, so the source must agree with it:
         // a shader written into `mods/` would never load.
-        let actual =
-            resource_source::project_category(&self.client, &self.config, &request.project_id)
-                .await?;
-        let expected = target.category();
-        if actual != expected {
-            return Err(CommandError::invalid_argument(format!(
-                "project {} is a {} project, but this target installs {}",
-                request.project_id,
-                actual.as_str(),
-                expected.as_str()
-            )));
+        resource_source::validate_project_category(
+            &self.client,
+            &self.config,
+            &request.project_id,
+            target.category(),
+            &resolved.loaders,
+        )
+        .await?;
+        // Hybrid Modrinth artifacts may be .jar archives. Vanilla's PackDetector
+        // only discovers .zip files in datapacks; preserve bytes/hash, adapt name.
+        if matches!(target, ResourceInstallTarget::DataPacks { .. })
+            && file_name.to_ascii_lowercase().ends_with(".jar")
+        {
+            file_name.truncate(file_name.len() - 4);
+            file_name.push_str(".zip");
         }
-        let relative_dir = target.relative_dir();
+        let (_, writable) = resource_root(data_dir, &request.instance_id)?;
+        let relative_dir = writable
+            .strip_prefix(game_dir)
+            .expect("writable directory belongs to this instance")
+            .join(target.relative_dir())
+            .to_string_lossy()
+            .replace('\\', "/");
         let dir = relative_dir
             .split('/')
             .fold(game_dir.to_path_buf(), |path, part| path.join(part));
@@ -201,14 +259,29 @@ impl AppService {
         })?;
         let relative_path = format!("{relative_dir}/{file_name}");
         let destination = dir.join(&file_name);
-        let id = receipt_id(&request.instance_id, &request.file_id);
+        let id = receipt_id(&request.instance_id, &request.file_id, &relative_dir);
         let existing = read_receipt(&receipt_path(data_dir, &id));
         let receipts = instance_receipts(data_dir, &request.instance_id);
 
         // Dependencies are reported before anything is written: a required one
         // that is missing blocks the install with an explicit list instead of
         // bundling something the player did not choose.
-        let dependencies = dependency_report(&receipts, &resolved.dependencies);
+        let active_receipts: Vec<_> = receipts
+            .iter()
+            .filter(|receipt| receipt.enabled && active_path(game_dir, receipt).is_file())
+            .cloned()
+            .collect();
+        let dependencies = dependency_report(&active_receipts, &resolved.dependencies);
+        if matches!(target, ResourceInstallTarget::Mods { .. })
+            && active_receipts.iter().any(|receipt| {
+                receipt.project_id == request.project_id
+                    && receipt.file_id != request.file_id
+                    && Path::new(&receipt.relative_path).parent()
+                        == Path::new(&relative_path).parent()
+            })
+        {
+            return Err(CommandError::invalid_argument("another version of this mod is active; remove or disable it before installing a different version"));
+        }
         if let Some(missing) = dependencies.iter().find(|report| {
             report.kind == DependencyKind::Required && report.state == DependencyState::Missing
         }) {
@@ -223,7 +296,7 @@ impl AppService {
         }
         if let Some(conflict) = dependencies.iter().find(|report| {
             report.kind == DependencyKind::Incompatible
-                && report.state == DependencyState::Installed
+                && report.state == DependencyState::Incompatible
         }) {
             return Err(ylmcl_contract::AcquisitionError::new(
                 AcquisitionFailureReason::DependencyConflict,
@@ -250,18 +323,41 @@ impl AppService {
                 });
             }
         }
-        if destination.exists() && existing.is_none() {
+        if let Some(conflict) = active_receipts.iter().find(|receipt| {
+            receipt.dependencies.iter().any(|dependency| {
+                dependency.kind == DependencyKind::Incompatible
+                    && dependency.project_id == request.project_id
+            })
+        }) {
+            return Err(ylmcl_contract::AcquisitionError::new(
+                AcquisitionFailureReason::DependencyConflict,
+                format!(
+                    "installed project {} is incompatible with {}",
+                    conflict.project_id, request.project_id
+                ),
+            )
+            .to_command_error());
+        }
+        // Reinstalling a disabled file must not leave two copies with one receipt.
+        if let Some(receipt) = &existing {
+            if !receipt.enabled && disabled_path(game_dir, receipt).exists() {
+                return Err(CommandError::invalid_argument(
+                    "this file is disabled; enable it from installed content",
+                ));
+            }
+        }
+        if destination.exists() {
             return Err(CommandError::new(
                 ErrorCode::InstallFailed,
                 format!(
-                    "{} already exists and is not managed by the launcher; move it before installing this file",
+                    "{} already exists and is not managed by this receipt or has changed; move it before installing this file",
                     destination.display()
                 ),
             ));
         }
 
-        let download =
-            DownloadManager::new(ylmcl_download::DownloadConfig::default()).map_err(|error| {
+        let download = DownloadManager::new(crate::install::file_download_config(&self.config)?)
+            .map_err(|error| {
                 CommandError::new(
                     ErrorCode::InstallFailed,
                     format!("cannot start the download manager: {error}"),
@@ -295,10 +391,21 @@ impl AppService {
             game_version: request.game_version,
             loader: request.loader,
             enabled: true,
+            dependencies: resolved.dependencies,
             installed_unix_ms: now_ms(),
         };
         receipt.validate()?;
-        write_receipt(data_dir, &receipt)?;
+        if let Err(error) = write_receipt(data_dir, &receipt) {
+            // This call created the destination. A normal receipt-write failure
+            // must not strand it as an unmanaged file that blocks every retry.
+            std::fs::remove_file(&destination).map_err(|cleanup| {
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("{}; cannot remove the new file: {cleanup}", error.message),
+                )
+            })?;
+            return Err(error);
+        }
         Ok(ResourceInstallResponse {
             instance_id: receipt.instance_id.clone(),
             receipt,
@@ -315,9 +422,13 @@ fn dependency_report(
     dependencies
         .iter()
         .map(|dependency| {
-            let installed = receipts
-                .iter()
-                .any(|receipt| receipt.project_id == dependency.project_id);
+            let installed = receipts.iter().any(|receipt| {
+                receipt.project_id == dependency.project_id
+                    && dependency
+                        .file_id
+                        .as_ref()
+                        .is_none_or(|file_id| receipt.file_id == *file_id)
+            });
             let state = match dependency.kind {
                 DependencyKind::Required | DependencyKind::Optional => {
                     if installed {
@@ -356,7 +467,61 @@ fn disabled_path(game_dir: &Path, receipt: &ResourceReceipt) -> PathBuf {
     game_dir.join(format!("{}.disabled", receipt.relative_path))
 }
 
+fn ensure_not_required(
+    data_dir: &Path,
+    game_dir: &Path,
+    receipt: &ResourceReceipt,
+) -> Result<(), CommandError> {
+    if let Some(dependent) = instance_receipts(data_dir, &receipt.instance_id)
+        .iter()
+        .find(|other| {
+            other.receipt_id != receipt.receipt_id
+                && other.enabled
+                && active_path(game_dir, other).is_file()
+                && other.dependencies.iter().any(|dependency| {
+                    dependency.kind == DependencyKind::Required
+                        && dependency.project_id == receipt.project_id
+                })
+        })
+    {
+        return Err(ylmcl_contract::AcquisitionError::new(
+            AcquisitionFailureReason::DependencyMissing,
+            format!(
+                "{} is required by {}; disable or remove the dependent first",
+                receipt.project_id, dependent.project_id
+            ),
+        )
+        .to_command_error());
+    }
+    Ok(())
+}
+
 impl AppService {
+    /// Directory ids from this instance's actual saves folder, ready for the UI.
+    pub fn list_resource_worlds(&self, instance_id: &str) -> Result<Vec<String>, CommandError> {
+        let (_, writable) = resource_root(self.require_data_dir()?, instance_id)?;
+        let entries = match std::fs::read_dir(writable.join("saves")) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            Err(error) => {
+                return Err(CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("cannot list worlds: {error}"),
+                ))
+            }
+        };
+        let mut worlds = Vec::new();
+        for entry in entries {
+            let entry = entry
+                .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+            if entry.path().join("level.dat").is_file() {
+                worlds.push(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        worlds.sort();
+        Ok(worlds)
+    }
+
     /// Every file this launcher installed into one instance.
     pub fn list_installed_resources(
         &self,
@@ -387,7 +552,7 @@ impl AppService {
         let instance = self.instance(&request.instance_id)?;
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("resource-remove".to_string());
-        runtime::acquire_scope(&self.coordination, &scope, owner.clone())?;
+        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
         let result = (|| -> Result<(), CommandError> {
             let path = receipt_path(&data_dir, &request.receipt_id);
             let receipt = read_receipt(&path).ok_or_else(|| {
@@ -402,6 +567,7 @@ impl AppService {
                     request.receipt_id, receipt.instance_id, request.instance_id
                 )));
             }
+            ensure_not_required(&data_dir, &instance.game_dir, &receipt)?;
             let active = active_path(&instance.game_dir, &receipt);
             let disabled = disabled_path(&instance.game_dir, &receipt);
             for candidate in [&active, &disabled] {
@@ -436,7 +602,6 @@ impl AppService {
             })?;
             Ok(())
         })();
-        runtime::release_scope(&self.coordination, &scope, &owner);
         result?;
         self.list_installed_resources(&request.instance_id)
     }
@@ -451,7 +616,7 @@ impl AppService {
         let instance = self.instance(&request.instance_id)?;
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("resource-toggle".to_string());
-        runtime::acquire_scope(&self.coordination, &scope, owner.clone())?;
+        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
         let result = (|| -> Result<ResourceReceipt, CommandError> {
             let path = receipt_path(&data_dir, &request.receipt_id);
             let mut receipt = read_receipt(&path).ok_or_else(|| {
@@ -468,6 +633,39 @@ impl AppService {
             }
             if receipt.enabled == request.enabled {
                 return Ok(receipt);
+            }
+            if !request.enabled {
+                ensure_not_required(&data_dir, &instance.game_dir, &receipt)?;
+            } else {
+                let active: Vec<_> = instance_receipts(&data_dir, &request.instance_id)
+                    .into_iter()
+                    .filter(|other| {
+                        other.enabled && active_path(&instance.game_dir, other).is_file()
+                    })
+                    .collect();
+                if dependency_report(&active, &receipt.dependencies)
+                    .iter()
+                    .any(|report| {
+                        report.kind == DependencyKind::Required
+                            && report.state != DependencyState::Installed
+                            || report.state == DependencyState::Incompatible
+                    })
+                {
+                    return Err(CommandError::invalid_argument("resolve this file's missing or incompatible dependencies before enabling it"));
+                }
+                if active.iter().any(|other| {
+                    other.dependencies.iter().any(|dependency| {
+                        dependency.kind == DependencyKind::Incompatible
+                            && dependency.project_id == receipt.project_id
+                    }) || other.project_id == receipt.project_id
+                        && other.file_id != receipt.file_id
+                        && Path::new(&other.relative_path).parent()
+                            == Path::new(&receipt.relative_path).parent()
+                }) {
+                    return Err(CommandError::invalid_argument(
+                        "another active resource conflicts with this file",
+                    ));
+                }
             }
             let active = active_path(&instance.game_dir, &receipt);
             let disabled = disabled_path(&instance.game_dir, &receipt);
@@ -502,10 +700,17 @@ impl AppService {
                 )
             })?;
             receipt.enabled = request.enabled;
-            write_receipt(&data_dir, &receipt)?;
+            if let Err(error) = write_receipt(&data_dir, &receipt) {
+                std::fs::rename(to, from).map_err(|rollback| {
+                    CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("{}; cannot restore file name: {rollback}", error.message),
+                    )
+                })?;
+                return Err(error);
+            }
             Ok(receipt)
         })();
-        runtime::release_scope(&self.coordination, &scope, &owner);
         result
     }
 }
@@ -551,7 +756,10 @@ impl AppService {
         let cached = path.exists()
             && file_sha1(&path).is_some_and(|sha1| sha1.eq_ignore_ascii_case(&resolved.sha1));
         if !cached {
-            let download = DownloadManager::new(DownloadConfig::default()).map_err(|error| {
+            let download = DownloadManager::new(crate::install::file_download_config(
+                &self.config,
+            )?)
+            .map_err(|error| {
                 CommandError::new(
                     ErrorCode::InstallFailed,
                     format!("cannot start the download manager: {error}"),

@@ -1,5 +1,11 @@
 # 账号皮肤与 Java 26.2 第三人称预览
 
+## 2026-11-07：左下物品栏人物
+
+左下人物已与下述世界预览分开：复用同一网格/纹理和渲染器，但使用官方26.2物品栏的正交投影、`atan(offset/40)`鼠标曲线、身体/相对头部20倍角度及头俯仰−20倍，移除世界名牌。屏幕坐标按 GUI 缩放归一化；位置变化只经过渲染器的一层 RAF，空闲不绘制。
+
+来源核对 `InventoryScreen.extractEntityInInventoryFollowsMouse`、`GuiEntityRenderer.renderToTexture`、`Lighting.ENTITY_IN_UI`；数值随 `frontend/public/minecraft/26.2/evidence.json`保存。大预览保留 orbit 相机和世界名牌，不把它们用于物品栏。真实原版同条件逐像素对照仍未完成，不宣称图像完全一致。以下原文是早期世界预览证据。
+
 用户指定的基准是 **Java 26.2 默认资源包、站立玩家**。现已移除 CSS 立方体/DOM 名牌，改为共用深度缓冲和透视矩阵的 WebGL 2 渲染。原版客户端资源与关键参数已核对；**尚无同相机、同光照的实际原版截图逐像素对比，严格的“一模一样”验收仍未通过**。
 
 ## 原版规则与可复核依据

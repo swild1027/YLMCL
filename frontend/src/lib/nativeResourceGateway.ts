@@ -20,6 +20,7 @@ export interface ResourceReceipt {
   game_version: string;
   loader?: string;
   enabled: boolean;
+  dependencies?: ResourceFile["dependencies"];
   installed_unix_ms: number;
 }
 export interface InstalledResources {
@@ -88,6 +89,9 @@ export function createResourceGateway(
       return (await invoke("list_installed_resources", {
         instanceId,
       })) as InstalledResources;
+    },
+    async worlds(instanceId: string) {
+      return (await invoke("list_resource_worlds", { instanceId })) as string[];
     },
     async toggle(request: {
       instance_id: string;

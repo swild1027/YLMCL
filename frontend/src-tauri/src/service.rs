@@ -74,6 +74,16 @@ pub async fn list_installed_resources(
     .await
 }
 #[tauri::command]
+pub async fn list_resource_worlds(
+    app: tauri::AppHandle,
+    instance_id: String,
+) -> Result<Vec<String>, CommandError> {
+    crate::instances::with_service(app, move |service| {
+        service.list_resource_worlds(&instance_id)
+    })
+    .await
+}
+#[tauri::command]
 pub async fn set_resource_enabled(
     app: tauri::AppHandle,
     request: ResourceSetEnabledRequest,
@@ -210,6 +220,10 @@ mod catalog_tests {
         assert_eq!(
             stringify!(query_component_catalog),
             ylmcl_contract::CATALOG_COMPONENT_COMMAND
+        );
+        assert_eq!(
+            stringify!(list_resource_worlds),
+            ylmcl_contract::RESOURCE_WORLDS_COMMAND
         );
     }
 }

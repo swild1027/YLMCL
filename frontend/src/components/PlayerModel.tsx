@@ -2,6 +2,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import type { Account } from "../lib/types";
 import { resolveSkin } from "../lib/skins";
 import { VanillaScene, type View } from "../lib/vanilla26/scene";
+import { inventoryPose } from "../lib/vanilla26/inventory";
 import "./player-model.css";
 
 type Props = {
@@ -37,6 +38,7 @@ function PlayerModel({
     headYaw: 0,
     headPitch: 0,
     distance: 2.65,
+    inventory: !interactive,
   });
   useEffect(() => {
     let scene: VanillaScene;
@@ -65,6 +67,7 @@ function PlayerModel({
       headYaw: 0,
       headPitch: 0,
       distance: interactive ? 2.65 : 2.35,
+      inventory: !interactive,
     };
     renderer.current?.update(current.current);
   }, [
@@ -81,52 +84,30 @@ function PlayerModel({
     const element = ref.current!,
       media = matchMedia("(prefers-reduced-motion: reduce)"),
       mobile = matchMedia("(max-width:540px)");
-    let frame = 0,
-      x = 0,
-      y = 0,
-      remove = () => {};
+    let remove = () => {};
     const reset = () => {
-      if (frame) cancelAnimationFrame(frame);
-      frame = 0;
       current.current = {
         ...current.current,
         bodyYaw: 0,
         headYaw: 0,
         headPitch: 0,
-      };
-      renderer.current?.update(current.current);
-    };
-    const apply = () => {
-      frame = 0;
-      const rect = element.getBoundingClientRect(),
-        dx = Math.max(
-          -1,
-          Math.min(
-            1,
-            (x - rect.left - rect.width / 2) / Math.max(180, innerWidth * 0.42),
-          ),
-        ),
-        dy = Math.max(
-          -1,
-          Math.min(
-            1,
-            (y - rect.top - rect.height * 0.4) /
-              Math.max(150, innerHeight * 0.42),
-          ),
-        );
-      current.current = {
-        ...current.current,
-        bodyYaw: dx * 16,
-        headYaw: dx * 18,
-        headPitch: dy * 15,
+        pitch: 0,
       };
       renderer.current?.update(current.current);
     };
     const track = (event: PointerEvent) => {
       if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
-      x = event.clientX;
-      y = event.clientY;
-      if (!frame) frame = requestAnimationFrame(apply);
+      const rect = element.getBoundingClientRect();
+      current.current = {
+        ...current.current,
+        ...inventoryPose(
+          rect.width,
+          rect.height,
+          event.clientX - rect.left,
+          event.clientY - rect.top,
+        ),
+      };
+      renderer.current?.update(current.current);
     };
     const leave = (event: PointerEvent) => {
       if (!event.relatedTarget) reset();
@@ -156,7 +137,6 @@ function PlayerModel({
       remove();
       media.removeEventListener("change", configure);
       mobile.removeEventListener("change", configure);
-      if (frame) cancelAnimationFrame(frame);
     };
   }, [interactive, reduceMotion]);
   return (
@@ -167,7 +147,10 @@ function PlayerModel({
         ref={ref}
         className="vanilla-player-canvas"
         role="img"
-        aria-label={account.name + " 的 Java 26.2 原版规则人物与铭牌"}
+        aria-label={
+          account.name +
+          (interactive ? " 的人物与铭牌" : " 的 Minecraft 物品栏人物")
+        }
       />
       {error && (
         <span className="player-model-error" role="alert">

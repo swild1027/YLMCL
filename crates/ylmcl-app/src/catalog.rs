@@ -615,45 +615,23 @@ fn registry_components(request: &ComponentCatalogRequest) -> Vec<ComponentCatalo
 
 fn categories() -> Vec<CategoryCapability> {
     use AcquisitionCategory::*;
-    use CategoryAvailability::*;
-    vec![
-        CategoryCapability {
-            category: Game,
-            availability: FirstSlice,
-            extension: None,
-            filter_dimensions: vec!["game_version".into(), "release_channel".into()],
-        },
-        CategoryCapability {
-            category: Mod,
-            availability: FirstSlice,
-            extension: None,
-            filter_dimensions: vec!["game_version".into(), "loader".into()],
-        },
-        CategoryCapability {
-            category: Modpack,
-            availability: ExtensionPending,
-            extension: Some("M5-2E".into()),
-            filter_dimensions: Vec::new(),
-        },
-        CategoryCapability {
-            category: ShaderPack,
-            availability: ExtensionPending,
-            extension: Some("M5-2F".into()),
-            filter_dimensions: Vec::new(),
-        },
-        CategoryCapability {
-            category: ResourcePack,
-            availability: ExtensionPending,
-            extension: Some("M5-2F".into()),
-            filter_dimensions: Vec::new(),
-        },
-        CategoryCapability {
-            category: DataPack,
-            availability: ExtensionPending,
-            extension: Some("M5-2F".into()),
-            filter_dimensions: Vec::new(),
-        },
+    // FirstSlice means an implemented source path, not full-flow certification.
+    [
+        (Game, vec!["game_version", "release_channel"]),
+        (Mod, vec!["game_version", "loader"]),
+        (Modpack, vec!["game_version"]),
+        (ShaderPack, vec!["game_version"]),
+        (ResourcePack, vec!["game_version"]),
+        (DataPack, vec!["game_version"]),
     ]
+    .into_iter()
+    .map(|(category, dimensions)| CategoryCapability {
+        category,
+        availability: CategoryAvailability::FirstSlice,
+        extension: None,
+        filter_dimensions: dimensions.into_iter().map(str::to_string).collect(),
+    })
+    .collect()
 }
 
 pub(crate) async fn component_catalog(

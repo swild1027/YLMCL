@@ -41,14 +41,14 @@ test("components keep exact ids and versions without loader inference", () => {
   assert.equal(describeInstanceComponents([]), "无组件记录");
 });
 
-test("install state reports the backend marker and revision separately", () => {
+test("install state presents the service fact in player-facing language", () => {
   assert.equal(
     describeInstanceInstallState({ installed: true, install_revision: 2 }),
-    "后端检测到安装标记 · 安装修订 2",
+    "已安装",
   );
   assert.equal(
     describeInstanceInstallState({ installed: false, install_revision: 0 }),
-    "尚无安装标记 · 安装修订 0",
+    "待安装",
   );
 });
 

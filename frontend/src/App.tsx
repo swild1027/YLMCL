@@ -416,7 +416,7 @@ export default function App() {
               </div>
             ) : (
               <span className="browser-preview">
-                {mode === "preview" ? "PREVIEW" : "NATIVE"}
+                {mode === "preview" ? "界面预览" : "JAVA EDITION"}
               </span>
             )}
           </header>
@@ -497,15 +497,13 @@ export default function App() {
               <span className="status-dot" />
               {mode === "preview"
                 ? "本地模拟工作区"
-                : "真实模式 · 应用服务"}{" "}
-              <span className="status-divider">|</span>{" "}
-              {mode === "preview" ? "尚未接入后端" : "未实现的能力不可用"}
+                : "准备好下一次冒险"}
             </span>
             <span>
               <ArrowDownToLine size={12} />
               {mode === "preview"
                 ? `${instances.length} 个实例`
-                : "实例以服务记录为准"}
+                : "Minecraft Java Edition"}
               <span className="status-divider">|</span>
               v0.1.0
             </span>

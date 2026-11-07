@@ -70,6 +70,22 @@ fn query_url(config: &AppConfig, query: &ResourceQuery) -> Result<reqwest::Url, 
     let mut url = reqwest::Url::parse(&format!("{}/search", base_url(config)?))
         .map_err(|error| CommandError::invalid_argument(format!("bad source url: {error}")))?;
     let mut facets: Vec<Vec<String>> = Vec::new();
+    // Modrinth represents data packs as mods with the datapack loader.
+    let project_type = match query.category {
+        AcquisitionCategory::Mod | AcquisitionCategory::DataPack => "mod",
+        AcquisitionCategory::Modpack => "modpack",
+        AcquisitionCategory::ShaderPack => "shader",
+        AcquisitionCategory::ResourcePack => "resourcepack",
+        AcquisitionCategory::Game => {
+            return Err(CommandError::invalid_argument(
+                "game versions use the game catalog",
+            ))
+        }
+    };
+    facets.push(vec![format!("project_type:{project_type}")]);
+    if query.category == AcquisitionCategory::DataPack {
+        facets.push(vec!["categories:datapack".into()]);
+    }
     if let Some(version) = &query.game_version {
         facets.push(vec![format!("versions:{version}")]);
     }
@@ -220,7 +236,7 @@ fn strings_of_dependencies(value: Option<&Value>) -> Vec<ResourceDependency> {
                     Some(ResourceDependency {
                         project_id: project_id.to_string(),
                         file_id: item
-                            .get("file_id")
+                            .get("version_id")
                             .and_then(Value::as_str)
                             .map(str::to_string),
                         kind: dependency_kind(
@@ -361,6 +377,7 @@ pub(crate) struct ResolvedFile {
     pub size: u64,
     /// Declared dependencies travel with the same answer as the bytes.
     pub dependencies: Vec<ResourceDependency>,
+    pub loaders: Vec<String>,
 }
 
 /// Fetch one source version by id and insist it still belongs to the project
@@ -452,6 +469,7 @@ fn primary_artifact(version: &Value, url: &reqwest::Url) -> Result<ResolvedFile,
         sha1,
         size,
         dependencies: strings_of_dependencies(version.get("dependencies")),
+        loaders: strings(version.get("loaders")),
     })
 }
 
@@ -511,11 +529,13 @@ pub(crate) async fn resolve_pack(
 /// What kind of project the source says this is. The navigation category and
 /// the install target must agree with it, otherwise a shader could be written
 /// into `mods/` and never load.
-pub(crate) async fn project_category(
+pub(crate) async fn validate_project_category(
     client: &reqwest::Client,
     config: &AppConfig,
     project_id: &str,
-) -> Result<AcquisitionCategory, CommandError> {
+    expected: AcquisitionCategory,
+    file_loaders: &[String],
+) -> Result<(), CommandError> {
     if project_id.is_empty()
         || project_id.len() > 64
         || !project_id
@@ -538,25 +558,29 @@ pub(crate) async fn project_category(
         .get("project_type")
         .and_then(Value::as_str)
         .unwrap_or_default();
-    // A data pack is a `mod` project tagged with the datapack category, not a
-    // separate project type.
-    let categories = strings(project.get("categories"));
-    let category = match project_type {
-        "mod" if categories.iter().any(|value| value == "datapack") => {
-            AcquisitionCategory::DataPack
+    // A hybrid version may be both a mod and a data pack. Project categories
+    // are genres; only the selected version's loaders declare datapack support.
+    if category_matches(project_type, expected, file_loaders) {
+        Ok(())
+    } else {
+        Err(CommandError::invalid_argument(format!(
+            "project {project_id} ({project_type}) does not provide a {} file for this target",
+            expected.as_str()
+        )))
+    }
+}
+
+fn category_matches(project_type: &str, expected: AcquisitionCategory, loaders: &[String]) -> bool {
+    match expected {
+        AcquisitionCategory::Mod => project_type == "mod",
+        AcquisitionCategory::DataPack => {
+            project_type == "mod" && loaders.iter().any(|loader| loader == "datapack")
         }
-        "mod" => AcquisitionCategory::Mod,
-        "shader" => AcquisitionCategory::ShaderPack,
-        "resourcepack" => AcquisitionCategory::ResourcePack,
-        "modpack" => AcquisitionCategory::Modpack,
-        other => {
-            return Err(source_error(
-                AcquisitionFailureReason::CategoryExtensionPending,
-                format!("project {project_id} reports the unsupported type {other:?}"),
-            ))
-        }
-    };
-    Ok(category)
+        AcquisitionCategory::ShaderPack => project_type == "shader",
+        AcquisitionCategory::ResourcePack => project_type == "resourcepack",
+        AcquisitionCategory::Modpack => project_type == "modpack",
+        AcquisitionCategory::Game => false,
+    }
 }
 
 #[cfg(test)]
@@ -659,6 +683,53 @@ mod tests {
             "files": [{"primary": true, "filename": "a.jar", "hashes": {"sha1": "a"}}]
         });
         assert!(file_from_version(&wrong_loader, &request).is_none());
+    }
+
+    #[test]
+    fn resource_categories_constrain_the_real_source_query() {
+        for (category, project_type) in [
+            (AcquisitionCategory::Mod, "mod"),
+            (AcquisitionCategory::Modpack, "modpack"),
+            (AcquisitionCategory::ShaderPack, "shader"),
+            (AcquisitionCategory::ResourcePack, "resourcepack"),
+            (AcquisitionCategory::DataPack, "mod"),
+        ] {
+            let query = ResourceQuery {
+                category,
+                search: String::new(),
+                game_version: None,
+                loader: None,
+                page: PageRequest::default(),
+            };
+            let url = query_url(&config(), &query).unwrap();
+            let facets = url
+                .query_pairs()
+                .find(|(key, _)| key == "facets")
+                .unwrap()
+                .1
+                .into_owned();
+            assert!(facets.contains(&format!("project_type:{project_type}")));
+            assert_eq!(
+                facets.contains("categories:datapack"),
+                category == AcquisitionCategory::DataPack
+            );
+        }
+    }
+
+    #[test]
+    fn a_hybrid_file_can_be_used_as_both_a_mod_and_a_datapack() {
+        let loaders = vec!["datapack".into(), "fabric".into(), "forge".into()];
+        assert!(category_matches(
+            "mod",
+            AcquisitionCategory::DataPack,
+            &loaders
+        ));
+        assert!(category_matches("mod", AcquisitionCategory::Mod, &loaders));
+        assert!(!category_matches(
+            "mod",
+            AcquisitionCategory::DataPack,
+            &["fabric".into()]
+        ));
     }
 
     #[test]

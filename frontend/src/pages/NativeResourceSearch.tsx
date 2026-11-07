@@ -34,7 +34,7 @@ export default function NativeResourceSearch(props: Props) {
       {...props}
       game={game}
       loader={props.category === "mod" ? loader : undefined}
-      targetName={target?.name}
+      targetName={target?.installed ? target.name : undefined}
     />
   );
 }
@@ -57,6 +57,7 @@ function ResourceContent({
   const [selected, setSelected] = useState("");
   const [receipts, setReceipts] = useState<ResourceReceipt[]>([]);
   const [world, setWorld] = useState("");
+  const [worlds, setWorlds] = useState<string[]>([]);
   const [name, setName] = useState("");
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
@@ -68,6 +69,21 @@ function ResourceContent({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  useEffect(() => {
+    if (category !== "datapack" || !instanceId) return;
+    let active = true;
+    void gateway
+      .worlds(instanceId)
+      .then((items) => {
+        if (active) setWorlds(items);
+      })
+      .catch((e) => {
+        if (active) setError(getErrorMessage(e));
+      });
+    return () => {
+      active = false;
+    };
+  }, [category, instanceId]);
   useEffect(() => {
     let active = true;
     setProjects(null);
@@ -222,7 +238,7 @@ function ResourceContent({
     });
   }
   return (
-    <section aria-label="资源目录" className="form-stack">
+    <section aria-label="资源目录" className="resource-workspace">
       {packDraft && (
         <p role="status">
           整合包实例已创建；本页重试将继续该实例。也可从实例页继续安装。
@@ -259,25 +275,44 @@ function ResourceContent({
       )}
       {category === "datapack" && (
         <label className="field">
-          现有世界目录名
-          <input
+          目标世界
+          <select
+            aria-label="目标世界"
             value={world}
             disabled={busy}
             onChange={(e) => {
               setWorld(e.target.value);
               setSelected("");
             }}
-            placeholder="世界在 saves 下的目录名"
-          />
-          <small>后端会验证世界存在，并写入该世界的 datapacks。</small>
+          >
+            <option value="">
+              {worlds.length
+                ? "选择要安装数据包的世界"
+                : "此实例还没有世界，请先在游戏中创建"}
+            </option>
+            {worlds.map((id) => (
+              <option key={id} value={id}>
+                {id}
+              </option>
+            ))}
+          </select>
+          <small>写入所选世界；正在运行的实例需先退出。</small>
         </label>
+      )}
+      {!pack && !targetName && (
+        <p className="resource-help" role="status">
+          先选择目标实例，才能查找适合它的资源。还没有实例？
+          <a className="text-button" href="#download?category=game">
+            下载游戏
+          </a>
+        </p>
       )}
       <label className="field">
         搜索资源
         <input
           type="search"
           value={search}
-          disabled={busy}
+          disabled={busy || (!pack && !targetName)}
           onChange={(e) => {
             setSearch(e.target.value);
             setOffset(0);
@@ -299,7 +334,7 @@ function ResourceContent({
       )}
       {notice && <p role="status">{notice}</p>}
       {projects?.items.map((p) => (
-        <article key={p.source_id + p.project_id}>
+        <article className="resource-project" key={p.source_id + p.project_id}>
           <h3>{p.title}</h3>
           <p>{p.summary}</p>
           <button
@@ -342,7 +377,11 @@ function ResourceContent({
         <p>{files.empty_reason ?? "没有兼容文件"}</p>
       )}
       {files?.files.map((file) => (
-        <article key={file.file_id}>
+        <article
+          className="resource-file"
+          key={file.file_id}
+          data-selected={selected === file.file_id}
+        >
           <label>
             <input
               type="radio"
@@ -354,9 +393,19 @@ function ResourceContent({
             {file.file_name}
           </label>
           <p>
-            {availabilityLabel[file.availability]} · {file.source_id} ·{" "}
-            {file.checksum.algorithm}: {file.checksum.value}
+            {availabilityLabel[file.availability]} ·{" "}
+            {file.release_channel ?? "发行文件"}
+            {file.size_bytes
+              ? ` · ${(file.size_bytes / 1048576).toFixed(1)} MB`
+              : ""}
           </p>
+          <details className="resource-file-details">
+            <summary>来源与校验信息</summary>
+            <p>
+              {file.source_id} · {file.checksum.algorithm}:{" "}
+              <code>{file.checksum.value}</code>
+            </p>
+          </details>
           <ul>
             {file.dependencies?.map((d, i) => (
               <li key={i}>
@@ -389,12 +438,24 @@ function ResourceContent({
       )}
       {!pack && (
         <>
-          <h3>此实例的受管内容</h3>
+          <h3 className="resource-installed-heading">
+            此实例的受管内容 <span>{receipts.length}</span>
+          </h3>
+          {!receipts.length && (
+            <p className="resource-empty">
+              还没有通过启动器安装的资源。已有的个人文件会保留。
+            </p>
+          )}
           {receipts.map((r) => (
-            <article key={r.receipt_id}>
+            <article className="resource-installed" key={r.receipt_id}>
               <strong>{r.file_name}</strong>
               <p>
-                {r.enabled ? "已启用" : "已停用"} · {r.relative_path}
+                {r.enabled
+                  ? category === "mod"
+                    ? "已启用"
+                    : "文件已就绪"
+                  : "已停用"}{" "}
+                · {r.relative_path}
               </p>
               <button
                 className="button"
@@ -428,6 +489,17 @@ function ResourceContent({
             </article>
           ))}
         </>
+      )}
+      {category === "shader" && (
+        <p className="resource-help">
+          文件下载到光影文件夹后，需在游戏内用兼容的 Iris、Oculus 或 OptiFine
+          选择启用；下载完成不代表光影引擎已经安装。
+        </p>
+      )}
+      {category === "resourcepack" && (
+        <p className="resource-help">
+          下载后请在游戏的“资源包”设置中选择启用。
+        </p>
       )}
       {pack && (
         <details>

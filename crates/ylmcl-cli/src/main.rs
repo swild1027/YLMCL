@@ -1254,6 +1254,9 @@ async fn run_resources(raw: &[String]) -> i32 {
         ResourcesAction::Installed => service
             .list_installed_resources(args.instance.as_deref().unwrap_or_default())
             .map(|value| serde_json::to_value(&value).expect("installed result serializes")),
+        ResourcesAction::Worlds => service
+            .list_resource_worlds(args.instance.as_deref().unwrap_or_default())
+            .map(|value| serde_json::to_value(&value).expect("world list serializes")),
         ResourcesAction::Remove => service
             .remove_resource(ResourceHandleRequest {
                 instance_id: args.instance.clone().unwrap_or_default(),

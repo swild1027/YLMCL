@@ -33,7 +33,16 @@ export default function NativeAcquireForm({
 }) {
   const [name, setName] = useState("");
   const [java, setJava] = useState("");
-  const [draft, setDraft] = useState(restoreDraft);
+  const [savedDraft, setDraft] = useState(restoreDraft);
+  const component = savedDraft?.instance.components?.[0];
+  const draft =
+    savedDraft &&
+    (!version ||
+      (savedDraft.instance.version === version &&
+        (component?.id ?? "") === componentId &&
+        (component?.version ?? "") === componentVersion))
+      ? savedDraft
+      : null;
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [error, setError] = useState("");
@@ -66,6 +75,8 @@ export default function NativeAcquireForm({
           localStorage.setItem(draftKey, JSON.stringify(request));
           setDraft(request);
           const result = await nativeAcquisitionGateway.submit(request);
+          localStorage.removeItem(draftKey);
+          setDraft(null);
           void nativeInstanceStore.refresh().catch(() => {});
           onOpenJob(result.job_id);
         } catch (cause) {
@@ -106,19 +117,23 @@ export default function NativeAcquireForm({
             <input
               required
               maxLength={48}
+              placeholder={version ? `例如：${version} 生存` : "先选择游戏版本"}
               value={name}
               disabled={busy}
               onChange={(e) => setName(e.target.value)}
             />
           </label>
-          <label className="field">
-            Java 路径（可选）
-            <input
-              value={java}
-              disabled={busy}
-              onChange={(e) => setJava(e.target.value)}
-            />
-          </label>
+          <details className="acquisition-advanced">
+            <summary>高级选项</summary>
+            <label className="field">
+              Java 路径（可选）
+              <input
+                value={java}
+                disabled={busy}
+                onChange={(e) => setJava(e.target.value)}
+              />
+            </label>
+          </details>
           <p>
             {version || "请选择游戏版本"} ·{" "}
             {componentId ? `${componentId} ${componentVersion}` : "原版"}

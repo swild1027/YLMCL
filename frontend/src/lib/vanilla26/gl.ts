@@ -1,11 +1,13 @@
 const vertex = `#version 300 es
 precision highp float;
 in vec3 aPosition;in vec2 aUv;in vec3 aNormal;
-uniform mat4 uViewProjection;uniform float uLit;
+uniform mat4 uViewProjection;uniform float uLit;uniform float uPitch;uniform float uInventory;
 out vec2 vUv;out float vLight;
 void main(){gl_Position=uViewProjection*vec4(aPosition,1.0);vUv=aUv;
-vec3 l0=normalize(vec3(0.2,1.0,-0.7)),l1=normalize(vec3(-0.2,1.0,0.7));
-float light=min(1.0,(max(0.0,dot(l0,aNormal))+max(0.0,dot(l1,aNormal)))*0.6+0.4);vLight=mix(1.0,light,uLit);}`;
+vec3 l0=normalize(mix(vec3(0.2,1.0,-0.7),vec3(0.2,1.0,-1.0),uInventory));
+vec3 l1=normalize(mix(vec3(-0.2,1.0,0.7),vec3(-0.2,1.0,0.0),uInventory));
+vec3 normal=vec3(aNormal.x,cos(uPitch)*aNormal.y-sin(uPitch)*aNormal.z,sin(uPitch)*aNormal.y+cos(uPitch)*aNormal.z);
+float light=min(1.0,(max(0.0,dot(l0,normal))+max(0.0,dot(l1,normal)))*0.6+0.4);vLight=mix(1.0,light,uLit);}`;
 const fragment = `#version 300 es
 precision highp float;in vec2 vUv;in float vLight;
 uniform sampler2D uTexture;uniform vec4 uColor;uniform float uSolid;

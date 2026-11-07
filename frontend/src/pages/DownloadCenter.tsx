@@ -42,8 +42,9 @@ function NativeTargets({
           <option value={value}>实例不可用（{value}）</option>
         )}
         {store.instances.map((item) => (
-          <option key={item.id} value={item.id}>
+          <option key={item.id} value={item.id} disabled={!item.installed}>
             {item.name}
+            {!item.installed ? "（请先完成游戏安装）" : ""}
           </option>
         ))}
       </select>
@@ -102,7 +103,6 @@ export default function DownloadCenter({
     >
       <header className="page-header secondary-header">
         <div>
-          <p className="eyebrow">为下一次冒险做好准备</p>
           <h1 id="download-center-title">下载中心</h1>
           <p className="secondary-intro">游戏与资源，都从这里开始。</p>
         </div>
@@ -131,7 +131,7 @@ export default function DownloadCenter({
                 : category === "datapack"
                   ? "选择实例与世界后，为世界添加数据包。"
                   : category === "modpack"
-                    ? "发现整合包，或从实例页导入本地 .mrpack。"
+                    ? "选择整合包，或在这里导入本地 .mrpack。"
                     : "选择资源及目标实例，准备安装。"}
             </p>
           </div>

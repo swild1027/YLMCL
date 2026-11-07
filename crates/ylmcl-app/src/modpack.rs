@@ -11,13 +11,13 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::Value;
 use tokio::task::JoinSet;
 use ylmcl_contract::{
-    CommandError, ConcurrencyLimit, CreateInstanceRequest, ErrorCode, ImportModpackRequest,
-    ImportModpackResponse, InstanceComponent, InstanceSource, InstanceSourceKind,
+    CommandError, CreateInstanceRequest, ErrorCode, ImportModpackRequest, ImportModpackResponse,
+    InstanceComponent, InstanceSource, InstanceSourceKind,
 };
 use ylmcl_core::{
     overrides_prefix, parse_index, IsolationFacts, ModpackError, ModpackPlan, MODRINTH_INDEX_ENTRY,
 };
-use ylmcl_download::{DownloadConfig, DownloadError, DownloadManager, DownloadSpec};
+use ylmcl_download::{DownloadError, DownloadManager, DownloadSpec};
 
 use crate::source::{cancellation_error, MODRINTH_ADAPTER};
 use crate::{instances, AppConfig};
@@ -157,38 +157,6 @@ pub(crate) async fn import(
     }
 }
 
-/// The downloader settings for an import. Explicitly persisted settings apply
-/// the file-source policy and fixed concurrency; absent settings preserve the
-/// legacy defaults. The adaptive Guarded/Auto profiles are install-job
-/// only, so an import keeps the downloader's own fixed default for them.
-fn download_config_for(config: &AppConfig) -> Result<DownloadConfig, CommandError> {
-    let settings = config
-        .data_dir
-        .as_deref()
-        .map(instances::persisted_launcher_settings)
-        .transpose()?
-        .flatten();
-    let Some(settings) = settings else {
-        return Ok(DownloadConfig {
-            source_mode: crate::install::download_source(config.default_source_mode),
-            verbose: config.verbose,
-            ..DownloadConfig::default()
-        });
-    };
-    settings.validate()?;
-    let concurrency = match settings.download.concurrency {
-        ConcurrencyLimit::Fixed { level } => level,
-        ConcurrencyLimit::Auto | ConcurrencyLimit::Guarded => DownloadConfig::default().concurrency,
-    };
-    Ok(DownloadConfig {
-        concurrency,
-        source_mode: settings.sources.file_downloads.download_source_mode(),
-        speed_limit: crate::install::speed_limit_bytes(settings.download.speed_limit),
-        verbose: config.verbose,
-        ..DownloadConfig::default()
-    })
-}
-
 struct PopulateStats {
     files: usize,
     overrides: usize,
@@ -220,7 +188,7 @@ async fn populate(
     }
     let _ = std::fs::remove_dir_all(&staging);
 
-    let download_config = download_config_for(config)?;
+    let download_config = crate::install::file_download_config(config)?;
     let download = DownloadManager::new(download_config).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -412,6 +380,8 @@ fn modpack_error(error: ModpackError) -> CommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use ylmcl_contract::ConcurrencyLimit;
+    use ylmcl_download::DownloadConfig;
 
     fn data_dir() -> tempfile::TempDir {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/modpack");
@@ -441,7 +411,7 @@ mod tests {
             data_dir: Some(data.path().to_path_buf()),
             ..AppConfig::default()
         };
-        let download = download_config_for(&config).unwrap();
+        let download = crate::install::file_download_config(&config).unwrap();
         assert_eq!(
             download.source_mode,
             ylmcl_download::DownloadSourceMode::Bmclapi
@@ -456,7 +426,7 @@ mod tests {
             default_source_mode: ylmcl_contract::SourceMode::Bmclapi,
             ..AppConfig::default()
         };
-        let download = download_config_for(&config).unwrap();
+        let download = crate::install::file_download_config(&config).unwrap();
         assert_eq!(
             download.source_mode,
             ylmcl_download::DownloadSourceMode::Bmclapi
@@ -471,7 +441,7 @@ mod tests {
             default_concurrency: ConcurrencyLimit::Fixed { level: 4 },
             ..AppConfig::default()
         };
-        let download = download_config_for(&config).unwrap();
+        let download = crate::install::file_download_config(&config).unwrap();
         assert_eq!(
             download.source_mode,
             ylmcl_download::DownloadSourceMode::Official
@@ -539,7 +509,7 @@ mod tests {
             default_concurrency: ConcurrencyLimit::Fixed { level: 4 },
             ..AppConfig::default()
         };
-        let download = download_config_for(&config).unwrap();
+        let download = crate::install::file_download_config(&config).unwrap();
         assert_eq!(
             download.source_mode,
             ylmcl_download::DownloadSourceMode::Auto

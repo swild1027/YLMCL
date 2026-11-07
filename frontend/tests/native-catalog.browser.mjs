@@ -37,7 +37,11 @@ try {
       },
     };
   });
-  await page.goto("http://127.0.0.1:1420/#download?category=game");
+  page.setDefaultTimeout(10000);
+  await page.goto(
+    (process.env.FRONTEND_URL || "http://127.0.0.1:1420") +
+      "/#download?category=game",
+  );
   assert.equal(
     await page.getByRole("searchbox", { name: "搜索游戏" }).count(),
     0,
@@ -72,18 +76,13 @@ try {
       ],
     }),
   );
-  await page.getByText("组件 B").waitFor();
+  await page.getByText("组件 B", { exact: true }).waitFor();
   assert.equal(
-    await page.getByRole("button", { name: "2 · 已验证支持" }).count(),
+    await page.getByLabel("组件 C版本").locator('option[value="2"]').count(),
     1,
   );
-  await page.getByRole("button", { name: "1 · 可尝试（未验证）" }).click();
-  assert.equal(
-    await page
-      .getByRole("button", { name: "1 · 可尝试（未验证）" })
-      .getAttribute("aria-pressed"),
-    "true",
-  );
+  await page.getByLabel("组件 B版本").selectOption("1");
+  assert.equal(await page.getByLabel("组件 B版本").inputValue(), "1");
   await page.evaluate(() =>
     window.__resolveCatalog.A({
       game_version: "A",
@@ -102,13 +101,10 @@ try {
     }),
   );
   await page.waitForTimeout(100);
-  assert.equal(await page.getByText("组件 A").count(), 0);
-  assert.equal(await page.getByText("组件 B").count(), 1);
+  assert.equal(await page.getByText("组件 A", { exact: true }).count(), 0);
+  assert.equal(await page.getByText("组件 B", { exact: true }).count(), 1);
   await page.getByRole("combobox", { name: /游戏版本/ }).selectOption("");
-  assert.equal(
-    await page.getByRole("button", { name: "1 · 可尝试（未验证）" }).count(),
-    0,
-  );
+  assert.equal(await page.getByLabel("组件 B版本").count(), 0);
   await page
     .getByRole("combobox", { name: "版本类别" })
     .selectOption("snapshot");

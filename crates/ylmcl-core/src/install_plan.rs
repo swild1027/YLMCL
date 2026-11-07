@@ -1022,16 +1022,11 @@ fn build_plan(
 ) -> Result<InstallPlan, PlanError> {
     let folder = request.root_id.as_str();
     let safe_folder = safe_name(folder);
-    let game_dir = if request.instance.isolation {
-        request
-            .paths
-            .game_dir
-            .join("versions")
-            .join(&safe_folder)
-            .join("game")
-    } else {
-        request.paths.game_dir.clone()
-    };
+    let game_dir = crate::isolation::writable_game_dir(
+        &request.paths.game_dir,
+        folder,
+        request.instance.isolation,
+    );
     let instance_dir = request.paths.game_dir.join("versions").join(&safe_folder);
     let libraries_dir = request.paths.game_dir.join("libraries");
     let assets_dir = request.paths.game_dir.join("assets");

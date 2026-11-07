@@ -97,6 +97,30 @@ pub fn sha1_hex(bytes: &[u8]) -> String {
     hex::encode(sha1_digest(bytes))
 }
 
+/// Streaming counterpart for synchronous managed-file operations.
+pub fn sha1_file_blocking(path: &Path) -> Result<String, StorageError> {
+    use std::io::Read;
+    let mut file = std::fs::File::open(path).map_err(|source| StorageError::Io {
+        op: "open_for_hash",
+        path: path.to_path_buf(),
+        source,
+    })?;
+    let mut hasher = Sha1::new();
+    let mut buffer = [0_u8; COPY_BUFFER];
+    loop {
+        let read = file.read(&mut buffer).map_err(|source| StorageError::Io {
+            op: "read_for_hash",
+            path: path.to_path_buf(),
+            source,
+        })?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+    }
+    Ok(hex::encode(hasher.finalize()))
+}
+
 /// Hash a file without loading it into memory, for cache and target checks.
 pub async fn sha1_file(path: &Path) -> Result<String, StorageError> {
     let mut file = tokio::fs::File::open(path)

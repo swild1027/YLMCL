@@ -45,6 +45,8 @@ docs/DEVELOPMENT.md 列命令；fixtures/README 解释 golden 来源，不能用
 
 ## AI 修改前速查
 
+本轮资源接点：`resource_source`只翻译来源类别/文件/依赖；`resource_install`拥有收据、目标目录及受管操作；`install::file_download_config`统一资源与整合包的下载偏好。隔离/运行锁沿`instances/runtime`，不能在React补路径或依赖规则。CLI/Tauri同调AppService；世界列表是该用例的只读投影。人物`inventory`仅负责GUI坐标/投影，`scene`复用同一网格/GPU资源，不引入游戏业务。
+
 完整跨模块接口索引见 [INTERFACES](INTERFACES.md)。源码 ARCH-BOUNDARY 标记各层的入口不变量，ARCH(...) 标记待维护热点。必要功能继续内建，内部职责独立。
 
 一次改动必须回答：规则属于哪一层；谁持有状态/资源；是否复制规则或序列化；是否改变公开接口或持久schema。新增适配先走 VersionGraph/LoaderAdapter；IO走storage/download；顺序走orchestrator；业务用例走app；shell只适配。避免按页面建第二个业务服务或按功能重复注册中心。

@@ -10,6 +10,22 @@
 
 use serde::{Deserialize, Serialize};
 
+/// One writable-directory rule for install, launch and managed resources.
+/// The caller supplies the resolved runtime version id, never a UI label.
+pub fn writable_game_dir(
+    root: &std::path::Path,
+    version: &str,
+    isolated: bool,
+) -> std::path::PathBuf {
+    if isolated {
+        root.join("versions")
+            .join(crate::safe_name(version))
+            .join("game")
+    } else {
+        root.to_path_buf()
+    }
+}
+
 /// The five supported policies. Serialized names are part of the wire contract.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]

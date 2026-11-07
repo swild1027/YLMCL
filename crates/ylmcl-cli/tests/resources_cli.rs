@@ -141,6 +141,10 @@ fn managed_file_actions_take_a_receipt_not_a_project() {
         parse_resources_args(&words(&["installed", "--data-dir", "d", "--instance", "i"])).unwrap();
     assert_eq!(listed.action, ResourcesAction::Installed);
     assert!(listed.receipt.is_none());
+    let worlds =
+        parse_resources_args(&words(&["worlds", "--data-dir", "d", "--instance", "i"])).unwrap();
+    assert_eq!(worlds.action, ResourcesAction::Worlds);
+    assert!(worlds.receipt.is_none());
 
     for (action, flag) in [
         ("remove", "--receipt"),

@@ -117,3 +117,10 @@ cancelled=false 可表示提交已开始或已经结束，当前 status 没有 C
 - 收据与启停/移除沿用 M2 机制（`relative_path` 通用），列出时区分目录。
 - 受控测试：光影落 `shaderpacks`、类别错配拒绝且不下载、数据包缺世界拒绝并在世界存在时落到 `saves/<world>/datapacks`、跨实例 target 与 `../escape` world 拒绝。真实证据（2026-11-06）：`Complementary Shaders - Reimagined`（`HVnmMxH1`/`Bqen1mJX`，553397 字节）落到实例 `i-18e574b1dbe7b148-0` 的 `shaderpacks/`，与既有 mod 收据并列。
 - 未包含：光影引擎的具体约束（如需要 Iris/OptiFine 才生效）、材质包格式版本判定、数据包在运行中世界的热加载与冲突提示。
+
+## 2026-11-07 终验接点
+
+- 当前资源 wire 沿 `ResourceInstallRequest` / `ResourceReceipt`，没有第二套 DTO。收据 `dependencies` 保存来源声明（可选省略空数组）；file_id 对应 Modrinth version_id，固定依赖也读取来源 version_id。receipt_id 同时绑定实例、目标目录和文件，包含数据包世界。
+- `list_resource_worlds`：Tauri 参数 `{ instanceId }`，返回 `string[]`；薄壳转 `AppService::list_resource_worlds`。CLI `resources worlds --data-dir DIR --instance ID --json`调用同一用例与序列化。枚举实际可写目录内含 level.dat 的世界；不是第二套世界数据库。
+- 模组提交核对实例实际 game/loader；收据与依赖仅由app维护，UI不解析jar/文件名重建事实。隔离资源路径沿当前已安装目录决定，锁仍占根game scope；文件已就绪不代表光影/材质在游戏中已启用。
+- 资源直接异步用例尚未拥有统一job/取消接口，不伪装成既有安装job。当前准确范围见[终验](DOWNLOAD-PACK-ACCEPTANCE.md)；原加法记录中的“旧wire兼容”不构成greenfield新增兼容义务。

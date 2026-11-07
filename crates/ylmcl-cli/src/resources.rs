@@ -13,6 +13,7 @@ pub enum ResourcesAction {
     Files,
     Install,
     Installed,
+    Worlds,
     Remove,
     Enable,
     Disable,
@@ -53,7 +54,7 @@ pub struct ResourcesArgs {
 }
 
 pub fn resources_usage() -> &'static str {
-    "ylmcl-cli resources search [--category <mod|modpack|shader_pack|resource_pack|data_pack>] [--search <TEXT>] [--game-version <V>] [--loader <L>] [--offset N] [--limit N] [--json] [--modrinth-url <URL>]\n       ylmcl-cli resources files --project <ID> --game-version <V> [--loader <L>] [--offset N] [--limit N] [--json] [--modrinth-url <URL>]\n       ylmcl-cli resources installed --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli resources remove|enable|disable --data-dir <DIR> --instance <ID> --receipt <ID> [--json]\n       ylmcl-cli resources pack --data-dir <DIR> --project <ID> --file-id <ID> [--name <NAME>] [--sha1 <HEX>] [--json]\n       ylmcl-cli resources install --data-dir <DIR> --instance <ID> --project <ID> --game-version <V> --file-id <ID> [--loader <L>] [--sha1 <HEX>] [--target <mod|shader_pack|resource_pack|data_pack> [--world <ID>]] [--json] [--modrinth-url <URL>]"
+    "ylmcl-cli resources search [--category <mod|modpack|shader_pack|resource_pack|data_pack>] [--search <TEXT>] [--game-version <V>] [--loader <L>] [--offset N] [--limit N] [--json] [--modrinth-url <URL>]\n       ylmcl-cli resources files --project <ID> --game-version <V> [--loader <L>] [--offset N] [--limit N] [--json] [--modrinth-url <URL>]\n       ylmcl-cli resources installed|worlds --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli resources remove|enable|disable --data-dir <DIR> --instance <ID> --receipt <ID> [--json]\n       ylmcl-cli resources pack --data-dir <DIR> --project <ID> --file-id <ID> [--name <NAME>] [--sha1 <HEX>] [--json]\n       ylmcl-cli resources install --data-dir <DIR> --instance <ID> --project <ID> --game-version <V> --file-id <ID> [--loader <L>] [--sha1 <HEX>] [--target <mod|shader_pack|resource_pack|data_pack> [--world <ID>]] [--json] [--modrinth-url <URL>]"
 }
 
 pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {
@@ -82,7 +83,7 @@ pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {
         let flag = raw[index].as_str();
         match flag {
             "search" | "files" | "install" | "installed" | "remove" | "enable" | "disable"
-            | "pack" => {
+            | "pack" | "worlds" => {
                 if action.is_some() {
                     return Err(CliError::Args(
                         "expected exactly one resources action: search, files or install"
@@ -94,6 +95,7 @@ pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {
                     "files" => ResourcesAction::Files,
                     "install" => ResourcesAction::Install,
                     "installed" => ResourcesAction::Installed,
+                    "worlds" => ResourcesAction::Worlds,
                     "remove" => ResourcesAction::Remove,
                     "enable" => ResourcesAction::Enable,
                     "disable" => ResourcesAction::Disable,
@@ -281,6 +283,7 @@ pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {
     } else if matches!(
         action,
         ResourcesAction::Installed
+            | ResourcesAction::Worlds
             | ResourcesAction::Remove
             | ResourcesAction::Enable
             | ResourcesAction::Disable
@@ -290,7 +293,9 @@ pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {
                 "a managed-file action requires --instance and --data-dir".to_string(),
             ));
         }
-        if action != ResourcesAction::Installed && receipt.is_none() {
+        if !matches!(action, ResourcesAction::Installed | ResourcesAction::Worlds)
+            && receipt.is_none()
+        {
             return Err(CliError::Args(
                 "remove/enable/disable require --receipt".to_string(),
             ));

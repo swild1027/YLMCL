@@ -729,6 +729,41 @@ pub(crate) async fn run(
     }
 }
 
+/// Shared file-transfer settings for resource acquisition and pack imports.
+/// Adaptive controllers belong to game install jobs; these transfers use a
+/// fixed limit and snapshot the same persisted bandwidth/source preferences.
+pub(crate) fn file_download_config(
+    config: &AppConfig,
+) -> Result<ylmcl_download::DownloadConfig, CommandError> {
+    let settings = config
+        .data_dir
+        .as_deref()
+        .map(crate::instances::persisted_launcher_settings)
+        .transpose()?
+        .flatten();
+    let Some(settings) = settings else {
+        return Ok(ylmcl_download::DownloadConfig {
+            source_mode: crate::install::download_source(config.default_source_mode),
+            verbose: config.verbose,
+            ..ylmcl_download::DownloadConfig::default()
+        });
+    };
+    settings.validate()?;
+    let concurrency = match settings.download.concurrency {
+        ConcurrencyLimit::Fixed { level } => level,
+        ConcurrencyLimit::Auto | ConcurrencyLimit::Guarded => {
+            ylmcl_download::DownloadConfig::default().concurrency
+        }
+    };
+    Ok(ylmcl_download::DownloadConfig {
+        concurrency,
+        source_mode: settings.sources.file_downloads.download_source_mode(),
+        speed_limit: crate::install::speed_limit_bytes(settings.download.speed_limit),
+        verbose: config.verbose,
+        ..ylmcl_download::DownloadConfig::default()
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

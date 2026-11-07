@@ -1,5 +1,6 @@
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
+import { resolve } from "node:path";
 const { chromium } = createRequire(import.meta.url)(
   process.env.PLAYWRIGHT_MODULE || "playwright",
 );
@@ -16,6 +17,7 @@ try {
     ["modpack", "modpack", null],
   ]) {
     const page = await browser.newPage();
+    page.setDefaultTimeout(10000);
     await page.addInitScript(() => {
       const instance = {
         schema_version: 1,
@@ -52,11 +54,26 @@ try {
       window.calls = [];
       let receipts = [];
       window.__TAURI_INTERNALS__ = {
+        metadata: {
+          currentWindow: { label: "main" },
+          currentWebview: { label: "main" },
+        },
         transformCallback: () => 1,
         convertFileSrc: (p) => p,
         invoke: async (cmd, args) => {
           window.calls.push({ cmd, args });
+          if (cmd === "plugin:event|listen") return 1;
+          if (cmd === "plugin:event|unlisten") return;
+          if (cmd === "list_instance_sessions") return { sessions: [] };
           if (cmd === "list_instances") return { instances: [instance] };
+          if (cmd === "list_accounts") return { accounts: [] };
+          if (cmd === "get_appearance")
+            return {
+              target: args.target,
+              display_name: "Steve",
+              model: "classic",
+              source: "default",
+            };
           if (cmd === "launcher_state")
             return { isolation_policy: "off", settings: {} };
           if (cmd === "search_resources")
@@ -100,6 +117,7 @@ try {
               throw Error("wrong list args");
             return { instance_id: "instance-a", receipts };
           }
+          if (cmd === "list_resource_worlds") return ["TestWorld"];
           if (cmd === "install_resource_file") {
             receipts = [receipt];
             return { instance_id: "instance-a", receipt, reused: false };
@@ -127,16 +145,58 @@ try {
       };
     });
     await page.goto(
-      "http://127.0.0.1:1420/#download?category=" +
+      (process.env.FRONTEND_URL || "http://127.0.0.1:1420") +
+        "/#download?category=" +
         category +
         "&instance=instance-a",
     );
     if (category === "modpack")
       await page.getByLabel("游戏版本筛选").fill("1.20.1");
     if (category === "datapack")
-      await page.getByLabel("现有世界目录名").fill("TestWorld");
+      await page
+        .getByLabel("目标世界", { exact: true })
+        .selectOption("TestWorld");
     await page.getByRole("button", { name: "查看兼容文件" }).click();
     await page.getByRole("radio").check();
+    if (process.env.SCREENSHOT_DIR) {
+      for (const [width, height] of [
+        [1280, 800],
+        [900, 620],
+      ]) {
+        await page.setViewportSize({ width, height });
+        await page.screenshot({
+          path: resolve(
+            process.env.SCREENSHOT_DIR,
+            category + "-" + width + ".png",
+          ),
+        });
+      }
+      if (category === "mod") {
+        await page.setViewportSize({ width: 1280, height: 800 });
+        await page.goto(
+          (process.env.FRONTEND_URL || "http://127.0.0.1:1420") + "/#home",
+        );
+        await page
+          .getByRole("heading", { name: "开始游戏", exact: true })
+          .waitFor();
+        await page.screenshot({
+          path: resolve(process.env.SCREENSHOT_DIR, "home-1280.png"),
+        });
+        await page.evaluate(
+          () => (document.documentElement.dataset.theme = "light"),
+        );
+        await page.screenshot({
+          path: resolve(process.env.SCREENSHOT_DIR, "home-light-1280.png"),
+          animations: "disabled",
+        });
+        await page.evaluate(
+          () => (document.documentElement.dataset.theme = "dark"),
+        );
+        await page.goBack();
+        await page.getByRole("button", { name: "查看兼容文件" }).click();
+        await page.getByRole("radio").check();
+      }
+    }
     await page.getByText("必需依赖：needed").waitFor();
     await page
       .getByRole("button", {
@@ -146,7 +206,8 @@ try {
       .click();
     if (category === "modpack") {
       await page
-        .getByRole("alert").filter({hasText:"受控安装失败，保留已创建实例"})
+        .getByRole("alert")
+        .filter({ hasText: "受控安装失败，保留已创建实例" })
         .waitFor();
       await page
         .getByRole("button", { name: "下载整合包并安装", exact: true })

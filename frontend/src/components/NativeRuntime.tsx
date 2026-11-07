@@ -163,7 +163,7 @@ export default function NativeRuntime({
           </>
         )}
       </div>
-      <p className="secondary-intro">{identity}。进程启动不代表已进入游戏。</p>
+      <p className="secondary-intro">{identity}</p>
       {error && (
         <p className="inline-error" role="alert">
           {error}

@@ -10,6 +10,7 @@ import {
   Wrench,
 } from "lucide-react";
 import NativeRuntime from "../components/NativeRuntime";
+import Terrain from "../components/Terrain";
 import VirtualList from "../components/VirtualList";
 import { scheduleStartupProbe } from "../lib/startupProbe";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
@@ -39,13 +40,10 @@ export default function NativeInstances({
   onBrowseMods: (id: string) => void;
 }) {
   const store = useNativeInstances();
-  const [focused, setFocused] = useState("");
   const [query, setQuery] = useState("");
   const search = useDeferredValue(query);
   const selected =
-    store.instances.find(
-      (item) => item.id === (focused || store.selectedInstanceId),
-    ) ??
+    store.instances.find((item) => item.id === store.selectedInstanceId) ??
     store.instances[0] ??
     null;
   const rows = useMemo(
@@ -61,11 +59,10 @@ export default function NativeInstances({
     if (!store.loading && !store.refreshing) return scheduleStartupProbe();
   }, [store.loading, store.refreshing]);
   const select = async (id: string) => {
-    setFocused(id);
     try {
       await store.select(id);
     } catch {
-      setFocused("");
+      /* Store exposes the error and keeps the previous selection. */
     }
   };
   const install = async (instance: InstanceSummary) => {
@@ -87,7 +84,7 @@ export default function NativeInstances({
           <p>
             {home
               ? "选择一个世界，继续你的冒险。"
-              : "实例、组件、Java 与运行目录都由本地应用服务管理。"}
+              : "独立管理每个游戏版本、模组和存档。"}
           </p>
         </div>
         <div className="native-page-actions">
@@ -115,8 +112,10 @@ export default function NativeInstances({
           className="native-current-instance"
           aria-label={`当前实例 ${selected.name}`}
         >
+          <div className="native-world-art" aria-hidden="true">
+            <Terrain cover="forest" />
+          </div>
           <div className="native-current-copy">
-            <span className="native-eyebrow">当前实例</span>
             <h2>{selected.name}</h2>
             <p>
               {describeInstanceComponents(selected.components)} ·{" "}
@@ -141,6 +140,7 @@ export default function NativeInstances({
           </div>
           <div className="native-current-actions">
             <NativeRuntime
+              key={selected.id}
               instance={selected}
               compact
               onInstall={() => void install(selected)}
@@ -162,10 +162,7 @@ export default function NativeInstances({
           <Box size={36} strokeWidth={1.25} />
           <div>
             <h2>从第一个世界开始</h2>
-            <p>
-              下载游戏，或直接把 .mrpack
-              整合包拖入窗口。导入后会进入真实安装任务。
-            </p>
+            <p>下载游戏，或直接把 .mrpack 整合包拖入窗口，开始安装。</p>
           </div>
           <div className="native-first-run-actions">
             <button className="button button-primary" onClick={onCreate}>

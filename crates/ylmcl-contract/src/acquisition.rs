@@ -1,17 +1,10 @@
 //! M5-2A: the minimal acquisition contract for the unified download center.
 //!
-//! This module freezes **wire shapes and samples only**. It adds no command,
-//! no runtime state, no second task framework and no registry: every request
-//! still ends in the existing `create_instance` / `start_install` /
-//! `import_modpack` use cases, and every task reference is the existing
-//! `StartInstallResponse.job_id` queried through `status`/`JobStatusSnapshot`.
-//! Behaviour (real queries, per-version component resolution, the one-click
-//! install, dependency resolution, world targets) lands in M5-2B..2F as
-//! additive fields; this file does not implement any of it.
-//!
-//! Additive to `CONTRACT_VERSION = 2`: these are new names, every optional
-//! field carries `#[serde(default)]`, and no existing DTO or wire string
-//! changes. An old request or instance document keeps its old defaults.
+//! Wire authority for catalogs, create/install and managed resource operations.
+//! AppService owns behavior; shells forward these DTOs. Game-install task refs
+//! always use the existing job id/status/events, never a parallel state machine.
+//! Greenfield: evolve the current producer, consumers and samples together;
+//! optional fields express current defaults, not an old-client obligation.
 //!
 //! **Open set, not a whitelist.** Component ids, groups, loaders, filter
 //! dimensions, hash algorithms and source ids are strings supplied by the
@@ -22,11 +15,8 @@
 //! version", "not yet adapted", "source restricted" and "combination
 //! conflict" as distinct states, plus "supported" and "compatibility unknown".
 //!
-//! Only the `game` and `mod` first slice is frozen here. The other four
-//! categories are present in [`CatalogSnapshot::categories`] with an explicit
-//! [`CategoryAvailability::ExtensionPending`] and the delivery package that
-//! will add their fields, so the navigation can be built now without
-//! pretending those flows exist.
+//! Source capability, file availability and game full-flow evidence are separate.
+//! A category having an acquisition path does not certify every version.
 
 use std::collections::HashSet;
 use std::path::PathBuf;
@@ -339,6 +329,7 @@ pub const RESOURCE_INSTALL_COMMAND: &str = "install_resource_file";
 pub const RESOURCE_INSTALLED_COMMAND: &str = "list_installed_resources";
 pub const RESOURCE_REMOVE_COMMAND: &str = "remove_resource_file";
 pub const RESOURCE_ENABLED_COMMAND: &str = "set_resource_enabled";
+pub const RESOURCE_WORLDS_COMMAND: &str = "list_resource_worlds";
 /// M3: install an online modpack by downloading its `.mrpack` and importing it
 /// through the existing local pipeline.
 pub const MODPACK_INSTALL_COMMAND: &str = "install_modpack";
@@ -1029,7 +1020,7 @@ impl ResourceInstallTarget {
                 require_text(instance_id, "target instance_id")?;
                 require_text(world_id, "target world_id")?;
                 if world_id.contains(['/', '\\', ':'])
-                    || world_id.contains("..")
+                    || matches!(world_id.as_str(), "." | "..")
                     || world_id.trim() != world_id
                 {
                     return Err(CommandError::invalid_argument(
@@ -1078,7 +1069,7 @@ pub struct ResourceInstallRequest {
     /// reports different bytes instead of silently installing them.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub expected_sha1: Option<String>,
-    /// Absent means a mod: the M2 wire keeps working unchanged.
+    /// Omit for the usual mod target; other categories name their target.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<ResourceInstallTarget>,
 }
@@ -1155,6 +1146,9 @@ pub struct ResourceReceipt {
     /// False when the file is kept on disk but renamed out of the active set.
     #[serde(default = "default_true")]
     pub enabled: bool,
+    /// Source-declared dependencies used by install and managed enable/remove.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub dependencies: Vec<ResourceDependency>,
     pub installed_unix_ms: u64,
 }
 
@@ -1172,7 +1166,13 @@ impl ResourceReceipt {
                 "receipt sha1 must be 40 hexadecimal characters",
             ));
         }
-        if self.relative_path.starts_with('/') || self.relative_path.contains("..") {
+        if self.relative_path.starts_with(['/', '\\'])
+            || self.relative_path.contains(':')
+            || self
+                .relative_path
+                .split(['/', '\\'])
+                .any(|part| matches!(part, "." | ".."))
+        {
             return Err(CommandError::invalid_argument(
                 "receipt relative_path must stay inside the instance",
             ));
@@ -1227,7 +1227,7 @@ pub struct ResourceHandleRequest {
 impl ResourceHandleRequest {
     pub fn validate(&self) -> Result<(), CommandError> {
         require_text(&self.instance_id, "resource instance_id")?;
-        require_text(&self.receipt_id, "resource receipt_id")
+        validate_receipt_id(&self.receipt_id)
     }
 }
 
@@ -1241,7 +1241,19 @@ pub struct ResourceSetEnabledRequest {
 impl ResourceSetEnabledRequest {
     pub fn validate(&self) -> Result<(), CommandError> {
         require_text(&self.instance_id, "resource instance_id")?;
-        require_text(&self.receipt_id, "resource receipt_id")
+        validate_receipt_id(&self.receipt_id)
+    }
+}
+
+// CLI/invoke input becomes a receipt filename: accept the actual generated id,
+// never an arbitrary path. Disk receipt contents are validated once on read.
+fn validate_receipt_id(id: &str) -> Result<(), CommandError> {
+    if id.len() == 40 && id.bytes().all(|b| b.is_ascii_hexdigit()) {
+        Ok(())
+    } else {
+        Err(CommandError::invalid_argument(
+            "resource receipt_id must be the 40-character receipt id",
+        ))
     }
 }
 

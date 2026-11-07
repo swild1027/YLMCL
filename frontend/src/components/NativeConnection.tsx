@@ -90,7 +90,7 @@ export default function NativeConnection({
       <header className="native-page-heading">
         <div>
           <h1>下载任务</h1>
-          <p>安装进度、取消和最终结果由同一个 Rust 应用服务提供。</p>
+          <p>查看安装进度，或继续处理未完成的任务。</p>
         </div>
         {jobId && (
           <button
@@ -115,12 +115,12 @@ export default function NativeConnection({
           <div>
             <h2>从一次安装开始</h2>
             <p>
-              从实例页安装版本，或把 .mrpack
-              文件拖入窗口；创建任务后，这里会显示真实进度。
+              在下载中心选择游戏与组件，或把 .mrpack
+              文件拖入窗口；安装开始后，这里会显示进度。
             </p>
           </div>
-          <a href="#instances" className="button button-primary">
-            前往游戏实例
+          <a href="#download?category=game" className="button button-primary">
+            下载游戏
           </a>
         </div>
       ) : (

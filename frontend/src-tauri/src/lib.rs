@@ -46,6 +46,7 @@ pub fn run() -> tauri::Result<()> {
             service::install_resource_file,
             service::install_modpack,
             service::list_installed_resources,
+            service::list_resource_worlds,
             service::set_resource_enabled,
             service::remove_resource_file,
             service::start_install,

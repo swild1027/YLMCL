@@ -71,14 +71,24 @@ try {
       },
     };
   });
-  await page.goto("http://127.0.0.1:1420/#download?category=game");
+  page.setDefaultTimeout(10000);
+  await page.goto(
+    (process.env.FRONTEND_URL || "http://127.0.0.1:1420") +
+      "/#download?category=game",
+  );
   await page.getByRole("combobox", { name: /游戏版本/ }).selectOption("1.20.1");
-  await page
-    .getByRole("button", { name: "0.20.1 · 可尝试（未验证）", exact: true })
-    .click();
+  await page.getByLabel("Fabric版本", { exact: true }).selectOption("0.20.1");
   await page
     .getByRole("textbox", { name: "实例名称", exact: true })
     .fill("Survival");
+  await page.getByLabel("Fabric版本", { exact: true }).selectOption("");
+  assert.equal(
+    await page
+      .getByRole("textbox", { name: "实例名称", exact: true })
+      .inputValue(),
+    "Survival",
+  );
+  await page.getByLabel("Fabric版本", { exact: true }).selectOption("0.20.1");
   await page.getByRole("button", { name: "下载并安装", exact: true }).click();
   await page
     .locator('section[aria-label="游戏版本目录"] form')

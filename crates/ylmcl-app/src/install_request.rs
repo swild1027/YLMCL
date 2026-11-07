@@ -6,10 +6,10 @@
 //! truth stays in the existing job (`status`/`JobStatusSnapshot`/events), so
 //! this module deliberately introduces no second business state machine.
 //!
-//! The record is written **immediately after creation**, before the install
-//! job starts: a crash, a failed job or a launcher restart must never create
-//! a second same-named instance. An identical request with the same key is
-//! idempotent; a different request with the same key is refused.
+//! The creation record is persisted before the install job starts; failed jobs
+//! and normal restarts reuse that identity. A record-write error removes the
+//! fresh instance. No generic arbitrary-crash transaction layer is implied.
+//! The same key/request is idempotent; a different request is refused.
 
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -168,7 +168,7 @@ impl AppService {
         let decision = decide(existing.as_ref(), &request_fingerprint, job_state)?;
 
         let (record, created_now) = match existing {
-            None if decision == RequestDecision::CreateAndStart => {
+            None => {
                 let created = self.create_instance(request.instance.clone())?;
                 let record = InstallRequestRecord {
                     dedupe_key: request.dedupe_key.clone(),
@@ -199,22 +199,14 @@ impl AppService {
                 (record, true)
             }
             Some(record) => (record, false),
-            None => {
-                return Err(CommandError::new(
-                    ErrorCode::InstallFailed,
-                    "internal: no persisted record but the decision was not to create",
-                ))
-            }
         };
 
         let (job_id, resumed) = match decision {
             RequestDecision::ReuseRunning | RequestDecision::ReuseCommitted => (
-                record.job_id.clone().ok_or_else(|| {
-                    CommandError::new(
-                        ErrorCode::InstallFailed,
-                        "internal: a reusable decision has no recorded job id",
-                    )
-                })?,
+                record
+                    .job_id
+                    .clone()
+                    .expect("job state came from this recorded id"),
                 false,
             ),
             RequestDecision::CreateAndStart => (
@@ -229,6 +221,7 @@ impl AppService {
             ),
         };
 
+        let job_changed = record.job_id.as_ref() != Some(&job_id);
         let updated = InstallRequestRecord {
             job_id: Some(job_id.clone()),
             ..record
@@ -236,7 +229,11 @@ impl AppService {
         // The job is already running, so this cannot be undone. Name it in the
         // error instead of losing the handle: the caller can still query
         // `status(job_id)` and the single-job gate prevents a second install.
-        if let Err(error) = write_record(&path, &updated) {
+        if let Err(error) = if job_changed {
+            write_record(&path, &updated)
+        } else {
+            Ok(())
+        } {
             return Err(CommandError::new(
                 ErrorCode::InstallFailed,
                 format!(
