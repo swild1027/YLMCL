@@ -59,4 +59,10 @@ CurseForge key不进React普通设置/localStorage/DTO/日志/Git；需要持久
 
 执行前核对干净候选、检查与秘密、制品来源及既有标签；失败保留已发生远端状态，不隐式删Release/重打标签/强推。创建本地标签不自动推送，上传不自动设latest。coord.mjs release仅释放会话。
 
+## 7. 工作区卫生与定期退休
+
+- 切片验收后即清该树构建缓存并退休工作树/已合并分支，不等待固定天数。每周和新包开工前运行 `node scripts/workspace-hygiene.mjs` 补查；默认只读，确认无活动写入者后才可显式 `--apply`，只清干净 linked tree 中超过 24 小时的明确可重建产物，不碰主树、脏树、实例、世界或证据。操作见 [Git流程](../docs/GIT-WORKFLOW.md#工作区定期清理)。
+- 工作树和分支不自动删。leader 核对成果已有提交/引用保留、无未提交及未跟踪数据、无有效忽略证据后，逐个执行非强制 `git worktree remove`；仅已合入 main 且不再需要的分支用 `git branch -d`。
+- 不按目录时间、旧 CURRENT 或远端 ahead/behind 单独判定废弃；不得为释放空间批量强制移除、清理 Git 对象或删除 `target/test-tmp`。缓存工具不能代替交付与验收记录。
+
 历史完整权限表与逐例说明见 [原文归档](../docs/archive/governance/2026-11-05-main-GIT.md)。

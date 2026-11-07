@@ -61,6 +61,18 @@ bootstrap 只接受同一 Git common dir、相同 HEAD 且没有已跟踪或未�
 
 已有完整提交基线时可直接使用 worktree，不必复制旧未提交成果。结束前确认所有改动已保留，才移除明确不用的工作树；不运行带强制参数的批量清理。
 
+### 工作区定期清理
+
+每个切片验收后即清理该树缓存并退休工作树/已合并分支，不等待固定天数。每周以及新开发包开工前，leader 再从主树运行 `node scripts/workspace-hygiene.mjs` 补查残留。默认只读列出各工作树的 dirty/merged 状态、可重建缓存和未检出的已合并分支；补充清理只处理超过 24 小时的缓存。确认没有活动写入者后，才运行：
+
+```powershell
+node scripts/workspace-hygiene.mjs --apply --older-than-days 1
+```
+
+`--apply` 只删除干净的 linked worktree 中超过保留期的 `target/debug`、`target/release`、前端依赖/构建目录和独立 Tauri 构建目录；主树、脏树、缺失树及近期产物跳过。工具不自动删除工作树或分支，也不把 `target/test-tmp`、实例、世界、截图和验收证据当缓存。
+
+切片结束时 owner 先停止写入并交付 SHA。leader 核对提交已进入 `main` 或已由其他引用保留、没有未提交/未跟踪成果、没有仍需保留的忽略文件后，才对明确路径执行 `git worktree remove <path>`；不使用强制批量清理。工作树移除后，仅对 `git branch --merged main` 中确认不再需要的分支执行 `git branch -d <branch>`。未合并、patch 等价关系不明或含唯一引用的分支保留，不用 `git gc/prune` 换取空间。
+
 提交前只暂存自己负责的具体路径，避免共享工作区 `git add -A`。例如只提交本次 Git 工具：
 
 ```powershell

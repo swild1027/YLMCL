@@ -9,7 +9,7 @@ export function checksFor(scope) {
   const repository = [
     task('node', ['scripts/git-doctor.mjs', '--check']),
     task('node', ['scripts/check-context.mjs']),
-    task('node', ['--test', 'scripts/git-doctor.test.mjs', 'scripts/check.test.mjs', 'scripts/worktree-bootstrap.test.mjs', 'scripts/check-context.test.mjs', 'agents/coord.test.mjs', 'agents/comm.test.mjs']),
+    task('node', ['--test', 'scripts/git-doctor.test.mjs', 'scripts/check.test.mjs', 'scripts/worktree-bootstrap.test.mjs', 'scripts/workspace-hygiene.test.mjs', 'scripts/check-context.test.mjs', 'agents/coord.test.mjs', 'agents/comm.test.mjs']),
     ...(process.platform === 'win32'
       ? [task('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/stage-native.test.ps1'])] : []),
   ];
