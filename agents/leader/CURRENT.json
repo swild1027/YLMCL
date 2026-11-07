@@ -1,36 +1,36 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 183,
-  "updated_at": "2026-11-07T07:21:35.244Z",
+  "revision": 189,
+  "updated_at": "2026-11-07T08:29:47.854Z",
   "baseline_commit": "93a4708a20e56ff6d2e36bb11e758f029db586bf",
   "session": null,
   "task": {
-    "id": "curseforge-download-center",
-    "stage": "CurseForge 与资源下载确认",
+    "id": "workspace-disk-hygiene",
+    "stage": "工作树、分支与构建产物清理",
     "status": "done",
-    "objective": "接入 CurseForge 官方来源和本机凭据，只有整合包在下载前命名实例。",
+    "objective": "释放项目构建缓存占用，退休已保存的旧工作树和已合并分支，并建立可审计的定期清理规则。",
     "scope": [
-      "crates/ylmcl-app/",
-      "crates/ylmcl-contract/",
-      "crates/ylmcl-cli/",
-      "frontend/",
-      "docs/",
+      "scripts/",
+      "docs/GIT-WORKFLOW.md",
+      "docs/ROADMAP.md",
+      "agents/GIT.md",
+      "AGENTS.md",
       "agents/leader/",
       "agents/LOG.md"
     ],
-    "non_goals": [
-      "不将凭据入库，不绕过作者下载权限。",
-      "不扩展本地通用 ZIP 导入，不发布制品。"
-    ],
     "completed": [
-      "五类社区资源可切换 Modrinth / CurseForge，复用现有下载、安装及收据。",
-      "Windows 设置和 CLI 先用非缓存请求验证，再原子写入 DPAPI；无效 key 不覆盖现有凭据。",
-      "只有整合包命名实例；其余使用来源文件名。Forge/NeoForge 包可填安装器 Java。",
-      "原生窗口验证中文搜索及封面；真实光影和 Forge 整合包安装有证据。"
+      "C 盘可用空间由约 164 GiB 增至 243 GiB，释放约 79 GiB；根树和旧树的 Rust、Tauri、前端及自定义 Cargo 缓存已清理。",
+      "非强制退休 8 棵无未提交内容的旧工作树；删除已合并的 m1-integration 和本次临时分支，未合并成果保留。",
+      "旧独立仓库保留本地历史，由约 2.9 GiB 降至 81 MiB；workspaces 降至约 829 MiB。",
+      "提交 6d52bc6、a271615、b6941e1 已接入本地 main；验收后即退休、每周补查 24 小时残留的规则生效。"
+    ],
+    "non_goals": [
+      "不删除真实实例、世界、fixtures、锁文件、当前有效验收证据或归属不明的未提交成果。",
+      "不推送、不发布、不改写历史，不清理 Git 对象数据库。"
     ],
     "next_actions": [
-      "本次需求已收尾，无新调度；使用入口见 DEVELOPMENT 与 PLAYER-FLOWS。"
+      "后续切片验收即清理；每周及新包开工前运行 workspace-hygiene 审计。"
     ],
     "blockers": [],
     "dependencies": []
@@ -42,40 +42,31 @@
     "docs/DEVELOPMENT.md"
   ],
   "working_copy": {
-    "paths": [
-      "agents/ds-executor/CURRENT.json",
-      "agents/ds-reviewer/CURRENT.json",
-      "agents/gpt-executor/CURRENT.json"
-    ],
-    "attribution": "三份其他身份快照为既有变更，未接收。",
-    "note": "原生构建报告与实际来源证据在共享主树的 target/curseforge-validation/。"
+    "paths": [],
+    "attribution": "本地 main 已接入全部清理规则；没有保留本次临时工作树。",
+    "note": "29 棵含未提交历史记录的旧 linked 工作树保留；根树测试实例和有效证据未删除。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "93a4708a20e56ff6d2e36bb11e758f029db586bf",
-      "summary": "受影响 Rust、前端 111 项、Tauri 6 项、原生构建与五类资源浏览器回归通过。"
+      "ref": "6d52bc66d84189595e0dd3976ac072e864ba5e94",
+      "summary": "repository 检查通过：28 项 Node 测试、3 项 Windows staging 测试，文档链接和 Git 防护无错误。"
+    },
+    {
+      "kind": "verified",
+      "ref": "b6941e1",
+      "summary": "自定义 Cargo 缓存识别新增回归通过；真实仓库 plan/apply 均为 0 错误，最终无已合并且未检出的分支。"
     },
     {
       "kind": "observed",
-      "ref": "target/curseforge-validation/credential-smoke.json; target/curseforge-validation/native-curseforge.png",
-      "summary": "无效凭据被拒且加密文件未改变；原生查「钠」返回 Sodium 并加载封面。"
-    },
-    {
-      "kind": "observed",
-      "ref": "target/curseforge-validation/shader-result.json; target/curseforge-validation/pack-game-install.json",
-      "summary": "Complementary 光影校验并安装；The Vanilla Experience 以指定名称安装 1.20.1 + Forge 47.0.34，写入 126 个资源及 111 个 overrides。"
-    },
-    {
-      "kind": "unverified",
-      "ref": "93a4708a20e56ff6d2e36bb11e758f029db586bf",
-      "summary": "本次没有进入游戏世界。"
+      "ref": "target/workspace-hygiene-final.json",
+      "summary": "最终 30 棵工作树含 main；29 棵 dirty linked 保留，无自动退休或分支删除。df 可用空间 164→243 GiB。"
     }
   ],
   "handoff": {
-    "summary": "已交 CurseForge 五类资源、加密设置及仅整合包命名。沿 AppService 和统一安装入口；无新任务。",
-    "last_log": "W-151",
-    "released_session": "5d744d20-8843-4b41-87a6-caf749321cca",
-    "released_at": "2026-11-07T07:21:35.244Z"
+    "summary": "项目构建垃圾已清理并释放约 79 GiB；完成即退休和每周补查规则已入 main，未提交成果与真实证据保留。",
+    "last_log": "W-152",
+    "released_session": "7b145c5c-65dc-4069-aa1d-a611f9d4b8cc",
+    "released_at": "2026-11-07T08:29:47.854Z"
   }
 }

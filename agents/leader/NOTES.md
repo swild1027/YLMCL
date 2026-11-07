@@ -193,3 +193,15 @@
 - 工作范围：crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、docs/、agents/leader/、agents/LOG.md。
 - 后续计划：无新调度。
 - 未决或分歧：未进入游戏世界；本地通用 ZIP 导入不在本轮。
+
+
+## W-152 · 2026-11-07 16:29 · 工作区磁盘清理与定期退休规则
+
+- 表达类型：修改、验证。
+- 主题与状态：workspace-disk-hygiene；done。
+- 内容：初始根 target 约 67 GiB、旧工作树约 42 GiB，最大项 target/debug 约 42 GiB；自定义 target/tauri-check 与 tauri-next 额外占约 4.5 GiB，已加入通用 Cargo 标记识别；旧独立仓库没有远端，保留历史和报告，仅清构建物与一次性探针。
+- 工程影响：只改 Git/协作规则与检查入口，不改产品代码、fixtures、锁文件或 golden。
+- 依据：6d52bc6 repository：28 项 Node + 3 项 Windows 检查通过；b6941e1 自定义 Cargo 回归和真实仓库审计通过，最终 apply 0 错误；target/workspace-hygiene-final.json；df 164→243 GiB。
+- 工作范围：scripts/、docs/GIT-WORKFLOW.md、docs/ROADMAP.md、agents/GIT.md、AGENTS.md、agents/leader/、agents/LOG.md。
+- 后续计划：后续切片按新规则收尾；每周和新包开工前审计。
+- 未决或分歧：29 棵含未提交历史记录的旧 linked 树和未合并分支保留；根树约 24 GiB 测试实例/世界及有效证据保留。未推送、未发布、未 GC。

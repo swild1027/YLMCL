@@ -267,3 +267,17 @@
 发现：分类查询的 CDN 缓存会误判凭据；已改用只读批量验证。作者限制保持可见。
 结论：原生搜索和封面、光影安装、Forge 整合包安装通过；代码 93a4708。
 遗留：未进入游戏世界；本地通用 ZIP 导入不在本轮。
+
+
+## W-152 · 2026-11-07 16:29 · 工作区磁盘清理与定期退休规则
+
+工作轮数：W-152
+时间：2026-11-07 16:29
+执行者：leader
+审查人：leader
+审查对象文件：scripts/、docs/GIT-WORKFLOW.md、docs/ROADMAP.md、agents/GIT.md、AGENTS.md、agents/leader/、agents/LOG.md
+修改：清理根树、旧 linked 树和旧独立仓库的可重建 Rust/Tauri/前端产物及一次性探针；新增 workspace-hygiene 默认只读审计与显式 apply，覆盖自定义 Cargo 缓存标记；规则改为验收即退休工作树和已合并分支，每周补查超过 24 小时的干净旧树缓存。
+发现：初始根 target 约 67 GiB、旧工作树约 42 GiB，最大项 target/debug 约 42 GiB；自定义 target/tauri-check 与 tauri-next 额外占约 4.5 GiB，已加入通用 Cargo 标记识别；旧独立仓库没有远端，保留历史和报告，仅清构建物与一次性探针。
+结论：C 盘可用空间约 164→243 GiB，释放约 79 GiB；8 棵干净旧树非强制移除，workspaces 约 829 MiB。
+遗留：29 棵含未提交历史记录的旧 linked 树和未合并分支保留；根树约 24 GiB 测试实例/世界及有效证据保留。未推送、未发布、未 GC。
+下一步：后续切片按新规则收尾；每周和新包开工前审计。
