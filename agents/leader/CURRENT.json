@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 171,
-  "updated_at": "2026-11-07T04:47:01.941Z",
+  "revision": 174,
+  "updated_at": "2026-11-07T04:54:05.613Z",
   "baseline_commit": "714a80f8a68ba07737ca3361e83e1923fbe43b93",
   "session": null,
   "task": {
@@ -80,7 +80,7 @@
   "handoff": {
     "summary": "DOWNLOAD-PACK 按已交付范围接收并结束，无新调度。实际功能、实测和缺口见终验记录。",
     "last_log": "W-149",
-    "released_session": "866b13fe-62ab-419d-bff2-899e686adfe2",
-    "released_at": "2026-11-07T04:47:01.941Z"
+    "released_session": "3f93ab8d-f410-4100-825b-4758689c6093",
+    "released_at": "2026-11-07T04:54:05.613Z"
   }
 }

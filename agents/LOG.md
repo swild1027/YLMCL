@@ -235,7 +235,7 @@
 工作轮数：W-149
 时间：2026-11-07 12:47
 执行者：leader
-审查人：gpt-reviewer
+审查人：leader
 审查对象文件：crates/、frontend/、fixtures/、docs/、agents/leader/、agents/LOG.md、agents/PROJECT.json、Cargo.toml、Cargo.lock
 修改：接收 5db7eb2，修补 714a80f；ROADMAP 结尾。
 发现：修复资源分类、依赖及隔离目录错配；收据区分世界，统一下载设置和接口；精修 UI 与物品栏人物。
