@@ -147,14 +147,16 @@ fn version() -> Value {
 }
 
 #[tokio::test]
-async fn a_real_search_hit_is_projected_into_the_frozen_query_shape() {
+async fn a_search_hit_keeps_its_cover_names_project_links_and_stats() {
     let source = MockSource::start().await;
     source.set(
         "/search",
         200,
         json!({
             "hits": [{
-                "project_id": "AANobbMI", "title": "Sodium",
+                "project_id": "AANobbMI", "slug": "sodium", "title": "Sodium",
+                "icon_url": "https://cdn.modrinth.com/data/AANobbMI/icon.png",
+                "date_modified": "2026-09-08T13:30:00Z", "downloads": 24888321,
                 "description": "A rendering engine",
                 "versions": ["1.20.1"], "categories": ["fabric"]
             }],
@@ -166,9 +168,79 @@ async fn a_real_search_hit_is_projected_into_the_frozen_query_shape() {
     assert_eq!(result.items.len(), 1);
     assert_eq!(result.items[0].project_id, "AANobbMI");
     assert_eq!(result.items[0].source_id, "modrinth-v2");
+    let project = &result.items[0];
+    assert_eq!(project.title, "Sodium");
+    assert_eq!(project.localized_title.as_deref(), Some("钠"));
+    assert_eq!(
+        project.icon_url.as_deref(),
+        Some("https://cdn.modrinth.com/data/AANobbMI/icon.png")
+    );
+    assert_eq!(
+        project.project_url.as_deref(),
+        Some("https://modrinth.com/mod/sodium")
+    );
+    assert_eq!(
+        project.mcmod_url.as_deref(),
+        Some("https://www.mcmod.cn/class/2785.html")
+    );
+    assert_eq!(project.downloads, Some(24888321));
+    assert_eq!(project.updated_at.as_deref(), Some("2026-09-08T13:30:00Z"));
     assert_eq!(result.page.total, Some(74));
     assert!(result.page.has_more);
     assert!(result.empty_reason.is_none());
+}
+
+#[tokio::test]
+async fn releases_keep_the_publication_order_across_channels_and_pages() {
+    let source = MockSource::start().await;
+    let mut releases = Vec::new();
+    for (id, channel, day, loader) in [
+        ("early", "alpha", "02", "fabric"),
+        ("beta", "beta", "04", "fabric"),
+        ("stable", "release", "03", "fabric"),
+        ("forge", "release", "05", "forge"),
+    ] {
+        let mut release = version();
+        release["id"] = json!(id);
+        release["loaders"] = json!([loader]);
+        release["version_type"] = json!(channel);
+        release["date_published"] = json!(format!("2026-10-{day}T00:00:00Z"));
+        release["version_number"] = json!(format!("1.2-{channel}"));
+        release["name"] = json!(format!("Preview {id}"));
+        release["downloads"] = json!(275);
+        releases.push(release);
+    }
+    source.set(
+        "/project/AANobbMI/version",
+        200,
+        json!(releases).to_string(),
+    );
+    let app = service(&source);
+    let mut request = files_request();
+    request.page = PageRequest {
+        offset: 0,
+        limit: 2,
+    };
+    let first = app.list_resource_files(request.clone()).await.unwrap();
+    assert_eq!(first.available_loaders, ["fabric", "forge"]);
+    assert_eq!(
+        first
+            .files
+            .iter()
+            .map(|file| file.file_id.as_str())
+            .collect::<Vec<_>>(),
+        ["beta", "stable"]
+    );
+    assert_eq!(first.files[0].version_name.as_deref(), Some("Preview beta"));
+    assert_eq!(first.files[0].version_number.as_deref(), Some("1.2-beta"));
+    assert_eq!(first.files[0].downloads, Some(275));
+    assert!(first.page.has_more);
+
+    request.page.offset = 2;
+    let last = app.list_resource_files(request).await.unwrap();
+    assert_eq!(last.files[0].release_channel.as_deref(), Some("alpha"));
+    assert_eq!(last.files[0].file_id, "early");
+    assert!(!last.page.has_more);
 }
 
 #[tokio::test]

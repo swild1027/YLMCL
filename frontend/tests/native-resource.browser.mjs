@@ -1,28 +1,25 @@
-import { createRequire } from "node:module";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { resolve } from "node:path";
+
 const { chromium } = createRequire(import.meta.url)(
   process.env.PLAYWRIGHT_MODULE || "playwright",
 );
+const url = process.env.FRONTEND_URL || "http://127.0.0.1:1420";
 const browser = await chromium.launch({
   headless: true,
   executablePath: process.env.BROWSER_EXECUTABLE,
 });
-try {
-  for (const [category, wire, kind] of [
-    ["mod", "mod", "mods"],
-    ["shader", "shader_pack", "shader_packs"],
-    ["resourcepack", "resource_pack", "resource_packs"],
-    ["datapack", "data_pack", "data_packs"],
-    ["modpack", "modpack", null],
-  ]) {
-    const page = await browser.newPage();
-    page.setDefaultTimeout(10000);
-    await page.addInitScript(() => {
+
+async function setup(page, category, options = {}) {
+  page.setDefaultTimeout(10000);
+  await page.addInitScript(
+    ({ category, options }) => {
       const instance = {
         schema_version: 1,
         id: "instance-a",
-        name: "Test instance",
+        name: "林间小屋",
         game_dir: "test-game",
         source: { kind: "official", id: "official" },
         components: [
@@ -36,21 +33,46 @@ try {
         created_unix_ms: 0,
         updated_unix_ms: 0,
       };
-      const receipt = {
-        receipt_id: "receipt",
-        instance_id: "instance-a",
-        source_id: "modrinth",
+      const project = {
+        source_id: "modrinth-v2",
         project_id: "project",
-        version_id: "v",
-        file_id: "file",
-        file_name: "content.zip",
-        relative_path: "content/content.zip",
-        sha1: "0".repeat(40),
-        size_bytes: 10,
-        game_version: "1.20.1",
-        enabled: true,
-        installed_unix_ms: 0,
+        title: "Sodium",
+        localized_title: "钠",
+        summary: "A rendering engine for Minecraft.",
+        downloads: 125000,
+        updated_at: "2026-10-27T00:00:00Z",
+        game_versions: ["1.21.1", "1.20.1"],
+        project_url: "https://modrinth.com/mod/sodium",
+        mcmod_url: "https://www.mcmod.cn/class/2785.html",
+        icon_url: "https://cdn.modrinth.com/data/AANobbMI/test-cover.png",
       };
+      const ext = { mod: ".jar", modpack: ".mrpack" }[category] || ".zip";
+      const checksum = { algorithm: "sha1", value: "0".repeat(40) };
+      const releases = [
+        ["alpha", "下一版试验", "alpha", "2026-10-28", "fabric"],
+        ["file", "稳定发行版", "release", "2026-10-26", "fabric"],
+        ["beta", "测试发行版", "beta", "2026-10-24", "forge"],
+        ["old", "早期发行版", "alpha", "2026-10-22", "fabric"],
+      ].map(([id, name, channel, date, loader]) => ({
+        source_id: project.source_id,
+        project_id: project.project_id,
+        version_id: id,
+        file_id: id,
+        file_name: id + ext,
+        version_name: name,
+        version_number: id,
+        release_channel: channel,
+        published_at: date + "T00:00:00Z",
+        game_versions: ["1.20.1"],
+        loaders: [category === "datapack" ? "datapack" : loader],
+        checksum,
+        availability: "compatibility_unknown",
+        downloads: 1024,
+        dependencies: [
+          { project_id: "needed", kind: "required" },
+          { project_id: "exclusive", kind: "incompatible" },
+        ],
+      }));
       window.calls = [];
       let receipts = [];
       window.__TAURI_INTERNALS__ = {
@@ -59,13 +81,23 @@ try {
           currentWebview: { label: "main" },
         },
         transformCallback: () => 1,
-        convertFileSrc: (p) => p,
+        convertFileSrc: (path) => path,
         invoke: async (cmd, args) => {
           window.calls.push({ cmd, args });
-          if (cmd === "plugin:event|listen") return 1;
-          if (cmd === "plugin:event|unlisten") return;
+          const request = args?.request;
+          if (
+            [
+              "plugin:event|listen",
+              "plugin:event|unlisten",
+              "plugin:opener|open_url",
+            ].includes(cmd)
+          )
+            return 1;
           if (cmd === "list_instance_sessions") return { sessions: [] };
-          if (cmd === "list_instances") return { instances: [instance] };
+          if (cmd === "list_instances")
+            return options.empty
+              ? { instances: [] }
+              : { instances: [instance], selected_instance_id: instance.id };
           if (cmd === "list_accounts") return { accounts: [] };
           if (cmd === "get_appearance")
             return {
@@ -76,64 +108,92 @@ try {
             };
           if (cmd === "launcher_state")
             return { isolation_policy: "off", settings: {} };
-          if (cmd === "search_resources")
+          if (cmd === "search_resources") {
+            if (options.sample) return options.sample.search;
             return {
-              category: args.request.category,
-              page: { offset: 0, limit: 20, has_more: false },
-              items: [
-                {
-                  source_id: "modrinth",
-                  project_id: "project",
-                  title: "Real-shaped resource",
-                },
-              ],
+              category: request.category,
+              page: {
+                ...request.page,
+                has_more: !request.search && request.page.offset === 0,
+              },
+              items: request.page.offset
+                ? [
+                    {
+                      ...project,
+                      project_id: "second",
+                      title: "Other project",
+                      localized_title: undefined,
+                    },
+                  ]
+                : [project],
             };
-          if (cmd === "list_resource_files")
-            return {
-              source_id: "modrinth",
-              project_id: args.request.project_id,
-              game_version: args.request.game_version,
-              loader: args.request.loader,
-              page: { offset: 0, limit: 100 },
-              files: [
-                {
-                  source_id: "modrinth",
-                  project_id: "project",
-                  version_id: "v",
-                  file_id: "file",
-                  file_name: "content.zip",
-                  game_versions: ["1.20.1"],
-                  checksum: { algorithm: "sha1", value: "0".repeat(40) },
-                  availability: "compatibility_unknown",
-                  dependencies: [
-                    { project_id: "needed", kind: "required" },
-                    { project_id: "exclusive", kind: "incompatible" },
-                  ],
-                },
-              ],
-            };
-          if (cmd === "list_installed_resources") {
-            if (args.instanceId !== "instance-a")
-              throw Error("wrong list args");
-            return { instance_id: "instance-a", receipts };
           }
-          if (cmd === "list_resource_worlds") return ["TestWorld"];
+          if (cmd === "list_resource_files") {
+            if (options.sample)
+              return {
+                ...options.sample.files,
+                loader: request.loader,
+                game_version: request.game_version,
+                project_id: request.project_id,
+              };
+            const filtered = request.loader
+              ? releases.filter((release) =>
+                  release.loaders.includes(request.loader),
+                )
+              : releases;
+            const lastPage = !request.loader && request.page.offset > 0;
+            return {
+              source_id: project.source_id,
+              project_id: request.project_id,
+              game_version: request.game_version,
+              loader: request.loader,
+              available_loaders:
+                category === "datapack" ? ["datapack"] : ["fabric", "forge"],
+              page: { ...request.page, has_more: !request.loader && !lastPage },
+              files: request.loader
+                ? filtered
+                : lastPage
+                  ? filtered.slice(3)
+                  : filtered.slice(0, 3),
+            };
+          }
+          if (cmd === "list_installed_resources") {
+            if (args.instanceId !== instance.id) throw Error("wrong instance");
+            return { instance_id: instance.id, receipts };
+          }
+          if (cmd === "list_resource_worlds") return ["新世界", "TestWorld"];
           if (cmd === "install_resource_file") {
+            const file_name = request.file_stem + ext;
+            const receipt = {
+              receipt_id: "receipt",
+              instance_id: instance.id,
+              source_id: project.source_id,
+              project_id: project.project_id,
+              version_id: "file",
+              file_id: "file",
+              file_name,
+              relative_path: "content/" + file_name,
+              sha1: checksum.value,
+              size_bytes: 10,
+              game_version: request.game_version,
+              enabled: true,
+              installed_unix_ms: 0,
+            };
             receipts = [receipt];
-            return { instance_id: "instance-a", receipt, reused: false };
+            return { instance_id: instance.id, receipt, reused: false };
           }
           if (cmd === "set_resource_enabled") {
-            receipt.enabled = args.request.enabled;
-            return receipt;
+            receipts[0].enabled = request.enabled;
+            return receipts[0];
           }
           if (cmd === "remove_resource_file") {
             receipts = [];
-            return { instance_id: "instance-a", receipts };
+            return { instance_id: instance.id, receipts };
           }
           if (cmd === "install_modpack")
             return { instance, managed_files: 1, overrides: 0 };
           if (cmd === "start_instance_install") {
-            if (window.calls.filter((c) => c.cmd === cmd).length === 1)
+            if (window.calls.filter((call) => call.cmd === cmd).length === 1)
               throw { message: "受控安装失败，保留已创建实例" };
             return { job_id: "pack-job" };
           }
@@ -143,121 +203,263 @@ try {
           throw Error("unexpected " + cmd);
         },
       };
-    });
-    await page.goto(
-      (process.env.FRONTEND_URL || "http://127.0.0.1:1420") +
-        "/#download?category=" +
-        category +
-        "&instance=instance-a",
+    },
+    { category, options },
+  );
+  await page.goto(
+    url +
+      "/#download?category=" +
+      category +
+      (options.context ? "&instance=instance-a" : ""),
+  );
+}
+
+const calls = (page, command) =>
+  page.evaluate(
+    (cmd) =>
+      window.calls.filter((call) => call.cmd === cmd).map((call) => call.args),
+    command,
+  );
+const project = (page) => page.getByRole("button", { name: /钠 Sodium/ });
+const version = (page) => page.getByLabel("游戏版本", { exact: true });
+const back = (page) => page.getByRole("button", { name: "返回资源列表" });
+
+try {
+  {
+    const page = await browser.newPage();
+    await page.route("**/test-cover.png", (route) =>
+      route.fulfill({
+        contentType: "image/svg+xml",
+        body: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#83bd65"/></svg>',
+      }),
     );
-    if (category === "modpack")
-      await page.getByLabel("游戏版本筛选").fill("1.20.1");
-    if (category === "datapack")
-      await page
-        .getByLabel("目标世界", { exact: true })
-        .selectOption("TestWorld");
-    await page.getByRole("button", { name: "查看兼容文件" }).click();
-    await page.getByRole("radio").check();
-    if (process.env.SCREENSHOT_DIR) {
-      for (const [width, height] of [
-        [1280, 800],
-        [900, 620],
-      ]) {
-        await page.setViewportSize({ width, height });
-        await page.screenshot({
-          path: resolve(
-            process.env.SCREENSHOT_DIR,
-            category + "-" + width + ".png",
-          ),
-        });
-      }
-      if (category === "mod") {
-        await page.setViewportSize({ width: 1280, height: 800 });
-        await page.goto(
-          (process.env.FRONTEND_URL || "http://127.0.0.1:1420") + "/#home",
-        );
-        await page
-          .getByRole("heading", { name: "开始游戏", exact: true })
-          .waitFor();
-        await page.screenshot({
-          path: resolve(process.env.SCREENSHOT_DIR, "home-1280.png"),
-        });
-        await page.evaluate(
-          () => (document.documentElement.dataset.theme = "light"),
-        );
-        await page.screenshot({
-          path: resolve(process.env.SCREENSHOT_DIR, "home-light-1280.png"),
-          animations: "disabled",
-        });
-        await page.evaluate(
-          () => (document.documentElement.dataset.theme = "dark"),
-        );
-        await page.goBack();
-        await page.getByRole("button", { name: "查看兼容文件" }).click();
-        await page.getByRole("radio").check();
-      }
+    await setup(page, "mod", { empty: true });
+    await project(page).waitFor();
+    assert.equal((await calls(page, "search_resources"))[0].request.search, "");
+    assert.equal(
+      (await calls(page, "search_resources"))[0].request.game_version,
+      undefined,
+    );
+    await project(page).getByText("Sodium", { exact: true }).waitFor();
+    assert.match(
+      await project(page).innerText(),
+      /1\.20\.1 – 1\.21\.1[\s\S]*12\.5万[\s\S]*Modrinth/,
+    );
+    await page.waitForFunction(
+      () => document.querySelector(".project-cover img")?.naturalWidth > 0,
+    );
+    await page.getByRole("button", { name: "查看更多模组" }).click();
+    await page.getByRole("button", { name: /Other project/ }).waitFor();
+    assert.equal(
+      (await calls(page, "search_resources")).at(-1).request.page.offset,
+      20,
+    );
+    const search = page.getByRole("searchbox", { name: "搜索模组" });
+    for (const term of ["钠", "Sodium"]) {
+      await search.fill(term);
+      await search.press("Enter");
+      await page.getByRole("heading", { name: "搜索结果" }).waitFor();
+      await project(page).waitFor();
+      assert.equal(
+        (await calls(page, "search_resources")).at(-1).request.search,
+        term,
+      );
     }
-    await page.getByText("必需依赖：needed").waitFor();
+    await project(page).click();
+    await page.getByRole("link", { name: "查看 Modrinth" }).click();
+    await page.getByRole("link", { name: "MC 百科", exact: true }).click();
+    await page.waitForFunction(
+      () =>
+        window.calls.filter((call) => call.cmd === "plugin:opener|open_url")
+          .length === 2,
+    );
+    assert.deepEqual(
+      (await calls(page, "plugin:opener|open_url")).map((call) => call.url),
+      [
+        "https://modrinth.com/mod/sodium",
+        "https://www.mcmod.cn/class/2785.html",
+      ],
+    );
+    await version(page).selectOption("1.20.1");
+    await page.getByRole("button", { name: /稳定发行版/ }).click();
+    await page
+      .getByText("还没有适配 Minecraft 1.20.1", { exact: false })
+      .waitFor();
+    assert.equal(
+      await page.getByRole("button", { name: "开始下载" }).isDisabled(),
+      true,
+    );
+    await page.getByRole("button", { name: "取消", exact: true }).click();
+    await back(page).click();
+    assert.equal(await search.inputValue(), "Sodium");
+    assert.equal(
+      await project(page).evaluate((row) => row === document.activeElement),
+      true,
+    );
+    assert.equal((await calls(page, "install_resource_file")).length, 0);
+    await page.close();
+  }
+
+  for (const [category, wire, kind] of [
+    ["mod", "mod", "mods"],
+    ["shader", "shader_pack", "shader_packs"],
+    ["resourcepack", "resource_pack", "resource_packs"],
+    ["datapack", "data_pack", "data_packs"],
+    ["modpack", "modpack", null],
+  ]) {
+    const page = await browser.newPage();
+    await setup(page, category, { context: category === "mod" });
+    await project(page).click();
+    await version(page).selectOption("1.20.1");
+    if (category === "mod") {
+      const loader = page.getByLabel("加载器", { exact: true });
+      await loader.selectOption("forge");
+      await page.getByRole("button", { name: /测试发行版/ }).waitFor();
+      assert.equal(
+        await page.getByRole("button", { name: /稳定发行版/ }).count(),
+        0,
+      );
+      await loader.selectOption("fabric");
+    }
+    if (category === "modpack") {
+      const list = page.getByRole("list", { name: "发行版（最新优先）" });
+      await list.getByText("正式版", { exact: true }).waitFor();
+      assert.deepEqual(
+        await list.locator(".release-channel").allTextContents(),
+        ["早期测试版", "正式版", "测试版"],
+      );
+      await page.getByRole("button", { name: "查看更多发行版" }).click();
+      await list.getByText("早期发行版", { exact: true }).waitFor();
+      assert.equal(
+        (await calls(page, "list_resource_files")).at(-1).request.page.offset,
+        30,
+      );
+    }
+    await page.getByRole("button", { name: /稳定发行版/ }).click();
+    await page.getByText("查看项目依赖（2）").click();
+    await page.getByText("必需依赖：needed", { exact: true }).waitFor();
+    await page
+      .getByRole("textbox", { name: kind ? /保存名称/ : /版本名称/ })
+      .fill("我的测试版本");
+    if (category === "datapack") {
+      assert.equal(
+        await page.getByRole("button", { name: "开始下载" }).isDisabled(),
+        true,
+      );
+      await page.getByLabel("目标世界").selectOption("TestWorld");
+    }
     await page
       .getByRole("button", {
-        name: category === "modpack" ? "下载整合包并安装" : "安装所选文件",
+        name: kind ? "开始下载" : "下载整合包并安装",
         exact: true,
       })
       .click();
-    if (category === "modpack") {
+    if (!kind) {
       await page
         .getByRole("alert")
         .filter({ hasText: "受控安装失败，保留已创建实例" })
         .waitFor();
-      await page
-        .getByRole("button", { name: "下载整合包并安装", exact: true })
-        .click();
-      await page.waitForFunction(
-        () =>
-          window.calls.filter((c) => c.cmd === "start_instance_install")
-            .length === 2,
-      );
-      assert.equal(
-        await page.evaluate(
-          () => window.calls.filter((c) => c.cmd === "install_modpack").length,
-        ),
-        1,
-      );
-      const request = await page.evaluate(
-        () =>
-          window.calls.find((c) => c.cmd === "install_modpack").args.request,
-      );
-      assert.equal(request.game_version, undefined);
-      assert.equal(request.loader, undefined);
-      assert.equal(request.file_id, "file");
+      await page.getByRole("button", { name: "继续安装", exact: true }).click();
+      await page.waitForFunction(() => location.hash === "#downloads");
+      const requests = await calls(page, "install_modpack");
+      assert.equal(requests.length, 1, "retry reuses the created instance");
+      assert.equal(requests[0].request.name, "我的测试版本");
+      assert.equal(requests[0].request.file_id, "file");
     } else {
-      await page.getByText("安装完成，已记录受管文件。").waitFor();
-      const request = await page.evaluate(
-        () =>
-          window.calls.find((c) => c.cmd === "install_resource_file").args
-            .request,
-      );
-      assert.equal(request.target.kind, kind);
-      assert.equal(request.target.instance_id, "instance-a");
-      assert.equal(request.expected_sha1, "0".repeat(40));
-      if (kind === "data_packs")
-        assert.equal(request.target.world_id, "TestWorld");
-      await page.getByRole("button", { name: "停用", exact: true }).click();
-      await page.getByRole("button", { name: "启用", exact: true }).waitFor();
-      await page.getByRole("button", { name: "移除", exact: true }).click();
       await page
-        .getByRole("button", { name: "移除", exact: true })
-        .waitFor({ state: "detached" });
+        .getByRole("status")
+        .filter({ hasText: "已将「我的测试版本" })
+        .waitFor();
+      const [{ request }] = await calls(page, "install_resource_file");
+      assert.equal(request.file_id, "file");
+      assert.equal(request.file_stem, "我的测试版本");
+      assert.equal(request.game_version, "1.20.1");
+      assert.equal(request.loader, category === "mod" ? "fabric" : undefined);
+      assert.deepEqual(request.target, {
+        kind,
+        instance_id: "instance-a",
+        ...(category === "datapack" ? { world_id: "TestWorld" } : {}),
+      });
+      await back(page).click();
+      await page.getByRole("button", { name: "已安装资源" }).click();
+      const managed = page.getByRole("dialog", { name: "已安装资源" });
+      await managed.getByRole("button", { name: "停用", exact: true }).click();
+      await managed
+        .getByRole("button", { name: "启用", exact: true })
+        .waitFor();
+      await managed.getByRole("button", { name: "移除", exact: true }).click();
+      await managed
+        .getByRole("button", { name: "确认移除", exact: true })
+        .click();
+      await managed
+        .getByText("这个实例还没有通过启动器安装的社区资源。")
+        .waitFor();
     }
-    const query = await page.evaluate(
-      () => window.calls.find((c) => c.cmd === "search_resources").args.request,
+    assert.equal(
+      (await calls(page, "search_resources"))[0].request.category,
+      wire,
     );
-    assert.equal(query.category, wire);
+    for (const { request } of await calls(page, "list_resource_files")) {
+      assert.ok(request.page.limit <= 50);
+    }
+    await page.close();
+    console.log("resource flow passed:", category);
+  }
+
+  if (process.env.RESOURCE_CATALOG_SAMPLE && process.env.SCREENSHOT_DIR) {
+    const sample = JSON.parse(
+      await readFile(process.env.RESOURCE_CATALOG_SAMPLE, "utf8"),
+    );
+    const page = await browser.newPage({
+      viewport: { width: 1280, height: 800 },
+    });
+    await setup(page, "mod", { sample });
+    const firstRow = page.locator(".catalog-row").first();
+    await firstRow.waitFor();
+    await page.waitForFunction(() => {
+      const cover = document.querySelector(".catalog-row img");
+      return (
+        cover?.naturalWidth > 0 && cover.getBoundingClientRect().height >= 42
+      );
+    });
+    const screenshot = (name) =>
+      page.screenshot({
+        path: resolve(process.env.SCREENSHOT_DIR, name + ".png"),
+        animations: "disabled",
+      });
+    await screenshot("download-center-catalog");
+    await page.setViewportSize({ width: 900, height: 640 });
+    await screenshot("download-center-compact");
+    assert.ok(
+      await page
+        .locator(".main-content")
+        .evaluate((element) => element.scrollWidth <= element.clientWidth),
+    );
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await page.evaluate(
+      () => (document.documentElement.dataset.theme = "light"),
+    );
+    await screenshot("download-center-light");
+    await page.evaluate(
+      () => (document.documentElement.dataset.theme = "dark"),
+    );
+    const sodium = page.getByRole("button", { name: /钠 Sodium/ });
+    await sodium.click();
+    await page.locator(".release-row").first().waitFor();
+    assert.ok(
+      await page
+        .locator(".community-detail")
+        .evaluate((element) => element.clientWidth > 700),
+    );
+    await page.waitForFunction(
+      () => document.querySelector(".community-detail img")?.naturalWidth > 0,
+    );
+    await screenshot("download-center-detail");
+    await page.locator(".release-row").first().click();
+    await page.getByRole("dialog").waitFor();
+    await screenshot("download-center-confirm");
     await page.close();
   }
-  console.log(
-    "PASS: all five resource routes, exact targets, pack import-to-install, receipt toggle/remove",
-  );
 } finally {
   await browser.close();
 }

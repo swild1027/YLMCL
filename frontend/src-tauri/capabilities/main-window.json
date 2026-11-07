@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "main-window",
-  "description": "Window controls and user-triggered skin-directory/provider navigation only.",
+  "description": "Window controls and user-triggered skin and community navigation.",
   "windows": ["main"],
   "permissions": [
     "core:default",
@@ -14,7 +14,10 @@
       "identifier": "opener:allow-open-url",
       "allow": [
         { "url": "https://www.minecraft.net/msaprofile/mygames/editskin" },
-        { "url": "https://*/user/closet" }
+        { "url": "https://*/user/closet" },
+        { "url": "https://modrinth.com/**" },
+        { "url": "https://www.mcmod.cn/class/**" },
+        { "url": "https://search.mcmod.cn/**" }
       ]
     },
     {

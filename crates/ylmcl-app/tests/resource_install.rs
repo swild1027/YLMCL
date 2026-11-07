@@ -232,6 +232,7 @@ fn request(instance_id: &str, sha1: Option<String>) -> ResourceInstallRequest {
         game_version: "1.20.1".to_string(),
         loader: Some("fabric".to_string()),
         file_id: "ver-001".to_string(),
+        file_stem: None,
         expected_sha1: sha1,
         target: None,
     }
@@ -288,6 +289,65 @@ async fn a_declared_file_is_downloaded_verified_and_receipted() {
         .unwrap();
     assert!(again.reused);
     assert_eq!(source.hits("/files/example-mod.jar"), 1);
+    assert_eq!(receipts(&data_dir).len(), 1);
+}
+
+#[tokio::test]
+async fn a_player_can_name_the_file_before_install_without_changing_its_format() {
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let data_dir = directory.path().join("data");
+    let app = service(&source, &data_dir);
+    let instance = installed_instance(&app, mod_instance("Named", "1.20.1"));
+    let bytes = b"named mod bytes".to_vec();
+    let sha1 = sha1_of(&bytes);
+    source.json(
+        "/v2/version/ver-001",
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url("/files/example-mod.jar"),
+            &sha1,
+            bytes.len(),
+        ),
+    );
+    source.bytes("/files/example-mod.jar", bytes.clone());
+
+    let original = request(&instance.id, Some(sha1));
+    let saved = app
+        .install_resource(ResourceInstallRequest {
+            file_stem: Some("性能优化".into()),
+            ..original.clone()
+        })
+        .await
+        .unwrap();
+    assert_eq!(saved.receipt.relative_path, "mods/性能优化.jar");
+    assert_eq!(
+        std::fs::read(instance.game_dir.join(&saved.receipt.relative_path)).unwrap(),
+        bytes
+    );
+
+    let again = app.install_resource(original.clone()).await.unwrap();
+    assert!(again.reused);
+    assert_eq!(again.receipt.receipt_id, saved.receipt.receipt_id);
+    for name in ["换一个名称", "../outside"] {
+        let error = app
+            .install_resource(ResourceInstallRequest {
+                file_stem: Some(name.into()),
+                ..original.clone()
+            })
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+    }
+    assert_eq!(source.hits("/files/example-mod.jar"), 1);
+    assert_eq!(
+        std::fs::read_dir(instance.game_dir.join("mods"))
+            .unwrap()
+            .count(),
+        1
+    );
     assert_eq!(receipts(&data_dir).len(), 1);
 }
 

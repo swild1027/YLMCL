@@ -39,7 +39,7 @@ pub struct ResourcesArgs {
     pub data_dir: Option<PathBuf>,
     /// Managed-file actions name the receipt they act on.
     pub receipt: Option<String>,
-    /// Optional display name for an imported modpack.
+    /// Modpack instance name or installed resource filename without its extension.
     pub name: Option<String>,
     /// Install destination: absent/mod means `mods`. Shader, resource and data
     /// packs have their own directories; a data pack also needs a world.
@@ -54,7 +54,7 @@ pub struct ResourcesArgs {
 }
 
 pub fn resources_usage() -> &'static str {
-    "ylmcl-cli resources search [--category <mod|modpack|shader_pack|resource_pack|data_pack>] [--search <TEXT>] [--game-version <V>] [--loader <L>] [--offset N] [--limit N] [--json] [--modrinth-url <URL>]\n       ylmcl-cli resources files --project <ID> --game-version <V> [--loader <L>] [--offset N] [--limit N] [--json] [--modrinth-url <URL>]\n       ylmcl-cli resources installed|worlds --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli resources remove|enable|disable --data-dir <DIR> --instance <ID> --receipt <ID> [--json]\n       ylmcl-cli resources pack --data-dir <DIR> --project <ID> --file-id <ID> [--name <NAME>] [--sha1 <HEX>] [--json]\n       ylmcl-cli resources install --data-dir <DIR> --instance <ID> --project <ID> --game-version <V> --file-id <ID> [--loader <L>] [--sha1 <HEX>] [--target <mod|shader_pack|resource_pack|data_pack> [--world <ID>]] [--json] [--modrinth-url <URL>]"
+    "ylmcl-cli resources search [--category <mod|modpack|shader_pack|resource_pack|data_pack>] [--search <TEXT>] [--game-version <V>] [--loader <L>] [--offset N] [--limit N] [--json] [--modrinth-url <URL>]\n       ylmcl-cli resources files --project <ID> --game-version <V> [--loader <L>] [--offset N] [--limit N] [--json] [--modrinth-url <URL>]\n       ylmcl-cli resources installed|worlds --data-dir <DIR> --instance <ID> [--json]\n       ylmcl-cli resources remove|enable|disable --data-dir <DIR> --instance <ID> --receipt <ID> [--json]\n       ylmcl-cli resources pack --data-dir <DIR> --project <ID> --file-id <ID> [--name <NAME>] [--sha1 <HEX>] [--json]\n       ylmcl-cli resources install --data-dir <DIR> --instance <ID> --project <ID> --game-version <V> --file-id <ID> [--loader <L>] [--name <FILE-STEM>] [--sha1 <HEX>] [--target <mod|shader_pack|resource_pack|data_pack> [--world <ID>]] [--json] [--modrinth-url <URL>]"
 }
 
 pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {

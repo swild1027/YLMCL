@@ -1,11 +1,8 @@
-//! DOWNLOAD-PACK M2: real community source queries (first contact).
+//! Modrinth discovery and exact release files for the shared application service.
 //!
 //! ARCH-BOUNDARY(app): this module translates one real source (Modrinth v2)
-//! into the frozen 2A wire shapes. It owns no install job, no file receipt and
-//! no second registry: search hits and concrete files stay separate, declared
-//! hashes are carried through unchanged, and a failed request is an error
-//! rather than an empty result. Installation/managed receipts are a later M2
-//! slice, explicitly not claimed here.
+//! into the Rust contract. Search hits, exact files and installation stay
+//! separate. A failed request is an error rather than an empty result.
 
 use serde_json::Value;
 use ylmcl_contract::{
@@ -15,7 +12,7 @@ use ylmcl_contract::{
     ResourceQueryResult,
 };
 
-use crate::{metadata, AppConfig};
+use crate::{metadata, resource_names, AppConfig};
 
 pub const DEFAULT_MODRINTH_API_URL: &str = "https://api.modrinth.com/v2";
 pub const MODRINTH_SOURCE_ID: &str = "modrinth-v2";
@@ -94,7 +91,12 @@ fn query_url(config: &AppConfig, query: &ResourceQuery) -> Result<reqwest::Url, 
     }
     {
         let mut pairs = url.query_pairs_mut();
-        pairs.append_pair("query", &query.search);
+        let search = resource_names::search_term(&query.search);
+        if search.is_empty() {
+            pairs.append_pair("index", "downloads");
+        } else {
+            pairs.append_pair("query", search);
+        }
         pairs.append_pair("limit", &query.page.limit.to_string());
         pairs.append_pair("offset", &query.page.offset.to_string());
         if !facets.is_empty() {
@@ -120,18 +122,40 @@ fn files_url(
             "game_versions",
             &serde_json::to_string(&[&request.game_version]).unwrap(),
         );
-        if let Some(loader) = &request.loader {
-            pairs.append_pair("loaders", &serde_json::to_string(&[loader]).unwrap());
-        }
     }
     Ok(url)
 }
 
-fn project_from_hit(hit: &Value) -> Option<ResourceProject> {
+fn project_from_hit(hit: &Value, category: AcquisitionCategory) -> Option<ResourceProject> {
     let project_id = hit.get("project_id").and_then(Value::as_str)?;
     if project_id.is_empty() {
         return None;
     }
+    let slug = hit
+        .get("slug")
+        .and_then(Value::as_str)
+        .unwrap_or(project_id);
+    let (localized_title, mcmod_url) = resource_names::labels(slug);
+    let path = match category {
+        AcquisitionCategory::Mod => "mod",
+        AcquisitionCategory::Modpack => "modpack",
+        AcquisitionCategory::ShaderPack => "shader",
+        AcquisitionCategory::ResourcePack => "resourcepack",
+        AcquisitionCategory::DataPack => "datapack",
+        AcquisitionCategory::Game => return None,
+    };
+    let mut project_url =
+        reqwest::Url::parse("https://modrinth.com").expect("constant Modrinth origin");
+    project_url
+        .path_segments_mut()
+        .expect("Modrinth has a hierarchical path")
+        .extend([path, slug]);
+    let icon_url = hit
+        .get("icon_url")
+        .and_then(Value::as_str)
+        .and_then(|url| reqwest::Url::parse(url).ok())
+        .filter(|url| url.scheme() == "https" && url.host_str() == Some("cdn.modrinth.com"))
+        .map(|url| url.to_string());
     Some(ResourceProject {
         source_id: MODRINTH_SOURCE_ID.to_string(),
         project_id: project_id.to_string(),
@@ -140,6 +164,12 @@ fn project_from_hit(hit: &Value) -> Option<ResourceProject> {
             .and_then(Value::as_str)
             .unwrap_or(project_id)
             .to_string(),
+        localized_title,
+        icon_url,
+        project_url: Some(project_url.to_string()),
+        mcmod_url,
+        downloads: hit.get("downloads").and_then(Value::as_u64),
+        updated_at: optional_text(hit, "date_modified"),
         summary: hit
             .get("description")
             .and_then(Value::as_str)
@@ -147,6 +177,14 @@ fn project_from_hit(hit: &Value) -> Option<ResourceProject> {
         game_versions: strings(hit.get("versions")),
         loaders: strings(hit.get("categories")),
     })
+}
+
+fn optional_text(value: &Value, key: &str) -> Option<String> {
+    value
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
 }
 
 fn strings(value: Option<&Value>) -> Vec<String> {
@@ -201,6 +239,10 @@ fn file_from_version(version: &Value, request: &ResourceFilesRequest) -> Option<
         version_id: version_id.to_string(),
         file_id: version_id.to_string(),
         file_name: file_name.to_string(),
+        version_name: optional_text(version, "name"),
+        version_number: optional_text(version, "version_number"),
+        published_at: optional_text(version, "date_published"),
+        downloads: version.get("downloads").and_then(Value::as_u64),
         game_versions,
         loaders,
         release_channel: version
@@ -277,7 +319,10 @@ pub(crate) async fn search_resources(
             format!("GET {url} has no hits array"),
         )
     })?;
-    let items: Vec<ResourceProject> = hits.iter().filter_map(project_from_hit).collect();
+    let items: Vec<ResourceProject> = hits
+        .iter()
+        .filter_map(|hit| project_from_hit(hit, query.category))
+        .collect();
     let total = value
         .get("total_hits")
         .and_then(Value::as_u64)
@@ -298,7 +343,7 @@ pub(crate) async fn search_resources(
             offset,
             limit,
             total: Some(total),
-            has_more: total > u64::from(offset + limit),
+            has_more: total > u64::from(offset) + u64::from(limit),
         },
         items,
         empty_reason,
@@ -318,6 +363,7 @@ pub(crate) async fn list_resource_files(
             project_id: request.project_id.clone(),
             game_version: request.game_version.clone(),
             loader: request.loader.clone(),
+            available_loaders: Vec::new(),
             page: PageInfo {
                 offset: request.page.offset,
                 limit: request.page.limit,
@@ -335,10 +381,27 @@ pub(crate) async fn list_resource_files(
             format!("GET {url} did not return a version array"),
         )
     })?;
+    // The exact game version is the upstream filter. Keep the full set of its
+    // loaders so selecting one does not make the other choices disappear.
+    let unfiltered = ResourceFilesRequest {
+        loader: None,
+        ..request.clone()
+    };
     let mut files: Vec<ResourceFile> = versions
         .iter()
-        .filter_map(|version| file_from_version(version, &request))
+        .filter_map(|version| file_from_version(version, &unfiltered))
         .collect();
+    let mut available_loaders: Vec<_> = files
+        .iter()
+        .flat_map(|file| file.loaders.iter().cloned())
+        .collect();
+    available_loaders.sort_unstable();
+    available_loaders.dedup();
+    if let Some(loader) = &request.loader {
+        files.retain(|file| file.loaders.contains(loader));
+    }
+    // Modrinth publishes UTC ISO-8601 timestamps; order before slicing a page.
+    files.sort_by(|left, right| right.published_at.cmp(&left.published_at));
     let total = files.len() as u64;
     let offset = request.page.offset as usize;
     let limit = request.page.limit as usize;
@@ -348,6 +411,7 @@ pub(crate) async fn list_resource_files(
         project_id: request.project_id.clone(),
         game_version: request.game_version.clone(),
         loader: request.loader.clone(),
+        available_loaders,
         page: PageInfo {
             offset: request.page.offset,
             limit: request.page.limit,
@@ -619,6 +683,33 @@ mod tests {
         assert!(pairs
             .iter()
             .any(|(k, v)| k == "facets" && v.contains("versions:1.20.1")));
+    }
+
+    #[test]
+    fn an_empty_query_browses_popular_projects_and_chinese_names_search_the_source() {
+        let mut query = ResourceQuery {
+            category: AcquisitionCategory::Mod,
+            search: String::new(),
+            game_version: None,
+            loader: None,
+            page: PageRequest::default(),
+        };
+        let url = query_url(&config(), &query).unwrap();
+        assert!(url
+            .query_pairs()
+            .any(|(key, value)| key == "index" && value == "downloads"));
+        assert!(!url.query_pairs().any(|(key, _)| key == "query"));
+        for (term, expected) in [
+            ("钠", "sodium"),
+            ("Sodium", "Sodium"),
+            ("自带中文名", "自带中文名"),
+        ] {
+            query.search = term.into();
+            let url = query_url(&config(), &query).unwrap();
+            assert!(url
+                .query_pairs()
+                .any(|(key, value)| key == "query" && value == expected));
+        }
     }
 
     #[test]

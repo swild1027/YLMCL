@@ -36,6 +36,7 @@ export interface ResourceInstallRequest {
   game_version: string;
   loader?: string;
   file_id: string;
+  file_stem?: string;
   expected_sha1?: string;
   target?: ResourceTarget;
 }

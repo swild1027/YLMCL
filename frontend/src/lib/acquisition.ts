@@ -72,6 +72,12 @@ export interface ResourceProject {
   source_id: string;
   project_id: string;
   title: string;
+  localized_title?: string;
+  icon_url?: string;
+  project_url?: string;
+  mcmod_url?: string;
+  downloads?: number;
+  updated_at?: string;
   summary?: string;
   game_versions?: string[];
   loaders?: string[];
@@ -81,6 +87,7 @@ export interface ResourceFilesResponse {
   project_id: string;
   game_version: string;
   loader?: string;
+  available_loaders?: string[];
   page: PageInfo;
   files: ResourceFile[];
   failures?: AcquisitionError[];
@@ -98,6 +105,10 @@ export interface ResourceFile {
   version_id: string;
   file_id: string;
   file_name: string;
+  version_name?: string;
+  version_number?: string;
+  published_at?: string;
+  downloads?: number;
   game_versions?: string[];
   loaders?: string[];
   release_channel?: string;

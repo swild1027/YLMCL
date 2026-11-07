@@ -605,6 +605,18 @@ pub struct ResourceProject {
     pub project_id: String,
     pub title: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub localized_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mcmod_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub summary: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game_versions: Vec<String>,
@@ -671,6 +683,14 @@ pub struct ResourceFile {
     pub version_id: String,
     pub file_id: String,
     pub file_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_number: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub downloads: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub game_versions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -938,6 +958,9 @@ pub struct ResourceFilesResponse {
     pub game_version: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loader: Option<String>,
+    /// Loaders from all files for the selected Minecraft version, before filtering or paging.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub available_loaders: Vec<String>,
     pub page: PageInfo,
     pub files: Vec<ResourceFile>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1065,6 +1088,9 @@ pub struct ResourceInstallRequest {
     pub loader: Option<String>,
     /// The `file_id` of the exact version/file the player chose.
     pub file_id: String,
+    /// Optional name without the extension; the source still owns the bytes and format.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_stem: Option<String>,
     /// The `sha1` the player saw. The install refuses when the source now
     /// reports different bytes instead of silently installing them.
     #[serde(default, skip_serializing_if = "Option::is_none")]

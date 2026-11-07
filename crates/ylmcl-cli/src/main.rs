@@ -1243,6 +1243,7 @@ async fn run_resources(raw: &[String]) -> i32 {
                 game_version: args.game_version.clone().unwrap_or_default(),
                 loader: args.loader.clone(),
                 file_id: args.file_id.clone().unwrap_or_default(),
+                file_stem: args.name.clone(),
                 expected_sha1: args.sha1.clone(),
                 target: args.install_target(),
             };

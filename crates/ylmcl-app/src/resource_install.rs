@@ -97,12 +97,26 @@ fn instance_receipts(data_dir: &Path, instance_id: &str) -> Vec<ResourceReceipt>
 /// before it becomes part of an instance path.
 fn safe_file_name(name: &str) -> Result<String, CommandError> {
     let name = name.trim();
-    let plain = !name.is_empty() && name != "." && name != ".." && !name.contains(['/', '\\', ':']);
-    if !plain {
-        return Err(CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("the source file name {name:?} is not a plain file name"),
-        ));
+    let base = name
+        .split('.')
+        .next()
+        .unwrap_or_default()
+        .trim_end()
+        .to_ascii_uppercase();
+    let device = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
+        || base
+            .strip_prefix("COM")
+            .or_else(|| base.strip_prefix("LPT"))
+            .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'0'..=b'9']));
+    if name.is_empty()
+        || name.ends_with('.')
+        || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
+        || name.chars().any(char::is_control)
+        || device
+    {
+        return Err(CommandError::invalid_argument(format!(
+            "{name:?} is not a valid resource file name"
+        )));
     }
     Ok(name.to_string())
 }
@@ -185,6 +199,11 @@ impl AppService {
         game_dir: &Path,
         request: ResourceInstallRequest,
     ) -> Result<ResourceInstallResponse, CommandError> {
+        let requested_name = request
+            .file_stem
+            .as_deref()
+            .map(safe_file_name)
+            .transpose()?;
         let resolved = resource_source::resolve_file(
             &self.client,
             &self.config,
@@ -232,6 +251,15 @@ impl AppService {
             file_name.truncate(file_name.len() - 4);
             file_name.push_str(".zip");
         }
+        if let Some(stem) = &requested_name {
+            file_name = match Path::new(&file_name)
+                .extension()
+                .and_then(|value| value.to_str())
+            {
+                Some(extension) => format!("{stem}.{extension}"),
+                None => stem.clone(),
+            };
+        }
         let (_, writable) = resource_root(data_dir, &request.instance_id)?;
         let relative_dir = writable
             .strip_prefix(game_dir)
@@ -257,10 +285,23 @@ impl AppService {
                 format!("cannot prepare {}: {error}", dir.display()),
             )
         })?;
-        let relative_path = format!("{relative_dir}/{file_name}");
-        let destination = dir.join(&file_name);
         let id = receipt_id(&request.instance_id, &request.file_id, &relative_dir);
         let existing = read_receipt(&receipt_path(data_dir, &id));
+        if let Some(receipt) = &existing {
+            if requested_name.is_none() {
+                file_name.clone_from(&receipt.file_name);
+            } else if receipt.file_name != file_name
+                && (active_path(game_dir, receipt).exists()
+                    || disabled_path(game_dir, receipt).exists())
+            {
+                return Err(CommandError::invalid_argument(format!(
+                    "this version is already installed as {}; remove it before changing its file name",
+                    receipt.file_name
+                )));
+            }
+        }
+        let relative_path = format!("{relative_dir}/{file_name}");
+        let destination = dir.join(&file_name);
         let receipts = instance_receipts(data_dir, &request.instance_id);
 
         // Dependencies are reported before anything is written: a required one
@@ -311,7 +352,8 @@ impl AppService {
         // The same bytes already installed: report the receipt instead of
         // downloading again, but only when the file on disk is still those bytes.
         if let Some(receipt) = &existing {
-            if receipt.sha1.eq_ignore_ascii_case(&resolved.sha1)
+            if receipt.enabled
+                && receipt.sha1.eq_ignore_ascii_case(&resolved.sha1)
                 && file_sha1(&destination)
                     .is_some_and(|sha1| sha1.eq_ignore_ascii_case(&resolved.sha1))
             {

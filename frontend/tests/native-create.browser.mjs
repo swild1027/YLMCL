@@ -61,7 +61,9 @@ try {
       },
     };
   });
-  await page.goto("http://127.0.0.1:1420/#home");
+  await page.goto(
+    (process.env.FRONTEND_URL || "http://127.0.0.1:1420") + "/#home",
+  );
   await page.getByRole("heading", { name: "从第一个世界开始" }).waitFor();
   await page
     .getByRole("button", { name: "下载游戏", exact: true })

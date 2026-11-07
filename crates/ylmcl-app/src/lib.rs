@@ -37,6 +37,7 @@ mod launch;
 mod metadata;
 mod modpack;
 mod resource_install;
+mod resource_names;
 mod resource_source;
 mod runtime;
 mod source;
