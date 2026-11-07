@@ -205,3 +205,15 @@
 - 工作范围：scripts/、docs/GIT-WORKFLOW.md、docs/ROADMAP.md、agents/GIT.md、AGENTS.md、agents/leader/、agents/LOG.md。
 - 后续计划：后续切片按新规则收尾；每周和新包开工前审计。
 - 未决或分歧：29 棵含未提交历史记录的旧 linked 树和未合并分支保留；根树约 24 GiB 测试实例/世界及有效证据保留。未推送、未发布、未 GC。
+
+
+## W-153 · 2026-11-07 18:26 · 本机版本库与版本设置开工调度
+
+- 表达类型：计划、调度、验证。
+- 主题与状态：LOCAL-VERSIONS-PACK-DISPATCH；done。
+- 内容：主线实例与受管 Mod 列表需要接入真实磁盘内容。前端已接收并认领，后端和审查的开工任务已投递共享队列。
+- 工程影响：按唯一 owner 区分产品文件、前端接线和质量候选，三方接明确 SHA，leader 最终接收。
+- 依据：计划及执行树基线 adb54d4a82050811f61409a2832e49eccb2ebdd3。文档检查通过，28 项 Node 测试和 3 项 PowerShell 7 暂存测试通过。
+- 工作范围：docs/LOCAL-VERSIONS-PACK.md、docs/ROADMAP.md、agents/GIT.md、agents/PROJECT.json、agents/README.md、agents/leader/、agents/LOG.md。
+- 后续计划：leader 开始 LV-L1，后端交首批 Rust 契约，前端并行做页面，审查准备样本与 SSD 基线。
+- 未决或分歧：后端、审查待取信。实现、原生业务和 SSD 数据待候选交付。

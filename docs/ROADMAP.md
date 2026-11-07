@@ -57,7 +57,9 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 | gpt-executor | `workspaces/ylmcl-gpt-local-versions` · `codex/gpt-local-versions` | 先做版本池、选择列表及四栏结构。通过已交契约 SHA 接 Tauri 和原生调用，继续 Mod 与导出交互。 |
 | ds-reviewer | `workspaces/ylmcl-review-local-versions` · `codex/review-local-versions` | 先准备双根、损坏版本、共享与隔离样本，并测 SSD 首屏和前台基线。按提交组装候选、debug、定位和回归，集中交候选 SHA 与证据。 |
 
-开工按[任务分解](LOCAL-VERSIONS-PACK.md#dispatch)和[本包 Git 委托](../agents/GIT.md#local-versions-delegation)接入。首个契约、实际玩家流程、整包证据是三方自检点。接收与开工以目标会话、队列取信及本轮工作树 CURRENT 为准。旧树沿[工作区定期清理](GIT-WORKFLOW.md#工作区定期清理)处理。
+三棵执行树从开工提交 `adb54d4a82050811f61409a2832e49eccb2ebdd3` 建立。开工首发时，前端会话已接收并在新树认领，后端与审查的任务已进入各自共享队列，待目标会话取信。后续开工与交付以本轮工作树 CURRENT 及明确提交为准。
+
+开工按[任务分解](LOCAL-VERSIONS-PACK.md#dispatch)和[本包 Git 委托](../agents/GIT.md#local-versions-delegation)接入。首个契约、实际玩家流程、整包证据是三方自检点。旧树沿[工作区定期清理](GIT-WORKFLOW.md#工作区定期清理)处理。
 
 ## 10. 验证与维护
 

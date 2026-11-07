@@ -1,72 +1,75 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 189,
-  "updated_at": "2026-11-07T08:29:47.854Z",
-  "baseline_commit": "93a4708a20e56ff6d2e36bb11e758f029db586bf",
+  "revision": 194,
+  "updated_at": "2026-11-07T10:26:28.046Z",
+  "baseline_commit": "adb54d4a82050811f61409a2832e49eccb2ebdd3",
   "session": null,
   "task": {
-    "id": "workspace-disk-hygiene",
-    "stage": "工作树、分支与构建产物清理",
+    "id": "LOCAL-VERSIONS-PACK-DISPATCH",
+    "stage": "主控前置计划与开工调度",
     "status": "done",
-    "objective": "释放项目构建缓存占用，退休已保存的旧工作树和已合并分支，并建立可审计的定期清理规则。",
+    "objective": "交付本机版本库、版本设置、Mod 管理和基础导出的专项计划，给后端、前端和审查提供各自开工树与明确交付点。",
     "scope": [
-      "scripts/",
-      "docs/GIT-WORKFLOW.md",
+      "docs/LOCAL-VERSIONS-PACK.md",
       "docs/ROADMAP.md",
       "agents/GIT.md",
-      "AGENTS.md",
+      "agents/PROJECT.json",
+      "agents/README.md",
       "agents/leader/",
       "agents/LOG.md"
     ],
-    "completed": [
-      "C 盘可用空间由约 164 GiB 增至 243 GiB，释放约 79 GiB；根树和旧树的 Rust、Tauri、前端及自定义 Cargo 缓存已清理。",
-      "非强制退休 8 棵无未提交内容的旧工作树；删除已合并的 m1-integration 和本次临时分支，未合并成果保留。",
-      "旧独立仓库保留本地历史，由约 2.9 GiB 降至 81 MiB；workspaces 降至约 829 MiB。",
-      "提交 6d52bc6、a271615、b6941e1 已接入本地 main；验收后即退休、每周补查 24 小时残留的规则生效。"
-    ],
     "non_goals": [
-      "不删除真实实例、世界、fixtures、锁文件、当前有效验收证据或归属不明的未提交成果。",
-      "不推送、不发布、不改写历史，不清理 Git 对象数据库。"
+      "本次为计划与调度切片。生产实现和验收分别由专项计划约定的角色完成。"
+    ],
+    "completed": [
+      "主控冻结扫描、实例目标、共享目录、设置、Mod 和导出的前置语义，专项计划与 Git 委托接入本地 main。",
+      "后端、前端、审查三棵独立工作树均从开工计划提交建立。",
+      "前端会话已接收并在新树认领。后端与审查已投递共享队列，核对时待取信。"
     ],
     "next_actions": [
-      "后续切片验收即清理；每周及新包开工前运行 workspace-hygiene 审计。"
+      "leader 在本包主控树按 LV-L1 认领外部实例身份、路径和原地启动，交可消费 SHA。",
+      "后端和审查在各自新树取信。三方按专项计划对接契约、修补与候选，整包一次交主控终验。"
     ],
     "blockers": [],
-    "dependencies": []
+    "dependencies": [
+      "f5a5e72aea039809357b3aeade89b96c628a7d66",
+      "adb54d4a82050811f61409a2832e49eccb2ebdd3"
+    ]
   },
   "read_next": [
     "docs/ROADMAP.md",
-    "docs/PLAYER-FLOWS.md",
+    "docs/LOCAL-VERSIONS-PACK.md",
     "docs/INTERFACES.md",
-    "docs/DEVELOPMENT.md"
+    "docs/DEVELOPMENT.md",
+    "agents/GIT.md"
   ],
   "working_copy": {
     "paths": [],
-    "attribution": "本地 main 已接入全部清理规则；没有保留本次临时工作树。",
-    "note": "29 棵含未提交历史记录的旧 linked 工作树保留；根树测试实例和有效证据未删除。"
+    "attribution": "leader 本包计划与调度",
+    "note": "本树作为下一切片 LV-L1 接入点。旧树与实际游戏数据留存。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "6d52bc66d84189595e0dd3976ac072e864ba5e94",
-      "summary": "repository 检查通过：28 项 Node 测试、3 项 Windows staging 测试，文档链接和 Git 防护无错误。"
-    },
-    {
-      "kind": "verified",
-      "ref": "b6941e1",
-      "summary": "自定义 Cargo 缓存识别新增回归通过；真实仓库 plan/apply 均为 0 错误，最终无已合并且未检出的分支。"
+      "ref": "adb54d4a82050811f61409a2832e49eccb2ebdd3",
+      "summary": "文档检查 265 个链接、0 错误，仓库 Node 测试 28 项通过。默认 Windows PowerShell 缺 Get-FileHash，PowerShell 7 单独验证原生暂存测试 3 项通过。"
     },
     {
       "kind": "observed",
-      "ref": "target/workspace-hygiene-final.json",
-      "summary": "最终 30 棵工作树含 main；29 棵 dirty linked 保留，无自动退休或分支删除。df 可用空间 164→243 GiB。"
+      "ref": "adb54d4a82050811f61409a2832e49eccb2ebdd3",
+      "summary": "本地 main 已接计划。三棵执行树核对为同一开工 SHA。前端在新树认领，后端与审查共享队列回执为 pending。"
+    },
+    {
+      "kind": "unverified",
+      "ref": "docs/LOCAL-VERSIONS-PACK.md",
+      "summary": "新增功能、原生游戏链和 SSD 性能归候选实测。机械盘性能未实测。"
     }
   ],
   "handoff": {
-    "summary": "项目构建垃圾已清理并释放约 79 GiB；完成即退休和每周补查规则已入 main，未提交成果与真实证据保留。",
-    "last_log": "W-152",
-    "released_session": "7b145c5c-65dc-4069-aa1d-a611f9d4b8cc",
-    "released_at": "2026-11-07T08:29:47.854Z"
+    "summary": "前置计划和投递完成。按 LV-L1 开始外部版本目标解析，执行组按各自首接点推进。",
+    "last_log": "W-153",
+    "released_session": "e70a2319-d03e-4e31-b89a-e67d6d2301bf",
+    "released_at": "2026-11-07T10:26:28.046Z"
   }
 }
