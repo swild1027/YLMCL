@@ -157,3 +157,15 @@
 - 工作范围：AGENTS.md、agents/、docs/ROADMAP.md、docs/DOWNLOAD-PACK.md、docs/DOWNLOAD-INTERFACES.md。
 - 后续计划：两执行者和质量自行推进M1–M4，主控仅整包终验或人类召回。
 - 未决或分歧：M1交付由质量自行核对，整包最终验收待后续准备。
+
+
+## W-149 · 2026-11-07 12:47 · DOWNLOAD-PACK 终验、架构修补与 UI 精修
+
+- 表达类型：审查、修改、验证。
+- 主题与状态：download-pack-final-acceptance-ui；done。
+- 内容：修复资源分类、依赖及隔离目录错配；收据区分世界，统一下载设置和接口；精修 UI 与物品栏人物。
+- 工程影响：延用 core/AppService/contract 现有所有权，去掉冗余分支和跨层重复规则。
+- 依据：714a80f8a68ba07737ca3361e83e1923fbe43b93；验证与限制见终验记录及 leader CURRENT。
+- 工作范围：crates/、frontend/、fixtures/、docs/、agents/leader/、agents/LOG.md、agents/PROJECT.json、Cargo.toml、Cargo.lock。
+- 后续计划：本轮结束，无后续调度。
+- 未决或分歧：未实现能力、组合世界和逐像素对照见 docs/DOWNLOAD-PACK-ACCEPTANCE.md。

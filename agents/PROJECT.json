@@ -18,7 +18,7 @@
     "compatibility": "docs/COMPATIBILITY.md",
     "user_decisions": "agents/README.md",
     "handoff_rules": "agents/PROTOCOL.md",
-    "review_snapshot": "docs/M5-2B1-ACCEPTANCE.md",
+    "review_snapshot": "docs/DOWNLOAD-PACK-ACCEPTANCE.md",
     "current_round": "docs/ROADMAP.md#9-当前调度与交付接点",
     "player_flows": "docs/PLAYER-FLOWS.md",
     "work_package": "docs/DOWNLOAD-PACK.md",

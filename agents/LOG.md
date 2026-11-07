@@ -228,3 +228,16 @@
 结论：消息/coord16/0，61文档241链接通过；未重审产品。
 遗留：M1交付由质量自行核对，整包最终验收待后续准备。
 下一步：两执行者和质量自行推进M1–M4，主控仅整包终验或人类召回。
+
+
+## W-149 · 2026-11-07 12:47 · DOWNLOAD-PACK 终验、架构修补与 UI 精修
+
+工作轮数：W-149
+时间：2026-11-07 12:47
+执行者：leader
+审查人：gpt-reviewer
+审查对象文件：crates/、frontend/、fixtures/、docs/、agents/leader/、agents/LOG.md、agents/PROJECT.json、Cargo.toml、Cargo.lock
+修改：接收 5db7eb2，修补 714a80f；ROADMAP 结尾。
+发现：修复资源分类、依赖及隔离目录错配；收据区分世界，统一下载设置和接口；精修 UI 与物品栏人物。
+结论：定向 Rust、前端 110、Tauri 6 及真实原生窗口和公网数据包样本通过；按已交范围接收，无后续调度。
+遗留：未实现能力、组合世界和逐像素对照见 docs/DOWNLOAD-PACK-ACCEPTANCE.md。

@@ -1,44 +1,50 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 165,
-  "updated_at": "2026-11-06T11:47:36.998Z",
-  "baseline_commit": "943ebf28b7bd09cbb5d0cb6f917fa22c59d8dd80",
+  "revision": 171,
+  "updated_at": "2026-11-07T04:47:01.941Z",
+  "baseline_commit": "714a80f8a68ba07737ca3361e83e1923fbe43b93",
   "session": null,
   "task": {
-    "id": "low-frequency-leadership",
-    "stage": "主控低频介入与团队长流程自治",
+    "id": "download-pack-final-acceptance-ui",
+    "stage": "DOWNLOAD-PACK 终验与结尾",
     "status": "done",
-    "objective": "将例行通信和阶段协调留给两执行者及质量，主控仅前置长流程与最终验收，未决原则冲突经人类召回",
+    "objective": "接收 M1–M4 已交范围，修复真实的跨模块和使用问题，精修界面，按实际证据结束本轮计划。",
     "scope": [
-      "AGENTS.md",
-      "agents/",
-      "docs/ROADMAP.md",
-      "docs/DOWNLOAD-PACK.md",
-      "docs/DOWNLOAD-INTERFACES.md"
+      "crates/",
+      "frontend/",
+      "fixtures/",
+      "docs/",
+      "agents/leader/",
+      "agents/LOG.md",
+      "agents/PROJECT.json",
+      "Cargo.toml",
+      "Cargo.lock"
     ],
     "non_goals": [
-      "不验收本轮新M1产品或改生产代码",
-      "不增加审批/通信守卫框架",
-      "不推送发布"
+      "不引入通用框架或旧格式迁移",
+      "不接管其他身份工作树",
+      "不推送或发布"
     ],
     "completed": [
-      "AGENTS/PROTOCOL/长包和接口方向同步低频主控模式，H051记录用户决定",
-      "all广播仅执行团队，leader需显式选择；跨真实worktree路由测试通过",
-      "当前M1交付消息已原样转质量，产品未在本轮复审",
-      "消息与coord16/0，61文档241链接及coord检查通过"
+      "接收 fc2cc75 产品范围，Rust 对应 a1a5079；产品输入提交 5db7eb2",
+      "修复资源分类、依赖、收据归属、实例目录与共享下载设置；同步 Rust、CLI、Tauri 和 TS 接口",
+      "下载中心、实例与首页 UI 精修；左下人物按 Java 26.2 物品栏输入和渲染规则实现",
+      "按实际交付结尾；缺口与未验证路径见终验记录"
     ],
     "next_actions": [
-      "一次发布并通知执行团队，不要求回执或例行进度",
-      "主控退出常规调度；整包终验或人类明确召回时再接手"
+      "本轮结尾，无后续调度；从 ROADMAP 与终验记录恢复现状。"
     ],
     "blockers": [],
-    "dependencies": []
+    "dependencies": [
+      "fc2cc7510c69c23d4e7e849d619972ee733b7b14",
+      "a1a5079d4c81ad2a2d2c02e9721415a20617a6a7"
+    ]
   },
   "read_next": [
-    "agents/PROTOCOL.md",
     "docs/ROADMAP.md",
-    "docs/DOWNLOAD-PACK.md"
+    "docs/DOWNLOAD-PACK-ACCEPTANCE.md",
+    "docs/INTERFACES.md"
   ],
   "working_copy": {
     "paths": [
@@ -46,31 +52,35 @@
       "agents/ds-reviewer/CURRENT.json",
       "agents/gpt-executor/CURRENT.json"
     ],
-    "note": "不复审或修改M1产品",
-    "attribution": "本人树bootstrap快照，保留不提交；本轮只写协作规则与消息路由"
+    "attribution": "集成树保留其他身份原有 bootstrap 快照，全部排除于交付。",
+    "note": "验证日志、截图及测试数据留在集成树 target/acceptance/。"
   },
   "evidence": [
     {
-      "ref": "node --test agents/comm.test.mjs agents/coord.test.mjs",
       "kind": "verified",
-      "summary": "16 passed/0 failed；含跨linked-worktree all广播排除leader、对等成员正常收信。"
+      "ref": "714a80f8a68ba07737ca3361e83e1923fbe43b93 / target/acceptance/",
+      "summary": "整合期根 Rust 全量 670/0/1；最终 core 56、资源安装 21、来源 6、CLI 资源 5 均通过；fmt/Clippy 通过。"
     },
     {
-      "ref": "node scripts/check-context.mjs / node agents/coord.mjs check",
       "kind": "verified",
-      "summary": "61文档241链接无错误，协作状态有效。"
+      "ref": "714a80f8a68ba07737ca3361e83e1923fbe43b93 / target/acceptance/",
+      "summary": "前端 110/0、native 构建、Tauri lib 6/0、浏览器 IPC 替身回归通过；仓库 Node 25/0，Windows stage 3/0。"
     },
     {
-      "ref": "M1前端3e28a158dca71955eceb098de010c6a1ae87cfbd / 1c106a5",
-      "kind": "reported",
-      "summary": "作者交付及未验项已转质量队列；主控本轮未重新验收、未导入产品。"
+      "kind": "observed",
+      "ref": "docs/DOWNLOAD-PACK-ACCEPTANCE.md",
+      "summary": "真实原生窗口及官方目录；Modrinth 五类查询和混合数据包写入模拟世界，SHA-1 一致且重试复用。"
+    },
+    {
+      "kind": "unverified",
+      "ref": "docs/DOWNLOAD-PACK-ACCEPTANCE.md",
+      "summary": "最终组合完整世界链、官方同条件逐像素对照未验；初始模组批选、自动依赖、资源后台取消和隔离 mrpack 仍缺。"
     }
   ],
   "handoff": {
-    "last_log": "W-148",
-    "bootstrap_confirmed_by_owner": true,
-    "summary": "H051低频主控规则已落盘：长流程前置，三方自协调，all不含leader；普通问题不直达，未决原则冲突经人类召回，整包最终验收。主控不驻场轮询，不重审本轮M1交付。",
-    "released_session": "2985b454-051b-4a18-abf0-21f5ec5acb96",
-    "released_at": "2026-11-06T11:47:36.998Z"
+    "summary": "DOWNLOAD-PACK 按已交付范围接收并结束，无新调度。实际功能、实测和缺口见终验记录。",
+    "last_log": "W-149",
+    "released_session": "866b13fe-62ab-419d-bff2-899e686adfe2",
+    "released_at": "2026-11-07T04:47:01.941Z"
   }
 }
