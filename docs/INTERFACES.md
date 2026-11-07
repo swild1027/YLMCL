@@ -105,7 +105,7 @@ cancelled=false 可表示提交已开始或已经结束，当前 status 没有 C
 
 - 唯一入口：`AppService::install_modpack(ModpackInstallRequest) -> ImportModpackResponse`；命令常量 `MODPACK_INSTALL_COMMAND="install_modpack"`；CLI `resources pack --data-dir --project --file-id [--name] [--sha1]`。
 - 请求只给来源文件身份（project/file），**不传游戏版本或 loader**：包清单拥有这些事实，避免调用方与包声明互相矛盾。`expected_sha1` 与来源现值不符时在下载前拒绝（`target_changed`）。
-- 流程：`resolve_pack` 重新向来源确认归属与主文件、要求容器确为 `.mrpack`；用既有 `DownloadManager` 校验下载到 `<data_dir>/acquisition/downloads/<sha1>.mrpack`（同 sha1 已缓存则复用）；随后交给**既有** `modpack::import`，默认新建实例、尊重包声明的游戏/组件与 overrides；导入结束删除临时容器。不执行包内脚本，不覆盖既有实例。
+- 流程：重新向所选来源确认归属与主文件；用既有 `DownloadManager` 校验容器后按对应清单导入（Modrinth `.mrpack`，CurseForge 客户端 `.zip`）。新实例尊重包声明的游戏、组件与 overrides，导入结束删除临时容器。不执行包内脚本，不覆盖既有实例。实例导入后复用游戏安装入口，Forge/NeoForge 安装器可显式指定独立 Java 路径。
 - 分类查询：`resources search --category modpack` 走同一 `ResourceQuery`（真实来源 facet `project_type:modpack`），具体包版本沿用 `list_resource_files`。
 - 受控测试：非 `.mrpack` 文件被拒且不下载；损坏容器导入失败且不留实例、临时容器已清理；`expected_sha1` 漂移下载前拒绝。真实证据（2026-11-06）：`Simply Optimized & Up to Date 1.20.1`（`IWnOJA2V`/`W2X8ij3C`，17572 字节容器）安装为实例 `i-18e577bd855ebde4-0`，17 个受管模组 + 22 个 overrides，fabric `0.18.4` 取自包声明。
 - 未包含：整合包内文件缺失/来源受限时的逐项提示、包内依赖冲突的用户决策、真实启动进入世界。
@@ -130,5 +130,5 @@ cancelled=false 可表示提交已开始或已经结束，当前 status 没有 C
 ## 社区来源：Modrinth / CurseForge
 
 - 搜索、发行版、单文件安装及整合包请求共用 `source`：缺省为 `modrinth-v2`，显式 CurseForge 使用 `curseforge-v1`。项目/发行版返回 `source_id`；UI 原样回传，CLI 用 `--source curseforge`。两个来源都复用 AppService、下载校验与实例管理。
-- CurseForge 元数据走[官方 API](https://docs.curseforge.com/rest-api/)。key 只由 Rust 向官方 API 发送；Tauri 设置和 CLI 经同一个 `AppService::configure_curseforge` 验证后写入 Windows DPAPI，配置见[开发入口](DEVELOPMENT.md#curseforge-本机配置)。作者禁止分发、文件不可用或无官方 URL 时标 `source_restricted`；缺 SHA-1 或容器不支持时标 `not_adapted`。限制状态可列出文件、跳到项目页；不猜 CDN 地址。
+- CurseForge 元数据走[官方 API](https://docs.curseforge.com/rest-api/)。key 只由 Rust 向官方 API 发送；Tauri 设置和 CLI 经同一个 `AppService::configure_curseforge` 用只读批量请求验证后写入 Windows DPAPI，避免缓存的 GET 造成误判，配置见[开发入口](DEVELOPMENT.md#curseforge-本机配置)。作者禁止分发、文件不可用或无官方 URL 时标 `source_restricted`；缺 SHA-1 或容器不支持时标 `not_adapted`。限制状态可列出文件、跳到项目页；不猜 CDN 地址。
 - 在线客户端 `.zip` 按 `minecraftModpack` 清单版本 1 解析游戏、Fabric/Forge/NeoForge、必需文件与 overrides。按官方 ID 批量解析文件并在创建实例前拒绝缺失或受限的必需项；同一导入器负责文件校验和失败清理。整合包可引用模组、材质包和光影包；需要具体世界的文件须由包自己的 overrides 布置。本地文件导入仍为 `.mrpack`。

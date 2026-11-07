@@ -64,13 +64,14 @@ pub(crate) async fn configure(client: &Client, raw: &str) -> Result<(), CommandE
         client,
         key: key_header(raw)?,
     };
+    // The CDN can serve a cached GET even with an invalid key. A read-only
+    // batch lookup uses POST, so the service actually checks this credential.
+    // CurseForge requires a nonempty list; only the successful response matters.
     let _: Envelope<Vec<serde_json::Value>> = api
-        .get(
-            "/categories",
-            &[
-                ("gameId", GAME_ID.to_string()),
-                ("classesOnly", "true".into()),
-            ],
+        .request(
+            client
+                .post(format!("{API}/mods"))
+                .json(&serde_json::json!({"modIds": [238222]})), // Just Enough Items
         )
         .await?;
     let path = key_path().ok_or_else(|| {

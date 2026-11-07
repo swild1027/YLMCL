@@ -55,7 +55,13 @@ async function setup(page, category, options = {}) {
       const checksum = { algorithm: "sha1", value: "0".repeat(40) };
       const releases = [
         ["alpha", "下一版试验", "alpha", "2026-10-28", "fabric"],
-        ["file", "稳定发行版", "release", "2026-10-26", "fabric"],
+        [
+          "file",
+          "稳定发行版",
+          "release",
+          "2026-10-26",
+          category === "modpack" ? "forge" : "fabric",
+        ],
         ["beta", "测试发行版", "beta", "2026-10-24", "forge"],
         ["old", "早期发行版", "alpha", "2026-10-22", "fabric"],
       ].map(([id, name, channel, date, loader]) => ({
@@ -361,6 +367,9 @@ try {
       await confirmation
         .getByRole("textbox", { name: /版本名称/ })
         .fill("我的测试版本");
+      await confirmation
+        .getByRole("textbox", { name: /安装器 Java/ })
+        .fill("C:/Java/bin/java.exe");
     }
     if (category === "datapack") {
       assert.equal(
@@ -387,6 +396,12 @@ try {
       assert.equal(requests[0].request.name, "我的测试版本");
       assert.equal(requests[0].request.file_id, "file");
       assert.equal(requests[0].request.source, "modrinth-v2");
+      assert.deepEqual(
+        (await calls(page, "start_instance_install")).map(
+          (args) => args.installerJava,
+        ),
+        ["C:/Java/bin/java.exe", "C:/Java/bin/java.exe"],
+      );
     } else {
       await page
         .getByRole("status")

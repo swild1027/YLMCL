@@ -133,6 +133,10 @@ export default function ResourceDownloadDialog({
   const [world, setWorld] = useState("");
   const title = project.localized_title ?? project.title;
   const [name, setName] = useState(`${title} ${file.version_number ?? game}`);
+  const [installerJava, setInstallerJava] = useState("");
+  const hasInstaller =
+    isPack &&
+    file.loaders?.some((loader) => loader === "forge" || loader === "neoforge");
   const targets = isPack
     ? []
     : instances.filter((entry) => {
@@ -196,7 +200,11 @@ export default function ResourceDownloadDialog({
           packDraft.current = { key: packKey, instanceId: created };
         }
         await nativeInstanceStore.refresh();
-        const job = await nativeInstanceStore.install(created);
+        const java = installerJava.trim();
+        const job = await nativeInstanceStore.install(
+          created,
+          java ? { installer_java: java } : undefined,
+        );
         packDraft.current = null;
         onOpenJob(job.job_id);
         return;
@@ -261,6 +269,18 @@ export default function ResourceDownloadDialog({
               onChange={(event) => setName(event.target.value)}
             />
             <small>这个名称会显示在你的游戏实例中。</small>
+          </label>
+        )}
+        {hasInstaller && downloadable && (
+          <label className="field">
+            安装器 Java
+            <input
+              value={installerJava}
+              disabled={busy}
+              onChange={(event) => setInstallerJava(event.target.value)}
+              placeholder="填写 java.exe 的完整路径"
+            />
+            <small>Forge 或 NeoForge 的安装器需要合适的 Java。</small>
           </label>
         )}
         {!isPack && downloadable && (
