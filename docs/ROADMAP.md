@@ -50,8 +50,8 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 9. 当前调度与交付接点
 
-- leader：`workspaces/ylmcl-leader-greenfield-simplify` / `codex/leader-greenfield-simplify`，负责本次整体验收、明确修补、UI 精修和干净 main 最终接收。
-- ds-executor / gpt-executor / ds-reviewer：本轮执行安排结束；各原树/分支/提交及本人记录保留，不接管其会话、不从旧 CURRENT 重复派工。没有新的开工任务。
+- leader：本轮整体验收、明确修补、UI 精修和 main 接收均已结束；旧 leader 工作树不再是当前开发入口。
+- ds-executor / gpt-executor / ds-reviewer：本轮执行安排结束，不接管其会话、不从旧 CURRENT 重复派工。已提交成果沿 SHA/分支追溯；旧树按 [Git流程](GIT-WORKFLOW.md#工作区定期清理) 退休，含未提交记录的历史树在成果保留核对完成前不清除。实际位置以 `git worktree list` 为准。
 - 结束后只保留终验结果、真实缺口和定位入口，不逐节点调用主控。需要再开发时依真实依赖分工；临时讨论仍可用 `agents/comm.mjs`，结论回权威文档。
 
 ## 10. 验证与维护
