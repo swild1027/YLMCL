@@ -254,3 +254,16 @@
 发现：旧文件列表请求超过分页上限；资源浏览从实例选择中解耦。
 结论：受影响 Rust、Tauri、前端及浏览器回归通过；实查 Modrinth 五类。
 遗留：完整译名与其他来源未接；原生窗口和进入游戏未验。
+
+
+## W-151 · 2026-11-07 15:21 · CurseForge 来源与资源下载确认
+
+工作轮数：W-151
+时间：2026-11-07 15:21
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、docs/、agents/leader/、agents/LOG.md
+修改：接入 CurseForge 官方来源；仅整合包保留命名；凭据加密保存。
+发现：分类查询的 CDN 缓存会误判凭据；已改用只读批量验证。作者限制保持可见。
+结论：原生搜索和封面、光影安装、Forge 整合包安装通过；代码 93a4708。
+遗留：未进入游戏世界；本地通用 ZIP 导入不在本轮。

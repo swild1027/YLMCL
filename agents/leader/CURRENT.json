@@ -1,15 +1,15 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 179,
-  "updated_at": "2026-11-07T06:08:29.835Z",
-  "baseline_commit": "56cb0b9a64b671f7b22a70dc433071811260bfb3",
+  "revision": 183,
+  "updated_at": "2026-11-07T07:21:35.244Z",
+  "baseline_commit": "93a4708a20e56ff6d2e36bb11e758f029db586bf",
   "session": null,
   "task": {
-    "id": "download-center-discovery",
-    "stage": "下载中心探索与资源详情",
+    "id": "curseforge-download-center",
+    "stage": "CurseForge 与资源下载确认",
     "status": "done",
-    "objective": "实现可直接浏览的社区资源目录、双语查找、真实封面和版本信息、分级选择以及确认名称后下载。",
+    "objective": "接入 CurseForge 官方来源和本机凭据，只有整合包在下载前命名实例。",
     "scope": [
       "crates/ylmcl-app/",
       "crates/ylmcl-contract/",
@@ -20,17 +20,17 @@
       "agents/LOG.md"
     ],
     "non_goals": [
-      "不引入新的下载系统或资源来源",
-      "不修改其他身份交接或用户游戏数据",
-      "不发布制品"
+      "不将凭据入库，不绕过作者下载权限。",
+      "不扩展本地通用 ZIP 导入，不发布制品。"
     ],
     "completed": [
-      "目录默认热门，列表展示封面、已知中文名和来源指标。",
-      "详情按实际游戏版本/加载器读发行版，确认名称后安装到明确目标。",
-      "受影响 Rust、前端、Tauri 和浏览器回归通过；公开来源查询有证据。"
+      "五类社区资源可切换 Modrinth / CurseForge，复用现有下载、安装及收据。",
+      "Windows 设置和 CLI 先用非缓存请求验证，再原子写入 DPAPI；无效 key 不覆盖现有凭据。",
+      "只有整合包命名实例；其余使用来源文件名。Forge/NeoForge 包可填安装器 Java。",
+      "原生窗口验证中文搜索及封面；真实光影和 Forge 整合包安装有证据。"
     ],
     "next_actions": [
-      "本次需求收尾，无新调度；查 ROADMAP、PLAYER-FLOWS 和 INTERFACES。"
+      "本次需求已收尾，无新调度；使用入口见 DEVELOPMENT 与 PLAYER-FLOWS。"
     ],
     "blockers": [],
     "dependencies": []
@@ -38,7 +38,8 @@
   "read_next": [
     "docs/ROADMAP.md",
     "docs/PLAYER-FLOWS.md",
-    "docs/INTERFACES.md"
+    "docs/INTERFACES.md",
+    "docs/DEVELOPMENT.md"
   ],
   "working_copy": {
     "paths": [
@@ -46,35 +47,35 @@
       "agents/ds-reviewer/CURRENT.json",
       "agents/gpt-executor/CURRENT.json"
     ],
-    "attribution": "既有其他身份快照保留在集成树，排除于提交。",
-    "note": "真实来源样本、浏览器截图留在集成树 target/acceptance/。"
+    "attribution": "三份其他身份快照为既有变更，未接收。",
+    "note": "原生构建报告与实际来源证据在共享主树的 target/curseforge-validation/。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "56cb0b9a64b671f7b22a70dc433071811260bfb3",
-      "summary": "Rust 资源安装22、来源集成5/单元7、CLI lib21、contract76；fmt及受影响crate Clippy通过。"
-    },
-    {
-      "kind": "verified",
-      "ref": "56cb0b9a64b671f7b22a70dc433071811260bfb3 / target/acceptance/",
-      "summary": "前端110、原生前端和桌面构建、Tauri lib6；浏览器五类资源、游戏获取与手动创建通过，截图覆盖1280/900及浅色。"
+      "ref": "93a4708a20e56ff6d2e36bb11e758f029db586bf",
+      "summary": "受影响 Rust、前端 111 项、Tauri 6 项、原生构建与五类资源浏览器回归通过。"
     },
     {
       "kind": "observed",
-      "ref": "target/acceptance/download-center-live-sample.json",
-      "summary": "公开 Modrinth 五类热门查询；钠/Sodium同项目、真实封面和带发布时间的具体版本。"
+      "ref": "target/curseforge-validation/credential-smoke.json; target/curseforge-validation/native-curseforge.png",
+      "summary": "无效凭据被拒且加密文件未改变；原生查「钠」返回 Sodium 并加载封面。"
+    },
+    {
+      "kind": "observed",
+      "ref": "target/curseforge-validation/shader-result.json; target/curseforge-validation/pack-game-install.json",
+      "summary": "Complementary 光影校验并安装；The Vanilla Experience 以指定名称安装 1.20.1 + Forge 47.0.34，写入 126 个资源及 111 个 overrides。"
     },
     {
       "kind": "unverified",
-      "ref": "56cb0b9a64b671f7b22a70dc433071811260bfb3",
-      "summary": "本次未完成独立 WebView2 窗口探针或真实进入游戏；中文别名为已收录项目，未接其他来源。"
+      "ref": "93a4708a20e56ff6d2e36bb11e758f029db586bf",
+      "summary": "本次没有进入游戏世界。"
     }
   ],
   "handoff": {
-    "summary": "下载中心发现和详情已交；沿既有 AppService/安装所有权，无新任务。",
-    "last_log": "W-150",
-    "released_session": "cd62502d-76fd-4981-b05e-7196def859a4",
-    "released_at": "2026-11-07T06:08:29.835Z"
+    "summary": "已交 CurseForge 五类资源、加密设置及仅整合包命名。沿 AppService 和统一安装入口；无新任务。",
+    "last_log": "W-151",
+    "released_session": "5d744d20-8843-4b41-87a6-caf749321cca",
+    "released_at": "2026-11-07T07:21:35.244Z"
   }
 }

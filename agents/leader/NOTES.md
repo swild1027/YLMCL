@@ -181,3 +181,15 @@
 - 工作范围：crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、docs/、agents/leader/、agents/LOG.md。
 - 后续计划：本轮收尾，无新调度。
 - 未决或分歧：完整译名与其他来源未接；原生窗口和进入游戏未验。
+
+
+## W-151 · 2026-11-07 15:21 · CurseForge 来源与资源下载确认
+
+- 表达类型：修改、验证。
+- 主题与状态：curseforge-download-center；done。
+- 内容：分类查询的 CDN 缓存会误判凭据；已改用只读批量验证。作者限制保持可见。
+- 工程影响：两个来源共用 AppService、下载校验与实例管理；仅整合包把名称作为新实例名。
+- 依据：93a4708；共享主树 target/curseforge-validation/ 的凭据、原生截图、光影收据和整合包安装结果。
+- 工作范围：crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、docs/、agents/leader/、agents/LOG.md。
+- 后续计划：无新调度。
+- 未决或分歧：未进入游戏世界；本地通用 ZIP 导入不在本轮。
