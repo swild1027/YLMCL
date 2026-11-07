@@ -21,11 +21,19 @@
 - reset --hard、clean -fd/-fdx、破坏性恢复、GC/prune、删除共享引用、amend/rebase已发布历史和force push默认禁止；每项需用户单独授权与可恢复方案，不能用于清除未知现场。
 - 推送任何分支/标签需用户命令，本地集成/测试通过不构成推送授权。历史一次强推授权不持续生效。
 
-### 本轮连续包的明确委托（H-048）
+### DOWNLOAD-PACK 的明确委托（H-048）
 
 仅限docs/DOWNLOAD-PACK.md的M0–M4：执行者可在本人独立树接入另一执行者已提交、范围明确的依赖SHA用于本包消费，导入不改变原文件owner，不把对方CURRENT/session当写权限。ds-reviewer可在指定质量候选树合并双方已交SHA、解归属清楚的机械冲突并验证/提交候选；业务冲突由原owner修补，禁止代提交dirty或手写生产功能。
 
 这些候选/依赖接收无需leader逐项确认。Greenfield当前格式可由owner直接演进并同步消费者，不要求兼容未发布旧格式。不得更新main、推送、创建Release或改历史；质量注明实际输入/未验，已知缺陷不称通过，但不封锁无关实现。范围扩大只为候选组装，不转交生产owner。
+
+<a id="local-versions-delegation"></a>
+
+### 本机版本库与版本设置包的明确委托（H-052）
+
+此委托限 [LOCAL-VERSIONS-PACK](../docs/LOCAL-VERSIONS-PACK.md#dispatch)。`ds-executor`、`gpt-executor` 可在各自独立树接入本包已提交且明确公布的契约或产品依赖 SHA。`ds-reviewer` 可在 `codex/review-local-versions` 组装本包三位产品 owner 已交的明确 SHA，解决归属清楚的机械冲突，提交候选及验证记录。产品修补回原 owner，交付记录写明输入 SHA、范围和未验项。
+
+普通依赖和质量候选接收由执行组协调。接入权只用于本包依赖和质量候选，生产文件和本地会话仍由各自 owner 管理。最终集成和更新 main 归 leader，远端和 Release 仍按本文件的明确授权办理。
 
 ## 3. 接入工作树
 

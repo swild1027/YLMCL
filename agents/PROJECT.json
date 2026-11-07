@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-06T11:45:15.8847628Z",
-  "goal": "围绕玩家任务交付客户端：统一下载中心、按版本发现和适配启动组件、资源准确安装到实例/世界；当前安排与main/候选边界只看ROADMAP。",
+  "updated_at": "2026-11-07T10:20:09.000Z",
+  "goal": "围绕玩家任务交付客户端：发现和管理本机版本，按版本启动和管理资源，从统一下载中心获取游戏与内容。当前安排与main/候选边界见ROADMAP。",
   "constraints": [
     "Rust contract为wire权威；CLI/Tauri共用AppService；preview/native分开。",
     "低耦合、高内聚、状态/资源唯一owner；复用既有版本/下载/事务机制。",
@@ -14,15 +14,15 @@
   ],
   "authority": {
     "plan": "docs/ROADMAP.md",
-    "delivery_plan": "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md",
+    "delivery_plan": "docs/LOCAL-VERSIONS-PACK.md",
     "compatibility": "docs/COMPATIBILITY.md",
     "user_decisions": "agents/README.md",
     "handoff_rules": "agents/PROTOCOL.md",
     "review_snapshot": "docs/DOWNLOAD-PACK-ACCEPTANCE.md",
     "current_round": "docs/ROADMAP.md#9-当前调度与交付接点",
     "player_flows": "docs/PLAYER-FLOWS.md",
-    "work_package": "docs/DOWNLOAD-PACK.md",
-    "interface_design": "docs/DOWNLOAD-INTERFACES.md",
+    "work_package": "docs/LOCAL-VERSIONS-PACK.md",
+    "interface_design": "docs/LOCAL-VERSIONS-PACK.md#contracts",
     "temporary_communication": "agents/comm.mjs"
   },
   "roles": {
@@ -54,7 +54,7 @@
         "Cargo.toml",
         "Cargo.lock"
       ],
-      "scope_note": "H048本包新增范围仅为在指定候选树引入已提交SHA并验证，非生产功能owner；手写生产修补回原owner。其他质量测试/记录仍限本人具体scope。"
+      "scope_note": "按GIT的专项委托，在指定候选树组装已交SHA并验证；产品修补回原owner。质量测试与记录限本人具体scope。"
     },
     "gpt-executor": {
       "checkpoint": "agents/gpt-executor/CURRENT.json",

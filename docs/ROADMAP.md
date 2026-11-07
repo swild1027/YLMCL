@@ -1,6 +1,6 @@
-# 当前路线与收尾
+# 当前路线与调度
 
-更新：2026-11-07。DOWNLOAD-PACK 本轮按已交付范围接收并结尾，不再逐阶段续派。结论与实际缺口见[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)。
+2026-11-07 用户确认开工 [本机版本库与版本设置](LOCAL-VERSIONS-PACK.md)。DOWNLOAD-PACK 已按交付范围收尾，结论与实际缺口见[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)。
 
 ## 1. 目标与成功口径
 
@@ -8,8 +8,8 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 2. 当前基线
 
-- 接收输入：前端 `fc2cc7510c69c23d4e7e849d619972ee733b7b14` 的产品路径；Rust 与后端 `a1a5079d4c81ad2a2d2c02e9721415a20617a6a7` 一致。主控产品接收提交 `5db7eb2`，叠加本轮审查修补。修补代码 SHA 与绑定检查见 leader CURRENT/LOG。
-- 只接已提交产品；其他身份 CURRENT、历史工作树与用户数据保留。质量树 `c9b7590` 是较早的 M2/M3 快照，不能当成本轮 M4 组合验收。
+- 本机版本包的产品基线为 main `f5a5e72aea039809357b3aeade89b96c628a7d66`。计划接收后，各角色从开工卡指定的已提交 SHA 接入。新增功能的候选与验收证据由各 owner 和质量绑定实际 SHA。
+- 上一轮产品接收提交为 `5db7eb2`，其后有下载中心精修、CurseForge 接入、验证修补和工作树卫生记录。旧质量树 `c9b7590` 属于 M2/M3 历史快照。上一轮交付 SHA 和证据按[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)追溯。
 - 已实现：游戏/组件目录、一次确认创建安装、真实 Modrinth 查询与具体文件、受管收据和基础管理、在线/本地 mrpack、光影/材质/数据包目标写入。
 - 下载中心精修：热门目录、资源详情和下载确认。五类社区资源可切换 Modrinth / CurseForge；仅整合包需要命名新实例。CurseForge 授权、客户端清单和来源限制见[接口](INTERFACES.md)，操作见[玩家流程 §2](PLAYER-FLOWS.md#2-信息架构与导航)。
 - 代码测试、浏览器 IPC 替身、真实原生窗口、真实下载安装及进入世界分别记录。已有来源实测不自动覆盖新组合；未实现项不因计划结尾升级为完成。
@@ -19,7 +19,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 - React → Gateway/DTO → Tauri → AppService；CLI → 同一 AppService。Rust contract 是 wire 权威，壳不重建业务判据，preview/native 不静默切换。
 - core 拥有版本图/规则；storage 拥有校验/原子文件/事务；download 拥有传输/缓存；orchestrator 拥有安装顺序与进程；app 拥有用例与任务。沿既有 VersionGraph、LoaderAdapter/Registry 扩展。
 - 安装任务、授权、运行会话和受管文件各有唯一所有者。UI 只拥有选择草稿；断开观察不等于业务取消。文件就绪不等于游戏内启用。
-- 边界索引：[ARCHITECTURE](ARCHITECTURE.md)、[INTERFACES](INTERFACES.md)、[COMPATIBILITY](COMPATIBILITY.md)。本轮没有新增 crate、通用协议、注册中心或恢复框架。
+- 边界索引为 [ARCHITECTURE](ARCHITECTURE.md)、[INTERFACES](INTERFACES.md)、[COMPATIBILITY](COMPATIBILITY.md)。本机版本功能沿现有 crate、版本解析、任务和文件事务实现。
 
 ## 4. 已有历史证据
 
@@ -31,7 +31,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 本轮不推送、不发布。v0.1.0 制品不随源码改变。CPU 预算、干净 Windows、第二用户隔离、长时资源、部分游戏世界和公网在线会话的旧未验项继续保留，详见[W6](W6-INTEGRATION.md)及[Release 记录](RELEASE-V0.1.0.md)。这些是完成声明的界限，不是给独立开发新增审批流程。
 
-## 6. 本轮收尾范围
+## 6. 上轮收尾范围
 
 - 接收 M1–M4 已交代码，修复资源分类、依赖判定、文件归属、世界/隔离目录、下载偏好衔接和 UI 状态归属。
 - 下载中心改为紧凑版本/组件选择、可发现的世界目标和受管内容；首页复用方块地形，清除面向玩家的实现细节文案。
@@ -40,19 +40,24 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 ## 7. 当前轮与后续
 
 <a id="m5-download-community"></a>
-**本轮 DOWNLOAD-PACK 到此结尾，不再安排 M5 小阶段或自动派发下一包。** 原目标定义保留在[连续包](DOWNLOAD-PACK.md)，实际交付与未实现项以[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)为准。
+DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)，实际交付与未实现项以[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)为准。初始模组批量选择、自动依赖安装、社区资源统一后台任务与取消、进阶译名和持续组件覆盖留待以后排期。
 
-未实现的初始模组批量选择、自动依赖安装、社区资源统一后台任务/取消、进阶更新/译名与持续组件覆盖，保留为未排期能力，不设置虚假的“完成”状态，也不在本轮另造框架补齐。未来由用户按目标选择下一包。
+**本轮 LOCAL-VERSIONS-PACK 已获开工授权。** 交付首次自动扫描、手动扫描与添加、多个版本池、三类和封面、按版本设置、真实 Mod 管理及基础导出。Windows 首版用单路后台目录枚举，性能以现有 SSD 实机验收。第一批契约、可并行任务及整包验收见[专项计划](LOCAL-VERSIONS-PACK.md)。
 
 ## 8. 后置独立路线
 
-服务端套件按需分发，不进入默认客户端依赖；方案见[SERVER-SUITE](SERVER-SUITE.md)。自动 Java、备份恢复、克隆/导出、其他整合包格式、第三方认证、跨平台、云同步和完整更新仍是独立能力，不能由预览或底层原语算完成。
+服务端套件按需分发，方案见 [SERVER-SUITE](SERVER-SUITE.md)。自动 Java、备份恢复、实例克隆、基础 ZIP 之外的导出与回导、第三方认证、跨平台、云同步和完整更新各自排期。
 
 ## 9. 当前调度与交付接点
 
-- leader：本轮整体验收、明确修补、UI 精修和 main 接收均已结束；旧 leader 工作树不再是当前开发入口。
-- ds-executor / gpt-executor / ds-reviewer：本轮执行安排结束，不接管其会话、不从旧 CURRENT 重复派工。已提交成果沿 SHA/分支追溯；旧树按 [Git流程](GIT-WORKFLOW.md#工作区定期清理) 退休，含未提交记录的历史树在成果保留核对完成前不清除。实际位置以 `git worktree list` 为准。
-- 结束后只保留终验结果、真实缺口和定位入口，不逐节点调用主控。需要再开发时依真实依赖分工；临时讨论仍可用 `agents/comm.mjs`，结论回权威文档。
+| Owner | 本轮工作树和分支 | 首接点与交付 |
+|---|---|---|
+| leader | `workspaces/ylmcl-leader-local-versions` · `codex/leader-local-versions` | 已定身份、目录、能力及启动语义。负责外部版本原地接入、共享目录补全和删除、设置生效、启动脚本与 Mod 更新替换。交可消费的目标解析与启动 SHA，最后在专用集成树终验。 |
+| ds-executor | `workspaces/ylmcl-ds-local-versions` · `codex/ds-local-versions` | 先交 Rust 契约、CLI 接口和可运行的扫描/添加用例。继续设置持久化、真实 Mod、更新查询、ZIP。实际目标写入依赖 leader 的目录解析，独立模块先做。 |
+| gpt-executor | `workspaces/ylmcl-gpt-local-versions` · `codex/gpt-local-versions` | 先做版本池、选择列表及四栏结构。通过已交契约 SHA 接 Tauri 和原生调用，继续 Mod 与导出交互。 |
+| ds-reviewer | `workspaces/ylmcl-review-local-versions` · `codex/review-local-versions` | 先准备双根、损坏版本、共享与隔离样本，并测 SSD 首屏和前台基线。按提交组装候选、debug、定位和回归，集中交候选 SHA 与证据。 |
+
+开工按[任务分解](LOCAL-VERSIONS-PACK.md#dispatch)和[本包 Git 委托](../agents/GIT.md#local-versions-delegation)接入。首个契约、实际玩家流程、整包证据是三方自检点。接收与开工以目标会话、队列取信及本轮工作树 CURRENT 为准。旧树沿[工作区定期清理](GIT-WORKFLOW.md#工作区定期清理)处理。
 
 ## 10. 验证与维护
 
@@ -60,4 +65,4 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 11. 按需历史
 
-[历史索引](archive/README.md)与[旧路线归档](archive/context-2026-11-05/README.md)只供追溯，不能覆盖本轮结尾决定。LOG 是简短索引，CURRENT 是该身份在该树的交接；真实 main/候选代码与绑定证据决定实际状态。
+[历史索引](archive/README.md)与[旧路线归档](archive/context-2026-11-05/README.md)供追溯。LOG 是简短索引，CURRENT 是该身份在该树的交接。真实 main、候选代码及绑定证据决定实际状态。
