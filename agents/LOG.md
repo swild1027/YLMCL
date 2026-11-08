@@ -379,3 +379,17 @@
 结论：cce585f 保留候选
 遗留：真实账号、续期、联机皮肤；整合包安装进世界
 下一步：按候选 SHA 做现场复验
+
+
+## W-160 · 2026-11-08 23:41 · 同步在线账号提示的启动断言
+
+工作轮数：W-160
+时间：2026-11-08 23:41
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs
+修改：更新提供方中立文案断言并验证错误码
+发现：受影响测试目标 10/10
+结论：83a9fb8 候选
+遗留：真实 LittleSkin 联机、安装进世界与宿主文件错误待验
+下一步：继续按路线图做业务验证

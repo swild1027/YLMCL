@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 224,
-  "updated_at": "2026-11-08T15:10:49.880Z",
+  "revision": 229,
+  "updated_at": "2026-11-08T15:41:56.258Z",
   "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
   "session": null,
   "task": {
@@ -14,7 +14,8 @@
       "主控复验 CLI 正负样本、配置落盘、前端 111 项与锁定原生构建",
       "e0aeb7f 账号、角色绑定、DPAPI 会话、启动注入",
       "后端、前端、审查已发辅助卡",
-      "cce585f 接入原生界面及 Tauri 命令，修正失败选角和密码状态"
+      "cce585f 接入原生界面及 Tauri 命令，修正失败选角和密码状态",
+      "83a9fb8 修正在线账号提示断言，local_version_target 10/10"
     ],
     "blockers": [],
     "non_goals": [
@@ -29,7 +30,7 @@
     ],
     "status": "in_progress",
     "id": "PACK-AUTH",
-    "stage": "LittleSkin 原生组合候选，待真实联机",
+    "stage": "审查反馈已处理，待真实业务验收",
     "scope": [
       "crates/ylmcl-app/src/",
       "crates/ylmcl-orchestrator/src/zip.rs",
@@ -41,7 +42,8 @@
       "crates/ylmcl-contract/src/",
       "crates/ylmcl-app/Cargo.toml",
       "Cargo.lock",
-      "frontend/src-tauri/Cargo.lock"
+      "frontend/src-tauri/Cargo.lock",
+      "crates/ylmcl-app/tests/local_version_target.rs"
     ]
   },
   "read_next": [
@@ -49,26 +51,26 @@
     "crates/ylmcl-app/src/modpack.rs"
   ],
   "working_copy": {
-    "attribution": "leader",
     "paths": [],
-    "note": "cce585f 原生组合候选未合 main"
+    "attribution": "leader",
+    "note": "83a9fb8 保留候选"
   },
   "evidence": [
     {
+      "summary": "local_version_target 10/10；fmt check 通过",
       "kind": "verified",
-      "ref": "cce585f",
-      "summary": "前端 111/111、原生前端构建、Tauri locked release check"
+      "ref": "83a9fb8"
     },
     {
-      "kind": "unverified",
-      "ref": "cce585f",
-      "summary": "真实 LittleSkin 登录、刷新、联机皮肤；整合包真实安装进世界"
+      "summary": "审查原生构建及入口通过；宿主 145 影响 20 项；登录未提交",
+      "kind": "reported",
+      "ref": "cce585f"
     }
   ],
   "handoff": {
     "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
-    "last_log": "W-159",
-    "released_session": "c4f6ab3b-e986-4411-94dc-91dc6d5dc724",
-    "released_at": "2026-11-08T15:10:49.880Z"
+    "last_log": "W-160",
+    "released_session": "df3ce338-9707-47a8-9331-37e9a6b9ff39",
+    "released_at": "2026-11-08T15:41:56.258Z"
   }
 }

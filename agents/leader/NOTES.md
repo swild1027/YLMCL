@@ -289,3 +289,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock。
 - 后续计划：按候选 SHA 做现场复验
 - 未决或分歧：真实账号、续期、联机皮肤；整合包安装进世界
+
+
+## W-160 · 2026-11-08 23:41 · 同步在线账号提示的启动断言
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；in_progress。
+- 内容：受影响测试目标 10/10
+- 工程影响：产品行为无变更
+- 依据：local_version_target 10/10，fmt 通过
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs。
+- 后续计划：继续按路线图做业务验证
+- 未决或分歧：真实 LittleSkin 联机、安装进世界与宿主文件错误待验

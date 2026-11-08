@@ -55,7 +55,7 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 9. 当前调度与交付接点
 
-本地整合包前端接线 `bed6524`、后端样本 `bc57657` 已由主控接入候选 `0d07c52`。LittleSkin 组合候选 `cce585f` 已接收 Tauri 命令 `6041420` 和前端 `7e08181`，并修正表单密码和失败选角状态。候选已交审查做组合复现，真实 LittleSkin 账号登录、续期与联机待现场验证。主控候选在 `workspaces/ylmcl-pack-auth` 的 `codex/leader-pack-auth` 分支。
+本地整合包前端接线 `bed6524`、后端样本 `bc57657` 已由主控接入候选 `0d07c52`。LittleSkin 组合候选 `cce585f` 已接收 Tauri 命令 `6041420` 和前端 `7e08181`。审查完成构建并观察到原生登录入口，账号流程未提交。主控在 `83a9fb8` 更新在线账号提示的断言，`local_version_target` 10/10 通过。全仓审查仍有 20 项宿主文件操作错误待复验，真实 LittleSkin 登录、续期与联机待现场验证。主控候选在 `workspaces/ylmcl-pack-auth` 的 `codex/leader-pack-auth` 分支。
 
 主控完成本包终验，当前接收点为产品提交 `2635c6d` 与[终验记录](LOCAL-VERSIONS-PACK-ACCEPTANCE.md)。下表保留开工时的 owner 和接点。
 
