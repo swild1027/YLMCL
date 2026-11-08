@@ -365,3 +365,17 @@
 结论：e0aeb7f，薄壳与 UI 辅助卡已发
 遗留：真实账号、续期、联机；本地包实际安装进世界
 下一步：接前端和后端明确 SHA 后复验
+
+
+## W-159 · 2026-11-08 23:10 · LittleSkin 原生接线组合复验
+
+工作轮数：W-159
+时间：2026-11-08 23:10
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock
+修改：接收薄壳和账号 UI，修正过期选角回退与清空密码
+发现：Tauri release check 与原生前端构建通过
+结论：cce585f 保留候选
+遗留：真实账号、续期、联机皮肤；整合包安装进世界
+下一步：按候选 SHA 做现场复验

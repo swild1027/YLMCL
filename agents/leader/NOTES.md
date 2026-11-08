@@ -277,3 +277,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock。
 - 后续计划：接前端和后端明确 SHA 后复验
 - 未决或分歧：真实账号、续期、联机；本地包实际安装进世界
+
+
+## W-159 · 2026-11-08 23:10 · LittleSkin 原生接线组合复验
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；in_progress。
+- 内容：Tauri release check 与原生前端构建通过
+- 工程影响：已交审查组合验证
+- 依据：111/111 前端，Tauri locked check，原生前端构建
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock。
+- 后续计划：按候选 SHA 做现场复验
+- 未决或分歧：真实账号、续期、联机皮肤；整合包安装进世界
