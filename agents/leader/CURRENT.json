@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 229,
-  "updated_at": "2026-11-08T15:41:56.258Z",
+  "revision": 234,
+  "updated_at": "2026-11-08T15:54:59.831Z",
   "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
   "session": null,
   "task": {
@@ -15,7 +15,8 @@
       "e0aeb7f 账号、角色绑定、DPAPI 会话、启动注入",
       "后端、前端、审查已发辅助卡",
       "cce585f 接入原生界面及 Tauri 命令，修正失败选角和密码状态",
-      "83a9fb8 修正在线账号提示断言，local_version_target 10/10"
+      "83a9fb8 修正在线账号提示断言，local_version_target 10/10",
+      "dc858f3 头像卡切换与按账号移除"
     ],
     "blockers": [],
     "non_goals": [
@@ -30,7 +31,7 @@
     ],
     "status": "in_progress",
     "id": "PACK-AUTH",
-    "stage": "审查反馈已处理，待真实业务验收",
+    "stage": "账号快捷管理完成，LittleSkin 真实登录待验",
     "scope": [
       "crates/ylmcl-app/src/",
       "crates/ylmcl-orchestrator/src/zip.rs",
@@ -51,26 +52,26 @@
     "crates/ylmcl-app/src/modpack.rs"
   ],
   "working_copy": {
-    "paths": [],
+    "note": "账号管理候选 dc858f3，未合 main",
     "attribution": "leader",
-    "note": "83a9fb8 保留候选"
+    "paths": []
   },
   "evidence": [
     {
-      "summary": "local_version_target 10/10；fmt check 通过",
       "kind": "verified",
-      "ref": "83a9fb8"
+      "summary": "前端 111/111，原生前端构建，Edge IPC 切换/移除/键盘/单列，截图 target/native-account-grid.png",
+      "ref": "dc858f3"
     },
     {
-      "summary": "审查原生构建及入口通过；宿主 145 影响 20 项；登录未提交",
-      "kind": "reported",
-      "ref": "cce585f"
+      "kind": "unverified",
+      "summary": "真实账号登录、续期、联机；整合包下载安装进世界",
+      "ref": "dc858f3"
     }
   ],
   "handoff": {
     "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
-    "last_log": "W-160",
-    "released_session": "df3ce338-9707-47a8-9331-37e9a6b9ff39",
-    "released_at": "2026-11-08T15:41:56.258Z"
+    "last_log": "W-161",
+    "released_session": "3431420a-724e-4d0c-9623-6c7e25e8e919",
+    "released_at": "2026-11-08T15:54:59.831Z"
   }
 }

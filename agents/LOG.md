@@ -393,3 +393,17 @@
 结论：83a9fb8 候选
 遗留：真实 LittleSkin 联机、安装进世界与宿主文件错误待验
 下一步：继续按路线图做业务验证
+
+
+## W-161 · 2026-11-08 23:54 · 头像卡快捷管理账号
+
+工作轮数：W-161
+时间：2026-11-08 23:54
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs
+修改：同窗展示离线身份、微软与 LittleSkin；点头像切换、独立移除
+发现：保留默认身份与单版本覆写关系
+结论：dc858f3 候选
+遗留：真实 LittleSkin 会话及整合包安装进世界待验
+下一步：继续产品验证

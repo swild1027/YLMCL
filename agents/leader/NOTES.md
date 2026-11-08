@@ -301,3 +301,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs。
 - 后续计划：继续按路线图做业务验证
 - 未决或分歧：真实 LittleSkin 联机、安装进世界与宿主文件错误待验
+
+
+## W-161 · 2026-11-08 23:54 · 头像卡快捷管理账号
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；in_progress。
+- 内容：保留默认身份与单版本覆写关系
+- 工程影响：原生前端局部调整
+- 依据：前端 111/111、原生前端构建、Edge IPC 烟测及截图
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs。
+- 后续计划：继续产品验证
+- 未决或分歧：真实 LittleSkin 会话及整合包安装进世界待验
