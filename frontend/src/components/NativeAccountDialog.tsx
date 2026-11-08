@@ -111,7 +111,6 @@ export default function NativeAccountDialog({
   async function startLittleSkin() {
     setBusy("littleskin");
     setError("");
-    setPassword("");
     const secret = password;
     setPassword("");
     try {
@@ -147,6 +146,7 @@ export default function NativeAccountDialog({
       setUsername("");
       setNotice("LittleSkin 角色已添加。");
     } catch (cause) {
+      setProfileChoice(null);
       setError(getErrorMessage(cause));
     } finally {
       setBusy("");
@@ -563,6 +563,7 @@ export default function NativeAccountDialog({
               disabled={busy !== ""}
               onClick={() => {
                 setLittleSkinOpen((open) => !open);
+                  setPassword("");
                 setError("");
               }}
             >
