@@ -47,7 +47,23 @@ export interface NativeAccountsGateway {
   clearSelection(): Promise<AccountsResponse>;
   remove(accountId: string): Promise<AccountsResponse>;
   openVerification(attemptId: string): Promise<void>;
+  startLittleSkin(request: {
+    username: string;
+    password: string;
+  }): Promise<LittleSkinLogin>;
+  selectLittleSkinProfile(request: {
+    attempt_id: string;
+    profile_id: string;
+  }): Promise<LittleSkinLogin>;
 }
+
+export type LittleSkinLogin =
+  | { state: "ready"; accounts: AccountsResponse }
+  | {
+      state: "choose_profile";
+      attempt_id: string;
+      profiles: { id: string; name: string }[];
+    };
 
 export const nativeAccounts: NativeAccountsGateway = {
   async list() {
@@ -81,5 +97,13 @@ export const nativeAccounts: NativeAccountsGateway = {
   async openVerification(attemptId) {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("open_auth_verification", { attemptId });
+  },
+  async startLittleSkin(request) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke("start_littleskin", { request });
+  },
+  async selectLittleSkinProfile(request) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke("select_littleskin_profile", { request });
   },
 };

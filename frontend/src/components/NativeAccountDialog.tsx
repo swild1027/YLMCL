@@ -49,7 +49,16 @@ export default function NativeAccountDialog({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [removing, setRemoving] = useState("");
-  const startController = useRef<ReturnType<typeof createAuthStartController> | null>(null);
+  const [littleSkinOpen, setLittleSkinOpen] = useState(false);
+  const [username, setUsername] = useState("");
+  const [password, setPassword] = useState("");
+  const [profileChoice, setProfileChoice] = useState<{
+    attempt_id: string;
+    profiles: { id: string; name: string }[];
+  } | null>(null);
+  const startController = useRef<ReturnType<
+    typeof createAuthStartController
+  > | null>(null);
   const observation = useRef<AbortController | null>(null);
   if (!startController.current)
     startController.current = createAuthStartController(nativeAccounts);
@@ -99,6 +108,51 @@ export default function NativeAccountDialog({
     }
   }
 
+  async function startLittleSkin() {
+    setBusy("littleskin");
+    setError("");
+    setPassword("");
+    const secret = password;
+    setPassword("");
+    try {
+      const result = await nativeAccounts.startLittleSkin({
+        username: username.trim(),
+        password: secret,
+      });
+      if (result.state === "choose_profile") setProfileChoice(result);
+      else {
+        await refresh();
+        setLittleSkinOpen(false);
+        setUsername("");
+        setNotice("LittleSkin 账号已添加。");
+      }
+    } catch (cause) {
+      setError(getErrorMessage(cause));
+    } finally {
+      setBusy("");
+    }
+  }
+  async function selectLittleSkinProfile(profileId: string) {
+    if (!profileChoice) return;
+    setBusy(`profile:${profileId}`);
+    setError("");
+    try {
+      await nativeAccounts.selectLittleSkinProfile({
+        attempt_id: profileChoice.attempt_id,
+        profile_id: profileId,
+      });
+      await refresh();
+      setProfileChoice(null);
+      setLittleSkinOpen(false);
+      setUsername("");
+      setNotice("LittleSkin 角色已添加。");
+    } catch (cause) {
+      setError(getErrorMessage(cause));
+    } finally {
+      setBusy("");
+    }
+  }
+
   async function choose(accountId: string, playerName: string) {
     setBusy(`select:${accountId}`);
     setError("");
@@ -127,14 +181,12 @@ export default function NativeAccountDialog({
       <div className="native-account-layout">
         <header className="native-account-intro">
           <div>
-            <p className="eyebrow">MICROSOFT / DEVICE AUTHORIZATION</p>
+            <p className="eyebrow">MICROSOFT / LITTLESKIN</p>
             <h3>{attempt ? "完成微软设备授权" : "选择下一次启动的身份"}</h3>
-            <p>
-              认证、凭据保存和续期由本地应用服务完成；这里不收集密码或令牌。
-            </p>
+            <p>微软授权与 LittleSkin 登录由本地应用服务完成。</p>
           </div>
           <span className="provider-badge provider-microsoft">
-            <ShieldCheck size={15} /> 微软正版
+            <ShieldCheck size={15} /> 账号管理
           </span>
         </header>
 
@@ -150,14 +202,18 @@ export default function NativeAccountDialog({
         )}
 
         {attempt ? (
-          <section className="device-auth-workspace" aria-busy={activeAttempt ?? false}>
+          <section
+            className="device-auth-workspace"
+            aria-busy={activeAttempt ?? false}
+          >
             {attempt.state === "succeeded" && attempt.account ? (
               <div className="auth-result auth-success">
                 <ShieldCheck size={28} />
                 <div>
                   <h3>授权已完成</h3>
                   <p>
-                    {attempt.account.player_name} · {attempt.account.player_uuid}
+                    {attempt.account.player_name} ·{" "}
+                    {attempt.account.player_uuid}
                   </p>
                 </div>
                 <button
@@ -220,7 +276,9 @@ export default function NativeAccountDialog({
                       aria-label="复制微软授权代码"
                       onClick={async () => {
                         try {
-                          await navigator.clipboard.writeText(attempt.user_code);
+                          await navigator.clipboard.writeText(
+                            attempt.user_code,
+                          );
                           setNotice("授权代码已复制。");
                           setError("");
                         } catch {
@@ -232,7 +290,8 @@ export default function NativeAccountDialog({
                     </button>
                   </div>
                   <small>
-                    有效期约 {Math.ceil(attempt.expires_in_seconds / 60)} 分钟，实际状态以应用服务为准。
+                    有效期约 {Math.ceil(attempt.expires_in_seconds / 60)}{" "}
+                    分钟，实际状态以应用服务为准。
                   </small>
                 </div>
                 <div className="device-verification-actions">
@@ -243,7 +302,9 @@ export default function NativeAccountDialog({
                       setBusy("open");
                       setError("");
                       try {
-                        await nativeAccounts.openVerification(attempt.attempt_id);
+                        await nativeAccounts.openVerification(
+                          attempt.attempt_id,
+                        );
                         setNotice("已在系统浏览器打开微软授权页。");
                       } catch (cause) {
                         setError(getErrorMessage(cause));
@@ -264,11 +325,29 @@ export default function NativeAccountDialog({
               </>
             )}
           </section>
+        ) : profileChoice ? (
+          <section className="native-account-list-section">
+            <h3>选择 LittleSkin 角色</h3>
+            <p>选择要添加到启动器的游戏角色。</p>
+            {profileChoice.profiles.map((profile) => (
+              <button
+                className="button"
+                key={profile.id}
+                disabled={busy !== ""}
+                onClick={() => void selectLittleSkinProfile(profile.id)}
+              >
+                {profile.name}
+              </button>
+            ))}
+          </section>
         ) : (
           <section className="native-account-list-section">
             <div className="section-heading">
               <div>
-                <h3>已保存的账号 <span className="subtle-count">{accounts.length}</span></h3>
+                <h3>
+                  已保存的账号{" "}
+                  <span className="subtle-count">{accounts.length}</span>
+                </h3>
                 <p>未选择微软账号时，继续使用每个实例原有的离线身份。</p>
               </div>
               <button
@@ -276,7 +355,9 @@ export default function NativeAccountDialog({
                 aria-label="刷新账号列表"
                 disabled={refreshing}
                 onClick={() =>
-                  void refresh().catch((cause) => setError(getErrorMessage(cause)))
+                  void refresh().catch((cause) =>
+                    setError(getErrorMessage(cause)),
+                  )
                 }
               >
                 <RefreshCw size={17} />
@@ -320,21 +401,31 @@ export default function NativeAccountDialog({
                   const selected = account.account_id === selectedAccountId;
                   return (
                     <article
-                      className={`native-account-row provider-microsoft ${selected ? "selected" : ""} ${account.needs_reauth ? "needs-reauth" : ""}`}
+                      className={`native-account-row ${account.account_id.startsWith("littleskin-") ? "provider-littleskin" : "provider-microsoft"} ${selected ? "selected" : ""} ${account.needs_reauth ? "needs-reauth" : ""}`}
                       key={account.account_id}
                     >
                       <button
                         className="native-account-select"
-                        disabled={busy !== "" || selected || account.needs_reauth}
-                        onClick={() => void choose(account.account_id, account.player_name)}
+                        disabled={
+                          busy !== "" || selected || account.needs_reauth
+                        }
+                        onClick={() =>
+                          void choose(account.account_id, account.player_name)
+                        }
                       >
-                        <ShieldCheck size={21} />
+                        {account.account_id.startsWith("littleskin-") ? (
+                          <UserRound size={21} />
+                        ) : (
+                          <ShieldCheck size={21} />
+                        )}
                         <span>
                           <strong>{account.player_name}</strong>
                           <code>{account.player_uuid}</code>
                         </span>
                         {selected ? (
-                          <span className="account-current"><Check size={13} /> 当前身份</span>
+                          <span className="account-current">
+                            <Check size={13} /> 当前身份
+                          </span>
                         ) : (
                           <ChevronRight size={16} />
                         )}
@@ -362,7 +453,12 @@ export default function NativeAccountDialog({
                             仅从本机移除，不撤销微软全局授权，也不终止已运行的游戏。
                           </p>
                           <div className="button-group">
-                            <button className="button" onClick={() => setRemoving("")}>保留</button>
+                            <button
+                              className="button"
+                              onClick={() => setRemoving("")}
+                            >
+                              保留
+                            </button>
                             <button
                               className="button danger-button"
                               disabled={busy !== ""}
@@ -390,6 +486,41 @@ export default function NativeAccountDialog({
                 })}
               </div>
             )}
+            {littleSkinOpen && (
+              <form
+                className="form-stack"
+                onSubmit={(event) => {
+                  event.preventDefault();
+                  void startLittleSkin();
+                }}
+              >
+                <label className="field">
+                  邮箱或角色名
+                  <input
+                    autoComplete="username"
+                    value={username}
+                    onChange={(event) => setUsername(event.target.value)}
+                    required
+                  />
+                </label>
+                <label className="field">
+                  LittleSkin 密码
+                  <input
+                    type="password"
+                    autoComplete="current-password"
+                    value={password}
+                    onChange={(event) => setPassword(event.target.value)}
+                    required
+                  />
+                </label>
+                <button
+                  className="button button-primary"
+                  disabled={busy !== ""}
+                >
+                  {busy === "littleskin" ? "正在登录…" : "登录 LittleSkin"}
+                </button>
+              </form>
+            )}
           </section>
         )}
       </div>
@@ -409,7 +540,13 @@ export default function NativeAccountDialog({
               setBusy("cancel");
               setError("");
               try {
-                setAttempt(await cancelActiveAuthAttempt(nativeAccounts, attempt, observation.current));
+                setAttempt(
+                  await cancelActiveAuthAttempt(
+                    nativeAccounts,
+                    attempt,
+                    observation.current,
+                  ),
+                );
               } catch (cause) {
                 setError(getErrorMessage(cause));
               } finally {
@@ -419,14 +556,29 @@ export default function NativeAccountDialog({
           >
             取消本次授权
           </button>
-        ) : !attempt ? (
-          <button
-            className="button button-primary"
-            disabled={busy !== ""}
-            onClick={() => void startAuthorization()}
-          >
-            <Plus size={16} /> {busy === "start" ? "正在获取设备码…" : "添加微软账号"}
-          </button>
+        ) : !attempt && !profileChoice ? (
+          <>
+            <button
+              className="button"
+              disabled={busy !== ""}
+              onClick={() => {
+                setLittleSkinOpen((open) => !open);
+                setError("");
+              }}
+            >
+              {littleSkinOpen ? "取消 LittleSkin 登录" : "添加 LittleSkin 账号"}
+            </button>
+            {!littleSkinOpen && (
+              <button
+                className="button button-primary"
+                disabled={busy !== ""}
+                onClick={() => void startAuthorization()}
+              >
+                <Plus size={16} />{" "}
+                {busy === "start" ? "正在获取设备码…" : "添加微软账号"}
+              </button>
+            )}
+          </>
         ) : null}
       </footer>
     </Dialog>

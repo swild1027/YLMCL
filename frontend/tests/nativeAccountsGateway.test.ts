@@ -45,13 +45,11 @@ test("account commands preserve safe DTOs and use the closed invoke surface", as
   const calls: unknown[] = [];
   mockIPC((command, args) => {
     calls.push([command, args]);
-    if (command === "start_auth" || command === "auth_status")
-      return waiting;
+    if (command === "start_auth" || command === "auth_status") return waiting;
     if (command === "cancel_auth") return { ...waiting, state: "cancelled" };
     if (command === "list_accounts" || command === "select_account")
       return selected;
-    if (command === "remove_account")
-      return { accounts: [] as never[] };
+    if (command === "remove_account") return { accounts: [] as never[] };
     return undefined;
   });
 
@@ -66,6 +64,36 @@ test("account commands preserve safe DTOs and use the closed invoke surface", as
   assert.deepEqual(await nativeAccounts.remove("msa-1"), { accounts: [] });
   await nativeAccounts.clearSelection();
   await nativeAccounts.openVerification("auth-real-1");
+  const ready = { state: "ready", accounts: selected } as const;
+  const choices = {
+    state: "choose_profile",
+    attempt_id: "ls-1",
+    profiles: [{ id: "profile-1", name: "Builder" }],
+  } as const;
+  let littleskinCalls = 0;
+  mockIPC((command, args) => {
+    calls.push([command, args]);
+    if (command === "start_littleskin") {
+      littleskinCalls += 1;
+      return choices;
+    }
+    if (command === "select_littleskin_profile") return ready;
+    return undefined;
+  });
+  assert.deepEqual(
+    await nativeAccounts.startLittleSkin({
+      username: "player@example.test",
+      password: "secret",
+    }),
+    choices,
+  );
+  assert.deepEqual(
+    await nativeAccounts.selectLittleSkinProfile({
+      attempt_id: "ls-1",
+      profile_id: "profile-1",
+    }),
+    ready,
+  );
 
   assert.deepEqual(calls, [
     ["list_accounts", {}],
@@ -83,6 +111,14 @@ test("account commands preserve safe DTOs and use the closed invoke surface", as
     ["remove_account", { request: { account_id: "msa-1" } }],
     ["clear_account_selection", {}],
     ["open_auth_verification", { attemptId: "auth-real-1" }],
+    [
+      "start_littleskin",
+      { request: { username: "player@example.test", password: "secret" } },
+    ],
+    [
+      "select_littleskin_profile",
+      { request: { attempt_id: "ls-1", profile_id: "profile-1" } },
+    ],
   ]);
   assert.deepEqual(Object.keys(waiting).sort(), [
     "attempt_id",
@@ -107,6 +143,12 @@ test("account transport never converts backend failures into preview success", a
     () => nativeAccounts.select("missing"),
     () => nativeAccounts.remove("missing"),
     () => nativeAccounts.openVerification("missing"),
+    () => nativeAccounts.startLittleSkin({ username: "x", password: "y" }),
+    () =>
+      nativeAccounts.selectLittleSkinProfile({
+        attempt_id: "missing",
+        profile_id: "missing",
+      }),
   ]) {
     await assert.rejects(operation(), (cause) => cause === failure);
   }

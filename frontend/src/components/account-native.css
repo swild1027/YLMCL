@@ -14,6 +14,7 @@
 }
 .native-account-control:hover { background: var(--surface-hover); border-color: var(--provider-color); }
 .native-account-control.provider-microsoft, .provider-badge.provider-microsoft { --provider-color: var(--gold, #e3b65b); }
+.native-account-control.provider-littleskin, .native-account-row.provider-littleskin { --provider-color: #4ab38a; }
 .native-account-control.provider-offline { --provider-color: var(--muted); }
 .native-account-control.needs-reauth { --provider-color: var(--danger); }
 .account-provider-icon {
