@@ -323,3 +323,17 @@
 结论：接收 963f976。前端 111 项和 6 组原生 IPC 回归通过，预览目录回归、原生和预览构建通过。
 遗留：Windows 系统 .mrpack 对话框已实际打开并核对过滤，文件回填的证据来自 IPC 回归。
 下一步：快进本地 main，保留原生构建与视觉证据。
+
+
+## W-156 · 2026-11-08 21:33 · 本地整合包统一导入 Rust 首切片
+
+工作轮数：W-156
+时间：2026-11-08 21:33
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md
+修改：按 ZIP 内清单识别 Modrinth/CurseForge，复用既有导入链
+发现：无必需远程依赖的 CurseForge 包可直接导入
+结论：候选 010cadd，未合 main
+遗留：桌面接线、真实下载安装与进世界，LittleSkin 与其他格式
+下一步：接收前端与样本回归，推进设备码授权

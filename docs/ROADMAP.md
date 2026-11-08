@@ -40,6 +40,8 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 7. 当前轮与后续
 
+**LittleSkin 与客户端整合包兼容已开工。** 基线 `a885ce6`。主控负责认证、格式判定、安装与启动兼容及终验。首个候选 `010cadd` 让本地导入按包内清单识别 Modrinth 和 CurseForge，复用各自的依赖解析和实例安装。真实 CurseForge 下载、原生窗口、进世界均待验证。LittleSkin 优先设备码授权，待核实 YLMCL 客户端注册、角色和令牌交换后接通启动。Prism/MultiMC 的自定义组件和补丁单列验证。
+
 <a id="m5-download-community"></a>
 DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)，实际交付与未实现项以[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)为准。初始模组批量选择、自动依赖安装、社区资源统一后台任务与取消、进阶译名和持续组件覆盖留待以后排期。
 
@@ -52,6 +54,8 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 服务端套件按需分发，方案见 [SERVER-SUITE](SERVER-SUITE.md)。自动 Java、备份恢复、实例克隆、基础 ZIP 之外的导出与回导、第三方认证、跨平台、云同步和完整更新各自排期。
 
 ## 9. 当前调度与交付接点
+
+本轮首批辅助卡已发入共享队列。三方先从 `010cadd` 认领独立工作树。前端负责原生选择器、拖放、文案与既有测试。后端负责本地 ZIP 可复现验证输入。审查先读 Rust 候选，等前端提交后核对组合入口与实际安装。两执行者可并行，LittleSkin 界面等待主控给定契约。任务取信和开工以各角色登记为准。主控候选在 `workspaces/ylmcl-pack-auth` 的 `codex/leader-pack-auth` 分支。
 
 主控完成本包终验，当前接收点为产品提交 `2635c6d` 与[终验记录](LOCAL-VERSIONS-PACK-ACCEPTANCE.md)。下表保留开工时的 owner 和接点。
 

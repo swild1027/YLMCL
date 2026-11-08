@@ -241,3 +241,15 @@
 - 工作范围：frontend/、docs/ROADMAP.md、agents/leader/、agents/LOG.md、target/launcher-ui-polish/。
 - 后续计划：快进本地 main，保留原生构建与视觉证据。
 - 未决或分歧：Windows 系统 .mrpack 对话框已实际打开并核对过滤，文件回填的证据来自 IPC 回归。
+
+
+## W-156 · 2026-11-08 21:33 · 本地整合包统一导入 Rust 首切片
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；in_progress。
+- 内容：无必需远程依赖的 CurseForge 包可直接导入
+- 工程影响：CLI 与 Tauri 共用入口，wire 不变
+- 依据：app 185/185，ZIP 3/3
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
+- 后续计划：接收前端与样本回归，推进设备码授权
+- 未决或分歧：桌面接线、真实下载安装与进世界，LittleSkin 与其他格式
