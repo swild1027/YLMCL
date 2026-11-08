@@ -116,11 +116,8 @@ fn flattened_pcl_profiles_use_original_game_and_exact_loader_versions() {
         }),
     );
     fs::write(modern.join("NeoForge Pack.jar"), b"client").unwrap();
-    let legacy = version(
-        &game,
-        "1.7.10",
-        json!({"id":"1.7.10","mainClass":"example.Main"}),
-    );
+    let legacy = game.join("versions/1.7.10");
+    fs::create_dir(&legacy).unwrap();
     fs::write(legacy.join("1.7.10.jar"), b"client").unwrap();
     version(
         &game,

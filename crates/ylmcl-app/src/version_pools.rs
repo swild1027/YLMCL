@@ -446,12 +446,12 @@ fn classify_pool_detailed(
     let mut dir_map: HashMap<String, PathBuf> = HashMap::new();
     let mut broken_rows: Vec<LocalVersionEntry> = Vec::new();
     for (dir_name, dir) in &dirs {
+        dir_map.insert(dir_name.clone(), dir.clone());
         let document_path = dir.join(format!("{dir_name}.json"));
         match fs::read(&document_path) {
             Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
                 Ok(value) if value.is_object() => {
                     documents.insert(dir_name.clone(), value);
-                    dir_map.insert(dir_name.clone(), dir.clone());
                 }
                 Ok(_) => broken_rows.push(entry_with_issues(
                     dir_name,
@@ -734,10 +734,11 @@ fn classify_version(
         None => chain.iter().any(|(id, _)| has_jar(id)),
     };
     if !client_jar_present && document_inherits(document).is_none() {
+        let jar_id = declared_jar.unwrap_or(version_id);
         issues.push(VersionIssue {
             code: VersionIssueCode::MissingClientJar,
             message: format!(
-                "no {version_id}.jar client jar; this version can be completed by an install"
+                "no {jar_id}.jar client jar; this version can be completed by an install"
             ),
         });
     }
