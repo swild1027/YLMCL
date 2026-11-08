@@ -13,7 +13,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 - 已实现：游戏/组件目录、一次确认创建安装、真实 Modrinth 查询与具体文件、受管收据和基础管理、在线/本地 mrpack、光影/材质/数据包目标写入。
 - 下载中心精修：热门目录、资源详情和下载确认。五类社区资源可切换 Modrinth / CurseForge；仅整合包需要命名新实例。CurseForge 授权、客户端清单和来源限制见[接口](INTERFACES.md)，操作见[玩家流程 §2](PLAYER-FLOWS.md#2-信息架构与导航)。
 - 代码测试、浏览器 IPC 替身、真实原生窗口、真实下载安装及进入世界分别记录。已有来源实测不自动覆盖新组合；未实现项不因计划结尾升级为完成。
-- LOCAL-VERSIONS-PACK 终候选 `64952ef` 终验不通过，未接入产品 main。窗口标题与自定义信息未进入实际启动链；其余证据和未验项见[本包终验记录](LOCAL-VERSIONS-PACK-ACCEPTANCE.md)。
+- LOCAL-VERSIONS-PACK 的接收产品为 `2635c6d`。原候选 `64952ef` 的终验退回及其后主控复验均见[本包终验记录](LOCAL-VERSIONS-PACK-ACCEPTANCE.md)。
 
 ## 3. 不变的架构边界
 
@@ -43,9 +43,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 <a id="m5-download-community"></a>
 DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)，实际交付与未实现项以[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)为准。初始模组批量选择、自动依赖安装、社区资源统一后台任务与取消、进阶译名和持续组件覆盖留待以后排期。
 
-**本轮 LOCAL-VERSIONS-PACK 已获开工授权。** 交付首次自动扫描、手动扫描与添加、多个版本池、三类和封面、按版本设置、真实 Mod 管理及基础导出。Windows 首版用单路后台目录枚举，性能以现有 SSD 实机验收。第一批契约、可并行任务及整包验收见[专项计划](LOCAL-VERSIONS-PACK.md)。
-
-**当前为终验退回，不是整包完成。** `64952ef` 未接入产品 main。下一接点是 leader 修复 LV-L2 的窗口标题与自定义信息实际生效并交新 SHA；ds-reviewer 复验真实窗口，继续 `.cmd`、扫描取消终态和 Fabric/游戏内 Mod 对照。其余独立证据复用，详见[终验记录](LOCAL-VERSIONS-PACK-ACCEPTANCE.md)。
+**本轮 LOCAL-VERSIONS-PACK 已终验。** 主控以 PCL2 的玩家路径重构同窗导航、版本库和四栏设置，完成首次自动扫描、手动扫描与添加、三类版本和封面、真实 Mod 管理及基础导出。原版与 Fabric 进入世界，自动进入回环测试服和导出脚本完成复验。已有证据和实测边界见[终验记录](LOCAL-VERSIONS-PACK-ACCEPTANCE.md)。
 
 ## 8. 后置独立路线
 
@@ -53,7 +51,9 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 9. 当前调度与交付接点
 
-| Owner | 本轮工作树和分支 | 首接点与交付 |
+主控完成本包终验，当前接收点为产品提交 `2635c6d` 与[终验记录](LOCAL-VERSIONS-PACK-ACCEPTANCE.md)。下表保留开工时的 owner 和接点。
+
+| Owner | 原任务工作树和分支 | 原交付边界 |
 |---|---|---|
 | leader | `workspaces/ylmcl-leader-local-versions` · `codex/leader-local-versions` | 已定身份、目录、能力及启动语义。负责外部版本原地接入、共享目录补全和删除、设置生效、启动脚本与 Mod 更新替换。交可消费的目标解析与启动 SHA，最后在专用集成树终验。 |
 | ds-executor | `workspaces/ylmcl-ds-local-versions` · `codex/ds-local-versions` | 先交 Rust 契约、CLI 接口和可运行的扫描/添加用例。继续设置持久化、真实 Mod、更新查询、ZIP。实际目标写入依赖 leader 的目录解析，独立模块先做。 |

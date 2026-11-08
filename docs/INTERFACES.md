@@ -181,6 +181,12 @@ cancelled=false 可表示提交已开始或已经结束，当前 status 没有 C
 - 已接入 leader LV-L2C 产品 `62e77ea`（cherry-pick `580caeb`）：`AppService::apply_local_mod_update(ModUpdateApplyRequest)` 复用原来源与下载器，校验候选文件身份、实际游戏/加载器、`expected_sha1` 与已安装旧 JAR，保留原文件名、行 id、收据 id 与启用状态；全局或版本 `disable_mod_updates` 时 check/apply 都返回明确错误。CLI `mods apply-update --row <ROW_ID> --source <ID> --project <ID> --version <ID> --file <FILE_ID> --sha1 <40HEX> --file-name <NAME>`。
 - `VERSION_EXPORT_LAUNCH_SCRIPT_COMMAND="export_version_launch_script"`、`ExportVersionLaunchScriptRequest{instance_id,target_path,overwrite}`、`ExportVersionLaunchScriptResponse{target_path}`：`AppService::export_version_launch_script` 生成 Windows `.cmd`，内容调用当前安装的启动器 `--launch-instance=<instance_id> --data-dir="<绝对数据目录>"`。launcher 路径取服务进程的 `current_exe`，数据目录取服务配置，JS 只传实例与保存位置；目标必须是 `.cmd`，默认拒绝覆盖，同名 `overwrite=true` 才替换。转义由 Rust 生成端负责：字面 `%` 写成 `%%`，开头 `setlocal DisableDelayedExpansion` 让 `!` 保持字面，含空格与中文的路径原样放入双引号；shell 不复制这些规则。
 
+### 主控终验产品 `2635c6d`
+
+- 版本封面走 `get_version_cover`、`set_version_cover`、`read_version_cover`，以实例身份限定可读取的封面。发现池可识别外部 PCL 整合包封面及独立客户端 JAR，手选封面写入启动器数据。Mod 行的 `icon_png_base64` 是来自实际 JAR 的可选 PNG。
+- `version_memory_preview` 通过 AppService 返回系统内存与当前草稿的有效分配。启动用相同的分配策略。支持版本的自定义信息进入游戏版本标签，Windows 窗口标题由启动进程的窗口监视器应用。
+- `LocalVersionDeletePreview.managed` 区分受管实例与外部版本，确认和写入均以预览的实际目录为准。启动脚本与窗口启动共用 AppService 的版本设置和实际目录。
+
 ## 社区来源：Modrinth / CurseForge
 
 - 搜索、发行版、单文件安装及整合包请求共用 `source`：缺省为 `modrinth-v2`，显式 CurseForge 使用 `curseforge-v1`。项目/发行版返回 `source_id`；UI 原样回传，CLI 用 `--source curseforge`。两个来源都复用 AppService、下载校验与实例管理。

@@ -295,3 +295,17 @@
 结论：本地计划基线与分工就绪，队伍可按已明确的目录、契约和验收边界开工。
 遗留：后端、审查待取信。实现、原生业务和 SSD 数据待候选交付。
 下一步：leader 开始 LV-L1，后端交首批 Rust 契约，前端并行做页面，审查准备样本与 SSD 基线。
+
+
+## W-154 · 2026-11-08 19:41 · 本机版本包重构及实际终验
+
+工作轮数：W-154
+时间：2026-11-08 19:41
+执行者：leader
+审查人：leader
+审查对象文件：crates/、frontend/、docs/LOCAL-VERSIONS-PACK.md、docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md、docs/ROADMAP.md、docs/INTERFACES.md、agents/leader/、agents/LOG.md、target/leader-local-versions-refit/
+修改：同窗版本选择与四栏设置、真实整合包识别、Mod 图标和操作、按版本运行及原生设置生效。
+发现：PCL 展平整合包可引用缺版本 JSON 的独立 JAR。Windows 实际运行验证了窗口标题、原版和 Fabric 启动、脚本、自动进服、ZIP 与取消扫描。
+结论：接收产品 2635c6d。Rust 753 通过、1 忽略，前端 111 通过、独立 Tauri 9 通过、6 组浏览器回归通过。
+遗留：ZGC 与内存调优、进阶导出在后置范围。Forge/NeoForge 真世界、正版公网和 SSD 冷缓存与读延迟仍无本轮证据。
+下一步：本地 main 快进后保留验收证据，退休主控临时树。

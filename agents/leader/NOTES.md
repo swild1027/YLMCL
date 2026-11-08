@@ -217,3 +217,15 @@
 - 工作范围：docs/LOCAL-VERSIONS-PACK.md、docs/ROADMAP.md、agents/GIT.md、agents/PROJECT.json、agents/README.md、agents/leader/、agents/LOG.md。
 - 后续计划：leader 开始 LV-L1，后端交首批 Rust 契约，前端并行做页面，审查准备样本与 SSD 基线。
 - 未决或分歧：后端、审查待取信。实现、原生业务和 SSD 数据待候选交付。
+
+
+## W-154 · 2026-11-08 19:41 · 本机版本包重构及实际终验
+
+- 表达类型：修改、验证。
+- 主题与状态：LOCAL-VERSIONS-PACK-FINAL-REFIT；done。
+- 内容：PCL 展平整合包可引用缺版本 JSON 的独立 JAR。Windows 实际运行验证了窗口标题、原版和 Fabric 启动、脚本、自动进服、ZIP 与取消扫描。
+- 工程影响：继续复用 AppService、版本图、现有启动及下载机制，实例设置按单版本生效。
+- 依据：docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md；产品 2635c6d；主树 target/leader-local-versions-refit。
+- 工作范围：crates/、frontend/、docs/LOCAL-VERSIONS-PACK.md、docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md、docs/ROADMAP.md、docs/INTERFACES.md、agents/leader/、agents/LOG.md、target/leader-local-versions-refit/。
+- 后续计划：本地 main 快进后保留验收证据，退休主控临时树。
+- 未决或分歧：ZGC 与内存调优、进阶导出在后置范围。Forge/NeoForge 真世界、正版公网和 SSD 冷缓存与读延迟仍无本轮证据。

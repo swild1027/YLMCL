@@ -1,75 +1,75 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 194,
-  "updated_at": "2026-11-07T10:26:28.046Z",
-  "baseline_commit": "adb54d4a82050811f61409a2832e49eccb2ebdd3",
+  "revision": 199,
+  "updated_at": "2026-11-08T11:41:44.587Z",
+  "baseline_commit": "2635c6d",
   "session": null,
   "task": {
-    "id": "LOCAL-VERSIONS-PACK-DISPATCH",
-    "stage": "主控前置计划与开工调度",
+    "id": "LOCAL-VERSIONS-PACK-FINAL-REFIT",
+    "stage": "主控重构与终验完成",
     "status": "done",
-    "objective": "交付本机版本库、版本设置、Mod 管理和基础导出的专项计划，给后端、前端和审查提供各自开工树与明确交付点。",
+    "objective": "按用户截图和 PCL2 的玩家路径完成本机版本库、版本设置及实际启动验收",
     "scope": [
+      "crates/",
+      "frontend/",
       "docs/LOCAL-VERSIONS-PACK.md",
+      "docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md",
       "docs/ROADMAP.md",
-      "agents/GIT.md",
-      "agents/PROJECT.json",
-      "agents/README.md",
+      "docs/INTERFACES.md",
       "agents/leader/",
-      "agents/LOG.md"
+      "agents/LOG.md",
+      "target/leader-local-versions-refit/"
     ],
     "non_goals": [
-      "本次为计划与调度切片。生产实现和验收分别由专项计划约定的角色完成。"
+      "真实用户目录只用于发现与展示",
+      "本地验收与集成"
     ],
     "completed": [
-      "主控冻结扫描、实例目标、共享目录、设置、Mod 和导出的前置语义，专项计划与 Git 委托接入本地 main。",
-      "后端、前端、审查三棵独立工作树均从开工计划提交建立。",
-      "前端会话已接收并在新树认领。后端与审查已投递共享队列，核对时待取信。"
+      "同窗版本选择与四栏设置、目录池、分类、封面和 Mod 管理",
+      "按版本启动设置、Fabric 冷启动、自动进入回环测试服、启动脚本与基础 ZIP",
+      "Rust、前端、独立 Tauri 和真实窗口验证"
     ],
     "next_actions": [
-      "leader 在本包主控树按 LV-L1 认领外部实例身份、路径和原地启动，交可消费 SHA。",
-      "后端和审查在各自新树取信。三方按专项计划对接契约、修补与候选，整包一次交主控终验。"
+      "从主线 ROADMAP 恢复后续任务，本包以终验记录为准"
     ],
     "blockers": [],
     "dependencies": [
-      "f5a5e72aea039809357b3aeade89b96c628a7d66",
-      "adb54d4a82050811f61409a2832e49eccb2ebdd3"
+      "64952ef",
+      "93bebe9"
     ]
   },
   "read_next": [
+    "docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md",
     "docs/ROADMAP.md",
-    "docs/LOCAL-VERSIONS-PACK.md",
-    "docs/INTERFACES.md",
-    "docs/DEVELOPMENT.md",
-    "agents/GIT.md"
+    "docs/INTERFACES.md"
   ],
   "working_copy": {
     "paths": [],
-    "attribution": "leader 本包计划与调度",
-    "note": "本树作为下一切片 LV-L1 接入点。旧树与实际游戏数据留存。"
+    "attribution": "leader",
+    "note": "产品与终验记录按已提交交付。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "adb54d4a82050811f61409a2832e49eccb2ebdd3",
-      "summary": "文档检查 265 个链接、0 错误，仓库 Node 测试 28 项通过。默认 Windows PowerShell 缺 Get-FileHash，PowerShell 7 单独验证原生暂存测试 3 项通过。"
+      "ref": "2635c6d50b4eb2311b3e244a1623045f1a50564f",
+      "summary": "Rust 753/0/1、前端 111/0、独立 Tauri 9/0、6 组浏览器回归、真实首扫和手选池、原版及 Fabric 游戏内验证。"
     },
     {
-      "kind": "observed",
-      "ref": "adb54d4a82050811f61409a2832e49eccb2ebdd3",
-      "summary": "本地 main 已接计划。三棵执行树核对为同一开工 SHA。前端在新树认领，后端与审查共享队列回执为 pending。"
+      "kind": "verified",
+      "ref": "docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md",
+      "summary": "自动进服得到服务端生成与传送确认；最终构建导出并执行脚本，原版主菜单标题和自定义信息生效，正常退出 0。"
     },
     {
       "kind": "unverified",
-      "ref": "docs/LOCAL-VERSIONS-PACK.md",
-      "summary": "新增功能、原生游戏链和 SSD 性能归候选实测。机械盘性能未实测。"
+      "ref": "docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md",
+      "summary": "Forge/NeoForge 本轮到识别和封面，正版公网登录、冷缓存 SSD 分布和盘读延迟保留未验。"
     }
   ],
   "handoff": {
-    "summary": "前置计划和投递完成。按 LV-L1 开始外部版本目标解析，执行组按各自首接点推进。",
-    "last_log": "W-153",
-    "released_session": "e70a2319-d03e-4e31-b89a-e67d6d2301bf",
-    "released_at": "2026-11-07T10:26:28.046Z"
+    "summary": "本机版本包在 2635c6d 通过主控终验。产品和证据见 ROADMAP 与本包终验记录。",
+    "last_log": "W-154",
+    "released_session": "15cefc67-d95d-43bc-b38a-ae7034852636",
+    "released_at": "2026-11-08T11:41:44.587Z"
   }
 }
