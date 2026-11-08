@@ -1,15 +1,17 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 209,
-  "updated_at": "2026-11-08T13:34:10.351Z",
+  "revision": 214,
+  "updated_at": "2026-11-08T13:54:10.048Z",
   "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
   "session": null,
   "task": {
     "objective": "LittleSkin 认证与客户端整合包兼容",
     "completed": [
       "010cadd，本地 Modrinth / CurseForge 包内识别与共享导入入口",
-      "前端、后端和审查辅助卡已发共享队列"
+      "前端、后端和审查辅助卡已发共享队列",
+      "0d07c52 接入前端 bed6524、后端 bc57657",
+      "主控复验 CLI 正负样本、配置落盘、前端 111 项与锁定原生构建"
     ],
     "blockers": [],
     "non_goals": [
@@ -19,18 +21,21 @@
       "a885ce6"
     ],
     "next_actions": [
-      "核实 LittleSkin 设备码客户端注册，设计账号与启动契约",
-      "接收前端 ZIP 接线与审查证据"
+      "实现 LittleSkin 设备码、角色、凭据与启动注入；真实授权依赖 YLMCL 客户端白名单",
+      "复验原生导入、公开依赖下载、安装和进世界",
+      "逐步接入其他整合包格式"
     ],
     "status": "in_progress",
     "id": "PACK-AUTH",
-    "stage": "本地导入 Rust 候选已交，等待桌面接线",
+    "stage": "首批组合候选已验证，保留真实在线与世界验收",
     "scope": [
       "crates/ylmcl-app/src/",
       "crates/ylmcl-orchestrator/src/zip.rs",
       "docs/ROADMAP.md",
       "agents/leader/",
-      "agents/LOG.md"
+      "agents/LOG.md",
+      "frontend/",
+      "fixtures/pack-auth/"
     ]
   },
   "read_next": [
@@ -38,26 +43,26 @@
     "crates/ylmcl-app/src/modpack.rs"
   ],
   "working_copy": {
-    "note": "产品候选 010cadd，未合 main",
-    "paths": [],
-    "attribution": "leader"
+    "attribution": "leader",
+    "note": "组合候选 0d07c52，未合 main",
+    "paths": []
   },
   "evidence": [
     {
-      "ref": "010cadd",
-      "summary": "cargo test --locked -p ylmcl-app --lib 185/185；cargo test --locked -p ylmcl-orchestrator zip --lib 3/3",
+      "ref": "0d07c52",
+      "summary": "CLI 正负样本、配置落盘、失败不建实例；前端 111/111；preview 与 locked Tauri 构建",
       "kind": "verified"
     },
     {
-      "ref": "010cadd",
-      "summary": "真实 CurseForge 依赖下载、桌面入口和进世界待验；LittleSkin 尚未实现",
+      "ref": "0d07c52",
+      "summary": "原生交互、真实 CF 依赖下载、进世界、LittleSkin 真实授权",
       "kind": "unverified"
     }
   ],
   "handoff": {
     "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
-    "last_log": "W-156",
-    "released_session": "af5b5e1b-1ae8-4f20-a747-54ae6bddad09",
-    "released_at": "2026-11-08T13:34:10.351Z"
+    "last_log": "W-157",
+    "released_session": "94e1d935-19e8-4e1f-984c-d93ca49767f6",
+    "released_at": "2026-11-08T13:54:10.048Z"
   }
 }

@@ -337,3 +337,17 @@
 结论：候选 010cadd，未合 main
 遗留：桌面接线、真实下载安装与进世界，LittleSkin 与其他格式
 下一步：接收前端与样本回归，推进设备码授权
+
+
+## W-157 · 2026-11-08 21:54 · 主控复验本地整合包组合候选
+
+工作轮数：W-157
+时间：2026-11-08 21:54
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/
+修改：接收前端接线和可复现 ZIP 样本
+发现：最小包识别并落盘；普通 ZIP 被拒绝且不建实例
+结论：0d07c52 通过组合构建和 CLI 回归，保留候选
+遗留：原生交互、在线依赖、进世界和 LittleSkin
+下一步：主控实现设备授权与启动；另补格式

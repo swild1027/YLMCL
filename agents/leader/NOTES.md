@@ -253,3 +253,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
 - 后续计划：接收前端与样本回归，推进设备码授权
 - 未决或分歧：桌面接线、真实下载安装与进世界，LittleSkin 与其他格式
+
+
+## W-157 · 2026-11-08 21:54 · 主控复验本地整合包组合候选
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；in_progress。
+- 内容：最小包识别并落盘；普通 ZIP 被拒绝且不建实例
+- 工程影响：主树有执行者未提交记录，独立树保存成果
+- 依据：前端 111/111，preview/Tauri locked 构建通过，CLI 正负样本
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/。
+- 后续计划：主控实现设备授权与启动；另补格式
+- 未决或分歧：原生交互、在线依赖、进世界和 LittleSkin
