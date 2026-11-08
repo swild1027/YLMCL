@@ -18,12 +18,42 @@ use ylmcl_core::{
     overrides_prefix, parse_index, IsolationFacts, ModpackError, ModpackPlan, MODRINTH_INDEX_ENTRY,
 };
 use ylmcl_download::{DownloadError, DownloadManager, DownloadSpec};
+use ylmcl_orchestrator::zip::{find_zip_entry, read_zip_entry};
 
 use crate::source::{cancellation_error, CURSEFORGE_PACK_ADAPTER, MODRINTH_ADAPTER};
-use crate::{curseforge, instances, AppConfig};
+use crate::{curseforge, instances, AppConfig, AppService};
 
 const MAX_PACK_BYTES: usize = 512 * 1024 * 1024;
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
+
+pub(crate) async fn import_local(
+    service: &AppService,
+    data_dir: &Path,
+    request: ImportModpackRequest,
+) -> Result<ImportModpackResponse, CommandError> {
+    let bytes = read_pack(&request.path).await?;
+    let metadata = |name| {
+        find_zip_entry(&bytes, name, MAX_INDEX_BYTES)
+            .map_err(|error| CommandError::invalid_argument(format!("无法读取整合包：{error}")))
+    };
+    if let Some(index) = metadata(MODRINTH_INDEX_ENTRY)? {
+        return import_modrinth_index(&service.config, data_dir, request, bytes, &index).await;
+    }
+    if let Some(manifest) = metadata("manifest.json")? {
+        return import_curseforge_manifest(
+            &service.config,
+            data_dir,
+            request,
+            bytes,
+            &manifest,
+            || service.curseforge(),
+        )
+        .await;
+    }
+    Err(CommandError::invalid_argument(
+        "找不到 Modrinth 或 CurseForge 客户端清单，请选择对应的客户端整合包。",
+    ))
+}
 
 pub(crate) async fn import(
     config: &AppConfig,
@@ -32,17 +62,26 @@ pub(crate) async fn import(
 ) -> Result<ImportModpackResponse, CommandError> {
     let bytes = read_pack(&request.path).await?;
     let index_bytes =
-        ylmcl_orchestrator::zip::read_zip_entry(&bytes, MODRINTH_INDEX_ENTRY, MAX_INDEX_BYTES)
-            .map_err(|error| {
-                CommandError::new(
-                    ErrorCode::InvalidArgument,
-                    format!(
-                        "{} is not a readable .mrpack: {error}",
-                        request.path.display()
-                    ),
-                )
-            })?;
-    let index_json: Value = serde_json::from_slice(&index_bytes).map_err(|error| {
+        read_zip_entry(&bytes, MODRINTH_INDEX_ENTRY, MAX_INDEX_BYTES).map_err(|error| {
+            CommandError::new(
+                ErrorCode::InvalidArgument,
+                format!(
+                    "{} is not a readable .mrpack: {error}",
+                    request.path.display()
+                ),
+            )
+        })?;
+    import_modrinth_index(config, data_dir, request, bytes, &index_bytes).await
+}
+
+async fn import_modrinth_index(
+    config: &AppConfig,
+    data_dir: &Path,
+    request: ImportModpackRequest,
+    bytes: Vec<u8>,
+    index: &[u8],
+) -> Result<ImportModpackResponse, CommandError> {
+    let index_json: Value = serde_json::from_slice(index).map_err(|error| {
         CommandError::new(
             ErrorCode::InvalidArgument,
             format!(
@@ -69,16 +108,24 @@ pub(crate) async fn import_curseforge(
     config: &AppConfig,
     data_dir: &Path,
     request: ImportModpackRequest,
-    api: &curseforge::Api<'_>,
+    api: curseforge::Api<'_>,
 ) -> Result<ImportModpackResponse, CommandError> {
     let bytes = read_pack(&request.path).await?;
-    let manifest =
-        ylmcl_orchestrator::zip::read_zip_entry(&bytes, "manifest.json", MAX_INDEX_BYTES).map_err(
-            |error| {
-                CommandError::invalid_argument(format!("无法读取 CurseForge 整合包清单：{error}"))
-            },
-        )?;
-    let (plan, prefix) = curseforge::pack::prepare(&manifest, api).await?;
+    let manifest = read_zip_entry(&bytes, "manifest.json", MAX_INDEX_BYTES).map_err(|error| {
+        CommandError::invalid_argument(format!("无法读取 CurseForge 整合包清单：{error}"))
+    })?;
+    import_curseforge_manifest(config, data_dir, request, bytes, &manifest, || Ok(api)).await
+}
+
+async fn import_curseforge_manifest<'a>(
+    config: &AppConfig,
+    data_dir: &Path,
+    request: ImportModpackRequest,
+    bytes: Vec<u8>,
+    manifest: &[u8],
+    api: impl FnOnce() -> Result<curseforge::Api<'a>, CommandError>,
+) -> Result<ImportModpackResponse, CommandError> {
+    let (plan, prefix) = curseforge::pack::prepare(manifest, api).await?;
     let overrides = checked_overrides_prefix(&prefix)?;
     import_plan(
         config,
@@ -668,19 +715,19 @@ mod tests {
         )
         .unwrap();
         let config = AppConfig::default();
-        let client = curseforge::client(&config).unwrap();
-        let response = import_curseforge(
-            &config,
-            data.path(),
-            ImportModpackRequest {
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..config
+        })
+        .unwrap();
+        let response = service
+            .import_modpack(ImportModpackRequest {
                 path,
                 name: Some("My CurseForge pack".into()),
                 java: None,
-            },
-            &curseforge::Api::fixture(&client),
-        )
-        .await
-        .unwrap();
+            })
+            .await
+            .unwrap();
         assert_eq!(response.instance.name, "My CurseForge pack");
         assert!(crate::source::source_supports_install(
             &response.instance.source

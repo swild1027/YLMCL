@@ -936,7 +936,7 @@ impl AppService {
             }),
             java: request.java,
         };
-        let imported = match &curseforge {
+        let imported = match curseforge {
             Some(api) => modpack::import_curseforge(&self.config, &data_dir, request, api).await,
             None => modpack::import(&self.config, &data_dir, request).await,
         };

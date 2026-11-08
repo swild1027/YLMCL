@@ -94,14 +94,6 @@ pub(crate) struct Api<'a> {
 }
 
 impl<'a> Api<'a> {
-    #[cfg(test)]
-    pub(crate) fn fixture(client: &'a Client) -> Self {
-        Self {
-            client,
-            key: HeaderValue::from_static("fixture-key"),
-        }
-    }
-
     pub(crate) fn configured(client: &'a Client) -> Result<Self, CommandError> {
         let key = if let Ok(raw) = std::env::var(KEY_ENV) {
             Some(key_header(&raw)?)

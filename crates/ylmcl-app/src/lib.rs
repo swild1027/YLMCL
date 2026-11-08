@@ -434,14 +434,14 @@ impl AppService {
         instances::set_loader(self.require_data_dir()?, request)
     }
 
-    /// Import one local Modrinth `.mrpack` as a new managed instance. Managed
+    /// Import a local Modrinth or CurseForge client pack as a new instance. Managed
     /// files are verified and overrides copied; the instance still needs the
     /// normal install job before it can launch.
     pub async fn import_modpack(
         &self,
         request: ImportModpackRequest,
     ) -> Result<ImportModpackResponse, CommandError> {
-        modpack::import(&self.config, self.require_data_dir()?, request).await
+        modpack::import_local(self, self.require_data_dir()?, request).await
     }
 
     /// Start one installed version. Returns after the child is spawned, or

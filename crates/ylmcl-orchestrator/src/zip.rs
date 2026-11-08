@@ -17,6 +17,15 @@ const MAX_TOTAL_UNCOMPRESSED: usize = 2 * 1024 * 1024 * 1024;
 /// archive. `max_bytes` bounds the declared uncompressed size before any
 /// allocation happens.
 pub fn read_zip_entry(bytes: &[u8], wanted: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    find_zip_entry(bytes, wanted, max_bytes)?.ok_or_else(|| format!("zip entry {wanted} not found"))
+}
+
+/// Read optional metadata, distinguishing an absent entry from a broken archive.
+pub fn find_zip_entry(
+    bytes: &[u8],
+    wanted: &str,
+    max_bytes: usize,
+) -> Result<Option<Vec<u8>>, String> {
     let eocd =
         find_eocd(bytes).ok_or_else(|| "zip end of central directory not found".to_string())?;
     if bytes.len() < eocd + 22 {
@@ -94,9 +103,9 @@ pub fn read_zip_entry(bytes: &[u8], wanted: &str, max_bytes: usize) -> Result<Ve
                 data.len()
             ));
         }
-        return Ok(data);
+        return Ok(Some(data));
     }
-    Err(format!("zip entry {wanted} not found"))
+    Ok(None)
 }
 
 pub fn extract_zip(bytes: &[u8], destination: &Path, excludes: &[String]) -> Result<usize, String> {
