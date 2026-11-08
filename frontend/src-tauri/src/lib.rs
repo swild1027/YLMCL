@@ -86,6 +86,8 @@ pub fn run() -> tauri::Result<()> {
             service::unsubscribe_job,
             service::data_directory,
             accounts::start_auth,
+            accounts::start_littleskin,
+            accounts::select_littleskin_profile,
             accounts::auth_status,
             accounts::cancel_auth,
             accounts::list_accounts,

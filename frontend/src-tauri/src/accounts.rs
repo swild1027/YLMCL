@@ -4,7 +4,8 @@ use tauri::{AppHandle, Manager};
 use ylmcl_app::AppService;
 use ylmcl_contract::{
     AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot, AuthAttemptTargetRequest,
-    CommandError, ErrorCode, StartAuthRequest,
+    CommandError, ErrorCode, LittleSkinLogin, SelectLittleSkinProfileRequest, StartAuthRequest,
+    StartLittleSkinRequest,
 };
 
 async fn with_service<T: Send + 'static>(
@@ -27,6 +28,24 @@ pub async fn start_auth(
     request: StartAuthRequest,
 ) -> Result<AuthAttemptSnapshot, CommandError> {
     app.state::<AppService>().start_auth(request).await
+}
+
+#[tauri::command]
+pub async fn start_littleskin(
+    app: AppHandle,
+    request: StartLittleSkinRequest,
+) -> Result<LittleSkinLogin, CommandError> {
+    app.state::<AppService>().start_littleskin(&request).await
+}
+
+#[tauri::command]
+pub async fn select_littleskin_profile(
+    app: AppHandle,
+    request: SelectLittleSkinProfileRequest,
+) -> Result<LittleSkinLogin, CommandError> {
+    app.state::<AppService>()
+        .select_littleskin_profile(&request)
+        .await
 }
 
 #[tauri::command]
