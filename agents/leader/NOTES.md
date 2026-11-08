@@ -229,3 +229,15 @@
 - 工作范围：crates/、frontend/、docs/LOCAL-VERSIONS-PACK.md、docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md、docs/ROADMAP.md、docs/INTERFACES.md、agents/leader/、agents/LOG.md、target/leader-local-versions-refit/。
 - 后续计划：本地 main 快进后保留验收证据，退休主控临时树。
 - 未决或分歧：ZGC 与内存调优、进阶导出在后置范围。Forge/NeoForge 真世界、正版公网和 SSD 冷缓存与读延迟仍无本轮证据。
+
+
+## W-155 · 2026-11-08 20:49 · 启动器主外壳与单版本池精修
+
+- 表达类型：修改、验证。
+- 主题与状态：LAUNCHER-UI-POLISH；done。
+- 内容：在真实 WebView2 验证了单池切换和菜单两个方向的中间高度。
+- 工程影响：统一共享外观和操作，Rust 外壳只负责本地文件选择。
+- 依据：产品 963f976；主树 target/launcher-ui-polish/；ROADMAP §7。
+- 工作范围：frontend/、docs/ROADMAP.md、agents/leader/、agents/LOG.md、target/launcher-ui-polish/。
+- 后续计划：快进本地 main，保留原生构建与视觉证据。
+- 未决或分歧：Windows 系统 .mrpack 对话框已实际打开并核对过滤，文件回填的证据来自 IPC 回归。

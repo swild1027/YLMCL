@@ -1,75 +1,68 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 199,
-  "updated_at": "2026-11-08T11:41:44.587Z",
-  "baseline_commit": "2635c6d",
+  "revision": 204,
+  "updated_at": "2026-11-08T12:49:25.962Z",
+  "baseline_commit": "963f976d0777f2da944291d067b95e27860caa00",
   "session": null,
   "task": {
-    "id": "LOCAL-VERSIONS-PACK-FINAL-REFIT",
-    "stage": "主控重构与终验完成",
+    "id": "LAUNCHER-UI-POLISH",
+    "stage": "主控终验完成",
     "status": "done",
-    "objective": "按用户截图和 PCL2 的玩家路径完成本机版本库、版本设置及实际启动验收",
+    "objective": "统一 YLMCL 主外壳、单池选择、全局动效与直接操控",
     "scope": [
-      "crates/",
       "frontend/",
-      "docs/LOCAL-VERSIONS-PACK.md",
-      "docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md",
       "docs/ROADMAP.md",
-      "docs/INTERFACES.md",
       "agents/leader/",
       "agents/LOG.md",
-      "target/leader-local-versions-refit/"
+      "target/launcher-ui-polish/"
     ],
     "non_goals": [
-      "真实用户目录只用于发现与展示",
-      "本地验收与集成"
+      "启动、安装和存储业务契约调整"
     ],
     "completed": [
-      "同窗版本选择与四栏设置、目录池、分类、封面和 Mod 管理",
-      "按版本启动设置、Fabric 冷启动、自动进入回环测试服、启动脚本与基础 ZIP",
-      "Rust、前端、独立 Tauri 和真实窗口验证"
+      "右侧版本池选择器、单池分类与筛选、常驻导航和主题",
+      "页面和栏目切换、展开收起、常用弹层与减少动态效果",
+      "系统路径浏览、下载预设、滑块与精确输入、Windows 原生窗口验收"
     ],
     "next_actions": [
-      "从主线 ROADMAP 恢复后续任务，本包以终验记录为准"
+      "以当前本地 main 和 ROADMAP 为入口"
     ],
     "blockers": [],
     "dependencies": [
-      "64952ef",
-      "93bebe9"
+      "150b58e"
     ]
   },
   "read_next": [
-    "docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md",
     "docs/ROADMAP.md",
-    "docs/INTERFACES.md"
+    "docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md"
   ],
   "working_copy": {
     "paths": [],
     "attribution": "leader",
-    "note": "产品与终验记录按已提交交付。"
+    "note": "产品与本轮记录由本地提交交付。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "2635c6d50b4eb2311b3e244a1623045f1a50564f",
-      "summary": "Rust 753/0/1、前端 111/0、独立 Tauri 9/0、6 组浏览器回归、真实首扫和手选池、原版及 Fabric 游戏内验证。"
+      "ref": "963f976d0777f2da944291d067b95e27860caa00",
+      "summary": "锁定原生构建、浏览器预览构建、111 项前端测试、6 组原生 IPC 回归与预览目录回归通过。"
     },
     {
       "kind": "verified",
-      "ref": "docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md",
-      "summary": "自动进服得到服务端生成与传送确认；最终构建导出并执行脚本，原版主菜单标题和自定义信息生效，正常退出 0。"
+      "ref": "target/launcher-ui-polish/native-ui-check.json",
+      "summary": "Windows WebView 1280×820 实测切换实际 .minecraft 与测试 vanilla 池，主列表仅显示所选池，菜单开合有中间高度，深浅色和各主栏目可达。"
     },
     {
       "kind": "unverified",
-      "ref": "docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md",
-      "summary": "Forge/NeoForge 本轮到识别和封面，正版公网登录、冷缓存 SSD 分布和盘读延迟保留未验。"
+      "ref": "target/launcher-ui-polish/staged-native.json",
+      "summary": "系统 .mrpack 对话框与过滤已实测，实际文件选择后的回填和 Java 选择流程以 IPC 浏览器回归验证。"
     }
   ],
   "handoff": {
-    "summary": "本机版本包在 2635c6d 通过主控终验。产品和证据见 ROADMAP 与本包终验记录。",
-    "last_log": "W-154",
-    "released_session": "15cefc67-d95d-43bc-b38a-ae7034852636",
-    "released_at": "2026-11-08T11:41:44.587Z"
+    "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
+    "last_log": "W-155",
+    "released_session": "73a4983f-cce2-4bc2-b858-c7b4214bbcaa",
+    "released_at": "2026-11-08T12:49:25.962Z"
   }
 }
