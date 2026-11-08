@@ -39,7 +39,9 @@ mod acquisition;
 mod appearance;
 mod commands;
 mod instances;
+mod mods;
 mod settings;
+mod versions;
 
 /// M5-2A frozen acquisition wire shapes: categories/capabilities, query,
 /// concrete files, targets, change preview, task references and failures.
@@ -78,10 +80,35 @@ pub use instances::{
     SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
     UpdateInstanceConfigRequest, INSTANCE_SCHEMA_VERSION,
 };
+pub use mods::{
+    CheckModUpdatesRequest, CheckModUpdatesResponse, ExportVersionLaunchScriptRequest,
+    ExportVersionLaunchScriptResponse, ExportVersionZipRequest, ExportVersionZipResponse,
+    InstallLocalModRequest, ListLocalModsRequest, ListLocalModsResponse, LocalModMetadata,
+    LocalModRow, ModIssue, ModIssueCode, ModMetadataSource, ModUpdateApplyRequest,
+    ModUpdateApplyResponse, ModUpdateCandidate, ModUpdateRow, ModUpdateState,
+    RemoveLocalModRequest, RemoveLocalModResponse, SetLocalModEnabledRequest, EXPORT_ENTRY_LIMIT,
+    EXPORT_MANIFEST_ENTRY, EXPORT_TOTAL_LIMIT_BYTES, MODS_APPLY_UPDATE_COMMAND,
+    MODS_CHECK_UPDATES_COMMAND, MODS_INSTALL_FILE_COMMAND, MODS_LIST_COMMAND, MODS_REMOVE_COMMAND,
+    MODS_SET_ENABLED_COMMAND, VERSION_EXPORT_LAUNCH_SCRIPT_COMMAND, VERSION_EXPORT_ZIP_COMMAND,
+};
 pub use settings::{
     AnnouncementPolicy, AuxiliarySettings, DisplaySettings, DownloadSettings, GameUpdatePrompts,
     LauncherSettings, LauncherUpdatePolicy, ModNameStyle, SetLauncherSettingsRequest,
     SourcePreference, SourceSettings, SpeedLimit,
+};
+pub use versions::{
+    AddVersionRootRequest, CancelVersionScanRequest, CancelVersionScanResponse,
+    DeleteLocalVersionRequest, DeleteLocalVersionResponse, GcSetting, GetVersionSettingsRequest,
+    ListVersionPoolsResponse, LocalVersionDeletePreview, LocalVersionDeletePreviewRequest,
+    LocalVersionEntry, MemorySetting, SetVersionSettingsRequest, StartVersionScanRequest,
+    StartVersionScanResponse, VersionCategory, VersionCover, VersionCoverKind, VersionIssue,
+    VersionIssueCode, VersionLogin, VersionPoolIssue, VersionPoolKind, VersionPoolSnapshot,
+    VersionPoolSummary, VersionScanBootstrapResponse, VersionScanScope, VersionScanState,
+    VersionScanStatus, VersionSettingsOverrides, VersionSettingsResponse, DESCRIPTION_MAX,
+    DISPLAY_NAME_MAX, MEMORY_MIN_MB, VERSION_DELETE_COMMAND, VERSION_DELETE_PREVIEW_COMMAND,
+    VERSION_POOLS_COMMAND, VERSION_ROOT_ADD_COMMAND, VERSION_SCAN_BOOTSTRAP_COMMAND,
+    VERSION_SCAN_CANCEL_COMMAND, VERSION_SCAN_START_COMMAND, VERSION_SCAN_STATUS_COMMAND,
+    VERSION_SETTINGS_GET_COMMAND, VERSION_SETTINGS_SET_COMMAND, WINDOW_TITLE_MAX,
 };
 pub use ylmcl_core::IsolationPolicy;
 

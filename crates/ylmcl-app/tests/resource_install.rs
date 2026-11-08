@@ -14,8 +14,10 @@ use tokio::task::JoinHandle;
 
 use ylmcl_app::{AppConfig, AppService};
 use ylmcl_contract::{
-    CreateInstanceRequest, ErrorCode, ModpackInstallRequest, ResourceHandleRequest,
-    ResourceInstallRequest, ResourceInstallTarget, ResourceSetEnabledRequest,
+    CheckModUpdatesRequest, CreateInstanceRequest, ErrorCode, ListLocalModsRequest,
+    ModUpdateApplyRequest, ModpackInstallRequest, ResourceHandleRequest, ResourceInstallRequest,
+    ResourceInstallTarget, ResourceReceipt, ResourceSetEnabledRequest, SetVersionSettingsRequest,
+    VersionSettingsOverrides,
 };
 
 #[derive(Clone)]
@@ -290,6 +292,250 @@ async fn a_declared_file_is_downloaded_verified_and_receipted() {
     assert!(again.reused);
     assert_eq!(source.hits("/files/example-mod.jar"), 1);
     assert_eq!(receipts(&data_dir).len(), 1);
+}
+
+const OLD_MOD: &[u8] = b"original example mod";
+const NEW_MOD: &[u8] = b"updated example mod!";
+const UPDATE_ROUTE: &str = "/files/example-mod-v2.jar";
+
+struct ModUpdateFixture {
+    source: MockSource,
+    data: tempfile::TempDir,
+    app: AppService,
+    game_dir: PathBuf,
+    receipt: ResourceReceipt,
+    update: ModUpdateApplyRequest,
+}
+
+impl ModUpdateFixture {
+    async fn new() -> Self {
+        let source = MockSource::start().await;
+        let data = tempfile::tempdir().unwrap();
+        let app = service(&source, data.path());
+        let instance = installed_instance(&app, mod_instance("Mod update", "1.20.1"));
+        let old_sha1 = sha1_of(OLD_MOD);
+        source.json(
+            "/v2/version/ver-001",
+            &version_json(
+                "proj-example",
+                "1.20.1",
+                "fabric",
+                &source.url("/files/old.jar"),
+                &old_sha1,
+                OLD_MOD.len(),
+            ),
+        );
+        source.bytes("/files/old.jar", OLD_MOD.to_vec());
+        let installed = app
+            .install_resource(request(&instance.id, Some(old_sha1)))
+            .await
+            .unwrap();
+        let row = app
+            .list_local_mods(ListLocalModsRequest {
+                instance_id: instance.id.clone(),
+            })
+            .unwrap()
+            .rows
+            .pop()
+            .unwrap();
+        let new_sha1 = sha1_of(NEW_MOD);
+        let mut release = version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url(UPDATE_ROUTE),
+            &new_sha1,
+            NEW_MOD.len(),
+        );
+        release["id"] = json!("ver-002");
+        release["files"][0]["filename"] = json!("example-mod-v2.jar");
+        source.json("/v2/version/ver-002", &release);
+        source.bytes(UPDATE_ROUTE, NEW_MOD.to_vec());
+        Self {
+            source,
+            data,
+            app,
+            game_dir: instance.game_dir,
+            receipt: installed.receipt,
+            update: ModUpdateApplyRequest {
+                instance_id: instance.id,
+                row_id: row.row_id,
+                source_id: "modrinth-v2".into(),
+                project_id: "proj-example".into(),
+                version_id: "ver-002".into(),
+                file_id: "ver-002".into(),
+                expected_sha1: new_sha1,
+                file_name: "example-mod-v2.jar".into(),
+            },
+        }
+    }
+
+    fn current_receipt(&self) -> ResourceReceipt {
+        let result = self
+            .app
+            .list_installed_resources(&self.update.instance_id)
+            .unwrap();
+        assert_eq!(result.receipts.len(), 1);
+        result.receipts.into_iter().next().unwrap()
+    }
+}
+
+#[tokio::test]
+async fn an_update_preserves_the_disabled_slot_and_reuses_its_receipt() {
+    let fixture = ModUpdateFixture::new().await;
+    let toggle = |enabled| ResourceSetEnabledRequest {
+        instance_id: fixture.update.instance_id.clone(),
+        receipt_id: fixture.receipt.receipt_id.clone(),
+        enabled,
+    };
+    fixture.app.set_resource_enabled(toggle(false)).unwrap();
+    let result = fixture
+        .app
+        .apply_local_mod_update(fixture.update.clone())
+        .await
+        .unwrap();
+    assert!(!result.row.enabled);
+    assert_eq!(result.row.row_id, fixture.update.row_id);
+    assert_eq!(result.row.file_id.as_deref(), Some("ver-002"));
+    assert_eq!(result.previous_file_id.as_deref(), Some("ver-001"));
+    assert_eq!(std::fs::read(&result.row.disk_path).unwrap(), NEW_MOD);
+    assert_eq!(
+        result.row.disk_path,
+        fixture.game_dir.join("mods/example-mod.jar.disabled")
+    );
+    assert_eq!(
+        fixture.current_receipt().receipt_id,
+        fixture.receipt.receipt_id
+    );
+    assert!(!fixture.game_dir.join("mods/example-mod-v2.jar").exists());
+
+    let retry = fixture
+        .app
+        .apply_local_mod_update(fixture.update.clone())
+        .await
+        .unwrap();
+    assert_eq!(retry.row, result.row);
+    assert_eq!(fixture.source.hits(UPDATE_ROUTE), 1);
+    fixture.app.set_resource_enabled(toggle(true)).unwrap();
+    let mut install = request(
+        &fixture.update.instance_id,
+        Some(fixture.update.expected_sha1.clone()),
+    );
+    install.file_id = fixture.update.file_id;
+    let reused = fixture.app.install_resource(install).await.unwrap();
+    assert!(reused.reused);
+    assert_eq!(receipts(fixture.data.path()).len(), 1);
+}
+
+#[tokio::test]
+async fn corrupt_update_bytes_and_disabled_updates_leave_the_old_mod_usable() {
+    let fixture = ModUpdateFixture::new().await;
+    fixture
+        .source
+        .bytes(UPDATE_ROUTE, vec![b'x'; NEW_MOD.len()]);
+    let error = fixture
+        .app
+        .apply_local_mod_update(fixture.update.clone())
+        .await
+        .unwrap_err();
+    assert!(
+        error.message.to_ascii_lowercase().contains("checksum"),
+        "{error}"
+    );
+    let installed = fixture.game_dir.join(&fixture.receipt.relative_path);
+    assert_eq!(std::fs::read(&installed).unwrap(), OLD_MOD);
+    assert_eq!(fixture.current_receipt(), fixture.receipt);
+
+    fixture.source.bytes(UPDATE_ROUTE, NEW_MOD.to_vec());
+    std::fs::write(&installed, b"player replaced this file").unwrap();
+    let error = fixture
+        .app
+        .apply_local_mod_update(fixture.update.clone())
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("no longer matches"), "{error}");
+    assert_eq!(
+        std::fs::read(&installed).unwrap(),
+        b"player replaced this file"
+    );
+    assert_eq!(fixture.current_receipt(), fixture.receipt);
+
+    fixture
+        .app
+        .set_version_settings(SetVersionSettingsRequest {
+            instance_id: fixture.update.instance_id.clone(),
+            settings: VersionSettingsOverrides {
+                disable_mod_updates: Some(true),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let before = fixture.source.hits("/v2/version/ver-002");
+    let error = fixture
+        .app
+        .check_local_mod_updates(CheckModUpdatesRequest {
+            instance_id: fixture.update.instance_id.clone(),
+        })
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("disabled"));
+    let error = fixture
+        .app
+        .apply_local_mod_update(fixture.update.clone())
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("disabled"));
+    assert_eq!(fixture.source.hits("/v2/version/ver-002"), before);
+}
+
+#[tokio::test]
+async fn an_interrupted_update_receipt_follows_the_installed_jar() {
+    let fixture = ModUpdateFixture::new().await;
+    let path = &receipts(fixture.data.path())[0];
+    let mut before = serde_json::to_value(&fixture.receipt).unwrap();
+    let mut after = before.clone();
+    after["version_id"] = json!("ver-002");
+    after["file_id"] = json!("ver-002");
+    after["sha1"] = json!(&fixture.update.expected_sha1);
+    before["pending_update"] = after;
+    std::fs::write(path, before.to_string()).unwrap();
+    assert_eq!(fixture.current_receipt(), fixture.receipt);
+
+    std::fs::write(
+        fixture.game_dir.join(&fixture.receipt.relative_path),
+        NEW_MOD,
+    )
+    .unwrap();
+    let current = fixture.current_receipt();
+    assert_eq!(current.file_id, "ver-002");
+    assert_eq!(current.sha1, fixture.update.expected_sha1);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn a_locked_jar_or_receipt_keeps_the_previous_mod_usable() {
+    use std::os::windows::fs::OpenOptionsExt;
+
+    let fixture = ModUpdateFixture::new().await;
+    let installed = fixture.game_dir.join(&fixture.receipt.relative_path);
+    let receipt_path = receipts(fixture.data.path()).pop().unwrap();
+    for path in [&installed, &receipt_path] {
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(1)
+            .open(path)
+            .unwrap();
+        let error = fixture
+            .app
+            .apply_local_mod_update(fixture.update.clone())
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InstallFailed);
+        drop(lock);
+        assert_eq!(std::fs::read(&installed).unwrap(), OLD_MOD);
+        assert_eq!(fixture.current_receipt(), fixture.receipt);
+    }
+    assert_eq!(fixture.source.hits(UPDATE_ROUTE), 2);
 }
 
 #[tokio::test]

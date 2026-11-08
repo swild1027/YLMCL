@@ -1,6 +1,7 @@
 use crate::arguments::{
     build_game_args, build_jvm_args, build_replacements, ReplacementPaths, VersionView,
 };
+pub use crate::context::GarbageCollector;
 use crate::context::{LaunchProfile, RuleEnvironment};
 use crate::error::{PlanError, PlanResult};
 use crate::libraries::{
@@ -9,9 +10,10 @@ use crate::libraries::{
 };
 use crate::values::{
     args_array, get_java_major, get_str_opt, get_str_or, has_own_client, legacy_java_major,
-    offline_uuid, read_json, safe_name,
+    offline_uuid, read_json, safe_name, SafeRelativePath,
 };
 use serde_json::Value;
+use std::borrow::Cow;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -21,6 +23,7 @@ pub struct LaunchPaths {
     pub root_game_dir: PathBuf,
     pub home_dir: PathBuf,
     pub temp_dir: PathBuf,
+    local_writable_dir: Option<PathBuf>,
 }
 
 impl LaunchPaths {
@@ -31,6 +34,7 @@ impl LaunchPaths {
             game_dir,
             home_dir: home_dir.into(),
             temp_dir: std::env::temp_dir(),
+            local_writable_dir: None,
         }
     }
 
@@ -39,13 +43,40 @@ impl LaunchPaths {
         self
     }
 
+    /// Installed local versions keep their on-disk folder names and layout.
+    pub fn with_local_writable_dir(mut self, writable_dir: impl Into<PathBuf>) -> Self {
+        self.local_writable_dir = Some(writable_dir.into());
+        self
+    }
+
     fn libraries_dir(&self) -> PathBuf {
         self.game_dir.join("libraries")
     }
 
-    fn instance_dir(&self, folder: &str) -> PathBuf {
-        self.game_dir.join("versions").join(safe_name(folder))
+    fn version_name<'a>(&self, folder: &'a str) -> PlanResult<Cow<'a, str>> {
+        if self.local_writable_dir.is_some() {
+            validate_local_version_name(folder)?;
+            Ok(Cow::Borrowed(folder))
+        } else {
+            Ok(Cow::Owned(safe_name(folder)))
+        }
     }
+}
+
+pub fn local_version_dir(root: &Path, folder: &str) -> PlanResult<PathBuf> {
+    validate_local_version_name(folder)?;
+    Ok(root.join("versions").join(folder))
+}
+
+pub(crate) fn validate_local_version_name(folder: &str) -> PlanResult<()> {
+    let path = SafeRelativePath::parse(folder)?;
+    if path.as_str().contains('/') {
+        return Err(PlanError::UnsafePath {
+            value: folder.to_string(),
+            reason: "版本目录名只能包含一个路径段".to_string(),
+        });
+    }
+    Ok(())
 }
 
 #[derive(Clone)]
@@ -57,8 +88,12 @@ pub struct LaunchOptions {
     pub fullscreen: bool,
     pub demo: bool,
     pub server: Option<String>,
+    pub auto_join_server: Option<String>,
     pub extra_jvm: Option<String>,
     pub extra_game: Option<String>,
+    pub jvm_arguments: Option<Vec<String>>,
+    pub game_arguments: Vec<String>,
+    pub garbage_collector: GarbageCollector,
     pub account_type: String,
     pub access_token: Option<String>,
     pub uuid: Option<String>,
@@ -89,6 +124,7 @@ impl std::fmt::Debug for LaunchOptions {
             .field("server", &self.server)
             .field("extra_jvm", &"<redacted>")
             .field("extra_game", &"<redacted>")
+            .field("garbage_collector", &self.garbage_collector)
             .field("account_type", &self.account_type)
             .field("access_token", &"<redacted>")
             .field("uuid", &self.uuid)
@@ -112,8 +148,12 @@ impl Default for LaunchOptions {
             fullscreen: false,
             demo: false,
             server: None,
+            auto_join_server: None,
             extra_jvm: None,
             extra_game: None,
+            jvm_arguments: None,
+            game_arguments: Vec::new(),
+            garbage_collector: GarbageCollector::Default,
             account_type: "offline".to_string(),
             access_token: None,
             uuid: None,
@@ -207,8 +247,6 @@ struct Resolved {
     jar_id: String,
     minecraft_arguments: String,
     java_major: i32,
-    isolation: bool,
-    game_dir: PathBuf,
     libraries: Vec<Library>,
     game_arguments: Vec<Value>,
     jvm_arguments: Vec<Value>,
@@ -223,27 +261,32 @@ pub fn resolve_legacy_launch_plan(
     folder: &str,
     options: &LaunchOptions,
 ) -> PlanResult<LaunchPlan> {
-    let mut resolved = resolve_internal(paths, folder, 0)?;
+    let resolved = resolve_internal(paths, folder, 0)?;
     if resolved.main_class.is_empty() {
         return Err(PlanError::MissingMainClass(folder.to_string()));
     }
-    // An explicit decision from the application wins over the legacy
-    // `mods`/`YLMCL.json` heuristic, so a policy-driven install and its launch
-    // use exactly the same writable directory.
-    if let Some(isolation) = options.isolation {
-        resolved.isolation = isolation;
-        resolved.game_dir = crate::isolation::writable_game_dir(&paths.game_dir, folder, isolation);
-    }
-
-    let safe_folder = safe_name(folder);
-    let client_jar = paths
-        .instance_dir(&resolved.jar_id)
-        .join(format!("{}.jar", safe_name(&resolved.jar_id)));
+    let folder_name = paths.version_name(folder)?;
+    let versions_dir = paths.game_dir.join("versions");
+    let game_dir = match (&paths.local_writable_dir, options.isolation) {
+        (Some(writable), _) => writable.clone(),
+        (None, Some(isolated)) => {
+            crate::isolation::writable_game_dir(&paths.game_dir, folder, isolated)
+        }
+        (None, None) => crate::isolation::detected_writable_game_dir(
+            &paths.game_dir,
+            &versions_dir.join(folder_name.as_ref()),
+        ),
+    };
+    let isolation = game_dir != paths.game_dir;
+    let jar_name = paths.version_name(&resolved.jar_id)?;
+    let client_jar = versions_dir
+        .join(jar_name.as_ref())
+        .join(format!("{jar_name}.jar"));
     let natives_dir = paths
         .home_dir
         .join("cache")
         .join("natives")
-        .join(&safe_folder);
+        .join(folder_name.as_ref());
 
     let classpath = build_classpath(paths, &resolved, &client_jar)?;
     let classpath_string = classpath
@@ -260,8 +303,12 @@ pub fn resolve_legacy_launch_plan(
         fullscreen: options.fullscreen,
         demo: options.demo,
         server: options.server.clone(),
+        auto_join_server: options.auto_join_server.clone(),
         extra_jvm: options.extra_jvm.clone(),
         extra_game: options.extra_game.clone(),
+        jvm_arguments: options.jvm_arguments.clone(),
+        game_arguments: options.game_arguments.clone(),
+        garbage_collector: options.garbage_collector,
         account_type: options.account_type.clone(),
         access_token: options.access_token.clone(),
         uuid: options.uuid.clone(),
@@ -306,7 +353,7 @@ pub fn resolve_legacy_launch_plan(
             libraries_dir: &libraries_dir,
             natives_dir: &natives_dir,
             pure_directory: &paths.home_dir,
-            game_dir: &resolved.game_dir,
+            game_dir: &game_dir,
             assets_dir: &assets_dir,
             game_assets: &game_assets,
             client_jar: &client_jar,
@@ -367,8 +414,8 @@ pub fn resolve_legacy_launch_plan(
         id: resolved.id,
         main_class: resolved.main_class,
         java_major: resolved.java_major,
-        isolation: resolved.isolation,
-        game_dir: resolved.game_dir,
+        isolation,
+        game_dir,
         jar_id: resolved.jar_id,
         assets_index,
         classpath,
@@ -384,10 +431,10 @@ fn resolve_internal(paths: &LaunchPaths, folder: &str, depth: usize) -> PlanResu
         return Err(PlanError::InheritanceTooDeep(folder.to_string()));
     }
 
-    let instance_dir = paths.instance_dir(folder);
-    let safe = safe_name(folder);
-    let mut json_path = instance_dir.join(format!("{safe}.json"));
-    if !json_path.is_file() {
+    let folder_name = paths.version_name(folder)?;
+    let instance_dir = paths.game_dir.join("versions").join(folder_name.as_ref());
+    let mut json_path = instance_dir.join(format!("{folder_name}.json"));
+    if paths.local_writable_dir.is_none() && !json_path.is_file() {
         let mut candidates: Vec<PathBuf> = Vec::new();
         if instance_dir.is_dir() {
             if let Ok(entries) = fs::read_dir(&instance_dir) {
@@ -422,6 +469,11 @@ fn resolve_internal(paths: &LaunchPaths, folder: &str, depth: usize) -> PlanResu
     let child_java_major = get_java_major(&json);
 
     let id = get_str_or(&json, "id", folder);
+    let own_jar = if paths.local_writable_dir.is_some() {
+        folder
+    } else {
+        &id
+    };
     let mut resolved = Resolved {
         id: id.clone(),
         main_class: get_str_or(&json, "mainClass", ""),
@@ -431,8 +483,6 @@ fn resolve_internal(paths: &LaunchPaths, folder: &str, depth: usize) -> PlanResu
         jar_id: folder.to_string(),
         minecraft_arguments: get_str_or(&json, "minecraftArguments", ""),
         java_major: child_java_major,
-        isolation: false,
-        game_dir: paths.game_dir.clone(),
         libraries: Vec::new(),
         game_arguments: Vec::new(),
         jvm_arguments: Vec::new(),
@@ -481,11 +531,10 @@ fn resolve_internal(paths: &LaunchPaths, folder: &str, depth: usize) -> PlanResu
             resolved.jar_id = if !jar.is_empty() {
                 jar
             } else if has_own_client(&json) {
-                resolved.id.clone()
+                own_jar.to_string()
             } else {
                 parent.jar_id.clone()
             };
-            resolved.isolation = parent.isolation;
         }
     } else {
         resolved.libraries = child_libraries;
@@ -509,33 +558,10 @@ fn resolve_internal(paths: &LaunchPaths, folder: &str, depth: usize) -> PlanResu
         resolved.jar_id = if !jar.is_empty() {
             jar
         } else if has_own_client(&json) {
-            resolved.id.clone()
+            own_jar.to_string()
         } else {
             folder.to_string()
         };
-    }
-
-    let meta = read_json(&instance_dir.join("YLMCL.json"))
-        .or_else(|_| read_json(&instance_dir.join("CraftPilot.json")))
-        .ok();
-    let meta_isolation = meta
-        .as_ref()
-        .and_then(|m| m.get("isolation"))
-        .and_then(|v| v.as_bool())
-        .unwrap_or(false);
-
-    if instance_dir.join("game").join("mods").is_dir() {
-        resolved.isolation = true;
-        resolved.game_dir = instance_dir.join("game");
-    } else if instance_dir.join("mods").is_dir() {
-        resolved.isolation = true;
-        resolved.game_dir = instance_dir.clone();
-    } else if meta_isolation {
-        resolved.isolation = true;
-        resolved.game_dir = instance_dir.join("game");
-    } else {
-        resolved.isolation = false;
-        resolved.game_dir = paths.game_dir.clone();
     }
 
     resolved.libraries = merge_libraries(&[], &resolved.libraries);
@@ -701,8 +727,6 @@ mod parity_tests {
             jar_id: "test".to_string(),
             minecraft_arguments: String::new(),
             java_major: 8,
-            isolation: false,
-            game_dir: PathBuf::from("C:/game"),
             libraries,
             game_arguments: Vec::new(),
             jvm_arguments: Vec::new(),

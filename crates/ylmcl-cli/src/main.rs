@@ -10,23 +10,31 @@ use ylmcl_cli::instance::{
 };
 use ylmcl_cli::{
     cancelled_line, catalog_usage, classify, config, create_install_usage, display_target,
-    done_line, event_to_json, failure_line, format_size, human_state, parse_args,
-    parse_catalog_args, parse_create_install_args, parse_resources_args, resources_usage,
-    role_name, usage, version, Args, CatalogAction, Command, ConcurrencyRequest,
-    DownloadSourceMode, JobTerminal, ResourcesAction, TerminalKind, TerminalOutcome, EXIT_ARGS,
-    EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
+    done_line, event_to_json, failure_line, format_size, human_state, merge_version_settings,
+    mods_usage, parse_args, parse_catalog_args, parse_create_install_args, parse_mods_args,
+    parse_resources_args, parse_versions_args, resources_usage, role_name, usage, version,
+    versions_usage, Args, CatalogAction, Command, ConcurrencyRequest, DownloadSourceMode,
+    JobTerminal, ModsAction, ResourcesAction, TerminalKind, TerminalOutcome, VersionsAction,
+    EXIT_ARGS, EXIT_CANCELLED, EXIT_INSTALL, EXIT_OK,
 };
 
 use ylmcl_contract::{
-    launch_report_to_json, AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot,
-    AuthAttemptTargetRequest, AuthState, CatalogSnapshot, CommandError, ComponentCatalogRequest,
-    ConcurrencyLimit, CreateAndInstallRequest, CreateInstanceRequest, ErrorCode,
-    GameCatalogRequest, GameCatalogSnapshot, ImportModpackRequest, InstallEvent, InstanceSource,
-    InstanceSummary, LaunchReport, LaunchRequest, LaunchState, ListSessionsResponse,
-    ModpackInstallRequest, PageRequest, RenameInstanceRequest, ResourceFilesRequest,
-    ResourceHandleRequest, ResourceInstallRequest, ResourceQuery, ResourceSetEnabledRequest,
-    SelectInstanceRequest, SetInstanceLoaderRequest, SourceMode, StartAuthRequest,
-    StartInstallRequest,
+    launch_report_to_json, AccountTargetRequest, AccountsResponse, AddVersionRootRequest,
+    AuthAttemptSnapshot, AuthAttemptTargetRequest, AuthState, CancelVersionScanRequest,
+    CatalogSnapshot, CheckModUpdatesRequest, CheckModUpdatesResponse, CommandError,
+    ComponentCatalogRequest, ConcurrencyLimit, CreateAndInstallRequest, CreateInstanceRequest,
+    DeleteLocalVersionRequest, DeleteLocalVersionResponse, ErrorCode, ExportVersionZipRequest,
+    ExportVersionZipResponse, GameCatalogRequest, GameCatalogSnapshot, GetVersionSettingsRequest,
+    ImportModpackRequest, InstallEvent, InstallLocalModRequest, InstanceSource, InstanceSummary,
+    LaunchReport, LaunchRequest, LaunchState, ListLocalModsRequest, ListLocalModsResponse,
+    ListSessionsResponse, ListVersionPoolsResponse, LocalModRow, LocalVersionDeletePreview,
+    LocalVersionDeletePreviewRequest, LocalVersionEntry, ModUpdateApplyRequest,
+    ModUpdateApplyResponse, ModpackInstallRequest, PageRequest, RemoveLocalModRequest,
+    RenameInstanceRequest, ResourceFilesRequest, ResourceHandleRequest, ResourceInstallRequest,
+    ResourceQuery, ResourceSetEnabledRequest, SelectInstanceRequest, SetInstanceLoaderRequest,
+    SetLocalModEnabledRequest, SetVersionSettingsRequest, SourceMode, StartAuthRequest,
+    StartInstallRequest, StartVersionScanRequest, StartVersionScanResponse, VersionPoolSnapshot,
+    VersionScanBootstrapResponse, VersionScanStatus, VersionSettingsResponse,
 };
 
 #[tokio::main]
@@ -71,6 +79,12 @@ async fn run(raw: &[String]) -> i32 {
     }
     if raw.first().map(String::as_str) == Some("resources") {
         return run_resources(&raw[1..]).await;
+    }
+    if raw.first().map(String::as_str) == Some("versions") {
+        return run_versions(&raw[1..]).await;
+    }
+    if raw.first().map(String::as_str) == Some("mods") {
+        return run_mods(&raw[1..]).await;
     }
     let args = match parse_args(raw) {
         Ok(args) => args,
@@ -1376,6 +1390,581 @@ fn run_create_install(raw: &[String]) -> i32 {
         Err(error) => {
             let code = command_error_exit_code(&error);
             report_failure(args.json, error.message, code, &terminal)
+        }
+    }
+}
+
+/// Local version pools. The CLI only chooses request values and renders what
+/// `AppService` returns; scanning, registration and settings persistence stay
+/// in the app.
+async fn run_versions(raw: &[String]) -> i32 {
+    let terminal = JobTerminal::default();
+    let args = match parse_versions_args(raw) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("error: {error}");
+            eprintln!("{}", versions_usage());
+            return error.exit_code();
+        }
+    };
+    if args.help {
+        println!("{}", versions_usage());
+        return EXIT_OK;
+    }
+    let data_dir = std::path::absolute(&args.data_dir).unwrap_or_else(|_| args.data_dir.clone());
+    let service = match AppService::new(AppConfig {
+        data_dir: Some(data_dir),
+        user_agent: Some(version::user_agent()),
+        ..AppConfig::default()
+    }) {
+        Ok(service) => service,
+        Err(error) => return report_failure(args.json, error.message, EXIT_INSTALL, &terminal),
+    };
+    let result: Result<i32, CommandError> = match args.action {
+        VersionsAction::List => service.list_version_pools().map(|response| {
+            print_version_pools(&response, args.json);
+            EXIT_OK
+        }),
+        VersionsAction::Bootstrap => service.version_scan_bootstrap().map(|response| {
+            print_version_bootstrap(&response, args.json);
+            EXIT_OK
+        }),
+        VersionsAction::Add => service
+            .add_version_root(AddVersionRootRequest {
+                path: args.path.clone().unwrap_or_default(),
+            })
+            .map(|pool| {
+                print_version_pool(&pool, args.json);
+                EXIT_OK
+            }),
+        VersionsAction::DeletePreview => service
+            .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+                instance_id: args.instance.clone().unwrap_or_default(),
+            })
+            .map(|preview| {
+                print_delete_preview(&preview, args.json);
+                EXIT_OK
+            }),
+        VersionsAction::Delete => service
+            .delete_local_version_confirmed(DeleteLocalVersionRequest {
+                instance_id: args.instance.clone().unwrap_or_default(),
+                confirmed_path: args.confirm_path.clone().unwrap_or_default(),
+            })
+            .map(|response| {
+                print_delete_response(&response, args.json);
+                EXIT_OK
+            }),
+        VersionsAction::Repair => {
+            let instance_id = args.instance.clone().unwrap_or_default();
+            let request = match service.instance_install_request(&instance_id) {
+                Ok(request) => request,
+                Err(error) => {
+                    let code = command_error_exit_code(&error);
+                    return report_failure(args.json, error.message, code, &terminal);
+                }
+            };
+            let game_dir = match service.instance(&instance_id) {
+                Ok(summary) => summary.game_dir,
+                Err(error) => {
+                    let code = command_error_exit_code(&error);
+                    return report_failure(args.json, error.message, code, &terminal);
+                }
+            };
+            return run_install_job(&service, request, game_dir, args.json, terminal.clone()).await;
+        }
+        VersionsAction::Status => service
+            .version_scan_status(args.scan_id.as_deref().unwrap_or_default())
+            .map(|status| {
+                print_version_scan(&status, args.json);
+                EXIT_OK
+            }),
+        VersionsAction::Cancel => service
+            .cancel_version_scan(&CancelVersionScanRequest {
+                scan_id: args.scan_id.clone().unwrap_or_default(),
+            })
+            .map(|response| {
+                if args.json {
+                    write_json(&serde_json::to_value(&response).expect("cancel serializes"));
+                } else {
+                    println!("cancelled: {}", response.cancelled);
+                }
+                EXIT_OK
+            }),
+        VersionsAction::Export => service
+            .export_version_zip(ExportVersionZipRequest {
+                instance_id: args.instance.clone().unwrap_or_default(),
+                target_path: args.target.clone().unwrap_or_default(),
+                overwrite: args.overwrite,
+            })
+            .map(|response| {
+                print_version_export(&response, args.json);
+                EXIT_OK
+            }),
+        VersionsAction::SettingsGet => service
+            .version_settings(&GetVersionSettingsRequest {
+                instance_id: args.instance.clone().unwrap_or_default(),
+            })
+            .map(|response| {
+                print_version_settings(&response, args.json);
+                EXIT_OK
+            }),
+        VersionsAction::SettingsSet => {
+            let instance_id = args.instance.clone().unwrap_or_default();
+            let settings = if args.reset {
+                args.settings.clone()
+            } else {
+                match service.version_settings(&GetVersionSettingsRequest {
+                    instance_id: instance_id.clone(),
+                }) {
+                    Ok(current) => merge_version_settings(current.settings, args.settings.clone()),
+                    Err(error) => {
+                        let code = command_error_exit_code(&error);
+                        return report_failure(args.json, error.message, code, &terminal);
+                    }
+                }
+            };
+            service
+                .set_version_settings(SetVersionSettingsRequest {
+                    instance_id,
+                    settings,
+                })
+                .map(|response| {
+                    print_version_settings(&response, args.json);
+                    EXIT_OK
+                })
+        }
+        VersionsAction::Scan => return run_version_scan(&service, &args).await,
+    };
+    match result {
+        Ok(code) => code,
+        Err(error) => {
+            let code = command_error_exit_code(&error);
+            report_failure(args.json, error.message, code, &terminal)
+        }
+    }
+}
+
+async fn run_version_scan(service: &AppService, args: &ylmcl_cli::VersionsArgs) -> i32 {
+    let terminal = JobTerminal::default();
+    let started = match service.start_version_scan(StartVersionScanRequest {
+        include_fixed_volumes: args.include_fixed_volumes,
+    }) {
+        Ok(started) => started,
+        Err(error) => {
+            let code = command_error_exit_code(&error);
+            return report_failure(args.json, error.message, code, &terminal);
+        }
+    };
+    print_scan_start(&started, args.json);
+    if !args.wait {
+        return EXIT_OK;
+    }
+    let deadline = args
+        .timeout_ms
+        .map(|millis| tokio::time::Instant::now() + std::time::Duration::from_millis(millis));
+    let mut last: Option<(u64, usize, &'static str)> = None;
+    loop {
+        let status = match service.version_scan_status(&started.scan_id) {
+            Ok(status) => status,
+            Err(error) => {
+                let code = command_error_exit_code(&error);
+                return report_failure(args.json, error.message, code, &terminal);
+            }
+        };
+        if args.json {
+            write_json(&serde_json::to_value(&status).expect("scan status serializes"));
+        } else {
+            let marker = (
+                status.directories_visited,
+                status.pools.len(),
+                status.state.as_str(),
+            );
+            if last != Some(marker) {
+                println!(
+                    "scan {}: visited={} pools={} current={}",
+                    status.state.as_str(),
+                    status.directories_visited,
+                    status.pools.len(),
+                    status.current.as_deref().unwrap_or("-")
+                );
+                last = Some(marker);
+            }
+        }
+        if status.state.is_terminal() {
+            if !args.json {
+                print_version_scan(&status, false);
+            }
+            return match status.state {
+                ylmcl_contract::VersionScanState::Completed => EXIT_OK,
+                ylmcl_contract::VersionScanState::Cancelled => EXIT_CANCELLED,
+                _ => EXIT_INSTALL,
+            };
+        }
+        if let Some(deadline) = deadline {
+            if tokio::time::Instant::now() >= deadline {
+                eprintln!(
+                    "error: scan {} did not finish within {} ms; it keeps running (query with versions status --scan-id {})",
+                    status.scan_id, args.timeout_ms.unwrap_or(0), status.scan_id
+                );
+                return EXIT_INSTALL;
+            }
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    }
+}
+
+fn print_version_bootstrap(response: &VersionScanBootstrapResponse, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(response).expect("bootstrap response serializes"));
+        return;
+    }
+    println!("should_auto_scan: {}", response.should_auto_scan);
+    if let Some(scan) = response.active_scan.as_ref() {
+        println!(
+            "scan {}: {} pools={}",
+            scan.scan_id,
+            scan.state.as_str(),
+            scan.pools.len()
+        );
+    }
+}
+
+fn print_scan_start(started: &StartVersionScanResponse, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(started).expect("scan start serializes"));
+        return;
+    }
+    println!(
+        "scan: {}{}",
+        started.scan_id,
+        if started.reused {
+            " (attached to the running scan)"
+        } else {
+            ""
+        }
+    );
+}
+
+fn print_version_pools(response: &ListVersionPoolsResponse, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(response).expect("version pools serialize"));
+        return;
+    }
+    println!("pools: {}", response.pools.len());
+    for pool in &response.pools {
+        print_version_pool_body(pool);
+    }
+    if let Some(scan) = response.active_scan.as_ref() {
+        print_version_scan(scan, false);
+    }
+    for issue in &response.issues {
+        eprintln!("warning: {}: {}", issue.path.display(), issue.message);
+    }
+}
+
+fn print_version_pool(pool: &VersionPoolSnapshot, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(pool).expect("version pool serializes"));
+        return;
+    }
+    print_version_pool_body(pool);
+}
+
+fn print_version_pool_body(pool: &VersionPoolSnapshot) {
+    println!(
+        "{} [{}] {} ({})",
+        pool.pool.pool_id,
+        pool.pool.kind.as_str(),
+        pool.pool.root.display(),
+        pool.pool.name
+    );
+    println!("  versions: {}", pool.pool.version_count);
+    for entry in &pool.versions {
+        print_version_entry(entry);
+    }
+}
+
+fn print_version_entry(entry: &LocalVersionEntry) {
+    println!(
+        "  {} [{}] mc={} loader={} jar={} supported={}",
+        entry.version_id,
+        entry.category.as_str(),
+        entry.minecraft_version.as_deref().unwrap_or("-"),
+        entry.loader.as_deref().unwrap_or("-"),
+        entry.client_jar_present,
+        entry.supported
+    );
+    for issue in &entry.issues {
+        println!("    issue {}: {}", issue.code.as_str(), issue.message);
+    }
+}
+
+fn print_version_scan(status: &VersionScanStatus, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(status).expect("scan status serializes"));
+        return;
+    }
+    println!(
+        "scan {}: {} scope={} visited={} pools={}",
+        status.scan_id,
+        status.state.as_str(),
+        status.scope.as_str(),
+        status.directories_visited,
+        status.pools.len()
+    );
+    for pool in &status.pools {
+        println!(
+            "  {} [{}] {} versions={}",
+            pool.pool.pool_id,
+            pool.pool.kind.as_str(),
+            pool.pool.root.display(),
+            pool.pool.version_count
+        );
+    }
+    for issue in &status.issues {
+        eprintln!("warning: {}: {}", issue.path.display(), issue.message);
+    }
+    if let Some(error) = status.error.as_deref() {
+        eprintln!("error: {error}");
+    }
+}
+
+fn print_version_settings(response: &VersionSettingsResponse, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(response).expect("version settings serialize"));
+        return;
+    }
+    println!("instance: {}", response.instance_id);
+    println!("updated_unix_ms: {}", response.updated_unix_ms);
+    println!(
+        "settings: {}",
+        serde_json::to_string_pretty(&response.settings)
+            .unwrap_or_else(|_| "<unencodable>".to_string())
+    );
+}
+
+fn print_delete_preview(preview: &LocalVersionDeletePreview, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(preview).expect("delete preview serializes"));
+        return;
+    }
+    println!("instance: {}", preview.instance_id);
+    println!("version: {}", preview.version_id);
+    println!("game_root: {}", preview.game_root.display());
+    println!(
+        "version_dir: {} (exists={})",
+        preview.version_dir.display(),
+        preview.version_dir_exists
+    );
+    println!(
+        "confirm with --confirm-path {}",
+        preview.version_dir.display()
+    );
+}
+
+fn print_delete_response(response: &DeleteLocalVersionResponse, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(response).expect("delete response serializes"));
+        return;
+    }
+    println!("deleted: {}", response.deleted_path.display());
+}
+
+fn print_version_export(response: &ExportVersionZipResponse, json: bool) {
+    if json {
+        write_json(&serde_json::to_value(response).expect("export response serialize"));
+        return;
+    }
+    println!("exported: {}", response.path.display());
+    println!("entries: {} bytes: {}", response.entries, response.bytes);
+    for skipped in &response.skipped {
+        eprintln!("skipped: {skipped}");
+    }
+}
+
+/// Local Mod rows. Row identity, metadata and file rules stay in `AppService`;
+/// the CLI only renders them and sends the player's choice.
+async fn run_mods(raw: &[String]) -> i32 {
+    let terminal = JobTerminal::default();
+    let args = match parse_mods_args(raw) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("error: {error}");
+            eprintln!("{}", mods_usage());
+            return error.exit_code();
+        }
+    };
+    if args.help {
+        println!("{}", mods_usage());
+        return EXIT_OK;
+    }
+    let data_dir = std::path::absolute(&args.data_dir).unwrap_or_else(|_| args.data_dir.clone());
+    let service = match AppService::new(AppConfig {
+        data_dir: Some(data_dir),
+        user_agent: Some(version::user_agent()),
+        ..AppConfig::default()
+    }) {
+        Ok(service) => service,
+        Err(error) => return report_failure(args.json, error.message, EXIT_INSTALL, &terminal),
+    };
+    let result: Result<serde_json::Value, CommandError> = match args.action {
+        ModsAction::List => service
+            .list_local_mods(ListLocalModsRequest {
+                instance_id: args.instance.clone(),
+            })
+            .map(|response| {
+                if args.json {
+                    serde_json::to_value(&response).expect("mod list serializes")
+                } else {
+                    print_local_mods(&response);
+                    serde_json::Value::Null
+                }
+            }),
+        ModsAction::Enable | ModsAction::Disable => service
+            .set_local_mod_enabled(SetLocalModEnabledRequest {
+                instance_id: args.instance.clone(),
+                row_id: args.row.clone().unwrap_or_default(),
+                enabled: matches!(args.action, ModsAction::Enable),
+            })
+            .map(|row| {
+                if args.json {
+                    serde_json::to_value(&row).expect("mod row serializes")
+                } else {
+                    print_local_mod_row(&row);
+                    serde_json::Value::Null
+                }
+            }),
+        ModsAction::Remove => service
+            .remove_local_mod(RemoveLocalModRequest {
+                instance_id: args.instance.clone(),
+                row_id: args.row.clone().unwrap_or_default(),
+            })
+            .map(|response| serde_json::to_value(&response).expect("remove response serializes")),
+        ModsAction::Install => service
+            .install_local_mod(InstallLocalModRequest {
+                instance_id: args.instance.clone(),
+                path: args.path.clone().unwrap_or_default(),
+                overwrite: args.overwrite,
+            })
+            .map(|row| {
+                if args.json {
+                    serde_json::to_value(&row).expect("mod row serializes")
+                } else {
+                    print_local_mod_row(&row);
+                    serde_json::Value::Null
+                }
+            }),
+        ModsAction::Updates => service
+            .check_local_mod_updates(CheckModUpdatesRequest {
+                instance_id: args.instance.clone(),
+            })
+            .await
+            .map(|response| {
+                if args.json {
+                    serde_json::to_value(&response).expect("update response serializes")
+                } else {
+                    print_mod_updates(&response);
+                    serde_json::Value::Null
+                }
+            }),
+        ModsAction::ApplyUpdate => service
+            .apply_local_mod_update(ModUpdateApplyRequest {
+                instance_id: args.instance.clone(),
+                row_id: args.row.clone().unwrap_or_default(),
+                source_id: args.source.clone().unwrap_or_default(),
+                project_id: args.project.clone().unwrap_or_default(),
+                version_id: args.version.clone().unwrap_or_default(),
+                file_id: args.file.clone().unwrap_or_default(),
+                expected_sha1: args.sha1.clone().unwrap_or_default(),
+                file_name: args.file_name.clone().unwrap_or_default(),
+            })
+            .await
+            .map(|response| {
+                if args.json {
+                    serde_json::to_value(&response).expect("apply response serializes")
+                } else {
+                    print_mod_update_apply(&response);
+                    serde_json::Value::Null
+                }
+            }),
+    };
+    match result {
+        Ok(value) => {
+            if args.json && !value.is_null() {
+                write_json(&value);
+            }
+            EXIT_OK
+        }
+        Err(error) => {
+            let code = command_error_exit_code(&error);
+            report_failure(args.json, error.message, code, &terminal)
+        }
+    }
+}
+
+fn print_local_mods(response: &ListLocalModsResponse) {
+    println!(
+        "instance: {} mods_dir: {} rows: {}",
+        response.instance_id,
+        response.mods_dir.display(),
+        response.rows.len()
+    );
+    for row in &response.rows {
+        print_local_mod_row(row);
+    }
+    for issue in &response.issues {
+        eprintln!("warning: {}: {}", issue.path.display(), issue.message);
+    }
+}
+
+fn print_local_mod_row(row: &LocalModRow) {
+    println!(
+        "{} [{}] {} version={} managed={} size={}",
+        row.row_id,
+        if row.enabled { "enabled" } else { "disabled" },
+        row.metadata.name,
+        row.metadata.version.as_deref().unwrap_or("-"),
+        row.managed,
+        row.size_bytes
+    );
+    for issue in &row.issues {
+        println!("  issue {}: {}", issue.code.as_str(), issue.message);
+    }
+}
+
+fn print_mod_update_apply(response: &ModUpdateApplyResponse) {
+    println!(
+        "updated {} previous_sha1={} new_sha1={}",
+        response.row.file_name,
+        response.previous_sha1.as_deref().unwrap_or("-"),
+        response.row.sha1.as_deref().unwrap_or("-")
+    );
+    print_local_mod_row(&response.row);
+}
+
+fn print_mod_updates(response: &CheckModUpdatesResponse) {
+    println!(
+        "instance: {} checked: {} unverified: {}",
+        response.instance_id,
+        response.rows.len(),
+        response.unverified_rows
+    );
+    for row in &response.rows {
+        println!(
+            "{} [{}] project={} file={}",
+            row.row_id,
+            row.state.as_str(),
+            row.project_id.as_deref().unwrap_or("-"),
+            row.current_file_id.as_deref().unwrap_or("-")
+        );
+        if let Some(candidate) = row.candidate.as_ref() {
+            println!(
+                "  available: {} ({}) file={}",
+                candidate.version_number, candidate.file_name, candidate.file_id
+            );
+        }
+        if let Some(message) = row.message.as_deref() {
+            println!("  note: {message}");
         }
     }
 }

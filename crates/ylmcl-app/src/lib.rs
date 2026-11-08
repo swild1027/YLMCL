@@ -28,6 +28,7 @@ mod auth_service;
 mod catalog;
 mod credentials;
 mod curseforge;
+mod export;
 mod install;
 mod install_request;
 mod installer;
@@ -35,13 +36,18 @@ mod instance_service;
 mod instances;
 mod job;
 mod launch;
+mod launch_settings;
 mod metadata;
 mod modpack;
+mod mods;
 mod resource_install;
 mod resource_names;
 mod resource_source;
 mod runtime;
 mod source;
+mod version_pools;
+mod version_service;
+mod version_settings;
 
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -218,6 +224,12 @@ pub struct AppService {
     /// keep retry identity across restarts. This mutex is not an interprocess
     /// create lock. Install jobs and game-directory locks retain their owners.
     install_request_lock: Mutex<()>,
+    /// One scan enumerator at a time; the last task stays queryable until a new
+    /// scan replaces it.
+    version_scan: Mutex<Option<Arc<version_pools::ScanTask>>>,
+    /// Serializes version-pool registry writes between a background scan and a
+    /// manual "add folder". Reads stay lock-free and use the atomic file.
+    version_pool_lock: Arc<Mutex<()>>,
 }
 
 impl AppService {
@@ -259,6 +271,8 @@ impl AppService {
             coordination: runtime::new_coordination(),
             auth,
             install_request_lock: Mutex::new(()),
+            version_scan: Mutex::new(None),
+            version_pool_lock: Arc::new(Mutex::new(())),
         })
     }
 
@@ -438,8 +452,15 @@ impl AppService {
         if self.inner.lock().unwrap().shutting_down {
             return Err(CommandError::invalid_argument("launcher is shutting down"));
         }
+        let settings = match request.instance_id.as_deref() {
+            Some(id) => version_settings::overrides(self.require_data_dir()?, id)?,
+            None => Default::default(),
+        };
         let identity = match self.auth.as_ref() {
-            Some(auth) => auth.launch_identity(request.account_id.as_deref()).await?,
+            Some(auth) => {
+                auth.launch_identity(request.account_id.as_deref(), settings.login.as_ref())
+                    .await?
+            }
             None => {
                 if request.account_id.is_some() {
                     return Err(CommandError::new(
@@ -450,7 +471,14 @@ impl AppService {
                 None
             }
         };
-        runtime::launch(&self.config, &self.coordination, request, identity.as_ref()).await
+        runtime::launch(
+            &self.config,
+            &self.coordination,
+            request,
+            identity.as_ref(),
+            settings,
+        )
+        .await
     }
 
     /// Runtime sessions of one persisted instance, including terminal records

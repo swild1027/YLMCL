@@ -1,0 +1,493 @@
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use serde_json::{json, Value};
+use tempfile::TempDir;
+use ylmcl_app::{AppConfig, AppService, JobOutcome, LaunchTestHook};
+use ylmcl_contract::{
+    ExportVersionZipRequest, InstallLocalModRequest, InstanceComponent, IsolationPolicy,
+    LaunchRequest, RenameInstanceRequest, SelectInstanceRequest, SetInstanceIsolationRequest,
+    SetVersionSettingsRequest, VersionLogin, VersionSettingsOverrides,
+};
+
+fn test_root() -> TempDir {
+    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/local-versions");
+    fs::create_dir_all(&base).unwrap();
+    tempfile::tempdir_in(fs::canonicalize(base).unwrap()).unwrap()
+}
+
+fn game_component(version: &str) -> InstanceComponent {
+    InstanceComponent {
+        id: "game".to_string(),
+        version: version.to_string(),
+        source: None,
+    }
+}
+
+fn version(game: &Path, name: &str, document: Value) -> PathBuf {
+    let dir = game.join("versions").join(name);
+    fs::create_dir_all(&dir).unwrap();
+    fs::write(dir.join(format!("{name}.json")), document.to_string()).unwrap();
+    dir
+}
+
+fn config(data_dir: PathBuf) -> AppConfig {
+    AppConfig {
+        data_dir: Some(data_dir),
+        ..AppConfig::default()
+    }
+}
+
+#[test]
+fn local_registration_preserves_selection_and_settings_across_rescans() {
+    let temp = test_root();
+    let data = temp.path().join("launcher");
+    let root_a = temp.path().join("Pool A");
+    let root_b = temp.path().join("Pool B");
+    let folder = "同名版本";
+    for root in [&root_a, &root_b] {
+        version(
+            root,
+            folder,
+            json!({"id": "1.20.1", "mainClass": "example.Main"}),
+        );
+    }
+
+    let service = AppService::new(config(data.clone())).unwrap();
+    let a = service
+        .register_local_version(&root_a, folder, vec![game_component("1.20.1")])
+        .unwrap();
+    let b = service
+        .register_local_version(&root_b, folder, vec![game_component("1.20.1")])
+        .unwrap();
+    assert_ne!(a.id, b.id);
+    service
+        .select_instance(SelectInstanceRequest {
+            instance_id: b.id.clone(),
+        })
+        .unwrap();
+    service
+        .rename_instance(RenameInstanceRequest {
+            instance_id: b.id.clone(),
+            name: "我的收藏".into(),
+        })
+        .unwrap();
+
+    // Refresh the discovered metadata after a launcher replaced the version.
+    version(
+        &root_b,
+        folder,
+        json!({"id": "1.20.2", "mainClass": "example.Main"}),
+    );
+    let restarted = AppService::new(config(data)).unwrap();
+    let refreshed = restarted
+        .register_local_version(&root_b.join("."), folder, vec![game_component("1.20.2")])
+        .unwrap();
+    assert_eq!(refreshed.id, b.id);
+    assert_eq!(refreshed.name, "我的收藏");
+    assert_eq!(refreshed.game_version(), Some("1.20.2"));
+    assert!(refreshed.selected);
+    let listed = restarted.list_instances().unwrap();
+    assert_eq!(listed.instances.len(), 2);
+    assert_eq!(listed.selected_instance_id.as_deref(), Some(b.id.as_str()));
+    for root in [&root_a, &root_b] {
+        let names = fs::read_dir(root)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect::<Vec<_>>();
+        assert_eq!(names, ["versions"]);
+    }
+}
+
+#[test]
+fn local_directory_resolution_distinguishes_shared_direct_and_nested_layouts() {
+    let temp = test_root();
+    let game = temp.path().join("pool");
+    let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
+    for (folder, owned_data) in [
+        ("Shared", None),
+        ("Direct", Some("saves")),
+        ("Nested", Some("game/mods")),
+    ] {
+        let dir = version(&game, folder, json!({"id": folder}));
+        if let Some(relative) = owned_data {
+            fs::create_dir_all(dir.join(relative)).unwrap();
+        }
+        let registered = service
+            .register_local_version(&game, folder, vec![game_component("1.20.1")])
+            .unwrap();
+        let dirs = service.instance_directories(&registered.id).unwrap();
+        let expected = match folder {
+            "Direct" => dir.clone(),
+            "Nested" => dir.join("game"),
+            _ => game.clone(),
+        };
+        assert_eq!(dirs.game_root, game);
+        assert_eq!(dirs.version_dir, dir);
+        assert_eq!(dirs.writable_dir, expected);
+        assert_eq!(dirs.shared_writable_dir, folder == "Shared");
+    }
+
+    let shared = service
+        .register_local_version(&game, "Shared", vec![game_component("1.20.1")])
+        .unwrap();
+    fs::create_dir_all(game.join("mods")).unwrap();
+    fs::write(game.join("mods").join("existing.jar"), "shared file").unwrap();
+    service
+        .set_instance_isolation(SetInstanceIsolationRequest {
+            instance_id: shared.id.clone(),
+            policy: Some(IsolationPolicy::All),
+        })
+        .unwrap();
+    let dirs = service.instance_directories(&shared.id).unwrap();
+    assert_eq!(
+        dirs.writable_dir,
+        game.join("versions").join("Shared").join("game")
+    );
+    assert!(!dirs.shared_writable_dir);
+    assert!(game.join("mods").join("existing.jar").is_file());
+}
+
+#[test]
+fn print_child_directory() {
+    println!(
+        "local-child-dir={}",
+        std::env::current_dir().unwrap().display()
+    );
+}
+
+#[tokio::test]
+async fn version_settings_isolate_launch_mods_and_export_and_select_the_login_mode() {
+    let temp = test_root();
+    let game = temp.path().join("pool");
+    let a = version(
+        &game,
+        "A",
+        json!({"id": "A", "mainClass": "example.Client"}),
+    );
+    fs::write(a.join("A.jar"), b"client").unwrap();
+    version(&game, "B", json!({"id": "B"}));
+    fs::create_dir_all(game.join("mods")).unwrap();
+    fs::write(game.join("mods/shared.jar"), b"shared mod").unwrap();
+
+    let service = AppService::new(AppConfig {
+        launch_test_hook: Some(LaunchTestHook {
+            program: std::env::current_exe().unwrap(),
+            args: vec!["--exact".into(), "print_child_directory".into()],
+        }),
+        ..config(temp.path().join("launcher"))
+    })
+    .unwrap();
+    let isolated = service
+        .register_local_version(&game, "A", vec![game_component("1.20.1")])
+        .unwrap();
+    let shared = service
+        .register_local_version(&game, "B", vec![game_component("1.20.1")])
+        .unwrap();
+    let settings = |isolation, login| SetVersionSettingsRequest {
+        instance_id: isolated.id.clone(),
+        settings: VersionSettingsOverrides {
+            isolation: Some(isolation),
+            login: Some(login),
+            ..Default::default()
+        },
+    };
+    service
+        .set_version_settings(settings(true, VersionLogin::Online { account_id: None }))
+        .unwrap();
+    let mut launch = LaunchRequest::for_instance(&isolated.id);
+    launch.wait = true;
+    let error = service.launch(launch.clone()).await.unwrap_err();
+    assert!(
+        error.message.contains("select a Microsoft account"),
+        "{error}"
+    );
+
+    service
+        .set_version_settings(settings(true, VersionLogin::Offline))
+        .unwrap();
+    let owned = a.join("game");
+    let dirs = service.instance_directories(&isolated.id).unwrap();
+    assert_eq!(dirs.writable_dir, owned);
+    assert!(!dirs.shared_writable_dir);
+    assert_eq!(
+        service
+            .instance_directories(&shared.id)
+            .unwrap()
+            .writable_dir,
+        game
+    );
+
+    launch.account_id = Some("shell-selected-account".into());
+    let report = service.launch(launch).await.unwrap();
+    assert_eq!(report.exit_code, Some(0));
+    assert_eq!(report.game_dir, owned);
+    let jar = temp.path().join("owned.jar");
+    fs::write(&jar, b"isolated mod").unwrap();
+    let row = service
+        .install_local_mod(InstallLocalModRequest {
+            instance_id: isolated.id.clone(),
+            path: jar,
+            overwrite: false,
+        })
+        .unwrap();
+    assert_eq!(row.disk_path, owned.join("mods/owned.jar"));
+    assert!(!game.join("mods/owned.jar").exists());
+
+    let archive = temp.path().join("export.zip");
+    service
+        .export_version_zip(ExportVersionZipRequest {
+            instance_id: isolated.id.clone(),
+            target_path: archive.clone(),
+            overwrite: false,
+        })
+        .unwrap();
+    let bytes = fs::read(archive).unwrap();
+    let read = |entry| ylmcl_orchestrator::zip::read_zip_entry(&bytes, entry, usize::MAX);
+    assert_eq!(read("mods/owned.jar").unwrap(), b"isolated mod");
+    assert!(read("mods/shared.jar").is_err());
+
+    let error = service
+        .set_version_settings(settings(false, VersionLogin::Offline))
+        .unwrap_err();
+    assert!(
+        error.message.contains("keep its current isolation"),
+        "{error}"
+    );
+    assert_eq!(
+        service
+            .instance_directories(&isolated.id)
+            .unwrap()
+            .writable_dir,
+        owned
+    );
+    assert!(game.join("mods/shared.jar").is_file());
+}
+
+#[tokio::test]
+async fn selected_local_version_launches_with_its_inherited_jar_and_existing_directory() {
+    let temp = test_root();
+    let game = temp.path().join("pool");
+    let base = version(
+        &game,
+        "1.20.1",
+        json!({"id": "1.20.1", "mainClass": "example.Base", "javaVersion": {"majorVersion": 17}}),
+    );
+    fs::write(base.join("1.20.1.jar"), "client").unwrap();
+    let folder = "自定义 Fabric";
+    let dir = version(
+        &game,
+        folder,
+        json!({"id": "fabric-loader-0.18.4-1.20.1", "inheritsFrom": "1.20.1", "mainClass": "example.Loader"}),
+    );
+    fs::create_dir_all(dir.join("mods")).unwrap();
+    let service = AppService::new(AppConfig {
+        launch_test_hook: Some(LaunchTestHook {
+            program: std::env::current_exe().unwrap(),
+            args: vec![
+                "--exact".into(),
+                "print_child_directory".into(),
+                "--nocapture".into(),
+            ],
+        }),
+        ..config(temp.path().join("launcher"))
+    })
+    .unwrap();
+    let registered = service
+        .register_local_version(
+            &game,
+            folder,
+            vec![
+                game_component("1.20.1"),
+                InstanceComponent {
+                    id: "fabric".into(),
+                    version: "0.18.4".into(),
+                    source: None,
+                },
+            ],
+        )
+        .unwrap();
+    service
+        .select_instance(SelectInstanceRequest {
+            instance_id: registered.id.clone(),
+        })
+        .unwrap();
+    let mut launch = LaunchRequest::for_instance(registered.id.clone());
+    launch.wait = true;
+    service
+        .set_version_settings(SetVersionSettingsRequest {
+            instance_id: registered.id.clone(),
+            settings: VersionSettingsOverrides {
+                pre_launch_command: Some("echo prepared > before-launch.txt".into()),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let report = service.launch(launch.clone()).await.unwrap();
+    assert_eq!(report.instance_id.as_deref(), Some(registered.id.as_str()));
+    assert_eq!(report.main_class, "example.Loader");
+    assert_eq!(report.exit_code, Some(0));
+    assert_eq!(report.game_dir, dir);
+    let log = fs::read_to_string(report.log_path.unwrap()).unwrap();
+    let child = log
+        .lines()
+        .find_map(|line| {
+            line.split_once("local-child-dir=")
+                .map(|(_, path)| path.trim())
+        })
+        .unwrap();
+    assert_eq!(
+        fs::canonicalize(child).unwrap(),
+        fs::canonicalize(&dir).unwrap()
+    );
+    assert_eq!(
+        fs::read_to_string(dir.join("before-launch.txt"))
+            .unwrap()
+            .trim(),
+        "prepared"
+    );
+    assert!(!game.join("before-launch.txt").exists());
+
+    service
+        .set_version_settings(SetVersionSettingsRequest {
+            instance_id: registered.id,
+            settings: VersionSettingsOverrides {
+                pre_launch_command: Some("exit 7".into()),
+                ..Default::default()
+            },
+        })
+        .unwrap();
+    let error = service.launch(launch).await.unwrap_err();
+    assert!(
+        error.message.contains("pre-launch command failed"),
+        "{error}"
+    );
+    assert!(error.message.contains('7'), "{error}");
+
+    let bad = "Missing parent";
+    version(
+        &game,
+        bad,
+        json!({"id": bad, "inheritsFrom": "not-installed"}),
+    );
+    let bad = service
+        .register_local_version(&game, bad, Vec::new())
+        .unwrap();
+    assert!(!bad.installed);
+    let error = service
+        .launch(LaunchRequest::for_instance(bad.id))
+        .await
+        .unwrap_err();
+    assert!(error.message.contains("not-installed"), "{error}");
+}
+
+#[test]
+fn local_delete_protects_inheritance_and_jar_references_then_removes_only_confirmed_version() {
+    let temp = test_root();
+    let root = temp.path().join("pool");
+    let parent = version(&root, "parent", json!({"id": "parent"}));
+    let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
+    let registered = service
+        .register_local_version(&root, "parent", vec![game_component("1.20.1")])
+        .unwrap();
+    service
+        .select_instance(SelectInstanceRequest {
+            instance_id: registered.id.clone(),
+        })
+        .unwrap();
+    fs::create_dir_all(root.join("assets")).unwrap();
+    fs::write(root.join("assets").join("keep"), b"shared").unwrap();
+    fs::create_dir_all(parent.join("saves")).unwrap();
+    fs::write(parent.join("saves").join("owned"), b"isolated").unwrap();
+    assert_eq!(
+        service.local_version_delete_path(&registered.id).unwrap(),
+        parent
+    );
+    assert!(service.delete_local_version(&registered.id, &root).is_err());
+
+    for key in ["inheritsFrom", "jar"] {
+        version(&root, "child", json!({"id": "child", (key): "parent"}));
+        let error = service
+            .delete_local_version(&registered.id, &parent)
+            .unwrap_err();
+        assert!(
+            error.message.contains("child") && error.message.contains(key),
+            "{error}"
+        );
+        assert!(parent.join("saves").join("owned").is_file());
+    }
+    let sibling = version(&root, "child", json!({"id": "child"}));
+    service
+        .delete_local_version(&registered.id, &parent)
+        .unwrap();
+    assert!(!parent.exists());
+    assert!(sibling.join("child.json").is_file());
+    assert_eq!(
+        fs::read(root.join("assets").join("keep")).unwrap(),
+        b"shared"
+    );
+    assert!(service.instance(&registered.id).is_err());
+    assert!(service
+        .launcher_state()
+        .unwrap()
+        .selected_instance_id
+        .is_none());
+}
+
+#[tokio::test]
+async fn local_repair_downloads_inherited_client_without_rewriting_the_profile() {
+    use std::time::Duration;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    let temp = test_root();
+    let root = temp.path().join("pool");
+    let client = b"verified client";
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}/client.jar", listener.local_addr().unwrap());
+    let server = tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = [0; 4096];
+        let count = stream.read(&mut request).await.unwrap();
+        assert!(request[..count].starts_with(b"GET /client.jar "));
+        let header = format!(
+            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+            client.len()
+        );
+        stream.write_all(header.as_bytes()).await.unwrap();
+        stream.write_all(client).await.unwrap();
+    });
+    let base = version(
+        &root,
+        "1.20.1",
+        json!({
+            "id": "1.20.1", "mainClass": "example.Base",
+            "downloads": {"client": {"url": url, "size": client.len(), "sha1": ylmcl_storage::sha1_hex(client)}}
+        }),
+    );
+    let folder = "Local Fabric";
+    let profile = version(
+        &root,
+        folder,
+        json!({
+            "id": "fabric-loader-0.18.4-1.20.1", "inheritsFrom": "1.20.1",
+            "mainClass": "example.Loader", "custom": "keep"
+        }),
+    )
+    .join(format!("{folder}.json"));
+    let original = fs::read(&profile).unwrap();
+    let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
+    let registered = service
+        .register_local_version(&root, folder, vec![game_component("1.20.1")])
+        .unwrap();
+    let job = service.start_instance_install(&registered.id).unwrap();
+    let outcome = tokio::time::timeout(Duration::from_secs(15), service.wait(&job.job_id))
+        .await
+        .unwrap()
+        .unwrap();
+    assert!(matches!(outcome, JobOutcome::Succeeded(_)), "{outcome:?}");
+    assert_eq!(fs::read(base.join("1.20.1.jar")).unwrap(), client);
+    assert_eq!(fs::read(profile).unwrap(), original);
+    assert!(!root.join("versions/fabric-loader-0.18.4-1.20.1").exists());
+    server.await.unwrap();
+}

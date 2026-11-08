@@ -4,7 +4,8 @@
 //! derived from the instance id, never from the display name or the Minecraft
 //! version string: renaming an instance only rewrites its document, and a
 //! version id such as `1.20.1` (or `CON`) never becomes the instance's
-//! identity. The game files stay under `<instance>/game` by default.
+//! identity. A managed instance owns `<instance>/game`. A local registration
+//! stores the game's existing root and the exact version folder.
 //!
 //! Greenfield: one current document format, with no launcher-history migration.
 //! Reading a registry never renames directories or rewrites documents.
@@ -19,14 +20,16 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ylmcl_contract::{
     CommandError, CreateInstanceRequest, ErrorCode, InstanceComponent, InstanceIssue, InstanceJava,
-    InstanceSource, InstanceSummary, LauncherSettings, LauncherStateDto, ListInstancesResponse,
-    OfflineIdentity, RenameInstanceRequest, SelectInstanceRequest, SetInstanceIsolationRequest,
-    SetInstanceLoaderRequest, SetLauncherIsolationRequest, SetLauncherSettingsRequest,
-    INSTANCE_SCHEMA_VERSION,
+    InstanceSource, InstanceSourceKind, InstanceSummary, LauncherSettings, LauncherStateDto,
+    ListInstancesResponse, OfflineIdentity, RenameInstanceRequest, SelectInstanceRequest,
+    SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
+    SetLauncherSettingsRequest, INSTANCE_SCHEMA_VERSION,
 };
+use ylmcl_core::isolation::{detected_writable_game_dir, has_writable_game_data};
+use ylmcl_core::launch::local_version_dir;
 use ylmcl_core::{offline_uuid, safe_name, IsolationFacts, IsolationPolicy};
 use ylmcl_orchestrator::InstallOutcome;
-use ylmcl_storage::{write_atomic, write_atomic_blocking};
+use ylmcl_storage::{sha1_hex, write_atomic, write_atomic_blocking, FileLease};
 
 pub(crate) const INSTANCES_DIR: &str = "instances";
 pub(crate) const INSTANCE_FILE: &str = "instance.json";
@@ -37,21 +40,24 @@ const GAME_COMPONENT: &str = "game";
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-struct StoredLayout {
+pub(crate) struct StoredLayout {
     #[serde(default = "default_game_dir_name")]
-    game: String,
+    game: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    local_version: Option<String>,
 }
 
 impl Default for StoredLayout {
     fn default() -> Self {
         Self {
             game: default_game_dir_name(),
+            local_version: None,
         }
     }
 }
 
-fn default_game_dir_name() -> String {
-    "game".to_string()
+fn default_game_dir_name() -> PathBuf {
+    PathBuf::from("game")
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -114,8 +120,19 @@ impl LoadedInstance {
         self.dir.join(INSTANCE_FILE)
     }
 
+    pub(crate) fn data_dir(&self) -> &Path {
+        self.dir
+            .parent()
+            .and_then(Path::parent)
+            .expect("instance directory is under the data directory")
+    }
+
     pub(crate) fn game_dir(&self) -> PathBuf {
         self.dir.join(&self.document.layout.game)
+    }
+
+    pub(crate) fn is_local(&self) -> bool {
+        self.document.layout.local_version.is_some()
     }
 
     pub(crate) fn game_version(&self) -> Result<String, CommandError> {
@@ -150,6 +167,9 @@ impl LoadedInstance {
     /// recorded by the last successful install decides; an older document falls
     /// back to the base game version.
     pub(crate) fn runtime_version(&self) -> Result<String, CommandError> {
+        if let Some(folder) = &self.document.layout.local_version {
+            return Ok(folder.clone());
+        }
         let game_version = self.game_version()?;
         let Some(last) = self.document.last_install.as_ref() else {
             return Ok(game_version);
@@ -193,6 +213,9 @@ impl LoadedInstance {
     /// has: the official manifest, or the Fabric loader profile endpoint.
     pub(crate) fn ensure_supported_install(&self) -> Result<(), CommandError> {
         self.ensure_supported_components()?;
+        if self.is_local() {
+            return Ok(());
+        }
         let supported = crate::source::source_supports_install(&self.document.source);
         if !supported {
             return Err(invalid_argument(format!(
@@ -213,6 +236,15 @@ impl LoadedInstance {
         if !marker.is_file() {
             return false;
         }
+        if self.is_local() {
+            // The discovery use case supplies components after inspecting the
+            // version and its inheritance chain. Launch checks the actual files.
+            return self
+                .document
+                .components
+                .iter()
+                .any(|component| component.id == GAME_COMPONENT);
+        }
         // The committed marker names the jar it actually installed. A loader
         // instance may inherit its client jar from another version id, so the
         // marker decides instead of assuming the folder equals the version.
@@ -225,10 +257,66 @@ impl LoadedInstance {
     }
 
     pub(crate) fn marker_path(&self, version: &str) -> PathBuf {
-        self.game_dir()
-            .join("versions")
-            .join(safe_name(version))
-            .join(format!("{}.json", safe_name(version)))
+        let dir = self.version_dir(version);
+        let name = dir.file_name().expect("version directory has a name");
+        dir.join(format!("{}.json", name.to_string_lossy()))
+    }
+
+    pub(crate) fn version_dir(&self, version: &str) -> PathBuf {
+        let versions = self.game_dir().join("versions");
+        if self.is_local() {
+            versions.join(version)
+        } else {
+            versions.join(safe_name(version))
+        }
+    }
+
+    pub(crate) fn isolation_override(&self) -> Result<Option<bool>, CommandError> {
+        Ok(crate::version_settings::overrides(self.data_dir(), self.id())?.isolation)
+    }
+
+    pub(crate) fn writable_game_dir(&self, version: &str, isolation: Option<bool>) -> PathBuf {
+        let root = self.game_dir();
+        let version_dir = self.version_dir(version);
+        let isolation = isolation.or_else(|| self.effective_isolation());
+        match isolation {
+            Some(false) => root,
+            Some(true) if !self.is_local() => version_dir.join("game"),
+            _ => {
+                let detected = detected_writable_game_dir(&root, &version_dir);
+                if isolation == Some(true) && detected == root {
+                    version_dir.join("game")
+                } else {
+                    detected
+                }
+            }
+        }
+    }
+
+    pub(crate) fn ensure_version_isolation_change(
+        &self,
+        before: Option<bool>,
+        after: Option<bool>,
+    ) -> Result<(), CommandError> {
+        let version = self.runtime_version()?;
+        let current = self.writable_game_dir(&version, before);
+        let destination = self.writable_game_dir(&version, after);
+        if current == destination {
+            return Ok(());
+        }
+        let would_leave_files = if self.is_local() {
+            current != self.game_dir() && has_writable_game_data(&current)
+        } else {
+            has_writable_game_data(&current) || self.has_any_user_files()
+        };
+        if would_leave_files {
+            return Err(invalid_argument(format!(
+                "version {} has game files in {}; keep its current isolation to continue using those files",
+                self.id(),
+                current.display()
+            )));
+        }
+        Ok(())
     }
 
     fn client_jar_path(&self, jar_id: &str) -> PathBuf {
@@ -296,7 +384,7 @@ impl LoadedInstance {
 
     /// True when either candidate layout already holds user-owned data.
     fn has_any_user_files(&self) -> bool {
-        if dir_has_user_files(&self.game_dir()) {
+        if has_writable_game_data(&self.game_dir()) {
             return true;
         }
         let Ok(entries) = fs::read_dir(self.game_dir().join("versions")) else {
@@ -304,7 +392,7 @@ impl LoadedInstance {
         };
         entries
             .flatten()
-            .any(|entry| dir_has_user_files(&entry.path().join("game")))
+            .any(|entry| has_writable_game_data(&entry.path().join("game")))
     }
 
     pub(crate) fn summary(&self, selected: bool) -> InstanceSummary {
@@ -329,28 +417,23 @@ impl LoadedInstance {
     }
 }
 
-/// User-owned entries whose presence means a layout change must not happen
-/// implicitly. Launcher-managed libraries, assets and caches are not listed.
-const USER_FILE_NAMES: &[&str] = &[
-    "mods",
-    "config",
-    "saves",
-    "options.txt",
-    "servers.dat",
-    "resourcepacks",
-    "shaderpacks",
-];
-
-fn dir_has_user_files(path: &Path) -> bool {
-    USER_FILE_NAMES.iter().any(|name| path.join(name).exists())
-}
-
 /// Refuse to switch an instance to a different writable layout while user
 /// files exist. No file is ever moved or merged automatically.
 pub(crate) fn ensure_isolation_change(
     instance: &LoadedInstance,
     decision: bool,
 ) -> Result<(), CommandError> {
+    if let Some(version) = &instance.document.layout.local_version {
+        let writable = instance.writable_game_dir(version, None);
+        if !decision && writable != instance.game_dir() && has_writable_game_data(&writable) {
+            return Err(invalid_argument(format!(
+                "version {} has isolated game files in {}; keep isolation to use those files",
+                instance.id(),
+                writable.display()
+            )));
+        }
+        return Ok(());
+    }
     let existing = instance.detected_isolation();
     if existing == decision {
         return Ok(());
@@ -543,11 +626,17 @@ fn absolute_or_original(path: PathBuf) -> PathBuf {
 }
 
 fn validate_layout(layout: &StoredLayout) -> Result<(), String> {
-    if layout.game.is_empty() {
+    if let Some(folder) = &layout.local_version {
+        if !layout.game.is_absolute() {
+            return Err("local version game root must be absolute".to_string());
+        }
+        local_version_dir(&layout.game, folder).map_err(|error| error.to_string())?;
+        return Ok(());
+    }
+    if layout.game.as_os_str().is_empty() {
         return Err("layout.game must not be empty".to_string());
     }
-    let path = Path::new(&layout.game);
-    let mut components = path.components();
+    let mut components = layout.game.components();
     let Some(Component::Normal(_)) = components.next() else {
         return Err(format!(
             "layout.game {:?} must be a relative single directory name",
@@ -559,6 +648,232 @@ fn validate_layout(layout: &StoredLayout) -> Result<(), String> {
             "layout.game {:?} must be a relative single directory name",
             layout.game
         ));
+    }
+    Ok(())
+}
+
+pub(crate) fn local_layout(
+    game_root: &Path,
+    folder: &str,
+) -> Result<(StoredLayout, String), CommandError> {
+    let game_root = std::path::absolute(game_root)
+        .map_err(|error| storage_error(game_root, "resolve", error))?;
+    let canonical_root = fs::canonicalize(&game_root)
+        .map_err(|error| storage_error(&game_root, "resolve", error))?;
+    let version_dir = local_version_dir(&game_root, folder).map_err(|error| {
+        invalid_argument(format!("cannot use local version {folder:?}: {error}"))
+    })?;
+    let versions_dir = game_root.join("versions");
+    let canonical_versions = fs::canonicalize(&versions_dir)
+        .map_err(|error| storage_error(&versions_dir, "resolve", error))?;
+    let canonical_version = fs::canonicalize(&version_dir)
+        .map_err(|error| storage_error(&version_dir, "resolve", error))?;
+    if canonical_version.parent() != Some(canonical_versions.as_path())
+        || !canonical_version.is_dir()
+    {
+        return Err(invalid_argument(format!(
+            "{} must name a version directory in {}",
+            version_dir.display(),
+            versions_dir.display()
+        )));
+    }
+    let exact_folder = canonical_version
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or_else(|| invalid_argument("local version directory name is not valid text"))?;
+    let id = local_instance_id(&canonical_root, exact_folder);
+    Ok((
+        StoredLayout {
+            game: game_root,
+            local_version: Some(exact_folder.to_string()),
+        },
+        id,
+    ))
+}
+
+fn local_instance_id(canonical_root: &Path, folder: &str) -> String {
+    let identity = canonical_root.join("versions").join(folder);
+    format!(
+        "local-{}",
+        sha1_hex(identity.as_os_str().as_encoded_bytes())
+    )
+}
+
+pub(crate) fn register_local_version(
+    data_dir: &Path,
+    layout: StoredLayout,
+    id: String,
+    components: Vec<InstanceComponent>,
+) -> Result<LoadedInstance, CommandError> {
+    let folder = layout.local_version.as_ref().expect("local version layout");
+    let version_dir = layout.game.join("versions").join(folder);
+    if !version_dir.is_dir() {
+        return Err(invalid_argument(format!(
+            "{} is no longer a version directory",
+            version_dir.display()
+        )));
+    }
+    let dir = instances_root(data_dir).join(&id);
+    let file = dir.join(INSTANCE_FILE);
+    let now = now_unix_ms();
+    let document = if file.is_file() {
+        let current = load_instance_dir(&dir).map_err(|error| {
+            invalid_argument(format!("{}: {}", error.path.display(), error.message))
+        })?;
+        if current.document.components == components {
+            return Ok(current);
+        }
+        let mut document = current.document;
+        document.components = components;
+        document.updated_unix_ms = now;
+        document
+    } else {
+        StoredInstance {
+            schema_version: INSTANCE_SCHEMA_VERSION,
+            id,
+            name: layout
+                .local_version
+                .as_ref()
+                .expect("local version layout")
+                .clone(),
+            source: InstanceSource {
+                kind: InstanceSourceKind::Local,
+                id: "local-version".to_string(),
+                adapter: None,
+                note: None,
+            },
+            components,
+            java: None,
+            identity: default_identity("Player"),
+            memory_mb: None,
+            isolation_policy: None,
+            resolved_isolation: None,
+            layout,
+            install_revision: 0,
+            last_install: None,
+            created_unix_ms: now,
+            updated_unix_ms: now,
+            extra: BTreeMap::new(),
+        }
+    };
+    let bytes = serde_json::to_vec_pretty(&document)
+        .map_err(|error| storage_error(&file, "encode", error))?;
+    write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))?;
+    Ok(LoadedInstance { dir, document })
+}
+
+pub(crate) fn local_delete_path(instance: &LoadedInstance) -> Result<PathBuf, CommandError> {
+    let folder = instance
+        .document
+        .layout
+        .local_version
+        .as_deref()
+        .ok_or_else(|| invalid_argument("delete target is not an existing local version"))?;
+    Ok(instance.version_dir(folder))
+}
+
+pub(crate) fn delete_local_version(
+    data_dir: &Path,
+    id: &str,
+    confirmed_path: &Path,
+) -> Result<(), CommandError> {
+    let registry = find(data_dir, id)?;
+    let instance = registry.find(id).expect("instance found in registry");
+    let version_dir = local_delete_path(instance)?;
+    if version_dir != confirmed_path {
+        return Err(invalid_argument(
+            "the confirmed version directory has changed",
+        ));
+    }
+    let parent = instances_root(data_dir);
+    let expected_registration = fs::canonicalize(&parent)
+        .map_err(|error| storage_error(&parent, "resolve", error))?
+        .join(id);
+    let registration = fs::canonicalize(&instance.dir)
+        .map_err(|error| storage_error(&instance.dir, "resolve", error))?;
+    if registration != expected_registration {
+        return Err(invalid_argument(
+            "the local registration is outside its expected directory",
+        ));
+    }
+    match fs::canonicalize(&version_dir) {
+        Ok(target) => {
+            let game_root = instance.game_dir();
+            let root = fs::canonicalize(&game_root)
+                .map_err(|error| storage_error(&game_root, "resolve", error))?;
+            let folder = instance
+                .document
+                .layout
+                .local_version
+                .as_deref()
+                .expect("local version");
+            let pool = target.parent().ok_or_else(|| {
+                invalid_argument("the version directory no longer belongs to this game root")
+            })?;
+            if pool.parent() != Some(root.as_path())
+                || !pool
+                    .file_name()
+                    .is_some_and(|name| name.eq_ignore_ascii_case("versions"))
+                || target.file_name() != Some(std::ffi::OsStr::new(folder))
+                || local_instance_id(&root, folder) != id
+            {
+                return Err(invalid_argument(
+                    "the version directory no longer belongs to this game root",
+                ));
+            }
+            ensure_no_local_version_references(pool, folder)?;
+            fs::remove_dir_all(&target).map_err(|error| storage_error(&target, "delete", error))?;
+        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) => return Err(storage_error(&version_dir, "resolve", error)),
+    }
+    if registry.selected_instance_id.as_deref() == Some(id) {
+        update_launcher_document(data_dir, |state| {
+            if state.selected_instance_id.as_deref() == Some(id) {
+                state.selected_instance_id = None;
+            }
+        })?;
+    }
+    fs::remove_dir_all(&registration).map_err(|error| storage_error(&registration, "delete", error))
+}
+
+fn ensure_no_local_version_references(pool: &Path, folder: &str) -> Result<(), CommandError> {
+    let entries = fs::read_dir(pool).map_err(|error| storage_error(pool, "read", error))?;
+    for entry in entries {
+        let entry = entry.map_err(|error| storage_error(pool, "read", error))?;
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name == folder || !entry.path().is_dir() {
+            continue;
+        }
+        let manifest = entry.path().join(format!("{name}.json"));
+        let bytes = match fs::read(&manifest) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(storage_error(&manifest, "read", error)),
+        };
+        let Ok(json) = serde_json::from_slice::<Value>(&bytes) else {
+            continue;
+        };
+        for key in ["inheritsFrom", "jar"] {
+            if json
+                .get(key)
+                .and_then(Value::as_str)
+                .is_some_and(|reference| {
+                    if cfg!(windows) {
+                        reference.eq_ignore_ascii_case(folder)
+                    } else {
+                        reference == folder
+                    }
+                })
+            {
+                return Err(invalid_argument(format!(
+                    "cannot delete {folder:?}: {name:?} references it through {key}"
+                )));
+            }
+        }
     }
     Ok(())
 }
@@ -704,6 +1019,12 @@ fn update_launcher_document(
     data_dir: &Path,
     update: impl FnOnce(&mut LauncherDocument),
 ) -> Result<(), CommandError> {
+    let lock = data_dir.join("launcher.lock");
+    let _lease = FileLease::try_acquire(&lock, false)
+        .map_err(|error| storage_error(&lock, "lock", error))?
+        .ok_or_else(|| {
+            invalid_argument("launcher settings are being updated; retry the operation")
+        })?;
     let file = launcher_file(data_dir);
     let mut document = read_launcher_document(data_dir)?.unwrap_or(LauncherDocument {
         schema_version: LAUNCHER_SCHEMA_VERSION,
@@ -1074,6 +1395,11 @@ pub(crate) fn set_loader(
     let loaded = registry
         .find(&request.instance_id)
         .ok_or_else(|| invalid_argument(format!("unknown instance: {}", request.instance_id)))?;
+    if loaded.is_local() {
+        return Err(invalid_argument(
+            "the loader of a local version comes from its existing version files",
+        ));
+    }
     let game_version = loaded.game_version()?;
     let game_component = loaded
         .document
@@ -1183,6 +1509,10 @@ pub(crate) async fn record_install(
     instance: &LoadedInstance,
     outcome: &InstallOutcome,
 ) -> Result<(), CommandError> {
+    if instance.is_local() {
+        // Repair leaves the registered layout and the player's version metadata in place.
+        return Ok(());
+    }
     let file = instance.instance_file();
     let bytes = tokio::fs::read(&file)
         .await

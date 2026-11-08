@@ -463,6 +463,7 @@ pub(crate) fn safe_file_name(name: &str) -> Result<String, CommandError> {
 
 /// The exact bytes behind one `file_id`, resolved again at install time.
 pub(crate) struct ResolvedFile {
+    pub version_id: String,
     pub url: String,
     pub file_name: String,
     pub sha1: String,
@@ -556,6 +557,11 @@ fn primary_artifact(version: &Value, url: &reqwest::Url) -> Result<ResolvedFile,
         ));
     }
     Ok(ResolvedFile {
+        version_id: version
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_string(),
         url: download_url,
         file_name,
         sha1,

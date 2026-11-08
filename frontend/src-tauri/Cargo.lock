@@ -5132,6 +5132,7 @@ dependencies = [
  "tauri-plugin-fs",
  "tauri-plugin-opener",
  "tokio",
+ "windows",
  "ylmcl-app",
  "ylmcl-contract",
 ]

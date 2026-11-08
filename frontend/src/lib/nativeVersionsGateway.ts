@@ -1,0 +1,157 @@
+import { invoke } from "@tauri-apps/api/core";
+
+// Consumer shapes from ylmcl-contract/src/versions.rs.
+export type VersionCategory = "mod_capable" | "vanilla" | "broken";
+export type VersionCoverSource =
+  | { kind: "broken" | "loader_default" | "vanilla" }
+  | { kind: "player_image"; image_path: string };
+
+export interface LocalVersionEntry {
+  version_id: string;
+  instance_id?: string;
+  display_name: string;
+  version_dir: string;
+  cover: VersionCoverSource;
+  minecraft_version?: string;
+  version_type?: string;
+  loader?: string;
+  category: VersionCategory;
+  json_valid: boolean;
+  client_jar_present: boolean;
+  supported: boolean;
+  issues?: { code: string; message: string }[];
+}
+
+export interface VersionPoolSnapshot {
+  pool: {
+    pool_id: string;
+    kind: "managed" | "discovered";
+    root: string;
+    name: string;
+    version_count: number;
+    last_scan_unix_ms?: number;
+  };
+  versions: LocalVersionEntry[];
+}
+
+interface PoolIssue {
+  path: string;
+  message: string;
+}
+
+export interface VersionScanStatus {
+  scan_id: string;
+  state: "scanning" | "completed" | "cancelled" | "failed";
+  scope: "known_roots" | "fixed_volumes";
+  started_unix_ms: number;
+  finished_unix_ms?: number;
+  current?: string;
+  directories_visited: number;
+  pools: VersionPoolSnapshot[];
+  issues?: PoolIssue[];
+  error?: string;
+}
+
+export interface VersionPoolList {
+  pools: VersionPoolSnapshot[];
+  issues?: PoolIssue[];
+  active_scan?: VersionScanStatus;
+}
+
+export type VersionLogin =
+  "inherit" | "offline" | { online: { account_id?: string } };
+
+export interface VersionOverrides {
+  login?: VersionLogin;
+  display_name?: string;
+  description?: string;
+  favorite?: boolean;
+  isolation?: boolean;
+  window_title?: string;
+  custom_info?: string;
+  java_path?: string;
+  memory?: "follow_global" | "auto" | { fixed: { megabytes: number } };
+  gc?: "follow_global" | "standard_g1" | "unspecified";
+  jvm_arguments?: string[];
+  game_arguments?: string[];
+  pre_launch_command?: string;
+  disable_mod_updates?: boolean;
+  java_compat_warning?: boolean;
+  pre_launch_file_check?: boolean;
+  auto_join_server?: string;
+}
+
+export interface LocalVersionDeletePreview {
+  instance_id: string;
+  version_id: string;
+  game_root: string;
+  version_dir: string;
+
+  version_dir_exists: boolean;
+}
+
+interface VersionSettingsResponse {
+  instance_id: string;
+  settings: VersionOverrides;
+  updated_unix_ms: number;
+}
+
+export const nativeVersions = {
+  bootstrap: () =>
+    invoke<{ should_auto_scan: boolean; active_scan?: VersionScanStatus }>(
+      "version_scan_bootstrap",
+    ),
+  list: () => invoke<VersionPoolList>("list_version_pools"),
+  start: () =>
+    invoke<{ scan_id: string; reused: boolean }>("start_version_scan", {
+      request: { include_fixed_volumes: true },
+    }),
+  status: (scanId: string) =>
+    invoke<VersionScanStatus>("version_scan_status", { scanId }),
+  cancel: (scanId: string) =>
+    invoke<{ scan_id: string; cancelled: boolean }>("cancel_version_scan", {
+      request: { scan_id: scanId },
+    }),
+  deletePreview: (instance_id: string) =>
+    invoke<LocalVersionDeletePreview>("local_version_delete_preview", {
+      request: { instance_id },
+    }),
+  deleteVersion: (instance_id: string, confirmed_path: string) =>
+    invoke<{ instance_id: string; deleted_path: string }>(
+      "delete_local_version",
+      { request: { instance_id, confirmed_path } },
+    ),
+  openDirectory: (
+    instanceId: string,
+    directory: "version" | "saves" | "mods",
+  ) => invoke<void>("open_version_directory", { instanceId, directory }),
+  readCover: (instanceId: string, imagePath: string) =>
+    invoke<ArrayBuffer>("read_version_cover", { instanceId, imagePath }),
+  chooseLaunchScript: () =>
+    invoke<string | null>("choose_version_launch_script"),
+  exportLaunchScript: (instance_id: string, target_path: string) =>
+    invoke<{ target_path: string }>("export_version_launch_script", {
+      request: { instance_id, target_path },
+    }),
+  chooseRoot: () => invoke<string | null>("choose_version_root"),
+  add: (path: string) =>
+    invoke<VersionPoolSnapshot>("add_version_root", { request: { path } }),
+  getSettings: (instanceId: string) =>
+    invoke<VersionSettingsResponse>("get_version_settings", {
+      request: { instance_id: instanceId },
+    }),
+  setSettings: (instanceId: string, settings: VersionOverrides) =>
+    invoke<VersionSettingsResponse>("set_version_settings", {
+      request: { instance_id: instanceId, settings },
+    }),
+};
+
+let startupScan: Promise<void> | undefined;
+
+export function startNativeVersionDiscovery() {
+  startupScan ??= nativeVersions.bootstrap().then(async (result) => {
+    if (result.should_auto_scan && result.active_scan?.state !== "scanning")
+      await nativeVersions.start();
+  });
+  return startupScan;
+}

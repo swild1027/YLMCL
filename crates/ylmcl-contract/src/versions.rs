@@ -1,0 +1,653 @@
+//! Local version pools, on-disk discovery and per-version settings.
+//!
+//! Additive to `CONTRACT_VERSION=2`: the shapes below describe what a shell may
+//! ask for and render, never a second owner of scanning, persistence or launch.
+//! `app/version_pools.rs` owns discovery and registration; `app/version_settings.rs`
+//! owns the per-version override document. Effective values (instance override >
+//! launcher default > built-in default) are resolved by the launch chain, not here.
+
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+
+use crate::CommandError;
+
+/// One pool is either a game root this launcher manages (its own instance game
+/// directory) or an external root registered in place during discovery.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionPoolKind {
+    Managed,
+    Discovered,
+}
+
+impl VersionPoolKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Managed => "managed",
+            Self::Discovered => "discovered",
+        }
+    }
+}
+
+/// A stable pool identity plus the real root it points at.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionPoolSummary {
+    /// Opaque key: the managed instance id, or a path-derived id for an
+    /// external root. The shell never builds paths from it.
+    pub pool_id: String,
+    pub kind: VersionPoolKind,
+    /// The actual game root (the directory that contains `versions/`).
+    pub root: PathBuf,
+    pub name: String,
+    pub version_count: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_scan_unix_ms: Option<u64>,
+}
+
+/// The three collapsible groups: a real mod-capable loader, plain vanilla, and
+/// a version whose document cannot be used as-is. Category is a disk fact; it
+/// never claims the version is installed or playable.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionCategory {
+    ModCapable,
+    Vanilla,
+    Broken,
+}
+
+impl VersionCategory {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::ModCapable => "mod_capable",
+            Self::Vanilla => "vanilla",
+            Self::Broken => "broken",
+        }
+    }
+}
+
+/// A concrete reason a row is broken or cannot be used as vanilla. Codes are
+/// stable; the message carries the human explanation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionIssueCode {
+    /// The `<id>.json` file could not be read.
+    UnreadableVersionJson,
+    /// The file is not valid JSON or not an object.
+    InvalidVersionJson,
+    /// The document's `id` disagrees with its directory name.
+    IdMismatch,
+    /// `inheritsFrom` names a parent that is not in this root.
+    MissingParent,
+    /// No client jar exists here or in the inherited chain.
+    MissingClientJar,
+    /// This build has no launch/install path for the detected loader.
+    UnsupportedLoader,
+    /// The discovered row could not be registered as a stable instance.
+    RegistrationFailed,
+}
+
+impl VersionIssueCode {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::UnreadableVersionJson => "unreadable_version_json",
+            Self::InvalidVersionJson => "invalid_version_json",
+            Self::IdMismatch => "id_mismatch",
+            Self::MissingParent => "missing_parent",
+            Self::MissingClientJar => "missing_client_jar",
+            Self::UnsupportedLoader => "unsupported_loader",
+            Self::RegistrationFailed => "registration_failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionIssue {
+    pub code: VersionIssueCode,
+    pub message: String,
+}
+
+/// Where a row's cover comes from. React maps the built-in image for
+/// `broken`/`vanilla`/`loader_default`; Rust only names the source and, for a
+/// player image, the real file path.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionCoverKind {
+    /// Red stone block: the version document cannot be used as-is.
+    Broken,
+    /// A player-chosen image next to the version (`<version_dir>/.ylmcl/cover.*`).
+    PlayerImage,
+    /// Loader default picture; the row's `loader` string selects it.
+    LoaderDefault,
+    /// Vanilla crafting-table picture.
+    Vanilla,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionCover {
+    pub kind: VersionCoverKind,
+    /// Only present for `player_image`; a real readable file.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image_path: Option<PathBuf>,
+}
+
+impl VersionCover {
+    pub fn for_kind(kind: VersionCoverKind) -> Self {
+        Self {
+            kind,
+            image_path: None,
+        }
+    }
+}
+
+/// One version row. Identity is the directory name inside the pool; the
+/// optional `instance_id` is filled only after the launcher assigns a stable
+/// identity to an external version.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalVersionEntry {
+    pub version_id: String,
+    pub display_name: String,
+    pub version_dir: PathBuf,
+    /// The stable identity assigned by `register_local_version`, once registered.
+    /// A discovered row exists before registration and may briefly lack it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub instance_id: Option<String>,
+    /// The cover source Rust observed; the shell never reconstructs priority.
+    pub cover: VersionCover,
+    /// The base game version after walking `inheritsFrom`, when resolvable.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub minecraft_version: Option<String>,
+    /// The source document's `type` (release/snapshot/old_beta/old_alpha/...).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version_type: Option<String>,
+    /// Detected loader: `standard`, `fabric`, `forge`, `neoforge` or `quilt`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader: Option<String>,
+    pub category: VersionCategory,
+    pub json_valid: bool,
+    /// A client jar exists in this directory or in the inherited chain.
+    pub client_jar_present: bool,
+    /// This build has an install/launch path for the detected composition.
+    pub supported: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<VersionIssue>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionPoolSnapshot {
+    pub pool: VersionPoolSummary,
+    pub versions: Vec<LocalVersionEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionPoolIssue {
+    pub path: PathBuf,
+    pub message: String,
+}
+
+/// What a scan walks. A known-root pass always runs; fixed volumes are the
+/// opt-in deep pass described by the local-versions plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionScanScope {
+    KnownRoots,
+    FixedVolumes,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionScanState {
+    Scanning,
+    Completed,
+    Cancelled,
+    Failed,
+}
+
+impl VersionScanState {
+    pub fn is_terminal(self) -> bool {
+        matches!(self, Self::Completed | Self::Cancelled | Self::Failed)
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Scanning => "scanning",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+        }
+    }
+}
+
+impl VersionScanScope {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::KnownRoots => "known_roots",
+            Self::FixedVolumes => "fixed_volumes",
+        }
+    }
+}
+
+/// A known-root pass runs first; `include_fixed_volumes` adds the single-way
+/// deep enumeration. Starting a scan while one runs attaches to the same task.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartVersionScanRequest {
+    #[serde(default)]
+    pub include_fixed_volumes: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartVersionScanResponse {
+    pub scan_id: String,
+    /// True when the caller attached to a scan that was already running.
+    pub reused: bool,
+}
+
+/// First-launch auto-scan gate. The marker belongs to the launcher data
+/// directory: `should_auto_scan` is true for exactly one caller per data dir,
+/// so reopening the shell never starts a second automatic scan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionScanBootstrapResponse {
+    pub should_auto_scan: bool,
+    /// The running or most recent scan, when one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_scan: Option<VersionScanStatus>,
+}
+
+/// Incremental scan state. `pools` grows as roots are confirmed; a cancelled
+/// scan keeps every pool found before the cancellation check.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionScanStatus {
+    pub scan_id: String,
+    pub state: VersionScanState,
+    pub scope: VersionScanScope,
+    pub started_unix_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub finished_unix_ms: Option<u64>,
+    /// The directory currently being enumerated, when the scan is deep.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current: Option<String>,
+    pub directories_visited: u64,
+    pub pools: Vec<VersionPoolSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<VersionPoolIssue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelVersionScanRequest {
+    pub scan_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CancelVersionScanResponse {
+    pub scan_id: String,
+    /// True when the scan was still running and the cancellation request was
+    /// accepted. False means it was already terminal or unknown; it is not a
+    /// claim of success.
+    pub cancelled: bool,
+}
+
+/// Register (or refresh) one game root chosen by the player. The path must
+/// show real structure (`versions/` with at least one version document).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AddVersionRootRequest {
+    pub path: PathBuf,
+}
+
+/// Preview of the external version directory a delete confirmation removes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalVersionDeletePreviewRequest {
+    pub instance_id: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LocalVersionDeletePreview {
+    pub instance_id: String,
+    pub version_id: String,
+    pub game_root: PathBuf,
+    /// The exact external version directory, including its files.
+    pub version_dir: PathBuf,
+    /// False when the directory is already gone; the registration is still there.
+    pub version_dir_exists: bool,
+}
+
+/// Delete one external version. `confirmed_path` must equal the previewed
+/// `version_dir`; a changed directory is refused instead of deleting elsewhere.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteLocalVersionRequest {
+    pub instance_id: String,
+    pub confirmed_path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DeleteLocalVersionResponse {
+    pub instance_id: String,
+    pub deleted_path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ListVersionPoolsResponse {
+    pub pools: Vec<VersionPoolSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub issues: Vec<VersionPoolIssue>,
+    /// The last or running scan, when one exists.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_scan: Option<VersionScanStatus>,
+}
+
+/// Memory allocation for one version. `FollowGlobal` and `Auto` are the two
+/// resolvable strategies; `Fixed` is the player's explicit heap size.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum MemorySetting {
+    FollowGlobal,
+    Auto,
+    Fixed { megabytes: i32 },
+}
+
+/// Garbage collector choice for this round: inherit, the standard G1GC
+/// invocation, or leave the collector to the player's own JVM arguments.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum GcSetting {
+    FollowGlobal,
+    StandardG1,
+    Unspecified,
+}
+
+/// Login choice for one version. `Inherit` keeps the launcher selection;
+/// `Online` may name a stored account or leave it to the launcher selection.
+/// The launch chain resolves this; persistence only stores the choice.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum VersionLogin {
+    Inherit,
+    Offline,
+    Online {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        account_id: Option<String>,
+    },
+}
+
+/// Per-version overrides. Every field is absent until the player saves it;
+/// absent means "inherit" and must never be rewritten into a default. The
+/// launch chain resolves the effective value; this document only persists the
+/// player's explicit choice.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionSettingsOverrides {
+    /// Overview personalization. These override only the list/detail display;
+    /// the real version identity and files never change.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub display_name: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub favorite: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub isolation: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub custom_info: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java_path: Option<PathBuf>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub memory: Option<MemorySetting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gc: Option<GcSetting>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub jvm_arguments: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game_arguments: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_launch_command: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disable_mod_updates: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub java_compat_warning: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_launch_file_check: Option<bool>,
+    /// One server address the version joins on launch, when supported.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub auto_join_server: Option<String>,
+    /// Per-version login choice; absent inherits the launcher selection.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub login: Option<VersionLogin>,
+}
+
+pub const MEMORY_MIN_MB: i32 = 256;
+pub const WINDOW_TITLE_MAX: usize = 256;
+pub const DISPLAY_NAME_MAX: usize = 128;
+pub const DESCRIPTION_MAX: usize = 1024;
+
+impl VersionSettingsOverrides {
+    /// Validate only real player-input boundaries: a heap smaller than the
+    /// existing instance guard, an empty explicit title, an empty launch
+    /// command and an empty server address are not meaningful values.
+    pub fn validate(&self) -> Result<(), CommandError> {
+        if let Some(name) = self.display_name.as_deref() {
+            let name = name.trim();
+            if name.is_empty() {
+                return Err(CommandError::invalid_argument(
+                    "display name must not be empty; omit it to use the instance name",
+                ));
+            }
+            if name.chars().count() > DISPLAY_NAME_MAX {
+                return Err(CommandError::invalid_argument(format!(
+                    "display name must be at most {DISPLAY_NAME_MAX} characters"
+                )));
+            }
+        }
+        if let Some(description) = self.description.as_deref() {
+            if description.chars().count() > DESCRIPTION_MAX {
+                return Err(CommandError::invalid_argument(format!(
+                    "description must be at most {DESCRIPTION_MAX} characters"
+                )));
+            }
+        }
+        if let Some(MemorySetting::Fixed { megabytes }) = self.memory {
+            if megabytes < MEMORY_MIN_MB {
+                return Err(CommandError::invalid_argument(format!(
+                    "version memory must be at least {MEMORY_MIN_MB} MiB, got {megabytes}"
+                )));
+            }
+        }
+        if let Some(title) = self.window_title.as_deref() {
+            let title = title.trim();
+            if title.is_empty() {
+                return Err(CommandError::invalid_argument(
+                    "window title must not be empty; omit it to use the default",
+                ));
+            }
+            if title.chars().count() > WINDOW_TITLE_MAX {
+                return Err(CommandError::invalid_argument(format!(
+                    "window title must be at most {WINDOW_TITLE_MAX} characters"
+                )));
+            }
+        }
+        if let Some(command) = self.pre_launch_command.as_deref() {
+            if command.trim().is_empty() {
+                return Err(CommandError::invalid_argument(
+                    "pre-launch command must not be empty; omit it to run nothing",
+                ));
+            }
+        }
+        if let Some(server) = self.auto_join_server.as_deref() {
+            if server.trim().is_empty() {
+                return Err(CommandError::invalid_argument(
+                    "auto-join server must not be empty; omit it to join nothing",
+                ));
+            }
+        }
+        if let Some(VersionLogin::Online {
+            account_id: Some(account_id),
+        }) = &self.login
+        {
+            if account_id.trim().is_empty() {
+                return Err(CommandError::invalid_argument(
+                    "an online login account id must not be empty; omit it to use the launcher selection",
+                ));
+            }
+        }
+        for (name, arguments) in [
+            ("jvm_arguments", self.jvm_arguments.as_ref()),
+            ("game_arguments", self.game_arguments.as_ref()),
+        ] {
+            if let Some(arguments) = arguments {
+                if arguments.iter().any(|argument| argument.is_empty()) {
+                    return Err(CommandError::invalid_argument(format!(
+                        "{name} must not contain empty entries"
+                    )));
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GetVersionSettingsRequest {
+    pub instance_id: String,
+}
+
+/// Replace the whole override document for one version. A field omitted from
+/// the request becomes "inherit" again; effective launch values stay owned by
+/// the launch chain.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SetVersionSettingsRequest {
+    pub instance_id: String,
+    #[serde(default)]
+    pub settings: VersionSettingsOverrides,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionSettingsResponse {
+    pub instance_id: String,
+    #[serde(default)]
+    pub settings: VersionSettingsOverrides,
+    /// 0 means nothing was ever saved for this version.
+    pub updated_unix_ms: u64,
+}
+
+// Tauri/CLI share these command names; the frontend mirrors them verbatim.
+pub const VERSION_POOLS_COMMAND: &str = "list_version_pools";
+pub const VERSION_SCAN_BOOTSTRAP_COMMAND: &str = "version_scan_bootstrap";
+pub const VERSION_SCAN_START_COMMAND: &str = "start_version_scan";
+pub const VERSION_SCAN_STATUS_COMMAND: &str = "version_scan_status";
+pub const VERSION_SCAN_CANCEL_COMMAND: &str = "cancel_version_scan";
+pub const VERSION_ROOT_ADD_COMMAND: &str = "add_version_root";
+pub const VERSION_DELETE_PREVIEW_COMMAND: &str = "local_version_delete_preview";
+pub const VERSION_DELETE_COMMAND: &str = "delete_local_version";
+pub const VERSION_SETTINGS_GET_COMMAND: &str = "get_version_settings";
+pub const VERSION_SETTINGS_SET_COMMAND: &str = "set_version_settings";
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn empty_overrides_stay_absent_on_the_wire() {
+        let value = serde_json::to_value(VersionSettingsOverrides::default()).unwrap();
+        assert_eq!(value, json!({}));
+    }
+
+    #[test]
+    fn explicit_values_round_trip_through_serde() {
+        let settings = VersionSettingsOverrides {
+            display_name: Some("Shown name".to_string()),
+            description: Some("note".to_string()),
+            favorite: Some(true),
+            isolation: Some(true),
+            window_title: Some("YLMCL test".to_string()),
+            custom_info: Some("line".to_string()),
+            java_path: Some(PathBuf::from("C:/java/bin/java.exe")),
+            memory: Some(MemorySetting::Fixed { megabytes: 2048 }),
+            gc: Some(GcSetting::StandardG1),
+            jvm_arguments: Some(vec!["-XX:+UseG1GC".to_string()]),
+            game_arguments: Some(vec!["--fullscreen".to_string()]),
+            pre_launch_command: Some("echo pre".to_string()),
+            disable_mod_updates: Some(true),
+            java_compat_warning: Some(false),
+            pre_launch_file_check: Some(true),
+            auto_join_server: Some("example.invalid".to_string()),
+            login: Some(VersionLogin::Online {
+                account_id: Some("acct".to_string()),
+            }),
+        };
+        let value = serde_json::to_value(&settings).unwrap();
+        let reread: VersionSettingsOverrides = serde_json::from_value(value).unwrap();
+        assert_eq!(reread, settings);
+    }
+
+    #[test]
+    fn an_unknown_scan_state_string_is_rejected_instead_of_guessed() {
+        let error = serde_json::from_value::<VersionScanState>(json!("finished")).unwrap_err();
+        assert!(error.is_data(), "{error}");
+    }
+
+    #[test]
+    fn login_modes_round_trip_and_reject_an_empty_account() {
+        for login in [
+            VersionLogin::Inherit,
+            VersionLogin::Offline,
+            VersionLogin::Online { account_id: None },
+            VersionLogin::Online {
+                account_id: Some("acct".into()),
+            },
+        ] {
+            let settings = VersionSettingsOverrides {
+                login: Some(login.clone()),
+                ..Default::default()
+            };
+            settings.validate().unwrap();
+            let value = serde_json::to_value(&settings).unwrap();
+            let reread: VersionSettingsOverrides = serde_json::from_value(value).unwrap();
+            assert_eq!(reread.login, Some(login));
+        }
+        let empty = VersionSettingsOverrides {
+            login: Some(VersionLogin::Online {
+                account_id: Some("  ".into()),
+            }),
+            ..Default::default()
+        };
+        assert!(empty.validate().is_err());
+    }
+
+    #[test]
+    fn invalid_memory_and_empty_text_are_rejected() {
+        let memory = VersionSettingsOverrides {
+            memory: Some(MemorySetting::Fixed { megabytes: 128 }),
+            ..Default::default()
+        };
+        let error = memory.validate().unwrap_err();
+        assert!(error.message.contains("at least 256"), "{error}");
+
+        let title = VersionSettingsOverrides {
+            window_title: Some("   ".to_string()),
+            ..Default::default()
+        };
+        let error = title.validate().unwrap_err();
+        assert!(error.message.contains("window title"), "{error}");
+
+        let arguments = VersionSettingsOverrides {
+            jvm_arguments: Some(vec![String::new()]),
+            ..Default::default()
+        };
+        let error = arguments.validate().unwrap_err();
+        assert!(error.message.contains("jvm_arguments"), "{error}");
+    }
+
+    #[test]
+    fn terminal_scan_states_are_explicit() {
+        assert!(!VersionScanState::Scanning.is_terminal());
+        for state in [
+            VersionScanState::Completed,
+            VersionScanState::Cancelled,
+            VersionScanState::Failed,
+        ] {
+            assert!(state.is_terminal(), "{state:?}");
+        }
+    }
+}

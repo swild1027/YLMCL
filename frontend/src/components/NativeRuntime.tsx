@@ -62,16 +62,15 @@ export default function NativeRuntime({
   );
   const accountUnavailable =
     accounts.loading || accounts.refreshing || Boolean(accounts.error);
-  const launch = async (offline = false) => {
+  const launch = async () => {
     setLaunching(true);
     setError("");
     setLog("");
     try {
-      if (!offline && accountUnavailable)
-        throw new Error("账号状态尚未确认，请稍后重试。");
+      if (accountUnavailable) throw new Error("账号状态尚未确认，请稍后重试。");
       await nativeInstances.launch(
         instance.id,
-        offline ? undefined : accounts.selectedAccountId || undefined,
+        accounts.selectedAccountId || undefined,
       );
     } catch (cause) {
       if (active.current) setError(getErrorMessage(cause));
@@ -88,12 +87,12 @@ export default function NativeRuntime({
     lost: "已失去监督连接",
   };
   const identity = accounts.error
-    ? "账号状态不可用，正版启动已暂停；可明确使用实例离线身份"
+    ? "账号状态不可用，请刷新账号状态后再启动"
     : accounts.loading || accounts.refreshing
-      ? "正在确认启动身份…"
+      ? "正在读取启动器账号…"
       : accounts.selectedAccount
-        ? `启动身份：${accounts.selectedAccount.player_name} · 微软正版`
-        : `启动身份：${instance.identity.name} · 实例离线身份`;
+        ? `启动器默认账号：${accounts.selectedAccount.player_name} · 单版本登录优先`
+        : `启动器默认身份：${instance.identity.name} · 单版本登录优先`;
   return (
     <section
       className={compact ? "native-runtime-compact" : "native-runtime"}
@@ -122,15 +121,6 @@ export default function NativeRuntime({
             onClick={onInstall}
           >
             <Wrench size={16} /> 安装 / 校验实例
-          </button>
-        )}
-        {accounts.error && instance.installed && (
-          <button
-            className="button"
-            disabled={launching || running}
-            onClick={() => void launch(true)}
-          >
-            使用实例离线身份启动
           </button>
         )}
         {!compact && (

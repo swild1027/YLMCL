@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 use ylmcl_contract::{
     AccountSummary, AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot, AuthState,
-    CommandError, ErrorCode,
+    CommandError, ErrorCode, VersionLogin,
 };
 
 use crate::accounts::AccountsStore;
@@ -350,19 +350,38 @@ impl MicrosoftAccounts {
         }
     }
 
-    /// Only an explicit account id selects an online identity. Omitting it keeps
-    /// the legacy offline behavior even when the UI has a selected account.
+    /// A version's login choice takes precedence over the shell's default account.
     pub(crate) async fn launch_identity(
         &self,
         explicit_account_id: Option<&str>,
+        version_login: Option<&VersionLogin>,
     ) -> Result<Option<LaunchIdentity>, CommandError> {
+        if version_login == Some(&VersionLogin::Offline) {
+            return Ok(None);
+        }
         self.ensure_reconciled()?;
         let account_generation = self.accounts.generation()?;
-        let Some(account_id) = explicit_account_id
+        let requested = explicit_account_id
             .map(str::trim)
-            .filter(|id| !id.is_empty())
-            .map(str::to_string)
-        else {
+            .filter(|id| !id.is_empty());
+        let account_id = match version_login {
+            Some(VersionLogin::Online {
+                account_id: Some(id),
+            }) => Some(id.trim().to_string()),
+            Some(VersionLogin::Online { account_id: None }) => {
+                let selected = self.accounts.list()?.selected_account_id.ok_or_else(|| {
+                    CommandError::invalid_argument(
+                        "this version requires online login; select a Microsoft account",
+                    )
+                })?;
+                Some(selected)
+            }
+            Some(VersionLogin::Inherit) if requested.is_none() => {
+                self.accounts.list()?.selected_account_id
+            }
+            _ => requested.map(str::to_string),
+        };
+        let Some(account_id) = account_id else {
             return Ok(None);
         };
         let summary = self.accounts.find(&account_id)?.ok_or_else(|| {

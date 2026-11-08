@@ -9,9 +9,10 @@
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
 use ylmcl_contract::{
-    AcquisitionFailureReason, CommandError, DependencyKind, DependencyReport, DependencyState,
-    ErrorCode, ResourceDependency, ResourceHandleRequest, ResourceInstallRequest,
+    AcquisitionCategory, AcquisitionFailureReason, CommandError, DependencyKind, DependencyReport,
+    DependencyState, ErrorCode, ResourceDependency, ResourceHandleRequest, ResourceInstallRequest,
     ResourceInstallResponse, ResourceInstallTarget, ResourceInstalledResponse, ResourceReceipt,
     ResourceSetEnabledRequest, ResourceSource,
 };
@@ -21,23 +22,47 @@ use ylmcl_storage::sha1_hex;
 
 use crate::{instances, modpack, resource_source, runtime, AppService};
 
+pub(crate) struct ResourceDirs {
+    pub root: PathBuf,
+    pub writable: PathBuf,
+    /// An external local version shares its game root with other versions.
+    /// Reading/locating is allowed; file writes need a version-owned directory.
+    pub shared: bool,
+}
+
 /// Resolve the writable directory once, using the persisted installation's
 /// isolation decision. Resource receipts stay relative to the root game tree.
-fn resource_root(data_dir: &Path, instance_id: &str) -> Result<(PathBuf, PathBuf), CommandError> {
+pub(crate) fn resource_root(
+    data_dir: &Path,
+    instance_id: &str,
+) -> Result<ResourceDirs, CommandError> {
     let registry = instances::find(data_dir, instance_id)?;
     let instance = registry
         .find(instance_id)
         .ok_or_else(|| CommandError::invalid_argument("instance disappeared"))?;
     let root = instance.game_dir();
-    let writable = ylmcl_core::isolation::writable_game_dir(
-        &root,
-        &instance.runtime_version()?,
-        instance.effective_isolation() == Some(true),
-    );
-    Ok((root, writable))
+    let writable =
+        instance.writable_game_dir(&instance.runtime_version()?, instance.isolation_override()?);
+    Ok(ResourceDirs {
+        shared: instance.is_local() && writable == root,
+        root,
+        writable,
+    })
 }
 
-fn now_ms() -> u64 {
+/// Reject a file write into a shared external game root. The player must pick
+/// an isolated copy; nothing is moved or merged automatically.
+pub(crate) fn ensure_writable(dirs: &ResourceDirs) -> Result<(), CommandError> {
+    if dirs.shared {
+        return Err(CommandError::invalid_argument(format!(
+            "{} is a shared external version directory; Mod/resource writes need a version-owned isolated directory",
+            dirs.writable.display()
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn now_ms() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|duration| duration.as_millis() as u64)
@@ -48,22 +73,40 @@ fn receipts_dir(data_dir: &Path) -> PathBuf {
     data_dir.join("acquisition").join("receipts")
 }
 
-fn receipt_id(instance_id: &str, source_id: &str, file_id: &str, relative_dir: &str) -> String {
-    sha1_hex(format!("{instance_id}:{relative_dir}:{source_id}:{file_id}").as_bytes())
-}
-
 fn receipt_path(data_dir: &Path, id: &str) -> PathBuf {
     receipts_dir(data_dir).join(format!("{id}.json"))
 }
 
 fn write_receipt(data_dir: &Path, receipt: &ResourceReceipt) -> Result<(), CommandError> {
-    let bytes = serde_json::to_vec(receipt).map_err(|error| {
+    write_receipt_record(data_dir, receipt, None)
+}
+
+/// The current receipt remains usable while the candidate is prepared. If the
+/// process exits after the rename, the installed hash selects the new receipt.
+#[derive(Deserialize, Serialize)]
+struct ReceiptRecord<T> {
+    #[serde(flatten)]
+    current: T,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pending_update: Option<T>,
+}
+
+fn write_receipt_record(
+    data_dir: &Path,
+    current: &ResourceReceipt,
+    pending_update: Option<&ResourceReceipt>,
+) -> Result<(), CommandError> {
+    let bytes = serde_json::to_vec(&ReceiptRecord {
+        current,
+        pending_update,
+    })
+    .map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
             format!("cannot encode resource receipt: {error}"),
         )
     })?;
-    ylmcl_storage::write_atomic_blocking(receipt_path(data_dir, &receipt.receipt_id), &bytes)
+    ylmcl_storage::write_atomic_blocking(receipt_path(data_dir, &current.receipt_id), &bytes)
         .map_err(|error| {
             CommandError::new(
                 ErrorCode::InstallFailed,
@@ -72,25 +115,59 @@ fn write_receipt(data_dir: &Path, receipt: &ResourceReceipt) -> Result<(), Comma
         })
 }
 
-fn read_receipt(path: &Path) -> Option<ResourceReceipt> {
+fn read_receipt(path: &Path, instance_id: &str, game_dir: &Path) -> Option<ResourceReceipt> {
     let bytes = std::fs::read(path).ok()?;
-    let receipt: ResourceReceipt = serde_json::from_slice(&bytes).ok()?;
-    receipt.validate().ok()?;
-    Some(receipt)
+    let record: ReceiptRecord<ResourceReceipt> = serde_json::from_slice(&bytes).ok()?;
+    record.current.validate().ok()?;
+    if record.current.instance_id != instance_id {
+        return None;
+    }
+    if let Some(next) = record.pending_update {
+        let active = active_path(game_dir, &record.current);
+        let installed = if active.is_file() {
+            active
+        } else {
+            disabled_path(game_dir, &record.current)
+        };
+        if file_sha1(&installed).is_some_and(|sha1| sha1.eq_ignore_ascii_case(&next.sha1)) {
+            next.validate().ok()?;
+            return Some(next);
+        }
+    }
+    Some(record.current)
 }
 
 /// Every receipt of one instance. An unreadable receipt is skipped: it can only
 /// make the launcher more conservative (a dependency looks missing), never
 /// overwrite a file it does not understand.
-fn instance_receipts(data_dir: &Path, instance_id: &str) -> Vec<ResourceReceipt> {
+pub(crate) fn instance_receipts(
+    data_dir: &Path,
+    instance_id: &str,
+    game_dir: &Path,
+) -> Vec<ResourceReceipt> {
     let Ok(entries) = std::fs::read_dir(receipts_dir(data_dir)) else {
         return Vec::new();
     };
     entries
         .filter_map(Result::ok)
-        .filter_map(|entry| read_receipt(&entry.path()))
-        .filter(|receipt| receipt.instance_id == instance_id)
+        .filter_map(|entry| read_receipt(&entry.path(), instance_id, game_dir))
         .collect()
+}
+
+pub(crate) fn publish_mod_update(
+    data_dir: &Path,
+    old: &ResourceReceipt,
+    next: &ResourceReceipt,
+    staged: &Path,
+    installed: &Path,
+) -> Result<(), CommandError> {
+    next.validate()?;
+    write_receipt_record(data_dir, old, Some(next))?;
+    let replaced = ylmcl_storage::atomic::atomic_replace_blocking(staged, installed);
+    // If compacting the record fails or the process stops here, the pending
+    // record is already durable and reads select the receipt by installed hash.
+    let _ = write_receipt(data_dir, if replaced.is_ok() { next } else { old });
+    replaced.map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))
 }
 
 fn file_sha1(path: &Path) -> Option<String> {
@@ -165,17 +242,11 @@ impl AppService {
             .await
     }
 
-    async fn install_resource_locked(
+    pub(crate) async fn resolve_resource_install_file(
         &self,
-        data_dir: &Path,
-        game_dir: &Path,
-        request: ResourceInstallRequest,
-    ) -> Result<ResourceInstallResponse, CommandError> {
-        let target = request
-            .target
-            .unwrap_or_else(|| ResourceInstallTarget::Mods {
-                instance_id: request.instance_id.clone(),
-            });
+        request: &ResourceInstallRequest,
+        category: AcquisitionCategory,
+    ) -> Result<resource_source::ResolvedFile, CommandError> {
         let resolved = match request.source {
             ResourceSource::Modrinth => {
                 let file = resource_source::resolve_file(
@@ -191,7 +262,7 @@ impl AppService {
                     &self.client,
                     &self.config,
                     &request.project_id,
-                    target.category(),
+                    category,
                     &file.loaders,
                 )
                 .await?;
@@ -200,7 +271,7 @@ impl AppService {
             ResourceSource::CurseForge => {
                 self.curseforge()?
                     .resolve(
-                        target.category(),
+                        category,
                         &request.project_id,
                         &request.file_id,
                         Some((&request.game_version, request.loader.as_deref())),
@@ -220,6 +291,48 @@ impl AppService {
                 .to_command_error());
             }
         }
+        Ok(resolved)
+    }
+
+    pub(crate) async fn download_resource_file(
+        &self,
+        resolved: &resource_source::ResolvedFile,
+        destination: &Path,
+    ) -> Result<(), CommandError> {
+        let download = DownloadManager::new(crate::install::file_download_config(&self.config)?)
+            .map_err(|error| {
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("cannot start the download manager: {error}"),
+                )
+            })?;
+        let spec = DownloadSpec::new(
+            [resolved.url.as_str()],
+            resolved.sha1.clone(),
+            (resolved.size > 0).then_some(resolved.size),
+        );
+        download
+            .download(&spec, destination, DownloadOptions::default())
+            .await
+            .map_err(download_error)?;
+        Ok(())
+    }
+
+    async fn install_resource_locked(
+        &self,
+        data_dir: &Path,
+        game_dir: &Path,
+        mut request: ResourceInstallRequest,
+    ) -> Result<ResourceInstallResponse, CommandError> {
+        let target = request
+            .target
+            .take()
+            .unwrap_or_else(|| ResourceInstallTarget::Mods {
+                instance_id: request.instance_id.clone(),
+            });
+        let resolved = self
+            .resolve_resource_install_file(&request, target.category())
+            .await?;
 
         let mut file_name = resource_source::safe_file_name(&resolved.file_name)?;
         // Hybrid Modrinth artifacts may be .jar archives. Vanilla's PackDetector
@@ -230,7 +343,9 @@ impl AppService {
             file_name.truncate(file_name.len() - 4);
             file_name.push_str(".zip");
         }
-        let (_, writable) = resource_root(data_dir, &request.instance_id)?;
+        let dirs = resource_root(data_dir, &request.instance_id)?;
+        ensure_writable(&dirs)?;
+        let writable = dirs.writable;
         let relative_dir = writable
             .strip_prefix(game_dir)
             .expect("writable directory belongs to this instance")
@@ -256,19 +371,17 @@ impl AppService {
             )
         })?;
         let source_id = request.source.id();
-        let id = receipt_id(
-            &request.instance_id,
-            source_id,
-            &request.file_id,
-            &relative_dir,
-        );
-        let existing = read_receipt(&receipt_path(data_dir, &id));
-        if let Some(receipt) = &existing {
+        let receipts = instance_receipts(data_dir, &request.instance_id, game_dir);
+        let existing = receipts.iter().find(|receipt| {
+            receipt.source_id == source_id
+                && receipt.file_id == request.file_id
+                && Path::new(&receipt.relative_path).parent() == Some(Path::new(&relative_dir))
+        });
+        if let Some(receipt) = existing {
             file_name.clone_from(&receipt.file_name);
         }
         let relative_path = format!("{relative_dir}/{file_name}");
         let destination = dir.join(&file_name);
-        let receipts = instance_receipts(data_dir, &request.instance_id);
 
         // Dependencies are reported before anything is written: a required one
         // that is missing blocks the install with an explicit list instead of
@@ -318,7 +431,7 @@ impl AppService {
 
         // The same bytes already installed: report the receipt instead of
         // downloading again, but only when the file on disk is still those bytes.
-        if let Some(receipt) = &existing {
+        if let Some(receipt) = existing {
             if receipt.enabled
                 && receipt.sha1.eq_ignore_ascii_case(&resolved.sha1)
                 && file_sha1(&destination)
@@ -349,12 +462,11 @@ impl AppService {
             .to_command_error());
         }
         // Reinstalling a disabled file must not leave two copies with one receipt.
-        if let Some(receipt) = &existing {
-            if !receipt.enabled && disabled_path(game_dir, receipt).exists() {
-                return Err(CommandError::invalid_argument(
-                    "this file is disabled; enable it from installed content",
-                ));
-            }
+        let disabled_destination = game_dir.join(format!("{relative_path}.disabled"));
+        if disabled_destination.exists() {
+            return Err(CommandError::invalid_argument(
+                "this file name is already present as a disabled file; enable or remove it from installed content",
+            ));
         }
         if destination.exists() {
             return Err(CommandError::new(
@@ -366,29 +478,16 @@ impl AppService {
             ));
         }
 
-        let download = DownloadManager::new(crate::install::file_download_config(&self.config)?)
-            .map_err(|error| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("cannot start the download manager: {error}"),
-                )
-            })?;
-        let spec = DownloadSpec::new(
-            [resolved.url.as_str()],
-            resolved.sha1.clone(),
-            if resolved.size > 0 {
-                Some(resolved.size)
-            } else {
-                None
-            },
-        );
-        download
-            .download(&spec, &destination, DownloadOptions::default())
-            .await
-            .map_err(download_error)?;
+        self.download_resource_file(&resolved, &destination).await?;
 
         let receipt = ResourceReceipt {
-            receipt_id: id,
+            receipt_id: receipts
+                .iter()
+                .find(|receipt| receipt.relative_path == relative_path)
+                .map(|receipt| receipt.receipt_id.clone())
+                .unwrap_or_else(|| {
+                    sha1_hex(format!("{}:{relative_path}", request.instance_id).as_bytes())
+                }),
             instance_id: request.instance_id.clone(),
             source_id: source_id.to_string(),
             project_id: request.project_id,
@@ -425,7 +524,7 @@ impl AppService {
     }
 }
 
-fn dependency_report(
+pub(crate) fn dependency_report(
     receipts: &[ResourceReceipt],
     source_id: &str,
     dependencies: &[ResourceDependency],
@@ -484,7 +583,7 @@ fn ensure_not_required(
     game_dir: &Path,
     receipt: &ResourceReceipt,
 ) -> Result<(), CommandError> {
-    if let Some(dependent) = instance_receipts(data_dir, &receipt.instance_id)
+    if let Some(dependent) = instance_receipts(data_dir, &receipt.instance_id, game_dir)
         .iter()
         .find(|other| {
             other.receipt_id != receipt.receipt_id
@@ -516,8 +615,8 @@ fn ensure_not_required(
 impl AppService {
     /// Directory ids from this instance's actual saves folder, ready for the UI.
     pub fn list_resource_worlds(&self, instance_id: &str) -> Result<Vec<String>, CommandError> {
-        let (_, writable) = resource_root(self.require_data_dir()?, instance_id)?;
-        let entries = match std::fs::read_dir(writable.join("saves")) {
+        let dirs = resource_root(self.require_data_dir()?, instance_id)?;
+        let entries = match std::fs::read_dir(dirs.writable.join("saves")) {
             Ok(entries) => entries,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => {
@@ -545,8 +644,8 @@ impl AppService {
         instance_id: &str,
     ) -> Result<ResourceInstalledResponse, CommandError> {
         let data_dir = self.require_data_dir()?;
-        self.instance(instance_id)?;
-        let mut receipts = instance_receipts(data_dir, instance_id);
+        let instance = self.instance(instance_id)?;
+        let mut receipts = instance_receipts(data_dir, instance_id, &instance.game_dir);
         receipts.sort_by(|left, right| {
             left.project_id
                 .cmp(&right.project_id)
@@ -570,20 +669,16 @@ impl AppService {
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("resource-remove".to_string());
         let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
+        ensure_writable(&resource_root(&data_dir, &request.instance_id)?)?;
         let result = (|| -> Result<(), CommandError> {
             let path = receipt_path(&data_dir, &request.receipt_id);
-            let receipt = read_receipt(&path).ok_or_else(|| {
-                CommandError::invalid_argument(format!(
-                    "no managed resource with receipt {} in this data directory",
-                    request.receipt_id
-                ))
-            })?;
-            if receipt.instance_id != request.instance_id {
-                return Err(CommandError::invalid_argument(format!(
-                    "receipt {} belongs to instance {}, not {}",
-                    request.receipt_id, receipt.instance_id, request.instance_id
-                )));
-            }
+            let receipt = read_receipt(&path, &request.instance_id, &instance.game_dir)
+                .ok_or_else(|| {
+                    CommandError::invalid_argument(format!(
+                        "no managed resource with receipt {} in this data directory",
+                        request.receipt_id
+                    ))
+                })?;
             ensure_not_required(&data_dir, &instance.game_dir, &receipt)?;
             let active = active_path(&instance.game_dir, &receipt);
             let disabled = disabled_path(&instance.game_dir, &receipt);
@@ -634,32 +729,40 @@ impl AppService {
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("resource-toggle".to_string());
         let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
+        ensure_writable(&resource_root(&data_dir, &request.instance_id)?)?;
         let result = (|| -> Result<ResourceReceipt, CommandError> {
             let path = receipt_path(&data_dir, &request.receipt_id);
-            let mut receipt = read_receipt(&path).ok_or_else(|| {
-                CommandError::invalid_argument(format!(
-                    "no managed resource with receipt {} in this data directory",
-                    request.receipt_id
-                ))
-            })?;
-            if receipt.instance_id != request.instance_id {
-                return Err(CommandError::invalid_argument(format!(
-                    "receipt {} belongs to instance {}, not {}",
-                    request.receipt_id, receipt.instance_id, request.instance_id
-                )));
-            }
+            let mut receipt = read_receipt(&path, &request.instance_id, &instance.game_dir)
+                .ok_or_else(|| {
+                    CommandError::invalid_argument(format!(
+                        "no managed resource with receipt {} in this data directory",
+                        request.receipt_id
+                    ))
+                })?;
             if receipt.enabled == request.enabled {
-                return Ok(receipt);
+                // The receipt and the disk can disagree after a manual rename.
+                // Only a matching disk state is a real no-op.
+                let active = active_path(&instance.game_dir, &receipt);
+                let disabled = disabled_path(&instance.game_dir, &receipt);
+                let desired = if request.enabled {
+                    active.is_file()
+                } else {
+                    disabled.is_file()
+                };
+                if desired {
+                    return Ok(receipt);
+                }
             }
             if !request.enabled {
                 ensure_not_required(&data_dir, &instance.game_dir, &receipt)?;
             } else {
-                let active: Vec<_> = instance_receipts(&data_dir, &request.instance_id)
-                    .into_iter()
-                    .filter(|other| {
-                        other.enabled && active_path(&instance.game_dir, other).is_file()
-                    })
-                    .collect();
+                let active: Vec<_> =
+                    instance_receipts(&data_dir, &request.instance_id, &instance.game_dir)
+                        .into_iter()
+                        .filter(|other| {
+                            other.enabled && active_path(&instance.game_dir, other).is_file()
+                        })
+                        .collect();
                 if dependency_report(&active, &receipt.source_id, &receipt.dependencies)
                     .iter()
                     .any(|report| {

@@ -1,6 +1,7 @@
 use serde_json::Value;
 use std::fs;
 use std::path::{Path, PathBuf};
+use ylmcl_core::launch::GarbageCollector;
 use ylmcl_core::{resolve_legacy_launch_plan, LaunchOptions, LaunchPaths, LaunchPlan};
 
 fn fixtures() -> PathBuf {
@@ -92,20 +93,10 @@ fn assert_scenario(name: &str) {
         memory_mb: 6144,
         width: 1280,
         height: 720,
-        fullscreen: false,
-        demo: false,
         server: Some("example.org:25566".to_string()),
         extra_jvm: Some("-Dfixture.extra=jvm".to_string()),
         extra_game: Some("--fixture-extra game".to_string()),
-        account_type: "offline".to_string(),
-        access_token: None,
-        uuid: None,
-        client_id: None,
-        xuid: None,
-        java_major_override: 0,
-        authlib_injector_path: None,
-        yggdrasil_api_root: None,
-        isolation: None,
+        ..Default::default()
     };
     let paths = LaunchPaths::new(&game, &home).with_temp_dir(&temp);
     let plan = resolve_legacy_launch_plan(&paths, folder, &options).unwrap_or_else(|e| {
@@ -324,4 +315,40 @@ fn launch_debug_projections_never_contain_credentials_or_raw_arguments() {
         assert!(!rendered.contains(secret), "{rendered}");
     }
     assert!(rendered.contains("redacted"), "{rendered}");
+}
+
+#[test]
+fn per_version_arguments_keep_token_boundaries_and_use_the_selected_heap_and_gc() {
+    let mut options = LaunchOptions {
+        memory_mb: 2304,
+        jvm_arguments: Some(vec![
+            "-Dlauncher.test=two words".into(),
+            "-Xmx8G".into(),
+            "-XX:+UseSerialGC".into(),
+        ]),
+        game_arguments: vec!["--example".into(), "two words".into()],
+        garbage_collector: GarbageCollector::StandardG1,
+        ..Default::default()
+    };
+    let paths = LaunchPaths::new(fixtures().join("game"), fixtures().join("home"));
+    let plan = resolve_legacy_launch_plan(&paths, "1.20.1", &options).unwrap();
+    assert_eq!(arg_value(&plan.game_args, "--example"), Some("two words"));
+    assert!(plan
+        .jvm_args
+        .iter()
+        .any(|arg| arg == "-Dlauncher.test=two words"));
+    assert_eq!(
+        plan.jvm_args
+            .iter()
+            .filter(|arg| arg.starts_with("-Xmx"))
+            .collect::<Vec<_>>(),
+        vec!["-Xmx2304M"],
+    );
+    assert!(plan.jvm_args.iter().any(|arg| arg == "-XX:+UseG1GC"));
+    assert!(!plan.jvm_args.iter().any(|arg| arg == "-XX:+UseSerialGC"));
+
+    options.garbage_collector = GarbageCollector::Unspecified;
+    let plan = resolve_legacy_launch_plan(&paths, "1.20.1", &options).unwrap();
+    assert!(!plan.jvm_args.iter().any(|arg| arg == "-XX:+UseG1GC"));
+    assert!(plan.jvm_args.iter().any(|arg| arg == "-XX:+UseSerialGC"));
 }

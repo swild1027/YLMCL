@@ -1,0 +1,293 @@
+use tauri::AppHandle;
+use ylmcl_contract::{
+    AddVersionRootRequest, CancelVersionScanRequest, CancelVersionScanResponse, CommandError,
+    DeleteLocalVersionRequest, DeleteLocalVersionResponse, GetVersionSettingsRequest,
+    ListVersionPoolsResponse, LocalVersionDeletePreview, LocalVersionDeletePreviewRequest,
+    SetVersionSettingsRequest, StartVersionScanRequest, StartVersionScanResponse,
+    VersionPoolSnapshot, VersionScanBootstrapResponse, VersionScanStatus, VersionSettingsResponse,
+};
+
+use crate::instances::with_service;
+
+#[tauri::command]
+pub async fn version_scan_bootstrap(
+    app: AppHandle,
+) -> Result<VersionScanBootstrapResponse, CommandError> {
+    with_service(app, |service| service.version_scan_bootstrap()).await
+}
+
+#[tauri::command]
+pub async fn list_version_pools(app: AppHandle) -> Result<ListVersionPoolsResponse, CommandError> {
+    with_service(app, |service| service.list_version_pools()).await
+}
+
+#[tauri::command]
+pub async fn start_version_scan(
+    app: AppHandle,
+    request: StartVersionScanRequest,
+) -> Result<StartVersionScanResponse, CommandError> {
+    with_service(app, move |service| service.start_version_scan(request)).await
+}
+
+#[tauri::command]
+pub async fn version_scan_status(
+    app: AppHandle,
+    scan_id: String,
+) -> Result<VersionScanStatus, CommandError> {
+    with_service(app, move |service| service.version_scan_status(&scan_id)).await
+}
+
+#[tauri::command]
+pub async fn cancel_version_scan(
+    app: AppHandle,
+    request: CancelVersionScanRequest,
+) -> Result<CancelVersionScanResponse, CommandError> {
+    with_service(app, move |service| service.cancel_version_scan(&request)).await
+}
+
+#[tauri::command]
+pub async fn add_version_root(
+    app: AppHandle,
+    request: AddVersionRootRequest,
+) -> Result<VersionPoolSnapshot, CommandError> {
+    with_service(app, move |service| service.add_version_root(request)).await
+}
+
+#[tauri::command]
+pub async fn get_version_settings(
+    app: AppHandle,
+    request: GetVersionSettingsRequest,
+) -> Result<VersionSettingsResponse, CommandError> {
+    with_service(app, move |service| service.version_settings(&request)).await
+}
+
+#[tauri::command]
+pub async fn set_version_settings(
+    app: AppHandle,
+    request: SetVersionSettingsRequest,
+) -> Result<VersionSettingsResponse, CommandError> {
+    with_service(app, move |service| service.set_version_settings(request)).await
+}
+
+/// The picker owns only the OS interaction; AppService validates and registers the chosen path.
+#[tauri::command]
+pub async fn choose_version_root(
+    window: tauri::WebviewWindow,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    choose_path(window, PickPath::Folder).await
+}
+
+pub(crate) enum PickPath {
+    Folder,
+    ModJar,
+    ExportZip,
+    LaunchScript,
+}
+
+pub(crate) async fn choose_path(
+    window: tauri::WebviewWindow,
+    kind: PickPath,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    #[cfg(windows)]
+    {
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let owner = window.clone();
+        window
+            .run_on_main_thread(move || {
+                let result = owner
+                    .hwnd()
+                    .map_err(picker_error)
+                    .and_then(|hwnd| choose_windows_path(hwnd, kind).map_err(picker_error));
+                let _ = send.send(result);
+            })
+            .map_err(picker_error)?;
+        receive.await.map_err(picker_error)?
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (window, kind);
+        Err(picker_error("此平台尚未接入系统路径选择器。"))
+    }
+}
+
+fn picker_error(error: impl std::fmt::Display) -> CommandError {
+    CommandError::new(
+        ylmcl_contract::ErrorCode::InstallFailed,
+        format!("选择路径失败：{error}"),
+    )
+}
+
+#[cfg(windows)]
+fn choose_windows_path(
+    owner: windows::Win32::Foundation::HWND,
+    kind: PickPath,
+) -> windows::core::Result<Option<std::path::PathBuf>> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows::Win32::System::Com::{
+        CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+        COINIT_APARTMENTTHREADED,
+    };
+    use windows::Win32::UI::Shell::{
+        FileOpenDialog, FileSaveDialog, IFileDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
+        FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    };
+
+    struct Apartment;
+    impl Drop for Apartment {
+        fn drop(&mut self) {
+            // Balances this call's successful CoInitializeEx, including S_FALSE.
+            unsafe { CoUninitialize() };
+        }
+    }
+
+    // The Tauri window thread owns the HWND and this temporary COM dialog.
+    unsafe {
+        CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
+        let _apartment = Apartment;
+        let class = match kind {
+            PickPath::Folder | PickPath::ModJar => &FileOpenDialog,
+            PickPath::ExportZip | PickPath::LaunchScript => &FileSaveDialog,
+        };
+        let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
+        let options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM;
+        match kind {
+            PickPath::Folder => dialog.SetOptions(options | FOS_PICKFOLDERS)?,
+            PickPath::ModJar => dialog.SetOptions(options | FOS_FILEMUSTEXIST)?,
+            PickPath::ExportZip | PickPath::LaunchScript => {
+                dialog.SetOptions(options)?;
+                dialog.SetDefaultExtension(match kind {
+                    PickPath::ExportZip => windows::core::w!("zip"),
+                    _ => windows::core::w!("cmd"),
+                })?;
+            }
+        }
+        if let Err(error) = dialog.Show(Some(owner)) {
+            if error.code() == windows::Win32::Foundation::ERROR_CANCELLED.to_hresult() {
+                return Ok(None);
+            }
+            return Err(error);
+        }
+        let value = dialog.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+        let path = std::ffi::OsString::from_wide(value.as_wide());
+        CoTaskMemFree(Some(value.0.cast()));
+        Ok(Some(path.into()))
+    }
+}
+
+#[tauri::command]
+pub async fn local_version_delete_preview(
+    app: AppHandle,
+    request: LocalVersionDeletePreviewRequest,
+) -> Result<LocalVersionDeletePreview, CommandError> {
+    with_service(app, move |service| {
+        service.local_version_delete_preview(&request)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn delete_local_version(
+    app: AppHandle,
+    request: DeleteLocalVersionRequest,
+) -> Result<DeleteLocalVersionResponse, CommandError> {
+    with_service(app, move |service| {
+        service.delete_local_version_confirmed(request)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn open_version_directory(
+    app: AppHandle,
+    instance_id: String,
+    directory: String,
+) -> Result<(), CommandError> {
+    use tauri_plugin_opener::OpenerExt;
+    let path = with_service(app.clone(), move |service| {
+        let dirs = service.instance_directories(&instance_id)?;
+        let path = match directory.as_str() {
+            "version" => dirs.version_dir,
+            "saves" => dirs.writable_dir.join("saves"),
+            "mods" => dirs.writable_dir.join("mods"),
+            _ => return Err(CommandError::invalid_argument("未知的版本目录类型")),
+        };
+        if !path.is_dir() {
+            return Err(CommandError::invalid_argument(format!(
+                "目录不存在或不可访问：{}",
+                path.display()
+            )));
+        }
+        Ok(path)
+    })
+    .await?;
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|error| {
+            CommandError::new(
+                ylmcl_contract::ErrorCode::InstallFailed,
+                format!("无法打开版本目录：{error}"),
+            )
+        })
+}
+
+/// Read only the image selected by the version library within an instance's
+/// cover directory. Keep the WebView's general file scope closed.
+#[tauri::command]
+pub async fn read_version_cover(
+    app: AppHandle,
+    instance_id: String,
+    image_path: std::path::PathBuf,
+) -> Result<tauri::ipc::Response, CommandError> {
+    with_service(app, move |service| {
+        use std::{fs::File, io::Read};
+
+        const MAX_COVER_BYTES: u64 = 2 * 1024 * 1024;
+        let invalid = || CommandError::invalid_argument("此版本封面不可读取或超出允许范围。");
+        let dirs = service.instance_directories(&instance_id)?;
+        let name = image_path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(invalid)?;
+        if !matches!(
+            name,
+            "cover.png" | "cover.jpg" | "cover.jpeg" | "cover.webp"
+        ) {
+            return Err(invalid());
+        }
+        let version_dir = dirs.version_dir.canonicalize().map_err(|_| invalid())?;
+        let image = image_path.canonicalize().map_err(|_| invalid())?;
+        if image != version_dir.join(".ylmcl").join(name) || !image.is_file() {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::new();
+        File::open(image)
+            .map_err(|_| invalid())?
+            .take(MAX_COVER_BYTES + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|_| invalid())?;
+        if bytes.len() as u64 > MAX_COVER_BYTES {
+            return Err(invalid());
+        }
+        Ok(bytes)
+    })
+    .await
+    .map(tauri::ipc::Response::new)
+}
+
+#[tauri::command]
+pub async fn choose_version_launch_script(
+    window: tauri::WebviewWindow,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    choose_path(window, PickPath::LaunchScript).await
+}
+
+#[tauri::command]
+pub async fn export_version_launch_script(
+    app: AppHandle,
+    request: ylmcl_contract::ExportVersionLaunchScriptRequest,
+) -> Result<ylmcl_contract::ExportVersionLaunchScriptResponse, CommandError> {
+    with_service(app, move |service| {
+        service.export_version_launch_script(request)
+    })
+    .await
+}

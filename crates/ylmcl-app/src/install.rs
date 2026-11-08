@@ -4,6 +4,7 @@
 //! manifest, parse the version document or download the asset index itself; it
 //! hands a request to the service and prints the events and the outcome.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -13,9 +14,13 @@ use ylmcl_contract::{
     CommandError, ConcurrencyLimit, ErrorCode, EventCoalescer, InstanceComponent, PushOutcome,
     SourceMode, SourcePreference, SpeedLimit, StartInstallRequest,
 };
+use ylmcl_core::install_plan::resolve_local_repair_plan;
+use ylmcl_core::launch::local_version_dir;
 use ylmcl_core::{
-    resolve_install_plan, resolve_instance_document, InstallRequest, InstanceOverrides,
-    IsolationFacts, IsolationPolicy, LaunchProfile, PlanPaths, RuleEnvironment, VersionGraph,
+    resolve_install_plan, resolve_instance_document, resolve_legacy_launch_plan, ChecksumPolicy,
+    InstallRequest, InstanceDocument, InstanceOverrides, IsolationFacts, IsolationPolicy,
+    LaunchOptions, LaunchPaths, LaunchProfile, LoaderSelection, PlanPaths, RuleEnvironment,
+    SafeRelativePath, VersionDocument, VersionGraph,
 };
 use ylmcl_download::{CancelToken, DownloadManager, DownloadSourceMode};
 use ylmcl_orchestrator::installer_java::{InstallerJava, InstallerJavaRequest};
@@ -82,7 +87,11 @@ impl Settings {
         };
         let (root, version, scope) = match instance.as_ref() {
             Some(instance) => {
-                let version = instance.game_version()?;
+                let version = if instance.is_local() {
+                    instance.runtime_version()?
+                } else {
+                    instance.game_version()?
+                };
                 if !requested_version.is_empty() && requested_version != version {
                     return Err(CommandError::invalid_argument(format!(
                         "instance {} is for version {version}, not {requested_version}; the request was not silently rewritten",
@@ -360,14 +369,37 @@ async fn prepare(
     settings: &Settings,
     cancel: &CancelToken,
 ) -> Result<PreparedInstall, CommandError> {
-    let game_dir = prepare_game_dir(&settings.root)?;
-    let orchestrator_config = config.orchestrator_config(settings);
+    let mut orchestrator_config = config.orchestrator_config(settings);
     let download = DownloadManager::new(orchestrator_config.download.clone()).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
             format!("cannot start downloader: {error}"),
         )
     })?;
+    let sidecars = HttpSidecarResolver::new(config.sidecar_timeout).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot start sidecar resolver: {error}"),
+        )
+    })?;
+    if let Some(instance) = settings
+        .instance
+        .as_ref()
+        .filter(|instance| instance.is_local())
+    {
+        let input = prepare_local_repair(settings, instance).await?;
+        orchestrator_config.verify_existing = true;
+        return Ok(PreparedInstall {
+            orchestrator: InstallOrchestrator::new(
+                download,
+                Arc::new(sidecars),
+                orchestrator_config,
+            ),
+            input,
+            installer: None,
+        });
+    }
+    let game_dir = prepare_game_dir(&settings.root)?;
     // The source owns which documents a combination needs: the official
     // manifest chain for vanilla, or a Fabric profile plus its inherited game
     // version. The planner stays offline and only sees the finished graph.
@@ -417,9 +449,17 @@ async fn prepare(
     let policy = settings
         .isolation_policy
         .unwrap_or(settings.launcher_isolation_policy);
+    let isolation_override = settings
+        .instance
+        .as_ref()
+        .map(|instance| instance.isolation_override())
+        .transpose()?
+        .flatten();
     // An ad-hoc install names no instance and has no policy; it keeps the
     // legacy layout instead of inheriting the launcher default.
-    let isolation = if settings.instance.is_some() {
+    let isolation = if let Some(isolation) = isolation_override {
+        isolation
+    } else if settings.instance.is_some() {
         let mod_capable = crate::source::loader_component(&settings.components)?.is_some();
         let facts = IsolationFacts {
             mod_capable,
@@ -434,8 +474,10 @@ async fn prepare(
     } else {
         false
     };
-    if let Some(instance) = settings.instance.as_ref() {
-        crate::instances::ensure_isolation_change(instance, isolation)?;
+    if isolation_override.is_none() {
+        if let Some(instance) = settings.instance.as_ref() {
+            crate::instances::ensure_isolation_change(instance, isolation)?;
+        }
     }
     request.instance.isolation = isolation;
     let plan = resolve_install_plan(&graph, &request).map_err(|error| {
@@ -451,12 +493,6 @@ async fn prepare(
         )
     })?;
 
-    let sidecars = HttpSidecarResolver::new(config.sidecar_timeout).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot start sidecar resolver: {error}"),
-        )
-    })?;
     let installer = installer_material.map(|material| InstallerPhase {
         material,
         download: download.clone(),
@@ -466,6 +502,80 @@ async fn prepare(
         input: InstallInput { plan, instance },
         installer,
     })
+}
+
+async fn prepare_local_repair(
+    settings: &Settings,
+    instance: &crate::instances::LoadedInstance,
+) -> Result<InstallInput, CommandError> {
+    let root = &settings.root;
+    let folder = &settings.version;
+    let writable = instance.writable_game_dir(folder, instance.isolation_override()?);
+    let paths = LaunchPaths::new(root, root).with_local_writable_dir(&writable);
+    let error = |error: ylmcl_core::PlanError| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot plan local repair: {error}"),
+        )
+    };
+    let launch =
+        resolve_legacy_launch_plan(&paths, folder, &LaunchOptions::default()).map_err(error)?;
+    let mut graph = VersionGraph::new();
+    let mut seen = HashSet::new();
+    let mut current = Some(folder.clone());
+    while let Some(id) = current {
+        let document = read_local_document(root, id).await?;
+        let loaded = seen.len();
+        current = crate::metadata::accept_chain_document(
+            &document.id,
+            &document.json,
+            &mut seen,
+            loaded,
+        )?;
+        graph.insert_document(document);
+    }
+    if graph.get(&launch.jar_id).is_none() {
+        graph.insert_document(read_local_document(root, launch.jar_id.clone()).await?);
+    }
+    let request = InstallRequest {
+        root_id: folder.clone(),
+        environment: RuleEnvironment::default(),
+        paths: PlanPaths::new(root, root),
+        instance: InstanceOverrides::default(),
+        checksum_policy: ChecksumPolicy::AllowMavenSidecar,
+        loader: LoaderSelection::Auto,
+        launch: LaunchProfile::default(),
+    };
+    let plan =
+        resolve_local_repair_plan(&graph, &request, &launch.jar_id, &writable).map_err(error)?;
+    let marker = InstanceDocument {
+        relative: SafeRelativePath::parse(format!(".ylmcl/repairs/{}.json", instance.id()))
+            .map_err(error)?,
+        json: serde_json::json!({ "version": folder }),
+    };
+    Ok(InstallInput {
+        plan,
+        instance: marker,
+    })
+}
+
+async fn read_local_document(root: &Path, id: String) -> Result<VersionDocument, CommandError> {
+    let path = local_version_dir(root, &id)
+        .map_err(|error| CommandError::invalid_argument(error.to_string()))?
+        .join(format!("{id}.json"));
+    let bytes = tokio::fs::read(&path).await.map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot read {}: {error}", path.display()),
+        )
+    })?;
+    let json = serde_json::from_slice(&bytes).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot parse {}: {error}", path.display()),
+        )
+    })?;
+    Ok(VersionDocument { id, json })
 }
 
 /// Resolve the installer Java and run one verified installer to its staging

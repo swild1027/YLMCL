@@ -124,6 +124,12 @@ export default function App() {
     },
     [],
   );
+  useEffect(() => {
+    if (mode !== "native") return;
+    void import("./lib/nativeVersionsGateway")
+      .then(({ startNativeVersionDiscovery }) => startNativeVersionDiscovery())
+      .catch(() => notify("首次扫描未能启动，可在游戏实例中手动重试。"));
+  }, [mode, notify]);
   const navigate = useCallback((r: string) => {
     location.hash = r;
     setDialog(null);
@@ -495,9 +501,7 @@ export default function App() {
           <footer className="statusbar">
             <span>
               <span className="status-dot" />
-              {mode === "preview"
-                ? "本地模拟工作区"
-                : "准备好下一次冒险"}
+              {mode === "preview" ? "本地模拟工作区" : "准备好下一次冒险"}
             </span>
             <span>
               <ArrowDownToLine size={12} />

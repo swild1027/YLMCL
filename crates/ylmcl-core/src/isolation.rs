@@ -8,15 +8,15 @@
 //! never from the version name. Libraries, assets and verified caches stay
 //! shared; only the writable directories move.
 
+use std::path::{Path, PathBuf};
+
 use serde::{Deserialize, Serialize};
+
+use crate::values::read_json;
 
 /// One writable-directory rule for install, launch and managed resources.
 /// The caller supplies the resolved runtime version id, never a UI label.
-pub fn writable_game_dir(
-    root: &std::path::Path,
-    version: &str,
-    isolated: bool,
-) -> std::path::PathBuf {
+pub fn writable_game_dir(root: &Path, version: &str, isolated: bool) -> PathBuf {
     if isolated {
         root.join("versions")
             .join(crate::safe_name(version))
@@ -24,6 +24,43 @@ pub fn writable_game_dir(
     } else {
         root.to_path_buf()
     }
+}
+
+pub fn has_writable_game_data(directory: &Path) -> bool {
+    [
+        "mods",
+        "config",
+        "saves",
+        "options.txt",
+        "servers.dat",
+        "resourcepacks",
+        "shaderpacks",
+    ]
+    .iter()
+    .any(|entry| directory.join(entry).exists())
+}
+
+/// Resolve an existing layout by looking at the selected version only.
+pub fn detected_writable_game_dir(root: &Path, version_dir: &Path) -> PathBuf {
+    let nested = version_dir.join("game");
+    if has_writable_game_data(&nested) {
+        return nested;
+    }
+    if has_writable_game_data(version_dir) {
+        return version_dir.to_path_buf();
+    }
+    let metadata = read_json(&version_dir.join("YLMCL.json"))
+        .or_else(|_| read_json(&version_dir.join("CraftPilot.json")))
+        .ok();
+    if metadata
+        .as_ref()
+        .and_then(|value| value.get("isolation"))
+        .and_then(serde_json::Value::as_bool)
+        == Some(true)
+    {
+        return nested;
+    }
+    root.to_path_buf()
 }
 
 /// The five supported policies. Serialized names are part of the wire contract.

@@ -5,17 +5,23 @@ pub mod catalog;
 pub mod config;
 pub mod create_install;
 pub mod instance;
+pub mod mods;
 pub mod resources;
 pub mod update;
 pub mod version;
+pub mod versions;
 
 pub use catalog::{catalog_usage, parse_catalog_args, CatalogAction, CatalogArgs};
 pub use config::{ConcurrencyRequest, DEFAULT_LEVEL};
 pub use create_install::{create_install_usage, parse_create_install_args, CreateInstallArgs};
+pub use mods::{mods_usage, parse_mods_args, ModsAction, ModsArgs};
 pub use resources::{parse_resources_args, resources_usage, ResourcesAction, ResourcesArgs};
 use std::time::Duration;
 pub use update::{FetchFailure, UpdateError, UpdateManifest, UpdateOutcome, Version};
 pub use version::{PRODUCT, VERSION};
+pub use versions::{
+    merge_version_settings, parse_versions_args, versions_usage, VersionsAction, VersionsArgs,
+};
 /// The source mode and the install state come through the contract, so the
 /// CLI never depends on the downloader or the orchestrator to render a line.
 pub use ylmcl_contract::InstallState;

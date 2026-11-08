@@ -7,14 +7,13 @@ import {
   Plus,
   Search,
   Settings2,
-  Wrench,
 } from "lucide-react";
 import NativeRuntime from "../components/NativeRuntime";
 import Terrain from "../components/Terrain";
-import VirtualList from "../components/VirtualList";
+import NativeVersionLibrary from "./NativeVersionLibrary";
+import { getErrorMessage } from "../lib/gateway";
 import { scheduleStartupProbe } from "../lib/startupProbe";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
-import type { InstanceSummary } from "../lib/nativeInstancesGateway";
 import {
   describeEffectiveIsolation,
   describeInstanceComponents,
@@ -30,17 +29,22 @@ export default function NativeInstances({
   onImport,
   onEdit,
   onInstall,
+  onDelete,
+  libraryRevision,
   onBrowseMods,
 }: {
   home?: boolean;
   onCreate: () => void;
   onImport: () => void;
-  onEdit: (id: string) => void;
+  onEdit: (id: string, tab?: "overview" | "mods") => void;
   onInstall: (id: string) => void;
+  onDelete: (id: string) => void;
+  libraryRevision: number;
   onBrowseMods: (id: string) => void;
 }) {
   const store = useNativeInstances();
   const [query, setQuery] = useState("");
+  const [installError, setInstallError] = useState("");
   const search = useDeferredValue(query);
   const selected =
     store.instances.find((item) => item.id === store.selectedInstanceId) ??
@@ -65,12 +69,13 @@ export default function NativeInstances({
       /* Store exposes the error and keeps the previous selection. */
     }
   };
-  const install = async (instance: InstanceSummary) => {
+  const install = async (id: string) => {
+    setInstallError("");
     try {
-      const result = await store.install(instance.id);
+      const result = await store.install(id);
       onInstall(result.job_id);
-    } catch {
-      /* Store exposes the service failure. */
+    } catch (cause) {
+      setInstallError(getErrorMessage(cause));
     }
   };
   return (
@@ -96,6 +101,11 @@ export default function NativeInstances({
           </button>
         </div>
       </header>
+      {installError && (
+        <p className="native-error" role="alert">
+          {installError}
+        </p>
+      )}
       {(store.error || store.launcherError) && (
         <div className="native-error" role="alert">
           <span>{store.error || store.launcherError}</span>
@@ -123,7 +133,7 @@ export default function NativeInstances({
             </p>
             <dl className="native-instance-facts">
               <div>
-                <dt>启动身份</dt>
+                <dt>实例离线名称</dt>
                 <dd>{selected.identity.name}</dd>
               </div>
               <div>
@@ -143,13 +153,18 @@ export default function NativeInstances({
               key={selected.id}
               instance={selected}
               compact
-              onInstall={() => void install(selected)}
+              onInstall={() => void install(selected.id)}
             />
             <button
               className="button"
-              onClick={() => onBrowseMods(selected.id)}
+
+              onClick={() =>
+                selected.source.id === "local-version"
+                  ? onEdit(selected.id, "mods")
+                  : onBrowseMods(selected.id)
+              }
             >
-              获取模组
+              {selected.source.id === "local-version" ? "管理 Mod" : "获取模组"}
             </button>
             <button className="button" onClick={() => onEdit(selected.id)}>
               <Settings2 size={16} /> 管理实例
@@ -197,76 +212,44 @@ export default function NativeInstances({
           <div className="native-list-loading" role="status">
             正在读取实例…
           </div>
+        ) : !home ? (
+          <NativeVersionLibrary
+            key={libraryRevision}
+            rows={rows.filter((item) => item.source.id !== "local-version")}
+            query={search}
+            selectedId={selected?.id}
+            onSelect={(id) => void select(id)}
+            onEdit={onEdit}
+            onInstall={(id) => void install(id)}
+            onDelete={onDelete}
+          />
         ) : rows.length ? (
-          home ? (
-            <div className="native-instance-grid">
-              {rows.slice(0, 3).map((item) => (
-                <div
-                  className={`native-instance-card ${selected?.id === item.id ? "selected" : ""}`}
-                  key={item.id}
+          <div className="native-instance-grid">
+            {rows.slice(0, 3).map((item) => (
+              <div
+                className={`native-instance-card ${selected?.id === item.id ? "selected" : ""}`}
+                key={item.id}
+              >
+                <button
+                  className="native-instance-select"
+                  aria-pressed={selected?.id === item.id}
+                  onClick={() => void select(item.id)}
                 >
-                  <button
-                    className="native-instance-select"
-                    aria-pressed={selected?.id === item.id}
-                    onClick={() => void select(item.id)}
-                  >
-                    <Box size={23} strokeWidth={1.4} />
-                    <strong>{item.name}</strong>
-                    <span>{describeInstanceComponents(item.components)}</span>
-                    <small>{describeInstanceInstallState(item)}</small>
-                  </button>
-                  <button
-                    className="icon-button"
-                    aria-label={`管理 ${item.name}`}
-                    onClick={() => onEdit(item.id)}
-                  >
-                    <ChevronRight size={17} />
-                  </button>
-                </div>
-              ))}
-            </div>
-          ) : (
-            <VirtualList
-              items={rows}
-              rowHeight={76}
-              maxVisibleRows={7}
-              ariaLabel="真实实例列表"
-              renderItem={(item) => (
-                <div
-                  className={`native-instance-row ${selected?.id === item.id ? "selected" : ""}`}
+                  <Box size={23} strokeWidth={1.4} />
+                  <strong>{item.name}</strong>
+                  <span>{describeInstanceComponents(item.components)}</span>
+                  <small>{describeInstanceInstallState(item)}</small>
+                </button>
+                <button
+                  className="icon-button"
+                  aria-label={`管理 ${item.name}`}
+                  onClick={() => onEdit(item.id)}
                 >
-                  <button
-                    className="native-row-select"
-                    onClick={() => void select(item.id)}
-                    aria-pressed={selected?.id === item.id}
-                  >
-                    <strong>{item.name}</strong>
-                    <span>
-                      {describeInstanceComponents(item.components)} ·{" "}
-                      {describeInstanceInstallState(item)}
-                    </span>
-                  </button>
-                  <button
-                    className="button"
-                    onClick={() => onBrowseMods(item.id)}
-                  >
-                    获取模组
-                  </button>
-                  <button className="button" onClick={() => void install(item)}>
-                    <Wrench size={14} />{" "}
-                    {item.installed ? "校验 / 维修" : "安装"}
-                  </button>
-                  <button
-                    className="icon-button"
-                    aria-label={`管理 ${item.name}`}
-                    onClick={() => onEdit(item.id)}
-                  >
-                    <Settings2 size={17} />
-                  </button>
-                </div>
-              )}
-            />
-          )
+                  <ChevronRight size={17} />
+                </button>
+              </div>
+            ))}
+          </div>
         ) : (
           <p className="native-empty-row">
             {store.instances.length

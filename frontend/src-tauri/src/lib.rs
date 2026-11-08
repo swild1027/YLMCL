@@ -4,9 +4,13 @@ use tauri::{Listener, Manager};
 pub mod accounts;
 mod appearance;
 mod instances;
+mod launch_entry;
+mod local_mods;
+pub use launch_entry::launch_from_args;
 mod service;
 mod startup;
 mod subscriptions;
+mod versions;
 
 /// Where the desktop shell keeps its own state (download cache, logs).
 ///
@@ -21,6 +25,30 @@ pub fn shell_data_dir() -> PathBuf {
     let choice = ylmcl_contract::select_data_dir(&executable_dir);
     ylmcl_contract::data_dir(&executable_dir, choice)
         .unwrap_or_else(|| ylmcl_contract::portable_data_dir(&executable_dir))
+}
+
+fn resolve_shell_data_dir(args: impl IntoIterator<Item = String>) -> std::io::Result<PathBuf> {
+    match args
+        .into_iter()
+        .find_map(|arg| arg.strip_prefix("--data-dir=").map(PathBuf::from))
+    {
+        Some(path) if path.is_absolute() => Ok(path),
+        Some(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "--data-dir must be absolute",
+        )),
+        None => Ok(shell_data_dir()),
+    }
+}
+
+fn create_shell_service(data_dir: &Path) -> std::io::Result<ylmcl_app::AppService> {
+    std::fs::create_dir_all(data_dir)?;
+    ylmcl_app::AppService::new(ylmcl_app::AppConfig {
+        cache: Some(data_dir.join("cache")),
+        data_dir: Some(data_dir.to_path_buf()),
+        ..Default::default()
+    })
+    .map_err(|error| std::io::Error::other(error.message))
 }
 
 /// The resolved shell directories, managed so a command can report them.
@@ -81,6 +109,32 @@ pub fn run() -> tauri::Result<()> {
             instances::list_instance_sessions,
             instances::instance_log_tail,
             appearance::get_appearance,
+            versions::list_version_pools,
+            versions::version_scan_bootstrap,
+            versions::local_version_delete_preview,
+            versions::delete_local_version,
+            versions::start_version_scan,
+            versions::version_scan_status,
+            versions::cancel_version_scan,
+            versions::add_version_root,
+            versions::choose_version_root,
+            versions::get_version_settings,
+            versions::set_version_settings,
+            local_mods::list_local_mods,
+            local_mods::version_mods_shared,
+            local_mods::reveal_local_mod,
+            local_mods::set_local_mod_enabled,
+            local_mods::remove_local_mod,
+            local_mods::install_local_mod,
+            local_mods::check_local_mod_updates,
+            local_mods::apply_local_mod_update,
+            local_mods::export_version_zip,
+            local_mods::choose_local_mod,
+            local_mods::choose_version_zip,
+            versions::open_version_directory,
+            versions::read_version_cover,
+            versions::choose_version_launch_script,
+            versions::export_version_launch_script,
             appearance::update_appearance
         ])
         .manage(subscriptions::Subscriptions::default())
@@ -112,29 +166,8 @@ pub fn run() -> tauri::Result<()> {
             }
         })
         .setup(move |app| {
-            let data_dir = match std::env::args()
-                .find_map(|a| a.strip_prefix("--data-dir=").map(PathBuf::from))
-            {
-                Some(path) if path.is_absolute() => path,
-                Some(_) => {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "--data-dir must be absolute",
-                    )
-                    .into())
-                }
-                None => shell_data_dir(),
-            };
-            std::fs::create_dir_all(&data_dir)?;
-            // Jobs that do not name a cache use the shell's own data directory
-            // instead of writing downloads beside the executable.
-            let config = ylmcl_app::AppConfig {
-                cache: Some(data_dir.join("cache")),
-                data_dir: Some(data_dir.clone()),
-                ..Default::default()
-            };
-            let service = ylmcl_app::AppService::new(config)
-                .map_err(|error| std::io::Error::other(error.message))?;
+            let data_dir = resolve_shell_data_dir(std::env::args())?;
+            let service = create_shell_service(&data_dir)?;
             app.manage(service);
             app.manage(ShellPaths { data_dir });
             let config = &app.config().app.windows[0];

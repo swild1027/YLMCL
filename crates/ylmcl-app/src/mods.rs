@@ -1,0 +1,1335 @@
+//! Local Mod listing and local-only file operations.
+//!
+//! The real writable `mods/` directory is the source of truth for a row; a
+//! managed receipt only adds source identity and its sha1. Listing never hashes
+//! player files, and local rows never pretend to have a source. Toggling/removal
+//! of a managed row routes through the existing resource rules; a local file is
+//! renamed/deleted in place after the game-directory scope lock.
+
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use serde_json::Value;
+use ylmcl_contract::{
+    AcquisitionCategory, CheckModUpdatesRequest, CheckModUpdatesResponse, CommandError,
+    DependencyKind, DependencyState, ErrorCode, InstallLocalModRequest, ListLocalModsRequest,
+    ListLocalModsResponse, LocalModMetadata, LocalModRow, ModIssue, ModIssueCode,
+    ModMetadataSource, ModUpdateApplyRequest, ModUpdateApplyResponse, ModUpdateCandidate,
+    ModUpdateRow, ModUpdateState, PageRequest, RemoveLocalModRequest, RemoveLocalModResponse,
+    ResourceFile, ResourceFilesRequest, ResourceHandleRequest, ResourceInstallRequest,
+    ResourceReceipt, ResourceSetEnabledRequest, ResourceSource, SetLocalModEnabledRequest,
+    VersionPoolIssue,
+};
+use ylmcl_storage::sha1_hex;
+
+use crate::{resource_install, resource_source, runtime, AppService};
+
+/// Metadata is read from the archive. A larger JAR is listed with its file name
+/// only instead of allocating an unbounded byte buffer.
+const MAX_JAR_BYTES: usize = 64 * 1024 * 1024;
+const MAX_METADATA_BYTES: usize = 1024 * 1024;
+const METADATA_ENTRIES: &[&str] = &[
+    "fabric.mod.json",
+    "quilt.mod.json",
+    "META-INF/mods.toml",
+    "META-INF/neoforge.mods.toml",
+    "META-INF/mcmod.info",
+];
+
+static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+fn storage_error(path: &Path, action: &str, error: impl std::fmt::Display) -> CommandError {
+    CommandError::new(
+        ErrorCode::InstallFailed,
+        format!("cannot {action} {}: {error}", path.display()),
+    )
+}
+
+fn invalid_argument(message: impl Into<String>) -> CommandError {
+    CommandError::new(ErrorCode::InvalidArgument, message)
+}
+
+fn relative_path(root: &Path, writable: &Path, file_name: &str) -> String {
+    let nested = writable.strip_prefix(root).unwrap_or(Path::new(""));
+    let mut parts: Vec<String> = nested
+        .components()
+        .filter_map(|component| match component {
+            std::path::Component::Normal(part) => Some(part.to_string_lossy().into_owned()),
+            _ => None,
+        })
+        .collect();
+    parts.push("mods".to_string());
+    parts.push(file_name.to_string());
+    parts.join("/")
+}
+
+/// One opaque row key. The backend resolves it again from the directory instead
+/// of trusting a caller-supplied path.
+pub(crate) fn row_id(relative_path: &str) -> String {
+    let digest = sha1_hex(format!("mod-row:{relative_path}").as_bytes());
+    format!("row-{}", &digest[..16])
+}
+
+fn is_mod_receipt(receipt: &ResourceReceipt) -> bool {
+    Path::new(&receipt.relative_path)
+        .parent()
+        .and_then(|parent| parent.file_name())
+        .map(|name| name.to_string_lossy().eq_ignore_ascii_case("mods"))
+        .unwrap_or(false)
+}
+
+fn truncate_description(text: &str) -> String {
+    let trimmed = text.trim();
+    if trimmed.chars().count() > 1024 {
+        trimmed.chars().take(1024).collect()
+    } else {
+        trimmed.to_string()
+    }
+}
+
+// ---------------------------------------------------------------------------
+// JAR metadata
+// ---------------------------------------------------------------------------
+
+fn read_entry(jar: &[u8], name: &str) -> Result<Option<Vec<u8>>, String> {
+    match ylmcl_orchestrator::zip::read_zip_entry(jar, name, MAX_METADATA_BYTES) {
+        Ok(bytes) => Ok(Some(bytes)),
+        // The shared reader reports a missing entry with this exact prefix; a
+        // broken container has a different message and must stay an error.
+        Err(error) if error.starts_with("zip entry ") && error.ends_with(" not found") => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+fn json_authors(value: Option<&Value>) -> Vec<String> {
+    value
+        .and_then(Value::as_array)
+        .map(|authors| {
+            authors
+                .iter()
+                .filter_map(|author| {
+                    author.as_str().map(str::to_string).or_else(|| {
+                        author
+                            .get("name")
+                            .and_then(Value::as_str)
+                            .map(str::to_string)
+                    })
+                })
+                .filter(|name| !name.trim().is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn parse_fabric(bytes: &[u8]) -> Option<LocalModMetadata> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let id = value.get("id").and_then(Value::as_str).map(str::to_string);
+    let name = value
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| id.clone())?;
+    let mut contained: Vec<String> = id.clone().into_iter().collect();
+    if let Some(jars) = value.get("jars").and_then(Value::as_array) {
+        for jar in jars {
+            if let Some(nested) = jar.get("id").and_then(Value::as_str) {
+                if !contained.iter().any(|existing| existing == nested) {
+                    contained.push(nested.to_string());
+                }
+            }
+        }
+    }
+    Some(LocalModMetadata {
+        name,
+        version: value
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        description: value
+            .get("description")
+            .and_then(Value::as_str)
+            .map(truncate_description),
+        authors: json_authors(value.get("authors")),
+        mod_ids: id.into_iter().collect(),
+        contained_mods: contained,
+        source: ModMetadataSource::FabricModJson,
+    })
+}
+
+fn parse_quilt(bytes: &[u8]) -> Option<LocalModMetadata> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let loader = value.get("quilt_loader")?;
+    let id = loader.get("id").and_then(Value::as_str).map(str::to_string);
+    let metadata = value.get("metadata").unwrap_or(&Value::Null);
+    let name = metadata
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| id.clone())?;
+    let contributors: Vec<String> = metadata
+        .get("contributors")
+        .and_then(Value::as_object)
+        .map(|map| {
+            map.values()
+                .filter_map(Value::as_array)
+                .flatten()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(LocalModMetadata {
+        name,
+        version: loader
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        description: metadata
+            .get("description")
+            .and_then(Value::as_str)
+            .map(truncate_description),
+        authors: contributors,
+        mod_ids: id.clone().into_iter().collect(),
+        contained_mods: id.into_iter().collect(),
+        source: ModMetadataSource::QuiltModJson,
+    })
+}
+
+/// Best-effort Forge/NeoForge `mods.toml`. The first `[[mods]]` block is enough
+/// for the list row; a full TOML parser is deliberately not added for this.
+fn parse_mods_toml(bytes: &[u8]) -> Option<LocalModMetadata> {
+    let text = String::from_utf8_lossy(bytes);
+    let mut id = None;
+    let mut contained: Vec<String> = Vec::new();
+    let mut display = None;
+    let mut version = None;
+    let mut authors = Vec::new();
+    let mut description = None;
+    let mut in_triple = false;
+    let mut triple = String::new();
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if in_triple {
+            if let Some(end) = trimmed.find("'''") {
+                triple.push_str(&trimmed[..end]);
+                description = Some(truncate_description(&triple));
+                in_triple = false;
+            } else {
+                triple.push_str(trimmed);
+                triple.push('\n');
+            }
+            continue;
+        }
+        let Some((key, raw)) = trimmed.split_once('=') else {
+            continue;
+        };
+        let key = key.trim();
+        let raw = raw.trim().trim_end_matches(',').trim();
+        let unquoted = raw.trim_matches('"').trim_matches('\'');
+        match key {
+            "modId" => {
+                if !contained.iter().any(|existing| existing == unquoted) {
+                    contained.push(unquoted.to_string());
+                }
+                if id.is_none() {
+                    id = Some(unquoted.to_string());
+                }
+            }
+            "displayName" if display.is_none() => display = Some(unquoted.to_string()),
+            "version" if version.is_none() => version = Some(unquoted.to_string()),
+            "authors" if authors.is_empty() => {
+                authors = unquoted
+                    .split(',')
+                    .map(str::trim)
+                    .filter(|author| !author.is_empty())
+                    .map(str::to_string)
+                    .collect();
+            }
+            "description" if description.is_none() => {
+                if let Some(rest) = raw.strip_prefix("'''") {
+                    if let Some(end) = rest.find("'''") {
+                        description = Some(truncate_description(&rest[..end]));
+                    } else {
+                        triple.push_str(rest);
+                        triple.push('\n');
+                        in_triple = true;
+                    }
+                } else {
+                    description = Some(truncate_description(unquoted));
+                }
+            }
+            _ => {}
+        }
+    }
+    let name = display.or_else(|| id.clone())?;
+    Some(LocalModMetadata {
+        name,
+        version,
+        description,
+        authors,
+        mod_ids: id.into_iter().collect(),
+        contained_mods: contained,
+        source: ModMetadataSource::ModsToml,
+    })
+}
+
+fn parse_mcmod_info(bytes: &[u8]) -> Option<LocalModMetadata> {
+    let value: Value = serde_json::from_slice(bytes).ok()?;
+    let entries = value.as_array()?;
+    let first = entries.first()?;
+    let id = first
+        .get("modid")
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    let name = first
+        .get("name")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| id.clone())?;
+    let contained: Vec<String> = entries
+        .iter()
+        .filter_map(|entry| entry.get("modid").and_then(Value::as_str))
+        .map(str::to_string)
+        .collect();
+    Some(LocalModMetadata {
+        name,
+        version: first
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::to_string),
+        description: first
+            .get("description")
+            .and_then(Value::as_str)
+            .map(truncate_description),
+        authors: first
+            .get("authorList")
+            .and_then(Value::as_array)
+            .map(|authors| {
+                authors
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        mod_ids: id.into_iter().collect(),
+        contained_mods: contained,
+        source: ModMetadataSource::McmodInfo,
+    })
+}
+
+/// Read metadata from one JAR. Errors are reported on the row instead of
+/// hiding the file from the list.
+fn read_jar_metadata(path: &Path, size: u64, file_name: &str) -> (LocalModMetadata, Vec<ModIssue>) {
+    let fallback = || (LocalModMetadata::from_file_name(file_name), Vec::new());
+    if size > MAX_JAR_BYTES as u64 {
+        return (
+            LocalModMetadata::from_file_name(file_name),
+            vec![ModIssue {
+                code: ModIssueCode::JarTooLarge,
+                message: format!(
+                    "JAR is {size} bytes; metadata is not read above {MAX_JAR_BYTES} bytes"
+                ),
+            }],
+        );
+    }
+    let bytes = match fs::read(path) {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            return (
+                LocalModMetadata::from_file_name(file_name),
+                vec![ModIssue {
+                    code: ModIssueCode::UnreadableJar,
+                    message: format!("cannot read JAR: {error}"),
+                }],
+            )
+        }
+    };
+    let mut issues = Vec::new();
+    for entry in METADATA_ENTRIES {
+        match read_entry(&bytes, entry) {
+            Ok(Some(bytes)) => {
+                let parsed = match *entry {
+                    "fabric.mod.json" => parse_fabric(&bytes),
+                    "quilt.mod.json" => parse_quilt(&bytes),
+                    "META-INF/mods.toml" | "META-INF/neoforge.mods.toml" => parse_mods_toml(&bytes),
+                    "META-INF/mcmod.info" => parse_mcmod_info(&bytes),
+                    _ => None,
+                };
+                if let Some(metadata) = parsed {
+                    return (metadata, issues);
+                }
+                issues.push(ModIssue {
+                    code: ModIssueCode::MetadataUnreadable,
+                    message: format!("{entry} exists but could not be parsed"),
+                });
+            }
+            Ok(None) => {}
+            Err(error) => {
+                issues.push(ModIssue {
+                    code: ModIssueCode::UnreadableJar,
+                    message: format!("{entry}: {error}"),
+                });
+                return (LocalModMetadata::from_file_name(file_name), issues);
+            }
+        }
+    }
+    let (metadata, mut fallback_issues) = fallback();
+    fallback_issues.extend(issues);
+    (metadata, fallback_issues)
+}
+
+// ---------------------------------------------------------------------------
+// Enumeration
+// ---------------------------------------------------------------------------
+
+struct DiskRow {
+    active: Option<PathBuf>,
+    disabled: Option<PathBuf>,
+}
+
+type DiskRows = (Vec<(String, DiskRow)>, Vec<VersionPoolIssue>);
+
+fn collect_disk_rows(mods_dir: &Path) -> Result<DiskRows, CommandError> {
+    let mut issues = Vec::new();
+    let entries = match fs::read_dir(mods_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok((Vec::new(), issues))
+        }
+        Err(error) => return Err(storage_error(mods_dir, "read", error)),
+    };
+    let mut rows: BTreeMap<String, DiskRow> = BTreeMap::new();
+    for entry in entries.flatten() {
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        if !file_type.is_file() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let lower = name.to_lowercase();
+        let (base, enabled) = if lower.ends_with(".jar.disabled") {
+            (name[..name.len() - ".disabled".len()].to_string(), false)
+        } else if lower.ends_with(".jar") {
+            (name.clone(), true)
+        } else {
+            continue;
+        };
+        let row = rows.entry(base.clone()).or_insert(DiskRow {
+            active: None,
+            disabled: None,
+        });
+        if enabled {
+            if row.active.is_some() && row.disabled.is_some() {
+                issues.push(VersionPoolIssue {
+                    path: entry.path(),
+                    message: format!(
+                        "{base} exists both enabled and disabled; the enabled file is used"
+                    ),
+                });
+            }
+            row.active = Some(entry.path());
+        } else {
+            row.disabled = Some(entry.path());
+        }
+    }
+    Ok((rows.into_iter().collect(), issues))
+}
+
+fn describe_row(
+    relative_path: String,
+    file_name: String,
+    path: &Path,
+    enabled: bool,
+    receipt: Option<&ResourceReceipt>,
+) -> LocalModRow {
+    let size_bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
+    let (metadata, issues) = read_jar_metadata(path, size_bytes, &file_name);
+    LocalModRow {
+        row_id: row_id(&relative_path),
+        file_name,
+        relative_path,
+        disk_path: path.to_path_buf(),
+        enabled,
+        size_bytes,
+        sha1: receipt.map(|receipt| receipt.sha1.clone()),
+        metadata,
+        managed: receipt.is_some(),
+        receipt_id: receipt.map(|receipt| receipt.receipt_id.clone()),
+        source_id: receipt.map(|receipt| receipt.source_id.clone()),
+        project_id: receipt.map(|receipt| receipt.project_id.clone()),
+        version_id: receipt.map(|receipt| receipt.version_id.clone()),
+        file_id: receipt.map(|receipt| receipt.file_id.clone()),
+        issues,
+    }
+}
+
+pub(crate) fn collect_rows(
+    data_dir: &Path,
+    instance_id: &str,
+) -> Result<ListLocalModsResponse, CommandError> {
+    let dirs = resource_install::resource_root(data_dir, instance_id)?;
+    let root = dirs.root;
+    let writable = dirs.writable;
+    let mods_dir = writable.join("mods");
+    let (disk, mut issues) = collect_disk_rows(&mods_dir)?;
+    let receipts: Vec<ResourceReceipt> =
+        resource_install::instance_receipts(data_dir, instance_id, &root)
+            .into_iter()
+            .filter(is_mod_receipt)
+            .collect();
+    let mut matched_receipts = std::collections::HashSet::new();
+
+    let mut rows = Vec::new();
+    for (base, files) in disk {
+        let active = files.active.as_deref();
+        let path = active
+            .or(files.disabled.as_deref())
+            .expect("a row has a file");
+        let relative_path = relative_path(&root, &writable, &base);
+        let receipt = receipts
+            .iter()
+            .find(|receipt| receipt.relative_path.eq_ignore_ascii_case(&relative_path));
+        if let Some(receipt) = receipt {
+            matched_receipts.insert(receipt.receipt_id.clone());
+        }
+        let row = describe_row(relative_path, base, path, active.is_some(), receipt);
+        issues.extend(row.issues.iter().map(|issue| VersionPoolIssue {
+            path: path.to_path_buf(),
+            message: format!("{}: {}", issue.code.as_str(), issue.message),
+        }));
+        rows.push(row);
+    }
+    for receipt in receipts {
+        if !matched_receipts.contains(&receipt.receipt_id) {
+            issues.push(VersionPoolIssue {
+                path: mods_dir.join(&receipt.file_name),
+                message: format!(
+                    "managed receipt {} has no matching file; it was not listed",
+                    receipt.receipt_id
+                ),
+            });
+        }
+    }
+    rows.sort_by(|left, right| left.file_name.cmp(&right.file_name));
+    Ok(ListLocalModsResponse {
+        instance_id: instance_id.to_string(),
+        mods_dir,
+        rows,
+        issues,
+    })
+}
+
+struct ResolvedRow {
+    base: String,
+    disk: DiskRow,
+}
+
+fn resolve_row(root: &Path, writable: &Path, wanted: &str) -> Result<ResolvedRow, CommandError> {
+    let mods_dir = writable.join("mods");
+    let (disk, _issues) = collect_disk_rows(&mods_dir)?;
+    for (base, disk) in disk {
+        let relative = relative_path(root, writable, &base);
+        if row_id(&relative) == wanted {
+            return Ok(ResolvedRow { base, disk });
+        }
+    }
+    Err(invalid_argument(format!(
+        "row {wanted} does not exist in {}; refresh the list",
+        mods_dir.display()
+    )))
+}
+
+fn current_row(
+    data_dir: &Path,
+    instance_id: &str,
+    relative_path: &str,
+) -> Result<LocalModRow, CommandError> {
+    let listing = collect_rows(data_dir, instance_id)?;
+    let row = listing
+        .rows
+        .iter()
+        .find(|row| row.relative_path == relative_path)
+        .cloned()
+        .ok_or_else(|| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("row {relative_path} disappeared after the operation"),
+            )
+        })?;
+    Ok(row)
+}
+
+fn ensure_mod_updates_allowed(data_dir: &Path, instance_id: &str) -> Result<(), CommandError> {
+    if crate::version_settings::overrides(data_dir, instance_id)?.disable_mod_updates == Some(true)
+    {
+        return Err(invalid_argument(
+            "Mod updates are disabled for this version",
+        ));
+    }
+    Ok(())
+}
+
+async fn ensure_managed_bytes(path: &Path, receipt: &ResourceReceipt) -> Result<(), CommandError> {
+    let sha1 = ylmcl_storage::sha1_file(path)
+        .await
+        .map_err(|error| storage_error(path, "verify installed Mod", error))?;
+    if !sha1.eq_ignore_ascii_case(&receipt.sha1) {
+        return Err(invalid_argument(format!(
+            "{} no longer matches the installed Mod receipt; the file was left in place",
+            path.display()
+        )));
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Operations
+// ---------------------------------------------------------------------------
+
+impl AppService {
+    pub fn list_local_mods(
+        &self,
+        request: ListLocalModsRequest,
+    ) -> Result<ListLocalModsResponse, CommandError> {
+        collect_rows(self.require_data_dir()?, &request.instance_id)
+    }
+
+    /// Enable or disable one row. A managed row goes through the existing
+    /// resource rules (dependency guard + receipt); a player file is renamed
+    /// in place. Returns the row as it exists after the operation.
+    pub fn set_local_mod_enabled(
+        &self,
+        request: SetLocalModEnabledRequest,
+    ) -> Result<LocalModRow, CommandError> {
+        let data_dir = self.require_data_dir()?;
+        let instance = self.instance(&request.instance_id)?;
+        let dirs = resource_install::resource_root(data_dir, &request.instance_id)?;
+        resource_install::ensure_writable(&dirs)?;
+        let root = dirs.root;
+        let writable = dirs.writable;
+        let resolved = resolve_row(&root, &writable, &request.row_id)?;
+        let relative = relative_path(&root, &writable, &resolved.base);
+        let receipt = resource_install::instance_receipts(data_dir, &request.instance_id, &root)
+            .into_iter()
+            .filter(is_mod_receipt)
+            .find(|receipt| receipt.relative_path.eq_ignore_ascii_case(&relative));
+
+        if let Some(receipt) = receipt {
+            self.set_resource_enabled(ResourceSetEnabledRequest {
+                instance_id: request.instance_id.clone(),
+                receipt_id: receipt.receipt_id,
+                enabled: request.enabled,
+            })?;
+            let relative_path = relative_path(&root, &writable, &resolved.base);
+            return current_row(data_dir, &request.instance_id, &relative_path);
+        }
+
+        let active = writable.join("mods").join(&resolved.base);
+        let disabled = writable
+            .join("mods")
+            .join(format!("{}.disabled", resolved.base));
+        if request.enabled && active.is_file() || !request.enabled && disabled.is_file() {
+            let relative_path = relative_path(&root, &writable, &resolved.base);
+            return current_row(data_dir, &request.instance_id, &relative_path);
+        }
+        let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
+        let owner = runtime::BusyOwner::Config("mod-toggle".to_string());
+        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
+        let (from, to) = if request.enabled {
+            (&disabled, &active)
+        } else {
+            (&active, &disabled)
+        };
+        if !from.is_file() {
+            return Err(CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("{} is missing; refresh the list", from.display()),
+            ));
+        }
+        if to.exists() {
+            return Err(invalid_argument(format!(
+                "{} already exists; resolve the duplicate file first",
+                to.display()
+            )));
+        }
+        fs::rename(from, to).map_err(|error| storage_error(to, "rename", error))?;
+        let relative_path = relative_path(&root, &writable, &resolved.base);
+        current_row(data_dir, &request.instance_id, &relative_path)
+    }
+
+    /// Remove one row. Managed files keep the receipt sha1 guard; a player file
+    /// is removed directly. A missing row is reported instead of guessed.
+    pub fn remove_local_mod(
+        &self,
+        request: RemoveLocalModRequest,
+    ) -> Result<RemoveLocalModResponse, CommandError> {
+        let data_dir = self.require_data_dir()?;
+        let instance = self.instance(&request.instance_id)?;
+        let dirs = resource_install::resource_root(data_dir, &request.instance_id)?;
+        resource_install::ensure_writable(&dirs)?;
+        let root = dirs.root;
+        let writable = dirs.writable;
+        let resolved = resolve_row(&root, &writable, &request.row_id)?;
+        let relative_path = relative_path(&root, &writable, &resolved.base);
+        let receipt = resource_install::instance_receipts(data_dir, &request.instance_id, &root)
+            .into_iter()
+            .filter(is_mod_receipt)
+            .find(|receipt| receipt.relative_path.eq_ignore_ascii_case(&relative_path));
+        if let Some(receipt) = receipt {
+            self.remove_resource(ResourceHandleRequest {
+                instance_id: request.instance_id.clone(),
+                receipt_id: receipt.receipt_id,
+            })?;
+            return Ok(RemoveLocalModResponse {
+                instance_id: request.instance_id,
+                row_id: request.row_id,
+                relative_path,
+                removed: true,
+            });
+        }
+
+        let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
+        let owner = runtime::BusyOwner::Config("mod-remove".to_string());
+        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
+        let path = resolved
+            .disk
+            .active
+            .or(resolved.disk.disabled)
+            .ok_or_else(|| invalid_argument("row has no file on disk"))?;
+        fs::remove_file(&path).map_err(|error| storage_error(&path, "remove", error))?;
+        Ok(RemoveLocalModResponse {
+            instance_id: request.instance_id,
+            row_id: request.row_id,
+            relative_path,
+            removed: true,
+        })
+    }
+
+    /// Copy one player-selected JAR into the writable `mods/` directory. No
+    /// receipt is created: the source is the player's own file.
+    pub fn install_local_mod(
+        &self,
+        request: InstallLocalModRequest,
+    ) -> Result<LocalModRow, CommandError> {
+        let data_dir = self.require_data_dir()?;
+        let instance = self.instance(&request.instance_id)?;
+        let source = &request.path;
+        let metadata = fs::metadata(source).map_err(|error| {
+            invalid_argument(format!("cannot access {}: {error}", source.display()))
+        })?;
+        if !metadata.is_file() {
+            return Err(invalid_argument(format!(
+                "{} is not a file",
+                source.display()
+            )));
+        }
+        let source_name = source
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| invalid_argument("the selected file has no usable name"))?;
+        if !source_name.to_lowercase().ends_with(".jar") {
+            return Err(invalid_argument(
+                "only .jar files can be installed as local Mods",
+            ));
+        }
+        let file_name = resource_source::safe_file_name(source_name)?;
+        let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
+        let owner = runtime::BusyOwner::Config("mod-install".to_string());
+        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
+        let dirs = resource_install::resource_root(data_dir, &request.instance_id)?;
+        resource_install::ensure_writable(&dirs)?;
+        let root = dirs.root;
+        let writable = dirs.writable;
+        let mods_dir = writable.join("mods");
+        let destination = mods_dir.join(&file_name);
+        let disabled_destination = mods_dir.join(format!("{file_name}.disabled"));
+
+        if destination.exists() || disabled_destination.exists() {
+            if !request.overwrite {
+                return Err(invalid_argument(format!(
+                    "{} already exists in the Mod directory; choose a different file or allow replacing it",
+                    file_name
+                )));
+            }
+            if destination.exists() {
+                fs::remove_file(&destination)
+                    .map_err(|error| storage_error(&destination, "replace existing Mod", error))?;
+            }
+            if disabled_destination.exists() {
+                fs::remove_file(&disabled_destination).map_err(|error| {
+                    storage_error(&disabled_destination, "replace existing Mod", error)
+                })?;
+            }
+        }
+        fs::create_dir_all(&mods_dir).map_err(|error| storage_error(&mods_dir, "create", error))?;
+        let temp = mods_dir.join(format!(
+            ".ylmcl-mod-{}-{}.tmp",
+            std::process::id(),
+            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::copy(source, &temp).map_err(|error| storage_error(&temp, "copy", error))?;
+        if let Err(error) = fs::rename(&temp, &destination) {
+            let _ = fs::remove_file(&temp);
+            return Err(storage_error(&destination, "publish", error));
+        }
+        let relative_path = relative_path(&root, &writable, &file_name);
+        current_row(data_dir, &request.instance_id, &relative_path)
+    }
+
+    /// Check source-confirmed rows for a newer compatible release. Local rows
+    /// are counted as unverified and never queried.
+    pub async fn check_local_mod_updates(
+        &self,
+        request: CheckModUpdatesRequest,
+    ) -> Result<CheckModUpdatesResponse, CommandError> {
+        let data_dir = self.require_data_dir()?;
+        ensure_mod_updates_allowed(data_dir, &request.instance_id)?;
+        let instance = self.instance(&request.instance_id)?;
+        let listing = collect_rows(data_dir, &request.instance_id)?;
+        let receipts: Vec<ResourceReceipt> =
+            resource_install::instance_receipts(data_dir, &request.instance_id, &instance.game_dir)
+                .into_iter()
+                .filter(is_mod_receipt)
+                .collect();
+        let mut rows = Vec::new();
+        let mut unverified_rows = 0usize;
+        for row in &listing.rows {
+            let Some(receipt) = receipts.iter().find(|receipt| {
+                receipt
+                    .relative_path
+                    .eq_ignore_ascii_case(&row.relative_path)
+            }) else {
+                unverified_rows += 1;
+                continue;
+            };
+            let source = match receipt.source_id.as_str() {
+                "modrinth-v2" => ResourceSource::Modrinth,
+                "curseforge-v1" => ResourceSource::CurseForge,
+                other => {
+                    rows.push(ModUpdateRow {
+                        row_id: row.row_id.clone(),
+                        source_id: Some(receipt.source_id.clone()),
+                        project_id: Some(receipt.project_id.clone()),
+                        current_file_id: Some(receipt.file_id.clone()),
+                        state: ModUpdateState::SourceUnknown,
+                        candidate: None,
+                        message: Some(format!("source {other} has no update query yet")),
+                    });
+                    continue;
+                }
+            };
+            let files = self
+                .list_resource_files(ResourceFilesRequest {
+                    source,
+                    project_id: receipt.project_id.clone(),
+                    game_version: receipt.game_version.clone(),
+                    loader: receipt.loader.clone(),
+                    page: PageRequest::default(),
+                })
+                .await;
+            rows.push(update_row_from_files(receipt, row, files));
+        }
+        Ok(CheckModUpdatesResponse {
+            instance_id: request.instance_id,
+            rows,
+            unverified_rows,
+        })
+    }
+
+    /// Replace one verified managed Mod in its current slot. Keeping the slot
+    /// also keeps the row identity and the active/disabled file suffix.
+    pub async fn apply_local_mod_update(
+        &self,
+        request: ModUpdateApplyRequest,
+    ) -> Result<ModUpdateApplyResponse, CommandError> {
+        request.validate()?;
+        let data_dir = self.require_data_dir()?;
+        let registry = crate::instances::find(data_dir, &request.instance_id)?;
+        let instance = registry
+            .find(&request.instance_id)
+            .expect("instance found in registry");
+        let scope = runtime::SessionScope::for_instance(instance);
+        let owner = runtime::BusyOwner::Config("mod-update".into());
+        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope.clone(), owner)?;
+        runtime::ensure_previous_session_is_settled(&self.coordination, &scope)?;
+        ensure_mod_updates_allowed(data_dir, &request.instance_id)?;
+
+        let dirs = resource_install::resource_root(data_dir, &request.instance_id)?;
+        resource_install::ensure_writable(&dirs)?;
+        let row = resolve_row(&dirs.root, &dirs.writable, &request.row_id)?;
+        let (installed, enabled) = match (row.disk.active, row.disk.disabled) {
+            (Some(path), None) => (path, true),
+            (None, Some(path)) => (path, false),
+            _ => {
+                return Err(invalid_argument(
+                    "resolve the duplicate enabled and disabled Mod files first",
+                ))
+            }
+        };
+        let relative = relative_path(&dirs.root, &dirs.writable, &row.base);
+        let receipts =
+            resource_install::instance_receipts(data_dir, &request.instance_id, &dirs.root);
+        let old = receipts
+            .iter()
+            .find(|receipt| {
+                receipt.relative_path.eq_ignore_ascii_case(&relative) && is_mod_receipt(receipt)
+            })
+            .ok_or_else(|| invalid_argument("this Mod has no verified source receipt"))?;
+        if old.source_id != request.source_id || old.project_id != request.project_id {
+            return Err(invalid_argument(
+                "the selected Mod row no longer belongs to this source project",
+            ));
+        }
+        let expected_sha1 = request.expected_sha1.trim();
+        if old.file_id == request.file_id {
+            if old.version_id != request.version_id || !old.sha1.eq_ignore_ascii_case(expected_sha1)
+            {
+                return Err(invalid_argument(
+                    "the confirmed Mod file no longer matches its receipt",
+                ));
+            }
+            ensure_managed_bytes(&installed, old).await?;
+            return Ok(ModUpdateApplyResponse {
+                row: describe_row(relative, row.base, &installed, enabled, Some(old)),
+                instance_id: request.instance_id,
+                previous_sha1: None,
+                previous_file_id: None,
+            });
+        }
+        let source = match old.source_id.as_str() {
+            "modrinth-v2" => ResourceSource::Modrinth,
+            "curseforge-v1" => ResourceSource::CurseForge,
+            _ => return Err(invalid_argument("the source does not support Mod updates")),
+        };
+        let loader = crate::source::loader_component(&instance.document.components)?
+            .ok_or_else(|| invalid_argument("the version needs a supported Mod loader"))?;
+        let candidate_request = ResourceInstallRequest {
+            source,
+            instance_id: request.instance_id.clone(),
+            project_id: request.project_id,
+            game_version: instance.game_version()?,
+            loader: Some(loader.id.clone()),
+            file_id: request.file_id,
+            expected_sha1: Some(expected_sha1.to_string()),
+            target: None,
+        };
+        let file = self
+            .resolve_resource_install_file(&candidate_request, AcquisitionCategory::Mod)
+            .await?;
+        let file_name = resource_source::safe_file_name(&file.file_name)?;
+        if file.version_id != request.version_id
+            || file.version_id != candidate_request.file_id
+            || file_name != request.file_name
+            || !file_name.to_ascii_lowercase().ends_with(".jar")
+        {
+            return Err(invalid_argument(
+                "the source file no longer matches the confirmed Mod update",
+            ));
+        }
+
+        if enabled {
+            let active: Vec<_> = receipts
+                .iter()
+                .filter(|receipt| {
+                    receipt.receipt_id != old.receipt_id
+                        && receipt.enabled
+                        && dirs.root.join(&receipt.relative_path).is_file()
+                })
+                .cloned()
+                .collect();
+            let dependencies =
+                resource_install::dependency_report(&active, &old.source_id, &file.dependencies);
+            if dependencies.iter().any(|dependency| {
+                matches!(
+                    (dependency.kind, dependency.state),
+                    (DependencyKind::Required, DependencyState::Missing)
+                        | (DependencyKind::Incompatible, DependencyState::Incompatible)
+                )
+            }) {
+                return Err(invalid_argument(
+                    "resolve the update's missing or incompatible dependencies first",
+                ));
+            }
+            if let Some(dependent) = active.iter().find(|receipt| {
+                receipt.source_id == old.source_id
+                    && receipt.dependencies.iter().any(|dependency| {
+                        dependency.project_id == old.project_id
+                            && ((dependency.kind == DependencyKind::Required
+                                && dependency.file_id.as_deref() == Some(old.file_id.as_str()))
+                                || (dependency.kind == DependencyKind::Incompatible
+                                    && dependency
+                                        .file_id
+                                        .as_deref()
+                                        .is_none_or(|id| id == candidate_request.file_id)))
+                    })
+            }) {
+                return Err(invalid_argument(format!(
+                    "{} conflicts with this update; resolve it first",
+                    dependent.project_id
+                )));
+            }
+        }
+
+        let staged =
+            installed.with_file_name(format!(".ylmcl-update-{}.staged", row_id(&relative)));
+        self.download_resource_file(&file, &staged).await?;
+        let next = ResourceReceipt {
+            version_id: file.version_id,
+            file_id: candidate_request.file_id,
+            sha1: file.sha1,
+            size_bytes: file.size,
+            game_version: candidate_request.game_version,
+            loader: candidate_request.loader,
+            enabled,
+            dependencies: file.dependencies,
+            installed_unix_ms: resource_install::now_ms(),
+            ..old.clone()
+        };
+        let result = async {
+            ensure_managed_bytes(&installed, old).await?;
+            resource_install::publish_mod_update(data_dir, old, &next, &staged, &installed)
+        }
+        .await;
+        if let Err(error) = result {
+            let _ = std::fs::remove_file(&staged);
+            return Err(error);
+        }
+        Ok(ModUpdateApplyResponse {
+            row: describe_row(relative, row.base, &installed, enabled, Some(&next)),
+            instance_id: request.instance_id,
+            previous_sha1: Some(old.sha1.clone()),
+            previous_file_id: Some(old.file_id.clone()),
+        })
+    }
+}
+
+fn update_row_from_files(
+    receipt: &ResourceReceipt,
+    row: &LocalModRow,
+    files: Result<ylmcl_contract::ResourceFilesResponse, CommandError>,
+) -> ModUpdateRow {
+    let base = ModUpdateRow {
+        row_id: row.row_id.clone(),
+        source_id: Some(receipt.source_id.clone()),
+        project_id: Some(receipt.project_id.clone()),
+        current_file_id: Some(receipt.file_id.clone()),
+        state: ModUpdateState::CheckFailed,
+        candidate: None,
+        message: None,
+    };
+    match files {
+        Err(error) => ModUpdateRow {
+            state: ModUpdateState::CheckFailed,
+            message: Some(error.message),
+            ..base
+        },
+        Ok(response) => {
+            let Some(latest) = response.files.first() else {
+                return ModUpdateRow {
+                    state: ModUpdateState::NoCompatibleRelease,
+                    message: response.empty_reason,
+                    ..base
+                };
+            };
+            if latest.file_id == receipt.file_id {
+                return ModUpdateRow {
+                    state: ModUpdateState::UpToDate,
+                    ..base
+                };
+            }
+            ModUpdateRow {
+                state: ModUpdateState::UpdateAvailable,
+                candidate: Some(candidate_from_file(latest)),
+                ..base
+            }
+        }
+    }
+}
+
+fn candidate_from_file(file: &ResourceFile) -> ModUpdateCandidate {
+    ModUpdateCandidate {
+        file_id: file.file_id.clone(),
+        version_id: file.version_id.clone(),
+        version_number: file
+            .version_number
+            .clone()
+            .or_else(|| file.version_name.clone())
+            .unwrap_or_else(|| file.file_name.clone()),
+        file_name: file.file_name.clone(),
+        downloads: file.downloads.unwrap_or(0),
+        checksum: file.checksum.clone(),
+    }
+}
+
+/// The game version and loader of the installed row, used by tests and callers
+/// that ask "why is there no update". Exposure stays read-only.
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn crc32(data: &[u8]) -> u32 {
+        let mut crc = !0u32;
+        for byte in data {
+            crc ^= *byte as u32;
+            for _ in 0..8 {
+                let carry = crc & 1;
+                crc = (crc >> 1) ^ if carry != 0 { 0xEDB8_8320 } else { 0 };
+            }
+        }
+        !crc
+    }
+
+    /// Minimal stored ZIP for metadata fixtures; no external writer dependency.
+    fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut central = Vec::new();
+        for (name, data) in entries {
+            let offset = out.len() as u32;
+            let crc = crc32(data);
+            out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+            out.extend_from_slice(&20u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(&crc.to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            out.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            out.extend_from_slice(&0u16.to_le_bytes());
+            out.extend_from_slice(name.as_bytes());
+            out.extend_from_slice(data);
+
+            central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&20u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&crc.to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            central.extend_from_slice(&(name.len() as u16).to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u16.to_le_bytes());
+            central.extend_from_slice(&0u32.to_le_bytes());
+            central.extend_from_slice(&offset.to_le_bytes());
+            central.extend_from_slice(name.as_bytes());
+        }
+        let directory_offset = out.len() as u32;
+        let directory_size = central.len() as u32;
+        out.extend_from_slice(&central);
+        out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&(entries.len() as u16).to_le_bytes());
+        out.extend_from_slice(&directory_size.to_le_bytes());
+        out.extend_from_slice(&directory_offset.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out
+    }
+
+    #[test]
+    fn fabric_metadata_names_a_row_without_inventing_a_version() {
+        let temp = TempDir::new().unwrap();
+        let jar = temp.path().join("example.jar");
+        fs::write(
+            &jar,
+            stored_zip(&[(
+                "fabric.mod.json",
+                br#"{"id":"example","name":"Example Mod","version":"1.2.3","description":"d","authors":["Alice"]}"#,
+            )]),
+        )
+        .unwrap();
+        let (metadata, issues) = read_jar_metadata(&jar, 20, "example.jar");
+        assert!(issues.is_empty(), "{issues:?}");
+        assert_eq!(metadata.name, "Example Mod");
+        assert_eq!(metadata.version.as_deref(), Some("1.2.3"));
+        assert_eq!(metadata.source, ModMetadataSource::FabricModJson);
+        assert_eq!(metadata.authors, vec!["Alice".to_string()]);
+    }
+
+    #[test]
+    fn forge_metadata_reads_the_first_mod_block() {
+        let toml = b"modLoader=\"javafml\"\n[[mods]]\nmodId=\"example\"\ndisplayName=\"Example Forge\"\nversion=\"2.0\"\nauthors=\"A, B\"\ndescription='''line one\nline two'''\n";
+        let metadata = parse_mods_toml(toml).unwrap();
+        assert_eq!(metadata.name, "Example Forge");
+        assert_eq!(metadata.version.as_deref(), Some("2.0"));
+        assert_eq!(metadata.authors, vec!["A".to_string(), "B".to_string()]);
+        assert!(metadata.description.unwrap().contains("line two"));
+    }
+
+    #[test]
+    fn an_unreadable_jar_keeps_the_row_with_a_reported_issue() {
+        let temp = TempDir::new().unwrap();
+        let jar = temp.path().join("broken.jar");
+        fs::write(&jar, b"not a zip").unwrap();
+        let (metadata, issues) = read_jar_metadata(&jar, 9, "broken.jar");
+        assert_eq!(metadata.name, "broken");
+        assert_eq!(metadata.source, ModMetadataSource::FileName);
+        assert!(!issues.is_empty());
+    }
+
+    #[test]
+    fn nested_fabric_jars_and_multiple_forge_blocks_are_listed_in_details() {
+        let fabric = br#"{"id":"outer","name":"Outer","jars":[{"id":"inner"},{"id":"outer"}]}"#;
+        let metadata = parse_fabric(fabric).unwrap();
+        assert_eq!(metadata.mod_ids, vec!["outer".to_string()]);
+        assert_eq!(
+            metadata.contained_mods,
+            vec!["outer".to_string(), "inner".to_string()]
+        );
+
+        let toml = b"[[mods]]\nmodId=\"one\"\ndisplayName=\"First\"\n[[mods]]\nmodId=\"two\"\ndisplayName=\"Second\"\n";
+        let metadata = parse_mods_toml(toml).unwrap();
+        assert_eq!(metadata.name, "First");
+        assert_eq!(metadata.mod_ids, vec!["one".to_string()]);
+        assert_eq!(
+            metadata.contained_mods,
+            vec!["one".to_string(), "two".to_string()]
+        );
+    }
+
+    #[test]
+    fn mcmod_info_falls_back_to_file_name_when_empty() {
+        assert!(parse_mcmod_info(b"[]").is_none());
+        let fallback = LocalModMetadata::from_file_name("plain.jar");
+        assert_eq!(fallback.name, "plain");
+        assert_eq!(fallback.version, None);
+    }
+
+    #[test]
+    fn a_row_id_binds_the_relative_path_and_not_the_callers_string() {
+        let first = row_id("mods/example.jar");
+        assert_eq!(first, row_id("mods/example.jar"));
+        assert_ne!(first, row_id("mods/other.jar"));
+    }
+
+    fn page() -> ylmcl_contract::PageInfo {
+        ylmcl_contract::PageInfo {
+            offset: 0,
+            limit: 20,
+            total: None,
+            has_more: false,
+        }
+    }
+
+    fn file(file_id: &str, version_number: &str) -> ResourceFile {
+        ResourceFile {
+            source_id: "modrinth-v2".into(),
+            project_id: "p".into(),
+            version_id: format!("v-{file_id}"),
+            file_id: file_id.into(),
+            file_name: format!("example-{file_id}.jar"),
+            version_name: None,
+            version_number: Some(version_number.into()),
+            published_at: None,
+            downloads: Some(10),
+            game_versions: vec!["1.20.1".into()],
+            loaders: vec!["fabric".into()],
+            release_channel: None,
+            checksum: None,
+            size_bytes: Some(1),
+            dependencies: Vec::new(),
+            availability: ylmcl_contract::AcquisitionAvailability::CompatibilityUnknown,
+        }
+    }
+
+    fn receipt(file_id: &str) -> ResourceReceipt {
+        ResourceReceipt {
+            receipt_id: "r".into(),
+            instance_id: "i".into(),
+            source_id: "modrinth-v2".into(),
+            project_id: "p".into(),
+            version_id: "v1".into(),
+            file_id: file_id.into(),
+            file_name: "example.jar".into(),
+            relative_path: "mods/example.jar".into(),
+            sha1: "0".repeat(40),
+            size_bytes: 1,
+            game_version: "1.20.1".into(),
+            loader: Some("fabric".into()),
+            enabled: true,
+            dependencies: Vec::new(),
+            installed_unix_ms: 0,
+        }
+    }
+
+    fn row() -> LocalModRow {
+        LocalModRow {
+            row_id: row_id("mods/example.jar"),
+            file_name: "example.jar".into(),
+            relative_path: "mods/example.jar".into(),
+            disk_path: PathBuf::from("C:/game/mods/example.jar"),
+            enabled: true,
+            size_bytes: 1,
+            sha1: None,
+            metadata: LocalModMetadata::from_file_name("example.jar"),
+            managed: true,
+            receipt_id: Some("r".into()),
+            source_id: Some("modrinth-v2".into()),
+            project_id: Some("p".into()),
+            version_id: Some("v1".into()),
+            file_id: Some("f1".into()),
+            issues: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn update_rows_distinguish_latest_identity_and_empty_results() {
+        let receipt = receipt("f1");
+        let row = row();
+        let response = ylmcl_contract::ResourceFilesResponse {
+            source_id: "modrinth-v2".into(),
+            project_id: "p".into(),
+            game_version: "1.20.1".into(),
+            loader: Some("fabric".into()),
+            available_loaders: vec!["fabric".into()],
+            page: page(),
+            files: vec![file("f2", "2.0")],
+            empty_reason: None,
+            failures: Vec::new(),
+        };
+        let update = update_row_from_files(&receipt, &row, Ok(response));
+        assert_eq!(update.state, ModUpdateState::UpdateAvailable);
+        let candidate = update.candidate.clone().unwrap();
+        assert_eq!(candidate.version_number, "2.0");
+        assert_eq!(
+            candidate.version_id, "v-f2",
+            "the apply request must use the candidate's source version id"
+        );
+
+        let same = update_row_from_files(
+            &receipt,
+            &row,
+            Ok(ylmcl_contract::ResourceFilesResponse {
+                source_id: "modrinth-v2".into(),
+                project_id: "p".into(),
+                game_version: "1.20.1".into(),
+                loader: Some("fabric".into()),
+                available_loaders: Vec::new(),
+                page: page(),
+                files: Vec::new(),
+                empty_reason: Some("no compatible file".into()),
+                failures: Vec::new(),
+            }),
+        );
+        assert_eq!(same.state, ModUpdateState::NoCompatibleRelease);
+
+        let failed = update_row_from_files(
+            &receipt,
+            &row,
+            Err(CommandError::new(ErrorCode::NetworkFailed, "offline")),
+        );
+        assert_eq!(failed.state, ModUpdateState::CheckFailed);
+    }
+}

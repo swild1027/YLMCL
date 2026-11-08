@@ -60,34 +60,29 @@ const selected: AccountsResponse = {
 const render = () =>
   renderToStaticMarkup(createElement(NativeRuntime, { instance }));
 
-test("the launch identity names the selected Microsoft account instead of claiming offline", async () => {
+test("the launcher default names the selected Microsoft account and indicates version login precedence", async () => {
   mockIPC((command) => {
     assert.equal(command, "list_accounts");
     return selected;
   });
   await nativeAccountStore.refresh();
   const html = render();
-  assert.match(html, /JavaPlayer · 微软正版/);
+  assert.match(html, /启动器默认账号：JavaPlayer · 单版本登录优先/);
   assert.doesNotMatch(html, /离线内部验证/);
 });
 
-test("an account-list failure keeps Microsoft launch disabled and offers explicit offline launch", async () => {
+test("an account-list failure keeps launch disabled without claiming an offline override", async () => {
   mockIPC(() => {
     throw { code: "credential_storage_failed", message: "backend unavailable" };
   });
   await assert.rejects(nativeAccountStore.refresh());
   const html = render();
   assert.match(html, /账号状态不可用/);
-  assert.match(html, /可明确使用实例离线身份/);
+  assert.doesNotMatch(html, /使用实例离线身份启动/);
   assert.doesNotMatch(html, /离线内部验证/);
   const attributes =
     html.match(/<button[^>]*data-action="launch"([^>]*)>/)?.[1] ?? "";
   assert.match(attributes, /disabled/);
-  const offline =
-    html.match(
-      /<button class="button"([^>]*)>使用实例离线身份启动<\/button>/,
-    )?.[1] ?? "";
-  assert.doesNotMatch(offline, /disabled/);
 });
 
 test("an explicitly empty account selection preserves the instance offline identity", async () => {
@@ -97,7 +92,7 @@ test("an explicitly empty account selection preserves the instance offline ident
   });
   await nativeAccountStore.refresh();
   const html = render();
-  assert.match(html, /OfflinePlayer · 实例离线身份/);
+  assert.match(html, /启动器默认身份：OfflinePlayer · 单版本登录优先/);
   const attributes =
     html.match(/<button[^>]*data-action="launch"([^>]*)>/)?.[1] ?? "";
   assert.doesNotMatch(attributes, /disabled/);
@@ -122,7 +117,7 @@ test("a failed account read remains unconfirmed while its retry is pending", asy
   const retry = nativeAccountStore.refresh();
   try {
     const html = render();
-    assert.match(html, /正在确认启动身份/);
+    assert.match(html, /正在读取启动器账号/);
     assert.doesNotMatch(html, /离线内部验证/);
     const attributes =
       html.match(/<button[^>]*data-action="launch"([^>]*)>/)?.[1] ?? "";

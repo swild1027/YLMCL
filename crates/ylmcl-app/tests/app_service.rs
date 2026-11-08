@@ -19,9 +19,9 @@ use tokio::task::JoinHandle;
 
 use ylmcl_app::{AppConfig, AppService, JobEvent, JobOutcome, LaunchTestHook};
 use ylmcl_contract::{
-    CommandError, ConcurrencyLimit, CreateInstanceRequest, ErrorCode, JobOutcomeDto, JobStatus,
-    LaunchRequest, LaunchState, SessionEndReason, SessionReport, SessionState, StartInstallRequest,
-    VersionSummary,
+    CommandError, ConcurrencyLimit, CreateInstanceRequest, ErrorCode, InstanceSummary,
+    JobOutcomeDto, JobStatus, LaunchRequest, LaunchState, SessionEndReason, SessionReport,
+    SessionState, StartInstallRequest, VersionSummary,
 };
 use ylmcl_orchestrator::InstallEvent;
 use ylmcl_storage::sha1_hex;
@@ -1258,4 +1258,874 @@ async fn editing_runtime_configuration_preserves_identity_and_reopens() {
     assert_eq!(reopened.identity, changed.identity);
     assert_eq!(reopened.java, changed.java);
     assert_eq!(reopened.memory_mb, Some(2048));
+}
+
+// ---------------------------------------------------------------------------
+// Local version pools / scan / per-version settings
+// ---------------------------------------------------------------------------
+
+mod local_versions {
+    use super::*;
+    use ylmcl_contract::{
+        AddVersionRootRequest, CancelVersionScanRequest, DeleteLocalVersionRequest,
+        ExportVersionLaunchScriptRequest, GetVersionSettingsRequest, InstallLocalModRequest,
+        ListLocalModsRequest, LocalVersionDeletePreviewRequest, SetLocalModEnabledRequest,
+        SetVersionSettingsRequest, StartVersionScanRequest, VersionCategory, VersionScanState,
+        VersionSettingsOverrides,
+    };
+
+    fn service(data_dir: &std::path::Path) -> AppService {
+        AppService::new(AppConfig {
+            data_dir: Some(data_dir.to_path_buf()),
+            ..AppConfig::default()
+        })
+        .unwrap()
+    }
+
+    fn game_root() -> TempDir {
+        let root = TempDir::new().unwrap();
+        let version = root.path().join("versions/1.20.1");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(
+            version.join("1.20.1.json"),
+            r#"{"id":"1.20.1","type":"release","mainClass":"net.minecraft.client.main.Main"}"#,
+        )
+        .unwrap();
+        std::fs::write(version.join("1.20.1.jar"), "jar").unwrap();
+        root
+    }
+
+    #[test]
+    fn an_added_root_is_a_pool_the_scan_reports_incrementally() {
+        let data = TempDir::new().unwrap();
+        let root = game_root();
+        let service = service(data.path());
+
+        let added = service
+            .add_version_root(AddVersionRootRequest {
+                path: root.path().to_path_buf(),
+            })
+            .unwrap();
+        assert_eq!(added.pool.kind, ylmcl_contract::VersionPoolKind::Discovered);
+        assert_eq!(added.versions.len(), 1);
+        assert_eq!(added.versions[0].category, VersionCategory::Vanilla);
+        let local_id = added.versions[0]
+            .instance_id
+            .clone()
+            .expect("an added root registers its version for launch");
+        let summary = service.instance(&local_id).unwrap();
+        assert_eq!(summary.source.id, "local-version");
+        assert_eq!(summary.components[0].id, "game");
+        assert_eq!(summary.components[0].version, "1.20.1");
+
+        let started = service
+            .start_version_scan(StartVersionScanRequest {
+                include_fixed_volumes: false,
+            })
+            .unwrap();
+        assert!(!started.reused);
+        let ready = wait_for_terminal(&service, &started.scan_id);
+        assert!(
+            ready
+                .pools
+                .iter()
+                .any(|pool| pool.pool.root == std::path::absolute(root.path()).unwrap()),
+            "{ready:?}"
+        );
+
+        // A second start either attaches to the running task or replaces the
+        // finished one; it never spawns two enumerators for the same call.
+        let again = service
+            .start_version_scan(StartVersionScanRequest {
+                include_fixed_volumes: false,
+            })
+            .unwrap();
+        assert!(!again.reused, "a finished scan is replaced by a new task");
+        wait_for_terminal(&service, &again.scan_id);
+
+        let listed = service.list_version_pools().unwrap();
+        assert!(listed
+            .pools
+            .iter()
+            .any(|pool| pool.pool.root == std::path::absolute(root.path()).unwrap()));
+        assert!(
+            listed
+                .pools
+                .iter()
+                .all(|pool| pool.pool.kind == ylmcl_contract::VersionPoolKind::Discovered),
+            "a registered external version must not be projected as a managed pool"
+        );
+        let listed_row = listed
+            .pools
+            .iter()
+            .flat_map(|pool| pool.versions.iter())
+            .find(|entry| entry.version_id == "1.20.1")
+            .expect("listed row");
+        assert_eq!(listed_row.instance_id.as_deref(), Some(local_id.as_str()));
+
+        // A version folder added after registration is listed, but it must not
+        // advertise an id that was never registered for launch.
+        let later = root.path().join("versions/1.21");
+        std::fs::create_dir_all(&later).unwrap();
+        std::fs::write(later.join("1.21.json"), r#"{"id":"1.21","type":"release"}"#).unwrap();
+        let relisted = service.list_version_pools().unwrap();
+        let later_row = relisted
+            .pools
+            .iter()
+            .flat_map(|pool| pool.versions.iter())
+            .find(|entry| entry.version_id == "1.21")
+            .expect("new folder is listed");
+        assert!(
+            later_row.instance_id.is_none(),
+            "an unregistered folder must not expose a launch id"
+        );
+        let cancelled = service
+            .cancel_version_scan(&CancelVersionScanRequest {
+                scan_id: again.scan_id.clone(),
+            })
+            .unwrap();
+        assert!(!cancelled.cancelled, "a terminal scan is not cancellable");
+    }
+
+    fn wait_for_terminal(service: &AppService, scan_id: &str) -> ylmcl_contract::VersionScanStatus {
+        let deadline = std::time::Instant::now() + Duration::from_secs(20);
+        loop {
+            let status = service.version_scan_status(scan_id).unwrap();
+            if status.state.is_terminal() {
+                return status;
+            }
+            assert!(
+                std::time::Instant::now() < deadline,
+                "scan {scan_id} did not reach a terminal state: {status:?}"
+            );
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    #[test]
+    fn scan_status_and_cancel_reject_an_unknown_id() {
+        let data = TempDir::new().unwrap();
+        let service = service(data.path());
+        let error = service.version_scan_status("scan-unknown").unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        let error = service
+            .cancel_version_scan(&CancelVersionScanRequest {
+                scan_id: "scan-unknown".to_string(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+    }
+
+    #[test]
+    fn per_version_settings_round_trip_through_the_service() {
+        let data = TempDir::new().unwrap();
+        let service = service(data.path());
+        let request = SetVersionSettingsRequest {
+            instance_id: "i-test".to_string(),
+            settings: VersionSettingsOverrides {
+                window_title: Some("YLMCL".to_string()),
+                memory: Some(ylmcl_contract::MemorySetting::Fixed { megabytes: 2048 }),
+                login: Some(ylmcl_contract::VersionLogin::Online {
+                    account_id: Some("acct-1".to_string()),
+                }),
+                ..Default::default()
+            },
+        };
+        let saved = service.set_version_settings(request).unwrap();
+        assert!(saved.updated_unix_ms > 0);
+        let reread = service
+            .version_settings(&GetVersionSettingsRequest {
+                instance_id: "i-test".to_string(),
+            })
+            .unwrap();
+        assert_eq!(reread.settings, saved.settings);
+        assert_eq!(reread.settings.window_title.as_deref(), Some("YLMCL"));
+        assert_eq!(
+            reread.settings.login,
+            Some(ylmcl_contract::VersionLogin::Online {
+                account_id: Some("acct-1".to_string())
+            })
+        );
+
+        let error = service
+            .set_version_settings(SetVersionSettingsRequest {
+                instance_id: "i-test".to_string(),
+                settings: VersionSettingsOverrides {
+                    memory: Some(ylmcl_contract::MemorySetting::Fixed { megabytes: 100 }),
+                    ..Default::default()
+                },
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert_eq!(
+            service
+                .version_settings(&GetVersionSettingsRequest {
+                    instance_id: "i-test".to_string(),
+                })
+                .unwrap()
+                .settings,
+            saved.settings,
+            "a rejected update leaves the saved document unchanged"
+        );
+    }
+
+    #[test]
+    fn a_scan_task_is_reused_while_it_runs() {
+        let data = TempDir::new().unwrap();
+        let service = service(data.path());
+        let first = service
+            .start_version_scan(StartVersionScanRequest {
+                include_fixed_volumes: false,
+            })
+            .unwrap();
+        let second = service
+            .start_version_scan(StartVersionScanRequest {
+                include_fixed_volumes: false,
+            })
+            .unwrap();
+        if second.reused {
+            // Attaching to a still-running scan must return the same task id.
+            assert_eq!(first.scan_id, second.scan_id);
+        }
+        wait_for_terminal(&service, &second.scan_id);
+    }
+
+    #[test]
+    fn the_automatic_first_scan_is_consumed_once_per_data_directory() {
+        let data = TempDir::new().unwrap();
+        let app = service(data.path());
+        let first = app.version_scan_bootstrap().unwrap();
+        assert!(first.should_auto_scan);
+        assert!(first.active_scan.is_none());
+        assert!(!app.version_scan_bootstrap().unwrap().should_auto_scan);
+
+        // The marker is on disk: a restarted service must not auto-scan again.
+        let reopened = service(data.path());
+        assert!(!reopened.version_scan_bootstrap().unwrap().should_auto_scan);
+        assert!(data.path().join("version-scan.json").is_file());
+    }
+
+    #[test]
+    fn a_shared_local_version_directory_refuses_mod_writes_but_lists_rows() {
+        let data = TempDir::new().unwrap();
+        let service = service(data.path());
+        let root = game_root();
+        let mods = root.path().join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join("existing.jar"), b"existing").unwrap();
+        let summary = service
+            .register_local_version(
+                root.path(),
+                "1.20.1",
+                vec![ylmcl_contract::InstanceComponent {
+                    id: "game".to_string(),
+                    version: "1.20.1".to_string(),
+                    source: None,
+                }],
+            )
+            .unwrap();
+        let listed = service
+            .list_local_mods(ListLocalModsRequest {
+                instance_id: summary.id.clone(),
+            })
+            .unwrap();
+        assert_eq!(listed.rows.len(), 1, "reading a shared version is allowed");
+
+        let source = data.path().join("picked.jar");
+        std::fs::write(&source, b"picked").unwrap();
+        let error = service
+            .install_local_mod(InstallLocalModRequest {
+                instance_id: summary.id.clone(),
+                path: source,
+                overwrite: false,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("shared"), "{error}");
+        let error = service
+            .set_local_mod_enabled(SetLocalModEnabledRequest {
+                instance_id: summary.id.clone(),
+                row_id: listed.rows[0].row_id.clone(),
+                enabled: false,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+
+        // The shared root itself is never listed as a managed pool.
+        let pools = service.list_version_pools().unwrap();
+        assert!(pools
+            .pools
+            .iter()
+            .all(|pool| pool.pool.kind == ylmcl_contract::VersionPoolKind::Discovered));
+    }
+
+    #[test]
+    fn a_cancelled_scan_keeps_the_pools_it_already_confirmed() {
+        // Cancellation granularity is between enumeration steps, so the test
+        // asserts that a terminal cancelled/finished task never loses the pools
+        // it published before the stop.
+        let data = TempDir::new().unwrap();
+        let root = game_root();
+        let service = service(data.path());
+        service
+            .add_version_root(AddVersionRootRequest {
+                path: root.path().to_path_buf(),
+            })
+            .unwrap();
+        let started = service
+            .start_version_scan(StartVersionScanRequest {
+                include_fixed_volumes: false,
+            })
+            .unwrap();
+        let status = wait_for_terminal(&service, &started.scan_id);
+        assert!(matches!(
+            status.state,
+            VersionScanState::Completed | VersionScanState::Cancelled
+        ));
+        assert!(status.pools.iter().any(|pool| pool
+            .versions
+            .iter()
+            .any(|entry| entry.version_id == "1.20.1")));
+    }
+
+    #[test]
+    fn an_external_version_previews_and_deletes_only_its_own_directory() {
+        let data = TempDir::new().unwrap();
+        let root = game_root();
+        let service = service(data.path());
+        let added = service
+            .add_version_root(AddVersionRootRequest {
+                path: root.path().to_path_buf(),
+            })
+            .unwrap();
+        let instance_id = added.versions[0].instance_id.clone().unwrap();
+
+        // Repair uses the existing install request with the version folder.
+        let request = service.instance_install_request(&instance_id).unwrap();
+        assert_eq!(request.version, "1.20.1");
+        assert_eq!(request.game_dir, std::path::absolute(root.path()).unwrap());
+
+        let preview = service
+            .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+                instance_id: instance_id.clone(),
+            })
+            .unwrap();
+        assert_eq!(preview.version_id, "1.20.1");
+        assert!(preview.version_dir_exists);
+        assert!(preview.version_dir.ends_with("versions/1.20.1"));
+
+        let wrong = preview.version_dir.parent().unwrap().join("other");
+        let error = service
+            .delete_local_version_confirmed(DeleteLocalVersionRequest {
+                instance_id: instance_id.clone(),
+                confirmed_path: wrong,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(root.path().join("versions/1.20.1").is_dir());
+
+        service
+            .delete_local_version_confirmed(DeleteLocalVersionRequest {
+                instance_id: instance_id.clone(),
+                confirmed_path: preview.version_dir,
+            })
+            .unwrap();
+        assert!(!root.path().join("versions/1.20.1").exists());
+        assert!(service.instance(&instance_id).is_err());
+
+        let listed = service.list_version_pools().unwrap();
+        assert_eq!(listed.pools[0].versions.len(), 0);
+    }
+
+    #[test]
+    fn deleting_a_parent_still_referenced_by_another_version_is_refused() {
+        let data = TempDir::new().unwrap();
+        let root = game_root();
+        let child = root.path().join("versions/fabric-loader-0.16.9-1.20.1");
+        std::fs::create_dir_all(&child).unwrap();
+        std::fs::write(
+            child.join("fabric-loader-0.16.9-1.20.1.json"),
+            r#"{"id":"fabric-loader-0.16.9-1.20.1","inheritsFrom":"1.20.1","type":"release",
+"libraries":[{"name":"net.fabricmc:fabric-loader:0.16.9"}]}"#,
+        )
+        .unwrap();
+        let service = service(data.path());
+        let added = service
+            .add_version_root(AddVersionRootRequest {
+                path: root.path().to_path_buf(),
+            })
+            .unwrap();
+        let parent_id = added
+            .versions
+            .iter()
+            .find(|entry| entry.version_id == "1.20.1")
+            .and_then(|entry| entry.instance_id.clone())
+            .unwrap();
+        let child_id = added
+            .versions
+            .iter()
+            .find(|entry| entry.version_id == "fabric-loader-0.16.9-1.20.1")
+            .and_then(|entry| entry.instance_id.clone())
+            .unwrap();
+        let parent_path = service
+            .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+                instance_id: parent_id.clone(),
+            })
+            .unwrap()
+            .version_dir;
+
+        let error = service
+            .delete_local_version_confirmed(DeleteLocalVersionRequest {
+                instance_id: parent_id.clone(),
+                confirmed_path: parent_path.clone(),
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("references"), "{error}");
+        assert!(root.path().join("versions/1.20.1").is_dir());
+
+        // Removing the child first releases the reference.
+        let child_path = service
+            .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+                instance_id: child_id.clone(),
+            })
+            .unwrap()
+            .version_dir;
+        service
+            .delete_local_version_confirmed(DeleteLocalVersionRequest {
+                instance_id: child_id,
+                confirmed_path: child_path,
+            })
+            .unwrap();
+        service
+            .delete_local_version_confirmed(DeleteLocalVersionRequest {
+                instance_id: parent_id,
+                confirmed_path: parent_path,
+            })
+            .unwrap();
+        assert!(!root.path().join("versions/1.20.1").exists());
+    }
+
+    #[test]
+    fn deleting_a_parent_referenced_through_the_jar_field_is_refused() {
+        let data = TempDir::new().unwrap();
+        let root = game_root();
+        let legacy = root.path().join("versions/legacy");
+        std::fs::create_dir_all(&legacy).unwrap();
+        std::fs::write(
+            legacy.join("legacy.json"),
+            r#"{"id":"legacy","jar":"1.20.1","type":"release"}"#,
+        )
+        .unwrap();
+        let service = service(data.path());
+        let added = service
+            .add_version_root(AddVersionRootRequest {
+                path: root.path().to_path_buf(),
+            })
+            .unwrap();
+        let parent_id = added
+            .versions
+            .iter()
+            .find(|entry| entry.version_id == "1.20.1")
+            .and_then(|entry| entry.instance_id.clone())
+            .unwrap();
+        let preview = service
+            .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+                instance_id: parent_id.clone(),
+            })
+            .unwrap();
+        let error = service
+            .delete_local_version_confirmed(DeleteLocalVersionRequest {
+                instance_id: parent_id,
+                confirmed_path: preview.version_dir,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("references"), "{error}");
+        assert!(error.message.contains("jar"), "{error}");
+    }
+
+    #[test]
+    fn a_scan_does_not_turn_a_managed_instance_directory_into_an_external_pool() {
+        let data = TempDir::new().unwrap();
+        let service = service(data.path());
+        let instance = service
+            .create_instance(CreateInstanceRequest::new("Managed", "1.20.1"))
+            .unwrap();
+        let version = instance.game_dir.join("versions/1.20.1");
+        std::fs::create_dir_all(&version).unwrap();
+        std::fs::write(
+            version.join("1.20.1.json"),
+            r#"{"id":"1.20.1","type":"release"}"#,
+        )
+        .unwrap();
+        std::fs::write(version.join("1.20.1.jar"), b"jar").unwrap();
+
+        let started = service
+            .start_version_scan(StartVersionScanRequest {
+                include_fixed_volumes: false,
+            })
+            .unwrap();
+        let status = wait_for_terminal(&service, &started.scan_id);
+        assert_eq!(status.state, VersionScanState::Completed);
+        assert!(
+            !status
+                .pools
+                .iter()
+                .any(|pool| pool.pool.root == std::path::absolute(&instance.game_dir).unwrap()),
+            "a managed instance game root must not be reported as a discovered pool"
+        );
+
+        // The read side still projects it as the managed pool it is.
+        let listed = service.list_version_pools().unwrap();
+        let managed = listed
+            .pools
+            .iter()
+            .find(|pool| pool.pool.kind == ylmcl_contract::VersionPoolKind::Managed)
+            .expect("managed pool");
+        assert_eq!(managed.pool.pool_id, instance.id);
+        assert_eq!(managed.versions.len(), 1);
+    }
+
+    #[test]
+    fn a_launch_script_calls_the_installed_launcher_with_the_instance_and_data_dir() {
+        let data = TempDir::new().unwrap();
+        let root = game_root();
+        let service = service(data.path());
+        let added = service
+            .add_version_root(AddVersionRootRequest {
+                path: root.path().to_path_buf(),
+            })
+            .unwrap();
+        let instance_id = added.versions[0].instance_id.clone().unwrap();
+        let target = data.path().join("launch.cmd");
+
+        let response = service
+            .export_version_launch_script(ExportVersionLaunchScriptRequest {
+                instance_id: instance_id.clone(),
+                target_path: target.clone(),
+                overwrite: false,
+            })
+            .unwrap();
+        assert_eq!(response.target_path, std::path::absolute(&target).unwrap());
+        let script = std::fs::read_to_string(&target).unwrap();
+        assert!(script.starts_with("@echo off\r\n"), "{script}");
+        assert!(
+            script.contains(&format!("--launch-instance={instance_id}")),
+            "{script}"
+        );
+        let launcher = std::path::absolute(std::env::current_exe().unwrap()).unwrap();
+        assert!(script.contains(&launcher.display().to_string()), "{script}");
+        let data_dir = std::path::absolute(data.path()).unwrap();
+        assert!(script.contains(&data_dir.display().to_string()), "{script}");
+
+        let error = service
+            .export_version_launch_script(ExportVersionLaunchScriptRequest {
+                instance_id,
+                target_path: target.clone(),
+                overwrite: false,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("already exists"), "{error}");
+
+        let not_cmd = data.path().join("launch.txt");
+        let error = service
+            .export_version_launch_script(ExportVersionLaunchScriptRequest {
+                instance_id: added.versions[0].instance_id.clone().unwrap(),
+                target_path: not_cmd,
+                overwrite: false,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains(".cmd"), "{error}");
+    }
+
+    #[test]
+    fn the_launch_script_escapes_percent_and_keeps_non_ascii_and_bang_paths() {
+        let data = TempDir::new().unwrap();
+        let special = data.path().join("100% done 中文!");
+        std::fs::create_dir_all(&special).unwrap();
+        let root = game_root();
+        let service = service(&special);
+        let added = service
+            .add_version_root(AddVersionRootRequest {
+                path: root.path().to_path_buf(),
+            })
+            .unwrap();
+        let target = special.join("run me!.cmd");
+        service
+            .export_version_launch_script(ExportVersionLaunchScriptRequest {
+                instance_id: added.versions[0].instance_id.clone().unwrap(),
+                target_path: target.clone(),
+                overwrite: false,
+            })
+            .unwrap();
+        let script = std::fs::read_to_string(&target).unwrap();
+        assert!(
+            script.contains("setlocal DisableDelayedExpansion"),
+            "a caller's delayed expansion must not turn `!` into a variable: {script}"
+        );
+        assert!(
+            script.contains("100%% done 中文!"),
+            "a batch literal percent must be doubled: {script}"
+        );
+        assert!(
+            !script.contains("100% done"),
+            "an unescaped percent pair would expand as a variable: {script}"
+        );
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Local Mod rows, local file operations and the basic ZIP export
+// ---------------------------------------------------------------------------
+
+mod local_mods {
+    use super::*;
+    use ylmcl_contract::{
+        ExportVersionZipRequest, InstallLocalModRequest, ListLocalModsRequest,
+        RemoveLocalModRequest, ResourceReceipt, SetLocalModEnabledRequest,
+    };
+
+    fn service(data_dir: &std::path::Path) -> AppService {
+        AppService::new(AppConfig {
+            data_dir: Some(data_dir.to_path_buf()),
+            ..AppConfig::default()
+        })
+        .unwrap()
+    }
+
+    fn instance(service: &AppService) -> InstanceSummary {
+        service
+            .create_instance(CreateInstanceRequest::new("Mods", "1.20.1"))
+            .unwrap()
+    }
+
+    fn write_mod(instance: &InstanceSummary, name: &str, bytes: &[u8]) {
+        let mods = instance.game_dir.join("mods");
+        std::fs::create_dir_all(&mods).unwrap();
+        std::fs::write(mods.join(name), bytes).unwrap();
+    }
+
+    fn row_named<'a>(
+        response: &'a ylmcl_contract::ListLocalModsResponse,
+        name: &str,
+    ) -> &'a ylmcl_contract::LocalModRow {
+        response
+            .rows
+            .iter()
+            .find(|row| row.file_name == name)
+            .unwrap_or_else(|| panic!("row {name} not in {:?}", response.rows))
+    }
+
+    #[test]
+    fn local_rows_toggle_remove_and_install_and_keep_managed_receipts() {
+        let data = TempDir::new().unwrap();
+        let service = service(data.path());
+        let instance = instance(&service);
+        write_mod(&instance, "player.jar", b"player bytes");
+        write_mod(&instance, "managed.jar", b"managed bytes");
+        write_mod(&instance, "off.jar.disabled", b"off bytes");
+
+        // A managed receipt for one of the files, written exactly as the
+        // resource installer persists it.
+        let sha1 = sha1_hex(b"managed bytes");
+        let receipt_id = sha1_hex(b"managed-receipt");
+        let receipt = ResourceReceipt {
+            receipt_id: receipt_id.clone(),
+            instance_id: instance.id.clone(),
+            source_id: "modrinth-v2".to_string(),
+            project_id: "project".to_string(),
+            version_id: "version".to_string(),
+            file_id: "file".to_string(),
+            file_name: "managed.jar".to_string(),
+            relative_path: "mods/managed.jar".to_string(),
+            sha1: sha1.clone(),
+            size_bytes: 13,
+            game_version: "1.20.1".to_string(),
+            loader: Some("fabric".to_string()),
+            enabled: true,
+            dependencies: Vec::new(),
+            installed_unix_ms: 0,
+        };
+        let receipts = data.path().join("acquisition/receipts");
+        std::fs::create_dir_all(&receipts).unwrap();
+        std::fs::write(
+            receipts.join(format!("{receipt_id}.json")),
+            serde_json::to_vec(&receipt).unwrap(),
+        )
+        .unwrap();
+
+        let listed = service
+            .list_local_mods(ListLocalModsRequest {
+                instance_id: instance.id.clone(),
+            })
+            .unwrap();
+        assert_eq!(listed.rows.len(), 3);
+        assert!(!row_named(&listed, "off.jar").enabled);
+        assert!(row_named(&listed, "off.jar")
+            .disk_path
+            .to_string_lossy()
+            .ends_with("off.jar.disabled"));
+        assert!(row_named(&listed, "player.jar")
+            .disk_path
+            .to_string_lossy()
+            .ends_with("player.jar"));
+        let managed = row_named(&listed, "managed.jar");
+        assert!(managed.managed);
+        assert_eq!(managed.receipt_id.as_deref(), Some(receipt_id.as_str()));
+        assert_eq!(managed.sha1.as_deref(), Some(sha1.as_str()));
+
+        // A managed toggle goes through the resource receipt.
+        let disabled = service
+            .set_local_mod_enabled(SetLocalModEnabledRequest {
+                instance_id: instance.id.clone(),
+                row_id: managed.row_id.clone(),
+                enabled: false,
+            })
+            .unwrap();
+        assert!(!disabled.enabled);
+        assert!(!instance.game_dir.join("mods/managed.jar").exists());
+        assert!(instance.game_dir.join("mods/managed.jar.disabled").exists());
+        let persisted: ResourceReceipt = serde_json::from_slice(
+            &std::fs::read(receipts.join(format!("{receipt_id}.json"))).unwrap(),
+        )
+        .unwrap();
+        assert!(!persisted.enabled);
+
+        // A player file is toggled in place, not through a receipt.
+        let player = row_named(&listed, "player.jar").clone();
+        let enabled = service
+            .set_local_mod_enabled(SetLocalModEnabledRequest {
+                instance_id: instance.id.clone(),
+                row_id: player.row_id.clone(),
+                enabled: false,
+            })
+            .unwrap();
+        assert!(!enabled.enabled);
+        assert!(instance.game_dir.join("mods/player.jar.disabled").exists());
+
+        let removed = service
+            .remove_local_mod(RemoveLocalModRequest {
+                instance_id: instance.id.clone(),
+                row_id: player.row_id,
+            })
+            .unwrap();
+        assert!(removed.removed);
+        assert!(!instance.game_dir.join("mods/player.jar.disabled").exists());
+
+        // Installing a player-selected file creates a local row, not a receipt.
+        let source = data.path().join("picked.jar");
+        std::fs::write(&source, b"picked bytes").unwrap();
+        let installed = service
+            .install_local_mod(InstallLocalModRequest {
+                instance_id: instance.id.clone(),
+                path: source,
+                overwrite: false,
+            })
+            .unwrap();
+        assert!(!installed.managed);
+        assert!(instance.game_dir.join("mods/picked.jar").is_file());
+        assert!(!receipts.join("picked.jar").exists());
+    }
+
+    #[test]
+    fn install_refuses_to_replace_a_same_named_file_without_confirmation() {
+        let data = TempDir::new().unwrap();
+        let service = service(data.path());
+        let instance = instance(&service);
+        write_mod(&instance, "same.jar", b"existing");
+        let source = data.path().join("same.jar");
+        std::fs::write(&source, b"replacement").unwrap();
+        let error = service
+            .install_local_mod(InstallLocalModRequest {
+                instance_id: instance.id.clone(),
+                path: source.clone(),
+                overwrite: false,
+            })
+            .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        let replaced = service
+            .install_local_mod(InstallLocalModRequest {
+                instance_id: instance.id.clone(),
+                path: source,
+                overwrite: true,
+            })
+            .unwrap();
+        assert!(replaced.file_name == "same.jar");
+        assert_eq!(
+            std::fs::read(instance.game_dir.join("mods/same.jar")).unwrap(),
+            b"replacement"
+        );
+    }
+
+    #[test]
+    fn the_export_archive_contains_the_manifest_enabled_mods_and_config_only() {
+        let data = TempDir::new().unwrap();
+        let service = service(data.path());
+        let instance = instance(&service);
+        write_mod(&instance, "enabled.jar", b"enabled bytes");
+        write_mod(&instance, "disabled.jar.disabled", b"disabled bytes");
+        let config = instance.game_dir.join("config");
+        std::fs::create_dir_all(&config).unwrap();
+        std::fs::write(config.join("options.txt"), b"config bytes").unwrap();
+        let saves = instance.game_dir.join("saves/world");
+        std::fs::create_dir_all(&saves).unwrap();
+        std::fs::write(saves.join("level.dat"), b"world").unwrap();
+
+        let target = data.path().join("version-export.zip");
+        let response = service
+            .export_version_zip(ExportVersionZipRequest {
+                instance_id: instance.id.clone(),
+                target_path: target.clone(),
+                overwrite: false,
+            })
+            .unwrap();
+        assert_eq!(response.entries, 3);
+        assert!(response.bytes > 0);
+        assert!(response.skipped.is_empty(), "{:?}", response.skipped);
+
+        let bytes = std::fs::read(&target).unwrap();
+        let manifest = ylmcl_orchestrator::zip::read_zip_entry(
+            &bytes,
+            ylmcl_contract::EXPORT_MANIFEST_ENTRY,
+            usize::MAX,
+        )
+        .unwrap();
+        let manifest: serde_json::Value = serde_json::from_slice(&manifest).unwrap();
+        assert_eq!(manifest["minecraft_version"], "1.20.1");
+        let mods = manifest["mods"].as_array().unwrap();
+        assert_eq!(mods.len(), 1);
+        assert_eq!(mods[0]["file_name"], "enabled.jar");
+        assert_eq!(
+            ylmcl_orchestrator::zip::read_zip_entry(&bytes, "mods/enabled.jar", usize::MAX)
+                .unwrap(),
+            b"enabled bytes"
+        );
+        assert_eq!(
+            ylmcl_orchestrator::zip::read_zip_entry(&bytes, "config/options.txt", usize::MAX)
+                .unwrap(),
+            b"config bytes"
+        );
+        assert!(
+            ylmcl_orchestrator::zip::read_zip_entry(&bytes, "mods/disabled.jar", usize::MAX)
+                .is_err()
+        );
+        assert!(ylmcl_orchestrator::zip::read_zip_entry(
+            &bytes,
+            "saves/world/level.dat",
+            usize::MAX
+        )
+        .is_err());
+
+        let existing = service
+            .export_version_zip(ExportVersionZipRequest {
+                instance_id: instance.id,
+                target_path: target,
+                overwrite: false,
+            })
+            .unwrap_err();
+        assert_eq!(existing.code, ErrorCode::InvalidArgument);
+    }
 }

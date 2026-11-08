@@ -678,6 +678,7 @@ impl File {
             )
         })?;
         Ok(ResolvedFile {
+            version_id: self.id.to_string(),
             url: url.into(),
             file_name: self.file_name.clone(),
             sha1: sha1.into(),

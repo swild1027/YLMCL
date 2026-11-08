@@ -7,11 +7,15 @@
 //! only observable facts.
 
 use std::collections::HashSet;
+use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
-use ylmcl_contract::{CommandError, ErrorCode, JavaCandidate, LaunchState};
+use ylmcl_contract::{
+    CommandError, ErrorCode, GcSetting, JavaCandidate, LaunchState, VersionSettingsOverrides,
+};
+use ylmcl_core::launch::GarbageCollector;
 use ylmcl_core::{resolve_legacy_launch_plan, safe_name, LaunchOptions, LaunchPaths};
 
 use crate::AppConfig;
@@ -29,12 +33,66 @@ pub(crate) fn game_command(program: &Path) -> Command {
     command
 }
 
+pub(crate) async fn run_pre_launch_command(
+    script: &str,
+    game_dir: &Path,
+    log_path: &Path,
+    stdout: &File,
+    stderr: &File,
+) -> Result<(), CommandError> {
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = game_command(Path::new("cmd.exe"));
+        command
+            .args(["/D", "/S", "/C"])
+            .raw_arg(format!("\"{script}\""));
+        command
+    };
+    #[cfg(not(windows))]
+    let mut command = {
+        let mut command = game_command(Path::new("/bin/sh"));
+        command.args(["-c", script]);
+        command
+    };
+    let failed = |error: std::io::Error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!(
+                "cannot run the pre-launch command in {}: {error}",
+                game_dir.display()
+            ),
+        )
+    };
+    command
+        .current_dir(game_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(stdout.try_clone().map_err(failed)?))
+        .stderr(Stdio::from(stderr.try_clone().map_err(failed)?));
+    let status = tokio::process::Command::from(command)
+        .kill_on_drop(true)
+        .status()
+        .await
+        .map_err(failed)?;
+    if !status.success() {
+        return Err(CommandError::new(
+            ErrorCode::InstallFailed,
+            format!(
+                "pre-launch command failed ({status}); see {}",
+                log_path.display()
+            ),
+        ));
+    }
+    Ok(())
+}
+
 /// Everything the caller decided about one launch before Java or the plan is
 /// inspected. The runtime layer builds this from a request or an instance
 /// document; this module never consults persisted state itself.
 #[derive(Clone)]
 pub(crate) struct LaunchSpec {
     pub(crate) game_dir: PathBuf,
+    pub(crate) local_writable_dir: Option<PathBuf>,
     pub(crate) version: String,
     pub(crate) player_name: String,
     pub(crate) memory_mb: i32,
@@ -47,6 +105,7 @@ pub(crate) struct LaunchSpec {
     pub(crate) client_id: Option<String>,
     pub(crate) xuid: Option<String>,
     pub(crate) java: Option<PathBuf>,
+    pub(crate) settings: VersionSettingsOverrides,
     /// The effective isolation decision resolved from the instance document.
     /// `None` keeps the legacy directory heuristic for instances that never
     /// took part in the policy.
@@ -103,6 +162,14 @@ pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
         client_id: spec.client_id.clone(),
         xuid: spec.xuid.clone(),
         isolation: spec.isolation,
+        auto_join_server: spec.settings.auto_join_server.clone(),
+        jvm_arguments: spec.settings.jvm_arguments.clone(),
+        game_arguments: spec.settings.game_arguments.clone().unwrap_or_default(),
+        garbage_collector: match spec.settings.gc {
+            Some(GcSetting::StandardG1) => GarbageCollector::StandardG1,
+            Some(GcSetting::Unspecified) => GarbageCollector::Unspecified,
+            Some(GcSetting::FollowGlobal) | None => GarbageCollector::Default,
+        },
         ..LaunchOptions::default()
     }
 }
@@ -112,20 +179,26 @@ pub(crate) fn prepare(
     spec: &LaunchSpec,
 ) -> Result<PreparedLaunch, CommandError> {
     let game_dir = std::path::absolute(&spec.game_dir).unwrap_or_else(|_| spec.game_dir.clone());
-    let marker = game_dir
-        .join("versions")
-        .join(safe_name(&spec.version))
-        .join(format!("{}.json", safe_name(&spec.version)));
-    if !marker.is_file() {
-        return Err(CommandError::invalid_argument(format!(
-            "version {} is not installed in {}: {} is missing",
-            spec.version,
-            game_dir.display(),
-            marker.display()
-        )));
-    }
-    let path_options = options_for(spec);
     let paths = LaunchPaths::new(&game_dir, &game_dir);
+    let paths = if let Some(writable_dir) = &spec.local_writable_dir {
+        paths.with_local_writable_dir(writable_dir)
+    } else {
+        let name = safe_name(&spec.version);
+        let marker = game_dir
+            .join("versions")
+            .join(&name)
+            .join(format!("{name}.json"));
+        if !marker.is_file() {
+            return Err(CommandError::invalid_argument(format!(
+                "version {} is not installed in {}: {} is missing",
+                spec.version,
+                game_dir.display(),
+                marker.display()
+            )));
+        }
+        paths
+    };
+    let path_options = options_for(spec);
     let plan =
         resolve_legacy_launch_plan(&paths, &spec.version, &path_options).map_err(|error| {
             CommandError::new(
@@ -140,7 +213,7 @@ pub(crate) fn prepare(
         ));
     }
 
-    if config.launch_test_hook.is_none() {
+    if config.launch_test_hook.is_none() && spec.settings.pre_launch_file_check != Some(false) {
         if let Some(missing) = plan.classpath.iter().find(|path| !path.is_file()) {
             return Err(CommandError::new(
                 ErrorCode::InstallFailed,
@@ -610,6 +683,7 @@ mod tests {
     fn an_authorized_identity_maps_into_core_launch_options() {
         let spec = LaunchSpec {
             game_dir: PathBuf::from("C:/game"),
+            local_writable_dir: None,
             version: "1.20.1".to_string(),
             player_name: "OnlinePlayer".to_string(),
             memory_mb: 2048,
@@ -619,6 +693,7 @@ mod tests {
             client_id: Some("client-1".to_string()),
             xuid: Some("12345".to_string()),
             java: None,
+            settings: Default::default(),
             isolation: None,
         };
         let options = options_for(&spec);
@@ -638,6 +713,7 @@ mod tests {
         let dir = temp_dir("uninstalled");
         let spec = LaunchSpec {
             game_dir: dir,
+            local_writable_dir: None,
             version: "1.8.9".to_string(),
             player_name: "Player".to_string(),
             memory_mb: 4096,
@@ -647,6 +723,7 @@ mod tests {
             client_id: None,
             xuid: None,
             java: None,
+            settings: Default::default(),
             isolation: None,
         };
         let error = prepare(&AppConfig::default(), &spec).unwrap_err();

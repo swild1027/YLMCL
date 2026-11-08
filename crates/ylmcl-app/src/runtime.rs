@@ -28,13 +28,14 @@ use serde_json::Value;
 use tokio::sync::oneshot;
 use ylmcl_contract::{
     CommandError, ErrorCode, InstanceIssue, LaunchReport, LaunchRequest, LaunchState,
-    ListSessionsResponse, SessionEndReason, SessionReport, SessionState,
+    ListSessionsResponse, SessionEndReason, SessionReport, SessionState, VersionSettingsOverrides,
 };
 use ylmcl_storage::write_atomic;
 
 use crate::auth_service::LaunchIdentity;
 use crate::instances::{self, LoadedInstance};
 use crate::launch::{self, LaunchSpec};
+use crate::launch_settings;
 use crate::AppConfig;
 
 const SESSION_SCHEMA_VERSION: u32 = 1;
@@ -67,6 +68,22 @@ pub(crate) struct SessionScope {
 impl SessionScope {
     pub(crate) fn for_instance(instance: &LoadedInstance) -> Self {
         Self::new(Some(instance.id().to_string()), instance.game_dir())
+    }
+
+    /// A local registration's settings belong to the launcher data tree.
+    pub(crate) fn for_instance_metadata(instance: &LoadedInstance) -> Self {
+        if instance.is_local() {
+            Self::for_local_metadata(instance.data_dir(), instance.id())
+        } else {
+            Self::for_instance(instance)
+        }
+    }
+
+    pub(crate) fn for_local_metadata(data_dir: &Path, id: &str) -> Self {
+        Self::new(
+            Some(id.to_string()),
+            data_dir.join(".ylmcl-instance-locks").join(id),
+        )
     }
 
     pub(crate) fn for_game_dir(game_dir: &Path) -> Self {
@@ -754,7 +771,7 @@ pub(crate) fn ensure_previous_session_is_settled(
 
 struct LaunchTarget {
     scope: SessionScope,
-    instance_id: Option<String>,
+    instance: Option<LoadedInstance>,
     spec: LaunchSpec,
 }
 
@@ -762,6 +779,7 @@ fn resolve_target(
     config: &AppConfig,
     request: &LaunchRequest,
     identity: Option<&LaunchIdentity>,
+    settings: VersionSettingsOverrides,
 ) -> Result<LaunchTarget, CommandError> {
     if let Some(instance_id) = request.instance_id.as_deref() {
         let data_dir = config.data_dir.as_deref().ok_or_else(|| {
@@ -791,7 +809,7 @@ fn resolve_target(
             let requested =
                 std::path::absolute(&request.game_dir).unwrap_or_else(|_| request.game_dir.clone());
             let expected = std::path::absolute(&game_dir).unwrap_or_else(|_| game_dir.clone());
-            if requested != expected {
+            if normalized_game_key(&requested) != normalized_game_key(&expected) {
                 return Err(CommandError::new(
                     ErrorCode::InvalidArgument,
                     format!(
@@ -802,7 +820,7 @@ fn resolve_target(
                 ));
             }
         }
-        if !instance.is_installed() {
+        if !instance.is_local() && !instance.is_installed() {
             return Err(CommandError::new(
                 ErrorCode::InvalidArgument,
                 format!(
@@ -827,20 +845,33 @@ fn resolve_target(
                 }
             }
         }
+        let memory_mb = launch_settings::memory_mb(
+            request.memory_mb,
+            settings.memory,
+            instance.document.memory_mb,
+        )?;
+        let java = request
+            .java
+            .clone()
+            .or_else(|| settings.java_path.clone())
+            .or_else(|| {
+                instance
+                    .document
+                    .java
+                    .as_ref()
+                    .map(|java| java.path.clone())
+            });
         let scope = SessionScope::for_instance(&instance);
         Ok(LaunchTarget {
             scope,
-            instance_id: Some(instance_id.to_string()),
             spec: LaunchSpec {
                 game_dir,
+                local_writable_dir: None,
                 version,
                 player_name: identity
                     .map(|who| who.player_name.clone())
                     .unwrap_or_else(|| instance.document.identity.name.clone()),
-                memory_mb: request
-                    .memory_mb
-                    .or(instance.document.memory_mb)
-                    .unwrap_or(4096),
+                memory_mb,
                 uuid: Some(
                     identity
                         .map(|who| who.player_uuid.clone())
@@ -854,15 +885,11 @@ fn resolve_target(
                 },
                 client_id: identity.map(|who| who.client_id.clone()),
                 xuid: identity.and_then(|who| who.xuid.clone()),
-                isolation: instance.effective_isolation(),
-                java: request.java.clone().or_else(|| {
-                    instance
-                        .document
-                        .java
-                        .as_ref()
-                        .map(|java| java.path.clone())
-                }),
+                isolation: None,
+                java,
+                settings,
             },
+            instance: Some(instance),
         })
     } else {
         let version = request.version.trim();
@@ -883,9 +910,10 @@ fn resolve_target(
         let scope = SessionScope::for_game_dir(&game_dir);
         Ok(LaunchTarget {
             scope,
-            instance_id: None,
+            instance: None,
             spec: LaunchSpec {
                 game_dir,
+                local_writable_dir: None,
                 version: version.to_string(),
                 player_name: identity
                     .map(|who| who.player_name.clone())
@@ -903,6 +931,7 @@ fn resolve_target(
                 xuid: identity.and_then(|who| who.xuid.clone()),
                 isolation: None,
                 java: request.java.clone(),
+                settings: Default::default(),
             },
         })
     }
@@ -913,6 +942,7 @@ pub(crate) async fn launch(
     coordination: &SharedCoordination,
     request: LaunchRequest,
     identity: Option<&LaunchIdentity>,
+    settings: VersionSettingsOverrides,
 ) -> Result<LaunchReport, CommandError> {
     if let Some(timeout) = request.timeout_ms {
         if Instant::now()
@@ -922,7 +952,7 @@ pub(crate) async fn launch(
             return Err(CommandError::invalid_argument("timeout is too large"));
         }
     }
-    let target = resolve_target(config, &request, identity)?;
+    let target = resolve_target(config, &request, identity, settings)?;
     let scope = target.scope.clone();
     let started = Instant::now();
     let session_id = new_session_id(&scope);
@@ -952,7 +982,7 @@ pub(crate) async fn launch(
 async fn launch_owned(
     config: &AppConfig,
     coordination: &SharedCoordination,
-    target: LaunchTarget,
+    mut target: LaunchTarget,
     session_id: String,
     owner: BusyOwner,
     started: Instant,
@@ -961,6 +991,13 @@ async fn launch_owned(
 ) -> Result<LaunchReport, CommandError> {
     ensure_previous_session_is_settled(coordination, &target.scope)?;
     prune_terminal_sessions(&target.scope);
+    if let Some(instance) = &target.instance {
+        let isolation = instance.isolation_override()?;
+        target.spec.isolation = isolation.or_else(|| instance.effective_isolation());
+        target.spec.local_writable_dir = instance
+            .is_local()
+            .then(|| instance.writable_game_dir(&target.spec.version, isolation));
+    }
     let prepared_config = config.clone();
     let prepared_spec = target.spec.clone();
     let prepared =
@@ -972,7 +1009,18 @@ async fn launch_owned(
                     format!("launch preparation failed: {e}"),
                 )
             })??;
-    let log_path = prepare_log(&target.scope, &session_id, &prepared, &target)?;
+    if target.instance.is_some() {
+        tokio::fs::create_dir_all(&prepared.game_dir)
+            .await
+            .map_err(|error| {
+                io_error(
+                    "create the game working directory",
+                    &prepared.game_dir,
+                    error.to_string(),
+                )
+            })?;
+    }
+    let log_path = prepare_log(&target.scope, &session_id, &prepared)?;
     let log_file = OpenOptions::new()
         .append(true)
         .open(&log_path)
@@ -983,6 +1031,10 @@ async fn launch_owned(
     let stderr = log_file
         .try_clone()
         .map_err(|error| io_error("clone the session log", &log_path, error.to_string()))?;
+    if let Some(script) = &target.spec.settings.pre_launch_command {
+        launch::run_pre_launch_command(script, &prepared.game_dir, &log_path, &stdout, &stderr)
+            .await?;
+    }
     let mut command = launch::game_command(&prepared.program);
     command.args(&prepared.args);
     command.current_dir(&prepared.game_dir);
@@ -1002,7 +1054,7 @@ async fn launch_owned(
     let record = SessionRecord {
         schema_version: SESSION_SCHEMA_VERSION,
         session_id: session_id.clone(),
-        instance_id: target.instance_id.clone(),
+        instance_id: target.scope.instance_id.clone(),
         pid,
         owner_pid: std::process::id(),
         state: SessionState::Started,
@@ -1084,7 +1136,7 @@ async fn launch_owned(
     Ok(report_to_launch(
         &awaiting,
         &prepared,
-        &target.instance_id,
+        &target.scope.instance_id,
         started,
     ))
 }
@@ -1093,7 +1145,6 @@ fn prepare_log(
     scope: &SessionScope,
     session_id: &str,
     prepared: &launch::PreparedLaunch,
-    target: &LaunchTarget,
 ) -> Result<PathBuf, CommandError> {
     std::fs::create_dir_all(&scope.logs_dir).map_err(|error| {
         io_error(
@@ -1110,10 +1161,7 @@ fn prepare_log(
         .map_err(|error| io_error("create the session log", &path, error.to_string()))?;
     let header = format!(
         "session: {session_id}\ninstance: {}\nversion: {}\njava: {}\nstarted_unix_ms: {}\n",
-        target
-            .instance_id
-            .clone()
-            .unwrap_or_else(|| "-".to_string()),
+        scope.instance_id.as_deref().unwrap_or("-"),
         prepared.version,
         prepared.java.display(),
         now_unix_ms()

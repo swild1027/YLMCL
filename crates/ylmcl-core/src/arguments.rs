@@ -1,4 +1,4 @@
-use crate::context::{is_allowed, LaunchProfile, RuleEnvironment};
+use crate::context::{is_allowed, GarbageCollector, LaunchProfile, RuleEnvironment};
 use crate::error::PlanError;
 use crate::values::{assets_index_name, path_string};
 use serde_json::Value;
@@ -133,6 +133,15 @@ pub(crate) fn build_replacements(
     add("${clientid}", launch.client_id.clone().unwrap_or_default());
     add("${auth_xuid}", launch.xuid.clone().unwrap_or_default());
     add("${quickPlayPath}", String::new());
+    add(
+        "${quickPlayMultiplayer}",
+        launch
+            .auto_join_server
+            .as_deref()
+            .unwrap_or_default()
+            .trim()
+            .to_string(),
+    );
     Ok(map)
 }
 
@@ -191,6 +200,24 @@ fn append_jvm_arguments(
     }
 }
 
+fn selects_collector(argument: &str) -> bool {
+    matches!(
+        argument
+            .strip_prefix("-XX:+Use")
+            .or_else(|| argument.strip_prefix("-XX:-Use")),
+        Some(
+            "SerialGC"
+                | "ParallelGC"
+                | "ParallelOldGC"
+                | "ConcMarkSweepGC"
+                | "G1GC"
+                | "ZGC"
+                | "ShenandoahGC"
+                | "EpsilonGC"
+        )
+    )
+}
+
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn build_jvm_args(
     version: &VersionView<'_>,
@@ -206,7 +233,7 @@ pub(crate) fn build_jvm_args(
     // player has not supplied JVM arguments of their own. Install planning and
     // launch planning must agree on this: the same version has to produce the
     // same JVM command line no matter which side asked.
-    if launch.extra_jvm.is_none() {
+    if launch.extra_jvm.is_none() && launch.jvm_arguments.is_none() {
         append_jvm_arguments(&mut args, version.default_user_jvm_arguments, replacements);
     }
     append_jvm_arguments(&mut args, version.jvm_arguments, replacements);
@@ -229,6 +256,12 @@ pub(crate) fn build_jvm_args(
     }
     args.retain(|a| !a.is_empty());
 
+    if launch.garbage_collector == GarbageCollector::Unspecified {
+        args.retain(|arg| !selects_collector(arg));
+    }
+    if let Some(extra) = &launch.jvm_arguments {
+        args.extend(extra.iter().map(|arg| apply(arg, replacements)));
+    }
     if launch.memory_mb > 0 {
         // The configured value is the ceiling. A default-user or version
         // fragment may carry its own -Xms (26.3 ships -Xms2G); leaving it in
@@ -261,15 +294,25 @@ pub(crate) fn build_jvm_args(
     {
         args.push("-Dminecraft.launcher.version=1.0.5-preview".to_string());
     }
-    // Exact flags only: "-XX:-UseZGC" disables the collector and must never
-    // count as enabling it.
-    let uses_zgc = args.iter().any(|a| a == "-XX:+UseZGC");
-    let uses_g1gc = args.iter().any(|a| a == "-XX:+UseG1GC");
-    if uses_zgc && uses_g1gc {
-        return Err(PlanError::ConflictingGc(version.id.to_string()));
-    }
-    if version.java_major >= 8 && !uses_zgc && !uses_g1gc {
-        args.push("-XX:+UseG1GC".to_string());
+    match launch.garbage_collector {
+        GarbageCollector::StandardG1 => {
+            args.retain(|arg| !selects_collector(arg));
+            args.push("-XX:+UseG1GC".to_string());
+        }
+        GarbageCollector::Default => {
+            let uses_zgc = args.iter().any(|a| a == "-XX:+UseZGC");
+            let uses_g1gc = args.iter().any(|a| a == "-XX:+UseG1GC");
+            if uses_zgc && uses_g1gc {
+                return Err(PlanError::ConflictingGc(version.id.to_string()));
+            }
+            let uses_collector = args
+                .iter()
+                .any(|arg| arg.starts_with("-XX:+") && selects_collector(arg));
+            if version.java_major >= 8 && !uses_collector {
+                args.push("-XX:+UseG1GC".to_string());
+            }
+        }
+        GarbageCollector::Unspecified => {}
     }
     args.retain(|a| {
         !a.to_lowercase().starts_with("-djna.tmpdir=")
@@ -316,6 +359,10 @@ pub(crate) fn build_game_args(
         let context = RuleEnvironment {
             custom_resolution: true,
             demo: launch.demo,
+            quick_play_multiplayer: launch
+                .auto_join_server
+                .as_ref()
+                .is_some_and(|address| !address.trim().is_empty()),
             ..Default::default()
         };
         for arg in version.game_arguments {
@@ -397,8 +444,9 @@ pub(crate) fn build_game_args(
         args.push("--demo".to_string());
     }
     if let Some(server) = launch
-        .server
+        .auto_join_server
         .as_deref()
+        .or(launch.server.as_deref())
         .map(str::trim)
         .filter(|s| !s.is_empty())
     {
@@ -435,6 +483,12 @@ pub(crate) fn build_game_args(
             args.push(apply(&part, replacements));
         }
     }
+    args.extend(
+        launch
+            .game_arguments
+            .iter()
+            .map(|arg| apply(arg, replacements)),
+    );
     args
 }
 
@@ -560,5 +614,41 @@ mod tests {
             apply("${auth_player_name}", &replacements),
             "${auth_access_token}"
         );
+    }
+
+    #[test]
+    fn server_uses_the_version_quick_play_rule_or_legacy_server_flags() {
+        let server = "test.invalid:25570";
+        let game_arguments = vec![json!({
+            "rules": [{"action": "allow", "features": {"is_quick_play_multiplayer": true}}],
+            "value": ["--quickPlayMultiplayer", "${quickPlayMultiplayer}"],
+        })];
+        let mut version = VersionView {
+            id: "test",
+            version_type: "release",
+            java_major: 17,
+            jvm_arguments: &[],
+            default_user_jvm_arguments: &[],
+            game_arguments: &game_arguments,
+            minecraft_arguments: "",
+            asset_index: None,
+            assets: "",
+        };
+        let profile = LaunchProfile {
+            auto_join_server: Some(server.into()),
+            ..Default::default()
+        };
+        let replacements = vec![("${quickPlayMultiplayer}".into(), server.into())];
+        let modern = build_game_args(&version, &profile, &replacements, &[]);
+        assert!(modern
+            .windows(2)
+            .any(|pair| pair == ["--quickPlayMultiplayer", server]));
+        assert!(!modern.iter().any(|arg| arg == "--server"));
+
+        version.game_arguments = &[];
+        let legacy = build_game_args(&version, &profile, &replacements, &[]);
+        assert!(legacy
+            .windows(4)
+            .any(|args| args == ["--server", "test.invalid", "--port", "25570"]));
     }
 }

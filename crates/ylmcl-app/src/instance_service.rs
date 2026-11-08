@@ -1,12 +1,23 @@
 //! Instance application use cases. Persistence stays in instances, process
 //! ownership in runtime; this module composes them without transport knowledge.
+use std::path::{Path, PathBuf};
+
 use crate::{instances, runtime, AppService};
 use ylmcl_contract::{
-    CommandError, CreateInstanceRequest, ErrorCode, InstanceSummary, LauncherStateDto,
-    ListInstancesResponse, RenameInstanceRequest, SelectInstanceRequest,
+    CommandError, CreateInstanceRequest, ErrorCode, InstanceComponent, InstanceSummary,
+    LauncherStateDto, ListInstancesResponse, RenameInstanceRequest, SelectInstanceRequest,
     SetInstanceIsolationRequest, SetLauncherIsolationRequest, SetLauncherSettingsRequest,
     StartInstallRequest, StartInstallResponse,
 };
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct InstanceDirectories {
+    pub game_root: PathBuf,
+    pub version_dir: PathBuf,
+    pub writable_dir: PathBuf,
+    /// An external pool shares this directory with other versions.
+    pub shared_writable_dir: bool,
+}
 
 impl AppService {
     /// Create the first persisted instance document. The returned id is stable
@@ -20,6 +31,80 @@ impl AppService {
         let created = instances::create(data_dir, request)?;
         let registry = instances::load_registry(data_dir)?;
         Ok(created.summary(registry.selected_instance_id.as_deref() == Some(created.id())))
+    }
+
+    /// Register a discovered folder in place. Discovery supplies the observed
+    /// components, or an empty list for an unreadable version.
+    pub fn register_local_version(
+        &self,
+        game_root: &Path,
+        folder: &str,
+        components: Vec<InstanceComponent>,
+    ) -> Result<InstanceSummary, CommandError> {
+        let data_dir = self.require_data_dir()?;
+        let (layout, id) = instances::local_layout(game_root, folder)?;
+        let scope = runtime::SessionScope::for_local_metadata(data_dir, &id);
+        let owner = runtime::BusyOwner::Config("register local version".to_string());
+        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
+        let instance = instances::register_local_version(data_dir, layout, id, components)?;
+        let selection = instances::launcher_state(data_dir)?.selected_instance_id;
+        Ok(instance.summary(selection.as_deref() == Some(instance.id())))
+    }
+
+    /// Preview the external version directory a delete confirmation will remove.
+    pub fn local_version_delete_path(&self, instance_id: &str) -> Result<PathBuf, CommandError> {
+        let registry = instances::find(self.require_data_dir()?, instance_id)?;
+        instances::local_delete_path(
+            registry
+                .find(instance_id)
+                .expect("instance found in registry"),
+        )
+    }
+
+    /// Remove the confirmed external version directory and its launcher registration.
+    pub fn delete_local_version(
+        &self,
+        instance_id: &str,
+        confirmed_path: &Path,
+    ) -> Result<(), CommandError> {
+        let data_dir = self.require_data_dir()?;
+        let registry = instances::find(data_dir, instance_id)?;
+        let instance = registry
+            .find(instance_id)
+            .expect("instance found in registry");
+        if instances::local_delete_path(instance)? != confirmed_path {
+            return Err(CommandError::invalid_argument(
+                "the confirmed version directory has changed",
+            ));
+        }
+        let owner = runtime::BusyOwner::Config("delete local version".to_string());
+        let game_scope = runtime::SessionScope::for_instance(instance);
+        let _game =
+            runtime::ScopeGuard::acquire(&self.coordination, game_scope.clone(), owner.clone())?;
+        runtime::ensure_previous_session_is_settled(&self.coordination, &game_scope)?;
+        let metadata = runtime::SessionScope::for_instance_metadata(instance);
+        let _metadata = runtime::ScopeGuard::acquire(&self.coordination, metadata, owner)?;
+        instances::delete_local_version(data_dir, instance_id, confirmed_path)
+    }
+
+    /// Resolve the directories used for opening folders and addressing game data.
+    pub fn instance_directories(
+        &self,
+        instance_id: &str,
+    ) -> Result<InstanceDirectories, CommandError> {
+        let registry = instances::find(self.require_data_dir()?, instance_id)?;
+        let instance = registry
+            .find(instance_id)
+            .expect("instance found in registry");
+        let version = instance.runtime_version()?;
+        let game_root = instance.game_dir();
+        let writable_dir = instance.writable_game_dir(&version, instance.isolation_override()?);
+        Ok(InstanceDirectories {
+            version_dir: instance.version_dir(&version),
+            shared_writable_dir: instance.is_local() && writable_dir == game_root,
+            game_root,
+            writable_dir,
+        })
     }
 
     /// Every readable instance plus an explicit list of documents that could
@@ -51,7 +136,7 @@ impl AppService {
                 CommandError::invalid_argument("instance disappeared; refresh and retry")
             })?
             .clone();
-        let scope = runtime::SessionScope::for_instance(&instance);
+        let scope = runtime::SessionScope::for_instance_metadata(&instance);
         let owner = runtime::BusyOwner::Config("rename".to_string());
         runtime::acquire_scope(&self.coordination, &scope, owner.clone())?;
         let result = instances::rename(data_dir, request);
@@ -67,7 +152,7 @@ impl AppService {
         let instance = registry
             .find(&request.instance_id)
             .ok_or_else(|| CommandError::invalid_argument("instance disappeared"))?;
-        let scope = runtime::SessionScope::for_instance(instance);
+        let scope = runtime::SessionScope::for_instance_metadata(instance);
         let owner = runtime::BusyOwner::Config("configuration".to_string());
         runtime::acquire_scope(&self.coordination, &scope, owner.clone())?;
         let result = instances::update_config(self.require_data_dir()?, request);
@@ -117,7 +202,10 @@ impl AppService {
         &self,
         request: SelectInstanceRequest,
     ) -> Result<LauncherStateDto, CommandError> {
-        instances::select(self.require_data_dir()?, request)
+        let data_dir = self.require_data_dir()?;
+        let _guard =
+            self.lock_local_metadata(data_dir, &request.instance_id, "select local version")?;
+        instances::select(data_dir, request)
     }
 
     pub fn launcher_state(&self) -> Result<LauncherStateDto, CommandError> {
@@ -131,7 +219,28 @@ impl AppService {
         &self,
         request: SetInstanceIsolationRequest,
     ) -> Result<InstanceSummary, CommandError> {
-        instances::set_isolation(self.require_data_dir()?, request)
+        let data_dir = self.require_data_dir()?;
+        let _guard =
+            self.lock_local_metadata(data_dir, &request.instance_id, "version isolation")?;
+        instances::set_isolation(data_dir, request)
+    }
+
+    fn lock_local_metadata(
+        &self,
+        data_dir: &Path,
+        instance_id: &str,
+        operation: &str,
+    ) -> Result<Option<runtime::ScopeGuard>, CommandError> {
+        let registry = instances::find(data_dir, instance_id)?;
+        let instance = registry
+            .find(instance_id)
+            .expect("instance found in registry");
+        if !instance.is_local() {
+            return Ok(None);
+        }
+        let scope = runtime::SessionScope::for_instance_metadata(instance);
+        let owner = runtime::BusyOwner::Config(operation.to_string());
+        runtime::ScopeGuard::acquire(&self.coordination, scope, owner).map(Some)
     }
 
     /// Change the launcher-level default. Existing instances keep the decision
@@ -166,7 +275,11 @@ impl AppService {
         })?;
         instance.ensure_supported_install()?;
         Ok(StartInstallRequest {
-            version: instance.game_version()?,
+            version: if instance.is_local() {
+                instance.runtime_version()?
+            } else {
+                instance.game_version()?
+            },
             game_dir: instance.game_dir(),
             cache: None,
             concurrency: None,

@@ -25,6 +25,7 @@ try {
       convertFileSrc: (path) => path,
       invoke: async (cmd, args) => {
         calls.push({ cmd, args });
+        if (cmd === "list_version_pools") return { pools: [] };
         if (cmd === "list_instances")
           return { instances, issues: [], selected_instance_id: selected };
         if (cmd === "launcher_state") return state();

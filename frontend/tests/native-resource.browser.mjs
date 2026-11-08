@@ -471,6 +471,9 @@ try {
       0,
     );
     await dialog.getByRole("button", { name: "查看 CurseForge" }).click();
+    await page.waitForFunction(() =>
+      window.calls.some(({ cmd }) => cmd === "plugin:opener|open_url"),
+    );
     assert.equal(
       (await calls(page, "plugin:opener|open_url")).at(-1).url,
       "https://www.curseforge.com/minecraft/mc-mods/sodium",

@@ -882,6 +882,24 @@ pub fn resolve_install_plan(
     graph: &VersionGraph,
     request: &InstallRequest,
 ) -> Result<InstallPlan, PlanError> {
+    resolve_plan(graph, request, None)
+}
+
+/// Plan transfers for the exact folders an existing version uses at launch.
+pub fn resolve_local_repair_plan(
+    graph: &VersionGraph,
+    request: &InstallRequest,
+    client_folder: &str,
+    writable_dir: &Path,
+) -> Result<InstallPlan, PlanError> {
+    resolve_plan(graph, request, Some((client_folder, writable_dir)))
+}
+
+fn resolve_plan(
+    graph: &VersionGraph,
+    request: &InstallRequest,
+    repair: Option<(&str, &Path)>,
+) -> Result<InstallPlan, PlanError> {
     let chain = graph.chain(&request.root_id)?;
     let registry = LoaderRegistry::new();
     let adapter = registry.select(&chain);
@@ -903,8 +921,21 @@ pub fn resolve_install_plan(
     for document in chain.iter().rev() {
         merged = Some(adapter.merge(merged.as_ref(), document, &request.environment)?);
     }
-    let merged = merged.ok_or_else(|| PlanError::UnknownVersion(request.root_id.clone()))?;
-    let mut plan = build_plan(&merged, request, selected, graph)?;
+    let mut merged = merged.ok_or_else(|| PlanError::UnknownVersion(request.root_id.clone()))?;
+    if let Some((client_folder, _)) = repair {
+        let client = graph
+            .get(client_folder)
+            .ok_or_else(|| PlanError::UnknownVersion(client_folder.to_string()))?;
+        merged.jar_id = client_folder.to_string();
+        merged.client = parse_client(&client.json);
+    }
+    let mut plan = build_plan(
+        &merged,
+        request,
+        selected,
+        graph,
+        repair.map(|(_, dir)| dir),
+    )?;
     adapter.adapt_plan(&mut plan);
     Ok(plan)
 }
@@ -1019,14 +1050,24 @@ fn build_plan(
     request: &InstallRequest,
     loader: LoaderKind,
     graph: &VersionGraph,
+    repair_dir: Option<&Path>,
 ) -> Result<InstallPlan, PlanError> {
     let folder = request.root_id.as_str();
-    let safe_folder = safe_name(folder);
-    let game_dir = crate::isolation::writable_game_dir(
-        &request.paths.game_dir,
-        folder,
-        request.instance.isolation,
-    );
+    let (safe_folder, safe_jar, game_dir) = if let Some(dir) = repair_dir {
+        crate::launch::validate_local_version_name(folder)?;
+        crate::launch::validate_local_version_name(&merged.jar_id)?;
+        (folder.to_string(), merged.jar_id.clone(), dir.to_path_buf())
+    } else {
+        (
+            safe_name(folder),
+            safe_name(&merged.jar_id),
+            crate::isolation::writable_game_dir(
+                &request.paths.game_dir,
+                folder,
+                request.instance.isolation,
+            ),
+        )
+    };
     let instance_dir = request.paths.game_dir.join("versions").join(&safe_folder);
     let libraries_dir = request.paths.game_dir.join("libraries");
     let assets_dir = request.paths.game_dir.join("assets");
@@ -1042,7 +1083,6 @@ fn build_plan(
         natives_dir: natives_dir.clone(),
     };
 
-    let safe_jar = safe_name(&merged.jar_id);
     let client_target = InstallTarget::new(
         TargetRoot::GameDir,
         format!("versions/{safe_jar}/{safe_jar}.jar"),

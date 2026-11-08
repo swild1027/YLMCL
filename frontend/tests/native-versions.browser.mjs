@@ -1,0 +1,664 @@
+// Run against pnpm dev:native. IPC fixtures exercise the UI, not disk operations.
+import assert from "node:assert/strict";
+import { createRequire } from "node:module";
+
+const { chromium } = createRequire(import.meta.url)(
+  process.env.PLAYWRIGHT_MODULE || "playwright",
+);
+const browser = await chromium.launch({
+  executablePath: process.env.BROWSER_EXECUTABLE,
+  headless: true,
+});
+try {
+  const page = await browser.newPage({
+    viewport: { width: 1200, height: 840 },
+  });
+  page.setDefaultTimeout(10000);
+  await page.addInitScript(() => {
+    let selected = "vanilla";
+    const instances = ["vanilla", "fabric"].map((id) => ({
+      schema_version: 1,
+      id,
+      name: id === "fabric" ? "林间小屋" : "原版存档",
+      game_dir: "test-game/" + id,
+      source: { kind: "official", id: "official" },
+      components: [
+        { id: "game", version: "1.20.1" },
+        ...(id === "fabric" ? [{ id, version: "0.15" }] : []),
+      ],
+      identity: { name: "Miner", uuid: "fixture" },
+      install_revision: 1,
+      installed: true,
+      selected: false,
+      created_unix_ms: 0,
+      updated_unix_ms: 0,
+    }));
+    instances.push({
+      ...instances[0],
+      id: "external",
+      name: "外部版本",
+      source: { kind: "local", id: "local-version" },
+    });
+    let startedScan = false;
+    let addedRoot;
+    const mod = (id, file, enabled) => ({
+      row_id: id,
+      file_name: file,
+      relative_path: "mods/" + file,
+      disk_path: "test/fabric/mods/" + file + (enabled ? "" : ".disabled"),
+      enabled,
+      managed: id === "active",
+      size_bytes: 10,
+      metadata: {
+        name: file,
+        version: "1.0",
+        source: "fabric_mod_json",
+        mod_ids: [id],
+        contained_mods: [id, id + "-nested"],
+      },
+    });
+    let mods = [
+      mod("active", "sodium.jar", true),
+      mod("inactive", "lithium.jar", false),
+    ];
+    let choseMod = false;
+    let updateChecks = 0;
+    let applyAttempts = 0;
+    const root = (name, broken = false) => ({
+      pool: {
+        pool_id: name,
+        kind: "discovered",
+        root: "test/" + name,
+        name,
+        version_count: 1,
+      },
+      versions: [
+        {
+          version_id: "same",
+          display_name: "同名版本",
+          version_dir: "test/" + name + "/versions/same",
+          category: broken ? "broken" : "vanilla",
+          cover: { kind: broken ? "broken" : "vanilla" },
+          json_valid: !broken,
+          client_jar_present: false,
+          supported: !broken,
+          issues: broken
+            ? [{ code: "missing_parent", message: "缺少父版本" }]
+            : [],
+        },
+      ],
+    });
+    const managed = (refreshed) => {
+      const value = root("受管池", refreshed);
+      value.pool.kind = "managed";
+      value.pool.pool_id = "fabric";
+      value.versions[0].display_name = "受管磁盘版本";
+      return value;
+    };
+    let cancelled = false;
+    let settings = { disable_mod_updates: false, java_path: "test/java.exe" };
+    window.calls = [];
+    window.__TAURI_INTERNALS__ = {
+      metadata: {
+        currentWindow: { label: "main" },
+        currentWebview: { label: "main" },
+      },
+      transformCallback: () => 1,
+      convertFileSrc: (path) => path,
+      invoke: async (command, args) => {
+        args = args && JSON.parse(JSON.stringify(args));
+        window.calls.push({ command, args });
+        const request = args?.request;
+        switch (command) {
+          case "list_instances":
+            return { instances, selected_instance_id: selected };
+          case "version_scan_bootstrap":
+            return { should_auto_scan: !startedScan };
+          case "list_version_pools":
+            return {
+              pools: [
+                root("根目录 A"),
+                managed(false),
+                ...(addedRoot ? [addedRoot] : []),
+              ],
+              active_scan:
+                startedScan && !cancelled
+                  ? {
+                      scan_id: "scan-1",
+                      state: "scanning",
+                      directories_visited: 0,
+                      pools: [],
+                    }
+                  : undefined,
+            };
+          case "start_version_scan":
+            startedScan = true;
+            return { scan_id: "scan-1", reused: false };
+          case "version_scan_status":
+            return {
+              scan_id: "scan-1",
+              state: cancelled ? "cancelled" : "scanning",
+              scope: "fixed_volumes",
+              directories_visited: 12,
+              pools: [root("根目录 B", true), managed(true)],
+            };
+          case "cancel_version_scan":
+            cancelled = true;
+            return { scan_id: "scan-1", cancelled: true };
+          case "choose_version_root":
+            return "test/手选根";
+          case "add_version_root": {
+            const added = root("手选根");
+            added.versions[0].instance_id = "external";
+            added.versions[0].display_name = "外部版本";
+            added.versions[0].cover = {
+              kind: "player_image",
+              image_path: "test/手选根/versions/same/.ylmcl/cover.png",
+            };
+            addedRoot = added;
+            return added;
+          }
+          case "start_instance_install":
+            throw { message: "缺少待补全的父版本文件" };
+          case "local_version_delete_preview":
+            return {
+              instance_id: request.instance_id,
+              version_id: "same",
+              game_root: "test/手选根",
+              version_dir: "test/手选根/versions/same",
+              version_dir_exists: true,
+            };
+          case "delete_local_version":
+            addedRoot = undefined;
+            instances.splice(
+              instances.findIndex(({ id }) => id === request.instance_id),
+              1,
+            );
+            selected = "vanilla";
+            return {
+              instance_id: request.instance_id,
+              deleted_path: request.confirmed_path,
+            };
+          case "read_version_cover":
+            return Uint8Array.from(
+              atob(
+                "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j4TcAAAAASUVORK5CYII=",
+              ),
+              (byte) => byte.charCodeAt(0),
+            ).buffer;
+          case "choose_version_launch_script":
+            return "test/chosen.cmd";
+          case "export_version_launch_script":
+            return { target_path: "test/generated.cmd" };
+          case "open_version_directory":
+            if (args.directory === "saves") throw { message: "存档目录不存在" };
+            return null;
+          case "version_mods_shared":
+            return args.instanceId === "external";
+          case "get_version_settings":
+            return {
+              instance_id: request.instance_id,
+              settings,
+              updated_unix_ms: 1,
+            };
+          case "set_version_settings":
+            settings = request.settings;
+            return {
+              instance_id: request.instance_id,
+              settings,
+              updated_unix_ms: 2,
+            };
+          case "select_instance":
+            selected = request.instance_id;
+            return instances.find(({ id }) => id === selected);
+          case "launcher_state":
+            return { isolation_policy: "off", settings: {} };
+          case "list_accounts":
+            return {
+              accounts: [
+                {
+                  account_id: "known-account",
+                  player_name: "Fixture Player",
+                  player_uuid: "fixture",
+                  needs_reauth: false,
+                },
+              ],
+            };
+          case "list_instance_sessions":
+            return { sessions: [] };
+          case "get_appearance":
+            return {
+              target: args.target,
+              display_name: "Steve",
+              model: "classic",
+              source: "default",
+            };
+          case "list_local_mods":
+            return {
+              instance_id: request.instance_id,
+              mods_dir: "test/fabric/mods",
+              rows: mods,
+            };
+          case "set_local_mod_enabled": {
+            const row = mods.find(({ row_id }) => row_id === request.row_id);
+            row.enabled = request.enabled;
+            return row;
+          }
+          case "remove_local_mod":
+            mods = mods.filter(({ row_id }) => row_id !== request.row_id);
+            return {
+              instance_id: request.instance_id,
+              row_id: request.row_id,
+              removed: true,
+            };
+          case "check_local_mod_updates":
+            updateChecks += 1;
+            return {
+              rows: [
+                {
+                  row_id: "active",
+                  source_id: "modrinth-v2",
+                  project_id: "source-project",
+                  current_file_id: "file-old",
+                  state: "update_available",
+                  candidate: {
+                    version_number: "1.1",
+                    file_name: "sodium-next.jar",
+                    version_id: "release-next",
+                    file_id: "file-next",
+                    ...(updateChecks > 1
+                      ? {
+                          checksum: {
+                            algorithm: "sha1",
+                            value: "a".repeat(40),
+                          },
+                        }
+                      : {}),
+                  },
+                },
+                { row_id: "inactive", state: "source_unknown" },
+              ],
+              unverified_rows: 1,
+            };
+          case "apply_local_mod_update": {
+            applyAttempts += 1;
+            if (applyAttempts === 1) throw { message: "现有 JAR 正被占用" };
+            const row = mods.find(({ row_id }) => row_id === request.row_id);
+            row.metadata.version = "1.1";
+            return { instance_id: request.instance_id, row };
+          }
+          case "choose_local_mod":
+            if (!choseMod) {
+              choseMod = true;
+              return null;
+            }
+            return "test/new.jar";
+          case "install_local_mod": {
+            const row = mod("new", "new.jar", true);
+            mods.push(row);
+            return row;
+          }
+          case "choose_version_zip":
+            return "test/chosen.zip";
+          case "export_version_zip":
+            return {
+              instance_id: request.instance_id,
+              path: "test/generated.zip",
+              entries: 3,
+              bytes: 20,
+            };
+          default:
+            return 1;
+        }
+      },
+    };
+  });
+  await page.goto(
+    (process.env.FRONTEND_URL || "http://127.0.0.1:1420") + "/#home",
+  );
+  await page.waitForFunction(() =>
+    window.calls.some(({ command }) => command === "start_version_scan"),
+  );
+  await page.getByRole("link", { name: "游戏实例" }).click();
+  await page.getByRole("heading", { name: "版本池" }).waitFor();
+  await page.getByRole("button", { name: /^根目录 A/ }).click();
+  await page.getByText("同名版本", { exact: true }).waitFor();
+  assert.equal(await page.getByText("缺少父版本", { exact: true }).count(), 0);
+
+  await page.getByRole("button", { name: /^根目录 B/ }).click();
+  await page.getByText("缺少父版本", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "取消扫描" }).click();
+  await page.getByRole("status").filter({ hasText: "扫描已取消" }).waitFor();
+  await page.getByRole("button", { name: /^受管池/ }).click();
+  await page.getByText("缺少父版本", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "添加已有文件夹" }).click();
+  await page.getByRole("button", { name: /^手选根/, pressed: true }).waitFor();
+  await page.waitForFunction(() =>
+    [...document.querySelectorAll("img.version-cover")].some(
+      (image) => image.naturalWidth > 0,
+    ),
+  );
+  await page.getByRole("button", { name: "外部版本", exact: true }).click();
+  await page
+    .getByRole("button", { name: "外部版本", exact: true, pressed: true })
+    .waitFor();
+  await page.getByRole("link", { name: "开始游戏" }).click();
+  const currentExternal = page.getByRole("region", {
+    name: "当前实例 外部版本",
+  });
+  await currentExternal.getByRole("button", { name: "启动游戏" }).click();
+  await currentExternal.getByRole("button", { name: "管理实例" }).click();
+  const externalDialog = page.getByRole("dialog", { name: "外部版本" });
+  await externalDialog.getByRole("button", { name: "导出启动脚本" }).click();
+  await externalDialog
+    .getByText("已导出启动脚本：test/generated.cmd", { exact: true })
+    .waitFor();
+  await externalDialog.getByRole("button", { name: "版本文件夹" }).click();
+  await externalDialog.getByRole("button", { name: "存档文件夹" }).click();
+  await externalDialog
+    .getByRole("alert")
+    .filter({ hasText: "存档目录不存在" })
+    .waitFor();
+  await externalDialog.getByRole("button", { name: "关闭对话框" }).click();
+  await currentExternal
+    .getByRole("button", { name: "管理 Mod", exact: true })
+    .click();
+  await externalDialog
+    .getByRole("tab", { name: "Mod 管理", selected: true })
+    .waitFor();
+  await externalDialog
+    .getByRole("status")
+    .filter({ hasText: "共享 Mod 目录" })
+    .waitFor();
+  assert.ok(
+    await externalDialog
+      .getByRole("button", { name: "从文件安装" })
+      .isDisabled(),
+  );
+  await externalDialog.getByRole("button", { name: "打开 Mod 文件夹" }).click();
+  await externalDialog.getByRole("button", { name: "详情 sodium.jar" }).click();
+  assert.ok(
+    await externalDialog
+      .getByRole("button", { name: "禁用", exact: true })
+      .isDisabled(),
+  );
+  assert.ok(
+    await externalDialog
+      .getByRole("button", { name: "删除", exact: true })
+      .isDisabled(),
+  );
+  await externalDialog.getByRole("button", { name: "关闭对话框" }).click();
+  await page.getByRole("link", { name: "游戏实例" }).click();
+  await page.getByRole("button", { name: /^手选根/ }).click();
+  await page.getByRole("button", { name: "补全 / 校验", exact: true }).click();
+  await page
+    .getByRole("alert")
+    .filter({ hasText: "缺少待补全的父版本文件" })
+    .waitFor();
+  await page
+    .getByRole("button", { name: "删除 外部版本", exact: true })
+    .click();
+  const deletion = page.getByRole("dialog", { name: "删除本机版本" });
+  await deletion
+    .getByText("test/手选根/versions/same", { exact: true })
+    .waitFor();
+  assert.equal(
+    await page.evaluate(
+      () =>
+        window.calls.filter(({ command }) => command === "delete_local_version")
+          .length,
+    ),
+    0,
+  );
+  await deletion.getByRole("button", { name: "确认删除此版本" }).click();
+  await deletion.waitFor({ state: "hidden" });
+  await page
+    .getByRole("button", { name: /^手选根/ })
+    .waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "YLMCL 管理版本" }).click();
+  await page.getByRole("button", { name: /林间小屋.*1\.20\.1/ }).click();
+  await page
+    .getByRole("button", { name: /林间小屋.*1\.20\.1/, pressed: true })
+    .waitFor();
+  if (process.env.VERSION_SCREENSHOT_DIR)
+    await page.screenshot({
+      path: process.env.VERSION_SCREENSHOT_DIR + "/version-library.png",
+    });
+
+  await page.getByRole("button", { name: "设置 林间小屋" }).click();
+  const dialog = page.getByRole("dialog", { name: "林间小屋" });
+  assert.equal(await dialog.getByRole("tab").count(), 4);
+  await dialog.getByRole("tab", { name: "设置" }).click();
+  await dialog.getByRole("button", { name: "保存实例配置" }).waitFor();
+  await dialog.getByText("高级设置与适用状态", { exact: true }).click();
+  assert.ok(await dialog.getByLabel("游戏窗口标题").isDisabled());
+  const title = dialog.getByLabel("Java 路径");
+  await title.fill("");
+  await dialog.getByLabel("内存分配", { exact: true }).selectOption("auto");
+  await dialog.getByLabel("版本登录方式").selectOption("online");
+  await dialog.getByLabel("版本正版账号").selectOption("known-account");
+  await dialog.getByRole("button", { name: "保存单版本覆盖" }).click();
+  await dialog.getByText("覆盖已保存。", { exact: true }).waitFor();
+  await dialog.getByRole("tab", { name: "导出" }).click();
+  await dialog.getByRole("button", { name: "选择保存位置并导出" }).click();
+  await dialog.getByText("test/generated.zip", { exact: true }).waitFor();
+  await dialog.getByRole("tab", { name: "概览" }).click();
+  await dialog.getByLabel("自定义显示名称").fill("收藏显示名");
+  await dialog.getByRole("button", { name: "保存个性化" }).click();
+  await dialog.getByText("覆盖已保存。", { exact: true }).waitFor();
+
+  await dialog.getByRole("tab", { name: "Mod 管理" }).click();
+  await dialog.getByRole("button", { name: "禁用 1", exact: true }).click();
+  const disabledName = dialog.getByText("lithium.jar", { exact: true });
+  assert.equal(
+    await disabledName.evaluate(
+      (el) => getComputedStyle(el).textDecorationLine,
+    ),
+    "line-through",
+  );
+  assert.equal(await dialog.getByText("cloud.zip", { exact: true }).count(), 0);
+  await dialog.getByRole("button", { name: "全选当前结果" }).click();
+  assert.equal(
+    await dialog
+      .getByRole("checkbox", { name: "选择 lithium.jar" })
+      .isChecked(),
+    true,
+  );
+  if (process.env.VERSION_SCREENSHOT_DIR)
+    await page.screenshot({
+      path: process.env.VERSION_SCREENSHOT_DIR + "/version-mods.png",
+    });
+
+  await dialog.getByRole("button", { name: "详情 lithium.jar" }).click();
+  await dialog.getByText("包含的 Mod：inactive、inactive-nested").waitFor();
+  await dialog.getByRole("button", { name: "定位文件" }).click();
+  await dialog.getByRole("button", { name: "启用", exact: true }).click();
+  await dialog.getByRole("button", { name: "启用 2", exact: true }).click();
+  await dialog.getByRole("button", { name: "删除", exact: true }).click();
+  await dialog.getByRole("button", { name: "确认删除", exact: true }).click();
+  await dialog.getByRole("button", { name: "启用 1", exact: true }).waitFor();
+  async function setUpdatesPolicy(value) {
+    await dialog.getByRole("tab", { name: "设置" }).click();
+    await dialog.getByText("高级设置与适用状态", { exact: true }).click();
+    await dialog
+      .getByRole("combobox", { name: /禁止更新 Mod/ })
+      .selectOption(value);
+    await dialog.getByRole("button", { name: "保存单版本覆盖" }).click();
+    await dialog.getByText("覆盖已保存。", { exact: true }).waitFor();
+    await dialog.getByRole("tab", { name: "Mod 管理" }).click();
+  }
+  await setUpdatesPolicy("true");
+  await dialog.getByText("此版本的设置已禁止检查和应用 Mod 更新。").waitFor();
+  assert.ok(
+    await dialog.getByRole("button", { name: "检查兼容更新" }).isDisabled(),
+  );
+  await setUpdatesPolicy("false");
+  await dialog.getByRole("button", { name: "检查兼容更新" }).click();
+  await dialog.getByRole("button", { name: "可更新 1", exact: true }).click();
+  await dialog.getByRole("button", { name: "有兼容更新" }).click();
+  const updateReview = page.getByRole("dialog", {
+    name: "兼容更新 · sodium.jar",
+  });
+  await updateReview.getByText("候选版本 1.1 · sodium-next.jar").waitFor();
+  await updateReview.getByText("来源尚未提供可验证的 SHA-1。").waitFor();
+  assert.ok(
+    await updateReview.getByRole("button", { name: "确认更新" }).isDisabled(),
+  );
+  await updateReview.getByRole("button", { name: "返回 Mod 列表" }).click();
+  await dialog.getByRole("button", { name: "详情 sodium.jar" }).click();
+  await dialog.getByText("兼容候选 1.1 · sodium-next.jar").waitFor();
+  await dialog.getByRole("button", { name: "检查兼容更新" }).click();
+  await dialog.getByRole("button", { name: "有兼容更新" }).click();
+  await updateReview.getByRole("button", { name: "确认更新" }).click();
+  await updateReview
+    .getByRole("alert")
+    .filter({ hasText: "现有 JAR 正被占用" })
+    .waitFor();
+  await updateReview.getByRole("button", { name: "确认更新" }).click();
+  await updateReview.waitFor({ state: "hidden" });
+  await dialog
+    .getByRole("status")
+    .filter({ hasText: "已更新 sodium.jar · 1.1" })
+    .waitFor();
+  const install = dialog.getByRole("button", { name: "从文件安装" });
+  await install.click();
+  assert.equal(
+    await page.evaluate(
+      () =>
+        window.calls.filter(({ command }) => command === "install_local_mod")
+          .length,
+    ),
+    0,
+  );
+  await install.click();
+  await dialog.getByRole("button", { name: "全部 2", exact: true }).click();
+  await dialog.getByText("new.jar", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "下载新 Mod" }).click();
+  await page.waitForFunction(
+    () => location.hash === "#download?category=mod&instance=fabric",
+  );
+  const calls = await page.evaluate(() => window.calls);
+  const applyRequests = calls
+    .filter(({ command }) => command === "apply_local_mod_update")
+    .map(({ args }) => args.request);
+  assert.equal(applyRequests.length, 2);
+  assert.deepEqual(applyRequests[0], {
+    instance_id: "fabric",
+    row_id: "active",
+    source_id: "modrinth-v2",
+    project_id: "source-project",
+    version_id: "release-next",
+    file_id: "file-next",
+    file_name: "sodium-next.jar",
+    expected_sha1: "a".repeat(40),
+  });
+  assert.deepEqual(applyRequests[1], applyRequests[0]);
+  assert.deepEqual(
+    calls.find(({ command }) => command === "export_version_launch_script")
+      .args,
+    { request: { instance_id: "external", target_path: "test/chosen.cmd" } },
+  );
+  assert.deepEqual(
+    calls.find(({ command }) => command === "read_version_cover").args,
+    {
+      instanceId: "external",
+      imagePath: "test/手选根/versions/same/.ylmcl/cover.png",
+    },
+  );
+  assert.deepEqual(
+    calls
+      .filter(({ command }) => command === "open_version_directory")
+      .map(({ args }) => args),
+    [
+      { instanceId: "external", directory: "version" },
+      { instanceId: "external", directory: "saves" },
+      { instanceId: "external", directory: "mods" },
+    ],
+  );
+  assert.deepEqual(
+    calls.find(({ command }) => command === "start_instance_install").args,
+    { instanceId: "external", installerJava: null, installerSha1: null },
+  );
+  assert.deepEqual(
+    calls.find(({ command }) => command === "delete_local_version").args,
+    {
+      request: {
+        instance_id: "external",
+        confirmed_path: "test/手选根/versions/same",
+      },
+    },
+  );
+  assert.deepEqual(
+    calls.find(({ command }) => command === "reveal_local_mod").args,
+    { instanceId: "fabric", rowId: "inactive" },
+  );
+  assert.equal(
+    calls.filter(({ command }) => command === "version_scan_bootstrap").length,
+    1,
+  );
+  assert.equal(
+    calls.filter(({ command }) => command === "start_version_scan").length,
+    1,
+  );
+  assert.deepEqual(
+    calls.find(({ command }) => command === "launch_instance").args,
+    { instanceId: "external" },
+  );
+  assert.deepEqual(
+    calls.find(({ command }) => command === "start_version_scan").args,
+    { request: { include_fixed_volumes: true } },
+  );
+  assert.deepEqual(
+    calls.find(({ command }) => command === "cancel_version_scan").args,
+    { request: { scan_id: "scan-1" } },
+  );
+  assert.deepEqual(
+    calls.find(({ command }) => command === "add_version_root").args,
+    { request: { path: "test/手选根" } },
+  );
+  assert.deepEqual(
+    calls.find(({ command }) => command === "set_version_settings").args,
+    {
+      request: {
+        instance_id: "fabric",
+        settings: {
+          memory: "auto",
+          disable_mod_updates: false,
+          login: { online: { account_id: "known-account" } },
+        },
+      },
+    },
+  );
+  assert.deepEqual(
+    calls.filter(({ command }) => command === "set_version_settings").at(-1)
+      .args,
+    {
+      request: {
+        instance_id: "fabric",
+        settings: {
+          display_name: "收藏显示名",
+          login: { online: { account_id: "known-account" } },
+          memory: "auto",
+          disable_mod_updates: false,
+        },
+      },
+    },
+  );
+  assert.deepEqual(
+    calls.find(({ command }) => command === "export_version_zip").args,
+    { request: { instance_id: "fabric", target_path: "test/chosen.zip" } },
+  );
+  assert.deepEqual(
+    calls.find(({ command }) => command === "install_local_mod").args,
+    { request: { instance_id: "fabric", path: "test/new.jar" } },
+  );
+  assert.deepEqual(
+    calls.find(({ command }) => command === "remove_local_mod").args,
+    { request: { instance_id: "fabric", row_id: "inactive" } },
+  );
+  console.log(
+    "Version discovery, overrides, local Mod operations, compatible updates, ZIP and download target passed.",
+  );
+} finally {
+  await browser.close();
+}

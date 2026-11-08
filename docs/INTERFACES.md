@@ -127,6 +127,60 @@ cancelled=false 可表示提交已开始或已经结束，当前 status 没有 C
 - 模组提交核对实例实际 game/loader；收据与依赖仅由app维护，UI不解析jar/文件名重建事实。隔离资源路径沿当前已安装目录决定，锁仍占根game scope；文件已就绪不代表光影/材质在游戏中已启用。
 - 资源直接异步用例尚未拥有统一job/取消接口，不伪装成既有安装job。当前准确范围见[终验](DOWNLOAD-PACK-ACCEPTANCE.md)；原加法记录中的“旧wire兼容”不构成greenfield新增兼容义务。
 
+## LOCAL-VERSIONS-PACK LV-B1 首接点（ds-executor）
+
+发布者/输入：ds-executor，`codex/ds-local-versions`，基线 `adb54d4`（产品基线 `f5a5e72`）。加法于 `CONTRACT_VERSION=2`，不改既有 DTO、枚举字符串或安装/实例任务；首接点 SHA 见本人 CURRENT 与包内通知。生产写入范围仅 contract、CLI、app 用例与本文。
+
+- Wire：`contract/src/versions.rs` 的 `VersionPoolKind`（`managed`/`discovered`）、`VersionPoolSummary`、`VersionPoolSnapshot`、`LocalVersionEntry`、`VersionCategory`（`mod_capable`/`vanilla`/`broken`）、`VersionIssueCode`、`VersionScanScope`/`VersionScanState`/`VersionScanStatus`、`StartVersionScanRequest/Response`、`CancelVersionScanRequest/Response`、`AddVersionRootRequest`、`ListVersionPoolsResponse`；按版本设置 `VersionSettingsOverrides`、`MemorySetting`、`GcSetting`、`GetVersionSettingsRequest`、`SetVersionSettingsRequest`、`VersionSettingsResponse`。命令名常量：`list_version_pools`、`start_version_scan`、`version_scan_status`、`cancel_version_scan`、`add_version_root`、`get_version_settings`、`set_version_settings`。
+- 唯一入口：`AppService::list_version_pools` / `start_version_scan` / `version_scan_status` / `cancel_version_scan` / `add_version_root` / `version_settings` / `set_version_settings`；CLI `versions list|scan|status|cancel|add|settings get|set`。Tauri 与 TS 只做薄适配，不重建目录判据、分类或设置校验。
+- 池身份：`managed` 池以既有实例 id 为 `pool_id`，由实例 `game_dir` 投影，不二次登记；`discovered` 池的 `pool_id` 为规范化路径摘要（`p-<16 hex>`）。同路径（Windows 忽略大小写）是刷新而非第二池。外部版本目前没有 `instance_id` 字段；稳定身份映射由 leader 的目标解析切片提供，本切片不自行编造。
+- 发现：候选根必须有结构证据 `versions/` 且至少一个 `<name>/<name>.json`，同名目录不算；版本行按目录名，解析 `id`、`type`、`inheritsFrom` 链，并用既有 `LoaderRegistry` 识别 `standard`/`fabric`/`forge`/`neoforge`/`quilt`。`json_valid`、`loader`、`client_jar_present`、`supported` 是独立事实：坏 JSON/缺父版本为 `broken` 并给 `issues`，Quilt 因本构建无启动通路为 `supported=false`+`unsupported_loader`，无 jar 的原版仍为 `vanilla` 且可补全。发现阶段只读，不做完整哈希或文件校验。
+- 扫描任务：`start_version_scan` 先走已知根（已登记根、实例 `game_dir`、`%APPDATA%/.minecraft` 等常见位置），`include_fixed_volumes=true` 才用单路 `std::fs::read_dir` 顺序枚举固定卷（Windows `GetDriveTypeW` 仅取固定盘）；跳过资产/库/存档/系统目录、目录链接与超深路径。同一 `AppService` 只有一个枚举 worker：运行中再次 `start` 返回同一 `scan_id` 且 `reused=true`，已终止的扫描会被新任务替换。`status` 给增量 `pools`、`current`、`directories_visited`、真实读取 `issues` 与终态；`cancel` 在枚举批次间生效并保留已确认池，终态 `cancelled` 后再次 cancel 返回 `cancelled=false`。进程退出即停止本任务，不承诺重启后续跑。
+- 持久化：`<data_dir>/version-pools.json` 是 app 私有登记（`schema_version=1`，记录路径与时间），扫描完成后与手动添加共用同一去重/原子写规则；文件损坏或未知 schema 拒绝覆盖。设置文档为 `<data_dir>/version-settings/<sha1(instance_id)[..16]>.json`，含 `instance_id` 与显式覆盖值；读时校验归属，写前校验内存下限/空标题/空命令等真实输入边界。未保存读为 `updated_unix_ms=0` 与空覆盖，不写默认值。CLI `settings set` 默认把本次给定字段合并进已保存覆盖（未给字段保持不变），`--reset` 才整份替换；wire 仍是整份覆盖文档。
+- 边界：设置 DTO 只持久化玩家显式覆盖，`None` 始终表示继承；有效值解析（实例覆盖 > 启动器全局 > 内建默认）与实际生效属 leader 的 `LV-L2` 启动链，本切片不宣称已生效。跨游戏根共享父版本（同一加载器 profile 的父版本在另一根）未在本切片解析，按 `missing_parent` 如实列出；共享布局、原地启动、补全/删除与真实写目录接 leader 明确 SHA。
+- 消费者：gpt-executor 消费上述命令/DTO 接版本池、三组计数、行分类与四栏设置读写；ds-reviewer 用双根/同名版本/损坏继承/无 jar/Quilt 样本组装候选。真实窗口、首屏响应与 SSD 深扫性能未在本切片验证，不能以单元/集成测试替代。
+
+### LV-B2 首接点（ds-executor）
+
+- Wire：`contract/src/mods.rs` 的 `LocalModRow`/`LocalModMetadata`/`ModMetadataSource`/`ModIssue`、`ListLocalModsRequest/Response`、`SetLocalModEnabledRequest`、`RemoveLocalModRequest/Response`、`InstallLocalModRequest`、`CheckModUpdatesRequest/Response`、`ModUpdateState`/`ModUpdateRow`/`ModUpdateCandidate`、`ExportVersionZipRequest/Response`；命令名 `list_local_mods`、`set_local_mod_enabled`、`remove_local_mod`、`install_local_mod`、`check_local_mod_updates`、`export_version_zip`。`VersionSettingsOverrides` 加法 `display_name`/`description`/`favorite`（概览个性化，仅展示，不改身份与文件）。
+- 唯一入口：`AppService::list_local_mods` / `set_local_mod_enabled` / `remove_local_mod` / `install_local_mod` / `check_local_mod_updates(async)` / `export_version_zip`；CLI `mods list|enable|disable|remove|install|updates` 与 `versions export --instance --target [--overwrite]`。行标识 `row_id` 由后端按根相对路径生成（`row-<16 hex>`），CLI/UI 只回传，后端重新解析真实文件，不接受外部路径拼接。
+- 行的事实：以实例真实可写 `mods/` 为底（隔离布局沿既有 `writable_game_dir` 解析，与资源安装同一 `resource_root`）。`*.jar` 为启用、`*.jar.disabled` 为禁用，一行对应一个基础文件名；JAR 元数据优先 `fabric.mod.json` → `quilt.mod.json` → `META-INF/mods.toml`/`META-INF/neoforge.mods.toml` → `META-INF/mcmod.info`，都不存在或解析失败时才回退文件名并给 `issues`（`unreadable_jar`/`jar_too_large`/`metadata_unreadable`）。单 JAR 元数据读取上限 64 MiB；列表不做完整哈希。已有资源收据按文件名合并，给出 `managed`/`receipt_id`/`source_id`/`project_id`/`version_id`/`file_id`/`sha1`；无收据的玩家文件保持 local 行，不冒充来源。
+- 本地操作：启用/停用走既有资源规则（收据行调用 `set_resource_enabled`，含依赖/冲突守卫并同步收据；玩家行在 game_dir 协调锁内改名 `.disabled`）。删除：收据行调用 `remove_resource`（磁盘字节与收据不符时保留并报错），玩家行在锁内删除。`install_local_mod` 仅接受 `.jar`，复制到可写 `mods/`，同名默认拒绝、显式 `overwrite=true` 才替换；不创建受管收据。所有写操作与安装/启动共用 game_dir 协调锁。
+- 更新检查：只查有收据且来源可确认的行；按收据 `source_id`/`project_id`/`game_version`/`loader` 走既有 `list_resource_files`，比较最新文件 id：同日为 `up_to_date`，不同为 `update_available` 并给候选（file/version_number/checksum）；无兼容文件为 `no_compatible_release`；来源未知或无收据为 `source_unknown`/计入 `unverified_rows`；单行查询失败为 `check_failed` 并带 message，不中断其他行。检查只读，不自动替换文件。
+- 基础导出：`export_version_zip` 在所选路径生成包含 `ylmcl-export.json`（格式/实例/游戏与加载器清单/启用 Mod 与收据校验值/排除项）、启用 Mod（归档内扁平 `mods/<file>`，禁用项不收）、可写目录 `config/` 的 ZIP；世界/存档/日志/缓存/启动器状态永不收录。归档为 stored（无压缩）ZIP，写入同目录临时文件后单次 rename 发布；同名目标默认拒绝，`overwrite=true` 才替换。条目上限 4096、总量 512 MiB。
+- 边界：外部未登记版本的 Mod/导出需要 leader 的目标解析接点；当前沿用与资源安装相同的实例可写目录解析，leader 发布 `register_local_version`/`instance_directories` SHA 后改为单一目录来源。设置有效值（内存/窗口/隔离/进服）仍在 leader `LV-L2` 启动链，本切片只持久化覆盖。真实 JAR 元数据、游戏内启停、更新替换、ZIP 解包和原生窗口均未在本切片实测；受控测试只证明行事实、锁内操作、收据同步与归档形状。
+
+### LV-B3：接入 leader 目标解析与首次扫描触发（ds-executor）
+
+- 已接入 leader LV-L1A 产品提交 `6c97aae`（merge 提交 `532afc5`，按本包 Git 委托消费明确 SHA）。`LocalVersionEntry.instance_id` 加法：发现行在 `register_local_version` 后带稳定实例 id，可直接走 `select_instance`/`launch`；坏版本仍登记（空组件）并保留诊断。
+- 扫描/添加登记：`add_version_root` 与扫描 worker 对每个有版本文档的目录调用 `register_local_version(game_root, folder, components)`。组件只来自链上可证事实：始终有 `game`；加载器版本仅从真实库坐标（`net.fabricmc:fabric-loader`、`org.quiltmc:quilt-loader`、`net.minecraftforge:forge`、`net.neoforged:neoforge`）提取，提取不到不编造加载器组件。登记失败的行保留并给 `registration_failed`，不消失。
+- 池归属：扫描不再遍历启动器内置实例的游戏根（已知根与固定卷均跳过），`list_version_pools` 仍把受管实例投影为 `managed` 池；`source.id=local-version` 的外部登记实例从 managed 投影排除，只作 `discovered` 池出现。读取已登记根时按根+目录确定性补出 `instance_id`，不靠 GET 写盘。
+- 首次自动扫描：`VERSION_SCAN_BOOTSTRAP_COMMAND="version_scan_bootstrap"`、`VersionScanBootstrapResponse{should_auto_scan, active_scan}`、`AppService::version_scan_bootstrap`；标记持久在 `<data_dir>/version-scan.json`（schema 1），先写标记再返回 true，同一数据目录只自动触发一次，重启不再自动扫描；手动 `start_version_scan` 不受该标记限制。CLI `versions bootstrap`。
+- 共享目录写入：资源/Mod 解析统一走实例 `writable_game_dir`；外部本地版本若与其它版本共用游戏根（`shared_writable_dir`），列表/定位/导出可读，但资源安装、启停、删除与本地 Mod 安装返回 `invalid_argument`，要求使用版本专属隔离目录，不自动搬移或合并。
+- 未验：真实原生窗口中的扫描登记与启动、固定卷深扫、共享目录真实布局、游戏内启停/更新替换/ZIP 解包；leader 的补全/删除与设置生效仍在后续切片。受控测试只覆盖登记、池归属、首次触发与共享写拒绝。
+
+### LV-B4：补全/删除入口与 Mod 精确路径（ds-executor）
+
+- 已接入 leader LV-L1B 产品提交 `de415bd`（merge `b2128e0`）。补全沿用既有安装链：`AppService::instance_install_request` / `start_instance_install` 对外部 `instance_id` 返回版本目录名与游戏根，CLI `versions repair` 复用同一 job 事件/终态路径；版本 JSON 由 leader 保留。
+- 删除 wire：`VERSION_DELETE_PREVIEW_COMMAND="local_version_delete_preview"` → `LocalVersionDeletePreviewRequest/Response`（`instance_id`、`version_id`、`game_root`、实际 `version_dir`、`version_dir_exists`）；`VERSION_DELETE_COMMAND="delete_local_version"` → `DeleteLocalVersionRequest{instance_id, confirmed_path}/Response`。`AppService::local_version_delete_preview` / `delete_local_version_confirmed`；`confirmed_path` 必须与预览路径一致，否则拒绝，删除覆盖版本目录内文件并移除启动器登记。CLI `versions delete-preview|delete --confirm-path`。
+- `LocalModRow.disk_path` 加法：实际磁盘文件（禁用项为 `.disabled` 全名），`relative_path` 仍是规范化活动身份；shell 可据此定位真实文件，不需要自行拼接。`LocalModMetadata.contained_mods` 加法：JAR 声明的全部 Mod id（Fabric 嵌套 `jars`、Forge/NeoForge 多个 `[[mods]]`、`mcmod.info` 多条目），`mod_ids` 仍为主 id，供详情列出包含的 Mod。
+- 边界：删除是不可逆外部目录操作，只对 `local-version` 外部实例提供；`de415bd` 已包含父引用检查（同根其他版本通过 `inheritsFrom`/`jar` 指向目标目录时拒绝并说明引用来源），删除成功还会清除指向它的启动器选中项。补全/删除的真实窗口与游戏内结果、共享布局均未实测。
+
+### LV-B5：版本行封面来源（ds-executor）
+
+- `LocalVersionEntry.cover` 加法：`VersionCoverKind` 为 `broken`（红石块）、`player_image`（真实 `image_path`）、`loader_default`（按行上 `loader` 由 React 选图）、`vanilla`（工作台）。优先级：坏版本文档 > 玩家图 `<version_dir>/.ylmcl/cover.png|jpg|jpeg|webp` > 加载器默认 > 原版。Rust 只给来源与真实路径，内置图资源映射仍由 React 维护；整合包封面当前启动器导入器未持久化，故不猜测。
+- 未验：真实原生窗口中的封面渲染与玩家图替换；受控测试只覆盖四类来源与优先级。
+
+### LV-L2 接点 wire（ds-executor 发布，实现归 leader）
+
+- 已接入 leader LV-L2A `37a3d57`（cherry-pick `1785b3e`）：按版本 Java/内存/JVM/游戏参数/GC/自动进服/启动前命令/库文件检查在现有 launch 入口生效，无新增 wire。
+- `VersionSettingsOverrides.login` 加法（`VersionLogin`：`inherit`/`offline`/`online{account_id?}`）：只持久化玩家选择，空 account id 拒绝；实际登录解析沿现有账号链，由 leader 的后续启动切片消费。CLI `versions settings set --login <inherit|offline|online> [--login-account ID]`。
+- `ModUpdateApplyRequest/Response` 与 `MODS_APPLY_UPDATE_COMMAND="apply_local_mod_update"` 已冻结：请求绑定 `instance_id`/`row_id`/source/project/version/file ids、`expected_sha1`（40 hex）与单段 `file_name`；`validate` 拒绝空字段、坏校验值和路径片段。`ModUpdateCandidate.version_id` 是候选发行版身份，前端必须用它提交 apply，不能用当前已装行的 version_id。实际下载、校验与失败回收替换事务由 leader LV-L2 实现，本切片只发布 wire。
+- 隔离一致性：资源安装、Mod 列表/写操作与 ZIP 导出已共用实例 `writable_game_dir`；启动与补全由 leader launch/install 链解析同一实例目录。当前未出现第二套目录规则；若后续启动脚本新增 native 入口，应携带 `instance_id` 复用该链，而不是另算路径。
+- 已接入 leader LV-L2B 产品 `3f78b04`：隔离切换在版本设置文件锁与 game_dir 协调锁内校验并拒绝会让运行中版本换目录的修改；`VersionLogin` 在启动入口消费（`online{account_id?}` 缺账号时要求 shell 选择账号，`offline` 固定离线身份）；Mod/资源写操作先取得 game_dir 协调锁再解析可写目录。
+- 已接入 leader LV-L2C 产品 `62e77ea`（cherry-pick `580caeb`）：`AppService::apply_local_mod_update(ModUpdateApplyRequest)` 复用原来源与下载器，校验候选文件身份、实际游戏/加载器、`expected_sha1` 与已安装旧 JAR，保留原文件名、行 id、收据 id 与启用状态；全局或版本 `disable_mod_updates` 时 check/apply 都返回明确错误。CLI `mods apply-update --row <ROW_ID> --source <ID> --project <ID> --version <ID> --file <FILE_ID> --sha1 <40HEX> --file-name <NAME>`。
+- `VERSION_EXPORT_LAUNCH_SCRIPT_COMMAND="export_version_launch_script"`、`ExportVersionLaunchScriptRequest{instance_id,target_path,overwrite}`、`ExportVersionLaunchScriptResponse{target_path}`：`AppService::export_version_launch_script` 生成 Windows `.cmd`，内容调用当前安装的启动器 `--launch-instance=<instance_id> --data-dir="<绝对数据目录>"`。launcher 路径取服务进程的 `current_exe`，数据目录取服务配置，JS 只传实例与保存位置；目标必须是 `.cmd`，默认拒绝覆盖，同名 `overwrite=true` 才替换。转义由 Rust 生成端负责：字面 `%` 写成 `%%`，开头 `setlocal DisableDelayedExpansion` 让 `!` 保持字面，含空格与中文的路径原样放入双引号；shell 不复制这些规则。
+
 ## 社区来源：Modrinth / CurseForge
 
 - 搜索、发行版、单文件安装及整合包请求共用 `source`：缺省为 `modrinth-v2`，显式 CurseForge 使用 `curseforge-v1`。项目/发行版返回 `source_id`；UI 原样回传，CLI 用 `--source curseforge`。两个来源都复用 AppService、下载校验与实例管理。

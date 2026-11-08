@@ -1,0 +1,1673 @@
+//! Local game-root discovery, version pools and the background scan task.
+//!
+//! One owner: this module walks real directories, classifies version documents
+//! with the existing `LoaderRegistry`, and persists the roots it confirmed.
+//! It never installs, launches or writes into a game root. Managed instances
+//! stay owned by `instances`; a managed pool is projected from their `game_dir`
+//! instead of being registered a second time.
+
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use ylmcl_contract::{
+    AddVersionRootRequest, CommandError, ErrorCode, InstanceComponent, LocalVersionEntry,
+    StartVersionScanRequest, VersionCategory, VersionCover, VersionCoverKind, VersionIssue,
+    VersionIssueCode, VersionPoolIssue, VersionPoolKind, VersionPoolSnapshot, VersionPoolSummary,
+    VersionScanScope, VersionScanState, VersionScanStatus,
+};
+use ylmcl_core::{LoaderKind, LoaderRegistry, VersionDocument};
+use ylmcl_storage::{sha1_hex, write_atomic_blocking};
+
+use crate::instances;
+
+const POOLS_FILE: &str = "version-pools.json";
+const POOLS_SCHEMA_VERSION: u32 = 1;
+/// Inherited chains are short; the bound also stops a malformed cycle.
+const MAX_CHAIN: usize = 8;
+/// The Windows plan is single-way enumeration; this bounds a runaway tree
+/// without cutting normal `.minecraft` layouts (they sit 2-4 levels down).
+const MAX_DEPTH: usize = 10;
+/// Directory names cut from the deep walk. Assets, libraries and saves live
+/// under a confirmed root, so a whole tree must not be scanned through them.
+const SKIP_DIRS: &[&str] = &[
+    "$recycle.bin",
+    "system volume information",
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "node_modules",
+    ".git",
+    "target",
+    "assets",
+    "libraries",
+    "natives",
+    "logs",
+    "saves",
+    "crash-reports",
+    "versions",
+    ".gradle",
+    ".m2",
+    ".cache",
+];
+const SCAN_CHECK_INTERVAL: u64 = 64;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct PoolDocument {
+    schema_version: u32,
+    #[serde(default)]
+    roots: Vec<RegisteredRoot>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+impl Default for PoolDocument {
+    fn default() -> Self {
+        Self {
+            schema_version: POOLS_SCHEMA_VERSION,
+            roots: Vec::new(),
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct RegisteredRoot {
+    path: PathBuf,
+    added_unix_ms: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    last_scan_unix_ms: Option<u64>,
+}
+
+fn now_unix_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+fn storage_error(path: &Path, action: &str, error: impl std::fmt::Display) -> CommandError {
+    CommandError::new(
+        ErrorCode::InstallFailed,
+        format!("cannot {action} {}: {error}", path.display()),
+    )
+}
+
+fn invalid_argument(message: impl Into<String>) -> CommandError {
+    CommandError::new(ErrorCode::InvalidArgument, message)
+}
+
+fn pools_file(data_dir: &Path) -> PathBuf {
+    data_dir.join(POOLS_FILE)
+}
+
+fn normalize(path: &Path) -> PathBuf {
+    std::path::absolute(path).unwrap_or_else(|_| path.to_path_buf())
+}
+
+/// Case-insensitive comparison key on Windows; the same path written with a
+/// different case is the same root, not a second pool.
+fn path_key(path: &Path) -> String {
+    let text = normalize(path).to_string_lossy().replace('/', "\\");
+    if cfg!(windows) {
+        text.to_lowercase()
+    } else {
+        text
+    }
+}
+
+fn pool_id_for_root(root: &Path) -> String {
+    let digest = sha1_hex(path_key(root).as_bytes());
+    format!("p-{}", &digest[..16])
+}
+
+fn pool_name_for_root(root: &Path) -> String {
+    root.file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("Minecraft")
+        .to_string()
+}
+
+fn read_document(data_dir: &Path) -> Result<PoolDocument, CommandError> {
+    let file = pools_file(data_dir);
+    let bytes = match fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(PoolDocument::default())
+        }
+        Err(error) => return Err(storage_error(&file, "read version pools", error)),
+    };
+    let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
+        invalid_argument(format!(
+            "version pool registry {} is not valid JSON ({error}); left unchanged",
+            file.display()
+        ))
+    })?;
+    let schema = value
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if schema != POOLS_SCHEMA_VERSION as u64 {
+        return Err(invalid_argument(format!(
+            "version pool registry {} uses unsupported schema_version {schema} (this build writes {POOLS_SCHEMA_VERSION}); left unchanged",
+            file.display()
+        )));
+    }
+    serde_json::from_value(value).map_err(|error| {
+        invalid_argument(format!(
+            "version pool registry {} has an unknown shape ({error}); left unchanged",
+            file.display()
+        ))
+    })
+}
+
+fn read_registry(data_dir: &Path) -> Result<Vec<RegisteredRoot>, CommandError> {
+    Ok(read_document(data_dir)?.roots)
+}
+
+/// Persist newly confirmed roots. The caller holds the pool lock, so a
+/// concurrent manual add cannot be overwritten by a scan that read an older
+/// document: the merge re-reads the current file.
+fn persist_roots(data_dir: &Path, roots: &[PathBuf]) -> Result<Vec<RegisteredRoot>, CommandError> {
+    let mut document = read_document(data_dir)?;
+    if roots.is_empty() {
+        return Ok(document.roots);
+    }
+    let mut keys: HashSet<String> = document
+        .roots
+        .iter()
+        .map(|root| path_key(&root.path))
+        .collect();
+    let now = now_unix_ms();
+    for root in roots {
+        let root = normalize(root);
+        let key = path_key(&root);
+        if keys.insert(key.clone()) {
+            document.roots.push(RegisteredRoot {
+                path: root,
+                added_unix_ms: now,
+                last_scan_unix_ms: Some(now),
+            });
+        } else if let Some(existing) = document
+            .roots
+            .iter_mut()
+            .find(|existing| path_key(&existing.path) == key)
+        {
+            existing.last_scan_unix_ms = Some(now);
+        }
+    }
+    fs::create_dir_all(data_dir).map_err(|error| storage_error(data_dir, "create", error))?;
+    let file = pools_file(data_dir);
+    let bytes = serde_json::to_vec_pretty(&document).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot encode version pool registry: {error}"),
+        )
+    })?;
+    write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))?;
+    Ok(document.roots)
+}
+
+/// A candidate root is a game root only with real structure: a `versions/`
+/// directory containing at least one `<name>/<name>.json`. A same-named
+/// directory alone is never admitted.
+pub(crate) fn is_game_root(root: &Path) -> bool {
+    let versions = root.join("versions");
+    let Ok(entries) = fs::read_dir(&versions) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false)
+            && entry
+                .path()
+                .join(format!("{}.json", entry.file_name().to_string_lossy()))
+                .is_file()
+    })
+}
+
+/// Roots a launcher-managed instance already owns. Roots registered by the
+/// local-version target slice (`source.id = local-version`) are external pools,
+/// not managed ones, so they must not seed a second managed pool.
+pub(crate) fn managed_roots(
+    data_dir: &Path,
+) -> Result<Vec<(String, String, PathBuf)>, CommandError> {
+    let response = instances::list(data_dir)?;
+    Ok(response
+        .instances
+        .into_iter()
+        .filter(|instance| instance.source.id != LOCAL_VERSION_SOURCE)
+        .map(|instance| {
+            (
+                instance.id.clone(),
+                instance.name.clone(),
+                normalize(&instance.game_dir),
+            )
+        })
+        .collect())
+}
+
+const LOCAL_VERSION_SOURCE: &str = "local-version";
+
+/// Known roots for the first screen: registered roots and the conventional
+/// per-user Minecraft directories. Launcher-managed instance game directories
+/// are projected by the read side, never walked as an external pool.
+pub(crate) fn known_roots(
+    data_dir: &Path,
+    _managed: &[(String, String, PathBuf)],
+) -> Result<Vec<PathBuf>, CommandError> {
+    let mut roots: Vec<PathBuf> = Vec::new();
+    let mut keys: HashSet<String> = HashSet::new();
+    let mut push = |path: PathBuf| {
+        let path = normalize(&path);
+        if keys.insert(path_key(&path)) {
+            roots.push(path);
+        }
+    };
+    for registered in read_registry(data_dir)? {
+        push(registered.path);
+    }
+    for root in default_roots() {
+        push(root);
+    }
+    Ok(roots)
+}
+
+fn default_roots() -> Vec<PathBuf> {
+    let mut roots = Vec::new();
+    if let Some(appdata) = std::env::var_os("APPDATA") {
+        roots.push(PathBuf::from(appdata).join(".minecraft"));
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        roots.push(PathBuf::from(home).join(".minecraft"));
+    }
+    if let Some(user_profile) = std::env::var_os("USERPROFILE") {
+        // Cheap high-hit probe; only accepted when the structure is real.
+        roots.push(
+            PathBuf::from(user_profile)
+                .join("Desktop")
+                .join(".minecraft"),
+        );
+    }
+    roots
+}
+
+fn document_id(document: &Value) -> Option<&str> {
+    document
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+}
+
+fn document_inherits(document: &Value) -> Option<&str> {
+    document
+        .get("inheritsFrom")
+        .and_then(Value::as_str)
+        .filter(|id| !id.is_empty())
+}
+
+/// Walk `inheritsFrom` inside this root. A parent that lives in another root
+/// is reported instead of guessed: shared-parent resolution belongs to the
+/// target-directory slice, not to classification.
+fn resolve_chain<'a>(
+    version_id: &'a str,
+    documents: &'a BTreeMap<String, Value>,
+) -> Result<Vec<(&'a str, &'a Value)>, VersionIssue> {
+    let mut chain = Vec::new();
+    let mut seen = BTreeSet::new();
+    let mut current = version_id;
+    loop {
+        if !seen.insert(current.to_string()) {
+            return Err(VersionIssue {
+                code: VersionIssueCode::MissingParent,
+                message: format!("version {current} inherits from itself or a cycle"),
+            });
+        }
+        let Some(document) = documents.get(current) else {
+            return Err(VersionIssue {
+                code: VersionIssueCode::MissingParent,
+                message: format!("parent version {current} is not in this game root"),
+            });
+        };
+        chain.push((current, document));
+        match document_inherits(document) {
+            Some(parent) => {
+                if chain.len() >= MAX_CHAIN {
+                    return Err(VersionIssue {
+                        code: VersionIssueCode::MissingParent,
+                        message: format!(
+                            "inherit chain exceeds {MAX_CHAIN} documents; refusing to guess the base version"
+                        ),
+                    });
+                }
+                current = parent;
+            }
+            None => break,
+        }
+    }
+    Ok(chain)
+}
+
+/// One classified pool. Read errors are reported, never converted into a
+/// silently empty pool.
+/// One classified pool plus the components its version chain proved. The
+/// registration step fills each row's stable instance id.
+#[derive(Debug)]
+pub(crate) struct ClassifiedPool {
+    pub snapshot: VersionPoolSnapshot,
+    pub components: BTreeMap<String, Vec<InstanceComponent>>,
+}
+
+/// Assign a stable identity to every row the chain proved. A failed row stays
+/// visible with its own `registration_failed` issue instead of disappearing.
+pub(crate) type RegisterFn =
+    Arc<dyn Fn(&Path, &str, Vec<InstanceComponent>) -> Result<String, CommandError> + Send + Sync>;
+
+pub(crate) type RegisterRef<'a> =
+    &'a dyn Fn(&Path, &str, Vec<InstanceComponent>) -> Result<String, CommandError>;
+
+pub(crate) fn register_pool(
+    mut classified: ClassifiedPool,
+    register: RegisterRef<'_>,
+) -> ClassifiedPool {
+    let root = classified.snapshot.pool.root.clone();
+    for entry in &mut classified.snapshot.versions {
+        let components = classified
+            .components
+            .get(&entry.version_id)
+            .cloned()
+            .unwrap_or_default();
+        match register(&root, &entry.version_id, components) {
+            Ok(instance_id) => entry.instance_id = Some(instance_id),
+            Err(error) => entry.issues.push(VersionIssue {
+                code: VersionIssueCode::RegistrationFailed,
+                message: format!(
+                    "cannot register version {} for launch: {}",
+                    entry.version_id, error.message
+                ),
+            }),
+        }
+    }
+    classified
+}
+
+pub(crate) fn classify_pool(
+    root: &Path,
+    kind: VersionPoolKind,
+    pool_id: String,
+    name: String,
+    last_scan_unix_ms: Option<u64>,
+) -> Result<VersionPoolSnapshot, VersionPoolIssue> {
+    classify_pool_detailed(root, kind, pool_id, name, last_scan_unix_ms)
+        .map(|classified| classified.snapshot)
+}
+
+fn classify_pool_detailed(
+    root: &Path,
+    kind: VersionPoolKind,
+    pool_id: String,
+    name: String,
+    last_scan_unix_ms: Option<u64>,
+) -> Result<ClassifiedPool, VersionPoolIssue> {
+    let versions_root = root.join("versions");
+    let entries = fs::read_dir(&versions_root).map_err(|error| VersionPoolIssue {
+        path: versions_root.clone(),
+        message: format!("cannot read version directory: {error}"),
+    })?;
+
+    let mut dirs: Vec<(String, PathBuf)> = Vec::new();
+    let mut issues: Vec<VersionPoolIssue> = Vec::new();
+    for entry in entries.flatten() {
+        let file_type = match entry.file_type() {
+            Ok(file_type) => file_type,
+            Err(error) => {
+                issues.push(VersionPoolIssue {
+                    path: entry.path(),
+                    message: format!("cannot read directory entry type: {error}"),
+                });
+                continue;
+            }
+        };
+        if !file_type.is_dir() || file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        dirs.push((name, entry.path()));
+    }
+    dirs.sort_by(|left, right| left.0.cmp(&right.0));
+
+    let mut documents: BTreeMap<String, Value> = BTreeMap::new();
+    let mut dir_map: HashMap<String, PathBuf> = HashMap::new();
+    let mut broken_rows: Vec<LocalVersionEntry> = Vec::new();
+    for (dir_name, dir) in &dirs {
+        let document_path = dir.join(format!("{dir_name}.json"));
+        match fs::read(&document_path) {
+            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
+                Ok(value) if value.is_object() => {
+                    documents.insert(dir_name.clone(), value);
+                    dir_map.insert(dir_name.clone(), dir.clone());
+                }
+                Ok(_) => broken_rows.push(entry_with_issues(
+                    dir_name,
+                    dir,
+                    vec![VersionIssue {
+                        code: VersionIssueCode::InvalidVersionJson,
+                        message: "version document is valid JSON but not an object".to_string(),
+                    }],
+                )),
+                Err(error) => broken_rows.push(entry_with_issues(
+                    dir_name,
+                    dir,
+                    vec![VersionIssue {
+                        code: VersionIssueCode::InvalidVersionJson,
+                        message: format!("version document is not valid JSON: {error}"),
+                    }],
+                )),
+            },
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                broken_rows.push(entry_with_issues(
+                    dir_name,
+                    dir,
+                    vec![VersionIssue {
+                        code: VersionIssueCode::UnreadableVersionJson,
+                        message: format!("version directory has no {dir_name}.json document"),
+                    }],
+                ))
+            }
+            Err(error) => broken_rows.push(entry_with_issues(
+                dir_name,
+                dir,
+                vec![VersionIssue {
+                    code: VersionIssueCode::UnreadableVersionJson,
+                    message: format!("cannot read version document: {error}"),
+                }],
+            )),
+        }
+    }
+
+    let mut versions: Vec<LocalVersionEntry> = Vec::new();
+    let mut components: BTreeMap<String, Vec<InstanceComponent>> = BTreeMap::new();
+    for (dir_name, dir) in &dirs {
+        components.insert(dir_name.clone(), Vec::new());
+        let Some(document) = documents.get(dir_name) else {
+            continue;
+        };
+        let (entry, proved) = classify_version(dir_name, dir, &documents, &dir_map, document);
+        components.insert(dir_name.clone(), proved);
+        versions.push(entry);
+    }
+    for entry in &broken_rows {
+        components.entry(entry.version_id.clone()).or_default();
+    }
+    versions.extend(broken_rows);
+    versions.sort_by(|left, right| left.version_id.cmp(&right.version_id));
+
+    let pool = VersionPoolSummary {
+        pool_id,
+        kind,
+        root: normalize(root),
+        name,
+        version_count: versions.len(),
+        last_scan_unix_ms,
+    };
+    Ok(ClassifiedPool {
+        snapshot: VersionPoolSnapshot { pool, versions },
+        components,
+    })
+}
+
+/// Cover priority: broken document first, then the player's own image, then the
+/// loader default or vanilla picture. A modpack cover is not stored by this
+/// launcher's importer, so it is not guessed here.
+fn cover_for(dir: &Path, category: VersionCategory) -> VersionCover {
+    if category == VersionCategory::Broken {
+        return VersionCover::for_kind(VersionCoverKind::Broken);
+    }
+    for name in ["cover.png", "cover.jpg", "cover.jpeg", "cover.webp"] {
+        let path = dir.join(".ylmcl").join(name);
+        if path.is_file() {
+            return VersionCover {
+                kind: VersionCoverKind::PlayerImage,
+                image_path: Some(path),
+            };
+        }
+    }
+    if category == VersionCategory::ModCapable {
+        VersionCover::for_kind(VersionCoverKind::LoaderDefault)
+    } else {
+        VersionCover::for_kind(VersionCoverKind::Vanilla)
+    }
+}
+
+fn entry_with_issues(version_id: &str, dir: &Path, issues: Vec<VersionIssue>) -> LocalVersionEntry {
+    LocalVersionEntry {
+        version_id: version_id.to_string(),
+        display_name: version_id.to_string(),
+        version_dir: dir.to_path_buf(),
+        instance_id: None,
+        cover: VersionCover::for_kind(VersionCoverKind::Broken),
+        minecraft_version: None,
+        version_type: None,
+        loader: None,
+        category: VersionCategory::Broken,
+        json_valid: false,
+        client_jar_present: false,
+        supported: false,
+        issues,
+    }
+}
+
+fn classify_version(
+    version_id: &str,
+    dir: &Path,
+    documents: &BTreeMap<String, Value>,
+    dir_map: &HashMap<String, PathBuf>,
+    document: &Value,
+) -> (LocalVersionEntry, Vec<InstanceComponent>) {
+    let mut issues: Vec<VersionIssue> = Vec::new();
+    if document_id(document) != Some(version_id) {
+        issues.push(VersionIssue {
+            code: VersionIssueCode::IdMismatch,
+            message: format!(
+                "version document declares id {:?} but its directory is {version_id}",
+                document_id(document)
+            ),
+        });
+    }
+
+    let chain = match resolve_chain(version_id, documents) {
+        Ok(chain) => chain,
+        Err(issue) => {
+            issues.push(issue);
+            return (
+                LocalVersionEntry {
+                    version_id: version_id.to_string(),
+                    display_name: document_id(document).unwrap_or(version_id).to_string(),
+                    version_dir: dir.to_path_buf(),
+                    instance_id: None,
+                    cover: VersionCover::for_kind(VersionCoverKind::Broken),
+                    minecraft_version: None,
+                    version_type: document
+                        .get("type")
+                        .and_then(Value::as_str)
+                        .map(str::to_string),
+                    loader: None,
+                    category: VersionCategory::Broken,
+                    json_valid: true,
+                    client_jar_present: false,
+                    supported: false,
+                    issues,
+                },
+                Vec::new(),
+            );
+        }
+    };
+
+    let documents_view: Vec<VersionDocument> = chain
+        .iter()
+        .map(|(id, json)| VersionDocument {
+            id: id.to_string(),
+            json: (*json).clone(),
+        })
+        .collect();
+    let references: Vec<&VersionDocument> = documents_view.iter().collect();
+    let registry = LoaderRegistry::new();
+    let kind = registry.select(&references).kind();
+    let loader = kind.to_string();
+
+    let supported = !matches!(kind, LoaderKind::Quilt);
+    if !supported {
+        issues.push(VersionIssue {
+            code: VersionIssueCode::UnsupportedLoader,
+            message: format!(
+                "this build has no {loader} launch path yet; the version is listed but not launchable"
+            ),
+        });
+    }
+
+    let base = chain.last().expect("a chain has at least one document");
+    let minecraft_version = document_id(base.1).unwrap_or(base.0).to_string();
+
+    let mut client_jar_present = false;
+    for (id, _) in &chain {
+        if let Some(chain_dir) = dir_map.get(*id) {
+            if chain_dir.join(format!("{id}.jar")).is_file() {
+                client_jar_present = true;
+                break;
+            }
+        }
+    }
+    if !client_jar_present && document_inherits(document).is_none() {
+        issues.push(VersionIssue {
+            code: VersionIssueCode::MissingClientJar,
+            message: format!(
+                "no {version_id}.jar client jar; this version can be completed by an install"
+            ),
+        });
+    }
+
+    let category = if matches!(kind, LoaderKind::Standard) {
+        VersionCategory::Vanilla
+    } else {
+        VersionCategory::ModCapable
+    };
+
+    // The registration components are only what the chain proves: the base
+    // game always, one loader component when its version is readable. A
+    // version without a provable loader version is not invented.
+    let mut components = vec![InstanceComponent {
+        id: "game".to_string(),
+        version: minecraft_version.clone(),
+        source: None,
+    }];
+    if !matches!(kind, LoaderKind::Standard) {
+        if let Some(version) = loader_version(kind, &chain) {
+            components.push(InstanceComponent {
+                id: loader.clone(),
+                version,
+                source: None,
+            });
+        }
+    }
+
+    (
+        LocalVersionEntry {
+            version_id: version_id.to_string(),
+            display_name: document_id(document).unwrap_or(version_id).to_string(),
+            version_dir: dir.to_path_buf(),
+            instance_id: None,
+            cover: cover_for(dir, category),
+            minecraft_version: Some(minecraft_version),
+            version_type: document
+                .get("type")
+                .and_then(Value::as_str)
+                .map(str::to_string),
+            loader: Some(loader),
+            category,
+            json_valid: true,
+            client_jar_present,
+            supported,
+            issues,
+        },
+        components,
+    )
+}
+
+/// The loader version declared by the inherited profile's libraries. Only
+/// real library coordinates are used; an unreadable chain yields no component.
+fn loader_version(kind: LoaderKind, chain: &[(&str, &Value)]) -> Option<String> {
+    let prefixes: &[&str] = match kind {
+        LoaderKind::Fabric => &["net.fabricmc:fabric-loader:"],
+        LoaderKind::Quilt => &["org.quiltmc:quilt-loader:"],
+        LoaderKind::Forge => &["net.minecraftforge:forge:"],
+        LoaderKind::NeoForge => &["net.neoforged:neoforge:"],
+        LoaderKind::Standard => return None,
+    };
+    for (_, document) in chain {
+        let Some(libraries) = document.get("libraries").and_then(Value::as_array) else {
+            continue;
+        };
+        for library in libraries {
+            let Some(name) = library.get("name").and_then(Value::as_str) else {
+                continue;
+            };
+            for prefix in prefixes {
+                if let Some(rest) = name.strip_prefix(prefix) {
+                    let rest = rest.split('@').next().unwrap_or(rest);
+                    if !rest.is_empty() {
+                        return Some(rest.to_string());
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// The background scan task. Starting another scan while this one runs
+/// attaches to the same task instead of spawning a second enumerator.
+pub(crate) struct ScanTask {
+    pub(crate) id: String,
+    cancel: AtomicBool,
+    progress: Mutex<ScanProgress>,
+}
+
+struct ScanProgress {
+    state: VersionScanState,
+    scope: VersionScanScope,
+    started_unix_ms: u64,
+    finished_unix_ms: Option<u64>,
+    current: Option<String>,
+    directories_visited: u64,
+    pools: Vec<VersionPoolSnapshot>,
+    issues: Vec<VersionPoolIssue>,
+    error: Option<String>,
+}
+
+impl ScanTask {
+    pub(crate) fn new(id: String, include_fixed_volumes: bool) -> Self {
+        Self {
+            id,
+            cancel: AtomicBool::new(false),
+            progress: Mutex::new(ScanProgress {
+                state: VersionScanState::Scanning,
+                scope: if include_fixed_volumes {
+                    VersionScanScope::FixedVolumes
+                } else {
+                    VersionScanScope::KnownRoots
+                },
+                started_unix_ms: now_unix_ms(),
+                finished_unix_ms: None,
+                current: None,
+                directories_visited: 0,
+                pools: Vec::new(),
+                issues: Vec::new(),
+                error: None,
+            }),
+        }
+    }
+
+    pub(crate) fn status(&self) -> VersionScanStatus {
+        let progress = self.progress.lock().unwrap();
+        VersionScanStatus {
+            scan_id: self.id.clone(),
+            state: progress.state,
+            scope: progress.scope,
+            started_unix_ms: progress.started_unix_ms,
+            finished_unix_ms: progress.finished_unix_ms,
+            current: progress.current.clone(),
+            directories_visited: progress.directories_visited,
+            pools: progress.pools.clone(),
+            issues: progress.issues.clone(),
+            error: progress.error.clone(),
+        }
+    }
+
+    pub(crate) fn is_running(&self) -> bool {
+        !self.progress.lock().unwrap().state.is_terminal()
+    }
+
+    /// Returns true while the scan is still running. The worker observes the
+    /// flag between enumeration steps and records the terminal state itself; a
+    /// request after that terminal state is refused instead of claiming a
+    /// cancellation that will not change anything.
+    pub(crate) fn cancel(&self) -> bool {
+        let progress = self.progress.lock().unwrap();
+        if progress.state.is_terminal() {
+            return false;
+        }
+        self.cancel.store(true, Ordering::SeqCst);
+        true
+    }
+
+    fn push_pool(&self, pool: VersionPoolSnapshot) {
+        self.progress.lock().unwrap().pools.push(pool);
+    }
+
+    fn push_issue(&self, issue: VersionPoolIssue) {
+        self.progress.lock().unwrap().issues.push(issue);
+    }
+
+    fn set_current(&self, path: &Path, visited: u64) {
+        let mut progress = self.progress.lock().unwrap();
+        progress.current = Some(path.to_string_lossy().into_owned());
+        progress.directories_visited = visited;
+    }
+
+    fn cancelled(&self) -> bool {
+        self.cancel.load(Ordering::SeqCst)
+    }
+
+    fn finish(&self, state: VersionScanState, error: Option<String>) {
+        let mut progress = self.progress.lock().unwrap();
+        if progress.state.is_terminal() {
+            return;
+        }
+        progress.state = state;
+        progress.finished_unix_ms = Some(now_unix_ms());
+        progress.current = None;
+        progress.error = error;
+    }
+}
+
+/// Spawn the one enumerator. It owns no service reference: it reads roots,
+/// classifies them into the task, and persists confirmed roots under the pool
+/// lock passed in.
+pub(crate) fn spawn_scan(
+    task: Arc<ScanTask>,
+    data_dir: PathBuf,
+    managed: Vec<(String, String, PathBuf)>,
+    include_fixed_volumes: bool,
+    pool_lock: Arc<Mutex<()>>,
+    register: RegisterFn,
+) {
+    let worker_task = Arc::clone(&task);
+    match std::thread::Builder::new()
+        .name("ylmcl-version-scan".to_string())
+        .spawn(move || {
+            run_scan(
+                worker_task,
+                data_dir,
+                managed,
+                include_fixed_volumes,
+                pool_lock,
+                register,
+            )
+        }) {
+        Ok(_) => {}
+        Err(error) => task.finish(
+            VersionScanState::Failed,
+            Some(format!("cannot start version scan worker: {error}")),
+        ),
+    }
+}
+
+fn run_scan(
+    task: Arc<ScanTask>,
+    data_dir: PathBuf,
+    managed: Vec<(String, String, PathBuf)>,
+    include_fixed_volumes: bool,
+    pool_lock: Arc<Mutex<()>>,
+    register: RegisterFn,
+) {
+    let registered_keys: HashSet<String> = match read_registry(&data_dir) {
+        Ok(roots) => roots.iter().map(|root| path_key(&root.path)).collect(),
+        Err(error) => {
+            task.finish(VersionScanState::Failed, Some(error.to_string()));
+            return;
+        }
+    };
+    let managed_keys: HashSet<String> = managed.iter().map(|(_, _, root)| path_key(root)).collect();
+    let mut found: Vec<PathBuf> = Vec::new();
+    // Known roots first: registered roots and the conventional Minecraft
+    // locations. Launcher-managed instance game directories are never walked.
+    // The first screen stays usable while the deep pass continues.
+    let known = match known_roots(&data_dir, &managed) {
+        Ok(roots) => roots,
+        Err(error) => {
+            task.finish(VersionScanState::Failed, Some(error.to_string()));
+            return;
+        }
+    };
+    let mut visited_keys: HashSet<String> = HashSet::new();
+    for root in known {
+        if task.cancelled() {
+            break;
+        }
+        let key = path_key(&root);
+        if !visited_keys.insert(key.clone()) || managed_keys.contains(&key) {
+            continue;
+        }
+        if !is_game_root(&root) {
+            // A registered root that stopped looking like a game root is
+            // reported, not silently dropped.
+            if registered_keys.contains(&key) {
+                task.push_issue(VersionPoolIssue {
+                    path: root.clone(),
+                    message: "registered root no longer contains versions/ with a version document"
+                        .to_string(),
+                });
+            }
+            continue;
+        }
+        match classify_discovered_root(&root) {
+            Ok(classified) => {
+                found.push(root.clone());
+                let classified = register_pool(classified, register.as_ref());
+                task.push_pool(classified.snapshot);
+            }
+            Err(issue) => task.push_issue(issue),
+        }
+    }
+
+    if include_fixed_volumes && !task.cancelled() {
+        let mut visited: u64 = 0;
+        for drive in fixed_drives() {
+            if task.cancelled() {
+                break;
+            }
+            walk_root(
+                &task,
+                &drive,
+                0,
+                &mut visited,
+                &mut visited_keys,
+                &managed,
+                &mut found,
+                &register,
+            );
+        }
+    }
+
+    {
+        let _guard = pool_lock.lock().unwrap();
+        if let Err(error) = persist_roots(&data_dir, &found) {
+            task.push_issue(VersionPoolIssue {
+                path: pools_file(&data_dir),
+                message: format!("cannot persist discovered roots: {error}"),
+            });
+        }
+    }
+
+    if task.cancelled() {
+        task.finish(VersionScanState::Cancelled, None);
+    } else {
+        task.finish(VersionScanState::Completed, None);
+    }
+}
+
+fn classify_discovered_root(root: &Path) -> Result<ClassifiedPool, VersionPoolIssue> {
+    classify_pool_detailed(
+        root,
+        VersionPoolKind::Discovered,
+        pool_id_for_root(root),
+        pool_name_for_root(root),
+        Some(now_unix_ms()),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn walk_root(
+    task: &Arc<ScanTask>,
+    dir: &Path,
+    depth: usize,
+    visited: &mut u64,
+    visited_keys: &mut HashSet<String>,
+    managed: &[(String, String, PathBuf)],
+    found: &mut Vec<PathBuf>,
+    register: &RegisterFn,
+) {
+    if depth > MAX_DEPTH || task.cancelled() {
+        return;
+    }
+    *visited += 1;
+    if (*visited).is_multiple_of(SCAN_CHECK_INTERVAL) {
+        task.set_current(dir, *visited);
+    }
+    if is_game_root(dir) {
+        let key = path_key(dir);
+        let is_managed = managed.iter().any(|(_, _, root)| path_key(root) == key);
+        if visited_keys.insert(key) && !is_managed {
+            match classify_discovered_root(dir) {
+                Ok(classified) => {
+                    found.push(dir.to_path_buf());
+                    let classified = register_pool(classified, register.as_ref());
+                    task.push_pool(classified.snapshot);
+                }
+                Err(issue) => task.push_issue(issue),
+            }
+        }
+        // A game root's own subtrees (assets, libraries, saves) are irrelevant.
+        return;
+    }
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) => {
+            // Unreadable locations are skipped; the deep scan keeps going.
+            if depth == 0 {
+                task.push_issue(VersionPoolIssue {
+                    path: dir.to_path_buf(),
+                    message: format!("cannot read volume root: {error}"),
+                });
+            }
+            return;
+        }
+    };
+    for entry in entries.flatten() {
+        if task.cancelled() {
+            return;
+        }
+        let path = entry.path();
+        let Ok(file_type) = entry.file_type() else {
+            continue;
+        };
+        // Junctions/symlinks are skipped so one tree cannot loop or escape.
+        if file_type.is_symlink() || !file_type.is_dir() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().to_lowercase();
+        if SKIP_DIRS.contains(&name.as_str()) {
+            continue;
+        }
+        if !visited_keys.insert(path_key(&path)) {
+            continue;
+        }
+        walk_root(
+            task,
+            &path,
+            depth + 1,
+            visited,
+            visited_keys,
+            managed,
+            found,
+            register,
+        );
+        if task.cancelled() {
+            return;
+        }
+    }
+}
+
+#[cfg(windows)]
+fn fixed_drives() -> Vec<PathBuf> {
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn GetDriveTypeW(root_path_name: *const u16) -> u32;
+    }
+    const DRIVE_FIXED: u32 = 3;
+    let mut drives = Vec::new();
+    for letter in b'A'..=b'Z' {
+        let root = format!("{}:\\", letter as char);
+        if fs::metadata(&root).is_err() {
+            continue;
+        }
+        let wide: Vec<u16> = root.encode_utf16().chain(std::iter::once(0)).collect();
+        // Safety: the buffer is a valid NUL-terminated wide string.
+        let kind = unsafe { GetDriveTypeW(wide.as_ptr()) };
+        if kind == DRIVE_FIXED {
+            drives.push(PathBuf::from(root));
+        }
+    }
+    drives
+}
+
+#[cfg(not(windows))]
+fn fixed_drives() -> Vec<PathBuf> {
+    // The first package baseline is Windows; other platforms only do the
+    // known-root pass instead of claiming a deep scan they did not run.
+    Vec::new()
+}
+
+/// List projection result: pools, read issues, and the scan the caller is
+/// observing.
+pub(crate) type PoolList = (
+    Vec<VersionPoolSnapshot>,
+    Vec<VersionPoolIssue>,
+    Option<VersionScanStatus>,
+);
+
+/// Read-side projection used by `list_version_pools`: managed pools first,
+/// then registered external roots.
+pub(crate) fn list_pools(
+    data_dir: &Path,
+    active_scan: Option<VersionScanStatus>,
+) -> Result<PoolList, CommandError> {
+    let managed = managed_roots(data_dir)?;
+    let mut pools: Vec<VersionPoolSnapshot> = Vec::new();
+    let mut issues: Vec<VersionPoolIssue> = Vec::new();
+    let mut seen: HashSet<String> = HashSet::new();
+
+    for (instance_id, instance_name, root) in &managed {
+        seen.insert(path_key(root));
+        let name = format!("实例：{instance_name}");
+        match classify_pool(
+            root,
+            VersionPoolKind::Managed,
+            instance_id.clone(),
+            name,
+            None,
+        ) {
+            Ok(pool) => pools.push(pool),
+            Err(issue) => {
+                // An instance that was never installed has no versions yet;
+                // that is an empty pool, not a broken one. A real read error
+                // is reported.
+                if root.join("versions").exists() {
+                    issues.push(issue);
+                }
+                pools.push(empty_pool(
+                    root,
+                    VersionPoolKind::Managed,
+                    instance_id.clone(),
+                    format!("实例：{instance_name}"),
+                ));
+            }
+        }
+    }
+
+    for registered in read_registry(data_dir)? {
+        let root = normalize(&registered.path);
+        let key = path_key(&root);
+        if !seen.insert(key) {
+            continue;
+        }
+        match classify_pool(
+            &root,
+            VersionPoolKind::Discovered,
+            pool_id_for_root(&root),
+            pool_name_for_root(&root),
+            registered.last_scan_unix_ms,
+        ) {
+            Ok(mut pool) => {
+                fill_local_ids(data_dir, &mut pool);
+                pools.push(pool);
+            }
+            Err(issue) => {
+                issues.push(issue);
+                pools.push(empty_pool(
+                    &root,
+                    VersionPoolKind::Discovered,
+                    pool_id_for_root(&root),
+                    pool_name_for_root(&root),
+                ));
+            }
+        }
+    }
+
+    Ok((pools, issues, active_scan))
+}
+
+/// The stable id of a registered local version is derived from its root and
+/// folder, so the read side can fill it without writing an instance document.
+/// Only ids with an existing registration are exposed: a version folder added
+/// after the last scan is listed but must be registered before it can launch.
+fn fill_local_ids(data_dir: &Path, pool: &mut VersionPoolSnapshot) {
+    for entry in &mut pool.versions {
+        if entry.instance_id.is_some() {
+            continue;
+        }
+        let Ok((_, id)) = instances::local_layout(&pool.pool.root, &entry.version_id) else {
+            continue;
+        };
+        let registered = instances::find(data_dir, &id)
+            .map(|registry| registry.find(&id).is_some())
+            .unwrap_or(false);
+        if registered {
+            entry.instance_id = Some(id);
+        }
+    }
+}
+
+fn empty_pool(
+    root: &Path,
+    kind: VersionPoolKind,
+    pool_id: String,
+    name: String,
+) -> VersionPoolSnapshot {
+    VersionPoolSnapshot {
+        pool: VersionPoolSummary {
+            pool_id,
+            kind,
+            root: normalize(root),
+            name,
+            version_count: 0,
+            last_scan_unix_ms: None,
+        },
+        versions: Vec::new(),
+    }
+}
+
+/// Handle one manual "add existing folder". The path is validated by real
+/// structure and registered with the same identity rules as a scan find.
+pub(crate) fn add_root(
+    data_dir: &Path,
+    request: &AddVersionRootRequest,
+    pool_lock: &Mutex<()>,
+) -> Result<ClassifiedPool, CommandError> {
+    let raw = &request.path;
+    if raw.as_os_str().is_empty() {
+        return Err(invalid_argument("path must not be empty"));
+    }
+    let root = normalize(raw);
+    let metadata = fs::metadata(&root)
+        .map_err(|error| invalid_argument(format!("cannot access {}: {error}", root.display())))?;
+    if !metadata.is_dir() {
+        return Err(invalid_argument(format!(
+            "{} is a file, not a game directory",
+            root.display()
+        )));
+    }
+    if !is_game_root(&root) {
+        return Err(invalid_argument(format!(
+            "{} does not look like a Minecraft game root: expected versions/ with at least one <name>/<name>.json",
+            root.display()
+        )));
+    }
+
+    let managed = managed_roots(data_dir)?;
+    if let Some((instance_id, name, _)) = managed
+        .iter()
+        .find(|(_, _, managed_root)| path_key(managed_root) == path_key(&root))
+    {
+        return classify_pool_detailed(
+            &root,
+            VersionPoolKind::Managed,
+            instance_id.clone(),
+            format!("实例：{name}"),
+            None,
+        )
+        .map_err(pool_issue_to_error);
+    }
+
+    {
+        let _guard = pool_lock.lock().unwrap();
+        persist_roots(data_dir, std::slice::from_ref(&root)).map_err(|error| {
+            CommandError::new(
+                error.code,
+                format!("cannot register {}: {}", root.display(), error.message),
+            )
+        })?;
+    }
+    classify_pool_detailed(
+        &root,
+        VersionPoolKind::Discovered,
+        pool_id_for_root(&root),
+        pool_name_for_root(&root),
+        Some(now_unix_ms()),
+    )
+    .map_err(pool_issue_to_error)
+}
+
+fn pool_issue_to_error(issue: VersionPoolIssue) -> CommandError {
+    CommandError::new(
+        ErrorCode::InstallFailed,
+        format!(
+            "cannot read versions in {}: {}",
+            issue.path.display(),
+            issue.message
+        ),
+    )
+}
+
+const SCAN_MARKER_FILE: &str = "version-scan.json";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct ScanMarker {
+    schema_version: u32,
+    #[serde(default)]
+    automatic_started_unix_ms: Option<u64>,
+    #[serde(flatten)]
+    extra: BTreeMap<String, Value>,
+}
+
+impl Default for ScanMarker {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            automatic_started_unix_ms: None,
+            extra: BTreeMap::new(),
+        }
+    }
+}
+
+fn read_scan_marker(data_dir: &Path) -> Result<ScanMarker, CommandError> {
+    let file = data_dir.join(SCAN_MARKER_FILE);
+    let bytes = match fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(ScanMarker::default())
+        }
+        Err(error) => return Err(storage_error(&file, "read scan state", error)),
+    };
+    let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
+        invalid_argument(format!(
+            "version scan state {} is not valid JSON ({error}); left unchanged",
+            file.display()
+        ))
+    })?;
+    let schema = value
+        .get("schema_version")
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    if schema != 1 {
+        return Err(invalid_argument(format!(
+            "version scan state {} uses unsupported schema_version {schema}; left unchanged",
+            file.display()
+        )));
+    }
+    serde_json::from_value(value).map_err(|error| {
+        invalid_argument(format!(
+            "version scan state {} has an unknown shape ({error}); left unchanged",
+            file.display()
+        ))
+    })
+}
+
+/// Consume the one automatic first scan for this data directory. The marker is
+/// written before returning true, so a crash or a second window cannot trigger
+/// another automatic pass. A manual scan remains available at any time.
+pub(crate) fn consume_auto_scan_marker(data_dir: &Path) -> Result<bool, CommandError> {
+    let mut marker = read_scan_marker(data_dir)?;
+    if marker.automatic_started_unix_ms.is_some() {
+        return Ok(false);
+    }
+    marker.automatic_started_unix_ms = Some(now_unix_ms());
+    fs::create_dir_all(data_dir).map_err(|error| storage_error(data_dir, "create", error))?;
+    let file = data_dir.join(SCAN_MARKER_FILE);
+    let bytes = serde_json::to_vec_pretty(&marker).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot encode version scan state: {error}"),
+        )
+    })?;
+    write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))?;
+    Ok(true)
+}
+
+/// Validate a start request before the service records a task.
+pub(crate) fn validate_start_request(
+    _request: &StartVersionScanRequest,
+) -> Result<(), CommandError> {
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use tempfile::TempDir;
+
+    fn write(path: &Path, value: &str) {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent).unwrap();
+        }
+        fs::write(path, value).unwrap();
+    }
+
+    fn test_register() -> RegisterFn {
+        Arc::new(
+            |_root: &Path, folder: &str, _components: Vec<InstanceComponent>| {
+                Ok(format!("i-test-{folder}"))
+            },
+        )
+    }
+
+    fn vanilla_root() -> TempDir {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path();
+        write(
+            &root.join("versions/1.20.1/1.20.1.json"),
+            r#"{"id":"1.20.1","type":"release","mainClass":"net.minecraft.client.main.Main"}"#,
+        );
+        write(&root.join("versions/1.20.1/1.20.1.jar"), "jar");
+        temp
+    }
+
+    #[test]
+    fn a_real_versions_tree_is_a_game_root() {
+        let temp = vanilla_root();
+        assert!(is_game_root(temp.path()));
+        let empty = TempDir::new().unwrap();
+        fs::create_dir_all(empty.path().join("versions")).unwrap();
+        assert!(!is_game_root(empty.path()));
+        fs::create_dir_all(empty.path().join(".minecraft")).unwrap();
+        assert!(!is_game_root(&empty.path().join(".minecraft")));
+    }
+
+    #[test]
+    fn classification_separates_vanilla_loader_and_broken_rows() {
+        let temp = vanilla_root();
+        let root = temp.path();
+        write(
+            &root.join("versions/fabric-loader-0.16.9-1.20.1/fabric-loader-0.16.9-1.20.1.json"),
+            r#"{"id":"fabric-loader-0.16.9-1.20.1","inheritsFrom":"1.20.1","type":"release",
+"mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient",
+"libraries":[{"name":"net.fabricmc:fabric-loader:0.16.9"}]}"#,
+        );
+        write(
+            &root.join("versions/broken/broken.json"),
+            r#"{"id":"broken","inheritsFrom":"missing-parent"}"#,
+        );
+        write(&root.join("versions/no-json/readme.txt"), "x");
+
+        let pool = classify_pool(
+            root,
+            VersionPoolKind::Discovered,
+            "pool".to_string(),
+            "root".to_string(),
+            None,
+        )
+        .unwrap();
+
+        assert_eq!(pool.versions.len(), 4);
+        let vanilla = pool
+            .versions
+            .iter()
+            .find(|entry| entry.version_id == "1.20.1")
+            .unwrap();
+        assert_eq!(vanilla.category, VersionCategory::Vanilla);
+        assert_eq!(vanilla.minecraft_version.as_deref(), Some("1.20.1"));
+        assert!(vanilla.client_jar_present);
+        assert!(vanilla.supported);
+
+        let fabric = pool
+            .versions
+            .iter()
+            .find(|entry| entry.version_id == "fabric-loader-0.16.9-1.20.1")
+            .unwrap();
+        assert_eq!(fabric.category, VersionCategory::ModCapable);
+        assert_eq!(fabric.loader.as_deref(), Some("fabric"));
+        assert_eq!(fabric.minecraft_version.as_deref(), Some("1.20.1"));
+
+        let broken = pool
+            .versions
+            .iter()
+            .find(|entry| entry.version_id == "broken")
+            .unwrap();
+        assert_eq!(broken.category, VersionCategory::Broken);
+        assert!(broken
+            .issues
+            .iter()
+            .any(|issue| issue.code == VersionIssueCode::MissingParent));
+
+        let no_json = pool
+            .versions
+            .iter()
+            .find(|entry| entry.version_id == "no-json")
+            .unwrap();
+        assert!(no_json
+            .issues
+            .iter()
+            .any(|issue| issue.code == VersionIssueCode::UnreadableVersionJson));
+    }
+
+    #[test]
+    fn covers_follow_broken_player_loader_and_vanilla_priority() {
+        let temp = vanilla_root();
+        let root = temp.path();
+        write(
+            &root.join("versions/fabric-loader-0.16.9-1.20.1/fabric-loader-0.16.9-1.20.1.json"),
+            r#"{"id":"fabric-loader-0.16.9-1.20.1","inheritsFrom":"1.20.1","type":"release",
+"libraries":[{"name":"net.fabricmc:fabric-loader:0.16.9"}]}"#,
+        );
+        let pool = classify_pool(
+            root,
+            VersionPoolKind::Discovered,
+            "pool".to_string(),
+            "root".to_string(),
+            None,
+        )
+        .unwrap();
+        let cover = |id: &str| {
+            pool.versions
+                .iter()
+                .find(|entry| entry.version_id == id)
+                .unwrap()
+                .cover
+                .clone()
+        };
+        assert_eq!(cover("1.20.1").kind, VersionCoverKind::Vanilla);
+        assert_eq!(
+            cover("fabric-loader-0.16.9-1.20.1").kind,
+            VersionCoverKind::LoaderDefault
+        );
+
+        // A player image wins over the loader/vanilla default.
+        let image = root.join("versions/1.20.1/.ylmcl/cover.png");
+        write(&image, "image");
+        let pool = classify_pool(
+            root,
+            VersionPoolKind::Discovered,
+            "pool".to_string(),
+            "root".to_string(),
+            None,
+        )
+        .unwrap();
+        let vanilla = pool
+            .versions
+            .iter()
+            .find(|entry| entry.version_id == "1.20.1")
+            .unwrap();
+        assert_eq!(vanilla.cover.kind, VersionCoverKind::PlayerImage);
+        assert_eq!(vanilla.cover.image_path.as_deref(), Some(image.as_path()));
+
+        // A broken row keeps the red-stone source even if an image exists.
+        write(&root.join("versions/broken/broken.json"), "{ not json }");
+        let pool = classify_pool(
+            root,
+            VersionPoolKind::Discovered,
+            "pool".to_string(),
+            "root".to_string(),
+            None,
+        )
+        .unwrap();
+        let broken = pool
+            .versions
+            .iter()
+            .find(|entry| entry.version_id == "broken")
+            .unwrap();
+        assert_eq!(broken.cover.kind, VersionCoverKind::Broken);
+    }
+
+    #[test]
+    fn a_vanilla_version_without_jar_stays_vanilla_but_can_be_completed() {
+        let temp = TempDir::new().unwrap();
+        write(
+            &temp.path().join("versions/1.21/1.21.json"),
+            r#"{"id":"1.21","type":"release"}"#,
+        );
+        let pool = classify_pool(
+            temp.path(),
+            VersionPoolKind::Discovered,
+            "pool".into(),
+            "root".into(),
+            None,
+        )
+        .unwrap();
+        let entry = &pool.versions[0];
+        assert_eq!(entry.category, VersionCategory::Vanilla);
+        assert!(!entry.client_jar_present);
+        assert!(entry
+            .issues
+            .iter()
+            .any(|issue| issue.code == VersionIssueCode::MissingClientJar));
+    }
+
+    #[test]
+    fn adding_a_directory_requires_structural_evidence() {
+        let data = TempDir::new().unwrap();
+        let lock = Mutex::new(());
+        let candidate = TempDir::new().unwrap();
+        let error = add_root(
+            data.path(),
+            &AddVersionRootRequest {
+                path: candidate.path().to_path_buf(),
+            },
+            &lock,
+        )
+        .unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("versions/"), "{error}");
+
+        let root = vanilla_root();
+        let pool = add_root(
+            data.path(),
+            &AddVersionRootRequest {
+                path: root.path().to_path_buf(),
+            },
+            &lock,
+        )
+        .unwrap()
+        .snapshot;
+        assert_eq!(pool.pool.kind, VersionPoolKind::Discovered);
+        assert_eq!(pool.versions.len(), 1);
+        let registered = read_registry(data.path()).unwrap();
+        assert_eq!(registered.len(), 1);
+        assert_eq!(path_key(&registered[0].path), path_key(root.path()));
+    }
+
+    #[test]
+    fn registering_the_same_root_twice_keeps_one_entry() {
+        let data = TempDir::new().unwrap();
+        let root = vanilla_root();
+        let lock = Mutex::new(());
+        for _ in 0..2 {
+            add_root(
+                data.path(),
+                &AddVersionRootRequest {
+                    path: root.path().to_path_buf(),
+                },
+                &lock,
+            )
+            .unwrap();
+        }
+        assert_eq!(read_registry(data.path()).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn cancelling_before_any_result_keeps_the_task_terminal() {
+        let task = ScanTask::new("scan-1".to_string(), false);
+        assert!(task.cancel());
+        task.finish(VersionScanState::Cancelled, None);
+        assert!(
+            !task.cancel(),
+            "a terminal scan cannot be cancelled a second time"
+        );
+        let status = task.status();
+        assert_eq!(status.state, VersionScanState::Cancelled);
+        assert!(status.finished_unix_ms.is_some());
+    }
+
+    #[test]
+    fn a_scan_cancelled_before_start_reports_cancelled_and_no_pools() {
+        let data = TempDir::new().unwrap();
+        let root = vanilla_root();
+        persist_roots(data.path(), &[root.path().to_path_buf()]).unwrap();
+        let task = Arc::new(ScanTask::new("scan-2".to_string(), false));
+        task.cancel();
+        run_scan(
+            Arc::clone(&task),
+            data.path().to_path_buf(),
+            Vec::new(),
+            false,
+            Arc::new(Mutex::new(())),
+            test_register(),
+        );
+        let status = task.status();
+        assert_eq!(status.state, VersionScanState::Cancelled);
+        assert!(status.pools.is_empty());
+    }
+
+    #[test]
+    fn a_known_root_scan_reports_the_registered_pool() {
+        let data = TempDir::new().unwrap();
+        let root = vanilla_root();
+        persist_roots(data.path(), &[root.path().to_path_buf()]).unwrap();
+        let task = Arc::new(ScanTask::new("scan-3".to_string(), false));
+        run_scan(
+            Arc::clone(&task),
+            data.path().to_path_buf(),
+            Vec::new(),
+            false,
+            Arc::new(Mutex::new(())),
+            test_register(),
+        );
+        let status = task.status();
+        assert_eq!(status.state, VersionScanState::Completed);
+        assert!(status
+            .pools
+            .iter()
+            .any(|pool| path_key(&pool.pool.root) == path_key(root.path())));
+
+        let (pools, issues, _) = list_pools(data.path(), None).unwrap();
+        assert!(issues.is_empty(), "{issues:?}");
+        assert!(pools
+            .iter()
+            .any(|pool| path_key(&pool.pool.root) == path_key(root.path())));
+    }
+}

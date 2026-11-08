@@ -2,6 +2,14 @@ use crate::values::{get_str, get_str_opt};
 use regex::Regex;
 use serde_json::Value;
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum GarbageCollector {
+    #[default]
+    Default,
+    StandardG1,
+    Unspecified,
+}
+
 /// Launch options shared by the installer and the launcher.
 #[derive(Clone)]
 pub struct LaunchProfile {
@@ -12,8 +20,12 @@ pub struct LaunchProfile {
     pub fullscreen: bool,
     pub demo: bool,
     pub server: Option<String>,
+    pub auto_join_server: Option<String>,
     pub extra_jvm: Option<String>,
     pub extra_game: Option<String>,
+    pub jvm_arguments: Option<Vec<String>>,
+    pub game_arguments: Vec<String>,
+    pub garbage_collector: GarbageCollector,
     pub account_type: String,
     pub access_token: Option<String>,
     pub uuid: Option<String>,
@@ -38,6 +50,7 @@ impl std::fmt::Debug for LaunchProfile {
             .field("server", &self.server)
             .field("extra_jvm", &"<redacted>")
             .field("extra_game", &"<redacted>")
+            .field("garbage_collector", &self.garbage_collector)
             .field("account_type", &self.account_type)
             .field("access_token", &"<redacted>")
             .field("uuid", &self.uuid)
@@ -59,8 +72,12 @@ impl Default for LaunchProfile {
             fullscreen: false,
             demo: false,
             server: None,
+            auto_join_server: None,
             extra_jvm: None,
             extra_game: None,
+            jvm_arguments: None,
+            game_arguments: Vec::new(),
+            garbage_collector: GarbageCollector::Default,
             account_type: "offline".to_string(),
             access_token: None,
             uuid: None,

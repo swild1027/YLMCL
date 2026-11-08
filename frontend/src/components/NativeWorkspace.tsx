@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { PackagePlus } from "lucide-react";
 import Dialog from "./Dialog";
+import NativeLocalDeleteDialog from "./NativeLocalDeleteDialog";
 import NativeInstanceEditor from "./NativeInstanceEditor";
 import NativeUnavailable from "./NativeUnavailable";
 import NativeInstances from "../pages/NativeInstances";
@@ -22,17 +23,34 @@ export default function NativeWorkspace({
 }) {
   const store = useNativeInstances();
   const [dialog, setDialog] = useState<"import" | null>(null);
-  const [editing, setEditing] = useState("");
+  const [editing, setEditing] = useState<{
+    id: string;
+    tab: "overview" | "mods";
+  }>();
+  const [deleting, setDeleting] = useState("");
+  const [libraryRevision, setLibraryRevision] = useState(0);
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const instance = store.instances.find((item) => item.id === editing) ?? null;
+  const instance =
+    store.instances.find((item) => item.id === editing?.id) ?? null;
   const shared = {
     onCreate: onDownloadGame,
     onBrowseMods,
     onImport: () => setDialog("import"),
-    onEdit: setEditing,
+    onEdit: (id: string, tab: "overview" | "mods" = "overview") => {
+      if (store.instances.some((item) => item.id === id)) {
+        setEditing({ id, tab });
+      } else {
+        void store
+          .refresh()
+          .then(() => setEditing({ id, tab }))
+          .catch(() => {});
+      }
+    },
     onInstall: onOpenJob,
+    onDelete: setDeleting,
+    libraryRevision,
   };
   return (
     <>
@@ -41,7 +59,7 @@ export default function NativeWorkspace({
       ) : route === "settings" ? (
         <NativeSettings />
       ) : route === "java" || route === "tools" ? (
-        <NativeMaintenance mode={route} onEdit={setEditing} />
+        <NativeMaintenance mode={route} onEdit={shared.onEdit} />
       ) : (
         <NativeUnavailable route={route} title="发现资源" />
       )}
@@ -107,10 +125,31 @@ export default function NativeWorkspace({
       )}
       {instance && (
         <NativeInstanceEditor
-          key={instance.id}
+          key={instance.id + ":" + editing?.tab}
+          initialTab={editing?.tab}
           instance={instance}
-          onClose={() => setEditing("")}
+          onClose={() => setEditing(undefined)}
           onOpenJob={onOpenJob}
+          onDelete={() => setDeleting(instance.id)}
+          onBrowseMods={(id) => {
+            setEditing(undefined);
+            onBrowseMods(id);
+          }}
+        />
+      )}
+      {deleting && (
+        <NativeLocalDeleteDialog
+          key={deleting}
+          instanceId={deleting}
+          onClose={() => setDeleting("")}
+          onDeleted={() => {
+            setEditing((current) =>
+              current?.id === deleting ? undefined : current,
+            );
+            setDeleting("");
+            setLibraryRevision((value) => value + 1);
+            void store.refresh().catch(() => {});
+          }}
         />
       )}
     </>
