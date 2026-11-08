@@ -13,6 +13,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 - 已实现：游戏/组件目录、一次确认创建安装、真实 Modrinth 查询与具体文件、受管收据和基础管理、在线/本地 mrpack、光影/材质/数据包目标写入。
 - 下载中心精修：热门目录、资源详情和下载确认。五类社区资源可切换 Modrinth / CurseForge；仅整合包需要命名新实例。CurseForge 授权、客户端清单和来源限制见[接口](INTERFACES.md)，操作见[玩家流程 §2](PLAYER-FLOWS.md#2-信息架构与导航)。
 - 代码测试、浏览器 IPC 替身、真实原生窗口、真实下载安装及进入世界分别记录。已有来源实测不自动覆盖新组合；未实现项不因计划结尾升级为完成。
+- LOCAL-VERSIONS-PACK 终候选 `64952ef` 终验不通过，未接入产品 main。窗口标题与自定义信息未进入实际启动链；其余证据和未验项见[本包终验记录](LOCAL-VERSIONS-PACK-ACCEPTANCE.md)。
 
 ## 3. 不变的架构边界
 
@@ -43,6 +44,8 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)，实际交付与未实现项以[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)为准。初始模组批量选择、自动依赖安装、社区资源统一后台任务与取消、进阶译名和持续组件覆盖留待以后排期。
 
 **本轮 LOCAL-VERSIONS-PACK 已获开工授权。** 交付首次自动扫描、手动扫描与添加、多个版本池、三类和封面、按版本设置、真实 Mod 管理及基础导出。Windows 首版用单路后台目录枚举，性能以现有 SSD 实机验收。第一批契约、可并行任务及整包验收见[专项计划](LOCAL-VERSIONS-PACK.md)。
+
+**当前为终验退回，不是整包完成。** `64952ef` 未接入产品 main。下一接点是 leader 修复 LV-L2 的窗口标题与自定义信息实际生效并交新 SHA；ds-reviewer 复验真实窗口，继续 `.cmd`、扫描取消终态和 Fabric/游戏内 Mod 对照。其余独立证据复用，详见[终验记录](LOCAL-VERSIONS-PACK-ACCEPTANCE.md)。
 
 ## 8. 后置独立路线
 
