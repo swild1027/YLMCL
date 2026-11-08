@@ -14,12 +14,14 @@ use std::time::SystemTime;
 
 use ylmcl_contract::{
     AccountSummary, AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot, AuthState,
-    CommandError, ErrorCode, VersionLogin,
+    CommandError, ErrorCode, LittleSkinLogin, LittleSkinProfile, SelectLittleSkinProfileRequest,
+    StartLittleSkinRequest, VersionLogin,
 };
 
 use crate::accounts::AccountsStore;
 use crate::auth::{AuthFlow, AuthSettings, MinecraftIdentity};
 use crate::credentials::CredentialStore;
+use crate::littleskin::{LittleSkin, Session, ACCOUNT_PREFIX};
 
 /// The identity facts one launch needs. No refresh credential.
 #[derive(Clone)]
@@ -29,6 +31,7 @@ pub(crate) struct LaunchIdentity {
     pub access_token: String,
     pub client_id: String,
     pub xuid: Option<String>,
+    pub injector: Option<std::path::PathBuf>,
 }
 
 impl std::fmt::Debug for LaunchIdentity {
@@ -52,6 +55,7 @@ impl LaunchIdentity {
             access_token: identity.access_token.clone(),
             client_id: identity.client_id.clone(),
             xuid: identity.xuid.clone(),
+            injector: None,
         }
     }
 }
@@ -70,12 +74,21 @@ struct CachedToken {
     identity: LaunchIdentity,
 }
 
-/// Owns every Microsoft account fact. Cloned through an Arc by the service.
-pub(crate) struct MicrosoftAccounts {
+struct ProfileChoice {
+    id: String,
+    generation: u64,
+    expires_at: std::time::Instant,
+    login: crate::littleskin::Login,
+}
+
+/// Owns the account list and launch identity resolution for both providers.
+pub(crate) struct OnlineAccounts {
     flow: AuthFlow,
     settings: AuthSettings,
     accounts: AccountsStore,
     credentials: CredentialStore,
+    littleskin: LittleSkin,
+    profile_choice: Mutex<Option<ProfileChoice>>,
     attempt: Mutex<Option<Arc<AttemptState>>>,
     cache: Mutex<HashMap<String, CachedToken>>,
     /// One async gate per account: a concurrent launch waits for the refresh
@@ -88,13 +101,20 @@ pub(crate) struct MicrosoftAccounts {
     reconciled: Mutex<bool>,
 }
 
-impl MicrosoftAccounts {
-    pub(crate) fn new(client: reqwest::Client, auth_dir: &Path, settings: AuthSettings) -> Self {
+impl OnlineAccounts {
+    pub(crate) fn new(
+        client: reqwest::Client,
+        strict_client: reqwest::Client,
+        auth_dir: &Path,
+        settings: AuthSettings,
+    ) -> Self {
         Self {
             flow: AuthFlow::new(client, settings.clone()),
             settings,
             accounts: AccountsStore::new(auth_dir),
             credentials: CredentialStore::new(auth_dir),
+            littleskin: LittleSkin::new(strict_client, auth_dir),
+            profile_choice: Mutex::new(None),
             attempt: Mutex::new(None),
             cache: Mutex::new(HashMap::new()),
             refreshes: Mutex::new(HashMap::new()),
@@ -286,6 +306,132 @@ impl MicrosoftAccounts {
         self.accounts.list()
     }
 
+    pub(crate) async fn start_littleskin(
+        &self,
+        request: &StartLittleSkinRequest,
+    ) -> Result<LittleSkinLogin, CommandError> {
+        self.ensure_reconciled()?;
+        let generation = self.accounts.generation()?;
+        self.profile_choice.lock().unwrap().take();
+        let login = self.littleskin.authenticate(request).await?;
+        if let Some(profile) = login.selected_profile {
+            return self.save_littleskin(generation, profile, &login.session);
+        }
+        match login.available_profiles.as_slice() {
+            [] => Err(CommandError::new(
+                ErrorCode::AuthFailed,
+                "请先在 LittleSkin 创建游戏角色。",
+            )),
+            [profile] => {
+                let bound = self.littleskin.bind(&login.session, profile).await?;
+                self.save_littleskin(generation, bound_profile(&bound, profile)?, &bound.session)
+            }
+            profiles => {
+                let attempt_id = next_attempt_id();
+                let result = LittleSkinLogin::ChooseProfile {
+                    attempt_id: attempt_id.clone(),
+                    profiles: profiles.to_vec(),
+                };
+                *self.profile_choice.lock().unwrap() = Some(ProfileChoice {
+                    id: attempt_id,
+                    generation,
+                    expires_at: std::time::Instant::now() + std::time::Duration::from_secs(300),
+                    login,
+                });
+                Ok(result)
+            }
+        }
+    }
+
+    pub(crate) async fn select_littleskin_profile(
+        &self,
+        request: &SelectLittleSkinProfileRequest,
+    ) -> Result<LittleSkinLogin, CommandError> {
+        let choice = {
+            let mut pending = self.profile_choice.lock().unwrap();
+            if pending
+                .as_ref()
+                .is_none_or(|choice| choice.id != request.attempt_id)
+            {
+                return Err(unknown_attempt(&request.attempt_id));
+            }
+            pending.take().unwrap()
+        };
+        if std::time::Instant::now() >= choice.expires_at {
+            return Err(CommandError::new(
+                ErrorCode::NeedsReauth,
+                "LittleSkin 角色选择已过期，请重新登录。",
+            ));
+        }
+        let profile = choice
+            .login
+            .available_profiles
+            .iter()
+            .find(|profile| profile.id == request.profile_id)
+            .ok_or_else(|| CommandError::invalid_argument("请选择 LittleSkin 返回的角色。"))?;
+        let bound = self.littleskin.bind(&choice.login.session, profile).await?;
+        self.save_littleskin(
+            choice.generation,
+            bound_profile(&bound, profile)?,
+            &bound.session,
+        )
+    }
+
+    fn save_littleskin(
+        &self,
+        generation: u64,
+        profile: LittleSkinProfile,
+        session: &Session,
+    ) -> Result<LittleSkinLogin, CommandError> {
+        let uuid = profile.id.replace('-', "").to_ascii_lowercase();
+        if uuid.len() != 32
+            || !uuid.bytes().all(|byte| byte.is_ascii_hexdigit())
+            || profile.name.is_empty()
+        {
+            return Err(CommandError::new(
+                ErrorCode::AuthFailed,
+                "LittleSkin 返回的角色信息无效。",
+            ));
+        }
+        let summary = AccountSummary {
+            account_id: format!("{ACCOUNT_PREFIX}{uuid}"),
+            player_uuid: format!(
+                "{}-{}-{}-{}-{}",
+                &uuid[..8],
+                &uuid[8..12],
+                &uuid[12..16],
+                &uuid[16..20],
+                &uuid[20..]
+            ),
+            player_name: profile.name,
+            needs_reauth: false,
+        };
+        self.accounts.upsert_credential(
+            generation,
+            &summary,
+            false,
+            || self.save_littleskin_session(&summary.account_id, session),
+            || self.credentials.remove(&summary.account_id).map(|_| ()),
+        )?;
+        Ok(LittleSkinLogin::Ready {
+            accounts: self.accounts.list()?,
+        })
+    }
+
+    fn save_littleskin_session(
+        &self,
+        account_id: &str,
+        session: &Session,
+    ) -> Result<(), CommandError> {
+        let secret = serde_json::to_string(session).map_err(|_| {
+            CommandError::new(
+                ErrorCode::CredentialStorageFailed,
+                "无法编码 LittleSkin 会话。",
+            )
+        })?;
+        self.credentials.save(account_id, &secret)
+    }
+
     pub(crate) fn select(
         &self,
         request: &AccountTargetRequest,
@@ -302,6 +448,7 @@ impl MicrosoftAccounts {
     }
 
     pub(crate) fn shutdown(&self) {
+        self.profile_choice.lock().unwrap().take();
         let attempt = self.attempt.lock().unwrap().clone();
         if let Some(attempt) = attempt {
             attempt.cancel.store(true, Ordering::SeqCst);
@@ -371,7 +518,7 @@ impl MicrosoftAccounts {
             Some(VersionLogin::Online { account_id: None }) => {
                 let selected = self.accounts.list()?.selected_account_id.ok_or_else(|| {
                     CommandError::invalid_argument(
-                        "this version requires online login; select a Microsoft account",
+                        "this version requires online login; select an online account",
                     )
                 })?;
                 Some(selected)
@@ -424,6 +571,41 @@ impl MicrosoftAccounts {
                 ),
             )
         })?;
+        if account_id.starts_with(ACCOUNT_PREFIX) {
+            let session = serde_json::from_str(&refresh_token).map_err(|_| {
+                CommandError::new(
+                    ErrorCode::NeedsReauth,
+                    "LittleSkin 会话无法读取，请重新登录。",
+                )
+            })?;
+            let session = match self.littleskin.renew(session).await {
+                Ok(session) => session,
+                Err(error) => {
+                    if error.code == ErrorCode::NeedsReauth {
+                        self.accounts.expect_generation(account_generation)?;
+                        self.accounts.mark_needs_reauth(&account_id, true)?;
+                    }
+                    return Err(error);
+                }
+            };
+            self.accounts.upsert_credential(
+                account_generation,
+                &summary,
+                true,
+                || self.save_littleskin_session(&account_id, &session),
+                || self.credentials.remove(&account_id).map(|_| ()),
+            )?;
+            let injector = self.littleskin.injector().await?;
+            self.accounts.expect_generation(account_generation)?;
+            return Ok(Some(LaunchIdentity {
+                player_name: summary.player_name,
+                player_uuid: summary.player_uuid,
+                access_token: session.access_token,
+                client_id: String::new(),
+                xuid: None,
+                injector: Some(injector),
+            }));
+        }
         let client_id = match self.settings.resolve_client_id(None) {
             Ok(id) => id,
             Err(error) => return Err(error),
@@ -490,6 +672,18 @@ impl MicrosoftAccounts {
     }
 }
 
+fn bound_profile(
+    login: &crate::littleskin::Login,
+    expected: &LittleSkinProfile,
+) -> Result<LittleSkinProfile, CommandError> {
+    login
+        .selected_profile
+        .as_ref()
+        .filter(|profile| profile.id == expected.id)
+        .cloned()
+        .ok_or_else(|| CommandError::new(ErrorCode::AuthFailed, "LittleSkin 未绑定所选角色。"))
+}
+
 fn next_attempt_id() -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let counter = COUNTER.fetch_add(1, Ordering::SeqCst);
@@ -554,4 +748,52 @@ mod tests {
             .checked_sub(std::time::Duration::from_secs(60))
             .is_some_and(|refresh_at| refresh_at > now));
     }
+}
+#[cfg(windows)]
+#[test]
+fn littleskin_role_is_saved_in_the_shared_index_with_only_encrypted_credentials() {
+    let dir = tempfile::tempdir().unwrap();
+    let service = OnlineAccounts::new(
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+        dir.path(),
+        AuthSettings::default(),
+    );
+    let profile = LittleSkinProfile {
+        id: "069a79f444e94726a5befca90e38aaf5".into(),
+        name: "SkinPlayer".into(),
+    };
+    let session = Session {
+        access_token: "synthetic-game-token".into(),
+        client_token: "synthetic-client-token".into(),
+    };
+    let LittleSkinLogin::Ready { accounts } =
+        service.save_littleskin(0, profile, &session).unwrap()
+    else {
+        panic!("expected saved role")
+    };
+    let saved = &accounts.accounts[0];
+    assert_eq!(saved.player_uuid, "069a79f4-44e9-4726-a5be-fca90e38aaf5");
+    assert_eq!(
+        saved.account_id,
+        "littleskin-069a79f444e94726a5befca90e38aaf5"
+    );
+    let credential = dir
+        .path()
+        .join("credentials")
+        .join(format!("{}.json", saved.account_id));
+    let encrypted = std::fs::read_to_string(credential).unwrap();
+    assert!(encrypted.contains("dpapi:"));
+    assert!(!encrypted.contains("synthetic-"));
+    let reopened = OnlineAccounts::new(
+        reqwest::Client::new(),
+        reqwest::Client::new(),
+        dir.path(),
+        AuthSettings::default(),
+    );
+    let loaded: Session =
+        serde_json::from_str(&reopened.credentials.load(&saved.account_id).unwrap()).unwrap();
+    assert_eq!(loaded.access_token, session.access_token);
+    assert_eq!(loaded.client_token, session.client_token);
+    assert_eq!(reopened.list().unwrap().accounts, accounts.accounts);
 }

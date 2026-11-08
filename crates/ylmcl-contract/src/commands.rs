@@ -483,7 +483,7 @@ pub struct AuthAttemptSnapshot {
     pub error: Option<CommandError>,
 }
 
-/// What the launcher may show about one stored Microsoft account. No token,
+/// What the launcher may show about one stored online account. No token,
 /// refresh credential or protected blob appears here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSummary {
@@ -495,6 +495,37 @@ pub struct AccountSummary {
     /// interactive authorization.
     #[serde(default)]
     pub needs_reauth: bool,
+}
+
+/// Password is used for the current request and never returned.
+#[derive(Deserialize)]
+pub struct StartLittleSkinRequest {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LittleSkinProfile {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum LittleSkinLogin {
+    Ready {
+        accounts: AccountsResponse,
+    },
+    ChooseProfile {
+        attempt_id: String,
+        profiles: Vec<LittleSkinProfile>,
+    },
+}
+
+#[derive(Deserialize)]
+pub struct SelectLittleSkinProfileRequest {
+    pub attempt_id: String,
+    pub profile_id: String,
 }
 
 /// The stored accounts plus the explicit selection, if any.

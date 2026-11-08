@@ -185,8 +185,9 @@ pub(crate) struct LaunchSpec {
     /// Short-lived Minecraft session token for an online account. `None` keeps
     /// the legacy offline identity.
     pub(crate) access_token: Option<String>,
-    /// "microsoft" for an authorized account, "offline" otherwise.
+    /// Authentication mode for this launch.
     pub(crate) account_type: String,
+    pub(crate) authlib_injector: Option<PathBuf>,
     pub(crate) client_id: Option<String>,
     pub(crate) xuid: Option<String>,
     pub(crate) java: Option<PathBuf>,
@@ -244,6 +245,14 @@ pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
         uuid: spec.uuid.clone(),
         access_token: spec.access_token.clone(),
         account_type: spec.account_type.clone(),
+        authlib_injector_path: spec
+            .authlib_injector
+            .as_ref()
+            .map(|path| path.to_string_lossy().into_owned()),
+        yggdrasil_api_root: spec
+            .authlib_injector
+            .as_ref()
+            .map(|_| crate::littleskin::API_ROOT.to_owned()),
         client_id: spec.client_id.clone(),
         xuid: spec.xuid.clone(),
         isolation: spec.isolation,
@@ -786,6 +795,7 @@ mod tests {
             uuid: Some("069a79f4-44e9-4726-a5be-fca90e38aaf5".to_string()),
             access_token: Some("MC-TOKEN".to_string()),
             account_type: "microsoft".to_string(),
+            authlib_injector: None,
             client_id: Some("client-1".to_string()),
             xuid: Some("12345".to_string()),
             java: None,
@@ -802,6 +812,19 @@ mod tests {
             options.uuid.as_deref(),
             Some("069a79f4-44e9-4726-a5be-fca90e38aaf5")
         );
+        let mut spec = spec;
+        spec.account_type = "littleskin".into();
+        spec.authlib_injector = Some(PathBuf::from("C:/tools/authlib-injector-1.2.8.jar"));
+        let options = options_for(&spec);
+        assert_eq!(options.account_type, "littleskin");
+        assert_eq!(
+            options.yggdrasil_api_root.as_deref(),
+            Some(crate::littleskin::API_ROOT)
+        );
+        assert_eq!(
+            options.authlib_injector_path.as_deref(),
+            Some("C:/tools/authlib-injector-1.2.8.jar")
+        );
     }
 
     #[test]
@@ -816,6 +839,7 @@ mod tests {
             uuid: None,
             access_token: None,
             account_type: "offline".to_string(),
+            authlib_injector: None,
             client_id: None,
             xuid: None,
             java: None,

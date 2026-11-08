@@ -781,6 +781,11 @@ fn resolve_target(
     identity: Option<&LaunchIdentity>,
     settings: VersionSettingsOverrides,
 ) -> Result<LaunchTarget, CommandError> {
+    let account_type = match identity {
+        Some(who) if who.injector.is_some() => "littleskin",
+        Some(_) => "microsoft",
+        None => "offline",
+    };
     if let Some(instance_id) = request.instance_id.as_deref() {
         let data_dir = config.data_dir.as_deref().ok_or_else(|| {
             CommandError::new(
@@ -878,11 +883,8 @@ fn resolve_target(
                         .unwrap_or_else(|| instance.document.identity.uuid.clone()),
                 ),
                 access_token: identity.map(|who| who.access_token.clone()),
-                account_type: if identity.is_some() {
-                    "microsoft".to_string()
-                } else {
-                    "offline".to_string()
-                },
+                account_type: account_type.to_owned(),
+                authlib_injector: identity.and_then(|who| who.injector.clone()),
                 client_id: identity.map(|who| who.client_id.clone()),
                 xuid: identity.and_then(|who| who.xuid.clone()),
                 isolation: None,
@@ -922,11 +924,8 @@ fn resolve_target(
                 memory_mb: request.memory_mb.unwrap_or(4096),
                 uuid: identity.map(|who| who.player_uuid.clone()),
                 access_token: identity.map(|who| who.access_token.clone()),
-                account_type: if identity.is_some() {
-                    "microsoft".to_string()
-                } else {
-                    "offline".to_string()
-                },
+                account_type: account_type.to_owned(),
+                authlib_injector: identity.and_then(|who| who.injector.clone()),
                 client_id: identity.map(|who| who.client_id.clone()),
                 xuid: identity.and_then(|who| who.xuid.clone()),
                 isolation: None,

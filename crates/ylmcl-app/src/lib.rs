@@ -37,6 +37,7 @@ mod instances;
 mod job;
 mod launch;
 mod launch_settings;
+mod littleskin;
 mod metadata;
 mod modpack;
 mod mods;
@@ -219,7 +220,7 @@ pub struct AppService {
     /// Microsoft accounts are optional: a service configured without a data
     /// directory keeps working for installs and offline launches, and answers
     /// account commands with an explicit error instead of a fake account.
-    auth: Option<Arc<auth_service::MicrosoftAccounts>>,
+    auth: Option<Arc<auth_service::OnlineAccounts>>,
     /// Serializes confirmations within this service; persisted request records
     /// keep retry identity across restarts. This mutex is not an interprocess
     /// create lock. Install jobs and game-directory locks retain their owners.
@@ -251,16 +252,18 @@ impl AppService {
             .auth_dir
             .clone()
             .or_else(|| config.data_dir.as_ref().map(|dir| dir.join("auth")));
+        let strict_client = curseforge::client(&config)?;
         let auth = auth_dir.map(|dir| {
-            Arc::new(auth_service::MicrosoftAccounts::new(
+            Arc::new(auth_service::OnlineAccounts::new(
                 client.clone(),
+                strict_client.clone(),
                 &dir,
                 config.auth.clone(),
             ))
         });
         Ok(Self {
             client,
-            curseforge_client: curseforge::client(&config)?,
+            curseforge_client: strict_client,
             config,
             events,
             inner: Mutex::new(ServiceState {
@@ -276,11 +279,11 @@ impl AppService {
         })
     }
 
-    fn require_auth(&self) -> Result<&Arc<auth_service::MicrosoftAccounts>, CommandError> {
+    fn require_auth(&self) -> Result<&Arc<auth_service::OnlineAccounts>, CommandError> {
         self.auth.as_ref().ok_or_else(|| {
             CommandError::new(
                 ErrorCode::InvalidArgument,
-                "this service has no data directory; Microsoft accounts need one",
+                "this service has no data directory; online accounts need one",
             )
         })
     }
@@ -322,6 +325,22 @@ impl AppService {
 
     pub fn accounts(&self) -> Result<AccountsResponse, CommandError> {
         self.require_auth()?.list()
+    }
+
+    pub async fn start_littleskin(
+        &self,
+        request: &ylmcl_contract::StartLittleSkinRequest,
+    ) -> Result<ylmcl_contract::LittleSkinLogin, CommandError> {
+        self.require_auth()?.start_littleskin(request).await
+    }
+
+    pub async fn select_littleskin_profile(
+        &self,
+        request: &ylmcl_contract::SelectLittleSkinProfileRequest,
+    ) -> Result<ylmcl_contract::LittleSkinLogin, CommandError> {
+        self.require_auth()?
+            .select_littleskin_profile(request)
+            .await
     }
 
     pub fn select_account(

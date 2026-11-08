@@ -68,9 +68,10 @@ pub use commands::{
     check_peer_version, compatibility, AccountSummary, AccountTargetRequest, AccountsResponse,
     AuthAttemptSnapshot, AuthAttemptTargetRequest, AuthState, CancelResponse, Compatibility,
     ConcurrencyLimit, FailedFile, JavaCandidate, JobEventDto, JobOutcomeDto, JobProgress,
-    JobStatusSnapshot, LaunchReport, LaunchRequest, LaunchState, ListVersionsResponse, SourceMode,
-    StartAuthRequest, StartInstallRequest, StartInstallResponse, CONTRACT_VERSION_FIELD,
-    MIN_CONTRACT_VERSION,
+    JobStatusSnapshot, LaunchReport, LaunchRequest, LaunchState, ListVersionsResponse,
+    LittleSkinLogin, LittleSkinProfile, SelectLittleSkinProfileRequest, SourceMode,
+    StartAuthRequest, StartInstallRequest, StartInstallResponse, StartLittleSkinRequest,
+    CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,
 };
 pub use instances::{
     CreateInstanceRequest, ImportModpackRequest, ImportModpackResponse, InstanceComponent,
