@@ -12,6 +12,7 @@ const browser = await chromium.launch({
 try {
   const page = await browser.newPage({
     viewport: { width: 1200, height: 840 },
+    colorScheme: "light",
   });
   page.setDefaultTimeout(10000);
   await page.addInitScript(() => {
@@ -93,10 +94,18 @@ try {
       value.pool.kind = "managed";
       value.pool.pool_id = "fabric";
       value.versions[0].display_name = "受管磁盘版本";
+      value.versions[0].instance_id = "fabric";
+      if (!refreshed) {
+        value.versions[0].category = "mod_capable";
+        value.versions[0].cover = { kind: "loader_default" };
+        value.versions[0].loader = "fabric";
+      }
       return value;
     };
     let cancelled = false;
-    let settings = { disable_mod_updates: false, java_path: "test/java.exe" };
+    const settingsByInstance = new Map([
+      ["fabric", { disable_mod_updates: false, java_path: "test/java.exe" }],
+    ]);
     window.calls = [];
     window.__TAURI_INTERNALS__ = {
       metadata: {
@@ -111,13 +120,22 @@ try {
         const request = args?.request;
         switch (command) {
           case "list_instances":
-            return { instances, selected_instance_id: selected };
+            return {
+              instances: instances.map((instance) => ({
+                ...instance,
+                name:
+                  settingsByInstance.get(instance.id)?.display_name ??
+                  instance.name,
+              })),
+              selected_instance_id: selected,
+            };
           case "version_scan_bootstrap":
             return { should_auto_scan: !startedScan };
           case "list_version_pools":
             return {
               pools: [
                 root("根目录 A"),
+                ...(cancelled ? [root("根目录 B", true)] : []),
                 managed(false),
                 ...(addedRoot ? [addedRoot] : []),
               ],
@@ -195,17 +213,30 @@ try {
             return null;
           case "version_mods_shared":
             return args.instanceId === "external";
+          case "get_version_cover":
+            return args.instanceId === "external" && addedRoot
+              ? addedRoot.versions[0].cover
+              : {
+                  kind:
+                    args.instanceId === "fabric" ? "loader_default" : "vanilla",
+                };
+          case "version_memory_preview":
+            return {
+              total_mb: 32000,
+              available_mb: 16000,
+              allocated_mb: args.memory === "auto" ? 8192 : 4096,
+            };
           case "get_version_settings":
             return {
               instance_id: request.instance_id,
-              settings,
+              settings: settingsByInstance.get(request.instance_id) ?? {},
               updated_unix_ms: 1,
             };
           case "set_version_settings":
-            settings = request.settings;
+            settingsByInstance.set(request.instance_id, request.settings);
             return {
               instance_id: request.instance_id,
-              settings,
+              settings: request.settings,
               updated_unix_ms: 2,
             };
           case "select_instance":
@@ -320,7 +351,11 @@ try {
     window.calls.some(({ command }) => command === "start_version_scan"),
   );
   await page.getByRole("link", { name: "游戏实例" }).click();
-  await page.getByRole("heading", { name: "版本池" }).waitFor();
+  await page.getByRole("heading", { name: "版本选择", exact: true }).waitFor();
+  assert.equal(
+    await page.getByRole("navigation", { name: "主导航" }).count(),
+    0,
+  );
   await page.getByRole("button", { name: /^根目录 A/ }).click();
   await page.getByText("同名版本", { exact: true }).waitFor();
   assert.equal(await page.getByText("缺少父版本", { exact: true }).count(), 0);
@@ -329,7 +364,12 @@ try {
   await page.getByText("缺少父版本", { exact: true }).waitFor();
   await page.getByRole("button", { name: "取消扫描" }).click();
   await page.getByRole("status").filter({ hasText: "扫描已取消" }).waitFor();
-  await page.getByRole("button", { name: /^受管池/ }).click();
+  await page.getByRole("button", { name: "YLMCL 管理版本" }).click();
+  await page
+    .getByText("错误版本", { exact: false })
+    .filter({ hasText: "(1)" })
+    .first()
+    .click();
   await page.getByText("缺少父版本", { exact: true }).waitFor();
   await page.getByRole("button", { name: "添加已有文件夹" }).click();
   await page.getByRole("button", { name: /^手选根/, pressed: true }).waitFor();
@@ -339,19 +379,21 @@ try {
     ),
   );
   await page.getByRole("button", { name: "外部版本", exact: true }).click();
-  await page
-    .getByRole("button", { name: "外部版本", exact: true, pressed: true })
-    .waitFor();
-  await page.getByRole("link", { name: "开始游戏" }).click();
+  await page.getByRole("heading", { name: "开始游戏", exact: true }).waitFor();
   const currentExternal = page.getByRole("region", {
     name: "当前实例 外部版本",
   });
   await currentExternal.getByRole("button", { name: "启动游戏" }).click();
   await currentExternal.getByRole("button", { name: "管理实例" }).click();
-  const externalDialog = page.getByRole("dialog", { name: "外部版本" });
+  const externalDialog = page.getByRole("region", {
+    name: "版本设置",
+    exact: true,
+  });
+  await page.getByRole("heading", { name: "版本设置 - 外部版本" }).waitFor();
+  assert.equal(await page.getByRole("dialog").count(), 0);
   await externalDialog.getByRole("button", { name: "导出启动脚本" }).click();
   await externalDialog
-    .getByText("已导出启动脚本：test/generated.cmd", { exact: true })
+    .getByText("已导出启动脚本 test/generated.cmd", { exact: true })
     .waitFor();
   await externalDialog.getByRole("button", { name: "版本文件夹" }).click();
   await externalDialog.getByRole("button", { name: "存档文件夹" }).click();
@@ -359,7 +401,7 @@ try {
     .getByRole("alert")
     .filter({ hasText: "存档目录不存在" })
     .waitFor();
-  await externalDialog.getByRole("button", { name: "关闭对话框" }).click();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
   await currentExternal
     .getByRole("button", { name: "管理 Mod", exact: true })
     .click();
@@ -375,25 +417,35 @@ try {
       .getByRole("button", { name: "从文件安装" })
       .isDisabled(),
   );
-  await externalDialog.getByRole("button", { name: "打开 Mod 文件夹" }).click();
+  await externalDialog.getByRole("button", { name: "打开文件夹" }).click();
   await externalDialog.getByRole("button", { name: "详情 sodium.jar" }).click();
   assert.ok(
     await externalDialog
-      .getByRole("button", { name: "禁用", exact: true })
+      .getByRole("button", { name: "禁用 sodium.jar", exact: true })
       .isDisabled(),
   );
   assert.ok(
     await externalDialog
-      .getByRole("button", { name: "删除", exact: true })
+      .getByRole("button", { name: "删除 sodium.jar", exact: true })
       .isDisabled(),
   );
-  await externalDialog.getByRole("button", { name: "关闭对话框" }).click();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
   await page.getByRole("link", { name: "游戏实例" }).click();
-  await page.getByRole("button", { name: /^手选根/ }).click();
-  await page.getByRole("button", { name: "补全 / 校验", exact: true }).click();
+  await page.getByRole("button", { name: /^手选根/, pressed: true }).waitFor();
   await page
+    .getByRole("button", { name: "设置 外部版本", exact: true })
+    .click();
+  await externalDialog
+    .getByRole("button", { name: "补全文件", exact: true })
+    .click();
+  await externalDialog
     .getByRole("alert")
     .filter({ hasText: "缺少待补全的父版本文件" })
+    .waitFor();
+  await page.getByRole("button", { name: "返回", exact: true }).click();
+  await page.getByRole("button", { name: /^手选根/, pressed: true }).waitFor();
+  await page
+    .getByRole("button", { name: "外部版本", exact: true, pressed: true })
     .waitFor();
   await page
     .getByRole("button", { name: "删除 外部版本", exact: true })
@@ -416,39 +468,48 @@ try {
     .getByRole("button", { name: /^手选根/ })
     .waitFor({ state: "hidden" });
   await page.getByRole("button", { name: "YLMCL 管理版本" }).click();
-  await page.getByRole("button", { name: /林间小屋.*1\.20\.1/ }).click();
-  await page
-    .getByRole("button", { name: /林间小屋.*1\.20\.1/, pressed: true })
-    .waitFor();
+  await page.getByRole("button", { name: /林间小屋.*1\.20\.1/ }).waitFor();
   if (process.env.VERSION_SCREENSHOT_DIR)
     await page.screenshot({
       path: process.env.VERSION_SCREENSHOT_DIR + "/version-library.png",
     });
 
   await page.getByRole("button", { name: "设置 林间小屋" }).click();
-  const dialog = page.getByRole("dialog", { name: "林间小屋" });
+  const dialog = page.getByRole("region", { name: "版本设置", exact: true });
+  await dialog.getByRole("tab", { name: "概览", selected: true }).waitFor();
   assert.equal(await dialog.getByRole("tab").count(), 4);
-  await dialog.getByRole("tab", { name: "设置" }).click();
-  await dialog.getByRole("button", { name: "保存实例配置" }).waitFor();
-  await dialog.getByText("高级设置与适用状态", { exact: true }).click();
-  assert.ok(await dialog.getByLabel("游戏窗口标题").isDisabled());
-  const title = dialog.getByLabel("Java 路径");
-  await title.fill("");
-  await dialog.getByLabel("内存分配", { exact: true }).selectOption("auto");
+  await dialog.getByRole("tab", { name: "设置", exact: true }).click();
+  await dialog.getByLabel("游戏窗口标题").fill("林间小屋游戏窗口");
+  await dialog.getByLabel("游戏 Java").fill("");
+  await dialog.getByRole("radio", { name: "自动配置" }).check();
+  await dialog.getByText("游戏分配 8 GiB", { exact: true }).waitFor();
+  if (process.env.VERSION_SCREENSHOT_DIR)
+    await page.screenshot({
+      path: process.env.VERSION_SCREENSHOT_DIR + "/version-settings.png",
+    });
   await dialog.getByLabel("版本登录方式").selectOption("online");
   await dialog.getByLabel("版本正版账号").selectOption("known-account");
-  await dialog.getByRole("button", { name: "保存单版本覆盖" }).click();
-  await dialog.getByText("覆盖已保存。", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "保存设置" }).click();
+  await dialog.getByText("已保存。", { exact: true }).waitFor();
   await dialog.getByRole("tab", { name: "导出" }).click();
-  await dialog.getByRole("button", { name: "选择保存位置并导出" }).click();
+  await dialog.getByRole("button", { name: "开始导出" }).click();
   await dialog.getByText("test/generated.zip", { exact: true }).waitFor();
   await dialog.getByRole("tab", { name: "概览" }).click();
-  await dialog.getByLabel("自定义显示名称").fill("收藏显示名");
-  await dialog.getByRole("button", { name: "保存个性化" }).click();
-  await dialog.getByText("覆盖已保存。", { exact: true }).waitFor();
+  await dialog.getByLabel("自定义信息").fill("玩家实测版本");
+  await dialog.getByRole("button", { name: "保存启动选项" }).click();
+  await dialog.getByText("已保存。", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "修改版本名" }).click();
+  const rename = page.getByRole("dialog", { name: "修改版本名" });
+  await rename.getByLabel("显示名称").fill("收藏显示名");
+  await rename.getByRole("button", { name: "保存", exact: true }).click();
+  await page.getByRole("heading", { name: "版本设置 - 收藏显示名" }).waitFor();
+  if (process.env.VERSION_SCREENSHOT_DIR)
+    await page.screenshot({
+      path: process.env.VERSION_SCREENSHOT_DIR + "/version-overview.png",
+    });
 
   await dialog.getByRole("tab", { name: "Mod 管理" }).click();
-  await dialog.getByRole("button", { name: "禁用 1", exact: true }).click();
+  await dialog.getByRole("button", { name: "禁用 (1)", exact: true }).click();
   const disabledName = dialog.getByText("lithium.jar", { exact: true });
   assert.equal(
     await disabledName.evaluate(
@@ -457,7 +518,7 @@ try {
     "line-through",
   );
   assert.equal(await dialog.getByText("cloud.zip", { exact: true }).count(), 0);
-  await dialog.getByRole("button", { name: "全选当前结果" }).click();
+  await dialog.getByRole("button", { name: "全选" }).click();
   assert.equal(
     await dialog
       .getByRole("checkbox", { name: "选择 lithium.jar" })
@@ -471,20 +532,29 @@ try {
 
   await dialog.getByRole("button", { name: "详情 lithium.jar" }).click();
   await dialog.getByText("包含的 Mod：inactive、inactive-nested").waitFor();
-  await dialog.getByRole("button", { name: "定位文件" }).click();
-  await dialog.getByRole("button", { name: "启用", exact: true }).click();
-  await dialog.getByRole("button", { name: "启用 2", exact: true }).click();
-  await dialog.getByRole("button", { name: "删除", exact: true }).click();
-  await dialog.getByRole("button", { name: "确认删除", exact: true }).click();
-  await dialog.getByRole("button", { name: "启用 1", exact: true }).waitFor();
+  await dialog
+    .getByRole("button", { name: "打开文件位置 lithium.jar" })
+    .click();
+  await dialog
+    .getByRole("button", { name: "启用 lithium.jar", exact: true })
+    .click();
+  await dialog.getByRole("button", { name: "启用 (2)", exact: true }).click();
+  await dialog
+    .getByRole("button", { name: "删除 lithium.jar", exact: true })
+    .click();
+  await page
+    .getByRole("dialog", { name: "删除 Mod" })
+    .getByRole("button", { name: "确认删除", exact: true })
+    .click();
+  await dialog.getByRole("button", { name: "启用 (1)", exact: true }).waitFor();
   async function setUpdatesPolicy(value) {
     await dialog.getByRole("tab", { name: "设置" }).click();
-    await dialog.getByText("高级设置与适用状态", { exact: true }).click();
+    await dialog.getByText("高级选项", { exact: true }).click();
     await dialog
-      .getByRole("combobox", { name: /禁止更新 Mod/ })
-      .selectOption(value);
-    await dialog.getByRole("button", { name: "保存单版本覆盖" }).click();
-    await dialog.getByText("覆盖已保存。", { exact: true }).waitFor();
+      .getByRole("checkbox", { name: "禁止更新 Mod" })
+      .setChecked(value === "true");
+    await dialog.getByRole("button", { name: "保存设置" }).click();
+    await dialog.getByText("已保存。", { exact: true }).waitFor();
     await dialog.getByRole("tab", { name: "Mod 管理" }).click();
   }
   await setUpdatesPolicy("true");
@@ -494,7 +564,7 @@ try {
   );
   await setUpdatesPolicy("false");
   await dialog.getByRole("button", { name: "检查兼容更新" }).click();
-  await dialog.getByRole("button", { name: "可更新 1", exact: true }).click();
+  await dialog.getByRole("button", { name: "可更新 (1)", exact: true }).click();
   await dialog.getByRole("button", { name: "有兼容更新" }).click();
   const updateReview = page.getByRole("dialog", {
     name: "兼容更新 · sodium.jar",
@@ -531,7 +601,7 @@ try {
     0,
   );
   await install.click();
-  await dialog.getByRole("button", { name: "全部 2", exact: true }).click();
+  await dialog.getByRole("button", { name: "全部 (2)", exact: true }).click();
   await dialog.getByText("new.jar", { exact: true }).waitFor();
   await dialog.getByRole("button", { name: "下载新 Mod" }).click();
   await page.waitForFunction(
@@ -624,6 +694,7 @@ try {
         settings: {
           memory: "auto",
           disable_mod_updates: false,
+          window_title: "林间小屋游戏窗口",
           login: { online: { account_id: "known-account" } },
         },
       },
@@ -639,7 +710,8 @@ try {
           display_name: "收藏显示名",
           login: { online: { account_id: "known-account" } },
           memory: "auto",
-          disable_mod_updates: false,
+          window_title: "林间小屋游戏窗口",
+          custom_info: "玩家实测版本",
         },
       },
     },

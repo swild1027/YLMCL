@@ -12,6 +12,7 @@ export interface LocalModRow {
     name: string;
     version?: string;
     description?: string;
+    icon_png_base64?: string;
     authors?: string[];
     mod_ids?: string[];
     contained_mods?: string[];

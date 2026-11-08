@@ -123,7 +123,27 @@ fn json_authors(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn parse_fabric(bytes: &[u8]) -> Option<LocalModMetadata> {
+fn png_icon(jar: &[u8], path: Option<&str>) -> Option<String> {
+    let bytes = ylmcl_orchestrator::zip::read_zip_entry(jar, path?, 24 * 1024).ok()?;
+    bytes
+        .starts_with(b"\x89PNG\r\n\x1a\n")
+        .then(|| crate::credentials::base64_encode(&bytes))
+}
+
+fn json_icon(value: &Value) -> Option<&str> {
+    value.as_str().or_else(|| {
+        value
+            .as_object()?
+            .iter()
+            .filter_map(|(size, path)| {
+                Some((size.parse::<u32>().ok()?.abs_diff(64), path.as_str()?))
+            })
+            .min_by_key(|(distance, _)| *distance)
+            .map(|(_, path)| path)
+    })
+}
+
+fn parse_fabric(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let id = value.get("id").and_then(Value::as_str).map(str::to_string);
     let name = value
@@ -152,13 +172,14 @@ fn parse_fabric(bytes: &[u8]) -> Option<LocalModMetadata> {
             .and_then(Value::as_str)
             .map(truncate_description),
         authors: json_authors(value.get("authors")),
+        icon_png_base64: png_icon(jar, json_icon(&value["icon"])),
         mod_ids: id.into_iter().collect(),
         contained_mods: contained,
         source: ModMetadataSource::FabricModJson,
     })
 }
 
-fn parse_quilt(bytes: &[u8]) -> Option<LocalModMetadata> {
+fn parse_quilt(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let loader = value.get("quilt_loader")?;
     let id = loader.get("id").and_then(Value::as_str).map(str::to_string);
@@ -191,6 +212,7 @@ fn parse_quilt(bytes: &[u8]) -> Option<LocalModMetadata> {
             .and_then(Value::as_str)
             .map(truncate_description),
         authors: contributors,
+        icon_png_base64: png_icon(jar, json_icon(&metadata["icon"])),
         mod_ids: id.clone().into_iter().collect(),
         contained_mods: id.into_iter().collect(),
         source: ModMetadataSource::QuiltModJson,
@@ -199,7 +221,7 @@ fn parse_quilt(bytes: &[u8]) -> Option<LocalModMetadata> {
 
 /// Best-effort Forge/NeoForge `mods.toml`. The first `[[mods]]` block is enough
 /// for the list row; a full TOML parser is deliberately not added for this.
-fn parse_mods_toml(bytes: &[u8]) -> Option<LocalModMetadata> {
+fn parse_mods_toml(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
     let text = String::from_utf8_lossy(bytes);
     let mut id = None;
     let mut contained: Vec<String> = Vec::new();
@@ -207,6 +229,7 @@ fn parse_mods_toml(bytes: &[u8]) -> Option<LocalModMetadata> {
     let mut version = None;
     let mut authors = Vec::new();
     let mut description = None;
+    let mut logo = None;
     let mut in_triple = false;
     let mut triple = String::new();
     for line in text.lines() {
@@ -239,6 +262,7 @@ fn parse_mods_toml(bytes: &[u8]) -> Option<LocalModMetadata> {
             }
             "displayName" if display.is_none() => display = Some(unquoted.to_string()),
             "version" if version.is_none() => version = Some(unquoted.to_string()),
+            "logoFile" if logo.is_none() => logo = Some(unquoted),
             "authors" if authors.is_empty() => {
                 authors = unquoted
                     .split(',')
@@ -268,6 +292,7 @@ fn parse_mods_toml(bytes: &[u8]) -> Option<LocalModMetadata> {
         name,
         version,
         description,
+        icon_png_base64: png_icon(jar, logo),
         authors,
         mod_ids: id.into_iter().collect(),
         contained_mods: contained,
@@ -275,7 +300,7 @@ fn parse_mods_toml(bytes: &[u8]) -> Option<LocalModMetadata> {
     })
 }
 
-fn parse_mcmod_info(bytes: &[u8]) -> Option<LocalModMetadata> {
+fn parse_mcmod_info(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let entries = value.as_array()?;
     let first = entries.first()?;
@@ -303,6 +328,7 @@ fn parse_mcmod_info(bytes: &[u8]) -> Option<LocalModMetadata> {
             .get("description")
             .and_then(Value::as_str)
             .map(truncate_description),
+        icon_png_base64: png_icon(jar, first.get("logoFile").and_then(Value::as_str)),
         authors: first
             .get("authorList")
             .and_then(Value::as_array)
@@ -350,12 +376,14 @@ fn read_jar_metadata(path: &Path, size: u64, file_name: &str) -> (LocalModMetada
     let mut issues = Vec::new();
     for entry in METADATA_ENTRIES {
         match read_entry(&bytes, entry) {
-            Ok(Some(bytes)) => {
+            Ok(Some(metadata_bytes)) => {
                 let parsed = match *entry {
-                    "fabric.mod.json" => parse_fabric(&bytes),
-                    "quilt.mod.json" => parse_quilt(&bytes),
-                    "META-INF/mods.toml" | "META-INF/neoforge.mods.toml" => parse_mods_toml(&bytes),
-                    "META-INF/mcmod.info" => parse_mcmod_info(&bytes),
+                    "fabric.mod.json" => parse_fabric(&metadata_bytes, &bytes),
+                    "quilt.mod.json" => parse_quilt(&metadata_bytes, &bytes),
+                    "META-INF/mods.toml" | "META-INF/neoforge.mods.toml" => {
+                        parse_mods_toml(&metadata_bytes, &bytes)
+                    }
+                    "META-INF/mcmod.info" => parse_mcmod_info(&metadata_bytes, &bytes),
                     _ => None,
                 };
                 if let Some(metadata) = parsed {
@@ -1161,7 +1189,7 @@ mod tests {
     #[test]
     fn forge_metadata_reads_the_first_mod_block() {
         let toml = b"modLoader=\"javafml\"\n[[mods]]\nmodId=\"example\"\ndisplayName=\"Example Forge\"\nversion=\"2.0\"\nauthors=\"A, B\"\ndescription='''line one\nline two'''\n";
-        let metadata = parse_mods_toml(toml).unwrap();
+        let metadata = parse_mods_toml(toml, &[]).unwrap();
         assert_eq!(metadata.name, "Example Forge");
         assert_eq!(metadata.version.as_deref(), Some("2.0"));
         assert_eq!(metadata.authors, vec!["A".to_string(), "B".to_string()]);
@@ -1182,7 +1210,7 @@ mod tests {
     #[test]
     fn nested_fabric_jars_and_multiple_forge_blocks_are_listed_in_details() {
         let fabric = br#"{"id":"outer","name":"Outer","jars":[{"id":"inner"},{"id":"outer"}]}"#;
-        let metadata = parse_fabric(fabric).unwrap();
+        let metadata = parse_fabric(fabric, &[]).unwrap();
         assert_eq!(metadata.mod_ids, vec!["outer".to_string()]);
         assert_eq!(
             metadata.contained_mods,
@@ -1190,7 +1218,7 @@ mod tests {
         );
 
         let toml = b"[[mods]]\nmodId=\"one\"\ndisplayName=\"First\"\n[[mods]]\nmodId=\"two\"\ndisplayName=\"Second\"\n";
-        let metadata = parse_mods_toml(toml).unwrap();
+        let metadata = parse_mods_toml(toml, &[]).unwrap();
         assert_eq!(metadata.name, "First");
         assert_eq!(metadata.mod_ids, vec!["one".to_string()]);
         assert_eq!(
@@ -1201,7 +1229,7 @@ mod tests {
 
     #[test]
     fn mcmod_info_falls_back_to_file_name_when_empty() {
-        assert!(parse_mcmod_info(b"[]").is_none());
+        assert!(parse_mcmod_info(b"[]", &[]).is_none());
         let fallback = LocalModMetadata::from_file_name("plain.jar");
         assert_eq!(fallback.name, "plain");
         assert_eq!(fallback.version, None);

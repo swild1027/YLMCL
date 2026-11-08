@@ -25,6 +25,7 @@ fn library(name: &str, relative_path: &str, is_native: bool, native_key: Option<
         size: 0,
         is_native,
         native_key: native_key.map(str::to_string),
+        extract_exclude: Vec::new(),
     }
 }
 
@@ -82,6 +83,7 @@ fn build_classpath_with_is_reachable_from_outside_the_crate() {
         jvm_args: Vec::new(),
         game_args: Vec::new(),
         natives_dir: game.join("natives"),
+        native_archives: Vec::new(),
         client_jar,
     };
     plan.retain_existing();

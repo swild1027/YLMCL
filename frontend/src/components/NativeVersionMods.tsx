@@ -1,6 +1,16 @@
-import { useEffect, useState } from "react";
+import { useDeferredValue, useEffect, useState } from "react";
 import Dialog from "./Dialog";
-import { ArrowUp, Box, Download, Info, Search } from "lucide-react";
+import {
+  ArrowUp,
+  Box,
+  CircleCheck,
+  CircleMinus,
+  Download,
+  FolderOpen,
+  Info,
+  Search,
+  Trash2,
+} from "lucide-react";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { getErrorMessage } from "../lib/gateway";
 import {
@@ -98,15 +108,14 @@ export default function NativeVersionMods({
     setSelected((previous) => previous.filter((id) => ids.has(id)));
   }
 
+  const search = useDeferredValue(query.trim().toLowerCase());
   const matching = (listing?.rows ?? []).filter((row) =>
     [
       row.metadata.name,
       row.file_name,
       row.metadata.description,
       ...(row.metadata.contained_mods ?? row.metadata.mod_ids ?? []),
-    ].some((value) =>
-      value?.toLowerCase().includes(query.trim().toLowerCase()),
-    ),
+    ].some((value) => value?.toLowerCase().includes(search)),
   );
   const byId = new Map(updates?.map((item) => [item.row_id, item]));
   const reviewRow = listing?.rows.find((row) => row.row_id === reviewId);
@@ -156,6 +165,9 @@ export default function NativeVersionMods({
     }
   }
   const visible = matching.filter((row) => includes(row, filter));
+  const selectedVisible = visible.filter((row) =>
+    selected.includes(row.row_id),
+  );
   const allSelected =
     visible.length > 0 && visible.every((row) => selected.includes(row.row_id));
   function toggleVisible() {
@@ -166,31 +178,35 @@ export default function NativeVersionMods({
         : [...new Set([...current, ...ids])],
     );
   }
+  async function toggleRow(row: LocalModRow) {
+    const next = await nativeLocalMods.toggle(
+      instanceId,
+      row.row_id,
+      !row.enabled,
+    );
+    setListing(
+      (previous) =>
+        previous && {
+          ...previous,
+          rows: previous.rows.map((item) =>
+            item.row_id === row.row_id ? next : item,
+          ),
+        },
+    );
+  }
+  const removal = listing?.rows.find((row) => row.row_id === removeId);
   return (
-    <section className="version-setting-group" aria-label="Mod 管理">
-      {listing && <p>{listing.mods_dir}</p>}
-      {updateNotice && (
-        <p className="inline-success" role="status">
-          {updateNotice}
-        </p>
-      )}
-      {updatesDisabled && <p>此版本的设置已禁止检查和应用 Mod 更新。</p>}
-      {shared && (
-        <p role="status">
-          此版本与其他版本共享 Mod
-          目录，可查看和打开目录。安装、启停和删除需要独立目录。
-        </p>
-      )}
-      <label className="native-search">
-        <Search size={16} />
+    <section className="version-mod-workspace" aria-label="Mod 管理">
+      <label className="version-panel version-search">
+        <Search size={18} aria-hidden="true" />
         <input
           aria-label="搜索 Mod"
-          placeholder="搜索名称、描述或 Mod ID"
+          placeholder="搜索 Mod 名称 / 描述 / 标签"
           value={query}
           onChange={(event) => setQuery(event.target.value)}
         />
       </label>
-      <div className="version-actions">
+      <div className="version-panel version-actions">
         <button
           className="button"
           disabled={!listing || busy}
@@ -198,7 +214,7 @@ export default function NativeVersionMods({
             void perform(() => nativeVersions.openDirectory(instanceId, "mods"))
           }
         >
-          打开 Mod 文件夹
+          <FolderOpen size={16} /> 打开文件夹
         </button>
         <button
           className="button"
@@ -216,7 +232,7 @@ export default function NativeVersionMods({
           从文件安装
         </button>
         <button
-          className="button button-primary"
+          className="button"
           disabled={busy || !writable}
           onClick={() => onBrowseMods(instanceId)}
         >
@@ -224,229 +240,317 @@ export default function NativeVersionMods({
         </button>
         <button
           className="button"
-          disabled={!listing?.rows.length || busy || updatesDisabled}
-          onClick={() =>
-            void perform(async () => {
-              setUpdateNotice("");
-              const result = await nativeLocalMods.updates(instanceId);
-              setUpdates(result.rows);
-            })
-          }
-        >
-          检查兼容更新
-        </button>
-        <button
-          className="button"
-          disabled={!visible.length}
+          disabled={!visible.length || busy}
           onClick={toggleVisible}
         >
-          {allSelected ? "取消全选" : "全选当前结果"}
+          {allSelected ? "取消全选" : "全选"}
         </button>
       </div>
-      <div className="version-actions" role="group" aria-label="筛选 Mod">
-        {filters.map(([id, label]) => (
-          <button
-            key={id}
-            className="button"
-            aria-pressed={filter === id}
-            onClick={() => setFilter(id)}
-          >
-            {label}{" "}
-            {!listing || (id === "updates" && !updates)
-              ? "—"
-              : matching.filter((row) => includes(row, id)).length}
-          </button>
-        ))}
-      </div>
-      {error && !reviewId && (
-        <p className="inline-error" role="alert">
+      {updateNotice && (
+        <p className="inline-success version-panel" role="status">
+          {updateNotice}
+        </p>
+      )}
+      {shared && (
+        <p className="version-scope-note" role="status">
+          此版本使用共享 Mod 目录。开启版本隔离后即可管理此版本的 Mod 文件。
+        </p>
+      )}
+      {error && !reviewId && !removal && (
+        <p className="inline-error version-panel" role="alert">
           {error}
         </p>
       )}
-      {listing?.issues?.map((issue) => (
-        <p key={issue.path}>
-          {issue.path} · {issue.message}
-        </p>
-      ))}
-      {!listing ? (
-        !error && <p role="status">正在读取本地 Mod…</p>
-      ) : filter === "updates" && !updates ? (
-        <p>检查兼容更新后可在这里查看结果。</p>
-      ) : !visible.length ? (
-        <p>当前筛选下没有 Mod。</p>
-      ) : (
-        <ul className="version-mods">
-          {visible.map((row) => {
-            const id = row.row_id;
-            const update = byId.get(id);
-            const contained =
-              row.metadata.contained_mods ?? row.metadata.mod_ids ?? [];
-            return (
-              <li key={id}>
-                <div className="version-mod-row">
-                  <input
-                    type="checkbox"
-                    aria-label={`选择 ${row.metadata.name}`}
-                    checked={selected.includes(id)}
-                    onChange={(event) => {
-                      const checked = event.target.checked;
-                      setSelected((ids) =>
-                        checked
-                          ? [...ids, id]
-                          : ids.filter((item) => item !== id),
-                      );
-                    }}
-                  />
-                  <span
-                    className={`version-mod-name ${row.enabled ? "" : "disabled"}`}
+      <div className="version-panel">
+        <div className="version-mod-filters" role="group" aria-label="筛选 Mod">
+          {filters.map(([id, label]) => (
+            <button
+              key={id}
+              aria-pressed={filter === id}
+              onClick={() => setFilter(id)}
+            >
+              {label} (
+              {!listing || (id === "updates" && !updates)
+                ? "—"
+                : matching.filter((row) => includes(row, id)).length}
+              )
+            </button>
+          ))}
+          <button
+            className="version-check-updates"
+            disabled={!listing?.rows.length || busy || updatesDisabled}
+            onClick={() =>
+              void perform(async () => {
+                setUpdateNotice("");
+                const result = await nativeLocalMods.updates(instanceId);
+                setUpdates(result.rows);
+              })
+            }
+          >
+            检查兼容更新
+          </button>
+        </div>
+        {selectedVisible.length > 0 && writable && (
+          <div
+            className="version-actions version-mod-selection"
+            aria-label="已选择的 Mod"
+          >
+            <span>已选 {selectedVisible.length} 项</span>
+            <button
+              className="button"
+              disabled={busy || selectedVisible.every((row) => row.enabled)}
+              onClick={() =>
+                void perform(async () => {
+                  for (const row of selectedVisible.filter(
+                    (item) => !item.enabled,
+                  ))
+                    await toggleRow(row);
+                })
+              }
+            >
+              启用所选
+            </button>
+            <button
+              className="button"
+              disabled={busy || selectedVisible.every((row) => !row.enabled)}
+              onClick={() =>
+                void perform(async () => {
+                  for (const row of selectedVisible.filter(
+                    (item) => item.enabled,
+                  ))
+                    await toggleRow(row);
+                })
+              }
+            >
+              禁用所选
+            </button>
+          </div>
+        )}
+        {updatesDisabled && (
+          <p className="version-help">
+            此版本的设置已禁止检查和应用 Mod 更新。
+          </p>
+        )}
+        {listing?.issues?.map((issue) => (
+          <p className="version-help version-path" key={issue.path}>
+            {issue.path} · {issue.message}
+          </p>
+        ))}
+        {!listing ? (
+          !error && <p role="status">正在读取本地 Mod…</p>
+        ) : filter === "updates" && !updates ? (
+          <p className="version-empty">检查兼容更新后可在这里查看结果。</p>
+        ) : !visible.length ? (
+          <p className="version-empty">
+            {listing.rows.length
+              ? "当前筛选下没有 Mod。"
+              : "这个版本还没有安装 Mod。"}
+          </p>
+        ) : (
+          <ul className="version-mods">
+            {visible.map((row) => {
+              const id = row.row_id;
+              const update = byId.get(id);
+              const contained =
+                row.metadata.contained_mods ?? row.metadata.mod_ids ?? [];
+              return (
+                <li key={id}>
+                  <div
+                    className={`version-mod-row${row.enabled ? "" : " disabled"}`}
                   >
-                    <Box size={20} aria-hidden="true" />
-                    <strong>{row.metadata.name}</strong>
-                  </span>
-                  <span>
-                    {row.metadata.version ?? "—"}
-                    {update?.state === "update_available" && (
-                      <button
-                        type="button"
-                        className="version-update-link"
-                        aria-label="有兼容更新"
-                        title="查看兼容更新"
-                        onClick={() => {
-                          setError("");
-                          setReviewId(id);
-                        }}
-                        disabled={!update.candidate || busy}
-                      >
-                        <ArrowUp size={13} aria-hidden="true" />
-                      </button>
-                    )}
-                  </span>
-                  <small>{row.enabled ? "已启用" : "已禁用"}</small>
-                  <button
-                    className="icon-button"
-                    aria-label={`详情 ${row.metadata.name}`}
-                    aria-expanded={expanded === id}
-                    onClick={() =>
-                      setExpanded(expanded === id ? undefined : id)
-                    }
-                  >
-                    <Info size={16} />
-                  </button>
-                </div>
-                {expanded === id && (
-                  <>
-                    <p className="version-mod-detail">
-                      {row.file_name}
-                      {row.metadata.description &&
-                        ` · ${row.metadata.description}`}
-                    </p>
-                    {contained.length ? (
-                      <p>包含的 Mod：{contained.join("、")}</p>
-                    ) : null}
-                    {update && (
-                      <p>
-                        {updateLabels[update.state]}
-                        {update.message && ` · ${update.message}`}
-                      </p>
-                    )}
-                    {update?.state === "update_available" &&
-                      update.candidate && (
-                        <p>
-                          兼容候选 {update.candidate.version_number} ·{" "}
-                          {update.candidate.file_name}
-                        </p>
+                    <input
+                      type="checkbox"
+                      aria-label={`选择 ${row.metadata.name}`}
+                      checked={selected.includes(id)}
+                      onChange={(event) => {
+                        const checked = event.target.checked;
+                        setSelected((ids) =>
+                          checked
+                            ? [...ids, id]
+                            : ids.filter((item) => item !== id),
+                        );
+                      }}
+                    />
+                    <span className="version-mod-art">
+                      {row.metadata.icon_png_base64 ? (
+                        <img
+                          alt=""
+                          loading="lazy"
+                          src={
+                            "data:image/png;base64," +
+                            row.metadata.icon_png_base64
+                          }
+                        />
+                      ) : (
+                        <Box size={26} strokeWidth={1.6} aria-hidden="true" />
                       )}
-                    {row.issues?.map((issue) => (
-                      <p key={issue.code}>{issue.message}</p>
-                    ))}
-                    <div className="version-actions">
+                    </span>
+                    <div className="version-mod-copy">
+                      <div className="version-mod-title">
+                        <strong>{row.metadata.name}</strong>
+                        <small>{row.metadata.version ?? "—"}</small>
+                        {update?.state === "update_available" && (
+                          <button
+                            type="button"
+                            className="version-update-link"
+                            aria-label="有兼容更新"
+                            title="查看兼容更新"
+                            disabled={!update.candidate || busy}
+                            onClick={() => {
+                              setError("");
+                              setReviewId(id);
+                            }}
+                          >
+                            <ArrowUp size={14} aria-hidden="true" />
+                          </button>
+                        )}
+                      </div>
+                      <small title={row.metadata.description}>
+                        {[
+                          row.metadata.mod_ids?.join(" · "),
+                          row.metadata.description ?? row.file_name,
+                        ]
+                          .filter(Boolean)
+                          .join(" · ")}
+                      </small>
+                    </div>
+                    <div className="version-row-actions">
                       <button
-                        className="button"
-                        disabled={!row.disk_path || busy}
+                        className="version-icon-button"
+                        aria-label={`详情 ${row.metadata.name}`}
+                        aria-expanded={expanded === id}
+                        title="详情"
+                        onClick={() =>
+                          setExpanded(expanded === id ? undefined : id)
+                        }
+                      >
+                        <Info size={18} />
+                      </button>
+                      <button
+                        className="version-icon-button"
+                        aria-label={`打开文件位置 ${row.metadata.name}`}
+                        title="打开文件位置"
+                        disabled={busy}
                         onClick={() =>
                           void perform(() =>
                             nativeLocalMods.reveal(instanceId, id),
                           )
                         }
                       >
-                        定位文件
+                        <FolderOpen size={18} />
                       </button>
                       <button
-                        className="button"
+                        className="version-icon-button"
+                        aria-label={`${row.enabled ? "禁用" : "启用"} ${row.metadata.name}`}
+                        title={row.enabled ? "禁用" : "启用"}
                         disabled={busy || !writable}
-                        onClick={() =>
-                          void perform(async () => {
-                            const next = await nativeLocalMods.toggle(
-                              instanceId,
-                              id,
-                              !row.enabled,
-                            );
-                            setListing(
-                              (previous) =>
-                                previous && {
-                                  ...previous,
-                                  rows: previous.rows.map((item) =>
-                                    item.row_id === id ? next : item,
-                                  ),
-                                },
-                            );
-                          })
-                        }
+                        onClick={() => void perform(() => toggleRow(row))}
                       >
-                        {row.enabled ? "禁用" : "启用"}
+                        {row.enabled ? (
+                          <CircleMinus size={18} />
+                        ) : (
+                          <CircleCheck size={18} />
+                        )}
                       </button>
                       <button
-                        className="button"
+                        className="version-icon-button version-danger"
+                        aria-label={`删除 ${row.metadata.name}`}
+                        title="删除"
                         disabled={busy || !writable}
-                        onClick={() => setRemoveId(id)}
+                        onClick={() => {
+                          setError("");
+                          setRemoveId(id);
+                        }}
                       >
-                        删除
+                        <Trash2 size={17} />
                       </button>
                     </div>
-                  </>
-                )}
-                {removeId === id && (
-                  <div
-                    className="version-actions"
-                    role="group"
-                    aria-label={`确认删除 ${row.file_name}`}
-                  >
-                    <span>删除 {row.file_name}？</span>
-                    <button
-                      className="button"
-                      disabled={busy}
-                      onClick={() => setRemoveId(undefined)}
-                    >
-                      取消
-                    </button>
-                    <button
-                      className="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void perform(async () => {
-                          const result = await nativeLocalMods.remove(
-                            instanceId,
-                            id,
-                          );
-                          if (!result.removed)
-                            throw new Error("后端未删除此 Mod 文件。");
-                          setRemoveId(undefined);
-                          setUpdates((items) =>
-                            items?.filter((item) => item.row_id !== id),
-                          );
-                          await reloadRows();
-                        })
-                      }
-                    >
-                      确认删除
-                    </button>
                   </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
+                  {expanded === id && (
+                    <div className="version-mod-detail">
+                      <p>
+                        {row.file_name}
+                        {row.metadata.description &&
+                          ` · ${row.metadata.description}`}
+                      </p>
+                      {!!contained.length && (
+                        <p>包含的 Mod：{contained.join("、")}</p>
+                      )}
+                      {!!row.metadata.authors?.length && (
+                        <p>作者：{row.metadata.authors.join("、")}</p>
+                      )}
+                      {update && (
+                        <p>
+                          {updateLabels[update.state]}
+                          {update.message && ` · ${update.message}`}
+                        </p>
+                      )}
+                      {update?.state === "update_available" &&
+                        update.candidate && (
+                          <p>
+                            兼容候选 {update.candidate.version_number} ·{" "}
+                            {update.candidate.file_name}
+                          </p>
+                        )}
+                      {row.issues?.map((issue) => (
+                        <p key={issue.code}>{issue.message}</p>
+                      ))}
+                    </div>
+                  )}
+                </li>
+              );
+            })}
+          </ul>
+        )}
+      </div>
+      {removal && (
+        <Dialog
+          title="删除 Mod"
+          onClose={() => {
+            setRemoveId(undefined);
+            setError("");
+          }}
+          dismissible={!busy}
+        >
+          <div className="dialog-body form-stack">
+            <p>将从此版本的 Mod 文件夹删除 {removal.file_name}。</p>
+            {error && (
+              <p className="inline-error" role="alert">
+                {error}
+              </p>
+            )}
+            <div className="version-actions">
+              <button
+                className="button"
+                disabled={busy}
+                onClick={() => {
+                  setRemoveId(undefined);
+                  setError("");
+                }}
+              >
+                取消
+              </button>
+              <button
+                className="button button-danger"
+                disabled={busy}
+                onClick={() =>
+                  void perform(async () => {
+                    await nativeLocalMods.remove(instanceId, removal.row_id);
+                    setRemoveId(undefined);
+                    setUpdates((items) =>
+                      items?.filter((item) => item.row_id !== removal.row_id),
+                    );
+                    await reloadRows();
+                  })
+                }
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
+        </Dialog>
       )}
+
       {reviewRow && candidate && (
         <Dialog
           title={`兼容更新 · ${reviewRow.metadata.name}`}

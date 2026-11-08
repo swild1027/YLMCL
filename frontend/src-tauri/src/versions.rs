@@ -69,6 +69,45 @@ pub async fn set_version_settings(
     with_service(app, move |service| service.set_version_settings(request)).await
 }
 
+#[tauri::command]
+pub async fn version_memory_preview(
+    app: AppHandle,
+    instance_id: String,
+    memory: Option<ylmcl_contract::MemorySetting>,
+) -> Result<ylmcl_contract::VersionMemoryPreview, CommandError> {
+    with_service(app, move |service| {
+        service.version_memory_preview(&instance_id, memory)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn get_version_cover(
+    app: AppHandle,
+    instance_id: String,
+) -> Result<ylmcl_contract::VersionCover, CommandError> {
+    with_service(app, move |service| service.version_cover(&instance_id)).await
+}
+
+#[tauri::command]
+pub async fn choose_version_cover(
+    window: tauri::WebviewWindow,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    choose_path(window, PickPath::CoverImage).await
+}
+
+#[tauri::command]
+pub async fn set_version_cover(
+    app: AppHandle,
+    instance_id: String,
+    path: Option<std::path::PathBuf>,
+) -> Result<(), CommandError> {
+    with_service(app, move |service| {
+        service.set_version_cover(&instance_id, path.as_deref())
+    })
+    .await
+}
+
 /// The picker owns only the OS interaction; AppService validates and registers the chosen path.
 #[tauri::command]
 pub async fn choose_version_root(
@@ -82,6 +121,7 @@ pub(crate) enum PickPath {
     ModJar,
     ExportZip,
     LaunchScript,
+    CoverImage,
 }
 
 pub(crate) async fn choose_path(
@@ -145,14 +185,16 @@ fn choose_windows_path(
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let _apartment = Apartment;
         let class = match kind {
-            PickPath::Folder | PickPath::ModJar => &FileOpenDialog,
+            PickPath::Folder | PickPath::ModJar | PickPath::CoverImage => &FileOpenDialog,
             PickPath::ExportZip | PickPath::LaunchScript => &FileSaveDialog,
         };
         let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
         let options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM;
         match kind {
             PickPath::Folder => dialog.SetOptions(options | FOS_PICKFOLDERS)?,
-            PickPath::ModJar => dialog.SetOptions(options | FOS_FILEMUSTEXIST)?,
+            PickPath::ModJar | PickPath::CoverImage => {
+                dialog.SetOptions(options | FOS_FILEMUSTEXIST)?
+            }
             PickPath::ExportZip | PickPath::LaunchScript => {
                 dialog.SetOptions(options)?;
                 dialog.SetDefaultExtension(match kind {
@@ -239,36 +281,7 @@ pub async fn read_version_cover(
     image_path: std::path::PathBuf,
 ) -> Result<tauri::ipc::Response, CommandError> {
     with_service(app, move |service| {
-        use std::{fs::File, io::Read};
-
-        const MAX_COVER_BYTES: u64 = 2 * 1024 * 1024;
-        let invalid = || CommandError::invalid_argument("此版本封面不可读取或超出允许范围。");
-        let dirs = service.instance_directories(&instance_id)?;
-        let name = image_path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .ok_or_else(invalid)?;
-        if !matches!(
-            name,
-            "cover.png" | "cover.jpg" | "cover.jpeg" | "cover.webp"
-        ) {
-            return Err(invalid());
-        }
-        let version_dir = dirs.version_dir.canonicalize().map_err(|_| invalid())?;
-        let image = image_path.canonicalize().map_err(|_| invalid())?;
-        if image != version_dir.join(".ylmcl").join(name) || !image.is_file() {
-            return Err(invalid());
-        }
-        let mut bytes = Vec::new();
-        File::open(image)
-            .map_err(|_| invalid())?
-            .take(MAX_COVER_BYTES + 1)
-            .read_to_end(&mut bytes)
-            .map_err(|_| invalid())?;
-        if bytes.len() as u64 > MAX_COVER_BYTES {
-            return Err(invalid());
-        }
-        Ok(bytes)
+        service.read_version_cover(&instance_id, &image_path)
     })
     .await
     .map(tauri::ipc::Response::new)

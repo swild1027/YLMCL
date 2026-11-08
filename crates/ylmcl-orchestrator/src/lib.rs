@@ -15,6 +15,7 @@ pub mod installer_run;
 mod lock;
 mod natives;
 pub mod zip;
+pub use natives::materialize_launch_natives;
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;

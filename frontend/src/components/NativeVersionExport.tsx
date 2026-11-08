@@ -28,16 +28,16 @@ export default function NativeVersionExport({
   }
 
   return (
-    <section className="version-setting-group">
-      <h3>导出本地 ZIP</h3>
-      <p>包含此版本的 Minecraft 与加载器清单、已启用的 Mod 和配置。</p>
+    <section className="version-panel version-export-content">
+      <h2>导出版本</h2>
+      <p>将此版本的游戏与加载器清单、已启用的 Mod 和必要配置打包为 ZIP。</p>
       <div className="version-actions">
         <button
           className="button button-primary"
           disabled={busy}
           onClick={() => void save()}
         >
-          {busy ? "正在处理导出…" : "选择保存位置并导出"}
+          {busy ? "正在导出…" : "开始导出"}
         </button>
       </div>
       {error && (
@@ -48,7 +48,7 @@ export default function NativeVersionExport({
       {result && (
         <div role="status">
           <p>已导出 {result.entries} 项</p>
-          <p>{result.path}</p>
+          <p className="version-path">{result.path}</p>
           {result.skipped?.length ? (
             <details>
               <summary>未收录的项目</summary>

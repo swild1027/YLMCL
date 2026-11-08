@@ -399,7 +399,10 @@ impl LoadedInstance {
         InstanceSummary {
             schema_version: self.document.schema_version,
             id: self.document.id.clone(),
-            name: self.document.name.clone(),
+            name: crate::version_settings::overrides(self.data_dir(), self.id())
+                .ok()
+                .and_then(|settings| settings.display_name)
+                .unwrap_or_else(|| self.document.name.clone()),
             game_dir: self.game_dir(),
             source: self.document.source.clone(),
             components: self.document.components.clone(),
@@ -835,6 +838,73 @@ pub(crate) fn delete_local_version(
         })?;
     }
     fs::remove_dir_all(&registration).map_err(|error| storage_error(&registration, "delete", error))
+}
+
+/// A managed instance owns its whole registration directory. Leave the game
+/// lease in place until the manifest and all game content have been removed.
+pub(crate) fn remove_managed_version_contents(
+    instance: &LoadedInstance,
+    confirmed: &Path,
+    lock: &Path,
+) -> Result<(), CommandError> {
+    let root = instances_root(instance.data_dir());
+    let registration = instance
+        .dir
+        .canonicalize()
+        .map_err(|error| storage_error(&instance.dir, "resolve", error))?;
+    let expected = root
+        .canonicalize()
+        .map_err(|error| storage_error(&root, "resolve", error))?
+        .join(instance.id());
+    let game = instance.game_dir();
+    let expected_game = registration.join("game");
+    if instance.is_local()
+        || confirmed != instance.dir
+        || registration != expected
+        || game
+            .canonicalize()
+            .map_err(|error| storage_error(&game, "resolve", error))?
+            != expected_game
+    {
+        return Err(invalid_argument(
+            "the confirmed managed instance directory has changed",
+        ));
+    }
+    fn remove_children_except(dir: &Path, keep: &[&Path]) -> Result<(), CommandError> {
+        for entry in fs::read_dir(dir).map_err(|error| storage_error(dir, "read", error))? {
+            let entry = entry.map_err(|error| storage_error(dir, "read", error))?;
+            let path = entry.path();
+            if keep.contains(&path.as_path()) {
+                continue;
+            }
+            let result = if path.is_dir() {
+                fs::remove_dir_all(&path)
+            } else {
+                fs::remove_file(&path)
+            };
+            result.map_err(|error| storage_error(&path, "delete", error))?;
+        }
+        Ok(())
+    }
+    let manifest = registration.join(INSTANCE_FILE);
+    remove_children_except(&expected_game, &[lock])?;
+    remove_children_except(&registration, &[&expected_game, &manifest])?;
+    update_launcher_document(instance.data_dir(), |state| {
+        if state.selected_instance_id.as_deref() == Some(instance.id()) {
+            state.selected_instance_id = None;
+        }
+    })?;
+    fs::remove_file(&manifest).map_err(|error| storage_error(&manifest, "delete", error))
+}
+
+pub(crate) fn finish_managed_version_delete(
+    lock: &Path,
+    instance_dir: &Path,
+) -> Result<(), CommandError> {
+    fs::remove_file(lock).map_err(|error| storage_error(lock, "delete", error))?;
+    let game = lock.parent().expect("game lock belongs to a directory");
+    fs::remove_dir(game).map_err(|error| storage_error(game, "delete", error))?;
+    fs::remove_dir(instance_dir).map_err(|error| storage_error(instance_dir, "delete", error))
 }
 
 fn ensure_no_local_version_references(pool: &Path, folder: &str) -> Result<(), CommandError> {

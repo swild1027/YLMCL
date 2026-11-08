@@ -4,17 +4,20 @@ import { invoke } from "@tauri-apps/api/core";
 export type VersionCategory = "mod_capable" | "vanilla" | "broken";
 export type VersionCoverSource =
   | { kind: "broken" | "loader_default" | "vanilla" }
-  | { kind: "player_image"; image_path: string };
+  | { kind: "player_image" | "custom_image"; image_path: string };
 
 export interface LocalVersionEntry {
   version_id: string;
   instance_id?: string;
   display_name: string;
+  description?: string;
+  favorite?: boolean;
   version_dir: string;
   cover: VersionCoverSource;
   minecraft_version?: string;
   version_type?: string;
   loader?: string;
+  loader_version?: string;
   category: VersionCategory;
   json_valid: boolean;
   client_jar_present: boolean;
@@ -66,6 +69,7 @@ export interface VersionOverrides {
   display_name?: string;
   description?: string;
   favorite?: boolean;
+  category?: Exclude<VersionCategory, "broken">;
   isolation?: boolean;
   window_title?: string;
   custom_info?: string;
@@ -88,6 +92,7 @@ export interface LocalVersionDeletePreview {
   version_dir: string;
 
   version_dir_exists: boolean;
+  managed?: boolean;
 }
 
 interface VersionSettingsResponse {
@@ -97,6 +102,16 @@ interface VersionSettingsResponse {
 }
 
 export const nativeVersions = {
+  cover: (instanceId: string) =>
+    invoke<VersionCoverSource>("get_version_cover", { instanceId }),
+  chooseCover: () => invoke<string | null>("choose_version_cover"),
+  setCover: (instanceId: string, path: string | null) =>
+    invoke<void>("set_version_cover", { instanceId, path }),
+  memoryPreview: (instanceId: string, memory?: VersionOverrides["memory"]) =>
+    invoke<{ total_mb: number; available_mb: number; allocated_mb: number }>(
+      "version_memory_preview",
+      { instanceId, memory: memory ?? null },
+    ),
   bootstrap: () =>
     invoke<{ should_auto_scan: boolean; active_scan?: VersionScanStatus }>(
       "version_scan_bootstrap",

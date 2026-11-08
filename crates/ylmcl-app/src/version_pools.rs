@@ -24,7 +24,7 @@ use ylmcl_contract::{
 use ylmcl_core::{LoaderKind, LoaderRegistry, VersionDocument};
 use ylmcl_storage::{sha1_hex, write_atomic_blocking};
 
-use crate::instances;
+use crate::{instances, version_settings};
 
 const POOLS_FILE: &str = "version-pools.json";
 const POOLS_SCHEMA_VERSION: u32 = 1;
@@ -525,7 +525,7 @@ fn classify_pool_detailed(
 /// Cover priority: broken document first, then the player's own image, then the
 /// loader default or vanilla picture. A modpack cover is not stored by this
 /// launcher's importer, so it is not guessed here.
-fn cover_for(dir: &Path, category: VersionCategory) -> VersionCover {
+pub(crate) fn cover_for(dir: &Path, category: VersionCategory) -> VersionCover {
     if category == VersionCategory::Broken {
         return VersionCover::for_kind(VersionCoverKind::Broken);
     }
@@ -538,6 +538,13 @@ fn cover_for(dir: &Path, category: VersionCategory) -> VersionCover {
             };
         }
     }
+    let pcl = dir.join("PCL").join("Logo.png");
+    if pcl.is_file() {
+        return VersionCover {
+            kind: VersionCoverKind::PlayerImage,
+            image_path: Some(pcl),
+        };
+    }
     if category == VersionCategory::ModCapable {
         VersionCover::for_kind(VersionCoverKind::LoaderDefault)
     } else {
@@ -545,16 +552,83 @@ fn cover_for(dir: &Path, category: VersionCategory) -> VersionCover {
     }
 }
 
+pub(crate) fn customize_cover(data_dir: &Path, id: &str, cover: &mut VersionCover) {
+    let custom = version_settings::cover_file(data_dir, id);
+    if cover.kind != VersionCoverKind::Broken && custom.is_file() {
+        *cover = VersionCover {
+            kind: VersionCoverKind::CustomImage,
+            image_path: Some(custom),
+        };
+    }
+}
+
+pub(crate) fn personalize(data_dir: &Path, entry: &mut LocalVersionEntry) {
+    let Some(id) = entry.instance_id.as_deref() else {
+        return;
+    };
+    customize_cover(data_dir, id, &mut entry.cover);
+    if let Ok(settings) = version_settings::overrides(data_dir, id) {
+        if let Some(name) = settings.display_name {
+            entry.display_name = name;
+        }
+        entry.description = settings.description;
+        entry.favorite = settings.favorite.unwrap_or(false);
+        if entry.category != VersionCategory::Broken {
+            entry.category = settings.category.unwrap_or(entry.category);
+        }
+    }
+}
+
+pub(crate) fn instance_cover(
+    instance: &instances::LoadedInstance,
+) -> Result<VersionCover, CommandError> {
+    let dir = instance.version_dir(&instance.runtime_version()?);
+    let root = instance.game_dir();
+    let disk_cover = if dir.is_dir() {
+        classify_pool(
+            &root,
+            VersionPoolKind::Managed,
+            instance.id().to_string(),
+            String::new(),
+            None,
+        )
+        .ok()
+        .and_then(|pool| {
+            pool.versions
+                .into_iter()
+                .find(|entry| path_key(&entry.version_dir) == path_key(&dir))
+        })
+        .map(|entry| entry.cover)
+    } else {
+        None
+    };
+    let mut cover = disk_cover.unwrap_or_else(|| {
+        cover_for(
+            &dir,
+            if instance.has_mod_capable_component() {
+                VersionCategory::ModCapable
+            } else {
+                VersionCategory::Vanilla
+            },
+        )
+    });
+    customize_cover(instance.data_dir(), instance.id(), &mut cover);
+    Ok(cover)
+}
+
 fn entry_with_issues(version_id: &str, dir: &Path, issues: Vec<VersionIssue>) -> LocalVersionEntry {
     LocalVersionEntry {
         version_id: version_id.to_string(),
         display_name: version_id.to_string(),
+        description: None,
+        favorite: false,
         version_dir: dir.to_path_buf(),
         instance_id: None,
         cover: VersionCover::for_kind(VersionCoverKind::Broken),
         minecraft_version: None,
         version_type: None,
         loader: None,
+        loader_version: None,
         category: VersionCategory::Broken,
         json_valid: false,
         client_jar_present: false,
@@ -589,6 +663,8 @@ fn classify_version(
                 LocalVersionEntry {
                     version_id: version_id.to_string(),
                     display_name: document_id(document).unwrap_or(version_id).to_string(),
+                    description: None,
+                    favorite: false,
                     version_dir: dir.to_path_buf(),
                     instance_id: None,
                     cover: VersionCover::for_kind(VersionCoverKind::Broken),
@@ -598,6 +674,7 @@ fn classify_version(
                         .and_then(Value::as_str)
                         .map(str::to_string),
                     loader: None,
+                    loader_version: None,
                     category: VersionCategory::Broken,
                     json_valid: true,
                     client_jar_present: false,
@@ -632,17 +709,30 @@ fn classify_version(
     }
 
     let base = chain.last().expect("a chain has at least one document");
-    let minecraft_version = document_id(base.1).unwrap_or(base.0).to_string();
+    // PCL's flattened profiles keep their original client version separately
+    // from the local profile name. Old Forge packs may instead declare a jar.
+    let minecraft_version = base
+        .1
+        .get("clientVersion")
+        .and_then(Value::as_str)
+        .or_else(|| game_argument(base.1, "--fml.mcVersion"))
+        .or_else(|| base.1.get("jar").and_then(Value::as_str))
+        .or_else(|| document_id(base.1))
+        .unwrap_or(base.0)
+        .to_string();
 
-    let mut client_jar_present = false;
-    for (id, _) in &chain {
-        if let Some(chain_dir) = dir_map.get(*id) {
-            if chain_dir.join(format!("{id}.jar")).is_file() {
-                client_jar_present = true;
-                break;
-            }
-        }
-    }
+    let has_jar = |id: &str| {
+        dir_map
+            .get(id)
+            .is_some_and(|dir| dir.join(format!("{id}.jar")).is_file())
+    };
+    let declared_jar = chain
+        .iter()
+        .find_map(|(_, item)| item.get("jar").and_then(Value::as_str));
+    let client_jar_present = match declared_jar {
+        Some(id) => has_jar(id),
+        None => chain.iter().any(|(id, _)| has_jar(id)),
+    };
     if !client_jar_present && document_inherits(document).is_none() {
         issues.push(VersionIssue {
             code: VersionIssueCode::MissingClientJar,
@@ -666,20 +756,21 @@ fn classify_version(
         version: minecraft_version.clone(),
         source: None,
     }];
-    if !matches!(kind, LoaderKind::Standard) {
-        if let Some(version) = loader_version(kind, &chain) {
-            components.push(InstanceComponent {
-                id: loader.clone(),
-                version,
-                source: None,
-            });
-        }
+    let loader_version = loader_version(kind, &minecraft_version, &chain);
+    if let Some(version) = loader_version.as_ref() {
+        components.push(InstanceComponent {
+            id: loader.clone(),
+            version: version.clone(),
+            source: None,
+        });
     }
 
     (
         LocalVersionEntry {
             version_id: version_id.to_string(),
             display_name: document_id(document).unwrap_or(version_id).to_string(),
+            description: None,
+            favorite: false,
             version_dir: dir.to_path_buf(),
             instance_id: None,
             cover: cover_for(dir, category),
@@ -689,6 +780,7 @@ fn classify_version(
                 .and_then(Value::as_str)
                 .map(str::to_string),
             loader: Some(loader),
+            loader_version,
             category,
             json_valid: true,
             client_jar_present,
@@ -699,9 +791,33 @@ fn classify_version(
     )
 }
 
-/// The loader version declared by the inherited profile's libraries. Only
-/// real library coordinates are used; an unreadable chain yields no component.
-fn loader_version(kind: LoaderKind, chain: &[(&str, &Value)]) -> Option<String> {
+fn game_argument<'a>(document: &'a Value, key: &str) -> Option<&'a str> {
+    document
+        .pointer("/arguments/game")?
+        .as_array()?
+        .windows(2)
+        .find_map(|pair| {
+            if pair[0].as_str() == Some(key) {
+                pair[1].as_str()
+            } else {
+                None
+            }
+        })
+}
+
+/// Modern Forge and NeoForge explicitly name their release in launch arguments;
+/// older profiles record it in the Maven coordinate.
+fn loader_version(kind: LoaderKind, minecraft: &str, chain: &[(&str, &Value)]) -> Option<String> {
+    let argument = match kind {
+        LoaderKind::Forge => Some("--fml.forgeVersion"),
+        LoaderKind::NeoForge => Some("--fml.neoForgeVersion"),
+        _ => None,
+    };
+    if let Some(version) =
+        argument.and_then(|key| chain.iter().find_map(|(_, doc)| game_argument(doc, key)))
+    {
+        return Some(version.to_string());
+    }
     let prefixes: &[&str] = match kind {
         LoaderKind::Fabric => &["net.fabricmc:fabric-loader:"],
         LoaderKind::Quilt => &["org.quiltmc:quilt-loader:"],
@@ -719,7 +835,13 @@ fn loader_version(kind: LoaderKind, chain: &[(&str, &Value)]) -> Option<String> 
             };
             for prefix in prefixes {
                 if let Some(rest) = name.strip_prefix(prefix) {
-                    let rest = rest.split('@').next().unwrap_or(rest);
+                    let rest = rest.split([':', '@']).next().unwrap_or(rest);
+                    let rest = if kind == LoaderKind::Forge {
+                        let rest = rest.strip_prefix(&format!("{minecraft}-")).unwrap_or(rest);
+                        rest.strip_suffix(&format!("-{minecraft}")).unwrap_or(rest)
+                    } else {
+                        rest
+                    };
                     if !rest.is_empty() {
                         return Some(rest.to_string());
                     }
@@ -1098,22 +1220,43 @@ pub(crate) fn list_pools(
     data_dir: &Path,
     active_scan: Option<VersionScanStatus>,
 ) -> Result<PoolList, CommandError> {
-    let managed = managed_roots(data_dir)?;
+    let registry = instances::load_registry(data_dir)?;
     let mut pools: Vec<VersionPoolSnapshot> = Vec::new();
     let mut issues: Vec<VersionPoolIssue> = Vec::new();
     let mut seen: HashSet<String> = HashSet::new();
 
-    for (instance_id, instance_name, root) in &managed {
-        seen.insert(path_key(root));
+    for instance in registry
+        .instances
+        .iter()
+        .filter(|instance| !instance.is_local())
+    {
+        let instance_id = instance.id();
+        let instance_name = &instance.document.name;
+        let root = normalize(&instance.game_dir());
+        seen.insert(path_key(&root));
         let name = format!("实例：{instance_name}");
         match classify_pool(
-            root,
+            &root,
             VersionPoolKind::Managed,
-            instance_id.clone(),
+            instance_id.to_string(),
             name,
             None,
         ) {
-            Ok(pool) => pools.push(pool),
+            Ok(mut pool) => {
+                if let Ok(version) = instance.runtime_version() {
+                    let target = path_key(&instance.version_dir(&version));
+                    if let Some(entry) = pool
+                        .versions
+                        .iter_mut()
+                        .find(|entry| path_key(&entry.version_dir) == target)
+                    {
+                        entry.instance_id = Some(instance_id.to_string());
+                        entry.display_name = instance_name.clone();
+                        personalize(data_dir, entry);
+                    }
+                }
+                pools.push(pool);
+            }
             Err(issue) => {
                 // An instance that was never installed has no versions yet;
                 // that is an empty pool, not a broken one. A real read error
@@ -1122,9 +1265,9 @@ pub(crate) fn list_pools(
                     issues.push(issue);
                 }
                 pools.push(empty_pool(
-                    root,
+                    &root,
                     VersionPoolKind::Managed,
-                    instance_id.clone(),
+                    instance_id.to_string(),
                     format!("实例：{instance_name}"),
                 ));
             }
@@ -1145,7 +1288,7 @@ pub(crate) fn list_pools(
             registered.last_scan_unix_ms,
         ) {
             Ok(mut pool) => {
-                fill_local_ids(data_dir, &mut pool);
+                fill_local_ids(data_dir, &registry, &mut pool);
                 pools.push(pool);
             }
             Err(issue) => {
@@ -1167,7 +1310,7 @@ pub(crate) fn list_pools(
 /// folder, so the read side can fill it without writing an instance document.
 /// Only ids with an existing registration are exposed: a version folder added
 /// after the last scan is listed but must be registered before it can launch.
-fn fill_local_ids(data_dir: &Path, pool: &mut VersionPoolSnapshot) {
+fn fill_local_ids(data_dir: &Path, registry: &instances::Registry, pool: &mut VersionPoolSnapshot) {
     for entry in &mut pool.versions {
         if entry.instance_id.is_some() {
             continue;
@@ -1175,11 +1318,9 @@ fn fill_local_ids(data_dir: &Path, pool: &mut VersionPoolSnapshot) {
         let Ok((_, id)) = instances::local_layout(&pool.pool.root, &entry.version_id) else {
             continue;
         };
-        let registered = instances::find(data_dir, &id)
-            .map(|registry| registry.find(&id).is_some())
-            .unwrap_or(false);
-        if registered {
+        if registry.find(&id).is_some() {
             entry.instance_id = Some(id);
+            personalize(data_dir, entry);
         }
     }
 }

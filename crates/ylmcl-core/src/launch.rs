@@ -93,6 +93,7 @@ pub struct LaunchOptions {
     pub extra_game: Option<String>,
     pub jvm_arguments: Option<Vec<String>>,
     pub game_arguments: Vec<String>,
+    pub custom_version_info: Option<String>,
     pub garbage_collector: GarbageCollector,
     pub account_type: String,
     pub access_token: Option<String>,
@@ -153,6 +154,7 @@ impl Default for LaunchOptions {
             extra_game: None,
             jvm_arguments: None,
             game_arguments: Vec::new(),
+            custom_version_info: None,
             garbage_collector: GarbageCollector::Default,
             account_type: "offline".to_string(),
             access_token: None,
@@ -181,6 +183,7 @@ pub struct LaunchPlan {
     pub jvm_args: Vec<String>,
     pub game_args: Vec<String>,
     pub natives_dir: PathBuf,
+    pub native_archives: Vec<LaunchNativeArchive>,
     pub client_jar: PathBuf,
 }
 
@@ -235,6 +238,14 @@ pub struct Library {
     pub size: i64,
     pub is_native: bool,
     pub native_key: Option<String>,
+    pub extract_exclude: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct LaunchNativeArchive {
+    pub path: PathBuf,
+    pub sha1: Option<String>,
+    pub excludes: Vec<String>,
 }
 
 #[derive(Debug, Clone)]
@@ -308,6 +319,7 @@ pub fn resolve_legacy_launch_plan(
         extra_game: options.extra_game.clone(),
         jvm_arguments: options.jvm_arguments.clone(),
         game_arguments: options.game_arguments.clone(),
+        custom_version_info: options.custom_version_info.clone(),
         garbage_collector: options.garbage_collector,
         account_type: options.account_type.clone(),
         access_token: options.access_token.clone(),
@@ -335,6 +347,18 @@ pub fn resolve_legacy_launch_plan(
         game_assets = assets_dir.join("virtual").join("legacy");
     }
     let libraries_dir = paths.libraries_dir();
+    let native_archives = resolved
+        .libraries
+        .iter()
+        .filter(|library| library.is_native)
+        .map(|library| {
+            Ok(LaunchNativeArchive {
+                path: SafeRelativePath::parse(&library.relative_path)?.join_to(&libraries_dir),
+                sha1: library.sha1.clone(),
+                excludes: library.extract_exclude.clone(),
+            })
+        })
+        .collect::<PlanResult<Vec<_>>>()?;
     let replacements = build_replacements(
         &VersionView {
             id: &resolved.id,
@@ -422,6 +446,7 @@ pub fn resolve_legacy_launch_plan(
         jvm_args,
         game_args,
         natives_dir,
+        native_archives,
         client_jar,
     })
 }
@@ -615,6 +640,7 @@ pub(crate) fn parse_libraries(
                 size: resolved.size.unwrap_or(0) as i64,
                 is_native: resolved.is_native,
                 native_key: resolved.native_key.clone(),
+                extract_exclude: resolved.extract_exclude.clone(),
             });
         }
 
@@ -634,6 +660,7 @@ pub(crate) fn parse_libraries(
                         size: classifier.size.unwrap_or(0) as i64,
                         is_native: true,
                         native_key: classifier.native_key,
+                        extract_exclude: classifier.extract_exclude,
                     });
                 }
             }

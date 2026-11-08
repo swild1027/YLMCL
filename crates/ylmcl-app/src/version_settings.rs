@@ -56,6 +56,37 @@ fn settings_file(data_dir: &Path, instance_id: &str) -> PathBuf {
         .join(format!("{}.json", &digest[..16]))
 }
 
+pub(crate) fn cover_file(data_dir: &Path, instance_id: &str) -> PathBuf {
+    settings_file(data_dir, instance_id).with_extension("png")
+}
+
+pub(crate) fn set_cover(
+    data_dir: &Path,
+    instance_id: &str,
+    source: Option<&Path>,
+) -> Result<(), CommandError> {
+    use std::io::Read;
+    const MAX_BYTES: u64 = 2 * 1024 * 1024;
+    let path = cover_file(data_dir, instance_id);
+    let Some(source) = source else {
+        return match fs::remove_file(&path) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            Err(error) => Err(storage_error(&path, "remove cover", error)),
+        };
+    };
+    let mut bytes = Vec::new();
+    fs::File::open(source)
+        .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+        .map_err(|error| storage_error(source, "read cover", error))?;
+    if bytes.len() as u64 > MAX_BYTES || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return Err(CommandError::invalid_argument(
+            "请选择 2 MiB 以内的 PNG 图片。",
+        ));
+    }
+    write_atomic_blocking(&path, &bytes).map_err(|error| storage_error(&path, "write cover", error))
+}
+
 fn validate_instance_id(instance_id: &str) -> Result<(), CommandError> {
     if instance_id.trim().is_empty() {
         return Err(CommandError::invalid_argument(
@@ -179,6 +210,7 @@ mod tests {
             display_name: Some("Shown name".to_string()),
             description: Some("note".to_string()),
             favorite: Some(true),
+            category: None,
             isolation: Some(true),
             window_title: Some("YLMCL".to_string()),
             custom_info: Some("info".to_string()),

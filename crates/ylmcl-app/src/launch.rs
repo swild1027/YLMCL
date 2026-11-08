@@ -33,6 +33,91 @@ pub(crate) fn game_command(program: &Path) -> Command {
     command
 }
 
+#[cfg(windows)]
+pub(crate) fn set_game_window_title(pid: u32, title: &[u16]) {
+    use std::ffi::c_void;
+    type Window = *mut c_void;
+    #[link(name = "user32")]
+    extern "system" {
+        fn EnumWindows(
+            callback: unsafe extern "system" fn(Window, isize) -> i32,
+            state: isize,
+        ) -> i32;
+        fn GetWindowThreadProcessId(window: Window, pid: *mut u32) -> u32;
+        fn IsWindowVisible(window: Window) -> i32;
+        fn GetClassNameW(window: Window, class: *mut u16, capacity: i32) -> i32;
+        fn GetWindowTextW(window: Window, text: *mut u16, capacity: i32) -> i32;
+        fn SendMessageTimeoutW(
+            window: Window,
+            message: u32,
+            wparam: usize,
+            lparam: isize,
+            flags: u32,
+            timeout_ms: u32,
+            result: *mut usize,
+        ) -> isize;
+    }
+    struct Target<'a> {
+        pid: u32,
+        title: &'a [u16],
+    }
+    unsafe extern "system" fn visit(window: Window, state: isize) -> i32 {
+        // EnumWindows invokes the callback synchronously with our borrowed state.
+        let target = unsafe { &*(state as *const Target<'_>) };
+        let mut pid = 0;
+        unsafe { GetWindowThreadProcessId(window, &mut pid) };
+        if pid != target.pid || unsafe { IsWindowVisible(window) } == 0 {
+            return 1;
+        }
+        let mut class = [0; 32];
+        let len = unsafe { GetClassNameW(window, class.as_mut_ptr(), class.len() as i32) };
+        let class = String::from_utf16_lossy(&class[..len as usize]);
+        if !matches!(
+            class.as_str(),
+            "GLFW30" | "LWJGL" | "SDL_app" | "SunAwtFrame"
+        ) {
+            return 1;
+        }
+        let mut caption = [0; 513];
+        let len = unsafe { GetWindowTextW(window, caption.as_mut_ptr(), caption.len() as i32) };
+        if len == 0 {
+            return 1;
+        }
+        let caption = &caption[..len as usize];
+        let desired = &target.title[..target.title.len() - 1];
+        if caption == desired {
+            return 0;
+        }
+        let caption = String::from_utf16_lossy(caption);
+        // Legacy applets use AWT. Loader diagnostics can use that same class.
+        if (class == "SunAwtFrame" && caption != "Minecraft")
+            || matches!(caption.as_str(), "SDL_app" | "PopupMessageWindow")
+            || caption.starts_with("GLFW")
+            || caption.ends_with("Hidden Utility Window")
+        {
+            return 1;
+        }
+        {
+            const WM_SETTEXT: u32 = 0x000c;
+            const SMTO_ABORTIFHUNG: u32 = 0x0002;
+            unsafe {
+                SendMessageTimeoutW(
+                    window,
+                    WM_SETTEXT,
+                    0,
+                    target.title.as_ptr() as isize,
+                    SMTO_ABORTIFHUNG,
+                    50,
+                    std::ptr::null_mut(),
+                )
+            };
+        }
+        0
+    }
+    let target = Target { pid, title };
+    unsafe { EnumWindows(visit, &target as *const Target<'_> as isize) };
+}
+
 pub(crate) async fn run_pre_launch_command(
     script: &str,
     game_dir: &Path,
@@ -165,6 +250,7 @@ pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
         auto_join_server: spec.settings.auto_join_server.clone(),
         jvm_arguments: spec.settings.jvm_arguments.clone(),
         game_arguments: spec.settings.game_arguments.clone().unwrap_or_default(),
+        custom_version_info: spec.settings.custom_info.clone(),
         garbage_collector: match spec.settings.gc {
             Some(GcSetting::StandardG1) => GarbageCollector::StandardG1,
             Some(GcSetting::Unspecified) => GarbageCollector::Unspecified,
@@ -226,6 +312,16 @@ pub(crate) fn prepare(
     }
     let (program, args, java, java_major, java_source, candidates) =
         resolve_program(config, spec.java.as_deref(), &plan)?;
+    #[cfg(windows)]
+    if spec.local_writable_dir.is_some() && config.launch_test_hook.is_none() {
+        ylmcl_orchestrator::materialize_launch_natives(&plan.natives_dir, &plan.native_archives)
+            .map_err(|error| {
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("{error}; run install/verify before launching"),
+                )
+            })?;
+    }
     let args = {
         let mut cleaned = Vec::new();
         let mut source = args.into_iter().peekable();

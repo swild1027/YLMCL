@@ -102,13 +102,14 @@ pub use versions::{
     ListVersionPoolsResponse, LocalVersionDeletePreview, LocalVersionDeletePreviewRequest,
     LocalVersionEntry, MemorySetting, SetVersionSettingsRequest, StartVersionScanRequest,
     StartVersionScanResponse, VersionCategory, VersionCover, VersionCoverKind, VersionIssue,
-    VersionIssueCode, VersionLogin, VersionPoolIssue, VersionPoolKind, VersionPoolSnapshot,
-    VersionPoolSummary, VersionScanBootstrapResponse, VersionScanScope, VersionScanState,
-    VersionScanStatus, VersionSettingsOverrides, VersionSettingsResponse, DESCRIPTION_MAX,
-    DISPLAY_NAME_MAX, MEMORY_MIN_MB, VERSION_DELETE_COMMAND, VERSION_DELETE_PREVIEW_COMMAND,
-    VERSION_POOLS_COMMAND, VERSION_ROOT_ADD_COMMAND, VERSION_SCAN_BOOTSTRAP_COMMAND,
-    VERSION_SCAN_CANCEL_COMMAND, VERSION_SCAN_START_COMMAND, VERSION_SCAN_STATUS_COMMAND,
-    VERSION_SETTINGS_GET_COMMAND, VERSION_SETTINGS_SET_COMMAND, WINDOW_TITLE_MAX,
+    VersionIssueCode, VersionLogin, VersionMemoryPreview, VersionPoolIssue, VersionPoolKind,
+    VersionPoolSnapshot, VersionPoolSummary, VersionScanBootstrapResponse, VersionScanScope,
+    VersionScanState, VersionScanStatus, VersionSettingsOverrides, VersionSettingsResponse,
+    DESCRIPTION_MAX, DISPLAY_NAME_MAX, MEMORY_MIN_MB, VERSION_DELETE_COMMAND,
+    VERSION_DELETE_PREVIEW_COMMAND, VERSION_POOLS_COMMAND, VERSION_ROOT_ADD_COMMAND,
+    VERSION_SCAN_BOOTSTRAP_COMMAND, VERSION_SCAN_CANCEL_COMMAND, VERSION_SCAN_START_COMMAND,
+    VERSION_SCAN_STATUS_COMMAND, VERSION_SETTINGS_GET_COMMAND, VERSION_SETTINGS_SET_COMMAND,
+    WINDOW_TITLE_MAX,
 };
 pub use ylmcl_core::IsolationPolicy;
 

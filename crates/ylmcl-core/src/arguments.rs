@@ -119,11 +119,13 @@ pub(crate) fn build_replacements(
     add("${version_name}", version.id.to_string());
     add(
         "${version_type}",
-        if version.version_type.is_empty() {
-            "release".to_string()
-        } else {
-            version.version_type.to_string()
-        },
+        launch.custom_version_info.clone().unwrap_or_else(|| {
+            if version.version_type.is_empty() {
+                "release".to_string()
+            } else {
+                version.version_type.to_string()
+            }
+        }),
     );
     add("${launcher_name}", "YLMCL".to_string());
     add("${launcher_version}", "1.0.5-preview".to_string());
@@ -421,14 +423,11 @@ pub(crate) fn build_game_args(
     add("--uuid", auth_uuid);
     add("--accessToken", auth_token);
     add("--userType", user_type);
-    add(
-        "--versionType",
-        if version.version_type.is_empty() {
-            "release".to_string()
-        } else {
-            version.version_type.to_string()
-        },
-    );
+    // Mojang's current argument list decides whether the client consumes this
+    // label. Older plans with no game arguments still need the legacy default.
+    if version.game_arguments.is_empty() && version.minecraft_arguments.is_empty() {
+        add("--versionType", get("${version_type}", "release"));
+    }
     if !args.iter().any(|a| a == "--width") {
         args.push("--width".to_string());
         args.push(launch.width.max(320).to_string());

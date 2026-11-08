@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ChevronDown } from "lucide-react";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
 import { getErrorMessage } from "../lib/gateway";
 import {
@@ -6,20 +7,10 @@ import {
   type VersionOverrides,
 } from "../lib/nativeVersionsGateway";
 
-const textFields = [
-  ["window_title", "游戏窗口标题", false],
-  ["custom_info", "自定义信息", false],
-  ["java_path", "Java 路径", true],
-  ["auto_join_server", "自动进入服务器", true],
-  ["pre_launch_command", "启动前命令", true],
-] as const;
-
-const toggles = [
-  ["isolation", "版本隔离覆盖", true],
-  ["disable_mod_updates", "禁止更新 Mod", true],
-  ["java_compat_warning", "Java 兼容提醒", false],
-  ["pre_launch_file_check", "启动前文件复核", true],
-] as const;
+type Edit = <K extends keyof VersionOverrides>(
+  key: K,
+  value: VersionOverrides[K],
+) => void;
 
 function VersionLoginPreference({
   value,
@@ -35,14 +26,14 @@ function VersionLoginPreference({
     accountId &&
     !accounts.accounts.some((account) => account.account_id === accountId);
   return (
-    <fieldset className="version-setting-group">
-      <legend>登录偏好</legend>
-      <p>启动时优先使用此版本的登录偏好。跟随启动器时使用启动器的账号选择。</p>
-      <label className="field">
-        登录方式
+    <>
+      <label className="version-field">
+        <span>登录方式</span>
         <select
           aria-label="版本登录方式"
-          value={typeof value === "object" ? "online" : (value ?? "inherit")}
+          value={
+            online ? "online" : value === "offline" ? "offline" : "inherit"
+          }
           onChange={(event) => {
             const mode = event.target.value;
             onChange(
@@ -55,17 +46,17 @@ function VersionLoginPreference({
           }}
         >
           <option value="inherit">跟随启动器</option>
-          <option value="offline">离线</option>
-          <option value="online">正版</option>
+          <option value="offline">离线登录</option>
+          <option value="online">正版登录</option>
         </select>
       </label>
       {online && (
-        <label className="field">
-          正版账号
+        <label className="version-field">
+          <span>正版账号</span>
           <select
             aria-label="版本正版账号"
             value={accountId}
-            disabled={accounts.loading || Boolean(accounts.error)}
+            disabled={accounts.loading || !!accounts.error}
             onChange={(event) =>
               onChange({
                 online: { account_id: event.target.value || undefined },
@@ -74,9 +65,7 @@ function VersionLoginPreference({
           >
             <option value="">使用启动器当前账号</option>
             {storedAccountMissing && (
-              <option value={accountId}>
-                {accounts.loading ? "正在读取已保存账号…" : "已保存账号不可用"}
-              </option>
+              <option value={accountId}>已保存账号不可用</option>
             )}
             {accounts.accounts.map((account) => (
               <option key={account.account_id} value={account.account_id}>
@@ -92,173 +81,218 @@ function VersionLoginPreference({
           {accounts.error}
         </p>
       )}
-    </fieldset>
+    </>
   );
 }
 
 export default function NativeVersionOverrides({
   instanceId,
-  overview = false,
-  onSavingChange,
+  gameVersion,
+  instanceMemory,
+  draft,
+  edit,
+  onSave,
+  onGlobalSettings,
+  overview,
+  busy,
 }: {
   instanceId: string;
-  overview?: boolean;
-  onSavingChange: (saving: boolean) => void;
+  gameVersion?: string;
+  instanceMemory?: number;
+  draft: VersionOverrides;
+  edit: Edit;
+  onSave: () => void;
+  onGlobalSettings: () => void;
+  overview: boolean;
+  busy: boolean;
 }) {
-  const [draft, setDraft] = useState<VersionOverrides>();
-  const [error, setError] = useState("");
-  const [saved, setSaved] = useState(false);
-  const [busy, setBusy] = useState(false);
-
+  const [memory, setMemory] = useState<{
+    total_mb: number;
+    available_mb: number;
+    allocated_mb: number;
+  }>();
+  const [memoryError, setMemoryError] = useState("");
+  const previewMode =
+    typeof draft.memory === "object" ? undefined : draft.memory;
   useEffect(() => {
+    if (overview) return;
     let active = true;
-    void nativeVersions.getSettings(instanceId).then(
-      (result) => {
-        if (active) setDraft(result.settings);
+    void nativeVersions.memoryPreview(instanceId, previewMode).then(
+      (value) => {
+        if (active) {
+          setMemory(value);
+          setMemoryError("");
+        }
       },
       (cause) => {
-        if (active) setError(getErrorMessage(cause));
+        if (active) setMemoryError(getErrorMessage(cause));
       },
     );
     return () => {
       active = false;
     };
-  }, [instanceId]);
+  }, [instanceId, overview, previewMode]);
 
-  function edit<K extends keyof VersionOverrides>(
-    key: K,
-    value: VersionOverrides[K],
-  ) {
-    setDraft((current) => ({ ...current, [key]: value }));
-    setSaved(false);
-  }
-
-  if (!draft)
-    return error ? (
-      <p className="inline-error" role="alert">
-        {error}
-      </p>
-    ) : (
-      <p role="status">正在读取单版本覆盖…</p>
-    );
-
-  const memoryMode =
-    typeof draft.memory === "object" ? "fixed" : (draft.memory ?? "");
+  const input = (
+    key:
+      | "window_title"
+      | "custom_info"
+      | "java_path"
+      | "auto_join_server"
+      | "pre_launch_command",
+    label: string,
+    placeholder: string,
+    disabled = false,
+  ) => (
+    <label className="version-field">
+      <span>{label}</span>
+      <input
+        value={draft[key] ?? ""}
+        placeholder={placeholder}
+        disabled={disabled}
+        onChange={(event) => edit(key, event.target.value || undefined)}
+      />
+    </label>
+  );
+  const mode =
+    typeof draft.memory === "object"
+      ? "fixed"
+      : (draft.memory ?? "follow_global");
+  const fixed =
+    typeof draft.memory === "object"
+      ? draft.memory.fixed.megabytes
+      : (instanceMemory ?? 4096);
+  const gigabytes = (value: number) =>
+    (value / 1024).toLocaleString("zh-CN", { maximumFractionDigits: 1 }) +
+    " GiB";
+  const used = memory ? Math.max(0, memory.total_mb - memory.available_mb) : 0;
+  const allocated = mode === "fixed" ? fixed : (memory?.allocated_mb ?? 0);
+  const customInfoRemoved = /^(?:2[6-9]|[3-9]\d)\./.test(gameVersion ?? "");
   return (
     <form
-      className="form-stack native-disclosure-body"
+      className="version-form"
       onSubmit={(event) => {
         event.preventDefault();
-        setBusy(true);
-        onSavingChange(true);
-        setSaved(false);
-        setError("");
-        void nativeVersions
-          .setSettings(instanceId, draft)
-          .then(
-            (result) => {
-              setDraft(result.settings);
-              setSaved(true);
-            },
-            (cause) => setError(getErrorMessage(cause)),
-          )
-          .finally(() => {
-            setBusy(false);
-            onSavingChange(false);
-          });
+        onSave();
       }}
     >
       {overview ? (
-        <fieldset className="version-setting-group" disabled={busy}>
-          <legend>版本显示偏好</legend>
-          <label className="field">
-            自定义显示名称
-            <input
-              value={draft.display_name ?? ""}
-              placeholder="留空使用原名称"
-              onChange={(event) =>
-                edit("display_name", event.target.value || undefined)
-              }
-            />
-          </label>
-          <label className="field">
-            版本描述
-            <textarea
-              value={draft.description ?? ""}
-              onChange={(event) =>
-                edit("description", event.target.value || undefined)
-              }
-            />
-          </label>
-          <label>
-            <input
-              type="checkbox"
-              checked={draft.favorite === true}
-              onChange={(event) =>
-                edit("favorite", event.target.checked || undefined)
-              }
-            />{" "}
-            收藏此版本
-          </label>
+        <fieldset className="version-panel version-fields" disabled={busy}>
+          <h2>启动选项</h2>
+          {input(
+            "custom_info",
+            "自定义信息",
+            customInfoRemoved
+              ? "Minecraft 26.1 起已移除此显示"
+              : "使用游戏默认信息",
+            customInfoRemoved,
+          )}
+          <p className="version-help">
+            {customInfoRemoved
+              ? "此版本的游戏客户端已移除自定义版本信息。"
+              : "支持此选项的游戏版本会在主菜单左下角和 F3 调试信息中显示。"}
+          </p>
+          {!customInfoRemoved && (
+            <button className="button" type="submit">
+              保存启动选项
+            </button>
+          )}
         </fieldset>
       ) : (
         <>
-          <p>
-            启动时会读取已保存的隔离、登录、Java、内存、垃圾回收、JVM
-            与游戏参数、启动前命令及文件复核。自动进服取决于游戏版本。系统内存和实际分配暂不可显示。
-          </p>
-          <fieldset className="version-setting-group" disabled={busy}>
-            <legend>启动和内存</legend>
-            <VersionLoginPreference
-              value={draft.login}
-              onChange={(login) => edit("login", login)}
-            />
-            {textFields.map(([key, label, available]) => (
-              <label key={key} className="field">
-                {label}
-                {!available && "（待接入）"}
-                <input
-                  disabled={!available}
-                  aria-label={label}
-                  value={draft[key] ?? ""}
-                  placeholder="留空继承"
-                  onChange={(event) =>
-                    edit(key, event.target.value || undefined)
-                  }
-                />
-              </label>
-            ))}
-            <label className="field">
-              内存分配
+          <p className="version-scope-note">这里的设置只对当前版本生效。</p>
+          <fieldset className="version-panel version-fields" disabled={busy}>
+            <h2>启动选项</h2>
+            <label className="version-field">
+              <span>版本隔离</span>
               <select
-                aria-label="内存分配"
-                value={memoryMode}
-                onChange={(event) => {
-                  const mode = event.target.value;
+                value={
+                  draft.isolation === undefined ? "" : String(draft.isolation)
+                }
+                onChange={(event) =>
                   edit(
-                    "memory",
-                    mode === "fixed"
-                      ? { fixed: { megabytes: 0 } }
-                      : mode === "auto" || mode === "follow_global"
-                        ? mode
-                        : undefined,
-                  );
-                }}
+                    "isolation",
+                    event.target.value
+                      ? event.target.value === "true"
+                      : undefined,
+                  )
+                }
               >
-                <option value="">继承</option>
-                <option value="follow_global">跟随全局</option>
-                <option value="auto">自动</option>
-                <option value="fixed">自定义</option>
+                <option value="">跟随默认设置</option>
+                <option value="true">开启</option>
+                <option value="false">关闭</option>
               </select>
             </label>
-            {typeof draft.memory === "object" && (
-              <label className="field">
-                自定义内存（MiB）
+            {input("window_title", "游戏窗口标题", "使用游戏默认标题")}
+            {input(
+              "java_path",
+              "游戏 Java",
+              "自动选择，或输入 Java 可执行文件路径",
+            )}
+          </fieldset>
+          <fieldset className="version-panel version-fields" disabled={busy}>
+            <h2>内存分配</h2>
+            <div
+              className="version-memory-modes"
+              role="radiogroup"
+              aria-label="内存分配"
+            >
+              {(
+                [
+                  ["follow_global", "跟随全局"],
+                  ["auto", "自动配置"],
+                  ["fixed", "自定义"],
+                ] as const
+              ).map(([value, label]) => (
+                <div className="version-memory-choice" key={value}>
+                  <label>
+                    <input
+                      type="radio"
+                      name="version-memory-mode"
+                      checked={mode === value}
+                      onChange={() =>
+                        edit(
+                          "memory",
+                          value === "fixed"
+                            ? { fixed: { megabytes: fixed } }
+                            : value === "follow_global"
+                              ? undefined
+                              : value,
+                        )
+                      }
+                    />{" "}
+                    {label}
+                  </label>
+                  {value === "fixed" && memory && (
+                    <input
+                      type="range"
+                      aria-label="调节自定义内存"
+                      min={256}
+                      max={Math.max(
+                        fixed,
+                        Math.floor(memory.total_mb / 256) * 256,
+                      )}
+                      step={256}
+                      value={fixed}
+                      disabled={mode !== "fixed"}
+                      onChange={(event) =>
+                        edit("memory", {
+                          fixed: { megabytes: Number(event.target.value) },
+                        })
+                      }
+                    />
+                  )}
+                </div>
+              ))}
+            </div>
+            {mode === "fixed" && (
+              <label className="version-field">
+                <span>自定义内存（MiB）</span>
                 <input
                   type="number"
                   min={256}
                   required
-                  value={draft.memory.fixed.megabytes || ""}
+                  value={fixed || ""}
                   onChange={(event) =>
                     edit("memory", {
                       fixed: { megabytes: Number(event.target.value) },
@@ -267,82 +301,131 @@ export default function NativeVersionOverrides({
                 />
               </label>
             )}
-            <label className="field">
-              内存管理
-              <select
-                value={draft.gc ?? ""}
-                onChange={(event) =>
-                  edit(
-                    "gc",
-                    (event.target.value || undefined) as VersionOverrides["gc"],
-                  )
-                }
-              >
-                <option value="">继承</option>
-                <option value="follow_global">跟随全局</option>
-                <option value="standard_g1">标准 G1GC</option>
-                <option value="unspecified">不指定</option>
-              </select>
-            </label>
-            {toggles.map(([key, label, available]) => (
-              <label key={key} className="field">
-                {label}
-                {!available && "（待接入）"}
+            {memory && !memoryError && (
+              <div className="version-memory">
+                <div className="version-memory-track" aria-hidden="true">
+                  <span
+                    style={{
+                      width:
+                        Math.min(100, (used / memory.total_mb) * 100) + "%",
+                    }}
+                  />
+                  <span
+                    style={{
+                      width:
+                        (Math.max(0, Math.min(memory.available_mb, allocated)) /
+                          memory.total_mb) *
+                          100 +
+                        "%",
+                    }}
+                  />
+                </div>
+                <div>
+                  <span>
+                    已使用 {gigabytes(used)} / {gigabytes(memory.total_mb)}
+                  </span>
+                  <span>游戏分配 {gigabytes(allocated)}</span>
+                </div>
+              </div>
+            )}
+            {memoryError && (
+              <p className="version-help">暂时无法读取系统内存。</p>
+            )}
+          </fieldset>
+          <fieldset className="version-panel version-fields" disabled={busy}>
+            <h2>服务器</h2>
+            <VersionLoginPreference
+              value={draft.login}
+              onChange={(login) => edit("login", login)}
+            />
+            {input(
+              "auto_join_server",
+              "自动进入服务器",
+              "服务器地址，可带端口",
+            )}
+          </fieldset>
+          <details className="version-panel version-advanced">
+            <summary>
+              高级选项 <ChevronDown size={17} aria-hidden="true" />
+            </summary>
+            <fieldset className="version-fields" disabled={busy}>
+              {(
+                [
+                  ["jvm_arguments", "Java 虚拟机参数"],
+                  ["game_arguments", "游戏参数"],
+                ] as const
+              ).map(([key, label]) => (
+                <label className="version-field" key={key}>
+                  <span>{label}</span>
+                  <textarea
+                    rows={key === "jvm_arguments" ? 4 : 2}
+                    value={draft[key]?.join("\n") ?? ""}
+                    placeholder="每行一个参数"
+                    onChange={(event) => {
+                      const values = event.target.value.split("\n");
+                      edit(key, event.target.value ? values : undefined);
+                    }}
+                  />
+                </label>
+              ))}
+              <label className="version-field">
+                <span>内存管理</span>
                 <select
-                  disabled={!available}
-                  value={draft[key] === undefined ? "" : String(draft[key])}
+                  value={draft.gc ?? "follow_global"}
                   onChange={(event) =>
-                    edit(
-                      key,
-                      event.target.value === ""
-                        ? undefined
-                        : event.target.value === "true",
-                    )
+                    edit("gc", event.target.value as VersionOverrides["gc"])
                   }
                 >
-                  <option value="">继承</option>
-                  <option value="true">开启</option>
-                  <option value="false">关闭</option>
+                  <option value="follow_global">跟随全局设置</option>
+                  <option disabled>尽量使用 ZGC（待适配）</option>
+                  <option disabled>尽量使用分代 ZGC（待适配）</option>
+                  <option value="standard_g1">标准 G1GC</option>
+                  <option disabled>调优 G1GC（待调优）</option>
+                  <option value="unspecified">不指定（可自定义）</option>
                 </select>
               </label>
-            ))}
-            {(
-              [
-                ["jvm_arguments", "JVM 参数"],
-                ["game_arguments", "游戏参数"],
-              ] as const
-            ).map(([key, label]) => (
-              <label key={key} className="field">
-                {label}
-                <textarea
-                  value={draft[key]?.join("\n") ?? ""}
-                  placeholder="每行一个参数"
+              {input("pre_launch_command", "启动前执行命令", "留空时直接启动")}
+              <label className="version-check">
+                <input
+                  type="checkbox"
+                  checked={draft.disable_mod_updates === true}
                   onChange={(event) =>
                     edit(
-                      key,
-                      event.target.value
-                        ? event.target.value.split("\n")
-                        : undefined,
+                      "disable_mod_updates",
+                      event.target.checked || undefined,
                     )
                   }
                 />
+                禁止更新 Mod
               </label>
-            ))}
-          </fieldset>
+              <label className="version-check">
+                <input
+                  type="checkbox"
+                  checked={draft.pre_launch_file_check === false}
+                  onChange={(event) =>
+                    edit(
+                      "pre_launch_file_check",
+                      event.target.checked ? false : undefined,
+                    )
+                  }
+                />
+                跳过启动前文件复核
+              </label>
+            </fieldset>
+          </details>
+          <div className="version-form-footer">
+            <button className="button" type="button" onClick={onGlobalSettings}>
+              全局设置
+            </button>
+            <button
+              className="button button-primary"
+              type="submit"
+              disabled={busy}
+            >
+              {busy ? "正在保存…" : "保存设置"}
+            </button>
+          </div>
         </>
-      )}
-      <button className="button button-primary native-save" disabled={busy}>
-        {overview ? "保存个性化" : "保存单版本覆盖"}
-      </button>
-      {error && (
-        <p className="inline-error" role="alert">
-          {error}
-        </p>
-      )}
-      {saved && (
-        <p className="inline-success" role="status">
-          覆盖已保存。
-        </p>
       )}
     </form>
   );

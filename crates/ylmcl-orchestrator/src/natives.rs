@@ -34,6 +34,56 @@ use crate::OrchestratorError;
 
 const JOURNAL_NAME: &str = "natives-pending.json";
 
+/// Make a missing native cache from the version's already-installed libraries.
+/// The caller owns the same game lease used by installation and launch.
+pub fn materialize_launch_natives(
+    destination: &Path,
+    archives: &[ylmcl_core::LaunchNativeArchive],
+) -> Result<(), OrchestratorError> {
+    use std::fs;
+    if archives.is_empty() || destination.is_dir() {
+        return Ok(());
+    }
+    let cache = destination
+        .parent()
+        .and_then(Path::parent)
+        .expect("launch natives are inside the game cache");
+    let staging = cache.join("natives-launch-staging").join(
+        destination
+            .file_name()
+            .expect("launch natives have a version directory"),
+    );
+    let failed = |path: &Path, reason: String| OrchestratorError::Natives {
+        archive: path.to_path_buf(),
+        reason,
+    };
+    if staging.is_dir() {
+        fs::remove_dir_all(&staging).map_err(|error| failed(&staging, error.to_string()))?;
+    }
+    let parent = destination
+        .parent()
+        .expect("launch natives have a parent directory");
+    fs::create_dir_all(parent).map_err(|error| failed(parent, error.to_string()))?;
+    fs::create_dir_all(&staging).map_err(|error| failed(&staging, error.to_string()))?;
+    for archive in archives {
+        let bytes =
+            fs::read(&archive.path).map_err(|error| failed(&archive.path, error.to_string()))?;
+        if archive
+            .sha1
+            .as_ref()
+            .is_some_and(|sha| !sha.eq_ignore_ascii_case(&sha1_hex(&bytes)))
+        {
+            return Err(failed(
+                &archive.path,
+                "native archive SHA-1 does not match".into(),
+            ));
+        }
+        crate::zip::extract_zip(&bytes, &staging, &archive.excludes)
+            .map_err(|error| failed(&archive.path, error))?;
+    }
+    fs::rename(&staging, destination).map_err(|error| failed(destination, error.to_string()))
+}
+
 /// One pending natives swap. Absolute paths, because recovery runs from the
 /// game root and must not depend on the plan of the run that crashed.
 #[derive(Debug, Clone)]

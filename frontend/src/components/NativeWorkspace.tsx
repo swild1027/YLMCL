@@ -1,10 +1,10 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PackagePlus } from "lucide-react";
 import Dialog from "./Dialog";
 import NativeLocalDeleteDialog from "./NativeLocalDeleteDialog";
-import NativeInstanceEditor from "./NativeInstanceEditor";
-import NativeUnavailable from "./NativeUnavailable";
+import NativeInstanceEditor, { type VersionTab } from "./NativeInstanceEditor";
 import NativeInstances from "../pages/NativeInstances";
+import NativeVersionLibrary from "../pages/NativeVersionLibrary";
 import NativeMaintenance from "../pages/NativeMaintenance";
 import NativeSettings from "../pages/NativeSettings";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
@@ -12,56 +12,93 @@ import { getErrorMessage } from "../lib/gateway";
 
 export default function NativeWorkspace({
   route,
+  versionId,
+  versionTab,
+  onEditVersion,
+  onVersionTab,
+  onPlaySelected,
+  onChooseVersion,
+  onVersionDeleted,
+  onGlobalSettings,
   onOpenJob,
   onDownloadGame,
   onBrowseMods,
 }: {
   route: string;
+  versionId: string;
+  versionTab: VersionTab;
+  onEditVersion: (id: string, tab?: VersionTab) => void;
+  onVersionTab: (tab: VersionTab) => void;
+  onPlaySelected: () => void;
+  onChooseVersion: () => void;
+  onVersionDeleted: () => void;
+  onGlobalSettings: () => void;
   onOpenJob: (id: string) => void;
   onDownloadGame: () => void;
   onBrowseMods: (id: string) => void;
 }) {
   const store = useNativeInstances();
   const [dialog, setDialog] = useState<"import" | null>(null);
-  const [editing, setEditing] = useState<{
-    id: string;
-    tab: "overview" | "mods";
-  }>();
+  const [libraryVisited, setLibraryVisited] = useState(route === "instances");
   const [deleting, setDeleting] = useState("");
   const [libraryRevision, setLibraryRevision] = useState(0);
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const instance =
-    store.instances.find((item) => item.id === editing?.id) ?? null;
-  const shared = {
-    onCreate: onDownloadGame,
-    onBrowseMods,
-    onImport: () => setDialog("import"),
-    onEdit: (id: string, tab: "overview" | "mods" = "overview") => {
-      if (store.instances.some((item) => item.id === id)) {
-        setEditing({ id, tab });
-      } else {
-        void store
-          .refresh()
-          .then(() => setEditing({ id, tab }))
-          .catch(() => {});
-      }
-    },
-    onInstall: onOpenJob,
-    onDelete: setDeleting,
-    libraryRevision,
+  const instance = store.instances.find((item) => item.id === versionId);
+  useEffect(() => {
+    if (route === "instances") setLibraryVisited(true);
+  }, [route]);
+  async function refreshVersions() {
+    setLibraryRevision((value) => value + 1);
+    await store.refresh();
+  }
+  const openVersion = (id: string, tab?: VersionTab) => {
+    if (!store.instances.some((item) => item.id === id)) {
+      void store.refresh().catch(() => {});
+    }
+    onEditVersion(id, tab);
   };
   return (
     <>
-      {route === "home" || route === "instances" ? (
-        <NativeInstances home={route === "home"} {...shared} />
+      {route === "home" ? (
+        <NativeInstances
+          onCreate={onDownloadGame}
+          onChooseVersion={onChooseVersion}
+          onImport={() => setDialog("import")}
+          onEdit={openVersion}
+          onInstall={onOpenJob}
+          onBrowseMods={onBrowseMods}
+        />
       ) : route === "settings" ? (
         <NativeSettings />
       ) : route === "java" || route === "tools" ? (
-        <NativeMaintenance mode={route} onEdit={shared.onEdit} />
-      ) : (
-        <NativeUnavailable route={route} title="发现资源" />
+        <NativeMaintenance mode={route} onEdit={openVersion} />
+      ) : null}
+      {(libraryVisited || route === "instances") && (
+        <div
+          className="version-viewport"
+          hidden={route !== "instances" || !!versionId}
+        >
+          <NativeVersionLibrary
+            rows={store.instances.filter(
+              (item) => item.source.id !== "local-version",
+            )}
+            selectedId={store.selectedInstanceId}
+            revision={libraryRevision}
+            onSelect={async (id) => {
+              await store.select(id);
+              onPlaySelected();
+            }}
+            onEdit={openVersion}
+            onInstall={async (id) =>
+              onOpenJob((await store.install(id)).job_id)
+            }
+            onDelete={setDeleting}
+            onImport={() => setDialog("import")}
+            onDownload={onDownloadGame}
+          />
+        </div>
       )}
       {dialog === "import" && (
         <Dialog
@@ -123,32 +160,35 @@ export default function NativeWorkspace({
           </div>
         </Dialog>
       )}
-      {instance && (
-        <NativeInstanceEditor
-          key={instance.id + ":" + editing?.tab}
-          initialTab={editing?.tab}
-          instance={instance}
-          onClose={() => setEditing(undefined)}
-          onOpenJob={onOpenJob}
-          onDelete={() => setDeleting(instance.id)}
-          onBrowseMods={(id) => {
-            setEditing(undefined);
-            onBrowseMods(id);
-          }}
-        />
-      )}
+      {versionId &&
+        (instance ? (
+          <NativeInstanceEditor
+            key={instance.id}
+            tab={versionTab}
+            onTabChange={onVersionTab}
+            instance={instance}
+            onOpenJob={onOpenJob}
+            onDelete={() => setDeleting(instance.id)}
+            onBrowseMods={onBrowseMods}
+            onGlobalSettings={onGlobalSettings}
+            onChanged={refreshVersions}
+          />
+        ) : (
+          <p className="version-unavailable" role="status">
+            {store.loading || store.refreshing
+              ? "正在读取版本…"
+              : store.error || "此版本已从版本库移除。"}
+          </p>
+        ))}
       {deleting && (
         <NativeLocalDeleteDialog
           key={deleting}
           instanceId={deleting}
           onClose={() => setDeleting("")}
           onDeleted={() => {
-            setEditing((current) =>
-              current?.id === deleting ? undefined : current,
-            );
+            if (versionId === deleting) onVersionDeleted();
             setDeleting("");
-            setLibraryRevision((value) => value + 1);
-            void store.refresh().catch(() => {});
+            void refreshVersions().catch(() => {});
           }}
         />
       )}

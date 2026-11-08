@@ -5,9 +5,11 @@ use serde_json::{json, Value};
 use tempfile::TempDir;
 use ylmcl_app::{AppConfig, AppService, JobOutcome, LaunchTestHook};
 use ylmcl_contract::{
+    AddVersionRootRequest, CreateInstanceRequest, DeleteLocalVersionRequest,
     ExportVersionZipRequest, InstallLocalModRequest, InstanceComponent, IsolationPolicy,
-    LaunchRequest, RenameInstanceRequest, SelectInstanceRequest, SetInstanceIsolationRequest,
-    SetVersionSettingsRequest, VersionLogin, VersionSettingsOverrides,
+    LaunchRequest, LocalVersionDeletePreviewRequest, RenameInstanceRequest, SelectInstanceRequest,
+    SetInstanceIsolationRequest, SetVersionSettingsRequest, VersionCategory, VersionCoverKind,
+    VersionLogin, VersionSettingsOverrides,
 };
 
 fn test_root() -> TempDir {
@@ -36,6 +38,182 @@ fn config(data_dir: PathBuf) -> AppConfig {
         data_dir: Some(data_dir),
         ..AppConfig::default()
     }
+}
+
+#[test]
+fn pcl_cover_and_personalization_share_the_registered_version_identity() {
+    let temp = test_root();
+    let game = temp.path().join("PCL sample");
+    let dir = version(
+        &game,
+        "1.20.1",
+        json!({"id":"1.20.1","mainClass":"example.Main"}),
+    );
+    let pcl = dir.join("PCL");
+    fs::create_dir(&pcl).unwrap();
+    let png = b"\x89PNG\r\n\x1a\nfixture";
+    fs::write(pcl.join("Logo.png"), png).unwrap();
+    fs::write(pcl.join("Setup.ini"), b"private setting").unwrap();
+    let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
+    let discovered = service
+        .add_version_root(AddVersionRootRequest { path: game })
+        .unwrap();
+    let first = &discovered.versions[0];
+    let id = first.instance_id.as_deref().unwrap();
+    assert_eq!(first.cover.kind, VersionCoverKind::PlayerImage);
+    let auto = first.cover.image_path.as_ref().unwrap();
+    assert_eq!(service.read_version_cover(id, auto).unwrap(), png);
+    assert!(service
+        .read_version_cover(id, &pcl.join("Setup.ini"))
+        .is_err());
+    service.set_version_cover(id, Some(auto)).unwrap();
+    service
+        .set_version_settings(SetVersionSettingsRequest {
+            instance_id: id.into(),
+            settings: VersionSettingsOverrides {
+                display_name: Some("收藏版本".into()),
+                description: Some("玩家描述".into()),
+                favorite: Some(true),
+                category: Some(VersionCategory::ModCapable),
+                ..VersionSettingsOverrides::default()
+            },
+        })
+        .unwrap();
+    let reread = service.list_version_pools().unwrap();
+    let row = &reread.pools[0].versions[0];
+    assert_eq!(row.category, VersionCategory::ModCapable);
+    assert!(row.favorite);
+    assert_eq!(row.description.as_deref(), Some("玩家描述"));
+    assert_eq!(row.display_name, "收藏版本");
+    assert_eq!(service.instance(id).unwrap().name, row.display_name);
+    assert_eq!(row.cover.kind, VersionCoverKind::CustomImage);
+    assert_eq!(
+        service
+            .read_version_cover(id, row.cover.image_path.as_ref().unwrap())
+            .unwrap(),
+        png
+    );
+    service.set_version_cover(id, None).unwrap();
+    assert_eq!(
+        service.version_cover(id).unwrap().kind,
+        VersionCoverKind::PlayerImage
+    );
+    assert_eq!(fs::read(auto).unwrap(), png);
+}
+
+#[test]
+fn flattened_pcl_profiles_use_original_game_and_exact_loader_versions() {
+    let temp = test_root();
+    let game = temp.path().join("Flattened game");
+    let modern = version(
+        &game,
+        "NeoForge Pack",
+        json!({
+            "id":"NeoForge Pack", "clientVersion":"1.21.1",
+            "mainClass":"cpw.mods.bootstraplauncher.BootstrapLauncher",
+            "arguments":{"game":["--fml.neoForgeVersion","21.1.215","--fml.mcVersion","1.21.1","--launchTarget","forgeclient"]},
+            "libraries":[{"name":"net.neoforged.fancymodloader:loader:4.0.42"}]
+        }),
+    );
+    fs::write(modern.join("NeoForge Pack.jar"), b"client").unwrap();
+    let legacy = version(
+        &game,
+        "1.7.10",
+        json!({"id":"1.7.10","mainClass":"example.Main"}),
+    );
+    fs::write(legacy.join("1.7.10.jar"), b"client").unwrap();
+    version(
+        &game,
+        "Old Forge Pack",
+        json!({
+            "id":"Old Forge Pack", "jar":"1.7.10", "mainClass":"net.minecraft.launchwrapper.Launch",
+            "libraries":[{"name":"net.minecraftforge:forge:1.7.10-10.13.4.1614-1.7.10:universal"}]
+        }),
+    );
+    let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
+    let pool = service
+        .add_version_root(AddVersionRootRequest { path: game })
+        .unwrap();
+    for (name, base, loader) in [
+        ("NeoForge Pack", "1.21.1", "21.1.215"),
+        ("Old Forge Pack", "1.7.10", "10.13.4.1614"),
+    ] {
+        let row = pool
+            .versions
+            .iter()
+            .find(|row| row.version_id == name)
+            .unwrap();
+        assert_eq!(row.minecraft_version.as_deref(), Some(base));
+        assert_eq!(row.loader_version.as_deref(), Some(loader));
+        assert!(row.client_jar_present);
+        let registered = service
+            .instance(row.instance_id.as_deref().unwrap())
+            .unwrap();
+        assert_eq!(registered.game_version(), Some(base));
+        assert!(registered
+            .components
+            .iter()
+            .any(|component| component.version == loader));
+    }
+}
+
+#[test]
+fn deleting_a_managed_version_removes_only_its_confirmed_directory() {
+    let temp = test_root();
+    let service = AppService::new(config(temp.path().join("launcher"))).unwrap();
+    let create = |name: &str| {
+        service
+            .create_instance(CreateInstanceRequest {
+                name: name.into(),
+                version: "1.20.1".into(),
+                components: Vec::new(),
+                source: None,
+                java: None,
+                player_name: None,
+                memory_mb: None,
+            })
+            .unwrap()
+    };
+    let a = create("delete me");
+    let b = create("keep me");
+    for instance in [&a, &b] {
+        let saves = instance.game_dir.join("saves");
+        fs::create_dir_all(&saves).unwrap();
+        fs::write(saves.join("world.dat"), b"world").unwrap();
+    }
+    service
+        .select_instance(SelectInstanceRequest {
+            instance_id: a.id.clone(),
+        })
+        .unwrap();
+    let target = service
+        .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
+            instance_id: a.id.clone(),
+        })
+        .unwrap();
+    assert!(target.managed);
+    assert!(service
+        .delete_local_version_confirmed(DeleteLocalVersionRequest {
+            instance_id: a.id.clone(),
+            confirmed_path: b.game_dir.clone()
+        })
+        .is_err());
+    service
+        .delete_local_version_confirmed(DeleteLocalVersionRequest {
+            instance_id: a.id,
+            confirmed_path: target.version_dir.clone(),
+        })
+        .unwrap();
+    assert!(!target.version_dir.exists());
+    assert_eq!(
+        fs::read(b.game_dir.join("saves/world.dat")).unwrap(),
+        b"world"
+    );
+    assert!(service
+        .list_instances()
+        .unwrap()
+        .selected_instance_id
+        .is_none());
 }
 
 #[test]

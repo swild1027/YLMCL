@@ -57,14 +57,18 @@ export default function NativeLocalDeleteDialog({
           <>
             <p>
               {preview.version_dir_exists
-                ? "将删除此版本目录及其中的文件，并移除登记。"
+                ? preview.managed
+                  ? "将删除此实例及其存档、Mod 和配置。"
+                  : "将删除此版本目录及其中的文件，并移除登记。"
                 : "版本目录已不存在，将移除登记。"}
             </p>
             <code className="version-path">{preview.version_dir}</code>
-            <p>
-              共用资产、库及其他版本保留在{" "}
-              <span className="version-path">{preview.game_root}</span>。
-            </p>
+            {!preview.managed && (
+              <p>
+                共用资产、库及其他版本保留在{" "}
+                <span className="version-path">{preview.game_root}</span>。
+              </p>
+            )}
             <div className="version-actions">
               <button className="button" disabled={busy} onClick={onClose}>
                 取消

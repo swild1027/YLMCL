@@ -1,66 +1,489 @@
-import { useState } from "react";
-import { Wrench } from "lucide-react";
+import { useEffect, useState } from "react";
+import { Box, ChevronDown, Heart, Package, Puzzle, Wrench } from "lucide-react";
 import Dialog from "./Dialog";
 import NativeVersionOverrides from "./NativeVersionOverrides";
 import NativeVersionExport from "./NativeVersionExport";
 import NativeVersionMods from "./NativeVersionMods";
-import { VersionCover } from "../pages/NativeVersionLibrary";
-import { describeInstanceComponents } from "../lib/instanceDisplay";
-import NativeRuntime from "./NativeRuntime";
+import {
+  VersionCover,
+  VersionArtwork,
+  versionSubtitle,
+} from "../pages/NativeVersionLibrary";
+import { describeInstanceSource } from "../lib/instanceDisplay";
 import { nativeInstanceStore } from "../lib/nativeInstanceStore";
-import type {
-  InstanceSummary,
-  IsolationPolicy,
+import {
+  nativeInstances,
+  type InstanceSummary,
 } from "../lib/nativeInstancesGateway";
 import {
-  describeEffectiveIsolation,
-  describeInstanceSource,
-  describeIsolationPolicy,
-  ISOLATION_POLICIES,
-} from "../lib/instanceDisplay";
-import { nativeVersions } from "../lib/nativeVersionsGateway";
+  nativeVersions,
+  type VersionCoverSource,
+  type VersionOverrides,
+} from "../lib/nativeVersionsGateway";
 import { getErrorMessage } from "../lib/gateway";
+
+const tabs = [
+  { id: "overview", label: "概览", icon: Box },
+  { id: "settings", label: "设置", icon: Wrench },
+  { id: "mods", label: "Mod 管理", icon: Puzzle },
+  { id: "export", label: "导出", icon: Package },
+] as const;
+export type VersionTab = (typeof tabs)[number]["id"];
 
 export default function NativeInstanceEditor({
   instance,
-  initialTab = "overview",
-  onClose,
+  tab,
+  onTabChange,
   onOpenJob,
   onBrowseMods,
   onDelete,
+  onGlobalSettings,
+  onChanged,
 }: {
   instance: InstanceSummary;
-  initialTab?: "overview" | "mods";
-  onClose: () => void;
+  tab: VersionTab;
+  onTabChange: (tab: VersionTab) => void;
   onOpenJob: (id: string) => void;
   onBrowseMods: (id: string) => void;
   onDelete: () => void;
+  onGlobalSettings: () => void;
+  onChanged: () => Promise<void>;
 }) {
   const external = instance.source.id === "local-version";
-  const [tab, setTab] = useState<"overview" | "settings" | "mods" | "export">(
-    initialTab,
-  );
-  const [name, setName] = useState(instance.name);
-  const [player, setPlayer] = useState(instance.identity.name);
-  const [java, setJava] = useState(instance.java?.path ?? "");
-  const [memory, setMemory] = useState(instance.memory_mb ?? 4096);
-  const [policy, setPolicy] = useState<IsolationPolicy | "inherit">(
-    instance.isolation_policy ?? "inherit",
-  );
-  const [loader, setLoader] = useState(
-    instance.components.find((part) => part.id !== "game")?.id ?? "",
-  );
-  const [loaderVersion, setLoaderVersion] = useState(
-    instance.components.find((part) => part.id !== "game")?.version ?? "",
-  );
-  const [installerJava, setInstallerJava] = useState("");
-  const [installerSha1, setInstallerSha1] = useState("");
+  const loader = instance.components.find((part) => part.id !== "game");
+  const [saved, setSaved] = useState<VersionOverrides>();
+  const [changes, setChanges] = useState<VersionOverrides>({});
+  const draft = saved && { ...saved, ...changes };
+  const [cover, setCover] = useState<VersionCoverSource>();
+  const [editing, setEditing] = useState<"display_name" | "description">();
+  const [editedValue, setEditedValue] = useState("");
+  const [coverRevision, setCoverRevision] = useState(0);
   const [busy, setBusy] = useState(false);
-  const [savingOverrides, setSavingOverrides] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
-  const [scriptPath, setScriptPath] = useState("");
-  async function perform(action: () => Promise<void>, success: string) {
+
+  useEffect(() => {
+    let active = true;
+    void nativeVersions.getSettings(instance.id).then(
+      (result) => {
+        if (active) setSaved(result.settings);
+      },
+      (cause) => {
+        if (active) setError(getErrorMessage(cause));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [instance.id]);
+  useEffect(() => {
+    let active = true;
+    void nativeVersions.cover(instance.id).then(
+      (result) => {
+        if (active) setCover(result);
+      },
+      (cause) => {
+        if (active) setError(getErrorMessage(cause));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [instance.id, coverRevision]);
+
+  async function perform(action: () => Promise<void>, success = "") {
+    setBusy(true);
+    setError("");
+    setNotice("");
+    try {
+      await action();
+      if (success) setNotice(success);
+    } catch (cause) {
+      setError(getErrorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+  function edit<K extends keyof VersionOverrides>(
+    key: K,
+    value: VersionOverrides[K],
+  ) {
+    setChanges((current) => ({ ...current, [key]: value }));
+    setNotice("");
+  }
+  async function save(patch: VersionOverrides) {
+    const settings = { ...saved, ...patch };
+    const result = await nativeVersions.setSettings(instance.id, {
+      ...settings,
+      window_title: settings.window_title?.trim() || undefined,
+      custom_info: settings.custom_info?.trim() || undefined,
+      java_path: settings.java_path?.trim() || undefined,
+      auto_join_server: settings.auto_join_server?.trim() || undefined,
+      pre_launch_command: settings.pre_launch_command?.trim() || undefined,
+      game_arguments: settings.game_arguments?.filter((value) => value.trim()),
+      jvm_arguments: settings.jvm_arguments?.filter((value) => value.trim()),
+    });
+    setSaved(result.settings);
+    setChanges((current) =>
+      Object.fromEntries(
+        Object.entries(current).filter(([key]) => !Object.hasOwn(patch, key)),
+      ),
+    );
+    await onChanged();
+  }
+
+  const label = editing === "description" ? "修改版本描述" : "修改版本名";
+  return (
+    <section className="version-editor version-viewport" aria-label="版本设置">
+      <nav
+        className="version-editor-tabs"
+        role="tablist"
+        aria-label="版本设置栏目"
+        aria-orientation="vertical"
+      >
+        {tabs.map(({ id, label, icon: Icon }) => (
+          <button
+            id={`version-tab-${id}`}
+            aria-controls="version-tab-content"
+            key={id}
+            role="tab"
+            aria-selected={tab === id}
+            disabled={busy}
+            onClick={() => {
+              setNotice("");
+              setError("");
+              onTabChange(id);
+            }}
+          >
+            <Icon size={22} strokeWidth={1.7} /> <span>{label}</span>
+          </button>
+        ))}
+      </nav>
+      <div
+        className="version-editor-content"
+        id="version-tab-content"
+        role="tabpanel"
+        aria-labelledby={`version-tab-${tab}`}
+        key={tab}
+      >
+        {error && !editing && (
+          <p className="inline-error version-panel" role="alert">
+            {error}
+          </p>
+        )}
+        {notice && (
+          <p
+            className="inline-success version-panel version-notice"
+            role="status"
+          >
+            {notice}
+          </p>
+        )}
+        {tab === "overview" && (
+          <>
+            <header className="version-panel version-summary">
+              {cover ? (
+                <VersionArtwork
+                  key={coverRevision}
+                  cover={cover}
+                  instanceId={instance.id}
+                  loaderId={loader?.id}
+                />
+              ) : (
+                <VersionCover instance={instance} />
+              )}
+              <div>
+                <h2>{instance.name}</h2>
+                <p>{versionSubtitle(instance)}</p>
+                {draft?.description && <p>{draft.description}</p>}
+              </div>
+            </header>
+            {draft && (
+              <section className="version-panel version-fields">
+                <h2>个性化</h2>
+                <label className="version-field">
+                  <span>图标</span>
+                  <select
+                    disabled={busy || cover?.kind === "broken"}
+                    value={cover?.kind === "custom_image" ? "custom" : "auto"}
+                    onChange={(event) => {
+                      const custom = event.target.value === "custom";
+                      void perform(async () => {
+                        const path = custom
+                          ? await nativeVersions.chooseCover()
+                          : null;
+                        if (custom && !path) return;
+                        await nativeVersions.setCover(instance.id, path);
+                        setCoverRevision((value) => value + 1);
+                        await onChanged();
+                      });
+                    }}
+                  >
+                    <option value="auto">自动</option>
+                    <option value="custom">自定义 PNG 图片…</option>
+                  </select>
+                </label>
+                {cover?.kind === "custom_image" && (
+                  <button
+                    className="button version-change-cover"
+                    disabled={busy}
+                    onClick={() =>
+                      void perform(async () => {
+                        const path = await nativeVersions.chooseCover();
+                        if (!path) return;
+                        await nativeVersions.setCover(instance.id, path);
+                        setCoverRevision((value) => value + 1);
+                        await onChanged();
+                      })
+                    }
+                  >
+                    更换图片
+                  </button>
+                )}
+                <label className="version-field">
+                  <span>分类</span>
+                  <select
+                    value={draft.category ?? ""}
+                    disabled={busy || cover?.kind === "broken"}
+                    onChange={(event) =>
+                      void perform(
+                        () =>
+                          save({
+                            category: (event.target.value ||
+                              undefined) as VersionOverrides["category"],
+                          }),
+                        "分类已保存。",
+                      )
+                    }
+                  >
+                    <option value="">自动</option>
+                    <option value="mod_capable">可安装 Mod</option>
+                    <option value="vanilla">原版</option>
+                  </select>
+                </label>
+                <div className="version-actions">
+                  <button
+                    className="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setEditing("display_name");
+                      setEditedValue(draft.display_name ?? instance.name);
+                      setError("");
+                    }}
+                  >
+                    修改版本名
+                  </button>
+                  <button
+                    className="button"
+                    disabled={busy}
+                    onClick={() => {
+                      setEditing("description");
+                      setEditedValue(draft.description ?? "");
+                      setError("");
+                    }}
+                  >
+                    修改版本描述
+                  </button>
+                  <button
+                    className="button"
+                    disabled={busy}
+                    aria-pressed={draft.favorite === true}
+                    onClick={() =>
+                      void perform(() =>
+                        save({ favorite: !draft.favorite || undefined }),
+                      )
+                    }
+                  >
+                    <Heart size={16} />{" "}
+                    {draft.favorite ? "取消收藏" : "加入收藏"}
+                  </button>
+                </div>
+              </section>
+            )}
+            <section className="version-panel version-fields">
+              <h2>快捷方式</h2>
+              <div className="version-actions">
+                {(
+                  [
+                    ["version", "版本文件夹"],
+                    ["saves", "存档文件夹"],
+                    ["mods", "Mod 文件夹"],
+                  ] as const
+                ).map(([directory, text]) => (
+                  <button
+                    key={directory}
+                    className="button"
+                    disabled={busy}
+                    onClick={() =>
+                      void perform(() =>
+                        nativeVersions.openDirectory(instance.id, directory),
+                      )
+                    }
+                  >
+                    {text}
+                  </button>
+                ))}
+              </div>
+            </section>
+            <section className="version-panel version-fields">
+              <h2>高级管理</h2>
+              <div className="version-actions">
+                <button
+                  className="button"
+                  disabled={busy || !instance.installed}
+                  onClick={() =>
+                    void perform(async () => {
+                      const path = await nativeVersions.chooseLaunchScript();
+                      if (path) {
+                        const result = await nativeVersions.exportLaunchScript(
+                          instance.id,
+                          path,
+                        );
+                        setNotice("已导出启动脚本 " + result.target_path);
+                      }
+                    })
+                  }
+                >
+                  导出启动脚本
+                </button>
+                <button
+                  className="button"
+                  disabled={busy}
+                  onClick={() =>
+                    void perform(async () =>
+                      onOpenJob(
+                        (await nativeInstanceStore.install(instance.id)).job_id,
+                      ),
+                    )
+                  }
+                >
+                  {external || instance.installed ? "补全文件" : "继续安装"}
+                </button>
+                <button
+                  className="button version-danger"
+                  disabled={busy}
+                  onClick={onDelete}
+                >
+                  删除版本
+                </button>
+              </div>
+            </section>
+          </>
+        )}
+        {(tab === "overview" || tab === "settings") && draft && (
+          <NativeVersionOverrides
+            instanceId={instance.id}
+            gameVersion={
+              instance.components.find((part) => part.id === "game")?.version
+            }
+            instanceMemory={instance.memory_mb}
+            draft={draft}
+            edit={edit}
+            busy={busy}
+            onGlobalSettings={onGlobalSettings}
+            overview={tab === "overview"}
+            onSave={() =>
+              void perform(
+                () =>
+                  save(
+                    tab === "overview"
+                      ? { custom_info: draft.custom_info }
+                      : Object.fromEntries(
+                          Object.entries(changes).filter(
+                            ([key]) => key !== "custom_info",
+                          ),
+                        ),
+                  ),
+                "已保存。",
+              )
+            }
+          />
+        )}
+        {tab === "settings" && !external && (
+          <ManagedInstallation instance={instance} onOpenJob={onOpenJob} />
+        )}
+        {tab === "mods" && (
+          <NativeVersionMods
+            instanceId={instance.id}
+            onBrowseMods={onBrowseMods}
+            external={external}
+          />
+        )}
+        {tab === "export" && <NativeVersionExport instanceId={instance.id} />}
+        {(tab === "overview" || tab === "settings") && !draft && !error && (
+          <p role="status">正在读取版本设置…</p>
+        )}
+      </div>
+      {editing && draft && (
+        <Dialog
+          title={label}
+          dismissible={!busy}
+          onClose={() => {
+            setEditing(undefined);
+            setError("");
+          }}
+        >
+          <form
+            className="dialog-body form-stack"
+            onSubmit={(event) => {
+              event.preventDefault();
+              const value = editedValue.trim() || undefined;
+              void perform(async () => {
+                await save({ [editing]: value });
+                setEditing(undefined);
+              }, "已保存。");
+            }}
+          >
+            <label className="field">
+              {editing === "display_name" ? "显示名称" : "版本描述"}
+              {editing === "display_name" ? (
+                <input
+                  autoFocus
+                  value={editedValue}
+                  maxLength={128}
+                  onChange={(event) => setEditedValue(event.target.value)}
+                />
+              ) : (
+                <textarea
+                  autoFocus
+                  value={editedValue}
+                  maxLength={1024}
+                  onChange={(event) => setEditedValue(event.target.value)}
+                />
+              )}
+            </label>
+            {error && (
+              <p className="inline-error" role="alert">
+                {error}
+              </p>
+            )}
+            <button className="button button-primary" disabled={busy}>
+              保存
+            </button>
+          </form>
+        </Dialog>
+      )}
+    </section>
+  );
+}
+
+function ManagedInstallation({
+  instance,
+  onOpenJob,
+}: {
+  instance: InstanceSummary;
+  onOpenJob: (id: string) => void;
+}) {
+  const component = instance.components.find((part) => part.id !== "game");
+  const [loader, setLoader] = useState(component?.id ?? "");
+  const [version, setVersion] = useState(component?.version ?? "");
+  const [player, setPlayer] = useState(instance.identity.name);
+  const [java, setJava] = useState("");
+  const [sha, setSha] = useState("");
+  const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
+  const [busy, setBusy] = useState(false);
+  async function run(action: () => Promise<void>, success = "") {
     setBusy(true);
     setError("");
     setNotice("");
@@ -74,400 +497,114 @@ export default function NativeInstanceEditor({
     }
   }
   return (
-    <Dialog
-      title={instance.name}
-      onClose={onClose}
-      dismissible={!savingOverrides}
-      wide
-    >
-      <div className="native-editor">
-        <div
-          className="native-editor-tabs"
-          role="tablist"
-          aria-label="实例设置"
-        >
-          {(
-            [
-              ["overview", "概览"],
-              ["settings", "设置"],
-              ["mods", "Mod 管理"],
-              ["export", "导出"],
-            ] as const
-          ).map(([id, label]) => (
-            <button
-              key={id}
-              role="tab"
-              aria-selected={tab === id}
-              disabled={savingOverrides}
-              onClick={() => setTab(id)}
-            >
-              {label}
-            </button>
-          ))}
+    <details className="version-panel version-advanced">
+      <summary>
+        组件与安装 <ChevronDown size={16} />
+      </summary>
+      <form
+        className="version-fields"
+        onSubmit={(event) => {
+          event.preventDefault();
+          void run(async () => {
+            if (player.trim() !== instance.identity.name) {
+              await nativeInstances.update({
+                instance_id: instance.id,
+                player_name: player.trim(),
+                java: instance.java?.path,
+                memory_mb: instance.memory_mb ?? 4096,
+              });
+            }
+            if (
+              loader !== (component?.id ?? "") ||
+              version !== (component?.version ?? "")
+            ) {
+              await nativeInstanceStore.setLoader(
+                instance.id,
+                loader ? { id: loader.trim(), version: version.trim() } : null,
+              );
+            } else {
+              await nativeInstanceStore.refresh();
+            }
+          }, "组件设置已保存。");
+        }}
+      >
+        <p className="version-help">
+          {describeInstanceSource(instance.source)}
+        </p>
+        <label className="version-field">
+          <span>离线玩家名称</span>
+          <input
+            required
+            value={player}
+            onChange={(event) => setPlayer(event.target.value)}
+          />
+        </label>
+        <label className="version-field">
+          <span>加载器</span>
+          <input
+            value={loader}
+            placeholder="留空使用原版"
+            onChange={(event) => setLoader(event.target.value)}
+          />
+        </label>
+        <label className="version-field">
+          <span>加载器版本</span>
+          <input
+            value={version}
+            required={!!loader.trim()}
+            disabled={!loader.trim()}
+            onChange={(event) => setVersion(event.target.value)}
+          />
+        </label>
+        <div className="version-actions">
+          <button className="button" disabled={busy}>
+            保存组件设置
+          </button>
         </div>
-        <div className="native-editor-content" role="tabpanel">
-          {tab === "overview" && (
-            <>
-              <div className="version-summary">
-                <VersionCover instance={instance} />
-                <p>{describeInstanceComponents(instance.components)}</p>
-              </div>
-              <section className="version-setting-group">
-                <h3>个性化</h3>
-                <NativeVersionOverrides
-                  instanceId={instance.id}
-                  overview
-                  onSavingChange={setSavingOverrides}
-                />
-                <p>自定义封面和分类偏好等待后端能力。</p>
-              </section>
-              <section className="version-setting-group native-editor-section">
-                <h3>目录快捷方式</h3>
-                <div className="version-actions">
-                  {(
-                    [
-                      ["version", "版本文件夹"],
-                      ["saves", "存档文件夹"],
-                      ["mods", "Mod 文件夹"],
-                    ] as const
-                  ).map(([directory, label]) => (
-                    <button
-                      key={directory}
-                      className="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void perform(
-                          () =>
-                            nativeVersions.openDirectory(
-                              instance.id,
-                              directory,
-                            ),
-                          "",
-                        )
-                      }
-                    >
-                      {label}
-                    </button>
-                  ))}
-                </div>
-              </section>
-              <section className="version-setting-group native-editor-section">
-                <h3>高级管理</h3>
-                <div className="version-actions">
-                  <button
-                    className="button"
-                    disabled={busy}
-                    onClick={() =>
-                      void perform(async () => {
-                        const path = await nativeVersions.chooseLaunchScript();
-                        if (path) {
-                          const result =
-                            await nativeVersions.exportLaunchScript(
-                              instance.id,
-                              path,
-                            );
-                          setScriptPath(result.target_path);
-                        }
-                      }, "")
-                    }
-                  >
-                    导出启动脚本
-                  </button>
-                  <button
-                    className="button"
-                    disabled={busy || (external && !instance.installed)}
-                    onClick={() =>
-                      void perform(async () => {
-                        const result = await nativeInstanceStore.install(
-                          instance.id,
-                        );
-                        onOpenJob(result.job_id);
-                      }, "安装任务已创建。")
-                    }
-                  >
-                    {instance.installed ? "补全 / 校验" : "继续安装"}
-                  </button>
-                  <button
-                    className="button"
-                    disabled={!external || busy}
-                    onClick={onDelete}
-                  >
-                    删除版本
-                  </button>
-                </div>
-                {scriptPath && (
-                  <p role="status" className="version-path">
-                    已导出启动脚本：{scriptPath}
-                  </p>
-                )}
-                <NativeRuntime
-                  instance={instance}
-                  onInstall={external ? undefined : () => setTab("settings")}
-                />
-              </section>
-            </>
-          )}
-          {tab === "settings" && (
-            <>
-              <form
-                className="form-stack"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void perform(async () => {
-                    if (name.trim() !== instance.name)
-                      await nativeInstanceStore.rename(
-                        instance.id,
-                        name.trim(),
-                      );
-                    await nativeInstanceStore.update(
-                      instance.id,
-                      player.trim(),
-                      java.trim(),
-                      memory,
-                    );
-                  }, "实例配置已保存。");
-                }}
-              >
-                <label className="field">
-                  显示名称
-                  <input
-                    required
-                    value={name}
-                    disabled={busy}
-                    onChange={(event) => setName(event.target.value)}
-                  />
-                </label>
-                <label className="field">
-                  离线玩家名称
-                  <input
-                    required
-                    value={player}
-                    disabled={busy}
-                    onChange={(event) => setPlayer(event.target.value)}
-                  />
-                </label>
-                <label className="field">
-                  Java 可执行文件绝对路径
-                  <input
-                    value={java}
-                    disabled={busy}
-                    onChange={(event) => setJava(event.target.value)}
-                    placeholder="留空由服务选择已配置候选"
-                  />
-                </label>
-                <label className="field">
-                  内存（MiB）
-                  <input
-                    type="number"
-                    min={256}
-                    max={65536}
-                    step={256}
-                    value={memory}
-                    disabled={busy}
-                    onChange={(event) => setMemory(Number(event.target.value))}
-                  />
-                </label>
-                <button
-                  className="button button-primary native-save"
-                  disabled={busy}
-                >
-                  保存实例配置
-                </button>
-              </form>
-              <form
-                className="form-stack native-editor-section"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void perform(
-                    () =>
-                      nativeInstanceStore
-                        .setInstanceIsolation(
-                          instance.id,
-                          policy === "inherit" ? null : policy,
-                        )
-                        .then(() => {}),
-                    "版本隔离策略已保存；已有用户文件不会被自动迁移。",
-                  );
-                }}
-              >
-                <h3>版本隔离</h3>
-                <label className="field">
-                  此实例的策略
-                  <select
-                    value={policy}
-                    disabled={busy}
-                    onChange={(event) =>
-                      setPolicy(
-                        event.target.value as IsolationPolicy | "inherit",
-                      )
-                    }
-                  >
-                    <option value="inherit">继承启动器默认</option>
-                    {ISOLATION_POLICIES.map((value) => (
-                      <option value={value} key={value}>
-                        {describeIsolationPolicy(value)}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                <p className="secondary-intro">
-                  当前生效：
-                  {describeEffectiveIsolation(instance.effective_isolation)}
-                  。布局变化不会搬移或合并用户文件。
-                </p>
-                <button className="button native-save" disabled={busy}>
-                  保存隔离策略
-                </button>
-              </form>
-              <details className="native-editor-section">
-                <summary>高级设置与适用状态</summary>
-                <NativeVersionOverrides
-                  instanceId={instance.id}
-                  onSavingChange={setSavingOverrides}
-                />
-                <dl className="version-status-list native-disclosure-body">
-                  <div>
-                    <dt>ZGC 两档</dt>
-                    <dd>待接入</dd>
-                  </div>
-                  <div>
-                    <dt>调优 G1GC、启动前内存优化</dt>
-                    <dd>待调优</dd>
-                  </div>
-                  <div>
-                    <dt>Java Launch Wrapper、LWJGL Unsafe Agent</dt>
-                    <dd>待适配</dd>
-                  </div>
-                </dl>
-              </details>
-              {!external && (
-                <details className="native-editor-section">
-                  <summary>组件与安装</summary>
-                  <dl className="native-editor-facts">
-                    <div>
-                      <dt>来源</dt>
-                      <dd>{describeInstanceSource(instance.source)}</dd>
-                    </div>
-                    <div>
-                      <dt>安装修订</dt>
-                      <dd>{instance.install_revision}</dd>
-                    </div>
-                    <div>
-                      <dt>安装状态</dt>
-                      <dd>
-                        {instance.installed ? "已有安装标记" : "尚未安装"}
-                      </dd>
-                    </div>
-                  </dl>
-                  <form
-                    className="form-stack native-editor-section"
-                    onSubmit={(event) => {
-                      event.preventDefault();
-                      void perform(async () => {
-                        const id = loader.trim();
-                        if (id && !loaderVersion.trim())
-                          throw new Error("请填写加载器的精确版本。");
-                        await nativeInstanceStore.setLoader(
-                          instance.id,
-                          id ? { id, version: loaderVersion.trim() } : null,
-                        );
-                      }, "组件声明已保存；安装提交后才替换旧版本标记。");
-                    }}
-                  >
-                    <h3>加载器组件</h3>
-                    <label className="field">
-                      组件 ID
-                      <input
-                        value={loader}
-                        disabled={busy}
-                        onChange={(event) => setLoader(event.target.value)}
-                        placeholder="留空为原版；例如 fabric"
-                      />
-                    </label>
-                    <label className="field">
-                      精确版本
-                      <input
-                        value={loaderVersion}
-                        disabled={busy || !loader}
-                        onChange={(event) =>
-                          setLoaderVersion(event.target.value)
-                        }
-                      />
-                    </label>
-                    <button className="button native-save" disabled={busy}>
-                      保存组件声明
-                    </button>
-                  </form>
-                  <details className="native-editor-section">
-                    <summary>安装器专用选项</summary>
-                    <div className="form-stack native-disclosure-body">
-                      <label className="field">
-                        安装器 Java（可选）
-                        <input
-                          value={installerJava}
-                          onChange={(event) =>
-                            setInstallerJava(event.target.value)
-                          }
-                        />
-                      </label>
-                      <label className="field">
-                        安装器 SHA-1（可选）
-                        <input
-                          value={installerSha1}
-                          onChange={(event) =>
-                            setInstallerSha1(event.target.value)
-                          }
-                        />
-                      </label>
-                    </div>
-                  </details>
-                  <button
-                    className="button button-primary"
-                    disabled={busy}
-                    onClick={() =>
-                      void perform(async () => {
-                        const result = await nativeInstanceStore.install(
-                          instance.id,
-                          {
-                            ...(installerJava.trim()
-                              ? { installer_java: installerJava.trim() }
-                              : {}),
-                            ...(installerSha1.trim()
-                              ? { installer_sha1: installerSha1.trim() }
-                              : {}),
-                          },
-                        );
-                        onOpenJob(result.job_id);
-                      }, "安装任务已创建。")
-                    }
-                  >
-                    <Wrench size={16} />{" "}
-                    {instance.installed ? "校验 / 维修" : "安装实例"}
-                  </button>
-                </details>
-              )}
-            </>
-          )}
-          {tab === "mods" && (
-            <NativeVersionMods
-              instanceId={instance.id}
-              onBrowseMods={onBrowseMods}
-              external={external}
-            />
-          )}
-          {tab === "export" && <NativeVersionExport instanceId={instance.id} />}
-          {error && (
-            <p className="inline-error" role="alert">
-              {error}
-            </p>
-          )}
-          {notice && (
-            <p className="inline-success" role="status">
-              {notice}
-            </p>
-          )}
+      </form>
+      <div className="version-fields">
+        <label className="version-field">
+          <span>安装器 Java（可选）</span>
+          <input
+            value={java}
+            onChange={(event) => setJava(event.target.value)}
+          />
+        </label>
+        <label className="version-field">
+          <span>安装器 SHA-1（可选）</span>
+          <input value={sha} onChange={(event) => setSha(event.target.value)} />
+        </label>
+        <div className="version-actions">
+          <button
+            className="button"
+            disabled={busy}
+            onClick={() =>
+              void run(async () =>
+                onOpenJob(
+                  (
+                    await nativeInstanceStore.install(instance.id, {
+                      installer_java: java.trim() || undefined,
+                      installer_sha1: sha.trim() || undefined,
+                    })
+                  ).job_id,
+                ),
+              )
+            }
+          >
+            补全或安装组件
+          </button>
         </div>
+        {error && (
+          <p className="inline-error" role="alert">
+            {error}
+          </p>
+        )}
+        {notice && (
+          <p className="inline-success" role="status">
+            {notice}
+          </p>
+        )}
       </div>
-    </Dialog>
+    </details>
   );
 }

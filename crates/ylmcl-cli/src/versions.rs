@@ -425,6 +425,7 @@ pub fn merge_version_settings(
         display_name: patch.display_name.or(base.display_name),
         description: patch.description.or(base.description),
         favorite: patch.favorite.or(base.favorite),
+        category: patch.category.or(base.category),
         isolation: patch.isolation.or(base.isolation),
         window_title: patch.window_title.or(base.window_title),
         custom_info: patch.custom_info.or(base.custom_info),

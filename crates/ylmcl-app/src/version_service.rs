@@ -9,8 +9,9 @@ use ylmcl_contract::{
     AddVersionRootRequest, CancelVersionScanRequest, CancelVersionScanResponse, CommandError,
     DeleteLocalVersionRequest, DeleteLocalVersionResponse, GetVersionSettingsRequest,
     InstanceComponent, ListVersionPoolsResponse, LocalVersionDeletePreview,
-    LocalVersionDeletePreviewRequest, SetVersionSettingsRequest, StartVersionScanRequest,
-    StartVersionScanResponse, VersionPoolSnapshot, VersionScanBootstrapResponse, VersionScanStatus,
+    LocalVersionDeletePreviewRequest, MemorySetting, SetVersionSettingsRequest,
+    StartVersionScanRequest, StartVersionScanResponse, VersionCover, VersionCoverKind,
+    VersionMemoryPreview, VersionPoolSnapshot, VersionScanBootstrapResponse, VersionScanStatus,
     VersionSettingsResponse,
 };
 
@@ -176,15 +177,107 @@ impl AppService {
     ) -> Result<VersionPoolSnapshot, CommandError> {
         let classified =
             version_pools::add_root(self.require_data_dir()?, &request, &self.version_pool_lock)?;
-        let classified = version_pools::register_pool(classified, &|root: &Path,
-                                                                    folder: &str,
-                                                                    components: Vec<
+        let mut classified = version_pools::register_pool(classified, &|root: &Path,
+                                                                        folder: &str,
+                                                                        components: Vec<
             InstanceComponent,
         >| {
             self.register_local_version(root, folder, components)
                 .map(|summary| summary.id)
         });
+        for entry in &mut classified.snapshot.versions {
+            version_pools::personalize(self.require_data_dir()?, entry);
+        }
         Ok(classified.snapshot)
+    }
+
+    pub fn version_memory_preview(
+        &self,
+        instance_id: &str,
+        memory: Option<MemorySetting>,
+    ) -> Result<VersionMemoryPreview, CommandError> {
+        let instance = self.instance(instance_id)?;
+        crate::launch_settings::memory_preview(memory, instance.memory_mb)
+    }
+
+    pub fn version_cover(&self, instance_id: &str) -> Result<VersionCover, CommandError> {
+        let registry = instances::find(self.require_data_dir()?, instance_id)?;
+        version_pools::instance_cover(
+            registry
+                .find(instance_id)
+                .expect("instance found in registry"),
+        )
+    }
+
+    pub fn set_version_cover(
+        &self,
+        instance_id: &str,
+        path: Option<&Path>,
+    ) -> Result<(), CommandError> {
+        let data_dir = self.require_data_dir()?;
+        self.instance(instance_id)?;
+        let _settings = version_settings::lock(data_dir, instance_id)?;
+        version_settings::set_cover(data_dir, instance_id, path)
+    }
+
+    pub fn read_version_cover(
+        &self,
+        instance_id: &str,
+        image_path: &Path,
+    ) -> Result<Vec<u8>, CommandError> {
+        use std::{fs::File, io::Read};
+
+        const MAX_BYTES: u64 = 8 * 1024 * 1024;
+        let invalid = || CommandError::invalid_argument("此版本封面不可读取或超出允许范围。");
+        let data_dir = self.require_data_dir()?;
+        let dirs = self.instance_directories(instance_id)?;
+        let kind = if image_path == version_settings::cover_file(data_dir, instance_id) {
+            VersionCoverKind::CustomImage
+        } else {
+            VersionCoverKind::PlayerImage
+        };
+        let root = if kind == VersionCoverKind::CustomImage {
+            data_dir
+        } else {
+            dirs.version_dir.as_path()
+        };
+        let relative = image_path.strip_prefix(root).map_err(|_| invalid())?;
+        if kind == VersionCoverKind::PlayerImage
+            && !matches!(
+                relative
+                    .to_str()
+                    .map(|name| name.replace('\\', "/"))
+                    .as_deref(),
+                Some(
+                    "PCL/Logo.png"
+                        | ".ylmcl/cover.png"
+                        | ".ylmcl/cover.jpg"
+                        | ".ylmcl/cover.jpeg"
+                        | ".ylmcl/cover.webp"
+                )
+            )
+        {
+            return Err(invalid());
+        }
+        let root = root.canonicalize().map_err(|_| invalid())?;
+        let image = image_path.canonicalize().map_err(|_| invalid())?;
+        if image != root.join(relative) {
+            return Err(invalid());
+        }
+        let mut bytes = Vec::new();
+        File::open(image)
+            .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
+            .map_err(|_| invalid())?;
+        if bytes.len() as u64 > MAX_BYTES
+            || !(bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+                || bytes.starts_with(b"\xff\xd8\xff")
+                || bytes.starts_with(b"GIF87a")
+                || bytes.starts_with(b"GIF89a")
+                || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")))
+        {
+            return Err(invalid());
+        }
+        Ok(bytes)
     }
 
     pub fn version_settings(
@@ -200,19 +293,24 @@ impl AppService {
         &self,
         request: &LocalVersionDeletePreviewRequest,
     ) -> Result<LocalVersionDeletePreview, CommandError> {
-        let instance = self.instance(&request.instance_id)?;
-        let version_dir = self.local_version_delete_path(&request.instance_id)?;
-        let version_id = version_dir
-            .file_name()
-            .and_then(|name| name.to_str())
-            .unwrap_or_default()
-            .to_string();
+        let registry = instances::find(self.require_data_dir()?, &request.instance_id)?;
+        let instance = registry
+            .find(&request.instance_id)
+            .expect("instance found in registry");
+        let managed = !instance.is_local();
+        let version_dir = if managed {
+            instance.dir.clone()
+        } else {
+            instances::local_delete_path(instance)?
+        };
+        let version_id = instance.runtime_version()?;
         Ok(LocalVersionDeletePreview {
             instance_id: request.instance_id.clone(),
             version_id,
-            game_root: instance.game_dir,
+            game_root: instance.game_dir(),
             version_dir_exists: version_dir.is_dir(),
             version_dir,
+            managed,
         })
     }
 
@@ -222,8 +320,33 @@ impl AppService {
         &self,
         request: DeleteLocalVersionRequest,
     ) -> Result<DeleteLocalVersionResponse, CommandError> {
-        self.instance(&request.instance_id)?;
-        self.delete_local_version(&request.instance_id, &request.confirmed_path)?;
+        let registry = instances::find(self.require_data_dir()?, &request.instance_id)?;
+        let instance = registry
+            .find(&request.instance_id)
+            .expect("instance found in registry");
+        if instance.is_local() {
+            self.delete_local_version(&request.instance_id, &request.confirmed_path)?;
+        } else {
+            if request.confirmed_path != instance.dir {
+                return Err(CommandError::invalid_argument(
+                    "the confirmed managed instance directory has changed",
+                ));
+            }
+            let scope = runtime::SessionScope::for_instance(instance);
+            let guard = runtime::ScopeGuard::acquire(
+                &self.coordination,
+                scope.clone(),
+                runtime::BusyOwner::Config("delete managed version".into()),
+            )?;
+            runtime::ensure_previous_session_is_settled(&self.coordination, &scope)?;
+            instances::remove_managed_version_contents(
+                instance,
+                &request.confirmed_path,
+                &scope.lock_path,
+            )?;
+            drop(guard);
+            instances::finish_managed_version_delete(&scope.lock_path, &instance.dir)?;
+        }
         Ok(DeleteLocalVersionResponse {
             instance_id: request.instance_id,
             deleted_path: request.confirmed_path,

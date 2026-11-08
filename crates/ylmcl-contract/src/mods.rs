@@ -81,6 +81,8 @@ pub struct LocalModMetadata {
     pub version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub icon_png_base64: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub authors: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -102,6 +104,7 @@ impl LocalModMetadata {
             name,
             version: None,
             description: None,
+            icon_png_base64: None,
             authors: Vec::new(),
             mod_ids: Vec::new(),
             contained_mods: Vec::new(),

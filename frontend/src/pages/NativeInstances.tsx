@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import NativeRuntime from "../components/NativeRuntime";
 import Terrain from "../components/Terrain";
-import NativeVersionLibrary from "./NativeVersionLibrary";
+import { VersionCover } from "./NativeVersionLibrary";
 import { getErrorMessage } from "../lib/gateway";
 import { scheduleStartupProbe } from "../lib/startupProbe";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
@@ -24,22 +24,18 @@ import "./secondary.css";
 import "./native-product.css";
 
 export default function NativeInstances({
-  home = false,
   onCreate,
+  onChooseVersion,
   onImport,
   onEdit,
   onInstall,
-  onDelete,
-  libraryRevision,
   onBrowseMods,
 }: {
-  home?: boolean;
   onCreate: () => void;
+  onChooseVersion: () => void;
   onImport: () => void;
   onEdit: (id: string, tab?: "overview" | "mods") => void;
   onInstall: (id: string) => void;
-  onDelete: (id: string) => void;
-  libraryRevision: number;
   onBrowseMods: (id: string) => void;
 }) {
   const store = useNativeInstances();
@@ -79,20 +75,16 @@ export default function NativeInstances({
     }
   };
   return (
-    <section
-      className={`native-instances ${home ? "native-home" : ""}`}
-      aria-label={home ? "开始游戏" : "游戏实例"}
-    >
+    <section className="native-instances native-home" aria-label="开始游戏">
       <header className="native-page-heading">
         <div>
-          <h1>{home ? "开始游戏" : "游戏实例"}</h1>
-          <p>
-            {home
-              ? "选择一个世界，继续你的冒险。"
-              : "独立管理每个游戏版本、模组和存档。"}
-          </p>
+          <h1>开始游戏</h1>
+          <p>选择一个世界，继续你的冒险。</p>
         </div>
         <div className="native-page-actions">
+          <button className="button" onClick={onChooseVersion}>
+            版本选择
+          </button>
           <button className="button" onClick={onImport}>
             <PackagePlus size={16} /> 导入整合包
           </button>
@@ -117,7 +109,7 @@ export default function NativeInstances({
           </button>
         </div>
       )}
-      {home && selected && (
+      {selected && (
         <section
           className="native-current-instance"
           aria-label={`当前实例 ${selected.name}`}
@@ -172,7 +164,7 @@ export default function NativeInstances({
           </div>
         </section>
       )}
-      {home && !selected && !store.loading && !store.error && (
+      {!selected && !store.loading && !store.error && (
         <section className="native-first-run">
           <Box size={36} strokeWidth={1.25} />
           <div>
@@ -193,10 +185,9 @@ export default function NativeInstances({
         <header className="native-section-heading">
           <div>
             <h2>
-              {home ? "我的实例" : "全部实例"}{" "}
-              <span>{store.instances.length}</span>
+              我的实例 <span>{store.instances.length}</span>
             </h2>
-            {home && <p>选择实例后即可安装、启动或管理。</p>}
+            <p>选择实例后即可安装、启动或管理。</p>
           </div>
           <label className="native-search">
             <Search size={15} />
@@ -212,17 +203,6 @@ export default function NativeInstances({
           <div className="native-list-loading" role="status">
             正在读取实例…
           </div>
-        ) : !home ? (
-          <NativeVersionLibrary
-            key={libraryRevision}
-            rows={rows.filter((item) => item.source.id !== "local-version")}
-            query={search}
-            selectedId={selected?.id}
-            onSelect={(id) => void select(id)}
-            onEdit={onEdit}
-            onInstall={(id) => void install(id)}
-            onDelete={onDelete}
-          />
         ) : rows.length ? (
           <div className="native-instance-grid">
             {rows.slice(0, 3).map((item) => (
@@ -235,7 +215,7 @@ export default function NativeInstances({
                   aria-pressed={selected?.id === item.id}
                   onClick={() => void select(item.id)}
                 >
-                  <Box size={23} strokeWidth={1.4} />
+                  <VersionCover instance={item} />
                   <strong>{item.name}</strong>
                   <span>{describeInstanceComponents(item.components)}</span>
                   <small>{describeInstanceInstallState(item)}</small>

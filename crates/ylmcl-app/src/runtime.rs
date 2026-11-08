@@ -62,7 +62,7 @@ pub(crate) struct SessionScope {
     pub(crate) logs_dir: PathBuf,
     /// The one lock file for the writable game tree. Both the instance and the
     /// legacy entry point resolve the same game directory to this path.
-    lock_path: PathBuf,
+    pub(crate) lock_path: PathBuf,
 }
 
 impl SessionScope {
@@ -1088,6 +1088,13 @@ async fn launch_owned(
     let monitor_record = record.clone();
     let monitor_log = log_path.clone();
     let monitor_secrets = launch_secrets(&prepared.args);
+    #[cfg(windows)]
+    let window_title = target.spec.settings.window_title.as_deref().map(|title| {
+        title
+            .encode_utf16()
+            .chain(std::iter::once(0))
+            .collect::<Vec<_>>()
+    });
     tokio::spawn(async move {
         monitor_session(
             child,
@@ -1097,6 +1104,8 @@ async fn launch_owned(
             monitor_owner,
             monitor_log,
             monitor_secrets,
+            #[cfg(windows)]
+            window_title,
             if wait { timeout_ms } else { None },
             sender,
         )
@@ -1181,6 +1190,7 @@ async fn monitor_session(
     owner: BusyOwner,
     log_path: PathBuf,
     secrets: Vec<String>,
+    #[cfg(windows)] window_title: Option<Vec<u16>>,
     timeout_ms: Option<u64>,
     sender: Option<oneshot::Sender<SessionReport>>,
 ) {
@@ -1188,9 +1198,17 @@ async fn monitor_session(
         let waiting = launch::wait_for_exit(&mut child, timeout_ms);
         tokio::pin!(waiting);
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        let mut title_tick = tokio::time::interval(Duration::from_millis(250));
+        title_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        #[cfg(not(windows))]
+        let window_title: Option<Vec<u16>> = None;
         loop {
             tokio::select! {
                 result = &mut waiting => break result,
+                _ = title_tick.tick(), if window_title.is_some() => {
+                    #[cfg(windows)]
+                    launch::set_game_window_title(record.pid, window_title.as_deref().expect("title tick enabled"));
+                },
                 _ = ticker.tick() => {
                     cap_session_log(&log_path);
                     if let Err(error) = redact_session_log(&log_path, &secrets) {

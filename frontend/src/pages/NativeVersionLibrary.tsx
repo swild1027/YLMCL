@@ -1,22 +1,27 @@
 import { useEffect, useState } from "react";
 import {
   Box,
+  ChevronDown,
+  Download,
+  Folder,
   FolderPlus,
+  Heart,
+  PackagePlus,
   RefreshCw,
-  Settings2,
+  Search,
+  Settings,
   Trash2,
-  Wrench,
+  X,
 } from "lucide-react";
 import type { InstanceSummary } from "../lib/nativeInstancesGateway";
-import { describeInstanceComponents } from "../lib/instanceDisplay";
 import { getErrorMessage } from "../lib/gateway";
 import {
   nativeVersions,
   startNativeVersionDiscovery,
   type VersionPoolList,
   type VersionPoolSnapshot,
-  type VersionCategory,
   type LocalVersionEntry,
+  type VersionCoverSource,
   type VersionScanStatus,
 } from "../lib/nativeVersionsGateway";
 import { loaderLabel } from "../lib/resourcePresentation";
@@ -33,37 +38,74 @@ export function VersionCover({
 }) {
   const loader =
     loaderId ?? instance?.components.find((part) => part.id !== "game")?.id;
-  const colors: Record<string, string> = {
-    fabric: "#c2a983",
-    forge: "#626c79",
-    neoforge: "#ce834d",
-    quilt: "#9771a8",
-  };
-  const color = broken
-    ? "#bc3934"
-    : loader
-      ? (colors[loader] ?? "#778e82")
-      : "#a47543";
-  // Original YLMCL vector motifs, drawn for the managed version list.
+  if (loader && !broken) {
+    return (
+      <svg className="version-cover" viewBox="0 0 40 40" aria-hidden="true">
+        {loader === "fabric" ? (
+          <>
+            <path fill="#6f493a" d="M5 9l18-5 12 9-3 18-17 5-10-8Z" />
+            <path fill="#e8d4ad" d="M7 8l17-4 12 9-4 7-15 5-10-8Z" />
+            <path fill="#a97958" d="M7 17l10 8 15-5v8l-16 6-9-8Z" />
+            <path
+              fill="none"
+              stroke="#f6e4be"
+              strokeWidth="2"
+              d="m11 20 6 5 10-3m-17 3 7 6 12-4"
+            />
+          </>
+        ) : loader === "quilt" ? (
+          <>
+            <rect x="4" y="4" width="32" height="32" rx="6" fill="#59438f" />
+            <path fill="#e2c4ff" d="M10 10h9v9h-9zm11 11h9v9h-9z" />
+            <path fill="#a985dc" d="M21 10h9v9h-9zm-11 11h9v9h-9z" />
+            <path d="m25 24 9 9" stroke="#e2c4ff" strokeWidth="3" />
+          </>
+        ) : loader === "neoforge" ? (
+          <>
+            <path fill="#ac552b" d="M5 7l13 8h4l13-8-2 18-13 11L7 25Z" />
+            <path fill="#f4a754" d="M6 7l14 13L34 7l-2 16-12 9-12-9Z" />
+            <path
+              fill="#50352c"
+              d="M10 18l8 6-6-2zm20 0-8 6 6-2zm-13 9h6l-3 4z"
+            />
+          </>
+        ) : (
+          <>
+            <path
+              fill="#313b49"
+              d="M4 9l11-3 20 5v6l-10 5-2 6 9 2v4l-17 4-9-4v-5l8-4-1-6-9-4Z"
+            />
+            <path
+              fill="#8191a3"
+              d="M4 9l11-3 20 5-12 6-19-3zm2 20 8-4 9 3 9 2-17 4z"
+            />
+            <path fill="#536170" d="M4 14l19 3 12-6v6l-10 5-2 6-9-3-1-6Z" />
+          </>
+        )}
+      </svg>
+    );
+  }
   return (
-    <svg className="version-cover" viewBox="0 0 32 32" aria-hidden="true">
-      <path fill={color} d="M16 2 29 9v14l-13 7L3 23V9Z" />
-      <path fill="#000" opacity=".22" d="M16 16 29 9v14l-13 7Z" />
-      <path fill="#fff" opacity=".26" d="M16 2 29 9l-13 7L3 9Z" />
-      {loader ? (
-        <path
-          fill="#fff"
-          opacity=".8"
-          d="m11 8 5-3 5 3-5 3Zm7 10 8-4v2l-8 4Z"
-        />
-      ) : (
-        <path
-          stroke="#513720"
-          strokeWidth="1.4"
-          fill="none"
-          d="m8 7 13 7m-8-10 13 7M8 12l13-7m-8 10 13-7M6 14v7m6-4v7m8-5v7m6-10v7"
-        />
-      )}
+    <svg className="version-cover" viewBox="0 0 40 40" aria-hidden="true">
+      <path fill={broken ? "#f34031" : "#c28651"} d="M20 3 37 12 20 21 3 12Z" />
+      <path fill={broken ? "#af201c" : "#9d5e34"} d="M3 12l17 9v17L3 29Z" />
+      <path fill={broken ? "#801319" : "#6f452d"} d="M20 21l17-9v17l-17 9Z" />
+      <path
+        fill="none"
+        stroke={broken ? "#ff7350" : "#593921"}
+        strokeWidth="1.6"
+        d="m9 9 17 9M14 6l17 9M9 15l17-9m-12 12 17-9"
+      />
+      <path
+        fill="none"
+        stroke={broken ? "#d53525" : "#dcab71"}
+        strokeWidth="2.4"
+        d="m6 19 11 6m-9-5v9m6-6v10m9-8 11-6m-8 5v8m5-11v8"
+      />
+      <path
+        fill={broken ? "#780e15" : "#533624"}
+        d="m4 27 16 8 16-8v2l-16 9-16-9Z"
+      />
     </svg>
   );
 }
@@ -85,12 +127,9 @@ function PlayerVersionCover({
       .readCover(instanceId, path)
       .then((bytes) => {
         if (!active) return;
-        const type = path.endsWith(".png")
-          ? "image/png"
-          : path.endsWith(".webp")
-            ? "image/webp"
-            : "image/jpeg";
-        url = URL.createObjectURL(new Blob([bytes], { type }));
+        // PCL's Logo.png can contain a JPEG or GIF. The service accepts only
+        // raster headers and the image decoder reads the actual format.
+        url = URL.createObjectURL(new Blob([bytes]));
         setSrc(url);
       })
       .catch(() => {});
@@ -112,6 +151,36 @@ function PlayerVersionCover({
   );
 }
 
+export function VersionArtwork({
+  cover,
+  instanceId,
+  loaderId,
+}: {
+  cover: VersionCoverSource;
+  instanceId?: string;
+  loaderId?: string;
+}) {
+  if (
+    (cover.kind === "player_image" || cover.kind === "custom_image") &&
+    instanceId
+  ) {
+    return (
+      <PlayerVersionCover
+        key={cover.image_path}
+        instanceId={instanceId}
+        path={cover.image_path}
+        loaderId={loaderId}
+      />
+    );
+  }
+  return (
+    <VersionCover
+      loaderId={cover.kind === "loader_default" ? loaderId : undefined}
+      broken={cover.kind === "broken"}
+    />
+  );
+}
+
 function DiskVersionCover({
   entry,
   managedId,
@@ -119,24 +188,21 @@ function DiskVersionCover({
   entry: LocalVersionEntry;
   managedId?: string;
 }) {
-  const id = entry.instance_id ?? managedId;
-  const loaderId = entry.loader === "standard" ? undefined : entry.loader;
-  if (entry.cover.kind === "player_image" && id) {
-    return (
-      <PlayerVersionCover
-        key={entry.cover.image_path}
-        instanceId={id}
-        path={entry.cover.image_path}
-        loaderId={loaderId}
-      />
-    );
-  }
   return (
-    <VersionCover
-      loaderId={entry.cover.kind === "loader_default" ? loaderId : undefined}
-      broken={entry.cover.kind === "broken"}
+    <VersionArtwork
+      cover={entry.cover}
+      instanceId={entry.instance_id ?? managedId}
+      loaderId={entry.loader === "standard" ? undefined : entry.loader}
     />
   );
+}
+
+export function versionSubtitle(instance: InstanceSummary) {
+  return instance.components
+    .map(({ id, version }) =>
+      id === "game" ? `Minecraft ${version}` : `${loaderLabel(id)} ${version}`,
+    )
+    .join(" · ");
 }
 
 function mergePools(
@@ -160,35 +226,35 @@ function mergePools(
 
 export default function NativeVersionLibrary({
   rows,
-  query,
   selectedId,
+  revision,
   onSelect,
   onEdit,
   onInstall,
   onDelete,
+  onImport,
+  onDownload,
 }: {
   rows: InstanceSummary[];
-  query: string;
-  selectedId?: string;
-  onSelect: (id: string) => void;
+  selectedId: string;
+  revision: number;
+  onSelect: (id: string) => Promise<void>;
   onEdit: (id: string) => void;
-  onInstall: (id: string) => void;
+  onInstall: (id: string) => Promise<void>;
   onDelete: (id: string) => void;
+  onImport: () => void;
+  onDownload: () => void;
 }) {
   const [snapshot, setSnapshot] = useState<VersionPoolList>();
-  const [poolId, setPoolId] = useState("");
+  const [poolId, setPoolId] = useState<string>();
   const [scanId, setScanId] = useState("");
   const [scan, setScan] = useState<VersionScanStatus>();
-  const [path, setPath] = useState("");
+  const [query, setQuery] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
   const running = Boolean(scanId);
-  const titles: Record<VersionCategory, string> = {
-    mod_capable: "可安装 Mod",
-    vanilla: "原版",
-    broken: "错误版本",
-  };
+
   useEffect(() => {
     let active = true;
     void startNativeVersionDiscovery()
@@ -198,11 +264,12 @@ export default function NativeVersionLibrary({
         (result) => {
           if (!active) return;
           setSnapshot(result);
-          if (result.active_scan) {
-            setScan(result.active_scan);
-            if (result.active_scan.state === "scanning")
-              setScanId(result.active_scan.scan_id);
-          }
+          setScan(result.active_scan);
+          setScanId(
+            result.active_scan?.state === "scanning"
+              ? result.active_scan.scan_id
+              : "",
+          );
         },
         (cause) => {
           if (active) setError(getErrorMessage(cause));
@@ -211,7 +278,7 @@ export default function NativeVersionLibrary({
     return () => {
       active = false;
     };
-  }, []);
+  }, [revision]);
 
   useEffect(() => {
     if (!scanId) return;
@@ -261,8 +328,10 @@ export default function NativeVersionLibrary({
     }
   }
 
-  async function register(path: string) {
-    const result = await nativeVersions.add(path);
+  async function addFolder() {
+    const chosen = await nativeVersions.chooseRoot();
+    if (!chosen) return;
+    const result = await nativeVersions.add(chosen);
     setSnapshot((previous) => ({
       ...previous,
       pools: [
@@ -273,53 +342,138 @@ export default function NativeVersionLibrary({
       ],
     }));
     setPoolId(result.pool.pool_id);
-    setPath("");
   }
 
   const pools = mergePools(
     snapshot?.pools ?? [],
     scan?.scan_id === scanId ? scan.pools : [],
   );
-  const pool = pools.get(poolId);
-  const managed =
-    pool?.pool.kind === "managed"
-      ? rows.find((row) => row.id === poolId)
-      : undefined;
-  const localRows =
-    pool?.versions.filter((row) =>
-      [row.display_name, row.minecraft_version, row.loader].some((part) =>
-        part?.toLowerCase().includes(query.trim().toLowerCase()),
+  const folders = [...pools.values()].filter(
+    (item) => item.pool.kind === "discovered",
+  );
+  const pool =
+    poolId === undefined
+      ? (folders.find((item) =>
+          item.versions.some((row) => row.instance_id === selectedId),
+        ) ?? (rows.length ? undefined : folders[0]))
+      : folders.find((item) => item.pool.pool_id === poolId);
+  const managedRows = rows.map((instance) => {
+    const entries = pools.get(instance.id)?.versions;
+    const entry = entries?.find((item) => item.instance_id === instance.id);
+    return {
+      id: instance.id,
+      name: instance.name,
+      subtitle: versionSubtitle(instance),
+      entry,
+      cover: entry ? (
+        <DiskVersionCover
+          key={revision}
+          entry={entry}
+          managedId={instance.id}
+        />
+      ) : (
+        <VersionCover instance={instance} />
       ),
-    ) ?? [];
+      pending: !instance.installed,
+      category:
+        entry?.category ??
+        (instance.components.some((part) => part.id !== "game")
+          ? "mod_capable"
+          : "vanilla"),
+    };
+  });
+  const visibleRows = (
+    pool
+      ? pool.versions.map((entry) => ({
+          id: entry.instance_id,
+          name: entry.display_name,
+          subtitle: [
+            entry.minecraft_version && `Minecraft ${entry.minecraft_version}`,
+            entry.loader === "standard"
+              ? "原版"
+              : entry.loader &&
+                [loaderLabel(entry.loader), entry.loader_version]
+                  .filter(Boolean)
+                  .join(" "),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+          entry,
+          cover: <DiskVersionCover key={revision} entry={entry} />,
+          pending: false,
+          category: entry.category,
+        }))
+      : managedRows
+  ).filter((row) =>
+    `${row.name} ${row.subtitle}`
+      .toLowerCase()
+      .includes(query.trim().toLowerCase()),
+  );
+  const groups = [
+    ["mod_capable", "可安装 Mod"],
+    ["vanilla", "原版"],
+    ["broken", "错误版本"],
+  ] as const;
 
   return (
-    <div className="version-library">
+    <section className="version-library" aria-label="版本库">
       <aside className="version-pools" aria-label="版本池">
-        <h3>版本池</h3>
+        <h2>文件夹列表</h2>
         <button
-          className="button version-pool-current"
-          aria-pressed={!poolId}
+          className="version-pool-current"
+          aria-pressed={!pool}
           onClick={() => setPoolId("")}
         >
-          <Box size={16} /> YLMCL 管理版本
+          <Box size={18} />
+          <span>YLMCL 管理版本</span>
         </button>
-        {[...pools.values()].map(({ pool: item }) => (
+        {folders.map(({ pool: item }) => (
           <button
             key={item.pool_id}
-            className="button version-pool-current"
-            aria-pressed={poolId === item.pool_id}
+            className="version-pool-current"
+            aria-pressed={pool?.pool.pool_id === item.pool_id}
             onClick={() => setPoolId(item.pool_id)}
           >
+            <Folder size={18} />
             <span>
               {item.name}
-              <small>{item.root}</small>
+              <small title={item.root}>{item.root}</small>
             </span>
           </button>
         ))}
-        <div className="version-actions">
+        <h2>添加或导入</h2>
+        <button
+          className="version-pool-action"
+          disabled={busy}
+          onClick={() => void perform(addFolder)}
+        >
+          <FolderPlus size={18} /> 添加已有文件夹
+        </button>
+        <button className="version-pool-action" onClick={onImport}>
+          <PackagePlus size={18} /> 导入整合包
+        </button>
+        {running ? (
           <button
-            className="button"
-            disabled={!snapshot || busy || running}
+            className="version-pool-action"
+            disabled={busy || cancelling}
+            onClick={() =>
+              void perform(async () => {
+                setCancelling(true);
+                try {
+                  await nativeVersions.cancel(scanId);
+                } catch (cause) {
+                  setCancelling(false);
+                  throw cause;
+                }
+              })
+            }
+          >
+            <X size={18} /> {cancelling ? "正在取消…" : "取消扫描"}
+          </button>
+        ) : (
+          <button
+            className="version-pool-action"
+            disabled={busy || !snapshot}
             onClick={() =>
               void perform(async () => {
                 const result = await nativeVersions.start();
@@ -327,66 +481,14 @@ export default function NativeVersionLibrary({
               })
             }
           >
-            <RefreshCw size={15} /> 扫描本机
+            <RefreshCw size={18} /> 扫描本机
           </button>
-          {running && (
-            <button
-              className="button"
-              disabled={busy || cancelling}
-              onClick={() =>
-                void perform(async () => {
-                  setCancelling(true);
-                  try {
-                    await nativeVersions.cancel(scanId);
-                  } catch (cause) {
-                    setCancelling(false);
-                    throw cause;
-                  }
-                })
-              }
-            >
-              {cancelling ? "正在取消…" : "取消扫描"}
-            </button>
-          )}
-        </div>
-        <button
-          className="button"
-          disabled={busy || !snapshot}
-          onClick={() =>
-            void perform(async () => {
-              const chosen = await nativeVersions.chooseRoot();
-              if (chosen) await register(chosen);
-            })
-          }
-        >
-          <FolderPlus size={15} /> 添加已有文件夹
+        )}
+        <button className="version-pool-action" onClick={onDownload}>
+          <Download size={18} /> 下载游戏
         </button>
-        <details>
-          <summary>输入目录路径</summary>
-          <form
-            className="form-stack"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (path.trim()) void perform(() => register(path.trim()));
-            }}
-          >
-            <label className="field">
-              已有游戏根目录
-              <input
-                value={path}
-                onChange={(event) => setPath(event.target.value)}
-              />
-            </label>
-            <button
-              className="button"
-              disabled={busy || !snapshot || !path.trim()}
-            >
-              登记目录
-            </button>
-          </form>
-        </details>
         {scan && (
-          <small role="status">
+          <p className="version-scan-status" role="status">
             {
               {
                 scanning: "扫描中",
@@ -397,171 +499,142 @@ export default function NativeVersionLibrary({
             }
             {" · "}
             {scan.directories_visited} 个目录
-            {scan.current && ` · ${scan.current}`}
-          </small>
+            {scan.current && <small title={scan.current}>{scan.current}</small>}
+          </p>
         )}
+        <label className="version-search version-pool-search">
+          <Search size={17} aria-hidden="true" />
+          <input
+            aria-label="查找版本"
+            placeholder="查找名称或版本"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+      </aside>
+      <div className="version-groups">
         {(error || scan?.error) && (
-          <p className="inline-error" role="alert">
+          <p className="inline-error version-panel" role="alert">
             {error || scan?.error}
           </p>
         )}
-        {[...(snapshot?.issues ?? []), ...(scan?.issues ?? [])].map(
-          (issue, index) => (
-            <small key={index}>
-              {issue.path} · {issue.message}
-            </small>
-          ),
-        )}
-      </aside>
-      <div className="version-groups">
-        {pool &&
-          (Object.keys(titles) as VersionCategory[]).map((category) => {
-            const entries = localRows.filter(
+        {!snapshot && !error && <p role="status">正在读取版本库…</p>}
+        {snapshot &&
+          groups.map(([category, label]) => {
+            const entries = visibleRows.filter(
               (row) => row.category === category,
             );
             return (
               <details
-                key={category}
-                className="version-group"
-                open={entries.length > 0}
+                key={`${pool?.pool.pool_id ?? "managed"}:${category}`}
+                className="version-panel version-group"
+                open={
+                  entries.length > 0 &&
+                  (category !== "broken" ||
+                    entries.length === visibleRows.length)
+                }
               >
                 <summary>
-                  {titles[category]} <span>{entries.length}</span>
+                  <span>
+                    {label} <small>({entries.length})</small>
+                  </span>
+                  <ChevronDown size={18} aria-hidden="true" />
                 </summary>
                 {!entries.length && (
-                  <p className="native-empty-row">此组暂无版本。</p>
+                  <p className="version-empty">此组暂无版本。</p>
                 )}
-                {entries.map((entry) => {
-                  const id = entry.instance_id;
-                  const content = (
-                    <>
-                      <strong>{entry.display_name}</strong>
-                      <span>
-                        {[
-                          entry.minecraft_version,
-                          entry.loader === "standard"
-                            ? "原版"
-                            : entry.loader && loaderLabel(entry.loader),
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </span>
-                      {entry.issues?.map((issue) => (
-                        <span key={issue.code}>{issue.message}</span>
-                      ))}
-                    </>
-                  );
-                  return (
+                {entries.map(
+                  ({ id, name, subtitle, entry, cover, pending }) => (
                     <div
-                      key={entry.version_id}
-                      className={`native-instance-row ${id && selectedId === id ? "selected" : ""}`}
+                      key={id ?? entry?.version_id}
+                      className={`version-row${id && selectedId === id ? " selected" : ""}`}
                     >
-                      <DiskVersionCover
-                        entry={entry}
-                        managedId={
-                          pool.pool.kind === "managed"
-                            ? pool.pool.pool_id
-                            : undefined
-                        }
-                      />
-                      {id ? (
-                        <button
-                          className="native-row-select"
-                          aria-pressed={selectedId === id}
-                          onClick={() => onSelect(id)}
-                        >
-                          {content}
-                        </button>
-                      ) : (
-                        <div className="native-row-select">{content}</div>
-                      )}
-                      {id && pool.pool.kind === "discovered" && (
-                        <>
+                      <button
+                        className="version-row-select"
+                        aria-pressed={!!id && selectedId === id}
+                        disabled={!id || busy || category === "broken"}
+                        onClick={() => id && void perform(() => onSelect(id))}
+                      >
+                        {cover}
+                        <span className="version-row-copy">
+                          <strong>
+                            {name}
+                            {entry?.favorite && (
+                              <Heart
+                                className="version-favorite"
+                                size={14}
+                                fill="currentColor"
+                                aria-label="已收藏"
+                              />
+                            )}
+                          </strong>
+                          <small>
+                            {subtitle}
+                            {pending && (subtitle ? " · 待安装" : "待安装")}
+                          </small>
+                          {entry?.description && (
+                            <small>{entry.description}</small>
+                          )}
+                          {entry?.issues?.map((issue) => (
+                            <small
+                              className="version-row-issue"
+                              key={issue.code}
+                            >
+                              {issue.message}
+                            </small>
+                          ))}
+                        </span>
+                      </button>
+                      {id && (
+                        <div className="version-row-actions">
+                          {pending && (
+                            <button
+                              className="button"
+                              disabled={busy}
+                              onClick={() => void perform(() => onInstall(id))}
+                            >
+                              继续安装
+                            </button>
+                          )}
                           <button
-                            className="button"
-                            disabled={!entry.supported || !entry.json_valid}
-                            onClick={() => onInstall(id)}
-                          >
-                            <Wrench size={14} /> 补全 / 校验
-                          </button>
-                          <button
-                            className="icon-button"
-                            aria-label={`删除 ${entry.display_name}`}
+                            className="version-icon-button version-danger"
+                            aria-label={`删除 ${name}`}
+                            title="删除版本"
                             onClick={() => onDelete(id)}
                           >
-                            <Trash2 size={16} />
+                            <Trash2 size={17} />
                           </button>
-                        </>
-                      )}
-                      {id && (
-                        <button
-                          className="icon-button"
-                          aria-label={`设置 ${entry.display_name}`}
-                          onClick={() => onEdit(id)}
-                        >
-                          <Settings2 size={17} />
-                        </button>
+                          <button
+                            className="version-icon-button"
+                            aria-label={`设置 ${name}`}
+                            title="版本设置"
+                            onClick={() => onEdit(id)}
+                          >
+                            <Settings size={19} />
+                          </button>
+                        </div>
                       )}
                     </div>
-                  );
-                })}
+                  ),
+                )}
               </details>
             );
           })}
-        {pool?.pool.kind === "discovered" && (
-          <p className="native-empty-row">
-            选择版本后可从首页启动。未登记的版本仍可查看磁盘诊断。
-          </p>
-        )}
-        {(!pool || managed) && (
-          <details className="version-group" open>
-            <summary>
-              已登记实例 <span>{managed ? 1 : rows.length}</span>
-            </summary>
-            {!rows.length && (
-              <p className="native-empty-row">还没有已登记实例。</p>
-            )}
-            {(managed ? [managed] : rows).map((instance) => (
-              <div
-                className={`native-instance-row ${selectedId === instance.id ? "selected" : ""}`}
-                key={instance.id}
-              >
-                <VersionCover instance={instance} />
-                <button
-                  className="native-row-select"
-                  aria-pressed={selectedId === instance.id}
-                  onClick={() => onSelect(instance.id)}
-                >
-                  <strong>{instance.name}</strong>
-                  <span>{describeInstanceComponents(instance.components)}</span>
-                </button>
-                <button
-                  className="button"
-                  onClick={() => onInstall(instance.id)}
-                >
-                  <Wrench size={14} />{" "}
-                  {instance.installed ? "补全 / 校验" : "安装"}
-                </button>
-                <button
-                  className="icon-button"
-                  disabled
-                  aria-label={`删除 ${instance.name}（暂不可用）`}
-                  title="等待版本删除接口"
-                >
-                  <Trash2 size={16} />
-                </button>
-                <button
-                  className="icon-button"
-                  aria-label={`设置 ${instance.name}`}
-                  onClick={() => onEdit(instance.id)}
-                >
-                  <Settings2 size={17} />
-                </button>
-              </div>
-            ))}
+        {snapshot?.issues?.length || scan?.issues?.length ? (
+          <details className="version-panel version-diagnostics">
+            <summary>部分位置未能读取</summary>
+            <ul>
+              {[...(snapshot?.issues ?? []), ...(scan?.issues ?? [])].map(
+                (issue) => (
+                  <li key={issue.path + issue.message}>
+                    {issue.path} · {issue.message}
+                  </li>
+                ),
+              )}
+            </ul>
           </details>
-        )}
+        ) : null}
       </div>
-    </div>
+    </section>
   );
 }

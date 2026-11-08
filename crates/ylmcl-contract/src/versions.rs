@@ -117,6 +117,8 @@ pub enum VersionCoverKind {
     Broken,
     /// A player-chosen image next to the version (`<version_dir>/.ylmcl/cover.*`).
     PlayerImage,
+    /// An image selected in this launcher's version settings.
+    CustomImage,
     /// Loader default picture; the row's `loader` string selects it.
     LoaderDefault,
     /// Vanilla crafting-table picture.
@@ -126,7 +128,7 @@ pub enum VersionCoverKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionCover {
     pub kind: VersionCoverKind,
-    /// Only present for `player_image`; a real readable file.
+    /// Present for image covers; a real file authorized for the version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_path: Option<PathBuf>,
 }
@@ -147,6 +149,10 @@ impl VersionCover {
 pub struct LocalVersionEntry {
     pub version_id: String,
     pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub favorite: bool,
     pub version_dir: PathBuf,
     /// The stable identity assigned by `register_local_version`, once registered.
     /// A discovered row exists before registration and may briefly lack it.
@@ -163,6 +169,8 @@ pub struct LocalVersionEntry {
     /// Detected loader: `standard`, `fabric`, `forge`, `neoforge` or `quilt`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub loader: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub loader_version: Option<String>,
     pub category: VersionCategory,
     pub json_valid: bool,
     /// A client jar exists in this directory or in the inherited chain.
@@ -310,6 +318,8 @@ pub struct LocalVersionDeletePreview {
     pub version_dir: PathBuf,
     /// False when the directory is already gone; the registration is still there.
     pub version_dir_exists: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub managed: bool,
 }
 
 /// Delete one external version. `confirmed_path` must equal the previewed
@@ -385,6 +395,8 @@ pub struct VersionSettingsOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favorite: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<VersionCategory>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub isolation: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_title: Option<String>,
@@ -426,6 +438,11 @@ impl VersionSettingsOverrides {
     /// existing instance guard, an empty explicit title, an empty launch
     /// command and an empty server address are not meaningful values.
     pub fn validate(&self) -> Result<(), CommandError> {
+        if self.category == Some(VersionCategory::Broken) {
+            return Err(CommandError::invalid_argument(
+                "only diagnostics can mark a version as broken",
+            ));
+        }
         if let Some(name) = self.display_name.as_deref() {
             let name = name.trim();
             if name.is_empty() {
@@ -455,9 +472,9 @@ impl VersionSettingsOverrides {
         }
         if let Some(title) = self.window_title.as_deref() {
             let title = title.trim();
-            if title.is_empty() {
+            if title.is_empty() || title.contains('\0') {
                 return Err(CommandError::invalid_argument(
-                    "window title must not be empty; omit it to use the default",
+                    "window title must be non-empty text; omit it to use the default",
                 ));
             }
             if title.chars().count() > WINDOW_TITLE_MAX {
@@ -465,6 +482,15 @@ impl VersionSettingsOverrides {
                     "window title must be at most {WINDOW_TITLE_MAX} characters"
                 )));
             }
+        }
+        if self
+            .custom_info
+            .as_deref()
+            .is_some_and(|info| info.trim().is_empty() || info.contains('\0'))
+        {
+            return Err(CommandError::invalid_argument(
+                "custom info must be non-empty text; omit it to use the default",
+            ));
         }
         if let Some(command) = self.pre_launch_command.as_deref() {
             if command.trim().is_empty() {
@@ -530,6 +556,13 @@ pub struct VersionSettingsResponse {
     pub updated_unix_ms: u64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionMemoryPreview {
+    pub total_mb: u64,
+    pub available_mb: u64,
+    pub allocated_mb: i32,
+}
+
 // Tauri/CLI share these command names; the frontend mirrors them verbatim.
 pub const VERSION_POOLS_COMMAND: &str = "list_version_pools";
 pub const VERSION_SCAN_BOOTSTRAP_COMMAND: &str = "version_scan_bootstrap";
@@ -559,6 +592,7 @@ mod tests {
             display_name: Some("Shown name".to_string()),
             description: Some("note".to_string()),
             favorite: Some(true),
+            category: None,
             isolation: Some(true),
             window_title: Some("YLMCL test".to_string()),
             custom_info: Some("line".to_string()),
