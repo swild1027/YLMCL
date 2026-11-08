@@ -1,9 +1,11 @@
+import Reveal from "../components/Reveal";
 import { useEffect, useState } from "react";
 import {
   Box,
   ChevronDown,
   Download,
   Folder,
+  FolderOpen,
   FolderPlus,
   Heart,
   PackagePlus,
@@ -246,7 +248,10 @@ export default function NativeVersionLibrary({
   onDownload: () => void;
 }) {
   const [snapshot, setSnapshot] = useState<VersionPoolList>();
-  const [poolId, setPoolId] = useState<string>();
+  const [expanded, setExpanded] = useState<Record<string, boolean>>({});
+  const [searchExpanded, setSearchExpanded] = useState<Record<string, boolean>>(
+    {},
+  );
   const [scanId, setScanId] = useState("");
   const [scan, setScan] = useState<VersionScanStatus>();
   const [query, setQuery] = useState("");
@@ -341,7 +346,8 @@ export default function NativeVersionLibrary({
         result,
       ],
     }));
-    setPoolId(result.pool.pool_id);
+    setQuery("");
+    setExpanded((previous) => ({ ...previous, [result.pool.pool_id]: true }));
   }
 
   const pools = mergePools(
@@ -351,12 +357,11 @@ export default function NativeVersionLibrary({
   const folders = [...pools.values()].filter(
     (item) => item.pool.kind === "discovered",
   );
-  const pool =
-    poolId === undefined
-      ? (folders.find((item) =>
-          item.versions.some((row) => row.instance_id === selectedId),
-        ) ?? (rows.length ? undefined : folders[0]))
-      : folders.find((item) => item.pool.pool_id === poolId);
+  const defaultPoolId =
+    folders.find((item) =>
+      item.versions.some((row) => row.instance_id === selectedId),
+    )?.pool.pool_id ??
+    (rows.length ? "managed" : (folders[0]?.pool.pool_id ?? "managed"));
   const managedRows = rows.map((instance) => {
     const entries = pools.get(instance.id)?.versions;
     const entry = entries?.find((item) => item.instance_id === instance.id);
@@ -382,13 +387,26 @@ export default function NativeVersionLibrary({
           : "vanilla"),
     };
   });
-  const visibleRows = (
-    pool
-      ? pool.versions.map((entry) => ({
+  const search = query.trim().toLowerCase();
+  const match = (row: { name: string; subtitle: string }) =>
+    (row.name + " " + row.subtitle).toLowerCase().includes(search);
+  const sources = [
+    {
+      id: "managed",
+      name: "YLMCL 管理版本",
+      root: undefined,
+      versions: managedRows.filter(match),
+    },
+    ...folders.map(({ pool, versions }) => ({
+      id: pool.pool_id,
+      name: pool.name,
+      root: pool.root,
+      versions: versions
+        .map((entry) => ({
           id: entry.instance_id,
           name: entry.display_name,
           subtitle: [
-            entry.minecraft_version && `Minecraft ${entry.minecraft_version}`,
+            entry.minecraft_version && "Minecraft " + entry.minecraft_version,
             entry.loader === "standard"
               ? "原版"
               : entry.loader &&
@@ -403,12 +421,9 @@ export default function NativeVersionLibrary({
           pending: false,
           category: entry.category,
         }))
-      : managedRows
-  ).filter((row) =>
-    `${row.name} ${row.subtitle}`
-      .toLowerCase()
-      .includes(query.trim().toLowerCase()),
-  );
+        .filter(match),
+    })),
+  ].filter((source) => !search || source.versions.length);
   const groups = [
     ["mod_capable", "可安装 Mod"],
     ["vanilla", "原版"],
@@ -416,77 +431,93 @@ export default function NativeVersionLibrary({
   ] as const;
 
   return (
-    <section className="version-library" aria-label="版本库">
-      <aside className="version-pools" aria-label="版本池">
-        <h2>文件夹列表</h2>
-        <button
-          className="version-pool-current"
-          aria-pressed={!pool}
-          onClick={() => setPoolId("")}
-        >
-          <Box size={18} />
-          <span>YLMCL 管理版本</span>
-        </button>
-        {folders.map(({ pool: item }) => (
-          <button
-            key={item.pool_id}
-            className="version-pool-current"
-            aria-pressed={pool?.pool.pool_id === item.pool_id}
-            onClick={() => setPoolId(item.pool_id)}
-          >
-            <Folder size={18} />
-            <span>
-              {item.name}
-              <small title={item.root}>{item.root}</small>
-            </span>
+    <section
+      className="version-library"
+      aria-labelledby="version-library-title"
+    >
+      <header className="native-page-heading version-library-heading">
+        <div>
+          <h1 id="version-library-title">游戏实例</h1>
+          <p>从本机目录选择、启动或管理你的 Minecraft 版本。</p>
+        </div>
+        <div className="native-page-actions">
+          <button className="button" onClick={onImport}>
+            <PackagePlus size={16} /> 导入整合包
           </button>
-        ))}
-        <h2>添加或导入</h2>
-        <button
-          className="version-pool-action"
-          disabled={busy}
-          onClick={() => void perform(addFolder)}
-        >
-          <FolderPlus size={18} /> 添加已有文件夹
-        </button>
-        <button className="version-pool-action" onClick={onImport}>
-          <PackagePlus size={18} /> 导入整合包
-        </button>
-        {running ? (
-          <button
-            className="version-pool-action"
-            disabled={busy || cancelling}
-            onClick={() =>
-              void perform(async () => {
-                setCancelling(true);
-                try {
-                  await nativeVersions.cancel(scanId);
-                } catch (cause) {
-                  setCancelling(false);
-                  throw cause;
-                }
-              })
-            }
-          >
-            <X size={18} /> {cancelling ? "正在取消…" : "取消扫描"}
+          <button className="button button-primary" onClick={onDownload}>
+            <Download size={16} /> 下载游戏
           </button>
-        ) : (
+        </div>
+      </header>
+      <div className="version-library-toolbar">
+        <div className="version-search version-library-search">
+          <Search size={17} aria-hidden="true" />
+          <input
+            aria-label="查找版本"
+            placeholder="搜索所有目录中的版本"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setSearchExpanded({});
+            }}
+          />
+          {query && (
+            <button
+              type="button"
+              className="version-icon-button"
+              aria-label="清除搜索"
+              onClick={() => setQuery("")}
+            >
+              <X size={15} />
+            </button>
+          )}
+        </div>
+        <div className="version-library-actions">
           <button
-            className="version-pool-action"
-            disabled={busy || !snapshot}
-            onClick={() =>
-              void perform(async () => {
-                const result = await nativeVersions.start();
-                setScanId(result.scan_id);
-              })
-            }
+            className="button"
+            disabled={busy}
+            onClick={() => void perform(addFolder)}
           >
-            <RefreshCw size={18} /> 扫描本机
+            <FolderPlus size={16} /> 添加已有文件夹
           </button>
-        )}
-        <button className="version-pool-action" onClick={onDownload}>
-          <Download size={18} /> 下载游戏
-        </button>
+          {running ? (
+            <button
+              className="button"
+              disabled={busy || cancelling}
+              onClick={() =>
+                void perform(async () => {
+                  setCancelling(true);
+                  try {
+                    await nativeVersions.cancel(scanId);
+                  } catch (cause) {
+                    setCancelling(false);
+                    throw cause;
+                  }
+                })
+              }
+            >
+              <X size={18} /> {cancelling ? "正在取消…" : "取消扫描"}
+            </button>
+          ) : (
+            <button
+              className="button"
+              disabled={busy || !snapshot}
+              onClick={() =>
+                void perform(async () => {
+                  const result = await nativeVersions.start();
+                  setScanId(result.scan_id);
+                })
+              }
+            >
+              <RefreshCw size={18} /> 扫描本机
+            </button>
+          )}
+        </div>
+      </div>
+      <div className="version-library-meta">
+        <span>
+          {search ? "匹配目录" : "实例目录"} <strong>{sources.length}</strong>
+        </span>
         {scan && (
           <p className="version-scan-status" role="status">
             {
@@ -502,16 +533,7 @@ export default function NativeVersionLibrary({
             {scan.current && <small title={scan.current}>{scan.current}</small>}
           </p>
         )}
-        <label className="version-search version-pool-search">
-          <Search size={17} aria-hidden="true" />
-          <input
-            aria-label="查找版本"
-            placeholder="查找名称或版本"
-            value={query}
-            onChange={(event) => setQuery(event.target.value)}
-          />
-        </label>
-      </aside>
+      </div>
       <div className="version-groups">
         {(error || scan?.error) && (
           <p className="inline-error version-panel" role="alert">
@@ -519,105 +541,160 @@ export default function NativeVersionLibrary({
           </p>
         )}
         {!snapshot && !error && <p role="status">正在读取版本库…</p>}
+        {snapshot && !sources.length && (
+          <p className="version-panel version-empty">
+            没有匹配的版本。可以试试游戏版本号或加载器名称。
+          </p>
+        )}
         {snapshot &&
-          groups.map(([category, label]) => {
-            const entries = visibleRows.filter(
-              (row) => row.category === category,
-            );
+          sources.map((source) => {
+            const open = search
+              ? (searchExpanded[source.id] ?? true)
+              : (expanded[source.id] ?? source.id === defaultPoolId);
+            const Icon = source.root ? (open ? FolderOpen : Folder) : Box;
+            const panelId = "version-source-" + encodeURIComponent(source.id);
             return (
-              <details
-                key={`${pool?.pool.pool_id ?? "managed"}:${category}`}
-                className="version-panel version-group"
-                open={
-                  entries.length > 0 &&
-                  (category !== "broken" ||
-                    entries.length === visibleRows.length)
-                }
-              >
-                <summary>
-                  <span>
-                    {label} <small>({entries.length})</small>
+              <section className="version-source" key={source.id}>
+                <button
+                  type="button"
+                  className="version-source-toggle"
+                  aria-expanded={open}
+                  aria-controls={panelId}
+                  onClick={() =>
+                    (search ? setSearchExpanded : setExpanded)((previous) => ({
+                      ...previous,
+                      [source.id]: !open,
+                    }))
+                  }
+                >
+                  <Icon size={21} aria-hidden="true" />
+                  <span className="version-source-name">
+                    <strong>{source.name}</strong>
+                    {source.root && (
+                      <small title={source.root}>{source.root}</small>
+                    )}
                   </span>
-                  <ChevronDown size={18} aria-hidden="true" />
-                </summary>
-                {!entries.length && (
-                  <p className="version-empty">此组暂无版本。</p>
-                )}
-                {entries.map(
-                  ({ id, name, subtitle, entry, cover, pending }) => (
-                    <div
-                      key={id ?? entry?.version_id}
-                      className={`version-row${id && selectedId === id ? " selected" : ""}`}
-                    >
-                      <button
-                        className="version-row-select"
-                        aria-pressed={!!id && selectedId === id}
-                        disabled={!id || busy || category === "broken"}
-                        onClick={() => id && void perform(() => onSelect(id))}
-                      >
-                        {cover}
-                        <span className="version-row-copy">
-                          <strong>
-                            {name}
-                            {entry?.favorite && (
-                              <Heart
-                                className="version-favorite"
-                                size={14}
-                                fill="currentColor"
-                                aria-label="已收藏"
-                              />
-                            )}
-                          </strong>
-                          <small>
-                            {subtitle}
-                            {pending && (subtitle ? " · 待安装" : "待安装")}
-                          </small>
-                          {entry?.description && (
-                            <small>{entry.description}</small>
+                  <small className="version-source-count">
+                    {source.versions.length} 个版本
+                  </small>
+                  <ChevronDown size={16} aria-hidden="true" />
+                </button>
+                <Reveal
+                  id={panelId}
+                  open={open}
+                  className="version-source-body"
+                >
+                  {source.versions.length ? (
+                    groups.map(([category, label]) => {
+                      const entries = source.versions.filter(
+                        (row) => row.category === category,
+                      );
+                      if (!entries.length) return null;
+                      return (
+                        <details
+                          key={category + Boolean(search)}
+                          className="version-panel version-group"
+                          open={
+                            Boolean(search) ||
+                            category !== "broken" ||
+                            entries.length === source.versions.length
+                          }
+                        >
+                          <summary>
+                            <span>
+                              {label} <small>({entries.length})</small>
+                            </span>
+                            <ChevronDown size={18} aria-hidden="true" />
+                          </summary>
+                          {entries.map(
+                            ({ id, name, subtitle, entry, cover, pending }) => (
+                              <div
+                                key={id ?? entry?.version_id}
+                                className={`version-row${id && selectedId === id ? " selected" : ""}`}
+                              >
+                                <button
+                                  className="version-row-select"
+                                  aria-pressed={!!id && selectedId === id}
+                                  disabled={
+                                    !id || busy || category === "broken"
+                                  }
+                                  onClick={() =>
+                                    id && void perform(() => onSelect(id))
+                                  }
+                                >
+                                  {cover}
+                                  <span className="version-row-copy">
+                                    <strong>
+                                      {name}
+                                      {entry?.favorite && (
+                                        <Heart
+                                          className="version-favorite"
+                                          size={14}
+                                          fill="currentColor"
+                                          aria-label="已收藏"
+                                        />
+                                      )}
+                                    </strong>
+                                    <small>
+                                      {subtitle}
+                                      {pending &&
+                                        (subtitle ? " · 待安装" : "待安装")}
+                                    </small>
+                                    {entry?.description && (
+                                      <small>{entry.description}</small>
+                                    )}
+                                    {entry?.issues?.map((issue) => (
+                                      <small
+                                        className="version-row-issue"
+                                        key={issue.code}
+                                      >
+                                        {issue.message}
+                                      </small>
+                                    ))}
+                                  </span>
+                                </button>
+                                {id && (
+                                  <div className="version-row-actions">
+                                    {pending && (
+                                      <button
+                                        className="button"
+                                        disabled={busy}
+                                        onClick={() =>
+                                          void perform(() => onInstall(id))
+                                        }
+                                      >
+                                        继续安装
+                                      </button>
+                                    )}
+                                    <button
+                                      className="version-icon-button version-danger"
+                                      aria-label={`删除 ${name}`}
+                                      title="删除版本"
+                                      onClick={() => onDelete(id)}
+                                    >
+                                      <Trash2 size={17} />
+                                    </button>
+                                    <button
+                                      className="version-icon-button"
+                                      aria-label={`设置 ${name}`}
+                                      title="版本设置"
+                                      onClick={() => onEdit(id)}
+                                    >
+                                      <Settings size={19} />
+                                    </button>
+                                  </div>
+                                )}
+                              </div>
+                            ),
                           )}
-                          {entry?.issues?.map((issue) => (
-                            <small
-                              className="version-row-issue"
-                              key={issue.code}
-                            >
-                              {issue.message}
-                            </small>
-                          ))}
-                        </span>
-                      </button>
-                      {id && (
-                        <div className="version-row-actions">
-                          {pending && (
-                            <button
-                              className="button"
-                              disabled={busy}
-                              onClick={() => void perform(() => onInstall(id))}
-                            >
-                              继续安装
-                            </button>
-                          )}
-                          <button
-                            className="version-icon-button version-danger"
-                            aria-label={`删除 ${name}`}
-                            title="删除版本"
-                            onClick={() => onDelete(id)}
-                          >
-                            <Trash2 size={17} />
-                          </button>
-                          <button
-                            className="version-icon-button"
-                            aria-label={`设置 ${name}`}
-                            title="版本设置"
-                            onClick={() => onEdit(id)}
-                          >
-                            <Settings size={19} />
-                          </button>
-                        </div>
-                      )}
-                    </div>
-                  ),
-                )}
-              </details>
+                        </details>
+                      );
+                    })
+                  ) : (
+                    <p className="version-empty">此目录暂无版本。</p>
+                  )}
+                </Reveal>
+              </section>
             );
           })}
         {snapshot?.issues?.length || scan?.issues?.length ? (

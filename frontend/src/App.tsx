@@ -1,11 +1,16 @@
 import {
+  readLauncherAppearance,
+  saveLauncherAppearance,
+  type LauncherAppearance,
+} from "./lib/launcherAppearance";
+import {
   lazy,
   Suspense,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
-  useSyncExternalStore,
 } from "react";
 import {
   ArrowDownToLine,
@@ -36,7 +41,6 @@ const NativePlayerPreview = lazy(
 );
 import type { AppearanceTarget } from "./lib/nativeAppearanceGateway";
 import { useNativeModpackDrop } from "./lib/nativeModpackDrop";
-import { nativeInstanceStore } from "./lib/nativeInstanceStore";
 import type { VersionTab } from "./components/NativeInstanceEditor";
 import { parseDownloadHash } from "./lib/downloadCenter";
 import "./components/account-native.css";
@@ -95,6 +99,14 @@ function PageSkeleton() {
 export default function App() {
   const { account, settings, tasks, instances, error, refresh, mode } =
     useLauncher();
+  const [nativeAppearance, setNativeAppearance] = useState(
+    readLauncherAppearance,
+  );
+  const appearance = mode === "native" ? nativeAppearance : settings;
+  function applyAppearance(value: LauncherAppearance) {
+    saveLauncherAppearance(value);
+    setNativeAppearance(value);
+  }
   const [hash, setHash] = useState(() => location.hash);
   const route = getRoute(hash);
   const versionPage = mode === "native" && route === "instances";
@@ -107,16 +119,6 @@ export default function App() {
     requestedTab === "export"
       ? requestedTab
       : "overview";
-  const versionName = useSyncExternalStore(nativeInstanceStore.subscribe, () =>
-    versionId
-      ? nativeInstanceStore
-          .getSnapshot()
-          .instances.find((instance) => instance.id === versionId)?.name
-      : undefined,
-  );
-  const versionTitle = versionId
-    ? `版本设置${versionName ? " - " + versionName : ""}`
-    : "版本选择";
   const [centerLocation, setCenterLocation] = useState(() =>
     parseDownloadHash(location.hash),
   );
@@ -136,6 +138,8 @@ export default function App() {
   const [toast, setToast] = useState("");
   const [command, setCommand] = useState("");
   const mainRef = useRef<HTMLElement>(null);
+  const libraryScroll = useRef(0);
+  const showLibrary = versionPage && !versionId;
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notify = useCallback((message: string) => {
     setToast(message);
@@ -160,16 +164,19 @@ export default function App() {
   }, []);
   const editVersion = (id: string, tab: VersionTab = "overview") => {
     navigate(`instances?${new URLSearchParams({ version: id, tab })}`);
-    history.replaceState({ versionParent: true }, "");
+    history.replaceState({ versionParent: route }, "");
   };
   const changeVersionTab = (tab: VersionTab) => {
     const next = `#instances?${new URLSearchParams({ version: versionId, tab })}`;
     history.replaceState(history.state, "", next);
     setHash(next);
   };
+  const backToLibrary = () => {
+    if (history.state?.versionParent === "instances") history.back();
+    else navigate("instances");
+  };
   const leaveVersionPage = () => {
-    if (!versionId) navigate("home");
-    else if (history.state?.versionParent) history.back();
+    if (history.state?.versionParent) history.back();
     else navigate("instances");
   };
   const modpackDrop = useNativeModpackDrop(
@@ -192,27 +199,30 @@ export default function App() {
     window.addEventListener("hashchange", listener);
     return () => window.removeEventListener("hashchange", listener);
   }, []);
-  useEffect(() => {
-    mainRef.current?.scrollTo(0, 0);
+  useLayoutEffect(() => {
+    mainRef.current?.scrollTo(0, showLibrary ? libraryScroll.current : 0);
     mainRef.current?.focus({ preventScroll: true });
-  }, [route, versionId]);
-  useEffect(() => {
+  }, [route, versionId, showLibrary]);
+  useLayoutEffect(() => {
+    if (versionId) mainRef.current?.scrollTo(0, 0);
+  }, [versionId, versionTab]);
+  useLayoutEffect(() => {
     const media = matchMedia("(prefers-color-scheme: dark)");
     const apply = () =>
       (document.documentElement.dataset.theme =
-        settings.theme === "system"
+        appearance.theme === "system"
           ? media.matches
             ? "dark"
             : "light"
-          : settings.theme);
+          : appearance.theme);
     apply();
     media.addEventListener("change", apply);
     document.documentElement.dataset.reduceMotion = String(
-      settings.reduceMotion,
+      appearance.reduceMotion,
     );
-    document.documentElement.dataset.biome = settings.biome ?? "forest";
+    document.documentElement.dataset.biome = appearance.biome ?? "forest";
     return () => media.removeEventListener("change", apply);
-  }, [settings.theme, settings.reduceMotion, settings.biome]);
+  }, [appearance.theme, appearance.reduceMotion, appearance.biome]);
   useEffect(() => {
     let disposed = false;
     let unlisten: (() => void) | undefined;
@@ -294,126 +304,119 @@ export default function App() {
     );
   return (
     <ErrorBoundary>
-      <div className={`app-shell${versionPage ? " version-workspace" : ""}`}>
-        {!versionPage && (
-          <aside className="sidebar">
-            <div className="brand">
-              <svg
-                width="30"
-                height="32"
-                viewBox="0 0 30 32"
-                aria-hidden="true"
-              >
-                <path
-                  d="M2 4h7v8h5v6h3v-6h5V4h7v12h-6v6h-5v9h-8v-9H5v-6H2Z"
-                  fill="currentColor"
-                />
-              </svg>
-              <div>
-                <strong>
-                  YLMCL<span> RUST</span>
-                </strong>
-                <small>你的方块世界</small>
-              </div>
+      <div className="app-shell">
+        <aside className="sidebar">
+          <div className="brand">
+            <svg width="30" height="32" viewBox="0 0 30 32" aria-hidden="true">
+              <path
+                d="M2 4h7v8h5v6h3v-6h5V4h7v12h-6v6h-5v9h-8v-9H5v-6H2Z"
+                fill="currentColor"
+              />
+            </svg>
+            <div>
+              <strong>
+                YLMCL<span> RUST</span>
+              </strong>
+              <small>你的方块世界</small>
             </div>
-            <div className="workspace-label">
-              <span className="status-dot" />
-              个人游戏空间
-            </div>
-            <nav aria-label="主导航">
-              <div className="nav-group-label">游玩</div>
-              {routes.slice(0, 3).map(({ id, label, icon: Icon }) => (
-                <a
-                  href={`#${id}`}
-                  key={id}
-                  aria-label={label}
-                  className={`nav-item ${route === id ? "active" : ""}`}
-                  aria-current={route === id ? "page" : undefined}
-                >
-                  <Icon size={18} />
-                  <span>{label}</span>
-                  {id === "download" &&
-                    tasks.some((t) => t.status === "downloading") && (
-                      <span className="nav-badge">
-                        {tasks.filter((t) => t.status === "downloading").length}
-                      </span>
-                    )}
-                </a>
-              ))}
-              <div className="nav-group-label manage-label">管理</div>
-              {routes.slice(3, 5).map(({ id, label, icon: Icon }) => (
-                <a
-                  href={`#${id}`}
-                  key={id}
-                  aria-label={label}
-                  className={`nav-item ${route === id ? "active" : ""}`}
-                  aria-current={route === id ? "page" : undefined}
-                >
-                  <Icon size={18} />
-                  <span>{label}</span>
-                </a>
-              ))}
-            </nav>
-            <div className="sidebar-bottom">
+          </div>
+          <div className="workspace-label">
+            <span className="status-dot" />
+            个人游戏空间
+          </div>
+          <nav aria-label="主导航">
+            <div className="nav-group-label">游玩</div>
+            {routes.slice(0, 3).map(({ id, label, icon: Icon }) => (
               <a
-                href="#settings"
-                aria-label="设置"
-                className={`nav-item ${route === "settings" ? "active" : ""}`}
-                aria-current={route === "settings" ? "page" : undefined}
+                href={`#${id}`}
+                key={id}
+                aria-label={label}
+                className={`nav-item ${route === id ? "active" : ""}`}
+                aria-current={route === id ? "page" : undefined}
               >
-                <SettingsIcon size={18} />
-                <span>设置</span>
-                <kbd>Ctrl ,</kbd>
+                <Icon size={18} />
+                <span>{label}</span>
+                {id === "download" &&
+                  tasks.some((t) => t.status === "downloading") && (
+                    <span className="nav-badge">
+                      {tasks.filter((t) => t.status === "downloading").length}
+                    </span>
+                  )}
               </a>
-              {mode === "preview" && (
-                <div className="player-account-zone">
-                  <PlayerModel
-                    account={account}
-                    onClick={() => setDialog("player")}
-                    reduceMotion={settings.reduceMotion || dialog !== null}
-                  />
-                  <button
-                    className="account-manage"
-                    aria-label="玩家与账号"
-                    onClick={() => setDialog("account")}
-                  >
-                    <span>
-                      {account.type === "offline"
-                        ? "离线玩家"
-                        : account.type === "microsoft"
-                          ? "微软演示账号"
-                          : "LittleSkin 演示账号"}
-                    </span>
-                    <span>
-                      账号管理 <ChevronDown size={13} />
-                    </span>
-                  </button>
-                </div>
-              )}
-              {mode === "native" && (
-                <NativePlayer
-                  onAccounts={() => setDialog("account")}
-                  onPlayer={(target) => {
-                    setPlayerTarget(target);
-                    setDialog("player");
-                  }}
-                  reduceMotion={settings.reduceMotion || dialog !== null}
+            ))}
+            <div className="nav-group-label manage-label">管理</div>
+            {routes.slice(3, 5).map(({ id, label, icon: Icon }) => (
+              <a
+                href={`#${id}`}
+                key={id}
+                aria-label={label}
+                className={`nav-item ${route === id ? "active" : ""}`}
+                aria-current={route === id ? "page" : undefined}
+              >
+                <Icon size={18} />
+                <span>{label}</span>
+              </a>
+            ))}
+          </nav>
+          <div className="sidebar-bottom">
+            <a
+              href="#settings"
+              aria-label="设置"
+              className={`nav-item ${route === "settings" ? "active" : ""}`}
+              aria-current={route === "settings" ? "page" : undefined}
+            >
+              <SettingsIcon size={18} />
+              <span>设置</span>
+              <kbd>Ctrl ,</kbd>
+            </a>
+            {mode === "preview" && (
+              <div className="player-account-zone">
+                <PlayerModel
+                  account={account}
+                  onClick={() => setDialog("player")}
+                  reduceMotion={appearance.reduceMotion || dialog !== null}
                 />
-              )}
-            </div>
-          </aside>
-        )}
+                <button
+                  className="account-manage"
+                  aria-label="玩家与账号"
+                  onClick={() => setDialog("account")}
+                >
+                  <span>
+                    {account.type === "offline"
+                      ? "离线玩家"
+                      : account.type === "microsoft"
+                        ? "微软演示账号"
+                        : "LittleSkin 演示账号"}
+                  </span>
+                  <span>
+                    账号管理 <ChevronDown size={13} />
+                  </span>
+                </button>
+              </div>
+            )}
+            {mode === "native" && (
+              <NativePlayer
+                onAccounts={() => setDialog("account")}
+                onPlayer={(target) => {
+                  setPlayerTarget(target);
+                  setDialog("player");
+                }}
+                reduceMotion={appearance.reduceMotion || dialog !== null}
+              />
+            )}
+          </div>
+        </aside>
         <div className="workspace">
           <header className="titlebar">
-            <div className="history-controls">
-              <button
-                className="icon-button"
-                aria-label={versionPage ? "返回" : "后退"}
-                onClick={versionPage ? leaveVersionPage : () => history.back()}
-              >
-                <ArrowLeft size={versionPage ? 21 : 16} />
-              </button>
-              {!versionPage && (
+            {!versionPage && (
+              <div className="history-controls">
+                <button
+                  className="icon-button"
+                  aria-label="后退"
+                  onClick={() => history.back()}
+                >
+                  <ArrowLeft size={16} />
+                </button>
                 <button
                   className="icon-button"
                   aria-label="前进"
@@ -421,8 +424,8 @@ export default function App() {
                 >
                   <ArrowRight size={16} />
                 </button>
-              )}
-            </div>
+              </div>
+            )}
             <div
               className="titlebar-drag"
               onMouseDown={(e) => {
@@ -431,26 +434,22 @@ export default function App() {
               }}
               onDoubleClick={() => nativeAction("maximize")}
             >
-              {versionPage ? (
-                <h1 className="version-window-title">{versionTitle}</h1>
-              ) : (
+              {!versionPage && (
                 <span className="breadcrumb">
                   个人空间 <span>/</span>{" "}
                   {routes.find((r) => r.id === route)?.label}
                 </span>
               )}
             </div>
-            {!versionPage && (
-              <button
-                className="command-trigger"
-                aria-label="快速前往"
-                onClick={() => setDialog("command")}
-              >
-                <Search size={14} />
-                <span>快速前往</span>
-                <kbd>Ctrl K</kbd>
-              </button>
-            )}
+            <button
+              className="command-trigger"
+              aria-label="快速前往"
+              onClick={() => setDialog("command")}
+            >
+              <Search size={14} />
+              <span>快速前往</span>
+              <kbd>Ctrl K</kbd>
+            </button>
             {isDesktop() ? (
               <div className="window-controls">
                 <button
@@ -483,11 +482,11 @@ export default function App() {
             className="main-content"
             ref={mainRef}
             tabIndex={-1}
-            aria-label={
-              versionPage
-                ? versionTitle
-                : routes.find((r) => r.id === route)?.label
-            }
+            aria-label={routes.find((r) => r.id === route)?.label}
+            onScroll={(event) => {
+              if (showLibrary)
+                libraryScroll.current = event.currentTarget.scrollTop;
+            }}
           >
             {error && mode === "preview" && (
               <div className="error-banner" role="alert">
@@ -502,7 +501,7 @@ export default function App() {
             )}
             <Suspense fallback={<PageSkeleton />}>
               {centerVisited && (
-                <div hidden={route !== "download"}>
+                <div className="page-enter" hidden={route !== "download"}>
                   <DownloadCenter
                     category={centerLocation.category}
                     instance={centerLocation.instance}
@@ -527,12 +526,15 @@ export default function App() {
               {mode === "native" ? (
                 <NativeWorkspace
                   route={route}
+                  appearance={nativeAppearance}
+                  onAppearanceChange={applyAppearance}
                   versionId={versionId}
                   versionTab={versionTab}
                   onEditVersion={editVersion}
                   onVersionTab={changeVersionTab}
                   onPlaySelected={() => navigate("home")}
                   onChooseVersion={() => navigate("instances")}
+                  onBackToLibrary={backToLibrary}
                   onVersionDeleted={leaveVersionPage}
                   onGlobalSettings={() => navigate("settings")}
                   onDownloadGame={() => navigate("download?category=game")}
@@ -547,38 +549,42 @@ export default function App() {
                     navigate("downloads");
                   }}
                 />
-              ) : route === "download" ? null : route === "home" ? (
-                <Home {...homeProps} />
-              ) : route === "instances" ? (
-                <Instances
-                  {...homeProps}
-                  onImport={() => setDialog("import")}
-                />
-              ) : route === "java" ? (
-                <Runtime notify={notify} />
-              ) : route === "tools" ? (
-                <Tools notify={notify} />
               ) : (
-                <Settings notify={notify} />
+                route !== "download" && (
+                  <div className="page-enter" key={route}>
+                    {route === "home" ? (
+                      <Home {...homeProps} />
+                    ) : route === "instances" ? (
+                      <Instances
+                        {...homeProps}
+                        onImport={() => setDialog("import")}
+                      />
+                    ) : route === "java" ? (
+                      <Runtime notify={notify} />
+                    ) : route === "tools" ? (
+                      <Tools notify={notify} />
+                    ) : (
+                      <Settings notify={notify} />
+                    )}
+                  </div>
+                )
               )}
             </Suspense>
           </main>
-          {!versionPage && (
-            <footer className="statusbar">
-              <span>
-                <span className="status-dot" />
-                {mode === "preview" ? "本地模拟工作区" : "准备好下一次冒险"}
-              </span>
-              <span>
-                <ArrowDownToLine size={12} />
-                {mode === "preview"
-                  ? `${instances.length} 个实例`
-                  : "Minecraft Java Edition"}
-                <span className="status-divider">|</span>
-                v0.1.0
-              </span>
-            </footer>
-          )}
+          <footer className="statusbar">
+            <span>
+              <span className="status-dot" />
+              {mode === "preview" ? "本地模拟工作区" : "准备好下一次冒险"}
+            </span>
+            <span>
+              <ArrowDownToLine size={12} />
+              {mode === "preview"
+                ? `${instances.length} 个实例`
+                : "Minecraft Java Edition"}
+              <span className="status-divider">|</span>
+              v0.1.0
+            </span>
+          </footer>
         </div>
         <Suspense
           fallback={

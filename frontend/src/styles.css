@@ -38,6 +38,186 @@
     vertical-align: middle;
   }
 }
+@keyframes content-enter {
+  from {
+    opacity: 0.65;
+    transform: translateY(5px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.page-enter:not([hidden]) {
+  animation: content-enter var(--ui-enter) cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+
+/* Shared interaction timing for native and preview screens. */
+.ui-reveal {
+  display: grid;
+  grid-template-rows: 0fr;
+  opacity: 0;
+  transition:
+    grid-template-rows var(--ui-enter) ease,
+    opacity var(--ui-fast) ease;
+}
+
+.ui-reveal[data-open="true"] {
+  grid-template-rows: 1fr;
+  opacity: 1;
+}
+
+.ui-reveal-content {
+  min-height: 0;
+  overflow: clip;
+}
+
+@supports (interpolate-size: allow-keywords) and
+  selector(details::details-content) {
+  details::details-content {
+    interpolate-size: allow-keywords;
+    block-size: 0;
+    opacity: 0;
+    overflow: clip;
+    transition:
+      block-size var(--ui-enter) ease,
+      opacity var(--ui-fast) ease,
+      content-visibility var(--ui-enter) allow-discrete;
+  }
+
+  details[open]::details-content {
+    block-size: auto;
+    opacity: 1;
+  }
+  @media (prefers-reduced-motion: reduce) {
+    details::details-content {
+      transition: none !important;
+    }
+  }
+  :root[data-reduce-motion="true"] details::details-content {
+    transition: none !important;
+  }
+}
+
+@keyframes dialog-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.985);
+  }
+}
+
+.dialog[open] {
+  animation: dialog-enter var(--ui-enter) cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.dialog[open]::backdrop {
+  animation: fade-in var(--ui-fast) ease-out;
+}
+
+.dialog[data-closing="true"] {
+  pointer-events: none;
+}
+
+.dialog[data-closing="true"]::backdrop {
+  animation: fade-in 120ms ease-in reverse both;
+}
+
+.path-field,
+.path-field-input,
+.numeric-control,
+.numeric-value,
+.download-speed-controls {
+  min-width: 0;
+}
+
+.path-field-input,
+.numeric-control,
+.numeric-value,
+.download-speed-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.path-field-input input,
+.numeric-control > input[type="range"] {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+}
+
+.numeric-control > input[type="range"] {
+  padding: 0;
+  margin: 0;
+  cursor: pointer;
+}
+
+.numeric-value {
+  flex: none;
+  font-variant-numeric: tabular-nums;
+}
+
+.numeric-value input {
+  width: 7ch;
+  min-width: 78px;
+  text-align: end;
+}
+
+.numeric-value span,
+.path-field > small,
+.download-speed-controls > span {
+  color: var(--muted);
+  font-size: 12px;
+}
+
+.path-field > small[role="alert"] {
+  color: var(--danger);
+}
+
+.download-speed-controls > input {
+  min-width: 8ch;
+  flex: 1;
+}
+
+.download-speed-controls > select,
+.download-speed-controls > span {
+  flex: none;
+}
+
+.download-speed-controls {
+  flex-wrap: wrap;
+}
+
+.theme-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.theme-options button[aria-pressed="true"] {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.native-setting-check {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 32px;
+}
+
+.native-setting-disclosure {
+  border-top: 1px solid var(--border);
+  padding-top: 10px;
+}
+
 @layer base {
   :root {
     color-scheme: dark;
@@ -53,6 +233,8 @@
     --accent-ink: #26341b;
     --danger: #f39790;
     --radius: 10px;
+    --ui-fast: 140ms;
+    --ui-enter: 180ms;
     --font:
       "Segoe UI Variable Text", "Segoe UI", "Microsoft YaHei UI", system-ui,
       sans-serif;
@@ -2068,7 +2250,8 @@
   @media (prefers-reduced-motion: reduce) {
     *,
     *::before,
-    *::after {
+    *::after,
+    *::backdrop {
       transition: none !important;
       animation: none !important;
       scroll-behavior: auto !important;
@@ -2076,7 +2259,8 @@
   }
   :root[data-reduce-motion="true"] *,
   :root[data-reduce-motion="true"] *::before,
-  :root[data-reduce-motion="true"] *::after {
+  :root[data-reduce-motion="true"] *::after,
+  :root[data-reduce-motion="true"] *::backdrop {
     transition: none !important;
     animation: none !important;
     scroll-behavior: auto !important;

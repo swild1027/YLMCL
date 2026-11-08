@@ -1,3 +1,4 @@
+import Reveal from "./Reveal";
 import { useState } from "react";
 import {
   Check,
@@ -174,11 +175,14 @@ export default function AccountDialog({
                         <Trash2 size={15} />
                       </button>
                     )}
-                    {skinFor === key && (
+                    <Reveal
+                      open={skinFor === key}
+                      className="account-skin-reveal"
+                    >
                       <div className="account-skin-panel">
                         <SkinChangePanel account={profile} />
                       </div>
-                    )}
+                    </Reveal>
                   </div>
                 );
               })}

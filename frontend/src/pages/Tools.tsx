@@ -190,7 +190,7 @@ export default function Tools({
           id="backups-panel"
           role="tabpanel"
           aria-labelledby="backups-tab"
-          className="tools-stack"
+          className="tools-stack page-enter"
         >
           <section className="tools-panel">
             <div className="tools-panel-heading">
@@ -341,7 +341,7 @@ export default function Tools({
           id="logs-panel"
           role="tabpanel"
           aria-labelledby="logs-tab"
-          className="tools-stack"
+          className="tools-stack page-enter"
         >
           <section className="tools-panel">
             <div className="tools-panel-heading">

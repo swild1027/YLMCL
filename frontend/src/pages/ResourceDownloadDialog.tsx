@@ -1,3 +1,5 @@
+import PathField from "../components/PathField";
+import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useEffect, useState, type RefObject } from "react";
 import { ArrowUpRight, Download } from "lucide-react";
 import Dialog from "../components/Dialog";
@@ -272,16 +274,14 @@ export default function ResourceDownloadDialog({
           </label>
         )}
         {hasInstaller && downloadable && (
-          <label className="field">
-            安装器 Java
-            <input
-              value={installerJava}
-              disabled={busy}
-              onChange={(event) => setInstallerJava(event.target.value)}
-              placeholder="填写 java.exe 的完整路径"
-            />
-            <small>Forge 或 NeoForge 的安装器需要合适的 Java。</small>
-          </label>
+          <PathField
+            label="安装器 Java"
+            value={installerJava}
+            onChange={setInstallerJava}
+            choose={nativeVersions.chooseJava}
+            placeholder="选择 Java，或粘贴路径"
+            disabled={busy}
+          />
         )}
         {!isPack && downloadable && (
           <>

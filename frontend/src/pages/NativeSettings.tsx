@@ -1,3 +1,9 @@
+import AppearanceSettings from "../components/AppearanceSettings";
+import NumericSlider from "../components/NumericSlider";
+import PathField from "../components/PathField";
+import Reveal from "../components/Reveal";
+import { nativeVersions } from "../lib/nativeVersionsGateway";
+import type { LauncherAppearance } from "../lib/launcherAppearance";
 import { useEffect, useState } from "react";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import {
@@ -14,7 +20,13 @@ import { getErrorMessage } from "../lib/gateway";
 import { nativeResourceGateway } from "../lib/nativeResourceGateway";
 import "./native-product.css";
 
-export default function NativeSettings() {
+export default function NativeSettings({
+  appearance,
+  onAppearanceChange,
+}: {
+  appearance: LauncherAppearance;
+  onAppearanceChange: (appearance: LauncherAppearance) => void;
+}) {
   const store = useNativeInstances();
   const [editedPolicy, setEditedPolicy] = useState<IsolationPolicy | null>(
     null,
@@ -28,9 +40,13 @@ export default function NativeSettings() {
       <header className="native-page-heading">
         <div>
           <h1>设置</h1>
-          <p>启动器级默认策略由本地应用服务持久保存。</p>
+          <p>调整启动器外观、游戏下载和默认实例行为。</p>
         </div>
       </header>
+      <AppearanceSettings
+        appearance={appearance}
+        onChange={onAppearanceChange}
+      />
       <form
         className="native-settings-section"
         onSubmit={(event) => {
@@ -42,7 +58,7 @@ export default function NativeSettings() {
             .setLauncherIsolation(policy)
             .then(() => {
               setEditedPolicy(null);
-              setNotice("默认隔离策略已保存；已有实例不会被自动迁移。");
+              setNotice("默认隔离策略已保存。");
             })
             .catch((cause) => setError(getErrorMessage(cause)))
             .finally(() => setBusy(false));
@@ -50,10 +66,7 @@ export default function NativeSettings() {
       >
         <div>
           <h2>默认版本隔离</h2>
-          <p>
-            未单独设置的实例继承此策略。共享 libraries、assets
-            和已校验缓存，不重复下载。
-          </p>
+          <p>为未单独设置的实例选择默认的目录布局。</p>
         </div>
         <div className="form-stack">
           <label className="field">
@@ -90,8 +103,8 @@ export default function NativeSettings() {
           )}
         </div>
       </form>
+      <DownloadSettings />
       <CurseForgeSettings />
-      <M5Settings />
     </section>
   );
 }
@@ -160,10 +173,10 @@ const SOURCE_OPTIONS: { value: SourcePreference; label: string }[] = [
   { value: "official_only", label: "仅官方" },
 ];
 
-function M5Settings() {
+function DownloadSettings() {
   const [settings, setSettings] = useState<LauncherSettings | null>(null);
-  const [concurrency, setConcurrency] = useState("");
-  const [speed, setSpeed] = useState("");
+  const [concurrency, setConcurrency] = useState("8");
+  const [speed, setSpeed] = useState("10485760");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
@@ -174,12 +187,12 @@ function M5Settings() {
     setConcurrency(
       typeof value.download.concurrency === "object"
         ? String(value.download.concurrency.fixed.level)
-        : "",
+        : "8",
     );
     setSpeed(
       typeof value.download.speed_limit === "object"
         ? String(value.download.speed_limit.bytes_per_second.bytes_per_second)
-        : "",
+        : "10485760",
     );
   }
   function load(isCurrent = () => true) {
@@ -238,9 +251,7 @@ function M5Settings() {
       .setLauncherSettings({ settings: next })
       .then((state) => {
         apply(state.settings);
-        setNotice(
-          "设置已保存；下载偏好用于后续适用的任务，展示和辅助选项目前仅保存。",
-        );
+        setNotice("设置已保存。新的下载任务会使用这些偏好。");
       })
       .catch((cause) => setError(getErrorMessage(cause)))
       .finally(() => setSaving(false));
@@ -255,10 +266,8 @@ function M5Settings() {
       }}
     >
       <div>
-        <h2>下载与辅助偏好</h2>
-        <p>
-          文件下载来源、版本列表来源和固定并发用于后续适用的任务，不改变正在运行的任务。任务总限速用于后续安装和整合包导入；安装器文件与其他安装下载共用任务额度。安装任务缓存目录只影响后续安装，不搬迁旧缓存。目标目录仅用于未指定目录的独立安装，不影响已有实例。展示和辅助选项目前仅保存，尚未接通。
-        </p>
+        <h2>游戏下载</h2>
+        <p>选择下载来源、速度和安装目录。更改会应用到之后的任务。</p>
       </div>
       <div className="form-stack">
         {loading && <p role="status">正在读取设置…</p>}
@@ -301,6 +310,7 @@ function M5Settings() {
             <label className="field">
               下载并发
               <select
+                aria-label="下载并发"
                 disabled={saving}
                 value={
                   typeof settings.download.concurrency === "object"
@@ -314,7 +324,7 @@ function M5Settings() {
                       ...settings.download,
                       concurrency:
                         event.target.value === "fixed"
-                          ? { fixed: { level: 1 } }
+                          ? { fixed: { level: 8 } }
                           : (event.target.value as "auto" | "guarded"),
                     },
                   })
@@ -325,23 +335,25 @@ function M5Settings() {
                 <option value="fixed">固定</option>
               </select>
             </label>
-            {typeof settings.download.concurrency === "object" && (
-              <label className="field">
-                固定并发数（1–256）
-                <input
-                  disabled={saving}
-                  type="number"
-                  min="1"
-                  max="256"
-                  step="1"
+            <Reveal open={typeof settings.download.concurrency === "object"}>
+              <div className="field">
+                <span>固定并发数</span>
+                <NumericSlider
+                  label="固定并发数"
+                  min={1}
+                  max={256}
                   value={concurrency}
-                  onChange={(event) => setConcurrency(event.target.value)}
+                  disabled={
+                    saving || typeof settings.download.concurrency !== "object"
+                  }
+                  onChange={setConcurrency}
                 />
-              </label>
-            )}
+              </div>
+            </Reveal>
             <label className="field">
               任务总限速
               <select
+                aria-label="任务总限速"
                 disabled={saving}
                 value={
                   typeof settings.download.speed_limit === "object"
@@ -355,162 +367,203 @@ function M5Settings() {
                       ...settings.download,
                       speed_limit:
                         event.target.value === "limited"
-                          ? { bytes_per_second: { bytes_per_second: 1 } }
+                          ? { bytes_per_second: { bytes_per_second: 10485760 } }
                           : "unlimited",
                     },
                   })
                 }
               >
                 <option value="unlimited">不限速</option>
-                <option value="limited">限制字节/秒</option>
+                <option value="limited">设置限速</option>
               </select>
             </label>
-            {typeof settings.download.speed_limit === "object" && (
-              <label className="field">
-                任务总字节/秒
-                <input
-                  disabled={saving}
-                  type="number"
-                  min="1"
-                  step="1"
-                  value={speed}
-                  onChange={(event) => setSpeed(event.target.value)}
-                />
-              </label>
-            )}
+            <Reveal open={typeof settings.download.speed_limit === "object"}>
+              <div className="field">
+                <span>任务总限速</span>
+                <div className="download-speed-controls">
+                  <select
+                    aria-label="常用限速"
+                    disabled={
+                      saving ||
+                      typeof settings.download.speed_limit !== "object"
+                    }
+                    value={
+                      [1, 5, 10, 20, 50, 100].some(
+                        (rate) => String(rate * 1048576) === speed,
+                      )
+                        ? speed
+                        : ""
+                    }
+                    onChange={(event) => {
+                      if (event.target.value) setSpeed(event.target.value);
+                    }}
+                  >
+                    <option value="" disabled>
+                      自定义
+                    </option>
+                    {[1, 5, 10, 20, 50, 100].map((rate) => (
+                      <option key={rate} value={rate * 1048576}>
+                        {rate} MiB/s
+                      </option>
+                    ))}
+                  </select>
+                  <input
+                    aria-label="任务总字节/秒"
+                    disabled={
+                      saving ||
+                      typeof settings.download.speed_limit !== "object"
+                    }
+                    type="number"
+                    min={1}
+                    required
+                    value={speed}
+                    onChange={(event) => setSpeed(event.target.value)}
+                  />
+                  <span>字节/秒</span>
+                </div>
+              </div>
+            </Reveal>
             {(["target_dir", "cache_dir"] as const).map((key) => (
-              <label className="field" key={key}>
-                {key === "target_dir"
-                  ? "独立安装目标目录（留空使用默认，不影响实例）"
-                  : "安装任务缓存目录（留空使用默认，不搬迁旧缓存）"}
-                <input
-                  disabled={saving}
-                  value={settings.download[key] ?? ""}
-                  onChange={(event) => {
-                    const download = { ...settings.download };
-                    if (event.target.value === "") delete download[key];
-                    else download[key] = event.target.value;
-                    setSettings({ ...settings, download });
-                  }}
-                />
-              </label>
+              <PathField
+                key={key}
+                label={
+                  key === "target_dir" ? "独立安装目标目录" : "安装任务缓存目录"
+                }
+                placeholder="使用默认目录"
+                disabled={saving}
+                choose={nativeVersions.chooseRoot}
+                value={settings.download[key] ?? ""}
+                onChange={(path) => {
+                  const download = { ...settings.download };
+                  if (!path) delete download[key];
+                  else download[key] = path;
+                  setSettings({ ...settings, download });
+                }}
+              />
             ))}
-            <label className="field">
-              Mod 名称显示
-              <select
-                disabled={saving}
-                value={settings.display.mod_name_style}
-                onChange={(event) =>
-                  setSettings({
-                    ...settings,
-                    display: {
-                      ...settings.display,
-                      mod_name_style: event.target
-                        .value as LauncherSettings["display"]["mod_name_style"],
-                    },
-                  })
-                }
-              >
-                <option value="file_then_translated">文件名优先</option>
-                <option value="translated_then_file">译名优先</option>
-              </select>
-            </label>
-            <label>
-              <input
-                type="checkbox"
-                disabled={saving}
-                checked={settings.display.hide_quilt_mods}
-                onChange={(event) =>
-                  setSettings({
-                    ...settings,
-                    display: {
-                      ...settings.display,
-                      hide_quilt_mods: event.target.checked,
-                    },
-                  })
-                }
-              />{" "}
-              隐藏 Quilt 展示
-            </label>
-            {(["release", "snapshot"] as const).map((key) => (
-              <label key={key}>
-                <input
-                  type="checkbox"
-                  disabled={saving}
-                  checked={settings.auxiliary.game_update_prompts[key]}
-                  onChange={(event) =>
-                    setSettings({
-                      ...settings,
-                      auxiliary: {
-                        ...settings.auxiliary,
-                        game_update_prompts: {
-                          ...settings.auxiliary.game_update_prompts,
-                          [key]: event.target.checked,
+            <details className="native-setting-disclosure">
+              <summary>展示与辅助选项</summary>
+              <div className="form-stack native-disclosure-body">
+                <p>这里的偏好可保存，对应功能尚未启用。</p>
+                <label className="field">
+                  Mod 名称显示
+                  <select
+                    disabled={saving}
+                    value={settings.display.mod_name_style}
+                    onChange={(event) =>
+                      setSettings({
+                        ...settings,
+                        display: {
+                          ...settings.display,
+                          mod_name_style: event.target
+                            .value as LauncherSettings["display"]["mod_name_style"],
                         },
-                      },
-                    })
-                  }
-                />{" "}
-                提示游戏{key === "release" ? "正式版" : "测试版"}更新
-              </label>
-            ))}
-            <label>
-              <input
-                type="checkbox"
-                disabled={saving}
-                checked={settings.auxiliary.chinese_for_new_instances}
-                onChange={(event) =>
-                  setSettings({
-                    ...settings,
-                    auxiliary: {
-                      ...settings.auxiliary,
-                      chinese_for_new_instances: event.target.checked,
-                    },
-                  })
-                }
-              />{" "}
-              新实例首次配置中文
-            </label>
-            <label className="field">
-              启动器更新提示
-              <select
-                disabled={saving}
-                value={settings.auxiliary.launcher_update}
-                onChange={(event) =>
-                  setSettings({
-                    ...settings,
-                    auxiliary: {
-                      ...settings.auxiliary,
-                      launcher_update: event.target.value as "off" | "notify",
-                    },
-                  })
-                }
-              >
-                <option value="off">关闭</option>
-                <option value="notify">提示</option>
-              </select>
-            </label>
-            <label className="field">
-              公告
-              <select
-                disabled={saving}
-                value={settings.auxiliary.announcements}
-                onChange={(event) =>
-                  setSettings({
-                    ...settings,
-                    auxiliary: {
-                      ...settings.auxiliary,
-                      announcements: event.target.value as
-                        "off" | "unread_only" | "all",
-                    },
-                  })
-                }
-              >
-                <option value="off">关闭</option>
-                <option value="unread_only">仅未读</option>
-                <option value="all">全部</option>
-              </select>
-            </label>
+                      })
+                    }
+                  >
+                    <option value="file_then_translated">文件名优先</option>
+                    <option value="translated_then_file">译名优先</option>
+                  </select>
+                </label>
+                <label>
+                  <input
+                    type="checkbox"
+                    disabled={saving}
+                    checked={settings.display.hide_quilt_mods}
+                    onChange={(event) =>
+                      setSettings({
+                        ...settings,
+                        display: {
+                          ...settings.display,
+                          hide_quilt_mods: event.target.checked,
+                        },
+                      })
+                    }
+                  />{" "}
+                  隐藏 Quilt 展示
+                </label>
+                {(["release", "snapshot"] as const).map((key) => (
+                  <label key={key}>
+                    <input
+                      type="checkbox"
+                      disabled={saving}
+                      checked={settings.auxiliary.game_update_prompts[key]}
+                      onChange={(event) =>
+                        setSettings({
+                          ...settings,
+                          auxiliary: {
+                            ...settings.auxiliary,
+                            game_update_prompts: {
+                              ...settings.auxiliary.game_update_prompts,
+                              [key]: event.target.checked,
+                            },
+                          },
+                        })
+                      }
+                    />{" "}
+                    提示游戏{key === "release" ? "正式版" : "测试版"}更新
+                  </label>
+                ))}
+                <label>
+                  <input
+                    type="checkbox"
+                    disabled={saving}
+                    checked={settings.auxiliary.chinese_for_new_instances}
+                    onChange={(event) =>
+                      setSettings({
+                        ...settings,
+                        auxiliary: {
+                          ...settings.auxiliary,
+                          chinese_for_new_instances: event.target.checked,
+                        },
+                      })
+                    }
+                  />{" "}
+                  新实例首次配置中文
+                </label>
+                <label className="field">
+                  启动器更新提示
+                  <select
+                    disabled={saving}
+                    value={settings.auxiliary.launcher_update}
+                    onChange={(event) =>
+                      setSettings({
+                        ...settings,
+                        auxiliary: {
+                          ...settings.auxiliary,
+                          launcher_update: event.target.value as
+                            "off" | "notify",
+                        },
+                      })
+                    }
+                  >
+                    <option value="off">关闭</option>
+                    <option value="notify">提示</option>
+                  </select>
+                </label>
+                <label className="field">
+                  公告
+                  <select
+                    disabled={saving}
+                    value={settings.auxiliary.announcements}
+                    onChange={(event) =>
+                      setSettings({
+                        ...settings,
+                        auxiliary: {
+                          ...settings.auxiliary,
+                          announcements: event.target.value as
+                            "off" | "unread_only" | "all",
+                        },
+                      })
+                    }
+                  >
+                    <option value="off">关闭</option>
+                    <option value="unread_only">仅未读</option>
+                    <option value="all">全部</option>
+                  </select>
+                </label>
+              </div>
+            </details>
             <button
               className="button button-primary native-save"
               disabled={saving}

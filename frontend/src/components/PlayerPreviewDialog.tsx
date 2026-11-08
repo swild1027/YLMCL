@@ -1,3 +1,4 @@
+import Reveal from "./Reveal";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import {
   ChevronLeft,
@@ -229,13 +230,14 @@ export default function PlayerPreviewDialog({
             <Users size={16} />
             账号管理
           </button>
-          {change &&
-            (skinPanel ?? (
+          <Reveal open={change}>
+            {skinPanel ?? (
               <SkinChangePanel
                 key={accountIdentity(account)}
                 account={account}
               />
-            ))}
+            )}
+          </Reveal>
         </aside>
       </div>
     </Dialog>

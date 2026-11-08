@@ -16,11 +16,33 @@ export default function Dialog({
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
+  const closing = useRef<Animation | null>(null);
+
+  function dismiss() {
+    if (!dismissible || closing.current) return;
+    const dialog = ref.current!;
+    if (getComputedStyle(dialog).animationName === "none") {
+      onClose();
+      return;
+    }
+    const current = getComputedStyle(dialog);
+    dialog.dataset.closing = "true";
+    const animation = dialog.animate(
+      [
+        { opacity: current.opacity, transform: current.transform },
+        { opacity: 0, transform: "translateY(5px) scale(0.99)" },
+      ],
+      { duration: 120, easing: "ease-in", fill: "forwards" },
+    );
+    closing.current = animation;
+    void animation.finished.then(onClose, () => {});
+  }
   useEffect(() => {
     const target = document.activeElement as HTMLElement;
     const dialog = ref.current!;
     dialog.showModal();
     return () => {
+      closing.current?.cancel();
       dialog.close();
       target?.focus();
     };
@@ -32,7 +54,7 @@ export default function Dialog({
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
-        if (dismissible) onClose();
+        dismiss();
       }}
       onClick={(e) => {
         if (dismissible && e.target === e.currentTarget) {
@@ -43,7 +65,7 @@ export default function Dialog({
             e.clientY < r.top ||
             e.clientY > r.bottom
           )
-            onClose();
+            dismiss();
         }
       }}
     >
@@ -51,7 +73,7 @@ export default function Dialog({
         <h2 id={titleId}>{title}</h2>
         <button
           className="icon-button"
-          onClick={onClose}
+          onClick={dismiss}
           disabled={!dismissible}
           aria-label="关闭对话框"
         >

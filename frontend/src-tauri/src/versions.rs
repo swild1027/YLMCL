@@ -116,9 +116,25 @@ pub async fn choose_version_root(
     choose_path(window, PickPath::Folder).await
 }
 
+#[tauri::command]
+pub async fn choose_local_modpack(
+    window: tauri::WebviewWindow,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    choose_path(window, PickPath::Modpack).await
+}
+
+#[tauri::command]
+pub async fn choose_java_executable(
+    window: tauri::WebviewWindow,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    choose_path(window, PickPath::Java).await
+}
+
 pub(crate) enum PickPath {
     Folder,
     ModJar,
+    Modpack,
+    Java,
     ExportZip,
     LaunchScript,
     CoverImage,
@@ -167,6 +183,7 @@ fn choose_windows_path(
         CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
         COINIT_APARTMENTTHREADED,
     };
+    use windows::Win32::UI::Shell::Common::COMDLG_FILTERSPEC;
     use windows::Win32::UI::Shell::{
         FileOpenDialog, FileSaveDialog, IFileDialog, FOS_FILEMUSTEXIST, FOS_FORCEFILESYSTEM,
         FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
@@ -185,22 +202,41 @@ fn choose_windows_path(
         CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok()?;
         let _apartment = Apartment;
         let class = match kind {
-            PickPath::Folder | PickPath::ModJar | PickPath::CoverImage => &FileOpenDialog,
             PickPath::ExportZip | PickPath::LaunchScript => &FileSaveDialog,
+            _ => &FileOpenDialog,
         };
         let dialog: IFileDialog = CoCreateInstance(class, None, CLSCTX_INPROC_SERVER)?;
         let options = dialog.GetOptions()? | FOS_FORCEFILESYSTEM;
         match kind {
             PickPath::Folder => dialog.SetOptions(options | FOS_PICKFOLDERS)?,
-            PickPath::ModJar | PickPath::CoverImage => {
-                dialog.SetOptions(options | FOS_FILEMUSTEXIST)?
-            }
             PickPath::ExportZip | PickPath::LaunchScript => {
                 dialog.SetOptions(options)?;
                 dialog.SetDefaultExtension(match kind {
                     PickPath::ExportZip => windows::core::w!("zip"),
                     _ => windows::core::w!("cmd"),
                 })?;
+            }
+            file => {
+                let (label, pattern) = match file {
+                    PickPath::Modpack => (
+                        windows::core::w!("Modrinth 整合包"),
+                        windows::core::w!("*.mrpack"),
+                    ),
+                    PickPath::Java => (
+                        windows::core::w!("Java 可执行文件"),
+                        windows::core::w!("java.exe;javaw.exe"),
+                    ),
+                    PickPath::ModJar => (windows::core::w!("Mod 文件"), windows::core::w!("*.jar")),
+                    _ => (
+                        windows::core::w!("封面图片"),
+                        windows::core::w!("*.png;*.jpg;*.jpeg;*.gif;*.webp"),
+                    ),
+                };
+                dialog.SetOptions(options | FOS_FILEMUSTEXIST)?;
+                dialog.SetFileTypes(&[COMDLG_FILTERSPEC {
+                    pszName: label,
+                    pszSpec: pattern,
+                }])?;
             }
         }
         if let Err(error) = dialog.Show(Some(owner)) {

@@ -1,3 +1,5 @@
+import PathField from "./PathField";
+import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useRef, useState } from "react";
 import {
   nativeAcquisitionGateway,
@@ -125,14 +127,14 @@ export default function NativeAcquireForm({
           </label>
           <details className="acquisition-advanced">
             <summary>高级选项</summary>
-            <label className="field">
-              Java 路径（可选）
-              <input
-                value={java}
-                disabled={busy}
-                onChange={(e) => setJava(e.target.value)}
-              />
-            </label>
+            <PathField
+              label="安装器 Java（可选）"
+              value={java}
+              onChange={setJava}
+              choose={nativeVersions.chooseJava}
+              placeholder="自动选择 Java"
+              disabled={busy}
+            />
           </details>
           <p>
             {version || "请选择游戏版本"} ·{" "}

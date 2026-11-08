@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { Settings2 } from "lucide-react";
+import type { VersionTab } from "../components/NativeInstanceEditor";
 import NativeRuntime from "../components/NativeRuntime";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import { describeInstanceJava } from "../lib/instanceDisplay";
@@ -10,7 +11,7 @@ export default function NativeMaintenance({
   onEdit,
 }: {
   mode: "java" | "tools";
-  onEdit: (id: string) => void;
+  onEdit: (id: string, tab: VersionTab) => void;
 }) {
   const store = useNativeInstances();
   const [focused, setFocused] = useState("");
@@ -27,8 +28,8 @@ export default function NativeMaintenance({
           <h1>{mode === "java" ? "Java 环境" : "运行与诊断"}</h1>
           <p>
             {mode === "java"
-              ? "查看每个实例实际保存的 Java 选择与已观测版本。"
-              : "查看真实游戏会话和最近日志；没有记录时不伪造状态。"}
+              ? "查看各实例的 Java，或为其中一个实例更换运行环境。"
+              : "查看所选实例的运行状态和最近一次游戏日志。"}
           </p>
         </div>
       </header>
@@ -45,7 +46,10 @@ export default function NativeMaintenance({
                 <strong>{item.name}</strong>
                 <span>{describeInstanceJava(item.java)}</span>
               </div>
-              <button className="button" onClick={() => onEdit(item.id)}>
+              <button
+                className="button"
+                onClick={() => onEdit(item.id, "settings")}
+              >
                 <Settings2 size={15} /> 设置 Java
               </button>
             </div>

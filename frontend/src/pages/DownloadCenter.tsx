@@ -105,9 +105,11 @@ export default function DownloadCenter({
           })}
         </nav>
         <div className="center-pane">
-          <div hidden={category !== "tasks"}>{children}</div>
+          <div className="page-enter" hidden={category !== "tasks"}>
+            {children}
+          </div>
           {category === "game" && (
-            <div className="center-content">
+            <div className="center-content page-enter">
               <div className="center-heading">
                 <h2>安装游戏</h2>
                 <p>选择 Minecraft 版本和加载器，创建一个新实例。</p>
@@ -134,23 +136,24 @@ export default function DownloadCenter({
               )}
             </div>
           )}
-          {category !== "game" &&
-            category !== "tasks" &&
-            (mode === "native" ? (
-              <NativeResourceSearch
-                key={category + ":" + instance}
-                instanceId={instance}
-                category={category}
-                source={source}
-                onSourceChange={setSource}
-                onOpenJob={onOpenJob}
-              />
-            ) : (
-              <div className="secondary-empty" role="status">
-                <h2>社区资源需要桌面版</h2>
-                <p>在桌面启动器中浏览项目、选择发行版和下载安装。</p>
-              </div>
-            ))}
+          {category !== "game" && category !== "tasks" && (
+            <div className="page-enter" key={category + ":" + instance}>
+              {mode === "native" ? (
+                <NativeResourceSearch
+                  instanceId={instance}
+                  category={category}
+                  source={source}
+                  onSourceChange={setSource}
+                  onOpenJob={onOpenJob}
+                />
+              ) : (
+                <div className="secondary-empty" role="status">
+                  <h2>社区资源需要桌面版</h2>
+                  <p>在桌面启动器中浏览项目、选择发行版和下载安装。</p>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
       {mode === "native" && creating && (

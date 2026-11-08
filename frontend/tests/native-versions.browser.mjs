@@ -41,6 +41,24 @@ try {
       source: { kind: "local", id: "local-version" },
     });
     let startedScan = false;
+    let launcherSettings = {
+      sources: {
+        file_downloads: "official_first",
+        version_list: "official_first",
+        community_resources: "official_first",
+      },
+      download: { concurrency: "guarded", speed_limit: "unlimited" },
+      display: {
+        mod_name_style: "file_then_translated",
+        hide_quilt_mods: false,
+      },
+      auxiliary: {
+        game_update_prompts: { release: false, snapshot: false },
+        chinese_for_new_instances: false,
+        launcher_update: "off",
+        announcements: "off",
+      },
+    };
     let addedRoot;
     const mod = (id, file, enabled) => ({
       row_id: id,
@@ -119,6 +137,10 @@ try {
         window.calls.push({ command, args });
         const request = args?.request;
         switch (command) {
+          case "choose_java_executable":
+            return "test/chosen-java.exe";
+          case "choose_local_modpack":
+            return "test/pack.mrpack";
           case "list_instances":
             return {
               instances: instances.map((instance) => ({
@@ -243,7 +265,10 @@ try {
             selected = request.instance_id;
             return instances.find(({ id }) => id === selected);
           case "launcher_state":
-            return { isolation_policy: "off", settings: {} };
+            return { isolation_policy: "off", settings: launcherSettings };
+          case "set_launcher_settings":
+            launcherSettings = request.settings;
+            return { isolation_policy: "off", settings: launcherSettings };
           case "list_accounts":
             return {
               accounts: [
@@ -351,28 +376,63 @@ try {
     window.calls.some(({ command }) => command === "start_version_scan"),
   );
   await page.getByRole("link", { name: "游戏实例" }).click();
-  await page.getByRole("heading", { name: "版本选择", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "游戏实例", exact: true }).waitFor();
+  await page.getByRole("navigation", { name: "主导航" }).waitFor();
+  assert.equal(await page.getByRole("button", { name: "后退" }).count(), 0);
+  const library = page.getByRole("region", { name: "游戏实例", exact: true });
+  const folderA = library.getByRole("button", { name: /^根目录 A/ });
+  const folderB = library.getByRole("button", { name: /^根目录 B/ });
+  await folderA.click();
+  await page.getByText("同名版本", { exact: true }).waitFor();
+  await folderB.click();
+  await page
+    .locator('[id="' + (await folderB.getAttribute("aria-controls")) + '"]')
+    .getByText("缺少父版本", { exact: true })
+    .waitFor();
+  const body = page.locator(
+    '[id="' + (await folderA.getAttribute("aria-controls")) + '"]',
+  );
+  assert.equal(await folderA.getAttribute("aria-expanded"), "true");
+  assert.equal(await folderB.getAttribute("aria-expanded"), "true");
+  await folderA.click();
+  assert.equal(await folderA.getAttribute("aria-expanded"), "false");
+  assert.ok(
+    await body.evaluate(
+      (element) => getComputedStyle(element).transitionDuration !== "0s",
+    ),
+  );
+  await body.evaluate((element) =>
+    Promise.all(element.getAnimations().map((animation) => animation.finished)),
+  );
   assert.equal(
-    await page.getByRole("navigation", { name: "主导航" }).count(),
+    await body.evaluate((element) => element.getBoundingClientRect().height),
     0,
   );
-  await page.getByRole("button", { name: /^根目录 A/ }).click();
-  await page.getByText("同名版本", { exact: true }).waitFor();
-  assert.equal(await page.getByText("缺少父版本", { exact: true }).count(), 0);
+  assert.ok(await body.evaluate((element) => element.inert));
+  assert.equal(await folderB.getAttribute("aria-expanded"), "true");
 
-  await page.getByRole("button", { name: /^根目录 B/ }).click();
-  await page.getByText("缺少父版本", { exact: true }).waitFor();
+  const search = library.getByRole("textbox", { name: "查找版本" });
+  await search.fill("同名版本");
+  assert.equal(await folderA.getAttribute("aria-expanded"), "true");
+  assert.equal(await folderB.getAttribute("aria-expanded"), "true");
+  await search.fill("无此版本");
+  await library.getByText("没有匹配的版本。", { exact: false }).waitFor();
+  await search.fill("");
+  assert.equal(await folderA.getAttribute("aria-expanded"), "false");
+
   await page.getByRole("button", { name: "取消扫描" }).click();
   await page.getByRole("status").filter({ hasText: "扫描已取消" }).waitFor();
-  await page.getByRole("button", { name: "YLMCL 管理版本" }).click();
-  await page
-    .getByText("错误版本", { exact: false })
-    .filter({ hasText: "(1)" })
-    .first()
-    .click();
-  await page.getByText("缺少父版本", { exact: true }).waitFor();
+  await library.getByRole("button", { name: /^YLMCL 管理版本/ }).waitFor();
+  await page.getByRole("button", { name: "导入整合包", exact: true }).click();
+  const importDialog = page.getByRole("dialog", { name: "导入本地整合包" });
+  await importDialog.getByRole("button", { name: "浏览：整合包文件" }).click();
+  assert.equal(
+    await importDialog.getByLabel("整合包文件", { exact: true }).inputValue(),
+    "test/pack.mrpack",
+  );
+  await importDialog.getByRole("button", { name: "关闭对话框" }).click();
   await page.getByRole("button", { name: "添加已有文件夹" }).click();
-  await page.getByRole("button", { name: /^手选根/, pressed: true }).waitFor();
+  await page.getByRole("button", { name: /^手选根/, expanded: true }).waitFor();
   await page.waitForFunction(() =>
     [...document.querySelectorAll("img.version-cover")].some(
       (image) => image.naturalWidth > 0,
@@ -389,7 +449,7 @@ try {
     name: "版本设置",
     exact: true,
   });
-  await page.getByRole("heading", { name: "版本设置 - 外部版本" }).waitFor();
+  await page.getByRole("heading", { name: "外部版本", exact: true }).waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0);
   await externalDialog.getByRole("button", { name: "导出启动脚本" }).click();
   await externalDialog
@@ -401,7 +461,7 @@ try {
     .getByRole("alert")
     .filter({ hasText: "存档目录不存在" })
     .waitFor();
-  await page.getByRole("button", { name: "返回", exact: true }).click();
+  await page.getByRole("link", { name: "开始游戏" }).click();
   await currentExternal
     .getByRole("button", { name: "管理 Mod", exact: true })
     .click();
@@ -429,9 +489,9 @@ try {
       .getByRole("button", { name: "删除 sodium.jar", exact: true })
       .isDisabled(),
   );
-  await page.getByRole("button", { name: "返回", exact: true }).click();
+  await page.getByRole("link", { name: "开始游戏" }).click();
   await page.getByRole("link", { name: "游戏实例" }).click();
-  await page.getByRole("button", { name: /^手选根/, pressed: true }).waitFor();
+  await page.getByRole("button", { name: /^手选根/, expanded: true }).waitFor();
   await page
     .getByRole("button", { name: "设置 外部版本", exact: true })
     .click();
@@ -442,8 +502,10 @@ try {
     .getByRole("alert")
     .filter({ hasText: "缺少待补全的父版本文件" })
     .waitFor();
-  await page.getByRole("button", { name: "返回", exact: true }).click();
-  await page.getByRole("button", { name: /^手选根/, pressed: true }).waitFor();
+  await externalDialog
+    .getByRole("button", { name: "游戏实例", exact: true })
+    .click();
+  await page.getByRole("button", { name: /^手选根/, expanded: true }).waitFor();
   await page
     .getByRole("button", { name: "外部版本", exact: true, pressed: true })
     .waitFor();
@@ -467,10 +529,13 @@ try {
   await page
     .getByRole("button", { name: /^手选根/ })
     .waitFor({ state: "hidden" });
-  await page.getByRole("button", { name: "YLMCL 管理版本" }).click();
+  await library
+    .getByRole("button", { name: /^YLMCL 管理版本/, expanded: true })
+    .waitFor();
   await page.getByRole("button", { name: /林间小屋.*1\.20\.1/ }).waitFor();
   if (process.env.VERSION_SCREENSHOT_DIR)
     await page.screenshot({
+      animations: "disabled",
       path: process.env.VERSION_SCREENSHOT_DIR + "/version-library.png",
     });
 
@@ -480,13 +545,40 @@ try {
   assert.equal(await dialog.getByRole("tab").count(), 4);
   await dialog.getByRole("tab", { name: "设置", exact: true }).click();
   await dialog.getByLabel("游戏窗口标题").fill("林间小屋游戏窗口");
-  await dialog.getByLabel("游戏 Java").fill("");
+  await dialog.getByRole("button", { name: "浏览：游戏 Java" }).click();
+  assert.equal(
+    await dialog.getByLabel("游戏 Java", { exact: true }).inputValue(),
+    "test/chosen-java.exe",
+  );
+  await dialog.getByLabel("游戏 Java", { exact: true }).fill("");
+  await dialog.getByRole("radio", { name: "自定义" }).check();
+  const memory = dialog.getByRole("spinbutton", { name: "自定义内存（MiB）" });
+  const slider = dialog.getByRole("slider", { name: "调节自定义内存（MiB）" });
+  await memory.fill("4739");
+  assert.equal(await memory.inputValue(), "4739");
+  await slider.press("ArrowRight");
+  assert.equal(await slider.inputValue(), await memory.inputValue());
+  await memory.fill("4739");
+  await dialog.getByRole("button", { name: "保存设置" }).click();
+  await dialog.getByText("已保存。", { exact: true }).waitFor();
+  assert.ok(
+    await page.evaluate(() =>
+      window.calls.some(
+        ({ command, args }) =>
+          command === "set_version_settings" &&
+          args.request.settings.memory?.fixed.megabytes === 4739,
+      ),
+    ),
+  );
   await dialog.getByRole("radio", { name: "自动配置" }).check();
   await dialog.getByText("游戏分配 8 GiB", { exact: true }).waitFor();
-  if (process.env.VERSION_SCREENSHOT_DIR)
+  if (process.env.VERSION_SCREENSHOT_DIR) {
+    await page.locator(".main-content").evaluate((main) => main.scrollTo(0, 0));
     await page.screenshot({
+      animations: "disabled",
       path: process.env.VERSION_SCREENSHOT_DIR + "/version-settings.png",
     });
+  }
   await dialog.getByLabel("版本登录方式").selectOption("online");
   await dialog.getByLabel("版本正版账号").selectOption("known-account");
   await dialog.getByRole("button", { name: "保存设置" }).click();
@@ -502,9 +594,12 @@ try {
   const rename = page.getByRole("dialog", { name: "修改版本名" });
   await rename.getByLabel("显示名称").fill("收藏显示名");
   await rename.getByRole("button", { name: "保存", exact: true }).click();
-  await page.getByRole("heading", { name: "版本设置 - 收藏显示名" }).waitFor();
+  await page
+    .getByRole("heading", { name: "收藏显示名", exact: true })
+    .waitFor();
   if (process.env.VERSION_SCREENSHOT_DIR)
     await page.screenshot({
+      animations: "disabled",
       path: process.env.VERSION_SCREENSHOT_DIR + "/version-overview.png",
     });
 
@@ -527,6 +622,7 @@ try {
   );
   if (process.env.VERSION_SCREENSHOT_DIR)
     await page.screenshot({
+      animations: "disabled",
       path: process.env.VERSION_SCREENSHOT_DIR + "/version-mods.png",
     });
 
@@ -687,7 +783,11 @@ try {
     { request: { path: "test/手选根" } },
   );
   assert.deepEqual(
-    calls.find(({ command }) => command === "set_version_settings").args,
+    calls.find(
+      ({ command, args }) =>
+        command === "set_version_settings" &&
+        args.request.settings.memory === "auto",
+    ).args,
     {
       request: {
         instance_id: "fabric",
@@ -728,6 +828,100 @@ try {
     calls.find(({ command }) => command === "remove_local_mod").args,
     { request: { instance_id: "fabric", row_id: "inactive" } },
   );
+  await page.getByRole("link", { name: "设置", exact: true }).click();
+  await page.getByRole("button", { name: "浅色", exact: true }).click();
+  await page.getByLabel("配色", { exact: true }).selectOption("cherry");
+  assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
+  assert.equal(await page.locator("html").getAttribute("data-biome"), "cherry");
+
+  await page.getByLabel("下载并发", { exact: true }).selectOption("fixed");
+  const concurrency = page.getByRole("spinbutton", {
+    name: "固定并发数",
+    exact: true,
+  });
+  await concurrency.fill("37");
+  await page.getByLabel("任务总限速", { exact: true }).selectOption("limited");
+  await page
+    .getByRole("combobox", { name: "常用限速", exact: true })
+    .selectOption(String(20 * 1048576));
+  await page.getByRole("button", { name: "浏览：独立安装目标目录" }).click();
+  await page.getByRole("button", { name: "保存偏好" }).click();
+  await page.getByText("设置已保存。新的下载任务会使用这些偏好。").waitFor();
+  assert.deepEqual(
+    await page.evaluate(
+      () =>
+        window.calls.find(({ command }) => command === "set_launcher_settings")
+          .args.request.settings.download,
+    ),
+    {
+      concurrency: { fixed: { level: 37 } },
+      speed_limit: { bytes_per_second: { bytes_per_second: 20 * 1048576 } },
+      target_dir: "test/手选根",
+    },
+  );
+  await page.getByLabel("减少动态效果").check();
+  await page.getByRole("link", { name: "游戏实例", exact: true }).click();
+  await library.waitFor();
+  assert.equal(
+    await page
+      .locator(".version-library")
+      .evaluate((el) => getComputedStyle(el.parentElement).animationName),
+    "none",
+  );
+  assert.equal(
+    await page
+      .locator(".version-library")
+      .evaluate(
+        (el) =>
+          getComputedStyle(
+            el.querySelector(".version-panel"),
+            "::details-content",
+          ).transitionDuration,
+      ),
+    "0s",
+  );
+  await page.reload();
+  await library.waitFor();
+  assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
+  assert.equal(await page.locator("html").getAttribute("data-biome"), "cherry");
+  assert.equal(
+    await page.locator("html").getAttribute("data-reduce-motion"),
+    "true",
+  );
+  if (process.env.VERSION_SCREENSHOT_DIR) {
+    const screenshot = (name) =>
+      page.screenshot({
+        path: process.env.VERSION_SCREENSHOT_DIR + "/" + name + ".png",
+      });
+    await page.getByRole("link", { name: "设置", exact: true }).click();
+    await page.getByRole("button", { name: "深色", exact: true }).click();
+    await page.getByLabel("配色", { exact: true }).selectOption("forest");
+    await page.getByRole("link", { name: "开始游戏" }).click();
+    await page
+      .getByRole("heading", { name: "开始游戏", exact: true })
+      .waitFor();
+    await screenshot("home-dark");
+    await page.getByRole("link", { name: "游戏实例", exact: true }).click();
+    await library.waitFor();
+    for (const [width, height] of [
+      [1440, 900],
+      [900, 620],
+      [390, 780],
+    ]) {
+      await page.setViewportSize({ width, height });
+      await page.waitForFunction(() =>
+        document.querySelector(".version-source"),
+      );
+      const bounds = await page
+        .locator(".main-content")
+        .evaluate((main) => [main.clientWidth, main.scrollWidth]);
+      assert.ok(
+        bounds[1] <= bounds[0],
+        "Unexpected horizontal overflow at " + width,
+      );
+      await screenshot("library-dark-" + width);
+    }
+  }
   console.log(
     "Version discovery, overrides, local Mod operations, compatible updates, ZIP and download target passed.",
   );

@@ -1,3 +1,5 @@
+import PathField from "./PathField";
+import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useEffect, useState } from "react";
 import { Plus } from "lucide-react";
 import Dialog from "./Dialog";
@@ -145,15 +147,14 @@ export default function NativeCreateDialog({
                 placeholder="Player"
               />
             </label>
-            <label className="field">
-              Java 可执行文件绝对路径（可选）
-              <input
-                value={java}
-                disabled={busy}
-                onChange={(event) => setJava(event.target.value)}
-                placeholder="未指定时由启动服务求解"
-              />
-            </label>
+            <PathField
+              label="游戏 Java（可选）"
+              value={java}
+              onChange={setJava}
+              choose={nativeVersions.chooseJava}
+              placeholder="自动选择 Java"
+              disabled={busy}
+            />
           </div>
         </details>
         {error && (

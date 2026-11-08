@@ -1,3 +1,4 @@
+import Reveal from "./Reveal";
 import { useDeferredValue, useEffect, useState } from "react";
 import Dialog from "./Dialog";
 import {
@@ -466,7 +467,7 @@ export default function NativeVersionMods({
                       </button>
                     </div>
                   </div>
-                  {expanded === id && (
+                  <Reveal open={expanded === id}>
                     <div className="version-mod-detail">
                       <p>
                         {row.file_name}
@@ -496,7 +497,7 @@ export default function NativeVersionMods({
                         <p key={issue.code}>{issue.message}</p>
                       ))}
                     </div>
-                  )}
+                  </Reveal>
                 </li>
               );
             })}

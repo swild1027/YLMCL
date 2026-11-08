@@ -1,3 +1,6 @@
+import type { LauncherAppearance } from "../lib/launcherAppearance";
+import PathField from "./PathField";
+import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useEffect, useState } from "react";
 import { PackagePlus } from "lucide-react";
 import Dialog from "./Dialog";
@@ -12,6 +15,8 @@ import { getErrorMessage } from "../lib/gateway";
 
 export default function NativeWorkspace({
   route,
+  appearance,
+  onAppearanceChange,
   versionId,
   versionTab,
   onEditVersion,
@@ -19,12 +24,15 @@ export default function NativeWorkspace({
   onPlaySelected,
   onChooseVersion,
   onVersionDeleted,
+  onBackToLibrary,
   onGlobalSettings,
   onOpenJob,
   onDownloadGame,
   onBrowseMods,
 }: {
   route: string;
+  appearance: LauncherAppearance;
+  onAppearanceChange: (value: LauncherAppearance) => void;
   versionId: string;
   versionTab: VersionTab;
   onEditVersion: (id: string, tab?: VersionTab) => void;
@@ -32,6 +40,7 @@ export default function NativeWorkspace({
   onPlaySelected: () => void;
   onChooseVersion: () => void;
   onVersionDeleted: () => void;
+  onBackToLibrary: () => void;
   onGlobalSettings: () => void;
   onOpenJob: (id: string) => void;
   onDownloadGame: () => void;
@@ -61,23 +70,30 @@ export default function NativeWorkspace({
   };
   return (
     <>
-      {route === "home" ? (
-        <NativeInstances
-          onCreate={onDownloadGame}
-          onChooseVersion={onChooseVersion}
-          onImport={() => setDialog("import")}
-          onEdit={openVersion}
-          onInstall={onOpenJob}
-          onBrowseMods={onBrowseMods}
-        />
-      ) : route === "settings" ? (
-        <NativeSettings />
-      ) : route === "java" || route === "tools" ? (
-        <NativeMaintenance mode={route} onEdit={openVersion} />
-      ) : null}
+      {route !== "instances" && route !== "download" && (
+        <div className="page-enter" key={route}>
+          {route === "home" ? (
+            <NativeInstances
+              onCreate={onDownloadGame}
+              onChooseVersion={onChooseVersion}
+              onImport={() => setDialog("import")}
+              onEdit={openVersion}
+              onInstall={onOpenJob}
+              onBrowseMods={onBrowseMods}
+            />
+          ) : route === "settings" ? (
+            <NativeSettings
+              appearance={appearance}
+              onAppearanceChange={onAppearanceChange}
+            />
+          ) : route === "java" || route === "tools" ? (
+            <NativeMaintenance mode={route} onEdit={openVersion} />
+          ) : null}
+        </div>
+      )}
       {(libraryVisited || route === "instances") && (
         <div
-          className="version-viewport"
+          className="page-enter"
           hidden={route !== "instances" || !!versionId}
         >
           <NativeVersionLibrary
@@ -116,42 +132,38 @@ export default function NativeWorkspace({
                 文件拖到启动器窗口，松开后自动创建实例并进入安装任务。
               </p>
             </div>
-            <details>
-              <summary>使用已知本地路径</summary>
-              <form
-                className="form-stack native-disclosure-body"
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  setBusy(true);
-                  setError("");
-                  void store
-                    .importAndInstall(path.trim())
-                    .then((result) => {
-                      setDialog(null);
-                      onOpenJob(result.jobId);
-                    })
-                    .catch((cause) => setError(getErrorMessage(cause)))
-                    .finally(() => setBusy(false));
-                }}
+            <form
+              className="form-stack native-disclosure-body"
+              onSubmit={(event) => {
+                event.preventDefault();
+                setBusy(true);
+                setError("");
+                void store
+                  .importAndInstall(path.trim())
+                  .then((result) => {
+                    setDialog(null);
+                    onOpenJob(result.jobId);
+                  })
+                  .catch((cause) => setError(getErrorMessage(cause)))
+                  .finally(() => setBusy(false));
+              }}
+            >
+              <PathField
+                label="整合包文件"
+                choose={nativeVersions.chooseModpack}
+                value={path}
+                disabled={busy}
+                onChange={setPath}
+                placeholder="选择或粘贴 .mrpack 文件路径"
+                required
+              />
+              <button
+                className="button button-primary"
+                disabled={busy || !path.trim()}
               >
-                <label className="field">
-                  .mrpack 文件路径
-                  <input
-                    required
-                    value={path}
-                    disabled={busy}
-                    onChange={(event) => setPath(event.target.value)}
-                    placeholder="C:/path/to/pack.mrpack"
-                  />
-                </label>
-                <button
-                  className="button button-primary"
-                  disabled={busy || !path.trim()}
-                >
-                  {busy ? "正在导入…" : "导入并安装"}
-                </button>
-              </form>
-            </details>
+                {busy ? "正在导入…" : "导入并安装"}
+              </button>
+            </form>
             {error && (
               <p className="inline-error" role="alert">
                 {error}
@@ -164,6 +176,7 @@ export default function NativeWorkspace({
         (instance ? (
           <NativeInstanceEditor
             key={instance.id}
+            onBackToLibrary={onBackToLibrary}
             tab={versionTab}
             onTabChange={onVersionTab}
             instance={instance}

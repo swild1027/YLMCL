@@ -1,3 +1,6 @@
+import Reveal from "./Reveal";
+import PathField from "./PathField";
+import NumericSlider from "./NumericSlider";
 import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
@@ -224,11 +227,15 @@ export default function NativeVersionOverrides({
               </select>
             </label>
             {input("window_title", "游戏窗口标题", "使用游戏默认标题")}
-            {input(
-              "java_path",
-              "游戏 Java",
-              "自动选择，或输入 Java 可执行文件路径",
-            )}
+            <PathField
+              label="游戏 Java"
+              value={draft.java_path ?? ""}
+              onChange={(value) => edit("java_path", value || undefined)}
+              choose={nativeVersions.chooseJava}
+              placeholder="自动选择 Java"
+              disabled={busy}
+              inline
+            />
           </fieldset>
           <fieldset className="version-panel version-fields" disabled={busy}>
             <h2>内存分配</h2>
@@ -263,44 +270,28 @@ export default function NativeVersionOverrides({
                     />{" "}
                     {label}
                   </label>
-                  {value === "fixed" && memory && (
-                    <input
-                      type="range"
-                      aria-label="调节自定义内存"
-                      min={256}
-                      max={Math.max(
-                        fixed,
-                        Math.floor(memory.total_mb / 256) * 256,
-                      )}
-                      step={256}
-                      value={fixed}
-                      disabled={mode !== "fixed"}
-                      onChange={(event) =>
-                        edit("memory", {
-                          fixed: { megabytes: Number(event.target.value) },
-                        })
-                      }
-                    />
-                  )}
                 </div>
               ))}
             </div>
-            {mode === "fixed" && (
-              <label className="version-field">
-                <span>自定义内存（MiB）</span>
-                <input
-                  type="number"
-                  min={256}
-                  required
-                  value={fixed || ""}
-                  onChange={(event) =>
-                    edit("memory", {
-                      fixed: { megabytes: Number(event.target.value) },
-                    })
-                  }
-                />
-              </label>
-            )}
+            <Reveal open={mode === "fixed"}>
+              <NumericSlider
+                label="自定义内存（MiB）"
+                min={256}
+                max={Math.max(
+                  fixed,
+                  Math.floor((memory?.total_mb ?? 16384) / 256) * 256,
+                )}
+                step={256}
+                unit="MiB"
+                value={fixed ? String(fixed) : ""}
+                disabled={mode !== "fixed" || busy}
+                onChange={(value) =>
+                  edit("memory", {
+                    fixed: { megabytes: Number(value) },
+                  })
+                }
+              />
+            </Reveal>
             {memory && !memoryError && (
               <div className="version-memory">
                 <div className="version-memory-track" aria-hidden="true">

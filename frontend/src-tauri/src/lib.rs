@@ -118,6 +118,8 @@ pub fn run() -> tauri::Result<()> {
             versions::cancel_version_scan,
             versions::add_version_root,
             versions::choose_version_root,
+            versions::choose_local_modpack,
+            versions::choose_java_executable,
             versions::get_version_settings,
             versions::set_version_settings,
             versions::version_memory_preview,

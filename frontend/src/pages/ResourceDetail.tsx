@@ -159,7 +159,7 @@ export default function ResourceDetail({
   }
 
   return (
-    <article className="community-detail">
+    <article className="community-detail page-enter">
       <button className="button catalog-back" ref={back} onClick={onBack}>
         <ArrowLeft size={16} aria-hidden="true" /> 返回资源列表
       </button>

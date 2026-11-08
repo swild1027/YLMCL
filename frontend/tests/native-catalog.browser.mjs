@@ -122,12 +122,9 @@ try {
     [{ request: { game_version: "A" } }, { request: { game_version: "B" } }],
   );
   await page.getByText("手动创建实例", { exact: true }).click();
-  assert.equal(
-    await page
-      .getByRole("button", { name: "创建游戏实例", exact: true })
-      .count(),
-    1,
-  );
+  await page
+    .getByRole("button", { name: "创建游戏实例", exact: true })
+    .waitFor();
   console.log(
     "PASS: native catalog request envelopes, stale response suppression and creation fallback",
   );

@@ -10,13 +10,12 @@ import {
 } from "lucide-react";
 import NativeRuntime from "../components/NativeRuntime";
 import Terrain from "../components/Terrain";
-import { VersionCover } from "./NativeVersionLibrary";
+import { VersionCover, versionSubtitle } from "./NativeVersionLibrary";
 import { getErrorMessage } from "../lib/gateway";
 import { scheduleStartupProbe } from "../lib/startupProbe";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import {
   describeEffectiveIsolation,
-  describeInstanceComponents,
   describeInstanceInstallState,
   describeInstanceJava,
 } from "../lib/instanceDisplay";
@@ -49,12 +48,18 @@ export default function NativeInstances({
   const rows = useMemo(
     () =>
       store.instances.filter((item) =>
-        `${item.name} ${describeInstanceComponents(item.components)}`
+        `${item.name} ${versionSubtitle(item)}`
           .toLowerCase()
           .includes(search.trim().toLowerCase()),
       ),
     [store.instances, search],
   );
+  const shortlist = rows.slice(0, 3);
+  const visibleRows = search.trim()
+    ? rows
+    : selected && !shortlist.includes(selected)
+      ? [...shortlist.slice(0, 2), selected]
+      : shortlist;
   useEffect(() => {
     if (!store.loading && !store.refreshing) return scheduleStartupProbe();
   }, [store.loading, store.refreshing]);
@@ -79,12 +84,9 @@ export default function NativeInstances({
       <header className="native-page-heading">
         <div>
           <h1>开始游戏</h1>
-          <p>选择一个世界，继续你的冒险。</p>
+          <p>启动选中的实例，或从游戏库切换版本。</p>
         </div>
         <div className="native-page-actions">
-          <button className="button" onClick={onChooseVersion}>
-            版本选择
-          </button>
           <button className="button" onClick={onImport}>
             <PackagePlus size={16} /> 导入整合包
           </button>
@@ -116,11 +118,12 @@ export default function NativeInstances({
         >
           <div className="native-world-art" aria-hidden="true">
             <Terrain cover="forest" />
+            <VersionCover instance={selected} />
           </div>
           <div className="native-current-copy">
             <h2>{selected.name}</h2>
             <p>
-              {describeInstanceComponents(selected.components)} ·{" "}
+              {versionSubtitle(selected)} ·{" "}
               {describeInstanceInstallState(selected)}
             </p>
             <dl className="native-instance-facts">
@@ -187,17 +190,22 @@ export default function NativeInstances({
             <h2>
               我的实例 <span>{store.instances.length}</span>
             </h2>
-            <p>选择实例后即可安装、启动或管理。</p>
+            <p>{query.trim() ? "搜索结果" : "快捷切换实例"}</p>
           </div>
-          <label className="native-search">
-            <Search size={15} />
-            <input
-              aria-label="查找实例"
-              placeholder="查找名称或版本"
-              value={query}
-              onChange={(event) => setQuery(event.target.value)}
-            />
-          </label>
+          <div className="native-page-actions native-library-actions">
+            <label className="native-search">
+              <Search size={15} />
+              <input
+                aria-label="查找实例"
+                placeholder="查找名称或版本"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
+            <button className="button" onClick={onChooseVersion}>
+              查看全部 <ChevronRight size={16} />
+            </button>
+          </div>
         </header>
         {store.loading ? (
           <div className="native-list-loading" role="status">
@@ -205,7 +213,7 @@ export default function NativeInstances({
           </div>
         ) : rows.length ? (
           <div className="native-instance-grid">
-            {rows.slice(0, 3).map((item) => (
+            {visibleRows.map((item) => (
               <div
                 className={`native-instance-card ${selected?.id === item.id ? "selected" : ""}`}
                 key={item.id}
@@ -217,7 +225,7 @@ export default function NativeInstances({
                 >
                   <VersionCover instance={item} />
                   <strong>{item.name}</strong>
-                  <span>{describeInstanceComponents(item.components)}</span>
+                  <span>{versionSubtitle(item)}</span>
                   <small>{describeInstanceInstallState(item)}</small>
                 </button>
                 <button

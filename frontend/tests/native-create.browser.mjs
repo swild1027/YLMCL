@@ -77,7 +77,7 @@ try {
   await dialog.getByLabel("实例名称").fill("Test instance");
   await dialog.getByLabel("Minecraft 精确版本").fill("1.20.1");
   await dialog.getByRole("button", { name: "创建实例", exact: true }).click();
-  await page.getByRole("heading", { name: "版本选择", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "游戏实例", exact: true }).waitFor();
   await page.getByRole("button", { name: "继续安装", exact: true }).click();
   await page.waitForFunction(() =>
     window.__testCalls.some((call) => call.cmd === "start_instance_install"),

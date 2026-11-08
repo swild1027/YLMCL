@@ -148,6 +148,8 @@ export const nativeVersions = {
     invoke<{ target_path: string }>("export_version_launch_script", {
       request: { instance_id, target_path },
     }),
+  chooseModpack: () => invoke<string | null>("choose_local_modpack"),
+  chooseJava: () => invoke<string | null>("choose_java_executable"),
   chooseRoot: () => invoke<string | null>("choose_version_root"),
   add: (path: string) =>
     invoke<VersionPoolSnapshot>("add_version_root", { request: { path } }),
