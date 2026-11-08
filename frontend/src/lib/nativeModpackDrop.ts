@@ -3,13 +3,13 @@ import { nativeInstanceStore } from "./nativeInstanceStore";
 import { getErrorMessage } from "./gateway";
 
 export function droppedModpack(paths: string[]): string {
-  if (paths.length !== 1) throw new Error("一次只能拖入一个 .mrpack 整合包。");
+  if (paths.length !== 1) throw new Error("一次只能拖入一个整合包文件。");
   const path = paths[0].trim();
   if (!/^(?:[A-Za-z]:[\\/]|\\\\)/.test(path))
     throw new Error("请拖入本地文件，不能使用链接或相对路径。");
-  if (!path.toLowerCase().endsWith(".mrpack"))
+  if (!/\.(?:mrpack|zip)$/i.test(path))
     throw new Error(
-      "当前仅支持本地 Modrinth .mrpack，不支持把链接或其他压缩包当作整合包。",
+      "请选择本地 .mrpack 或 .zip 整合包文件，不能使用链接或其他文件。",
     );
   return path;
 }

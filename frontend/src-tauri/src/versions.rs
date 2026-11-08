@@ -219,8 +219,8 @@ fn choose_windows_path(
             file => {
                 let (label, pattern) = match file {
                     PickPath::Modpack => (
-                        windows::core::w!("Modrinth 整合包"),
-                        windows::core::w!("*.mrpack"),
+                        windows::core::w!("整合包"),
+                        windows::core::w!("*.mrpack;*.zip"),
                     ),
                     PickPath::Java => (
                         windows::core::w!("Java 可执行文件"),

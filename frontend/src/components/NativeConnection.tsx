@@ -115,7 +115,7 @@ export default function NativeConnection({
           <div>
             <h2>从一次安装开始</h2>
             <p>
-              在下载中心选择游戏与组件，或把 .mrpack
+              在下载中心选择游戏与组件，或把 .mrpack / 整合包 .zip
               文件拖入窗口；安装开始后，这里会显示进度。
             </p>
           </div>

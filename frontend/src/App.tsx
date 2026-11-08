@@ -713,7 +713,7 @@ export default function App() {
             <span>
               {modpackDrop.busy
                 ? "正在校验文件并准备实例安装，请勿重复拖入。"
-                : "支持本地 Modrinth .mrpack；随后进入真实安装任务。"}
+                : "支持本地 .mrpack 和整合包 .zip；随后进入真实安装任务。"}
             </span>
           </div>
         )}
