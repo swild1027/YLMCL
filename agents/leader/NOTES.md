@@ -265,3 +265,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/。
 - 后续计划：主控实现设备授权与启动；另补格式
 - 未决或分歧：原生交互、在线依赖、进世界和 LittleSkin
+
+
+## W-158 · 2026-11-08 22:52 · LittleSkin 核心候选接通认证与启动
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；in_progress。
+- 内容：沿旧版外置认证；authlib-injector 1.2.8 官方制品校验一致
+- 工程影响：沿用共用账号列表与启动入口
+- 依据：AppService 186/186，auth_flow 20/20，官方制品校验
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock。
+- 后续计划：接前端和后端明确 SHA 后复验
+- 未决或分歧：真实账号、续期、联机；本地包实际安装进世界

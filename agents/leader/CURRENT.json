@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 214,
-  "updated_at": "2026-11-08T13:54:10.048Z",
+  "revision": 219,
+  "updated_at": "2026-11-08T14:52:48.142Z",
   "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
   "session": null,
   "task": {
@@ -11,7 +11,9 @@
       "010cadd，本地 Modrinth / CurseForge 包内识别与共享导入入口",
       "前端、后端和审查辅助卡已发共享队列",
       "0d07c52 接入前端 bed6524、后端 bc57657",
-      "主控复验 CLI 正负样本、配置落盘、前端 111 项与锁定原生构建"
+      "主控复验 CLI 正负样本、配置落盘、前端 111 项与锁定原生构建",
+      "e0aeb7f 账号、角色绑定、DPAPI 会话、启动注入",
+      "后端、前端、审查已发辅助卡"
     ],
     "blockers": [],
     "non_goals": [
@@ -21,13 +23,12 @@
       "a885ce6"
     ],
     "next_actions": [
-      "实现 LittleSkin 设备码、角色、凭据与启动注入；真实授权依赖 YLMCL 客户端白名单",
-      "复验原生导入、公开依赖下载、安装和进世界",
-      "逐步接入其他整合包格式"
+      "收 Tauri 和 React 提交并验收真实启动",
+      "继续首批整合包安装与进世界，再扩其他格式"
     ],
     "status": "in_progress",
     "id": "PACK-AUTH",
-    "stage": "首批组合候选已验证，保留真实在线与世界验收",
+    "stage": "LittleSkin Rust 候选已交，等待原生接线与审查",
     "scope": [
       "crates/ylmcl-app/src/",
       "crates/ylmcl-orchestrator/src/zip.rs",
@@ -35,7 +36,11 @@
       "agents/leader/",
       "agents/LOG.md",
       "frontend/",
-      "fixtures/pack-auth/"
+      "fixtures/pack-auth/",
+      "crates/ylmcl-contract/src/",
+      "crates/ylmcl-app/Cargo.toml",
+      "Cargo.lock",
+      "frontend/src-tauri/Cargo.lock"
     ]
   },
   "read_next": [
@@ -43,26 +48,26 @@
     "crates/ylmcl-app/src/modpack.rs"
   ],
   "working_copy": {
+    "paths": [],
     "attribution": "leader",
-    "note": "组合候选 0d07c52，未合 main",
-    "paths": []
+    "note": "e0aeb7f 产品候选未合 main"
   },
   "evidence": [
     {
-      "ref": "0d07c52",
-      "summary": "CLI 正负样本、配置落盘、失败不建实例；前端 111/111；preview 与 locked Tauri 构建",
-      "kind": "verified"
+      "ref": "e0aeb7f",
+      "kind": "verified",
+      "summary": "AppService 186/186，auth_flow 20/20；官网下载注入器 SHA-256 一致"
     },
     {
-      "ref": "0d07c52",
-      "summary": "原生交互、真实 CF 依赖下载、进世界、LittleSkin 真实授权",
-      "kind": "unverified"
+      "ref": "e0aeb7f",
+      "kind": "unverified",
+      "summary": "LittleSkin 真实多角色、令牌刷新、启动进服及皮肤显示待验"
     }
   ],
   "handoff": {
     "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
-    "last_log": "W-157",
-    "released_session": "94e1d935-19e8-4e1f-984c-d93ca49767f6",
-    "released_at": "2026-11-08T13:54:10.048Z"
+    "last_log": "W-158",
+    "released_session": "8f2f4f29-ca4c-4f34-a67a-783536c4adcc",
+    "released_at": "2026-11-08T14:52:48.142Z"
   }
 }

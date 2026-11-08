@@ -351,3 +351,17 @@
 结论：0d07c52 通过组合构建和 CLI 回归，保留候选
 遗留：原生交互、在线依赖、进世界和 LittleSkin
 下一步：主控实现设备授权与启动；另补格式
+
+
+## W-158 · 2026-11-08 22:52 · LittleSkin 核心候选接通认证与启动
+
+工作轮数：W-158
+时间：2026-11-08 22:52
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock
+修改：Yggdrasil 会话、DPAPI、角色与 authlib-injector
+发现：沿旧版外置认证；authlib-injector 1.2.8 官方制品校验一致
+结论：e0aeb7f，薄壳与 UI 辅助卡已发
+遗留：真实账号、续期、联机；本地包实际安装进世界
+下一步：接前端和后端明确 SHA 后复验
