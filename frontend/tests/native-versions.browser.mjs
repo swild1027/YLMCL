@@ -380,49 +380,68 @@ try {
   await page.getByRole("navigation", { name: "主导航" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "后退" }).count(), 0);
   const library = page.getByRole("region", { name: "游戏实例", exact: true });
-  const folderA = library.getByRole("button", { name: /^根目录 A/ });
-  const folderB = library.getByRole("button", { name: /^根目录 B/ });
-  await folderA.click();
-  await page.getByText("同名版本", { exact: true }).waitFor();
-  await folderB.click();
-  await page
-    .locator('[id="' + (await folderB.getAttribute("aria-controls")) + '"]')
-    .getByText("缺少父版本", { exact: true })
-    .waitFor();
-  const body = page.locator(
-    '[id="' + (await folderA.getAttribute("aria-controls")) + '"]',
-  );
-  assert.equal(await folderA.getAttribute("aria-expanded"), "true");
-  assert.equal(await folderB.getAttribute("aria-expanded"), "true");
-  await folderA.click();
-  assert.equal(await folderA.getAttribute("aria-expanded"), "false");
+  const picker = library.getByRole("button", { name: /^版本池：/ });
+  const options = library.getByRole("group", { name: "切换版本池" });
+  const selectPool = async (name) => {
+    await picker.hover();
+    await options.getByRole("button", { name }).click();
+    assert.equal(await picker.getAttribute("aria-expanded"), "false");
+  };
+  assert.equal(await picker.getAttribute("aria-expanded"), "false");
+  await picker.hover();
+  await options.getByRole("button", { name: /^根目录 A/ }).waitFor();
+  const menu = library.locator(".version-pool-menu");
+  assert.equal(await picker.getAttribute("aria-expanded"), "true");
+  await library.getByRole("heading", { name: "游戏实例", exact: true }).hover();
+  assert.equal(await picker.getAttribute("aria-expanded"), "false");
   assert.ok(
-    await body.evaluate(
+    await menu.evaluate(
       (element) => getComputedStyle(element).transitionDuration !== "0s",
     ),
   );
-  await body.evaluate((element) =>
+  await menu.evaluate((element) =>
     Promise.all(element.getAnimations().map((animation) => animation.finished)),
   );
   assert.equal(
-    await body.evaluate((element) => element.getBoundingClientRect().height),
+    await menu.evaluate((element) => element.getBoundingClientRect().height),
     0,
   );
-  assert.ok(await body.evaluate((element) => element.inert));
-  assert.equal(await folderB.getAttribute("aria-expanded"), "true");
+  assert.ok(await menu.evaluate((element) => element.inert));
+
+  await picker.focus();
+  await picker.press("Enter");
+  await options.waitFor();
+  await picker.press("Tab");
+  await page.keyboard.press("Escape");
+  assert.equal(await picker.getAttribute("aria-expanded"), "false");
+  assert.ok(
+    await picker.evaluate((element) => element === document.activeElement),
+  );
+
+  await selectPool(/^根目录 A/);
+  await library.getByText("同名版本", { exact: true }).waitFor();
+  assert.equal(await library.getByText("原版存档", { exact: true }).count(), 0);
+  assert.equal(
+    await library.getByText("缺少父版本", { exact: true }).count(),
+    0,
+  );
+  await selectPool(/^根目录 B/);
+  await library.getByText("缺少父版本", { exact: true }).waitFor();
+  assert.equal(await library.locator(".version-row").count(), 1);
 
   const search = library.getByRole("textbox", { name: "查找版本" });
-  await search.fill("同名版本");
-  assert.equal(await folderA.getAttribute("aria-expanded"), "true");
-  assert.equal(await folderB.getAttribute("aria-expanded"), "true");
-  await search.fill("无此版本");
+  await search.fill("原版存档");
   await library.getByText("没有匹配的版本。", { exact: false }).waitFor();
   await search.fill("");
-  assert.equal(await folderA.getAttribute("aria-expanded"), "false");
+  await library.getByText("缺少父版本", { exact: true }).waitFor();
+  await selectPool(/^YLMCL 管理版本/);
+  await library.getByText("原版存档", { exact: true }).waitFor();
 
   await page.getByRole("button", { name: "取消扫描" }).click();
   await page.getByRole("status").filter({ hasText: "扫描已取消" }).waitFor();
-  await library.getByRole("button", { name: /^YLMCL 管理版本/ }).waitFor();
+  await library
+    .getByRole("button", { name: "版本池：YLMCL 管理版本" })
+    .waitFor();
   await page.getByRole("button", { name: "导入整合包", exact: true }).click();
   const importDialog = page.getByRole("dialog", { name: "导入本地整合包" });
   await importDialog.getByRole("button", { name: "浏览：整合包文件" }).click();
@@ -432,7 +451,7 @@ try {
   );
   await importDialog.getByRole("button", { name: "关闭对话框" }).click();
   await page.getByRole("button", { name: "添加已有文件夹" }).click();
-  await page.getByRole("button", { name: /^手选根/, expanded: true }).waitFor();
+  await page.getByRole("button", { name: "版本池：手选根" }).waitFor();
   await page.waitForFunction(() =>
     [...document.querySelectorAll("img.version-cover")].some(
       (image) => image.naturalWidth > 0,
@@ -491,7 +510,7 @@ try {
   );
   await page.getByRole("link", { name: "开始游戏" }).click();
   await page.getByRole("link", { name: "游戏实例" }).click();
-  await page.getByRole("button", { name: /^手选根/, expanded: true }).waitFor();
+  await page.getByRole("button", { name: "版本池：手选根" }).waitFor();
   await page
     .getByRole("button", { name: "设置 外部版本", exact: true })
     .click();
@@ -505,7 +524,7 @@ try {
   await externalDialog
     .getByRole("button", { name: "游戏实例", exact: true })
     .click();
-  await page.getByRole("button", { name: /^手选根/, expanded: true }).waitFor();
+  await page.getByRole("button", { name: "版本池：手选根" }).waitFor();
   await page
     .getByRole("button", { name: "外部版本", exact: true, pressed: true })
     .waitFor();
@@ -527,10 +546,10 @@ try {
   await deletion.getByRole("button", { name: "确认删除此版本" }).click();
   await deletion.waitFor({ state: "hidden" });
   await page
-    .getByRole("button", { name: /^手选根/ })
+    .getByRole("button", { name: "版本池：手选根" })
     .waitFor({ state: "hidden" });
   await library
-    .getByRole("button", { name: /^YLMCL 管理版本/, expanded: true })
+    .getByRole("button", { name: "版本池：YLMCL 管理版本" })
     .waitFor();
   await page.getByRole("button", { name: /林间小屋.*1\.20\.1/ }).waitFor();
   if (process.env.VERSION_SCREENSHOT_DIR)
@@ -910,7 +929,7 @@ try {
     ]) {
       await page.setViewportSize({ width, height });
       await page.waitForFunction(() =>
-        document.querySelector(".version-source"),
+        document.querySelector(".version-group"),
       );
       const bounds = await page
         .locator(".main-content")
@@ -920,6 +939,14 @@ try {
         "Unexpected horizontal overflow at " + width,
       );
       await screenshot("library-dark-" + width);
+      if (width === 1440) {
+        await picker.hover();
+        await options.waitFor();
+        await screenshot("pool-picker-dark");
+        await library
+          .getByRole("heading", { name: "游戏实例", exact: true })
+          .hover();
+      }
     }
   }
   console.log(
