@@ -505,3 +505,17 @@
 结论：产品候选 16b0581，独立分支未合 main；本切片完成，不宣称全品类完成
 遗留：packwiz 原生清单与可选文件；Technic/Solder、FTB/Legacy 等专有通路；额外组件。LittleSkin 成功登录/续期/联机、新完整客户端真实世界和公开远程 MCBBS 包实装未验
 下一步：沿共享下载与版本图实现 packwiz 原生清单，不按品牌数量计算兼容率
+
+
+## W-169 · 2026-11-09 20:39 · 整合包候选验收与下载引擎审查
+
+工作轮数：W-169
+时间：2026-11-09 20:39
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/、crates/ylmcl-core/src/install_plan.rs、docs/DOWNLOAD-ENGINE-REVIEW.md、crates/ylmcl-download/、crates/ylmcl-storage/、crates/ylmcl-core/src/modrinth.rs、crates/ylmcl-orchestrator/src/lib.rs、crates/ylmcl-orchestrator/src/installer.rs、crates/ylmcl-orchestrator/src/installer_package.rs、crates/ylmcl-cli/src/main.rs
+修改：拖放直接进入安装。接入 packwiz 原生 ZIP、FTB JSON、Solder build 和 ATLauncher 现代清单。支持 Forge spec 0。修正下载计量和 CLI 显式配置。
+发现：Tekkit 2 157组件实装成功。ATF5 官方 CDN 导入154件，续装提交3650个文件，Java17客户端窗口正常退出。首次尾部停滞和自适应窗口速率公式列入下载审查。
+结论：产品 478de28，原生 a8b6727；前端111、App201、下载61与 CLI 检查通过。main 仍 a885ce6。
+遗留：LittleSkin真实认证、ATF5和Tekkit进世界、物理拖放、旧清单与在线目录，以及 PCL 同源基准。
+下一步：干净主树接收明确提交。使用固定测试样本验证墙钟吞吐、主机预算和 SSD 写入。

@@ -1,12 +1,12 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 272,
-  "updated_at": "2026-11-09T10:49:34.554Z",
+  "revision": 280,
+  "updated_at": "2026-11-09T12:39:14.400Z",
   "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
   "session": null,
   "task": {
-    "objective": "LittleSkin 认证与客户端整合包兼容",
+    "objective": "完成整合包安装计划，拖放直接安装，审查下载引擎并对比 PCL2/Rust 方案",
     "completed": [
       "010cadd，本地 Modrinth / CurseForge 包内识别与共享导入入口",
       "前端、后端和审查辅助卡已发共享队列",
@@ -28,9 +28,22 @@
       "f12c4b4 完整客户端 ZIP 导入、隔离目录、依赖补全与实际版本信息",
       "f5836fd MCBBS fileApi 文件与 CurseForge 引用、嵌入文件 SHA-1 校验",
       "f3a7ba0 Prism 外部命令和 packwiz 引导包显式拒绝",
-      "16b0581 完整客户端保留原始路径与加载器配置归属"
+      "16b0581 完整客户端保留原始路径与加载器配置归属",
+      "91d71ae 拖入直接进入安装并关闭导入弹窗",
+      "fd52842 五种发布方哈希复用下载与原子校验",
+      "b11ede2 packwiz原生ZIP索引/客户端/可选禁用",
+      "d011da6 FTB JSON分发清单与内存/路径保留",
+      "6c90899，真实 Forge 1.12.2 spec 0 安装",
+      "73e0693，Tekkit 2 Solder 157 个组件与游戏安装完成",
+      "bc981d3，ATLauncher 现代清单实装，ATF5 启动窗口、退出0",
+      "a8b6727，原生拖放事件验收，下载任务直接打开",
+      "dbe5372 / 478de28，下载计量与 CLI 显式配置优先级",
+      "下载引擎源码、PCL 对照、实装观察与 Rust 选型"
     ],
-    "blockers": [],
+    "blockers": [
+      "共享 main 仍含其他角色的未提交协调记录，等待干净主树接收明确候选。",
+      "LittleSkin 成功登录、续期与联机需真实账号。"
+    ],
     "non_goals": [
       "服务端套件"
     ],
@@ -38,13 +51,13 @@
       "a885ce6"
     ],
     "next_actions": [
-      "实现 packwiz 原生清单、哈希与可选文件安装，复用下载器",
-      "继续专有分发通路与组件扩展，不按品牌计算兼容百分比",
-      "LittleSkin 成功登录、续期与联机留现场验证"
+      "共享主树干净时接收 478de28 和验收文档",
+      "控制变量测固定并发、真实墙钟吞吐、每主机退避与 SSD I/O",
+      "补充线上目录、packwiz 引导、历史专有格式和明确的自定义运行逻辑"
     ],
-    "status": "in_progress",
+    "status": "implemented",
     "id": "PACK-AUTH",
-    "stage": "本轮客户端 ZIP / MCBBS 切片交付，后续原生 packwiz",
+    "stage": "本轮候选验收与下载引擎深度审查完成",
     "scope": [
       "crates/ylmcl-app/src/",
       "crates/ylmcl-orchestrator/src/zip.rs",
@@ -64,16 +77,24 @@
       "crates/ylmcl-cli/src/instance.rs",
       "crates/ylmcl-orchestrator/Cargo.toml",
       "crates/ylmcl-orchestrator/src/zip/",
-      "crates/ylmcl-core/src/install_plan.rs"
+      "crates/ylmcl-core/src/install_plan.rs",
+      "docs/DOWNLOAD-ENGINE-REVIEW.md",
+      "crates/ylmcl-download/",
+      "crates/ylmcl-storage/",
+      "crates/ylmcl-core/src/modrinth.rs",
+      "crates/ylmcl-orchestrator/src/lib.rs",
+      "crates/ylmcl-orchestrator/src/installer.rs",
+      "crates/ylmcl-orchestrator/src/installer_package.rs",
+      "crates/ylmcl-cli/src/main.rs"
     ]
   },
   "read_next": [
     "docs/ROADMAP.md",
-    "crates/ylmcl-app/src/modpack.rs"
+    "docs/DOWNLOAD-ENGINE-REVIEW.md"
   ],
   "working_copy": {
+    "note": "产品候选已精确提交；收尾提交仅登记与验收文档。",
     "paths": [],
-    "note": "产品16b0581及本轮ROADMAP/交接记录；未合main，无他人产品改动",
     "attribution": "leader"
   },
   "evidence": [
@@ -91,12 +112,32 @@
       "summary": "pnpm native:build，locked release成功；开发副本SHA256 248879b761edb18984e0fedf585087ca5dcc8afd4f8758ad1e4a3ea100052289；target/client-zip-native-build-final.log",
       "ref": "16b0581",
       "kind": "verified"
+    },
+    {
+      "ref": "a8b6727",
+      "kind": "verified",
+      "summary": "Windows 原生 locked release，WebView 注入实际 Tauri 拖放事件，合法 ZIP 显示安装任务，坏包反馈；前端 111 项通过。"
+    },
+    {
+      "ref": "bc981d3",
+      "kind": "verified",
+      "summary": "All The Fabric 5 从真实 CDN 导入154件，游戏补装3650文件，Java17窗口可响应、关闭退出0。Tekkit 2 157组件及 Forge 后续安装成功。"
+    },
+    {
+      "ref": "478de28",
+      "kind": "verified",
+      "summary": "CLI 全部 crate 测试通过；真实实例显式并发16覆盖持久8，明确缓存目录已启用。App 201、download 61 项通过。"
+    },
+    {
+      "ref": "478de28",
+      "kind": "unverified",
+      "summary": "ATF5/Tekkit 2 进世界、物理文件拖放、LittleSkin 真实认证与同源 PCL 性能对照未验。"
     }
   ],
   "handoff": {
-    "summary": "完整客户端ZIP及MCBBS文件路径已提交，后续原生packwiz。main仍a885ce6。",
-    "last_log": "W-168",
-    "released_session": "92699b42-0c2c-465c-b974-c52328737935",
-    "released_at": "2026-11-09T10:49:34.554Z"
+    "summary": "候选产品 478de28 与桌面 a8b6727 完成本轮验收。保留已知来源和验证边界，主树待干净后接收。",
+    "last_log": "W-169",
+    "released_session": "737ee412-8439-4e4e-9845-ff4effa8e237",
+    "released_at": "2026-11-09T12:39:14.400Z"
   }
 }

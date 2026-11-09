@@ -397,3 +397,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/、crates/ylmcl-core/src/install_plan.rs。
 - 后续计划：沿共享下载与版本图实现 packwiz 原生清单，不按品牌数量计算兼容率
 - 未决或分歧：packwiz 原生清单与可选文件；Technic/Solder、FTB/Legacy 等专有通路；额外组件。LittleSkin 成功登录/续期/联机、新完整客户端真实世界和公开远程 MCBBS 包实装未验
+
+
+## W-169 · 2026-11-09 20:39 · 整合包候选验收与下载引擎审查
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；implemented。
+- 内容：Tekkit 2 157组件实装成功。ATF5 官方 CDN 导入154件，续装提交3650个文件，Java17客户端窗口正常退出。首次尾部停滞和自适应窗口速率公式列入下载审查。
+- 工程影响：CLI/Tauri 共用同一安装管线，保留整合包校验及事务语义。新增清单支持按具体格式和证据统计。
+- 依据：docs/DOWNLOAD-ENGINE-REVIEW.md；target/atl-real-install-official.log；target/atl-native-window.log；target/tekkit2-limited-install.log；target/native-drop-cdp.log；target/atl-cli-options-validation.log
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/、crates/ylmcl-core/src/install_plan.rs、docs/DOWNLOAD-ENGINE-REVIEW.md、crates/ylmcl-download/、crates/ylmcl-storage/、crates/ylmcl-core/src/modrinth.rs、crates/ylmcl-orchestrator/src/lib.rs、crates/ylmcl-orchestrator/src/installer.rs、crates/ylmcl-orchestrator/src/installer_package.rs、crates/ylmcl-cli/src/main.rs。
+- 后续计划：干净主树接收明确提交。使用固定测试样本验证墙钟吞吐、主机预算和 SSD 写入。
+- 未决或分歧：LittleSkin真实认证、ATF5和Tekkit进世界、物理拖放、旧清单与在线目录，以及 PCL 同源基准。

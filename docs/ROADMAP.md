@@ -8,7 +8,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 2. 当前基线
 
-- 当前共享 main 为 `a885ce6`；LittleSkin 与扩展整合包导入仍在 `codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，最新产品候选 `16b0581`，尚未合入 main。以下本机版本包基线与旧交付为历史接点。
+- 当前共享 main 为 `a885ce6`；LittleSkin 与扩展整合包导入仍在 `codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，最新产品候选 `478de28`（桌面产物 `a8b6727`），尚未合入 main。以下本机版本包基线与旧交付为历史接点。
 - 本机版本包的产品基线为 main `f5a5e72aea039809357b3aeade89b96c628a7d66`。计划接收后，各角色从开工卡指定的已提交 SHA 接入。新增功能的候选与验收证据由各 owner 和质量绑定实际 SHA。
 - 上一轮产品接收提交为 `5db7eb2`，其后有下载中心精修、CurseForge 接入、验证修补和工作树卫生记录。旧质量树 `c9b7590` 属于 M2/M3 历史快照。上一轮交付 SHA 和证据按[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)追溯。
 - 已实现：游戏/组件目录、一次确认创建安装、真实 Modrinth 查询与具体文件、受管收据和基础管理、在线/本地 mrpack、光影/材质/数据包目标写入。
@@ -56,15 +56,25 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 9. 当前调度与交付接点
 
-主控继续实施 LittleSkin / 整合包兼容，最新产品候选 `16b0581`。`f12c4b4` 增加独立完整客户端 ZIP：从根目录、`.minecraft` 或外层包装目录定位版本图，保留所选实例的父版本、实际游戏/加载器信息和既有可写目录。共享根目录、`versions/<版本>`、`versions/<版本>/game` 均沿用实际布局；多个独立版本或多个游戏根目录明确拒绝。补全不重新生成原版或加载器配置。扁平版本保留下载元数据而仅附带父 JAR 时，不强求不存在的父 JSON。`16b0581` 保留原始 JAR 路径，并在固定外部客户端上拒绝直接替换加载器，避免覆盖组件意图后仍启动旧配置。
+完整客户端导入候选 `16b0581`。`f12c4b4` 增加独立完整客户端 ZIP：从根目录、`.minecraft` 或外层包装目录定位版本图，保留所选实例的父版本、实际游戏/加载器信息和既有可写目录。共享根目录、`versions/<版本>`、`versions/<版本>/game` 均沿用实际布局；多个独立版本或多个游戏根目录明确拒绝。补全不重新生成原版或加载器配置。扁平版本保留下载元数据而仅附带父 JAR 时，不强求不存在的父 JSON。`16b0581` 保留原始 JAR 路径，并在固定外部客户端上拒绝直接替换加载器，避免覆盖组件意图后仍启动旧配置。
 
 `f5836fd` 补齐 MCBBS 清单中的 SHA-1 文件校验、`fileApi/overrides/<路径>` 初次下载与 CurseForge 必需引用；沿用官方批量查询、分发限制和共享下载器。没有远程引用时不要求 CurseForge key。本轮安装固定为包内清单快照，不查询更新清单或实施后续自动更新；额外启动库/参数仍未接。公开远程 MCBBS 包实装尚未验证，当前证据为本地正负样本、解析计划和复用下载链。
 
 `f3a7ba0` 修正 Prism / MultiMC 包启用外部启动命令却被忽略的问题。依赖 packwiz 引导器、包装器或退出后命令的包现在在建实例前说明尚未适配；关闭的命令不会阻止标准包导入。
 
-覆盖按**实际清单格式与运行行为**统计，不能把启动器品牌当作互斥格式。当前原生导入有 Modrinth、CurseForge、Prism / MultiMC、HMCL、MCBBS、完整客户端 ZIP 六个格式族，均有各自组件/脚本边界，不代表网上任意包均可运行。[ATLauncher 官方导出枚举](https://github.com/ATLauncher/ATLauncher/blob/master/src/main/java/com/atlauncher/data/InstanceExportFormat.java)使用 CurseForge、Modrinth、MultiMC；这些标准导出走已有入口，其自有在线目录没有接入。[packwiz 标准导出](https://packwiz.infra.link/tutorials/creating/getting-started/)同理可用，原生 pack.toml/index.toml、可选文件选择与引导包安装仍未接入。下一步由主控接 packwiz 原生清单，并处理 Technic / Solder、FTB / Legacy 等尚未覆盖的专有分发通路及组件扩展；保持下载、安装、启动、进世界逐项记录。
+覆盖按**实际清单格式与运行行为**统计。到 `bc981d3`，本地入口识别十个格式族。已有 Modrinth、CurseForge、Prism / MultiMC、HMCL、MCBBS、完整客户端 ZIP。新增 packwiz 原生 ZIP、FTB 版本 JSON、Technic Solder build JSON、ATLauncher 现代 Configs.json。最后三类从保存的版本清单进入，共用校验和安装管线。拖放 ZIP、MRPACK 或版本 JSON 直接导入并进入安装。成功时显示任务，格式错误或导入失败时提示原因。
 
-本轮验证：`f3a7ba0` 的 App library 196/196，`16b0581` 的完整客户端流程 2/2 和 local_version_target 10/10、CLI/App Clippy `-D warnings` 通过；Core 全部 58/58。`16b0581` 的 TypeScript / Vite 与原生 locked release 构建成功，使用已有短 target 规避宿主长路径构建问题，证据 `target/client-zip-native-build-final.log`。完整客户端的流程测试使用受控子进程验证实际启动工作目录，不冒充 Minecraft 进世界。真实世界证据仍为下述 Forge 与 GTNH；LittleSkin 成功登录/续期/联机待用户现场输入账号。
+`fd52842` 将 SHA-1、SHA-256、SHA-512、MD5 和 CurseForge Murmur2 校验接入共享下载器。`b11ede2` 接通 packwiz 索引和客户端文件，默认未选的可选 Mod 作为禁用项导入。`d011da6` 保留 FTB 客户端路径和建议内存。`73e0693` 下载并校验 Solder 的有序组件 ZIP。`bc981d3` 接入 ATLauncher 现代清单的直接/官方 CDN 文件及 Configs.zip。
+
+在线实装已完成 Forge 1.12.2-14.23.5.2860 的 spec 0 流程，以及 Tekkit 2 1.2.6 的 157 个组件与同版 Forge 后续安装。证据 `target/forge1122-install.log`、`target/tekkit2-limited-import.json`、`target/tekkit2-limited-install.log`。两例未进入游戏。ATLauncher All The Fabric 5 v5.11.0 已从真实 CDN 导入 153 个客户端文件和一个配置 ZIP。首轮补装停在资源下载尾部，重试以实际固定 8 并发复用缓存，提交 3,650 个文件（3,598 个资产对象）。Java 17 的 Fabric 日志记录加载 380 个 Mod 条目（含内嵌模块），实际客户端窗口响应，正常关闭退出码 0，未进入世界。证据 `target/atl-real-import.json`、`target/atl-real-install-official.log`、`target/atl-native-window.log`、`target/atl-real-launch-official.log`。FTB、packwiz 和 Solder 有受控下载及解析验证。公开 FTB 样本只验证清单，本轮未拉取完整包。
+
+仍缺按链接或目录安装上述专有来源、packwiz 远程引导与安装时可选项选择、FTB Legacy XML、Technic Platform 专有访问、ATLauncher 旧式自定义入口与运行库、旧 Forge install/versionInfo 安装器，以及外部脚本型整合包。LittleSkin 成功登录、续期和联机仍需真实账号。分发受限的 CurseForge 文件继续遵守官方接口返回。按识别、下载、安装和运行分别记录证据。
+
+下载源码对照和实装性能观察见[下载引擎审查](DOWNLOAD-ENGINE-REVIEW.md)。`dbe5372` 修正跨镜像重试计数和实际网络字节。`478de28` 修正 CLI 安装显式下载选项的优先级。按墙钟测量、主机并发、磁盘批量写及大文件分片待基准验证。
+
+候选 `a8b6727` 原生 locked 构建通过。原生 WebView 接收拖放事件后，合法 ZIP 关闭已打开的导入对话框、切到下载任务并显示任务编号，无清单 ZIP 显示错误。此验证注入 Tauri 事件，尚未操作资源管理器的物理拖放。证据 `target/native-drop-cdp.log`、`target/pack-auth-native-a8b6727.log`。
+
+前序验证：`f3a7ba0` 的 App library 196/196，`16b0581` 的完整客户端流程 2/2 和 local_version_target 10/10、CLI/App Clippy `-D warnings` 通过；Core 全部 58/58。`16b0581` 的 TypeScript / Vite 与原生 locked release 构建成功，使用已有短 target 规避宿主长路径构建问题，证据 `target/client-zip-native-build-final.log`。完整客户端的流程测试使用受控子进程验证实际启动工作目录，不冒充 Minecraft 进世界。真实世界证据仍为下述 Forge 与 GTNH；LittleSkin 成功登录/续期/联机待用户现场输入账号。
 
 候选 `43cba59` 接通 Prism 自包含组件包的本地 JAR、基础库替换和原版客户端 SHA-1 比对。官方 GTNH 2.9.0 Java 17–26 ZIP（747,848,389 字节）已在 Windows x64 用 Java 17 实测导入、安装、加载 323 个模组、创建世界、重开同一存档并保存退出，第二次退出码 0。首跑在进入世界后触及测试时限。替换配置当前取清单最低 Java 主版本，其他 Java 主版本未实测。锁定原生构建通过。
 
