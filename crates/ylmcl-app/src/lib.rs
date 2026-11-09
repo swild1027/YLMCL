@@ -453,7 +453,7 @@ impl AppService {
         instances::set_loader(self.require_data_dir()?, request)
     }
 
-    /// Import a local Modrinth or CurseForge client pack as a new instance. Managed
+    /// Import a local client pack as a new instance. Managed
     /// files are verified and overrides copied; the instance still needs the
     /// normal install job before it can launch.
     pub async fn import_modpack(

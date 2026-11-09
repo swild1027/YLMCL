@@ -26,21 +26,7 @@ pub fn find_zip_entry(
     wanted: &str,
     max_bytes: usize,
 ) -> Result<Option<Vec<u8>>, String> {
-    let eocd =
-        find_eocd(bytes).ok_or_else(|| "zip end of central directory not found".to_string())?;
-    if bytes.len() < eocd + 22 {
-        return Err("truncated zip end of central directory".to_string());
-    }
-    let entry_count = u16_at(bytes, eocd + 10)? as usize;
-    let directory_size = u32_at(bytes, eocd + 12)? as usize;
-    let directory_offset = u32_at(bytes, eocd + 16)? as usize;
-    if directory_offset
-        .checked_add(directory_size)
-        .is_none_or(|end| end > bytes.len())
-    {
-        return Err("zip central directory out of bounds".to_string());
-    }
-
+    let (directory_offset, entry_count) = central_directory(bytes)?;
     let mut cursor = directory_offset;
     for _ in 0..entry_count {
         if u32_at(bytes, cursor)? != 0x0201_4b50 {
@@ -49,17 +35,10 @@ pub fn find_zip_entry(
         let method = u16_at(bytes, cursor + 10)?;
         let compressed_size = u32_at(bytes, cursor + 20)? as usize;
         let uncompressed_size = u32_at(bytes, cursor + 24)? as usize;
-        let name_len = u16_at(bytes, cursor + 28)? as usize;
-        let extra_len = u16_at(bytes, cursor + 30)? as usize;
-        let comment_len = u16_at(bytes, cursor + 32)? as usize;
         let local_offset = u32_at(bytes, cursor + 42)? as usize;
-        let name_start = cursor + 46;
-        let name_end = name_start + name_len;
-        if name_end > bytes.len() {
-            return Err("zip entry name out of bounds".to_string());
-        }
-        let name = String::from_utf8_lossy(&bytes[name_start..name_end]).replace('\\', "/");
-        cursor = name_end + extra_len + comment_len;
+        let (name, next) = central_entry_name(bytes, cursor)?;
+        cursor = next;
+        let name = String::from_utf8_lossy(name).replace('\\', "/");
         if name != wanted {
             continue;
         }
@@ -108,7 +87,33 @@ pub fn find_zip_entry(
     Ok(None)
 }
 
-pub fn extract_zip(bytes: &[u8], destination: &Path, excludes: &[String]) -> Result<usize, String> {
+/// List archive names without opening or extracting the corresponding payloads.
+pub fn zip_entry_names(bytes: &[u8]) -> Result<Vec<String>, String> {
+    let (mut cursor, entry_count) = central_directory(bytes)?;
+    let mut names = Vec::with_capacity(entry_count);
+    for _ in 0..entry_count {
+        if u32_at(bytes, cursor)? != 0x0201_4b50 {
+            return Err(format!("bad central directory signature at {cursor}"));
+        }
+        let (name, next) = central_entry_name(bytes, cursor)?;
+        names.push(String::from_utf8_lossy(name).replace('\\', "/"));
+        cursor = next;
+    }
+    Ok(names)
+}
+
+fn central_entry_name(bytes: &[u8], cursor: usize) -> Result<(&[u8], usize), String> {
+    let name_len = u16_at(bytes, cursor + 28)? as usize;
+    let extra_len = u16_at(bytes, cursor + 30)? as usize;
+    let comment_len = u16_at(bytes, cursor + 32)? as usize;
+    let name_end = cursor + 46 + name_len;
+    let name = bytes
+        .get(cursor + 46..name_end)
+        .ok_or_else(|| "zip entry name out of bounds".to_string())?;
+    Ok((name, name_end + extra_len + comment_len))
+}
+
+fn central_directory(bytes: &[u8]) -> Result<(usize, usize), String> {
     let eocd =
         find_eocd(bytes).ok_or_else(|| "zip end of central directory not found".to_string())?;
     if bytes.len() < eocd + 22 {
@@ -124,6 +129,11 @@ pub fn extract_zip(bytes: &[u8], destination: &Path, excludes: &[String]) -> Res
         return Err("zip central directory out of bounds".to_string());
     }
 
+    Ok((directory_offset, entry_count))
+}
+
+pub fn extract_zip(bytes: &[u8], destination: &Path, excludes: &[String]) -> Result<usize, String> {
+    let (directory_offset, entry_count) = central_directory(bytes)?;
     check_declared_sizes(bytes, directory_offset, entry_count)?;
 
     std::fs::create_dir_all(destination).map_err(|source| source.to_string())?;

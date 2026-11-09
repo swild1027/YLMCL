@@ -12,7 +12,7 @@ use serde_json::Value;
 use tokio::task::JoinSet;
 use ylmcl_contract::{
     CommandError, CreateInstanceRequest, ErrorCode, ImportModpackRequest, ImportModpackResponse,
-    InstanceComponent, InstanceSource, InstanceSourceKind, ResourceSource,
+    InstanceComponent, InstanceSource, InstanceSourceKind,
 };
 use ylmcl_core::{
     overrides_prefix, parse_index, IsolationFacts, ModpackError, ModpackPlan, MODRINTH_INDEX_ENTRY,
@@ -20,16 +20,25 @@ use ylmcl_core::{
 use ylmcl_download::{DownloadError, DownloadManager, DownloadSpec};
 use ylmcl_orchestrator::zip::{find_zip_entry, read_zip_entry};
 
-use crate::source::{cancellation_error, CURSEFORGE_PACK_ADAPTER, MODRINTH_ADAPTER};
+use crate::source::{
+    cancellation_error, CURSEFORGE_PACK_ADAPTER, MODRINTH_ADAPTER, PRISM_PACK_ADAPTER,
+};
 use crate::{curseforge, instances, AppConfig, AppService};
 
 const MAX_PACK_BYTES: usize = 512 * 1024 * 1024;
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
+mod prism;
+
+enum PackFormat {
+    Modrinth,
+    CurseForge,
+    Prism,
+}
 
 pub(crate) async fn import_local(
     service: &AppService,
     data_dir: &Path,
-    request: ImportModpackRequest,
+    mut request: ImportModpackRequest,
 ) -> Result<ImportModpackResponse, CommandError> {
     let bytes = read_pack(&request.path).await?;
     let metadata = |name| {
@@ -50,8 +59,27 @@ pub(crate) async fn import_local(
         )
         .await;
     }
+    if let Some(pack) = prism::identify(&bytes)? {
+        if request
+            .name
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+        {
+            request.name = pack.name;
+        }
+        return import_plan(
+            &service.config,
+            data_dir,
+            request,
+            bytes,
+            pack.plan,
+            pack.overrides,
+            PackFormat::Prism,
+        )
+        .await;
+    }
     Err(CommandError::invalid_argument(
-        "找不到 Modrinth 或 CurseForge 客户端清单，请选择对应的客户端整合包。",
+        "找不到 Modrinth、CurseForge 或 Prism / MultiMC 客户端清单，请选择对应的客户端整合包。",
     ))
 }
 
@@ -99,7 +127,7 @@ async fn import_modrinth_index(
         bytes,
         plan,
         overrides,
-        ResourceSource::Modrinth,
+        PackFormat::Modrinth,
     )
     .await
 }
@@ -134,7 +162,7 @@ async fn import_curseforge_manifest<'a>(
         bytes,
         plan,
         overrides,
-        ResourceSource::CurseForge,
+        PackFormat::CurseForge,
     )
     .await
 }
@@ -146,11 +174,12 @@ async fn import_plan(
     bytes: Vec<u8>,
     plan: ModpackPlan,
     overrides: OverridesDir,
-    source: ResourceSource,
+    source: PackFormat,
 ) -> Result<ImportModpackResponse, CommandError> {
     let (adapter, format) = match source {
-        ResourceSource::Modrinth => (MODRINTH_ADAPTER, "mrpack"),
-        ResourceSource::CurseForge => (CURSEFORGE_PACK_ADAPTER, "curseforge"),
+        PackFormat::Modrinth => (MODRINTH_ADAPTER, "mrpack"),
+        PackFormat::CurseForge => (CURSEFORGE_PACK_ADAPTER, "curseforge"),
+        PackFormat::Prism => (PRISM_PACK_ADAPTER, "prism"),
     };
     let pack_sha1 = ylmcl_storage::sha1_hex(&bytes);
     let name = request

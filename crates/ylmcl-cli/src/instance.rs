@@ -31,7 +31,7 @@ pub struct InstanceArgs {
     pub action: InstanceAction,
     pub data_dir: PathBuf,
     pub id: Option<String>,
-    /// Import only: the local `.mrpack` path.
+    /// Import only: the local modpack archive path.
     pub file: Option<PathBuf>,
     pub name: Option<String>,
     pub version: Option<String>,
@@ -72,7 +72,7 @@ pub struct SessionsArgs {
 }
 
 pub fn instance_usage() -> &'static str {
-    "ylmcl-cli instance create --data-dir <DIR> --name <NAME> --version <VERSION> [--loader <KIND:VERSION>] [--source <official|local|third_party>] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--json]\n       ylmcl-cli instance list --data-dir <DIR> [--json]\n       ylmcl-cli instance show --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance rename --data-dir <DIR> --id <ID> --name <NAME> [--json]\n       ylmcl-cli instance select --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance import --data-dir <DIR> --file <PATH.mrpack> [--name <NAME>] [--java <EXE>] [--json]\n       ylmcl-cli instance loader --data-dir <DIR> --id <ID> --loader <KIND:VERSION> | --clear-loader [--json]\n       ylmcl-cli instance install --data-dir <DIR> --id <ID> [--json] [--cache <DIR>] [--concurrency <N|auto|low|balanced|fast|max>] [--download-source <auto|official|bmclapi>] [--installer-java <EXE>] [--installer-sha1 <HEX>]\n       ylmcl-cli instance launch --data-dir <DIR> --id <ID> [--json] [--account <ID>] [--wait] [--timeout <MS>]\n       ylmcl-cli instance sessions --data-dir <DIR> --id <ID> [--session <ID>] [--json]\n       ylmcl-cli sessions --game-dir <DIR> [--session <ID>] [--json]\n       ylmcl-cli sessions --data-dir <DIR> --instance <ID> [--session <ID>] [--json]"
+    "ylmcl-cli instance create --data-dir <DIR> --name <NAME> --version <VERSION> [--loader <KIND:VERSION>] [--source <official|local|third_party>] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--json]\n       ylmcl-cli instance list --data-dir <DIR> [--json]\n       ylmcl-cli instance show --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance rename --data-dir <DIR> --id <ID> --name <NAME> [--json]\n       ylmcl-cli instance select --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance import --data-dir <DIR> --file <PACK.mrpack|PACK.zip> [--name <NAME>] [--java <EXE>] [--json]\n       ylmcl-cli instance loader --data-dir <DIR> --id <ID> --loader <KIND:VERSION> | --clear-loader [--json]\n       ylmcl-cli instance install --data-dir <DIR> --id <ID> [--json] [--cache <DIR>] [--concurrency <N|auto|low|balanced|fast|max>] [--download-source <auto|official|bmclapi>] [--installer-java <EXE>] [--installer-sha1 <HEX>]\n       ylmcl-cli instance launch --data-dir <DIR> --id <ID> [--json] [--account <ID>] [--wait] [--timeout <MS>]\n       ylmcl-cli instance sessions --data-dir <DIR> --id <ID> [--session <ID>] [--json]\n       ylmcl-cli sessions --game-dir <DIR> [--session <ID>] [--json]\n       ylmcl-cli sessions --data-dir <DIR> --instance <ID> [--session <ID>] [--json]"
 }
 
 fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {
@@ -379,7 +379,7 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
     }
     if action == InstanceAction::Import && file.is_none() {
         return Err(CliError::Args(
-            "import needs --file <PATH.mrpack>".to_string(),
+            "import needs --file <PACK.mrpack|PACK.zip>".to_string(),
         ));
     }
     if action != InstanceAction::Import && file.is_some() {
