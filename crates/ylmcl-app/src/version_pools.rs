@@ -408,7 +408,7 @@ pub(crate) fn classify_pool(
         .map(|classified| classified.snapshot)
 }
 
-fn classify_pool_detailed(
+pub(crate) fn classify_pool_detailed(
     root: &Path,
     kind: VersionPoolKind,
     pool_id: String,

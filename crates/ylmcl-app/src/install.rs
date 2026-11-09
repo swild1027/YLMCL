@@ -87,7 +87,7 @@ impl Settings {
         };
         let (root, version, scope) = match instance.as_ref() {
             Some(instance) => {
-                let version = if instance.is_local() {
+                let version = if instance.preserves_existing_layout() {
                     instance.runtime_version()?
                 } else {
                     instance.game_version()?
@@ -385,7 +385,7 @@ async fn prepare(
     if let Some(instance) = settings
         .instance
         .as_ref()
-        .filter(|instance| instance.is_local())
+        .filter(|instance| instance.preserves_existing_layout())
     {
         let input = prepare_local_repair(settings, instance).await?;
         orchestrator_config.verify_existing = true;
@@ -549,7 +549,10 @@ async fn prepare_local_repair(
         )?;
         graph.insert_document(document);
     }
-    if graph.get(&launch.jar_id).is_none() {
+    let jar_document = local_version_dir(root, &launch.jar_id)
+        .map_err(error)?
+        .join(format!("{}.json", launch.jar_id));
+    if graph.get(&launch.jar_id).is_none() && jar_document.is_file() {
         graph.insert_document(read_local_document(root, launch.jar_id.clone()).await?);
     }
     let request = InstallRequest {
@@ -563,10 +566,26 @@ async fn prepare_local_repair(
     };
     let plan =
         resolve_local_repair_plan(&graph, &request, &launch.jar_id, &writable).map_err(error)?;
-    let marker = InstanceDocument {
-        relative: SafeRelativePath::parse(format!(".ylmcl/repairs/{}.json", instance.id()))
-            .map_err(error)?,
-        json: serde_json::json!({ "version": folder }),
+    let marker = if instance.document.source.adapter.as_deref()
+        == Some(crate::source::CLIENT_PACK_ADAPTER)
+    {
+        let mut json = graph
+            .get(folder)
+            .expect("root document was loaded")
+            .json
+            .clone();
+        json["jar"] = serde_json::Value::String(launch.jar_id.clone());
+        InstanceDocument {
+            relative: SafeRelativePath::parse(format!("versions/{folder}/{folder}.json"))
+                .map_err(error)?,
+            json,
+        }
+    } else {
+        InstanceDocument {
+            relative: SafeRelativePath::parse(format!(".ylmcl/repairs/{}.json", instance.id()))
+                .map_err(error)?,
+            json: serde_json::json!({ "version": folder }),
+        }
     };
     Ok(InstallInput {
         plan,

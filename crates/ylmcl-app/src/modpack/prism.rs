@@ -224,7 +224,7 @@ pub(crate) fn save_patch(
     patch: &LaunchPatch,
 ) -> Result<(), CommandError> {
     let bytes = serde_json::to_vec(patch).map_err(install_error)?;
-    ylmcl_storage::write_atomic_blocking(&instance.dir.join(LAUNCH_PATCH_FILE), &bytes)
+    ylmcl_storage::write_atomic_blocking(instance.dir.join(LAUNCH_PATCH_FILE), &bytes)
         .map_err(install_error)
 }
 

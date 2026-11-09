@@ -21,12 +21,13 @@ use ylmcl_download::{DownloadError, DownloadManager, DownloadSpec};
 use ylmcl_orchestrator::zip::PackArchive;
 
 use crate::source::{
-    cancellation_error, CURSEFORGE_PACK_ADAPTER, HMCL_PACK_ADAPTER, MCBBS_PACK_ADAPTER,
-    MODRINTH_ADAPTER, PRISM_PACK_ADAPTER,
+    cancellation_error, CLIENT_PACK_ADAPTER, CURSEFORGE_PACK_ADAPTER, HMCL_PACK_ADAPTER,
+    MCBBS_PACK_ADAPTER, MODRINTH_ADAPTER, PRISM_PACK_ADAPTER,
 };
 use crate::{curseforge, instances, AppConfig, AppService};
 
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
+mod client;
 mod hmcl;
 pub(crate) mod prism;
 
@@ -36,6 +37,7 @@ enum PackFormat {
     Prism,
     Hmcl,
     Mcbbs,
+    Client,
 }
 
 struct LocalPack {
@@ -78,9 +80,11 @@ pub(crate) async fn import_local(
         (PackFormat::Hmcl, hmcl::hmcl(&mut archive, &manifest)?)
     } else if let Some(pack) = prism::identify(&mut archive)? {
         (PackFormat::Prism, pack)
+    } else if let Some(pack) = client::identify(&mut archive)? {
+        (PackFormat::Client, pack)
     } else {
         return Err(CommandError::invalid_argument(
-            "未找到支持的客户端整合包清单。请选择 Modrinth、CurseForge、Prism / MultiMC、HMCL 或 MCBBS 整合包。",
+            "未找到支持的客户端整合包清单或完整客户端。请选择 Modrinth、CurseForge、Prism / MultiMC、HMCL、MCBBS 整合包或包含 versions 目录的完整客户端 ZIP。",
         ));
     };
     if request
@@ -204,6 +208,7 @@ async fn import_plan(
         PackFormat::Prism => (PRISM_PACK_ADAPTER, "prism"),
         PackFormat::Hmcl => (HMCL_PACK_ADAPTER, "hmcl"),
         PackFormat::Mcbbs => (MCBBS_PACK_ADAPTER, "mcbbs"),
+        PackFormat::Client => (CLIENT_PACK_ADAPTER, "client"),
     };
     let pack_sha1 = ylmcl_storage::sha1_file(&request.path)
         .await
@@ -235,10 +240,16 @@ async fn import_plan(
     // isolating policy here would silently split user data, so refuse instead
     // of guessing. Any undecidable policy is refused for the same reason.
     let policy = instances::launcher_isolation_policy(data_dir)?;
-    match policy.resolve(IsolationFacts {
-        mod_capable: loader_component.is_some(),
-        release: None,
-    }) {
+    let layout = if matches!(source, PackFormat::Client) {
+        // Existing clients already carry their writable directory layout.
+        Ok(false)
+    } else {
+        policy.resolve(IsolationFacts {
+            mod_capable: loader_component.is_some(),
+            release: None,
+        })
+    };
+    match layout {
         Ok(false) => {}
         Ok(true) => {
             return Err(CommandError::new(
@@ -261,7 +272,7 @@ async fn import_plan(
         }
     }
 
-    let instance = instances::create(
+    let mut instance = instances::create(
         data_dir,
         CreateInstanceRequest {
             name,
@@ -298,7 +309,11 @@ async fn import_plan(
         if let Some(patch) = &overrides.prism_patch {
             prism::save_patch(&instance, patch)?;
         }
-        populate(config, &game_dir, archive, overrides, &plan).await
+        let stats = populate(config, &game_dir, archive, overrides, &plan).await?;
+        if matches!(source, PackFormat::Client) {
+            instances::pin_imported_client(&mut instance, &plan.minecraft)?;
+        }
+        Ok::<_, CommandError>(stats)
     }
     .await;
     match result {
@@ -306,7 +321,12 @@ async fn import_plan(
             instance: instance.summary(false),
             managed_files: stats.files,
             overrides: stats.overrides,
-            loader: loader_component,
+            loader: instance
+                .document
+                .components
+                .iter()
+                .find(|component| component.id != "game")
+                .cloned(),
         }),
         Err(error) => {
             // No install marker exists yet, so this half-imported instance is
@@ -735,6 +755,227 @@ mod tests {
             entries.push(("overrides/config/example.txt", b"user data"));
         }
         zip(&entries)
+    }
+
+    #[tokio::test]
+    async fn a_complete_client_zip_preserves_its_inherited_profile_and_game_files() {
+        let data = data_dir();
+        let path = data.path().join("complete-client.zip");
+        std::fs::write(&path, zip(&[
+            ("Client/.minecraft/versions/base/base.json", br#"{"id":"base","mainClass":"example.Main","minecraftArguments":"--username ${auth_player_name}"}"#),
+            ("Client/.minecraft/versions/base/base.jar", b"client"),
+            ("Client/.minecraft/versions/custom/custom.json", br#"{"id":"custom","inheritsFrom":"base","mainClass":"example.Custom"}"#),
+            ("Client/.minecraft/mods/example.jar", b"mod"),
+            ("Client/.minecraft/options.txt", b"lang:en_us"),
+            ("Client/launcher.exe", b"outside game root"),
+        ])).unwrap();
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let result = service
+            .import_modpack(ImportModpackRequest {
+                path,
+                name: None,
+                java: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(result.instance.name, "custom");
+        assert_eq!(
+            result.instance.source.adapter.as_deref(),
+            Some(CLIENT_PACK_ADAPTER)
+        );
+        assert_eq!(
+            std::fs::read(result.instance.game_dir.join("mods/example.jar")).unwrap(),
+            b"mod"
+        );
+        assert!(!result.instance.game_dir.join("launcher.exe").exists());
+        let launch = ylmcl_core::resolve_legacy_launch_plan(
+            &ylmcl_core::LaunchPaths::new(&result.instance.game_dir, &result.instance.game_dir),
+            "custom",
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(launch.jar_id, "base");
+        assert_eq!(launch.main_class, "example.Custom");
+    }
+
+    #[tokio::test]
+    async fn a_complete_client_install_preserves_isolated_mods_and_inherited_jar() {
+        let data = data_dir();
+        let path = data.path().join("isolated-client.zip");
+        let client = b"fixture client jar";
+        let base = serde_json::json!({
+            "id":"base","clientVersion":"1.20.1","mainClass":"example.Main",
+            "minecraftArguments":"--username ${auth_player_name}",
+            "downloads":{"client":{"url":"https://example.invalid/client.jar",
+                "sha1":ylmcl_storage::sha1_hex(client),"size":client.len()}}
+        })
+        .to_string();
+        std::fs::write(
+            &path,
+            zip(&[
+                ("versions/base/base.json", base.as_bytes()),
+                ("versions/base/base.jar", client),
+                (
+                    "versions/Pack/Pack.json",
+                    br#"{"id":"Pack","inheritsFrom":"base","mainClass":"example.Custom"}"#,
+                ),
+                ("versions/Pack/mods/example.jar", b"mod"),
+                ("versions/Pack/options.txt", b"lang:zh_cn"),
+            ]),
+        )
+        .unwrap();
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            launch_test_hook: Some(crate::LaunchTestHook {
+                program: std::env::current_exe().unwrap(),
+                args: vec![
+                    "--exact".into(),
+                    "modpack::tests::client_launch_child".into(),
+                ],
+            }),
+            ..Default::default()
+        })
+        .unwrap();
+        let result = service
+            .import_modpack(ImportModpackRequest {
+                path,
+                name: None,
+                java: None,
+            })
+            .await
+            .unwrap();
+        let mut request = ylmcl_contract::StartInstallRequest::new("", "");
+        request.instance_id = Some(result.instance.id.clone());
+        let job = service.start_install(request).unwrap();
+        let outcome = service.wait(&job.job_id).await.unwrap();
+        assert!(
+            matches!(outcome, crate::JobOutcome::Succeeded { .. }),
+            "{outcome:?}"
+        );
+        let registry = instances::find(data.path(), &result.instance.id).unwrap();
+        let installed = registry.find(&result.instance.id).unwrap();
+        assert!(installed.is_installed());
+        assert_eq!(installed.runtime_version().unwrap(), "Pack");
+        assert_eq!(installed.game_version().unwrap(), "1.20.1");
+        let writable = installed.writable_game_dir("Pack", None);
+        assert_eq!(writable, result.instance.game_dir.join("versions/Pack"));
+        assert_eq!(
+            std::fs::read(writable.join("mods/example.jar")).unwrap(),
+            b"mod"
+        );
+        let launch = ylmcl_core::resolve_legacy_launch_plan(
+            &ylmcl_core::LaunchPaths::new(&result.instance.game_dir, &result.instance.game_dir)
+                .with_local_writable_dir(&writable),
+            "Pack",
+            &Default::default(),
+        )
+        .unwrap();
+        assert_eq!(launch.jar_id, "base");
+        assert_eq!(launch.main_class, "example.Custom");
+        let mut request = ylmcl_contract::LaunchRequest::new("", "");
+        request.instance_id = Some(result.instance.id);
+        request.wait = true;
+        request.timeout_ms = Some(10_000);
+        let report = service.launch(request).await.unwrap();
+        assert_eq!(report.game_dir, writable);
+        assert_eq!(report.exit_code, Some(0));
+    }
+
+    #[test]
+    fn client_launch_child() {}
+
+    #[tokio::test]
+    async fn a_flattened_client_can_repair_a_jar_without_the_original_json() {
+        let data = data_dir();
+        let path = data.path().join("flattened.zip");
+        let client = b"fixture flattened client";
+        let document = serde_json::json!({
+            "id":"Pack", "clientVersion":"1.20.1", "jar":"base", "mainClass":"example.Main",
+            "downloads":{"client":{"url":"https://example.invalid/client.jar",
+                "sha1":ylmcl_storage::sha1_hex(client),"size":client.len()}}
+        })
+        .to_string();
+        std::fs::write(
+            &path,
+            zip(&[
+                ("versions/Pack/Pack.json", document.as_bytes()),
+                ("versions/base/base.jar", client),
+                ("versions/Pack/game/mods/example.jar", b"mod"),
+            ]),
+        )
+        .unwrap();
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let imported = service
+            .import_modpack(ImportModpackRequest {
+                path,
+                name: None,
+                java: None,
+            })
+            .await
+            .unwrap();
+        let mut request = ylmcl_contract::StartInstallRequest::new("", "");
+        request.instance_id = Some(imported.instance.id.clone());
+        let job = service.start_install(request).unwrap();
+        let outcome = service.wait(&job.job_id).await.unwrap();
+        assert!(
+            matches!(outcome, crate::JobOutcome::Succeeded { .. }),
+            "{outcome:?}"
+        );
+        let registry = instances::find(data.path(), &imported.instance.id).unwrap();
+        let installed = registry.find(&imported.instance.id).unwrap();
+        assert_eq!(installed.game_version().unwrap(), "1.20.1");
+        assert_eq!(
+            installed.writable_game_dir("Pack", None),
+            imported.instance.game_dir.join("versions/Pack/game")
+        );
+        assert!(!imported
+            .instance
+            .game_dir
+            .join("versions/base/base.json")
+            .exists());
+    }
+
+    #[tokio::test]
+    async fn a_client_with_multiple_independent_versions_is_rejected_before_instance_creation() {
+        let data = data_dir();
+        let path = data.path().join("multiple.zip");
+        std::fs::write(
+            &path,
+            zip(&[
+                (
+                    "versions/a/a.json",
+                    br#"{"id":"a","mainClass":"example.Main"}"#,
+                ),
+                (
+                    "versions/b/b.json",
+                    br#"{"id":"b","mainClass":"example.Main"}"#,
+                ),
+            ]),
+        )
+        .unwrap();
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let error = service
+            .import_modpack(ImportModpackRequest {
+                path,
+                name: None,
+                java: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("多个独立版本"), "{error}");
+        assert!(instances::list(data.path()).unwrap().instances.is_empty());
     }
 
     #[tokio::test]

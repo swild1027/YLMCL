@@ -994,7 +994,7 @@ async fn launch_owned(
         let isolation = instance.isolation_override()?;
         target.spec.isolation = isolation.or_else(|| instance.effective_isolation());
         target.spec.local_writable_dir = instance
-            .is_local()
+            .preserves_existing_layout()
             .then(|| instance.writable_game_dir(&target.spec.version, isolation));
     }
     let prepared_config = config.clone();

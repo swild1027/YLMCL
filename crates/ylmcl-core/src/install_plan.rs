@@ -923,11 +923,12 @@ fn resolve_plan(
     }
     let mut merged = merged.ok_or_else(|| PlanError::UnknownVersion(request.root_id.clone()))?;
     if let Some((client_folder, _)) = repair {
-        let client = graph
-            .get(client_folder)
-            .ok_or_else(|| PlanError::UnknownVersion(client_folder.to_string()))?;
         merged.jar_id = client_folder.to_string();
-        merged.client = parse_client(&client.json);
+        // Flattened external profiles may retain the client's download entry
+        // but only ship the referenced JAR, without its original JSON.
+        if let Some(client) = graph.get(client_folder) {
+            merged.client = parse_client(&client.json);
+        }
     }
     let mut plan = build_plan(
         &merged,

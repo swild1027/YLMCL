@@ -37,6 +37,7 @@ pub(crate) const CURSEFORGE_PACK_ADAPTER: &str = "curseforge-pack-v1";
 pub(crate) const PRISM_PACK_ADAPTER: &str = "prism-pack-v1";
 pub(crate) const HMCL_PACK_ADAPTER: &str = "hmcl-pack";
 pub(crate) const MCBBS_PACK_ADAPTER: &str = "mcbbs-pack";
+pub(crate) const CLIENT_PACK_ADAPTER: &str = "complete-client-zip";
 
 /// Whether one persisted source record is the right origin for a loader id.
 pub(crate) fn loader_matches_source(loader_id: &str, adapter: Option<&str>) -> bool {
@@ -683,6 +684,7 @@ pub(crate) fn source_supports_install(source: &InstanceSource) -> bool {
                     | PRISM_PACK_ADAPTER
                     | HMCL_PACK_ADAPTER
                     | MCBBS_PACK_ADAPTER
+                    | CLIENT_PACK_ADAPTER
             )
         ),
     }
