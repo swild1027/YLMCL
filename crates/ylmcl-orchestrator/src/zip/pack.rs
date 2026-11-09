@@ -73,6 +73,7 @@ impl PackArchive {
         prefix: &Path,
         staging: &Path,
         excludes: &[String],
+        mapped: &[(String, String)],
     ) -> Result<(), String> {
         let mut remaining = MAX_UNPACKED_BYTES;
         for (name, raw_name) in &self.names {
@@ -86,27 +87,42 @@ impl PackArchive {
                 fs::create_dir_all(&target).map_err(|error| error.to_string())?;
                 continue;
             }
-            let entry = self
-                .zip
-                .by_name(raw_name)
-                .map_err(|error| error.to_string())?;
-            if entry.enclosed_name().is_none() || entry.is_symlink() {
-                return Err(format!("unsafe zip entry: {name}"));
-            }
-            let size = entry.size();
-            remaining = remaining.checked_sub(size).ok_or_else(|| {
-                format!("archive exceeds the {MAX_UNPACKED_BYTES}-byte extraction limit")
-            })?;
-            if let Some(parent) = target.parent() {
-                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
-            }
-            let mut output = File::create(&target).map_err(|error| error.to_string())?;
-            let written = io::copy(&mut entry.take(size + 1), &mut output)
-                .map_err(|error| format!("{name}: {error}"))?;
-            if written != size {
-                return Err(format!("uncompressed size mismatch for {name}"));
-            }
+            copy_entry(&mut self.zip, raw_name, &target, &mut remaining)?;
+        }
+        for (source, target) in mapped {
+            let raw_name = self
+                .names
+                .get(source)
+                .ok_or_else(|| format!("zip entry {source} not found"))?;
+            let target = staging.join(prefix).join(safe_entry_path(target)?);
+            copy_entry(&mut self.zip, raw_name, &target, &mut remaining)?;
         }
         Ok(())
     }
+}
+
+fn copy_entry(
+    zip: &mut ZipArchive<BufReader<File>>,
+    name: &str,
+    target: &Path,
+    remaining: &mut u64,
+) -> Result<(), String> {
+    let entry = zip.by_name(name).map_err(|error| error.to_string())?;
+    if entry.enclosed_name().is_none() || entry.is_symlink() || !entry.is_file() {
+        return Err(format!("unsafe zip entry: {name}"));
+    }
+    let size = entry.size();
+    *remaining = remaining
+        .checked_sub(size)
+        .ok_or_else(|| format!("archive exceeds the {MAX_UNPACKED_BYTES}-byte extraction limit"))?;
+    if let Some(parent) = target.parent() {
+        fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    let mut output = File::create(target).map_err(|error| error.to_string())?;
+    let written = io::copy(&mut entry.take(size + 1), &mut output)
+        .map_err(|error| format!("{name}: {error}"))?;
+    if written != size {
+        return Err(format!("uncompressed size mismatch for {name}"));
+    }
+    Ok(())
 }

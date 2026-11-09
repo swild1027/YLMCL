@@ -403,11 +403,23 @@ async fn prepare(
     // The source owns which documents a combination needs: the official
     // manifest chain for vanilla, or a Fabric profile plus its inherited game
     // version. The planner stays offline and only sees the finished graph.
+    let prism_patch = match settings.instance.as_ref() {
+        Some(instance) => crate::modpack::prism::load_patch(instance).await?,
+        None => None,
+    };
+    let components = if prism_patch
+        .as_ref()
+        .is_some_and(|patch| patch.replaces_profile())
+    {
+        &[]
+    } else {
+        settings.components.as_slice()
+    };
     let mut resolved = crate::source::resolve(
         client,
         config,
         &settings.version,
-        &settings.components,
+        components,
         settings.installer_sha1.as_deref(),
         crate::source::SourceChoices {
             download: &download,
@@ -417,8 +429,8 @@ async fn prepare(
         cancel,
     )
     .await?;
-    if let Some(instance) = settings.instance.as_ref() {
-        crate::modpack::prism::apply_patch(instance, &mut resolved).await?;
+    if let Some(patch) = prism_patch {
+        patch.apply(&mut resolved)?;
     }
     let installer_material = resolved.installer;
     let mut graph = VersionGraph::new();

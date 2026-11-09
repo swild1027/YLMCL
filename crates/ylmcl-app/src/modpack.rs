@@ -328,6 +328,7 @@ struct OverridesDir {
     dir: String,
     exclude: Vec<String>,
     prism_patch: Option<prism::LaunchPatch>,
+    mapped: Vec<(String, String)>,
 }
 
 async fn populate(
@@ -341,7 +342,12 @@ async fn populate(
     let overrides_count = tokio::task::spawn_blocking(move || {
         let staging = destination.join(format!(".import-{}", std::process::id()));
         archive
-            .extract(Path::new(&overrides.dir), &staging, &overrides.exclude)
+            .extract(
+                Path::new(&overrides.dir),
+                &staging,
+                &overrides.exclude,
+                &overrides.mapped,
+            )
             .map_err(|error| {
                 CommandError::new(
                     ErrorCode::InstallFailed,
@@ -522,6 +528,7 @@ fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> 
         dir: safe.to_string_lossy().into_owned(),
         exclude: Vec::new(),
         prism_patch: None,
+        mapped: Vec::new(),
     })
 }
 
@@ -728,6 +735,82 @@ mod tests {
             entries.push(("overrides/config/example.txt", b"user data"));
         }
         zip(&entries)
+    }
+
+    #[tokio::test]
+    async fn a_prism_local_library_is_materialized_and_preserved_in_the_install_profile() {
+        let data = data_dir();
+        let path = data.path().join("prism.zip");
+        let index = br#"{
+            "formatVersion":1,
+            "components":[{"uid":"net.minecraft","version":"1.20.1"},{"uid":"example.bootstrap"}]
+        }"#;
+        let patch = br#"{
+            "formatVersion":1,"uid":"example.bootstrap","mainClass":"example.Main",
+            "+jvmArgs":["-Dfixture=yes"],"libraries":[{"name":"example:bootstrap:1:client","MMC-hint":"local"}]
+        }"#;
+        std::fs::write(
+            &path,
+            zip(&[
+                ("Example/mmc-pack.json", index),
+                ("Example/instance.cfg", b"name=Prism Fixture"),
+                ("Example/patches/example.bootstrap.json", patch),
+                (
+                    "Example/libraries/bootstrap-1-client.jar",
+                    b"fixture jar payload",
+                ),
+            ]),
+        )
+        .unwrap();
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let imported = service
+            .import_modpack(ImportModpackRequest {
+                path,
+                name: None,
+                java: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(imported.instance.name, "Prism Fixture");
+        assert_eq!(
+            std::fs::read(
+                imported
+                    .instance
+                    .game_dir
+                    .join("libraries/example/bootstrap/1/bootstrap-1-client.jar")
+            )
+            .unwrap(),
+            b"fixture jar payload"
+        );
+        let registry = instances::find(data.path(), &imported.instance.id).unwrap();
+        let instance = registry.find(&imported.instance.id).unwrap();
+        let mut resolved = crate::source::ResolvedSource {
+            root_id: "1.20.1".into(),
+            documents: vec![(
+                "1.20.1".into(),
+                serde_json::json!({"id":"1.20.1", "mainClass":"net.minecraft.client.main.Main"}),
+            )],
+            checksum_policy: ylmcl_core::ChecksumPolicy::RequireDeclared,
+            loader: ylmcl_core::LoaderSelection::Auto,
+            installer: None,
+        };
+        prism::load_patch(instance)
+            .await
+            .unwrap()
+            .unwrap()
+            .apply(&mut resolved)
+            .unwrap();
+        let profile = &resolved.documents[0].1;
+        assert_eq!(profile["mainClass"], "example.Main");
+        assert_eq!(profile["arguments"]["jvm"][0], "-Dfixture=yes");
+        assert_eq!(
+            profile["libraries"][0],
+            serde_json::json!({"name":"example:bootstrap:1:client"})
+        );
     }
 
     #[tokio::test]
