@@ -95,6 +95,7 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
     }
   }
   async function importAndInstall(path: string, name?: string) {
+    publish({ error: "" });
     const imported = await mutate(() => adapter.importModpack({ path, name }));
     await mutate(() => adapter.select({ instance_id: imported.instance.id }));
     const job = await adapter.install(imported.instance.id);

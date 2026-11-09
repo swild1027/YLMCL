@@ -442,24 +442,47 @@
 .native-drop-overlay span {
   color: var(--muted);
 }
-.native-import-status {
+.native-download-float {
   position: fixed;
-  right: 28px;
-  bottom: 60px;
-  z-index: 80;
-  display: grid;
-  gap: 7px;
-  width: min(360px, calc(100vw - 56px));
-  padding: 18px 20px;
-  border: 1px solid var(--accent);
-  border-radius: 12px;
+  right: 24px;
+  bottom: 48px;
+  z-index: 60;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: min(300px, calc(100vw - 48px));
+  padding: 10px 15px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
   background: var(--surface);
-  pointer-events: none;
+  color: var(--text);
+  text-align: left;
+  cursor: pointer;
+  box-shadow: 0 7px 24px #0003;
+  transition:
+    background var(--ui-fast),
+    border-color var(--ui-fast);
 }
-.native-import-status span {
+.native-download-float:hover {
+  background: var(--surface-hover);
+  border-color: var(--accent);
+}
+.native-download-float svg {
+  flex: none;
+  color: var(--accent);
+}
+.native-download-float span {
+  min-width: 0;
+}
+.native-download-float strong,
+.native-download-float small {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.native-download-float small {
   color: var(--muted);
-  font-size: 13px;
-  line-height: 1.6;
 }
 @media (max-width: 1000px) {
   .native-current-instance {
@@ -519,6 +542,66 @@
   padding: 24px;
   background: var(--surface);
   border-radius: 10px;
+}
+.native-job + .native-job {
+  margin-top: 12px;
+}
+.native-job-phase {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 5px 0 0;
+  color: var(--accent);
+}
+.native-job-import progress {
+  width: 100%;
+  margin-top: 16px;
+  height: 8px;
+  accent-color: var(--accent);
+}
+.native-job-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+  margin: 10px 0 0;
+}
+.native-job-metrics dt,
+.native-job-files p {
+  color: var(--muted);
+}
+.native-job-metrics dd {
+  margin: 2px 0 0;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+}
+.native-job-files {
+  border-top: 1px solid var(--border);
+  padding-top: 16px;
+}
+.native-job-files h3 span {
+  margin-left: 6px;
+  color: var(--muted);
+  font-weight: 400;
+}
+.native-job-files ul {
+  list-style: none;
+  margin: 6px 0;
+  padding: 0;
+}
+.native-job-files li {
+  display: grid;
+  grid-template-columns: minmax(90px, 9em) minmax(0, 1fr);
+  gap: 12px;
+  padding: 6px 0;
+}
+.native-job-files li span {
+  color: var(--muted);
+}
+.native-job-files li strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
 }
 .native-job-heading {
   display: flex;

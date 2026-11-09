@@ -330,6 +330,22 @@ pub struct JobProgress {
     pub total: Option<u64>,
 }
 
+/// The work currently visible in an install job, independent of sampled events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallActivity {
+    pub title: String,
+    pub phase: String,
+    pub files_in_progress: usize,
+    pub current_files: Vec<InstallActivityFile>,
+    pub network_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallActivityFile {
+    pub name: String,
+    pub role: String,
+}
+
 /// One file that failed inside a job, recorded by the terminating snapshot.
 ///
 /// Since contract version 20, additive: it travels in the new
@@ -363,6 +379,8 @@ fn is_zero(value: &u64) -> bool {
 pub struct JobStatusSnapshot {
     pub job_id: String,
     pub state: JobStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<InstallActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<JobProgress>,
     /// Structured failure; absent while running and on a successful commit.
@@ -724,6 +742,7 @@ mod tests {
         let snapshot = JobStatusSnapshot {
             job_id: "job-1".to_string(),
             state: JobStatus::Failed,
+            activity: None,
             progress: Some(JobProgress {
                 completed: 3,
                 total: Some(10),
@@ -770,6 +789,7 @@ mod tests {
         let snapshot = JobStatusSnapshot {
             job_id: "job-1".to_string(),
             state: JobStatus::Running,
+            activity: None,
             progress: None,
             error: None,
             outcome: None,

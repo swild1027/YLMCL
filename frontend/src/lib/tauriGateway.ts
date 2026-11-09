@@ -34,6 +34,13 @@ export type JobEventDto =
 export interface JobStatusSnapshot {
   job_id: string;
   state: "running" | "committed" | "failed" | "cancelled";
+  activity?: {
+    title: string;
+    phase: string;
+    files_in_progress: number;
+    current_files: { name: string; role: string }[];
+    network_bytes: number;
+  };
   progress?: { completed: number; total?: number };
   error?: CommandError;
   outcome?: JobOutcomeDto;

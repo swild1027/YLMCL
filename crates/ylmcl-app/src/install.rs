@@ -22,7 +22,7 @@ use ylmcl_core::{
     LaunchOptions, LaunchPaths, LaunchProfile, LoaderSelection, PlanPaths, RuleEnvironment,
     SafeRelativePath, VersionDocument, VersionGraph,
 };
-use ylmcl_download::{CancelToken, DownloadManager, DownloadSourceMode};
+use ylmcl_download::{DownloadManager, DownloadSourceMode};
 use ylmcl_orchestrator::installer_run::StepProgress;
 use ylmcl_orchestrator::{
     AdaptiveConfig, HttpSidecarResolver, InstallEvent, InstallInput, InstallOptions,
@@ -366,7 +366,7 @@ async fn prepare(
     client: &reqwest::Client,
     config: &AppConfig,
     settings: &Settings,
-    cancel: &CancelToken,
+    job: &Job,
 ) -> Result<PreparedInstall, CommandError> {
     let mut orchestrator_config = config.orchestrator_config(settings);
     let download = DownloadManager::new(orchestrator_config.download.clone()).map_err(|error| {
@@ -375,6 +375,8 @@ async fn prepare(
             format!("cannot start downloader: {error}"),
         )
     })?;
+    job.track_network(download.network_counter());
+    let cancel = &job.cancel;
     let sidecars = HttpSidecarResolver::new(config.sidecar_timeout).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -799,7 +801,7 @@ pub(crate) async fn run(
         orchestrator,
         input,
         installer,
-    } = match prepare(&client, &config, &settings, &job.cancel).await {
+    } = match prepare(&client, &config, &settings, &job).await {
         Ok(prepared) => prepared,
         // A cancelled job reports Cancelled even when the request that lost the
         // race failed first: the user asked to stop, not to fail.
@@ -817,6 +819,7 @@ pub(crate) async fn run(
     // the normal install below still owns the marker, so a failure here
     // leaves the previous revision usable.
     if let Some(phase) = installer {
+        job.set_phase("installing_loader");
         let result = run_installer_phase(&job, &events, &config, &settings, phase).await;
         if let Err(error) = result {
             return if job.cancel.is_cancelled() {
@@ -919,7 +922,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_late_forwarder_cannot_publish_after_the_job_terminal() {
-        let job = Arc::new(Job::new("panic-tail".into(), PathBuf::from("assets")));
+        let job = Arc::new(Job::new(
+            "panic-tail".into(),
+            PathBuf::from("assets"),
+            "Test instance".into(),
+        ));
         let (sender, receiver) = mpsc::channel(4);
         let (events, mut observer) = broadcast::channel(16);
         sender.send(staged(1)).await.unwrap();
@@ -956,7 +963,11 @@ mod tests {
     async fn a_file_storm_is_coalesced_into_a_bounded_batch_and_reported() {
         let (sender, receiver) = mpsc::channel(65_536);
         let (events, mut subscriber) = broadcast::channel(4096);
-        let job = Arc::new(Job::new("job-storm".to_string(), PathBuf::from("assets")));
+        let job = Arc::new(Job::new(
+            "job-storm".to_string(),
+            PathBuf::from("assets"),
+            "Test instance".into(),
+        ));
         let dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let forwarder = tokio::spawn(forward_events(
             Arc::clone(&job),

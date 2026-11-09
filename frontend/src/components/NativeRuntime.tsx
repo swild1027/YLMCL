@@ -154,6 +154,11 @@ export default function NativeRuntime({
         )}
       </div>
       <p className="secondary-intro">{identity}</p>
+      {launching && (
+        <p className="secondary-intro" role="status">
+          正在检查启动身份、Java 和版本文件，准备打开游戏。
+        </p>
+      )}
       {error && (
         <p className="inline-error" role="alert">
           {error}

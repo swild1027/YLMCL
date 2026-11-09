@@ -16,7 +16,9 @@ use ylmcl_contract::{
     ResourceInstallResponse, ResourceInstallTarget, ResourceInstalledResponse, ResourceReceipt,
     ResourceSetEnabledRequest, ResourceSource,
 };
-use ylmcl_contract::{ImportModpackRequest, ImportModpackResponse, ModpackInstallRequest};
+use ylmcl_contract::{
+    ImportModpackRequest, ImportModpackResponse, ModpackInstallRequest, PackImportUpdate,
+};
 use ylmcl_download::{DownloadManager, DownloadOptions, DownloadSpec};
 use ylmcl_storage::sha1_hex;
 
@@ -845,6 +847,7 @@ impl AppService {
         request: ModpackInstallRequest,
     ) -> Result<ImportModpackResponse, CommandError> {
         request.validate()?;
+        modpack::report(PackImportUpdate::ResolvingSource);
         let data_dir = self.require_data_dir()?.to_path_buf();
         let curseforge = match request.source {
             ResourceSource::Modrinth => None,
@@ -902,6 +905,12 @@ impl AppService {
         let cached = path.exists()
             && file_sha1(&path).is_some_and(|sha1| sha1.eq_ignore_ascii_case(&resolved.sha1));
         if !cached {
+            let total = (resolved.size > 0).then_some(resolved.size);
+            modpack::report(PackImportUpdate::DownloadingArchive {
+                name: resolved.file_name.clone(),
+                downloaded: 0,
+                total,
+            });
             let download = DownloadManager::new(crate::install::file_download_config(
                 &self.config,
             )?)
@@ -911,19 +920,36 @@ impl AppService {
                     format!("cannot start the download manager: {error}"),
                 )
             })?;
-            let spec = DownloadSpec::new(
-                [resolved.url.as_str()],
-                resolved.sha1.clone(),
-                if resolved.size > 0 {
-                    Some(resolved.size)
-                } else {
-                    None
+            let spec = DownloadSpec::new([resolved.url.as_str()], resolved.sha1.clone(), total);
+            let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
+            let transfer = download.download(
+                &spec,
+                &path,
+                DownloadOptions {
+                    progress: Some(sender),
+                    ..Default::default()
                 },
             );
-            download
-                .download(&spec, &path, DownloadOptions::default())
-                .await
-                .map_err(download_error)?;
+            tokio::pin!(transfer);
+            let mut last_report = std::time::Instant::now();
+            loop {
+                tokio::select! {
+                    result = &mut transfer => {
+                        result.map_err(download_error)?;
+                        break;
+                    }
+                    Some(update) = progress.recv() => {
+                        if last_report.elapsed().as_millis() >= 200 {
+                            modpack::report(PackImportUpdate::DownloadingArchive {
+                                name: resolved.file_name.clone(),
+                                downloaded: update.downloaded,
+                                total: update.total,
+                            });
+                            last_report = std::time::Instant::now();
+                        }
+                    }
+                }
+            }
         }
 
         let request = ImportModpackRequest {

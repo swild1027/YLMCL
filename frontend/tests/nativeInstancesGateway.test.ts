@@ -2,6 +2,7 @@ import test, { beforeEach, afterEach } from "node:test";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { clearMocks, mockIPC } from "@tauri-apps/api/mocks";
+import { Channel } from "@tauri-apps/api/core";
 import {
   nativeInstances,
   type CreateInstanceRequest,
@@ -111,15 +112,20 @@ test("create/rename/select/install keep opaque values and use stable instance id
 
 test("loader declaration and modpack import use closed commands with exact references", async () => {
   const calls: unknown[] = [];
+  let importChannel: Channel | undefined;
   mockIPC((command, args) => {
     calls.push([command, args]);
-    if (command === "import_modpack")
+    if (command === "import_modpack") {
+      const onProgress = (args as { onProgress: unknown }).onProgress;
+      assert.ok(onProgress instanceof Channel);
+      importChannel = onProgress;
       return {
         instance,
         managed_files: 51,
         overrides: 27,
         loader: { id: "fabric", version: "0.14.23-1.20.1" },
       };
+    }
     if (command === "start_instance_install")
       return { job_id: "installer-job" };
     return instance;
@@ -164,6 +170,7 @@ test("loader declaration and modpack import use closed commands with exact refer
     [
       "import_modpack",
       {
+        onProgress: importChannel,
         request: {
           path: "C:/packs/FO 5.4.1.mrpack",
           name: "FO 5.4.1",

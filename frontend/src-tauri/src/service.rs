@@ -240,6 +240,14 @@ mod catalog_tests {
 pub async fn install_modpack(
     service: State<'_, AppService>,
     request: ModpackInstallRequest,
+    on_progress: tauri::ipc::Channel<ylmcl_contract::PackImportUpdate>,
 ) -> Result<ImportModpackResponse, CommandError> {
-    service.install_modpack(request).await
+    service
+        .observe_pack_import(
+            move |update| {
+                let _ = on_progress.send(update);
+            },
+            service.install_modpack(request),
+        )
+        .await
 }

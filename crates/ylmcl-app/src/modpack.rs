@@ -27,6 +27,23 @@ use crate::source::{
 use crate::{curseforge, instances, AppConfig, AppService};
 
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
+use ylmcl_contract::PackImportUpdate;
+
+type PackObserver = Box<dyn Fn(PackImportUpdate) + Send + Sync>;
+tokio::task_local! {
+    static PACK_OBSERVER: PackObserver;
+}
+
+pub(crate) async fn observe<T>(
+    observer: impl Fn(PackImportUpdate) + Send + Sync + 'static,
+    operation: impl std::future::Future<Output = T>,
+) -> T {
+    PACK_OBSERVER.scope(Box::new(observer), operation).await
+}
+
+pub(crate) fn report(update: PackImportUpdate) {
+    let _ = PACK_OBSERVER.try_with(|observer| observer(update));
+}
 mod atlauncher;
 mod client;
 mod ftb;
@@ -59,6 +76,7 @@ pub(crate) async fn import_local(
     data_dir: &Path,
     mut request: ImportModpackRequest,
 ) -> Result<ImportModpackResponse, CommandError> {
+    report(PackImportUpdate::ReadingManifest);
     if request
         .path
         .extension()
@@ -175,6 +193,7 @@ pub(crate) async fn import(
     data_dir: &Path,
     request: ImportModpackRequest,
 ) -> Result<ImportModpackResponse, CommandError> {
+    report(PackImportUpdate::ReadingManifest);
     let mut archive = open_pack(&request.path).await?;
     let index_bytes = archive
         .read(MODRINTH_INDEX_ENTRY, MAX_INDEX_BYTES)
@@ -226,6 +245,7 @@ pub(crate) async fn import_curseforge(
     request: ImportModpackRequest,
     api: curseforge::Api<'_>,
 ) -> Result<ImportModpackResponse, CommandError> {
+    report(PackImportUpdate::ReadingManifest);
     let mut archive = open_pack(&request.path).await?;
     let manifest = archive
         .read("manifest.json", MAX_INDEX_BYTES)
@@ -243,6 +263,7 @@ async fn import_curseforge_manifest<'a>(
     manifest: &[u8],
     api: impl FnOnce() -> Result<curseforge::Api<'a>, CommandError>,
 ) -> Result<ImportModpackResponse, CommandError> {
+    report(PackImportUpdate::ResolvingDependencies);
     let (plan, prefix) = curseforge::pack::prepare(manifest, api).await?;
     let overrides = checked_overrides_prefix(&prefix)?;
     import_plan(
@@ -444,6 +465,7 @@ async fn populate(
     let archives = overrides.archives;
     let destination = game_dir.to_path_buf();
     let overrides_count = if let Some(mut archive) = archive {
+        report(PackImportUpdate::ExtractingOverrides);
         tokio::task::spawn_blocking(move || {
             let staging = destination.join(format!(".import-{}", std::process::id()));
             archive
@@ -479,6 +501,13 @@ async fn populate(
         0
     };
 
+    let total = plan.files.len();
+    if total != 0 {
+        report(PackImportUpdate::ProcessingFiles {
+            completed: 0,
+            total,
+        });
+    }
     let mut set = JoinSet::new();
     for file in &plan.files {
         let download = download.clone();
@@ -526,9 +555,17 @@ async fn populate(
                 })
         });
     }
+    let mut completed = 0;
+    let mut last_report = std::time::Instant::now();
     while let Some(joined) = set.join_next().await {
         match joined {
-            Ok(Ok(())) => {}
+            Ok(Ok(())) => {
+                completed += 1;
+                if completed == total || last_report.elapsed().as_millis() >= 200 {
+                    report(PackImportUpdate::ProcessingFiles { completed, total });
+                    last_report = std::time::Instant::now();
+                }
+            }
             Ok(Err(error)) => {
                 set.shutdown().await;
                 return Err(error);
@@ -559,17 +596,29 @@ async fn populate_components(
         return Ok(0);
     }
     let count = archives.len();
+    report(PackImportUpdate::DownloadingComponents {
+        completed: 0,
+        total: count,
+    });
     let directory = game_dir.join(".ylmcl/pack-import");
     tokio::fs::create_dir_all(&directory)
         .await
         .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
     let mut set = JoinSet::new();
     let mut containers = std::collections::BTreeMap::new();
+    let mut last_report = std::time::Instant::now();
     for (index, component) in archives.into_iter().enumerate() {
         // Solder bundles can direct hundreds of ZIPs at a single server.
         // Keep this archive lane small while the normal download limit still applies.
         if set.len() == 8 {
             collect_component(&mut set, &mut containers).await?;
+            if last_report.elapsed().as_millis() >= 200 {
+                report(PackImportUpdate::DownloadingComponents {
+                    completed: containers.len(),
+                    total: count,
+                });
+                last_report = std::time::Instant::now();
+            }
         }
         let download = download.clone();
         let destination = directory.join(format!("{index}.zip"));
@@ -598,6 +647,7 @@ async fn populate_components(
     while !set.is_empty() {
         collect_component(&mut set, &mut containers).await?;
     }
+    report(PackImportUpdate::ExtractingComponents);
     let game_dir = game_dir.to_path_buf();
     tokio::task::spawn_blocking(move || {
         let staging = directory.join("extracted");

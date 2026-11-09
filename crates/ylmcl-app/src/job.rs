@@ -1,13 +1,14 @@
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicU8, Ordering};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 
 use ylmcl_contract::{
-    event_to_json, outcome_to_json, CommandError, ErrorCode, FailedFile, JobEventDto,
-    JobOutcomeDto, JobProgress,
+    event_to_json, outcome_to_json, role_name, state_name, CommandError, ErrorCode, FailedFile,
+    InstallActivity, InstallActivityFile, JobEventDto, JobOutcomeDto, JobProgress,
 };
 use ylmcl_download::CancelToken;
 use ylmcl_orchestrator::{InstallEvent, InstallOutcome, InstallState};
@@ -62,11 +63,13 @@ struct FailedFiles {
 /// job cannot abort another.
 pub(crate) struct Job {
     pub(crate) id: String,
+    title: String,
     pub(crate) cancel: CancelToken,
     /// Where this job's asset objects land. The event DTO renders
     /// `assets_dir` from it, exactly as the CLI does.
     pub(crate) assets_dir: PathBuf,
     progress: Mutex<Option<JobProgress>>,
+    activity: Mutex<Activity>,
     /// Per-file failures, so a snapshot written after the stream is gone still
     /// names what failed and how much of it.
     failed_files: Mutex<FailedFiles>,
@@ -80,20 +83,66 @@ pub(crate) struct Job {
     terminal: watch::Sender<Option<JobOutcome>>,
 }
 
+struct Activity {
+    phase: &'static str,
+    active_files: BTreeMap<usize, (PathBuf, &'static str)>,
+    network: Option<Arc<AtomicU64>>,
+}
+
 impl Job {
-    pub(crate) fn new(id: String, assets_dir: PathBuf) -> Self {
+    pub(crate) fn new(id: String, assets_dir: PathBuf, title: String) -> Self {
         let (terminal, _) = watch::channel(None);
         Self {
             id,
+            title,
             cancel: CancelToken::default(),
             assets_dir,
             progress: Mutex::new(None),
+            activity: Mutex::new(Activity {
+                phase: "preparing",
+                active_files: BTreeMap::new(),
+                network: None,
+            }),
             failed_files: Mutex::new(FailedFiles::default()),
             reason: Mutex::new(None),
             finished: AtomicBool::new(false),
             delivery: Mutex::new(()),
             cancel_phase: AtomicU8::new(0),
             terminal,
+        }
+    }
+
+    pub(crate) fn track_network(&self, counter: Arc<AtomicU64>) {
+        self.activity.lock().unwrap().network = Some(counter);
+    }
+
+    pub(crate) fn set_phase(&self, phase: &'static str) {
+        self.activity.lock().unwrap().phase = phase;
+    }
+
+    pub(crate) fn activity(&self) -> InstallActivity {
+        let activity = self.activity.lock().unwrap();
+        InstallActivity {
+            title: self.title.clone(),
+            phase: activity.phase.into(),
+            files_in_progress: activity.active_files.len(),
+            current_files: activity
+                .active_files
+                .values()
+                .take(8)
+                .map(|(path, role)| InstallActivityFile {
+                    name: path
+                        .file_name()
+                        .unwrap_or(path.as_os_str())
+                        .to_string_lossy()
+                        .into_owned(),
+                    role: (*role).into(),
+                })
+                .collect(),
+            network_bytes: activity
+                .network
+                .as_ref()
+                .map_or(0, |counter| counter.load(Ordering::Relaxed)),
         }
     }
 
@@ -104,6 +153,30 @@ impl Job {
         let _delivery = self.delivery.lock().unwrap();
         if self.finished.load(Ordering::Acquire) {
             return;
+        }
+        {
+            let mut activity = self.activity.lock().unwrap();
+            match event {
+                InstallEvent::StateChanged(state) => activity.phase = state_name(*state),
+                InstallEvent::RetryStarted { .. } => {
+                    activity.phase = "retrying";
+                    activity.active_files.clear();
+                }
+                InstallEvent::FileStarted {
+                    id, role, target, ..
+                } => {
+                    activity
+                        .active_files
+                        .insert(*id, (target.clone(), role_name(*role)));
+                }
+                InstallEvent::FileStaged { id, .. } | InstallEvent::FileSkipped { id, .. } => {
+                    activity.active_files.remove(id);
+                }
+                InstallEvent::FileFailed { target, .. } => {
+                    activity.active_files.retain(|_, (path, _)| path != target);
+                }
+                _ => {}
+            }
         }
         match event {
             InstallEvent::StateChanged(InstallState::Committing) => {
@@ -210,6 +283,7 @@ impl Job {
         if self.finished.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.activity.lock().unwrap().active_files.clear();
         // The reason is written before the outcome is published, and `status`
         // only reports it for a finished job, so a reader never sees a
         // terminal state without the words that explain it.
@@ -376,7 +450,11 @@ mod tests {
     /// storm must not grow one job's memory without limit.
     #[test]
     fn the_snapshot_keeps_sixty_four_failures_and_counts_the_rest() {
-        let job = Job::new("job-7".to_string(), PathBuf::from("C:/game/assets"));
+        let job = Job::new(
+            "job-7".to_string(),
+            PathBuf::from("C:/game/assets"),
+            "Test instance".into(),
+        );
         for index in 0..70 {
             job.record(&InstallEvent::FileFailed {
                 target: PathBuf::from(format!("C:/game/libraries/lib-{index}.jar")),
@@ -406,7 +484,11 @@ mod tests {
     /// written after it.
     #[test]
     fn the_reason_is_in_place_before_the_outcome_is_published() {
-        let job = Job::new("job-7".to_string(), PathBuf::from("C:/game/assets"));
+        let job = Job::new(
+            "job-7".to_string(),
+            PathBuf::from("C:/game/assets"),
+            "Test instance".into(),
+        );
         assert!(job.reason().is_none());
 
         job.finish(JobOutcome::Cancelled);
@@ -416,7 +498,11 @@ mod tests {
             Some(JobOutcomeDto::Cancelled)
         ));
 
-        let failed = Job::new("job-8".to_string(), PathBuf::from("C:/game/assets"));
+        let failed = Job::new(
+            "job-8".to_string(),
+            PathBuf::from("C:/game/assets"),
+            "Test instance".into(),
+        );
         failed.finish(JobOutcome::Failed(CommandError::new(
             ErrorCode::InstallFailed,
             "two files failed",
@@ -435,7 +521,11 @@ mod tests {
 #[cfg(test)]
 #[test]
 fn a_second_terminal_write_is_ignored() {
-    let job = Job::new("job-7".to_string(), PathBuf::from("C:/game/assets"));
+    let job = Job::new(
+        "job-7".to_string(),
+        PathBuf::from("C:/game/assets"),
+        "Test instance".into(),
+    );
     job.finish(JobOutcome::Succeeded(Box::new(InstallOutcome {
         transaction_id: "tx-1".to_string(),
         marker: PathBuf::from("game/versions/v.json"),

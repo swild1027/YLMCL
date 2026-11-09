@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { getErrorMessage } from "../lib/gateway";
+import { trackTransfer } from "../lib/nativeTransferActivity";
 import {
   nativeLocalMods,
   type LocalModListing,
@@ -587,8 +588,11 @@ export default function NativeVersionMods({
                 onClick={() => {
                   if (!updateRequest) return;
                   void perform(async () => {
-                    const result =
-                      await nativeLocalMods.applyUpdate(updateRequest);
+                    const result = await trackTransfer(
+                      candidate?.file_name ?? "Mod 更新",
+                      "下载并校验新版 Mod，成功后替换原文件",
+                      () => nativeLocalMods.applyUpdate(updateRequest),
+                    );
                     setListing(
                       (previous) =>
                         previous && {

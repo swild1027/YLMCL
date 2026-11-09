@@ -67,19 +67,19 @@ pub use appearance::{
 pub use commands::{
     check_peer_version, compatibility, AccountSummary, AccountTargetRequest, AccountsResponse,
     AuthAttemptSnapshot, AuthAttemptTargetRequest, AuthState, CancelResponse, Compatibility,
-    ConcurrencyLimit, FailedFile, JavaCandidate, JobEventDto, JobOutcomeDto, JobProgress,
-    JobStatusSnapshot, LaunchReport, LaunchRequest, LaunchState, ListVersionsResponse,
-    LittleSkinLogin, LittleSkinProfile, SelectLittleSkinProfileRequest, SourceMode,
-    StartAuthRequest, StartInstallRequest, StartInstallResponse, StartLittleSkinRequest,
-    CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,
+    ConcurrencyLimit, FailedFile, InstallActivity, InstallActivityFile, JavaCandidate, JobEventDto,
+    JobOutcomeDto, JobProgress, JobStatusSnapshot, LaunchReport, LaunchRequest, LaunchState,
+    ListVersionsResponse, LittleSkinLogin, LittleSkinProfile, SelectLittleSkinProfileRequest,
+    SourceMode, StartAuthRequest, StartInstallRequest, StartInstallResponse,
+    StartLittleSkinRequest, CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,
 };
 pub use instances::{
     CreateInstanceRequest, ImportModpackRequest, ImportModpackResponse, InstanceComponent,
     InstanceIssue, InstanceJava, InstanceSource, InstanceSourceKind, InstanceSummary,
     LauncherStateDto, ListInstancesResponse, ListSessionsResponse, OfflineIdentity,
-    RenameInstanceRequest, SelectInstanceRequest, SessionEndReason, SessionReport, SessionState,
-    SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
-    UpdateInstanceConfigRequest, INSTANCE_SCHEMA_VERSION,
+    PackImportUpdate, RenameInstanceRequest, SelectInstanceRequest, SessionEndReason,
+    SessionReport, SessionState, SetInstanceIsolationRequest, SetInstanceLoaderRequest,
+    SetLauncherIsolationRequest, UpdateInstanceConfigRequest, INSTANCE_SCHEMA_VERSION,
 };
 pub use mods::{
     CheckModUpdatesRequest, CheckModUpdatesResponse, ExportVersionLaunchScriptRequest,

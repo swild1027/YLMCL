@@ -41,6 +41,11 @@ const NativePlayerPreview = lazy(
 );
 import type { AppearanceTarget } from "./lib/nativeAppearanceGateway";
 import { useNativeModpackDrop } from "./lib/nativeModpackDrop";
+import {
+  installPhase,
+  useNativeInstallActivity,
+} from "./lib/nativeInstallActivity";
+import { useNativeTransferActivity } from "./lib/nativeTransferActivity";
 import type { VersionTab } from "./components/NativeInstanceEditor";
 import { parseDownloadHash } from "./lib/downloadCenter";
 import "./components/account-native.css";
@@ -126,6 +131,8 @@ export default function App() {
     () => getRoute(location.hash) === "download",
   );
   const [nativeJobId, setNativeJobId] = useState("");
+  const installJob = useNativeInstallActivity(nativeJobId);
+  const transfer = useNativeTransferActivity();
   const [playerTarget, setPlayerTarget] = useState<AppearanceTarget | null>(
     null,
   );
@@ -183,6 +190,7 @@ export default function App() {
     mode === "native",
     () => {
       setDialog(null);
+      setToast("");
       navigate("downloads");
     },
     (id) => {
@@ -519,7 +527,8 @@ export default function App() {
                     {mode === "native" ? (
                       <NativeConnection
                         key={nativeJobId}
-                        initialJobId={nativeJobId}
+                        job={installJob}
+                        transfer={transfer}
                       />
                     ) : (
                       <Downloads notify={notify} />
@@ -721,16 +730,35 @@ export default function App() {
             </span>
           </div>
         )}
-        {modpackDrop.busy && (
-          <div
-            className="native-import-status page-enter"
-            role="status"
-            aria-live="polite"
-          >
-            <strong>正在准备整合包</strong>
-            <span>正在识别版本、校验并下载包内文件，完成后继续安装游戏。</span>
-          </div>
-        )}
+        {mode === "native" &&
+          (transfer ||
+            modpackDrop.busy ||
+            (nativeJobId &&
+              (!installJob.snapshot ||
+                installJob.snapshot.state === "running"))) &&
+          !(route === "download" && centerLocation.category === "tasks") && (
+            <button
+              type="button"
+              className="native-download-float page-enter"
+              aria-label="查看下载任务"
+              onClick={() => navigate("downloads")}
+            >
+              <Download size={19} aria-hidden="true" />
+              <span>
+                <strong>
+                  {transfer?.title ??
+                    installJob.snapshot?.activity?.title ??
+                    "下载任务"}
+                </strong>
+                <small>
+                  {transfer?.message ??
+                    (installJob.error
+                      ? "查看任务状态"
+                      : installPhase(installJob.snapshot))}
+                </small>
+              </span>
+            </button>
+          )}
         <div
           className={`toast ${toast ? "toast-visible" : ""}`}
           role="status"

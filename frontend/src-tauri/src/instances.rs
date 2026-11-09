@@ -128,8 +128,17 @@ pub async fn set_instance_loader(
 pub async fn import_modpack(
     app: AppHandle,
     request: ImportModpackRequest,
+    on_progress: tauri::ipc::Channel<ylmcl_contract::PackImportUpdate>,
 ) -> Result<ImportModpackResponse, CommandError> {
-    app.state::<AppService>().import_modpack(request).await
+    let service = app.state::<AppService>();
+    service
+        .observe_pack_import(
+            move |update| {
+                let _ = on_progress.send(update);
+            },
+            service.import_modpack(request),
+        )
+        .await
 }
 
 #[tauri::command]

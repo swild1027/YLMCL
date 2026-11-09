@@ -7,6 +7,7 @@ import type {
   PageRequest,
 } from "./acquisition";
 import type { ImportModpackResponse } from "./nativeInstancesGateway";
+import { invokePackImport } from "./nativeTransferActivity";
 export interface ResourceReceipt {
   receipt_id: string;
   instance_id: string;
@@ -131,6 +132,15 @@ export function createResourceGateway(
 }
 export const nativeResourceGateway = createResourceGateway(
   async (command, args) => {
+    if (command === "install_modpack" && "request" in args) {
+      const title =
+        "name" in args.request &&
+        typeof args.request.name === "string" &&
+        args.request.name
+          ? args.request.name
+          : "在线整合包";
+      return invokePackImport(command, args, title, "正在准备整合包下载");
+    }
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke(command, args);
   },

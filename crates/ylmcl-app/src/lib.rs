@@ -463,6 +463,14 @@ impl AppService {
         modpack::import_local(self, self.require_data_dir()?, request).await
     }
 
+    pub async fn observe_pack_import<T>(
+        &self,
+        observer: impl Fn(ylmcl_contract::PackImportUpdate) + Send + Sync + 'static,
+        operation: impl std::future::Future<Output = T>,
+    ) -> T {
+        modpack::observe(observer, operation).await
+    }
+
     /// Start one installed version. Returns after the child is spawned, or
     /// after it exits when the request asked to wait. Every launch creates an
     /// owned runtime session, whether it names an instance or an ad-hoc game
@@ -580,7 +588,12 @@ impl AppService {
                     state.finished.remove(0);
                 }
             }
-            let job = Arc::new(Job::new(job_id, settings.root.join("assets")));
+            let title = settings
+                .instance
+                .as_ref()
+                .map(|instance| instance.document.name.clone())
+                .unwrap_or_else(|| format!("Minecraft {}", settings.version));
+            let job = Arc::new(Job::new(job_id, settings.root.join("assets"), title));
             state.current = Some(Arc::clone(&job));
             job
         };
@@ -676,6 +689,7 @@ impl AppService {
         Ok(JobStatusSnapshot {
             job_id: job.id.clone(),
             state,
+            activity: Some(job.activity()),
             progress: job.progress(),
             error,
             outcome: outcome.as_ref().map(crate::job::outcome_to_dto),

@@ -10,6 +10,7 @@ import {
 } from "../lib/acquisition";
 import { downloadHash } from "../lib/downloadCenter";
 import { getErrorMessage } from "../lib/gateway";
+import { trackTransfer } from "../lib/nativeTransferActivity";
 import {
   nativeInstanceStore,
   useNativeInstances,
@@ -215,19 +216,24 @@ export default function ResourceDownloadDialog({
       const destination: ResourceTarget = isData
         ? { kind: "data_packs", instance_id: target.id, world_id: world }
         : { kind: targetKinds[category], instance_id: target.id };
-      const response = await gateway.install({
-        source: file.source_id,
-        instance_id: target.id,
-        project_id: file.project_id,
-        game_version: game,
-        loader:
-          category === "mod"
-            ? target.components.find((entry) => entry.id !== "game")?.id
-            : undefined,
-        file_id: file.file_id,
-        expected_sha1,
-        target: destination,
-      });
+      const response = await trackTransfer(
+        file.file_name,
+        `下载、校验并安装到「${isData ? world : target.name}」`,
+        () =>
+          gateway.install({
+            source: file.source_id,
+            instance_id: target.id,
+            project_id: file.project_id,
+            game_version: game,
+            loader:
+              category === "mod"
+                ? target.components.find((entry) => entry.id !== "game")?.id
+                : undefined,
+            file_id: file.file_id,
+            expected_sha1,
+            target: destination,
+          }),
+      );
       onInstalled(
         response.reused
           ? `已安装，已复用「${response.receipt.file_name}」。`

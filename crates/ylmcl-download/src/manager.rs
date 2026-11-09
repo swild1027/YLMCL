@@ -1,5 +1,8 @@
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{
+    atomic::{AtomicU64, Ordering},
+    Arc,
+};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
@@ -230,6 +233,7 @@ pub struct DownloadManager {
     client: Client,
     config: Arc<DownloadConfig>,
     permits: Arc<Semaphore>,
+    network_bytes: Arc<AtomicU64>,
     abort: AbortHandle,
     health: Arc<SourceHealth>,
     /// One limiter per manager: every download this job starts shares it.
@@ -271,11 +275,17 @@ impl DownloadManager {
         Ok(Self {
             client,
             permits: Arc::new(Semaphore::new(config.concurrency)),
+            network_bytes: Arc::new(AtomicU64::new(0)),
             config: Arc::new(config),
             abort: AbortHandle::default(),
             health: Arc::new(SourceHealth::new(SourceHealthConfig::default())),
             limiter,
         })
+    }
+
+    /// Bytes read from response bodies, including incomplete attempts.
+    pub fn network_counter(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.network_bytes)
     }
 
     /// Build a manager with an explicit host-health policy. Tests use short
@@ -845,6 +855,8 @@ impl DownloadManager {
                 }
                 Ok(Some(Ok(chunk))) => {
                     state.network_bytes += chunk.len() as u64;
+                    self.network_bytes
+                        .fetch_add(chunk.len() as u64, Ordering::Relaxed);
                     if let Some(maximum) = state.max_bytes {
                         if downloaded.saturating_add(chunk.len() as u64) > maximum {
                             drop(file);
