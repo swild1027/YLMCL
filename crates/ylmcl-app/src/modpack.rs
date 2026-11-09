@@ -27,6 +27,7 @@ use crate::source::{
 use crate::{curseforge, instances, AppConfig, AppService};
 
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
+mod atlauncher;
 mod client;
 mod ftb;
 mod hmcl;
@@ -44,6 +45,7 @@ enum PackFormat {
     Packwiz,
     Ftb,
     Solder,
+    Atlauncher,
 }
 
 struct LocalPack {
@@ -78,11 +80,13 @@ pub(crate) async fn import_local(
             .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
         let (format, pack) = if json.get("targets").is_some() {
             (PackFormat::Ftb, ftb::parse(&bytes)?)
+        } else if json.get("configs").is_some() || json.get("noConfigs").is_some() {
+            (PackFormat::Atlauncher, atlauncher::parse(&bytes)?)
         } else if json.get("minecraft").is_some() && json.get("mods").is_some() {
             (PackFormat::Solder, solder::parse(&bytes)?)
         } else {
             return Err(CommandError::invalid_argument(
-                "无法识别此分发清单，请选择具体版本的 FTB 或 Solder 清单。",
+                "无法识别此分发清单，请选择具体版本的 FTB、Solder 或 ATLauncher 清单。",
             ));
         };
         if request
@@ -272,6 +276,7 @@ async fn import_plan(
         PackFormat::Packwiz => (crate::source::PACKWIZ_ADAPTER, "packwiz"),
         PackFormat::Ftb => (crate::source::FTB_PACK_ADAPTER, "ftb"),
         PackFormat::Solder => (crate::source::SOLDER_PACK_ADAPTER, "solder"),
+        PackFormat::Atlauncher => (crate::source::ATLAUNCHER_PACK_ADAPTER, "atlauncher"),
     };
     let pack_sha1 = ylmcl_storage::sha1_file(&request.path)
         .await
@@ -437,8 +442,6 @@ async fn populate(
         )
     })?;
     let archives = overrides.archives;
-    let archive_count =
-        populate_components(&download, game_dir, archives, plan.loader.is_some()).await?;
     let destination = game_dir.to_path_buf();
     let overrides_count = if let Some(mut archive) = archive {
         tokio::task::spawn_blocking(move || {
@@ -475,13 +478,6 @@ async fn populate(
     } else {
         0
     };
-
-    if plan.files.is_empty() {
-        return Ok(PopulateStats {
-            files: archive_count,
-            overrides: overrides_count,
-        });
-    }
 
     let mut set = JoinSet::new();
     for file in &plan.files {
@@ -545,6 +541,8 @@ async fn populate(
             }
         }
     }
+    let archive_count =
+        populate_components(&download, game_dir, archives, plan.loader.is_some()).await?;
     Ok(PopulateStats {
         files: plan.files.len() + archive_count,
         overrides: overrides_count,

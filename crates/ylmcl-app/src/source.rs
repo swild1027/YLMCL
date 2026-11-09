@@ -41,6 +41,7 @@ pub(crate) const CLIENT_PACK_ADAPTER: &str = "complete-client-zip";
 pub(crate) const PACKWIZ_ADAPTER: &str = "packwiz-v1";
 pub(crate) const FTB_PACK_ADAPTER: &str = "ftb-manifest";
 pub(crate) const SOLDER_PACK_ADAPTER: &str = "solder-build";
+pub(crate) const ATLAUNCHER_PACK_ADAPTER: &str = "atlauncher-configs";
 
 /// Whether one persisted source record is the right origin for a loader id.
 pub(crate) fn loader_matches_source(loader_id: &str, adapter: Option<&str>) -> bool {
@@ -56,7 +57,8 @@ pub(crate) fn loader_matches_source(loader_id: &str, adapter: Option<&str>) -> b
             | MCBBS_PACK_ADAPTER
             | PACKWIZ_ADAPTER
             | FTB_PACK_ADAPTER
-            | SOLDER_PACK_ADAPTER,
+            | SOLDER_PACK_ADAPTER
+            | ATLAUNCHER_PACK_ADAPTER,
         ) => matches!(
             loader_id,
             FABRIC_COMPONENT | FORGE_COMPONENT | NEOFORGE_COMPONENT
@@ -694,6 +696,7 @@ pub(crate) fn source_supports_install(source: &InstanceSource) -> bool {
                     | PACKWIZ_ADAPTER
                     | FTB_PACK_ADAPTER
                     | SOLDER_PACK_ADAPTER
+                    | ATLAUNCHER_PACK_ADAPTER
             )
         ),
     }
