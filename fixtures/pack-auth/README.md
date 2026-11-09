@@ -90,6 +90,13 @@ Observed on 2026-11-08:
 
 ## Not verified
 
+`ftb-additions-client.toml` is the small public config file referenced by the
+[FTB 125 / 12575 manifest](https://api.feed-the-beast.com/v1/modpacks/public/modpack/125/12575),
+downloaded from its [content-addressed source](https://files.feed-the-beast.com/blob/f0/f0524d7b6e4a8d97b50aacb7461f02104e35c58c3711f30ee6a3caaf831a7055.toml).
+The API's declared CurseForge fingerprint is `3334605560`; this provides an
+independent Murmur2 vector including whitespace normalization. It is test data,
+not evidence that the complete FTB pack was installed or entered a world.
+
 - Public CurseForge pack required-dependency resolution (`YLMCL_CURSEFORGE_API_KEY` absent).
 - Normal install job, Forge installer, launch, world entry and GUI import.
 - Large upstream packs; only the frozen minimal archives were used.

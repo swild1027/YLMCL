@@ -225,8 +225,8 @@ fn resolve_entry(project: &Project, file: &File) -> Result<PackFile, CommandErro
     Ok(PackFile {
         path: format!("{directory}/{}", safe_file_name(&file.file_name)?),
         size: Some(file.size),
-        sha1: file.sha1,
-        sha512: None,
+        hash_format: "sha1".into(),
+        hash: file.sha1,
         downloads: vec![file.url],
     })
 }

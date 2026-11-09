@@ -182,8 +182,8 @@ pub(super) async fn mcbbs(
             plan.files.push(PackFile {
                 path,
                 size: None,
-                sha1: expected.hex().into(),
-                sha512: None,
+                hash_format: "sha1".into(),
+                hash: expected.hex().into(),
                 downloads,
             });
         } else if !embedded {

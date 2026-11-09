@@ -32,10 +32,72 @@ fn manager() -> DownloadManager {
 fn spec(server: &MockServer, paths: &[&str], body: &[u8]) -> DownloadSpec {
     DownloadSpec {
         sources: paths.iter().map(|path| server.url(path)).collect(),
-        sha1: sha1(body),
+        checksum: ylmcl_storage::FileHash::sha1(sha1(body)),
         size: Some(body.len() as u64),
         mirror_allowed: true,
     }
+}
+
+#[tokio::test]
+async fn source_declared_hashes_share_fallback_and_atomic_publication() {
+    use ylmcl_storage::{hash_bytes, FileHash, HashAlgorithm};
+    for algorithm in [
+        HashAlgorithm::Sha1,
+        HashAlgorithm::Sha256,
+        HashAlgorithm::Sha512,
+        HashAlgorithm::Md5,
+        HashAlgorithm::Murmur2,
+    ] {
+        let server = MockServer::start().await;
+        let dir = temp_dir();
+        let destination = dir.path().join("artifact");
+        tokio::fs::write(&destination, b"previous good file")
+            .await
+            .unwrap();
+        let checksum =
+            FileHash::new(algorithm.name(), hash_bytes(b"hello world", algorithm)).unwrap();
+        let report = manager()
+            .download(
+                &DownloadSpec::with_checksum(
+                    [server.url("/bad-sha"), server.url("/ok")],
+                    checksum,
+                    Some(11),
+                ),
+                &destination,
+                DownloadOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.source_index, 1);
+        assert_eq!(report.sha1, sha1(b"hello world"));
+        assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
+        assert!(!part_of(&destination).exists());
+        assert!(!meta_of(&destination).exists());
+    }
+}
+
+#[tokio::test]
+async fn sha256_parts_resume_and_verify_before_replacing_the_target() {
+    use ylmcl_storage::{hash_bytes, FileHash, HashAlgorithm};
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("resume");
+    let body = range_body();
+    tokio::fs::write(part_of(&destination), &body[..1000])
+        .await
+        .unwrap();
+    let checksum = FileHash::new("sha256", hash_bytes(&body, HashAlgorithm::Sha256)).unwrap();
+    let report = manager()
+        .download(
+            &DownloadSpec::with_checksum([server.url("/range")], checksum, Some(body.len() as u64)),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(server.last_range().as_deref(), Some("bytes=1000-"));
+    assert_eq!(report.resumed_from, 1000);
+    assert_eq!(tokio::fs::read(destination).await.unwrap(), body);
 }
 
 #[tokio::test]
@@ -194,7 +256,7 @@ async fn a_cooling_primary_is_skipped_before_any_request_is_sent() {
         .download(
             &DownloadSpec {
                 sources: vec![primary, fallback],
-                sha1: sha1(b"hello world"),
+                checksum: ylmcl_storage::FileHash::sha1(sha1(b"hello world")),
                 size: Some(11),
                 mirror_allowed: true,
             },
@@ -236,7 +298,7 @@ async fn waits_for_a_cooldown_that_returns_inside_the_limit() {
         .download(
             &DownloadSpec {
                 sources: vec![source],
-                sha1: sha1(b"hello world"),
+                checksum: ylmcl_storage::FileHash::sha1(sha1(b"hello world")),
                 size: Some(11),
                 mirror_allowed: true,
             },
@@ -282,7 +344,7 @@ async fn a_cooldown_wait_does_not_hold_a_concurrency_permit() {
         let destination = dir.path().join("one.bin");
         let spec = DownloadSpec {
             sources: vec![cooling],
-            sha1: sha1(b"hello world"),
+            checksum: ylmcl_storage::FileHash::sha1(sha1(b"hello world")),
             size: Some(11),
             mirror_allowed: true,
         };
@@ -310,7 +372,7 @@ async fn a_cooldown_wait_does_not_hold_a_concurrency_permit() {
         .download(
             &DownloadSpec {
                 sources: vec![healthy],
-                sha1: sha1(b"hello world"),
+                checksum: ylmcl_storage::FileHash::sha1(sha1(b"hello world")),
                 size: Some(11),
                 mirror_allowed: true,
             },
@@ -355,7 +417,7 @@ async fn every_source_cooling_is_a_distinct_error_without_a_request() {
         .download(
             &DownloadSpec {
                 sources: vec![primary],
-                sha1: sha1(b"hello world"),
+                checksum: ylmcl_storage::FileHash::sha1(sha1(b"hello world")),
                 size: Some(11),
                 mirror_allowed: true,
             },
@@ -684,7 +746,7 @@ async fn rejects_an_empty_source_list_without_touching_disk() {
     let destination = dir.path().join("empty.bin");
     let spec = DownloadSpec {
         sources: Vec::new(),
-        sha1: sha1(b"hello world"),
+        checksum: ylmcl_storage::FileHash::sha1(sha1(b"hello world")),
         size: Some(11),
         mirror_allowed: true,
     };

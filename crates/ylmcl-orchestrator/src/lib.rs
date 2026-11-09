@@ -2115,7 +2115,7 @@ impl InstallOrchestrator {
         }
         let spec = DownloadSpec {
             sources: sources.to_vec(),
-            sha1: sha.to_string(),
+            checksum: ylmcl_storage::FileHash::sha1(sha.to_string()),
             size,
             mirror_allowed,
         };

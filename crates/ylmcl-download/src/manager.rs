@@ -8,22 +8,19 @@ use reqwest::header::{
 };
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
-use sha1::{Digest, Sha1};
 use tokio::fs::{self, File, OpenOptions};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, watch, Semaphore};
 use tokio::time::timeout;
 
 use ylmcl_storage::atomic::atomic_replace;
 use ylmcl_storage::atomic::AtomicFile;
-use ylmcl_storage::{ExpectedSha1, Integrity, StorageError};
+use ylmcl_storage::{FileHash, HashAlgorithm, Integrity, StorageError};
 
 use crate::error::DownloadError;
 use crate::health::{SourceHealth, SourceHealthConfig};
 use crate::mirror::{expand_sources, DownloadSourceMode};
 use crate::rate::RateLimiter;
-
-const COPY_BUFFER: usize = 64 * 1024;
 
 /// Suffix of an in-progress partial file. Changed only here and in [`part_path`].
 pub const PART_SUFFIX: &str = ".part";
@@ -111,7 +108,7 @@ impl AbortHandle {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DownloadSpec {
     pub sources: Vec<String>,
-    pub sha1: String,
+    pub checksum: FileHash,
     pub size: Option<u64>,
     /// Whether a mirror may serve this artifact. False when the plan has no
     /// trustworthy SHA-1 for it (for example a Maven sidecar checksum).
@@ -131,9 +128,22 @@ impl DownloadSpec {
     ) -> Self {
         Self {
             sources: sources.into_iter().map(Into::into).collect(),
-            sha1: sha1.into(),
+            checksum: FileHash::sha1(sha1),
             size,
             mirror_allowed: true,
+        }
+    }
+
+    pub fn with_checksum(
+        sources: impl IntoIterator<Item = impl Into<String>>,
+        checksum: FileHash,
+        size: Option<u64>,
+    ) -> Self {
+        Self {
+            sources: sources.into_iter().map(Into::into).collect(),
+            mirror_allowed: checksum.algorithm == HashAlgorithm::Sha1,
+            checksum,
+            size,
         }
     }
 }
@@ -350,7 +360,7 @@ impl DownloadManager {
                 destination: destination.clone(),
             });
         }
-        let expected = ExpectedSha1::new(spec.sha1.clone(), spec.size)?;
+        let expected = spec.checksum.normalized()?;
         let sources = expand_sources(&spec.sources, self.config.source_mode, spec.mirror_allowed);
         for source in &sources {
             Url::parse(source).map_err(|source_error| DownloadError::InvalidSource {
@@ -366,7 +376,7 @@ impl DownloadManager {
             destination: destination.clone(),
             part: part_path(&destination),
             meta: part_meta_path(&destination),
-            spec: spec.clone(),
+            size: spec.size,
             expected,
             options,
             max_bytes,
@@ -390,7 +400,7 @@ impl DownloadManager {
                 state.discard().await?;
             }
         }
-        if let Some(expected_size) = state.expected.size() {
+        if let Some(expected_size) = state.size {
             if part_len > expected_size {
                 state.discard().await?;
             } else if part_len == expected_size && state.part.is_file() {
@@ -691,7 +701,7 @@ impl DownloadManager {
 
         let status = response.status();
         if status == StatusCode::RANGE_NOT_SATISFIABLE {
-            if initial_part_len > 0 && state.expected.size() == Some(initial_part_len) {
+            if initial_part_len > 0 && state.size == Some(initial_part_len) {
                 let mut report = state
                     .verify_and_publish(source_index, attempt, initial_part_len, source)
                     .await?;
@@ -737,14 +747,14 @@ impl DownloadManager {
 
         let etag = header_string(&response, ETAG);
         let last_modified = header_string(&response, LAST_MODIFIED);
-        let total = state.expected.size().or_else(|| {
+        let total = state.size.or_else(|| {
             content_range(&response)
                 .and_then(|(_, total)| total)
                 .or_else(|| response.content_length())
         });
         let _ = state
             .save_meta(&PartMeta {
-                sha1: state.expected.hex().to_string(),
+                checksum: state.expected.clone(),
                 etag,
                 last_modified,
             })
@@ -840,7 +850,7 @@ impl DownloadManager {
                             }));
                         }
                     }
-                    if let Some(expected_size) = state.expected.size() {
+                    if let Some(expected_size) = state.size {
                         if downloaded + chunk.len() as u64 > expected_size {
                             drop(file);
                             state.discard().await?;
@@ -972,8 +982,8 @@ struct PartState {
     destination: PathBuf,
     part: PathBuf,
     meta: PathBuf,
-    spec: DownloadSpec,
-    expected: ExpectedSha1,
+    size: Option<u64>,
+    expected: FileHash,
     options: DownloadOptions,
     max_bytes: Option<u64>,
 }
@@ -1009,7 +1019,7 @@ impl PartState {
         let Some(meta) = self.load_meta().await else {
             return Ok(());
         };
-        if meta.sha1 != self.spec.sha1 {
+        if meta.checksum != self.expected {
             self.discard().await?;
         }
         Ok(())
@@ -1038,7 +1048,7 @@ impl PartState {
 
     async fn range_validator(&self) -> Option<String> {
         let meta = self.load_meta().await?;
-        if meta.sha1 != self.spec.sha1 {
+        if meta.checksum != self.expected {
             return None;
         }
         meta.etag.or(meta.last_modified)
@@ -1052,7 +1062,7 @@ impl PartState {
         source_url: &str,
     ) -> Result<DownloadReport, DownloadError> {
         let actual_len = self.part_len().await?;
-        if let Some(expected_size) = self.expected.size() {
+        if let Some(expected_size) = self.size {
             if actual_len != expected_size {
                 self.discard().await?;
                 return Err(DownloadError::Storage(StorageError::SizeMismatch {
@@ -1066,25 +1076,25 @@ impl PartState {
         if let Ok(file) = File::open(&self.part).await {
             let _ = file.sync_all().await;
         }
-        let actual = hash_file(&self.part).await?;
-        if actual != self.expected.hex() {
+        let actual = ylmcl_storage::hash_file(&self.part, self.expected.algorithm).await?;
+        if actual.value != self.expected.value {
             self.discard().await?;
             return Err(DownloadError::Storage(StorageError::ChecksumMismatch {
                 target: self.destination.clone(),
-                expected: self.expected.hex().to_string(),
-                actual,
+                expected: format!("{}:{}", self.expected.algorithm.name(), self.expected.value),
+                actual: actual.value,
             }));
         }
 
         atomic_replace(&self.part, &self.destination).await?;
         remove_if_exists(&self.meta).await?;
-        self.emit_progress(actual_len, self.expected.size().or(Some(actual_len)));
+        self.emit_progress(actual_len, self.size.or(Some(actual_len)));
         Ok(DownloadReport {
             source_index,
             attempts,
             resumed_from,
             bytes: actual_len,
-            sha1: actual,
+            sha1: actual.sha1,
             elapsed: Duration::ZERO,
             source_url: source_url.to_string(),
         })
@@ -1099,7 +1109,7 @@ impl PartState {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 struct PartMeta {
-    sha1: String,
+    checksum: FileHash,
     etag: Option<String>,
     last_modified: Option<String>,
 }
@@ -1128,31 +1138,6 @@ async fn remove_if_exists(path: &Path) -> Result<(), StorageError> {
             source,
         }),
     }
-}
-
-async fn hash_file(path: &Path) -> Result<String, StorageError> {
-    let mut file = File::open(path).await.map_err(|source| StorageError::Io {
-        op: "open_for_hash",
-        path: path.to_path_buf(),
-        source,
-    })?;
-    let mut hasher = Sha1::new();
-    let mut buffer = vec![0_u8; COPY_BUFFER];
-    loop {
-        let read = file
-            .read(&mut buffer)
-            .await
-            .map_err(|source| StorageError::Io {
-                op: "read_for_hash",
-                path: path.to_path_buf(),
-                source,
-            })?;
-        if read == 0 {
-            break;
-        }
-        hasher.update(&buffer[..read]);
-    }
-    Ok(hex::encode(hasher.finalize()))
 }
 
 fn header_string(

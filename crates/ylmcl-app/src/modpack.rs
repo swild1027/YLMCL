@@ -417,20 +417,21 @@ async fn populate(
         let download = download.clone();
         let game_dir = game_dir.to_path_buf();
         let target = game_dir.join(&file.path);
-        let sha1 = file.sha1.clone();
+        let checksum = ylmcl_storage::FileHash::new(&file.hash_format, file.hash.clone())
+            .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
         let size = file.size;
         let sources = file.downloads.clone();
         set.spawn(async move {
             if target.is_file() {
-                if let Ok(actual) = ylmcl_storage::sha1_file(&target).await {
-                    if actual.eq_ignore_ascii_case(&sha1) {
+                if let Ok(actual) = ylmcl_storage::hash_file(&target, checksum.algorithm).await {
+                    if actual.value == checksum.value {
                         return Ok::<(), CommandError>(());
                     }
                 }
             }
             if sources.is_empty() {
                 return Err(CommandError::invalid_argument(format!(
-                    "整合包内文件 {} 的 SHA-1 校验失败，且清单未提供补全地址。请重新下载完整整合包。",
+                    "整合包内文件 {} 的校验失败，且清单未提供补全地址。请重新下载完整整合包。",
                     target.display(),
                 )));
             }
@@ -442,7 +443,7 @@ async fn populate(
                     )
                 })?;
             }
-            let spec = DownloadSpec::new(sources, sha1, size);
+            let spec = DownloadSpec::with_checksum(sources, checksum, size);
             download
                 .download(&spec, &target, Default::default())
                 .await
@@ -952,7 +953,7 @@ mod tests {
                 );
             } else {
                 let error = result.unwrap_err();
-                assert!(error.message.contains("SHA-1 校验失败"), "{error}");
+                assert!(error.message.contains("校验失败"), "{error}");
                 assert!(instances::list(data.path()).unwrap().instances.is_empty());
             }
         }

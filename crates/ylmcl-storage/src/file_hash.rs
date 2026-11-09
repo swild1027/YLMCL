@@ -1,0 +1,277 @@
+//! Source-declared file hashes. Minecraft still uses SHA-1; pack formats also
+//! publish SHA-2, MD5 and CurseForge's whitespace-normalized Murmur2.
+use std::path::Path;
+
+use md5::Md5;
+use serde::{Deserialize, Serialize};
+use sha1::{Digest, Sha1};
+use sha2::{Sha256, Sha512};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+
+use crate::StorageError;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum HashAlgorithm {
+    Sha1,
+    Sha256,
+    Sha512,
+    Md5,
+    Murmur2,
+}
+
+impl HashAlgorithm {
+    pub fn parse(value: &str) -> Result<Self, StorageError> {
+        match value {
+            "sha1" => Ok(Self::Sha1),
+            "sha256" => Ok(Self::Sha256),
+            "sha512" => Ok(Self::Sha512),
+            "md5" => Ok(Self::Md5),
+            "murmur2" => Ok(Self::Murmur2),
+            _ => Err(StorageError::InvalidChecksum {
+                value: format!("unsupported hash format {value}"),
+            }),
+        }
+    }
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Sha1 => "sha1",
+            Self::Sha256 => "sha256",
+            Self::Sha512 => "sha512",
+            Self::Md5 => "md5",
+            Self::Murmur2 => "murmur2",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FileHash {
+    pub algorithm: HashAlgorithm,
+    pub value: String,
+}
+
+impl FileHash {
+    pub fn sha1(value: impl Into<String>) -> Self {
+        Self {
+            algorithm: HashAlgorithm::Sha1,
+            value: value.into(),
+        }
+    }
+
+    pub fn new(format: &str, value: impl Into<String>) -> Result<Self, StorageError> {
+        Self {
+            algorithm: HashAlgorithm::parse(format)?,
+            value: value.into(),
+        }
+        .normalized()
+    }
+
+    pub fn normalized(&self) -> Result<Self, StorageError> {
+        let value = self.value.trim().to_ascii_lowercase();
+        let length = match self.algorithm {
+            HashAlgorithm::Sha1 => 40,
+            HashAlgorithm::Sha256 => 64,
+            HashAlgorithm::Sha512 => 128,
+            HashAlgorithm::Md5 => 32,
+            HashAlgorithm::Murmur2 => 0,
+        };
+        let valid = if self.algorithm == HashAlgorithm::Murmur2 {
+            value.parse::<u32>().is_ok()
+        } else {
+            value.len() == length && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+        };
+        if !valid {
+            return Err(StorageError::InvalidChecksum {
+                value: format!("{}:{}", self.algorithm.name(), self.value),
+            });
+        }
+        let value = if self.algorithm == HashAlgorithm::Murmur2 {
+            value.parse::<u32>().expect("validated number").to_string()
+        } else {
+            value
+        };
+        Ok(Self {
+            algorithm: self.algorithm,
+            value,
+        })
+    }
+}
+
+pub struct FileHashes {
+    pub value: String,
+    pub sha1: String,
+}
+
+enum Hasher {
+    Sha1(Sha1),
+    Sha256(Sha256),
+    Sha512(Sha512),
+    Md5(Md5),
+    Murmur2(Murmur2),
+}
+impl Hasher {
+    fn new(algorithm: HashAlgorithm, normalized_len: u64) -> Self {
+        match algorithm {
+            HashAlgorithm::Sha1 => Self::Sha1(Sha1::new()),
+            HashAlgorithm::Sha256 => Self::Sha256(Sha256::new()),
+            HashAlgorithm::Sha512 => Self::Sha512(Sha512::new()),
+            HashAlgorithm::Md5 => Self::Md5(Md5::new()),
+            HashAlgorithm::Murmur2 => Self::Murmur2(Murmur2::new(normalized_len)),
+        }
+    }
+    fn update(&mut self, bytes: &[u8]) {
+        match self {
+            Self::Sha1(h) => h.update(bytes),
+            Self::Sha256(h) => h.update(bytes),
+            Self::Sha512(h) => h.update(bytes),
+            Self::Md5(h) => h.update(bytes),
+            Self::Murmur2(h) => h.update(bytes),
+        }
+    }
+    fn finish(self) -> String {
+        match self {
+            Self::Sha1(h) => hex::encode(h.finalize()),
+            Self::Sha256(h) => hex::encode(h.finalize()),
+            Self::Sha512(h) => hex::encode(h.finalize()),
+            Self::Md5(h) => hex::encode(h.finalize()),
+            Self::Murmur2(h) => h.finish().to_string(),
+        }
+    }
+}
+fn significant(byte: u8) -> bool {
+    !matches!(byte, 9 | 10 | 13 | 32)
+}
+
+pub fn hash_bytes(bytes: &[u8], algorithm: HashAlgorithm) -> String {
+    let normalized_len = if algorithm == HashAlgorithm::Murmur2 {
+        bytes.iter().filter(|byte| significant(**byte)).count() as u64
+    } else {
+        0
+    };
+    let mut hasher = Hasher::new(algorithm, normalized_len);
+    hasher.update(bytes);
+    hasher.finish()
+}
+
+/// SHA-1 for cache/report identity and the source-declared hash share one pass.
+/// Murmur2 alone needs a length pass because its seed includes filtered length.
+pub async fn hash_file(path: &Path, algorithm: HashAlgorithm) -> Result<FileHashes, StorageError> {
+    let io_error = |source| StorageError::Io {
+        op: "hash_file",
+        path: path.to_path_buf(),
+        source,
+    };
+    let mut file = tokio::fs::File::open(path).await.map_err(io_error)?;
+    let mut buffer = vec![0u8; 64 * 1024];
+    let mut length = 0;
+    if algorithm == HashAlgorithm::Murmur2 {
+        loop {
+            let read = file.read(&mut buffer).await.map_err(io_error)?;
+            if read == 0 {
+                break;
+            }
+            length += buffer[..read]
+                .iter()
+                .filter(|byte| significant(**byte))
+                .count() as u64;
+        }
+        file.rewind().await.map_err(io_error)?;
+    }
+    let mut hasher = Hasher::new(algorithm, length);
+    let mut sha1 = Sha1::new();
+    loop {
+        let read = file.read(&mut buffer).await.map_err(io_error)?;
+        if read == 0 {
+            break;
+        }
+        hasher.update(&buffer[..read]);
+        if algorithm != HashAlgorithm::Sha1 {
+            sha1.update(&buffer[..read]);
+        }
+    }
+    let value = hasher.finish();
+    let sha1 = if algorithm == HashAlgorithm::Sha1 {
+        value.clone()
+    } else {
+        hex::encode(sha1.finalize())
+    };
+    Ok(FileHashes { value, sha1 })
+}
+
+struct Murmur2 {
+    hash: u32,
+    word: u32,
+    used: u32,
+}
+impl Murmur2 {
+    fn new(length: u64) -> Self {
+        Self {
+            hash: 1 ^ (length as u32),
+            word: 0,
+            used: 0,
+        }
+    }
+    fn update(&mut self, bytes: &[u8]) {
+        const M: u32 = 0x5bd1e995;
+        for byte in bytes.iter().copied().filter(|byte| significant(*byte)) {
+            self.word |= (byte as u32) << (self.used * 8);
+            self.used += 1;
+            if self.used == 4 {
+                let mut k = self.word.wrapping_mul(M);
+                k ^= k >> 24;
+                k = k.wrapping_mul(M);
+                self.hash = self.hash.wrapping_mul(M) ^ k;
+                self.word = 0;
+                self.used = 0;
+            }
+        }
+    }
+    fn finish(mut self) -> u32 {
+        if self.used > 0 {
+            self.hash ^= self.word;
+            self.hash = self.hash.wrapping_mul(0x5bd1e995);
+        }
+        self.hash ^= self.hash >> 13;
+        self.hash = self.hash.wrapping_mul(0x5bd1e995);
+        self.hash ^= self.hash >> 15;
+        self.hash
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn curseforge_murmur_matches_an_upstream_ftb_fingerprint() {
+        let bytes = include_bytes!("../../../fixtures/pack-auth/ftb-additions-client.toml");
+        assert_eq!(hash_bytes(bytes, HashAlgorithm::Murmur2), "3334605560");
+    }
+
+    #[tokio::test]
+    async fn declared_hashes_match_known_vectors_and_streamed_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("file");
+        tokio::fs::write(&file, b"hello world").await.unwrap();
+        for (algorithm,expected) in [
+            (HashAlgorithm::Sha1,"2aae6c35c94fcfb415dbe95f408b9ce91ee846ed"),
+            (HashAlgorithm::Sha256,"b94d27b9934d3e08a52e52d7da7dabfac484efe37a5380ee9088f7ace2efcde9"),
+            (HashAlgorithm::Sha512,"309ecc489c12d6eb4cc40f50c902f2b4d0ed77ee511a7c7a9bcd3ca86d4cd86f989dd35bc5ff499670da34255b45b0cfd830e81f605dcf7dc5542e93ae9cd76f"),
+            (HashAlgorithm::Md5,"5eb63bbbe01eeed093cb22bb8f5acdc3")
+        ] {
+            assert_eq!(hash_bytes(b"hello world",algorithm),expected);
+            let hashed=hash_file(&file,algorithm).await.unwrap();
+            assert_eq!(hashed.value,expected); assert_eq!(hashed.sha1,crate::sha1_hex(b"hello world"));
+        }
+        assert_eq!(
+            hash_bytes(b"abc \t\n\r", HashAlgorithm::Murmur2),
+            hash_bytes(b"abc", HashAlgorithm::Murmur2)
+        );
+        assert_eq!(
+            hash_file(&file, HashAlgorithm::Murmur2)
+                .await
+                .unwrap()
+                .value,
+            hash_bytes(b"helloworld", HashAlgorithm::Murmur2)
+        );
+    }
+}
