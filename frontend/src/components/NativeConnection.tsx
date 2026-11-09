@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Ban,
   Check,
@@ -101,6 +101,49 @@ const StageRow = memo(function StageRow({
     </li>
   );
 });
+
+function StageList({
+  stages,
+  visible,
+}: {
+  stages: DownloadStage[];
+  visible: boolean;
+}) {
+  const list = useRef<HTMLOListElement>(null);
+  const previous = useRef<{ height: number; width: number } | null>(null);
+  const layoutKey = stages.map((stage) => stage.id).join("/");
+  useLayoutEffect(() => {
+    const target = list.current!;
+    const width = target.clientWidth;
+    const height = target.scrollHeight;
+    const before = previous.current;
+    previous.current = { height, width };
+    if (
+      !visible ||
+      !before ||
+      before.width !== width ||
+      before.height === height ||
+      document.documentElement.dataset.reduceMotion === "true" ||
+      matchMedia("(prefers-reduced-motion: reduce)").matches
+    )
+      return;
+    const animation = target.animate(
+      [
+        { height: `${before.height}px`, overflow: "clip" },
+        { height: `${height}px`, overflow: "clip" },
+      ],
+      { duration: 220, easing: "cubic-bezier(0.2, 0.75, 0.25, 1)" },
+    );
+    return () => animation.cancel();
+  }, [layoutKey, visible]);
+  return (
+    <ol ref={list} className="download-stages" aria-label="任务阶段">
+      {stages.map((stage) => (
+        <StageRow key={stage.id} {...stage} />
+      ))}
+    </ol>
+  );
+}
 
 function JobLog({
   jobId,
@@ -307,20 +350,24 @@ function TaskCard({
         ) : null}
       </header>
       {Boolean(stages?.length || installPending) && (
-        <ol className="download-stages" aria-label="任务阶段">
-          {stages?.map((stage) => (
-            <StageRow key={stage.id} {...stage} />
-          ))}
-          {installPending && (
-            <StageRow
-              id="install_game"
-              label="安装游戏"
-              state={
-                pending || transfer?.handoffInstanceId ? "active" : "queued"
-              }
-            />
-          )}
-        </ol>
+        <StageList
+          visible={visible}
+          stages={[
+            ...(stages ?? []),
+            ...(installPending
+              ? [
+                  {
+                    id: "install_game",
+                    label: "安装游戏",
+                    state:
+                      pending || transfer?.handoffInstanceId
+                        ? ("active" as const)
+                        : ("queued" as const),
+                  },
+                ]
+              : []),
+          ]}
+        />
       )}
       {busy && (
         <div className="native-job-progress">
