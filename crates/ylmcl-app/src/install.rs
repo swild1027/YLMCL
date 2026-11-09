@@ -23,7 +23,6 @@ use ylmcl_core::{
     SafeRelativePath, VersionDocument, VersionGraph,
 };
 use ylmcl_download::{CancelToken, DownloadManager, DownloadSourceMode};
-use ylmcl_orchestrator::installer_java::{InstallerJava, InstallerJavaRequest};
 use ylmcl_orchestrator::installer_run::StepProgress;
 use ylmcl_orchestrator::{
     AdaptiveConfig, HttpSidecarResolver, InstallEvent, InstallInput, InstallOptions,
@@ -622,11 +621,6 @@ async fn run_installer_phase(
     settings: &Settings,
     phase: InstallerPhase,
 ) -> Result<(), CommandError> {
-    let java = InstallerJava::resolve(&InstallerJavaRequest {
-        explicit: settings.installer_java.clone(),
-        candidates: config.installer_java_candidates.clone(),
-    })
-    .map_err(|error| CommandError::new(ErrorCode::InvalidArgument, error.to_string()))?;
     let job_for_step = Arc::clone(job);
     let events_for_step = events.clone();
     let mut observe = move |step: &StepProgress| {
@@ -651,7 +645,7 @@ async fn run_installer_phase(
             game_dir: &settings.root,
             job_id: &job.id,
             material: &phase.material,
-            installer_java: java.path(),
+            installer_java: settings.installer_java.as_deref(),
         },
         &job.cancel,
         &mut observe,

@@ -155,7 +155,7 @@ impl InstallerProfile {
             field: "spec",
             reason: format!("{spec} is too large"),
         })?;
-        if spec != 1 {
+        if !matches!(spec, 0 | 1) {
             return Err(InstallerProfileError::UnsupportedSpec(spec));
         }
         let minecraft = string_field(json, "minecraft")?;
@@ -510,14 +510,18 @@ mod tests {
     }
 
     #[test]
-    fn a_profile_requires_spec_one_and_a_game_version() {
+    fn a_profile_accepts_known_specs_and_requires_a_game_version() {
         let missing = InstallerProfile::parse(&serde_json::json!({}));
         assert_eq!(missing, Err(InstallerProfileError::MissingField("spec")));
-        let older = InstallerProfile::parse(&serde_json::json!({
+        let legacy = InstallerProfile::parse(&serde_json::json!({
             "spec": 0,
-            "minecraft": "1.20.1"
-        }));
-        assert_eq!(older, Err(InstallerProfileError::UnsupportedSpec(0)));
+            "minecraft": "1.12.2", "data": {}, "processors": []
+        }))
+        .unwrap();
+        assert_eq!(legacy.spec, 0);
+        assert!(legacy.processors.is_empty());
+        let future = InstallerProfile::parse(&serde_json::json!({"spec": 2}));
+        assert_eq!(future, Err(InstallerProfileError::UnsupportedSpec(2)));
         let no_game = InstallerProfile::parse(&serde_json::json!({ "spec": 1 }));
         assert_eq!(
             no_game,
