@@ -549,6 +549,9 @@ async fn run_instance(raw: &[String]) -> i32 {
             match service
                 .instance_install_request(instance_id)
                 .map(|mut request| {
+                    request.cache = args.cache.clone();
+                    request.concurrency = args.concurrency.map(concurrency_limit);
+                    request.source_mode = args.download_source.map(source_mode);
                     request.installer_java = args.installer_java.clone();
                     request.installer_sha1 = args.installer_sha1.clone();
                     request
