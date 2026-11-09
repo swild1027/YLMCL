@@ -41,6 +41,29 @@ pub(crate) async fn fetch_request(
     request: reqwest::RequestBuilder,
     description: &str,
 ) -> Result<FetchedDocument, CommandError> {
+    let token = crate::transfer::token();
+    loop {
+        if !token.ready().await {
+            return Err(crate::source::cancellation_error(
+                "before fetching metadata",
+            ));
+        }
+        let attempt = request
+            .try_clone()
+            .expect("metadata requests have buffered bodies");
+        tokio::select! {
+            biased;
+            _ = token.wait() => return Err(crate::source::cancellation_error("while fetching metadata")),
+            _ = token.paused() => continue,
+            result = read_request(attempt, description) => return result,
+        }
+    }
+}
+
+async fn read_request(
+    request: reqwest::RequestBuilder,
+    description: &str,
+) -> Result<FetchedDocument, CommandError> {
     let mut response = request.send().await.map_err(|error| {
         let mut detail = error.to_string();
         let mut cause = error.source();
@@ -67,12 +90,17 @@ pub(crate) async fn fetch_request(
     }
     const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
-        CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("{description} failed while reading the body: {error}"),
-        )
-    })? {
+    loop {
+        let received = response.chunk().await;
+        let Some(chunk) = received.map_err(|error| {
+            CommandError::new(
+                ErrorCode::NetworkFailed,
+                format!("{description} failed while reading the body: {error}"),
+            )
+        })?
+        else {
+            break;
+        };
         if bytes.len().saturating_add(chunk.len()) > MAX_METADATA_BYTES {
             return Err(CommandError::new(
                 ErrorCode::NetworkFailed,
@@ -433,5 +461,49 @@ mod tests {
         assert_eq!(versions[1].id, "26w01a");
         assert_eq!(versions[1].kind, "");
         assert_eq!(versions[1].released, "");
+    }
+
+    #[tokio::test]
+    async fn metadata_pause_reopens_a_timed_out_connection_on_resume() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/metadata", listener.local_addr().unwrap());
+        let (sent, received) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{")
+                .await
+                .unwrap();
+            sent.send(()).unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            drop(socket);
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"ready\":true}").await.unwrap();
+        });
+        let token = ylmcl_download::CancelToken::default();
+        let copied = token.clone();
+        let job = tokio::spawn(async move {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(200))
+                .build()
+                .unwrap();
+            crate::transfer::scope(copied, fetch_json(&client, &url)).await
+        });
+        received.await.unwrap();
+        token.set_paused(true);
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        assert!(!job.is_finished());
+        token.set_paused(false);
+        let document = tokio::time::timeout(std::time::Duration::from_secs(3), job)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(document["ready"], true);
+        server.await.unwrap();
     }
 }

@@ -469,7 +469,7 @@ export default function NativeInstanceEditor({
       {editing && draft && (
         <Dialog
           title={label}
-          dismissible={!busy}
+
           onClose={() => {
             setEditing(undefined);
             setError("");

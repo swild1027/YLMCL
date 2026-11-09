@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { invokeTransfer } from "./nativeTransferActivity";
 
 export interface LocalModRow {
   row_id: string;
@@ -110,12 +111,17 @@ export const nativeLocalMods = {
       unverified_rows: number;
     }>("check_local_mod_updates", { request: { instance_id } }),
   applyUpdate: (request: ModUpdateApplyRequest) =>
-    invoke<{
+    invokeTransfer<{
       instance_id: string;
       row: LocalModRow;
       previous_sha1?: string;
       previous_file_id?: string;
-    }>("apply_local_mod_update", { request }),
+    }>(
+      "apply_local_mod_update",
+      { request },
+      "Mod 更新",
+      "获取新版 Mod，下载并校验后替换原文件",
+    ),
   chooseMod: () => invoke<string | null>("choose_local_mod"),
   chooseZip: () => invoke<string | null>("choose_version_zip"),
   exportZip: (instance_id: string, target_path: string) =>

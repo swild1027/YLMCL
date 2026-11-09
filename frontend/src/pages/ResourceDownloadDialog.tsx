@@ -12,8 +12,7 @@ import { downloadHash } from "../lib/downloadCenter";
 import { getErrorMessage } from "../lib/gateway";
 import {
   closePackHandoff,
-  trackTransfer,
-  useNativeTransferActivity,
+  backgroundDownload,
 } from "../lib/nativeTransferActivity";
 import {
   nativeInstanceStore,
@@ -135,7 +134,6 @@ export default function ResourceDownloadDialog({
   const isPack = category === "modpack";
   const isData = category === "datapack";
   const [busy, setBusy] = useState(false);
-  const transfer = useNativeTransferActivity();
   const [error, setError] = useState("");
   const [targetChoice, setTargetChoice] = useState("");
   const [world, setWorld] = useState("");
@@ -221,48 +219,41 @@ export default function ResourceDownloadDialog({
       const destination: ResourceTarget = isData
         ? { kind: "data_packs", instance_id: target.id, world_id: world }
         : { kind: targetKinds[category], instance_id: target.id };
-      const response = await trackTransfer(
-        file.file_name,
-        `下载、校验并安装到「${isData ? world : target.name}」`,
-        () =>
-          gateway.install({
-            source: file.source_id,
-            instance_id: target.id,
-            project_id: file.project_id,
-            game_version: game,
-            loader:
-              category === "mod"
-                ? target.components.find((entry) => entry.id !== "game")?.id
-                : undefined,
-            file_id: file.file_id,
-            expected_sha1,
-            target: destination,
-          }),
-      );
+      const response = await gateway.install({
+        source: file.source_id,
+        instance_id: target.id,
+        project_id: file.project_id,
+        game_version: game,
+        loader:
+          category === "mod"
+            ? target.components.find((entry) => entry.id !== "game")?.id
+            : undefined,
+        file_id: file.file_id,
+        expected_sha1,
+        target: destination,
+      });
       onInstalled(
         response.reused
           ? `已安装，已复用「${response.receipt.file_name}」。`
           : `已将「${response.receipt.file_name}」安装到「${isData ? world : target.name}」。`,
       );
     } catch (cause) {
-      closePackHandoff(created);
-      setError(getErrorMessage(cause));
+      closePackHandoff(created, cause);
+      if (isPack) await nativeInstanceStore.refresh();
+      throw cause;
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Dialog
-      title={isPack ? "下载整合包" : "确认下载"}
-      onClose={onClose}
-      dismissible={!busy}
-    >
+    <Dialog title={isPack ? "下载整合包" : "确认下载"} onClose={onClose}>
       <form
         className="form-stack resource-confirm"
         onSubmit={(event) => {
           event.preventDefault();
-          void download();
+          backgroundDownload(download);
+          onClose();
         }}
       >
         <div className="resource-confirm-item">
@@ -390,19 +381,8 @@ export default function ResourceDownloadDialog({
             {error}
           </p>
         )}
-        {busy && (
-          <p className="resource-note" role="status">
-            {transfer?.message ?? "正在读取安装结果"}
-            {transfer?.detail && ` · ${transfer.detail}`}
-          </p>
-        )}
         <div className="resource-confirm-actions">
-          <button
-            className="button"
-            type="button"
-            onClick={onClose}
-            disabled={busy}
-          >
+          <button className="button" type="button" onClick={onClose}>
             {downloadable ? "取消" : "关闭"}
           </button>
           {downloadable && (

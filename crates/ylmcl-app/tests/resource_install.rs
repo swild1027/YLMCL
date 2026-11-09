@@ -146,7 +146,14 @@ async fn handle(
                 route.body.len()
             );
             socket.write_all(header.as_bytes()).await?;
-            socket.write_all(&route.body).await?;
+            if path.starts_with("/slow/") {
+                for chunk in route.body.chunks(4096) {
+                    socket.write_all(chunk).await?;
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            } else {
+                socket.write_all(&route.body).await?;
+            }
         }
         None => {
             socket
@@ -238,6 +245,77 @@ fn request(instance_id: &str, sha1: Option<String>) -> ResourceInstallRequest {
         expected_sha1: sha1,
         target: None,
     }
+}
+
+#[tokio::test]
+async fn resource_transfer_can_pause_and_cancel_without_publishing_a_file_or_receipt() {
+    use ylmcl_contract::{DownloadAction, PackImportUpdate};
+    let source = MockSource::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let app = Arc::new(service(&source, data.path()));
+    let instance = installed_instance(&app, mod_instance("Control test", "1.20.1"));
+    let bytes = vec![1; 512 * 1024];
+    let sha1 = sha1_of(&bytes);
+    source.json(
+        "/v2/version/ver-001",
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url("/slow/mod.jar"),
+            &sha1,
+            bytes.len(),
+        ),
+    );
+    source.bytes("/slow/mod.jar", bytes);
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let worker = app.clone();
+    let req = request(&instance.id, Some(sha1));
+    let task = tokio::spawn(async move {
+        worker
+            .observe_pack_import(
+                move |update| {
+                    let _ = tx.send(update);
+                },
+                worker.install_resource(req),
+            )
+            .await
+    });
+    let id = loop {
+        if let Some(PackImportUpdate::Started { transfer_id }) = rx.recv().await {
+            break transfer_id;
+        }
+    };
+    let target = instance.game_dir.join("mods/example-mod.jar");
+    let partial = instance.game_dir.join("mods/example-mod.jar.part");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !std::fs::metadata(&partial).is_ok_and(|m| m.len() > 0) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    app.control_download(&id, DownloadAction::Pause).unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let size = std::fs::metadata(&partial).unwrap().len();
+    tokio::time::sleep(Duration::from_millis(180)).await;
+    assert_eq!(std::fs::metadata(&partial).unwrap().len(), size);
+    app.control_download(&id, DownloadAction::Cancel).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert!(!target.exists());
+    assert!(receipts(data.path()).is_empty());
+    let final_size = std::fs::metadata(&partial).unwrap().len();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        std::fs::metadata(&partial).unwrap().len(),
+        final_size,
+        "resource writer outlived cancellation"
+    );
 }
 
 fn receipts(data_dir: &Path) -> Vec<std::path::PathBuf> {

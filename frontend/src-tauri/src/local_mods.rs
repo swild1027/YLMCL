@@ -112,8 +112,15 @@ pub async fn reveal_local_mod(
 pub async fn apply_local_mod_update(
     app: AppHandle,
     request: ylmcl_contract::ModUpdateApplyRequest,
+    on_progress: tauri::ipc::Channel<ylmcl_contract::PackImportUpdate>,
 ) -> Result<ylmcl_contract::ModUpdateApplyResponse, CommandError> {
-    app.state::<ylmcl_app::AppService>()
-        .apply_local_mod_update(request)
+    let service = app.state::<ylmcl_app::AppService>();
+    service
+        .observe_pack_import(
+            move |update| {
+                let _ = on_progress.send(update);
+            },
+            service.apply_local_mod_update(request),
+        )
         .await
 }

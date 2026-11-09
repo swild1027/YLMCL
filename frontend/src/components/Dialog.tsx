@@ -6,20 +6,18 @@ export default function Dialog({
   onClose,
   children,
   wide = false,
-  dismissible = true,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
-  dismissible?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const closing = useRef<Animation | null>(null);
 
   function dismiss() {
-    if (!dismissible || closing.current) return;
+    if (closing.current) return;
     const dialog = ref.current!;
     if (getComputedStyle(dialog).animationName === "none") {
       onClose();
@@ -57,7 +55,7 @@ export default function Dialog({
         dismiss();
       }}
       onClick={(e) => {
-        if (dismissible && e.target === e.currentTarget) {
+        if (e.target === e.currentTarget) {
           const r = e.currentTarget.getBoundingClientRect();
           if (
             e.clientX < r.left ||
@@ -74,7 +72,6 @@ export default function Dialog({
         <button
           className="icon-button"
           onClick={dismiss}
-          disabled={!dismissible}
           aria-label="关闭对话框"
         >
           <X size={18} />

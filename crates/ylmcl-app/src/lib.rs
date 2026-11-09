@@ -46,6 +46,7 @@ mod resource_names;
 mod resource_source;
 mod runtime;
 mod source;
+mod transfer;
 mod version_pools;
 mod version_service;
 mod version_settings;
@@ -231,6 +232,7 @@ pub struct AppService {
     /// Serializes version-pool registry writes between a background scan and a
     /// manual "add folder". Reads stay lock-free and use the atomic file.
     version_pool_lock: Arc<Mutex<()>>,
+    transfers: transfer::Transfers,
 }
 
 impl AppService {
@@ -276,6 +278,7 @@ impl AppService {
             install_request_lock: Mutex::new(()),
             version_scan: Mutex::new(None),
             version_pool_lock: Arc::new(Mutex::new(())),
+            transfers: transfer::Transfers::default(),
         })
     }
 
@@ -466,9 +469,36 @@ impl AppService {
     pub async fn observe_pack_import<T>(
         &self,
         observer: impl Fn(ylmcl_contract::PackImportUpdate) + Send + Sync + 'static,
-        operation: impl std::future::Future<Output = T>,
-    ) -> T {
-        modpack::observe(observer, operation).await
+        operation: impl std::future::Future<Output = Result<T, CommandError>>,
+    ) -> Result<T, CommandError> {
+        transfer::observe(self, observer, operation).await
+    }
+
+    /// One control endpoint for pack acquisition, resources and install jobs.
+    pub fn control_download(
+        &self,
+        id: &str,
+        action: ylmcl_contract::DownloadAction,
+    ) -> Result<bool, CommandError> {
+        use ylmcl_contract::DownloadAction;
+        if let Some(task) = self.transfers.get(id) {
+            match action {
+                DownloadAction::Cancel => task.token.cancel(),
+                DownloadAction::Pause => task.token.set_paused(true),
+                DownloadAction::Resume => task.token.set_paused(false),
+            }
+            return Ok(true);
+        }
+        let job = self.find(id).ok_or_else(|| unknown_job(id))?;
+        if job.is_finished() {
+            return Ok(false);
+        }
+        match action {
+            DownloadAction::Cancel => Ok(job.request_cancel()),
+            DownloadAction::Pause | DownloadAction::Resume => {
+                Ok(job.set_paused(matches!(action, DownloadAction::Pause)))
+            }
+        }
     }
 
     /// Start one installed version. Returns after the child is spawned, or
@@ -616,7 +646,11 @@ impl AppService {
             let pipeline_job = Arc::clone(&job_for_task);
             let pipeline_events = events.clone();
             let pipeline = tokio::spawn(async move {
-                install::run(pipeline_job, client, config, settings, pipeline_events).await
+                transfer::scope(
+                    pipeline_job.cancel.clone(),
+                    install::run(pipeline_job, client, config, settings, pipeline_events),
+                )
+                .await
             });
             let outcome = match pipeline.await {
                 Ok(outcome) => outcome,
@@ -720,8 +754,11 @@ impl AppService {
             state.shutting_down = true;
             state.current.clone()
         };
-        if let Some(job) = current {
+        if let Some(job) = &current {
             job.request_cancel();
+        }
+        self.transfers.shutdown().await;
+        if let Some(job) = current {
             job.wait().await;
         }
     }

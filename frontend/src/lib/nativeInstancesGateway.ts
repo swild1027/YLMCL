@@ -1,7 +1,12 @@
 // ARCH-BOUNDARY(instance wire): Consumer mirror only; identity, paths and installation
 // truth come from AppService. Keep fields in sync with contract, never localStorage.
 // Exact consumer shapes of ylmcl-contract/src/instances.rs (engineering round 21; wire protocol v1).
-import { bindPackStages, invokePackImport } from "./nativeTransferActivity";
+import {
+  publishInstallJob,
+  awaitPackContinuation,
+  bindPackStages,
+  invokePackImport,
+} from "./nativeTransferActivity";
 /** The five wire policies; names are part of the contract. */
 export type IsolationPolicy =
   "off" | "mod_capable" | "non_release" | "mod_capable_or_non_release" | "all";
@@ -246,6 +251,7 @@ export const nativeInstances: InstancesGateway = {
     return invoke("set_launcher_settings", { request });
   },
   async install(instanceId, options) {
+    await awaitPackContinuation(instanceId);
     const { invoke } = await import("@tauri-apps/api/core");
     const result = await invoke<{ job_id: string }>("start_instance_install", {
       instanceId,
@@ -253,6 +259,7 @@ export const nativeInstances: InstancesGateway = {
       installerSha1: options?.installer_sha1 || null,
     });
     bindPackStages(instanceId, result.job_id);
+    publishInstallJob(result.job_id);
     return result;
   },
   async setLoader(request) {

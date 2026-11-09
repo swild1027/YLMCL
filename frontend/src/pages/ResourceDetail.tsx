@@ -347,11 +347,9 @@ export default function ResourceDetail({
           packDraft={packDraft}
           onClose={() => setChosen(null)}
           onInstalled={(message) => {
-            setChosen(null);
             setNotice(message);
           }}
           onOpenJob={(id) => {
-            setChosen(null);
             onOpenJob(id);
           }}
         />

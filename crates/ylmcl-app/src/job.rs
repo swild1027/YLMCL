@@ -139,6 +139,16 @@ impl Job {
     pub(crate) fn activity(&self) -> InstallActivity {
         let activity = self.activity.lock().unwrap();
         InstallActivity {
+            paused: self.cancel.is_paused(),
+            can_pause: matches!(
+                activity.phase,
+                "preparing"
+                    | "planning"
+                    | "resolving_sidecars"
+                    | "downloading"
+                    | "staging"
+                    | "retrying"
+            ),
             title: self.title.clone(),
             phase: activity.phase.into(),
             reached_phases: activity
@@ -282,6 +292,18 @@ impl Job {
             }
             _ => {}
         }
+    }
+
+    pub(crate) fn set_paused(&self, paused: bool) -> bool {
+        let _delivery = self.delivery.lock().unwrap();
+        if self.finished.load(Ordering::Acquire) || self.cancel_phase.load(Ordering::Acquire) != 0 {
+            return false;
+        }
+        if paused && !self.activity().can_pause {
+            return false;
+        }
+        self.cancel.set_paused(paused);
+        true
     }
 
     pub(crate) fn request_cancel(&self) -> bool {

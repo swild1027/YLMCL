@@ -17,7 +17,7 @@ use ylmcl_contract::{
 use ylmcl_core::{
     overrides_prefix, parse_index, IsolationFacts, ModpackError, ModpackPlan, MODRINTH_INDEX_ENTRY,
 };
-use ylmcl_download::{DownloadError, DownloadManager, DownloadSpec};
+use ylmcl_download::{CancelToken, DownloadError, DownloadManager, DownloadOptions, DownloadSpec};
 use ylmcl_orchestrator::zip::PackArchive;
 
 use crate::source::{
@@ -361,6 +361,7 @@ async fn import_plan(
         }
     }
 
+    crate::transfer::checkpoint().await?;
     let mut instance = instances::create(
         data_dir,
         CreateInstanceRequest {
@@ -399,6 +400,7 @@ async fn import_plan(
             prism::save_patch(&instance, patch)?;
         }
         let stats = populate(config, &game_dir, archive, overrides, &plan).await?;
+        crate::transfer::checkpoint().await?;
         if matches!(source, PackFormat::Client) {
             instances::pin_imported_client(&mut instance, &plan.minecraft)?;
         }
@@ -418,11 +420,18 @@ async fn import_plan(
                 .cloned(),
         }),
         Err(error) => {
-            // No install marker exists yet, so this half-imported instance is
-            // never launchable. Remove it; if the filesystem refuses, keep the
-            // original error and leave the directory out of the registry.
-            let cleanup = instances::delete_failed_import(data_dir, instance.id());
-            let _ = cleanup;
+            // All writers have joined before removing the unfinished instance.
+            if let Err(cleanup) = instances::delete_failed_import(data_dir, instance.id()) {
+                return Err(CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!(
+                        "导入已停止，但未能清理 {}：{}。原始原因：{}",
+                        game_dir.display(),
+                        cleanup.message,
+                        error.message
+                    ),
+                ));
+            }
             Err(error)
         }
     }
@@ -456,6 +465,8 @@ async fn populate(
     plan: &ModpackPlan,
 ) -> Result<PopulateStats, CommandError> {
     let download_config = crate::install::file_download_config(config)?;
+    let token = crate::transfer::token();
+    crate::transfer::checkpoint().await?;
     let download = DownloadManager::new(download_config).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -471,16 +482,23 @@ async fn populate(
     let destination = game_dir.to_path_buf();
     let overrides_count = if let Some(mut archive) = archive {
         report(PackImportUpdate::ExtractingOverrides);
+        let token = token.clone();
         tokio::task::spawn_blocking(move || {
             let staging = destination.join(format!(".import-{}", std::process::id()));
+            let mut remaining = ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES;
             archive
-                .extract(
+                .extract_controlled(
                     Path::new(&overrides.dir),
                     &staging,
                     &overrides.exclude,
                     &overrides.mapped,
+                    &mut remaining,
+                    &|| blocking_checkpoint(&token).map_err(|error| error.message),
                 )
                 .map_err(|error| {
+                    if token.is_cancelled() {
+                        return cancellation_error("while extracting pack");
+                    }
                     CommandError::new(
                         ErrorCode::InstallFailed,
                         format!("cannot extract the modpack container: {error}"),
@@ -488,7 +506,7 @@ async fn populate(
                 })?;
             let source = staging.join(&overrides.dir);
             let count = if source.is_dir() {
-                merge_directory(&source, &destination)?
+                merge_directory(&source, &destination, &token)?
             } else {
                 0
             };
@@ -515,6 +533,7 @@ async fn populate(
     }
     let mut set = JoinSet::new();
     for file in &plan.files {
+        let token = token.clone();
         let download = download.clone();
         let game_dir = game_dir.to_path_buf();
         let target = game_dir.join(&file.path);
@@ -523,6 +542,9 @@ async fn populate(
         let size = file.size;
         let sources = file.downloads.clone();
         set.spawn(async move {
+            if !token.ready().await {
+                return Err(cancellation_error("before downloading pack file"));
+            }
             if target.is_file() {
                 if let Ok(actual) = ylmcl_storage::hash_file(&target, checksum.algorithm).await {
                     if actual.value == checksum.value {
@@ -546,7 +568,14 @@ async fn populate(
             }
             let spec = DownloadSpec::with_checksum(sources, checksum, size);
             download
-                .download(&spec, &target, Default::default())
+                .download(
+                    &spec,
+                    &target,
+                    DownloadOptions {
+                        cancel: Some(token),
+                        ..Default::default()
+                    },
+                )
                 .await
                 .map(|_| ())
                 .map_err(|error| match error {
@@ -572,14 +601,17 @@ async fn populate(
                 }
             }
             Ok(Err(error)) => {
-                set.shutdown().await;
+                token.cancel();
+                while set.join_next().await.is_some() {}
                 return Err(error);
             }
             Err(error) => {
+                token.cancel();
+                while set.join_next().await.is_some() {}
                 return Err(CommandError::new(
                     ErrorCode::InstallFailed,
                     format!("pack download task failed: {error}"),
-                ))
+                ));
             }
         }
     }
@@ -601,6 +633,7 @@ async fn populate_components(
         return Ok(0);
     }
     let count = archives.len();
+    let token = crate::transfer::token();
     report(PackImportUpdate::DownloadingComponents {
         completed: 0,
         total: count,
@@ -616,7 +649,7 @@ async fn populate_components(
         // Solder bundles can direct hundreds of ZIPs at a single server.
         // Keep this archive lane small while the normal download limit still applies.
         if set.len() == 8 {
-            collect_component(&mut set, &mut containers).await?;
+            collect_component(&mut set, &mut containers, &token).await?;
             if last_report.elapsed().as_millis() >= 200 {
                 report(PackImportUpdate::DownloadingComponents {
                     completed: containers.len(),
@@ -627,6 +660,7 @@ async fn populate_components(
         }
         let download = download.clone();
         let destination = directory.join(format!("{index}.zip"));
+        let token = token.clone();
         set.spawn(async move {
             download
                 .download_bounded(
@@ -636,7 +670,10 @@ async fn populate_components(
                         component.size,
                     ),
                     &destination,
-                    Default::default(),
+                    DownloadOptions {
+                        cancel: Some(token),
+                        ..Default::default()
+                    },
                     ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES,
                 )
                 .await
@@ -650,7 +687,7 @@ async fn populate_components(
         });
     }
     while !set.is_empty() {
-        collect_component(&mut set, &mut containers).await?;
+        collect_component(&mut set, &mut containers, &token).await?;
     }
     report(PackImportUpdate::ExtractingComponents);
     let game_dir = game_dir.to_path_buf();
@@ -672,10 +709,10 @@ async fn populate_components(
                     ));
                 }
             }
-            archive.extract_with_budget(Path::new(""), &staging, &[], &[], &mut remaining)
-                .map_err(CommandError::invalid_argument)?;
+            archive.extract_controlled(Path::new(""), &staging, &[], &[], &mut remaining, &|| blocking_checkpoint(&token).map_err(|error| error.message))
+                .map_err(|error| if token.is_cancelled() { cancellation_error("while extracting components") } else { CommandError::invalid_argument(error) })?;
             if staging.is_dir() {
-                merge_directory(&staging, &game_dir)?;
+                merge_directory(&staging, &game_dir, &token)?;
                 std::fs::remove_dir_all(&staging)
                     .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
             }
@@ -691,6 +728,7 @@ async fn populate_components(
 async fn collect_component(
     set: &mut JoinSet<Result<(usize, PathBuf), CommandError>>,
     containers: &mut std::collections::BTreeMap<usize, PathBuf>,
+    token: &CancelToken,
 ) -> Result<(), CommandError> {
     let result = set
         .join_next()
@@ -701,7 +739,8 @@ async fn collect_component(
     let (index, path) = match result {
         Ok(value) => value,
         Err(error) => {
-            set.shutdown().await;
+            token.cancel();
+            while set.join_next().await.is_some() {}
             return Err(error);
         }
     };
@@ -709,7 +748,19 @@ async fn collect_component(
     Ok(())
 }
 
-fn merge_directory(source: &Path, destination: &Path) -> Result<usize, CommandError> {
+fn blocking_checkpoint(token: &CancelToken) -> Result<(), CommandError> {
+    if token.ready_blocking() {
+        Ok(())
+    } else {
+        Err(cancellation_error("while extracting pack"))
+    }
+}
+
+fn merge_directory(
+    source: &Path,
+    destination: &Path,
+    token: &CancelToken,
+) -> Result<usize, CommandError> {
     let mut files = 0usize;
     let entries = std::fs::read_dir(source).map_err(|error| {
         CommandError::new(
@@ -718,6 +769,7 @@ fn merge_directory(source: &Path, destination: &Path) -> Result<usize, CommandEr
         )
     })?;
     for entry in entries {
+        blocking_checkpoint(token)?;
         let entry = entry.map_err(|error| {
             CommandError::new(
                 ErrorCode::InstallFailed,
@@ -741,7 +793,7 @@ fn merge_directory(source: &Path, destination: &Path) -> Result<usize, CommandEr
                     )
                 })?;
             }
-            files += merge_directory(&from, &to)?;
+            files += merge_directory(&from, &to, token)?;
         } else if metadata.is_file() {
             if let Some(parent) = to.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| {
@@ -1224,7 +1276,7 @@ mod tests {
         let server = tokio::spawn(async move {
             let (mut socket, _) = listener.accept().await.unwrap();
             let mut bytes = [0; 4096];
-            socket.read(&mut bytes).await.unwrap();
+            assert!(socket.read(&mut bytes).await.unwrap() > 0);
             socket
                 .write_all(
                     format!(
@@ -1280,7 +1332,7 @@ mod tests {
             for _ in 0..2 {
                 let (mut socket, _) = server.accept().await.unwrap();
                 let mut request = [0; 4096];
-                socket.read(&mut request).await.unwrap();
+                assert!(socket.read(&mut request).await.unwrap() > 0);
                 socket
                     .write_all(
                         format!(

@@ -259,6 +259,9 @@ pub struct ImportModpackRequest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "phase", rename_all = "snake_case")]
 pub enum PackImportUpdate {
+    Started {
+        transfer_id: String,
+    },
     ResolvingSource,
     DownloadingArchive {
         name: String,
@@ -282,6 +285,15 @@ pub enum PackImportUpdate {
         total: usize,
     },
     ExtractingComponents,
+    InstallingResource,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadAction {
+    Pause,
+    Resume,
+    Cancel,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

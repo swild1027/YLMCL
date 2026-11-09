@@ -51,7 +51,7 @@ export default function NativeLocalDeleteDialog({
   }
 
   return (
-    <Dialog title="删除本机版本" onClose={onClose} dismissible={!busy}>
+    <Dialog title="删除本机版本" onClose={onClose}>
       <div className="dialog-body form-stack">
         {preview ? (
           <>
@@ -70,8 +70,8 @@ export default function NativeLocalDeleteDialog({
               </p>
             )}
             <div className="version-actions">
-              <button className="button" disabled={busy} onClick={onClose}>
-                取消
+              <button className="button" onClick={onClose}>
+                {busy ? "关闭（删除继续进行）" : "取消"}
               </button>
               <button
                 className="button button-danger"

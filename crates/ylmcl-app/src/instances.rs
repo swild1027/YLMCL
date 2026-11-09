@@ -1571,7 +1571,12 @@ pub(crate) fn delete_failed_import(data_dir: &Path, id: &str) -> Result<(), Comm
         return Err(invalid_argument(format!("invalid instance id: {id}")));
     }
     let dir = instances_root(data_dir).join(id);
-    fs::remove_dir_all(&dir).map_err(|error| storage_error(&dir, "remove", error))
+    fs::remove_dir_all(&dir).map_err(|error| storage_error(&dir, "remove", error))?;
+    update_launcher_document(data_dir, |state| {
+        if state.selected_instance_id.as_deref() == Some(id) {
+            state.selected_instance_id = None;
+        }
+    })
 }
 
 pub(crate) fn launcher_state(data_dir: &Path) -> Result<LauncherStateDto, CommandError> {

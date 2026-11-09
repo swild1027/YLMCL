@@ -81,6 +81,7 @@ pub fn run() -> tauri::Result<()> {
             service::start_install,
             instances::create_and_install,
             service::cancel,
+            service::control_download,
             service::status,
             service::subscribe_job,
             service::unsubscribe_job,

@@ -7,7 +7,7 @@ import type {
   PageRequest,
 } from "./acquisition";
 import type { ImportModpackResponse } from "./nativeInstancesGateway";
-import { invokePackImport } from "./nativeTransferActivity";
+import { invokePackImport, invokeTransfer } from "./nativeTransferActivity";
 export interface ResourceReceipt {
   receipt_id: string;
   instance_id: string;
@@ -132,6 +132,14 @@ export function createResourceGateway(
 }
 export const nativeResourceGateway = createResourceGateway(
   async (command, args) => {
+    if (command === "install_resource_file" && "request" in args) {
+      return invokeTransfer(
+        command,
+        args,
+        "资源安装",
+        "获取文件和依赖的下载信息",
+      );
+    }
     if (command === "install_modpack" && "request" in args) {
       const title =
         "name" in args.request &&

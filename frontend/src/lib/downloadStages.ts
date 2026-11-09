@@ -3,7 +3,7 @@ import type { JobStatusSnapshot } from "./tauriGateway";
 export interface DownloadStage {
   id: string;
   label: string;
-  state: "done" | "active" | "queued" | "incomplete";
+  state: "done" | "active" | "paused" | "queued" | "incomplete";
   completed?: number;
   total?: number;
   unit?: "files" | "steps" | "bytes" | "components";

@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, BufReader, Read};
+use std::io::{BufReader, Read, Write};
 use std::path::Path;
 
 use zip::ZipArchive;
@@ -87,7 +87,20 @@ impl PackArchive {
         mapped: &[(String, String)],
         remaining: &mut u64,
     ) -> Result<(), String> {
+        self.extract_controlled(prefix, staging, excludes, mapped, remaining, &|| Ok(()))
+    }
+
+    pub fn extract_controlled(
+        &mut self,
+        prefix: &Path,
+        staging: &Path,
+        excludes: &[String],
+        mapped: &[(String, String)],
+        remaining: &mut u64,
+        checkpoint: &impl Fn() -> Result<(), String>,
+    ) -> Result<(), String> {
         for (name, raw_name) in &self.names {
+            checkpoint()?;
             let path = Path::new(name);
             if !path.starts_with(prefix) || excludes.iter().any(|exclude| name == exclude) {
                 continue;
@@ -98,7 +111,7 @@ impl PackArchive {
                 fs::create_dir_all(&target).map_err(|error| error.to_string())?;
                 continue;
             }
-            copy_entry(&mut self.zip, raw_name, &target, remaining)?;
+            copy_entry(&mut self.zip, raw_name, &target, remaining, checkpoint)?;
         }
         for (source, target) in mapped {
             let raw_name = self
@@ -106,7 +119,7 @@ impl PackArchive {
                 .get(source)
                 .ok_or_else(|| format!("zip entry {source} not found"))?;
             let target = staging.join(prefix).join(safe_entry_path(target)?);
-            copy_entry(&mut self.zip, raw_name, &target, remaining)?;
+            copy_entry(&mut self.zip, raw_name, &target, remaining, checkpoint)?;
         }
         Ok(())
     }
@@ -117,6 +130,7 @@ fn copy_entry(
     name: &str,
     target: &Path,
     remaining: &mut u64,
+    checkpoint: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
     let entry = zip.by_name(name).map_err(|error| error.to_string())?;
     if entry.enclosed_name().is_none() || entry.is_symlink() || !entry.is_file() {
@@ -130,8 +144,22 @@ fn copy_entry(
         fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
     let mut output = File::create(target).map_err(|error| error.to_string())?;
-    let written = io::copy(&mut entry.take(size + 1), &mut output)
-        .map_err(|error| format!("{name}: {error}"))?;
+    let mut input = entry.take(size + 1);
+    let mut buffer = [0; 64 * 1024];
+    let mut written = 0;
+    loop {
+        checkpoint()?;
+        let count = input
+            .read(&mut buffer)
+            .map_err(|error| format!("{name}: {error}"))?;
+        if count == 0 {
+            break;
+        }
+        output
+            .write_all(&buffer[..count])
+            .map_err(|error| format!("{name}: {error}"))?;
+        written += count as u64;
+    }
     if written != size {
         return Err(format!("uncompressed size mismatch for {name}"));
     }

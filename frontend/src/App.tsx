@@ -13,6 +13,11 @@ import {
   useState,
 } from "react";
 import {
+  announceDownload,
+  packForJob,
+  subscribeInstallJob,
+} from "./lib/nativeTransferActivity";
+import {
   ArrowDownToLine,
   ArrowLeft,
   ArrowRight,
@@ -182,6 +187,19 @@ export default function App() {
     if (history.state?.versionParent) history.back();
     else navigate("instances");
   };
+  useEffect(() => {
+    const unsubscribe = subscribeInstallJob((id) => {
+      setNativeJobId(id);
+      if (!packForJob(id)) announceDownload();
+    });
+    const failed = (event: Event) =>
+      notify((event as CustomEvent<string>).detail);
+    window.addEventListener("native-download-error", failed);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("native-download-error", failed);
+    };
+  }, [notify]);
   const modpackDrop = useNativeModpackDrop(
     mode === "native",
     () => {
@@ -191,7 +209,6 @@ export default function App() {
     },
     (id) => {
       setNativeJobId(id);
-      navigate("downloads");
     },
     notify,
   );
@@ -517,7 +534,6 @@ export default function App() {
                     onNavigate={navigate}
                     onOpenJob={(id) => {
                       setNativeJobId(id);
-                      navigate("downloads");
                     }}
                   >
                     {mode === "native" ? (
@@ -559,7 +575,6 @@ export default function App() {
                   }
                   onOpenJob={(id) => {
                     setNativeJobId(id);
-                    navigate("downloads");
                   }}
                 />
               ) : (
@@ -727,13 +742,12 @@ export default function App() {
             </span>
           </div>
         )}
-        {mode === "native" &&
-          !(route === "download" && centerLocation.category === "tasks") && (
-            <NativeDownloadIndicator
-              busy={modpackDrop.busy}
-              onOpen={() => navigate("downloads")}
-            />
-          )}
+        {mode === "native" && (
+          <NativeDownloadIndicator
+            busy={modpackDrop.busy}
+            onOpen={() => navigate("downloads")}
+          />
+        )}
         <div
           className={`toast ${toast ? "toast-visible" : ""}`}
           role="status"

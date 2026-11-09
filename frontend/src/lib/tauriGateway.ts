@@ -35,6 +35,8 @@ export interface JobStatusSnapshot {
   job_id: string;
   state: "running" | "committed" | "failed" | "cancelled";
   activity?: {
+    paused: boolean;
+    can_pause: boolean;
     title: string;
     phase: string;
     reached_phases: string[];

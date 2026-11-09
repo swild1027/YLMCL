@@ -1,5 +1,6 @@
 import type { LauncherAppearance } from "../lib/launcherAppearance";
 import PathField from "./PathField";
+import { backgroundDownload } from "../lib/nativeTransferActivity";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useEffect, useState } from "react";
 import { PackagePlus } from "lucide-react";
@@ -11,7 +12,6 @@ import NativeVersionLibrary from "../pages/NativeVersionLibrary";
 import NativeMaintenance from "../pages/NativeMaintenance";
 import NativeSettings from "../pages/NativeSettings";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
-import { getErrorMessage } from "../lib/gateway";
 import { useNativeTransferActivity } from "../lib/nativeTransferActivity";
 
 export default function NativeWorkspace({
@@ -124,11 +124,7 @@ export default function NativeWorkspace({
         </div>
       )}
       {importOpen && (
-        <Dialog
-          title="导入本地整合包"
-          onClose={onCloseImport}
-          dismissible={!busy}
-        >
+        <Dialog title="导入本地整合包" onClose={onCloseImport}>
           <div className="dialog-body form-stack">
             <div className="native-import-instruction">
               <PackagePlus size={28} />
@@ -144,14 +140,15 @@ export default function NativeWorkspace({
                 event.preventDefault();
                 setBusy(true);
                 setError("");
-                void store
-                  .importAndInstall(path.trim())
-                  .then((result) => {
-                    onCloseImport();
+                backgroundDownload(async () => {
+                  try {
+                    const result = await store.importAndInstall(path.trim());
                     onOpenJob(result.jobId);
-                  })
-                  .catch((cause) => setError(getErrorMessage(cause)))
-                  .finally(() => setBusy(false));
+                  } finally {
+                    setBusy(false);
+                  }
+                });
+                onCloseImport();
               }}
             >
               <PathField

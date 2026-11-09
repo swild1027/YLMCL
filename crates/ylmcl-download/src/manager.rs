@@ -37,17 +37,54 @@ pub(crate) const BLOB_PART_META_SUFFIX: &str = ".blob.part.meta";
 #[derive(Clone, Debug, Default)]
 /// ARCH-BOUNDARY(cancel): Cooperative stop signal, not proof that rollback
 /// succeeded. App owns cancellation admission and the final business outcome.
-pub struct CancelToken(AbortHandle);
+pub struct CancelToken {
+    abort: AbortHandle,
+    pause: Arc<Pause>,
+}
+#[derive(Debug, Default)]
+struct Pause {
+    paused: std::sync::Mutex<bool>,
+    changed: std::sync::Condvar,
+    signal: AbortHandle,
+}
 impl CancelToken {
     pub fn cancel(&self) {
-        self.0.abort();
+        self.abort.abort();
+        self.set_paused(false);
     }
     pub fn is_cancelled(&self) -> bool {
-        self.0.is_aborted()
+        self.abort.is_aborted()
     }
     pub fn wait(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
-        let signal = self.0.clone();
+        let signal = self.abort.clone();
         async move { signal.wait().await }
+    }
+    pub fn set_paused(&self, paused: bool) {
+        let mut current = self.pause.paused.lock().unwrap();
+        *current = paused;
+        self.pause.signal.sender.send_replace(paused);
+        self.pause.changed.notify_all();
+    }
+    pub fn is_paused(&self) -> bool {
+        *self.pause.paused.lock().unwrap()
+    }
+    pub async fn paused(&self) {
+        self.pause.signal.wait().await
+    }
+    /// Gate the next network read or write. Cancellation wakes a paused task.
+    pub async fn ready(&self) -> bool {
+        let mut changed = self.pause.signal.sender.subscribe();
+        while *changed.borrow_and_update() && !self.is_cancelled() {
+            tokio::select! { _ = self.wait() => return false, _ = changed.changed() => {} }
+        }
+        !self.is_cancelled()
+    }
+    pub fn ready_blocking(&self) -> bool {
+        let mut paused = self.pause.paused.lock().unwrap();
+        while *paused && !self.is_cancelled() {
+            paused = self.pause.changed.wait(paused).unwrap();
+        }
+        !self.is_cancelled()
     }
 }
 
@@ -56,6 +93,27 @@ async fn wait_optional_cancel(token: Option<CancelToken>) {
         Some(token) => token.wait().await,
         None => std::future::pending::<()>().await,
     }
+}
+
+async fn wait_optional_pause(token: Option<CancelToken>) {
+    match token {
+        Some(token) => token.paused().await,
+        None => std::future::pending::<()>().await,
+    }
+}
+
+enum SourceAttempt {
+    Complete(DownloadReport),
+    Paused,
+}
+
+async fn pause_download(file: &mut File, part: &Path) -> Result<SourceAttempt, DownloadError> {
+    file.flush().await.map_err(|source| StorageError::Io {
+        op: "flush_part",
+        path: part.to_path_buf(),
+        source,
+    })?;
+    Ok(SourceAttempt::Paused)
 }
 
 /// A one-way tripwire shared by the failure circuit and every in-flight
@@ -541,12 +599,18 @@ impl DownloadManager {
                 if self.config.verbose {
                     eprintln!("download source attempt: {source}");
                 }
-                let started = Instant::now();
                 attempts += 1;
-                match self
-                    .try_source(&mut state, source.as_str(), source_index, attempts, started)
-                    .await
-                {
+                let result = loop {
+                    match self
+                        .try_source(&mut state, source.as_str(), source_index, attempts)
+                        .await
+                    {
+                        Ok(SourceAttempt::Paused) => continue,
+                        Ok(SourceAttempt::Complete(report)) => break Ok(report),
+                        Err(error) => break Err(error),
+                    }
+                };
+                match result {
                     Ok(report) => {
                         self.health.record_success_sample(
                             &source,
@@ -653,12 +717,19 @@ impl DownloadManager {
         source: &str,
         source_index: usize,
         attempt: u32,
-        started: Instant,
-    ) -> Result<DownloadReport, DownloadError> {
+    ) -> Result<SourceAttempt, DownloadError> {
         let url = Url::parse(source).map_err(|source_error| DownloadError::InvalidSource {
             url: source.to_string(),
             reason: source_error.to_string(),
         })?;
+        if let Some(token) = &state.options.cancel {
+            if !token.ready().await {
+                return Err(DownloadError::Cancelled {
+                    url: source.to_string(),
+                });
+            }
+        }
+        let started = Instant::now();
         let initial_part_len = state.part_len().await?;
         let validator = if initial_part_len > 0 {
             state.range_validator().await
@@ -681,6 +752,7 @@ impl DownloadManager {
 
         let response = tokio::select! {
             biased;
+            _ = wait_optional_pause(state.options.cancel.clone()) => return Ok(SourceAttempt::Paused),
             _ = wait_optional_cancel(state.options.cancel.clone()) => {
                 return Err(DownloadError::Cancelled {
                     url: source.to_string(),
@@ -721,7 +793,7 @@ impl DownloadManager {
                     .verify_and_publish(source_index, attempt, initial_part_len, source)
                     .await?;
                 report.elapsed = started.elapsed();
-                return Ok(report);
+                return Ok(SourceAttempt::Complete(report));
             }
             state.discard().await?;
             return Err(DownloadError::Status {
@@ -811,6 +883,17 @@ impl DownloadManager {
         state.emit_progress(downloaded, total);
         let mut stream = response.bytes_stream();
         loop {
+            if let Some(token) = &state.options.cancel {
+                if token.is_paused() {
+                    return pause_download(&mut file, &state.part).await;
+                }
+                if token.is_cancelled() {
+                    let _ = file.flush().await;
+                    return Err(DownloadError::Cancelled {
+                        url: source.to_string(),
+                    });
+                }
+            }
             if state.is_cancelled() {
                 // Keep the resumable prefix; a later run can continue from it.
                 let _ = file.flush().await;
@@ -823,6 +906,9 @@ impl DownloadManager {
             let wait_started = Instant::now();
             let next = tokio::select! {
                 biased;
+                _ = wait_optional_pause(state.options.cancel.clone()) => {
+                    return pause_download(&mut file, &state.part).await;
+                },
                 _ = wait_optional_cancel(state.options.cancel.clone()) => {
                     let _ = file.flush().await;
                     return Err(DownloadError::Cancelled {
@@ -854,6 +940,17 @@ impl DownloadManager {
                     });
                 }
                 Ok(Some(Ok(chunk))) => {
+                    if let Some(token) = &state.options.cancel {
+                        if token.is_paused() {
+                            return pause_download(&mut file, &state.part).await;
+                        }
+                        if token.is_cancelled() {
+                            let _ = file.flush().await;
+                            return Err(DownloadError::Cancelled {
+                                url: source.to_string(),
+                            });
+                        }
+                    }
                     state.network_bytes += chunk.len() as u64;
                     self.network_bytes
                         .fetch_add(chunk.len() as u64, Ordering::Relaxed);
@@ -896,6 +993,9 @@ impl DownloadManager {
                                     Err(wait) => {
                                         tokio::select! {
                                             biased;
+                                            _ = wait_optional_pause(state.options.cancel.clone()) => {
+                                                return pause_download(&mut file, &state.part).await;
+                                            },
                                             _ = wait_optional_cancel(state.options.cancel.clone()) => {
                                                 let _ = file.flush().await;
                                                 return Err(DownloadError::Cancelled {
@@ -915,6 +1015,14 @@ impl DownloadManager {
                             }
                             remaining -= slice;
                         }
+                    }
+                    if state
+                        .options
+                        .cancel
+                        .as_ref()
+                        .is_some_and(CancelToken::is_paused)
+                    {
+                        return pause_download(&mut file, &state.part).await;
                     }
                     if let Err(source_error) = file.write_all(&chunk).await {
                         drop(file);
@@ -971,7 +1079,7 @@ impl DownloadManager {
             .verify_and_publish(source_index, attempt, resumed_from, source)
             .await?;
         report.elapsed = started.elapsed();
-        Ok(report)
+        Ok(SourceAttempt::Complete(report))
     }
 
     async fn sleep_before_retry(&self, attempt: u32, retry_after: Option<Duration>) {

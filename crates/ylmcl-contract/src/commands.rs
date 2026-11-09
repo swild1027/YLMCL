@@ -333,6 +333,8 @@ pub struct JobProgress {
 /// The work currently visible in an install job, independent of sampled events.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstallActivity {
+    pub paused: bool,
+    pub can_pause: bool,
     pub title: String,
     pub phase: String,
     pub reached_phases: Vec<String>,

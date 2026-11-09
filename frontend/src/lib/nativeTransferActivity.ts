@@ -1,8 +1,10 @@
 import { useSyncExternalStore } from "react";
 import type { DownloadStage } from "./downloadStages";
 import type { ImportModpackResponse } from "./nativeInstancesGateway";
+import { getErrorMessage } from "./gateway";
 
 type PackImportUpdate =
+  | { phase: "started"; transfer_id: string }
   | {
       phase: "files_planned";
       extract_overrides: boolean;
@@ -17,6 +19,7 @@ type PackImportUpdate =
         | "extracting_overrides"
         | "extracting_components";
     }
+  | { phase: "installing_resource" }
   | {
       phase: "downloading_archive";
       name: string;
@@ -41,12 +44,17 @@ interface TransferProgress {
 export interface TransferActivity extends TransferProgress {
   id: number;
   title: string;
+  state: "running" | "paused" | "cancelling" | "done" | "failed" | "cancelled";
+  controlId?: string;
+  kind?: "pack" | "resource";
 }
 
 function describe(
-  update: Exclude<PackImportUpdate, { phase: "files_planned" }>,
+  update: Exclude<PackImportUpdate, { phase: "files_planned" | "started" }>,
 ): TransferProgress {
   switch (update.phase) {
+    case "installing_resource":
+      return { message: "安装文件并记录结果" };
     case "resolving_source":
       return { message: "获取整合包文件和来源信息" };
     case "reading_manifest":
@@ -82,7 +90,18 @@ function describe(
 }
 
 const listeners = new Set<() => void>();
+const installListeners = new Set<(jobId: string) => void>();
+export function publishInstallJob(jobId: string) {
+  installListeners.forEach((listener) => listener(jobId));
+}
+export function subscribeInstallJob(listener: (jobId: string) => void) {
+  installListeners.add(listener);
+  return () => {
+    installListeners.delete(listener);
+  };
+}
 const transfers = new Map<number, TransferActivity>();
+let snapshot: TransferActivity[] = [];
 let nextTransferId = 0;
 const pendingPacks = new Map<
   string,
@@ -96,6 +115,23 @@ export function bindPackStages(instanceId: string, jobId: string) {
   const pack = pendingPacks.get(instanceId);
   pendingPacks.delete(instanceId);
   installedPack = pack && { ...pack, jobId };
+  const state = pack && transfers.get(pack.id)?.state;
+  if (state === "paused" || state === "cancelled") {
+    void import("@tauri-apps/api/core")
+      .then(({ invoke }) =>
+        invoke("control_download", {
+          id: jobId,
+          action: state === "paused" ? "pause" : "cancel",
+        }),
+      )
+      .catch((cause) => {
+        window.dispatchEvent(
+          new CustomEvent("native-download-error", {
+            detail: getErrorMessage(cause),
+          }),
+        );
+      });
+  }
 }
 
 export function packForJob(jobId: string) {
@@ -107,10 +143,25 @@ export function finishBoundPack(jobId: string) {
   if (pack && transfers.delete(pack.id)) notify();
 }
 
-export function closePackHandoff(instanceId: string | undefined) {
+export function closePackHandoff(
+  instanceId: string | undefined,
+  cause?: unknown,
+) {
   if (!instanceId) return;
   const pack = pendingPacks.get(instanceId);
-  if (pack && transfers.delete(pack.id)) notify();
+  if (pack) {
+    pendingPacks.delete(instanceId);
+    if (cause)
+      patch(pack.id, {
+        state:
+          (cause as { code?: string }).code === "cancelled"
+            ? "cancelled"
+            : "failed",
+        message: getErrorMessage(cause),
+        handoffInstanceId: undefined,
+      });
+    else if (transfers.delete(pack.id)) notify();
+  }
 }
 
 function completeStage(stage: DownloadStage): DownloadStage {
@@ -118,6 +169,7 @@ function completeStage(stage: DownloadStage): DownloadStage {
 }
 
 function notify() {
+  snapshot = [...transfers.values()];
   listeners.forEach((listener) => listener());
 }
 
@@ -130,31 +182,158 @@ export async function trackTransfer<T>(
   ) => Promise<T>,
 ): Promise<T> {
   const id = ++nextTransferId;
-  transfers.set(id, { id, title, message });
+  transfers.set(id, { id, title, message, state: "running" });
   notify();
   try {
-    return await work((progress) => {
+    const result = await work((progress) => {
       const current = transfers.get(id);
       if (!current || current.handoffInstanceId) return;
-      transfers.set(id, { id, title, ...progress });
+      transfers.set(id, { ...current, ...progress });
       notify();
     }, id);
-  } finally {
-    if (!transfers.get(id)?.handoffInstanceId && transfers.delete(id)) notify();
+    const current = transfers.get(id);
+    if (current && !current.handoffInstanceId) {
+      transfers.set(id, {
+        ...current,
+        state: "done",
+        message: "安装完成",
+        stages: current.stages?.map(completeStage),
+      });
+      notify();
+    }
+    return result;
+  } catch (cause) {
+    const current = transfers.get(id);
+    if (current) {
+      const cancelled =
+        typeof cause === "object" &&
+        cause !== null &&
+        "code" in cause &&
+        cause.code === "cancelled";
+      transfers.set(id, {
+        ...current,
+        state: cancelled ? "cancelled" : "failed",
+        message: cancelled ? "已取消" : getErrorMessage(cause),
+        stages: current.stages?.map((stage) =>
+          stage.state === "done" ? stage : { ...stage, state: "incomplete" },
+        ),
+      });
+      notify();
+    }
+    throw cause;
   }
 }
 
-export function invokePackImport(
-  command: "import_modpack" | "install_modpack",
+function patch(id: number, fields: Partial<TransferActivity>) {
+  const current = transfers.get(id);
+  if (current) {
+    transfers.set(id, { ...current, ...fields });
+    notify();
+  }
+}
+
+export async function controlTransfer(
+  id: number,
+  action: "pause" | "resume" | "cancel",
+) {
+  const current = transfers.get(id);
+  if (!current?.controlId) return false;
+  if (current.handoffInstanceId) {
+    patch(id, {
+      state:
+        action === "pause"
+          ? "paused"
+          : action === "cancel"
+            ? "cancelled"
+            : "running",
+    });
+    return true;
+  }
+  const { invoke } = await import("@tauri-apps/api/core");
+  const accepted = await invoke<boolean>("control_download", {
+    id: current.controlId,
+    action,
+  });
+  const latest = transfers.get(id);
+  if (
+    accepted &&
+    latest &&
+    ["running", "paused", "cancelling"].includes(latest.state)
+  )
+    patch(id, {
+      state:
+        action === "pause"
+          ? "paused"
+          : action === "cancel"
+            ? "cancelling"
+            : "running",
+    });
+  return accepted;
+}
+
+export function dismissTransfer(id: number) {
+  if (transfers.delete(id)) notify();
+}
+
+/** Start work without tying its lifetime or outcome to an open dialog. */
+export function announceDownload() {
+  const source = document.activeElement?.getBoundingClientRect();
+  window.dispatchEvent(
+    new CustomEvent("native-download-start", {
+      detail: source
+        ? { x: source.x + source.width / 2, y: source.y + source.height / 2 }
+        : undefined,
+    }),
+  );
+}
+
+export function backgroundDownload(work: () => Promise<unknown>) {
+  announceDownload();
+  void work().catch((cause) => {
+    window.dispatchEvent(
+      new CustomEvent("native-download-error", {
+        detail: getErrorMessage(cause),
+      }),
+    );
+  });
+}
+
+export function invokeTransfer<T>(
+  command: string,
   args: { request: object },
   title: string,
   initial: string,
-): Promise<ImportModpackResponse> {
+  pack = false,
+): Promise<T> {
   return trackTransfer(title, initial, async (update, transferId) => {
     const { Channel, invoke } = await import("@tauri-apps/api/core");
+    patch(transferId, { kind: pack ? "pack" : "resource" });
     let stages: DownloadStage[] = [];
+    if (!pack) {
+      stages = [
+        { id: "prepare_resource", label: initial, state: "active" },
+        {
+          id: "downloading_archive",
+          label: "下载并校验资源文件",
+          state: "queued",
+          unit: "bytes",
+        },
+        {
+          id: "installing_resource",
+          label: "安装文件并记录结果",
+          state: "queued",
+        },
+      ];
+      update({ message: initial, stages });
+    }
     const onProgress = new Channel<PackImportUpdate>((progress) => {
       const id = progress.phase;
+      if (progress.phase === "started") {
+        patch(transferId, { controlId: progress.transfer_id });
+        return;
+      }
+      if (!pack && progress.phase === "downloading_archive")
+        patch(transferId, { title: progress.name });
       if (id === "files_planned") {
         stages = stages.map(completeStage);
         if (progress.extract_overrides) {
@@ -220,11 +399,12 @@ export function invokePackImport(
       if (!known) stages.push(active);
       update({ ...details, stages });
     });
-    const result = await invoke<ImportModpackResponse>(command, {
+    const result = await invoke<T>(command, {
       ...args,
       onProgress,
     });
-    const instanceId = result.instance.id;
+    if (!pack) return result;
+    const instanceId = (result as ImportModpackResponse).instance.id;
     const completed = stages
       .filter((stage) => stage.state !== "queued")
       .map(completeStage);
@@ -238,6 +418,21 @@ export function invokePackImport(
   });
 }
 
+export function invokePackImport(
+  command: "import_modpack" | "install_modpack",
+  args: { request: object },
+  title: string,
+  initial: string,
+) {
+  return invokeTransfer<ImportModpackResponse>(
+    command,
+    args,
+    title,
+    initial,
+    true,
+  );
+}
+
 function subscribe(listener: () => void) {
   listeners.add(listener);
   return () => {
@@ -248,6 +443,35 @@ function subscribe(listener: () => void) {
 export function useNativeTransferActivity() {
   return useSyncExternalStore(
     subscribe,
-    () => transfers.values().next().value ?? null,
+    () =>
+      snapshot.find(
+        (item) =>
+          item.state === "running" ||
+          item.state === "paused" ||
+          item.state === "cancelling",
+      ) ?? null,
   );
+}
+
+export function useNativeTransfers() {
+  return useSyncExternalStore(subscribe, () => snapshot);
+}
+
+export async function awaitPackContinuation(instanceId: string) {
+  const pack = pendingPacks.get(instanceId);
+  if (!pack) return;
+  while (transfers.get(pack.id)?.state === "paused") {
+    await new Promise<void>((resolve) => {
+      const listener = () => {
+        listeners.delete(listener);
+        resolve();
+      };
+      listeners.add(listener);
+    });
+  }
+  if (transfers.get(pack.id)?.state === "cancelled")
+    throw {
+      code: "cancelled",
+      message: "已取消后续安装，已导入的实例保留在游戏实例中。",
+    };
 }

@@ -6,6 +6,9 @@ import {
   Download,
   LoaderCircle,
   Minus,
+  Pause,
+  Play,
+  X,
   RefreshCw,
 } from "lucide-react";
 import { useInstallJob } from "./NativeDownloadActivity";
@@ -15,7 +18,9 @@ import { describeJobEvent } from "../lib/jobEventText";
 import { EVENT_LIMIT } from "../lib/eventTail";
 import {
   packForJob,
-  useNativeTransferActivity,
+  useNativeTransfers,
+  controlTransfer,
+  dismissTransfer,
   type TransferActivity,
 } from "../lib/nativeTransferActivity";
 import {
@@ -31,6 +36,7 @@ import "../pages/native-product.css";
 const stageStatus = {
   done: "已完成",
   active: "处理中",
+  paused: "已暂停",
   queued: "待处理",
   incomplete: "未完成",
 };
@@ -300,26 +306,49 @@ function TaskCard({
       : Math.min(snapshot?.progress?.completed ?? 0, total);
   const running = snapshot?.state === "running";
   const pending = Boolean(job && !snapshot && !job.error);
-  const busy = Boolean(transfer || running || pending);
-  const phase = transfer?.message ?? installPhase(snapshot);
+  const busy = Boolean(
+    (transfer &&
+      ["running", "paused", "cancelling"].includes(transfer.state)) ||
+    running ||
+    pending,
+  );
+  const paused = transfer
+    ? transfer.state === "paused"
+    : activity?.paused === true;
+  const phase = paused
+    ? "已暂停 · 继续后接着下载"
+    : transfer?.state === "cancelling"
+      ? "正在取消并清理未完成的文件"
+      : (transfer?.message ?? installPhase(snapshot));
   const stages = transfer
     ? transfer.stages
     : [...(pack?.stages ?? []), ...(snapshot ? installStages(snapshot) : [])];
   const installPending = Boolean(
-    (transfer && stages?.length) || (pack && !snapshot),
+    (transfer?.kind === "pack" && stages?.length && busy) ||
+    (pack && !snapshot),
   );
   const [notice, setNotice] = useState("");
   const [cancelPending, setCancelPending] = useState(false);
+  useEffect(() => {
+    if (!busy) setNotice("");
+  }, [busy]);
 
-  async function cancel() {
+  async function control(action: "pause" | "resume" | "cancel") {
     setCancelPending(true);
+    setNotice("");
     try {
-      const result = await nativeTransport.cancel(jobId);
-      setNotice(
-        result.cancelled
-          ? "已请求取消，正在等待安装任务退出。"
-          : "任务已进入收尾，正在刷新结果。",
-      );
+      let accepted;
+      if (transfer) accepted = await controlTransfer(transfer.id, action);
+      else {
+        const { invoke } = await import("@tauri-apps/api/core");
+        accepted = await invoke<boolean>("control_download", {
+          id: jobId,
+          action,
+        });
+        if (!accepted) setNotice("任务正在完成最后的写入，稍后显示结果。");
+      }
+      if (action === "cancel" && accepted)
+        setNotice("已请求取消，正在等待写入结束并清理。");
       job?.refresh();
     } catch (cause) {
       setNotice(getErrorMessage(cause));
@@ -330,7 +359,7 @@ function TaskCard({
 
   return (
     <section
-      className={`native-job${transfer ? " native-job-import" : ""}`}
+      className={`native-job${transfer ? " native-job-import" : ""}${paused ? " native-job-paused" : ""}`}
       aria-busy={pending}
     >
       <header className="native-job-heading">
@@ -347,23 +376,54 @@ function TaskCard({
             </span>
           </p>
         </div>
-        {running ? (
-          <button
-            className="button"
-            disabled={cancelPending}
-            onClick={() => void cancel()}
-          >
-            <Ban size={15} aria-hidden="true" /> 取消任务
-          </button>
+        {running || (busy && transfer?.controlId) ? (
+          <div className="download-task-controls">
+            <button
+              className="button"
+              title={
+                !transfer && !activity?.can_pause && !paused
+                  ? "当前正在安装加载器或写入结果，可取消任务或离开此页"
+                  : undefined
+              }
+              disabled={
+                cancelPending ||
+                transfer?.state === "cancelling" ||
+                (!transfer && !activity?.can_pause && !paused)
+              }
+              onClick={() => void control(paused ? "resume" : "pause")}
+            >
+              {paused ? <Play size={15} /> : <Pause size={15} />}{" "}
+              {paused ? "继续" : "暂停"}
+            </button>
+            <button
+              className="button"
+              disabled={cancelPending || transfer?.state === "cancelling"}
+              onClick={() => void control("cancel")}
+            >
+              <Ban size={15} aria-hidden="true" /> 取消任务
+            </button>
+          </div>
         ) : busy ? (
           <Download size={20} aria-hidden="true" />
+        ) : transfer ? (
+          <button
+            className="button"
+            onClick={() => dismissTransfer(transfer.id)}
+            aria-label="移除任务记录"
+          >
+            <X size={16} />
+          </button>
         ) : null}
       </header>
       {Boolean(stages?.length || installPending) && (
         <StageList
           visible={visible}
           stages={[
-            ...(stages ?? []),
+            ...(stages ?? []).map((stage) =>
+              paused && stage.state === "active"
+                ? { ...stage, state: "paused" as const }
+                : stage,
+            ),
             ...(installPending
               ? [
                   {
@@ -442,10 +502,11 @@ function TaskCard({
 
 export default function NativeConnection({ visible }: { visible: boolean }) {
   const job = useInstallJob();
-  const transfer = useNativeTransferActivity();
+  const transfers = useNativeTransfers();
   const pack = packForJob(job.jobId);
-  const currentTransfer =
-    transfer && transfer.id !== pack?.id ? transfer : null;
+  const currentTransfers = transfers.filter(
+    (transfer) => transfer.id !== pack?.id,
+  );
   return (
     <section className="native-downloads" aria-label="下载任务">
       <header className="native-page-heading">
@@ -454,7 +515,7 @@ export default function NativeConnection({ visible }: { visible: boolean }) {
           <p>查看安装进度、正在处理的文件和任务结果。</p>
         </div>
       </header>
-      {!job.jobId && !currentTransfer && (
+      {!job.jobId && !currentTransfers.length && (
         <div className="native-first-run">
           <Download size={32} strokeWidth={1.3} aria-hidden="true" />
           <div>
@@ -467,13 +528,13 @@ export default function NativeConnection({ visible }: { visible: boolean }) {
         </div>
       )}
       {[
-        currentTransfer && (
+        ...currentTransfers.map((currentTransfer) => (
           <TaskCard
             key={`transfer-${currentTransfer.id}`}
             transfer={currentTransfer}
             visible={visible}
           />
-        ),
+        )),
         job.jobId && (
           <TaskCard
             key={pack ? `transfer-${pack.id}` : job.jobId}

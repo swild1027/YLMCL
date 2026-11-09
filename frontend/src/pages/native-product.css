@@ -467,6 +467,33 @@
   background: var(--surface-hover);
   border-color: var(--accent);
 }
+
+.download-flight {
+  position: fixed;
+  z-index: 10000;
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  pointer-events: none;
+  color: var(--accent);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.download-flight svg {
+  width: 20px;
+  height: 20px;
+}
+.download-task-controls {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.native-job.native-job-paused .download-stage-spinner {
+  animation-play-state: paused;
+}
 .native-download-float svg {
   flex: none;
   color: var(--accent);
@@ -636,6 +663,7 @@
 }
 .download-stage[data-state="queued"] .download-stage-waiting,
 .download-stage[data-state="active"] .download-stage-spinner,
+.download-stage[data-state="paused"] .download-stage-spinner,
 .download-stage[data-state="done"] .download-stage-check,
 .download-stage[data-state="incomplete"] .download-stage-incomplete {
   opacity: 1;

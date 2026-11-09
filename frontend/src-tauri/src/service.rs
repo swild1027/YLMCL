@@ -67,8 +67,25 @@ pub async fn list_resource_files(
 pub async fn install_resource_file(
     service: State<'_, AppService>,
     request: ResourceInstallRequest,
+    on_progress: Channel<ylmcl_contract::PackImportUpdate>,
 ) -> Result<ResourceInstallResponse, CommandError> {
-    service.install_resource(request).await
+    service
+        .observe_pack_import(
+            move |update| {
+                let _ = on_progress.send(update);
+            },
+            service.install_resource(request),
+        )
+        .await
+}
+
+#[tauri::command]
+pub fn control_download(
+    service: State<'_, AppService>,
+    id: String,
+    action: ylmcl_contract::DownloadAction,
+) -> Result<bool, CommandError> {
+    service.control_download(&id, action)
 }
 
 #[tauri::command]

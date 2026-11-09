@@ -91,7 +91,14 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
       await refresh();
       return result;
     } catch (cause) {
-      publish({ refreshing: false, error: getErrorMessage(cause) });
+      if (
+        typeof cause === "object" &&
+        cause !== null &&
+        "code" in cause &&
+        cause.code === "cancelled"
+      )
+        await refresh();
+      else publish({ refreshing: false, error: getErrorMessage(cause) });
       throw cause;
     }
   }
@@ -108,7 +115,7 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
       const job = await adapter.install(imported.instance.id);
       return { jobId: job.job_id, imported };
     } catch (cause) {
-      closePackHandoff(instanceId);
+      closePackHandoff(instanceId, cause);
       throw cause;
     }
   }

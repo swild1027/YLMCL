@@ -14,7 +14,7 @@ import {
 } from "lucide-react";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { getErrorMessage } from "../lib/gateway";
-import { trackTransfer } from "../lib/nativeTransferActivity";
+import { backgroundDownload } from "../lib/nativeTransferActivity";
 import {
   nativeLocalMods,
   type LocalModListing,
@@ -512,7 +512,6 @@ export default function NativeVersionMods({
             setRemoveId(undefined);
             setError("");
           }}
-          dismissible={!busy}
         >
           <div className="dialog-body form-stack">
             <p>将从此版本的 Mod 文件夹删除 {removal.file_name}。</p>
@@ -557,7 +556,6 @@ export default function NativeVersionMods({
         <Dialog
           title={`兼容更新 · ${reviewRow.metadata.name}`}
           onClose={closeReview}
-          dismissible={!busy}
         >
           <div className="dialog-body form-stack">
             <p>当前版本 {reviewRow.metadata.version ?? "—"}</p>
@@ -579,7 +577,7 @@ export default function NativeVersionMods({
               </p>
             )}
             <div className="version-actions">
-              <button className="button" onClick={closeReview} disabled={busy}>
+              <button className="button" onClick={closeReview}>
                 返回 Mod 列表
               </button>
               <button
@@ -587,12 +585,10 @@ export default function NativeVersionMods({
                 disabled={busy || !updateRequest}
                 onClick={() => {
                   if (!updateRequest) return;
-                  void perform(async () => {
-                    const result = await trackTransfer(
-                      candidate?.file_name ?? "Mod 更新",
-                      "下载并校验新版 Mod，成功后替换原文件",
-                      () => nativeLocalMods.applyUpdate(updateRequest),
-                    );
+                  closeReview();
+                  backgroundDownload(async () => {
+                    const result =
+                      await nativeLocalMods.applyUpdate(updateRequest);
                     setListing(
                       (previous) =>
                         previous && {
@@ -613,7 +609,6 @@ export default function NativeVersionMods({
                     setUpdateNotice(
                       `已更新 ${result.row.metadata.name} · ${result.row.metadata.version ?? candidate.version_number}`,
                     );
-                    closeReview();
                   });
                 }}
               >

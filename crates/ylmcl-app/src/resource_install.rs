@@ -313,10 +313,36 @@ impl AppService {
             resolved.sha1.clone(),
             (resolved.size > 0).then_some(resolved.size),
         );
-        download
-            .download(&spec, destination, DownloadOptions::default())
-            .await
-            .map_err(download_error)?;
+        crate::transfer::checkpoint().await?;
+        let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
+        let transfer = download.download(
+            &spec,
+            destination,
+            DownloadOptions {
+                cancel: Some(crate::transfer::token()),
+                progress: Some(sender),
+                ..Default::default()
+            },
+        );
+        tokio::pin!(transfer);
+        let name = destination
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut last_report = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        loop {
+            tokio::select! {
+                result = &mut transfer => { result.map_err(download_error)?; break; }
+                Some(update) = progress.recv() => {
+                    if last_report.elapsed().as_millis() >= 200 {
+                        modpack::report(ylmcl_contract::PackImportUpdate::DownloadingArchive { name: name.clone(), downloaded: update.downloaded, total: update.total });
+                        last_report = std::time::Instant::now();
+                    }
+                }
+            }
+        }
+        modpack::report(PackImportUpdate::InstallingResource);
         Ok(())
     }
 
@@ -927,6 +953,7 @@ impl AppService {
                 &path,
                 DownloadOptions {
                     progress: Some(sender),
+                    cancel: Some(crate::transfer::token()),
                     ..Default::default()
                 },
             );

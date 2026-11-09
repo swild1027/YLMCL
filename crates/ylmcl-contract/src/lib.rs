@@ -75,12 +75,13 @@ pub use commands::{
     StartLittleSkinRequest, CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,
 };
 pub use instances::{
-    CreateInstanceRequest, ImportModpackRequest, ImportModpackResponse, InstanceComponent,
-    InstanceIssue, InstanceJava, InstanceSource, InstanceSourceKind, InstanceSummary,
-    LauncherStateDto, ListInstancesResponse, ListSessionsResponse, OfflineIdentity,
-    PackImportUpdate, RenameInstanceRequest, SelectInstanceRequest, SessionEndReason,
-    SessionReport, SessionState, SetInstanceIsolationRequest, SetInstanceLoaderRequest,
-    SetLauncherIsolationRequest, UpdateInstanceConfigRequest, INSTANCE_SCHEMA_VERSION,
+    CreateInstanceRequest, DownloadAction, ImportModpackRequest, ImportModpackResponse,
+    InstanceComponent, InstanceIssue, InstanceJava, InstanceSource, InstanceSourceKind,
+    InstanceSummary, LauncherStateDto, ListInstancesResponse, ListSessionsResponse,
+    OfflineIdentity, PackImportUpdate, RenameInstanceRequest, SelectInstanceRequest,
+    SessionEndReason, SessionReport, SessionState, SetInstanceIsolationRequest,
+    SetInstanceLoaderRequest, SetLauncherIsolationRequest, UpdateInstanceConfigRequest,
+    INSTANCE_SCHEMA_VERSION,
 };
 pub use mods::{
     CheckModUpdatesRequest, CheckModUpdatesResponse, ExportVersionLaunchScriptRequest,
