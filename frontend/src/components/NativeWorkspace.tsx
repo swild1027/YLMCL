@@ -12,6 +12,7 @@ import NativeMaintenance from "../pages/NativeMaintenance";
 import NativeSettings from "../pages/NativeSettings";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import { getErrorMessage } from "../lib/gateway";
+import { useNativeTransferActivity } from "../lib/nativeTransferActivity";
 
 export default function NativeWorkspace({
   route,
@@ -53,6 +54,7 @@ export default function NativeWorkspace({
   onBrowseMods: (id: string) => void;
 }) {
   const store = useNativeInstances();
+  const transfer = useNativeTransferActivity();
   const [libraryVisited, setLibraryVisited] = useState(route === "instances");
   const [deleting, setDeleting] = useState("");
   const [libraryRevision, setLibraryRevision] = useState(0);
@@ -124,9 +126,8 @@ export default function NativeWorkspace({
       {importOpen && (
         <Dialog
           title="导入本地整合包"
-          onClose={() => {
-            if (!busy) onCloseImport();
-          }}
+          onClose={onCloseImport}
+          dismissible={!busy}
         >
           <div className="dialog-body form-stack">
             <div className="native-import-instruction">
@@ -169,6 +170,12 @@ export default function NativeWorkspace({
                 {busy ? "正在导入…" : "导入并安装"}
               </button>
             </form>
+            {busy && (
+              <p className="secondary-intro" role="status">
+                {transfer?.message ?? "正在准备游戏安装任务"}
+                {transfer?.detail && ` · ${transfer.detail}`}
+              </p>
+            )}
             {error && (
               <p className="inline-error" role="alert">
                 {error}

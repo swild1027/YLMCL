@@ -10,7 +10,10 @@ import {
 } from "../lib/acquisition";
 import { downloadHash } from "../lib/downloadCenter";
 import { getErrorMessage } from "../lib/gateway";
-import { trackTransfer } from "../lib/nativeTransferActivity";
+import {
+  trackTransfer,
+  useNativeTransferActivity,
+} from "../lib/nativeTransferActivity";
 import {
   nativeInstanceStore,
   useNativeInstances,
@@ -131,6 +134,7 @@ export default function ResourceDownloadDialog({
   const isPack = category === "modpack";
   const isData = category === "datapack";
   const [busy, setBusy] = useState(false);
+  const transfer = useNativeTransferActivity();
   const [error, setError] = useState("");
   const [targetChoice, setTargetChoice] = useState("");
   const [world, setWorld] = useState("");
@@ -384,6 +388,12 @@ export default function ResourceDownloadDialog({
             {error}
           </p>
         )}
+        {busy && (
+          <p className="resource-note" role="status">
+            {transfer?.message ?? "正在读取安装结果"}
+            {transfer?.detail && ` · ${transfer.detail}`}
+          </p>
+        )}
         <div className="resource-confirm-actions">
           <button
             className="button"
@@ -401,7 +411,7 @@ export default function ResourceDownloadDialog({
             >
               <Download size={16} aria-hidden="true" />
               {busy
-                ? "正在下载…"
+                ? "处理中…"
                 : resuming
                   ? "继续安装"
                   : isPack
