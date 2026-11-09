@@ -181,6 +181,10 @@ export default function App() {
   };
   const modpackDrop = useNativeModpackDrop(
     mode === "native",
+    () => {
+      setDialog(null);
+      navigate("downloads");
+    },
     (id) => {
       setNativeJobId(id);
       navigate("downloads");
@@ -526,6 +530,9 @@ export default function App() {
               {mode === "native" ? (
                 <NativeWorkspace
                   route={route}
+                  importOpen={dialog === "import"}
+                  onImport={() => setDialog("import")}
+                  onCloseImport={() => setDialog(null)}
                   appearance={nativeAppearance}
                   onAppearanceChange={applyAppearance}
                   versionId={versionId}
@@ -609,7 +616,8 @@ export default function App() {
             </Dialog>
           }
         >
-          {dialog === "create" || dialog === "import" ? (
+          {mode === "preview" &&
+          (dialog === "create" || dialog === "import") ? (
             <CreateDialog
               importing={dialog === "import"}
               onClose={() => setDialog(null)}

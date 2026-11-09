@@ -15,6 +15,9 @@ import { getErrorMessage } from "../lib/gateway";
 
 export default function NativeWorkspace({
   route,
+  importOpen,
+  onImport,
+  onCloseImport,
   appearance,
   onAppearanceChange,
   versionId,
@@ -31,6 +34,9 @@ export default function NativeWorkspace({
   onBrowseMods,
 }: {
   route: string;
+  importOpen: boolean;
+  onImport: () => void;
+  onCloseImport: () => void;
   appearance: LauncherAppearance;
   onAppearanceChange: (value: LauncherAppearance) => void;
   versionId: string;
@@ -47,7 +53,6 @@ export default function NativeWorkspace({
   onBrowseMods: (id: string) => void;
 }) {
   const store = useNativeInstances();
-  const [dialog, setDialog] = useState<"import" | null>(null);
   const [libraryVisited, setLibraryVisited] = useState(route === "instances");
   const [deleting, setDeleting] = useState("");
   const [libraryRevision, setLibraryRevision] = useState(0);
@@ -76,7 +81,7 @@ export default function NativeWorkspace({
             <NativeInstances
               onCreate={onDownloadGame}
               onChooseVersion={onChooseVersion}
-              onImport={() => setDialog("import")}
+              onImport={onImport}
               onEdit={openVersion}
               onInstall={onOpenJob}
               onBrowseMods={onBrowseMods}
@@ -111,16 +116,16 @@ export default function NativeWorkspace({
               onOpenJob((await store.install(id)).job_id)
             }
             onDelete={setDeleting}
-            onImport={() => setDialog("import")}
+            onImport={onImport}
             onDownload={onDownloadGame}
           />
         </div>
       )}
-      {dialog === "import" && (
+      {importOpen && (
         <Dialog
           title="导入本地整合包"
           onClose={() => {
-            if (!busy) setDialog(null);
+            if (!busy) onCloseImport();
           }}
         >
           <div className="dialog-body form-stack">
@@ -141,7 +146,7 @@ export default function NativeWorkspace({
                 void store
                   .importAndInstall(path.trim())
                   .then((result) => {
-                    setDialog(null);
+                    onCloseImport();
                     onOpenJob(result.jobId);
                   })
                   .catch((cause) => setError(getErrorMessage(cause)))

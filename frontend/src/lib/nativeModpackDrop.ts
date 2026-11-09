@@ -16,15 +16,18 @@ export function droppedModpack(paths: string[]): string {
 
 export function useNativeModpackDrop(
   enabled: boolean,
+  onStart: () => void,
   onJob: (id: string) => void,
   notify: (message: string) => void,
 ) {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
+  const currentStart = useRef(onStart);
   const currentJob = useRef(onJob);
   const currentNotify = useRef(notify);
   currentJob.current = onJob;
+  currentStart.current = onStart;
   currentNotify.current = notify;
   useEffect(() => {
     if (!enabled || !("__TAURI_INTERNALS__" in window)) return;
@@ -51,6 +54,7 @@ export function useNativeModpackDrop(
           void (async () => {
             try {
               const path = droppedModpack(paths);
+              currentStart.current();
               const result = await nativeInstanceStore.importAndInstall(path);
               currentNotify.current(
                 `已导入 ${result.imported.instance.name}，正在进入安装任务。`,
