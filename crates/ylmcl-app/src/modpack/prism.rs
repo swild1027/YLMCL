@@ -399,6 +399,30 @@ pub(super) fn identify(archive: &mut PackArchive) -> Result<Option<LocalPack>, C
         .ok_or_else(|| {
             CommandError::invalid_argument("Prism / MultiMC 整合包缺少 instance.cfg。")
         })?;
+    let cfg_text = String::from_utf8_lossy(&cfg);
+    let settings: std::collections::BTreeMap<_, _> = cfg_text
+        .lines()
+        .filter_map(|line| line.trim().split_once('='))
+        .map(|(key, value)| (key.trim(), value.trim()))
+        .collect();
+    if settings
+        .get("OverrideCommands")
+        .is_some_and(|value| value.eq_ignore_ascii_case("true"))
+    {
+        for key in ["PreLaunchCommand", "WrapperCommand", "PostExitCommand"] {
+            if let Some(command) = settings
+                .get(key)
+                .filter(|value| !value.trim_matches('"').is_empty())
+            {
+                let message = if command.to_ascii_lowercase().contains("packwiz") {
+                    "此实例需要 packwiz 引导器下载内容，当前尚未接入原生 packwiz 清单安装。请先使用 packwiz 导出为 Modrinth 或 CurseForge 整合包再导入。".into()
+                } else {
+                    format!("此实例启用了 {key} 外部命令，当前无法保留其启动行为。请提供不依赖外部命令的完整客户端或标准整合包。")
+                };
+                return Err(unsupported(message));
+            }
+        }
+    }
     let index = archive
         .read(&manifest, MAX_INDEX_BYTES)
         .map_err(archive_error)?;
@@ -419,10 +443,9 @@ pub(super) fn identify(archive: &mut PackArchive) -> Result<Option<LocalPack>, C
     Ok(Some(LocalPack {
         plan,
         overrides,
-        name: String::from_utf8_lossy(&cfg)
-            .lines()
-            .find_map(|line| line.strip_prefix("name="))
-            .map(str::trim)
+        name: settings
+            .get("name")
+            .copied()
             .filter(|name| !name.is_empty())
             .map(str::to_owned),
     }))

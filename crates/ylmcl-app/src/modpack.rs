@@ -980,6 +980,44 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_packwiz_bootstrap_is_not_silently_imported_without_its_content() {
+        for enabled in [true, false] {
+            let data = data_dir();
+            let path = data.path().join("prism-bootstrap.zip");
+            let cfg = format!("[General]\nname=Bootstrap fixture\nOverrideCommands={enabled}\nPreLaunchCommand=java -jar packwiz-installer-bootstrap.jar https://example.invalid/pack.toml\n");
+            std::fs::write(&path, zip(&[
+                ("mmc-pack.json", br#"{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.20.1"}]}"#),
+                ("instance.cfg", cfg.as_bytes()),
+                (".minecraft/config/example.txt", b"fixture config"),
+            ])).unwrap();
+            let service = AppService::new(AppConfig {
+                data_dir: Some(data.path().to_path_buf()),
+                ..Default::default()
+            })
+            .unwrap();
+            let imported = service
+                .import_modpack(ImportModpackRequest {
+                    path,
+                    name: None,
+                    java: None,
+                })
+                .await;
+            if enabled {
+                let error = imported.unwrap_err();
+                assert!(error.message.contains("packwiz 引导器"), "{error}");
+                assert!(instances::list(data.path()).unwrap().instances.is_empty());
+            } else {
+                let imported = imported.unwrap();
+                assert_eq!(imported.instance.name, "Bootstrap fixture");
+                assert_eq!(
+                    std::fs::read(imported.instance.game_dir.join("config/example.txt")).unwrap(),
+                    b"fixture config"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
     async fn a_flattened_client_can_repair_a_jar_without_the_original_json() {
         let data = data_dir();
         let path = data.path().join("flattened.zip");
