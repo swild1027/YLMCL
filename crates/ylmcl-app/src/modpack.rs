@@ -28,6 +28,7 @@ use crate::{curseforge, instances, AppConfig, AppService};
 
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
 mod client;
+mod ftb;
 mod hmcl;
 mod packwiz;
 pub(crate) mod prism;
@@ -40,6 +41,7 @@ enum PackFormat {
     Mcbbs,
     Client,
     Packwiz,
+    Ftb,
 }
 
 struct LocalPack {
@@ -53,6 +55,42 @@ pub(crate) async fn import_local(
     data_dir: &Path,
     mut request: ImportModpackRequest,
 ) -> Result<ImportModpackResponse, CommandError> {
+    if request
+        .path
+        .extension()
+        .is_some_and(|extension| extension.eq_ignore_ascii_case("json"))
+    {
+        use tokio::io::AsyncReadExt;
+        let mut bytes = Vec::new();
+        tokio::fs::File::open(&request.path)
+            .await
+            .map_err(|error| CommandError::invalid_argument(error.to_string()))?
+            .take(MAX_INDEX_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .await
+            .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+        if bytes.len() > MAX_INDEX_BYTES {
+            return Err(CommandError::invalid_argument("整合包清单超过 16 MiB。"));
+        }
+        let pack = ftb::parse(&bytes)?;
+        if request
+            .name
+            .as_deref()
+            .is_none_or(|name| name.trim().is_empty())
+        {
+            request.name = pack.name;
+        }
+        return import_plan(
+            &service.config,
+            data_dir,
+            request,
+            None,
+            pack.plan,
+            pack.overrides,
+            PackFormat::Ftb,
+        )
+        .await;
+    }
     let mut archive = open_pack(&request.path).await?;
     let metadata = |archive: &mut PackArchive, name| {
         archive
@@ -108,7 +146,7 @@ pub(crate) async fn import_local(
         &service.config,
         data_dir,
         request,
-        archive,
+        Some(archive),
         pack.plan,
         pack.overrides,
         format,
@@ -158,7 +196,7 @@ async fn import_modrinth_index(
         config,
         data_dir,
         request,
-        archive,
+        Some(archive),
         plan,
         overrides,
         PackFormat::Modrinth,
@@ -195,7 +233,7 @@ async fn import_curseforge_manifest<'a>(
         config,
         data_dir,
         request,
-        archive,
+        Some(archive),
         plan,
         overrides,
         PackFormat::CurseForge,
@@ -207,7 +245,7 @@ async fn import_plan(
     config: &AppConfig,
     data_dir: &Path,
     request: ImportModpackRequest,
-    archive: PackArchive,
+    archive: Option<PackArchive>,
     plan: ModpackPlan,
     overrides: OverridesDir,
     source: PackFormat,
@@ -220,6 +258,7 @@ async fn import_plan(
         PackFormat::Mcbbs => (MCBBS_PACK_ADAPTER, "mcbbs"),
         PackFormat::Client => (CLIENT_PACK_ADAPTER, "client"),
         PackFormat::Packwiz => (crate::source::PACKWIZ_ADAPTER, "packwiz"),
+        PackFormat::Ftb => (crate::source::FTB_PACK_ADAPTER, "ftb"),
     };
     let pack_sha1 = ylmcl_storage::sha1_file(&request.path)
         .await
@@ -300,7 +339,7 @@ async fn import_plan(
             }),
             java: request.java,
             player_name: None,
-            memory_mb: None,
+            memory_mb: overrides.memory_mb,
             components: loader_component.clone().into_iter().collect(),
         },
     )
@@ -360,47 +399,52 @@ struct OverridesDir {
     exclude: Vec<String>,
     prism_patch: Option<prism::LaunchPatch>,
     mapped: Vec<(String, String)>,
+    memory_mb: Option<i32>,
 }
 
 async fn populate(
     config: &AppConfig,
     game_dir: &Path,
-    mut archive: PackArchive,
+    archive: Option<PackArchive>,
     overrides: OverridesDir,
     plan: &ModpackPlan,
 ) -> Result<PopulateStats, CommandError> {
     let destination = game_dir.to_path_buf();
-    let overrides_count = tokio::task::spawn_blocking(move || {
-        let staging = destination.join(format!(".import-{}", std::process::id()));
-        archive
-            .extract(
-                Path::new(&overrides.dir),
-                &staging,
-                &overrides.exclude,
-                &overrides.mapped,
-            )
-            .map_err(|error| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("cannot extract the modpack container: {error}"),
+    let overrides_count = if let Some(mut archive) = archive {
+        tokio::task::spawn_blocking(move || {
+            let staging = destination.join(format!(".import-{}", std::process::id()));
+            archive
+                .extract(
+                    Path::new(&overrides.dir),
+                    &staging,
+                    &overrides.exclude,
+                    &overrides.mapped,
                 )
-            })?;
-        let source = staging.join(&overrides.dir);
-        let count = if source.is_dir() {
-            merge_directory(&source, &destination)?
-        } else {
-            0
-        };
-        let _ = std::fs::remove_dir_all(&staging);
-        Ok::<_, CommandError>(count)
-    })
-    .await
-    .map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("modpack extraction task failed: {error}"),
-        )
-    })??;
+                .map_err(|error| {
+                    CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("cannot extract the modpack container: {error}"),
+                    )
+                })?;
+            let source = staging.join(&overrides.dir);
+            let count = if source.is_dir() {
+                merge_directory(&source, &destination)?
+            } else {
+                0
+            };
+            let _ = std::fs::remove_dir_all(&staging);
+            Ok::<_, CommandError>(count)
+        })
+        .await
+        .map_err(|error| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("modpack extraction task failed: {error}"),
+            )
+        })??
+    } else {
+        0
+    };
 
     if plan.files.is_empty() {
         return Ok(PopulateStats {
@@ -567,6 +611,7 @@ fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> 
         exclude: Vec::new(),
         prism_patch: None,
         mapped: Vec::new(),
+        memory_mb: None,
     })
 }
 
@@ -912,6 +957,60 @@ mod tests {
 
     #[test]
     fn client_launch_child() {}
+
+    #[tokio::test]
+    async fn ftb_manifest_import_preserves_paths_filters_server_files_and_sets_memory() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/file", listener.local_addr().unwrap());
+        let payload = include_bytes!("../../../fixtures/pack-auth/ftb-additions-client.toml");
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 4096];
+            socket.read(&mut bytes).await.unwrap();
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            socket.write_all(payload).await.unwrap();
+        });
+        let data = data_dir();
+        let path = data.path().join("ftb.json");
+        let manifest = serde_json::json!({"status":"success","parent":125,"name":"1.0.0",
+            "specs":{"minimum":4096,"recommended":6144},
+            "targets":[{"name":"minecraft","version":"1.21.1","type":"game"},{"name":"neoforge","version":"21.1.72","type":"modloader"},{"name":"java","version":"21.0.4+7-LTS","type":"runtime"}],
+            "files":[{"path":"./kubejs/data/","name":"client.toml","type":"mod","url":url,"size":payload.len(),"sha1":ylmcl_storage::sha1_hex(payload)},
+                {"path":"./mods/","name":"server.jar","url":"https://example.invalid/never-requested","size":0,"sha1":"","serveronly":true}]
+        });
+        std::fs::write(&path, manifest.to_string()).unwrap();
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let imported = service
+            .import_modpack(ImportModpackRequest {
+                path,
+                name: None,
+                java: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(imported.instance.memory_mb, Some(6144));
+        assert_eq!(imported.loader.unwrap().version, "21.1.72");
+        assert_eq!(
+            std::fs::read(imported.instance.game_dir.join("kubejs/data/client.toml")).unwrap(),
+            payload
+        );
+        assert!(!imported.instance.game_dir.join("mods/server.jar").exists());
+        server.await.unwrap();
+    }
 
     #[tokio::test]
     async fn packwiz_import_checks_the_index_and_installs_only_client_content() {

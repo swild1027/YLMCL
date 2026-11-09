@@ -233,6 +233,7 @@ pub(super) async fn identify(
             exclude: archive.names().map(str::to_owned).collect(),
             prism_patch: None,
             mapped,
+            memory_mb: None,
         },
     }))
 }

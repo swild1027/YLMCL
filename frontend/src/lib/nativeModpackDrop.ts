@@ -7,10 +7,8 @@ export function droppedModpack(paths: string[]): string {
   const path = paths[0].trim();
   if (!/^(?:[A-Za-z]:[\\/]|\\\\)/.test(path))
     throw new Error("请拖入本地文件，不能使用链接或相对路径。");
-  if (!/\.(?:mrpack|zip)$/i.test(path))
-    throw new Error(
-      "请选择本地 .mrpack 或 .zip 整合包文件，不能使用链接或其他文件。",
-    );
+  if (!/\.(?:mrpack|zip|json)$/i.test(path))
+    throw new Error("请选择本地 .mrpack、.zip 整合包或 .json 分发清单。");
   return path;
 }
 

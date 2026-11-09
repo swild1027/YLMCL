@@ -713,16 +713,22 @@ export default function App() {
             </div>
           </Dialog>
         )}
-        {(modpackDrop.dragging || modpackDrop.busy) && (
+        {modpackDrop.dragging && (
           <div className="native-drop-overlay" role="status" aria-live="polite">
-            <strong>
-              {modpackDrop.busy ? "正在导入整合包" : "松开以导入整合包"}
-            </strong>
+            <strong>松开以导入整合包</strong>
             <span>
-              {modpackDrop.busy
-                ? "正在校验文件并准备实例安装，请勿重复拖入。"
-                : "支持本地 .mrpack 和整合包 .zip；随后进入真实安装任务。"}
+              支持 .mrpack、整合包 .zip 和分发清单 .json；松开后直接安装。
             </span>
+          </div>
+        )}
+        {modpackDrop.busy && (
+          <div
+            className="native-import-status page-enter"
+            role="status"
+            aria-live="polite"
+          >
+            <strong>正在准备整合包</strong>
+            <span>正在识别版本、校验并下载包内文件，完成后继续安装游戏。</span>
           </div>
         )}
         <div

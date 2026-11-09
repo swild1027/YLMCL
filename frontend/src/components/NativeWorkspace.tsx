@@ -133,8 +133,8 @@ export default function NativeWorkspace({
               <PackagePlus size={28} />
               <h3>拖入即可开始</h3>
               <p>
-                把 .mrpack 或整合包 .zip
-                文件拖到启动器窗口，松开后自动创建实例并进入安装任务。
+                把 .mrpack、整合包 .zip 或分发清单 .json
+                拖到启动器窗口，松开后自动创建实例并进入安装流程。
               </p>
             </div>
             <form
@@ -159,7 +159,7 @@ export default function NativeWorkspace({
                 value={path}
                 disabled={busy}
                 onChange={setPath}
-                placeholder="选择或粘贴 .mrpack 或 .zip 文件路径"
+                placeholder="选择或粘贴 .mrpack、.zip 或 .json 文件路径"
                 required
               />
               <button

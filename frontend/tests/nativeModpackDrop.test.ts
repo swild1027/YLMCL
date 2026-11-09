@@ -7,6 +7,7 @@ test("native drop accepts one real local mrpack or zip file case-insensitively",
     "C:/fixtures/Example.MRPACK",
     "C:/fixtures/Example.ZIP",
     "C:/fixtures/example.zip",
+    "C:/fixtures/ftb-manifest.json",
   ])
     assert.equal(droppedModpack([path]), path);
 });

@@ -442,6 +442,25 @@
 .native-drop-overlay span {
   color: var(--muted);
 }
+.native-import-status {
+  position: fixed;
+  right: 28px;
+  bottom: 60px;
+  z-index: 80;
+  display: grid;
+  gap: 7px;
+  width: min(360px, calc(100vw - 56px));
+  padding: 18px 20px;
+  border: 1px solid var(--accent);
+  border-radius: 12px;
+  background: var(--surface);
+  pointer-events: none;
+}
+.native-import-status span {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.6;
+}
 @media (max-width: 1000px) {
   .native-current-instance {
     grid-template-columns: 1fr;
