@@ -407,3 +407,17 @@
 结论：dc858f3 候选
 遗留：真实 LittleSkin 会话及整合包安装进世界待验
 下一步：继续产品验证
+
+
+## W-162 · 2026-11-09 13:37 · 最小 CurseForge ZIP 实装及进世界
+
+工作轮数：W-162
+时间：2026-11-09 13:37
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs
+修改：Forge 忽略列表使用继承客户端 JAR 的实际文件名
+发现：修复前模块冲突退出1，修复后 Forge 47.4.0 进入并保存单人世界退出0
+结论：ac73dd5 候选并构建桌面制品
+遗留：公开包远程 Mod 依赖与 LittleSkin 真实账号联机
+下一步：使用真实 LittleSkin 角色完成现场验证

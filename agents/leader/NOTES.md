@@ -313,3 +313,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs。
 - 后续计划：继续产品验证
 - 未决或分歧：真实 LittleSkin 会话及整合包安装进世界待验
+
+
+## W-162 · 2026-11-09 13:37 · 最小 CurseForge ZIP 实装及进世界
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；in_progress。
+- 内容：修复前模块冲突退出1，修复后 Forge 47.4.0 进入并保存单人世界退出0
+- 工程影响：共享版本规划原始证据保留，启动执行前解析 Forge 参数
+- 依据：Core 58，App 186，local_version_target 10，真实安装/进世界，locked 原生构建
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs。
+- 后续计划：使用真实 LittleSkin 角色完成现场验证
+- 未决或分歧：公开包远程 Mod 依赖与 LittleSkin 真实账号联机

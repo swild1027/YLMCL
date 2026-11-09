@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 234,
-  "updated_at": "2026-11-08T15:54:59.831Z",
+  "revision": 240,
+  "updated_at": "2026-11-09T05:37:53.535Z",
   "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
   "session": null,
   "task": {
@@ -16,7 +16,10 @@
       "后端、前端、审查已发辅助卡",
       "cce585f 接入原生界面及 Tauri 命令，修正失败选角和密码状态",
       "83a9fb8 修正在线账号提示断言，local_version_target 10/10",
-      "dc858f3 头像卡切换与按账号移除"
+      "dc858f3 头像卡切换与按账号移除",
+      "ac73dd5 修复 Forge 继承 JAR 忽略名单",
+      "最小 CurseForge ZIP 实装 3667 文件，进入并保存单人世界，正常退出",
+      "原生组合构建与 Edge 登录失败/多角色模拟验证"
     ],
     "blockers": [],
     "non_goals": [
@@ -26,12 +29,12 @@
       "a885ce6"
     ],
     "next_actions": [
-      "真实账号登录、会话刷新及联机皮肤验收",
-      "本地包实际安装进世界与其他格式接入"
+      "用测试版做 LittleSkin 真实账号、续期和联机验证",
+      "验证带远程 Mod 引用的公开 CurseForge 包并推进其他格式"
     ],
     "status": "in_progress",
     "id": "PACK-AUTH",
-    "stage": "账号快捷管理完成，LittleSkin 真实登录待验",
+    "stage": "最小 CurseForge ZIP 进世界通过，LittleSkin 真实账号待验",
     "scope": [
       "crates/ylmcl-app/src/",
       "crates/ylmcl-orchestrator/src/zip.rs",
@@ -44,7 +47,9 @@
       "crates/ylmcl-app/Cargo.toml",
       "Cargo.lock",
       "frontend/src-tauri/Cargo.lock",
-      "crates/ylmcl-app/tests/local_version_target.rs"
+      "crates/ylmcl-app/tests/local_version_target.rs",
+      "crates/ylmcl-core/src/arguments.rs",
+      "crates/ylmcl-core/src/launch.rs"
     ]
   },
   "read_next": [
@@ -52,26 +57,31 @@
     "crates/ylmcl-app/src/modpack.rs"
   ],
   "working_copy": {
-    "note": "账号管理候选 dc858f3，未合 main",
     "attribution": "leader",
+    "note": "ac73dd5 候选，未合 main",
     "paths": []
   },
   "evidence": [
     {
-      "kind": "verified",
-      "summary": "前端 111/111，原生前端构建，Edge IPC 切换/移除/键盘/单列，截图 target/native-account-grid.png",
-      "ref": "dc858f3"
+      "ref": "ac73dd5",
+      "summary": "真实 Forge 47.4.0 单人世界保存、退出码0，原生构建通过，日志 target/pack-auth-acceptance",
+      "kind": "verified"
     },
     {
-      "kind": "unverified",
-      "summary": "真实账号登录、续期、联机；整合包下载安装进世界",
-      "ref": "dc858f3"
+      "ref": "dc858f3",
+      "summary": "Edge IPC 模拟登录拒绝清空密码、多角色选择和列表刷新",
+      "kind": "verified"
+    },
+    {
+      "ref": "ac73dd5",
+      "summary": "LittleSkin 真账号、续期与联机；公开 CurseForge 包远程 Mod 依赖",
+      "kind": "unverified"
     }
   ],
   "handoff": {
     "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
-    "last_log": "W-161",
-    "released_session": "3431420a-724e-4d0c-9623-6c7e25e8e919",
-    "released_at": "2026-11-08T15:54:59.831Z"
+    "last_log": "W-162",
+    "released_session": "d51523df-51d3-4a5a-ac73-b5abf1b3d41b",
+    "released_at": "2026-11-09T05:37:53.535Z"
   }
 }
