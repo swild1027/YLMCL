@@ -421,3 +421,15 @@
 - 工作范围：frontend/、crates/ylmcl-contract/src/、crates/ylmcl-app/src/、crates/ylmcl-download/src/manager.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
 - 后续计划：主树干净后接收明确候选。以同一状态规范补齐登录、Java和启动及每主机调度。
 - 未决或分歧：在线公开包原生全程、物理拖放、包内逐文件、统一任务历史与取消、登录及启动分阶段、多源调度。
+
+
+## W-171 · 2026-11-09 22:06 · 下载阶段清单验收
+
+- 表达类型：修改、验证。
+- 主题与状态：DOWNLOAD-STAGES；implemented。
+- 内容：原生 3/57 运行库与 27/3598 资源并行，索引 1/1，提交待处理。导入记录保留，取消后未完成步骤保持未完成。
+- 工程影响：Rust 按实际安装计划维护每组总量和进度，前端以同一快照跨页显示。
+- 依据：target/download-stages-cdp.log；target/download-stages-install.png；target/download-stages-native.log
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-contract/src/、crates/ylmcl-orchestrator/src/lib.rs、frontend/、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
+- 后续计划：主树干净时接收明确候选。
+- 未决或分歧：本轮原生下载中取消，未做完整游戏安装及进世界。
