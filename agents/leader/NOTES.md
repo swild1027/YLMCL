@@ -385,3 +385,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/。
 - 后续计划：推进 packwiz 等剩余通路
 - 未决或分歧：其他 Java 和未接通的五类来源
+
+
+## W-168 · 2026-11-09 18:49 · 完整客户端 ZIP 与 MCBBS 远程文件切片
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；in_progress。
+- 内容：启动器品牌不是独立格式：ATLauncher 标准导出复用三类既有入口；packwiz 引导命令不能静默忽略
+- 工程影响：AppService/CLI/Tauri 共享导入，无 wire 变更。内部实例 layout 新增 imported_version，区分实际游戏版本与原始配置文件夹
+- 依据：f3a7ba0 App196/196；f12c4b4后 Core58/58；16b0581 完整客户端流程2/2、本地版本10/10、CLI/App Clippy -D warnings；16b0581 locked 原生构建成功，日志 target/client-zip-native-build-final.log。流程启动使用受控子进程，不冒充进世界。默认长路径构建失败改用既有短 target 后成功
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/、crates/ylmcl-core/src/install_plan.rs。
+- 后续计划：沿共享下载与版本图实现 packwiz 原生清单，不按品牌数量计算兼容率
+- 未决或分歧：packwiz 原生清单与可选文件；Technic/Solder、FTB/Legacy 等专有通路；额外组件。LittleSkin 成功登录/续期/联机、新完整客户端真实世界和公开远程 MCBBS 包实装未验

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 265,
-  "updated_at": "2026-11-09T06:38:11.742Z",
+  "revision": 272,
+  "updated_at": "2026-11-09T10:49:34.554Z",
   "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
   "session": null,
   "task": {
@@ -24,7 +24,11 @@
       "15089ef 接入 HMCL 标准组件及 MCBBS 1/2 完整本地包",
       "43f6f6f 大包流式导入，去除 512 MiB 容器限额",
       "866486f 启动入口、JVM、Tweaker 和可校验附加库进入版本图",
-      "43cba59 自包含 Prism 组件、本地 JAR、GTNH 2.9.0 Java17 两次进世界"
+      "43cba59 自包含 Prism 组件、本地 JAR、GTNH 2.9.0 Java17 两次进世界",
+      "f12c4b4 完整客户端 ZIP 导入、隔离目录、依赖补全与实际版本信息",
+      "f5836fd MCBBS fileApi 文件与 CurseForge 引用、嵌入文件 SHA-1 校验",
+      "f3a7ba0 Prism 外部命令和 packwiz 引导包显式拒绝",
+      "16b0581 完整客户端保留原始路径与加载器配置归属"
     ],
     "blockers": [],
     "non_goals": [
@@ -34,12 +38,13 @@
       "a885ce6"
     ],
     "next_actions": [
-      "接 packwiz 及其余未覆盖通路",
-      "扩大 Java、组件、平台覆盖与实测"
+      "实现 packwiz 原生清单、哈希与可选文件安装，复用下载器",
+      "继续专有分发通路与组件扩展，不按品牌计算兼容百分比",
+      "LittleSkin 成功登录、续期与联机留现场验证"
     ],
     "status": "in_progress",
     "id": "PACK-AUTH",
-    "stage": "GTNH 2.9.0 Prism 自包含组件包实测通过",
+    "stage": "本轮客户端 ZIP / MCBBS 切片交付，后续原生 packwiz",
     "scope": [
       "crates/ylmcl-app/src/",
       "crates/ylmcl-orchestrator/src/zip.rs",
@@ -58,7 +63,8 @@
       "crates/ylmcl-orchestrator/src/zip.rs",
       "crates/ylmcl-cli/src/instance.rs",
       "crates/ylmcl-orchestrator/Cargo.toml",
-      "crates/ylmcl-orchestrator/src/zip/"
+      "crates/ylmcl-orchestrator/src/zip/",
+      "crates/ylmcl-core/src/install_plan.rs"
     ]
   },
   "read_next": [
@@ -67,25 +73,30 @@
   ],
   "working_copy": {
     "paths": [],
-    "note": "43cba59 候选，未合 main",
+    "note": "产品16b0581及本轮ROADMAP/交接记录；未合main，无他人产品改动",
     "attribution": "leader"
   },
   "evidence": [
     {
-      "ref": "43cba59",
       "kind": "verified",
-      "summary": "GTNH 2.9.0 官方包安装、323 模组、两次进世界及退出0；App188/Core58/ZIP3；原生锁定构建"
+      "summary": "完整客户端流程2/2，本地版本10/10，Clippy -D warnings；前序 f3a7ba0 App196、Core58，未受后续路径和loader修正影响的结果复用",
+      "ref": "16b0581"
     },
     {
-      "ref": "43cba59",
       "kind": "unverified",
-      "summary": "其他 Java 主版本和剩余平台；LittleSkin 真实联机"
+      "summary": "新增完整客户端真实游戏世界、公开远程MCBBS包实装；LittleSkin成功登录/联机；原生packwiz/专有分发通路",
+      "ref": "16b0581"
+    },
+    {
+      "summary": "pnpm native:build，locked release成功；开发副本SHA256 248879b761edb18984e0fedf585087ca5dcc8afd4f8758ad1e4a3ea100052289；target/client-zip-native-build-final.log",
+      "ref": "16b0581",
+      "kind": "verified"
     }
   ],
   "handoff": {
-    "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
-    "last_log": "W-167",
-    "released_session": "5d59d14b-fd18-4438-aa16-b3f9a5112246",
-    "released_at": "2026-11-09T06:38:11.742Z"
+    "summary": "完整客户端ZIP及MCBBS文件路径已提交，后续原生packwiz。main仍a885ce6。",
+    "last_log": "W-168",
+    "released_session": "92699b42-0c2c-465c-b974-c52328737935",
+    "released_at": "2026-11-09T10:49:34.554Z"
   }
 }

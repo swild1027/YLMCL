@@ -491,3 +491,17 @@
 结论：43cba59 候选，原生构建通过
 遗留：其他 Java 和未接通的五类来源
 下一步：推进 packwiz 等剩余通路
+
+
+## W-168 · 2026-11-09 18:49 · 完整客户端 ZIP 与 MCBBS 远程文件切片
+
+工作轮数：W-168
+时间：2026-11-09 18:49
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/、crates/ylmcl-core/src/install_plan.rs
+修改：f12c4b4 导入完整客户端并保留版本图及可写目录；f5836fd MCBBS fileApi/CurseForge 引用和 SHA-1 校验；f3a7ba0 拒绝外部引导命令；16b0581 保留原始路径及配置归属
+发现：启动器品牌不是独立格式：ATLauncher 标准导出复用三类既有入口；packwiz 引导命令不能静默忽略
+结论：产品候选 16b0581，独立分支未合 main；本切片完成，不宣称全品类完成
+遗留：packwiz 原生清单与可选文件；Technic/Solder、FTB/Legacy 等专有通路；额外组件。LittleSkin 成功登录/续期/联机、新完整客户端真实世界和公开远程 MCBBS 包实装未验
+下一步：沿共享下载与版本图实现 packwiz 原生清单，不按品牌数量计算兼容率
