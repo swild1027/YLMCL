@@ -183,6 +183,8 @@ async fn falls_back_to_mirror_after_404() {
     assert_eq!(server.hits("/mirror-primary"), 1);
     assert_eq!(server.hits("/mirror-secondary"), 1);
     assert_eq!(report.source_index, 1);
+    assert_eq!(report.attempts, 2);
+    assert_eq!(report.network_bytes, 11);
     assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
 }
 
@@ -491,6 +493,7 @@ async fn resumes_partial_download_from_an_existing_part_file() {
         .unwrap();
 
     assert_eq!(report.resumed_from, 1000);
+    assert_eq!(report.network_bytes, (body.len() - 1000) as u64);
     assert_eq!(server.last_range().as_deref(), Some("bytes=1000-"));
     assert_eq!(tokio::fs::read(&destination).await.unwrap(), body);
 }
@@ -590,7 +593,7 @@ async fn a_stalled_source_is_replaced_by_the_next_mirror() {
         .await
         .unwrap();
 
-    assert_eq!(report.attempts, 1);
+    assert_eq!(report.attempts, 2);
     assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
 }
 

@@ -215,6 +215,8 @@ pub struct DownloadReport {
     pub attempts: u32,
     pub resumed_from: u64,
     pub bytes: u64,
+    /// Response body bytes read in this request, including failed attempts.
+    pub network_bytes: u64,
     pub sha1: String,
     /// Transfer time spent by this download, excluding queueing and retry
     /// backoff. Cached artifacts report zero because no network transfer ran.
@@ -372,7 +374,7 @@ impl DownloadManager {
         let cooldown_wait_limit = options
             .cooldown_wait_limit
             .unwrap_or(self.config.cooldown_wait_limit);
-        let state = PartState {
+        let mut state = PartState {
             destination: destination.clone(),
             part: part_path(&destination),
             meta: part_meta_path(&destination),
@@ -380,6 +382,7 @@ impl DownloadManager {
             expected,
             options,
             max_bytes,
+            network_bytes: 0,
         };
 
         if state.is_cancelled() {
@@ -510,6 +513,7 @@ impl DownloadManager {
         }
 
         let mut last_error = None;
+        let mut attempts = 0;
         for (source_index, source) in available {
             let mut checksum_retried = false;
             for attempt in 1..=self.config.max_attempts {
@@ -528,8 +532,9 @@ impl DownloadManager {
                     eprintln!("download source attempt: {source}");
                 }
                 let started = Instant::now();
+                attempts += 1;
                 match self
-                    .try_source(&state, source.as_str(), source_index, attempt, started)
+                    .try_source(&mut state, source.as_str(), source_index, attempts, started)
                     .await
                 {
                     Ok(report) => {
@@ -537,7 +542,7 @@ impl DownloadManager {
                             &source,
                             Instant::now(),
                             report.elapsed,
-                            report.bytes,
+                            report.bytes.saturating_sub(report.resumed_from),
                         );
                         return Ok(report);
                     }
@@ -634,7 +639,7 @@ impl DownloadManager {
 
     async fn try_source(
         &self,
-        state: &PartState,
+        state: &mut PartState,
         source: &str,
         source_index: usize,
         attempt: u32,
@@ -839,6 +844,7 @@ impl DownloadManager {
                     });
                 }
                 Ok(Some(Ok(chunk))) => {
+                    state.network_bytes += chunk.len() as u64;
                     if let Some(maximum) = state.max_bytes {
                         if downloaded.saturating_add(chunk.len() as u64) > maximum {
                             drop(file);
@@ -984,6 +990,7 @@ struct PartState {
     meta: PathBuf,
     size: Option<u64>,
     expected: FileHash,
+    network_bytes: u64,
     options: DownloadOptions,
     max_bytes: Option<u64>,
 }
@@ -1094,6 +1101,7 @@ impl PartState {
             attempts,
             resumed_from,
             bytes: actual_len,
+            network_bytes: self.network_bytes,
             sha1: actual.sha1,
             elapsed: Duration::ZERO,
             source_url: source_url.to_string(),

@@ -2133,7 +2133,7 @@ impl InstallOrchestrator {
             .await;
         match report {
             Ok(report) => {
-                *downloaded += report.bytes;
+                *downloaded += report.network_bytes;
                 if report.source_index > 0 {
                     self.emit(
                         options,
