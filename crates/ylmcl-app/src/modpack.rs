@@ -21,18 +21,28 @@ use ylmcl_download::{DownloadError, DownloadManager, DownloadSpec};
 use ylmcl_orchestrator::zip::{find_zip_entry, read_zip_entry};
 
 use crate::source::{
-    cancellation_error, CURSEFORGE_PACK_ADAPTER, MODRINTH_ADAPTER, PRISM_PACK_ADAPTER,
+    cancellation_error, CURSEFORGE_PACK_ADAPTER, HMCL_PACK_ADAPTER, MCBBS_PACK_ADAPTER,
+    MODRINTH_ADAPTER, PRISM_PACK_ADAPTER,
 };
 use crate::{curseforge, instances, AppConfig, AppService};
 
 const MAX_PACK_BYTES: usize = 512 * 1024 * 1024;
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
+mod hmcl;
 mod prism;
 
 enum PackFormat {
     Modrinth,
     CurseForge,
     Prism,
+    Hmcl,
+    Mcbbs,
+}
+
+struct LocalPack {
+    plan: ModpackPlan,
+    overrides: OverridesDir,
+    name: Option<String>,
 }
 
 pub(crate) async fn import_local(
@@ -48,39 +58,48 @@ pub(crate) async fn import_local(
     if let Some(index) = metadata(MODRINTH_INDEX_ENTRY)? {
         return import_modrinth_index(&service.config, data_dir, request, bytes, &index).await;
     }
-    if let Some(manifest) = metadata("manifest.json")? {
-        return import_curseforge_manifest(
-            &service.config,
-            data_dir,
-            request,
-            bytes,
-            &manifest,
-            || service.curseforge(),
-        )
-        .await;
-    }
-    if let Some(pack) = prism::identify(&bytes)? {
-        if request
-            .name
-            .as_deref()
-            .is_none_or(|name| name.trim().is_empty())
-        {
-            request.name = pack.name;
+    let (format, pack) = if let Some(manifest) = metadata("mcbbs.packmeta")? {
+        (PackFormat::Mcbbs, hmcl::mcbbs(&bytes, &manifest)?)
+    } else if let Some(manifest) = metadata("manifest.json")? {
+        if hmcl::is_mcbbs_manifest(&manifest) {
+            (PackFormat::Mcbbs, hmcl::mcbbs(&bytes, &manifest)?)
+        } else {
+            return import_curseforge_manifest(
+                &service.config,
+                data_dir,
+                request,
+                bytes,
+                &manifest,
+                || service.curseforge(),
+            )
+            .await;
         }
-        return import_plan(
-            &service.config,
-            data_dir,
-            request,
-            bytes,
-            pack.plan,
-            pack.overrides,
-            PackFormat::Prism,
-        )
-        .await;
+    } else if let Some(manifest) = metadata("modpack.json")? {
+        (PackFormat::Hmcl, hmcl::hmcl(&bytes, &manifest)?)
+    } else if let Some(pack) = prism::identify(&bytes)? {
+        (PackFormat::Prism, pack)
+    } else {
+        return Err(CommandError::invalid_argument(
+            "未找到支持的客户端整合包清单。请选择 Modrinth、CurseForge、Prism / MultiMC、HMCL 或 MCBBS 整合包。",
+        ));
+    };
+    if request
+        .name
+        .as_deref()
+        .is_none_or(|name| name.trim().is_empty())
+    {
+        request.name = pack.name;
     }
-    Err(CommandError::invalid_argument(
-        "找不到 Modrinth、CurseForge 或 Prism / MultiMC 客户端清单，请选择对应的客户端整合包。",
-    ))
+    import_plan(
+        &service.config,
+        data_dir,
+        request,
+        bytes,
+        pack.plan,
+        pack.overrides,
+        format,
+    )
+    .await
 }
 
 pub(crate) async fn import(
@@ -180,6 +199,8 @@ async fn import_plan(
         PackFormat::Modrinth => (MODRINTH_ADAPTER, "mrpack"),
         PackFormat::CurseForge => (CURSEFORGE_PACK_ADAPTER, "curseforge"),
         PackFormat::Prism => (PRISM_PACK_ADAPTER, "prism"),
+        PackFormat::Hmcl => (HMCL_PACK_ADAPTER, "hmcl"),
+        PackFormat::Mcbbs => (MCBBS_PACK_ADAPTER, "mcbbs"),
     };
     let pack_sha1 = ylmcl_storage::sha1_hex(&bytes);
     let name = request
@@ -266,7 +287,7 @@ async fn import_plan(
     })?;
 
     let game_dir = instance.game_dir();
-    let result = populate(config, &game_dir, &bytes, &overrides.dir, &plan).await;
+    let result = populate(config, &game_dir, &bytes, &overrides, &plan).await;
     match result {
         Ok(stats) => Ok(ImportModpackResponse {
             instance: instance.summary(false),
@@ -292,29 +313,37 @@ struct PopulateStats {
 
 struct OverridesDir {
     dir: String,
+    exclude: Vec<String>,
 }
 
 async fn populate(
     config: &AppConfig,
     game_dir: &Path,
     bytes: &[u8],
-    overrides: &str,
+    overrides: &OverridesDir,
     plan: &ModpackPlan,
 ) -> Result<PopulateStats, CommandError> {
     let staging = game_dir.join(format!(".import-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&staging);
-    ylmcl_orchestrator::zip::extract_zip(bytes, &staging, &[]).map_err(|error| {
+    ylmcl_orchestrator::zip::extract_zip(bytes, &staging, &overrides.exclude).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
             format!("cannot extract the modpack container: {error}"),
         )
     })?;
     let mut overrides_count = 0usize;
-    let source = staging.join(overrides);
+    let source = staging.join(&overrides.dir);
     if source.is_dir() {
         overrides_count = merge_directory(&source, game_dir)?;
     }
     let _ = std::fs::remove_dir_all(&staging);
+
+    if plan.files.is_empty() {
+        return Ok(PopulateStats {
+            files: 0,
+            overrides: overrides_count,
+        });
+    }
 
     let download_config = crate::install::file_download_config(config)?;
     let download = DownloadManager::new(download_config).map_err(|error| {
@@ -464,6 +493,7 @@ fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> 
     }
     Ok(OverridesDir {
         dir: safe.to_string_lossy().into_owned(),
+        exclude: Vec::new(),
     })
 }
 

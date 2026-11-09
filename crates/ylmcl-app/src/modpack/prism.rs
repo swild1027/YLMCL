@@ -3,7 +3,7 @@ use ylmcl_contract::{AcquisitionError, AcquisitionFailureReason, CommandError};
 use ylmcl_core::{ModpackPlan, PackLoader};
 use ylmcl_orchestrator::zip::{find_zip_entry, read_zip_entry, zip_entry_names};
 
-use super::{checked_overrides_prefix, OverridesDir, MAX_INDEX_BYTES};
+use super::{checked_overrides_prefix, LocalPack, MAX_INDEX_BYTES};
 use crate::source::validate_segment;
 
 const MANIFEST: &str = "mmc-pack.json";
@@ -21,13 +21,7 @@ struct Component {
     version: String,
 }
 
-pub(super) struct PrismPack {
-    pub plan: ModpackPlan,
-    pub overrides: OverridesDir,
-    pub name: Option<String>,
-}
-
-pub(super) fn identify(bytes: &[u8]) -> Result<Option<PrismPack>, CommandError> {
+pub(super) fn identify(bytes: &[u8]) -> Result<Option<LocalPack>, CommandError> {
     let names = zip_entry_names(bytes).map_err(archive_error)?;
     let mut manifests = names
         .iter()
@@ -65,7 +59,7 @@ pub(super) fn identify(bytes: &[u8]) -> Result<Option<PrismPack>, CommandError> 
     } else {
         format!("{root}.minecraft")
     };
-    Ok(Some(PrismPack {
+    Ok(Some(LocalPack {
         plan,
         overrides: checked_overrides_prefix(&game_directory)?,
         name: String::from_utf8_lossy(&cfg)
