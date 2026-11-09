@@ -4,7 +4,7 @@ use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
 use ylmcl_contract::{AcquisitionError, AcquisitionFailureReason, CommandError};
 use ylmcl_core::{ModpackPlan, PackLoader};
-use ylmcl_orchestrator::zip::{read_zip_entry, zip_entry_names};
+use ylmcl_orchestrator::zip::PackArchive;
 
 use super::{checked_overrides_prefix, LocalPack, MAX_INDEX_BYTES};
 use crate::source::validate_segment;
@@ -70,11 +70,13 @@ pub(super) fn is_mcbbs_manifest(bytes: &[u8]) -> bool {
     })
 }
 
-pub(super) fn hmcl(bytes: &[u8], manifest: &[u8]) -> Result<LocalPack, CommandError> {
+pub(super) fn hmcl(archive: &mut PackArchive, manifest: &[u8]) -> Result<LocalPack, CommandError> {
     let metadata: HmclMetadata = parse(manifest, "HMCL")?;
-    let document = read_zip_entry(bytes, HMCL_GAME_MANIFEST, MAX_INDEX_BYTES).map_err(|error| {
-        CommandError::invalid_argument(format!("无法读取 HMCL 游戏清单：{error}"))
-    })?;
+    let document = archive
+        .read(HMCL_GAME_MANIFEST, MAX_INDEX_BYTES)
+        .map_err(|error| {
+            CommandError::invalid_argument(format!("无法读取 HMCL 游戏清单：{error}"))
+        })?;
     let game: HmclGame = parse(&document, "HMCL")?;
     let plan = plan(
         game.patches.unwrap_or_default(),
@@ -101,7 +103,7 @@ pub(super) fn hmcl(bytes: &[u8], manifest: &[u8]) -> Result<LocalPack, CommandEr
     })
 }
 
-pub(super) fn mcbbs(bytes: &[u8], manifest: &[u8]) -> Result<LocalPack, CommandError> {
+pub(super) fn mcbbs(archive: &PackArchive, manifest: &[u8]) -> Result<LocalPack, CommandError> {
     let manifest: McbbsManifest = parse(manifest, "MCBBS")?;
     if manifest.manifest_type != "minecraftModpack" || !matches!(manifest.manifest_version, 1 | 2) {
         return Err(unsupported("仅支持 MCBBS 客户端清单版本 1 和 2。"));
@@ -123,8 +125,7 @@ pub(super) fn mcbbs(bytes: &[u8], manifest: &[u8]) -> Result<LocalPack, CommandE
             "此 MCBBS 整合包声明了额外启动库或启动参数，当前无法安装。",
         ));
     }
-    let names = zip_entry_names(bytes).map_err(CommandError::invalid_argument)?;
-    let names: HashSet<_> = names.iter().map(String::as_str).collect();
+    let names: HashSet<_> = archive.names().collect();
     for file in manifest.files {
         let McbbsFile::Addon { path } = file else {
             return Err(unsupported(

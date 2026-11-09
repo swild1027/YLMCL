@@ -7,6 +7,9 @@
 use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
+mod pack;
+pub use pack::PackArchive;
+
 const MAX_ENTRY_UNCOMPRESSED: usize = 512 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED: usize = 2 * 1024 * 1024 * 1024;
 
@@ -85,21 +88,6 @@ pub fn find_zip_entry(
         return Ok(Some(data));
     }
     Ok(None)
-}
-
-/// List archive names without opening or extracting the corresponding payloads.
-pub fn zip_entry_names(bytes: &[u8]) -> Result<Vec<String>, String> {
-    let (mut cursor, entry_count) = central_directory(bytes)?;
-    let mut names = Vec::with_capacity(entry_count);
-    for _ in 0..entry_count {
-        if u32_at(bytes, cursor)? != 0x0201_4b50 {
-            return Err(format!("bad central directory signature at {cursor}"));
-        }
-        let (name, next) = central_entry_name(bytes, cursor)?;
-        names.push(String::from_utf8_lossy(name).replace('\\', "/"));
-        cursor = next;
-    }
-    Ok(names)
 }
 
 fn central_entry_name(bytes: &[u8], cursor: usize) -> Result<(&[u8], usize), String> {

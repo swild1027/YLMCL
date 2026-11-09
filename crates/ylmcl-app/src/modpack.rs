@@ -18,7 +18,7 @@ use ylmcl_core::{
     overrides_prefix, parse_index, IsolationFacts, ModpackError, ModpackPlan, MODRINTH_INDEX_ENTRY,
 };
 use ylmcl_download::{DownloadError, DownloadManager, DownloadSpec};
-use ylmcl_orchestrator::zip::{find_zip_entry, read_zip_entry};
+use ylmcl_orchestrator::zip::PackArchive;
 
 use crate::source::{
     cancellation_error, CURSEFORGE_PACK_ADAPTER, HMCL_PACK_ADAPTER, MCBBS_PACK_ADAPTER,
@@ -26,7 +26,6 @@ use crate::source::{
 };
 use crate::{curseforge, instances, AppConfig, AppService};
 
-const MAX_PACK_BYTES: usize = 512 * 1024 * 1024;
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
 mod hmcl;
 mod prism;
@@ -50,33 +49,34 @@ pub(crate) async fn import_local(
     data_dir: &Path,
     mut request: ImportModpackRequest,
 ) -> Result<ImportModpackResponse, CommandError> {
-    let bytes = read_pack(&request.path).await?;
-    let metadata = |name| {
-        find_zip_entry(&bytes, name, MAX_INDEX_BYTES)
+    let mut archive = open_pack(&request.path).await?;
+    let metadata = |archive: &mut PackArchive, name| {
+        archive
+            .read_optional(name, MAX_INDEX_BYTES)
             .map_err(|error| CommandError::invalid_argument(format!("无法读取整合包：{error}")))
     };
-    if let Some(index) = metadata(MODRINTH_INDEX_ENTRY)? {
-        return import_modrinth_index(&service.config, data_dir, request, bytes, &index).await;
+    if let Some(index) = metadata(&mut archive, MODRINTH_INDEX_ENTRY)? {
+        return import_modrinth_index(&service.config, data_dir, request, archive, &index).await;
     }
-    let (format, pack) = if let Some(manifest) = metadata("mcbbs.packmeta")? {
-        (PackFormat::Mcbbs, hmcl::mcbbs(&bytes, &manifest)?)
-    } else if let Some(manifest) = metadata("manifest.json")? {
+    let (format, pack) = if let Some(manifest) = metadata(&mut archive, "mcbbs.packmeta")? {
+        (PackFormat::Mcbbs, hmcl::mcbbs(&archive, &manifest)?)
+    } else if let Some(manifest) = metadata(&mut archive, "manifest.json")? {
         if hmcl::is_mcbbs_manifest(&manifest) {
-            (PackFormat::Mcbbs, hmcl::mcbbs(&bytes, &manifest)?)
+            (PackFormat::Mcbbs, hmcl::mcbbs(&archive, &manifest)?)
         } else {
             return import_curseforge_manifest(
                 &service.config,
                 data_dir,
                 request,
-                bytes,
+                archive,
                 &manifest,
                 || service.curseforge(),
             )
             .await;
         }
-    } else if let Some(manifest) = metadata("modpack.json")? {
-        (PackFormat::Hmcl, hmcl::hmcl(&bytes, &manifest)?)
-    } else if let Some(pack) = prism::identify(&bytes)? {
+    } else if let Some(manifest) = metadata(&mut archive, "modpack.json")? {
+        (PackFormat::Hmcl, hmcl::hmcl(&mut archive, &manifest)?)
+    } else if let Some(pack) = prism::identify(&mut archive)? {
         (PackFormat::Prism, pack)
     } else {
         return Err(CommandError::invalid_argument(
@@ -94,7 +94,7 @@ pub(crate) async fn import_local(
         &service.config,
         data_dir,
         request,
-        bytes,
+        archive,
         pack.plan,
         pack.overrides,
         format,
@@ -107,9 +107,10 @@ pub(crate) async fn import(
     data_dir: &Path,
     request: ImportModpackRequest,
 ) -> Result<ImportModpackResponse, CommandError> {
-    let bytes = read_pack(&request.path).await?;
-    let index_bytes =
-        read_zip_entry(&bytes, MODRINTH_INDEX_ENTRY, MAX_INDEX_BYTES).map_err(|error| {
+    let mut archive = open_pack(&request.path).await?;
+    let index_bytes = archive
+        .read(MODRINTH_INDEX_ENTRY, MAX_INDEX_BYTES)
+        .map_err(|error| {
             CommandError::new(
                 ErrorCode::InvalidArgument,
                 format!(
@@ -118,14 +119,14 @@ pub(crate) async fn import(
                 ),
             )
         })?;
-    import_modrinth_index(config, data_dir, request, bytes, &index_bytes).await
+    import_modrinth_index(config, data_dir, request, archive, &index_bytes).await
 }
 
 async fn import_modrinth_index(
     config: &AppConfig,
     data_dir: &Path,
     request: ImportModpackRequest,
-    bytes: Vec<u8>,
+    archive: PackArchive,
     index: &[u8],
 ) -> Result<ImportModpackResponse, CommandError> {
     let index_json: Value = serde_json::from_slice(index).map_err(|error| {
@@ -143,7 +144,7 @@ async fn import_modrinth_index(
         config,
         data_dir,
         request,
-        bytes,
+        archive,
         plan,
         overrides,
         PackFormat::Modrinth,
@@ -157,18 +158,20 @@ pub(crate) async fn import_curseforge(
     request: ImportModpackRequest,
     api: curseforge::Api<'_>,
 ) -> Result<ImportModpackResponse, CommandError> {
-    let bytes = read_pack(&request.path).await?;
-    let manifest = read_zip_entry(&bytes, "manifest.json", MAX_INDEX_BYTES).map_err(|error| {
-        CommandError::invalid_argument(format!("无法读取 CurseForge 整合包清单：{error}"))
-    })?;
-    import_curseforge_manifest(config, data_dir, request, bytes, &manifest, || Ok(api)).await
+    let mut archive = open_pack(&request.path).await?;
+    let manifest = archive
+        .read("manifest.json", MAX_INDEX_BYTES)
+        .map_err(|error| {
+            CommandError::invalid_argument(format!("无法读取 CurseForge 整合包清单：{error}"))
+        })?;
+    import_curseforge_manifest(config, data_dir, request, archive, &manifest, || Ok(api)).await
 }
 
 async fn import_curseforge_manifest<'a>(
     config: &AppConfig,
     data_dir: &Path,
     request: ImportModpackRequest,
-    bytes: Vec<u8>,
+    archive: PackArchive,
     manifest: &[u8],
     api: impl FnOnce() -> Result<curseforge::Api<'a>, CommandError>,
 ) -> Result<ImportModpackResponse, CommandError> {
@@ -178,7 +181,7 @@ async fn import_curseforge_manifest<'a>(
         config,
         data_dir,
         request,
-        bytes,
+        archive,
         plan,
         overrides,
         PackFormat::CurseForge,
@@ -190,7 +193,7 @@ async fn import_plan(
     config: &AppConfig,
     data_dir: &Path,
     request: ImportModpackRequest,
-    bytes: Vec<u8>,
+    archive: PackArchive,
     plan: ModpackPlan,
     overrides: OverridesDir,
     source: PackFormat,
@@ -202,7 +205,11 @@ async fn import_plan(
         PackFormat::Hmcl => (HMCL_PACK_ADAPTER, "hmcl"),
         PackFormat::Mcbbs => (MCBBS_PACK_ADAPTER, "mcbbs"),
     };
-    let pack_sha1 = ylmcl_storage::sha1_hex(&bytes);
+    let pack_sha1 = ylmcl_storage::sha1_file(&request.path)
+        .await
+        .map_err(|error| {
+            CommandError::invalid_argument(format!("无法读取整合包校验值：{error}"))
+        })?;
     let name = request
         .name
         .as_deref()
@@ -287,7 +294,7 @@ async fn import_plan(
     })?;
 
     let game_dir = instance.game_dir();
-    let result = populate(config, &game_dir, &bytes, &overrides, &plan).await;
+    let result = populate(config, &game_dir, archive, overrides, &plan).await;
     match result {
         Ok(stats) => Ok(ImportModpackResponse {
             instance: instance.summary(false),
@@ -319,24 +326,37 @@ struct OverridesDir {
 async fn populate(
     config: &AppConfig,
     game_dir: &Path,
-    bytes: &[u8],
-    overrides: &OverridesDir,
+    mut archive: PackArchive,
+    overrides: OverridesDir,
     plan: &ModpackPlan,
 ) -> Result<PopulateStats, CommandError> {
-    let staging = game_dir.join(format!(".import-{}", std::process::id()));
-    let _ = std::fs::remove_dir_all(&staging);
-    ylmcl_orchestrator::zip::extract_zip(bytes, &staging, &overrides.exclude).map_err(|error| {
+    let destination = game_dir.to_path_buf();
+    let overrides_count = tokio::task::spawn_blocking(move || {
+        let staging = destination.join(format!(".import-{}", std::process::id()));
+        archive
+            .extract(Path::new(&overrides.dir), &staging, &overrides.exclude)
+            .map_err(|error| {
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("cannot extract the modpack container: {error}"),
+                )
+            })?;
+        let source = staging.join(&overrides.dir);
+        let count = if source.is_dir() {
+            merge_directory(&source, &destination)?
+        } else {
+            0
+        };
+        let _ = std::fs::remove_dir_all(&staging);
+        Ok::<_, CommandError>(count)
+    })
+    .await
+    .map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
-            format!("cannot extract the modpack container: {error}"),
+            format!("modpack extraction task failed: {error}"),
         )
-    })?;
-    let mut overrides_count = 0usize;
-    let source = staging.join(&overrides.dir);
-    if source.is_dir() {
-        overrides_count = merge_directory(&source, game_dir)?;
-    }
-    let _ = std::fs::remove_dir_all(&staging);
+    })??;
 
     if plan.files.is_empty() {
         return Ok(PopulateStats {
@@ -497,36 +517,16 @@ fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> 
     })
 }
 
-async fn read_pack(path: &Path) -> Result<Vec<u8>, CommandError> {
-    let metadata = tokio::fs::metadata(path).await.map_err(|error| {
-        CommandError::new(
-            ErrorCode::InvalidArgument,
-            format!("cannot read {}: {error}", path.display()),
-        )
-    })?;
-    if !metadata.is_file() {
-        return Err(CommandError::new(
-            ErrorCode::InvalidArgument,
-            format!("{} is not a file", path.display()),
-        ));
-    }
-    if metadata.len() > MAX_PACK_BYTES as u64 {
-        return Err(CommandError::new(
-            ErrorCode::InvalidArgument,
-            format!(
-                "{} is larger than the {MAX_PACK_BYTES}-byte modpack limit",
-                path.display()
-            ),
-        ));
-    }
-    tokio::fs::read(path).await.map_err(|error| {
-        CommandError::new(
-            ErrorCode::InvalidArgument,
-            format!("cannot read {}: {error}", path.display()),
-        )
+async fn open_pack(path: &Path) -> Result<PackArchive, CommandError> {
+    let path = path.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        PackArchive::open(&path).map_err(|error| {
+            CommandError::invalid_argument(format!("无法打开整合包 {}：{error}", path.display()))
+        })
     })
+    .await
+    .map_err(|error| CommandError::invalid_argument(format!("无法打开整合包：{error}")))?
 }
-
 fn modpack_error(error: ModpackError) -> CommandError {
     CommandError::new(
         ErrorCode::InvalidArgument,
@@ -680,8 +680,10 @@ mod tests {
         let mut central = Vec::new();
         for (name, content) in entries {
             let offset = local.len() as u32;
+            let crc = crc32fast::hash(content).to_le_bytes();
             local.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-            local.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            local.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            local.extend_from_slice(&crc);
             local.extend_from_slice(&(content.len() as u32).to_le_bytes());
             local.extend_from_slice(&(content.len() as u32).to_le_bytes());
             local.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -690,7 +692,8 @@ mod tests {
             local.extend_from_slice(content);
 
             central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-            central.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            central.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            central.extend_from_slice(&crc);
             central.extend_from_slice(&(content.len() as u32).to_le_bytes());
             central.extend_from_slice(&(content.len() as u32).to_le_bytes());
             central.extend_from_slice(&(name.len() as u16).to_le_bytes());

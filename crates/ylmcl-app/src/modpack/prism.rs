@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use ylmcl_contract::{AcquisitionError, AcquisitionFailureReason, CommandError};
 use ylmcl_core::{ModpackPlan, PackLoader};
-use ylmcl_orchestrator::zip::{find_zip_entry, read_zip_entry, zip_entry_names};
+use ylmcl_orchestrator::zip::PackArchive;
 
 use super::{checked_overrides_prefix, LocalPack, MAX_INDEX_BYTES};
 use crate::source::validate_segment;
@@ -21,31 +21,36 @@ struct Component {
     version: String,
 }
 
-pub(super) fn identify(bytes: &[u8]) -> Result<Option<LocalPack>, CommandError> {
-    let names = zip_entry_names(bytes).map_err(archive_error)?;
-    let mut manifests = names
-        .iter()
-        .filter(|name| name.rsplit('/').next() == Some(MANIFEST));
-    let Some(manifest) = manifests.next() else {
-        return Ok(None);
+pub(super) fn identify(archive: &mut PackArchive) -> Result<Option<LocalPack>, CommandError> {
+    let manifest = {
+        let mut manifests = archive
+            .names()
+            .filter(|name| name.rsplit('/').next() == Some(MANIFEST));
+        let Some(manifest) = manifests.next() else {
+            return Ok(None);
+        };
+        if manifests.next().is_some() {
+            return Err(CommandError::invalid_argument(
+                "此 Prism / MultiMC 压缩包包含多个实例，请单独导出所需实例。",
+            ));
+        }
+        manifest.to_owned()
     };
-    if manifests.next().is_some() {
-        return Err(CommandError::invalid_argument(
-            "此 Prism / MultiMC 压缩包包含多个实例，请单独导出所需实例。",
-        ));
-    }
     let root = manifest
         .strip_suffix(MANIFEST)
         .expect("manifest suffix was matched");
-    let cfg = find_zip_entry(bytes, &format!("{root}instance.cfg"), MAX_INDEX_BYTES)
+    let cfg = archive
+        .read_optional(&format!("{root}instance.cfg"), MAX_INDEX_BYTES)
         .map_err(archive_error)?
         .ok_or_else(|| {
             CommandError::invalid_argument("Prism / MultiMC 整合包缺少 instance.cfg。")
         })?;
-    let index = read_zip_entry(bytes, manifest, MAX_INDEX_BYTES).map_err(archive_error)?;
+    let index = archive
+        .read(&manifest, MAX_INDEX_BYTES)
+        .map_err(archive_error)?;
     let plan = parse_manifest(&index)?;
     let patches = format!("{root}patches/");
-    if let Some(patch) = names.iter().find_map(|name| {
+    if let Some(patch) = archive.names().find_map(|name| {
         name.strip_prefix(&patches)
             .filter(|path| path.ends_with(".json"))
     }) {
@@ -54,7 +59,10 @@ pub(super) fn identify(bytes: &[u8]) -> Result<Option<LocalPack>, CommandError> 
         )));
     }
     let prism_directory = format!("{root}minecraft/");
-    let game_directory = if names.iter().any(|name| name.starts_with(&prism_directory)) {
+    let game_directory = if archive
+        .names()
+        .any(|name| name.starts_with(&prism_directory))
+    {
         prism_directory
     } else {
         format!("{root}.minecraft")

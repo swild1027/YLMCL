@@ -1,0 +1,112 @@
+use std::collections::BTreeMap;
+use std::fs::{self, File, OpenOptions};
+use std::io::{self, BufReader, Read};
+use std::path::Path;
+
+use zip::ZipArchive;
+
+use super::safe_entry_path;
+
+const MAX_UNPACKED_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+/// A seekable archive keeps only its central directory in memory.
+pub struct PackArchive {
+    zip: ZipArchive<BufReader<File>>,
+    names: BTreeMap<String, String>,
+}
+
+impl PackArchive {
+    pub fn open(path: &Path) -> Result<Self, String> {
+        let mut options = OpenOptions::new();
+        options.read(true);
+        // Keep the source stable while the archive is being read and hashed.
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            options.share_mode(1); // FILE_SHARE_READ
+        }
+        let file = options.open(path).map_err(|error| error.to_string())?;
+        let zip = ZipArchive::new(BufReader::new(file)).map_err(|error| error.to_string())?;
+        let names = zip
+            .file_names()
+            .map(|name| name.map(|name| (name.replace('\\', "/"), name.into_owned())))
+            .collect::<Result<_, _>>()
+            .map_err(|error| error.to_string())?;
+        Ok(Self { zip, names })
+    }
+
+    pub fn names(&self) -> impl Iterator<Item = &str> {
+        self.names.keys().map(String::as_str)
+    }
+
+    pub fn read_optional(&mut self, name: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
+        let Some(raw_name) = self.names.get(name) else {
+            return Ok(None);
+        };
+        let entry = self
+            .zip
+            .by_name(raw_name)
+            .map_err(|error| error.to_string())?;
+        let size = entry.size();
+        if size > limit as u64 {
+            return Err(format!("{name} declares {size} bytes (limit {limit})"));
+        }
+        let mut bytes = Vec::with_capacity(size as usize);
+        entry
+            .take(size + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("{name}: {error}"))?;
+        if bytes.len() as u64 != size {
+            return Err(format!("uncompressed size mismatch for {name}"));
+        }
+        Ok(Some(bytes))
+    }
+
+    pub fn read(&mut self, name: &str, limit: usize) -> Result<Vec<u8>, String> {
+        self.read_optional(name, limit)?
+            .ok_or_else(|| format!("zip entry {name} not found"))
+    }
+
+    /// Extract only the selected game tree to its staging directory.
+    pub fn extract(
+        &mut self,
+        prefix: &Path,
+        staging: &Path,
+        excludes: &[String],
+    ) -> Result<(), String> {
+        let mut remaining = MAX_UNPACKED_BYTES;
+        for (name, raw_name) in &self.names {
+            let path = Path::new(name);
+            if !path.starts_with(prefix) || excludes.iter().any(|exclude| name == exclude) {
+                continue;
+            }
+            let relative = safe_entry_path(name)?;
+            let target = staging.join(relative);
+            if name.ends_with('/') {
+                fs::create_dir_all(&target).map_err(|error| error.to_string())?;
+                continue;
+            }
+            let entry = self
+                .zip
+                .by_name(raw_name)
+                .map_err(|error| error.to_string())?;
+            if entry.enclosed_name().is_none() || entry.is_symlink() {
+                return Err(format!("unsafe zip entry: {name}"));
+            }
+            let size = entry.size();
+            remaining = remaining.checked_sub(size).ok_or_else(|| {
+                format!("archive exceeds the {MAX_UNPACKED_BYTES}-byte extraction limit")
+            })?;
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+            }
+            let mut output = File::create(&target).map_err(|error| error.to_string())?;
+            let written = io::copy(&mut entry.take(size + 1), &mut output)
+                .map_err(|error| format!("{name}: {error}"))?;
+            if written != size {
+                return Err(format!("uncompressed size mismatch for {name}"));
+            }
+        }
+        Ok(())
+    }
+}
