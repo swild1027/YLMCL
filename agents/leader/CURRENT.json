@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 255,
-  "updated_at": "2026-11-09T06:08:05.014Z",
+  "revision": 260,
+  "updated_at": "2026-11-09T06:17:21.351Z",
   "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
   "session": null,
   "task": {
@@ -22,7 +22,8 @@
       "原生组合构建与 Edge 登录失败/多角色模拟验证",
       "1d99d19 识别标准 Prism / MultiMC ZIP，复用实例安装",
       "15089ef 接入 HMCL 标准组件及 MCBBS 1/2 完整本地包",
-      "43f6f6f 大包流式导入，去除 512 MiB 容器限额"
+      "43f6f6f 大包流式导入，去除 512 MiB 容器限额",
+      "866486f 启动入口、JVM、Tweaker 和可校验附加库进入版本图"
     ],
     "blockers": [],
     "non_goals": [
@@ -32,12 +33,12 @@
       "a885ce6"
     ],
     "next_actions": [
-      "推进 Prism 自定义组件及 GTNH",
-      "接 packwiz、ATLauncher、Technic、FTB 和独立完整客户端 ZIP"
+      "推进 Prism 包内本地库映射、基础组件替换和 GTNH",
+      "接其余五类整合包通路"
     ],
     "status": "in_progress",
     "id": "PACK-AUTH",
-    "stage": "大包流式导入已接入，盘点格式覆盖",
+    "stage": "Prism 可叠加补丁已接入",
     "scope": [
       "crates/ylmcl-app/src/",
       "crates/ylmcl-orchestrator/src/zip.rs",
@@ -64,26 +65,26 @@
     "crates/ylmcl-app/src/modpack.rs"
   ],
   "working_copy": {
-    "attribution": "leader",
-    "note": "43f6f6f 候选，未合 main",
-    "paths": []
+    "note": "866486f 候选，未合 main",
+    "paths": [],
+    "attribution": "leader"
   },
   "evidence": [
     {
-      "kind": "verified",
-      "summary": "CLI 与 Tauri locked 编译通过，现有导入回归 10/10",
-      "ref": "43f6f6f"
+      "ref": "866486f",
+      "summary": "CLI、Tauri locked 编译与格式检查通过",
+      "kind": "verified"
     },
     {
-      "kind": "unverified",
-      "summary": "真实大型整合包安装和运行按用户安排暂缓",
-      "ref": "43f6f6f"
+      "ref": "866486f",
+      "summary": "逐包实装按用户安排暂缓，GTNH 本地 JAR 和基础库替换未接",
+      "kind": "unverified"
     }
   ],
   "handoff": {
     "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
-    "last_log": "W-165",
-    "released_session": "f681246b-85ad-46a3-ac93-d7ca39e25472",
-    "released_at": "2026-11-09T06:08:05.014Z"
+    "last_log": "W-166",
+    "released_session": "7b58f83a-5c80-4646-9c3d-5286db1b62f3",
+    "released_at": "2026-11-09T06:17:21.351Z"
   }
 }

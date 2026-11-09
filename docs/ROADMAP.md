@@ -55,6 +55,8 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 9. 当前调度与交付接点
 
+候选 `866486f` 接入 Prism 组件清单引用的可叠加本地补丁。按补丁顺序保留启动入口、JVM 参数、Tweaker 和有 HTTPS 下载地址及 SHA-1 的附加库，安装时应用到版本图并写入实例版本文件。GTNH 的本地 JAR、基础库替换及其他自定义字段仍待适配。CLI 与 Tauri locked 编译通过，按用户安排暂缓逐包实装。
+
 候选 `43f6f6f` 将客户端整合包改为从磁盘按需读取清单、流式哈希和解压所选游戏目录。支持 ZIP64，移除原 512 MiB 压缩包上限，保留 16 GiB 的目标目录解压预算。CLI、Tauri locked 编译和 10 个现有导入回归通过。真实大包运行按用户安排留到实际使用。
 
 按本轮已盘点的 10 类通路，已有 Modrinth、CurseForge、Prism / MultiMC、HMCL、MCBBS 五类入口。其中后三类先覆盖标准或完整本地包。尚未接入 packwiz、ATLauncher、Technic / Solder、FTB / FTB Legacy、独立完整客户端 ZIP 五类。Prism 自定义补丁、MCBBS 远程引用和其他加载器仍需在现有入口内补齐。

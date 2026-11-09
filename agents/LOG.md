@@ -463,3 +463,17 @@
 结论：43f6f6f 候选
 遗留：五类来源未接入，另有自定义组件和远程引用待补
 下一步：先推进 Prism 自定义组件
+
+
+## W-166 · 2026-11-09 14:17 · 接入 Prism 可叠加启动补丁
+
+工作轮数：W-166
+时间：2026-11-09 14:17
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/
+修改：保留组件补丁并在安装版本图中生效
+发现：基础库替换和本地 JAR 映射仍需独立接入
+结论：866486f 候选
+遗留：GTNH 完整组件、其他来源
+下一步：接本地库和基础组件替换
