@@ -55,6 +55,10 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 9. 当前调度与交付接点
 
+候选 `43f6f6f` 将客户端整合包改为从磁盘按需读取清单、流式哈希和解压所选游戏目录。支持 ZIP64，移除原 512 MiB 压缩包上限，保留 16 GiB 的目标目录解压预算。CLI、Tauri locked 编译和 10 个现有导入回归通过。真实大包运行按用户安排留到实际使用。
+
+按本轮已盘点的 10 类通路，已有 Modrinth、CurseForge、Prism / MultiMC、HMCL、MCBBS 五类入口。其中后三类先覆盖标准或完整本地包。尚未接入 packwiz、ATLauncher、Technic / Solder、FTB / FTB Legacy、独立完整客户端 ZIP 五类。Prism 自定义补丁、MCBBS 远程引用和其他加载器仍需在现有入口内补齐。
+
 候选 `15089ef` 已接入标准 HMCL 导出包与 MCBBS 1/2 完整本地包。复用本地导入入口和原版、Fabric、Forge、NeoForge 安装链。优先识别 MCBBS 专用清单，兼容使用 `manifest.json` 且声明 `addons` 的包。在线更新、自定义组件或启动库、待下载的 MCBBS CurseForge 引用仍待适配。按用户安排本次仅做 locked 编译及格式检查。
 
 用户要求继续扩格式，暂缓 LittleSkin 真实登录联机和逐包人工验收，实际使用有问题再修。候选 `1d99d19` 接入标准 Prism / MultiMC ZIP，复用本地导入和安装。支持原版、Fabric、Forge、NeoForge 的标准组件；自定义补丁和未知组件明确提示。沿用现有 512 MiB 容器限制。GTNH 等自定义组件和较大的包留给后续。

@@ -349,3 +349,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs。
 - 后续计划：推进大包读取和启动器来源
 - 未决或分歧：大 ZIP、Prism 补丁与其他平台
+
+
+## W-165 · 2026-11-09 14:08 · 整合包按需读取和流式解压
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；in_progress。
+- 内容：只解压选中游戏目录，保留路径和容量约束
+- 工程影响：五类本地包共用读取与解压
+- 依据：CLI/Tauri locked 编译，现有导入回归10/10
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/。
+- 后续计划：先推进 Prism 自定义组件
+- 未决或分歧：五类来源未接入，另有自定义组件和远程引用待补

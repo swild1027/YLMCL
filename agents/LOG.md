@@ -449,3 +449,17 @@
 结论：15089ef 候选
 遗留：大 ZIP、Prism 补丁与其他平台
 下一步：推进大包读取和启动器来源
+
+
+## W-165 · 2026-11-09 14:08 · 整合包按需读取和流式解压
+
+工作轮数：W-165
+时间：2026-11-09 14:08
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/
+修改：ZIP64 文件型读取器，取消 512 MiB 压缩包上限
+发现：只解压选中游戏目录，保留路径和容量约束
+结论：43f6f6f 候选
+遗留：五类来源未接入，另有自定义组件和远程引用待补
+下一步：先推进 Prism 自定义组件

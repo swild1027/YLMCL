@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 250,
-  "updated_at": "2026-11-09T05:53:44.521Z",
+  "revision": 255,
+  "updated_at": "2026-11-09T06:08:05.014Z",
   "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
   "session": null,
   "task": {
@@ -21,7 +21,8 @@
       "最小 CurseForge ZIP 实装 3667 文件，进入并保存单人世界，正常退出",
       "原生组合构建与 Edge 登录失败/多角色模拟验证",
       "1d99d19 识别标准 Prism / MultiMC ZIP，复用实例安装",
-      "15089ef 接入 HMCL 标准组件及 MCBBS 1/2 完整本地包"
+      "15089ef 接入 HMCL 标准组件及 MCBBS 1/2 完整本地包",
+      "43f6f6f 大包流式导入，去除 512 MiB 容器限额"
     ],
     "blockers": [],
     "non_goals": [
@@ -31,12 +32,12 @@
       "a885ce6"
     ],
     "next_actions": [
-      "推进大包读取与 Prism 自定义组件",
-      "接 packwiz 与启动器平台来源"
+      "推进 Prism 自定义组件及 GTNH",
+      "接 packwiz、ATLauncher、Technic、FTB 和独立完整客户端 ZIP"
     ],
     "status": "in_progress",
     "id": "PACK-AUTH",
-    "stage": "标准 HMCL 与 MCBBS 本地 ZIP 已接入",
+    "stage": "大包流式导入已接入，盘点格式覆盖",
     "scope": [
       "crates/ylmcl-app/src/",
       "crates/ylmcl-orchestrator/src/zip.rs",
@@ -53,7 +54,9 @@
       "crates/ylmcl-core/src/arguments.rs",
       "crates/ylmcl-core/src/launch.rs",
       "crates/ylmcl-orchestrator/src/zip.rs",
-      "crates/ylmcl-cli/src/instance.rs"
+      "crates/ylmcl-cli/src/instance.rs",
+      "crates/ylmcl-orchestrator/Cargo.toml",
+      "crates/ylmcl-orchestrator/src/zip/"
     ]
   },
   "read_next": [
@@ -62,25 +65,25 @@
   ],
   "working_copy": {
     "attribution": "leader",
-    "note": "15089ef 候选，未合 main",
+    "note": "43f6f6f 候选，未合 main",
     "paths": []
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "15089ef",
-      "summary": "CLI locked 编译、fmt、git diff 检查通过"
+      "summary": "CLI 与 Tauri locked 编译通过，现有导入回归 10/10",
+      "ref": "43f6f6f"
     },
     {
       "kind": "unverified",
-      "ref": "15089ef",
-      "summary": "按用户安排暂缓逐包实测"
+      "summary": "真实大型整合包安装和运行按用户安排暂缓",
+      "ref": "43f6f6f"
     }
   ],
   "handoff": {
     "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
-    "last_log": "W-164",
-    "released_session": "ad9b60d0-dbaf-4982-8f37-06a90428b2cd",
-    "released_at": "2026-11-09T05:53:44.521Z"
+    "last_log": "W-165",
+    "released_session": "f681246b-85ad-46a3-ac93-d7ca39e25472",
+    "released_at": "2026-11-09T06:08:05.014Z"
   }
 }
