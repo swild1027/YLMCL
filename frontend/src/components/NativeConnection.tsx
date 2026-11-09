@@ -58,6 +58,8 @@ export default function NativeConnection({
   const total = progress?.total;
   const completed =
     total === undefined ? 0 : Math.min(progress?.completed ?? 0, total);
+  const percent = total ? Math.floor((completed / total) * 1000) / 10 : 0;
+  const percentage = completed > 0 && percent === 0 ? "<0.1%" : `${percent}%`;
   const remaining =
     total === undefined
       ? null
@@ -155,7 +157,7 @@ export default function NativeConnection({
                   <dd>
                     {total === undefined
                       ? "正在统计"
-                      : `${completed} / ${total}${total ? ` · ${Math.floor((completed / total) * 100)}%` : ""}`}
+                      : `${completed} / ${total}${total ? ` · ${percentage}` : ""}`}
                   </dd>
                 </div>
                 <div>
