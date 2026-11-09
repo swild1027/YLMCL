@@ -28,7 +28,7 @@ use crate::{curseforge, instances, AppConfig, AppService};
 
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
 mod hmcl;
-mod prism;
+pub(crate) mod prism;
 
 enum PackFormat {
     Modrinth,
@@ -294,7 +294,13 @@ async fn import_plan(
     })?;
 
     let game_dir = instance.game_dir();
-    let result = populate(config, &game_dir, archive, overrides, &plan).await;
+    let result = async {
+        if let Some(patch) = &overrides.prism_patch {
+            prism::save_patch(&instance, patch)?;
+        }
+        populate(config, &game_dir, archive, overrides, &plan).await
+    }
+    .await;
     match result {
         Ok(stats) => Ok(ImportModpackResponse {
             instance: instance.summary(false),
@@ -321,6 +327,7 @@ struct PopulateStats {
 struct OverridesDir {
     dir: String,
     exclude: Vec<String>,
+    prism_patch: Option<prism::LaunchPatch>,
 }
 
 async fn populate(
@@ -514,6 +521,7 @@ fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> 
     Ok(OverridesDir {
         dir: safe.to_string_lossy().into_owned(),
         exclude: Vec::new(),
+        prism_patch: None,
     })
 }
 
