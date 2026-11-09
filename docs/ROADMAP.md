@@ -8,7 +8,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 2. 当前基线
 
-- 当前共享 main 为 `a885ce6`；LittleSkin 与扩展整合包导入仍在 `codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，最新产品候选 `478de28`（桌面产物 `a8b6727`），尚未合入 main。以下本机版本包基线与旧交付为历史接点。
+- 当前共享 main 为 `a885ce6`；LittleSkin、扩展整合包导入和统一后台下载仍在 `codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，最新产品候选 `3ac8e95`，尚未合入 main。以下本机版本包基线与旧交付为历史接点。
 - 本机版本包的产品基线为 main `f5a5e72aea039809357b3aeade89b96c628a7d66`。计划接收后，各角色从开工卡指定的已提交 SHA 接入。新增功能的候选与验收证据由各 owner 和质量绑定实际 SHA。
 - 上一轮产品接收提交为 `5db7eb2`，其后有下载中心精修、CurseForge 接入、验证修补和工作树卫生记录。旧质量树 `c9b7590` 属于 M2/M3 历史快照。上一轮交付 SHA 和证据按[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)追溯。
 - 已实现：游戏/组件目录、一次确认创建安装、真实 Modrinth 查询与具体文件、受管收据和基础管理、在线/本地 mrpack、光影/材质/数据包目标写入。
@@ -40,6 +40,16 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 - 左下人物采用官方 Java 26.2 物品栏鼠标曲线、正交投影及无世界名牌；放大预览保留独立观察相机。逐像素一致性仍以真实对照为准。
 
 ## 7. 当前轮与后续
+
+**TRANSFER-CONTROL · 2026-11-10 · leader 独立修复，产品 `3ac8e95`。** 在线整合包曾在确认弹窗中等待整个导入，忙碌状态同时禁用关闭/取消，且导入、资源安装和 Mod 更新没有接入安装 Job 的控制通道。这是本轮需要撤销的实际锁死设计；前轮图标/帧采样验收没有覆盖此入口的操作闭环。
+
+当前下载入口提交后立即收起确认窗，以 280 ms 过渡提示任务进入右下角。游戏、整合包、社区资源和 Mod 更新共用一个任务页；按实际任务展示阶段，完成、暂停、取消与失败保留准确状态，不为每种类型另开进度页。异步结果不会关闭后来打开的新对话框。共用 Dialog 删除忙碌锁关闭接口，另检查了资源管理、本地导入、版本编辑、Mod 更新和本机删除；已开始的删除允许关闭并明确删除仍继续。
+
+AppService 持有资源/导入传输登记，与已有安装 Job 共用暂停、继续和取消入口；退出同时取消并等待这些任务。网络/解压写入响应控制，失败后先等待所有 writer 结束，再清理导入实例并解除其选中状态，保留其他实例选择。暂停关闭 HTTP 连接并保留可校验前缀，继续通过 Range 请求恢复；获取清单信息的请求也在继续时重建，暂停不消耗失败重试次数。安装器执行及最终提交阶段不假装暂停，页面导航和退出保持可用，提交后的事实仍由已有事务决定。
+
+相关验证：前端 111；App lib/service/resource/transfer 共 270；下载器/编排 lib 共 102；下载集成与断线暂停恢复共 29，通过。新增断线测试验证超出超时时间后从 8 KiB 继续、校验一致且仍为一次失败预算；元信息也有暂停跨超时验证。一个已有墙钟限速用例曾在并行负载下出现 868 ms / 900 ms 阈值失败，未改断言，单例及最终串行组合复跑通过。四个相关 crate 的 Clippy 全目标检查通过。
+
+原生过程证据保存在本树 `target/transfer-control-*`：真实“卓越优化”49 文件流程验证了单页阶段、暂停，并发现旧连接在长暂停后失效的问题，随后用主动断线和 Range 夹具回归修复。最终 `3ac8e95` 原生产物 SHA-256 为 `bafdcdfe2834441d2015f6f76b796570642b301b434adc1e9322e3857869ed43`，实际进程完整性 RID 8192；新包窗口验证立即收窗、280 ms 过渡、暂停 12 秒文件不再增长、继续后恢复写入、跨页和取消、清理实例及选中状态、暂停时关闭并确认进程退出。日志 `target/transfer-control-final-ui-accepted.log`，脚本 `target/transfer-control-final-cdp.mjs`，产物登记 `target/transfer-control-final-stage.json`。本轮不把受控传输验收当作整包安装成功、进入世界或全品类兼容证明。
 
 **LittleSkin 与客户端整合包兼容已开工。** 基线 `a885ce6`。主控候选 `0d07c52` 含本地 Modrinth/CurseForge 清单识别、桌面文件选择和拖放，以及可复现 ZIP 样本。主控用 CLI 复验最小 CurseForge 包导入和无清单包拒绝，真实 CurseForge 依赖下载、原生窗口和进世界待验。LittleSkin 主控候选 `e0aeb7f` 按旧版 Yggdrasil 外置登录接入账号、角色绑定、DPAPI 会话、启动前验证刷新和校验过的 authlib-injector。真实账号登录和联机待验。[LittleSkin 客户端官方说明](https://manual.littleskin.cn/yggdrasil/client)。Prism/MultiMC 的自定义组件和补丁单列验证。
 

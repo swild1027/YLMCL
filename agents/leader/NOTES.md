@@ -445,3 +445,15 @@
 - 工作范围：frontend/、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
 - 后续计划：主树干净后接收明确候选，根据玩家实际长时间下载复核。
 - 未决或分歧：短流程帧采样不代表长期高负载；本次真实资源安装在主动取消时结束。
+
+
+## W-173 · 2026-11-10 01:14 · 统一后台下载、控制与退出闭环验收
+
+- 表达类型：修改、验证。
+- 主题与状态：TRANSFER-CONTROL；implemented。
+- 内容：根因是下载确认窗等待整个导入且忙碌时锁关闭，导入又没有取消通道。原生49文件包进一步暴露长暂停连接失效，补Range及元信息重建；本轮以真实文件写入和进程退出闭环验收。
+- 工程影响：Rust contract增加DownloadAction/传输id、阶段与暂停能力；现有前端消费者同步。取消先等待writer，再删除半成品，保留已有实例和选择。
+- 依据：3ac8e9570d7dd998ce94c4406f233066ec553cc5；target/transfer-control-final-ui-accepted.log；target/transfer-control-final-cdp.mjs；target/transfer-control-final-stage.json（bafdcdfe2834441d2015f6f76b796570642b301b434adc1e9322e3857869ed43）。前期并行限速墙钟测试一次868/900ms未通过，未改断言，单例及最终串行组合复跑通过。
+- 工作范围：frontend/、crates/ylmcl-app/、crates/ylmcl-contract/src/、crates/ylmcl-download/、crates/ylmcl-orchestrator/src/zip/、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
+- 后续计划：共享主树干净后接收产品候选3ac8e95；保持各历史未验项的实际边界。
+- 未决或分歧：候选未入main；本轮未验证完整整包安装/进世界或全品类兼容。安装器执行及原子提交按实际阶段开放暂停，退出先取消或收尾。
