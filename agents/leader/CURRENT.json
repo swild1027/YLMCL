@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 245,
-  "updated_at": "2026-11-09T05:44:25.382Z",
+  "revision": 250,
+  "updated_at": "2026-11-09T05:53:44.521Z",
   "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
   "session": null,
   "task": {
@@ -20,7 +20,8 @@
       "ac73dd5 修复 Forge 继承 JAR 忽略名单",
       "最小 CurseForge ZIP 实装 3667 文件，进入并保存单人世界，正常退出",
       "原生组合构建与 Edge 登录失败/多角色模拟验证",
-      "1d99d19 识别标准 Prism / MultiMC ZIP，复用实例安装"
+      "1d99d19 识别标准 Prism / MultiMC ZIP，复用实例安装",
+      "15089ef 接入 HMCL 标准组件及 MCBBS 1/2 完整本地包"
     ],
     "blockers": [],
     "non_goals": [
@@ -30,12 +31,12 @@
       "a885ce6"
     ],
     "next_actions": [
-      "接 HMCL / MCBBS 等本地包",
-      "推进大包读取和 Prism 自定义组件"
+      "推进大包读取与 Prism 自定义组件",
+      "接 packwiz 与启动器平台来源"
     ],
     "status": "in_progress",
     "id": "PACK-AUTH",
-    "stage": "标准 Prism / MultiMC ZIP 已接入",
+    "stage": "标准 HMCL 与 MCBBS 本地 ZIP 已接入",
     "scope": [
       "crates/ylmcl-app/src/",
       "crates/ylmcl-orchestrator/src/zip.rs",
@@ -61,25 +62,25 @@
   ],
   "working_copy": {
     "attribution": "leader",
-    "paths": [],
-    "note": "1d99d19 候选，未合 main"
+    "note": "15089ef 候选，未合 main",
+    "paths": []
   },
   "evidence": [
     {
-      "ref": "1d99d19",
-      "summary": "cargo check --locked -p ylmcl-cli 和 fmt 检查通过",
-      "kind": "verified"
+      "kind": "verified",
+      "ref": "15089ef",
+      "summary": "CLI locked 编译、fmt、git diff 检查通过"
     },
     {
-      "ref": "1d99d19",
-      "summary": "按用户安排暂缓逐包安装和真实账号联机实测",
-      "kind": "unverified"
+      "kind": "unverified",
+      "ref": "15089ef",
+      "summary": "按用户安排暂缓逐包实测"
     }
   ],
   "handoff": {
     "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
-    "last_log": "W-163",
-    "released_session": "bb2b7225-7970-4156-8370-f4449f5d8583",
-    "released_at": "2026-11-09T05:44:25.382Z"
+    "last_log": "W-164",
+    "released_session": "ad9b60d0-dbaf-4982-8f37-06a90428b2cd",
+    "released_at": "2026-11-09T05:53:44.521Z"
   }
 }

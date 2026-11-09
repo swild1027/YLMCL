@@ -337,3 +337,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs。
 - 后续计划：接 HMCL / MCBBS，规划较大 ZIP 读取
 - 未决或分歧：真实样本逐包验收暂缓；其他格式和自定义组件后续
+
+
+## W-164 · 2026-11-09 13:53 · 接入标准 HMCL 与 MCBBS 本地包
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；in_progress。
+- 内容：MCBBS 专用清单优先；远程引用、额外启动组件留待适配
+- 工程影响：CLI 与桌面共用现有导入
+- 依据：locked CLI 编译、fmt 和 diff 检查
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs。
+- 后续计划：推进大包读取和启动器来源
+- 未决或分歧：大 ZIP、Prism 补丁与其他平台

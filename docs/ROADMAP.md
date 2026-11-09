@@ -55,6 +55,8 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 9. 当前调度与交付接点
 
+候选 `15089ef` 已接入标准 HMCL 导出包与 MCBBS 1/2 完整本地包。复用本地导入入口和原版、Fabric、Forge、NeoForge 安装链。优先识别 MCBBS 专用清单，兼容使用 `manifest.json` 且声明 `addons` 的包。在线更新、自定义组件或启动库、待下载的 MCBBS CurseForge 引用仍待适配。按用户安排本次仅做 locked 编译及格式检查。
+
 用户要求继续扩格式，暂缓 LittleSkin 真实登录联机和逐包人工验收，实际使用有问题再修。候选 `1d99d19` 接入标准 Prism / MultiMC ZIP，复用本地导入和安装。支持原版、Fabric、Forge、NeoForge 的标准组件；自定义补丁和未知组件明确提示。沿用现有 512 MiB 容器限制。GTNH 等自定义组件和较大的包留给后续。
 
 主控复验产品候选 `ac73dd5`。最小 CurseForge ZIP 已通过真实 Minecraft 1.20.1／Forge 47.4.0 安装、创建并进入单人世界、保存退出（退出码 0）。该样本无远程 Mod 引用，公开包依赖仍待验。实测发现的 Forge 父 JAR 模块冲突已修复。账号卡片另通过 Edge IPC 的拒绝、清空密码、多角色绑定与刷新列表验证，LittleSkin 真实账号与联机仍待现场。
