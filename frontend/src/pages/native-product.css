@@ -593,8 +593,57 @@
 }
 .download-stage-state,
 .download-stage-count,
-.download-stage > svg {
+.download-stage-mark {
   color: var(--muted);
+}
+.download-stage-mark {
+  position: relative;
+  width: 16px;
+  height: 16px;
+}
+.download-stage-mark > svg {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  transition: opacity 140ms ease-out;
+}
+.download-stage-spinner {
+  animation: download-stage-turn 900ms linear infinite;
+  animation-play-state: paused;
+}
+.download-stage[data-state="active"] .download-stage-spinner {
+  animation-play-state: running;
+}
+.download-stages[data-visible="false"] .download-stage-spinner {
+  animation-play-state: paused;
+}
+.download-stage-mark > .download-stage-check {
+  transform: scale(0.8);
+  transition:
+    opacity 140ms ease-out,
+    transform 180ms ease-out;
+}
+.download-stage-check path {
+  stroke-dasharray: 26;
+  stroke-dashoffset: 26;
+  transition: stroke-dashoffset 180ms ease-out 50ms;
+}
+.download-stage[data-state="done"] .download-stage-check {
+  transform: scale(1);
+}
+.download-stage[data-state="done"] .download-stage-check path {
+  stroke-dashoffset: 0;
+}
+.download-stage[data-state="queued"] .download-stage-waiting,
+.download-stage[data-state="active"] .download-stage-spinner,
+.download-stage[data-state="done"] .download-stage-check,
+.download-stage[data-state="incomplete"] .download-stage-incomplete {
+  opacity: 1;
+}
+@keyframes download-stage-turn {
+  to {
+    transform: rotate(360deg);
+  }
 }
 .download-stage-count,
 .download-stage-state {
@@ -634,18 +683,28 @@
   }
 }
 :root[data-reduce-motion="true"]
-  :is(.download-meter-fill, .download-phase-label) {
+  :is(
+    .download-meter-fill,
+    .download-phase-label,
+    .download-stage-mark > svg,
+    .download-stage-check path
+  ) {
   transition: none;
   animation: none;
 }
 @media (prefers-reduced-motion: reduce) {
-  :is(.download-meter-fill, .download-phase-label) {
+  :is(
+    .download-meter-fill,
+    .download-phase-label,
+    .download-stage-mark > svg,
+    .download-stage-check path
+  ) {
     transition: none;
     animation: none;
   }
 }
-.download-stage[data-state="done"] > svg,
-.download-stage[data-state="active"] > svg,
+.download-stage[data-state="done"] .download-stage-mark,
+.download-stage[data-state="active"] .download-stage-mark,
 .download-stage[data-state="active"] .download-stage-state {
   color: var(--accent);
 }

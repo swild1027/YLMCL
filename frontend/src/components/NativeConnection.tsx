@@ -29,10 +29,10 @@ import "../pages/secondary.css";
 import "../pages/native-product.css";
 
 const stageStatus = {
-  done: { label: "已完成", icon: Check },
-  active: { label: "处理中", icon: LoaderCircle },
-  queued: { label: "待处理", icon: Circle },
-  incomplete: { label: "未完成", icon: Minus },
+  done: "已完成",
+  active: "处理中",
+  queued: "待处理",
+  incomplete: "未完成",
 };
 
 function ProgressMeter({
@@ -76,7 +76,7 @@ const StageRow = memo(function StageRow({
   total,
   unit,
 }: DownloadStage) {
-  const { label: status, icon: Icon } = stageStatus[state];
+  const status = stageStatus[state];
   const known = total !== undefined && total > 0;
   const count = Math.min(completed ?? 0, total ?? Infinity);
   const detail = known
@@ -86,7 +86,12 @@ const StageRow = memo(function StageRow({
     : null;
   return (
     <li className="download-stage" data-state={state}>
-      <Icon size={16} aria-hidden="true" />
+      <span className="download-stage-mark" aria-hidden="true">
+        <Circle className="download-stage-waiting" size={16} />
+        <LoaderCircle className="download-stage-spinner" size={16} />
+        <Check className="download-stage-check" size={16} />
+        <Minus className="download-stage-incomplete" size={16} />
+      </span>
       <span className="download-stage-name">{label}</span>
       {known ? (
         <ProgressMeter label={label + "进度"} total={total} value={count} />
@@ -137,7 +142,12 @@ function StageList({
     return () => animation.cancel();
   }, [layoutKey, visible]);
   return (
-    <ol ref={list} className="download-stages" aria-label="任务阶段">
+    <ol
+      ref={list}
+      className="download-stages"
+      data-visible={visible}
+      aria-label="任务阶段"
+    >
       {stages.map((stage) => (
         <StageRow key={stage.id} {...stage} />
       ))}
