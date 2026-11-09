@@ -11,6 +11,7 @@ import {
 import { downloadHash } from "../lib/downloadCenter";
 import { getErrorMessage } from "../lib/gateway";
 import {
+  closePackHandoff,
   trackTransfer,
   useNativeTransferActivity,
 } from "../lib/nativeTransferActivity";
@@ -188,13 +189,13 @@ export default function ResourceDownloadDialog({
     if (busy || !canDownload) return;
     setBusy(true);
     setError("");
+    let created = resuming ? packDraft.current?.instanceId : undefined;
     try {
       const expected_sha1 =
         file.checksum?.algorithm.toLowerCase() === "sha1"
           ? file.checksum.value
           : undefined;
       if (isPack) {
-        let created = resuming ? packDraft.current?.instanceId : undefined;
         if (!created) {
           const result = await gateway.pack({
             source: file.source_id,
@@ -244,6 +245,7 @@ export default function ResourceDownloadDialog({
           : `已将「${response.receipt.file_name}」安装到「${isData ? world : target.name}」。`,
       );
     } catch (cause) {
+      closePackHandoff(created);
       setError(getErrorMessage(cause));
     } finally {
       setBusy(false);

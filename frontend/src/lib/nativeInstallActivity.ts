@@ -53,22 +53,29 @@ export function useNativeInstallActivity(jobId: string) {
     let closed = false;
     let timer: ReturnType<typeof setTimeout>;
     let previous: { at: number; bytes: number } | undefined;
+    let speed: number | null = null;
     const read = async () => {
       try {
         const snapshot = await nativeTransport.status(jobId);
         if (closed) return;
         const bytes = snapshot.activity?.network_bytes;
         const at = performance.now();
-        const speed =
-          snapshot.state === "running" && bytes !== undefined && previous
-            ? Math.max(
-                0,
-                ((bytes - previous.bytes) * 1000) / (at - previous.at),
-              )
-            : null;
-        if (bytes !== undefined) previous = { at, bytes };
-        setReading({ jobId, snapshot, speed, error: "" });
-        if (snapshot.state === "running") timer = setTimeout(read, 850);
+        if (bytes !== undefined && (!previous || at - previous.at >= 900)) {
+          if (previous) {
+            speed = Math.max(
+              0,
+              ((bytes - previous.bytes) * 1000) / (at - previous.at),
+            );
+          }
+          previous = { at, bytes };
+        }
+        setReading({
+          jobId,
+          snapshot,
+          speed: snapshot.state === "running" ? speed : null,
+          error: "",
+        });
+        if (snapshot.state === "running") timer = setTimeout(read, 350);
         if (snapshot.state === "committed")
           void nativeInstanceStore.refresh().catch(() => {});
       } catch (error) {

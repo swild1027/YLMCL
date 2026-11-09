@@ -35,9 +35,11 @@ interface TransferProgress {
   total?: number;
   detail?: string;
   stages?: DownloadStage[];
+  handoffInstanceId?: string;
 }
 
 export interface TransferActivity extends TransferProgress {
+  id: number;
   title: string;
 }
 
@@ -80,18 +82,35 @@ function describe(
 }
 
 const listeners = new Set<() => void>();
-const transfers = new Map<symbol, TransferActivity>();
-const pendingPackStages = new Map<string, DownloadStage[]>();
-let installedPack: { jobId: string; stages: DownloadStage[] } | undefined;
+const transfers = new Map<number, TransferActivity>();
+let nextTransferId = 0;
+const pendingPacks = new Map<
+  string,
+  { id: number; title: string; stages: DownloadStage[] }
+>();
+let installedPack:
+  | (NonNullable<ReturnType<typeof pendingPacks.get>> & { jobId: string })
+  | undefined;
 
 export function bindPackStages(instanceId: string, jobId: string) {
-  const stages = pendingPackStages.get(instanceId);
-  pendingPackStages.delete(instanceId);
-  installedPack = stages && { jobId, stages };
+  const pack = pendingPacks.get(instanceId);
+  pendingPacks.delete(instanceId);
+  installedPack = pack && { ...pack, jobId };
 }
 
-export function packStagesForJob(jobId: string) {
-  return installedPack?.jobId === jobId ? installedPack.stages : [];
+export function packForJob(jobId: string) {
+  return installedPack?.jobId === jobId ? installedPack : undefined;
+}
+
+export function finishBoundPack(jobId: string) {
+  const pack = packForJob(jobId);
+  if (pack && transfers.delete(pack.id)) notify();
+}
+
+export function closePackHandoff(instanceId: string | undefined) {
+  if (!instanceId) return;
+  const pack = pendingPacks.get(instanceId);
+  if (pack && transfers.delete(pack.id)) notify();
 }
 
 function completeStage(stage: DownloadStage): DownloadStage {
@@ -105,20 +124,23 @@ function notify() {
 export async function trackTransfer<T>(
   title: string,
   message: string,
-  work: (update: (progress: TransferProgress) => void) => Promise<T>,
+  work: (
+    update: (progress: TransferProgress) => void,
+    id: number,
+  ) => Promise<T>,
 ): Promise<T> {
-  const id = Symbol();
-  transfers.set(id, { title, message });
+  const id = ++nextTransferId;
+  transfers.set(id, { id, title, message });
   notify();
   try {
     return await work((progress) => {
-      if (!transfers.has(id)) return;
-      transfers.set(id, { title, ...progress });
+      const current = transfers.get(id);
+      if (!current || current.handoffInstanceId) return;
+      transfers.set(id, { id, title, ...progress });
       notify();
-    });
+    }, id);
   } finally {
-    transfers.delete(id);
-    notify();
+    if (!transfers.get(id)?.handoffInstanceId && transfers.delete(id)) notify();
   }
 }
 
@@ -128,7 +150,7 @@ export function invokePackImport(
   title: string,
   initial: string,
 ): Promise<ImportModpackResponse> {
-  return trackTransfer(title, initial, async (update) => {
+  return trackTransfer(title, initial, async (update, transferId) => {
     const { Channel, invoke } = await import("@tauri-apps/api/core");
     let stages: DownloadStage[] = [];
     const onProgress = new Channel<PackImportUpdate>((progress) => {
@@ -202,10 +224,16 @@ export function invokePackImport(
       ...args,
       onProgress,
     });
-    pendingPackStages.set(
-      result.instance.id,
-      stages.filter((stage) => stage.state !== "queued").map(completeStage),
-    );
+    const instanceId = result.instance.id;
+    const completed = stages
+      .filter((stage) => stage.state !== "queued")
+      .map(completeStage);
+    pendingPacks.set(instanceId, { id: transferId, title, stages: completed });
+    update({
+      message: "正在准备游戏安装任务",
+      stages: completed,
+      handoffInstanceId: instanceId,
+    });
     return result;
   });
 }

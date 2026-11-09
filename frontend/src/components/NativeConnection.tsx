@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useRef, useState } from "react";
 import {
   Ban,
   Check,
@@ -8,12 +8,14 @@ import {
   Minus,
   RefreshCw,
 } from "lucide-react";
-import { nativeTransport } from "../lib/tauriGateway";
+import { useInstallJob } from "./NativeDownloadActivity";
+import { nativeTransport, type JobStatusSnapshot } from "../lib/tauriGateway";
 import { getErrorMessage } from "../lib/gateway";
 import { describeJobEvent } from "../lib/jobEventText";
-import { appendEventTail } from "../lib/eventTail";
+import { EVENT_LIMIT } from "../lib/eventTail";
 import {
-  packStagesForJob,
+  packForJob,
+  useNativeTransferActivity,
   type TransferActivity,
 } from "../lib/nativeTransferActivity";
 import {
@@ -22,11 +24,7 @@ import {
   installStages,
   type DownloadStage,
 } from "../lib/downloadStages";
-import {
-  formatTransferRate,
-  installPhase,
-  type useNativeInstallActivity,
-} from "../lib/nativeInstallActivity";
+import { formatTransferRate, installPhase } from "../lib/nativeInstallActivity";
 import "../pages/secondary.css";
 import "../pages/native-product.css";
 
@@ -37,60 +35,99 @@ const stageStatus = {
   incomplete: { label: "未完成", icon: Minus },
 };
 
-function StageList({ stages }: { stages: DownloadStage[] }) {
+function ProgressMeter({
+  label,
+  total,
+  value,
+}: {
+  label: string;
+  total?: number;
+  value: number;
+}) {
+  if (!total)
+    return (
+      <div
+        className="download-meter download-meter-unknown"
+        role="progressbar"
+        aria-label={label}
+      />
+    );
   return (
-    <ol className="download-stages" aria-label="任务阶段">
-      {stages.map(({ id, label, state, completed, total, unit }) => {
-        const { label: status, icon: Icon } = stageStatus[state];
-        const known = total !== undefined && total > 0;
-        const count = Math.min(completed ?? 0, total ?? Infinity);
-        const detail = known
-          ? unit === "bytes"
-            ? `${(count / 1024 ** 2).toFixed(1)} / ${(total / 1024 ** 2).toFixed(1)} MiB`
-            : `${count} / ${total} ${unit === "steps" ? "步" : unit === "components" ? "个组件" : "个文件"}`
-          : null;
-        return (
-          <li key={id} className="download-stage" data-state={state}>
-            <Icon size={16} aria-hidden="true" />
-            <span className="download-stage-name">{label}</span>
-            {known ? (
-              <progress max={total} value={count} aria-label={label + "进度"} />
-            ) : (
-              <span />
-            )}
-            <span className="download-stage-count">
-              {detail}
-              {known && <strong>{formatProgressPercent(count, total)}</strong>}
-            </span>
-            <span className="download-stage-state">{status}</span>
-          </li>
-        );
-      })}
-    </ol>
+    <div
+      className="download-meter"
+      role="progressbar"
+      aria-label={label}
+      aria-valuemin={0}
+      aria-valuemax={total}
+      aria-valuenow={value}
+    >
+      <span
+        className="download-meter-fill"
+        style={{ transform: `scaleX(${value / total})` }}
+      />
+    </div>
   );
 }
 
-export default function NativeConnection({
-  job,
-  transfer,
+const StageRow = memo(function StageRow({
+  label,
+  state,
+  completed,
+  total,
+  unit,
+}: DownloadStage) {
+  const { label: status, icon: Icon } = stageStatus[state];
+  const known = total !== undefined && total > 0;
+  const count = Math.min(completed ?? 0, total ?? Infinity);
+  const detail = known
+    ? unit === "bytes"
+      ? `${(count / 1024 ** 2).toFixed(1)} / ${(total / 1024 ** 2).toFixed(1)} MiB`
+      : `${count} / ${total} ${unit === "steps" ? "步" : unit === "components" ? "个组件" : "个文件"}`
+    : null;
+  return (
+    <li className="download-stage" data-state={state}>
+      <Icon size={16} aria-hidden="true" />
+      <span className="download-stage-name">{label}</span>
+      {known ? (
+        <ProgressMeter label={label + "进度"} total={total} value={count} />
+      ) : (
+        <span />
+      )}
+      <span className="download-stage-count">
+        {detail}
+        {known && <strong>{formatProgressPercent(count, total)}</strong>}
+      </span>
+      <span className="download-stage-state">{status}</span>
+    </li>
+  );
+});
+
+function JobLog({
+  jobId,
+  snapshot,
+  visible,
 }: {
-  job: ReturnType<typeof useNativeInstallActivity>;
-  transfer: TransferActivity | null;
+  jobId: string;
+  snapshot: JobStatusSnapshot | null;
+  visible: boolean;
 }) {
-  const { jobId, snapshot, speed, error, refresh } = job;
+  const tail = useRef({ lines: [] as string[], revision: 0 });
+  const details = useRef<HTMLDetailsElement>(null);
+  const [open, setOpen] = useState(false);
   const [events, setEvents] = useState<string[]>([]);
   const [notice, setNotice] = useState("");
-  const [cancelPending, setCancelPending] = useState(false);
   useEffect(() => {
-    if (!jobId) return;
     const controller = new AbortController();
     void nativeTransport
       .subscribeJob?.(
         jobId,
-        (message) =>
-          setEvents((previous) =>
-            appendEventTail(previous, describeJobEvent(message)),
-          ),
+        (message) => {
+          const buffer = tail.current;
+          buffer.lines.push(describeJobEvent(message));
+          if (buffer.lines.length >= 2 * EVENT_LIMIT)
+            buffer.lines.splice(0, EVENT_LIMIT);
+          buffer.revision++;
+        },
         controller.signal,
       )
       .catch(() => {
@@ -99,22 +136,127 @@ export default function NativeConnection({
       });
     return () => controller.abort();
   }, [jobId]);
+  useEffect(() => {
+    if (snapshot?.state === "failed" && details.current)
+      details.current.open = true;
+  }, [snapshot?.state]);
+  useEffect(() => {
+    if (!open || !visible) return;
+    let revision = -1;
+    const flush = () => {
+      const buffer = tail.current;
+      if (buffer.revision === revision) return;
+      revision = buffer.revision;
+      setEvents(buffer.lines.slice(-EVENT_LIMIT));
+    };
+    flush();
+    const timer = setInterval(flush, 250);
+    return () => clearInterval(timer);
+  }, [open, visible]);
 
+  return (
+    <details
+      ref={details}
+      className="native-job-log"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>文件与技术日志</summary>
+      {open && (
+        <>
+          <code>{jobId}</code>
+          {notice && <p>{notice}</p>}
+          {snapshot?.reason && snapshot.reason !== snapshot.error?.message && (
+            <p>{snapshot.reason}</p>
+          )}
+          {!!snapshot?.failed_files?.length && (
+            <ul className="native-job-failures">
+              {snapshot.failed_files.map((file) => (
+                <li key={file.path}>
+                  {file.path} · {file.message}
+                </li>
+              ))}
+            </ul>
+          )}
+          {!!snapshot?.failed_files_dropped && (
+            <p>另有 {snapshot.failed_files_dropped} 个失败文件。</p>
+          )}
+          <ol>
+            {events.map((line, index) => (
+              <li key={index}>{line}</li>
+            ))}
+          </ol>
+        </>
+      )}
+    </details>
+  );
+}
+
+function CurrentFiles({
+  activity,
+}: {
+  activity: NonNullable<JobStatusSnapshot["activity"]>;
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <details
+      className="native-job-files"
+      onToggle={(event) => setOpen(event.currentTarget.open)}
+    >
+      <summary>查看正在处理的 {activity.files_in_progress} 个文件</summary>
+      {open && (
+        <>
+          <ul>
+            {activity.current_files.map((file, index) => (
+              <li key={`${file.role}/${file.name}/${index}`}>
+                <span>{downloadFileRoles[file.role] ?? file.role}</span>
+                <strong title={file.name}>{file.name}</strong>
+              </li>
+            ))}
+          </ul>
+          {activity.files_in_progress > activity.current_files.length && (
+            <p>
+              另有 {activity.files_in_progress - activity.current_files.length}{" "}
+              个文件正在处理。
+            </p>
+          )}
+        </>
+      )}
+    </details>
+  );
+}
+
+type InstallJob = ReturnType<typeof useInstallJob>;
+
+function TaskCard({
+  job,
+  transfer,
+  visible,
+}: {
+  job?: InstallJob;
+  transfer?: TransferActivity;
+  visible: boolean;
+}) {
+  const jobId = job?.jobId ?? "";
+  const snapshot = job?.snapshot ?? null;
   const activity = snapshot?.activity;
-  const progress = snapshot?.progress;
-  const running = snapshot?.state === "running";
-  const total = progress?.total;
+  const pack = packForJob(jobId);
+  const total = snapshot?.progress?.total;
   const completed =
-    total === undefined ? 0 : Math.min(progress?.completed ?? 0, total);
-  const remaining =
     total === undefined
-      ? null
-      : Math.max(0, total - (progress?.completed ?? 0));
-  const phase = installPhase(snapshot);
-  const stages = [
-    ...packStagesForJob(jobId),
-    ...(snapshot ? installStages(snapshot) : []),
-  ];
+      ? 0
+      : Math.min(snapshot?.progress?.completed ?? 0, total);
+  const running = snapshot?.state === "running";
+  const pending = Boolean(job && !snapshot && !job.error);
+  const busy = Boolean(transfer || running || pending);
+  const phase = transfer?.message ?? installPhase(snapshot);
+  const stages = transfer
+    ? transfer.stages
+    : [...(pack?.stages ?? []), ...(snapshot ? installStages(snapshot) : [])];
+  const installPending = Boolean(
+    (transfer && stages?.length) || (pack && !snapshot),
+  );
+  const [notice, setNotice] = useState("");
+  const [cancelPending, setCancelPending] = useState(false);
 
   async function cancel() {
     setCancelPending(true);
@@ -125,7 +267,7 @@ export default function NativeConnection({
           ? "已请求取消，正在等待安装任务退出。"
           : "任务已进入收尾，正在刷新结果。",
       );
-      refresh();
+      job?.refresh();
     } catch (cause) {
       setNotice(getErrorMessage(cause));
     } finally {
@@ -134,6 +276,120 @@ export default function NativeConnection({
   }
 
   return (
+    <section
+      className={`native-job${transfer ? " native-job-import" : ""}`}
+      aria-busy={pending}
+    >
+      <header className="native-job-heading">
+        <div>
+          <h2>
+            {transfer?.title ?? activity?.title ?? pack?.title ?? "游戏安装"}
+          </h2>
+          <p className="native-job-phase" role="status">
+            {snapshot?.state === "committed" && (
+              <Check size={17} aria-hidden="true" />
+            )}
+            <span className="download-phase-label" key={phase}>
+              {phase}
+            </span>
+          </p>
+        </div>
+        {running ? (
+          <button
+            className="button"
+            disabled={cancelPending}
+            onClick={() => void cancel()}
+          >
+            <Ban size={15} aria-hidden="true" /> 取消任务
+          </button>
+        ) : busy ? (
+          <Download size={20} aria-hidden="true" />
+        ) : null}
+      </header>
+      {Boolean(stages?.length || installPending) && (
+        <ol className="download-stages" aria-label="任务阶段">
+          {stages?.map((stage) => (
+            <StageRow key={stage.id} {...stage} />
+          ))}
+          {installPending && (
+            <StageRow
+              id="install_game"
+              label="安装游戏"
+              state={
+                pending || transfer?.handoffInstanceId ? "active" : "queued"
+              }
+            />
+          )}
+        </ol>
+      )}
+      {busy && (
+        <div className="native-job-progress">
+          <ProgressMeter
+            label={transfer ? "资源处理进度" : "安装文件进度"}
+            total={transfer?.total ?? total}
+            value={transfer?.completed ?? completed}
+          />
+          {job && (
+            <dl className="native-job-metrics">
+              <div>
+                <dt>已处理文件</dt>
+                <dd>
+                  {total === undefined
+                    ? "正在统计"
+                    : `${completed} / ${total}${total ? ` · ${formatProgressPercent(completed, total)}` : ""}`}
+                </dd>
+              </div>
+              <div>
+                <dt>剩余文件</dt>
+                <dd>{total === undefined ? "正在统计" : total - completed}</dd>
+              </div>
+              <div>
+                <dt>网络传输</dt>
+                <dd>
+                  {job.speed === null
+                    ? "正在测量"
+                    : job.speed === 0
+                      ? "暂无传输"
+                      : formatTransferRate(job.speed)}
+                </dd>
+              </div>
+            </dl>
+          )}
+        </div>
+      )}
+      {running && activity && activity.current_files.length > 0 && (
+        <CurrentFiles activity={activity} />
+      )}
+      {notice && (
+        <p className="native-job-notice" role="status">
+          {notice}
+        </p>
+      )}
+      {job?.error && (
+        <div className="inline-error" role="alert">
+          <p>无法读取安装状态。{job.error}</p>
+          <button className="button" onClick={job.refresh}>
+            <RefreshCw size={15} /> 重新读取
+          </button>
+        </div>
+      )}
+      {snapshot?.error && (
+        <p className="inline-error" role="alert">
+          {snapshot.error.message}
+        </p>
+      )}
+      {jobId && <JobLog jobId={jobId} snapshot={snapshot} visible={visible} />}
+    </section>
+  );
+}
+
+export default function NativeConnection({ visible }: { visible: boolean }) {
+  const job = useInstallJob();
+  const transfer = useNativeTransferActivity();
+  const pack = packForJob(job.jobId);
+  const currentTransfer =
+    transfer && transfer.id !== pack?.id ? transfer : null;
+  return (
     <section className="native-downloads" aria-label="下载任务">
       <header className="native-page-heading">
         <div>
@@ -141,28 +397,7 @@ export default function NativeConnection({
           <p>查看安装进度、正在处理的文件和任务结果。</p>
         </div>
       </header>
-      {transfer && (
-        <section className="native-job native-job-import" aria-busy="true">
-          <div className="native-job-heading">
-            <div>
-              <h2>{transfer.title}</h2>
-              <p role="status">{transfer.message}</p>
-            </div>
-            <Download size={20} aria-hidden="true" />
-          </div>
-          {transfer.stages?.length ? (
-            <StageList
-              stages={[
-                ...transfer.stages,
-                { id: "install_game", label: "安装游戏", state: "queued" },
-              ]}
-            />
-          ) : (
-            <progress aria-label="资源处理进度" />
-          )}
-        </section>
-      )}
-      {!jobId && !transfer && (
+      {!job.jobId && !currentTransfer && (
         <div className="native-first-run">
           <Download size={32} strokeWidth={1.3} aria-hidden="true" />
           <div>
@@ -174,136 +409,22 @@ export default function NativeConnection({
           </a>
         </div>
       )}
-      {jobId && (
-        <section className="native-job">
-          <header className="native-job-heading">
-            <div>
-              <h2>{activity?.title ?? "游戏安装"}</h2>
-              <p className="native-job-phase" role="status">
-                {snapshot?.state === "committed" && (
-                  <Check size={17} aria-hidden="true" />
-                )}
-                {phase}
-              </p>
-            </div>
-            {running && (
-              <button
-                className="button"
-                disabled={cancelPending}
-                onClick={() => void cancel()}
-              >
-                <Ban size={15} aria-hidden="true" /> 取消任务
-              </button>
-            )}
-          </header>
-          {running && (
-            <div className="native-job-progress">
-              <progress
-                max={total || undefined}
-                value={total ? completed : undefined}
-                aria-label="安装文件进度"
-              />
-              <dl className="native-job-metrics">
-                <div>
-                  <dt>已处理文件</dt>
-                  <dd>
-                    {total === undefined
-                      ? "正在统计"
-                      : `${completed} / ${total}${total ? ` · ${formatProgressPercent(completed, total)}` : ""}`}
-                  </dd>
-                </div>
-                <div>
-                  <dt>剩余文件</dt>
-                  <dd>{remaining ?? "正在统计"}</dd>
-                </div>
-                <div>
-                  <dt>网络传输</dt>
-                  <dd>
-                    {speed === null
-                      ? "正在测量"
-                      : speed === 0
-                        ? "暂无传输"
-                        : formatTransferRate(speed)}
-                  </dd>
-                </div>
-              </dl>
-            </div>
-          )}
-          {stages.length > 0 && <StageList stages={stages} />}
-          {running && !!activity?.current_files.length && (
-            <details className="native-job-files">
-              <summary>
-                查看正在处理的 {activity.files_in_progress} 个文件
-              </summary>
-              <ul>
-                {activity.current_files.map((file, index) => (
-                  <li key={`${file.role}/${file.name}/${index}`}>
-                    <span>{downloadFileRoles[file.role] ?? file.role}</span>
-                    <strong title={file.name}>{file.name}</strong>
-                  </li>
-                ))}
-              </ul>
-              {activity.files_in_progress > activity.current_files.length && (
-                <p>
-                  另有{" "}
-                  {activity.files_in_progress - activity.current_files.length}{" "}
-                  个文件正在处理。
-                </p>
-              )}
-            </details>
-          )}
-          {notice && (
-            <p className="native-job-notice" role="status">
-              {notice}
-            </p>
-          )}
-          {error && (
-            <div className="inline-error" role="alert">
-              <p>无法读取安装状态。{error}</p>
-              <button className="button" onClick={refresh}>
-                <RefreshCw size={15} /> 重新读取
-              </button>
-            </div>
-          )}
-          {snapshot?.error && (
-            <p className="inline-error" role="alert">
-              {snapshot.error.message}
-            </p>
-          )}
-          {(events.length > 0 ||
-            snapshot?.reason ||
-            !!snapshot?.failed_files?.length) && (
-            <details
-              className="native-job-log"
-              open={snapshot?.state === "failed" || undefined}
-            >
-              <summary>文件与技术日志</summary>
-              <code>{jobId}</code>
-              {snapshot?.reason &&
-                snapshot.reason !== snapshot.error?.message && (
-                  <p>{snapshot.reason}</p>
-                )}
-              {!!snapshot?.failed_files?.length && (
-                <ul className="native-job-failures">
-                  {snapshot.failed_files.map((file) => (
-                    <li key={file.path}>
-                      {file.path} · {file.message}
-                    </li>
-                  ))}
-                </ul>
-              )}
-              {!!snapshot?.failed_files_dropped && (
-                <p>另有 {snapshot.failed_files_dropped} 个失败文件。</p>
-              )}
-              <ol>
-                {events.map((line, index) => (
-                  <li key={index}>{line}</li>
-                ))}
-              </ol>
-            </details>
-          )}
-        </section>
-      )}
+      {[
+        currentTransfer && (
+          <TaskCard
+            key={`transfer-${currentTransfer.id}`}
+            transfer={currentTransfer}
+            visible={visible}
+          />
+        ),
+        job.jobId && (
+          <TaskCard
+            key={pack ? `transfer-${pack.id}` : job.jobId}
+            job={job}
+            visible={visible}
+          />
+        ),
+      ]}
     </section>
   );
 }

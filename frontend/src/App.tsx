@@ -33,7 +33,10 @@ import { useLauncher } from "./lib/store";
 import type { Instance } from "./lib/types";
 import Home from "./pages/Home";
 import Dialog from "./components/Dialog";
-import ErrorBoundary from "./components/ErrorBoundary";
+import {
+  NativeDownloadIndicator,
+  NativeInstallProvider,
+} from "./components/NativeDownloadActivity";
 import PlayerModel from "./components/PlayerModel";
 import NativePlayer from "./components/NativePlayer";
 const NativePlayerPreview = lazy(
@@ -41,11 +44,6 @@ const NativePlayerPreview = lazy(
 );
 import type { AppearanceTarget } from "./lib/nativeAppearanceGateway";
 import { useNativeModpackDrop } from "./lib/nativeModpackDrop";
-import {
-  installPhase,
-  useNativeInstallActivity,
-} from "./lib/nativeInstallActivity";
-import { useNativeTransferActivity } from "./lib/nativeTransferActivity";
 import type { VersionTab } from "./components/NativeInstanceEditor";
 import { parseDownloadHash } from "./lib/downloadCenter";
 import "./components/account-native.css";
@@ -131,8 +129,6 @@ export default function App() {
     () => getRoute(location.hash) === "download",
   );
   const [nativeJobId, setNativeJobId] = useState("");
-  const installJob = useNativeInstallActivity(nativeJobId);
-  const transfer = useNativeTransferActivity();
   const [playerTarget, setPlayerTarget] = useState<AppearanceTarget | null>(
     null,
   );
@@ -315,7 +311,7 @@ export default function App() {
       notify("窗口操作未完成，请重试。"),
     );
   return (
-    <ErrorBoundary>
+    <NativeInstallProvider jobId={nativeJobId}>
       <div className="app-shell">
         <aside className="sidebar">
           <div className="brand">
@@ -526,9 +522,10 @@ export default function App() {
                   >
                     {mode === "native" ? (
                       <NativeConnection
-                        key={nativeJobId}
-                        job={installJob}
-                        transfer={transfer}
+                        visible={
+                          route === "download" &&
+                          centerLocation.category === "tasks"
+                        }
                       />
                     ) : (
                       <Downloads notify={notify} />
@@ -731,33 +728,11 @@ export default function App() {
           </div>
         )}
         {mode === "native" &&
-          (transfer ||
-            modpackDrop.busy ||
-            (nativeJobId &&
-              (!installJob.snapshot ||
-                installJob.snapshot.state === "running"))) &&
           !(route === "download" && centerLocation.category === "tasks") && (
-            <button
-              type="button"
-              className="native-download-float page-enter"
-              aria-label="查看下载任务"
-              onClick={() => navigate("downloads")}
-            >
-              <Download size={19} aria-hidden="true" />
-              <span>
-                <strong>
-                  {transfer?.title ??
-                    installJob.snapshot?.activity?.title ??
-                    "下载任务"}
-                </strong>
-                <small>
-                  {transfer?.message ??
-                    (installJob.error
-                      ? "查看任务状态"
-                      : installPhase(installJob.snapshot))}
-                </small>
-              </span>
-            </button>
+            <NativeDownloadIndicator
+              busy={modpackDrop.busy}
+              onOpen={() => navigate("downloads")}
+            />
           )}
         <div
           className={`toast ${toast ? "toast-visible" : ""}`}
@@ -774,6 +749,6 @@ export default function App() {
           </button>
         </div>
       </div>
-    </ErrorBoundary>
+    </NativeInstallProvider>
   );
 }

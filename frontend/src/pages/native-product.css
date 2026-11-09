@@ -553,12 +553,6 @@
   margin: 5px 0 0;
   color: var(--accent);
 }
-.native-job-import > progress {
-  width: 100%;
-  margin-top: 16px;
-  height: 8px;
-  accent-color: var(--accent);
-}
 .native-job-metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -612,10 +606,43 @@
   color: var(--text);
   font-weight: 600;
 }
-.download-stage progress {
-  width: 100%;
+.download-meter {
   height: 6px;
-  accent-color: var(--accent);
+  overflow: hidden;
+  border-radius: 3px;
+  background: var(--raised);
+}
+.download-meter-fill {
+  display: block;
+  height: 100%;
+  background: var(--accent);
+  transform-origin: left;
+  transition: transform 240ms cubic-bezier(0.2, 0.75, 0.25, 1);
+}
+.download-meter-unknown {
+  opacity: 0.65;
+}
+.download-phase-label {
+  animation: download-phase-in var(--ui-fast) ease-out;
+}
+@keyframes download-phase-in {
+  from {
+    opacity: 0.5;
+  }
+  to {
+    opacity: 1;
+  }
+}
+:root[data-reduce-motion="true"]
+  :is(.download-meter-fill, .download-phase-label) {
+  transition: none;
+  animation: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  :is(.download-meter-fill, .download-phase-label) {
+    transition: none;
+    animation: none;
+  }
 }
 .download-stage[data-state="done"] > svg,
 .download-stage[data-state="active"] > svg,
@@ -666,16 +693,8 @@
 .native-job-progress {
   margin: 22px 0;
 }
-.native-job-progress progress {
-  width: 100%;
+.native-job-progress .download-meter {
   height: 8px;
-  accent-color: var(--accent);
-}
-.native-job-progress span {
-  display: block;
-  margin-top: 8px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
 }
 .native-job-success {
   display: flex;
