@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 240,
-  "updated_at": "2026-11-09T05:37:53.535Z",
+  "revision": 245,
+  "updated_at": "2026-11-09T05:44:25.382Z",
   "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
   "session": null,
   "task": {
@@ -19,7 +19,8 @@
       "dc858f3 头像卡切换与按账号移除",
       "ac73dd5 修复 Forge 继承 JAR 忽略名单",
       "最小 CurseForge ZIP 实装 3667 文件，进入并保存单人世界，正常退出",
-      "原生组合构建与 Edge 登录失败/多角色模拟验证"
+      "原生组合构建与 Edge 登录失败/多角色模拟验证",
+      "1d99d19 识别标准 Prism / MultiMC ZIP，复用实例安装"
     ],
     "blockers": [],
     "non_goals": [
@@ -29,12 +30,12 @@
       "a885ce6"
     ],
     "next_actions": [
-      "用测试版做 LittleSkin 真实账号、续期和联机验证",
-      "验证带远程 Mod 引用的公开 CurseForge 包并推进其他格式"
+      "接 HMCL / MCBBS 等本地包",
+      "推进大包读取和 Prism 自定义组件"
     ],
     "status": "in_progress",
     "id": "PACK-AUTH",
-    "stage": "最小 CurseForge ZIP 进世界通过，LittleSkin 真实账号待验",
+    "stage": "标准 Prism / MultiMC ZIP 已接入",
     "scope": [
       "crates/ylmcl-app/src/",
       "crates/ylmcl-orchestrator/src/zip.rs",
@@ -49,7 +50,9 @@
       "frontend/src-tauri/Cargo.lock",
       "crates/ylmcl-app/tests/local_version_target.rs",
       "crates/ylmcl-core/src/arguments.rs",
-      "crates/ylmcl-core/src/launch.rs"
+      "crates/ylmcl-core/src/launch.rs",
+      "crates/ylmcl-orchestrator/src/zip.rs",
+      "crates/ylmcl-cli/src/instance.rs"
     ]
   },
   "read_next": [
@@ -58,30 +61,25 @@
   ],
   "working_copy": {
     "attribution": "leader",
-    "note": "ac73dd5 候选，未合 main",
-    "paths": []
+    "paths": [],
+    "note": "1d99d19 候选，未合 main"
   },
   "evidence": [
     {
-      "ref": "ac73dd5",
-      "summary": "真实 Forge 47.4.0 单人世界保存、退出码0，原生构建通过，日志 target/pack-auth-acceptance",
+      "ref": "1d99d19",
+      "summary": "cargo check --locked -p ylmcl-cli 和 fmt 检查通过",
       "kind": "verified"
     },
     {
-      "ref": "dc858f3",
-      "summary": "Edge IPC 模拟登录拒绝清空密码、多角色选择和列表刷新",
-      "kind": "verified"
-    },
-    {
-      "ref": "ac73dd5",
-      "summary": "LittleSkin 真账号、续期与联机；公开 CurseForge 包远程 Mod 依赖",
+      "ref": "1d99d19",
+      "summary": "按用户安排暂缓逐包安装和真实账号联机实测",
       "kind": "unverified"
     }
   ],
   "handoff": {
     "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
-    "last_log": "W-162",
-    "released_session": "d51523df-51d3-4a5a-ac73-b5abf1b3d41b",
-    "released_at": "2026-11-09T05:37:53.535Z"
+    "last_log": "W-163",
+    "released_session": "bb2b7225-7970-4156-8370-f4449f5d8583",
+    "released_at": "2026-11-09T05:44:25.382Z"
   }
 }

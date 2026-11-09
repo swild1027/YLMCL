@@ -421,3 +421,17 @@
 结论：ac73dd5 候选并构建桌面制品
 遗留：公开包远程 Mod 依赖与 LittleSkin 真实账号联机
 下一步：使用真实 LittleSkin 角色完成现场验证
+
+
+## W-163 · 2026-11-09 13:44 · 接入标准 Prism 与 MultiMC 压缩包
+
+工作轮数：W-163
+时间：2026-11-09 13:44
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs
+修改：按组件清单识别版本与加载器，复制实例游戏数据
+发现：自定义补丁和未知组件明确不适配，容器仍受 512 MiB 限制
+结论：1d99d19 候选
+遗留：真实样本逐包验收暂缓；其他格式和自定义组件后续
+下一步：接 HMCL / MCBBS，规划较大 ZIP 读取

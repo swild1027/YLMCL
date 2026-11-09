@@ -325,3 +325,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs。
 - 后续计划：使用真实 LittleSkin 角色完成现场验证
 - 未决或分歧：公开包远程 Mod 依赖与 LittleSkin 真实账号联机
+
+
+## W-163 · 2026-11-09 13:44 · 接入标准 Prism 与 MultiMC 压缩包
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；in_progress。
+- 内容：自定义补丁和未知组件明确不适配，容器仍受 512 MiB 限制
+- 工程影响：CLI 和原生窗口共用本地导入，无新 IPC
+- 依据：CLI locked check，fmt，git diff check
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs。
+- 后续计划：接 HMCL / MCBBS，规划较大 ZIP 读取
+- 未决或分歧：真实样本逐包验收暂缓；其他格式和自定义组件后续
