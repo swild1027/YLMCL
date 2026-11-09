@@ -3,11 +3,12 @@ use std::collections::HashSet;
 use serde::{de::DeserializeOwned, Deserialize};
 use serde_json::Value;
 use ylmcl_contract::{AcquisitionError, AcquisitionFailureReason, CommandError};
-use ylmcl_core::{ModpackPlan, PackLoader};
+use ylmcl_core::{ModpackPlan, PackFile, PackLoader, SafeRelativePath};
 use ylmcl_orchestrator::zip::PackArchive;
 
 use super::{checked_overrides_prefix, LocalPack, MAX_INDEX_BYTES};
 use crate::source::validate_segment;
+use crate::{curseforge, AppService};
 
 const HMCL_GAME_MANIFEST: &str = "minecraft/pack.json";
 
@@ -59,8 +60,16 @@ struct LaunchInfo {
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 enum McbbsFile {
-    Addon { path: String },
-    Curse,
+    Addon {
+        path: String,
+        hash: Option<String>,
+    },
+    Curse {
+        #[serde(rename = "projectID")]
+        project_id: u32,
+        #[serde(rename = "fileID")]
+        file_id: u32,
+    },
 }
 
 pub(super) fn is_mcbbs_manifest(bytes: &[u8]) -> bool {
@@ -103,20 +112,21 @@ pub(super) fn hmcl(archive: &mut PackArchive, manifest: &[u8]) -> Result<LocalPa
     })
 }
 
-pub(super) fn mcbbs(archive: &PackArchive, manifest: &[u8]) -> Result<LocalPack, CommandError> {
+pub(super) async fn mcbbs(
+    service: &AppService,
+    archive: &PackArchive,
+    manifest: &[u8],
+) -> Result<LocalPack, CommandError> {
     let manifest: McbbsManifest = parse(manifest, "MCBBS")?;
     if manifest.manifest_type != "minecraftModpack" || !matches!(manifest.manifest_version, 1 | 2) {
         return Err(unsupported("仅支持 MCBBS 客户端清单版本 1 和 2。"));
     }
-    if manifest
+    let file_api = manifest
         .file_api
         .as_deref()
-        .is_some_and(|url| !url.trim().is_empty())
-    {
-        return Err(unsupported(
-            "此 MCBBS 整合包依赖在线更新源，当前仅支持完整的本地包。",
-        ));
-    }
+        .filter(|url| !url.trim().is_empty())
+        .map(file_api_url)
+        .transpose()?;
     if !manifest.libraries.is_empty()
         || !manifest.launch_info.launch_argument.is_empty()
         || !manifest.launch_info.java_argument.is_empty()
@@ -126,23 +136,97 @@ pub(super) fn mcbbs(archive: &PackArchive, manifest: &[u8]) -> Result<LocalPack,
         ));
     }
     let names: HashSet<_> = archive.names().collect();
+    let mut plan = plan(manifest.addons, None)?;
+    let mut references = Vec::new();
+    let mut paths = HashSet::new();
     for file in manifest.files {
-        let McbbsFile::Addon { path } = file else {
-            return Err(unsupported(
-                "此 MCBBS 整合包含有待下载的 CurseForge 文件，当前仅支持完整的本地包。",
-            ));
+        let (path, hash) = match file {
+            McbbsFile::Addon { path, hash } => (path, hash),
+            McbbsFile::Curse {
+                project_id,
+                file_id,
+            } => {
+                references.push((project_id, file_id));
+                continue;
+            }
         };
-        if !names.contains(format!("overrides/{}", path.replace('\\', "/")).as_str()) {
+        let path = path.replace('\\', "/");
+        SafeRelativePath::parse(&path)
+            .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+        if !paths.insert(path.to_ascii_lowercase()) {
+            return Err(CommandError::invalid_argument(format!(
+                "MCBBS 整合包包含重复路径 {path}。"
+            )));
+        }
+        let embedded = names.contains(format!("overrides/{path}").as_str());
+        if !embedded && file_api.is_none() {
             return Err(CommandError::invalid_argument(format!(
                 "MCBBS 整合包缺少清单文件 {path}。"
             )));
         }
+        if let Some(hash) = hash {
+            let expected = ylmcl_storage::ExpectedSha1::new(hash, None).map_err(|error| {
+                CommandError::invalid_argument(format!("MCBBS 文件 {path} 的 SHA-1 无效：{error}"))
+            })?;
+            let downloads = match &file_api {
+                Some(base) => {
+                    let mut url = base.clone();
+                    url.path_segments_mut()
+                        .expect("HTTPS base URL")
+                        .push("overrides")
+                        .extend(path.split('/'));
+                    vec![url.into()]
+                }
+                None => Vec::new(),
+            };
+            plan.files.push(PackFile {
+                path,
+                size: None,
+                sha1: expected.hex().into(),
+                sha512: None,
+                downloads,
+            });
+        } else if !embedded {
+            return Err(unsupported(format!(
+                "MCBBS 远程文件 {path} 未提供 SHA-1，无法校验下载。"
+            )));
+        }
+    }
+    let remote = curseforge::pack::prepare_references(references, || service.curseforge()).await?;
+    for file in remote {
+        if !paths.insert(file.path.to_ascii_lowercase()) {
+            return Err(CommandError::invalid_argument(format!(
+                "MCBBS 远程文件与本地文件路径冲突：{}。",
+                file.path
+            )));
+        }
+        plan.files.push(file);
     }
     Ok(LocalPack {
-        plan: plan(manifest.addons, None)?,
+        plan,
         overrides: checked_overrides_prefix("overrides")?,
         name: manifest.name,
     })
+}
+
+fn file_api_url(raw: &str) -> Result<reqwest::Url, CommandError> {
+    let mut url = reqwest::Url::parse(raw.trim())
+        .map_err(|_| CommandError::invalid_argument("MCBBS 文件源 URL 无效。"))?;
+    if url.scheme() != "https"
+        || url.host_str().is_none()
+        || !url.username().is_empty()
+        || url.password().is_some()
+        || url.query().is_some()
+        || url.fragment().is_some()
+    {
+        return Err(CommandError::invalid_argument(
+            "MCBBS 文件源需要不含凭据、查询和片段的 HTTPS URL。",
+        ));
+    }
+    url.path_segments_mut()
+        .expect("HTTPS base URL")
+        .pop_if_empty();
+    Ok(url)
 }
 
 fn plan(components: Vec<Component>, fallback: Option<String>) -> Result<ModpackPlan, CommandError> {

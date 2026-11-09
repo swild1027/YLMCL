@@ -186,6 +186,26 @@ async fn resolve_required(
         .collect()
 }
 
+pub(crate) async fn prepare_references<'a>(
+    references: Vec<(u32, u32)>,
+    api: impl FnOnce() -> Result<Api<'a>, CommandError>,
+) -> Result<Vec<PackFile>, CommandError> {
+    if references.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut seen = HashSet::new();
+    let entries: Vec<_> = references
+        .into_iter()
+        .filter(|pair| seen.insert(*pair))
+        .map(|(project_id, file_id)| Entry {
+            project_id,
+            file_id,
+            required: true,
+        })
+        .collect();
+    resolve_required(entries.iter().collect(), &api()?).await
+}
+
 fn resolve_entry(project: &Project, file: &File) -> Result<PackFile, CommandError> {
     let directory = match project.class_id {
         Some(6) => "mods",

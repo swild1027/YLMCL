@@ -61,10 +61,16 @@ pub(crate) async fn import_local(
         return import_modrinth_index(&service.config, data_dir, request, archive, &index).await;
     }
     let (format, pack) = if let Some(manifest) = metadata(&mut archive, "mcbbs.packmeta")? {
-        (PackFormat::Mcbbs, hmcl::mcbbs(&archive, &manifest)?)
+        (
+            PackFormat::Mcbbs,
+            hmcl::mcbbs(service, &archive, &manifest).await?,
+        )
     } else if let Some(manifest) = metadata(&mut archive, "manifest.json")? {
         if hmcl::is_mcbbs_manifest(&manifest) {
-            (PackFormat::Mcbbs, hmcl::mcbbs(&archive, &manifest)?)
+            (
+                PackFormat::Mcbbs,
+                hmcl::mcbbs(service, &archive, &manifest).await?,
+            )
         } else {
             return import_curseforge_manifest(
                 &service.config,
@@ -421,6 +427,12 @@ async fn populate(
                         return Ok::<(), CommandError>(());
                     }
                 }
+            }
+            if sources.is_empty() {
+                return Err(CommandError::invalid_argument(format!(
+                    "整合包内文件 {} 的 SHA-1 校验失败，且清单未提供补全地址。请重新下载完整整合包。",
+                    target.display(),
+                )));
             }
             if let Some(parent) = target.parent() {
                 std::fs::create_dir_all(parent).map_err(|error| {
@@ -887,6 +899,85 @@ mod tests {
 
     #[test]
     fn client_launch_child() {}
+
+    #[tokio::test]
+    async fn mcbbs_embedded_files_are_checked_and_a_bad_hash_removes_the_failed_import() {
+        for correct in [true, false] {
+            let data = data_dir();
+            let path = data.path().join("mcbbs.zip");
+            let expected = ylmcl_storage::sha1_hex(b"expected config");
+            let manifest = serde_json::json!({
+                "manifestType":"minecraftModpack","manifestVersion":2,
+                "name":"MCBBS fixture", "addons":[{"id":"game","version":"1.20.1"}],
+                "files":[{"type":"addon","path":"config/test.txt","hash":expected}]
+            })
+            .to_string();
+            let content = if correct {
+                b"expected config".as_slice()
+            } else {
+                b"changed".as_slice()
+            };
+            std::fs::write(
+                &path,
+                zip(&[
+                    ("mcbbs.packmeta", manifest.as_bytes()),
+                    ("overrides/config/test.txt", content),
+                ]),
+            )
+            .unwrap();
+            let service = AppService::new(AppConfig {
+                data_dir: Some(data.path().to_path_buf()),
+                ..Default::default()
+            })
+            .unwrap();
+            let result = service
+                .import_modpack(ImportModpackRequest {
+                    path,
+                    name: None,
+                    java: None,
+                })
+                .await;
+            if correct {
+                let result = result.unwrap();
+                assert_eq!(
+                    std::fs::read(result.instance.game_dir.join("config/test.txt")).unwrap(),
+                    content
+                );
+            } else {
+                let error = result.unwrap_err();
+                assert!(error.message.contains("SHA-1 校验失败"), "{error}");
+                assert!(instances::list(data.path()).unwrap().instances.is_empty());
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn mcbbs_remote_files_use_the_declared_root_and_escape_url_segments() {
+        let data = data_dir();
+        let path = data.path().join("mcbbs.zip");
+        std::fs::write(&path, zip(&[])).unwrap();
+        let archive = PackArchive::open(&path).unwrap();
+        let manifest = serde_json::json!({
+            "manifestType":"minecraftModpack","manifestVersion":1,
+            "fileApi":"https://example.invalid/packs/one/",
+            "addons":[{"id":"game","version":"1.20.1"}],
+            "files":[{"type":"addon","path":"config/a b[1].txt","hash":"0123456789abcdef0123456789abcdef01234567"}]
+        }).to_string();
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let pack = hmcl::mcbbs(&service, &archive, manifest.as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(pack.plan.files[0].path, "config/a b[1].txt");
+        assert_eq!(
+            pack.plan.files[0].downloads,
+            ["https://example.invalid/packs/one/overrides/config/a%20b[1].txt"]
+        );
+        assert!(instances::list(data.path()).unwrap().instances.is_empty());
+    }
 
     #[tokio::test]
     async fn a_flattened_client_can_repair_a_jar_without_the_original_json() {
