@@ -5129,10 +5129,12 @@ name = "ylmcl-app"
 version = "0.1.0"
 dependencies = [
  "reqwest 0.12.28",
+ "semver",
  "serde",
  "serde_json",
  "sha2",
  "tokio",
+ "toml 1.1.8+spec-1.1.0",
  "ylmcl-contract",
  "ylmcl-core",
  "ylmcl-download",

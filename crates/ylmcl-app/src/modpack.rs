@@ -29,6 +29,7 @@ use crate::{curseforge, instances, AppConfig, AppService};
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
 mod client;
 mod hmcl;
+mod packwiz;
 pub(crate) mod prism;
 
 enum PackFormat {
@@ -38,6 +39,7 @@ enum PackFormat {
     Hmcl,
     Mcbbs,
     Client,
+    Packwiz,
 }
 
 struct LocalPack {
@@ -86,6 +88,8 @@ pub(crate) async fn import_local(
         (PackFormat::Hmcl, hmcl::hmcl(&mut archive, &manifest)?)
     } else if let Some(pack) = prism::identify(&mut archive)? {
         (PackFormat::Prism, pack)
+    } else if let Some(pack) = packwiz::identify(service, &mut archive).await? {
+        (PackFormat::Packwiz, pack)
     } else if let Some(pack) = client::identify(&mut archive)? {
         (PackFormat::Client, pack)
     } else {
@@ -215,6 +219,7 @@ async fn import_plan(
         PackFormat::Hmcl => (HMCL_PACK_ADAPTER, "hmcl"),
         PackFormat::Mcbbs => (MCBBS_PACK_ADAPTER, "mcbbs"),
         PackFormat::Client => (CLIENT_PACK_ADAPTER, "client"),
+        PackFormat::Packwiz => (crate::source::PACKWIZ_ADAPTER, "packwiz"),
     };
     let pack_sha1 = ylmcl_storage::sha1_file(&request.path)
         .await
@@ -907,6 +912,131 @@ mod tests {
 
     #[test]
     fn client_launch_child() {}
+
+    #[tokio::test]
+    async fn packwiz_import_checks_the_index_and_installs_only_client_content() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use ylmcl_storage::{hash_bytes, HashAlgorithm};
+        let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/mod.jar", server.local_addr().unwrap());
+        let payload = b"packwiz fixture mod";
+        let server_task = tokio::spawn(async move {
+            for _ in 0..2 {
+                let (mut socket, _) = server.accept().await.unwrap();
+                let mut request = [0; 4096];
+                socket.read(&mut request).await.unwrap();
+                socket
+                    .write_all(
+                        format!(
+                            "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                            payload.len()
+                        )
+                        .as_bytes(),
+                    )
+                    .await
+                    .unwrap();
+                socket.write_all(payload).await.unwrap();
+            }
+        });
+        let metadata = |filename: &str, side: &str, optional: bool| {
+            format!(
+            "name='Fixture'\nfilename='{filename}'\nside='{side}'\n[download]\nurl='{url}'\nhash-format='sha256'\nhash='{}'\n[option]\noptional={optional}\ndefault=false\n",
+            hash_bytes(payload,HashAlgorithm::Sha256),
+        )
+        };
+        let required = metadata("required.jar", "client", false);
+        let optional = metadata("optional.jar", "both", true);
+        let server_only = metadata("server.jar", "server", false);
+        let raw = b"indexed settings";
+        let mut index=format!("hash-format='sha256'\n[[files]]\nfile='../config/original.txt'\nalias='[settings].cfg'\nhash-format='sha512'\nhash='{}'\n",hash_bytes(raw,HashAlgorithm::Sha512));
+        for (path, content) in [
+            ("required", &required),
+            ("optional", &optional),
+            ("server", &server_only),
+        ] {
+            index.push_str(&format!(
+                "[[files]]\nfile='../mods/{path}.pw.toml'\nmetafile=true\nhash='{}'\n",
+                hash_bytes(content.as_bytes(), HashAlgorithm::Sha256)
+            ));
+        }
+        let data = data_dir();
+        let path = data.path().join("packwiz.zip");
+        let pack=format!("name='Packwiz fixture'\npack-format='packwiz:1.1.0'\n[index]\nfile='indexes/index.toml'\nhash-format='sha256'\nhash='{}'\n[versions]\nminecraft='1.20.1'\nfabric='0.16.9'\n",hash_bytes(index.as_bytes(),HashAlgorithm::Sha256));
+        std::fs::write(
+            &path,
+            zip(&[
+                ("Package-main/pack.toml", pack.as_bytes()),
+                ("Package-main/indexes/index.toml", index.as_bytes()),
+                ("Package-main/config/original.txt", raw),
+                ("Package-main/mods/required.pw.toml", required.as_bytes()),
+                ("Package-main/mods/optional.pw.toml", optional.as_bytes()),
+                ("Package-main/mods/server.pw.toml", server_only.as_bytes()),
+                ("Package-main/README.md", b"not game content"),
+            ]),
+        )
+        .unwrap();
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let imported = service
+            .import_modpack(ImportModpackRequest {
+                path,
+                name: None,
+                java: None,
+            })
+            .await
+            .unwrap();
+        let root = imported.instance.game_dir;
+        assert_eq!(
+            std::fs::read(root.join("config/[settings].cfg")).unwrap(),
+            raw
+        );
+        assert_eq!(
+            std::fs::read(root.join("mods/required.jar")).unwrap(),
+            payload
+        );
+        assert_eq!(
+            std::fs::read(root.join("mods/optional.jar.disabled")).unwrap(),
+            payload
+        );
+        assert!(!root.join("mods/server.jar").exists());
+        assert!(!root.join("pack.toml").exists());
+        assert!(!root.join("README.md").exists());
+        assert_eq!(imported.loader.unwrap().version, "0.16.9");
+        server_task.await.unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_changed_packwiz_index_is_rejected_before_creating_an_instance() {
+        let data = data_dir();
+        let path = data.path().join("packwiz.zip");
+        let pack="name='Changed'\n[index]\nfile='index.toml'\nhash-format='sha256'\nhash='0000000000000000000000000000000000000000000000000000000000000000'\n[versions]\nminecraft='1.20.1'\n";
+        std::fs::write(
+            &path,
+            zip(&[
+                ("pack.toml", pack.as_bytes()),
+                ("index.toml", b"hash-format='sha256'\n"),
+            ]),
+        )
+        .unwrap();
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let error = service
+            .import_modpack(ImportModpackRequest {
+                path,
+                name: None,
+                java: None,
+            })
+            .await
+            .unwrap_err();
+        assert!(error.message.contains("校验失败"), "{error}");
+        assert!(instances::list(data.path()).unwrap().instances.is_empty());
+    }
 
     #[tokio::test]
     async fn mcbbs_embedded_files_are_checked_and_a_bad_hash_removes_the_failed_import() {
