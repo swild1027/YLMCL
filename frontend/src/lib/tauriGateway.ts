@@ -37,6 +37,14 @@ export interface JobStatusSnapshot {
   activity?: {
     title: string;
     phase: string;
+    reached_phases: string[];
+    loader_progress: { completed: number; total?: number } | null;
+    file_groups: {
+      role: string;
+      total: number;
+      completed: number;
+      in_progress: number;
+    }[];
     files_in_progress: number;
     current_files: { name: string; role: string }[];
     network_bytes: number;

@@ -64,6 +64,7 @@ pub use acquisition::{
 pub use appearance::{
     AppearanceSnapshot, AppearanceSource, AppearanceTarget, SkinModel, UpdateAppearanceRequest,
 };
+pub use commands::InstallFileGroup;
 pub use commands::{
     check_peer_version, compatibility, AccountSummary, AccountTargetRequest, AccountsResponse,
     AuthAttemptSnapshot, AuthAttemptTargetRequest, AuthState, CancelResponse, Compatibility,
@@ -143,6 +144,7 @@ pub fn classify(event: &InstallEvent) -> TerminalKind {
         InstallEvent::StateChanged(_)
         | InstallEvent::Recovery(_)
         | InstallEvent::Planned { .. }
+        | InstallEvent::FileGroupsPlanned(_)
         | InstallEvent::SidecarResolved { .. }
         | InstallEvent::FileStarted { .. }
         | InstallEvent::FileStaged { .. }
@@ -405,6 +407,14 @@ pub fn event_to_json(event: &InstallEvent, assets_dir: &Path) -> Value {
             "asset_objects": asset_objects,
             "assets_dir": path_string(assets_dir),
         }),
+        InstallEvent::FileGroupsPlanned(groups) => json!({
+            "event": "file_groups_planned",
+            "groups": groups.iter().map(|group| json!({
+                "role": role_name(group.role),
+                "total": group.total,
+                "reusable": group.reusable,
+            })).collect::<Vec<_>>(),
+        }),
         InstallEvent::SidecarResolved { url, sha1 } => json!({
             "event": "sidecar_resolved",
             "url": url,
@@ -638,6 +648,7 @@ pub fn event_class(event: &InstallEvent) -> EventClass {
         InstallEvent::StateChanged(_)
         | InstallEvent::Recovery(_)
         | InstallEvent::Planned { .. }
+        | InstallEvent::FileGroupsPlanned(_)
         | InstallEvent::SidecarResolved { .. }
         | InstallEvent::InstallerStep { .. }
         | InstallEvent::Concurrency(_)

@@ -583,6 +583,7 @@ pub enum InstallEvent {
         bytes: u64,
         asset_objects: usize,
     },
+    FileGroupsPlanned(Vec<FileGroupPlan>),
     SidecarResolved {
         url: String,
         sha1: Sha1Hex,
@@ -660,6 +661,13 @@ pub enum InstallEvent {
         /// Present when the failure circuit stopped scheduling new work.
         circuit_breaker: Option<String>,
     },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileGroupPlan {
+    pub role: FileRole,
+    pub total: usize,
+    pub reusable: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1313,6 +1321,31 @@ impl InstallOrchestrator {
                 asset_objects,
             },
         );
+        let groups = [
+            FileRole::ClientJar,
+            FileRole::Library,
+            FileRole::NativeArchive,
+            FileRole::AssetIndex,
+            FileRole::AssetObject,
+            FileRole::LoggingConfig,
+        ]
+        .into_iter()
+        .filter_map(|role| {
+            let mut group = FileGroupPlan {
+                role,
+                total: 0,
+                reusable: 0,
+            };
+            for item in inventory.iter().filter(|item| item.entry.role == role) {
+                group.total += 1;
+                if matches!(item.disposition, Disposition::Skip(_)) {
+                    group.reusable += 1;
+                }
+            }
+            (group.total > 0).then_some(group)
+        })
+        .collect();
+        self.emit(options, InstallEvent::FileGroupsPlanned(groups));
         self.emit(options, InstallEvent::StateChanged(InstallState::Staging));
 
         let mut installed = 0usize;

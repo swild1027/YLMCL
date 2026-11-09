@@ -8,7 +8,8 @@ use tokio::sync::watch;
 
 use ylmcl_contract::{
     event_to_json, outcome_to_json, role_name, state_name, CommandError, ErrorCode, FailedFile,
-    InstallActivity, InstallActivityFile, JobEventDto, JobOutcomeDto, JobProgress,
+    InstallActivity, InstallActivityFile, InstallFileGroup, JobEventDto, JobOutcomeDto,
+    JobProgress,
 };
 use ylmcl_download::CancelToken;
 use ylmcl_orchestrator::{InstallEvent, InstallOutcome, InstallState};
@@ -85,8 +86,20 @@ pub(crate) struct Job {
 
 struct Activity {
     phase: &'static str,
+    reached_phases: Vec<&'static str>,
+    loader_progress: Option<JobProgress>,
+    file_groups: Vec<InstallFileGroup>,
     active_files: BTreeMap<usize, (PathBuf, &'static str)>,
     network: Option<Arc<AtomicU64>>,
+}
+
+impl Activity {
+    fn enter(&mut self, phase: &'static str) {
+        self.phase = phase;
+        if !self.reached_phases.contains(&phase) {
+            self.reached_phases.push(phase);
+        }
+    }
 }
 
 impl Job {
@@ -100,6 +113,9 @@ impl Job {
             progress: Mutex::new(None),
             activity: Mutex::new(Activity {
                 phase: "preparing",
+                reached_phases: vec!["preparing"],
+                loader_progress: None,
+                file_groups: Vec::new(),
                 active_files: BTreeMap::new(),
                 network: None,
             }),
@@ -117,7 +133,7 @@ impl Job {
     }
 
     pub(crate) fn set_phase(&self, phase: &'static str) {
-        self.activity.lock().unwrap().phase = phase;
+        self.activity.lock().unwrap().enter(phase);
     }
 
     pub(crate) fn activity(&self) -> InstallActivity {
@@ -125,6 +141,25 @@ impl Job {
         InstallActivity {
             title: self.title.clone(),
             phase: activity.phase.into(),
+            reached_phases: activity
+                .reached_phases
+                .iter()
+                .map(|phase| (*phase).into())
+                .collect(),
+            loader_progress: activity.loader_progress,
+            file_groups: activity
+                .file_groups
+                .iter()
+                .cloned()
+                .map(|mut group| {
+                    group.in_progress = activity
+                        .active_files
+                        .values()
+                        .filter(|(_, role)| *role == group.role)
+                        .count();
+                    group
+                })
+                .collect(),
             files_in_progress: activity.active_files.len(),
             current_files: activity
                 .active_files
@@ -157,10 +192,31 @@ impl Job {
         {
             let mut activity = self.activity.lock().unwrap();
             match event {
-                InstallEvent::StateChanged(state) => activity.phase = state_name(*state),
+                InstallEvent::StateChanged(state) => activity.enter(state_name(*state)),
                 InstallEvent::RetryStarted { .. } => {
-                    activity.phase = "retrying";
+                    activity
+                        .reached_phases
+                        .retain(|phase| matches!(*phase, "preparing" | "installing_loader"));
+                    activity.enter("retrying");
                     activity.active_files.clear();
+                    activity.file_groups.clear();
+                }
+                InstallEvent::InstallerStep { index, total, .. } => {
+                    activity.loader_progress = Some(JobProgress {
+                        completed: (*index + 1) as u64,
+                        total: Some(*total as u64),
+                    });
+                }
+                InstallEvent::FileGroupsPlanned(groups) => {
+                    activity.file_groups = groups
+                        .iter()
+                        .map(|group| InstallFileGroup {
+                            role: role_name(group.role).into(),
+                            total: group.total,
+                            completed: group.reusable,
+                            in_progress: 0,
+                        })
+                        .collect();
                 }
                 InstallEvent::FileStarted {
                     id, role, target, ..
@@ -169,8 +225,16 @@ impl Job {
                         .active_files
                         .insert(*id, (target.clone(), role_name(*role)));
                 }
-                InstallEvent::FileStaged { id, .. } | InstallEvent::FileSkipped { id, .. } => {
-                    activity.active_files.remove(id);
+                InstallEvent::FileStaged { id, .. } => {
+                    if let Some((_, role)) = activity.active_files.remove(id) {
+                        if let Some(group) = activity
+                            .file_groups
+                            .iter_mut()
+                            .find(|group| group.role == role)
+                        {
+                            group.completed += 1;
+                        }
+                    }
                 }
                 InstallEvent::FileFailed { target, .. } => {
                     activity.active_files.retain(|_, (path, _)| path != target);
@@ -376,6 +440,70 @@ pub(crate) fn next_id() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn file_groups_track_reuse_and_parallel_work_without_leaking_into_retry() {
+        use ylmcl_core::FileRole;
+        use ylmcl_orchestrator::FileGroupPlan;
+
+        let job = Job::new("groups".into(), PathBuf::from("assets"), "Fixture".into());
+        job.record(&InstallEvent::FileGroupsPlanned(vec![
+            FileGroupPlan {
+                role: FileRole::Library,
+                total: 2,
+                reusable: 1,
+            },
+            FileGroupPlan {
+                role: FileRole::AssetObject,
+                total: 3,
+                reusable: 0,
+            },
+        ]));
+        let library = PathBuf::from("libraries/test.jar");
+        job.record(&InstallEvent::FileStarted {
+            id: 1,
+            role: FileRole::Library,
+            target: library.clone(),
+            total: Some(20),
+        });
+        job.record(&InstallEvent::FileStarted {
+            id: 2,
+            role: FileRole::AssetObject,
+            target: PathBuf::from("assets/a"),
+            total: None,
+        });
+        let activity = job.activity();
+        assert_eq!(
+            (
+                activity.file_groups[0].completed,
+                activity.file_groups[0].in_progress
+            ),
+            (1, 1)
+        );
+        assert_eq!(
+            (
+                activity.file_groups[1].completed,
+                activity.file_groups[1].in_progress
+            ),
+            (0, 1)
+        );
+        job.record(&InstallEvent::FileStaged {
+            id: 1,
+            target: library,
+        });
+        let activity = job.activity();
+        assert_eq!(
+            (
+                activity.file_groups[0].completed,
+                activity.file_groups[0].in_progress
+            ),
+            (2, 0)
+        );
+        assert_eq!(activity.file_groups[1].in_progress, 1);
+        job.record(&InstallEvent::RetryStarted { files: 1 });
+        assert!(job.activity().file_groups.is_empty());
+        assert!(job.activity().current_files.is_empty());
+    }
 
     /// The DTO is the shell's whole vocabulary: it must reuse the CLI JSON
     /// shape and the CLI's own asset directory, not invent a second one.

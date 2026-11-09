@@ -463,6 +463,11 @@ async fn populate(
         )
     })?;
     let archives = overrides.archives;
+    report(PackImportUpdate::FilesPlanned {
+        extract_overrides: archive.is_some(),
+        files: plan.files.len(),
+        components: archives.len(),
+    });
     let destination = game_dir.to_path_buf();
     let overrides_count = if let Some(mut archive) = archive {
         report(PackImportUpdate::ExtractingOverrides);

@@ -267,6 +267,11 @@ pub enum PackImportUpdate {
     },
     ReadingManifest,
     ResolvingDependencies,
+    FilesPlanned {
+        extract_overrides: bool,
+        files: usize,
+        components: usize,
+    },
     ExtractingOverrides,
     ProcessingFiles {
         completed: usize,

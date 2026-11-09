@@ -335,9 +335,20 @@ pub struct JobProgress {
 pub struct InstallActivity {
     pub title: String,
     pub phase: String,
+    pub reached_phases: Vec<String>,
+    pub loader_progress: Option<JobProgress>,
+    pub file_groups: Vec<InstallFileGroup>,
     pub files_in_progress: usize,
     pub current_files: Vec<InstallActivityFile>,
     pub network_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallFileGroup {
+    pub role: String,
+    pub total: usize,
+    pub completed: usize,
+    pub in_progress: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

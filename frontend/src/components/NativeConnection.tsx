@@ -1,10 +1,27 @@
 import { useEffect, useState } from "react";
-import { Ban, Check, Download, RefreshCw } from "lucide-react";
+import {
+  Ban,
+  Check,
+  Circle,
+  Download,
+  LoaderCircle,
+  Minus,
+  RefreshCw,
+} from "lucide-react";
 import { nativeTransport } from "../lib/tauriGateway";
 import { getErrorMessage } from "../lib/gateway";
 import { describeJobEvent } from "../lib/jobEventText";
 import { appendEventTail } from "../lib/eventTail";
-import type { TransferActivity } from "../lib/nativeTransferActivity";
+import {
+  packStagesForJob,
+  type TransferActivity,
+} from "../lib/nativeTransferActivity";
+import {
+  downloadFileRoles,
+  formatProgressPercent,
+  installStages,
+  type DownloadStage,
+} from "../lib/downloadStages";
 import {
   formatTransferRate,
   installPhase,
@@ -13,14 +30,45 @@ import {
 import "../pages/secondary.css";
 import "../pages/native-product.css";
 
-const fileRoles: Record<string, string> = {
-  client: "游戏本体",
-  library: "运行库",
-  native: "本机运行库",
-  asset_index: "资源索引",
-  asset_object: "音效、语言与纹理",
-  logging: "日志配置",
+const stageStatus = {
+  done: { label: "已完成", icon: Check },
+  active: { label: "处理中", icon: LoaderCircle },
+  queued: { label: "待处理", icon: Circle },
+  incomplete: { label: "未完成", icon: Minus },
 };
+
+function StageList({ stages }: { stages: DownloadStage[] }) {
+  return (
+    <ol className="download-stages" aria-label="任务阶段">
+      {stages.map(({ id, label, state, completed, total, unit }) => {
+        const { label: status, icon: Icon } = stageStatus[state];
+        const known = total !== undefined && total > 0;
+        const count = Math.min(completed ?? 0, total ?? Infinity);
+        const detail = known
+          ? unit === "bytes"
+            ? `${(count / 1024 ** 2).toFixed(1)} / ${(total / 1024 ** 2).toFixed(1)} MiB`
+            : `${count} / ${total} ${unit === "steps" ? "步" : unit === "components" ? "个组件" : "个文件"}`
+          : null;
+        return (
+          <li key={id} className="download-stage" data-state={state}>
+            <Icon size={16} aria-hidden="true" />
+            <span className="download-stage-name">{label}</span>
+            {known ? (
+              <progress max={total} value={count} aria-label={label + "进度"} />
+            ) : (
+              <span />
+            )}
+            <span className="download-stage-count">
+              {detail}
+              {known && <strong>{formatProgressPercent(count, total)}</strong>}
+            </span>
+            <span className="download-stage-state">{status}</span>
+          </li>
+        );
+      })}
+    </ol>
+  );
+}
 
 export default function NativeConnection({
   job,
@@ -58,13 +106,15 @@ export default function NativeConnection({
   const total = progress?.total;
   const completed =
     total === undefined ? 0 : Math.min(progress?.completed ?? 0, total);
-  const percent = total ? Math.floor((completed / total) * 1000) / 10 : 0;
-  const percentage = completed > 0 && percent === 0 ? "<0.1%" : `${percent}%`;
   const remaining =
     total === undefined
       ? null
       : Math.max(0, total - (progress?.completed ?? 0));
   const phase = installPhase(snapshot);
+  const stages = [
+    ...packStagesForJob(jobId),
+    ...(snapshot ? installStages(snapshot) : []),
+  ];
 
   async function cancel() {
     setCancelPending(true);
@@ -100,14 +150,16 @@ export default function NativeConnection({
             </div>
             <Download size={20} aria-hidden="true" />
           </div>
-          <progress
-            aria-label="资源处理进度"
-            value={
-              transfer.total === undefined ? undefined : transfer.completed
-            }
-            max={transfer.total}
-          />
-          {transfer.detail && <p>{transfer.detail}</p>}
+          {transfer.stages?.length ? (
+            <StageList
+              stages={[
+                ...transfer.stages,
+                { id: "install_game", label: "安装游戏", state: "queued" },
+              ]}
+            />
+          ) : (
+            <progress aria-label="资源处理进度" />
+          )}
         </section>
       )}
       {!jobId && !transfer && (
@@ -157,7 +209,7 @@ export default function NativeConnection({
                   <dd>
                     {total === undefined
                       ? "正在统计"
-                      : `${completed} / ${total}${total ? ` · ${percentage}` : ""}`}
+                      : `${completed} / ${total}${total ? ` · ${formatProgressPercent(completed, total)}` : ""}`}
                   </dd>
                 </div>
                 <div>
@@ -177,15 +229,16 @@ export default function NativeConnection({
               </dl>
             </div>
           )}
+          {stages.length > 0 && <StageList stages={stages} />}
           {running && !!activity?.current_files.length && (
-            <section className="native-job-files" aria-label="正在处理的文件">
-              <h3>
-                正在处理 <span>{activity.files_in_progress} 个文件</span>
-              </h3>
+            <details className="native-job-files">
+              <summary>
+                查看正在处理的 {activity.files_in_progress} 个文件
+              </summary>
               <ul>
                 {activity.current_files.map((file, index) => (
                   <li key={`${file.role}/${file.name}/${index}`}>
-                    <span>{fileRoles[file.role] ?? file.role}</span>
+                    <span>{downloadFileRoles[file.role] ?? file.role}</span>
                     <strong title={file.name}>{file.name}</strong>
                   </li>
                 ))}
@@ -197,7 +250,7 @@ export default function NativeConnection({
                   个文件正在处理。
                 </p>
               )}
-            </section>
+            </details>
           )}
           {notice && (
             <p className="native-job-notice" role="status">
