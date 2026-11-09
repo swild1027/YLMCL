@@ -433,3 +433,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-contract/src/、crates/ylmcl-orchestrator/src/lib.rs、frontend/、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
 - 后续计划：主树干净时接收明确候选。
 - 未决或分歧：本轮原生下载中取消，未做完整游戏安装及进世界。
+
+
+## W-172 · 2026-11-09 23:24 · 下载动效与交接连续性验收
+
+- 表达类型：修改、验证。
+- 主题与状态：DOWNLOAD-MOTION；implemented。
+- 内容：原生旧版8帧空白并重建卡片，新版0帧空白且节点保留。真实接收opacity、transform与stroke-dashoffset过渡。
+- 工程影响：数据刷新限定在下载相关消费者，折叠日志不再逐条渲染列表，任务交接连续。
+- 依据：target/download-motion-baseline.log；target/download-motion-icons-final.log；target/download-motion-icons-native.log；target/download-motion-icons-stage.log
+- 工作范围：frontend/、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
+- 后续计划：主树干净后接收明确候选，根据玩家实际长时间下载复核。
+- 未决或分歧：短流程帧采样不代表长期高负载；本次真实资源安装在主动取消时结束。

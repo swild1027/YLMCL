@@ -1,33 +1,32 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 290,
-  "updated_at": "2026-11-09T14:06:34.677Z",
-  "baseline_commit": "c501fab8f7f8f85ca089b4213495429f63748741",
+  "revision": 295,
+  "updated_at": "2026-11-09T15:24:27.011Z",
+  "baseline_commit": "9ceae88c57c89920d175042d3af6569df17dcd80",
   "session": null,
   "task": {
-    "id": "DOWNLOAD-STAGES",
+    "id": "DOWNLOAD-MOTION",
     "next_actions": [
-      "主树干净后接收 9ad3c74",
-      "后续下载调度按主机容量多源分流"
+      "共享主树干净后接收 dd0c7c5 和验收文档",
+      "根据真实使用继续定位长时间高负载表现"
     ],
     "status": "implemented",
     "scope": [
-      "crates/ylmcl-app/src/",
-      "crates/ylmcl-contract/src/",
-      "crates/ylmcl-orchestrator/src/lib.rs",
       "frontend/",
       "docs/ROADMAP.md",
       "agents/leader/",
       "agents/LOG.md"
     ],
     "completed": [
-      "9ad3c74 接入安装清单分组、实际计数和导入阶段衔接",
-      "原生复验同屏完成、处理中、待处理及取消保留结果"
+      "9ceae55 隔离状态与日志刷新，保留导入交接卡片",
+      "3b229db 阶段清单展开过渡",
+      "dd0c7c5 处理中图标旋转、完成勾选绘制与淡入淡出",
+      "111前端测试、锁定原生构建、真实WebView动效验收"
     ],
-    "stage": "下载阶段清单原生验收通过",
+    "stage": "下载动效、状态衔接与原生对照已完成",
     "blockers": [
-      "共享 main 主树仍含其他角色未提交协调记录，候选待接收。"
+      "共享 main 主树包含他人协调记录，候选保留在独立分支。"
     ],
     "non_goals": [
       "复制 PCL2 主题",
@@ -36,33 +35,38 @@
     "dependencies": [
       "cfdf1b8"
     ],
-    "objective": "任务页显示已完成、处理中、待处理阶段和实际分组计数"
+    "objective": "减少下载状态更新引起的卡顿，保持同一卡片和准确进度"
   },
   "read_next": [
     "docs/ROADMAP.md",
     "frontend/src/components/NativeConnection.tsx"
   ],
   "working_copy": {
-    "paths": [],
-    "note": "仅路线和验收记录。",
-    "attribution": "leader"
+    "attribution": "leader",
+    "note": "代码已提交，仅协调与验收文档。",
+    "paths": []
   },
   "evidence": [
     {
-      "summary": "Windows 原生 locked build；真实 WebView 慢速导入、游戏文件分组、并行计数、跨页和取消。前端111、App202、Contract86、编排集成48、CLI26通过。",
-      "ref": "9ad3c74",
-      "kind": "verified"
+      "kind": "verified",
+      "summary": "Windows locked构建，前端111。真实WebView确认spinner旋转，完成时opacity/transform/stroke-dashoffset过渡，卡片身份保留且无空白帧，阶段展开、日志与减少动态效果通过。",
+      "ref": "dd0c7c5"
     },
     {
-      "summary": "此次原生流程在下载中取消，未完成安装或进入世界；公开在线整合包未单独复测。",
-      "ref": "9ad3c74",
-      "kind": "unverified"
+      "kind": "observed",
+      "summary": "旧版短流程出现8个空白采样帧且替换任务卡；新旧样本均无大于34ms的帧间隔，不作通用性能结论。",
+      "ref": "9ceae88"
+    },
+    {
+      "kind": "unverified",
+      "summary": "此次受控慢源和真实游戏资源下载在取消时结束；长时高负载、完整在线整合包完成仍未作为此动效验证覆盖。",
+      "ref": "dd0c7c5"
     }
   ],
   "handoff": {
-    "summary": "产品 9ad3c74 阶段清单完成验收。",
-    "last_log": "W-171",
-    "released_session": "8676a87b-3999-46ff-9b5d-f185328e003b",
-    "released_at": "2026-11-09T14:06:34.677Z"
+    "summary": "下载动效候选 dd0c7c5 与前序刷新修正完成原生验证。",
+    "last_log": "W-172",
+    "released_session": "04e732cf-20e1-4240-9e22-b696cc1d8fe0",
+    "released_at": "2026-11-09T15:24:27.011Z"
   }
 }
