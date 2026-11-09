@@ -373,3 +373,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/。
 - 后续计划：接本地库和基础组件替换
 - 未决或分歧：GTNH 完整组件、其他来源
+
+
+## W-167 · 2026-11-09 14:38 · 官方 GTNH Prism 自包含包通过进世界
+
+- 表达类型：修改、验证。
+- 主题与状态：PACK-AUTH；in_progress。
+- 内容：Java17 进入世界并重开，第二次退出0
+- 工程影响：标准 Prism 与其他本地包沿用同一入口
+- 依据：target/gtnh-prism-acceptance，App188/Core58/ZIP3
+- 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/。
+- 后续计划：推进 packwiz 等剩余通路
+- 未决或分歧：其他 Java 和未接通的五类来源

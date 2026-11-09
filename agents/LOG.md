@@ -477,3 +477,17 @@
 结论：866486f 候选
 遗留：GTNH 完整组件、其他来源
 下一步：接本地库和基础组件替换
+
+
+## W-167 · 2026-11-09 14:38 · 官方 GTNH Prism 自包含包通过进世界
+
+工作轮数：W-167
+时间：2026-11-09 14:38
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/
+修改：映射包内 JAR、替换基础组件和 Windows LWJGL3 依赖
+发现：Java17 进入世界并重开，第二次退出0
+结论：43cba59 候选，原生构建通过
+遗留：其他 Java 和未接通的五类来源
+下一步：推进 packwiz 等剩余通路

@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 260,
-  "updated_at": "2026-11-09T06:17:21.351Z",
+  "revision": 265,
+  "updated_at": "2026-11-09T06:38:11.742Z",
   "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
   "session": null,
   "task": {
@@ -23,7 +23,8 @@
       "1d99d19 识别标准 Prism / MultiMC ZIP，复用实例安装",
       "15089ef 接入 HMCL 标准组件及 MCBBS 1/2 完整本地包",
       "43f6f6f 大包流式导入，去除 512 MiB 容器限额",
-      "866486f 启动入口、JVM、Tweaker 和可校验附加库进入版本图"
+      "866486f 启动入口、JVM、Tweaker 和可校验附加库进入版本图",
+      "43cba59 自包含 Prism 组件、本地 JAR、GTNH 2.9.0 Java17 两次进世界"
     ],
     "blockers": [],
     "non_goals": [
@@ -33,12 +34,12 @@
       "a885ce6"
     ],
     "next_actions": [
-      "推进 Prism 包内本地库映射、基础组件替换和 GTNH",
-      "接其余五类整合包通路"
+      "接 packwiz 及其余未覆盖通路",
+      "扩大 Java、组件、平台覆盖与实测"
     ],
     "status": "in_progress",
     "id": "PACK-AUTH",
-    "stage": "Prism 可叠加补丁已接入",
+    "stage": "GTNH 2.9.0 Prism 自包含组件包实测通过",
     "scope": [
       "crates/ylmcl-app/src/",
       "crates/ylmcl-orchestrator/src/zip.rs",
@@ -65,26 +66,26 @@
     "crates/ylmcl-app/src/modpack.rs"
   ],
   "working_copy": {
-    "note": "866486f 候选，未合 main",
     "paths": [],
+    "note": "43cba59 候选，未合 main",
     "attribution": "leader"
   },
   "evidence": [
     {
-      "ref": "866486f",
-      "summary": "CLI、Tauri locked 编译与格式检查通过",
-      "kind": "verified"
+      "ref": "43cba59",
+      "kind": "verified",
+      "summary": "GTNH 2.9.0 官方包安装、323 模组、两次进世界及退出0；App188/Core58/ZIP3；原生锁定构建"
     },
     {
-      "ref": "866486f",
-      "summary": "逐包实装按用户安排暂缓，GTNH 本地 JAR 和基础库替换未接",
-      "kind": "unverified"
+      "ref": "43cba59",
+      "kind": "unverified",
+      "summary": "其他 Java 主版本和剩余平台；LittleSkin 真实联机"
     }
   ],
   "handoff": {
     "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
-    "last_log": "W-166",
-    "released_session": "7b58f83a-5c80-4646-9c3d-5286db1b62f3",
-    "released_at": "2026-11-09T06:17:21.351Z"
+    "last_log": "W-167",
+    "released_session": "5d59d14b-fd18-4438-aa16-b3f9a5112246",
+    "released_at": "2026-11-09T06:38:11.742Z"
   }
 }
