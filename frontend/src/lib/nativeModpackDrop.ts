@@ -53,11 +53,8 @@ export function useNativeModpackDrop(
             try {
               const path = droppedModpack(paths);
               currentStart.current();
-              const result = await nativeInstanceStore.importAndInstall(path);
-              currentNotify.current(
-                `已导入 ${result.imported.instance.name}，正在进入安装任务。`,
-              );
-              currentJob.current(result.jobId);
+              const { jobId } = await nativeInstanceStore.importAndInstall(path);
+              currentJob.current(jobId);
             } catch (cause) {
               currentNotify.current(
                 `整合包未能进入安装：${getErrorMessage(cause)}`,
