@@ -873,6 +873,13 @@ mod tests {
         assert!(installed.is_installed());
         assert_eq!(installed.runtime_version().unwrap(), "Pack");
         assert_eq!(installed.game_version().unwrap(), "1.20.1");
+        let error = service
+            .set_instance_loader(ylmcl_contract::SetInstanceLoaderRequest {
+                instance_id: result.instance.id.clone(),
+                loader: None,
+            })
+            .unwrap_err();
+        assert!(error.message.contains("现有版本文件"));
         let writable = installed.writable_game_dir("Pack", None);
         assert_eq!(writable, result.instance.game_dir.join("versions/Pack"));
         assert_eq!(

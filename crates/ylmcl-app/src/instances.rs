@@ -334,10 +334,12 @@ impl LoadedInstance {
     }
 
     fn client_jar_path(&self, jar_id: &str) -> PathBuf {
-        self.game_dir()
-            .join("versions")
-            .join(safe_name(jar_id))
-            .join(format!("{}.jar", safe_name(jar_id)))
+        let file_name = if self.preserves_existing_layout() {
+            jar_id.to_string()
+        } else {
+            safe_name(jar_id)
+        };
+        self.version_dir(jar_id).join(format!("{file_name}.jar"))
     }
 
     /// True when a component that can load mods is present. This is the real
@@ -1480,9 +1482,9 @@ pub(crate) fn set_loader(
     let loaded = registry
         .find(&request.instance_id)
         .ok_or_else(|| invalid_argument(format!("unknown instance: {}", request.instance_id)))?;
-    if loaded.is_local() {
+    if loaded.preserves_existing_layout() {
         return Err(invalid_argument(
-            "the loader of a local version comes from its existing version files",
+            "此客户端的加载器由现有版本文件决定；更换加载器请新建实例，保留原客户端的启动配置。",
         ));
     }
     let game_version = loaded.game_version()?;
