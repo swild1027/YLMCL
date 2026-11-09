@@ -215,6 +215,39 @@ impl std::fmt::Debug for LaunchPlan {
 }
 
 impl LaunchPlan {
+    /// BootstrapLauncher filters by filename. A Forge child can inherit the
+    /// vanilla JAR even though its version name denotes the Forge profile.
+    pub fn resolve_bootstrap_ignore_list(&mut self) {
+        if self.main_class != "cpw.mods.bootstraplauncher.BootstrapLauncher" {
+            return;
+        }
+        let version_jar = format!("{}.jar", self.id);
+        let client_jar = self
+            .client_jar
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        if client_jar == version_jar {
+            return;
+        }
+        for argument in &mut self.jvm_args {
+            if let Some(list) = argument.strip_prefix("-DignoreList=") {
+                let entries = list
+                    .split(',')
+                    .map(|entry| {
+                        if entry == version_jar {
+                            client_jar.as_ref()
+                        } else {
+                            entry
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                *argument = format!("-DignoreList={entries}");
+            }
+        }
+    }
+
     /// Drop classpath entries whose jar no longer exists on disk.
     pub fn retain_existing(&mut self) {
         self.classpath.retain(|path| path.exists());

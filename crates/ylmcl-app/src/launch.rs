@@ -294,13 +294,14 @@ pub(crate) fn prepare(
         paths
     };
     let path_options = options_for(spec);
-    let plan =
+    let mut plan =
         resolve_legacy_launch_plan(&paths, &spec.version, &path_options).map_err(|error| {
             CommandError::new(
                 ErrorCode::InstallFailed,
                 format!("cannot plan launch: {error}"),
             )
         })?;
+    plan.resolve_bootstrap_ignore_list();
     if !plan.client_jar.is_file() {
         return Err(CommandError::new(
             ErrorCode::InstallFailed,
