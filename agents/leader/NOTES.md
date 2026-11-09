@@ -409,3 +409,15 @@
 - 工作范围：crates/ylmcl-app/src/、crates/ylmcl-orchestrator/src/zip.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md、frontend/、fixtures/pack-auth/、crates/ylmcl-contract/src/、crates/ylmcl-app/Cargo.toml、Cargo.lock、frontend/src-tauri/Cargo.lock、crates/ylmcl-app/tests/local_version_target.rs、crates/ylmcl-core/src/arguments.rs、crates/ylmcl-core/src/launch.rs、crates/ylmcl-orchestrator/src/zip.rs、crates/ylmcl-cli/src/instance.rs、crates/ylmcl-orchestrator/Cargo.toml、crates/ylmcl-orchestrator/src/zip/、crates/ylmcl-core/src/install_plan.rs、docs/DOWNLOAD-ENGINE-REVIEW.md、crates/ylmcl-download/、crates/ylmcl-storage/、crates/ylmcl-core/src/modrinth.rs、crates/ylmcl-orchestrator/src/lib.rs、crates/ylmcl-orchestrator/src/installer.rs、crates/ylmcl-orchestrator/src/installer_package.rs、crates/ylmcl-cli/src/main.rs。
 - 后续计划：干净主树接收明确提交。使用固定测试样本验证墙钟吞吐、主机预算和 SSD 写入。
 - 未决或分歧：LittleSkin真实认证、ATF5和Tekkit进世界、物理拖放、旧清单与在线目录，以及 PCL 同源基准。
+
+
+## W-170 · 2026-11-09 21:49 · 下载任务全局入口与等待状态验收
+
+- 表达类型：修改、验证。
+- 主题与状态：PLAYER-TASK-VISIBILITY；implemented。
+- 内容：两份痛点调查一致要求解释等待和失败恢复。实际原生显示 27 / 3665、0.7%、299.1 KiB/s，离页返回继续观察，任务取消后浮标移除。
+- 工程影响：进度来自真实状态与网络字节。窗口跨页仍能看见任务，不需要连续刷新原生 IPC 事件日志。
+- 依据：docs/ROADMAP.md；target/task-visibility-cdp-7a08ec1.log；target/task-visibility-native-7a08ec1.log；target/task-visibility-install.png
+- 工作范围：frontend/、crates/ylmcl-contract/src/、crates/ylmcl-app/src/、crates/ylmcl-download/src/manager.rs、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
+- 后续计划：主树干净后接收明确候选。以同一状态规范补齐登录、Java和启动及每主机调度。
+- 未决或分歧：在线公开包原生全程、物理拖放、包内逐文件、统一任务历史与取消、登录及启动分阶段、多源调度。

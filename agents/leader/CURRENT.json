@@ -1,143 +1,76 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 280,
-  "updated_at": "2026-11-09T12:39:14.400Z",
-  "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
+  "revision": 285,
+  "updated_at": "2026-11-09T13:49:56.602Z",
+  "baseline_commit": "cfdf1b80e226253ed5e018f0a5e78350ac4a183b",
   "session": null,
   "task": {
-    "objective": "完成整合包安装计划，拖放直接安装，审查下载引擎并对比 PCL2/Rust 方案",
-    "completed": [
-      "010cadd，本地 Modrinth / CurseForge 包内识别与共享导入入口",
-      "前端、后端和审查辅助卡已发共享队列",
-      "0d07c52 接入前端 bed6524、后端 bc57657",
-      "主控复验 CLI 正负样本、配置落盘、前端 111 项与锁定原生构建",
-      "e0aeb7f 账号、角色绑定、DPAPI 会话、启动注入",
-      "后端、前端、审查已发辅助卡",
-      "cce585f 接入原生界面及 Tauri 命令，修正失败选角和密码状态",
-      "83a9fb8 修正在线账号提示断言，local_version_target 10/10",
-      "dc858f3 头像卡切换与按账号移除",
-      "ac73dd5 修复 Forge 继承 JAR 忽略名单",
-      "最小 CurseForge ZIP 实装 3667 文件，进入并保存单人世界，正常退出",
-      "原生组合构建与 Edge 登录失败/多角色模拟验证",
-      "1d99d19 识别标准 Prism / MultiMC ZIP，复用实例安装",
-      "15089ef 接入 HMCL 标准组件及 MCBBS 1/2 完整本地包",
-      "43f6f6f 大包流式导入，去除 512 MiB 容器限额",
-      "866486f 启动入口、JVM、Tweaker 和可校验附加库进入版本图",
-      "43cba59 自包含 Prism 组件、本地 JAR、GTNH 2.9.0 Java17 两次进世界",
-      "f12c4b4 完整客户端 ZIP 导入、隔离目录、依赖补全与实际版本信息",
-      "f5836fd MCBBS fileApi 文件与 CurseForge 引用、嵌入文件 SHA-1 校验",
-      "f3a7ba0 Prism 外部命令和 packwiz 引导包显式拒绝",
-      "16b0581 完整客户端保留原始路径与加载器配置归属",
-      "91d71ae 拖入直接进入安装并关闭导入弹窗",
-      "fd52842 五种发布方哈希复用下载与原子校验",
-      "b11ede2 packwiz原生ZIP索引/客户端/可选禁用",
-      "d011da6 FTB JSON分发清单与内存/路径保留",
-      "6c90899，真实 Forge 1.12.2 spec 0 安装",
-      "73e0693，Tekkit 2 Solder 157 个组件与游戏安装完成",
-      "bc981d3，ATLauncher 现代清单实装，ATF5 启动窗口、退出0",
-      "a8b6727，原生拖放事件验收，下载任务直接打开",
-      "dbe5372 / 478de28，下载计量与 CLI 显式配置优先级",
-      "下载引擎源码、PCL 对照、实装观察与 Rust 选型"
-    ],
-    "blockers": [
-      "共享 main 仍含其他角色的未提交协调记录，等待干净主树接收明确候选。",
-      "LittleSkin 成功登录、续期与联机需真实账号。"
-    ],
-    "non_goals": [
-      "服务端套件"
-    ],
-    "dependencies": [
-      "a885ce6"
-    ],
+    "id": "PLAYER-TASK-VISIBILITY",
     "next_actions": [
-      "共享主树干净时接收 478de28 和验收文档",
-      "控制变量测固定并发、真实墙钟吞吐、每主机退避与 SSD I/O",
-      "补充线上目录、packwiz 引导、历史专有格式和明确的自定义运行逻辑"
+      "接收 7a08ec1 及路线记录",
+      "按真实阶段补齐登录、Java 准备与启动诊断",
+      "接入主机预算与多源并发、包内逐文件状态和资源任务历史"
     ],
     "status": "implemented",
-    "id": "PACK-AUTH",
-    "stage": "本轮候选验收与下载引擎深度审查完成",
     "scope": [
+      "frontend/",
+      "crates/ylmcl-contract/src/",
       "crates/ylmcl-app/src/",
-      "crates/ylmcl-orchestrator/src/zip.rs",
+      "crates/ylmcl-download/src/manager.rs",
       "docs/ROADMAP.md",
       "agents/leader/",
-      "agents/LOG.md",
-      "frontend/",
-      "fixtures/pack-auth/",
-      "crates/ylmcl-contract/src/",
-      "crates/ylmcl-app/Cargo.toml",
-      "Cargo.lock",
-      "frontend/src-tauri/Cargo.lock",
-      "crates/ylmcl-app/tests/local_version_target.rs",
-      "crates/ylmcl-core/src/arguments.rs",
-      "crates/ylmcl-core/src/launch.rs",
-      "crates/ylmcl-orchestrator/src/zip.rs",
-      "crates/ylmcl-cli/src/instance.rs",
-      "crates/ylmcl-orchestrator/Cargo.toml",
-      "crates/ylmcl-orchestrator/src/zip/",
-      "crates/ylmcl-core/src/install_plan.rs",
-      "docs/DOWNLOAD-ENGINE-REVIEW.md",
-      "crates/ylmcl-download/",
-      "crates/ylmcl-storage/",
-      "crates/ylmcl-core/src/modrinth.rs",
-      "crates/ylmcl-orchestrator/src/lib.rs",
-      "crates/ylmcl-orchestrator/src/installer.rs",
-      "crates/ylmcl-orchestrator/src/installer_package.rs",
-      "crates/ylmcl-cli/src/main.rs"
-    ]
+      "agents/LOG.md"
+    ],
+    "completed": [
+      "两份玩家痛点报告及现有路径对照",
+      "2ef122c，任务快照与浮标、整合包原生阶段和资源摘要",
+      "7e3ae6f，保留低于百分之一的有效进度",
+      "7a08ec1，手动与在线下载对话框实时步骤"
+    ],
+    "stage": "真实桌面任务入口和等待反馈已验收",
+    "blockers": [
+      "main 主树还有其他角色的未提交协作记录，候选等待干净主树接收。"
+    ],
+    "non_goals": [
+      "复制 PCL2 主题",
+      "改动每主机调度策略"
+    ],
+    "dependencies": [
+      "cfdf1b8"
+    ],
+    "objective": "实现下载浮标、真实安装阶段与文件信息并对照两份玩家痛点调查"
   },
   "read_next": [
     "docs/ROADMAP.md",
-    "docs/DOWNLOAD-ENGINE-REVIEW.md"
+    "frontend/src/components/NativeConnection.tsx"
   ],
   "working_copy": {
-    "note": "产品候选已精确提交；收尾提交仅登记与验收文档。",
-    "paths": [],
-    "attribution": "leader"
+    "note": "仅验收与协调记录待提交。",
+    "attribution": "leader",
+    "paths": []
   },
   "evidence": [
     {
+      "summary": "锁定 Windows 原生构建，前端 111 项。真实 WebView 慢速 FTB 导入、跨页浮标、实时文件名/速率、取消和手动导入窗口完成验证。",
       "kind": "verified",
-      "summary": "完整客户端流程2/2，本地版本10/10，Clippy -D warnings；前序 f3a7ba0 App196、Core58，未受后续路径和loader修正影响的结果复用",
-      "ref": "16b0581"
+      "ref": "7a08ec1"
     },
     {
+      "summary": "App 201、Contract 86、Download library 33、资源安装集成 25 项通过；Clippy 无警告。",
+      "kind": "verified",
+      "ref": "2ef122c"
+    },
+    {
+      "summary": "公开在线包原生全程、资源任务细粒度进度、实体鼠标拖放及跨阶段 ETA。",
       "kind": "unverified",
-      "summary": "新增完整客户端真实游戏世界、公开远程MCBBS包实装；LittleSkin成功登录/联机；原生packwiz/专有分发通路",
-      "ref": "16b0581"
-    },
-    {
-      "summary": "pnpm native:build，locked release成功；开发副本SHA256 248879b761edb18984e0fedf585087ca5dcc8afd4f8758ad1e4a3ea100052289；target/client-zip-native-build-final.log",
-      "ref": "16b0581",
-      "kind": "verified"
-    },
-    {
-      "ref": "a8b6727",
-      "kind": "verified",
-      "summary": "Windows 原生 locked release，WebView 注入实际 Tauri 拖放事件，合法 ZIP 显示安装任务，坏包反馈；前端 111 项通过。"
-    },
-    {
-      "ref": "bc981d3",
-      "kind": "verified",
-      "summary": "All The Fabric 5 从真实 CDN 导入154件，游戏补装3650文件，Java17窗口可响应、关闭退出0。Tekkit 2 157组件及 Forge 后续安装成功。"
-    },
-    {
-      "ref": "478de28",
-      "kind": "verified",
-      "summary": "CLI 全部 crate 测试通过；真实实例显式并发16覆盖持久8，明确缓存目录已启用。App 201、download 61 项通过。"
-    },
-    {
-      "ref": "478de28",
-      "kind": "unverified",
-      "summary": "ATF5/Tekkit 2 进世界、物理文件拖放、LittleSkin 真实认证与同源 PCL 性能对照未验。"
+      "ref": "7a08ec1"
     }
   ],
   "handoff": {
-    "summary": "候选产品 478de28 与桌面 a8b6727 完成本轮验收。保留已知来源和验证边界，主树待干净后接收。",
-    "last_log": "W-169",
-    "released_session": "737ee412-8439-4e4e-9845-ff4effa8e237",
-    "released_at": "2026-11-09T12:39:14.400Z"
+    "last_log": "W-170",
+    "summary": "下载可视化产品候选 7a08ec1 已验收。",
+    "released_session": "e6789848-53ac-4239-a142-bc5fb8c7b6e5",
+    "released_at": "2026-11-09T13:49:56.602Z"
   }
 }
