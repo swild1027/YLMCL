@@ -81,6 +81,7 @@ pub(super) fn identify(archive: &mut PackArchive) -> Result<Option<LocalPack>, C
             prism_patch: None,
             mapped: Vec::new(),
             memory_mb: None,
+            archives: Vec::new(),
         },
         name: Some(version.clone()),
     }))

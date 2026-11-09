@@ -138,6 +138,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<LocalPack, CommandError> {
             prism_patch: None,
             mapped: Vec::new(),
             memory_mb,
+            archives: Vec::new(),
         },
     })
 }

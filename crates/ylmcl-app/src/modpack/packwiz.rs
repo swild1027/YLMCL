@@ -234,6 +234,7 @@ pub(super) async fn identify(
             prism_patch: None,
             mapped,
             memory_mb: None,
+            archives: Vec::new(),
         },
     }))
 }

@@ -7,7 +7,7 @@ use zip::ZipArchive;
 
 use super::safe_entry_path;
 
-const MAX_UNPACKED_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+pub const MAX_UNPACKED_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 
 /// A seekable archive keeps only its central directory in memory.
 pub struct PackArchive {
@@ -76,6 +76,17 @@ impl PackArchive {
         mapped: &[(String, String)],
     ) -> Result<(), String> {
         let mut remaining = MAX_UNPACKED_BYTES;
+        self.extract_with_budget(prefix, staging, excludes, mapped, &mut remaining)
+    }
+
+    pub fn extract_with_budget(
+        &mut self,
+        prefix: &Path,
+        staging: &Path,
+        excludes: &[String],
+        mapped: &[(String, String)],
+        remaining: &mut u64,
+    ) -> Result<(), String> {
         for (name, raw_name) in &self.names {
             let path = Path::new(name);
             if !path.starts_with(prefix) || excludes.iter().any(|exclude| name == exclude) {
@@ -87,7 +98,7 @@ impl PackArchive {
                 fs::create_dir_all(&target).map_err(|error| error.to_string())?;
                 continue;
             }
-            copy_entry(&mut self.zip, raw_name, &target, &mut remaining)?;
+            copy_entry(&mut self.zip, raw_name, &target, remaining)?;
         }
         for (source, target) in mapped {
             let raw_name = self
@@ -95,7 +106,7 @@ impl PackArchive {
                 .get(source)
                 .ok_or_else(|| format!("zip entry {source} not found"))?;
             let target = staging.join(prefix).join(safe_entry_path(target)?);
-            copy_entry(&mut self.zip, raw_name, &target, &mut remaining)?;
+            copy_entry(&mut self.zip, raw_name, &target, remaining)?;
         }
         Ok(())
     }

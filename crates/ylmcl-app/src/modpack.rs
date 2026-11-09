@@ -32,6 +32,7 @@ mod ftb;
 mod hmcl;
 mod packwiz;
 pub(crate) mod prism;
+mod solder;
 
 enum PackFormat {
     Modrinth,
@@ -42,6 +43,7 @@ enum PackFormat {
     Client,
     Packwiz,
     Ftb,
+    Solder,
 }
 
 struct LocalPack {
@@ -72,7 +74,17 @@ pub(crate) async fn import_local(
         if bytes.len() > MAX_INDEX_BYTES {
             return Err(CommandError::invalid_argument("整合包清单超过 16 MiB。"));
         }
-        let pack = ftb::parse(&bytes)?;
+        let json: Value = serde_json::from_slice(&bytes)
+            .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+        let (format, pack) = if json.get("targets").is_some() {
+            (PackFormat::Ftb, ftb::parse(&bytes)?)
+        } else if json.get("minecraft").is_some() && json.get("mods").is_some() {
+            (PackFormat::Solder, solder::parse(&bytes)?)
+        } else {
+            return Err(CommandError::invalid_argument(
+                "无法识别此分发清单，请选择具体版本的 FTB 或 Solder 清单。",
+            ));
+        };
         if request
             .name
             .as_deref()
@@ -87,7 +99,7 @@ pub(crate) async fn import_local(
             None,
             pack.plan,
             pack.overrides,
-            PackFormat::Ftb,
+            format,
         )
         .await;
     }
@@ -259,6 +271,7 @@ async fn import_plan(
         PackFormat::Client => (CLIENT_PACK_ADAPTER, "client"),
         PackFormat::Packwiz => (crate::source::PACKWIZ_ADAPTER, "packwiz"),
         PackFormat::Ftb => (crate::source::FTB_PACK_ADAPTER, "ftb"),
+        PackFormat::Solder => (crate::source::SOLDER_PACK_ADAPTER, "solder"),
     };
     let pack_sha1 = ylmcl_storage::sha1_file(&request.path)
         .await
@@ -400,6 +413,13 @@ struct OverridesDir {
     prism_patch: Option<prism::LaunchPatch>,
     mapped: Vec<(String, String)>,
     memory_mb: Option<i32>,
+    archives: Vec<ComponentArchive>,
+}
+
+struct ComponentArchive {
+    url: String,
+    checksum: ylmcl_storage::FileHash,
+    size: Option<u64>,
 }
 
 async fn populate(
@@ -409,6 +429,16 @@ async fn populate(
     overrides: OverridesDir,
     plan: &ModpackPlan,
 ) -> Result<PopulateStats, CommandError> {
+    let download_config = crate::install::file_download_config(config)?;
+    let download = DownloadManager::new(download_config).map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("cannot start the modpack downloader: {error}"),
+        )
+    })?;
+    let archives = overrides.archives;
+    let archive_count =
+        populate_components(&download, game_dir, archives, plan.loader.is_some()).await?;
     let destination = game_dir.to_path_buf();
     let overrides_count = if let Some(mut archive) = archive {
         tokio::task::spawn_blocking(move || {
@@ -448,18 +478,10 @@ async fn populate(
 
     if plan.files.is_empty() {
         return Ok(PopulateStats {
-            files: 0,
+            files: archive_count,
             overrides: overrides_count,
         });
     }
-
-    let download_config = crate::install::file_download_config(config)?;
-    let download = DownloadManager::new(download_config).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot start the modpack downloader: {error}"),
-        )
-    })?;
 
     let mut set = JoinSet::new();
     for file in &plan.files {
@@ -511,7 +533,10 @@ async fn populate(
     while let Some(joined) = set.join_next().await {
         match joined {
             Ok(Ok(())) => {}
-            Ok(Err(error)) => return Err(error),
+            Ok(Err(error)) => {
+                set.shutdown().await;
+                return Err(error);
+            }
             Err(error) => {
                 return Err(CommandError::new(
                     ErrorCode::InstallFailed,
@@ -521,9 +546,114 @@ async fn populate(
         }
     }
     Ok(PopulateStats {
-        files: plan.files.len(),
+        files: plan.files.len() + archive_count,
         overrides: overrides_count,
     })
+}
+
+async fn populate_components(
+    download: &DownloadManager,
+    game_dir: &Path,
+    archives: Vec<ComponentArchive>,
+    has_loader: bool,
+) -> Result<usize, CommandError> {
+    if archives.is_empty() {
+        return Ok(0);
+    }
+    let count = archives.len();
+    let directory = game_dir.join(".ylmcl/pack-import");
+    tokio::fs::create_dir_all(&directory)
+        .await
+        .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+    let mut set = JoinSet::new();
+    let mut containers = std::collections::BTreeMap::new();
+    for (index, component) in archives.into_iter().enumerate() {
+        // Solder bundles can direct hundreds of ZIPs at a single server.
+        // Keep this archive lane small while the normal download limit still applies.
+        if set.len() == 8 {
+            collect_component(&mut set, &mut containers).await?;
+        }
+        let download = download.clone();
+        let destination = directory.join(format!("{index}.zip"));
+        set.spawn(async move {
+            download
+                .download_bounded(
+                    &DownloadSpec::with_checksum(
+                        [component.url],
+                        component.checksum,
+                        component.size,
+                    ),
+                    &destination,
+                    Default::default(),
+                    ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES,
+                )
+                .await
+                .map_err(|error| {
+                    CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("组件 ZIP 下载失败：{error}"),
+                    )
+                })?;
+            Ok::<_, CommandError>((index, destination))
+        });
+    }
+    while !set.is_empty() {
+        collect_component(&mut set, &mut containers).await?;
+    }
+    let game_dir = game_dir.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        let staging = directory.join("extracted");
+        let mut remaining = ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES;
+        for path in containers.into_values() {
+            let mut archive = PackArchive::open(&path).map_err(CommandError::invalid_argument)?;
+            for name in archive.names() {
+                let lower = name.to_ascii_lowercase();
+                if lower.split('/').next() == Some(".ylmcl") {
+                    return Err(CommandError::invalid_argument("组件 ZIP 不能覆盖启动器管理目录。"));
+                }
+                if !has_loader && (matches!(lower.as_str(), "bin/modpack.jar" | "bin/version.json")
+                    || (lower.starts_with("mods/") && lower.ends_with(".jar")))
+                {
+                    return Err(CommandError::invalid_argument(
+                        "组件包含 Mod 或自定义启动入口，但清单没有声明受支持的加载器，无法按原版安装。",
+                    ));
+                }
+            }
+            archive.extract_with_budget(Path::new(""), &staging, &[], &[], &mut remaining)
+                .map_err(CommandError::invalid_argument)?;
+            if staging.is_dir() {
+                merge_directory(&staging, &game_dir)?;
+                std::fs::remove_dir_all(&staging)
+                    .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+            }
+        }
+        std::fs::remove_dir_all(&directory)
+            .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+        Ok(count)
+    })
+    .await
+    .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?
+}
+
+async fn collect_component(
+    set: &mut JoinSet<Result<(usize, PathBuf), CommandError>>,
+    containers: &mut std::collections::BTreeMap<usize, PathBuf>,
+) -> Result<(), CommandError> {
+    let result = set
+        .join_next()
+        .await
+        .expect("component is in flight")
+        .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))
+        .and_then(|result| result);
+    let (index, path) = match result {
+        Ok(value) => value,
+        Err(error) => {
+            set.shutdown().await;
+            return Err(error);
+        }
+    };
+    containers.insert(index, path);
+    Ok(())
 }
 
 fn merge_directory(source: &Path, destination: &Path) -> Result<usize, CommandError> {
@@ -612,6 +742,7 @@ fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> 
         prism_patch: None,
         mapped: Vec::new(),
         memory_mb: None,
+        archives: Vec::new(),
     })
 }
 
@@ -957,6 +1088,79 @@ mod tests {
 
     #[test]
     fn client_launch_child() {}
+
+    #[tokio::test]
+    async fn solder_zip_components_merge_in_declared_order_and_require_a_loader_for_mods() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use ylmcl_storage::{hash_bytes, HashAlgorithm};
+        for declared_loader in [true, false] {
+            let first = zip(&[
+                ("config/order.txt", b"first"),
+                ("bin/modpack.jar", b"source bootstrap"),
+            ]);
+            let second = zip(&[
+                ("config/order.txt", b"second"),
+                ("mods/example.jar", b"mod payload"),
+            ]);
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let manifest = serde_json::json!({"minecraft":"1.12.2","forge":null,"memory":3072,"mods":[
+                {"name":if declared_loader{"forge"}else{"bootstrap"},"version":"14.23.5.2860","url":format!("{base}/one.zip"),"md5":hash_bytes(&first,HashAlgorithm::Md5),"filesize":first.len()},
+                {"name":"content","version":"1","url":format!("{base}/two.zip"),"md5":hash_bytes(&second,HashAlgorithm::Md5),"filesize":second.len()}]});
+            let server = tokio::spawn(async move {
+                for _ in 0..2 {
+                    let (mut socket, _) = listener.accept().await.unwrap();
+                    let mut request = [0; 4096];
+                    let read = socket.read(&mut request).await.unwrap();
+                    let payload =
+                        if String::from_utf8_lossy(&request[..read]).starts_with("GET /one.zip ") {
+                            &first
+                        } else {
+                            &second
+                        };
+                    socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",payload.len()).as_bytes()).await.unwrap();
+                    socket.write_all(payload).await.unwrap();
+                }
+            });
+            let data = data_dir();
+            let path = data.path().join("solder.json");
+            std::fs::write(&path, manifest.to_string()).unwrap();
+            let service = AppService::new(AppConfig {
+                data_dir: Some(data.path().to_path_buf()),
+                ..Default::default()
+            })
+            .unwrap();
+            let imported = service
+                .import_modpack(ImportModpackRequest {
+                    path,
+                    name: None,
+                    java: None,
+                })
+                .await;
+            if declared_loader {
+                let imported = imported.unwrap();
+                assert_eq!(imported.loader.unwrap().version, "14.23.5.2860");
+                assert_eq!(
+                    std::fs::read(imported.instance.game_dir.join("config/order.txt")).unwrap(),
+                    b"second"
+                );
+                assert_eq!(
+                    std::fs::read(imported.instance.game_dir.join("mods/example.jar")).unwrap(),
+                    b"mod payload"
+                );
+                assert!(!imported
+                    .instance
+                    .game_dir
+                    .join(".ylmcl/pack-import")
+                    .exists());
+            } else {
+                let error = imported.unwrap_err();
+                assert!(error.message.contains("没有声明受支持的加载器"), "{error}");
+                assert!(instances::list(data.path()).unwrap().instances.is_empty());
+            }
+            server.await.unwrap();
+        }
+    }
 
     #[tokio::test]
     async fn ftb_manifest_import_preserves_paths_filters_server_files_and_sets_memory() {

@@ -8,7 +8,7 @@ use std::io::Read;
 use std::path::{Component, Path, PathBuf};
 
 mod pack;
-pub use pack::PackArchive;
+pub use pack::{PackArchive, MAX_UNPACKED_BYTES};
 
 const MAX_ENTRY_UNCOMPRESSED: usize = 512 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED: usize = 2 * 1024 * 1024 * 1024;
