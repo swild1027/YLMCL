@@ -168,3 +168,43 @@ cargo test --release -p ylmcl-orchestrator --test install_orchestrator controlle
 小文件有局部收益，16 MiB 的中位耗时增加约 36.3%，因此保留当前系统复制和私有副本校验。两臂使用各自已有的暂存实现，对照包含读、写和同步差异，不能单独归因于 SHA-1 或物理磁盘。未测公网或完整安装。
 
 复跑：`cargo test --release -p ylmcl-orchestrator --test install_orchestrator audit_verified_stage_copy --locked --offline -- --ignored --nocapture --test-threads=1`。可用 `YLMCL_STAGE_COPY_EVIDENCE` 指定绝对输出路径。80 次原始样本见 [d6-stage-copy-release.json](../fixtures/download-engine/d6-stage-copy-release.json)。
+
+### D6 第二轮：下载体与有限 Range（01c530d）
+
+Windows 优化构建，8 MiB 固定内容、已知 SHA-1、隔离临时目录。每臂每档 20 次，轮换次序。所有样本下载相同字节，最终逐字节验证。计时从请求到校验、同步和原子发布完成；分片包含私有文件同步、顺序拼接与整件校验。
+
+| 回环样本 | 单流 P50 / P95 | 候选 P50 / P95 |
+| --- | ---: | ---: |
+| 无限速，下载体 I/O | 46.49 / 92.39 ms | 64 KiB 缓冲 58.68 / 79.59 ms；流中 SHA-1 52.77 / 82.09 ms |
+| 无限速，分片对照 | 59.58 / 68.21 ms | 2 片 48.47 / 67.21 ms；4 片 39.88 / 59.79 ms |
+| 每连接独立限速 | 340.13 / 348.22 ms | 2 片 196.87 / 210.44 ms；4 片 117.03 / 123.13 ms |
+| 来源共享限速 | 341.29 / 346.94 ms | 2 片 356.13 / 371.78 ms；4 片 351.55 / 366.03 ms |
+
+共享限速的所有请求按同一固定时间表发块，避免把 Windows 定时器的累计唤醒延迟误当成分片加速。该夹具强制 HTTP/1.1，每片独立请求并通过共享许可；只对比简化原型，未接生产 DownloadManager，未测 HTTP/2、生产任务间预算、异步暂停和跨执行分片恢复。流中 SHA-1 只测一种算法，未验证增量校验覆盖其余外部格式与恢复边界。
+
+**接收决定：保留生产单流、现有写入和校验。** 缓冲和流中校验在此样本的中位数回退，不能由 P95 单独推导净收益。分片在每连接限速样本中确有收益，但在来源总限速的中位和尾部都回退；尚无真实来源上的收益识别和恢复证据，因此不接默认路径或保留第二套生产引擎。D6 已接入的热缓存单遍检查、最终发布同步和现有暂存方式保持。生产仍是 `9e9ae24`。
+
+复跑：`cargo test --release -p ylmcl-download --test io_audit --locked --offline -- --ignored --nocapture --test-threads=1`；`YLMCL_BODY_IO_EVIDENCE` 可指定绝对输出路径。240 次原始样本见 [d6-body-ranges-release.json](../fixtures/download-engine/d6-body-ranges-release.json)。
+
+## D7 整包验收
+
+**验收结论：暂不接收 main。** 产品树为 `9e9ae241a4b65c554a8aa71667c2d1c913f74b2c`（`codex/leader-pack-auth`）；本轮其后只增加诊断、回归及记录。实际 CLI 为 release，桌面为独立构建的真实 Tauri/WebView。main 仍为 `a885ce6`。
+
+| 验收项 | 实际结果 |
+| --- | --- |
+| 工作区与壳 | 根 workspace 串行 `--locked --offline` 815 通过、6 忽略、0 失败；全目标 Clippy（`-D warnings`）和格式通过。前端 116 通过，TypeScript/native 构建通过。独立 Tauri lib 7 通过、全目标 Clippy、格式、原生 debug 编译通过。长构建目录的一次 MSVC `LNK1104` 用独立短 target 复跑通过，未定根因。 |
+| 原生任务与链接 | 真实窗口验证立即接受、暂停后停止写入、继续、取消清理、页面重载、暂停时关闭、重开显示待继续；同一任务的新执行复用实例。通用链接验证提交去重、真实文件保存、HTML 拒绝与恢复操作。 |
+| 原生交互延迟 | 暂停/继续各 10 次，从 WebView 点击到 Rust 接受且按钮变化，P50 **16.0 ms**、P95 **18.3 ms**，通过 200 ms 目标。停止写入另由控制场景验证；这组延迟只代表所用受控负载。 |
+| 来源隔离与恢复 | A 返回 429 / Retry-After:60，在全局只有 1 个许可时，B、C 合计 **14.74 ms** 完成校验发布，A 仅请求一次，取消后许可归还。为单次 release 定向观察。持久重试沿原已验证缓存并创建新执行、暂停跨 HTTP 超时后从有效前缀继续均有本轮回归。 |
+| 原版 1.20.1 热缓存、世界 | 使用复制自旧隔离测试且经候选重新验证的缓存，短目录安装 **40.517 s**、提交 3,644 个文件（3,600 资源对象），工件下载计数 **0 B**，另有元信息请求。Java 17 实际创建单人世界，玩家加入，保存、正常退出（0），存在 `level.dat`。这是热安装记录，未做冷/热速度倍率。 |
+| 公网原版冷装 | 空缓存 Official/16：Mojang 两个文件来源出现首字节超时并冷却，4 分钟实验上限时外部停止，已有 25 个缓存工件，未提交。独立空缓存 Auto/4：到 240.027 s 停止时有 587 个已校验工件，未提交。两个实验的配置不同，不能视为优化 A/B。 |
+| 公网 Modrinth | [Fabulously Optimized 5.4.1](https://modrinth.com/modpack/fabulously-optimized/version/2ZbcYfCj) 具体版本页保存通过：58,960 B，来源摘要验证，SHA-1 `3be3b9159e8d5fc1d4fc48530d20758a3600087d`，2.459 s。首次导入和两次重开继续均由实验上限停止（180 / 160 / 180 s）；最后一次另为后续游戏安装准备了已验证缓存。仍是原任务的第三次执行，新进程读到 `processing_files / requires_resume`；独立按包清单复核，51 个成员已有 34 个通过大小及 SHA-512 校验。包尚未导入完成或安装。 |
+| Prism / Solder | Prism 补丁夹具实际导入、热安装（38.194 s）、保留覆盖文件和补丁，补丁 JVM 参数进入实际 Java 命令行，抵达主菜单并以 0 退出。替换配置和本地库有另外的 Rust 回归。Solder 有两份回环 ZIP 的 MD5、合并顺序、Forge 声明和缺失 loader 拒绝验证；未完成公开 Solder 整包的启动或世界。 |
+
+**中断和重试证据。** 以旧测试缓存起步，Official/8 尚缺本次索引的工件，164.467 s 时失败且未提交。原实例 Auto/4 重试完成文件准备，但 Windows 移入新 natives 目录时返回 OS error 5；该次事务中止、未宣告成功。随后在短目录以及相同长目录和原实例各自用已验证缓存提交通过，长目录用时 56.114 s、工件下载计数 0 B。拒绝访问未能复现，无法归因于路径长度，未绕过事务或修改生产逻辑。
+
+**仍未通过的接收条件。** 公网冷安装未完成；公开整合包完整导入、安装、启动和世界、至少 3 组交错公开包 A/B、真实授权以及长时间稳定性未验证。回环改善和缓存安装耗时不足以证明公网整体速度提升。单次 natives 发布失败保留为后续复现项。
+
+复跑入口：运行原生 dev server 后用 `node scripts/download-engine/native-task-smoke.mjs <binary> <new-scratch> <port> <controls|links|latency>`。原生 20 次样本见 [d7-native-control-latency.json](../fixtures/download-engine/d7-native-control-latency.json)。三来源回归用 `cargo test --release -p ylmcl-download --test download retry_after_blocks_only_its_origin_and_cancel_stops_the_retry --locked --offline -- --exact --nocapture`。本机日志：`target/d7-native-{controls,links,latency}/result.json`、`target/d7-public-official/`、`target/d7-verified-cache/`；另有短路径隔离目录 `C:/yl-d1/d7-{short-vanilla,cold-auto,prism-patch}/`。真实证据由 leader 跑测，OMP 后端、前端和审查分别复核分片方法、原生观察项和接收矩阵。
+
+公网复跑用独立的数据目录、缓存和 Java 17：`instance create --version 1.20.1` 后，从 CLI 调用 `instance install --data-dir <scratch> --id <id> --cache <empty-cache> --download-source official --concurrency 16 --json`；Auto/4 单独用另一个空缓存。只有拿到提交事件后才计为安装成功。热装用新实例和经校验的缓存，记录来源、配置、文件与网络字节。Modrinth 用 D5 入口保存具体版本页，再 `instance import`；中断重开用 `tasks list` 查看持久任务、`tasks continue --data-dir <scratch> --id <task-id> --json` 继续原任务。任何外部超时都注明由实验停止，和产品明确的失败终态区分。

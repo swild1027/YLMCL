@@ -541,3 +541,15 @@
 - 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、scripts/download-engine/、fixtures/download-engine/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md。
 - 后续计划：用受控 A/B 拆分 body 缓冲与校验读回成本，验证暂停/续传/重试；再测有限分片，D7 做端到端终验。
 - 未决或分歧：真实平台授权、公网冷下载和完整整合包速度未知；D6 写入缓冲、增量哈希、其他检查点及有限分片未完成。未接收 main、未推送、未发布。
+
+
+## W-181 · 2026-11-10 23:39 · 下载引擎 D6 收口与 D7 终验裁定
+
+- 表达类型：修改、验证。
+- 主题与状态：DOWNLOAD-ENGINE；blocked。
+- 内容：每连接限速时四片 P50 117.03 ms（单流 340.13 ms），共享限速则回退。原生 P95 18.3 ms，原版热装 40.517 s 并进入世界，Prism 补丁实际启动。公网冷装未提交。
+- 工程影响：无共享 main 变更、推送或发布；D6 不增加第二套生产传输。
+- 依据：docs/DOWNLOAD-ENGINE-VALIDATION.md；fixtures/download-engine/d6-body-ranges-release.json；fixtures/download-engine/d7-native-control-latency.json；2673859
+- 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、scripts/download-engine/、fixtures/download-engine/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md。
+- 后续计划：保留 D7 候选和原始证据；接收前补公网和代表性组合，复现 Windows 发布异常。结束本轮，不开下一阶段。
+- 未决或分歧：公开包全链路和 3 组交错 A/B 未达；一次 Windows natives 拒绝访问，后续同目录成功，根因未复现。真实授权、Solder 整包和长时待验。

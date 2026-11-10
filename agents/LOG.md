@@ -673,3 +673,17 @@
 结论：D5 真实窗口与 CLI 回环验证通过；D6 第一轮通过，继续使用系统复制。历史 OMP 会话不计活跃上限。
 遗留：真实平台授权、公网冷下载和完整整合包速度未知；D6 写入缓冲、增量哈希、其他检查点及有限分片未完成。未接收 main、未推送、未发布。
 下一步：用受控 A/B 拆分 body 缓冲与校验读回成本，验证暂停/续传/重试；再测有限分片，D7 做端到端终验。
+
+
+## W-181 · 2026-11-10 23:39 · 下载引擎 D6 收口与 D7 终验裁定
+
+工作轮数：W-181
+时间：2026-11-10 23:39
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、scripts/download-engine/、fixtures/download-engine/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md
+修改：保留生产 9e9ae24，新增下载体/Range 诊断、原生控制延迟样本、三来源 429 回归和 D7 验收记录。
+发现：每连接限速时四片 P50 117.03 ms（单流 340.13 ms），共享限速则回退。原生 P95 18.3 ms，原版热装 40.517 s 并进入世界，Prism 补丁实际启动。公网冷装未提交。
+结论：生产保持单流和现有写入/校验；按 D7 结果暂不接收 main。没有公网整包速度提升证据。
+遗留：公开包全链路和 3 组交错 A/B 未达；一次 Windows natives 拒绝访问，后续同目录成功，根因未复现。真实授权、Solder 整包和长时待验。
+下一步：保留 D7 候选和原始证据；接收前补公网和代表性组合，复现 Windows 发布异常。结束本轮，不开下一阶段。

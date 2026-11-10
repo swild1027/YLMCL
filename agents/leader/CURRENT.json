@@ -1,26 +1,26 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 339,
-  "updated_at": "2026-11-10T14:41:04.466Z",
-  "baseline_commit": "9e9ae241a4b65c554a8aa71667c2d1c913f74b2c",
+  "revision": 344,
+  "updated_at": "2026-11-10T15:39:51.109Z",
+  "baseline_commit": "2673859",
   "session": null,
   "task": {
     "completed": [
-      "D1：唯一共享来源自适应、元信息优先、真实字节采样；来源保守初值 16，未证最优",
-      "D2：全部现有 FileHash 缓存、独立副本与 GC；持久配方、固定缓存根、单记录租约与退出恢复",
-      "D3：Rust 权威任务列表/阶段/控制；完整整合包同任务交接，重试新 execution；CLI/Tauri/React 同步",
-      "D4：最终计划已知工件最多 8 路缓存准备，与 sidecar/索引重叠；任何出口汇合；受控和真实窗口通过",
-      "D4 自检：优化构建复测预取、隔离来源预算、验证热缓存重复读的局部成本；不改产品",
-      "D5：直链/具体平台文件共用 Job 和 DownloadManager；CLI、桌面、受控 HTTP 验证",
-      "D6 首段：同一读取校验外部摘要和内容 SHA-1；收敛最终发布同步；同卷暂存 A/B 保留系统复制"
+      "D1–D5 统一共享运行时、缓存恢复、权威任务、预取、链接保存已交候选。",
+      "D6 交热缓存双重身份单遍检查与最终同步；暂存、body I/O 与有限 Range 对照后保留现行默认。",
+      "D7 原生控制、来源隔离、原版热装进世界、Prism 补丁实装启动和 Modrinth 容器校验已复验。"
     ],
-    "objective": "在已交的缓存与最终同步切片上继续测量下载体 I/O，保留真实恢复与事务保证",
+    "objective": "完成 D6 方案取舍并执行 D7 验收，按实测证据裁定是否接收候选",
     "dependencies": [
-      "9e9ae241a4b65c554a8aa71667c2d1c913f74b2c"
+      "9e9ae241a4b65c554a8aa71667c2d1c913f74b2c",
+      "2673859"
     ],
-    "status": "in_progress",
-    "blockers": [],
+    "status": "blocked",
+    "blockers": [
+      "公网原版冷装未提交；公开包全链路和交错 A/B 不齐。",
+      "公开 Solder 安装启动、授权和长时稳定性未验；一次 natives 发布失败未能复现。"
+    ],
     "id": "DOWNLOAD-ENGINE",
     "scope": [
       "crates/ylmcl-download/",
@@ -41,16 +41,15 @@
       "agents/LOG.md"
     ],
     "next_actions": [
-      "建立真实回环下载的 body 写入/校验与同步分段测量；评估有界缓冲与增量哈希",
-      "在可信摘要、确定大小和正确 Range 前提下实测有限分片；无净收益保留单流",
-      "D7 按真实冷/热/重试与整包安装、启动和世界做验收"
+      "接收前按 VALIDATION 在稳定公网完成空缓存原版和公开包全链路，按 PLAN 补三组交错 A/B；分开冷/热、下载/安装/启动/世界。",
+      "在 Windows 独立目录留存 natives 发布拒绝的复现和现场；复核完整 Solder、授权及长时场景，达到门禁后由 leader 独立接收。"
     ],
     "non_goals": [
       "推送或Release",
       "覆盖旧工作树其他身份改动",
       "无意义防御、未发布旧格式兼容"
     ],
-    "stage": "D6 后续：写入缓冲、增量校验与有限分片"
+    "stage": "D7 整包验收已执行；暂不接收"
   },
   "read_next": [
     "docs/ROADMAP.md",
@@ -61,64 +60,49 @@
   "working_copy": {
     "attribution": "leader",
     "paths": [],
-    "note": "产品已提交；本轮文档与协作记录同轮提交。main 与其他树保持现场。"
+    "note": "生产与回归均已提交，文档与本协作记录同轮提交；main 与其他树保持现场。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "8611b64c220ee1121656d590626dd6cc870815eb",
-      "summary": "根 workspace locked/offline 串行测试 809 通过、0 失败、3 忽略；全目标 Clippy -D warnings 和格式通过。末尾仅删除无消费者事件与固定本地配方路径，受影响 app/编译检查及最终原生流程通过。"
-    },
-    {
-      "kind": "verified",
-      "ref": "8611b64c220ee1121656d590626dd6cc870815eb",
-      "summary": "前端 116 测试、TypeScript/native 构建通过；独立 Tauri 11 测试、全目标 Clippy、格式、原生编译通过。MSVC 长 target D8050 在短 target 复跑通过。"
-    },
-    {
-      "kind": "verified",
-      "ref": "fixtures/download-engine/d1-budget-cold.json; fixtures/download-engine/d4-prefetch-cold.json",
-      "summary": "固定 8/16/32/64/128 各 20 次；预取开关各 20 次。预取 P50 481.5→315.6ms、P95 501.6→328.0ms，请求/字节相同。仅回环受控证据。"
-    },
-    {
-      "kind": "verified",
-      "ref": "target/d4-native-final/result.json",
-      "summary": "真实 Tauri/WebView + HTTP/part 写入：接受收窗、暂停/继续/取消、页面重载、暂停退出、重开待继续、同 task 新 execution 与原实例复用通过，截图已查看。"
-    },
-    {
-      "kind": "verified",
-      "ref": "22ec1e7fcc78d2a3d02c242d743c7b790bfe0097",
-      "summary": "D5 根 workspace 813 通过/4 忽略，最终 App/CLI 定向复跑、全目标 Clippy 和格式通过；前端 116、native 构建、独立 Tauri lib 7 和原生编译通过。"
-    },
-    {
-      "kind": "verified",
-      "ref": "target/d5-link-native-final/result.json",
-      "summary": "实际 Tauri/WebView + 回环 HTTP：保存、连点去重、验证等级、HTML 恢复操作、本地导入入口和页面重载保持身份；独立 CLI 真实回环保存及重开读记录通过。"
-    },
-    {
-      "kind": "verified",
       "ref": "9e9ae241a4b65c554a8aa71667c2d1c913f74b2c",
-      "summary": "D6 最终候选四个受影响 crate 589 通过、0 失败、5 忽略；全目标 Clippy 与格式通过。异常别名拒绝和完整 part 有效/损坏恢复有回归。"
+      "summary": "生产树；根 workspace 串行 815 通过/6 忽略/0 失败，前端 116、独立 Tauri 7、Clippy、格式及短路径实际原生编译通过。"
     },
     {
       "kind": "verified",
-      "ref": "fixtures/download-engine/d6-stage-copy-release.json",
-      "summary": "Windows 同卷 release 暂存对照 80 次。16 MiB 系统复制 P50 30.00ms、流式 40.88ms，保留系统复制。D4 热缓存局部 49.14→34.44ms 的单遍方案已接入。"
+      "ref": "fixtures/download-engine/d6-body-ranges-release.json",
+      "summary": "D6 240 次受控发布。四片在每连接限速 340.13→117.03 ms；来源共享限速 341.29→351.55 ms，均为 P50。缓冲与流中校验无稳定净收益，生产保持单流和已有校验。"
+    },
+    {
+      "kind": "verified",
+      "ref": "fixtures/download-engine/d7-native-control-latency.json; target/d7-native-controls/result.json; target/d7-native-links/result.json",
+      "summary": "实际原生窗口与 HTTP：暂停停止写入、继续/取消、重开保留原任务和实例、链接保存。20 次按钮响应 P50 16.0 ms、P95 18.3 ms；另验 writer 静止。"
+    },
+    {
+      "kind": "verified",
+      "ref": "2673859; C:/yl-d1/d7-short-vanilla/; C:/yl-d1/d7-prism-patch/",
+      "summary": "三来源 429 隔离定向回归：B/C 发布合计 14.74 ms。原版热安装 40.517 s，实进世界保存退出；Prism 补丁导入、热安装、JVM 实参和主菜单退出通过。"
+    },
+    {
+      "kind": "observed",
+      "ref": "target/d7-public-official/; target/d7-verified-cache/; C:/yl-d1/d7-cold-auto/",
+      "summary": "公网原版两次冷装未提交，Modrinth 容器摘要通过；热装有一次 natives 发布返回 OS error 5，同路径和短路径重试均已成功，根因未复现。"
     },
     {
       "kind": "reported",
-      "ref": "OMP 后端 2509a44d-5e3b-4413-9e46-485b0082e405；审查 518db1b9-8c78-43b6-a6bd-41faa419e501",
-      "summary": "回传缓冲/恢复和可写暂存前提意见；所有实测由 leader。原三个 OMP 角色按需工作，只有同时活跃会话计入上限 8。"
+      "ref": "OMP 后端 437834a0-2a0e-470f-8ef8-922394b318f7；前端 dc72dbb8-d732-47e9-ad6f-d95525798c00；审查 55375058-9b1a-4043-a2bf-8941a5710100",
+      "summary": "沿用三个会话分别复核 D6 分片方法、原生玩家观察项、D7 接收矩阵；实跑由 leader。"
     },
     {
       "kind": "unverified",
       "ref": "docs/DOWNLOAD-ENGINE-VALIDATION.md",
-      "summary": "D6 后续缓冲、增量哈希、其他同步点和有限分片未完成；实际平台授权、公网吞吐、长期稳定性和完整安装/启动/世界组合待 D7。未合 main、未推送、未发布。"
+      "summary": "公网原版冷装、公开包全链路、至少 3 组交错 A/B、公开 Solder 安装启动、授权和长时稳定性未完成。暂不接收 main。"
     }
   ],
   "handoff": {
-    "summary": "D5 通用链接候选已过 CLI、原生窗口及回环 HTTP；D6 热缓存单遍校验、最终同步已交，暂存 A/B 保留系统复制。后续先测缓冲、增量哈希与检查点，再测有限分片；D7 验收完整安装启动世界、公网和长期稳定性。",
-    "last_log": "W-180",
-    "released_session": "04c68691-e841-4159-8e65-42933ac8c365",
-    "released_at": "2026-11-10T14:41:04.466Z"
+    "summary": "D6 选择保留单流和原下载体校验；D7 原生控制及原版热装进世界通过，公网和兼容矩阵尚未达接收条件，候选留在 codex/leader-pack-auth。",
+    "last_log": "W-181",
+    "released_session": "ef8b6c3a-1215-41cc-b3ff-62af102d3e5f",
+    "released_at": "2026-11-10T15:39:51.109Z"
   }
 }
