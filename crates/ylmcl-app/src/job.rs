@@ -18,6 +18,7 @@ use ylmcl_orchestrator::{InstallEvent, InstallOutcome, InstallState};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobOutcome {
     Succeeded(Box<InstallOutcome>),
+    Completed(serde_json::Value),
     Cancelled,
     Failed(CommandError),
 }
@@ -66,6 +67,12 @@ pub(crate) struct Job {
     pub(crate) id: String,
     title: String,
     pub(crate) cancel: CancelToken,
+    pub(crate) task_record: Mutex<Option<crate::tasks::TaskRecord>>,
+    pub(crate) stages: Mutex<Vec<ylmcl_contract::DownloadStage>>,
+    pub(crate) exiting: AtomicBool,
+    pub(crate) cancel_requested: AtomicBool,
+    pub(crate) persistence_error: Mutex<Option<String>>,
+    pub(crate) downloads: Mutex<Vec<ylmcl_download::DownloadManager>>,
     /// Where this job's asset objects land. The event DTO renders
     /// `assets_dir` from it, exactly as the CLI does.
     pub(crate) assets_dir: PathBuf,
@@ -79,7 +86,9 @@ pub(crate) struct Job {
     /// Claims the one terminal write. A late cancel, a retry wrapper or a
     /// second caller must not rewrite what the job already published.
     finished: AtomicBool,
-    delivery: Mutex<()>,
+    pub(crate) delivery: Mutex<()>,
+    pub(crate) task_lease: Mutex<Option<ylmcl_storage::FileLease>>,
+    pub(crate) scope_guard: Mutex<Option<crate::runtime::ScopeGuard>>,
     cancel_phase: AtomicU8,
     terminal: watch::Sender<Option<JobOutcome>>,
 }
@@ -90,7 +99,7 @@ struct Activity {
     loader_progress: Option<JobProgress>,
     file_groups: Vec<InstallFileGroup>,
     active_files: BTreeMap<usize, (PathBuf, &'static str)>,
-    network: Option<Arc<AtomicU64>>,
+    network: Vec<Arc<AtomicU64>>,
 }
 
 impl Activity {
@@ -109,6 +118,12 @@ impl Job {
             id,
             title,
             cancel: CancelToken::default(),
+            task_record: Mutex::new(None),
+            stages: Mutex::new(Vec::new()),
+            exiting: AtomicBool::new(false),
+            cancel_requested: AtomicBool::new(false),
+            persistence_error: Mutex::new(None),
+            downloads: Mutex::new(Vec::new()),
             assets_dir,
             progress: Mutex::new(None),
             activity: Mutex::new(Activity {
@@ -117,23 +132,49 @@ impl Job {
                 loader_progress: None,
                 file_groups: Vec::new(),
                 active_files: BTreeMap::new(),
-                network: None,
+                network: Vec::new(),
             }),
             failed_files: Mutex::new(FailedFiles::default()),
             reason: Mutex::new(None),
             finished: AtomicBool::new(false),
             delivery: Mutex::new(()),
+            task_lease: Mutex::new(None),
+            scope_guard: Mutex::new(None),
             cancel_phase: AtomicU8::new(0),
             terminal,
         }
     }
 
     pub(crate) fn track_network(&self, counter: Arc<AtomicU64>) {
-        self.activity.lock().unwrap().network = Some(counter);
+        let mut activity = self.activity.lock().unwrap();
+        if !activity
+            .network
+            .iter()
+            .any(|tracked| Arc::ptr_eq(tracked, &counter))
+        {
+            activity.network.push(counter);
+        }
+    }
+
+    pub(crate) fn track_download(&self, manager: &ylmcl_download::DownloadManager) {
+        self.track_network(manager.network_counter());
+        self.downloads.lock().unwrap().push(manager.clone());
     }
 
     pub(crate) fn set_phase(&self, phase: &'static str) {
-        self.activity.lock().unwrap().enter(phase);
+        let changed = {
+            let mut activity = self.activity.lock().unwrap();
+            let changed = activity.phase != phase;
+            activity.enter(phase);
+            changed
+        };
+        self.enter_stage(phase);
+        if phase != "preparing" {
+            self.finish_stage("preparing");
+        }
+        if changed {
+            self.persist();
+        }
     }
 
     pub(crate) fn activity(&self) -> InstallActivity {
@@ -148,6 +189,15 @@ impl Job {
                     | "downloading"
                     | "staging"
                     | "retrying"
+                    | "waiting_for_install"
+                    | "resolving_source"
+                    | "reading_manifest"
+                    | "resolving_dependencies"
+                    | "downloading_archive"
+                    | "extracting_overrides"
+                    | "processing_files"
+                    | "downloading_components"
+                    | "extracting_components"
             ),
             title: self.title.clone(),
             phase: activity.phase.into(),
@@ -186,8 +236,9 @@ impl Job {
                 .collect(),
             network_bytes: activity
                 .network
-                .as_ref()
-                .map_or(0, |counter| counter.load(Ordering::Relaxed)),
+                .iter()
+                .map(|counter| counter.load(Ordering::Relaxed))
+                .sum(),
         }
     }
 
@@ -292,6 +343,16 @@ impl Job {
             }
             _ => {}
         }
+        self.record_stage_event(event);
+        if matches!(
+            event,
+            InstallEvent::Committed { .. }
+                | InstallEvent::StateChanged(_)
+                | InstallEvent::FileGroupsPlanned(_)
+                | InstallEvent::RetryStarted { .. }
+        ) {
+            self.persist();
+        }
     }
 
     pub(crate) fn set_paused(&self, paused: bool) -> bool {
@@ -303,6 +364,7 @@ impl Job {
             return false;
         }
         self.cancel.set_paused(paused);
+        self.persist();
         true
     }
 
@@ -316,10 +378,24 @@ impl Job {
             .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
         {
             Ok(_) | Err(2) => {
+                self.cancel_requested.store(true, Ordering::Release);
                 self.cancel.cancel();
+                self.persist();
                 true
             }
             _ => false,
+        }
+    }
+
+    pub(crate) fn interrupt_writer(&self) {
+        let _delivery = self.delivery.lock().unwrap();
+        if !self.finished.load(Ordering::Acquire)
+            && self
+                .cancel_phase
+                .compare_exchange(0, 2, Ordering::AcqRel, Ordering::Acquire)
+                .is_ok()
+        {
+            self.cancel.cancel();
         }
     }
 
@@ -369,12 +445,17 @@ impl Job {
         if self.finished.swap(true, Ordering::SeqCst) {
             return;
         }
+        if matches!(outcome, JobOutcome::Succeeded(_) | JobOutcome::Completed(_)) {
+            if let Some(record) = self.task_record.lock().unwrap().as_mut() {
+                record.release_instance();
+            }
+        }
         self.activity.lock().unwrap().active_files.clear();
         // The reason is written before the outcome is published, and `status`
         // only reports it for a finished job, so a reader never sees a
         // terminal state without the words that explain it.
         let reason = match &outcome {
-            JobOutcome::Succeeded(_) => None,
+            JobOutcome::Succeeded(_) | JobOutcome::Completed(_) => None,
             JobOutcome::Cancelled => Some("cancelled by request".to_string()),
             JobOutcome::Failed(error) => Some(error.message.clone()),
         };
@@ -382,6 +463,9 @@ impl Job {
         // send_replace stores the outcome even before anyone subscribes, so a
         // job that finishes before `wait` is called still answers immediately.
         self.terminal.send_replace(Some(outcome));
+        self.persist();
+        self.task_lease.lock().unwrap().take();
+        self.scope_guard.lock().unwrap().take();
     }
 
     /// A detached forwarder may outlive a panicking pipeline. Serialize its
@@ -401,6 +485,7 @@ impl Job {
         let mut receiver = self.terminal.subscribe();
         loop {
             if let Some(outcome) = receiver.borrow().clone() {
+                let _delivery = self.delivery.lock().unwrap();
                 return outcome;
             }
             if receiver.changed().await.is_err() {
@@ -443,6 +528,9 @@ pub(crate) fn outcome_to_dto(outcome: &JobOutcome) -> JobOutcomeDto {
         JobOutcome::Succeeded(result) => JobOutcomeDto::Succeeded {
             outcome: outcome_to_json(result),
         },
+        JobOutcome::Completed(result) => JobOutcomeDto::Succeeded {
+            outcome: result.clone(),
+        },
         JobOutcome::Cancelled => JobOutcomeDto::Cancelled,
         JobOutcome::Failed(error) => JobOutcomeDto::Failed {
             error: error.clone(),
@@ -456,7 +544,11 @@ pub(crate) fn next_id() -> String {
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| elapsed.as_millis())
         .unwrap_or(0);
-    format!("job-{millis}-{}", COUNTER.fetch_add(1, Ordering::Relaxed))
+    format!(
+        "job-{millis}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 #[cfg(test)]

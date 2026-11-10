@@ -7,6 +7,7 @@ mod instances;
 mod launch_entry;
 mod local_mods;
 pub use launch_entry::launch_from_args;
+mod downloads;
 mod service;
 mod startup;
 mod subscriptions;
@@ -66,14 +67,18 @@ pub fn run() -> tauri::Result<()> {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
+            downloads::list_downloads,
+            downloads::status_download,
+            downloads::start_download,
+            downloads::retry_download,
+            downloads::dismiss_download,
+            downloads::wait_download,
             service::list_versions,
             service::list_game_catalog,
             service::query_component_catalog,
             service::configure_curseforge,
             service::search_resources,
             service::list_resource_files,
-            service::install_resource_file,
-            service::install_modpack,
             service::list_installed_resources,
             service::list_resource_worlds,
             service::set_resource_enabled,
@@ -106,7 +111,6 @@ pub fn run() -> tauri::Result<()> {
             instances::set_launcher_settings,
             instances::start_instance_install,
             instances::set_instance_loader,
-            instances::import_modpack,
             instances::update_instance_config,
             instances::launch_instance,
             instances::list_instance_sessions,
@@ -136,7 +140,6 @@ pub fn run() -> tauri::Result<()> {
             local_mods::remove_local_mod,
             local_mods::install_local_mod,
             local_mods::check_local_mod_updates,
-            local_mods::apply_local_mod_update,
             local_mods::export_version_zip,
             local_mods::choose_local_mod,
             local_mods::choose_version_zip,
@@ -161,7 +164,10 @@ pub fn run() -> tauri::Result<()> {
                     {
                         let window = window.clone();
                         tauri::async_runtime::spawn(async move {
-                            window.state::<ylmcl_app::AppService>().shutdown().await;
+                            window
+                                .state::<std::sync::Arc<ylmcl_app::AppService>>()
+                                .shutdown()
+                                .await;
                             window.state::<Closing>().0.store(2, Ordering::Release);
                             let _ = window.close();
                         });
@@ -177,7 +183,7 @@ pub fn run() -> tauri::Result<()> {
         .setup(move |app| {
             let data_dir = resolve_shell_data_dir(std::env::args())?;
             let service = create_shell_service(&data_dir)?;
-            app.manage(service);
+            app.manage(std::sync::Arc::new(service));
             app.manage(ShellPaths { data_dir });
             let config = &app.config().app.windows[0];
             let mut window = tauri::WebviewWindowBuilder::from_config(app, config)?;

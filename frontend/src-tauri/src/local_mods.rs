@@ -47,7 +47,7 @@ pub async fn check_local_mod_updates(
     app: AppHandle,
     request: CheckModUpdatesRequest,
 ) -> Result<CheckModUpdatesResponse, CommandError> {
-    app.state::<ylmcl_app::AppService>()
+    app.state::<std::sync::Arc<ylmcl_app::AppService>>()
         .check_local_mod_updates(request)
         .await
 }
@@ -106,21 +106,4 @@ pub async fn reveal_local_mod(
             format!("无法定位 Mod 文件：{error}"),
         )
     })
-}
-
-#[tauri::command]
-pub async fn apply_local_mod_update(
-    app: AppHandle,
-    request: ylmcl_contract::ModUpdateApplyRequest,
-    on_progress: tauri::ipc::Channel<ylmcl_contract::PackImportUpdate>,
-) -> Result<ylmcl_contract::ModUpdateApplyResponse, CommandError> {
-    let service = app.state::<ylmcl_app::AppService>();
-    service
-        .observe_pack_import(
-            move |update| {
-                let _ = on_progress.send(update);
-            },
-            service.apply_local_mod_update(request),
-        )
-        .await
 }

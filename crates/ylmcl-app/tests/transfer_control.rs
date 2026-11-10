@@ -11,7 +11,9 @@ use tokio::{
     net::TcpListener,
 };
 use ylmcl_app::{AppConfig, AppService};
-use ylmcl_contract::{DownloadAction, ErrorCode, ImportModpackRequest, PackImportUpdate};
+use ylmcl_contract::{
+    DownloadAction, DownloadRecipe, DownloadTaskState, ErrorCode, ImportModpackRequest,
+};
 
 async fn slow_source() -> (String, Vec<u8>, tokio::task::JoinHandle<()>) {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -87,25 +89,25 @@ async fn running_pack(
         Result<ylmcl_contract::ImportModpackResponse, ylmcl_contract::CommandError>,
     >,
 ) {
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let started = app
+        .start_download(DownloadRecipe::PreparePack(ImportModpackRequest {
+            path,
+            name: None,
+            java: None,
+        }))
+        .unwrap();
+    let id = started.task_id;
+    let task_id = id.clone();
     let task = tokio::spawn(async move {
-        app.observe_pack_import(
-            move |event| {
-                let _ = tx.send(event);
-            },
-            app.import_modpack(ImportModpackRequest {
-                path,
-                name: None,
-                java: None,
-            }),
-        )
-        .await
-    });
-    let id = loop {
-        if let Some(PackImportUpdate::Started { transfer_id }) = rx.recv().await {
-            break transfer_id;
+        let result = app.wait_download(&task_id).await?;
+        if result.state == DownloadTaskState::Succeeded {
+            Ok(serde_json::from_value(result.result.unwrap()).unwrap())
+        } else {
+            Err(result.error.unwrap_or_else(|| {
+                ylmcl_contract::CommandError::new(ErrorCode::Cancelled, "cancelled")
+            }))
         }
-    };
+    });
     (id, task)
 }
 

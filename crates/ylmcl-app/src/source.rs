@@ -271,6 +271,7 @@ pub(crate) fn loader_component(
 pub(crate) struct SourceChoices<'a> {
     pub(crate) download: &'a ylmcl_download::DownloadManager,
     pub(crate) installer_dir: &'a std::path::Path,
+    pub(crate) cache: &'a std::path::Path,
     pub(crate) version: SourcePreference,
 }
 
@@ -308,6 +309,7 @@ pub(crate) async fn resolve(
                     installer_sha1,
                     download: choices.download,
                     installer_dir: choices.installer_dir,
+                    cache: choices.cache,
                     version_source: choices.version,
                 },
                 cancel,
@@ -407,6 +409,7 @@ struct InstallerSourceRequest<'a> {
     installer_sha1: Option<&'a str>,
     download: &'a ylmcl_download::DownloadManager,
     installer_dir: &'a std::path::Path,
+    cache: &'a std::path::Path,
     version_source: SourcePreference,
 }
 
@@ -422,6 +425,7 @@ async fn resolve_installer(
         installer_sha1,
         download,
         installer_dir,
+        cache,
         version_source,
     } = request;
     let loader = match loader_id {
@@ -449,7 +453,9 @@ async fn resolve_installer(
     // Metadata sidecars remain small requests; the jar uses this task's file
     // transport, source ordering, retries, cancellation and shared byte bucket.
     let destination = installer_dir.join(format!("{sha1}.jar"));
-    let bytes = fetch_installer_artifact(download, &destination, &url, &sha1, cancel).await?;
+    let bytes =
+        fetch_installer_artifact(download, &destination, &url, &sha1, cancel, cache, config)
+            .await?;
     let package =
         ylmcl_orchestrator::installer_package::read_installer_package(&bytes).map_err(|error| {
             CommandError::new(
@@ -558,6 +564,8 @@ async fn fetch_installer_artifact(
     url: &str,
     sha1: &str,
     cancel: &CancelToken,
+    cache: &std::path::Path,
+    config: &AppConfig,
 ) -> Result<Vec<u8>, CommandError> {
     const MAX_INSTALLER_BYTES: u64 = 32 * 1024 * 1024;
     let parent = destination
@@ -573,7 +581,7 @@ async fn fetch_installer_artifact(
     // digest must not race on the manager's resumable part files.
     let _lease = loop {
         check_cancel(cancel, "while waiting for installer cache")?;
-        match ylmcl_download::lock::BlobLock::try_acquire(parent, sha1)
+        match ylmcl_download::lock::BlobLock::try_acquire(parent, &format!("installer-{sha1}"))
             .map_err(|error| failure(error.to_string()))?
         {
             Some(lease) => break lease,
@@ -592,28 +600,41 @@ async fn fetch_installer_artifact(
         _ => false,
     };
     if !cached {
-        download
-            .download_bounded(
-                &ylmcl_download::DownloadSpec::new([url], sha1, None),
+        let spec = ylmcl_download::DownloadSpec::new([url], sha1, None);
+        let options = ylmcl_download::DownloadOptions {
+            cancel: Some(cancel.clone()),
+            max_bytes: Some(MAX_INSTALLER_BYTES),
+            ..Default::default()
+        };
+        let transferred = download
+            .copy_cached(
+                cache,
+                &spec,
                 destination,
-                ylmcl_download::DownloadOptions {
-                    cancel: Some(cancel.clone()),
-                    ..Default::default()
-                },
-                MAX_INSTALLER_BYTES,
+                options,
+                config.cache_lock_timeout,
+                config.keep_resumable_parts,
             )
-            .await
-            .map_err(|error| match error {
-                ylmcl_download::DownloadError::Cancelled { .. } => {
-                    cancellation_error("while downloading installer jar")
-                }
-                other => failure(other.to_string()),
-            })?;
+            .await;
+        transferred.map_err(|error| match error {
+            ylmcl_download::DownloadError::Cancelled { .. } => {
+                cancellation_error("while downloading installer jar")
+            }
+            other => failure(other.to_string()),
+        })?;
     }
     check_cancel(cancel, "before reading installer jar")?;
-    tokio::fs::read(destination)
+    let bytes = tokio::fs::read(destination)
         .await
-        .map_err(|error| failure(error.to_string()))
+        .map_err(|error| failure(error.to_string()))?;
+    if bytes.len() as u64 > MAX_INSTALLER_BYTES
+        || !ylmcl_storage::sha1_hex(&bytes).eq_ignore_ascii_case(sha1)
+    {
+        return Err(failure(
+            "installer content changed before consumption".into(),
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The exact installer jar location for one fixed combination.
@@ -1113,6 +1134,8 @@ mod tests {
             &url,
             &sha1,
             &CancelToken::default(),
+            &dir.path().join("cache"),
+            &AppConfig::default(),
         )
         .await
         .unwrap();
@@ -1145,6 +1168,8 @@ mod tests {
             &url,
             &ylmcl_storage::sha1_hex(b"trusted jar"),
             &CancelToken::default(),
+            &dir.path().join("cache"),
+            &AppConfig::default(),
         )
         .await
         .unwrap_err();
@@ -1170,7 +1195,16 @@ mod tests {
         let task_cancel = cancel.clone();
         let task_target = target.clone();
         let task = tokio::spawn(async move {
-            fetch_installer_artifact(&download, &task_target, &url, &sha1, &task_cancel).await
+            fetch_installer_artifact(
+                &download,
+                &task_target,
+                &url,
+                &sha1,
+                &task_cancel,
+                &task_target.parent().unwrap().join("cache"),
+                &AppConfig::default(),
+            )
+            .await
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         cancel.cancel();

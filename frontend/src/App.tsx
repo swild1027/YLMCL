@@ -14,7 +14,7 @@ import {
 } from "react";
 import {
   announceDownload,
-  packForJob,
+  refreshTaskObservation,
   subscribeInstallJob,
 } from "./lib/nativeTransferActivity";
 import {
@@ -133,7 +133,7 @@ export default function App() {
   const [centerVisited, setCenterVisited] = useState(
     () => getRoute(location.hash) === "download",
   );
-  const [nativeJobId, setNativeJobId] = useState("");
+
   const [playerTarget, setPlayerTarget] = useState<AppearanceTarget | null>(
     null,
   );
@@ -188,9 +188,9 @@ export default function App() {
     else navigate("instances");
   };
   useEffect(() => {
-    const unsubscribe = subscribeInstallJob((id) => {
-      setNativeJobId(id);
-      if (!packForJob(id)) announceDownload();
+    const unsubscribe = subscribeInstallJob(() => {
+      refreshTaskObservation();
+      announceDownload();
     });
     const failed = (event: Event) =>
       notify((event as CustomEvent<string>).detail);
@@ -207,8 +207,8 @@ export default function App() {
       setToast("");
       navigate("downloads");
     },
-    (id) => {
-      setNativeJobId(id);
+    () => {
+      refreshTaskObservation();
     },
     notify,
   );
@@ -328,7 +328,7 @@ export default function App() {
       notify("窗口操作未完成，请重试。"),
     );
   return (
-    <NativeInstallProvider jobId={nativeJobId}>
+    <NativeInstallProvider>
       <div className="app-shell">
         <aside className="sidebar">
           <div className="brand">
@@ -532,8 +532,8 @@ export default function App() {
                     instance={centerLocation.instance}
                     mode={mode}
                     onNavigate={navigate}
-                    onOpenJob={(id) => {
-                      setNativeJobId(id);
+                    onOpenJob={() => {
+                      refreshTaskObservation();
                     }}
                   >
                     {mode === "native" ? (
@@ -573,8 +573,8 @@ export default function App() {
                         encodeURIComponent(id),
                     )
                   }
-                  onOpenJob={(id) => {
-                    setNativeJobId(id);
+                  onOpenJob={() => {
+                    refreshTaskObservation();
                   }}
                 />
               ) : (

@@ -46,6 +46,7 @@ struct State {
     hits: Mutex<HashMap<String, usize>>,
     last_range: Mutex<Option<String>>,
     bodies: Mutex<HashMap<String, Vec<u8>>>,
+    gates: Mutex<HashMap<String, Arc<tokio::sync::Notify>>>,
 }
 
 impl MockServer {
@@ -56,6 +57,7 @@ impl MockServer {
             hits: Mutex::new(HashMap::new()),
             last_range: Mutex::new(None),
             bodies: Mutex::new(HashMap::new()),
+            gates: Mutex::new(HashMap::new()),
         });
         let task_state = Arc::clone(&state);
         let task = tokio::spawn(async move {
@@ -78,6 +80,16 @@ impl MockServer {
 
     fn url(&self, path: &str) -> String {
         format!("{}{}", self.base, path)
+    }
+
+    fn gate(&self, path: &str) -> Arc<tokio::sync::Notify> {
+        let gate = Arc::new(tokio::sync::Notify::new());
+        self.state
+            .gates
+            .lock()
+            .unwrap()
+            .insert(path.into(), Arc::clone(&gate));
+        gate
     }
 
     fn set_body(&self, path: &str, body: impl Into<Vec<u8>>) {
@@ -168,6 +180,9 @@ async fn handle(mut socket: TcpStream, state: Arc<State>) -> std::io::Result<()>
     let mut delay = None;
 
     match path.as_str() {
+        _ if path.starts_with("/benchmark/") => {
+            delay = Some(Duration::from_millis(150));
+        }
         "/fail" => {
             status = 500;
             body = b"server error".to_vec();
@@ -246,6 +261,10 @@ async fn handle(mut socket: TcpStream, state: Arc<State>) -> std::io::Result<()>
             .collect::<String>(),
     );
     socket.write_all(head.as_bytes()).await?;
+    let gate = state.gates.lock().unwrap().get(&path).cloned();
+    if let Some(gate) = gate {
+        gate.notified().await;
+    }
 
     if let Some(cut) = prefix {
         let cut = cut.min(body.len());
@@ -409,6 +428,360 @@ fn manager() -> DownloadManager {
         ..DownloadConfig::default()
     })
     .unwrap()
+}
+
+async fn wait_until(mut ready: impl FnMut() -> bool) {
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !ready() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("controlled transfer did not reach its gate");
+}
+
+fn indexed_plan(root: &Path, home: &Path, server: &MockServer, index: &[u8]) -> InstallPlan {
+    let mut plan = base_plan(
+        root,
+        home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::LibrariesDir,
+        "prepared.jar",
+        &server.url("/lib"),
+        b"lib",
+    ));
+    plan.asset_index = Some(AssetIndexPlan {
+        id: "prefetch".into(),
+        file: planned(
+            FileRole::AssetIndex,
+            TargetRoot::AssetsDir,
+            "indexes/prefetch.json",
+            &server.url("/index"),
+            index,
+        ),
+    });
+    plan
+}
+
+/// Controlled overlap experiment. It is opt-in because it reports timings,
+/// while the gate-based tests below carry the normal regression assertions.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn controlled_request_budget_comparison() {
+    let mut samples = Vec::new();
+    for round in 0..20 {
+        let levels = if round % 2 == 0 {
+            [8, 16, 32, 64, 128]
+        } else {
+            [128, 64, 32, 16, 8]
+        };
+        for level in levels {
+            let (_dir, root, home) = temp_root();
+            let server = MockServer::start().await;
+            let body = vec![255_u8; 32 * 1024];
+            server.set_body("/delay-lib-client", body.clone());
+            let mut plan = base_plan(
+                &root,
+                &home,
+                planned(
+                    FileRole::ClientJar,
+                    TargetRoot::GameDir,
+                    "client.jar",
+                    &server.url("/delay-lib-client"),
+                    &body,
+                ),
+            );
+            for i in 0..64 {
+                let body = vec![i as u8; 32 * 1024];
+                let route = format!("/delay-lib-{i}");
+                server.set_body(&route, body.clone());
+                plan.libraries.push(planned(
+                    FileRole::Library,
+                    TargetRoot::LibrariesDir,
+                    &format!("lib-{i}.jar"),
+                    &server.url(&route),
+                    &body,
+                ));
+            }
+            let download_config = DownloadConfig {
+                concurrency: level,
+                origin_concurrency: level,
+                max_attempts: 1,
+                ..Default::default()
+            };
+            let download = DownloadManager::new(download_config.clone()).unwrap();
+            let counter = download.network_counter();
+            let config = OrchestratorConfig {
+                download: download_config,
+                max_concurrency: level,
+                prefetch_concurrency: 0,
+                ..Default::default()
+            };
+            let began = Instant::now();
+            let outcome = InstallOrchestrator::new(download, FakeSidecars::failing(), config)
+                .install(
+                    InstallInput {
+                        plan,
+                        instance: instance(),
+                    },
+                    InstallOptions::default(),
+                )
+                .await
+                .unwrap();
+            let elapsed_ms = began.elapsed().as_secs_f64() * 1000.0;
+            let bytes = counter.load(Ordering::Relaxed);
+            assert_eq!(bytes, 65 * 32 * 1024);
+            assert!(outcome.marker.is_file());
+            assert_no_transaction_leftovers(&root);
+            samples.push(serde_json::json!({"round":round,"level":level,"elapsed_ms":elapsed_ms,"network_bytes":bytes,"verified":true}));
+        }
+    }
+    let summary: Vec<_> = [8,16,32,64,128].into_iter().map(|level| {
+        let mut times: Vec<_> = samples.iter().filter(|s| s["level"] == level).map(|s| s["elapsed_ms"].as_f64().unwrap()).collect();
+        times.sort_by(f64::total_cmp);
+        serde_json::json!({"level":level,"runs":times.len(),"p50_ms":times[9],"p95_ms":times[18]})
+    }).collect();
+    let evidence = serde_json::json!({"fixture":"loopback; 40ms body delay; 65 unique 32KiB artifacts; no prefetch or adaptation; cold isolated cache per run; alternating budget order","summary":summary,"samples":samples});
+    if let Some(path) = std::env::var_os("YLMCL_BUDGET_EVIDENCE") {
+        std::fs::write(path, serde_json::to_vec_pretty(&evidence).unwrap()).unwrap();
+    }
+    println!("{}", serde_json::to_string(&evidence["summary"]).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn controlled_prefetch_cold_cache_comparison() {
+    let mut samples = Vec::new();
+    for round in 0..20 {
+        for enabled in if round % 2 == 0 {
+            [false, true]
+        } else {
+            [true, false]
+        } {
+            let (_dir, root, home) = temp_root();
+            let server = MockServer::start().await;
+            let body = vec![7_u8; 32 * 1024];
+            let index = br#"{"objects":{}}"#;
+            server.set_body("/benchmark/client", body.clone());
+            server.set_body("/benchmark/index", index.to_vec());
+            let mut plan = base_plan(
+                &root,
+                &home,
+                planned(
+                    FileRole::ClientJar,
+                    TargetRoot::GameDir,
+                    "client.jar",
+                    &server.url("/benchmark/client"),
+                    &body,
+                ),
+            );
+            for i in 0..5 {
+                let content = vec![i as u8; 32 * 1024];
+                let route = format!("/benchmark/lib-{i}");
+                server.set_body(&route, content.clone());
+                plan.libraries.push(planned(
+                    FileRole::Library,
+                    TargetRoot::LibrariesDir,
+                    &format!("lib-{i}.jar"),
+                    &server.url(&route),
+                    &content,
+                ));
+            }
+            plan.asset_index = Some(AssetIndexPlan {
+                id: "benchmark".into(),
+                file: planned(
+                    FileRole::AssetIndex,
+                    TargetRoot::AssetsDir,
+                    "indexes/benchmark.json",
+                    &server.url("/benchmark/index"),
+                    index,
+                ),
+            });
+            let config = OrchestratorConfig {
+                prefetch_concurrency: if enabled { 8 } else { 0 },
+                ..Default::default()
+            };
+            let download = manager();
+            let counter = download.network_counter();
+            let began = Instant::now();
+            let outcome = InstallOrchestrator::new(download, FakeSidecars::failing(), config)
+                .install(
+                    InstallInput {
+                        plan,
+                        instance: instance(),
+                    },
+                    InstallOptions::default(),
+                )
+                .await
+                .unwrap();
+            let elapsed_ms = began.elapsed().as_secs_f64() * 1000.0;
+            let bytes = counter.load(Ordering::Relaxed);
+            assert_eq!(bytes, (6 * body.len() + index.len()) as u64);
+            assert_eq!(server.hits("/benchmark/client"), 1);
+            assert_eq!(server.hits("/benchmark/index"), 1);
+            for i in 0..5 {
+                assert_eq!(server.hits(&format!("/benchmark/lib-{i}")), 1);
+            }
+            assert_eq!(std::fs::read(root.join("client.jar")).unwrap(), body);
+            assert!(outcome.marker.is_file());
+            assert_no_transaction_leftovers(&root);
+            samples.push(serde_json::json!({"round":round,"prefetch":enabled,"elapsed_ms":elapsed_ms,"network_bytes":bytes,"requests":7,"verified":true}));
+        }
+    }
+    let summary: Vec<_> = [false, true].into_iter().map(|enabled| {
+        let mut times: Vec<_> = samples.iter().filter(|s| s["prefetch"] == enabled).map(|s| s["elapsed_ms"].as_f64().unwrap()).collect();
+        times.sort_by(f64::total_cmp);
+        serde_json::json!({"prefetch":enabled,"runs":times.len(),"p50_ms":times[9],"p95_ms":times[18]})
+    }).collect();
+    let evidence = serde_json::json!({"fixture":"loopback; 150ms body delay on index and six 32KiB artifacts; cold isolated cache every run; alternating order","summary":summary,"samples":samples});
+    if let Some(path) = std::env::var_os("YLMCL_PREFETCH_EVIDENCE") {
+        std::fs::write(path, serde_json::to_vec_pretty(&evidence).unwrap()).unwrap();
+    }
+    println!("{}", serde_json::to_string(&evidence["summary"]).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn known_files_fetch_while_the_index_waits_and_publish_once() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let index = br#"{"objects":{}}"#;
+    server.set_body("/index", index.to_vec());
+    let gate = server.gate("/index");
+    let cache = root.join(".ylmcl-download-cache");
+    let plan = indexed_plan(&root, &home, &server, index);
+    let root_check = root.clone();
+    let install = tokio::spawn(async move {
+        orchestrator(FakeSidecars::failing())
+            .install(
+                InstallInput {
+                    plan,
+                    instance: instance(),
+                },
+                InstallOptions::default(),
+            )
+            .await
+    });
+    wait_until(|| {
+        server.hits("/index") == 1
+            && cache
+                .join(format!("{}.blob", sha1_hex(b"client")))
+                .is_file()
+    })
+    .await;
+    assert!(
+        !root_check.join("client.jar").exists(),
+        "prefetch writes only the cache"
+    );
+    assert!(
+        !root_check.join("versions/test/test.json").exists(),
+        "the marker waits for the dependency"
+    );
+    gate.notify_one();
+    let outcome = install.await.unwrap().unwrap();
+    assert_eq!(server.hits("/client"), 1);
+    assert_eq!(server.hits("/lib"), 1);
+    assert_eq!(
+        std::fs::read(root_check.join("client.jar")).unwrap(),
+        b"client"
+    );
+    assert!(outcome.marker.is_file());
+    assert_no_transaction_leftovers(&root_check);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_slow_prepared_file_does_not_block_hydrated_assets() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let object = b"independent asset";
+    let hash = sha1_hex(object);
+    let object_route = format!("/{}/{}", &hash[..2], hash);
+    let index = serde_json::to_vec(
+        &serde_json::json!({"objects":{"independent":{"hash":hash,"size":object.len()}}}),
+    )
+    .unwrap();
+    server.set_body("/index", index.clone());
+    server.set_body(&object_route, object.to_vec());
+    let gate = server.gate("/client");
+    let plan = indexed_plan(&root, &home, &server, &index);
+    let config = OrchestratorConfig {
+        asset_base_url: Some(server.base.clone()),
+        ..Default::default()
+    };
+    let download = manager();
+    let check_download = download.clone();
+    let install = tokio::spawn(async move {
+        InstallOrchestrator::new(download, FakeSidecars::failing(), config)
+            .install(
+                InstallInput {
+                    plan,
+                    instance: instance(),
+                },
+                InstallOptions::default(),
+            )
+            .await
+    });
+    wait_until(|| server.hits("/client") == 1 && server.hits(&object_route) == 1).await;
+    assert!(!root.join("versions/test/test.json").exists());
+    gate.notify_one();
+    install.await.unwrap().unwrap();
+    assert_eq!(server.hits("/client"), 1);
+    assert_eq!(check_download.available_permits(), 128);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bad_index_stops_and_joins_preparation_without_harming_source_health() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let index_gate = server.gate("/index");
+    let client_gate = server.gate("/client");
+    let index = b"invalid JSON";
+    server.set_body("/index", index.to_vec());
+    let plan = indexed_plan(&root, &home, &server, index);
+    let download = manager();
+    let observer = download.clone();
+    let install = tokio::spawn(async move {
+        InstallOrchestrator::new(
+            download,
+            FakeSidecars::failing(),
+            OrchestratorConfig::default(),
+        )
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+    });
+    wait_until(|| server.hits("/client") == 1 && server.hits("/index") == 1).await;
+    index_gate.notify_one();
+    let result = tokio::time::timeout(Duration::from_secs(2), install)
+        .await
+        .expect("failed dependency must stop the waiting body")
+        .unwrap();
+    assert!(matches!(result, Err(OrchestratorError::AssetIndex { .. })));
+    assert_eq!(observer.available_permits(), 128);
+    assert_eq!(
+        observer
+            .health()
+            .rank(&[server.url("/client")], Instant::now())[0]
+            .failures,
+        0
+    );
+    assert!(!root.join("client.jar").exists());
+    assert!(!root.join("versions/test/test.json").exists());
+    assert_no_transaction_leftovers(&root);
+    client_gate.notify_one();
 }
 
 fn manager_with_health(health: SourceHealthConfig) -> DownloadManager {
@@ -1030,19 +1403,23 @@ async fn planned_accounting_covers_installed_and_every_skip() {
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.asset_base_url = Some(server.base.clone());
-    let outcome = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
-        .install(
-            InstallInput {
-                plan,
-                instance: instance(),
-            },
-            InstallOptions {
-                progress: Some(events_tx),
-                ..InstallOptions::default()
-            },
-        )
-        .await
-        .unwrap();
+    let outcome = InstallOrchestrator::new(
+        DownloadManager::new(config.download.clone()).unwrap(),
+        FakeSidecars::failing(),
+        config,
+    )
+    .install(
+        InstallInput {
+            plan,
+            instance: instance(),
+        },
+        InstallOptions {
+            progress: Some(events_tx),
+            ..InstallOptions::default()
+        },
+    )
+    .await
+    .unwrap();
 
     let mut events = Vec::new();
     while let Ok(event) = events_rx.try_recv() {
@@ -2304,7 +2681,7 @@ async fn the_guardrail_starts_at_128_and_never_announces_a_settlement() {
     config.download.base_backoff = Duration::from_millis(10);
     config.download.max_backoff = Duration::from_millis(50);
     config.lock_timeout = Duration::from_millis(800);
-    config.adaptive = Some(AdaptiveConfig::default());
+    config.download.adaptive = Some(AdaptiveConfig::default());
     let outcome = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
         .install(
             InstallInput {
@@ -2377,7 +2754,7 @@ async fn the_ordered_test_hook_turns_adaptive_concurrency_off_explicitly() {
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.lock_timeout = Duration::from_millis(800);
-    config.adaptive = Some(AdaptiveConfig::default());
+    config.download.adaptive = Some(AdaptiveConfig::default());
     config.between_files_delay = Some(Duration::from_millis(5));
     let outcome = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
         .install(

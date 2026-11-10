@@ -6,7 +6,7 @@ import type {
   ResourceSource,
   PageRequest,
 } from "./acquisition";
-import type { ImportModpackResponse } from "./nativeInstancesGateway";
+import type { DownloadTaskSnapshot } from "./nativeDownloadTasks";
 import { invokePackImport, invokeTransfer } from "./nativeTransferActivity";
 export interface ResourceReceipt {
   receipt_id: string;
@@ -53,7 +53,9 @@ export interface ResourceInstallResponse {
   }[];
 }
 export type ResourceInvokeArgs =
-  { request: object } | { instanceId: string } | { key: string };
+  | { request: object; installerJava?: string }
+  | { instanceId: string }
+  | { key: string };
 export function createResourceGateway(
   invoke: (command: string, args: ResourceInvokeArgs) => Promise<unknown>,
 ) {
@@ -116,17 +118,21 @@ export function createResourceGateway(
         request,
       })) as InstalledResources;
     },
-    async pack(request: {
-      source?: ResourceSource;
-      project_id: string;
-      file_id: string;
-      name?: string;
-      expected_sha1?: string;
-      java?: string;
-    }) {
+    async pack(
+      request: {
+        source?: ResourceSource;
+        project_id: string;
+        file_id: string;
+        name?: string;
+        expected_sha1?: string;
+        java?: string;
+      },
+      installerJava?: string,
+    ) {
       return (await invoke("install_modpack", {
         request,
-      })) as ImportModpackResponse;
+        installerJava,
+      })) as DownloadTaskSnapshot;
     },
   };
 }

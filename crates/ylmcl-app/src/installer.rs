@@ -43,6 +43,7 @@ struct ToolLibrary {
 /// One installer execution's fixed inputs.
 pub(crate) struct InstallerJob<'a> {
     pub(crate) game_dir: &'a Path,
+    pub(crate) download_cache: &'a Path,
     pub(crate) job_id: &'a str,
     pub(crate) material: &'a InstallerMaterial,
     pub(crate) installer_java: Option<&'a Path>,
@@ -58,10 +59,16 @@ pub(crate) async fn run(
 ) -> Result<InstallerOutcome, CommandError> {
     let InstallerJob {
         game_dir,
+        download_cache,
         job_id,
         material,
         installer_java,
     } = job;
+    let acquisition = InstallerAcquisition {
+        download,
+        cache: download_cache,
+        config,
+    };
     let profile = InstallerProfile::parse(&material.install_profile).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -96,7 +103,9 @@ pub(crate) async fn run(
             ));
         };
         if let Some(url) = url {
-            ensure_downloaded(download, url, sha1, tool.size, &target, cancel).await?;
+            acquisition
+                .ensure_downloaded(url, sha1, tool.size, &target, cancel)
+                .await?;
         } else {
             let bytes = ylmcl_orchestrator::zip::read_zip_entry(
                 &material.bytes,
@@ -160,15 +169,9 @@ pub(crate) async fn run(
         .join(&base)
         .join(format!("{base}.jar"));
     let (client_url, client_sha1, client_size) = base_client(&material.base_document)?;
-    ensure_downloaded(
-        download,
-        &client_url,
-        &client_sha1,
-        client_size,
-        &base_jar,
-        cancel,
-    )
-    .await?;
+    acquisition
+        .ensure_downloaded(&client_url, &client_sha1, client_size, &base_jar, cancel)
+        .await?;
 
     let cache = game_dir
         .join(".ylmcl")
@@ -379,42 +382,52 @@ fn base_client(document: &Value) -> Result<(String, String, Option<u64>), Comman
     ))
 }
 
-async fn ensure_downloaded(
-    download: &DownloadManager,
-    url: &str,
-    sha1: &str,
-    size: Option<u64>,
-    target: &Path,
-    cancel: &CancelToken,
-) -> Result<(), CommandError> {
-    if target.is_file() {
-        if let Ok(actual) = ylmcl_storage::sha1_file(target).await {
-            if actual.eq_ignore_ascii_case(sha1) {
-                return Ok(());
+struct InstallerAcquisition<'a> {
+    download: &'a DownloadManager,
+    cache: &'a Path,
+    config: &'a AppConfig,
+}
+impl InstallerAcquisition<'_> {
+    async fn ensure_downloaded(
+        &self,
+        url: &str,
+        sha1: &str,
+        size: Option<u64>,
+        target: &Path,
+        cancel: &CancelToken,
+    ) -> Result<(), CommandError> {
+        if target.is_file() {
+            if let Ok(actual) = ylmcl_storage::sha1_file(target).await {
+                if actual.eq_ignore_ascii_case(sha1) {
+                    return Ok(());
+                }
             }
         }
+        let spec = DownloadSpec::new([url], sha1, size);
+        self.download
+            .copy_cached(
+                self.cache,
+                &spec,
+                target,
+                DownloadOptions {
+                    cancel: Some(cancel.clone()),
+                    ..DownloadOptions::default()
+                },
+                self.config.cache_lock_timeout,
+                self.config.keep_resumable_parts,
+            )
+            .await
+            .map_err(|error| match error {
+                DownloadError::Cancelled { .. } => {
+                    cancellation_error("while downloading installer input")
+                }
+                other => CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("cannot download installer input: {other}"),
+                ),
+            })?;
+        Ok(())
     }
-    let spec = DownloadSpec::new([url], sha1, size);
-    download
-        .download(
-            &spec,
-            target,
-            DownloadOptions {
-                cancel: Some(cancel.clone()),
-                ..DownloadOptions::default()
-            },
-        )
-        .await
-        .map_err(|error| match error {
-            DownloadError::Cancelled { .. } => {
-                cancellation_error("while downloading installer input")
-            }
-            other => CommandError::new(
-                ErrorCode::InstallFailed,
-                format!("cannot download installer input: {other}"),
-            ),
-        })?;
-    Ok(())
 }
 
 fn safe_relative(value: &str) -> Result<PathBuf, CommandError> {
@@ -543,6 +556,7 @@ mod tests {
             &downloader,
             InstallerJob {
                 game_dir: &root,
+                download_cache: &root.join("cache"),
                 job_id: "fixture",
                 material: &material,
                 installer_java: None,

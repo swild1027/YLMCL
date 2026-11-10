@@ -30,6 +30,42 @@ fn test_root(name: &str) -> PathBuf {
 }
 
 #[test]
+fn task_cli_reports_history_issues_without_hiding_valid_service_state() {
+    let root = test_root("tasks-history");
+    std::fs::create_dir_all(root.join("acquisition/tasks")).unwrap();
+    std::fs::write(
+        root.join("acquisition/tasks/broken.json"),
+        b"{broken checkpoint",
+    )
+    .unwrap();
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ylmcl-cli"))
+        .args(["tasks", "list", "--data-dir"])
+        .arg(&root)
+        .arg("--json")
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let list: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(list["tasks"].as_array().unwrap().is_empty());
+    assert_eq!(list["issues"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        std::fs::read(root.join("acquisition/tasks/broken.json")).unwrap(),
+        b"{broken checkpoint"
+    );
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_ylmcl-cli"))
+        .args(["tasks", "continue", "--data-dir"])
+        .arg(&root)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(EXIT_ARGS));
+    assert!(String::from_utf8_lossy(&output.stderr).contains("--id is required"));
+}
+
+#[test]
 fn missing_version_is_a_usage_error() {
     let error = parse_args(&argv(&["install", "--game-dir", "C:/game"])).unwrap_err();
     assert!(matches!(error, CliError::Args(_)));
@@ -242,6 +278,7 @@ fn planned_event_carries_the_game_assets_dir() {
 #[test]
 fn concurrency_event_carries_the_window_trace() {
     let event = InstallEvent::Concurrency(ConcurrencyDecision {
+        origin: "https://example.test".into(),
         from: 16,
         to: 32,
         action: ConcurrencyAction::Ramp,
@@ -417,6 +454,7 @@ fn every_install_event_is_classified_explicitly_and_only_failed_is_terminal() {
             files: 1,
         },
         InstallEvent::Concurrency(ConcurrencyDecision {
+            origin: "https://example.test".into(),
             from: 16,
             to: 32,
             action: ConcurrencyAction::Ramp,

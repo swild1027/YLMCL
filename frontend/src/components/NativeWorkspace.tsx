@@ -169,8 +169,7 @@ export default function NativeWorkspace({
             </form>
             {busy && (
               <p className="secondary-intro" role="status">
-                {transfer?.message ?? "正在准备游戏安装任务"}
-                {transfer?.detail && ` · ${transfer.detail}`}
+                {transfer ? taskPhase(transfer) : "正在准备游戏安装任务"}
               </p>
             )}
             {error && (
@@ -217,3 +216,4 @@ export default function NativeWorkspace({
     </>
   );
 }
+import { taskPhase } from "../lib/downloadStages";

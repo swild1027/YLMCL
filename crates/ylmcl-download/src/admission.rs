@@ -1,15 +1,18 @@
 use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use reqwest::Url;
 use tokio::sync::Notify;
 
+use crate::adaptive::{AdaptiveConfig, AdaptiveController, ConcurrencyDecision, WindowMetrics};
 use crate::SourceHealth;
 
 pub(crate) struct Admission {
     active: Mutex<Active>,
     released: Notify,
+    sampling: AtomicBool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -30,6 +33,36 @@ struct Active {
     last_origin: String,
     last_task: Option<u64>,
     metadata_streak: u8,
+    adaptive: Option<AdaptiveConfig>,
+    origins: HashMap<String, Origin>,
+    decisions: VecDeque<ConcurrencyDecision>,
+}
+
+struct Origin {
+    controller: Option<AdaptiveController>,
+    metrics: WindowMetrics,
+    started: Instant,
+    received_bytes: u64,
+}
+
+impl Active {
+    fn origin(&mut self, key: &str) -> &mut Origin {
+        self.origins.entry(key.into()).or_insert_with(|| Origin {
+            controller: self.adaptive.clone().map(AdaptiveController::new),
+            metrics: WindowMetrics::default(),
+            started: Instant::now(),
+            received_bytes: 0,
+        })
+    }
+
+    fn origin_limit(&self, key: &str) -> usize {
+        self.origins
+            .get(key)
+            .and_then(|origin| origin.controller.as_ref())
+            .map_or(self.origin_limit, |controller| {
+                controller.level().min(self.origin_limit)
+            })
+    }
 }
 
 struct Waiting {
@@ -48,7 +81,8 @@ impl Active {
         self.waiting
             .iter()
             .filter(|waiting| {
-                self.by_origin.get(&waiting.origin).copied().unwrap_or(0) < self.origin_limit
+                self.by_origin.get(&waiting.origin).copied().unwrap_or(0)
+                    < self.origin_limit(&waiting.origin)
                     && health.remaining(&waiting.url, now).is_none()
             })
             .min_by_key(|waiting| {
@@ -81,9 +115,17 @@ impl Admission {
                 last_origin: String::new(),
                 last_task: None,
                 metadata_streak: 0,
+                adaptive: None,
+                origins: HashMap::new(),
+                decisions: VecDeque::new(),
             }),
             released: Notify::new(),
+            sampling: AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn ceiling(&self) -> usize {
+        self.active.lock().unwrap().global_limit
     }
 
     pub(crate) fn available(&self) -> usize {
@@ -91,16 +133,129 @@ impl Admission {
         active.global_limit.saturating_sub(active.total)
     }
 
-    pub(crate) fn configure(&self, global_limit: usize, origin_limit: usize) {
+    pub(crate) fn configure(
+        &self,
+        global_limit: usize,
+        origin_limit: usize,
+        adaptive: Option<AdaptiveConfig>,
+    ) {
         {
             let mut active = self.active.lock().unwrap();
-            if active.global_limit == global_limit && active.origin_limit == origin_limit {
+            if active.global_limit == global_limit
+                && active.origin_limit == origin_limit
+                && active.adaptive == adaptive
+            {
                 return;
             }
             active.global_limit = global_limit;
             active.origin_limit = origin_limit;
+            active.adaptive = adaptive;
+            active.origins.clear();
+            active.decisions.clear();
         }
         self.released.notify_waiters();
+    }
+
+    pub(crate) fn received(&self, url: &Url, bytes: u64) {
+        let mut active = self.active.lock().unwrap();
+        let origin = active.origin(&url.origin().ascii_serialization());
+        origin.metrics.bytes += bytes;
+        origin.received_bytes += bytes;
+    }
+    pub(crate) fn snapshots(&self, health: &SourceHealth) -> Vec<OriginActivity> {
+        let active = self.active.lock().unwrap();
+        active
+            .origins
+            .iter()
+            .map(|(key, origin)| OriginActivity {
+                origin: key.clone(),
+                request_limit: active.origin_limit(key),
+                active_requests: active.by_origin.get(key).copied().unwrap_or(0),
+                queued_requests: active
+                    .waiting
+                    .iter()
+                    .filter(|waiting| waiting.origin == *key)
+                    .count(),
+                network_bytes: origin.received_bytes,
+                retry_after_ms: health
+                    .remaining(&Url::parse(key).expect("normalized origin"), Instant::now())
+                    .map(|delay| delay.as_millis().min(u64::MAX as u128) as u64),
+            })
+            .collect()
+    }
+
+    pub(crate) fn pressure(&self, url: &str) {
+        if let Ok(url) = Url::parse(url) {
+            self.active
+                .lock()
+                .unwrap()
+                .origin(&url.origin().ascii_serialization())
+                .metrics
+                .failures += 1;
+        }
+    }
+
+    pub(crate) fn decisions(&self) -> Vec<ConcurrencyDecision> {
+        self.active
+            .lock()
+            .unwrap()
+            .decisions
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    fn sample(&self, now: Instant) {
+        let mut active = self.active.lock().unwrap();
+        let mut decisions = Vec::new();
+        let demanded: std::collections::HashSet<_> = active
+            .waiting
+            .iter()
+            .map(|request| request.origin.clone())
+            .collect();
+        for (key, origin) in &mut active.origins {
+            let Some(controller) = origin.controller.as_mut() else {
+                continue;
+            };
+            let elapsed = now.duration_since(origin.started);
+            if elapsed < controller.window() {
+                continue;
+            }
+            origin.metrics.elapsed_nanos = elapsed.as_nanos().min(u64::MAX as u128) as u64;
+            if !demanded.contains(key) && origin.metrics.failures == 0 {
+                origin.metrics.bytes = 0;
+            }
+            if let Some(mut decision) = controller.observe(&origin.metrics) {
+                decision.origin.clone_from(key);
+                decisions.push(decision);
+            }
+            origin.metrics = WindowMetrics::default();
+            origin.started = now;
+        }
+        for decision in decisions {
+            if active.decisions.len() == 64 {
+                active.decisions.pop_front();
+            }
+            active.decisions.push_back(decision);
+        }
+        drop(active);
+        self.released.notify_waiters();
+    }
+
+    fn start_sampling(self: &Arc<Self>) {
+        if self.sampling.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let Some(admission) = weak.upgrade() else {
+                    break;
+                };
+                admission.sample(Instant::now());
+            }
+        });
     }
 
     pub(crate) async fn acquire(
@@ -110,6 +265,7 @@ impl Admission {
         task: u64,
         class: RequestClass,
     ) -> Result<RequestPermit, Duration> {
+        self.start_sampling();
         let origin = url.origin().ascii_serialization();
         let mut queued = {
             let mut active = self.active.lock().unwrap();
@@ -140,6 +296,7 @@ impl Admission {
                     active.waiting.retain(|waiting| waiting.ticket != ticket);
                     active.total += 1;
                     *active.by_origin.entry(origin.clone()).or_default() += 1;
+                    active.origin(&origin).metrics.attempts += 1;
                     active.last_origin.clone_from(&origin);
                     active.last_task = Some(task);
                     active.metadata_streak = match class {
@@ -192,6 +349,7 @@ impl Drop for RequestPermit {
         {
             let mut active = self.admission.active.lock().unwrap();
             active.total -= 1;
+            active.origin(&self.origin).metrics.downloads += 1;
             let count = active.by_origin.get_mut(&self.origin).unwrap();
             *count -= 1;
             if *count == 0 {
@@ -206,6 +364,43 @@ impl Drop for RequestPermit {
 mod tests {
     use super::*;
     use std::task::Poll;
+
+    #[tokio::test]
+    async fn origin_pressure_does_not_reduce_another_origin_or_global_budget() {
+        let admission = Arc::new(Admission::new(8, 4));
+        admission.configure(
+            8,
+            4,
+            Some(AdaptiveConfig {
+                initial: 4,
+                min: 1,
+                max: 4,
+                window: Duration::from_millis(200),
+            }),
+        );
+        let health = SourceHealth::new(Default::default());
+        let bad = Url::parse("https://bad.test/").unwrap();
+        let good = Url::parse("https://good.test/").unwrap();
+        let held = admission
+            .acquire(&bad, &health, 1, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let other = admission
+            .acquire(&good, &health, 2, RequestClass::Artifact)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            admission.pressure(bad.as_str());
+        }
+        admission.sample(Instant::now() + Duration::from_secs(1));
+        {
+            let active = admission.active.lock().unwrap();
+            assert_eq!(active.origin_limit(&bad.origin().ascii_serialization()), 2);
+            assert_eq!(active.origin_limit(&good.origin().ascii_serialization()), 4);
+            assert_eq!(active.global_limit, 8);
+        }
+        drop((held, other));
+    }
 
     #[tokio::test]
     async fn metadata_has_priority_but_cannot_starve_an_artifact() {
@@ -243,4 +438,14 @@ mod tests {
         ));
         assert_eq!(admission.available(), 1);
     }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct OriginActivity {
+    pub origin: String,
+    pub request_limit: usize,
+    pub active_requests: usize,
+    pub queued_requests: usize,
+    pub network_bytes: u64,
+    pub retry_after_ms: Option<u64>,
 }

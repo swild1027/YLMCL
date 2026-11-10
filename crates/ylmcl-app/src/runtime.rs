@@ -231,6 +231,9 @@ pub(crate) struct ScopeGuard {
 }
 
 impl ScopeGuard {
+    pub(crate) fn owns(&self, scope: &SessionScope) -> bool {
+        self.scope.key == scope.key
+    }
     pub(crate) fn acquire(
         coordination: &SharedCoordination,
         scope: SessionScope,

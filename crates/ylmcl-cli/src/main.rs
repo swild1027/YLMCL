@@ -1,3 +1,4 @@
+mod tasks;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -44,6 +45,71 @@ async fn main() {
     std::process::exit(code);
 }
 
+async fn run_tasks(raw: &[String]) -> i32 {
+    let args = match tasks::parse(raw) {
+        Ok(args) => args,
+        Err(error) => {
+            eprintln!("{error}");
+            return EXIT_ARGS;
+        }
+    };
+    let service = match AppService::new(AppConfig {
+        data_dir: Some(args.data_dir),
+        ..Default::default()
+    }) {
+        Ok(service) => service,
+        Err(error) => {
+            eprintln!("{}", error.message);
+            return EXIT_INSTALL;
+        }
+    };
+    let result: Result<serde_json::Value, CommandError> = async {
+        match args.action.as_str() {
+            "list" => Ok(serde_json::to_value(service.list_downloads()).expect("task DTO")),
+            "show" => service
+                .download_status(args.id.as_deref().unwrap())
+                .map(|task| serde_json::to_value(task).expect("task DTO")),
+            "discard" => {
+                service.dismiss_download(args.id.as_deref().unwrap())?;
+                Ok(serde_json::json!({"discarded":args.id}))
+            }
+            "continue" => {
+                let id = args.id.as_deref().unwrap();
+                service.retry_download(id)?;
+                if let Some(token) = service.cancel_handle(id) {
+                    install_ctrl_c_handler(&token);
+                }
+                let result = service.wait_download(id).await?;
+                Ok(serde_json::to_value(result).expect("task DTO"))
+            }
+            _ => unreachable!(),
+        }
+    }
+    .await;
+    match result {
+        Ok(value) => {
+            if args.json {
+                write_json(&value);
+            } else {
+                println!("{}", serde_json::to_string_pretty(&value).unwrap());
+            }
+            match value.get("state").and_then(|state| state.as_str()) {
+                Some("failed" | "requires_resume") => EXIT_INSTALL,
+                Some("cancelled") => EXIT_CANCELLED,
+                _ => EXIT_OK,
+            }
+        }
+        Err(error) => {
+            if args.json {
+                write_json(&serde_json::json!({"error":error}));
+            } else {
+                eprintln!("{}", error.message);
+            }
+            EXIT_INSTALL
+        }
+    }
+}
+
 async fn run(raw: &[String]) -> i32 {
     // One terminal gate is shared by the event writer, the final result
     // branch, the cancellation branch, and the panic hook, so a process
@@ -61,6 +127,9 @@ async fn run(raw: &[String]) -> i32 {
     if matches!(raw, [flag] if flag == "--version" || flag == "-V") {
         println!("{}", version::version_line());
         return EXIT_OK;
+    }
+    if raw.first().map(String::as_str) == Some("tasks") {
+        return run_tasks(&raw[1..]).await;
     }
     if raw.first().map(String::as_str) == Some("instance") {
         return run_instance(&raw[1..]).await;
@@ -139,6 +208,7 @@ async fn run(raw: &[String]) -> i32 {
     // downloader and the orchestrator. The CLI only chooses the per-request
     // values and renders what comes back.
     let app_config = AppConfig {
+        data_dir: Some(game_dir.join(".ylmcl")),
         cache: args.cache.clone(),
         assets_base_url: args.assets_base.clone(),
         lock_timeout: args.lock_timeout,
@@ -241,6 +311,14 @@ async fn run_install_job(
     let _ = writer.await;
 
     match outcome {
+        JobOutcome::Completed(result) => {
+            if json {
+                write_json(&result);
+            } else {
+                println!("{result}");
+            }
+            EXIT_OK
+        }
         JobOutcome::Succeeded(outcome) => {
             if json {
                 if terminal.claim(TerminalOutcome::Done) {
@@ -2093,6 +2171,14 @@ impl EventWriter {
                     display_target(target, &self.game_dir),
                     message
                 );
+            }
+            InstallEvent::CachePreparation {
+                available,
+                total,
+                failed,
+                ..
+            } => {
+                eprintln!("cache preparation: {available}/{total} available, {failed} deferred");
             }
             InstallEvent::Concurrency(decision) => {
                 let throughput = decision.throughput_bps as f64 / (1024.0 * 1024.0);

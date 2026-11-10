@@ -7,13 +7,14 @@
 //! Minecraft format. It turns a pure [InstallPlan] plus a standalone instance
 //! document into an atomic, crash-recoverable installation.
 
-mod adaptive;
 pub mod installer;
 pub mod installer_java;
 pub mod installer_package;
 pub mod installer_run;
 mod lock;
 mod natives;
+mod prefetch;
+use prefetch::CachePreparation;
 pub mod zip;
 pub use natives::materialize_launch_natives;
 
@@ -37,11 +38,10 @@ use ylmcl_download::{
 use ylmcl_storage::install::{legacy_lock_path, transaction_dirs};
 use ylmcl_storage::{sha1_file, Integrity, RecoveryReport, StorageError};
 
-use adaptive::AdaptiveController;
-pub use adaptive::{
+use lock::InstallLock;
+pub use ylmcl_download::{
     AdaptiveConfig, ConcurrencyAction, ConcurrencyDecision, ConcurrencyReport, WindowMetrics,
 };
-use lock::InstallLock;
 
 struct InstallTiming {
     started: Instant,
@@ -234,7 +234,15 @@ impl FailureCircuit {
 
 /// The two pieces of per-run state the concurrent staging loop mutates:
 /// optional timing and the failure circuit that may stop new work.
+struct InstallWork<'a> {
+    transaction: &'a mut Option<ylmcl_storage::InstallTransaction>,
+    lock: &'a mut Option<InstallLock>,
+    natives: &'a mut Option<natives::NativesJournal>,
+    preparation: &'a mut Option<CachePreparation>,
+}
+
 struct StageContext<'a> {
+    preparation: &'a mut Option<CachePreparation>,
     timing: &'a Option<Arc<InstallTiming>>,
     circuit: &'a mut FailureCircuit,
 }
@@ -331,24 +339,28 @@ pub trait SidecarResolver: Send + Sync {
 }
 
 pub struct HttpSidecarResolver {
-    client: reqwest::Client,
-    timeout: Duration,
+    download: DownloadManager,
+    cancel: CancelToken,
 }
-
 impl HttpSidecarResolver {
     pub fn new(timeout: Duration) -> Result<Self, OrchestratorError> {
-        let client = reqwest::Client::builder()
-            .use_rustls_tls()
-            .timeout(timeout)
-            .build()
-            .map_err(|source| OrchestratorError::Sidecar {
-                url: String::new(),
-                reason: source.to_string(),
-            })?;
-        Ok(Self { client, timeout })
+        Ok(Self::with_download(
+            DownloadManager::new(ylmcl_download::DownloadConfig::default())?,
+            CancelToken::default(),
+            timeout,
+        ))
+    }
+    pub fn with_download(
+        download: DownloadManager,
+        cancel: CancelToken,
+        timeout: Duration,
+    ) -> Self {
+        Self {
+            download: download.with_request_timeout(timeout),
+            cancel,
+        }
     }
 }
-
 impl SidecarResolver for HttpSidecarResolver {
     fn resolve_sha1<'a>(
         &'a self,
@@ -357,55 +369,34 @@ impl SidecarResolver for HttpSidecarResolver {
         Box<dyn std::future::Future<Output = Result<Sha1Hex, OrchestratorError>> + Send + 'a>,
     > {
         Box::pin(async move {
-            let response =
-                self.client
-                    .get(url)
-                    .send()
-                    .await
-                    .map_err(|source| OrchestratorError::Sidecar {
-                        url: url.to_string(),
-                        reason: source.to_string(),
-                    })?;
-            let status = response.status();
-            if !status.is_success() {
-                return Err(OrchestratorError::Sidecar {
-                    url: url.to_string(),
-                    reason: format!("http {status}"),
-                });
-            }
-            let body = tokio::time::timeout(self.timeout, response.text())
-                .await
-                .map_err(|_| OrchestratorError::Sidecar {
-                    url: url.to_string(),
-                    reason: format!("timeout after {:?}", self.timeout),
-                })?
-                .map_err(|source| OrchestratorError::Sidecar {
-                    url: url.to_string(),
-                    reason: source.to_string(),
-                })?;
+            let bytes = self.download.fetch_bytes(url, 4096, &self.cancel).await?;
+            let body = String::from_utf8(bytes).map_err(|error| OrchestratorError::Sidecar {
+                url: url.into(),
+                reason: error.to_string(),
+            })?;
             Sha1Hex::parse(&body).map_err(|_| OrchestratorError::InvalidSidecar {
-                url: url.to_string(),
+                url: url.into(),
                 value: body,
             })
         })
     }
 }
 
-/// The replay round's last-ditch budget. Normal host cooldowns are 2-5
-/// minutes, so a 60s cap would skip the very files the replay exists to save.
+/// Maximum wait for the final retry round.
 pub const RETRY_COOLDOWN_WAIT_LIMIT: Duration = Duration::from_secs(240);
 
 #[derive(Debug, Clone)]
 pub struct OrchestratorConfig {
+    /// Cache-only workers overlapping index/loader preparation. Zero disables.
+    pub prefetch_concurrency: usize,
     pub download: DownloadConfig,
     pub verify_existing: bool,
     pub keep_resumable_parts: bool,
-    /// How many files may be fetched at once when [`Self::adaptive`] is None.
+    /// Upper bound of prepared files. The download runtime owns request budgets.
     /// Staging itself is serial.
     pub max_concurrency: usize,
     /// When present, the scheduler chooses the level from measured windows
     /// instead of using [`Self::max_concurrency`] as a constant.
-    pub adaptive: Option<AdaptiveConfig>,
     pub lock_timeout: Duration,
     /// Test hook: delay the commit while the install lock is held.
     #[doc(hidden)]
@@ -429,11 +420,11 @@ pub struct OrchestratorConfig {
 impl Default for OrchestratorConfig {
     fn default() -> Self {
         Self {
+            prefetch_concurrency: 8,
             download: DownloadConfig::default(),
             verify_existing: false,
             keep_resumable_parts: true,
             max_concurrency: 128,
-            adaptive: None,
             lock_timeout: Duration::from_secs(30),
             commit_delay: None,
             between_files_delay: None,
@@ -575,6 +566,12 @@ pub enum InstallState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum InstallEvent {
+    CachePreparation {
+        available: usize,
+        total: usize,
+        failed: usize,
+        settled: bool,
+    },
     StateChanged(InstallState),
     Recovery(RecoveryReport),
     Planned {
@@ -827,18 +824,25 @@ impl InstallOrchestrator {
         // start the next install already aborted.
         self.download.abort_handle().reset();
         let mut transaction: Option<ylmcl_storage::InstallTransaction> = None;
+        let mut preparation: Option<CachePreparation> = None;
         let mut lock: Option<InstallLock> = None;
         let mut natives_slot: Option<natives::NativesJournal> = None;
         let result = self
             .install_inner(
                 &input,
                 &options,
-                &mut transaction,
-                &mut lock,
-                &mut natives_slot,
+                InstallWork {
+                    transaction: &mut transaction,
+                    lock: &mut lock,
+                    natives: &mut natives_slot,
+                    preparation: &mut preparation,
+                },
                 &timing,
             )
             .await;
+        if let Some(preparation) = preparation {
+            preparation.settle().await;
+        }
         match result {
             Ok((mut outcome, keep_sha1, cache)) => {
                 self.emit(
@@ -988,11 +992,15 @@ impl InstallOrchestrator {
         &self,
         input: &InstallInput,
         options: &InstallOptions,
-        transaction_slot: &mut Option<ylmcl_storage::InstallTransaction>,
-        lock_slot: &mut Option<InstallLock>,
-        natives_slot: &mut Option<natives::NativesJournal>,
+        work: InstallWork<'_>,
         timing: &Option<Arc<InstallTiming>>,
     ) -> Result<(InstallOutcome, Vec<String>, PathBuf), OrchestratorError> {
+        let InstallWork {
+            transaction: transaction_slot,
+            lock: lock_slot,
+            natives: natives_slot,
+            preparation,
+        } = work;
         self.emit(
             options,
             InstallEvent::StateChanged(InstallState::Recovering),
@@ -1130,10 +1138,46 @@ impl InstallOrchestrator {
 
         // Validate every target before any network traffic. A target outside the
         // transaction root cannot be made crash-safe by this transaction.
+        let mut known_targets = HashMap::new();
         for file in &all_planned {
-            let _ = resolve_relative(&root, &original_root, layout, file)?;
+            let (relative, target) = resolve_relative(&root, &original_root, layout, file)?;
+            if let ChecksumRef::Sha1 { hex } = &file.checksum {
+                let sha = Sha1Hex::parse(hex)?;
+                if let Some(first) = known_targets.insert(path_key(&relative), sha.clone()) {
+                    if first != sha {
+                        return Err(OrchestratorError::TargetConflict {
+                            target,
+                            first,
+                            second: sha,
+                        });
+                    }
+                }
+            }
         }
 
+        let cache = self
+            .config
+            .download_cache
+            .clone()
+            .unwrap_or_else(|| root.join(".ylmcl-download-cache"));
+        tokio::fs::create_dir_all(&cache)
+            .await
+            .map_err(|source| StorageError::Io {
+                op: "create_download_cache",
+                path: cache.clone(),
+                source,
+            })?;
+
+        // Readers share one cache-use lease; GC must own it exclusively.
+        // Keep it through all copies and native extraction, not only download.
+        let _cache_reader = ylmcl_download::hold_cache_use(&cache, &options.cancel)
+            .await
+            .map_err(|error| match error {
+                DownloadError::Cancelled { .. } => OrchestratorError::Cancelled,
+                DownloadError::Storage(error) => error.into(),
+                other => other.into(),
+            })?;
+        *preparation = self.start_cache_preparation(&input.plan, &cache, options);
         self.emit(
             options,
             InstallEvent::StateChanged(InstallState::ResolvingSidecars),
@@ -1168,33 +1212,10 @@ impl InstallOrchestrator {
         let transaction = ylmcl_storage::InstallTransaction::begin(&root).await?;
         *transaction_slot = Some(transaction);
 
-        let cache = self
-            .config
-            .download_cache
-            .clone()
-            .unwrap_or_else(|| root.join(".ylmcl-download-cache"));
-        tokio::fs::create_dir_all(&cache)
-            .await
-            .map_err(|source| StorageError::Io {
-                op: "create_download_cache",
-                path: cache.clone(),
-                source,
-            })?;
-
         self.emit(
             options,
             InstallEvent::StateChanged(InstallState::Downloading),
         );
-
-        // Readers share one cache-use lease; GC must own it exclusively.
-        // Keep it through all copies and native extraction, not only download.
-        let _cache_reader = ylmcl_download::hold_cache_use(&cache, &options.cancel)
-            .await
-            .map_err(|error| match error {
-                DownloadError::Cancelled { .. } => OrchestratorError::Cancelled,
-                DownloadError::Storage(error) => error.into(),
-                other => other.into(),
-            })?;
         let mut bytes_downloaded = 0u64;
         let mut plan = input.plan.clone();
         let mut index_entry: Option<Entry> = None;
@@ -1212,6 +1233,7 @@ impl InstallOrchestrator {
                 .ensure_blob(
                     &cache,
                     BlobRequest {
+                        critical_metadata: true,
                         sha: &entry.sha,
                         size: entry.size,
                         sources: &entry.sources,
@@ -1378,6 +1400,7 @@ impl InstallOrchestrator {
                 options,
                 &flights,
                 StageContext {
+                    preparation,
                     timing,
                     circuit: &mut circuit,
                 },
@@ -1435,6 +1458,7 @@ impl InstallOrchestrator {
                     .ensure_blob(
                         &cache,
                         BlobRequest {
+                            critical_metadata: false,
                             sha: &item.entry.sha,
                             size: item.entry.size,
                             sources: &item.entry.sources,
@@ -1567,6 +1591,7 @@ impl InstallOrchestrator {
                 .ensure_blob(
                     &cache,
                     BlobRequest {
+                        critical_metadata: false,
                         sha: &sha,
                         size: native.archive.size,
                         sources: &native_sources,
@@ -1784,10 +1809,11 @@ impl InstallOrchestrator {
         let _guard = flight.lock().await;
         let mut downloaded = 0u64;
         let fetch_started = timing.as_ref().map(|_| Instant::now());
-        let (blob, report) = self
+        let (blob, _report) = self
             .ensure_blob(
                 cache,
                 BlobRequest {
+                    critical_metadata: false,
                     sha: &entry.sha,
                     size: entry.size,
                     sources: &entry.sources,
@@ -1804,11 +1830,7 @@ impl InstallOrchestrator {
         Ok(Fetched {
             blob,
             downloaded_bytes: downloaded,
-            elapsed_nanos: report
-                .as_ref()
-                .map(|report| report.elapsed.as_nanos().min(u64::MAX as u128) as u64)
-                .unwrap_or(0),
-            attempts: report.as_ref().map(|report| report.attempts).unwrap_or(0),
+            source: None,
         })
     }
 
@@ -1848,30 +1870,11 @@ impl InstallOrchestrator {
         // The cancellation test relies on observing exactly one file per
         // delay, so the ordered test hook explicitly disables adaptation.
         let serial_hook = self.config.between_files_delay.is_some();
-        let mut controller = if serial_hook {
-            None
+        let level = if serial_hook {
+            1
         } else {
-            self.config.adaptive.clone().map(AdaptiveController::new)
+            self.config.max_concurrency.max(1)
         };
-        let fixed_level = self.config.max_concurrency.max(1);
-        let mut level = match (&controller, serial_hook) {
-            (Some(controller), _) => controller.level(),
-            (None, true) => 1,
-            (None, false) => fixed_level,
-        };
-        let window_length = controller
-            .as_ref()
-            .map(AdaptiveController::window)
-            .unwrap_or(Duration::from_secs(4));
-        let mut metrics = WindowMetrics::default();
-        let mut window_started = Instant::now();
-        let mut sample =
-            tokio::time::interval_at(tokio::time::Instant::now() + window_length, window_length);
-        sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-        let network_bytes = self.download.network_counter();
-        let mut sampled_bytes = network_bytes.load(Ordering::Relaxed);
-        let mut decisions: Vec<ConcurrencyDecision> = Vec::new();
-
         let mut set: JoinSet<(Entry, Result<Fetched, OrchestratorError>)> = JoinSet::new();
         let mut iter = entries.iter();
         let mut in_flight = 0usize;
@@ -1897,10 +1900,46 @@ impl InstallOrchestrator {
                 let options = options.clone();
                 let flights = Arc::clone(flights);
                 let timing = control.timing.clone();
+                let prepared = control
+                    .preparation
+                    .as_mut()
+                    .and_then(|preparation| preparation.take(&entry.sha));
                 set.spawn(async move {
-                    let fetched = this
-                        .fetch_into_cache(&cache, &entry, &options, &flights, &timing)
-                        .await;
+                    let fetched = if let Some(prepared) = prepared {
+                        this.emit(
+                            &options,
+                            InstallEvent::FileStarted {
+                                id: entry.id,
+                                role: entry.role,
+                                target: entry.target.clone(),
+                                total: entry.size,
+                            },
+                        );
+                        match prepared.await {
+                            Ok(result) => {
+                                if let Ok(fetched) = &result {
+                                    if let Some(report) = &fetched.source {
+                                        if report.source_index > 0 {
+                                            this.emit(
+                                                &options,
+                                                InstallEvent::FileSource {
+                                                    target: entry.target.clone(),
+                                                    source_index: report.source_index,
+                                                    url: report.source_url.clone(),
+                                                    attempts: report.attempts,
+                                                },
+                                            );
+                                        }
+                                    }
+                                }
+                                result
+                            }
+                            Err(error) => Err(OrchestratorError::TaskPanicked(error.to_string())),
+                        }
+                    } else {
+                        this.fetch_into_cache(&cache, &entry, &options, &flights, &timing)
+                            .await
+                    };
                     (entry, fetched)
                 });
                 in_flight += 1;
@@ -1908,35 +1947,12 @@ impl InstallOrchestrator {
             if in_flight == 0 {
                 break;
             }
-            let joined = tokio::select! {
-                _ = sample.tick(), if controller.is_some() => {
-                    let elapsed = window_started.elapsed();
-                    let received = network_bytes.load(Ordering::Relaxed);
-                    metrics.bytes = received.saturating_sub(sampled_bytes);
-                    metrics.elapsed_nanos = elapsed.as_nanos() as u64;
-                    if let Some(decision) = controller.as_mut().and_then(|controller| controller.observe(&metrics)) {
-                        level = decision.to;
-                        self.emit(options, InstallEvent::Concurrency(decision.clone()));
-                        decisions.push(decision);
-                    }
-                    metrics = WindowMetrics::default();
-                    window_started = Instant::now();
-                    sampled_bytes = received;
-                    continue;
-                }
-                result = set.join_next() => result,
-            };
+            let joined = set.join_next().await;
             match joined {
                 Some(Ok((entry, Ok(fetched)))) => {
                     in_flight -= 1;
-                    if controller.is_some() && fetched.elapsed_nanos > 0 {
-                        metrics.downloads += 1;
-                        metrics.attempts += fetched.attempts as u64;
-                        metrics.retries += fetched.attempts.saturating_sub(1) as u64;
-                        metrics.download_nanos += fetched.elapsed_nanos;
-                    }
                     let transaction = transaction_slot.as_mut().expect("transaction open");
-                    let stage_started = if control.timing.is_some() || controller.is_some() {
+                    let stage_started = if control.timing.is_some() {
                         Some(Instant::now())
                     } else {
                         None
@@ -1954,9 +1970,6 @@ impl InstallOrchestrator {
                         if let Some(timing) = control.timing {
                             InstallTiming::add_nanos(&timing.stage_nanos, nanos);
                         }
-                        if controller.is_some() {
-                            metrics.local_nanos += nanos;
-                        }
                     }
                     control.circuit.record_success();
                     installed += 1;
@@ -1967,10 +1980,12 @@ impl InstallOrchestrator {
                 }
                 Some(Ok((entry, Err(error)))) => {
                     in_flight -= 1;
-                    if matches!(error, OrchestratorError::Cancelled) {
+                    if matches!(error, OrchestratorError::Cancelled)
+                        || options.cancel.is_cancelled()
+                    {
                         set.abort_all();
                         while set.join_next().await.is_some() {}
-                        return Err(error);
+                        return Err(OrchestratorError::Cancelled);
                     }
                     if control.circuit.reason().is_some()
                         && matches!(
@@ -1984,9 +1999,6 @@ impl InstallOrchestrator {
                     }
                     let failure = FailedFile::from_error(entry.target, &error);
                     if !failure.cooling {
-                        if controller.is_some() {
-                            metrics.failures += 1;
-                        }
                         control.circuit.record_failure();
                     }
                     self.emit_file_failed(options, &failure);
@@ -2003,20 +2015,10 @@ impl InstallOrchestrator {
                 None => break,
             }
         }
-        let report = match (controller, serial_hook) {
-            (Some(controller), _) => {
-                let mut report = controller.finalize();
-                report.windows = decisions;
-                report
-            }
-            (None, true) => ConcurrencyReport::fixed(
-                1,
-                "between_files_delay keeps the ordered test hook serial",
-            ),
-            (None, false) => ConcurrencyReport::fixed(
-                level,
-                "adaptive concurrency is disabled; the level is fixed by configuration",
-            ),
+        let report = if serial_hook {
+            ConcurrencyReport::fixed(1, "between_files_delay keeps the ordered test hook serial")
+        } else {
+            self.download.concurrency_report()
         };
         Ok((installed, bytes_downloaded, report, failures))
     }
@@ -2113,6 +2115,7 @@ impl InstallOrchestrator {
         downloaded: &mut u64,
     ) -> Result<(PathBuf, Option<ylmcl_download::DownloadReport>), OrchestratorError> {
         let BlobRequest {
+            critical_metadata,
             sha,
             size,
             sources,
@@ -2125,15 +2128,20 @@ impl InstallOrchestrator {
             size,
             mirror_allowed,
         };
-        let (blob, report) = self
-            .download
-            .cache_sha1(
+        let download = if critical_metadata {
+            self.download.with_metadata_priority()
+        } else {
+            self.download.clone()
+        };
+        let (blob, report) = download
+            .cache_artifact(
                 cache,
                 &spec,
                 ylmcl_download::DownloadOptions {
                     cancel: Some(options.cancel.clone()),
                     progress: None,
                     cooldown_wait_limit: options.cooldown_wait_limit,
+                    max_bytes: None,
                 },
                 self.config.cache_lock_timeout,
                 self.config.keep_resumable_parts,
@@ -2235,11 +2243,7 @@ impl FlightTracker {
 struct Fetched {
     blob: PathBuf,
     downloaded_bytes: u64,
-    /// The downloader's own transfer time; zero for a cache hit.
-    elapsed_nanos: u64,
-    /// Zero means the blob was already cached; positive counts every attempt
-    /// the downloader made for this blob.
-    attempts: u32,
+    source: Option<ylmcl_download::DownloadReport>,
 }
 
 fn check_cancelled(options: &InstallOptions) -> Result<(), OrchestratorError> {
@@ -2263,6 +2267,7 @@ struct InventoryItem {
 }
 
 struct BlobRequest<'a> {
+    critical_metadata: bool,
     sha: &'a Sha1Hex,
     size: Option<u64>,
     sources: &'a [String],
@@ -2285,11 +2290,12 @@ struct Entry {
 
 impl Entry {
     fn key(&self) -> String {
-        self.relative
-            .to_string_lossy()
-            .replace('\\', "/")
-            .to_lowercase()
+        path_key(&self.relative)
     }
+}
+
+fn path_key(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/").to_lowercase()
 }
 
 fn virtual_entry(

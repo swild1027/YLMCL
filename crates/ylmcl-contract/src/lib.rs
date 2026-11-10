@@ -41,7 +41,13 @@ mod commands;
 mod instances;
 mod mods;
 mod settings;
+mod tasks;
 mod versions;
+pub use tasks::{
+    DownloadAttempt, DownloadRecipe, DownloadStage, DownloadStageState, DownloadTaskList,
+    DownloadTaskSnapshot, DownloadTaskState, LocalPackDownloadRequest, OnlinePackDownloadRequest,
+    PackDownloadResult,
+};
 
 /// M5-2A frozen acquisition wire shapes: categories/capabilities, query,
 /// concrete files, targets, change preview, task references and failures.
@@ -142,7 +148,8 @@ pub enum TerminalKind {
 pub fn classify(event: &InstallEvent) -> TerminalKind {
     match event {
         InstallEvent::Failed { .. } => TerminalKind::Terminal,
-        InstallEvent::StateChanged(_)
+        InstallEvent::CachePreparation { .. }
+        | InstallEvent::StateChanged(_)
         | InstallEvent::Recovery(_)
         | InstallEvent::Planned { .. }
         | InstallEvent::FileGroupsPlanned(_)
@@ -388,6 +395,14 @@ pub fn failure_line(message: &str) -> Value {
 /// PathBuf, Instant, or Duration ever reaches the other side.
 pub fn event_to_json(event: &InstallEvent, assets_dir: &Path) -> Value {
     match event {
+        InstallEvent::CachePreparation {
+            available,
+            total,
+            failed,
+            settled,
+        } => json!({
+            "event": "cache_preparation", "available": available, "total": total, "failed": failed, "settled": settled,
+        }),
         InstallEvent::StateChanged(state) => {
             json!({"event": "state", "state": state_name(*state)})
         }
@@ -638,6 +653,7 @@ pub enum EventClass {
 pub fn event_class(event: &InstallEvent) -> EventClass {
     match event {
         InstallEvent::Failed { .. } => EventClass::Terminal,
+        InstallEvent::CachePreparation { .. } => EventClass::Progress,
         InstallEvent::FileStarted { .. }
         | InstallEvent::FileStaged { .. }
         | InstallEvent::FileSkipped { .. }

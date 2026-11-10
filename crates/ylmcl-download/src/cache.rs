@@ -2,7 +2,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ylmcl_storage::atomic::AtomicFile;
-use ylmcl_storage::{sha1_file, FileLease, HashAlgorithm, Integrity, StorageError};
+use ylmcl_storage::{
+    hash_file, sha1_hex, FileHash, FileLease, HashAlgorithm, Integrity, StorageError,
+};
 
 use crate::lock::{lock_path, BlobLock, STALE_LOCK};
 use crate::{
@@ -40,8 +42,8 @@ pub async fn hold_cache_use(
 }
 
 impl DownloadManager {
-    /// Reuse a SHA-1 blob and publish a verified, independently writable copy.
-    pub async fn copy_cached_sha1(
+    /// Reuse a verified artifact and publish an independently writable copy.
+    pub async fn copy_cached(
         &self,
         cache: &Path,
         spec: &DownloadSpec,
@@ -50,22 +52,24 @@ impl DownloadManager {
         lock_timeout: Duration,
         keep_resumable_parts: bool,
     ) -> Result<(), DownloadError> {
+        let abort = self.abort_handle();
         let cancel = options.cancel.clone().unwrap_or_default();
         let _lease = hold_cache_use(cache, &cancel).await?;
         let (blob, _) = self
-            .cache_sha1(cache, spec, options, lock_timeout, keep_resumable_parts)
+            .cache_artifact(cache, spec, options, lock_timeout, keep_resumable_parts)
             .await?;
         let mut source = tokio::fs::File::open(&blob)
             .await
             .map_err(|source| StorageError::Io {
                 op: "read_cache_blob",
-                path: blob,
+                path: blob.clone(),
                 source,
             })?;
-        let integrity = Integrity::sha1(&spec.checksum.value, spec.size)?;
+        let integrity = Integrity::sha1(blob.file_stem().unwrap().to_string_lossy(), spec.size)?;
         let mut copy = AtomicFile::create(destination, integrity).await?;
         tokio::select! {
             biased;
+            _ = abort.wait() => return Err(DownloadError::CircuitOpen { url: "cache".into() }),
             _ = cancel.wait() => return Err(DownloadError::Cancelled { url: "cache".into() }),
             result = copy.copy_from(&mut source) => result?,
         };
@@ -77,9 +81,9 @@ impl DownloadManager {
         Ok(copy.commit().await?)
     }
 
-    /// Read or fill the existing SHA-1 blob cache. The caller keeps the
+    /// Verify the declared hash and read or fill the canonical blob cache. The caller keeps the
     /// shared cache-use lease until it has finished reading the returned path.
-    pub async fn cache_sha1(
+    pub async fn cache_artifact(
         &self,
         cache: &Path,
         spec: &DownloadSpec,
@@ -87,22 +91,37 @@ impl DownloadManager {
         lock_timeout: Duration,
         keep_resumable_parts: bool,
     ) -> Result<(PathBuf, Option<DownloadReport>), DownloadError> {
+        let abort = self.abort_handle();
+        if let Some(maximum) = options.max_bytes {
+            if spec.size.is_some_and(|size| size > maximum) {
+                return Err(StorageError::SizeMismatch {
+                    target: cache.into(),
+                    expected: maximum,
+                    actual: spec.size.unwrap(),
+                }
+                .into());
+            }
+        }
         let checksum = spec.checksum.normalized()?;
         if checksum.algorithm != HashAlgorithm::Sha1 {
-            return Err(DownloadError::InvalidConfig {
-                reason: "SHA-1 blob cache requires a SHA-1 checksum",
-            });
+            return self
+                .cache_external(cache, spec, options, lock_timeout, keep_resumable_parts)
+                .await;
         }
         let sha = &checksum.value;
         let claim = BlobLock::acquire_async(cache, sha, lock_timeout, STALE_LOCK);
         let claim = if let Some(token) = options.cancel.as_ref() {
             tokio::select! {
                 biased;
+                _ = abort.wait() => return Err(DownloadError::CircuitOpen { url: format!("sha1:{sha}") }),
                 _ = token.wait() => return Err(DownloadError::Cancelled { url: format!("sha1:{sha}") }),
                 result = claim => result,
             }
         } else {
-            claim.await
+            tokio::select! {
+                _ = abort.wait() => return Err(DownloadError::CircuitOpen { url: format!("sha1:{sha}") }),
+                result = claim => result,
+            }
         };
         let _cache_lock = claim.map_err(|source| StorageError::Io {
             op: "acquire_cache_lock",
@@ -112,7 +131,26 @@ impl DownloadManager {
 
         let blob = cache.join(format!("{sha}.blob"));
         if blob.is_file() {
-            if matches!(sha1_file(&blob).await, Ok(actual) if actual == *sha) {
+            if matches!(hash_file(&blob, HashAlgorithm::Sha1).await, Ok(actual) if actual.sha1 == *sha)
+            {
+                let actual = tokio::fs::metadata(&blob)
+                    .await
+                    .map_err(|source| StorageError::Io {
+                        op: "read_cache_metadata",
+                        path: blob.clone(),
+                        source,
+                    })?
+                    .len();
+                for expected in [spec.size, options.max_bytes].into_iter().flatten() {
+                    if (spec.size == Some(expected) && actual != expected) || actual > expected {
+                        return Err(StorageError::SizeMismatch {
+                            target: blob,
+                            expected,
+                            actual,
+                        }
+                        .into());
+                    }
+                }
                 return Ok((blob, None));
             }
             let _ = tokio::fs::remove_file(&blob).await;
@@ -128,6 +166,113 @@ impl DownloadManager {
             }
         }
     }
+
+    async fn cache_external(
+        &self,
+        cache: &Path,
+        spec: &DownloadSpec,
+        options: DownloadOptions,
+        lock_timeout: Duration,
+        keep_resumable_parts: bool,
+    ) -> Result<(PathBuf, Option<DownloadReport>), DownloadError> {
+        let checksum = spec.checksum.normalized()?;
+        // Weak external hashes only match files from this exact source recipe.
+        // They never authorize a new mirror or piece-level identity.
+        let mut identity = format!(
+            "{}:{}:{:?}",
+            checksum.algorithm.name(),
+            checksum.value,
+            spec.size
+        );
+        if matches!(
+            checksum.algorithm,
+            HashAlgorithm::Md5 | HashAlgorithm::Murmur2
+        ) {
+            for source in &spec.sources {
+                identity.push('\n');
+                identity.push_str(source);
+            }
+        }
+        let key = sha1_hex(identity.as_bytes());
+        let lock_key = format!("external-{key}");
+        let abort = self.abort_handle();
+        let cancel = options.cancel.clone().unwrap_or_default();
+        let claim = BlobLock::acquire_async(cache, &lock_key, lock_timeout, STALE_LOCK);
+        let _claim = tokio::select! {
+            biased;
+            _ = abort.wait() => return Err(DownloadError::CircuitOpen { url: "cache".into() }),
+            _ = cancel.wait() => return Err(DownloadError::Cancelled { url: "cache".into() }),
+            result = claim => result.map_err(|source| StorageError::Io {
+                op: "acquire_cache_lock", path: lock_path(cache, &lock_key), source,
+            })?,
+        };
+        let alias = cache.join(".ylmcl/aliases").join(format!("{key}.json"));
+        if let Ok(bytes) = tokio::fs::read(&alias).await {
+            if let Ok(sha) = serde_json::from_slice::<String>(&bytes) {
+                if let Ok(hash) = FileHash::sha1(sha).normalized() {
+                    let blob = cache.join(format!("{}.blob", hash.value));
+                    if verified(&blob, &checksum, spec.size, options.max_bytes).await
+                        && matches!(hash_file(&blob, HashAlgorithm::Sha1).await, Ok(actual) if actual.sha1 == hash.value)
+                    {
+                        return Ok((blob, None));
+                    }
+                }
+            }
+        }
+        let incoming = cache.join(format!("{key}.fetch"));
+        let report = match self.download(spec, &incoming, options).await {
+            Ok(report) => report,
+            Err(error) => {
+                if !keep_resumable_parts {
+                    discard_parts(&incoming).await;
+                }
+                return Err(error);
+            }
+        };
+        let sha = &report.sha1;
+        let canonical_claim = BlobLock::acquire_async(cache, sha, lock_timeout, STALE_LOCK);
+        let _canonical = tokio::select! {
+            biased;
+            _ = abort.wait() => return Err(DownloadError::CircuitOpen { url: "cache".into() }),
+            _ = cancel.wait() => return Err(DownloadError::Cancelled { url: "cache".into() }),
+            result = canonical_claim => result.map_err(|source| StorageError::Io {
+                op: "acquire_cache_lock", path: lock_path(cache, sha), source,
+            })?,
+        };
+        let blob = cache.join(format!("{sha}.blob"));
+        if !verified(&blob, &FileHash::sha1(sha), spec.size, None).await {
+            let mut input =
+                tokio::fs::File::open(&incoming)
+                    .await
+                    .map_err(|source| StorageError::Io {
+                        op: "read_cache_incoming",
+                        path: incoming.clone(),
+                        source,
+                    })?;
+            let mut output = AtomicFile::create(&blob, Integrity::sha1(sha, spec.size)?).await?;
+            output.copy_from(&mut input).await?;
+            output.commit().await?;
+        }
+        let bytes = serde_json::to_vec(sha).expect("string serialization");
+        let mut mapping = AtomicFile::create(&alias, Integrity::None).await?;
+        mapping.write_all(&bytes).await?;
+        mapping.commit().await?;
+        let _ = tokio::fs::remove_file(incoming).await;
+        Ok((blob, Some(report)))
+    }
+}
+
+async fn verified(
+    path: &Path,
+    checksum: &FileHash,
+    size: Option<u64>,
+    maximum: Option<u64>,
+) -> bool {
+    if !matches!(tokio::fs::metadata(path).await, Ok(metadata) if size.is_none_or(|size| metadata.len() == size) && maximum.is_none_or(|limit| metadata.len() <= limit))
+    {
+        return false;
+    }
+    matches!(hash_file(path, checksum.algorithm).await, Ok(actual) if actual.value == checksum.value)
 }
 
 async fn discard_parts(blob: &Path) {

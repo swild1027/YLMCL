@@ -1,8 +1,7 @@
 //! One place that decides the effective download concurrency.
 //!
 //! The configuration file is the durable truth; the command line is a one-run
-//! override. The default is a guardrailed 128: it may halve on evidence but
-//! never climbs above 128.
+//! override. Origin adaptation is owned by the shared download runtime.
 
 use std::path::{Path, PathBuf};
 
@@ -13,14 +12,14 @@ use crate::{CliError, DownloadSourceMode};
 pub const DEFAULT_LEVEL: usize = 128;
 pub const MIN_LEVEL: usize = 1;
 pub const MAX_LEVEL: usize = 256;
-pub const WORKING_SET_HINT: &str = "the measured sweet spot is 128";
+pub const WORKING_SET_HINT: &str =
+    "higher concurrency is not always faster; measure the complete workload";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConcurrencyRequest {
-    /// The default guardrail: start at 128 and cap at 128, so it may only
-    /// decrease. This is what a run without a flag or config value uses.
+    /// Per-origin adaptation within the guarded global ceiling.
     Guarded,
-    /// The experimental guardrail: start at 128 and allow climbing to 256.
+    /// Per-origin adaptation with a larger global ceiling.
     Auto,
     Fixed(usize),
 }
@@ -29,15 +28,24 @@ impl ConcurrencyRequest {
     /// The level that is actually in force at the start of this run.
     pub fn starting_level(self) -> usize {
         match self {
-            Self::Guarded | Self::Auto => DEFAULT_LEVEL,
+            Self::Guarded => ylmcl_app::AdaptiveConfig::guarded().initial,
+            Self::Auto => ylmcl_app::AdaptiveConfig::default().initial,
             Self::Fixed(level) => level,
         }
     }
 
     pub fn effective_label(self) -> String {
         match self {
-            Self::Guarded => format!("{DEFAULT_LEVEL} (guardrailed, may only decrease)"),
-            Self::Auto => format!("auto (starting at {DEFAULT_LEVEL}, may climb to {MAX_LEVEL})"),
+            Self::Guarded => format!(
+                "guarded (global ceiling {}; per-origin starts at {})",
+                ylmcl_app::AdaptiveConfig::guarded().max,
+                self.starting_level()
+            ),
+            Self::Auto => format!(
+                "auto (global ceiling {}; per-origin starts at {})",
+                ylmcl_app::AdaptiveConfig::default().max,
+                self.starting_level()
+            ),
             Self::Fixed(level) => format!("{level}"),
         }
     }
@@ -261,21 +269,21 @@ mod tests {
     }
 
     #[test]
-    fn the_default_is_a_guardrail_that_starts_at_128() {
-        assert_eq!(ConcurrencyRequest::Guarded.starting_level(), 128);
+    fn the_default_displays_the_shared_guarded_origin_policy() {
+        assert_eq!(ConcurrencyRequest::Guarded.starting_level(), 16);
         assert_eq!(
             ConcurrencyRequest::Guarded.effective_label(),
-            "128 (guardrailed, may only decrease)"
+            "guarded (global ceiling 128; per-origin starts at 16)"
         );
         assert_eq!(load(None).unwrap().concurrency, ConcurrencyRequest::Guarded);
     }
 
     #[test]
     fn auto_starts_at_the_fixed_default_and_may_climb() {
-        assert_eq!(ConcurrencyRequest::Auto.starting_level(), 128);
+        assert_eq!(ConcurrencyRequest::Auto.starting_level(), 16);
         assert_eq!(
             ConcurrencyRequest::Auto.effective_label(),
-            "auto (starting at 128, may climb to 256)"
+            "auto (global ceiling 256; per-origin starts at 16)"
         );
     }
 
@@ -298,7 +306,7 @@ mod tests {
             path: None,
         };
         let resolved = resolve(None, &empty);
-        assert_eq!(resolved.level, DEFAULT_LEVEL);
+        assert_eq!(resolved.level, ylmcl_app::AdaptiveConfig::guarded().initial);
         assert_eq!(resolved.request, ConcurrencyRequest::Guarded);
         assert_eq!(resolved.source, "built-in default");
     }

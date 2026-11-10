@@ -874,6 +874,10 @@ impl AppService {
         &self,
         request: ModUpdateApplyRequest,
     ) -> Result<ModUpdateApplyResponse, CommandError> {
+        if crate::transfer::current_job().is_none() {
+            let task = self.start_download(ylmcl_contract::DownloadRecipe::ModUpdate(request))?;
+            return self.download_result(&task.task_id).await;
+        }
         request.validate()?;
         let data_dir = self.require_data_dir()?;
         let registry = crate::instances::find(data_dir, &request.instance_id)?;

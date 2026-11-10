@@ -1564,21 +1564,6 @@ fn plain_segment(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+'))
 }
 
-/// Remove a partially imported instance. Only the importer calls this, and
-/// only before the instance can have an install marker.
-pub(crate) fn delete_failed_import(data_dir: &Path, id: &str) -> Result<(), CommandError> {
-    if !valid_instance_id(id) {
-        return Err(invalid_argument(format!("invalid instance id: {id}")));
-    }
-    let dir = instances_root(data_dir).join(id);
-    fs::remove_dir_all(&dir).map_err(|error| storage_error(&dir, "remove", error))?;
-    update_launcher_document(data_dir, |state| {
-        if state.selected_instance_id.as_deref() == Some(id) {
-            state.selected_instance_id = None;
-        }
-    })
-}
-
 pub(crate) fn launcher_state(data_dir: &Path) -> Result<LauncherStateDto, CommandError> {
     load_launcher_state(data_dir)
 }

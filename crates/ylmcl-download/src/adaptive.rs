@@ -1,21 +1,10 @@
-//! The optional concurrency guardrail.
-//!
-//! There are two guardrails over the same controller:
-//!
-//! * `guarded()` starts at 128 and caps at 128. It can halve on evidence but
-//!   can never climb back above the measured sweet spot.
-//! * `default()` is the experimental `auto` profile: it starts at 128 and may
-//!   climb to 256 when the measured sliding average keeps rising.
-//!
-//! Both only react to evidence: a window with at least three retry/failure
-//! signals or a retry rate above five percent halves the level and starts a
-//! cooldown, while a rising sliding-average throughput raises it by 16 (by 32
-//! for the first ramp after a backoff). Neither ever settles, and neither
-//! reverts on a single noisy window.
+//! Per-origin concurrency guardrail. Both profiles begin at the 16-request
+//! budget selected by the controlled cold-cache sweep. Guarded can recover
+//! within 128; Auto can explore 256 while throughput and queued demand support
+//! it. The service-wide ceiling is a separate admission limit.
 
 use std::time::Duration;
 
-const MIN_WINDOW_DOWNLOADS: u64 = 8;
 const MIN_WINDOW_BYTES: u64 = 1_000_000;
 const RAMP_STEP: usize = 16;
 const BACKOFF_RAMP_STEP: usize = 32;
@@ -36,7 +25,7 @@ impl Default for AdaptiveConfig {
     /// The experimental `auto` profile: it may climb to 256.
     fn default() -> Self {
         Self {
-            initial: 128,
+            initial: 16,
             min: 1,
             max: 256,
             window: Duration::from_secs(4),
@@ -45,12 +34,10 @@ impl Default for AdaptiveConfig {
 }
 
 impl AdaptiveConfig {
-    /// The default profile when the caller does not ask for a level: start at
-    /// 128 and only ever go down. The ceiling equals the start because fixed
-    /// 256 measured slower than fixed 128 on the reference machine.
+    /// A conservative origin start with room to recover within the guarded ceiling.
     pub fn guarded() -> Self {
         Self {
-            initial: 128,
+            initial: 16,
             min: 1,
             max: 128,
             window: Duration::from_secs(4),
@@ -128,9 +115,7 @@ impl WindowMetrics {
     }
 
     fn has_enough_signal(&self) -> bool {
-        self.downloads >= MIN_WINDOW_DOWNLOADS
-            && self.bytes >= MIN_WINDOW_BYTES
-            && self.download_nanos > 0
+        self.bytes >= MIN_WINDOW_BYTES && self.elapsed_nanos > 0
     }
 
     fn pressure(&self) -> u64 {
@@ -140,6 +125,7 @@ impl WindowMetrics {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConcurrencyDecision {
+    pub origin: String,
     pub from: usize,
     pub to: usize,
     pub action: ConcurrencyAction,
@@ -214,7 +200,7 @@ impl AdaptiveController {
         let enough_signal = metrics.has_enough_signal();
         // A single retry or a single failure is noise, and a tiny window cannot
         // justify halving the whole install. Require both evidence and signal.
-        if enough_signal && (pressure >= PRESSURE_SIGNALS || retry_rate > RETRY_RATE_LIMIT_PPM) {
+        if pressure >= PRESSURE_SIGNALS || (enough_signal && retry_rate > RETRY_RATE_LIMIT_PPM) {
             self.windows += 1;
             let next = (from / 2).max(self.config.min);
             self.level = next;
@@ -281,6 +267,7 @@ impl AdaptiveController {
         None
     }
 
+    #[cfg(test)]
     pub fn finalize(self) -> ConcurrencyReport {
         let note = if self.windows == 0 {
             format!(
@@ -314,6 +301,7 @@ impl AdaptiveController {
         local_share: u64,
     ) -> ConcurrencyDecision {
         ConcurrencyDecision {
+            origin: String::new(),
             from,
             to,
             action,
@@ -334,6 +322,12 @@ pub fn ppm_percent(ppm: u64) -> String {
 
 #[cfg(test)]
 mod tests {
+    fn algorithm_profile() -> super::AdaptiveConfig {
+        super::AdaptiveConfig {
+            initial: 128,
+            ..Default::default()
+        }
+    }
     use super::*;
 
     fn metrics(downloads: u64, bytes: u64, attempts: u64, retries: u64) -> WindowMetrics {
@@ -361,25 +355,22 @@ mod tests {
     }
 
     #[test]
-    fn the_guardrail_starts_at_the_fixed_default() {
+    fn default_profiles_start_at_the_measured_origin_budget() {
         let controller = AdaptiveController::new(AdaptiveConfig::default());
-        assert_eq!(controller.level(), 128);
+        assert_eq!(controller.level(), 16);
+        assert_eq!(AdaptiveConfig::guarded().initial, 16);
         let report = controller.finalize();
-        assert_eq!(report.initial, 128);
-        assert_eq!(report.final_level, 128);
-        assert!(report.note.contains("stayed at 128"));
+        assert_eq!(report.initial, 16);
+        assert_eq!(report.final_level, 16);
+        assert!(report.note.contains("stayed at 16"));
     }
 
     #[test]
     fn the_guardrail_never_climbs_above_its_own_ceiling() {
         let mut controller = AdaptiveController::new(AdaptiveConfig::guarded());
         for window in 1..=20u64 {
-            assert!(
-                controller
-                    .observe(&metrics(20, 20_000_000 * window, 20, 0))
-                    .is_none(),
-                "the guarded profile must never climb"
-            );
+            controller.observe(&metrics(20, 20_000_000 * window, 20, 0));
+            assert!(controller.level() <= 128);
         }
         assert_eq!(controller.level(), 128);
         let report = controller.finalize();
@@ -388,7 +379,7 @@ mod tests {
 
     #[test]
     fn ramps_by_sixteen_when_the_sliding_average_keeps_rising() {
-        let mut controller = AdaptiveController::new(AdaptiveConfig::default());
+        let mut controller = AdaptiveController::new(algorithm_profile());
         assert!(controller
             .observe(&metrics(20, 20_000_000, 20, 0))
             .is_none());
@@ -400,7 +391,7 @@ mod tests {
 
     #[test]
     fn a_single_retry_or_failure_does_not_halve() {
-        let mut controller = AdaptiveController::new(AdaptiveConfig::default());
+        let mut controller = AdaptiveController::new(algorithm_profile());
         assert!(controller
             .observe(&metrics(20, 20_000_000, 20, 1))
             .is_none());
@@ -417,7 +408,7 @@ mod tests {
 
     #[test]
     fn three_pressure_signals_halve_and_cool_down() {
-        let mut controller = AdaptiveController::new(AdaptiveConfig::default());
+        let mut controller = AdaptiveController::new(algorithm_profile());
         let decision = controller.observe(&metrics(20, 20_000_000, 20, 3)).unwrap();
         assert_eq!(decision.action, ConcurrencyAction::Backoff);
         assert_eq!((decision.from, decision.to), (128, 64));
@@ -426,22 +417,28 @@ mod tests {
 
     #[test]
     fn a_retry_rate_above_five_percent_halves_even_below_three_signals() {
-        let mut controller = AdaptiveController::new(AdaptiveConfig::default());
+        let mut controller = AdaptiveController::new(algorithm_profile());
         let decision = controller.observe(&metrics(20, 20_000_000, 20, 2)).unwrap();
         assert_eq!(decision.action, ConcurrencyAction::Backoff);
         assert_eq!((decision.from, decision.to), (128, 64));
     }
 
     #[test]
-    fn a_noisy_window_without_enough_signal_does_not_halve() {
-        let mut controller = AdaptiveController::new(AdaptiveConfig::default());
-        assert!(controller.observe(&metrics(2, 100_000, 2, 10)).is_none());
-        assert_eq!(controller.level(), 128);
+    fn repeated_server_pressure_backs_off_even_without_large_bodies() {
+        let mut controller = AdaptiveController::new(algorithm_profile());
+        assert_eq!(
+            controller
+                .observe(&metrics(2, 100_000, 2, 10))
+                .unwrap()
+                .action,
+            ConcurrencyAction::Backoff
+        );
+        assert_eq!(controller.level(), 64);
     }
 
     #[test]
     fn the_first_ramp_after_a_backoff_uses_thirty_two() {
-        let mut controller = AdaptiveController::new(AdaptiveConfig::default());
+        let mut controller = AdaptiveController::new(algorithm_profile());
         let decision = controller.observe(&metrics(20, 20_000_000, 20, 3)).unwrap();
         assert_eq!((decision.from, decision.to), (128, 64));
 
@@ -460,7 +457,7 @@ mod tests {
 
     #[test]
     fn the_final_level_is_the_last_effective_level_not_a_settlement() {
-        let mut controller = AdaptiveController::new(AdaptiveConfig::default());
+        let mut controller = AdaptiveController::new(algorithm_profile());
         assert!(controller
             .observe(&metrics(20, 20_000_000, 20, 0))
             .is_none());
@@ -474,7 +471,7 @@ mod tests {
 
     #[test]
     fn ignores_a_window_with_too_little_data() {
-        let mut controller = AdaptiveController::new(AdaptiveConfig::default());
+        let mut controller = AdaptiveController::new(algorithm_profile());
         assert!(controller.observe(&metrics(2, 100_000, 2, 0)).is_none());
         assert_eq!(controller.level(), 128);
     }
@@ -494,7 +491,7 @@ mod tests {
             metrics(30, 31_000_000, 30, 1),
         ];
         let run = || {
-            let mut controller = AdaptiveController::new(AdaptiveConfig::default());
+            let mut controller = AdaptiveController::new(algorithm_profile());
             windows
                 .iter()
                 .filter_map(|window| controller.observe(window))

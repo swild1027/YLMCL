@@ -318,6 +318,147 @@ async fn wait_for_first_file(events: &mut broadcast::Receiver<JobEvent>, job_id:
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn persisted_retry_uses_the_original_verified_cache_and_a_new_execution() {
+    use ylmcl_contract::{DownloadRecipe, DownloadTaskState};
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    server.set("/lib", b"corrupt library");
+    let mut cfg = config(&server);
+    cfg.data_dir = Some(dir.path().join("data"));
+    cfg.cache = Some(dir.path().join("cache-a"));
+    let service = AppService::new(cfg.clone()).unwrap();
+    let first = service
+        .start_download(DownloadRecipe::Install(request(&dir.path().join("game"))))
+        .unwrap();
+    let failed = service.wait_download(&first.task_id).await.unwrap();
+    assert_eq!(failed.state, DownloadTaskState::Failed);
+    assert!(cfg
+        .cache
+        .as_ref()
+        .unwrap()
+        .join(format!("{}.blob", sha1_hex(CLIENT)))
+        .is_file());
+    drop(service);
+    server.set("/lib", LIBRARY);
+    server.set("/client", b"a second client transfer would fail");
+    cfg.cache = Some(dir.path().join("cache-b"));
+    let reopened = AppService::new(cfg).unwrap();
+    let retry = reopened.retry_download(&first.task_id).unwrap();
+    assert_ne!(retry.execution_id, first.execution_id);
+    assert_eq!(retry.attempt, 2);
+    let done = reopened.wait_download(&first.task_id).await.unwrap();
+    assert_eq!(done.state, DownloadTaskState::Succeeded, "{:?}", done.error);
+    assert_eq!(done.previous_attempts.len(), 1);
+    assert_eq!(
+        std::fs::read(dir.path().join("game/versions/1.8.9/1.8.9.jar")).unwrap(),
+        CLIENT
+    );
+    assert!(!dir.path().join("cache-b").exists());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_saves_an_interrupted_recipe_and_explicit_continue_finishes_it() {
+    use ylmcl_contract::{DownloadRecipe, DownloadTaskState};
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    server.set_delayed("/client", CLIENT, Duration::from_secs(30));
+    let mut cfg = config(&server);
+    cfg.data_dir = Some(dir.path().join("data"));
+    let service = AppService::new(cfg.clone()).unwrap();
+    let first = service
+        .start_download(DownloadRecipe::Install(request(&dir.path().join("game"))))
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !service
+            .download_status(&first.task_id)
+            .unwrap()
+            .sources
+            .iter()
+            .any(|source| source.active_requests > 0)
+        {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("install never entered network admission");
+    tokio::time::timeout(Duration::from_secs(2), service.shutdown())
+        .await
+        .unwrap();
+    assert_eq!(
+        service.download_status(&first.task_id).unwrap().state,
+        DownloadTaskState::RequiresResume
+    );
+    drop(service);
+    server.set("/client", CLIENT);
+    let reopened = AppService::new(cfg).unwrap();
+    assert!(reopened.download_status(&first.task_id).unwrap().can_retry);
+    reopened.retry_download(&first.task_id).unwrap();
+    assert_eq!(
+        reopened.wait_download(&first.task_id).await.unwrap().state,
+        DownloadTaskState::Succeeded
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_full_pack_task_imports_and_installs_under_one_visible_identity() {
+    use std::io::Write;
+    use ylmcl_contract::{
+        DownloadRecipe, DownloadTaskState, ImportModpackRequest, LocalPackDownloadRequest,
+    };
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let path = dir.path().join("vanilla.mrpack");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&path).unwrap());
+    zip.start_file(
+        "modrinth.index.json",
+        zip::write::SimpleFileOptions::default(),
+    )
+    .unwrap();
+    zip.write_all(serde_json::to_string(&json!({"formatVersion":1,"game":"minecraft","versionId":"fixture","name":"Fixture pack","dependencies":{"minecraft":VERSION},"files":[]})).unwrap().as_bytes()).unwrap();
+    zip.finish().unwrap();
+    let mut cfg = config(&server);
+    cfg.data_dir = Some(dir.path().join("data"));
+    let service = AppService::new(cfg.clone()).unwrap();
+    let task = service
+        .start_download(DownloadRecipe::ImportPack(LocalPackDownloadRequest {
+            pack: ImportModpackRequest {
+                path,
+                name: None,
+                java: None,
+            },
+            installer_java: None,
+        }))
+        .unwrap();
+    let done = service.wait_download(&task.task_id).await.unwrap();
+    assert_eq!(done.state, DownloadTaskState::Succeeded, "{:?}", done.error);
+    assert_eq!(service.list_downloads().tasks.len(), 1);
+    let result: ylmcl_contract::PackDownloadResult =
+        serde_json::from_value(done.result.unwrap()).unwrap();
+    assert_eq!(result.task_id, task.task_id);
+    assert!(
+        service
+            .instance(&result.imported.instance.id)
+            .unwrap()
+            .installed
+    );
+    drop(service);
+    let reopened = AppService::new(cfg).unwrap();
+    assert_eq!(
+        reopened.download_status(&task.task_id).unwrap().state,
+        DownloadTaskState::Succeeded
+    );
+    assert!(
+        reopened
+            .instance(&result.imported.instance.id)
+            .unwrap()
+            .installed
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn shutdown_cancels_preparation_and_rejects_new_installs() {
     let dir = scratch_game_dir();
     let server = MockServer::start().await;

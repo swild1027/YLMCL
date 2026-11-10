@@ -152,10 +152,38 @@ pub async fn gc_download_cache(
         .iter()
         .filter(|candidate| candidate.path.exists())
         .count();
+    // Aliases are disposable indexes. A missing canonical blob is a cache miss.
+    let aliases = cache.join(".ylmcl/aliases");
+    if let Ok(entries) = fs::read_dir(aliases) {
+        for entry in entries.flatten() {
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(entry.path()) {
+                if let Ok(sha) = serde_json::from_slice::<String>(&bytes) {
+                    if sha.len() == 40
+                        && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && !cache.join(format!("{sha}.blob")).is_file()
+                    {
+                        fs::remove_file(entry.path())?;
+                    }
+                }
+            }
+        }
+    }
     Ok(report)
 }
 
 fn cache_key(name: &str) -> Option<String> {
+    let fetch = name
+        .strip_suffix(".fetch.part.meta")
+        .or_else(|| name.strip_suffix(".fetch.part"))
+        .or_else(|| name.strip_suffix(".fetch"));
+    if let Some(key) =
+        fetch.filter(|key| key.len() == 40 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Some(format!("external-{}", key.to_ascii_lowercase()));
+    }
     // The downloader writes <sha>.blob next to <sha>.blob.part and
     // <sha>.blob.part.meta. All three belong to the same cache entry; the
     // suffix only describes its state, never whether it is safe to collect.

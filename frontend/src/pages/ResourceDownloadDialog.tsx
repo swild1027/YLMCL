@@ -10,10 +10,7 @@ import {
 } from "../lib/acquisition";
 import { downloadHash } from "../lib/downloadCenter";
 import { getErrorMessage } from "../lib/gateway";
-import {
-  closePackHandoff,
-  backgroundDownload,
-} from "../lib/nativeTransferActivity";
+import { backgroundDownload } from "../lib/nativeTransferActivity";
 import {
   nativeInstanceStore,
   useNativeInstances,
@@ -187,32 +184,25 @@ export default function ResourceDownloadDialog({
     if (busy || !canDownload) return;
     setBusy(true);
     setError("");
-    let created = resuming ? packDraft.current?.instanceId : undefined;
     try {
       const expected_sha1 =
         file.checksum?.algorithm.toLowerCase() === "sha1"
           ? file.checksum.value
           : undefined;
       if (isPack) {
-        if (!created) {
-          const result = await gateway.pack({
+        const result = await gateway.pack(
+          {
             source: file.source_id,
             project_id: file.project_id,
             file_id: file.file_id,
             name: name.trim(),
             expected_sha1,
-          });
-          created = result.instance.id;
-          packDraft.current = { key: packKey, instanceId: created };
-        }
-        await nativeInstanceStore.refresh();
-        const java = installerJava.trim();
-        const job = await nativeInstanceStore.install(
-          created,
-          java ? { installer_java: java } : undefined,
+          },
+          installerJava.trim() || undefined,
         );
+        await nativeInstanceStore.refresh();
         packDraft.current = null;
-        onOpenJob(job.job_id);
+        onOpenJob(result.task_id);
         return;
       }
       if (!target) return;
@@ -238,7 +228,6 @@ export default function ResourceDownloadDialog({
           : `已将「${response.receipt.file_name}」安装到「${isData ? world : target.name}」。`,
       );
     } catch (cause) {
-      closePackHandoff(created, cause);
       if (isPack) await nativeInstanceStore.refresh();
       throw cause;
     } finally {

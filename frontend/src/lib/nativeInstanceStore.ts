@@ -1,6 +1,5 @@
 import { useEffect, useSyncExternalStore } from "react";
 import { getErrorMessage } from "./gateway";
-import { closePackHandoff } from "./nativeTransferActivity";
 import {
   nativeInstances,
   type CreateInstanceRequest,
@@ -104,20 +103,8 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
   }
   async function importAndInstall(path: string, name?: string) {
     publish({ error: "" });
-    let instanceId: string | undefined;
-    try {
-      const imported = await mutate(async () => {
-        const result = await adapter.importModpack({ path, name });
-        instanceId = result.instance.id;
-        return result;
-      });
-      await mutate(() => adapter.select({ instance_id: imported.instance.id }));
-      const job = await adapter.install(imported.instance.id);
-      return { jobId: job.job_id, imported };
-    } catch (cause) {
-      closePackHandoff(instanceId, cause);
-      throw cause;
-    }
+    const result = await mutate(() => adapter.importModpack({ path, name }));
+    return { jobId: result.task_id };
   }
   const actions = {
     refresh,

@@ -259,7 +259,13 @@ impl AppService {
         &self,
         request: SetLauncherSettingsRequest,
     ) -> Result<LauncherStateDto, CommandError> {
-        instances::set_launcher_settings(self.require_data_dir()?, request)
+        let state = instances::set_launcher_settings(self.require_data_dir()?, request)?;
+        self.download_runtime
+            .configure(&crate::install::file_download_config(&self.config)?)
+            .map_err(|error| {
+                CommandError::new(ylmcl_contract::ErrorCode::InstallFailed, error.to_string())
+            })?;
+        Ok(state)
     }
 
     /// The install request an instance's own document implies. A transport

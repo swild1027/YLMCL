@@ -1,45 +1,33 @@
-import {
-  createContext,
-  useContext,
-  useLayoutEffect,
-  useEffect,
-  useRef,
-  type ReactNode,
-} from "react";
+import { useEffect, useRef, type ReactNode } from "react";
 import { Download } from "lucide-react";
 import {
-  installPhase,
-  useNativeInstallActivity,
-} from "../lib/nativeInstallActivity";
-import {
-  finishBoundPack,
+  startTaskObservation,
+  useDownloadTaskObservation,
   useNativeTransferActivity,
   useNativeTransfers,
 } from "../lib/nativeTransferActivity";
+import { taskPhase } from "../lib/downloadStages";
+import { nativeInstanceStore } from "../lib/nativeInstanceStore";
 import ErrorBoundary from "./ErrorBoundary";
 
-const InstallContext = createContext<
-  ReturnType<typeof useNativeInstallActivity>
->(null!);
-
-export function NativeInstallProvider({
-  jobId,
-  children,
-}: {
-  jobId: string;
-  children: ReactNode;
-}) {
-  const job = useNativeInstallActivity(jobId);
-  useLayoutEffect(() => finishBoundPack(jobId), [jobId]);
-  return (
-    <InstallContext.Provider value={job}>
-      <ErrorBoundary>{children}</ErrorBoundary>
-    </InstallContext.Provider>
-  );
-}
-
-export function useInstallJob() {
-  return useContext(InstallContext);
+export function NativeInstallProvider({ children }: { children: ReactNode }) {
+  const { tasks } = useDownloadTaskObservation();
+  const targets = tasks
+    .map(
+      (task) =>
+        `${task.task_id}:${task.execution_id}:${task.instance_id}:${task.state}`,
+    )
+    .sort()
+    .join("|");
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    void nativeInstanceStore.refresh().catch(() => {});
+  }, [targets]);
+  useEffect(() => {
+    if (!("__TAURI_INTERNALS__" in window)) return;
+    return startTaskObservation();
+  }, []);
+  return <ErrorBoundary>{children}</ErrorBoundary>;
 }
 
 export function NativeDownloadIndicator({
@@ -49,7 +37,6 @@ export function NativeDownloadIndicator({
   busy: boolean;
   onOpen: () => void;
 }) {
-  const { jobId, snapshot, error } = useInstallJob();
   const transfer = useNativeTransferActivity();
   const transfers = useNativeTransfers();
   const target = useRef<HTMLButtonElement>(null);
@@ -106,7 +93,7 @@ export function NativeDownloadIndicator({
       flights.forEach((flight) => flight.remove());
     };
   }, []);
-  if (!transfers.length && !busy && !jobId) return null;
+  if (!transfers.length && !busy) return null;
   return (
     <button
       type="button"
@@ -119,14 +106,9 @@ export function NativeDownloadIndicator({
       <span>
         <strong>下载与安装</strong>
         <small>
-          {transfer?.state === "paused"
-            ? "任务已暂停"
-            : (transfer?.message ??
-              (error
-                ? "查看任务状态"
-                : jobId
-                  ? installPhase(snapshot)
-                  : `${transfers.length} 个任务 · 查看结果`))}
+          {transfer
+            ? taskPhase(transfer)
+            : `${transfers.length} 个任务 · 查看结果`}
         </small>
       </span>
     </button>

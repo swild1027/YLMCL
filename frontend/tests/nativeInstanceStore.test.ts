@@ -2,6 +2,7 @@ import test from "node:test";
 import { readFileSync } from "node:fs";
 import assert from "node:assert/strict";
 import { createNativeInstanceStore } from "../src/lib/nativeInstanceStore";
+import type { DownloadTaskSnapshot } from "../src/lib/nativeDownloadTasks";
 import type {
   InstanceSummary,
   InstancesGateway,
@@ -58,7 +59,7 @@ function gateway(overrides: Partial<InstancesGateway> = {}) {
     },
     async importModpack(request) {
       calls.push(`import:${request.path}`);
-      return { instance, managed_files: 3, overrides: 1 };
+      return { task_id: "job-fixture" } as DownloadTaskSnapshot;
     },
     async install(id) {
       calls.push(`install:${id}`);
@@ -109,25 +110,18 @@ test("the native instance snapshot uses the service selection without preview fa
   assert.equal(store.getSnapshot().selectedInstanceId, "i-fixture");
 });
 
-test("dropping a pack creates and selects the instance before starting its install", async () => {
+test("an accepted pack task returns immediately without selecting or starting a second install", async () => {
   const { adapter, calls } = gateway();
   const store = createNativeInstanceStore(adapter);
   const result = await store.importAndInstall("C:/fixtures/pack.mrpack");
   assert.equal(result.jobId, "job-fixture");
-  assert.deepEqual(calls, [
-    "import:C:/fixtures/pack.mrpack",
-    "list",
-    "select:i-fixture",
-    "list",
-    "install:i-fixture",
-  ]);
+  assert.deepEqual(calls, ["import:C:/fixtures/pack.mrpack", "list"]);
 });
 
-test("a refused install does not invent a job or hide the imported instance", async () => {
+test("a failed pack task preserves the service error and never starts another install", async () => {
   const { adapter, calls } = gateway({
-    async install(id) {
-      calls.push(`install:${id}`);
-      throw { code: "invalid_argument", message: "another install is running" };
+    async importModpack() {
+      throw { code: "install_failed", message: "a required file failed" };
     },
   });
   const store = createNativeInstanceStore(adapter);
@@ -135,15 +129,11 @@ test("a refused install does not invent a job or hide the imported instance", as
     store.importAndInstall("C:/fixtures/pack.mrpack"),
     (cause) => {
       assert.deepEqual(cause, {
-        code: "invalid_argument",
-        message: "another install is running",
+        code: "install_failed",
+        message: "a required file failed",
       });
       return true;
     },
   );
-  assert.equal(store.getSnapshot().selectedInstanceId, "i-fixture");
-  assert.deepEqual(
-    calls.filter((call) => call.startsWith("install:")),
-    ["install:i-fixture"],
-  );
+  assert.equal(calls.filter((call) => call.startsWith("install:")).length, 0);
 });

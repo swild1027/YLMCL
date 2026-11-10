@@ -48,6 +48,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let manager = DownloadManager::new(DownloadConfig {
         concurrency: 4,
         origin_concurrency: 4,
+        adaptive: None,
         max_attempts: 3,
         base_backoff: Duration::from_millis(250),
         max_backoff: Duration::from_secs(3),

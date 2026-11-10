@@ -41,6 +41,7 @@ pub(crate) const BLOB_PART_META_SUFFIX: &str = ".blob.part.meta";
 pub struct CancelToken {
     abort: AbortHandle,
     pause: Arc<Pause>,
+    parents: Arc<[AbortHandle]>,
 }
 #[derive(Debug, Default)]
 struct Pause {
@@ -51,14 +52,40 @@ struct Pause {
 impl CancelToken {
     pub fn cancel(&self) {
         self.abort.abort();
-        self.set_paused(false);
+        if self.parents.is_empty() {
+            self.set_paused(false);
+        } else {
+            self.pause.changed.notify_all();
+        }
+    }
+    /// A bounded preparation lane follows its parent's pause/stop, while its
+    /// own stop cannot cancel or resume the owning install.
+    pub fn child(&self) -> Self {
+        let mut parents = self.parents.to_vec();
+        parents.push(self.abort.clone());
+        Self {
+            abort: AbortHandle::default(),
+            pause: Arc::clone(&self.pause),
+            parents: parents.into(),
+        }
     }
     pub fn is_cancelled(&self) -> bool {
-        self.abort.is_aborted()
+        self.abort.is_aborted() || self.parents.iter().any(AbortHandle::is_aborted)
     }
     pub fn wait(&self) -> impl std::future::Future<Output = ()> + Send + 'static {
         let signal = self.abort.clone();
-        async move { signal.wait().await }
+        let parents = Arc::clone(&self.parents);
+        async move {
+            if parents.is_empty() {
+                signal.wait().await;
+            } else {
+                let waits: Vec<_> = std::iter::once(signal)
+                    .chain(parents.iter().cloned())
+                    .map(|signal| Box::pin(async move { signal.wait().await }))
+                    .collect();
+                futures_util::future::select_all(waits).await;
+            }
+        }
     }
     pub fn set_paused(&self, paused: bool) {
         let mut current = self.pause.paused.lock().unwrap();
@@ -215,6 +242,8 @@ pub struct DownloadConfig {
     pub concurrency: usize,
     /// Maximum active requests to one scheme/host/port.
     pub origin_concurrency: usize,
+    /// Per-origin guardrail. The global request ceiling stays independent.
+    pub adaptive: Option<crate::AdaptiveConfig>,
     pub max_attempts: u32,
     pub base_backoff: Duration,
     pub max_backoff: Duration,
@@ -242,6 +271,7 @@ impl Default for DownloadConfig {
         Self {
             concurrency: 128,
             origin_concurrency: 128,
+            adaptive: None,
             max_attempts: 3,
             base_backoff: Duration::from_millis(200),
             max_backoff: Duration::from_secs(5),
@@ -259,6 +289,8 @@ impl Default for DownloadConfig {
 
 #[derive(Clone, Debug, Default)]
 pub struct DownloadOptions {
+    /// Maximum response size, including when using the shared artifact cache.
+    pub max_bytes: Option<u64>,
     pub cancel: Option<CancelToken>,
     pub progress: Option<mpsc::UnboundedSender<DownloadProgress>>,
     /// Per-request override for how long a cooling source may be waited out
@@ -315,7 +347,7 @@ impl DownloadRuntime {
             .build()
             .map_err(DownloadError::ClientBuild)?;
 
-        Ok(Self {
+        let runtime = Self {
             client,
             admission: Arc::new(Admission::new(
                 config.concurrency,
@@ -324,11 +356,12 @@ impl DownloadRuntime {
             health: Arc::new(SourceHealth::new(health)),
             limiter: watch::Sender::new(None),
             next_task: Arc::new(AtomicU64::new(0)),
-        })
+        };
+        runtime.configure(config)?;
+        Ok(runtime)
     }
 
-    /// Start a task with its own failure circuit and counters. Budget changes
-    /// apply across the runtime, including to tasks already in flight.
+    /// Start an isolated task. Opening a task never resets service budgets.
     pub fn manager(&self, mut config: DownloadConfig) -> Result<DownloadManager, DownloadError> {
         if config.concurrency == 0 {
             return Err(DownloadError::InvalidConfig {
@@ -353,8 +386,32 @@ impl DownloadRuntime {
                 reason: "speed_limit must be greater than zero",
             });
         }
-        self.admission
-            .configure(config.concurrency, config.origin_concurrency);
+        Ok(DownloadManager {
+            request_class: RequestClass::Artifact,
+            runtime: self.clone(),
+            task: self.next_task.fetch_add(1, Ordering::Relaxed),
+            network_bytes: Arc::new(AtomicU64::new(0)),
+            config: Arc::new(config),
+            abort: AbortHandle::default(),
+        })
+    }
+
+    /// The application explicitly changes service policy when settings or an
+    /// install request select it. Other tasks cannot change it by opening.
+    pub fn configure(&self, config: &DownloadConfig) -> Result<(), DownloadError> {
+        if config.concurrency == 0
+            || config.origin_concurrency == 0
+            || config.speed_limit == Some(0)
+        {
+            return Err(DownloadError::InvalidConfig {
+                reason: "invalid shared download budget",
+            });
+        }
+        self.admission.configure(
+            config.concurrency,
+            config.origin_concurrency,
+            config.adaptive.clone(),
+        );
         self.limiter.send_if_modified(|current| {
             if current.as_ref().map(|limiter| limiter.bytes_per_second) == config.speed_limit {
                 return false;
@@ -364,18 +421,13 @@ impl DownloadRuntime {
                 .map(|rate| Arc::new(RateLimiter::new(rate)));
             true
         });
-        Ok(DownloadManager {
-            runtime: self.clone(),
-            task: self.next_task.fetch_add(1, Ordering::Relaxed),
-            network_bytes: Arc::new(AtomicU64::new(0)),
-            config: Arc::new(config),
-            abort: AbortHandle::default(),
-        })
+        Ok(())
     }
 }
 
 #[derive(Clone)]
 pub struct DownloadManager {
+    request_class: RequestClass,
     runtime: DownloadRuntime,
     task: u64,
     config: Arc<DownloadConfig>,
@@ -384,6 +436,22 @@ pub struct DownloadManager {
 }
 
 impl DownloadManager {
+    /// Prioritize the small artifact that unlocks the remaining install graph.
+    pub fn with_metadata_priority(&self) -> Self {
+        let mut manager = self.clone();
+        manager.request_class = RequestClass::Metadata;
+        manager
+    }
+
+    /// A request timeout view shares this task's budgets, counters and controls.
+    pub fn with_request_timeout(&self, timeout: Duration) -> Self {
+        let mut manager = self.clone();
+        let mut config = (*self.config).clone();
+        config.idle_timeout = timeout;
+        config.first_byte_timeout = timeout;
+        manager.config = Arc::new(config);
+        manager
+    }
     pub fn new(config: DownloadConfig) -> Result<Self, DownloadError> {
         DownloadRuntime::new(&config)?.manager(config)
     }
@@ -417,6 +485,25 @@ impl DownloadManager {
         self.config.concurrency
     }
 
+    pub fn concurrency_decisions(&self) -> Vec<crate::ConcurrencyDecision> {
+        self.runtime.admission.decisions()
+    }
+
+    pub fn origin_activity(&self) -> Vec<crate::OriginActivity> {
+        self.runtime.admission.snapshots(&self.runtime.health)
+    }
+
+    pub fn concurrency_report(&self) -> crate::ConcurrencyReport {
+        let windows = self.concurrency_decisions();
+        let initial = self.runtime.admission.ceiling();
+        crate::ConcurrencyReport {
+            initial,
+            final_level: initial,
+            note: format!("global request ceiling stayed at {initial}; source decisions only change their own origin budget"),
+            windows,
+        }
+    }
+
     /// The failure circuit trips this handle; every in-flight request polls it
     /// so a trip stops the run quickly instead of waiting out each timeout.
     pub fn abort_handle(&self) -> AbortHandle {
@@ -426,6 +513,31 @@ impl DownloadManager {
     /// Retrieve bounded metadata using the same request slots and byte budget
     /// as this task's artifact downloads. The caller owns format validation.
     pub async fn fetch_bytes(
+        &self,
+        source: &str,
+        max_bytes: usize,
+        token: &CancelToken,
+    ) -> Result<Vec<u8>, DownloadError> {
+        let result = self.fetch_bytes_inner(source, max_bytes, token).await;
+        if let Err(error) = &result {
+            let origin = match error {
+                DownloadError::Http { url, .. } | DownloadError::NetworkTimeout { url, .. } => {
+                    self.runtime.admission.pressure(url);
+                    Some(url)
+                }
+                DownloadError::Status { url, status, .. } if *status >= 500 || *status == 429 => {
+                    Some(url)
+                }
+                _ => None,
+            };
+            if let Some(origin) = origin {
+                self.runtime.health.record_failure(origin, Instant::now());
+            }
+        }
+        result
+    }
+
+    async fn fetch_bytes_inner(
         &self,
         source: &str,
         max_bytes: usize,
@@ -477,10 +589,14 @@ impl DownloadManager {
                         source: source.without_url(),
                     })?
                     else {
+                        self.runtime.health.record_success(&responding_source);
                         return Ok(bytes);
                     };
                     self.network_bytes
                         .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                    self.runtime
+                        .admission
+                        .received(response.url(), chunk.len() as u64);
                     if bytes.len().saturating_add(chunk.len()) > max_bytes {
                         return Err(DownloadError::ResponseTooLarge {
                             url: responding_source.clone(),
@@ -529,7 +645,8 @@ impl DownloadManager {
         destination: impl AsRef<Path>,
         options: DownloadOptions,
     ) -> Result<DownloadReport, DownloadError> {
-        self.download_inner(spec, destination.as_ref(), options, None)
+        let maximum = options.max_bytes;
+        self.download_inner(spec, destination.as_ref(), options, maximum)
             .await
     }
 
@@ -780,6 +897,11 @@ impl DownloadManager {
                             ) => url,
                             _ => &source,
                         };
+                        if affects_host
+                            && !matches!(last_error.as_ref(), Some(DownloadError::Status { .. }))
+                        {
+                            self.runtime.admission.pressure(responding_source);
+                        }
                         if let Some(cooldown) = affects_host
                             .then(|| {
                                 self.runtime
@@ -862,6 +984,9 @@ impl DownloadManager {
     fn response_error(&self, response: &reqwest::Response, attempts: u32) -> DownloadError {
         let status = response.status();
         let delay = retry_after(response);
+        if status.as_u16() >= 500 || status == StatusCode::TOO_MANY_REQUESTS {
+            self.runtime.admission.pressure(response.url().as_str());
+        }
         if matches!(
             status,
             StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
@@ -996,7 +1121,7 @@ impl DownloadManager {
                 initial_part_len,
                 validator.as_deref(),
                 &state.options.cancel,
-                RequestClass::Artifact,
+                self.request_class,
             )
             .await?
         else {
@@ -1105,6 +1230,7 @@ impl DownloadManager {
         let mut last_sync_at = Instant::now();
         let mut last_sync_bytes = downloaded;
         state.emit_progress(downloaded, total);
+        let responding_url = response.url().clone();
         let mut stream = response.bytes_stream();
         loop {
             if let Some(token) = &state.options.cancel {
@@ -1176,6 +1302,9 @@ impl DownloadManager {
                         }
                     }
                     state.network_bytes += chunk.len() as u64;
+                    self.runtime
+                        .admission
+                        .received(&responding_url, chunk.len() as u64);
                     self.network_bytes
                         .fetch_add(chunk.len() as u64, Ordering::Relaxed);
                     if let Some(maximum) = state.max_bytes {

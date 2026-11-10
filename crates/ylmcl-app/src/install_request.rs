@@ -214,11 +214,19 @@ impl AppService {
                     .job_id,
                 false,
             ),
-            RequestDecision::Resume => (
-                self.start_install_for(&request, &record.instance_id)?
-                    .job_id,
-                true,
-            ),
+            RequestDecision::Resume => {
+                let resumable = record
+                    .job_id
+                    .as_deref()
+                    .filter(|id| self.download_status(id).is_ok_and(|task| task.can_retry));
+                let id = if let Some(id) = resumable {
+                    self.retry_download(id)?.task_id
+                } else {
+                    self.start_install_for(&request, &record.instance_id)?
+                        .job_id
+                };
+                (id, true)
+            }
         };
 
         let job_changed = record.job_id.as_ref() != Some(&job_id);

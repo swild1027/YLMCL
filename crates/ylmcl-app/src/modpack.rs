@@ -30,20 +30,8 @@ use crate::{curseforge, instances, AppService};
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
 use ylmcl_contract::PackImportUpdate;
 
-type PackObserver = Box<dyn Fn(PackImportUpdate) + Send + Sync>;
-tokio::task_local! {
-    static PACK_OBSERVER: PackObserver;
-}
-
-pub(crate) async fn observe<T>(
-    observer: impl Fn(PackImportUpdate) + Send + Sync + 'static,
-    operation: impl std::future::Future<Output = T>,
-) -> T {
-    PACK_OBSERVER.scope(Box::new(observer), operation).await
-}
-
 pub(crate) fn report(update: PackImportUpdate) {
-    let _ = PACK_OBSERVER.try_with(|observer| observer(update));
+    crate::transfer::record_update(&update);
 }
 mod atlauncher;
 mod client;
@@ -363,40 +351,77 @@ async fn import_plan(
     }
 
     crate::transfer::checkpoint().await?;
-    let mut instance = instances::create(
-        data_dir,
-        CreateInstanceRequest {
-            name,
-            version: plan.minecraft.clone(),
-            source: Some(InstanceSource {
-                kind: InstanceSourceKind::Local,
-                id: format!("{format}-{pack_sha1}"),
-                adapter: Some(adapter.into()),
-                note: request
-                    .path
-                    .file_name()
-                    .and_then(|name| name.to_str())
-                    .map(str::to_string),
-            }),
-            java: request.java,
-            player_name: None,
-            memory_mb: overrides.memory_mb,
-            components: loader_component.clone().into_iter().collect(),
-        },
-    )
-    .map_err(|error| {
-        CommandError::new(
-            error.code,
-            format!(
-                "cannot create an instance for {}: {}",
-                request.path.display(),
-                error.message
-            ),
+    let remembered = crate::transfer::current_job().and_then(|job| job.owned_instance());
+    let mut instance = if let Some(id) = remembered {
+        let registry = instances::find(data_dir, &id)?;
+        let existing = registry.find(&id).expect("instance found").clone();
+        if existing.document.install_revision > 0 {
+            return Err(CommandError::invalid_argument(
+                "该实例已经完成安装，请从游戏实例中管理。",
+            ));
+        }
+        if existing.document.source.id != format!("{format}-{pack_sha1}")
+            || existing.game_version()? != plan.minecraft
+        {
+            return Err(CommandError::invalid_argument(
+                "整合包或目标配置已改变，无法继续上次任务。请重新创建任务。",
+            ));
+        }
+        existing
+    } else {
+        instances::create(
+            data_dir,
+            CreateInstanceRequest {
+                name,
+                version: plan.minecraft.clone(),
+                source: Some(InstanceSource {
+                    kind: InstanceSourceKind::Local,
+                    id: format!("{format}-{pack_sha1}"),
+                    adapter: Some(adapter.into()),
+                    note: request
+                        .path
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        .map(str::to_string),
+                }),
+                java: request.java,
+                player_name: None,
+                memory_mb: overrides.memory_mb,
+                components: loader_component.clone().into_iter().collect(),
+            },
         )
-    })?;
+        .map_err(|error| {
+            CommandError::new(
+                error.code,
+                format!(
+                    "cannot create an instance for {}: {}",
+                    request.path.display(),
+                    error.message
+                ),
+            )
+        })?
+    };
 
+    let mut import_guard = None;
+    let scope = crate::runtime::SessionScope::for_instance(&instance);
+    if let Some(job) = crate::transfer::current_job() {
+        if let Err(error) = job.reserve_scope(&service.coordination, scope) {
+            job.remember_instance(instance.id())?;
+            return Err(error);
+        }
+    } else {
+        import_guard = Some(crate::runtime::ScopeGuard::acquire(
+            &service.coordination,
+            scope.clone(),
+            crate::runtime::BusyOwner::Config("pack-import".into()),
+        )?);
+        crate::runtime::ensure_previous_session_is_settled(&service.coordination, &scope)?;
+    }
     let game_dir = instance.game_dir();
     let result = async {
+        if let Some(job) = crate::transfer::current_job() {
+            job.remember_instance(instance.id())?;
+        }
         if let Some(patch) = &overrides.prism_patch {
             prism::save_patch(&instance, patch)?;
         }
@@ -421,8 +446,20 @@ async fn import_plan(
                 .cloned(),
         }),
         Err(error) => {
+            if crate::transfer::current_job().is_some_and(|job| job.preserve_for_exit()) {
+                return Err(error);
+            }
             // All writers have joined before removing the unfinished instance.
-            if let Err(cleanup) = instances::delete_failed_import(data_dir, instance.id()) {
+            let guard = if let Some(job) = crate::transfer::current_job() {
+                job.scope_guard
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("import owns scope")
+            } else {
+                import_guard.take().expect("import owns scope")
+            };
+            if let Err(cleanup) = remove_import_under_guard(&instance, guard) {
                 return Err(CommandError::new(
                     ErrorCode::InstallFailed,
                     format!(
@@ -433,6 +470,9 @@ async fn import_plan(
                     ),
                 ));
             }
+            if let Some(job) = crate::transfer::current_job() {
+                job.forget_instance();
+            }
             Err(error)
         }
     }
@@ -441,6 +481,18 @@ async fn import_plan(
 struct PopulateStats {
     files: usize,
     overrides: usize,
+}
+
+/// Keep the runtime lock while removing content and the registration, then
+/// remove its now-unreachable empty directories after the lock handle closes.
+pub(crate) fn remove_import_under_guard(
+    instance: &instances::LoadedInstance,
+    guard: crate::runtime::ScopeGuard,
+) -> Result<(), CommandError> {
+    let scope = crate::runtime::SessionScope::for_instance(instance);
+    instances::remove_managed_version_contents(instance, &instance.dir, &scope.lock_path)?;
+    drop(guard);
+    instances::finish_managed_version_delete(&scope.lock_path, &instance.dir)
 }
 
 struct OverridesDir {
@@ -465,7 +517,7 @@ async fn populate(
     overrides: OverridesDir,
     plan: &ModpackPlan,
 ) -> Result<PopulateStats, CommandError> {
-    let token = crate::transfer::token();
+    let token = crate::transfer::token().child();
     crate::transfer::checkpoint().await?;
     let download = service.file_downloader()?;
     let cache = service.configured_file_cache()?.map(Arc::new);
@@ -578,11 +630,9 @@ async fn populate(
                     cancel: Some(token),
                     ..Default::default()
                 };
-                let result = if let Some(cache) =
-                    cache.filter(|_| spec.checksum.algorithm == ylmcl_storage::HashAlgorithm::Sha1)
-                {
+                let result = if let Some(cache) = cache {
                     download
-                        .copy_cached_sha1(
+                        .copy_cached(
                             &cache,
                             &spec,
                             &target,
@@ -631,8 +681,14 @@ async fn populate(
             }
         }
     }
-    let archive_count =
-        populate_components(&download, game_dir, archives, plan.loader.is_some()).await?;
+    let archive_count = populate_components(
+        service,
+        &download,
+        game_dir,
+        archives,
+        plan.loader.is_some(),
+    )
+    .await?;
     Ok(PopulateStats {
         files: plan.files.len() + archive_count,
         overrides: overrides_count,
@@ -640,6 +696,7 @@ async fn populate(
 }
 
 async fn populate_components(
+    service: &AppService,
     download: &DownloadManager,
     game_dir: &Path,
     archives: Vec<ComponentArchive>,
@@ -649,7 +706,10 @@ async fn populate_components(
         return Ok(0);
     }
     let count = archives.len();
-    let token = crate::transfer::token();
+    let cache = service.configured_file_cache()?;
+    let lock_timeout = service.config.cache_lock_timeout;
+    let keep_parts = service.config.keep_resumable_parts;
+    let token = crate::transfer::token().child();
     report(PackImportUpdate::DownloadingComponents {
         completed: 0,
         total: count,
@@ -677,28 +737,38 @@ async fn populate_components(
         let download = download.clone();
         let destination = directory.join(format!("{index}.zip"));
         let token = token.clone();
+        let cache = cache.clone();
         set.spawn(async move {
-            download
-                .download_bounded(
-                    &DownloadSpec::with_checksum(
-                        [component.url],
-                        component.checksum,
-                        component.size,
-                    ),
-                    &destination,
-                    DownloadOptions {
-                        cancel: Some(token),
-                        ..Default::default()
-                    },
-                    ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES,
-                )
-                .await
-                .map_err(|error| {
-                    CommandError::new(
-                        ErrorCode::InstallFailed,
-                        format!("组件 ZIP 下载失败：{error}"),
+            let spec =
+                DownloadSpec::with_checksum([component.url], component.checksum, component.size);
+            let options = DownloadOptions {
+                cancel: Some(token),
+                max_bytes: Some(ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES),
+                ..Default::default()
+            };
+            let fetched = if let Some(cache) = cache {
+                download
+                    .copy_cached(
+                        &cache,
+                        &spec,
+                        &destination,
+                        options,
+                        lock_timeout,
+                        keep_parts,
                     )
-                })?;
+                    .await
+            } else {
+                download
+                    .download(&spec, &destination, options)
+                    .await
+                    .map(|_| ())
+            };
+            fetched.map_err(|error| {
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("组件 ZIP 下载失败：{error}"),
+                )
+            })?;
             Ok::<_, CommandError>((index, destination))
         });
     }

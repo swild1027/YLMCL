@@ -203,6 +203,10 @@ impl AppService {
         &self,
         request: ResourceInstallRequest,
     ) -> Result<ResourceInstallResponse, CommandError> {
+        if crate::transfer::current_job().is_none() {
+            let task = self.start_download(ylmcl_contract::DownloadRecipe::Resource(request))?;
+            return self.download_result(&task.task_id).await;
+        }
         request.validate()?;
         let data_dir = self.require_data_dir()?.to_path_buf();
         let instance = self.instance(&request.instance_id)?;
@@ -348,7 +352,7 @@ impl AppService {
         let download = self.file_downloader()?;
         let result = if let Some(cache) = self.configured_file_cache()? {
             download
-                .copy_cached_sha1(
+                .copy_cached(
                     &cache,
                     spec,
                     destination,
@@ -892,6 +896,11 @@ impl AppService {
         &self,
         request: ModpackInstallRequest,
     ) -> Result<ImportModpackResponse, CommandError> {
+        if crate::transfer::current_job().is_none() {
+            let task =
+                self.start_download(ylmcl_contract::DownloadRecipe::PrepareOnlinePack(request))?;
+            return self.download_result(&task.task_id).await;
+        }
         request.validate()?;
         modpack::report(PackImportUpdate::ResolvingSource);
         let data_dir = self.require_data_dir()?.to_path_buf();

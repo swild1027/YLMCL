@@ -1,4 +1,4 @@
-import type { JobStatusSnapshot } from "./tauriGateway";
+import type { DownloadTaskSnapshot } from "./nativeDownloadTasks";
 
 export interface DownloadStage {
   id: string;
@@ -23,94 +23,77 @@ export function formatProgressPercent(completed: number, total: number) {
   return completed > 0 && percent === 0 ? "<0.1%" : `${percent}%`;
 }
 
-export function installStages(snapshot: JobStatusSnapshot): DownloadStage[] {
-  const activity = snapshot.activity;
-  if (!activity) return [];
-  const phase = activity.phase;
-  const running = snapshot.state === "running";
-  const committed = snapshot.state === "committed";
-  const reached = new Set(activity.reached_phases);
-  const planned = reached.has("staging");
-  const assembling = reached.has("extracting_natives");
-  const committing = reached.has("committing");
-  const make = (
-    id: string,
-    label: string,
-    done: boolean,
-    active: boolean,
-  ): DownloadStage => ({
-    id,
-    label,
-    state: done
-      ? "done"
-      : !running
-        ? "incomplete"
-        : active
-          ? "active"
-          : "queued",
-  });
-  const prepareDone =
-    reached.has("installing_loader") ||
-    reached.has("recovering") ||
-    reached.has("retrying");
-  const stages = [
-    make("prepare", "读取版本与加载器信息", prepareDone, phase === "preparing"),
-  ];
-  if (reached.has("installing_loader")) {
-    stages.push({
-      ...make(
-        "loader",
-        "安装 Forge / NeoForge 加载器",
-        reached.has("recovering") || reached.has("retrying"),
-        phase === "installing_loader",
-      ),
-      completed: activity.loader_progress?.completed,
-      total: activity.loader_progress?.total,
-      unit: "steps",
-    });
+const stageLabels: Record<string, string> = {
+  waiting_for_install: "等待前一个游戏安装完成",
+  preparing: "准备下载与安装",
+  installing_loader: "安装 Forge / NeoForge 加载器",
+  recovering: "检查上次中断的安装",
+  planning: "核对现有文件与安装清单",
+  transaction_open: "准备安装目录",
+  resolving_sidecars: "获取依赖文件的校验值",
+  downloading: "获取资源索引",
+  hydrating_assets: "整理资源清单",
+  staging: "下载、校验并写入游戏文件",
+  extracting_natives: "解压本机运行库",
+  staging_marker: "生成版本与启动配置",
+  committing: "提交安装并更新实例",
+  retrying: "重试未完成的文件",
+  resolving_source: "获取文件和来源信息",
+  reading_manifest: "读取整合包清单",
+  resolving_dependencies: "解析整合包依赖",
+  downloading_archive: "下载并校验压缩包或资源文件",
+  extracting_overrides: "解压整合包内的文件",
+  processing_files: "下载和校验整合包文件",
+  downloading_components: "下载组件压缩包",
+  extracting_components: "解压并合并组件",
+  installing_resource: "安装文件并记录结果",
+  succeeded: "确认安装结果",
+  aborting: "清理未完成的安装",
+  aborted: "确认取消结果",
+  failed: "确认失败原因",
+  prefetching: "预取已确定的游戏文件",
+};
+export function stageLabel(id: string) {
+  return stageLabels[id] ?? downloadFileRoles[id] ?? id;
+}
+export function taskStages(task: DownloadTaskSnapshot): DownloadStage[] {
+  return task.stages.map((stage) => ({
+    id: stage.id,
+    label: stageLabel(stage.id),
+    state:
+      stage.state === "waiting"
+        ? "queued"
+        : stage.state === "active" && task.state === "paused"
+          ? "paused"
+          : stage.state,
+    completed: stage.completed ?? undefined,
+    total: stage.total ?? undefined,
+    unit: stage.unit ?? undefined,
+  }));
+}
+export function taskPhase(task: DownloadTaskSnapshot): string {
+  switch (task.state) {
+    case "succeeded":
+      return "已完成";
+    case "failed":
+      return "任务失败";
+    case "cancelled":
+      return "任务已取消";
+    case "requires_resume":
+      return "执行已中断，可继续未完成的内容";
+    case "paused":
+      return "已请求暂停 · 等待当前写入停止";
+    case "cancelling":
+      return "正在停止写入并清理";
+    default:
+      return stageLabel(task.phase);
   }
-  stages.push(
-    make(
-      "plan",
-      "读取资源索引、核对下载清单",
-      planned,
-      !planned &&
-        [
-          "retrying",
-          "recovering",
-          "planning",
-          "resolving_sidecars",
-          "transaction_open",
-          "downloading",
-          "hydrating_assets",
-        ].includes(phase),
-    ),
-  );
-  if (activity.file_groups.length) {
-    for (const group of activity.file_groups) {
-      stages.push({
-        ...make(
-          group.role,
-          downloadFileRoles[group.role] ?? group.role,
-          group.completed === group.total,
-          group.in_progress > 0,
-        ),
-        completed: group.completed,
-        total: group.total,
-        unit: "files",
-      });
-    }
-  } else {
-    stages.push(make("files", "下载与校验游戏文件", false, false));
-  }
-  stages.push(
-    make(
-      "assemble",
-      "解压运行库与生成启动配置",
-      committing || committed,
-      assembling && !committing,
-    ),
-    make("commit", "提交安装并更新实例", committed, committing),
-  );
-  return stages;
+}
+
+export function formatTransferRate(bytesPerSecond: number) {
+  if (bytesPerSecond >= 1024 ** 2)
+    return `${(bytesPerSecond / 1024 ** 2).toFixed(1)} MiB/s`;
+  if (bytesPerSecond >= 1024)
+    return `${(bytesPerSecond / 1024).toFixed(1)} KiB/s`;
+  return `${Math.round(bytesPerSecond)} B/s`;
 }

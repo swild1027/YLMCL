@@ -243,22 +243,11 @@ impl AppConfig {
         config.download.source_mode = download_source(settings.source_mode);
         config.download.speed_limit = speed_limit_bytes(settings.speed_limit);
         config.download.verbose = self.verbose;
-        match settings.concurrency {
-            ConcurrencyLimit::Fixed { level } => {
-                config.max_concurrency = level;
-                config.download.concurrency = level;
-                config.adaptive = None;
-            }
-            ConcurrencyLimit::Guarded | ConcurrencyLimit::Auto => {
-                let adaptive = match settings.concurrency {
-                    ConcurrencyLimit::Guarded => AdaptiveConfig::guarded(),
-                    _ => AdaptiveConfig::default(),
-                };
-                config.download.concurrency = adaptive.max;
-                config.max_concurrency = adaptive.max;
-                config.adaptive = Some(adaptive);
-            }
-        }
+        let ceiling = download_ceiling(settings.concurrency);
+        config.max_concurrency = ceiling;
+        config.download.concurrency = ceiling;
+        config.download.origin_concurrency = ceiling;
+        config.download.adaptive = download_adaptation(settings.concurrency);
         config
     }
 }
@@ -369,6 +358,9 @@ async fn prepare(
     job: &Job,
 ) -> Result<PreparedInstall, CommandError> {
     let mut orchestrator_config = config.orchestrator_config(settings);
+    runtime
+        .configure(&orchestrator_config.download)
+        .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
     let download = runtime
         .manager(orchestrator_config.download.clone())
         .map_err(|error| {
@@ -377,14 +369,13 @@ async fn prepare(
                 format!("cannot start downloader: {error}"),
             )
         })?;
-    job.track_network(download.network_counter());
+    job.track_download(&download);
     let cancel = &job.cancel;
-    let sidecars = HttpSidecarResolver::new(config.sidecar_timeout).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot start sidecar resolver: {error}"),
-        )
-    })?;
+    let sidecars = HttpSidecarResolver::with_download(
+        download.clone(),
+        cancel.clone(),
+        config.sidecar_timeout,
+    );
     if let Some(instance) = settings
         .instance
         .as_ref()
@@ -403,6 +394,10 @@ async fn prepare(
         });
     }
     let game_dir = prepare_game_dir(&settings.root)?;
+    let blob_cache = settings
+        .cache
+        .clone()
+        .unwrap_or_else(|| settings.root.join(".ylmcl-download-cache"));
     // The source owns which documents a combination needs: the official
     // manifest chain for vanilla, or a Fabric profile plus its inherited game
     // version. The planner stays offline and only sees the finished graph.
@@ -425,6 +420,7 @@ async fn prepare(
         settings.installer_sha1.as_deref(),
         crate::source::SourceChoices {
             download: &download,
+            cache: &blob_cache,
             installer_dir: &game_dir.join(".ylmcl").join("installers"),
             version: settings.version_source,
         },
@@ -646,6 +642,10 @@ async fn run_installer_phase(
         &phase.download,
         crate::installer::InstallerJob {
             game_dir: &settings.root,
+            download_cache: &settings
+                .cache
+                .clone()
+                .unwrap_or_else(|| settings.root.join(".ylmcl-download-cache")),
             job_id: &job.id,
             material: &phase.material,
             installer_java: settings.installer_java.as_deref(),
@@ -879,6 +879,14 @@ fn download_ceiling(concurrency: ConcurrencyLimit) -> usize {
     }
 }
 
+fn download_adaptation(concurrency: ConcurrencyLimit) -> Option<AdaptiveConfig> {
+    match concurrency {
+        ConcurrencyLimit::Fixed { .. } => None,
+        ConcurrencyLimit::Guarded => Some(AdaptiveConfig::guarded()),
+        ConcurrencyLimit::Auto => Some(AdaptiveConfig::default()),
+    }
+}
+
 /// The current launcher-wide file transfer policy.
 pub(crate) fn file_download_config(
     config: &AppConfig,
@@ -889,40 +897,63 @@ pub(crate) fn file_download_config(
         .map(crate::instances::persisted_launcher_settings)
         .transpose()?
         .flatten();
-    let Some(settings) = settings else {
-        return Ok(ylmcl_download::DownloadConfig {
-            concurrency: download_ceiling(config.default_concurrency),
-            source_mode: crate::install::download_source(config.default_source_mode),
-            verbose: config.verbose,
-            ..ylmcl_download::DownloadConfig::default()
+    if let Some(settings) = &settings {
+        settings.validate()?;
+    }
+    let concurrency = settings
+        .as_ref()
+        .map_or(config.default_concurrency, |settings| {
+            settings.download.concurrency
         });
-    };
-    settings.validate()?;
-    Ok(ylmcl_download::DownloadConfig {
-        concurrency: download_ceiling(settings.download.concurrency),
-        source_mode: settings.sources.file_downloads.download_source_mode(),
-        speed_limit: crate::install::speed_limit_bytes(settings.download.speed_limit),
+    let mut policy = ylmcl_download::DownloadConfig {
+        concurrency: download_ceiling(concurrency),
+        origin_concurrency: download_ceiling(concurrency),
+        adaptive: download_adaptation(concurrency),
+        source_mode: settings.as_ref().map_or_else(
+            || download_source(config.default_source_mode),
+            |settings| settings.sources.file_downloads.download_source_mode(),
+        ),
+        speed_limit: settings
+            .as_ref()
+            .and_then(|settings| speed_limit_bytes(settings.download.speed_limit)),
         verbose: config.verbose,
-        ..ylmcl_download::DownloadConfig::default()
-    })
+        ..Default::default()
+    };
+    if let Some(agent) = &config.user_agent {
+        policy.user_agent.clone_from(agent);
+    }
+    Ok(policy)
 }
 
 impl crate::AppService {
     pub(crate) fn file_downloader(&self) -> Result<DownloadManager, CommandError> {
-        self.download_runtime
+        let manager = self
+            .download_runtime
             .manager(file_download_config(&self.config)?)
-            .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))
+            .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+        if let Some(job) = crate::transfer::current_job() {
+            job.track_download(&manager);
+        }
+        Ok(manager)
     }
 
     pub(crate) fn configured_file_cache(&self) -> Result<Option<PathBuf>, CommandError> {
-        Ok(self
-            .config
+        if let Some(cache) = crate::transfer::current_job().and_then(|job| job.pinned_cache()) {
+            return Ok(cache);
+        }
+        self.config
             .data_dir
             .as_deref()
             .map(crate::instances::persisted_launcher_settings)
             .transpose()?
             .flatten()
-            .and_then(|settings| settings.download.cache_dir))
+            .and_then(|settings| settings.download.cache_dir)
+            .or_else(|| self.config.cache.clone())
+            .map(std::path::absolute)
+            .transpose()
+            .map_err(|error| {
+                CommandError::invalid_argument(format!("invalid cache directory: {error}"))
+            })
     }
 }
 

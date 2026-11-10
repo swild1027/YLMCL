@@ -249,7 +249,7 @@ fn request(instance_id: &str, sha1: Option<String>) -> ResourceInstallRequest {
 
 #[tokio::test]
 async fn resource_transfer_can_pause_and_cancel_without_publishing_a_file_or_receipt() {
-    use ylmcl_contract::{DownloadAction, PackImportUpdate};
+    use ylmcl_contract::{DownloadAction, DownloadRecipe, DownloadTaskState};
     let source = MockSource::start().await;
     let data = tempfile::tempdir().unwrap();
     let app = Arc::new(service(&source, data.path()));
@@ -268,24 +268,21 @@ async fn resource_transfer_can_pause_and_cancel_without_publishing_a_file_or_rec
         ),
     );
     source.bytes("/slow/mod.jar", bytes);
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let worker = app.clone();
     let req = request(&instance.id, Some(sha1));
+    let id = app
+        .start_download(DownloadRecipe::Resource(req))
+        .unwrap()
+        .task_id;
+    let worker = app.clone();
+    let task_id = id.clone();
     let task = tokio::spawn(async move {
-        worker
-            .observe_pack_import(
-                move |update| {
-                    let _ = tx.send(update);
-                },
-                worker.install_resource(req),
-            )
-            .await
+        let result = worker.wait_download(&task_id).await.unwrap();
+        assert_eq!(result.state, DownloadTaskState::Cancelled);
+        Err::<(), _>(ylmcl_contract::CommandError::new(
+            ErrorCode::Cancelled,
+            "cancelled",
+        ))
     });
-    let id = loop {
-        if let Some(PackImportUpdate::Started { transfer_id }) = rx.recv().await {
-            break transfer_id;
-        }
-    };
     let target = instance.game_dir.join("mods/example-mod.jar");
     let partial = instance.game_dir.join("mods/example-mod.jar.part");
     tokio::time::timeout(Duration::from_secs(5), async {
@@ -1103,19 +1100,21 @@ async fn reinstall_preserves_player_changes_and_a_disabled_copy() {
 }
 
 #[tokio::test]
-async fn cancelling_an_inflight_call_releases_the_instance_scope() {
+async fn cancelling_a_durable_task_releases_the_instance_scope_after_it_settles() {
     let source = MockSource::start().await;
     let directory = tempfile::tempdir().unwrap();
     let app = service(&source, &directory.path().join("data"));
     let instance = installed_instance(&app, mod_instance("Cancelled", "1.20.1"));
-    // The source call suspends after acquiring the game scope. Dropping the
-    // future must permit an ordinary edit immediately, without restarting app.
-    let result = tokio::time::timeout(
-        Duration::ZERO,
-        app.install_resource(request(&instance.id, None)),
-    )
-    .await;
-    assert!(result.is_err());
+    let task = app
+        .start_download(ylmcl_contract::DownloadRecipe::Resource(request(
+            &instance.id,
+            None,
+        )))
+        .unwrap();
+    app.control_download(&task.task_id, ylmcl_contract::DownloadAction::Cancel)
+        .unwrap();
+    let settled = app.wait_download(&task.task_id).await.unwrap();
+    assert_eq!(settled.state, ylmcl_contract::DownloadTaskState::Cancelled);
     app.rename_instance(ylmcl_contract::RenameInstanceRequest {
         instance_id: instance.id,
         name: "Released".into(),
