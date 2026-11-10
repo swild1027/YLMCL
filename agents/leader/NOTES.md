@@ -493,3 +493,15 @@
 - 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/GIT.md、agents/PROJECT.json、agents/leader/、agents/LOG.md、frontend/src-tauri/Cargo.lock。
 - 后续计划：交可构建共享准入 SHA，跑受控双来源测试；根据真实依赖派机械接线。
 - 未决或分歧：OMP 工程执行未接入；D1 用例尚未运行。
+
+
+## W-177 · 2026-11-10 15:31 · 下载引擎共享运行时与 SHA-1 缓存验证
+
+- 表达类型：修改、验证。
+- 主题与状态：DOWNLOAD-ENGINE；in_progress。
+- 内容：受控双来源与双任务验证限流、取消及独立熔断。显式共享根下资源、整合包成员及容器复用缓存，实例文件独立可写，在线容器并发只传一次。
+- 工程影响：共享main仍位于a885ce6，证据绑定工作树候选。
+- 依据：5578cf1、b662825、7dca6b5、de24893、efafc04、0fa8bb5、6150b53；OMP审查902be3a4-8f1b-4524-a945-cb6e3b351466仅为测试设计。
+- 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/GIT.md、agents/PROJECT.json、agents/leader/、agents/LOG.md、frontend/src-tauri/Cargo.lock。
+- 后续计划：先迁移共享运行时的按来源调节，继续D2外部校验和恢复记录。
+- 未决或分歧：按来源自适应迁移与真实基准、外部哈希映射、任务恢复与D3–D7仍待交付。

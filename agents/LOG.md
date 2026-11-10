@@ -617,3 +617,17 @@
 结论：leader 继续核心 D1，质量先做独立用例设计，后端等调用点边界，前端等 Rust wire。
 遗留：OMP 工程执行未接入；D1 用例尚未运行。
 下一步：交可构建共享准入 SHA，跑受控双来源测试；根据真实依赖派机械接线。
+
+
+## W-177 · 2026-11-10 15:31 · 下载引擎共享运行时与 SHA-1 缓存验证
+
+工作轮数：W-177
+时间：2026-11-10 15:31
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/GIT.md、agents/PROJECT.json、agents/leader/、agents/LOG.md、frontend/src-tauri/Cargo.lock
+修改：从 6b6f436 交联合准入、共享限速、按实际来源重定向、受控元数据优先、墙钟采样和 SHA-1 缓存接入。
+发现：受控双来源与双任务验证限流、取消及独立熔断。显式共享根下资源、整合包成员及容器复用缓存，实例文件独立可写，在线容器并发只传一次。
+结论：产品候选6150b53根workspace 790通过、1忽略、0失败；全目标Clippy、格式与独立Tauri locked检查通过。
+遗留：按来源自适应迁移与真实基准、外部哈希映射、任务恢复与D3–D7仍待交付。
+下一步：先迁移共享运行时的按来源调节，继续D2外部校验和恢复记录。

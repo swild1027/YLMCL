@@ -41,7 +41,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 7. 当前轮与后续
 
-**DOWNLOAD-ENGINE 已进入 D1。** 以 `3ac8e95` 的统一下载页、控制语义和安装事务为产品输入。先完成跨任务共享的全局与来源请求准入，验证受限来源等待时健康来源继续工作。再接共享缓存（D2）和 Rust 权威任务快照（D3）。后续安装流水线、链接和性能优化按[下载引擎计划](DOWNLOAD-ENGINE-PLAN.md)推进，大文件分片以基准收益决定。当前候选和分工见 §9。
+**DOWNLOAD-ENGINE 已接通 D1 共享运行时，D2 的 SHA-1 缓存切片已开始交付。** 以 `3ac8e95` 的统一下载页、控制语义和安装事务为产品输入。D1 仍需把编排层自适应控制迁到共享运行时并验证按来源调节。D2 继续接外部校验值和恢复记录，D3 才交 Rust 权威任务快照。后续流水线、链接和性能优化按[下载引擎计划](DOWNLOAD-ENGINE-PLAN.md)推进，当前候选和分工见 §9。
 
 **TRANSFER-CONTROL · 2026-11-10 · leader 独立修复，产品 `3ac8e95`。** 在线整合包曾在确认弹窗中等待整个导入，忙碌状态同时禁用关闭/取消，且导入、资源安装和 Mod 更新没有接入安装 Job 的控制通道。这是本轮需要撤销的实际锁死设计；前轮图标/帧采样验收没有覆盖此入口的操作闭环。
 
@@ -68,20 +68,24 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 9. 当前调度与交付接点
 
-**DOWNLOAD-ENGINE 当前接点为 D1。** 本地 main `a885ce6`；leader 工程基线 `6cbecf8`，含 `ea7832d` 的协议等待修复和独立 Tauri 锁文件增量。前端交付树到 `8ee8015`。三方直接向 leader 交付，按接口、依赖和缺陷归属协调。leader 负责方案、核心实现、集成和终验，按需通过 OMP 直接派单、看进度和收结果。计划见 [DOWNLOAD-ENGINE-PLAN](DOWNLOAD-ENGINE-PLAN.md)，所有权及消费门见 [INTERFACES](DOWNLOAD-ENGINE-INTERFACES.md)。本轮 Git 委托见 [GIT](../agents/GIT.md)。
+**DOWNLOAD-ENGINE 当前接点为 D1 自适应迁移和 D2 缓存接线。** 本地 main `a885ce6`，本轮 leader 工程起点 `6cbecf8`，当前产品候选 `6150b53`，前端交付树到 `8ee8015`。三方直接向 leader 交付，按接口、依赖和缺陷归属协调。leader 负责方案、核心实现、集成和终验，按需通过 OMP 直接派单、看进度和收结果。计划见 [DOWNLOAD-ENGINE-PLAN](DOWNLOAD-ENGINE-PLAN.md)，所有权及消费门见 [INTERFACES](DOWNLOAD-ENGINE-INTERFACES.md)。本轮 Git 委托见 [GIT](../agents/GIT.md)。
 
 | Owner | 独立工作树 / 分支 | 当前动作与接手条件 |
 | --- | --- | --- |
-| leader | `workspaces/ylmcl-pack-auth` / `codex/leader-pack-auth` | 下一刀交可构建的共享准入 SHA。一次取得全局与来源额度，响应体结束释放，退避和校验在许可之外；以双来源限流与暂停、取消行为验收。 |
+| leader | `workspaces/ylmcl-pack-auth` / `codex/leader-pack-auth` | 共享准入已接，下一刀迁移按来源的自适应决策，继续外部校验缓存映射和恢复记录。 |
 | ds-executor | `workspaces/ylmcl-engine-backend` / `codex/download-engine-backend` | 暂无新派单。leader 确认调用点与可构建 SHA 后，再按明确范围委派 CLI 或机械接线。 |
 | gpt-executor | `workspaces/ylmcl-engine-frontend` / `codex/download-engine-frontend` | 保留 `a5ea5ff` 的观察器盘点和已验证锁文件增量。等待 D3 Rust 快照/控制接口 SHA，再接 Tauri、TS、任务页和浮标。 |
-| ds-reviewer | `workspaces/ylmcl-engine-quality` / `codex/download-engine-quality` | 本轮通过 OMP 直接接收 D1 双来源行为用例设计复核。候选 SHA 可用后，再安排实际回归，产品缺陷回所属 owner。 |
+| ds-reviewer | `workspaces/ylmcl-engine-quality` / `codex/download-engine-quality` | 通过 OMP 交回双来源和跨任务熔断隔离的用例设计，leader 在候选运行了相关回归。下一轮审查针对按来源自适应与端到端基准。 |
 
 三个执行树从 `1d52bc0` 开始。前端旧工作树仍有活动登记，接手前按协作协议确认原写入者状态。OMP 当前支持会话、派单和文本回传；本机仓库读写、构建测试和提交须待角色与独立工作树的执行接入通过验证。
 
-审查已通过 OMP 交回用例设计，尚未执行。D1 用受控本地双源验证三条行为。全局两槽、每源一槽时，A 的第二个请求排队，B 仍能与 A 的第一个请求并行。全局单槽时，A 收到 `Retry-After` 后 B 能在等待期间完成，正常响应体未结束时仍占槽。另验证排队或退避中的取消不再发请求。以服务端事件和可控时钟判定，避免固定毫秒上限受主机负载影响。
+`5578cf1` 落地请求级全局/来源联合准入和 `Retry-After` 来源隔离。`b662825` 让游戏、资源、整合包和版本安装元数据共用 `AppService` 的准入、带宽桶和来源健康，任务熔断和字节计数保持独立，重定向按实际来源重新准入。`7dca6b5` 加入就绪请求队列和有限元数据优先。`efafc04` 改用定时窗口的网络字节增量与墙钟时间计算吞吐。
 
-主控 D1 首片 `ea7832d` 修正 Retry-After：支持秒数/HTTP-date，不被本地 max_backoff 截短。download 单元34、集成29、暂停恢复1（共64）及全目标 Clippy -D warnings 通过；格式检查通过。首次长构建路径触发 MSVC D8050，短 target 重跑通过，未确定根因。此片只修协议等待，尚未交共享 runtime/来源预算，不能当作 D1 完成。前端在 `0e942a4` 闭合独立 Tauri 锁文件，cargo check --locked --manifest-path frontend/src-tauri/Cargo.toml 通过；主控仅接收该明确 SHA 的锁文件增量，未导入对方 session，locked metadata 复核通过。主控接下来继续共享准入；D2–D7 未完成，原生/安装/性能均无本轮新成绩。
+受控双来源验证了同源排队让出全局容量、`Retry-After` 隔离、取消和熔断边界，以及重定向实际来源准入。`7dca6b5` 下载器 69 项通过，`efafc04` 编排器 121 项通过、1 项公网测试忽略。
+
+D2 的 `de24893`、`0fa8bb5` 和 `6150b53` 让游戏安装、社区资源、SHA-1 整合包成员及在线容器复用已校验缓存。受控样本验证资源跨实例只下载一次、关掉文件来源后仍能再导入，以及并发导入共享一次容器下载。实例文件可独立修改，容器解析后清理临时副本。D1 的按来源自适应与真实基准、D2 的其他校验和恢复记录、D3–D7 仍待验收。
+
+产品候选 `6150b53` 的根 workspace `cargo test --workspace --locked --offline -- --test-threads=1` 为 790 通过、1 忽略、0 失败。workspace 全目标 Clippy、Rust 格式检查和独立 Tauri locked 编译检查通过。本轮证据来自受控样本与编译检查，真实公网性能、原生交互和进世界留到对应验收。
 **下载页衔接**从 `9ceae55` 完成状态刷新与日志隔离，`3b229db` 增加阶段展开，`dd0c7c5` 增加处理中的旋转图标与完成勾选过渡。当前候选复用整合包导入与游戏安装的任务卡片，交接期间显示正在准备安装。下载状态订阅隔离到任务卡和浮标，技术日志折叠时只保留有界尾部，打开后按批刷新。真实进度更快取样，速率以约一秒的墙钟间隔计算。进度条只在实测位置之间过渡。阶段增多时使用 220 ms 展开，处理中图标持续旋转，完成时淡出并画出勾选。减少动态效果设置下即时更新，离开下载页后旋转暂停。原生对照中，旧版导入交接有 8 个空白采样帧并替换卡片，当前候选空白帧为 0 且保留原卡。实际圈圈旋转、完成时淡出和勾选笔画过渡、阶段展开、日志展开、减少动态效果和取消均通过。两次采样均未观察到超过 34 ms 的帧间隔，不能据此宣称通用帧率改善。证据 `target/download-motion-baseline.log` 和 `target/download-motion-icons-final.log`。
 
 **下载阶段清单**在 `9ad3c74` 接通实际文件分组和阶段进度。Rust 从本轮安装清单计算本体、库、索引、资源等各组总量，区分校验后复用和实际处理，按组保留完成量与在途数。导入步骤从原生事件生成，转入同一实例的安装任务后保留已完成的导入记录。下载页并列显示已完成、处理中、待处理与未完成的行，有总量时显示各行计数和百分比。当前文件名和技术日志在阶段清单下按需展开。原生验收同时观察到资源索引 1/1 已完成、运行库 3/57 和游戏资源 27/3598 正在处理、提交安装待处理。验收在安装进行中取消，未进入游戏，记录见 `target/download-stages-cdp.log`。

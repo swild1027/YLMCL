@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 319,
-  "updated_at": "2026-11-10T06:24:07.580Z",
+  "revision": 323,
+  "updated_at": "2026-11-10T07:31:49.450Z",
   "baseline_commit": "1d52bc02006743dcd38f6843ecad14be91c1b00f",
   "session": null,
   "task": {
@@ -12,7 +12,10 @@
       "ea7832d修复Retry-After，64测试/Clippy/格式通过",
       "接收0e942a4的native锁闭合；locked metadata复核通过",
       "核对 main a885ce6、leader 6cbecf8 和前端 8ee8015",
-      "审查通过 OMP 交回双来源用例设计；leader 固定验收边界"
+      "审查通过 OMP 交回双来源用例设计；leader 固定验收边界",
+      "5578cf1、b662825、7dca6b5：共享请求准入、限速、熔断隔离、逐跳重定向和元数据调度",
+      "efafc04：以定时窗口的实际网络字节增量计算吞吐",
+      "de24893、0fa8bb5、6150b53：复用已验证 SHA-1 的资源、整合包成员及在线容器"
     ],
     "objective": "恢复已批准计划的开工基线，固定所有权和三方长任务；主控实现共享调度、缓存恢复、任务事实及事务交集",
     "dependencies": [
@@ -38,16 +41,16 @@
       "frontend/src-tauri/Cargo.lock"
     ],
     "next_actions": [
-      "leader 交可构建的 D1 共享全局与来源准入 SHA，跑受控双来源行为回归",
-      "按明确 SHA 委派 CLI/调用点接线；D3 Rust wire 可用后委派前端消费",
-      "绑定各角色执行 worktree 并验证本机执行能力，再安排 OMP 工程任务"
+      "将 Guarded/Auto 决策迁入共享运行时，按来源压力和真实吞吐调节并完成 D1 定向基准",
+      "继续 D2 外部哈希、缓存回收边界及持久恢复记录，再交 D3 权威任务契约",
+      "在实际可用 OMP 工作树绑定验证后委派明确消费者接线"
     ],
     "non_goals": [
       "推送或Release",
       "覆盖旧工作树其他身份改动",
       "无意义防御、未发布旧格式兼容"
     ],
-    "stage": "D1 已重新分工；共享准入待实现"
+    "stage": "D1 共享运行时与吞吐采样已交；D2 SHA-1 缓存切片已交"
   },
   "read_next": [
     "docs/ROADMAP.md",
@@ -57,13 +60,11 @@
     "attribution": "leader",
     "paths": [
       "docs/ROADMAP.md",
-      "docs/DOWNLOAD-ENGINE-INTERFACES.md",
-      "agents/PROJECT.json",
       "agents/leader/CURRENT.json",
       "agents/leader/NOTES.md",
       "agents/LOG.md"
     ],
-    "note": "本次只提交现状、分工及验收设计；产品代码基线 6cbecf8。"
+    "note": "产品候选 6150b53 已提交。工作树收尾只记录状态和验证。"
   },
   "evidence": [
     {
@@ -85,12 +86,17 @@
       "kind": "observed",
       "ref": "docs/ROADMAP.md#9-当前调度与交付接点",
       "summary": "OMP 审查已交三组设计；无源码执行和运行结果。前端 8ee8015 已交盘点及锁文件验证。"
+    },
+    {
+      "kind": "verified",
+      "ref": "6150b53",
+      "summary": "cargo test --workspace --locked --offline -- --test-threads=1：790通过、0失败、1忽略；workspace全目标Clippy、cargo fmt --all -- --check、独立Tauri cargo check --locked --offline通过。受控HTTP和临时实例；未做公网性能、实窗或世界终验。"
     }
   ],
   "handoff": {
-    "summary": "已按实际需求调整分工；下一刀是 leader 的共享准入，质量已交设计，后端和前端等实际接线条件。",
-    "last_log": "W-176",
-    "released_session": "2ef485cb-ee3f-4343-b107-dc0cd64ab2be",
-    "released_at": "2026-11-10T06:24:07.580Z"
+    "summary": "候选6150b53，D1核心运行时和D2 SHA-1已落地。接点是按来源自适应、其他外部哈希与恢复记录。整包尚未验收。",
+    "last_log": "W-177",
+    "released_session": "9f088a21-ebfb-487c-9d4f-7e5db12bcc4d",
+    "released_at": "2026-11-10T07:31:49.449Z"
   }
 }
