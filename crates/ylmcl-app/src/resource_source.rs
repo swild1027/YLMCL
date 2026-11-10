@@ -443,11 +443,15 @@ pub(crate) fn safe_file_name(name: &str) -> Result<String, CommandError> {
         .unwrap_or_default()
         .trim_end()
         .to_ascii_uppercase();
-    let device = matches!(base.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || base
-            .strip_prefix("COM")
-            .or_else(|| base.strip_prefix("LPT"))
-            .is_some_and(|suffix| matches!(suffix.as_bytes(), [b'0'..=b'9']));
+    let device = matches!(
+        base.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$"
+    ) || base
+        .strip_prefix("COM")
+        .or_else(|| base.strip_prefix("LPT"))
+        .is_some_and(|suffix| {
+            matches!(suffix.as_bytes(), [b'0'..=b'9']) || matches!(suffix, "¹" | "²" | "³")
+        });
     if name.is_empty()
         || name.ends_with('.')
         || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|'])
@@ -573,6 +577,43 @@ fn primary_artifact(version: &Value, url: &reqwest::Url) -> Result<ResolvedFile,
         dependencies: strings_of_dependencies(version.get("dependencies")),
         loaders: strings(version.get("loaders")),
     })
+}
+
+/// Resolve a public version page without guessing a project or a release.
+pub(crate) async fn resolve_link_version(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    slug: &str,
+    version: &str,
+) -> Result<ResolvedFile, CommandError> {
+    let unavailable = || {
+        CommandError::new(
+            ylmcl_contract::ErrorCode::LinkRequiresAction,
+            "无法唯一确认此 Modrinth 版本，请在来源中选择具体文件。",
+        )
+    };
+    let project_url = format!("{}/project/{slug}/version", base_url(config)?);
+    let url =
+        reqwest::Url::parse(&format!("{project_url}/{version}")).map_err(|_| unavailable())?;
+    let resolved = fetch_source(client, &url).await?.ok_or_else(unavailable)?;
+    if resolved.get("id").and_then(Value::as_str) != Some(version) {
+        // The API returns the oldest match for a duplicate version number.
+        // Only accept that answer when the project lists exactly one match.
+        let list = reqwest::Url::parse(&project_url).map_err(|_| unavailable())?;
+        let list = fetch_source(client, &list).await?.ok_or_else(unavailable)?;
+        let mut matches = list
+            .as_array()
+            .ok_or_else(unavailable)?
+            .iter()
+            .filter(|row| row.get("version_number").and_then(Value::as_str) == Some(version));
+        let first = matches.next().ok_or_else(unavailable)?;
+        if matches.next().is_some()
+            || first.get("id").and_then(Value::as_str) != resolved.get("id").and_then(Value::as_str)
+        {
+            return Err(unavailable());
+        }
+    }
+    primary_artifact(&resolved, &url)
 }
 
 /// Resolve the concrete download for one mod version/file id. A listing answer

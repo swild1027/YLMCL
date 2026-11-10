@@ -291,6 +291,8 @@ impl Default for DownloadConfig {
 pub struct DownloadOptions {
     /// Maximum response size, including when using the shared artifact cache.
     pub max_bytes: Option<u64>,
+    /// Reject web pages when the caller is saving a user-selected artifact.
+    pub require_file_response: bool,
     pub cancel: Option<CancelToken>,
     pub progress: Option<mpsc::UnboundedSender<DownloadProgress>>,
     /// Per-request override for how long a cooling source may be waited out
@@ -319,6 +321,8 @@ pub struct DownloadReport {
     pub elapsed: Duration,
     /// The URL that served the bytes, without credentials or query parameters.
     pub source_url: String,
+    /// Untrusted response name, for a caller to validate as one path segment.
+    pub suggested_file_name: Option<String>,
 }
 
 #[derive(Clone)]
@@ -670,6 +674,63 @@ impl DownloadManager {
         options: DownloadOptions,
         max_bytes: Option<u64>,
     ) -> Result<DownloadReport, DownloadError> {
+        self.transfer(
+            TransferSpec {
+                sources: expand_sources(
+                    &spec.sources,
+                    self.config.source_mode,
+                    spec.mirror_allowed,
+                ),
+                checksum: Some(spec.checksum.normalized()?),
+                size: spec.size,
+                link: options.require_file_response,
+            },
+            destination,
+            options,
+            max_bytes,
+        )
+        .await
+    }
+
+    /// Fetch a user-selected HTTP(S) file into caller-owned private staging.
+    /// With no trusted digest, never reuse a partial or join bytes from two
+    /// responses. The reported SHA-1 is a local fingerprint in that case.
+    pub async fn download_link(
+        &self,
+        source: &str,
+        checksum: Option<FileHash>,
+        size: Option<u64>,
+        destination: &Path,
+        options: DownloadOptions,
+    ) -> Result<DownloadReport, DownloadError> {
+        let max_bytes = options.max_bytes;
+        let result = self
+            .transfer(
+                TransferSpec {
+                    sources: vec![source.to_owned()],
+                    checksum: checksum.map(|hash| hash.normalized()).transpose()?,
+                    size,
+                    link: true,
+                },
+                destination,
+                options,
+                max_bytes,
+            )
+            .await;
+        if result.is_err() {
+            let _ = remove_if_exists(&part_path(destination)).await;
+            let _ = remove_if_exists(&part_meta_path(destination)).await;
+        }
+        result
+    }
+
+    async fn transfer(
+        &self,
+        spec: TransferSpec,
+        destination: &Path,
+        options: DownloadOptions,
+        max_bytes: Option<u64>,
+    ) -> Result<DownloadReport, DownloadError> {
         let requested = destination.to_path_buf();
         let destination = std::path::absolute(&requested).map_err(|source| {
             DownloadError::Storage(StorageError::Io {
@@ -697,14 +758,28 @@ impl DownloadManager {
                 destination: destination.clone(),
             });
         }
-        let expected = spec.checksum.normalized()?;
-        let sources = expand_sources(&spec.sources, self.config.source_mode, spec.mirror_allowed);
-        for source in &sources {
-            Url::parse(source).map_err(|source_error| DownloadError::InvalidSource {
-                url: source.clone(),
-                reason: source_error.to_string(),
-            })?;
-        }
+        let sources = spec.sources;
+        let diagnostics = sources
+            .iter()
+            .map(|source| {
+                let url = Url::parse(source).map_err(|error| DownloadError::InvalidSource {
+                    url: "<invalid URL>".into(),
+                    reason: error.to_string(),
+                })?;
+                if spec.link
+                    && (!matches!(url.scheme(), "http" | "https")
+                        || url.host_str().is_none()
+                        || !url.username().is_empty()
+                        || url.password().is_some())
+                {
+                    return Err(DownloadError::InvalidSource {
+                        url: "<invalid link>".into(),
+                        reason: "expected an HTTP(S) link without embedded credentials".into(),
+                    });
+                }
+                Ok(diagnostic_url(&url))
+            })
+            .collect::<Result<Vec<_>, _>>()?;
 
         let cooldown_wait_limit = options
             .cooldown_wait_limit
@@ -714,7 +789,8 @@ impl DownloadManager {
             part: part_path(&destination),
             meta: part_meta_path(&destination),
             size: spec.size,
-            expected,
+            expected: spec.checksum,
+            link: spec.link,
             options,
             max_bytes,
             network_bytes: 0,
@@ -722,12 +798,12 @@ impl DownloadManager {
 
         if state.is_cancelled() {
             return Err(DownloadError::Cancelled {
-                url: sources[0].clone(),
+                url: diagnostics[0].clone(),
             });
         }
         if self.abort.is_aborted() {
             return Err(DownloadError::CircuitOpen {
-                url: sources[0].clone(),
+                url: diagnostics[0].clone(),
             });
         }
 
@@ -741,8 +817,12 @@ impl DownloadManager {
         if let Some(expected_size) = state.size {
             if part_len > expected_size {
                 state.discard().await?;
-            } else if part_len == expected_size && state.part.is_file() {
-                match state.verify_and_publish(0, 0, part_len, &sources[0]).await {
+            } else if state.expected.is_some() && part_len == expected_size && state.part.is_file()
+            {
+                match state
+                    .verify_and_publish(0, 0, part_len, &diagnostics[0])
+                    .await
+                {
                     Ok(mut report) => {
                         report.elapsed = Duration::ZERO;
                         return Ok(report);
@@ -777,7 +857,7 @@ impl DownloadManager {
             let earliest = cooling.iter().map(|host| host.remaining).min();
             let Some(earliest) = earliest else {
                 return Err(DownloadError::AllSourcesCooling {
-                    sources: sources.clone(),
+                    sources: diagnostics.clone(),
                     retry_after: None,
                 });
             };
@@ -785,7 +865,7 @@ impl DownloadManager {
                 || waited.saturating_add(earliest) > cooldown_wait_limit
             {
                 return Err(DownloadError::AllSourcesCooling {
-                    sources: sources.clone(),
+                    sources: diagnostics.clone(),
                     retry_after: Some(earliest),
                 });
             }
@@ -800,19 +880,19 @@ impl DownloadManager {
                 biased;
                 _ = wait_optional_cancel(state.options.cancel.clone()) => {
                     return Err(DownloadError::Cancelled {
-                        url: sources[0].clone(),
+                        url: diagnostics[0].clone(),
                     });
             }
             _ = self.abort.wait() => {
                     return Err(DownloadError::CircuitOpen {
-                        url: sources[0].clone(),
+                        url: diagnostics[0].clone(),
                     });
                 }
                 _ = tokio::time::sleep(sleep_for) => {}
             }
             if state.is_cancelled() {
                 return Err(DownloadError::Cancelled {
-                    url: sources[0].clone(),
+                    url: diagnostics[0].clone(),
                 });
             }
             waited += sleep_for;
@@ -821,21 +901,22 @@ impl DownloadManager {
         let mut last_error = None;
         let mut attempts = 0;
         for (position, (source_index, source)) in available.iter().cloned().enumerate() {
+            let diagnostic = &diagnostics[source_index];
             let mut checksum_retried = false;
             for attempt in 1..=self.config.max_attempts {
                 if state.is_cancelled() {
                     return Err(DownloadError::Cancelled {
-                        url: source.clone(),
+                        url: diagnostic.clone(),
                     });
                 }
                 if self.abort.is_aborted() {
                     return Err(DownloadError::CircuitOpen {
-                        url: source.clone(),
+                        url: diagnostic.clone(),
                     });
                 }
 
                 if self.config.verbose {
-                    eprintln!("download source attempt: {source}");
+                    eprintln!("download source attempt: {diagnostic}");
                 }
                 attempts += 1;
                 let result = loop {
@@ -895,7 +976,7 @@ impl DownloadManager {
                                 | DownloadError::NetworkTimeout { url, .. }
                                 | DownloadError::Status { url, .. },
                             ) => url,
-                            _ => &source,
+                            _ => diagnostic,
                         };
                         if affects_host
                             && !matches!(last_error.as_ref(), Some(DownloadError::Status { .. }))
@@ -938,12 +1019,12 @@ impl DownloadManager {
                                                 biased;
                                                 _ = wait_optional_cancel(state.options.cancel.clone()) => {
                                                     return Err(DownloadError::Cancelled {
-                                                        url: source.clone(),
+                                                        url: diagnostic.clone(),
                                                     });
                             }
                             _ = self.abort.wait() => {
                                                     return Err(DownloadError::CircuitOpen {
-                                                        url: source.clone(),
+                                                        url: diagnostic.clone(),
                                                     });
                                                 }
                                                 _ = self.sleep_before_retry(attempt, None) => {}
@@ -955,12 +1036,12 @@ impl DownloadManager {
                                                 biased;
                                                 _ = wait_optional_cancel(state.options.cancel.clone()) => {
                                                     return Err(DownloadError::Cancelled {
-                                                        url: source.clone(),
+                                                        url: diagnostic.clone(),
                                                     });
                             }
                             _ = self.abort.wait() => {
                                                     return Err(DownloadError::CircuitOpen {
-                                                        url: source.clone(),
+                                                        url: diagnostic.clone(),
                                                     });
                                                 }
                                                 _ = self.sleep_before_retry(attempt, retry_after) => {}
@@ -1098,18 +1179,19 @@ impl DownloadManager {
         source_index: usize,
         attempt: u32,
     ) -> Result<SourceAttempt, DownloadError> {
-        let url = Url::parse(source).map_err(|source_error| DownloadError::InvalidSource {
-            url: source.to_string(),
-            reason: source_error.to_string(),
-        })?;
+        let url = Url::parse(source).expect("validated source");
+        let diagnostic = diagnostic_url(&url);
         if let Some(token) = &state.options.cancel {
             if !token.ready().await {
-                return Err(DownloadError::Cancelled {
-                    url: source.to_string(),
-                });
+                return Err(DownloadError::Cancelled { url: diagnostic });
             }
         }
-        let initial_part_len = state.part_len().await?;
+        let initial_part_len = if state.expected.is_some() {
+            state.part_len().await?
+        } else {
+            state.discard().await?;
+            0
+        };
         let validator = if initial_part_len > 0 {
             state.range_validator().await
         } else {
@@ -1160,6 +1242,18 @@ impl DownloadManager {
             return Err(self.response_error(&response, attempt));
         }
 
+        if state.link
+            && (crate::link::is_html_response(&response)
+                || (status == StatusCode::PARTIAL_CONTENT
+                    && (initial_part_len == 0 || content_range(&response).is_none()))
+                || status == StatusCode::NO_CONTENT)
+        {
+            return Err(DownloadError::NotDownloadable { url: source });
+        }
+        let suggested_file_name = state
+            .link
+            .then(|| crate::link::suggested_name(&response))
+            .flatten();
         let mut resumed_from = initial_part_len;
         let mut append = resumed_from > 0;
         if status == StatusCode::PARTIAL_CONTENT {
@@ -1188,13 +1282,15 @@ impl DownloadManager {
                 .and_then(|(_, total)| total)
                 .or_else(|| response.content_length())
         });
-        let _ = state
-            .save_meta(&PartMeta {
-                checksum: state.expected.clone(),
-                etag,
-                last_modified,
-            })
-            .await;
+        if let Some(checksum) = &state.expected {
+            let _ = state
+                .save_meta(&PartMeta {
+                    checksum: checksum.clone(),
+                    etag,
+                    last_modified,
+                })
+                .await;
+        }
 
         let mut file = if append {
             OpenOptions::new()
@@ -1232,6 +1328,7 @@ impl DownloadManager {
         state.emit_progress(downloaded, total);
         let responding_url = response.url().clone();
         let mut stream = response.bytes_stream();
+        let mut prefix = Vec::new();
         loop {
             if let Some(token) = &state.options.cancel {
                 if token.is_paused() {
@@ -1307,6 +1404,12 @@ impl DownloadManager {
                         .received(&responding_url, chunk.len() as u64);
                     self.network_bytes
                         .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                    if state.link && resumed_from == 0 && prefix.len() < 512 {
+                        prefix.extend_from_slice(&chunk[..chunk.len().min(512 - prefix.len())]);
+                        if crate::link::looks_like_html(&prefix) {
+                            return Err(DownloadError::NotDownloadable { url: source });
+                        }
+                    }
                     if let Some(maximum) = state.max_bytes {
                         if downloaded.saturating_add(chunk.len() as u64) > maximum {
                             drop(file);
@@ -1416,6 +1519,7 @@ impl DownloadManager {
             .verify_and_publish(source_index, attempt, resumed_from, &source)
             .await?;
         report.elapsed = elapsed;
+        report.suggested_file_name = suggested_file_name;
         Ok(SourceAttempt::Complete(report))
     }
 
@@ -1439,12 +1543,20 @@ impl DownloadManager {
     }
 }
 
+struct TransferSpec {
+    sources: Vec<String>,
+    checksum: Option<FileHash>,
+    size: Option<u64>,
+    link: bool,
+}
+
 struct PartState {
     destination: PathBuf,
     part: PathBuf,
     meta: PathBuf,
     size: Option<u64>,
-    expected: FileHash,
+    expected: Option<FileHash>,
+    link: bool,
     network_bytes: u64,
     options: DownloadOptions,
     max_bytes: Option<u64>,
@@ -1481,7 +1593,7 @@ impl PartState {
         let Some(meta) = self.load_meta().await else {
             return Ok(());
         };
-        if meta.checksum != self.expected {
+        if Some(&meta.checksum) != self.expected.as_ref() {
             self.discard().await?;
         }
         Ok(())
@@ -1510,7 +1622,7 @@ impl PartState {
 
     async fn range_validator(&self) -> Option<String> {
         let meta = self.load_meta().await?;
-        if meta.checksum != self.expected {
+        if Some(&meta.checksum) != self.expected.as_ref() {
             return None;
         }
         meta.etag.or(meta.last_modified)
@@ -1538,14 +1650,20 @@ impl PartState {
         if let Ok(file) = File::open(&self.part).await {
             let _ = file.sync_all().await;
         }
-        let actual = ylmcl_storage::hash_file(&self.part, self.expected.algorithm).await?;
-        if actual.value != self.expected.value {
-            self.discard().await?;
-            return Err(DownloadError::Storage(StorageError::ChecksumMismatch {
-                target: self.destination.clone(),
-                expected: format!("{}:{}", self.expected.algorithm.name(), self.expected.value),
-                actual: actual.value,
-            }));
+        let algorithm = self
+            .expected
+            .as_ref()
+            .map_or(HashAlgorithm::Sha1, |hash| hash.algorithm);
+        let actual = ylmcl_storage::hash_file(&self.part, algorithm).await?;
+        if let Some(expected) = &self.expected {
+            if actual.value != expected.value {
+                self.discard().await?;
+                return Err(DownloadError::Storage(StorageError::ChecksumMismatch {
+                    target: self.destination.clone(),
+                    expected: format!("{}:{}", expected.algorithm.name(), expected.value),
+                    actual: actual.value,
+                }));
+            }
         }
 
         atomic_replace(&self.part, &self.destination).await?;
@@ -1560,6 +1678,7 @@ impl PartState {
             sha1: actual.sha1,
             elapsed: Duration::ZERO,
             source_url: source_url.to_string(),
+            suggested_file_name: None,
         })
     }
 

@@ -21,6 +21,7 @@ import {
   retryTransfer,
   controlTransfer,
   dismissTransfer,
+  openDownloadSource,
   type TransferActivity,
 } from "../lib/nativeTransferActivity";
 import {
@@ -31,6 +32,8 @@ import {
   type DownloadStage,
 } from "../lib/downloadStages";
 import { formatTransferRate } from "../lib/downloadStages";
+import type { UrlDownloadResult } from "../lib/nativeDownloadTasks";
+import DownloadLinkDialog from "./DownloadLinkDialog";
 import "../pages/secondary.css";
 import "../pages/native-product.css";
 
@@ -291,12 +294,20 @@ function CurrentFiles({
   );
 }
 
+function displaySavedPath(path: string) {
+  if (path.startsWith("\\\\?\\UNC\\")) return "\\\\" + path.slice(8);
+  if (/^\\\\\?\\[A-Za-z]:\\/.test(path)) return path.slice(4);
+  return path;
+}
+
 function TaskCard({
   task,
   visible,
+  onImportLocal,
 }: {
   task: TransferActivity;
   visible: boolean;
+  onImportLocal: () => void;
 }) {
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState(false);
@@ -343,6 +354,12 @@ function TaskCard({
     total ?? Infinity,
   );
   const stages = taskStages(task);
+  const linkResult =
+    task.kind === "url" && task.state === "succeeded"
+      ? (task.result as UrlDownloadResult | null)
+      : null;
+  const needsLinkAction =
+    task.kind === "url" && task.error?.code === "link_requires_action";
   async function action(work: () => Promise<unknown>) {
     setPending(true);
     setNotice("");
@@ -488,6 +505,41 @@ function TaskCard({
           {task.error.message}
         </p>
       )}
+      {linkResult && (
+        <div className="native-job-notice" role="status">
+          <p>
+            已保存：<strong>{displaySavedPath(linkResult.path)}</strong>
+          </p>
+          <p>
+            {
+              {
+                local_fingerprint: "只有本地指纹，来源未提供校验值。",
+                provided_checksum: "与指定的 SHA-1 一致。",
+                source_checksum: "与平台清单的 SHA-1 一致。",
+              }[linkResult.verification]
+            }
+          </p>
+        </div>
+      )}
+      {needsLinkAction && (
+        <div className="native-page-actions">
+          {task.source_page && (
+            <button
+              type="button"
+              className="button"
+              disabled={pending}
+              onClick={() =>
+                void action(() => openDownloadSource(task.task_id))
+              }
+            >
+              打开来源
+            </button>
+          )}
+          <button type="button" className="button" onClick={onImportLocal}>
+            导入本地整合包
+          </button>
+        </div>
+      )}
       {task.persistence_error && (
         <p className="inline-error" role="alert">
           任务检查点未能保存。{task.persistence_error}
@@ -546,8 +598,16 @@ function TaskCard({
     </section>
   );
 }
-export default function NativeConnection({ visible }: { visible: boolean }) {
+export default function NativeConnection({
+  visible,
+  onImportLocal,
+}: {
+  visible: boolean;
+  onImportLocal: () => void;
+}) {
   const { tasks, error, loading } = useDownloadTaskObservation();
+  const [linkForm, setLinkForm] = useState<{ id: number } | null>(null);
+  const nextLinkForm = useRef(0);
   return (
     <section className="native-downloads" aria-label="下载任务">
       <header className="native-page-heading">
@@ -555,7 +615,22 @@ export default function NativeConnection({ visible }: { visible: boolean }) {
           <h1>下载任务</h1>
           <p>查看安装进度、正在处理的文件和任务结果。</p>
         </div>
+        <button
+          type="button"
+          className="button"
+          onClick={() => setLinkForm({ id: ++nextLinkForm.current })}
+        >
+          从链接下载
+        </button>
       </header>
+      {visible && linkForm && (
+        <DownloadLinkDialog
+          key={linkForm.id}
+          onClose={() =>
+            setLinkForm((current) => (current === linkForm ? null : current))
+          }
+        />
+      )}
       {error && (
         <div className="inline-error" role="alert">
           <p>{error}</p>
@@ -578,7 +653,12 @@ export default function NativeConnection({ visible }: { visible: boolean }) {
         </div>
       )}
       {tasks.map((task) => (
-        <TaskCard key={task.task_id} task={task} visible={visible} />
+        <TaskCard
+          key={task.task_id}
+          task={task}
+          visible={visible}
+          onImportLocal={onImportLocal}
+        />
       ))}
     </section>
   );

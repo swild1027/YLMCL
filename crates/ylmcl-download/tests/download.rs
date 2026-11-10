@@ -1099,9 +1099,7 @@ async fn cancellation_keeps_part_for_resume() {
             &destination,
             DownloadOptions {
                 cancel: Some(token),
-                progress: None,
-                cooldown_wait_limit: None,
-                max_bytes: None,
+                ..DownloadOptions::default()
             },
         )
         .await

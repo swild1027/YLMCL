@@ -1,5 +1,16 @@
 // Consumer mirror of ylmcl-contract/src/tasks.rs. Rust owns lifecycle and stages.
 import type { JobStatusSnapshot, CommandError } from "./tauriGateway";
+export interface UrlDownloadRequest {
+  url: string;
+  directory: string;
+  sha1?: string;
+}
+export interface UrlDownloadResult {
+  path: string;
+  bytes: number;
+  sha1: string;
+  verification: "local_fingerprint" | "provided_checksum" | "source_checksum";
+}
 export interface DownloadTaskSnapshot {
   task_id: string;
   execution_id: string;
@@ -38,6 +49,7 @@ export interface DownloadTaskSnapshot {
   error: CommandError | null;
   persistence_error: string | null;
   result: unknown | null;
+  source_page?: string;
   previous_attempts: {
     execution_id: string;
     attempt: number;

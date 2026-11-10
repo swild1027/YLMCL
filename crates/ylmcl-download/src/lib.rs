@@ -14,6 +14,7 @@ mod cache;
 pub mod error;
 pub mod gc;
 pub mod health;
+mod link;
 pub mod lock;
 pub mod manager;
 pub mod mirror;

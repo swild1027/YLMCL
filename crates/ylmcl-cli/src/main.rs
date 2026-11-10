@@ -54,6 +54,7 @@ async fn run_tasks(raw: &[String]) -> i32 {
         }
     };
     let service = match AppService::new(AppConfig {
+        cache: Some(args.data_dir.join("cache")),
         data_dir: Some(args.data_dir),
         ..Default::default()
     }) {
@@ -73,9 +74,13 @@ async fn run_tasks(raw: &[String]) -> i32 {
                 service.dismiss_download(args.id.as_deref().unwrap())?;
                 Ok(serde_json::json!({"discarded":args.id}))
             }
-            "continue" => {
-                let id = args.id.as_deref().unwrap();
-                service.retry_download(id)?;
+            "save-url" | "continue" => {
+                let task = if let Some(request) = args.link {
+                    service.start_download(ylmcl_contract::DownloadRecipe::Url(request))?
+                } else {
+                    service.retry_download(args.id.as_deref().unwrap())?
+                };
+                let id = &task.task_id;
                 if let Some(token) = service.cancel_handle(id) {
                     install_ctrl_c_handler(&token);
                 }

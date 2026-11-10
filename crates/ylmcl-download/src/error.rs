@@ -38,6 +38,9 @@ pub enum DownloadError {
     #[error("cannot follow download redirect from {url}: {reason}")]
     Redirect { url: String, reason: &'static str },
 
+    #[error("response from {url} is not a downloadable file")]
+    NotDownloadable { url: String },
+
     #[error("response from {url} exceeds {max_bytes} bytes")]
     ResponseTooLarge { url: String, max_bytes: usize },
 

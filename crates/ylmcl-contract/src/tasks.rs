@@ -16,6 +16,7 @@ pub enum DownloadRecipe {
     PrepareOnlinePack(ModpackInstallRequest),
     Resource(ResourceInstallRequest),
     ModUpdate(ModUpdateApplyRequest),
+    Url(UrlDownloadRequest),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -28,6 +29,40 @@ pub struct OnlinePackDownloadRequest {
     pub pack: ModpackInstallRequest,
     pub installer_java: Option<std::path::PathBuf>,
 }
+#[derive(Clone, Serialize, Deserialize)]
+pub struct UrlDownloadRequest {
+    /// None only in a restored record whose address must be supplied again.
+    pub url: Option<String>,
+    pub directory: std::path::PathBuf,
+    pub sha1: Option<String>,
+}
+
+impl std::fmt::Debug for UrlDownloadRequest {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("UrlDownloadRequest")
+            .field("directory", &self.directory)
+            .field("has_url", &self.url.is_some())
+            .field("has_sha1", &self.sha1.is_some())
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UrlVerification {
+    LocalFingerprint,
+    ProvidedChecksum,
+    SourceChecksum,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UrlDownloadResult {
+    pub path: std::path::PathBuf,
+    pub bytes: u64,
+    pub sha1: String,
+    pub verification: UrlVerification,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PackDownloadResult {
     pub task_id: String,
@@ -104,6 +139,8 @@ pub struct DownloadTaskSnapshot {
     pub error: Option<CommandError>,
     pub persistence_error: Option<String>,
     pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_page: Option<String>,
     pub previous_attempts: Vec<DownloadAttempt>,
     pub sources: Vec<ylmcl_download::OriginActivity>,
 }

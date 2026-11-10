@@ -124,9 +124,15 @@ fn restore_record(record: &mut TaskRecord) {
     record.snapshot.can_cancel = false;
     record.snapshot.can_retry =
         matches!(record.snapshot.state, State::RequiresResume | State::Failed)
-            && !record.cancel_requested;
-    record.snapshot.control_reason = (record.snapshot.state == State::RequiresResume)
-        .then(|| "上次执行已中断，确认后继续。已提交文件仍以安装收据和事务记录为准。".into());
+            && !record.cancel_requested
+            && crate::url_download::retry_has_source(&record.recipe);
+    record.snapshot.control_reason = (record.snapshot.state == State::RequiresResume).then(|| {
+        if !crate::url_download::retry_has_source(&record.recipe) {
+            "请重新粘贴下载地址。带查询参数的临时地址不会保存在历史中。".into()
+        } else {
+            "上次执行已中断，确认后继续。已提交文件仍以磁盘记录为准。".into()
+        }
+    });
 }
 
 impl Tasks {
@@ -216,6 +222,7 @@ impl Tasks {
             return Ok(());
         }
         let (kind, _, instance_id) = recipe_identity(&recipe);
+        let source_page = crate::url_download::public_source(&recipe);
         let title = job.activity().title;
         let record = TaskRecord {
             recipe,
@@ -244,6 +251,7 @@ impl Tasks {
                 error: None,
                 persistence_error: None,
                 result: None,
+                source_page,
                 previous_attempts: Vec::new(),
                 sources: Vec::new(),
             },
@@ -418,6 +426,7 @@ fn recipe_identity(recipe: &DownloadRecipe) -> (String, String, Option<String>) 
             "资源安装".into(),
             Some(request.instance_id.clone()),
         ),
+        DownloadRecipe::Url(request) => ("url".into(), crate::url_download::title(request), None),
         DownloadRecipe::ModUpdate(request) => (
             "mod_update".into(),
             format!("更新 {}", request.file_name),
@@ -618,7 +627,8 @@ impl Job {
         snapshot.can_cancel =
             active && !matches!(snapshot.phase.as_str(), "committing" | "succeeded");
         snapshot.can_retry = matches!(snapshot.state, State::Failed | State::RequiresResume)
-            && !self.cancel_requested.load(Ordering::Acquire);
+            && !self.cancel_requested.load(Ordering::Acquire)
+            && crate::url_download::retry_has_source(&record.recipe);
         snapshot.control_reason = (!activity.can_pause && active)
             .then(|| "当前正在运行安装程序或提交结果，可离开此页，等待操作完成。".into());
         if !active {
@@ -759,6 +769,20 @@ impl Job {
             stage.state = StageState::Done;
         }
     }
+    pub(crate) fn link_progress(&self, completed: u64, total: Option<u64>) {
+        if let Some(stage) = self
+            .stages
+            .lock()
+            .unwrap()
+            .iter_mut()
+            .find(|stage| stage.id == "downloading")
+        {
+            stage.completed = Some(completed);
+            stage.total = total;
+            stage.unit = Some("bytes".into());
+        }
+    }
+
     fn stage_count(&self, id: &str, completed: u64, total: u64, unit: &str) {
         let mut stages = self.stages.lock().unwrap();
         let stage = if let Some(index) = stages.iter().position(|stage| stage.id == id) {
@@ -1095,6 +1119,9 @@ impl AppService {
             let started = self.start_install(request)?;
             return self.download_status(&started.job_id);
         }
+        if let DownloadRecipe::Url(request) = &mut recipe {
+            crate::url_download::validate_request(request)?;
+        }
         let state = self.inner.lock().unwrap();
         if state.shutting_down {
             return Err(CommandError::invalid_argument("启动器正在退出。"));
@@ -1103,7 +1130,7 @@ impl AppService {
         let job = Arc::new(Job::new(crate::job::next_id(), PathBuf::new(), title));
         self.tasks.register(
             &job,
-            recipe.clone(),
+            crate::url_download::durable_recipe(&recipe),
             self.config.data_dir.as_deref(),
             self.configured_file_cache()?,
         )?;
@@ -1153,6 +1180,12 @@ impl AppService {
                         }
                         DownloadRecipe::Resource(request) => {
                             let result = service.install_resource(request).await?;
+                            return Ok(JobOutcome::Completed(
+                                serde_json::to_value(result).map_err(|e| error(e.to_string()))?,
+                            ));
+                        }
+                        DownloadRecipe::Url(request) => {
+                            let result = service.save_download_link(&task_job, request).await?;
                             return Ok(JobOutcome::Completed(
                                 serde_json::to_value(result).map_err(|e| error(e.to_string()))?,
                             ));

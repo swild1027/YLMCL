@@ -73,6 +73,8 @@ pub fn run() -> tauri::Result<()> {
             downloads::retry_download,
             downloads::dismiss_download,
             downloads::wait_download,
+            downloads::choose_download_directory,
+            downloads::open_download_source,
             service::list_versions,
             service::list_game_catalog,
             service::query_component_catalog,

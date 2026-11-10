@@ -56,10 +56,18 @@ const stageLabels: Record<string, string> = {
 export function stageLabel(id: string) {
   return stageLabels[id] ?? downloadFileRoles[id] ?? id;
 }
+function taskStageLabel(task: DownloadTaskSnapshot, id: string) {
+  if (task.kind === "url") {
+    if (id === "preparing") return "准备下载";
+    if (id === "downloading") return "获取文件";
+    if (id === "committing") return "保存文件";
+  }
+  return stageLabel(id);
+}
 export function taskStages(task: DownloadTaskSnapshot): DownloadStage[] {
   return task.stages.map((stage) => ({
     id: stage.id,
-    label: stageLabel(stage.id),
+    label: taskStageLabel(task, stage.id),
     state:
       stage.state === "waiting"
         ? "queued"
@@ -80,13 +88,15 @@ export function taskPhase(task: DownloadTaskSnapshot): string {
     case "cancelled":
       return "任务已取消";
     case "requires_resume":
-      return "执行已中断，可继续未完成的内容";
+      return task.kind === "url" && !task.can_retry
+        ? "执行已中断，请重新提供地址"
+        : "执行已中断，可继续未完成的内容";
     case "paused":
       return "已请求暂停 · 等待当前写入停止";
     case "cancelling":
       return "正在停止写入并清理";
     default:
-      return stageLabel(task.phase);
+      return taskStageLabel(task, task.phase);
   }
 }
 

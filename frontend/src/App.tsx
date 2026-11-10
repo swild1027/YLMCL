@@ -538,6 +538,7 @@ export default function App() {
                   >
                     {mode === "native" ? (
                       <NativeConnection
+                        onImportLocal={() => setDialog("import")}
                         visible={
                           route === "download" &&
                           centerLocation.category === "tasks"

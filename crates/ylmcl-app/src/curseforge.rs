@@ -307,6 +307,40 @@ impl<'a> Api<'a> {
         result.data.resolve(&project)
     }
 
+    pub(crate) async fn resolve_link_file(
+        &self,
+        category: Category,
+        slug: &str,
+        file_id: &str,
+    ) -> Result<ResolvedFile, CommandError> {
+        let class = class_id(category)?;
+        let page: Page<Project> = self
+            .get(
+                "/mods/search",
+                &[
+                    ("gameId", GAME_ID.to_string()),
+                    ("classId", class.to_string()),
+                    ("slug", slug.into()),
+                    ("pageSize", "2".into()),
+                ],
+            )
+            .await?;
+        let mut exact = page.data.into_iter().filter(|project| {
+            project.slug.eq_ignore_ascii_case(slug) && project.class_id == Some(class)
+        });
+        let project = exact
+            .next()
+            .filter(|_| exact.next().is_none())
+            .ok_or_else(|| {
+                CommandError::new(
+                    ylmcl_contract::ErrorCode::LinkRequiresAction,
+                    "无法确认 CurseForge 项目，请在来源中选择具体文件。",
+                )
+            })?;
+        self.resolve(category, &project.id.to_string(), file_id, None)
+            .await
+    }
+
     pub(crate) async fn batch_projects(&self, ids: &[u32]) -> Result<Vec<Project>, CommandError> {
         let response: Envelope<Vec<Project>> = self
             .request(

@@ -355,6 +355,27 @@ impl Job {
         }
     }
 
+    pub(crate) async fn begin_file_commit(&self) -> Result<(), CommandError> {
+        loop {
+            crate::transfer::checkpoint().await?;
+            let _delivery = self.delivery.lock().unwrap();
+            if self.cancel.is_paused() {
+                continue;
+            }
+            if self
+                .cancel_phase
+                .compare_exchange(0, 1, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return Err(crate::source::cancellation_error(
+                    "transfer cancelled before publish",
+                ));
+            }
+            self.set_phase("committing");
+            return Ok(());
+        }
+    }
+
     pub(crate) fn set_paused(&self, paused: bool) -> bool {
         let _delivery = self.delivery.lock().unwrap();
         if self.finished.load(Ordering::Acquire) || self.cancel_phase.load(Ordering::Acquire) != 0 {

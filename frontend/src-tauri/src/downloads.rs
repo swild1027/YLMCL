@@ -44,3 +44,28 @@ pub async fn wait_download(
 ) -> Result<DownloadTaskSnapshot, CommandError> {
     service.wait_download(&id).await
 }
+
+#[tauri::command]
+pub async fn choose_download_directory(
+    window: tauri::WebviewWindow,
+) -> Result<Option<std::path::PathBuf>, CommandError> {
+    crate::versions::choose_path(window, crate::versions::PickPath::Folder).await
+}
+
+#[tauri::command]
+pub async fn open_download_source(
+    service: State<'_, Arc<AppService>>,
+    id: String,
+) -> Result<(), CommandError> {
+    let task = service.download_status(&id)?;
+    let source = task
+        .source_page
+        .filter(|source| source.starts_with("https://") || source.starts_with("http://"))
+        .ok_or_else(|| CommandError::invalid_argument("此任务没有可打开的来源地址。"))?;
+    tauri_plugin_opener::open_url(source, None::<&str>).map_err(|error| {
+        CommandError::new(
+            ylmcl_contract::ErrorCode::InstallFailed,
+            format!("无法打开来源：{error}"),
+        )
+    })
+}

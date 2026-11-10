@@ -90,7 +90,7 @@ export default function Downloads({
       {mode === "preview" && (
         <p className="preview-note">
           <span className="status-dot" />
-          预览任务 · 可体验暂停与恢复，暂不传输文件。
+          预览任务 · 可体验暂停与恢复。链接下载请在桌面应用中使用。
         </p>
       )}
       <div className="download-summary" aria-label="下载汇总">

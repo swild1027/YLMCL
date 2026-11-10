@@ -4,6 +4,7 @@ import {
   createTaskObserver,
   type DownloadTaskSnapshot,
   type DownloadTaskList,
+  type UrlDownloadRequest,
 } from "./nativeDownloadTasks";
 
 const observer = createTaskObserver(async () => {
@@ -78,6 +79,25 @@ export function backgroundDownload(work: () => Promise<unknown>) {
       );
   });
 }
+export async function chooseDownloadDirectory() {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<string | null>("choose_download_directory");
+}
+export async function openDownloadSource(id: string) {
+  const { invoke } = await import("@tauri-apps/api/core");
+  await invoke("open_download_source", { id });
+}
+async function submitRecipe(kind: string, request: object) {
+  const { invoke } = await import("@tauri-apps/api/core");
+  const task = await invoke<DownloadTaskSnapshot>("start_download", {
+    recipe: { kind, request },
+  });
+  refreshTaskObservation();
+  return task;
+}
+export const startUrlDownload = (request: UrlDownloadRequest) =>
+  submitRecipe("url", request);
+
 async function startTransferTask(
   command: string,
   args: { request: object; installerJava?: string },
@@ -92,16 +112,11 @@ async function startTransferTask(
   };
   const kind = kinds[command];
   if (!kind) throw new Error("不支持的下载任务。");
-  const { invoke } = await import("@tauri-apps/api/core");
   const request =
     kind === "import_pack" || kind === "online_pack"
       ? { pack: args.request, installer_java: args.installerJava || null }
       : args.request;
-  const task = await invoke<DownloadTaskSnapshot>("start_download", {
-    recipe: { kind, request },
-  });
-  refreshTaskObservation();
-  return task;
+  return submitRecipe(kind, request);
 }
 export async function invokeTransfer<T>(
   command: string,

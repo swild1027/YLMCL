@@ -2141,7 +2141,7 @@ impl InstallOrchestrator {
                     cancel: Some(options.cancel.clone()),
                     progress: None,
                     cooldown_wait_limit: options.cooldown_wait_limit,
-                    max_bytes: None,
+                    ..Default::default()
                 },
                 self.config.cache_lock_timeout,
                 self.config.keep_resumable_parts,

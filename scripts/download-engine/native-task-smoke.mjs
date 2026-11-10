@@ -1,14 +1,15 @@
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile, stat } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, stat } from 'node:fs/promises';
 import { resolve, join } from 'node:path';
 import { spawn } from 'node:child_process';
 
 // Run a native debug binary while `pnpm dev:native` serves the current UI.
 // Every instance/profile/record belongs to the new, explicitly supplied scratch directory.
-const [binary, scratchArg, portArg = '9417'] = process.argv.slice(2);
-if (!binary || !scratchArg) throw new Error('usage: node native-task-smoke.mjs <binary> <new-absolute-scratch-dir> [CDP-port]');
+const [binary, scratchArg, portArg = '9417', scenario = 'controls'] = process.argv.slice(2);
+if (!binary || !scratchArg) throw new Error('usage: node native-task-smoke.mjs <binary> <new-absolute-scratch-dir> [CDP-port] [controls|links]');
+if (!['controls', 'links'].includes(scenario)) throw new Error('unknown smoke scenario');
 const scratch = resolve(scratchArg), port = Number(portArg);
 await mkdir(scratch, { recursive: false });
 const dataDir = join(scratch, 'data');
@@ -24,7 +25,19 @@ async function poll(read, label, timeout = 15000) {
 }
 const payload = Buffer.alloc(2 * 1024 * 1024, 6);
 const hash = createHash('sha1').update(payload).digest('hex');
-const server = createServer(async (_request, response) => {
+const server = createServer(async (request, response) => {
+  if (request.url === '/html') {
+    response.writeHead(200, { 'Content-Type': 'text/html' });
+    response.end('<html>Sign in</html>');
+    return;
+  }
+  if (request.url === '/link.bin') {
+    response.writeHead(200, { 'Content-Disposition': 'attachment; filename="native-link.bin"' });
+    response.write(payload.subarray(0, 4096));
+    await sleep(300);
+    response.end(payload.subarray(4096));
+    return;
+  }
   response.writeHead(200, { 'Content-Length': payload.length });
   for (let offset = 0; offset < payload.length && !response.destroyed; offset += 4096) {
     response.write(payload.subarray(offset, offset + 4096));
@@ -81,8 +94,54 @@ async function close() {
   await poll(() => child.exitCode !== null, 'native close did not await/stop writers', 10000);
 }
 const partial = join(dataDir, 'cache', `${hash}.blob.part`);
-try {
-  await launch();
+async function linkScenario() {
+  const output = join(scratch, 'downloads');
+  await mkdir(output);
+  await run("location.hash = '#download?category=tasks'");
+  const origin = 'http://127.0.0.1:' + server.address().port;
+  async function submit(path, duplicate = false) {
+    await click('从链接下载');
+    const fill = (selector, value) => run(
+      "(() => { const input=document.querySelector(" + JSON.stringify(selector) +
+      "); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input," +
+      JSON.stringify(value) + "); input.dispatchEvent(new Event('input',{bubbles:true})); })()"
+    );
+    await fill('dialog[open] input[type=url]', origin + path);
+    await fill('dialog[open] .path-field input', output);
+    if (duplicate) await run("(() => { const form=document.querySelector('dialog[open] form'); form.requestSubmit(); form.requestSubmit(); })()");
+    else await click('开始下载');
+    await poll(() => run("!document.querySelector('dialog[open]')"), 'task did not release link dialog');
+  }
+  await submit('/link.bin', true);
+  const saved = await poll(async () => (await tasks()).find(task => task.state === 'succeeded'), 'link task did not complete');
+  assert.equal(saved.kind, 'url');
+  assert.equal(saved.result.verification, 'local_fingerprint');
+  assert.equal(saved.result.sha1, hash);
+  assert.deepEqual(await readFile(join(output, 'native-link.bin')), payload);
+  assert.equal((await tasks()).length, 1, 'double submit created more than one task');
+  await poll(() => run("document.body.textContent.includes('只有本地指纹')"), 'verification label missing');
+  await sleep(250);
+  await capture('link-saved.png');
+  await submit('/html');
+  const failed = await poll(async () => (await tasks()).find(task => task.state === 'failed'), 'HTML response was not rejected');
+  assert.equal(failed.error.code, 'link_requires_action');
+  assert.equal(failed.source_page, origin + '/html');
+  await poll(() => run("[...document.querySelectorAll('button')].some(b=>b.textContent.trim()==='打开来源')"), 'source action missing');
+  await sleep(250);
+  await capture('link-recovery.png');
+  await click('导入本地整合包');
+  await poll(() => run("Boolean(document.querySelector('dialog[open] .path-field input'))"), 'local import action did not open picker form');
+  await run("document.querySelector('dialog[open] button[aria-label=关闭对话框]').click()");
+  await poll(() => run("!document.querySelector('dialog[open]')"), 'local import form did not close');
+  await cdp('Page.reload');
+  await poll(() => run("document.querySelectorAll('.native-job').length === 2"), 'reload duplicated or lost link tasks');
+  assert.equal((await tasks()).find(task => task.state === 'succeeded').task_id, saved.task_id);
+  await close();
+  await writeFile(join(scratch, 'result.json'), JSON.stringify({passed:true, realNativeWindow:true, realNetworkAndWrites:true, checks:['paste and save unknown-length link','double submission creates one task','verification label','HTML rejection and recovery actions','reload keeps task identity']}, null, 2));
+  console.log('PASS native link save, verification and source actions; evidence:', scratch);
+}
+
+async function controlScenario() {
   await click('导入整合包');
   await poll(() => run('Boolean(document.querySelector("dialog[open] .path-field input"))'), 'import dialog unavailable');
   await run(`(() => { const input=document.querySelector('dialog .path-field input'); Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${JSON.stringify(fixture)}); input.dispatchEvent(new Event('input',{bubbles:true})); })()`);
@@ -135,6 +194,11 @@ try {
   await close();
   await writeFile(join(scratch, 'result.json'), JSON.stringify({ passed:true, realNativeWindow:true, realNetworkAndWrites:true, checks:['immediate UI acceptance','pause stops writes','reload retains stable task','resume restores writes','cancel waits and removes only owned instance','native close waits paused writer','restart requires explicit continue','continue keeps task id with new execution','no duplicate instance'] }, null, 2));
   console.log('PASS native task control, reload, close/restart and explicit continue; evidence:', scratch);
+}
+
+try {
+  await launch();
+  await (scenario === "links" ? linkScenario() : controlScenario());
 } finally {
   ws?.close();
   if (child && child.exitCode === null) child.kill();

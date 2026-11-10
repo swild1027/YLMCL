@@ -46,7 +46,7 @@ mod versions;
 pub use tasks::{
     DownloadAttempt, DownloadRecipe, DownloadStage, DownloadStageState, DownloadTaskList,
     DownloadTaskSnapshot, DownloadTaskState, LocalPackDownloadRequest, OnlinePackDownloadRequest,
-    PackDownloadResult,
+    PackDownloadResult, UrlDownloadRequest, UrlDownloadResult, UrlVerification,
 };
 
 /// M5-2A frozen acquisition wire shapes: categories/capabilities, query,
@@ -908,6 +908,7 @@ pub enum ErrorCode {
     InvalidArgument,
     NetworkFailed,
     SourceCooling,
+    LinkRequiresAction,
     Cancelled,
     Committed,
     InstallFailed,
@@ -937,6 +938,7 @@ impl ErrorCode {
             Self::InvalidArgument => "invalid_argument",
             Self::NetworkFailed => "network_failed",
             Self::SourceCooling => "source_cooling",
+            Self::LinkRequiresAction => "link_requires_action",
             Self::Cancelled => "cancelled",
             Self::Committed => "committed",
             Self::InstallFailed => "install_failed",

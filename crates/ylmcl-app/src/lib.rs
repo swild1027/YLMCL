@@ -48,6 +48,7 @@ mod runtime;
 mod source;
 mod tasks;
 mod transfer;
+mod url_download;
 mod version_pools;
 mod version_service;
 mod version_settings;
