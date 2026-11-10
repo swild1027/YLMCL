@@ -301,42 +301,22 @@ impl AppService {
         resolved: &resource_source::ResolvedFile,
         destination: &Path,
     ) -> Result<(), CommandError> {
-        let download = self.file_downloader()?;
         let spec = DownloadSpec::new(
             [resolved.url.as_str()],
             resolved.sha1.clone(),
             (resolved.size > 0).then_some(resolved.size),
         );
         crate::transfer::checkpoint().await?;
-        let cache = self.configured_file_cache()?;
-        let token = crate::transfer::token();
         let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
-        let transfer = async {
-            let options = DownloadOptions {
-                cancel: Some(token.clone()),
+        let transfer = self.transfer_sha1_file(
+            &spec,
+            destination,
+            DownloadOptions {
+                cancel: Some(crate::transfer::token()),
                 progress: Some(sender),
                 ..Default::default()
-            };
-            if let Some(cache) = cache {
-                download
-                    .copy_cached_sha1(
-                        &cache,
-                        &spec,
-                        destination,
-                        options,
-                        self.config.cache_lock_timeout,
-                        self.config.keep_resumable_parts,
-                    )
-                    .await
-                    .map_err(download_error)?;
-            } else {
-                download
-                    .download(&spec, destination, options)
-                    .await
-                    .map_err(download_error)?;
-            }
-            Ok::<(), CommandError>(())
-        };
+            },
+        );
         tokio::pin!(transfer);
         let name = destination
             .file_name()
@@ -357,6 +337,33 @@ impl AppService {
         }
         modpack::report(PackImportUpdate::InstallingResource);
         Ok(())
+    }
+
+    async fn transfer_sha1_file(
+        &self,
+        spec: &DownloadSpec,
+        destination: &Path,
+        options: DownloadOptions,
+    ) -> Result<(), CommandError> {
+        let download = self.file_downloader()?;
+        let result = if let Some(cache) = self.configured_file_cache()? {
+            download
+                .copy_cached_sha1(
+                    &cache,
+                    spec,
+                    destination,
+                    options,
+                    self.config.cache_lock_timeout,
+                    self.config.keep_resumable_parts,
+                )
+                .await
+        } else {
+            download
+                .download(spec, destination, options)
+                .await
+                .map(|_| ())
+        };
+        result.map_err(download_error)
     }
 
     async fn install_resource_locked(
@@ -941,6 +948,17 @@ impl AppService {
             )
         })?;
         let path = downloads.join(format!("{}.{extension}", resolved.sha1));
+        // The cache lock protects the blob. This lock protects the staged
+        // container through parsing and removal.
+        let token = crate::transfer::token();
+        let key = format!("transport-{}", resolved.sha1);
+        let _container_lock = tokio::select! {
+            biased;
+            _ = token.wait() => return Err(crate::source::cancellation_error("while waiting for the pack container")),
+            result = ylmcl_download::lock::BlobLock::acquire_async(
+                &downloads, &key, self.config.cache_lock_timeout, ylmcl_download::lock::STALE_LOCK,
+            ) => result.map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?,
+        };
         let cached = path.exists()
             && file_sha1(&path).is_some_and(|sha1| sha1.eq_ignore_ascii_case(&resolved.sha1));
         if !cached {
@@ -950,10 +968,9 @@ impl AppService {
                 downloaded: 0,
                 total,
             });
-            let download = self.file_downloader()?;
             let spec = DownloadSpec::new([resolved.url.as_str()], resolved.sha1.clone(), total);
             let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
-            let transfer = download.download(
+            let transfer = self.transfer_sha1_file(
                 &spec,
                 &path,
                 DownloadOptions {
@@ -967,7 +984,7 @@ impl AppService {
             loop {
                 tokio::select! {
                     result = &mut transfer => {
-                        result.map_err(download_error)?;
+                        result?;
                         break;
                     }
                     Some(update) = progress.recv() => {

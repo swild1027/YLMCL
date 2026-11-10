@@ -550,7 +550,11 @@ fn primary_artifact(version: &Value, url: &reqwest::Url) -> Result<ResolvedFile,
         .unwrap_or_default()
         .to_string();
     let size = primary.get("size").and_then(Value::as_u64).unwrap_or(0);
-    if file_name.is_empty() || download_url.is_empty() || sha1.len() != 40 {
+    if file_name.is_empty()
+        || download_url.is_empty()
+        || sha1.len() != 40
+        || !sha1.bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
         return Err(source_error(
             AcquisitionFailureReason::CatalogResponseInvalid,
             format!("GET {url} has an unusable primary file"),
@@ -564,7 +568,7 @@ fn primary_artifact(version: &Value, url: &reqwest::Url) -> Result<ResolvedFile,
             .to_string(),
         url: download_url,
         file_name,
-        sha1,
+        sha1: sha1.to_ascii_lowercase(),
         size,
         dependencies: strings_of_dependencies(version.get("dependencies")),
         loaders: strings(version.get("loaders")),

@@ -1254,6 +1254,64 @@ async fn a_mod_file_is_not_accepted_as_a_modpack() {
 }
 
 #[tokio::test]
+async fn concurrent_online_imports_share_one_verified_container_download() {
+    use std::io::Write;
+
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let data_dir = directory.path().join("data");
+    let cache = directory.path().join("cache");
+    let app = service(&source, &data_dir);
+    let mut settings = ylmcl_contract::LauncherSettings::default();
+    settings.download.cache_dir = Some(cache.clone());
+    app.set_launcher_settings(ylmcl_contract::SetLauncherSettingsRequest { settings })
+        .unwrap();
+
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    archive
+        .start_file(
+            "modrinth.index.json",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+    archive.write_all(json!({
+        "formatVersion": 1, "game": "minecraft", "versionId": "fixture-1", "name": "Online fixture",
+        "dependencies": {"minecraft": "1.20.1"}, "files": []
+    }).to_string().as_bytes()).unwrap();
+    let bytes = archive.finish().unwrap().into_inner();
+    let sha1 = sha1_of(&bytes);
+    let route = "/files/example-pack.mrpack";
+    source.json(
+        "/v2/version/pack-ver-001",
+        &json!({
+            "id": "pack-ver-001", "project_id": "proj-pack", "game_versions": ["1.20.1"],
+            "loaders": [], "dependencies": [], "files": [{"primary": true,
+                "filename": "example-pack.mrpack", "url": source.url(route), "size": bytes.len(),
+                "hashes": {"sha1": sha1}}]
+        }),
+    );
+    source.bytes(route, bytes.clone());
+
+    let mut second = pack_request(Some(sha1.clone()));
+    second.name = Some("Second pack".into());
+    let (first, second) = tokio::join!(
+        app.install_modpack(pack_request(Some(sha1.clone()))),
+        app.install_modpack(second)
+    );
+    assert_ne!(first.unwrap().instance.id, second.unwrap().instance.id);
+    assert_eq!(source.hits(route), 1);
+    assert_eq!(
+        std::fs::read(cache.join(format!("{sha1}.blob"))).unwrap(),
+        bytes
+    );
+    assert!(!data_dir
+        .join("acquisition/downloads")
+        .join(format!("{sha1}.mrpack"))
+        .exists());
+}
+
+#[tokio::test]
 async fn an_unreadable_pack_creates_no_instance() {
     let source = MockSource::start().await;
     let directory = tempfile::tempdir().unwrap();
