@@ -19,7 +19,7 @@ use ylmcl_contract::{
 use ylmcl_contract::{
     ImportModpackRequest, ImportModpackResponse, ModpackInstallRequest, PackImportUpdate,
 };
-use ylmcl_download::{DownloadManager, DownloadOptions, DownloadSpec};
+use ylmcl_download::{DownloadOptions, DownloadSpec};
 use ylmcl_storage::sha1_hex;
 
 use crate::{instances, modpack, resource_source, runtime, AppService};
@@ -301,13 +301,7 @@ impl AppService {
         resolved: &resource_source::ResolvedFile,
         destination: &Path,
     ) -> Result<(), CommandError> {
-        let download = DownloadManager::new(crate::install::file_download_config(&self.config)?)
-            .map_err(|error| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("cannot start the download manager: {error}"),
-                )
-            })?;
+        let download = self.file_downloader()?;
         let spec = DownloadSpec::new(
             [resolved.url.as_str()],
             resolved.sha1.clone(),
@@ -937,15 +931,7 @@ impl AppService {
                 downloaded: 0,
                 total,
             });
-            let download = DownloadManager::new(crate::install::file_download_config(
-                &self.config,
-            )?)
-            .map_err(|error| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("cannot start the download manager: {error}"),
-                )
-            })?;
+            let download = self.file_downloader()?;
             let spec = DownloadSpec::new([resolved.url.as_str()], resolved.sha1.clone(), total);
             let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
             let transfer = download.download(
@@ -990,8 +976,8 @@ impl AppService {
             java: request.java,
         };
         let imported = match curseforge {
-            Some(api) => modpack::import_curseforge(&self.config, &data_dir, request, api).await,
-            None => modpack::import(&self.config, &data_dir, request).await,
+            Some(api) => modpack::import_curseforge(self, &data_dir, request, api).await,
+            None => modpack::import(self, &data_dir, request).await,
         };
         // The container is only a transport artifact once the import ran.
         let _ = std::fs::remove_file(&path);

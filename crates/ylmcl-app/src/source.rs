@@ -14,7 +14,7 @@ use ylmcl_contract::{
     SourcePreference,
 };
 use ylmcl_core::{ChecksumPolicy, LoaderKind, LoaderSelection};
-use ylmcl_download::{mirror::expand_sources, CancelToken};
+use ylmcl_download::{mirror::expand_sources, CancelToken, DownloadError, DownloadManager};
 
 use crate::AppConfig;
 
@@ -115,17 +115,22 @@ pub(crate) fn check_cancel(cancel: &CancelToken, stage: &str) -> Result<(), Comm
 
 /// One metadata request that stops as soon as the job is cancelled. Dropping
 /// the request future aborts the in-flight HTTP exchange.
-async fn fetch_json_cancellable(
-    client: &reqwest::Client,
+async fn fetch_metadata(
+    download: &DownloadManager,
     url: &str,
+    max_bytes: usize,
     cancel: &CancelToken,
-) -> Result<Value, CommandError> {
-    check_cancel(cancel, "before a metadata request")?;
-    tokio::select! {
-        biased;
-        _ = cancel.wait() => Err(cancellation_error("while fetching metadata")),
-        result = crate::metadata::fetch_json(client, url) => result,
-    }
+) -> Result<Vec<u8>, CommandError> {
+    download
+        .fetch_bytes(url, max_bytes, cancel)
+        .await
+        .map_err(|error| {
+            if matches!(error, DownloadError::Cancelled { .. }) {
+                cancellation_error("while fetching metadata")
+            } else {
+                CommandError::new(ErrorCode::NetworkFailed, error.to_string())
+            }
+        })
 }
 
 /// Ordered metadata URLs for one version-list preference.
@@ -142,37 +147,19 @@ pub(crate) fn metadata_candidates(url: &str, preference: SourcePreference) -> Ve
 /// candidate (network, status, parse) is followed by the next one; a
 /// cancellation stops immediately instead of walking the list.
 async fn fetch_json_preferred(
-    client: &reqwest::Client,
+    download: &DownloadManager,
     url: &str,
     preference: SourcePreference,
     cancel: &CancelToken,
 ) -> Result<Value, CommandError> {
-    let mut last_error = None;
-    for candidate in metadata_candidates(url, preference) {
-        match fetch_json_cancellable(client, &candidate, cancel).await {
-            Ok(value) => return Ok(value),
-            Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
-            Err(error) => {
-                last_error = Some(CommandError::new(
-                    error.code,
-                    format!("{candidate}: {}", error.message),
-                ))
-            }
-        }
-    }
-    Err(last_error.unwrap_or_else(|| {
-        CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("no source served metadata {url}"),
-        )
-    }))
+    fetch_json_verified_preferred(download, url, None, preference, cancel).await
 }
 
 /// The checksum-verified counterpart of [`fetch_json_preferred`]. A corrupt
 /// mirror that fails its SHA-1 is not accepted, and the next candidate is
 /// tried; the declared checksum is never disabled to make a mirror succeed.
 async fn fetch_json_verified_preferred(
-    client: &reqwest::Client,
+    download: &DownloadManager,
     url: &str,
     expected_sha1: Option<&str>,
     preference: SourcePreference,
@@ -181,13 +168,17 @@ async fn fetch_json_verified_preferred(
     check_cancel(cancel, "before fetching version metadata")?;
     let mut last_error = None;
     for candidate in metadata_candidates(url, preference) {
-        let result = tokio::select! {
-            biased;
-            _ = cancel.wait() => return Err(cancellation_error("while fetching version metadata")),
-            result = crate::metadata::fetch_json_verified(client, &candidate, expected_sha1) => result,
-        };
+        let result = fetch_metadata(
+            download,
+            &candidate,
+            crate::metadata::MAX_METADATA_BYTES,
+            cancel,
+        )
+        .await
+        .and_then(|bytes| crate::metadata::parse_version_json(&bytes, &candidate, expected_sha1));
         match result {
             Ok(value) => return Ok(value),
+            Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
             Err(error) => {
                 last_error = Some(CommandError::new(
                     error.code,
@@ -204,21 +195,27 @@ async fn fetch_json_verified_preferred(
     }))
 }
 
-/// The version-list manifest, fetched with the version-source preference.
-/// `list_versions` has no cancellation token of its own, so it passes an
-/// untouched one; the install path keeps its job token.
+/// Fetch the manifest for catalog browsing. Installation uses the task's
+/// download manager, with the same ordering and checksum checks.
 pub(crate) async fn fetch_version_manifest(
     client: &reqwest::Client,
     config: &AppConfig,
     preference: SourcePreference,
 ) -> Result<Value, CommandError> {
-    fetch_json_preferred(
-        client,
-        &config.manifest_url,
-        preference,
-        &CancelToken::default(),
-    )
-    .await
+    let mut last_error = None;
+    for candidate in metadata_candidates(&config.manifest_url, preference) {
+        match crate::metadata::fetch_json(client, &candidate).await {
+            Ok(value) => return Ok(value),
+            Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        CommandError::new(
+            ErrorCode::NetworkFailed,
+            "no source served the version manifest",
+        )
+    }))
 }
 
 /// The source record for a Fabric loader profile.
@@ -280,7 +277,6 @@ pub(crate) struct SourceChoices<'a> {
 /// Resolve the requested game version (plus optional loader component) into
 /// the root document and its parent chain.
 pub(crate) async fn resolve(
-    client: &reqwest::Client,
     config: &AppConfig,
     game_version: &str,
     components: &[InstanceComponent],
@@ -293,7 +289,7 @@ pub(crate) async fn resolve(
     match loader_component(components)? {
         Some(component) if component.id == FABRIC_COMPONENT => {
             resolve_fabric(
-                client,
+                choices.download,
                 config,
                 game_version,
                 component.version.trim(),
@@ -304,7 +300,6 @@ pub(crate) async fn resolve(
         }
         Some(component) => {
             resolve_installer(
-                client,
                 config,
                 InstallerSourceRequest {
                     game_version,
@@ -319,25 +314,35 @@ pub(crate) async fn resolve(
             )
             .await
         }
-        None => resolve_vanilla(client, config, game_version, choices.version, cancel).await,
+        None => {
+            resolve_vanilla(
+                choices.download,
+                config,
+                game_version,
+                choices.version,
+                cancel,
+            )
+            .await
+        }
     }
 }
 
 async fn resolve_vanilla(
-    client: &reqwest::Client,
+    download: &DownloadManager,
     config: &AppConfig,
     game_version: &str,
     version_source: SourcePreference,
     cancel: &CancelToken,
 ) -> Result<ResolvedSource, CommandError> {
     let manifest =
-        fetch_json_preferred(client, &config.manifest_url, version_source, cancel).await?;
+        fetch_json_preferred(download, &config.manifest_url, version_source, cancel).await?;
     let root = crate::metadata::manifest_version(&manifest, game_version)?;
     check_cancel(cancel, "before fetching the version document")?;
     let root_json =
-        fetch_json_verified_preferred(client, root.url, root.sha1, version_source, cancel).await?;
+        fetch_json_verified_preferred(download, root.url, root.sha1, version_source, cancel)
+            .await?;
     let documents = fetch_document_chain(
-        client,
+        download,
         &manifest,
         game_version,
         root_json,
@@ -355,7 +360,7 @@ async fn resolve_vanilla(
 }
 
 async fn resolve_fabric(
-    client: &reqwest::Client,
+    download: &DownloadManager,
     config: &AppConfig,
     game_version: &str,
     loader_version: &str,
@@ -363,14 +368,21 @@ async fn resolve_fabric(
     cancel: &CancelToken,
 ) -> Result<ResolvedSource, CommandError> {
     let profile_url = fabric_profile_url(&config.fabric_meta_url, game_version, loader_version)?;
-    let profile = fetch_json_preferred(client, &profile_url, version_source, cancel).await?;
+    let profile = fetch_json_preferred(download, &profile_url, version_source, cancel).await?;
     let root_id = fabric_root_id(&profile)?;
     fabric_requires_parent(&profile, game_version)?;
     fabric_declares_loader(&profile, loader_version)?;
     let manifest =
-        fetch_json_preferred(client, &config.manifest_url, version_source, cancel).await?;
-    let documents =
-        fetch_document_chain(client, &manifest, &root_id, profile, version_source, cancel).await?;
+        fetch_json_preferred(download, &config.manifest_url, version_source, cancel).await?;
+    let documents = fetch_document_chain(
+        download,
+        &manifest,
+        &root_id,
+        profile,
+        version_source,
+        cancel,
+    )
+    .await?;
     Ok(ResolvedSource {
         root_id,
         documents,
@@ -399,7 +411,6 @@ struct InstallerSourceRequest<'a> {
 }
 
 async fn resolve_installer(
-    client: &reqwest::Client,
     config: &AppConfig,
     request: InstallerSourceRequest<'_>,
     cancel: &CancelToken,
@@ -428,11 +439,9 @@ async fn resolve_installer(
         None => {
             check_cancel(cancel, "before fetching the installer")?;
             let sidecar_url = format!("{url}.sha1");
-            let sidecar = tokio::select! {
-                biased;
-                _ = cancel.wait() => return Err(cancellation_error("while fetching installer metadata")),
-                result = crate::metadata::fetch_text(client, &sidecar_url) => result?,
-            };
+            let sidecar = fetch_metadata(download, &sidecar_url, 1024 * 1024, cancel).await?;
+            let sidecar = String::from_utf8(sidecar)
+                .map_err(|error| CommandError::new(ErrorCode::NetworkFailed, error.to_string()))?;
             validate_sha1(&sidecar)?
         }
     };
@@ -505,9 +514,9 @@ async fn resolve_installer(
         }
     }
     let manifest =
-        fetch_json_preferred(client, &config.manifest_url, version_source, cancel).await?;
+        fetch_json_preferred(download, &config.manifest_url, version_source, cancel).await?;
     let documents = fetch_document_chain(
-        client,
+        download,
         &manifest,
         &root_id,
         package.version,
@@ -804,7 +813,7 @@ pub(crate) fn fabric_declares_loader(
 /// Walk the declared parent chain, fetching each document from the official
 /// manifest and bounding it with the same depth and cycle rules as the planner.
 async fn fetch_document_chain(
-    client: &reqwest::Client,
+    download: &DownloadManager,
     manifest: &Value,
     root_id: &str,
     root_json: Value,
@@ -827,7 +836,7 @@ async fn fetch_document_chain(
         check_cancel(cancel, "before fetching inherited version metadata")?;
         let entry = crate::metadata::manifest_version(manifest, &parent)?;
         current_json =
-            fetch_json_verified_preferred(client, entry.url, entry.sha1, version_source, cancel)
+            fetch_json_verified_preferred(download, entry.url, entry.sha1, version_source, cancel)
                 .await?;
         current_id = parent;
     }

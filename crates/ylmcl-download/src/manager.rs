@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use futures_util::StreamExt;
 use reqwest::header::{
-    ACCEPT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, RANGE, RETRY_AFTER,
+    ACCEPT_ENCODING, CONTENT_RANGE, ETAG, IF_RANGE, LAST_MODIFIED, LOCATION, RANGE, RETRY_AFTER,
 };
 use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
@@ -20,7 +20,7 @@ use ylmcl_storage::atomic::atomic_replace;
 use ylmcl_storage::atomic::AtomicFile;
 use ylmcl_storage::{FileHash, HashAlgorithm, Integrity, StorageError};
 
-use crate::admission::Admission;
+use crate::admission::{Admission, RequestPermit};
 use crate::error::DownloadError;
 use crate::health::{SourceHealth, SourceHealthConfig};
 use crate::mirror::{expand_sources, DownloadSourceMode};
@@ -233,8 +233,7 @@ pub struct DownloadConfig {
     /// source is unavailable. Cooldowns are recoverable, so a short wait is
     /// better than failing the file; a long one would stall the whole install.
     pub cooldown_wait_limit: Duration,
-    /// One aggregate byte rate for the whole manager (one job), or `None` when
-    /// unlimited. It is a task total, not a per-file or per-connection limit.
+    /// Aggregate byte rate of the download runtime, or `None` when unlimited.
     pub speed_limit: Option<u64>,
 }
 
@@ -286,24 +285,49 @@ pub struct DownloadReport {
     /// Transfer time spent by this download, excluding queueing and retry
     /// backoff. Cached artifacts report zero because no network transfer ran.
     pub elapsed: Duration,
-    /// The exact source URL that served the bytes.
+    /// The URL that served the bytes, without credentials or query parameters.
     pub source_url: String,
 }
 
 #[derive(Clone)]
-pub struct DownloadManager {
+pub struct DownloadRuntime {
     client: Client,
-    config: Arc<DownloadConfig>,
     admission: Arc<Admission>,
-    network_bytes: Arc<AtomicU64>,
-    abort: AbortHandle,
     health: Arc<SourceHealth>,
-    /// One limiter per manager: every download this job starts shares it.
-    limiter: Option<Arc<RateLimiter>>,
+    limiter: watch::Sender<Option<Arc<RateLimiter>>>,
 }
 
-impl DownloadManager {
-    pub fn new(mut config: DownloadConfig) -> Result<Self, DownloadError> {
+impl DownloadRuntime {
+    pub fn new(config: &DownloadConfig) -> Result<Self, DownloadError> {
+        Self::with_health(config, SourceHealthConfig::default())
+    }
+
+    fn with_health(
+        config: &DownloadConfig,
+        health: SourceHealthConfig,
+    ) -> Result<Self, DownloadError> {
+        let client = Client::builder()
+            .use_rustls_tls()
+            .connect_timeout(config.connect_timeout)
+            .user_agent(config.user_agent.clone())
+            .redirect(reqwest::redirect::Policy::none())
+            .build()
+            .map_err(DownloadError::ClientBuild)?;
+
+        Ok(Self {
+            client,
+            admission: Arc::new(Admission::new(
+                config.concurrency,
+                config.origin_concurrency,
+            )),
+            health: Arc::new(SourceHealth::new(health)),
+            limiter: watch::Sender::new(None),
+        })
+    }
+
+    /// Start a task with its own failure circuit and counters. Budget changes
+    /// apply across the runtime, including to tasks already in flight.
+    pub fn manager(&self, mut config: DownloadConfig) -> Result<DownloadManager, DownloadError> {
         if config.concurrency == 0 {
             return Err(DownloadError::InvalidConfig {
                 reason: "concurrency must be greater than zero",
@@ -327,30 +351,37 @@ impl DownloadManager {
                 reason: "speed_limit must be greater than zero",
             });
         }
-        let limiter = config
-            .speed_limit
-            .map(|bytes_per_second| Arc::new(RateLimiter::new(bytes_per_second)));
-
-        let client = Client::builder()
-            .use_rustls_tls()
-            .connect_timeout(config.connect_timeout)
-            .user_agent(config.user_agent.clone())
-            .redirect(reqwest::redirect::Policy::limited(10))
-            .build()
-            .map_err(DownloadError::ClientBuild)?;
-
-        Ok(Self {
-            client,
-            admission: Arc::new(Admission::new(
-                config.concurrency,
-                config.origin_concurrency,
-            )),
+        self.admission
+            .configure(config.concurrency, config.origin_concurrency);
+        self.limiter.send_if_modified(|current| {
+            if current.as_ref().map(|limiter| limiter.bytes_per_second) == config.speed_limit {
+                return false;
+            }
+            *current = config
+                .speed_limit
+                .map(|rate| Arc::new(RateLimiter::new(rate)));
+            true
+        });
+        Ok(DownloadManager {
+            runtime: self.clone(),
             network_bytes: Arc::new(AtomicU64::new(0)),
             config: Arc::new(config),
             abort: AbortHandle::default(),
-            health: Arc::new(SourceHealth::new(SourceHealthConfig::default())),
-            limiter,
         })
+    }
+}
+
+#[derive(Clone)]
+pub struct DownloadManager {
+    runtime: DownloadRuntime,
+    config: Arc<DownloadConfig>,
+    network_bytes: Arc<AtomicU64>,
+    abort: AbortHandle,
+}
+
+impl DownloadManager {
+    pub fn new(config: DownloadConfig) -> Result<Self, DownloadError> {
+        DownloadRuntime::new(&config)?.manager(config)
     }
 
     /// Bytes read from response bodies, including incomplete attempts.
@@ -364,25 +395,122 @@ impl DownloadManager {
         config: DownloadConfig,
         health: SourceHealthConfig,
     ) -> Result<Self, DownloadError> {
-        let mut manager = Self::new(config)?;
-        manager.health = Arc::new(SourceHealth::new(health));
-        Ok(manager)
+        DownloadRuntime::with_health(&config, health)?.manager(config)
     }
 
     pub fn health(&self) -> &SourceHealth {
-        &self.health
+        &self.runtime.health
     }
 
     /// Free concurrency slots. Tests use this to prove a request waiting on a
     /// cooldown is not holding a permit.
     pub fn available_permits(&self) -> usize {
-        self.admission.available()
+        self.runtime.admission.available()
+    }
+
+    /// Upper bound for the number of files a task prepares concurrently.
+    pub fn work_window(&self) -> usize {
+        self.config.concurrency
     }
 
     /// The failure circuit trips this handle; every in-flight request polls it
     /// so a trip stops the run quickly instead of waiting out each timeout.
     pub fn abort_handle(&self) -> AbortHandle {
         self.abort.clone()
+    }
+
+    /// Retrieve bounded metadata using the same request slots and byte budget
+    /// as this task's artifact downloads. The caller owns format validation.
+    pub async fn fetch_bytes(
+        &self,
+        source: &str,
+        max_bytes: usize,
+        token: &CancelToken,
+    ) -> Result<Vec<u8>, DownloadError> {
+        let url = Url::parse(source).map_err(|error| DownloadError::InvalidSource {
+            url: source.to_string(),
+            reason: error.to_string(),
+        })?;
+        let diagnostic = diagnostic_url(&url);
+        loop {
+            tokio::select! {
+                biased;
+                _ = self.abort.wait() => return Err(DownloadError::CircuitOpen { url: diagnostic }),
+                ready = token.ready() => {
+                    if !ready {
+                        return Err(DownloadError::Cancelled { url: diagnostic });
+                    }
+                }
+            }
+            let Some((mut response, _permit, _)) = self
+                .send_file_request(url.clone(), 0, None, &Some(token.clone()))
+                .await?
+            else {
+                continue;
+            };
+            if !response.status().is_success() {
+                return Err(self.response_error(&response, 1));
+            }
+            let responding_source = diagnostic_url(response.url());
+            let read = async {
+                let mut bytes = Vec::new();
+                loop {
+                    let started = Instant::now();
+                    let received = timeout(self.config.idle_timeout, response.chunk())
+                        .await
+                        .map_err(|_| DownloadError::NetworkTimeout {
+                            url: responding_source.clone(),
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                        })?;
+                    let Some(chunk) = received.map_err(|source| DownloadError::Http {
+                        url: responding_source.clone(),
+                        source: source.without_url(),
+                    })?
+                    else {
+                        return Ok(bytes);
+                    };
+                    self.network_bytes
+                        .fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                    if bytes.len().saturating_add(chunk.len()) > max_bytes {
+                        return Err(DownloadError::ResponseTooLarge {
+                            url: responding_source.clone(),
+                            max_bytes,
+                        });
+                    }
+                    self.limit_network_bytes(chunk.len() as u64).await;
+                    bytes.extend_from_slice(&chunk);
+                }
+            };
+            tokio::select! {
+                biased;
+                _ = token.wait() => return Err(DownloadError::Cancelled { url: responding_source }),
+                _ = self.abort.wait() => return Err(DownloadError::CircuitOpen { url: responding_source }),
+                _ = token.paused() => continue,
+                result = read => return result,
+            }
+        }
+    }
+
+    async fn limit_network_bytes(&self, mut remaining: u64) {
+        if self.runtime.limiter.borrow().is_none() {
+            return;
+        }
+        let mut rate = self.runtime.limiter.subscribe();
+        while remaining > 0 {
+            let Some(limiter) = rate.borrow_and_update().clone() else {
+                return;
+            };
+            let slice = remaining.min(crate::rate::slice_size());
+            match limiter.reserve(slice) {
+                Ok(()) => remaining -= slice,
+                Err(wait) => {
+                    tokio::select! {
+                        _ = tokio::time::sleep(wait) => {}
+                        _ = rate.changed() => {}
+                    }
+                }
+            }
+        }
     }
 
     pub async fn download(
@@ -507,7 +635,7 @@ impl DownloadManager {
         let mut waited = Duration::ZERO;
         let available = loop {
             let now = Instant::now();
-            for host in self.health.take_announcements(now) {
+            for host in self.runtime.health.take_announcements(now) {
                 eprintln!(
                     "download source cooling down: {} for {}s (level {})",
                     host.host,
@@ -515,7 +643,7 @@ impl DownloadManager {
                     host.level
                 );
             }
-            let (available, cooling) = self.health.available(&sources, now);
+            let (available, cooling) = self.runtime.health.available(&sources, now);
             if !available.is_empty() {
                 break available;
             }
@@ -565,7 +693,7 @@ impl DownloadManager {
 
         let mut last_error = None;
         let mut attempts = 0;
-        for (source_index, source) in available {
+        for (position, (source_index, source)) in available.iter().cloned().enumerate() {
             let mut checksum_retried = false;
             for attempt in 1..=self.config.max_attempts {
                 if state.is_cancelled() {
@@ -595,8 +723,8 @@ impl DownloadManager {
                 };
                 match result {
                     Ok(report) => {
-                        self.health.record_success_sample(
-                            &source,
+                        self.runtime.health.record_success_sample(
+                            &report.source_url,
                             Instant::now(),
                             report.elapsed,
                             report.bytes.saturating_sub(report.resumed_from),
@@ -620,12 +748,13 @@ impl DownloadManager {
                         );
                         let retry_after = error.retry_after();
                         let alternate_available = retry_after.is_some_and(|delay| !delay.is_zero())
-                            && self
-                                .health
-                                .available(&sources, Instant::now())
-                                .0
-                                .iter()
-                                .any(|(index, _)| *index != source_index);
+                            && available[position + 1..].iter().any(|(_, alternate)| {
+                                let alternate = Url::parse(alternate).expect("validated source");
+                                self.runtime
+                                    .health
+                                    .remaining(&alternate, Instant::now())
+                                    .is_none()
+                            });
                         let retryable = error.is_retryable();
                         let fatal = error.is_fatal();
                         let affects_host = matches!(
@@ -633,13 +762,25 @@ impl DownloadManager {
                             DownloadError::Http { .. } | DownloadError::NetworkTimeout { .. }
                         ) || matches!(&error, DownloadError::Status { status, .. } if *status >= 500 || *status == 429);
                         last_error = Some(error);
+                        let responding_source = match last_error.as_ref() {
+                            Some(
+                                DownloadError::Http { url, .. }
+                                | DownloadError::NetworkTimeout { url, .. }
+                                | DownloadError::Status { url, .. },
+                            ) => url,
+                            _ => &source,
+                        };
                         if let Some(cooldown) = affects_host
-                            .then(|| self.health.record_failure(&source, Instant::now()))
+                            .then(|| {
+                                self.runtime
+                                    .health
+                                    .record_failure(responding_source, Instant::now())
+                            })
                             .flatten()
                         {
                             eprintln!(
                                 "download source cooled down: {} for {}s after repeated failures",
-                                source,
+                                responding_source,
                                 cooldown.as_secs()
                             );
                             if fatal {
@@ -708,6 +849,112 @@ impl DownloadManager {
         }))
     }
 
+    fn response_error(&self, response: &reqwest::Response, attempts: u32) -> DownloadError {
+        let status = response.status();
+        let delay = retry_after(response);
+        if matches!(
+            status,
+            StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+        ) {
+            if let Some(delay) = delay {
+                self.runtime
+                    .health
+                    .defer(response.url(), Instant::now(), delay);
+            }
+        }
+        DownloadError::Status {
+            url: diagnostic_url(response.url()),
+            status: status.as_u16(),
+            retry_after: delay,
+            attempts,
+        }
+    }
+
+    async fn send_file_request(
+        &self,
+        mut url: Url,
+        part_len: u64,
+        validator: Option<&str>,
+        cancel: &Option<CancelToken>,
+    ) -> Result<Option<(reqwest::Response, RequestPermit, Instant)>, DownloadError> {
+        let mut hops = 0;
+        loop {
+            let diagnostic_url = diagnostic_url(&url);
+            // A redirect closes this response and releases its permit before
+            // the destination competes for the next pair of slots.
+            let permit = tokio::select! {
+                biased;
+                _ = wait_optional_cancel(cancel.clone()) => {
+                    return Err(DownloadError::Cancelled { url: diagnostic_url });
+                }
+                _ = self.abort.wait() => {
+                    return Err(DownloadError::CircuitOpen { url: diagnostic_url });
+                }
+                _ = wait_optional_pause(cancel.clone()) => return Ok(None),
+                permit = self.runtime.admission.acquire(&url, &self.runtime.health) => permit,
+            }
+            .map_err(|delay| DownloadError::AllSourcesCooling {
+                sources: vec![diagnostic_url.clone()],
+                retry_after: Some(delay),
+            })?;
+
+            let mut request = self
+                .runtime
+                .client
+                .get(url.clone())
+                .header(ACCEPT_ENCODING, "identity");
+            if part_len > 0 {
+                request = request.header(RANGE, format!("bytes={part_len}-"));
+                if let Some(validator) = validator {
+                    request = request.header(IF_RANGE, validator);
+                }
+            }
+            let started = Instant::now();
+            let response = tokio::select! {
+                biased;
+                _ = wait_optional_cancel(cancel.clone()) => {
+                    return Err(DownloadError::Cancelled { url: diagnostic_url });
+                }
+                _ = self.abort.wait() => {
+                    return Err(DownloadError::CircuitOpen { url: diagnostic_url });
+                }
+                _ = wait_optional_pause(cancel.clone()) => return Ok(None),
+                result = timeout(self.config.first_byte_timeout, request.send()) => match result {
+                    Ok(Ok(response)) => response,
+                    Ok(Err(source)) => return Err(DownloadError::Http { url: diagnostic_url, source: source.without_url() }),
+                    Err(_) => return Err(DownloadError::NetworkTimeout {
+                        url: diagnostic_url,
+                        elapsed_ms: started.elapsed().as_millis() as u64,
+                    }),
+                }
+            };
+            if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                return Ok(Some((response, permit, started)));
+            }
+            if hops == 10 {
+                return Err(DownloadError::Redirect {
+                    url: diagnostic_url,
+                    reason: "too many hops",
+                });
+            }
+            hops += 1;
+            url = response
+                .headers()
+                .get(LOCATION)
+                .and_then(|header| header.to_str().ok())
+                .and_then(|location| url.join(location).ok())
+                .filter(|target| {
+                    matches!(target.scheme(), "http" | "https")
+                        && target.username().is_empty()
+                        && target.password().is_none()
+                })
+                .ok_or_else(|| DownloadError::Redirect {
+                    url: diagnostic_url,
+                    reason: "invalid HTTP(S) destination",
+                })?;
+        }
+    }
+
     async fn try_source(
         &self,
         state: &mut PartState,
@@ -726,71 +973,24 @@ impl DownloadManager {
                 });
             }
         }
-        let started = Instant::now();
         let initial_part_len = state.part_len().await?;
         let validator = if initial_part_len > 0 {
             state.range_validator().await
         } else {
             None
         };
-
-        // Artifacts are hashed byte-for-byte, so never let the transport decode a
-        // compressed body behind the checksum's back.
-        let mut request = self
-            .client
-            .get(url.clone())
-            .header(ACCEPT_ENCODING, "identity");
-        if initial_part_len > 0 {
-            request = request.header(RANGE, format!("bytes={initial_part_len}-"));
-            if let Some(validator) = validator {
-                request = request.header(IF_RANGE, validator);
-            }
-        }
-
-        let permit = tokio::select! {
-            biased;
-            _ = wait_optional_cancel(state.options.cancel.clone()) => {
-                return Err(DownloadError::Cancelled { url: source.to_string() });
-            }
-            _ = self.abort.wait() => {
-                return Err(DownloadError::CircuitOpen { url: source.to_string() });
-            }
-            _ = wait_optional_pause(state.options.cancel.clone()) => return Ok(SourceAttempt::Paused),
-            permit = self.admission.acquire(&url, &self.health) => permit,
-        }.map_err(|delay| DownloadError::AllSourcesCooling {
-            sources: vec![source.to_string()],
-            retry_after: Some(delay),
-        })?;
-
-        let response = tokio::select! {
-            biased;
-            _ = wait_optional_pause(state.options.cancel.clone()) => return Ok(SourceAttempt::Paused),
-            _ = wait_optional_cancel(state.options.cancel.clone()) => {
-                return Err(DownloadError::Cancelled {
-                    url: source.to_string(),
-                });
-            }
-            _ = self.abort.wait() => {
-                return Err(DownloadError::CircuitOpen {
-                    url: source.to_string(),
-                });
-            }
-            result = timeout(self.config.first_byte_timeout, request.send()) => match result {
-                Ok(Ok(response)) => response,
-                Ok(Err(source_error)) => {
-                    return Err(DownloadError::Http {
-                        url: source.to_string(),
-                        source: source_error,
-                    });
-                }
-                Err(_) => {
-                    return Err(DownloadError::NetworkTimeout {
-                        url: source.to_string(),
-                        elapsed_ms: started.elapsed().as_millis() as u64,
-                    });
-                }
-            }
+        let Some((response, permit, started)) = self
+            .send_file_request(
+                url,
+                initial_part_len,
+                validator.as_deref(),
+                &state.options.cancel,
+            )
+            .await?
+        else {
+            return Ok(SourceAttempt::Paused);
         };
+        let source = diagnostic_url(response.url());
 
         if state.is_cancelled() {
             return Err(DownloadError::Cancelled {
@@ -800,13 +1000,14 @@ impl DownloadManager {
 
         let status = response.status();
         if status == StatusCode::RANGE_NOT_SATISFIABLE {
+            let elapsed = started.elapsed();
             drop(response);
             drop(permit);
             if initial_part_len > 0 && state.size == Some(initial_part_len) {
                 let mut report = state
-                    .verify_and_publish(source_index, attempt, initial_part_len, source)
+                    .verify_and_publish(source_index, attempt, initial_part_len, &source)
                     .await?;
-                report.elapsed = started.elapsed();
+                report.elapsed = elapsed;
                 return Ok(SourceAttempt::Complete(report));
             }
             state.discard().await?;
@@ -819,21 +1020,7 @@ impl DownloadManager {
         }
 
         if !status.is_success() {
-            let retry_after = retry_after(&response);
-            if matches!(
-                status,
-                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
-            ) {
-                if let Some(delay) = retry_after {
-                    self.health.defer(response.url(), Instant::now(), delay);
-                }
-            }
-            return Err(DownloadError::Status {
-                url: source.to_string(),
-                status: status.as_u16(),
-                retry_after,
-                attempts: attempt,
-            });
+            return Err(self.response_error(&response, attempt));
         }
 
         let mut resumed_from = initial_part_len;
@@ -961,7 +1148,7 @@ impl DownloadManager {
                     let _ = file.flush().await;
                     return Err(DownloadError::Http {
                         url: source.to_string(),
-                        source: source_error,
+                        source: source_error.without_url(),
                     });
                 }
                 Ok(Some(Ok(chunk))) => {
@@ -1001,45 +1188,26 @@ impl DownloadManager {
                             }));
                         }
                     }
-                    if let Some(limiter) = self.limiter.as_deref() {
-                        // Keep the file permit while waiting: this bounds in-flight
-                        // connections, buffers and part writers. No bucket mutex
-                        // is held across the cancellable sleep.
-                        // Consume the task-wide bucket in bounded slices so a
-                        // low rate can always admit a complete slice. A
-                        // cancellation or circuit trip stops the wait instead
-                        // of sleeping out the whole file.
-                        let mut remaining = chunk.len() as u64;
-                        while remaining > 0 {
-                            let slice = remaining.min(crate::rate::slice_size());
-                            loop {
-                                match limiter.reserve(slice) {
-                                    Ok(()) => break,
-                                    Err(wait) => {
-                                        tokio::select! {
-                                            biased;
-                                            _ = wait_optional_pause(state.options.cancel.clone()) => {
-                                                return pause_download(&mut file, &state.part).await;
-                                            },
-                                            _ = wait_optional_cancel(state.options.cancel.clone()) => {
-                                                let _ = file.flush().await;
-                                                return Err(DownloadError::Cancelled {
-                                                    url: source.to_string(),
-                                                });
-                                            }
-                                            _ = self.abort.wait() => {
-                                                let _ = file.flush().await;
-                                                return Err(DownloadError::CircuitOpen {
-                                                    url: source.to_string(),
-                                                });
-                                            }
-                                            _ = tokio::time::sleep(wait) => {}
-                                        }
-                                    }
-                                }
-                            }
-                            remaining -= slice;
+                    tokio::select! {
+                        biased;
+                        _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                            drop(stream);
+                            drop(permit);
+                            let _ = file.flush().await;
+                            return Err(DownloadError::Cancelled { url: source.to_string() });
                         }
+                        _ = self.abort.wait() => {
+                            drop(stream);
+                            drop(permit);
+                            let _ = file.flush().await;
+                            return Err(DownloadError::CircuitOpen { url: source.to_string() });
+                        }
+                        _ = wait_optional_pause(state.options.cancel.clone()) => {
+                            drop(stream);
+                            drop(permit);
+                            return pause_download(&mut file, &state.part).await;
+                        }
+                        _ = self.limit_network_bytes(chunk.len() as u64) => {}
                     }
                     if state
                         .options
@@ -1084,6 +1252,7 @@ impl DownloadManager {
             }
         }
 
+        let elapsed = started.elapsed();
         drop(stream);
         drop(permit);
         file.flush().await.map_err(|source_error| {
@@ -1103,9 +1272,9 @@ impl DownloadManager {
         drop(file);
 
         let mut report = state
-            .verify_and_publish(source_index, attempt, resumed_from, source)
+            .verify_and_publish(source_index, attempt, resumed_from, &source)
             .await?;
-        report.elapsed = started.elapsed();
+        report.elapsed = elapsed;
         Ok(SourceAttempt::Complete(report))
     }
 
@@ -1302,6 +1471,15 @@ fn header_string(
         .get(name)
         .and_then(|value| value.to_str().ok())
         .map(str::to_string)
+}
+
+fn diagnostic_url(url: &Url) -> String {
+    let mut url = url.clone();
+    let _ = url.set_username("");
+    let _ = url.set_password(None);
+    url.set_query(None);
+    url.set_fragment(None);
+    url.into()
 }
 
 fn retry_after(response: &reqwest::Response) -> Option<Duration> {

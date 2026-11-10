@@ -50,7 +50,7 @@ pub(crate) struct Settings {
     /// Where version-list metadata may come from. It is independent of the
     /// file-download policy and is never used for authentication.
     pub(crate) version_source: SourcePreference,
-    /// One task-wide byte rate for every download of this job.
+    /// Byte-rate policy selected when this job starts.
     pub(crate) speed_limit: SpeedLimit,
     /// The persisted instance this job installs for, when it is not an
     /// ad-hoc game directory.
@@ -363,18 +363,20 @@ struct InstallerPhase {
 /// Fetch metadata, resolve the plan and the asset index, and build the one
 /// orchestrator this job uses.
 async fn prepare(
-    client: &reqwest::Client,
+    runtime: &ylmcl_download::DownloadRuntime,
     config: &AppConfig,
     settings: &Settings,
     job: &Job,
 ) -> Result<PreparedInstall, CommandError> {
     let mut orchestrator_config = config.orchestrator_config(settings);
-    let download = DownloadManager::new(orchestrator_config.download.clone()).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot start downloader: {error}"),
-        )
-    })?;
+    let download = runtime
+        .manager(orchestrator_config.download.clone())
+        .map_err(|error| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("cannot start downloader: {error}"),
+            )
+        })?;
     job.track_network(download.network_counter());
     let cancel = &job.cancel;
     let sidecars = HttpSidecarResolver::new(config.sidecar_timeout).map_err(|error| {
@@ -417,7 +419,6 @@ async fn prepare(
         settings.components.as_slice()
     };
     let mut resolved = crate::source::resolve(
-        client,
         config,
         &settings.version,
         components,
@@ -786,7 +787,7 @@ fn flush_batch(
 /// metadata errors, orchestrator errors and cancellation all become outcomes.
 pub(crate) async fn run(
     job: Arc<Job>,
-    client: reqwest::Client,
+    runtime: ylmcl_download::DownloadRuntime,
     config: AppConfig,
     settings: Settings,
     events: broadcast::Sender<JobEvent>,
@@ -801,7 +802,7 @@ pub(crate) async fn run(
         orchestrator,
         input,
         installer,
-    } = match prepare(&client, &config, &settings, &job).await {
+    } = match prepare(&runtime, &config, &settings, &job).await {
         Ok(prepared) => prepared,
         // A cancelled job reports Cancelled even when the request that lost the
         // race failed first: the user asked to stop, not to fail.
@@ -870,9 +871,15 @@ pub(crate) async fn run(
     }
 }
 
-/// Shared file-transfer settings for resource acquisition and pack imports.
-/// Adaptive controllers belong to game install jobs; these transfers use a
-/// fixed limit and snapshot the same persisted bandwidth/source preferences.
+fn download_ceiling(concurrency: ConcurrencyLimit) -> usize {
+    match concurrency {
+        ConcurrencyLimit::Fixed { level } => level,
+        ConcurrencyLimit::Guarded => AdaptiveConfig::guarded().max,
+        ConcurrencyLimit::Auto => AdaptiveConfig::default().max,
+    }
+}
+
+/// The current launcher-wide file transfer policy.
 pub(crate) fn file_download_config(
     config: &AppConfig,
 ) -> Result<ylmcl_download::DownloadConfig, CommandError> {
@@ -884,25 +891,28 @@ pub(crate) fn file_download_config(
         .flatten();
     let Some(settings) = settings else {
         return Ok(ylmcl_download::DownloadConfig {
+            concurrency: download_ceiling(config.default_concurrency),
             source_mode: crate::install::download_source(config.default_source_mode),
             verbose: config.verbose,
             ..ylmcl_download::DownloadConfig::default()
         });
     };
     settings.validate()?;
-    let concurrency = match settings.download.concurrency {
-        ConcurrencyLimit::Fixed { level } => level,
-        ConcurrencyLimit::Auto | ConcurrencyLimit::Guarded => {
-            ylmcl_download::DownloadConfig::default().concurrency
-        }
-    };
     Ok(ylmcl_download::DownloadConfig {
-        concurrency,
+        concurrency: download_ceiling(settings.download.concurrency),
         source_mode: settings.sources.file_downloads.download_source_mode(),
         speed_limit: crate::install::speed_limit_bytes(settings.download.speed_limit),
         verbose: config.verbose,
         ..ylmcl_download::DownloadConfig::default()
     })
+}
+
+impl crate::AppService {
+    pub(crate) fn file_downloader(&self) -> Result<DownloadManager, CommandError> {
+        self.download_runtime
+            .manager(file_download_config(&self.config)?)
+            .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))
+    }
 }
 
 #[cfg(test)]

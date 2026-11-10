@@ -24,6 +24,7 @@ struct State {
     slow_calls: AtomicUsize,
     body_started: Notify,
     finish_body: Notify,
+    redirect_to: Mutex<Option<String>>,
 }
 
 impl MockServer {
@@ -38,6 +39,7 @@ impl MockServer {
             slow_calls: AtomicUsize::new(0),
             body_started: Notify::new(),
             finish_body: Notify::new(),
+            redirect_to: Mutex::new(None),
         });
         let task_state = Arc::clone(&state);
         let task = tokio::spawn(async move {
@@ -86,6 +88,10 @@ impl MockServer {
 
     pub fn finish_held_body(&self) {
         self.state.finish_body.notify_one();
+    }
+
+    pub fn redirect_to(&self, url: String) {
+        *self.state.redirect_to.lock().unwrap() = Some(url);
     }
 }
 
@@ -145,7 +151,15 @@ async fn handle(mut socket: TcpStream, state: Arc<State>) -> std::io::Result<()>
     let mut chunk_delay = None;
 
     match path.as_str() {
-        "/ok" | "/hold-body" => {}
+        "/ok" | "/ok?signature=test-only" | "/hold-body" => {}
+        "/redirect" => {
+            status = 302;
+            reply_headers.push((
+                "Location".into(),
+                state.redirect_to.lock().unwrap().clone().unwrap(),
+            ));
+            body.clear();
+        }
         "/identity" => {
             if headers.get("accept-encoding").map(String::as_str) != Some("identity") {
                 status = 400;
@@ -313,6 +327,7 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         206 => "Partial Content",
+        302 => "Found",
         404 => "Not Found",
         416 => "Range Not Satisfiable",
         429 => "Too Many Requests",

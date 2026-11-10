@@ -24,7 +24,7 @@ use crate::source::{
     cancellation_error, CLIENT_PACK_ADAPTER, CURSEFORGE_PACK_ADAPTER, HMCL_PACK_ADAPTER,
     MCBBS_PACK_ADAPTER, MODRINTH_ADAPTER, PRISM_PACK_ADAPTER,
 };
-use crate::{curseforge, instances, AppConfig, AppService};
+use crate::{curseforge, instances, AppService};
 
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
 use ylmcl_contract::PackImportUpdate;
@@ -115,7 +115,7 @@ pub(crate) async fn import_local(
             request.name = pack.name;
         }
         return import_plan(
-            &service.config,
+            service,
             data_dir,
             request,
             None,
@@ -132,7 +132,7 @@ pub(crate) async fn import_local(
             .map_err(|error| CommandError::invalid_argument(format!("无法读取整合包：{error}")))
     };
     if let Some(index) = metadata(&mut archive, MODRINTH_INDEX_ENTRY)? {
-        return import_modrinth_index(&service.config, data_dir, request, archive, &index).await;
+        return import_modrinth_index(service, data_dir, request, archive, &index).await;
     }
     let (format, pack) = if let Some(manifest) = metadata(&mut archive, "mcbbs.packmeta")? {
         (
@@ -147,7 +147,7 @@ pub(crate) async fn import_local(
             )
         } else {
             return import_curseforge_manifest(
-                &service.config,
+                service,
                 data_dir,
                 request,
                 archive,
@@ -177,7 +177,7 @@ pub(crate) async fn import_local(
         request.name = pack.name;
     }
     import_plan(
-        &service.config,
+        service,
         data_dir,
         request,
         Some(archive),
@@ -189,7 +189,7 @@ pub(crate) async fn import_local(
 }
 
 pub(crate) async fn import(
-    config: &AppConfig,
+    service: &AppService,
     data_dir: &Path,
     request: ImportModpackRequest,
 ) -> Result<ImportModpackResponse, CommandError> {
@@ -206,11 +206,11 @@ pub(crate) async fn import(
                 ),
             )
         })?;
-    import_modrinth_index(config, data_dir, request, archive, &index_bytes).await
+    import_modrinth_index(service, data_dir, request, archive, &index_bytes).await
 }
 
 async fn import_modrinth_index(
-    config: &AppConfig,
+    service: &AppService,
     data_dir: &Path,
     request: ImportModpackRequest,
     archive: PackArchive,
@@ -228,7 +228,7 @@ async fn import_modrinth_index(
     let plan = parse_index(&index_json).map_err(modpack_error)?;
     let overrides = checked_overrides_prefix(&overrides_prefix(&index_json))?;
     import_plan(
-        config,
+        service,
         data_dir,
         request,
         Some(archive),
@@ -240,7 +240,7 @@ async fn import_modrinth_index(
 }
 
 pub(crate) async fn import_curseforge(
-    config: &AppConfig,
+    service: &AppService,
     data_dir: &Path,
     request: ImportModpackRequest,
     api: curseforge::Api<'_>,
@@ -252,11 +252,11 @@ pub(crate) async fn import_curseforge(
         .map_err(|error| {
             CommandError::invalid_argument(format!("无法读取 CurseForge 整合包清单：{error}"))
         })?;
-    import_curseforge_manifest(config, data_dir, request, archive, &manifest, || Ok(api)).await
+    import_curseforge_manifest(service, data_dir, request, archive, &manifest, || Ok(api)).await
 }
 
 async fn import_curseforge_manifest<'a>(
-    config: &AppConfig,
+    service: &AppService,
     data_dir: &Path,
     request: ImportModpackRequest,
     archive: PackArchive,
@@ -267,7 +267,7 @@ async fn import_curseforge_manifest<'a>(
     let (plan, prefix) = curseforge::pack::prepare(manifest, api).await?;
     let overrides = checked_overrides_prefix(&prefix)?;
     import_plan(
-        config,
+        service,
         data_dir,
         request,
         Some(archive),
@@ -279,7 +279,7 @@ async fn import_curseforge_manifest<'a>(
 }
 
 async fn import_plan(
-    config: &AppConfig,
+    service: &AppService,
     data_dir: &Path,
     request: ImportModpackRequest,
     archive: Option<PackArchive>,
@@ -399,7 +399,7 @@ async fn import_plan(
         if let Some(patch) = &overrides.prism_patch {
             prism::save_patch(&instance, patch)?;
         }
-        let stats = populate(config, &game_dir, archive, overrides, &plan).await?;
+        let stats = populate(service, &game_dir, archive, overrides, &plan).await?;
         crate::transfer::checkpoint().await?;
         if matches!(source, PackFormat::Client) {
             instances::pin_imported_client(&mut instance, &plan.minecraft)?;
@@ -458,21 +458,15 @@ struct ComponentArchive {
 }
 
 async fn populate(
-    config: &AppConfig,
+    service: &AppService,
     game_dir: &Path,
     archive: Option<PackArchive>,
     overrides: OverridesDir,
     plan: &ModpackPlan,
 ) -> Result<PopulateStats, CommandError> {
-    let download_config = crate::install::file_download_config(config)?;
     let token = crate::transfer::token();
     crate::transfer::checkpoint().await?;
-    let download = DownloadManager::new(download_config).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot start the modpack downloader: {error}"),
-        )
-    })?;
+    let download = service.file_downloader()?;
     let archives = overrides.archives;
     report(PackImportUpdate::FilesPlanned {
         extract_overrides: archive.is_some(),
@@ -532,66 +526,74 @@ async fn populate(
         });
     }
     let mut set = JoinSet::new();
-    for file in &plan.files {
-        let token = token.clone();
-        let download = download.clone();
-        let game_dir = game_dir.to_path_buf();
-        let target = game_dir.join(&file.path);
-        let checksum = ylmcl_storage::FileHash::new(&file.hash_format, file.hash.clone())
-            .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
-        let size = file.size;
-        let sources = file.downloads.clone();
-        set.spawn(async move {
-            if !token.ready().await {
-                return Err(cancellation_error("before downloading pack file"));
-            }
-            if target.is_file() {
-                if let Ok(actual) = ylmcl_storage::hash_file(&target, checksum.algorithm).await {
-                    if actual.value == checksum.value {
-                        return Ok::<(), CommandError>(());
-                    }
-                }
-            }
-            if sources.is_empty() {
-                return Err(CommandError::invalid_argument(format!(
-                    "整合包内文件 {} 的校验失败，且清单未提供补全地址。请重新下载完整整合包。",
-                    target.display(),
-                )));
-            }
-            if let Some(parent) = target.parent() {
-                std::fs::create_dir_all(parent).map_err(|error| {
-                    CommandError::new(
-                        ErrorCode::InstallFailed,
-                        format!("cannot create {}: {error}", parent.display()),
-                    )
-                })?;
-            }
-            let spec = DownloadSpec::with_checksum(sources, checksum, size);
-            download
-                .download(
-                    &spec,
-                    &target,
-                    DownloadOptions {
-                        cancel: Some(token),
-                        ..Default::default()
-                    },
-                )
-                .await
-                .map(|_| ())
-                .map_err(|error| match error {
-                    DownloadError::Cancelled { .. } => {
-                        cancellation_error("while downloading a pack file")
-                    }
-                    other => CommandError::new(
-                        ErrorCode::InstallFailed,
-                        format!("cannot download pack file {}: {other}", target.display()),
-                    ),
-                })
-        });
-    }
+    let mut files = plan.files.iter();
     let mut completed = 0;
     let mut last_report = std::time::Instant::now();
-    while let Some(joined) = set.join_next().await {
+    loop {
+        while set.len() < download.work_window() {
+            let Some(file) = files.next() else { break };
+            let token = token.clone();
+            let download = download.clone();
+            let game_dir = game_dir.to_path_buf();
+            let target = game_dir.join(&file.path);
+            let hash_format = file.hash_format.clone();
+            let hash = file.hash.clone();
+            let size = file.size;
+            let sources = file.downloads.clone();
+            set.spawn(async move {
+                let checksum = ylmcl_storage::FileHash::new(&hash_format, hash)
+                    .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+                if !token.ready().await {
+                    return Err(cancellation_error("before downloading pack file"));
+                }
+                if target.is_file() {
+                    if let Ok(actual) = ylmcl_storage::hash_file(&target, checksum.algorithm).await
+                    {
+                        if actual.value == checksum.value {
+                            return Ok::<(), CommandError>(());
+                        }
+                    }
+                }
+                if sources.is_empty() {
+                    return Err(CommandError::invalid_argument(format!(
+                        "整合包内文件 {} 的校验失败，且清单未提供补全地址。请重新下载完整整合包。",
+                        target.display(),
+                    )));
+                }
+                if let Some(parent) = target.parent() {
+                    std::fs::create_dir_all(parent).map_err(|error| {
+                        CommandError::new(
+                            ErrorCode::InstallFailed,
+                            format!("cannot create {}: {error}", parent.display()),
+                        )
+                    })?;
+                }
+                let spec = DownloadSpec::with_checksum(sources, checksum, size);
+                download
+                    .download(
+                        &spec,
+                        &target,
+                        DownloadOptions {
+                            cancel: Some(token),
+                            ..Default::default()
+                        },
+                    )
+                    .await
+                    .map(|_| ())
+                    .map_err(|error| match error {
+                        DownloadError::Cancelled { .. } => {
+                            cancellation_error("while downloading a pack file")
+                        }
+                        other => CommandError::new(
+                            ErrorCode::InstallFailed,
+                            format!("cannot download pack file {}: {other}", target.display()),
+                        ),
+                    })
+            });
+        }
+        let Some(joined) = set.join_next().await else {
+            break;
+        };
         match joined {
             Ok(Ok(())) => {
                 completed += 1;
@@ -871,6 +873,7 @@ fn modpack_error(error: ModpackError) -> CommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::AppConfig;
     use ylmcl_contract::ConcurrencyLimit;
     use ylmcl_download::DownloadConfig;
 
@@ -937,7 +940,7 @@ mod tests {
             download.source_mode,
             ylmcl_download::DownloadSourceMode::Official
         );
-        assert_eq!(download.concurrency, DownloadConfig::default().concurrency);
+        assert_eq!(download.concurrency, 4);
     }
 
     #[test]
@@ -1736,7 +1739,7 @@ mod tests {
         let index = r#"{"formatVersion":1,"game":"minecraft","dependencies":{"minecraft":"1.20.1","fabric-loader":"0.14.23"},"files":[]}"#;
         std::fs::write(&path, pack(index, true)).unwrap();
         let response = import(
-            &AppConfig::default(),
+            &AppService::new(AppConfig::default()).unwrap(),
             data.path(),
             ImportModpackRequest {
                 path,
@@ -1819,7 +1822,7 @@ mod tests {
         let path = data.path().join("bad.mrpack");
         std::fs::write(&path, pack("not json", false)).unwrap();
         let error = import(
-            &AppConfig::default(),
+            &AppService::new(AppConfig::default()).unwrap(),
             data.path(),
             ImportModpackRequest {
                 path,

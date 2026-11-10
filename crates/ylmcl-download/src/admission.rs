@@ -8,14 +8,13 @@ use tokio::sync::Notify;
 use crate::SourceHealth;
 
 pub(crate) struct Admission {
-    global_limit: usize,
-    origin_limit: usize,
     active: Mutex<Active>,
     released: Notify,
 }
 
-#[derive(Default)]
 struct Active {
+    global_limit: usize,
+    origin_limit: usize,
     total: usize,
     by_origin: HashMap<String, usize>,
 }
@@ -23,15 +22,31 @@ struct Active {
 impl Admission {
     pub(crate) fn new(global_limit: usize, origin_limit: usize) -> Self {
         Self {
-            global_limit,
-            origin_limit,
-            active: Mutex::new(Active::default()),
+            active: Mutex::new(Active {
+                global_limit,
+                origin_limit,
+                total: 0,
+                by_origin: HashMap::new(),
+            }),
             released: Notify::new(),
         }
     }
 
     pub(crate) fn available(&self) -> usize {
-        self.global_limit - self.active.lock().unwrap().total
+        let active = self.active.lock().unwrap();
+        active.global_limit.saturating_sub(active.total)
+    }
+
+    pub(crate) fn configure(&self, global_limit: usize, origin_limit: usize) {
+        {
+            let mut active = self.active.lock().unwrap();
+            if active.global_limit == global_limit && active.origin_limit == origin_limit {
+                return;
+            }
+            active.global_limit = global_limit;
+            active.origin_limit = origin_limit;
+        }
+        self.released.notify_waiters();
     }
 
     pub(crate) async fn acquire(
@@ -48,7 +63,7 @@ impl Admission {
                     return Err(delay);
                 }
                 let origin_count = active.by_origin.get(&origin).copied().unwrap_or(0);
-                if active.total < self.global_limit && origin_count < self.origin_limit {
+                if active.total < active.global_limit && origin_count < active.origin_limit {
                     active.total += 1;
                     active.by_origin.insert(origin.clone(), origin_count + 1);
                     return Ok(RequestPermit {

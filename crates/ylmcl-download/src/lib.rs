@@ -21,6 +21,7 @@ pub use gc::{gc_download_cache, CacheGcPolicy, GcReport};
 pub use health::{host_of, CoolingHost, SourceHealth, SourceHealthConfig};
 pub use manager::{
     part_meta_path, part_path, AbortHandle, CancelToken, DownloadConfig, DownloadManager,
-    DownloadOptions, DownloadProgress, DownloadReport, DownloadSpec, PART_META_SUFFIX, PART_SUFFIX,
+    DownloadOptions, DownloadProgress, DownloadReport, DownloadRuntime, DownloadSpec,
+    PART_META_SUFFIX, PART_SUFFIX,
 };
 pub use mirror::{expand_sources, mirror_url, DownloadSourceMode, BMCLAPI_BASE};

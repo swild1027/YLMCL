@@ -13,6 +13,7 @@ pub const DEFAULT_MANIFEST_URL: &str =
 /// The version graph refuses a chain longer than 16 documents; fetching beyond
 /// that would download metadata the planner can never use.
 pub(crate) const MAX_VERSION_DOCUMENTS: usize = 16;
+pub(crate) const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
 
 /// Fetch and parse one JSON document. Network and parsing failures both carry
 /// the URL, so a log line names the host that failed.
@@ -88,7 +89,6 @@ async fn read_request(
             bytes: Vec::new(),
         });
     }
-    const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
     let mut bytes = Vec::new();
     loop {
         let received = response.chunk().await;
@@ -142,9 +142,16 @@ pub(crate) async fn fetch_json_verified(
             format!("GET {url} returned http {}", document.status),
         ));
     }
-    let bytes = document.bytes;
+    parse_version_json(&document.bytes, url, expected_sha1)
+}
+
+pub(crate) fn parse_version_json(
+    bytes: &[u8],
+    url: &str,
+    expected_sha1: Option<&str>,
+) -> Result<Value, CommandError> {
     if let Some(expected) = expected_sha1 {
-        let actual = ylmcl_storage::sha1_hex(&bytes);
+        let actual = ylmcl_storage::sha1_hex(bytes);
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(CommandError::new(
                 ErrorCode::InstallFailed,
@@ -152,52 +159,12 @@ pub(crate) async fn fetch_json_verified(
             ));
         }
     }
-    serde_json::from_slice(&bytes).map_err(|error| {
+    serde_json::from_slice(bytes).map_err(|error| {
         CommandError::new(
             ErrorCode::NetworkFailed,
             format!("GET {url} returned invalid json: {error}"),
         )
     })
-}
-
-/// Fetch a small text document, such as a Maven `.sha1` sidecar.
-///
-/// The body is trimmed and bounded: a sidecar is one checksum, and a host that
-/// returns a page instead must not be mistaken for a checksum.
-pub(crate) async fn fetch_text(
-    client: &reqwest::Client,
-    url: &str,
-) -> Result<String, CommandError> {
-    let mut response = client.get(url).send().await.map_err(|error| {
-        CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("GET {url} failed: {error}"),
-        )
-    })?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("GET {url} returned http {status}"),
-        ));
-    }
-    const MAX_TEXT_BYTES: usize = 1024 * 1024;
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
-        CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("GET {url} failed while reading the body: {error}"),
-        )
-    })? {
-        if bytes.len().saturating_add(chunk.len()) > MAX_TEXT_BYTES {
-            return Err(CommandError::new(
-                ErrorCode::NetworkFailed,
-                format!("GET {url} exceeds 1 MiB"),
-            ));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(String::from_utf8_lossy(&bytes).trim().to_string())
 }
 
 /// One manifest entry's download location and declared checksum. The checksum

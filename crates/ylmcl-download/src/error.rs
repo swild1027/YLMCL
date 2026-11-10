@@ -35,6 +35,12 @@ pub enum DownloadError {
     #[error("invalid download source {url}: {reason}")]
     InvalidSource { url: String, reason: String },
 
+    #[error("cannot follow download redirect from {url}: {reason}")]
+    Redirect { url: String, reason: &'static str },
+
+    #[error("response from {url} exceeds {max_bytes} bytes")]
+    ResponseTooLarge { url: String, max_bytes: usize },
+
     #[error("invalid download configuration: {reason}")]
     InvalidConfig { reason: &'static str },
 
@@ -95,7 +101,8 @@ impl DownloadError {
             }
             Self::Storage(
                 StorageError::ChecksumMismatch { .. } | StorageError::SizeMismatch { .. },
-            ) => true,
+            )
+            | Self::Redirect { .. } => true,
             _ => false,
         }
     }

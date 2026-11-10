@@ -4,8 +4,8 @@ use std::time::{Duration, Instant};
 
 use common::{meta_of, part_of, range_body, sha1, temp_dir, MockServer};
 use ylmcl_download::{
-    CancelToken, DownloadConfig, DownloadError, DownloadManager, DownloadOptions, DownloadSpec,
-    SourceHealthConfig,
+    CancelToken, DownloadConfig, DownloadError, DownloadManager, DownloadOptions, DownloadRuntime,
+    DownloadSpec, SourceHealthConfig,
 };
 
 fn config() -> DownloadConfig {
@@ -44,13 +44,16 @@ async fn an_origin_wait_does_not_reserve_a_global_slot_and_can_be_cancelled() {
     let origin_a = MockServer::start().await;
     let origin_b = MockServer::start().await;
     let dir = temp_dir();
-    let manager = DownloadManager::new(DownloadConfig {
+    let config = DownloadConfig {
         concurrency: 2,
         origin_concurrency: 1,
         idle_timeout: Duration::from_secs(10),
         ..config()
-    })
-    .unwrap();
+    };
+    let runtime = DownloadRuntime::new(&config).unwrap();
+    let manager = runtime.manager(config.clone()).unwrap();
+    let second_task = runtime.manager(config.clone()).unwrap();
+    let healthy_task = runtime.manager(config).unwrap();
     let a1 = spec(&origin_a, &["/hold-body"], b"hello world");
     let a2 = spec(&origin_a, &["/ok"], b"hello world");
     let b = spec(&origin_b, &["/ok"], b"hello world");
@@ -58,7 +61,7 @@ async fn an_origin_wait_does_not_reserve_a_global_slot_and_can_be_cancelled() {
     let first = manager.download(&a1, dir.path().join("a1"), DownloadOptions::default());
     let other_requests = async {
         origin_a.held_body_started().await;
-        let queued = manager.download(
+        let queued = second_task.download(
             &a2,
             dir.path().join("a2"),
             DownloadOptions {
@@ -67,7 +70,7 @@ async fn an_origin_wait_does_not_reserve_a_global_slot_and_can_be_cancelled() {
             },
         );
         let healthy = async {
-            manager
+            healthy_task
                 .download(&b, dir.path().join("b"), DownloadOptions::default())
                 .await
                 .unwrap();
@@ -87,6 +90,88 @@ async fn an_origin_wait_does_not_reserve_a_global_slot_and_can_be_cancelled() {
     first.unwrap();
     assert_eq!(origin_a.hits("/ok"), 0);
     assert_eq!(manager.available_permits(), 2);
+}
+
+#[tokio::test]
+async fn tripping_one_tasks_circuit_releases_its_slot_without_stopping_others() {
+    let origin_a = MockServer::start().await;
+    let origin_b = MockServer::start().await;
+    let dir = temp_dir();
+    let config = DownloadConfig {
+        concurrency: 1,
+        idle_timeout: Duration::from_secs(10),
+        ..config()
+    };
+    let runtime = DownloadRuntime::new(&config).unwrap();
+    let task_a = runtime.manager(config.clone()).unwrap();
+    let task_b = runtime.manager(config).unwrap();
+    let a = spec(&origin_a, &["/hold-body"], b"hello world");
+    let b = spec(&origin_b, &["/ok"], b"hello world");
+    let a_transfer = task_a.download(&a, dir.path().join("a"), Default::default());
+    let b_transfer = async {
+        origin_a.held_body_started().await;
+        assert_eq!(task_b.available_permits(), 0);
+        task_a.abort_handle().abort();
+        task_b
+            .download(&b, dir.path().join("b"), Default::default())
+            .await
+    };
+    let (a_result, b_result) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(a_transfer, b_transfer)
+    })
+    .await
+    .expect("a task's circuit must release shared capacity");
+    assert!(matches!(a_result, Err(DownloadError::CircuitOpen { .. })));
+    assert_eq!(b_result.unwrap().bytes, 11);
+    let source = task_b.health().rank(&a.sources, Instant::now());
+    assert_eq!(source[0].failures, 0);
+    assert!(!source[0].cooling);
+    assert_eq!(task_b.available_permits(), 1);
+    origin_a.finish_held_body();
+}
+
+#[tokio::test]
+async fn a_redirect_releases_its_origin_and_waits_for_the_destination() {
+    let origin_a = MockServer::start().await;
+    let origin_b = MockServer::start().await;
+    origin_b.redirect_to(origin_a.url("/ok?signature=test-only"));
+    let dir = temp_dir();
+    let manager = DownloadManager::new(DownloadConfig {
+        concurrency: 2,
+        origin_concurrency: 1,
+        idle_timeout: Duration::from_secs(10),
+        ..config()
+    })
+    .unwrap();
+    let held = spec(&origin_a, &["/hold-body"], b"hello world");
+    let redirect = spec(&origin_b, &["/redirect"], b"hello world");
+    let healthy = spec(&origin_b, &["/ok"], b"hello world");
+    let hold = manager.download(&held, dir.path().join("held"), Default::default());
+    let redirects = async {
+        origin_a.held_body_started().await;
+        let redirected =
+            manager.download(&redirect, dir.path().join("redirected"), Default::default());
+        let check = async {
+            while origin_b.hits("/redirect") == 0 {
+                tokio::task::yield_now().await;
+            }
+            manager
+                .download(&healthy, dir.path().join("healthy"), Default::default())
+                .await
+                .unwrap();
+            assert_eq!(origin_a.hits("/ok?signature=test-only"), 0);
+            origin_a.finish_held_body();
+        };
+        let (report, ()) = tokio::join!(redirected, check);
+        assert_eq!(report.unwrap().source_url, origin_a.url("/ok"));
+    };
+    let (held_report, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(hold, redirects)
+    })
+    .await
+    .expect("the redirect must release the first origin while waiting for the second");
+    held_report.unwrap();
+    assert_eq!(origin_a.hits("/ok?signature=test-only"), 1);
 }
 
 #[tokio::test]
@@ -905,23 +990,35 @@ async fn bounded_unknown_size_rejects_overflow_without_replacing_a_good_file() {
 }
 
 #[tokio::test]
-async fn parallel_files_share_one_bucket() {
+async fn file_and_metadata_tasks_share_one_bucket_and_keep_separate_byte_counters() {
     let body = range_body();
     let server = MockServer::start().await;
-    let download = DownloadManager::new(DownloadConfig {
+    let config = DownloadConfig {
         speed_limit: Some(128 * 1024),
         ..config()
-    })
-    .unwrap();
+    };
+    let runtime = DownloadRuntime::new(&config).unwrap();
+    let download_one = runtime.manager(config.clone()).unwrap();
+    let download_two = runtime.manager(config).unwrap();
     let dir = temp_dir();
     let artifact = spec(&server, &["/no-range"], &body);
+    let url = server.url("/no-range");
+    let cancel = CancelToken::default();
     let started = Instant::now();
     let (first, second) = tokio::join!(
-        download.download(&artifact, dir.path().join("one"), Default::default()),
-        download.download(&artifact, dir.path().join("two"), Default::default()),
+        download_one.download(&artifact, dir.path().join("one"), Default::default()),
+        download_two.fetch_bytes(&url, body.len(), &cancel),
     );
     first.unwrap();
-    second.unwrap();
+    assert_eq!(second.unwrap(), body);
+    for download in [&download_one, &download_two] {
+        assert_eq!(
+            download
+                .network_counter()
+                .load(std::sync::atomic::Ordering::Relaxed),
+            body.len() as u64
+        );
+    }
     assert!(
         started.elapsed() >= Duration::from_millis(900),
         "two 64 KiB files at 128 KiB/s: {:?}",

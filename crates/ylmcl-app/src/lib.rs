@@ -214,6 +214,7 @@ const RETAINED_JOBS: usize = 4;
 pub struct AppService {
     client: reqwest::Client,
     curseforge_client: reqwest::Client,
+    download_runtime: ylmcl_download::DownloadRuntime,
     config: AppConfig,
     events: broadcast::Sender<JobEvent>,
     inner: Mutex<ServiceState>,
@@ -255,6 +256,8 @@ impl AppService {
             .clone()
             .or_else(|| config.data_dir.as_ref().map(|dir| dir.join("auth")));
         let strict_client = curseforge::client(&config)?;
+        let download_runtime = ylmcl_download::DownloadRuntime::new(&Default::default())
+            .map_err(|error| CommandError::new(ErrorCode::NetworkFailed, error.to_string()))?;
         let auth = auth_dir.map(|dir| {
             Arc::new(auth_service::OnlineAccounts::new(
                 client.clone(),
@@ -266,6 +269,7 @@ impl AppService {
         Ok(Self {
             client,
             curseforge_client: strict_client,
+            download_runtime,
             config,
             events,
             inner: Mutex::new(ServiceState {
@@ -628,9 +632,9 @@ impl AppService {
             job
         };
 
-        let client = self.client.clone();
         let config = self.config.clone();
         let events = self.events.clone();
+        let download_runtime = self.download_runtime.clone();
         let coordination = Arc::clone(&self.coordination);
         let job_for_task = Arc::clone(&job);
         let job_id = job.id.clone();
@@ -648,7 +652,13 @@ impl AppService {
             let pipeline = tokio::spawn(async move {
                 transfer::scope(
                     pipeline_job.cancel.clone(),
-                    install::run(pipeline_job, client, config, settings, pipeline_events),
+                    install::run(
+                        pipeline_job,
+                        download_runtime,
+                        config,
+                        settings,
+                        pipeline_events,
+                    ),
                 )
                 .await
             });
