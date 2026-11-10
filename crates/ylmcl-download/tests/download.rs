@@ -474,6 +474,26 @@ async fn retries_429_and_honors_retry_after_zero() {
 }
 
 #[tokio::test]
+async fn server_retry_after_is_not_shortened_by_local_backoff_cap() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("rate-wait.bin");
+    let started = Instant::now();
+    let report = manager()
+        .download(
+            &spec(&server, &["/rate-wait"], b"hello world"),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert_eq!(server.hits("/rate-wait"), 2);
+    assert_eq!(report.attempts, 2);
+    assert_eq!(tokio::fs::read(destination).await.unwrap(), b"hello world");
+}
+
+#[tokio::test]
 async fn resumes_partial_download_from_an_existing_part_file() {
     let server = MockServer::start().await;
     let dir = temp_dir();

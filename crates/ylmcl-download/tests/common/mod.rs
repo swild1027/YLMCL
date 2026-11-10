@@ -160,6 +160,13 @@ async fn handle(mut socket: TcpStream, state: Arc<State>) -> std::io::Result<()>
                 reply_headers.push(("Retry-After".to_string(), "0".to_string()));
             }
         }
+        "/rate-wait" => {
+            if count == 1 {
+                status = 429;
+                body = b"slow down".to_vec();
+                reply_headers.push(("Retry-After".to_string(), "1".to_string()));
+            }
+        }
         "/bad-sha" => {
             body = b"hello worle".to_vec();
         }

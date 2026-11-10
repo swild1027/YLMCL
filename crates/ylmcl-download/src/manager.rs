@@ -1083,9 +1083,7 @@ impl DownloadManager {
     }
 
     async fn sleep_before_retry(&self, attempt: u32, retry_after: Option<Duration>) {
-        let delay = retry_after
-            .map(|value| value.min(self.config.max_backoff))
-            .unwrap_or_else(|| self.backoff(attempt));
+        let delay = retry_after.unwrap_or_else(|| self.backoff(attempt));
         tokio::time::sleep(delay).await;
     }
 
@@ -1284,8 +1282,16 @@ fn retry_after(response: &reqwest::Response) -> Option<Duration> {
         .headers()
         .get(RETRY_AFTER)
         .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.parse::<u64>().ok())
-        .map(Duration::from_secs)
+        .and_then(|value| parse_retry_after(value, SystemTime::now()))
+}
+
+fn parse_retry_after(value: &str, now: SystemTime) -> Option<Duration> {
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    httpdate::parse_http_date(value)
+        .ok()
+        .map(|deadline| deadline.duration_since(now).unwrap_or(Duration::ZERO))
 }
 
 fn content_range(response: &reqwest::Response) -> Option<(u64, Option<u64>)> {
@@ -1304,4 +1310,33 @@ fn parse_content_range(value: &str) -> Option<(u64, Option<u64>)> {
         Some(total.parse::<u64>().ok()?)
     };
     Some((start.parse::<u64>().ok()?, total))
+}
+
+#[cfg(test)]
+mod retry_after_tests {
+    use super::*;
+
+    #[test]
+    fn server_deadlines_accept_seconds_and_http_dates() {
+        let deadline = httpdate::parse_http_date("Wed, 21 Oct 2015 07:28:00 GMT").unwrap();
+        assert_eq!(
+            parse_retry_after("60", deadline),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            parse_retry_after(
+                "Wed, 21 Oct 2015 07:28:00 GMT",
+                deadline - Duration::from_secs(60)
+            ),
+            Some(Duration::from_secs(60))
+        );
+        assert_eq!(
+            parse_retry_after(
+                "Wed, 21 Oct 2015 07:28:00 GMT",
+                deadline + Duration::from_secs(1)
+            ),
+            Some(Duration::ZERO)
+        );
+        assert_eq!(parse_retry_after("not a deadline", deadline), None);
+    }
 }
