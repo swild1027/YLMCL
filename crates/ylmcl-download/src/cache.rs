@@ -2,6 +2,7 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use ylmcl_storage::atomic::AtomicFile;
+use ylmcl_storage::file_hash::FileHashes;
 use ylmcl_storage::{
     hash_file, sha1_hex, FileHash, FileLease, HashAlgorithm, Integrity, StorageError,
 };
@@ -211,8 +212,9 @@ impl DownloadManager {
             if let Ok(sha) = serde_json::from_slice::<String>(&bytes) {
                 if let Ok(hash) = FileHash::sha1(sha).normalized() {
                     let blob = cache.join(format!("{}.blob", hash.value));
-                    if verified(&blob, &checksum, spec.size, options.max_bytes).await
-                        && matches!(hash_file(&blob, HashAlgorithm::Sha1).await, Ok(actual) if actual.sha1 == hash.value)
+                    if verified_hashes(&blob, &checksum, spec.size, options.max_bytes)
+                        .await
+                        .is_some_and(|actual| actual.sha1 == hash.value)
                     {
                         return Ok((blob, None));
                     }
@@ -240,7 +242,10 @@ impl DownloadManager {
             })?,
         };
         let blob = cache.join(format!("{sha}.blob"));
-        if !verified(&blob, &FileHash::sha1(sha), spec.size, None).await {
+        if verified_hashes(&blob, &FileHash::sha1(sha), spec.size, None)
+            .await
+            .is_none()
+        {
             let mut input =
                 tokio::fs::File::open(&incoming)
                     .await
@@ -262,17 +267,20 @@ impl DownloadManager {
     }
 }
 
-async fn verified(
+async fn verified_hashes(
     path: &Path,
     checksum: &FileHash,
     size: Option<u64>,
     maximum: Option<u64>,
-) -> bool {
+) -> Option<FileHashes> {
     if !matches!(tokio::fs::metadata(path).await, Ok(metadata) if size.is_none_or(|size| metadata.len() == size) && maximum.is_none_or(|limit| metadata.len() <= limit))
     {
-        return false;
+        return None;
     }
-    matches!(hash_file(path, checksum.algorithm).await, Ok(actual) if actual.value == checksum.value)
+    hash_file(path, checksum.algorithm)
+        .await
+        .ok()
+        .filter(|actual| actual.value == checksum.value)
 }
 
 async fn discard_parts(blob: &Path) {

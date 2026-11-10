@@ -727,6 +727,81 @@ async fn controlled_prefetch_cold_cache_comparison() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "local staging benchmark; run alone in release mode"]
+async fn audit_verified_stage_copy() {
+    const ROUNDS: usize = 20;
+    let (dir, root, _) = temp_root();
+    let mut samples = Vec::new();
+    let mut summary = Vec::new();
+    for size in [32 * 1024, 16 * 1024 * 1024] {
+        let body: Vec<_> = (0..size).map(|i| (i % 251) as u8).collect();
+        let blob = dir.path().join("cached.blob");
+        std::fs::write(&blob, &body).unwrap();
+        assert_eq!(std::fs::read(&blob).unwrap(), body);
+        let sha = sha1_hex(&body);
+        let mut times = [Vec::new(), Vec::new()];
+        for round in 0..ROUNDS {
+            for arm in [round % 2, (round + 1) % 2] {
+                let mut tx = InstallTransaction::begin(&root).await.unwrap();
+                let integrity = Integrity::sha1(&sha, Some(size as u64)).unwrap();
+                let start = Instant::now();
+                let method = if arm == 0 {
+                    let scratch = tx.scratch_dir();
+                    tokio::fs::create_dir_all(&scratch).await.unwrap();
+                    let incoming = scratch.join("copy.blob");
+                    tokio::fs::copy(&blob, &incoming).await.unwrap();
+                    tx.stage_part_verified("artifact.bin", incoming, integrity)
+                        .await
+                        .unwrap();
+                    "os-copy-then-hash"
+                } else {
+                    let mut input = tokio::fs::File::open(&blob).await.unwrap();
+                    tx.stage_file("artifact.bin", &mut input, integrity)
+                        .await
+                        .unwrap();
+                    "stream-copy-and-hash"
+                };
+                let elapsed_ms = start.elapsed().as_secs_f64() * 1000.0;
+                times[arm].push(elapsed_ms);
+                samples.push(serde_json::json!({
+                    "bytes": size, "method": method, "round": round, "elapsed_ms": elapsed_ms
+                }));
+                if round == 0 {
+                    tx.stage_json("receipt.json", &size).await.unwrap();
+                    tx.commit_retained().await.unwrap().cleanup().await.unwrap();
+                    assert_eq!(std::fs::read(root.join("artifact.bin")).unwrap(), body);
+                    std::fs::remove_file(root.join("artifact.bin")).unwrap();
+                    std::fs::remove_file(root.join("receipt.json")).unwrap();
+                } else {
+                    tx.abort().await.unwrap();
+                }
+            }
+        }
+        for (method, elapsed) in ["os-copy-then-hash", "stream-copy-and-hash"]
+            .into_iter()
+            .zip(&mut times)
+        {
+            elapsed.sort_by(f64::total_cmp);
+            summary.push(serde_json::json!({
+                "bytes": size, "method": method, "runs": elapsed.len(),
+                "p50_ms": elapsed[9], "p95_ms": elapsed[18]
+            }));
+        }
+    }
+    let evidence = serde_json::json!({
+        "fixture": "same-volume synthetic warm blob; alternating order; staging only",
+        "os": std::env::consts::OS,
+        "profile": if cfg!(debug_assertions) { "debug" } else { "release" },
+        "summary": summary,
+        "samples": samples
+    });
+    if let Some(path) = std::env::var_os("YLMCL_STAGE_COPY_EVIDENCE") {
+        std::fs::write(path, serde_json::to_vec_pretty(&evidence).unwrap()).unwrap();
+    }
+    println!("{}", serde_json::to_string(&evidence["summary"]).unwrap());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn known_files_fetch_while_the_index_waits_and_publish_once() {
     let (_dir, root, home) = temp_root();
     let server = MockServer::start().await;

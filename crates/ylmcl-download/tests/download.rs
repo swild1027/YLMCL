@@ -153,6 +153,57 @@ async fn corrupt_external_cache_is_revalidated_and_refetched() {
     assert_eq!(std::fs::read(dir.path().join("b")).unwrap(), b"hello world");
 }
 
+#[tokio::test]
+async fn external_cache_requires_the_canonical_sha1_even_when_the_external_hash_matches() {
+    use ylmcl_storage::{hash_bytes, FileHash, HashAlgorithm};
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let cache = dir.path().join("cache");
+    let body = b"hello world";
+    let spec = DownloadSpec::with_checksum(
+        [server.url("/ok")],
+        FileHash::new("sha512", hash_bytes(body, HashAlgorithm::Sha512)).unwrap(),
+        Some(body.len() as u64),
+    );
+    let download = manager();
+    let copy = |name| {
+        let target = dir.path().join(name);
+        let download = &download;
+        let cache = &cache;
+        let spec = &spec;
+        async move {
+            download
+                .copy_cached(
+                    cache,
+                    spec,
+                    &target,
+                    DownloadOptions::default(),
+                    Duration::from_secs(3),
+                    true,
+                )
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read(target).unwrap(), body);
+        }
+    };
+    copy("first").await;
+    let mut aliases = std::fs::read_dir(cache.join(".ylmcl/aliases")).unwrap();
+    let alias = aliases.next().unwrap().unwrap().path();
+    assert!(aliases.next().is_none());
+    let wrong_sha = sha1(b"unrelated content");
+    let wrong_blob = cache.join(format!("{wrong_sha}.blob"));
+    std::fs::write(&wrong_blob, body).unwrap();
+    std::fs::write(&alias, serde_json::to_vec(&wrong_sha).unwrap()).unwrap();
+
+    copy("second").await;
+    assert_eq!(server.hits("/ok"), 2, "wrong canonical identity is a miss");
+    let repaired: String = serde_json::from_slice(&std::fs::read(&alias).unwrap()).unwrap();
+    assert_eq!(repaired, sha1(body));
+    assert_eq!(std::fs::read(&wrong_blob).unwrap(), body);
+    copy("third").await;
+    assert_eq!(server.hits("/ok"), 2, "repaired alias is a cache hit");
+}
+
 fn spec(server: &MockServer, paths: &[&str], body: &[u8]) -> DownloadSpec {
     DownloadSpec {
         sources: paths.iter().map(|path| server.url(path)).collect(),
