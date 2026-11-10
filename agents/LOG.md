@@ -603,3 +603,17 @@
 结论：开工恢复与派发完成；D1协议首片64测试、Clippy、fmt通过，共享runtime尚未交付。
 遗留：独立Tauri锁闭合在前端执行；D1共享准入和D2-D7、真实窗口/性能/安装终验未完成。
 下一步：继续共享runtime、接收明确消费者与质量基准SHA；不重复重做已终验本地版本包。
+
+
+## W-176 · 2026-11-10 14:24 · 下载引擎 D1 重新分工与验收准备
+
+工作轮数：W-176
+时间：2026-11-10 14:24
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/GIT.md、agents/PROJECT.json、agents/leader/、agents/LOG.md、frontend/src-tauri/Cargo.lock
+修改：核对主线和候选，更新 ROADMAP、接口协作边界和机器入口；通过 OMP 直派并收回质量用例设计。
+发现：a885ce6 为共享 main；6cbecf8 为 leader 工程基线，8ee8015 为前端交付树。Retry-After 修复已交；共享准入、缓存和任务快照仍待实现。
+结论：leader 继续核心 D1，质量先做独立用例设计，后端等调用点边界，前端等 Rust wire。
+遗留：OMP 工程执行未接入；D1 用例尚未运行。
+下一步：交可构建共享准入 SHA，跑受控双来源测试；根据真实依赖派机械接线。

@@ -11,7 +11,7 @@
 | gpt-executor | `frontend/`（含 Tauri 薄适配）、`docs/DOWNLOAD-ENGINE-FRONTEND.md`；任务观察与展示 | 当前订阅/快照/前端推断事实清单，标出需 Rust 明确的字段；当前动画和控制回归清单 |
 | ds-reviewer | `scripts/download-engine/`、`fixtures/download-engine/`、`docs/DOWNLOAD-ENGINE-VALIDATION.md`；受控源、基准、debug、候选组装 | 多来源限流/断线/Range/取消夹具、固定清单和基线原始摘要 |
 
-三方均可立即做不依赖新接口的第一份交付。后续调用点按明确文件交接，不允许同时写 leader 的 app/orchestrator；依赖未到只等待对应接线，继续独立基准和观察器盘点。质量定位产品缺陷后回唯一 owner，不直接改生产逻辑。
+上表划分可委派的工作范围，实际派单与交付状态见 ROADMAP §9。调用点按明确文件交接，leader 的 app/orchestrator 由其独占写入。质量定位产品缺陷后交给唯一 owner 修复。
 
 ## 最小接口方向与消费门
 
@@ -24,6 +24,6 @@
 
 ## 长包协作与交付
 
-按计划 D0–D7 连续推进；三方通过 `agents/comm.mjs` 自行协调，普通进度不逐节点请主控批准。每个交付包含输入/产品 SHA、文件归属、相关行为检查及未验。质量可接入本包明确 SHA，机械冲突可处理，业务冲突回 owner。整包候选就绪后主控终验，main/远端/Release 边界不变。
+按计划 D0–D7 推进，leader 拆分任务并按需通过 OMP 直派。三方直接向 leader 交付，仅在接口、依赖或缺陷归属需要对齐时互相协调。执行成果包含输入/产品 SHA、文件归属、相关行为检查和未验项。质量可接入本包明确 SHA、处理机械冲突，业务冲突回 owner。leader 负责整包终验和接收，main、远端和 Release 权限按 GIT 执行。
 
 固定清单和受控短重放用于比较，不把公网波动当性能收益；短场景至少 20 次才报告 P50/P95。真实窗口、安装、启动和世界分别记证据。禁止为不可达内部状态加冗余防御；外部 HTTP、磁盘、校验与真实取消竞争保留必要验证。

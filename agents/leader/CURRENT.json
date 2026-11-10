@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 315,
-  "updated_at": "2026-11-10T05:29:36.517Z",
+  "revision": 319,
+  "updated_at": "2026-11-10T06:24:07.580Z",
   "baseline_commit": "1d52bc02006743dcd38f6843ecad14be91c1b00f",
   "session": null,
   "task": {
@@ -10,7 +10,9 @@
       "恢复开工基线并保留中断现场",
       "505dc79固定边界并向三方派卡；前端已领取交a5ea5ff",
       "ea7832d修复Retry-After，64测试/Clippy/格式通过",
-      "接收0e942a4的native锁闭合；locked metadata复核通过"
+      "接收0e942a4的native锁闭合；locked metadata复核通过",
+      "核对 main a885ce6、leader 6cbecf8 和前端 8ee8015",
+      "审查通过 OMP 交回双来源用例设计；leader 固定验收边界"
     ],
     "objective": "恢复已批准计划的开工基线，固定所有权和三方长任务；主控实现共享调度、缓存恢复、任务事实及事务交集",
     "dependencies": [
@@ -36,29 +38,32 @@
       "frontend/src-tauri/Cargo.lock"
     ],
     "next_actions": [
-      "继续D1共享准入/来源预算",
-      "后端与质量会话取信后本人claim并开展入口/基准工作"
+      "leader 交可构建的 D1 共享全局与来源准入 SHA，跑受控双来源行为回归",
+      "按明确 SHA 委派 CLI/调用点接线；D3 Rust wire 可用后委派前端消费",
+      "绑定各角色执行 worktree 并验证本机执行能力，再安排 OMP 工程任务"
     ],
     "non_goals": [
       "推送或Release",
       "覆盖旧工作树其他身份改动",
       "无意义防御、未发布旧格式兼容"
     ],
-    "stage": "D0派发完成；D1协议等待首片已交"
+    "stage": "D1 已重新分工；共享准入待实现"
   },
   "read_next": [
     "docs/ROADMAP.md",
     "docs/DOWNLOAD-ENGINE-PLAN.md"
   ],
   "working_copy": {
-    "note": "本轮派发与D1首片已提交，剩余仅本人交接记录；全包in_progress",
     "attribution": "leader",
     "paths": [
       "docs/ROADMAP.md",
+      "docs/DOWNLOAD-ENGINE-INTERFACES.md",
+      "agents/PROJECT.json",
       "agents/leader/CURRENT.json",
       "agents/leader/NOTES.md",
       "agents/LOG.md"
-    ]
+    ],
+    "note": "本次只提交现状、分工及验收设计；产品代码基线 6cbecf8。"
   },
   "evidence": [
     {
@@ -75,12 +80,17 @@
       "kind": "verified",
       "summary": "前端报告native cargo check --locked通过；主控核对相同产品输入，仅接入独立Cargo.lock的7行httpdate增量，locked metadata复核通过。",
       "ref": "0e942a4"
+    },
+    {
+      "kind": "observed",
+      "ref": "docs/ROADMAP.md#9-当前调度与交付接点",
+      "summary": "OMP 审查已交三组设计；无源码执行和运行结果。前端 8ee8015 已交盘点及锁文件验证。"
     }
   ],
   "handoff": {
-    "summary": "恢复与三卡派发完成；D1 Retry-After首片及native锁闭合已接收；继续共享runtime；后端质量待领取",
-    "last_log": "W-175",
-    "released_session": "62e2b63b-8b2b-46b9-8399-1d354a92d36c",
-    "released_at": "2026-11-10T05:29:36.517Z"
+    "summary": "已按实际需求调整分工；下一刀是 leader 的共享准入，质量已交设计，后端和前端等实际接线条件。",
+    "last_log": "W-176",
+    "released_session": "2ef485cb-ee3f-4343-b107-dc0cd64ab2be",
+    "released_at": "2026-11-10T06:24:07.580Z"
   }
 }

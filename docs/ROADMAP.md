@@ -41,7 +41,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 7. 当前轮与后续
 
-**DOWNLOAD-ENGINE 系统重构计划 · 2026-11-10 · leader 编写，产品尚未开工。** 用户要求围绕多网站极速并发、速度、稳定性、通用链接和任务透明化形成系统计划，并禁止无真实路径的防御性冗余。具体设计、D0–D7 依赖和验收见[下载引擎计划](DOWNLOAD-ENGINE-PLAN.md)。输入产品为 `3ac8e95`，保留统一后台页、暂停/取消/退出和已有安装事务。计划采用共享下载运行时、来源独立预算、真实吞吐采样、整合包缓存复用、Rust 权威任务与恢复、安装阶段安全重叠；大文件分片以基准收益决定。本文只登记计划，未向执行者派发开工；共享 main 未更新。
+**DOWNLOAD-ENGINE 已进入 D1。** 以 `3ac8e95` 的统一下载页、控制语义和安装事务为产品输入。先完成跨任务共享的全局与来源请求准入，验证受限来源等待时健康来源继续工作。再接共享缓存（D2）和 Rust 权威任务快照（D3）。后续安装流水线、链接和性能优化按[下载引擎计划](DOWNLOAD-ENGINE-PLAN.md)推进，大文件分片以基准收益决定。当前候选和分工见 §9。
 
 **TRANSFER-CONTROL · 2026-11-10 · leader 独立修复，产品 `3ac8e95`。** 在线整合包曾在确认弹窗中等待整个导入，忙碌状态同时禁用关闭/取消，且导入、资源安装和 Mod 更新没有接入安装 Job 的控制通道。这是本轮需要撤销的实际锁死设计；前轮图标/帧采样验收没有覆盖此入口的操作闭环。
 
@@ -68,18 +68,18 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 9. 当前调度与交付接点
 
-**DOWNLOAD-ENGINE 当前接点：已批准，恢复基线后重新开工 D0。** 用户叫停前任并授权新 leader 回到开工前重做、向三个身份派卡。已保存中断现场并恢复唯一未提交的 leader CURRENT；产品源码与计划提交 `1d52bc02006743dcd38f6843ecad14be91c1b00f` 一致，main 仍 `a885ce6`。旧主树其他身份的 dirty 不属本包，原样保留。计划见 [DOWNLOAD-ENGINE-PLAN](DOWNLOAD-ENGINE-PLAN.md)，所有权及消费门见 [INTERFACES](DOWNLOAD-ENGINE-INTERFACES.md)。本轮委托见 agents/GIT。
+**DOWNLOAD-ENGINE 当前接点为 D1。** 本地 main `a885ce6`；leader 工程基线 `6cbecf8`，含 `ea7832d` 的协议等待修复和独立 Tauri 锁文件增量。前端交付树到 `8ee8015`。三方直接向 leader 交付，按接口、依赖和缺陷归属协调。leader 负责方案、核心实现、集成和终验，按需通过 OMP 直接派单、看进度和收结果。计划见 [DOWNLOAD-ENGINE-PLAN](DOWNLOAD-ENGINE-PLAN.md)，所有权及消费门见 [INTERFACES](DOWNLOAD-ENGINE-INTERFACES.md)。本轮 Git 委托见 [GIT](../agents/GIT.md)。
 
-| Owner | 独立工作树 / 分支 | 立即开工与后续 |
+| Owner | 独立工作树 / 分支 | 当前动作与接手条件 |
 | --- | --- | --- |
-| leader | `workspaces/ylmcl-pack-auth` / `codex/leader-pack-auth` | D0 边界及基线；连续负责 D1 共享调度、D2 缓存恢复、D3 任务事实、D4/D5 复杂交集、D6 参数及 D7 终验 |
-| ds-executor | `workspaces/ylmcl-engine-backend` / `codex/download-engine-backend` | D0 入口/消费者盘点及固定清单；按明确 SHA 做 CLI 和逐文件移交的机械接线，不自行改共享调度/事务 |
-| gpt-executor | `workspaces/ylmcl-engine-frontend` / `codex/download-engine-frontend` | D0 观察器/推断事实盘点与原动画回归清单；消费 Rust SHA 后同步 Tauri/TS 和任务页/浮标，不另造业务事实 |
-| ds-reviewer | `workspaces/ylmcl-engine-quality` / `codex/download-engine-quality` | D0 多来源受控源、固定清单和基准；持续 debug、定向回归和组装明确候选，产品修补回 owner |
+| leader | `workspaces/ylmcl-pack-auth` / `codex/leader-pack-auth` | 下一刀交可构建的共享准入 SHA。一次取得全局与来源额度，响应体结束释放，退避和校验在许可之外；以双来源限流与暂停、取消行为验收。 |
+| ds-executor | `workspaces/ylmcl-engine-backend` / `codex/download-engine-backend` | 暂无新派单。leader 确认调用点与可构建 SHA 后，再按明确范围委派 CLI 或机械接线。 |
+| gpt-executor | `workspaces/ylmcl-engine-frontend` / `codex/download-engine-frontend` | 保留 `a5ea5ff` 的观察器盘点和已验证锁文件增量。等待 D3 Rust 快照/控制接口 SHA，再接 Tauri、TS、任务页和浮标。 |
+| ds-reviewer | `workspaces/ylmcl-engine-quality` / `codex/download-engine-quality` | 本轮通过 OMP 直接接收 D1 双来源行为用例设计复核。候选 SHA 可用后，再安排实际回归，产品缺陷回所属 owner。 |
 
-三个执行树从 `1d52bc0` 开始，先接入本轮 D0 文档提交，再本人 brief/claim/checkpoint；不复用旧树 session。任务卡由共享 comm 队列派发，能直达的前端会话另直接投递。已发送只表示进入队列，不表示对方已接收或开工；确认以回信/目标树 CURRENT 为准。D0 独立盘点和夹具现在可做，新接口接线只等对应可构建 SHA，三方自行消费依赖并推进，不逐节点向主控请示。整包验收、main 接收、远端和 Release 仍按原边界。
+三个执行树从 `1d52bc0` 开始。前端旧工作树仍有活动登记，接手前按协作协议确认原写入者状态。OMP 当前支持会话、派单和文本回传；本机仓库读写、构建测试和提交须待角色与独立工作树的执行接入通过验证。
 
-D0 边界提交 `505dc79` 已向三方共享队列发送，前端另已直达会话。gpt-executor 已认领，交源码盘点 `a5ea5ff`；确认 Job/Transfer 双观察路径与前端阶段/速率推导，尚无 UI/wire 变更。ds-executor、ds-reviewer 仍为已发送待领取，未把队列投递写成开工。
+审查已通过 OMP 交回用例设计，尚未执行。D1 用受控本地双源验证三条行为。全局两槽、每源一槽时，A 的第二个请求排队，B 仍能与 A 的第一个请求并行。全局单槽时，A 收到 `Retry-After` 后 B 能在等待期间完成，正常响应体未结束时仍占槽。另验证排队或退避中的取消不再发请求。以服务端事件和可控时钟判定，避免固定毫秒上限受主机负载影响。
 
 主控 D1 首片 `ea7832d` 修正 Retry-After：支持秒数/HTTP-date，不被本地 max_backoff 截短。download 单元34、集成29、暂停恢复1（共64）及全目标 Clippy -D warnings 通过；格式检查通过。首次长构建路径触发 MSVC D8050，短 target 重跑通过，未确定根因。此片只修协议等待，尚未交共享 runtime/来源预算，不能当作 D1 完成。前端在 `0e942a4` 闭合独立 Tauri 锁文件，cargo check --locked --manifest-path frontend/src-tauri/Cargo.toml 通过；主控仅接收该明确 SHA 的锁文件增量，未导入对方 session，locked metadata 复核通过。主控接下来继续共享准入；D2–D7 未完成，原生/安装/性能均无本轮新成绩。
 **下载页衔接**从 `9ceae55` 完成状态刷新与日志隔离，`3b229db` 增加阶段展开，`dd0c7c5` 增加处理中的旋转图标与完成勾选过渡。当前候选复用整合包导入与游戏安装的任务卡片，交接期间显示正在准备安装。下载状态订阅隔离到任务卡和浮标，技术日志折叠时只保留有界尾部，打开后按批刷新。真实进度更快取样，速率以约一秒的墙钟间隔计算。进度条只在实测位置之间过渡。阶段增多时使用 220 ms 展开，处理中图标持续旋转，完成时淡出并画出勾选。减少动态效果设置下即时更新，离开下载页后旋转暂停。原生对照中，旧版导入交接有 8 个空白采样帧并替换卡片，当前候选空白帧为 0 且保留原卡。实际圈圈旋转、完成时淡出和勾选笔画过渡、阶段展开、日志展开、减少动态效果和取消均通过。两次采样均未观察到超过 34 ms 的帧间隔，不能据此宣称通用帧率改善。证据 `target/download-motion-baseline.log` 和 `target/download-motion-icons-final.log`。

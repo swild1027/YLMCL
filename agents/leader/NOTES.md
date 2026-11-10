@@ -481,3 +481,15 @@
 - 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/GIT.md、agents/PROJECT.json、agents/leader/、agents/LOG.md。
 - 后续计划：继续共享runtime、接收明确消费者与质量基准SHA；不重复重做已终验本地版本包。
 - 未决或分歧：独立Tauri锁闭合在前端执行；D1共享准入和D2-D7、真实窗口/性能/安装终验未完成。
+
+
+## W-176 · 2026-11-10 14:24 · 下载引擎 D1 重新分工与验收准备
+
+- 表达类型：修改、验证。
+- 主题与状态：DOWNLOAD-ENGINE；in_progress。
+- 内容：a885ce6 为共享 main；6cbecf8 为 leader 工程基线，8ee8015 为前端交付树。Retry-After 修复已交；共享准入、缓存和任务快照仍待实现。
+- 工程影响：本轮仅调度文档与交接记录，产品行为无变更。
+- 依据：Git HEAD/diff，ea7832d 与 0e942a4 的既有检查，OMP 审查回执 84623383-0a57-4bcc-93ed-7c1d000b2ff5，coord check。
+- 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/GIT.md、agents/PROJECT.json、agents/leader/、agents/LOG.md、frontend/src-tauri/Cargo.lock。
+- 后续计划：交可构建共享准入 SHA，跑受控双来源测试；根据真实依赖派机械接线。
+- 未决或分歧：OMP 工程执行未接入；D1 用例尚未运行。
