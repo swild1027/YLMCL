@@ -20,7 +20,7 @@ use ylmcl_storage::atomic::atomic_replace;
 use ylmcl_storage::atomic::AtomicFile;
 use ylmcl_storage::{FileHash, HashAlgorithm, Integrity, StorageError};
 
-use crate::admission::{Admission, RequestPermit};
+use crate::admission::{Admission, RequestClass, RequestPermit};
 use crate::error::DownloadError;
 use crate::health::{SourceHealth, SourceHealthConfig};
 use crate::mirror::{expand_sources, DownloadSourceMode};
@@ -295,6 +295,7 @@ pub struct DownloadRuntime {
     admission: Arc<Admission>,
     health: Arc<SourceHealth>,
     limiter: watch::Sender<Option<Arc<RateLimiter>>>,
+    next_task: Arc<AtomicU64>,
 }
 
 impl DownloadRuntime {
@@ -322,6 +323,7 @@ impl DownloadRuntime {
             )),
             health: Arc::new(SourceHealth::new(health)),
             limiter: watch::Sender::new(None),
+            next_task: Arc::new(AtomicU64::new(0)),
         })
     }
 
@@ -364,6 +366,7 @@ impl DownloadRuntime {
         });
         Ok(DownloadManager {
             runtime: self.clone(),
+            task: self.next_task.fetch_add(1, Ordering::Relaxed),
             network_bytes: Arc::new(AtomicU64::new(0)),
             config: Arc::new(config),
             abort: AbortHandle::default(),
@@ -374,6 +377,7 @@ impl DownloadRuntime {
 #[derive(Clone)]
 pub struct DownloadManager {
     runtime: DownloadRuntime,
+    task: u64,
     config: Arc<DownloadConfig>,
     network_bytes: Arc<AtomicU64>,
     abort: AbortHandle,
@@ -443,7 +447,13 @@ impl DownloadManager {
                 }
             }
             let Some((mut response, _permit, _)) = self
-                .send_file_request(url.clone(), 0, None, &Some(token.clone()))
+                .send_file_request(
+                    url.clone(),
+                    0,
+                    None,
+                    &Some(token.clone()),
+                    RequestClass::Metadata,
+                )
                 .await?
             else {
                 continue;
@@ -876,6 +886,7 @@ impl DownloadManager {
         part_len: u64,
         validator: Option<&str>,
         cancel: &Option<CancelToken>,
+        class: RequestClass,
     ) -> Result<Option<(reqwest::Response, RequestPermit, Instant)>, DownloadError> {
         let mut hops = 0;
         loop {
@@ -891,7 +902,7 @@ impl DownloadManager {
                     return Err(DownloadError::CircuitOpen { url: diagnostic_url });
                 }
                 _ = wait_optional_pause(cancel.clone()) => return Ok(None),
-                permit = self.runtime.admission.acquire(&url, &self.runtime.health) => permit,
+                permit = self.runtime.admission.acquire(&url, &self.runtime.health, self.task, class) => permit,
             }
             .map_err(|delay| DownloadError::AllSourcesCooling {
                 sources: vec![diagnostic_url.clone()],
@@ -985,6 +996,7 @@ impl DownloadManager {
                 initial_part_len,
                 validator.as_deref(),
                 &state.options.cancel,
+                RequestClass::Artifact,
             )
             .await?
         else {
