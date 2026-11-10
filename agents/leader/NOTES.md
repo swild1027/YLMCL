@@ -529,3 +529,15 @@
 - 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、scripts/download-engine/、fixtures/download-engine/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md。
 - 后续计划：从 D5 继续；D6 优先合并热缓存校验，再分别做复制、同步与准备窗口 A/B；D7 补公网及完整流程终验。
 - 未决或分歧：仍需查重复 I/O、同步和本地排队耗时；完整冷/热缓存、重试、带宽与玩家链路未验。
+
+
+## W-180 · 2026-11-10 22:41 · D5 通用链接交付与 D6 第一轮 I/O 优化
+
+- 表达类型：修改、验证。
+- 主题与状态：DOWNLOAD-ENGINE；in_progress。
+- 内容：16 MiB SHA-512 校验的局部诊断 P50 49.14→34.44 ms。暂存同卷 A/B 32 KiB 流式更快，16 MiB 系统/流式 P50 30.00/40.88 ms。恢复正确完整 part 零网络；坏 part 不直接发布。
+- 工程影响：下载中心支持普通链接保存；热缓存少一遍读取，保留外部与内部完整性。最终发布要求已同步，所有者、任务协议与实例事务顺序不变。
+- 依据：docs/DOWNLOAD-ENGINE-VALIDATION.md；D5 原生/CLI 回环，D6 四个 crate 589 通过、5 忽略、0 失败；Clippy、格式；fixtures/download-engine/d6-stage-copy-release.json。
+- 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、scripts/download-engine/、fixtures/download-engine/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md。
+- 后续计划：用受控 A/B 拆分 body 缓冲与校验读回成本，验证暂停/续传/重试；再测有限分片，D7 做端到端终验。
+- 未决或分歧：真实平台授权、公网冷下载和完整整合包速度未知；D6 写入缓冲、增量哈希、其他检查点及有限分片未完成。未接收 main、未推送、未发布。

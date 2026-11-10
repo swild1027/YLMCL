@@ -1,6 +1,6 @@
-# DOWNLOAD-ENGINE D1–D4 验证
+# DOWNLOAD-ENGINE 验证
 
-2026-11-10；leader 独立候选树。产品提交 `8611b64c220ee1121656d590626dd6cc870815eb`，见 ROADMAP §9；main 仍为 `a885ce6`。
+2026-11-10；leader 独立候选树。D1–D4 产品提交 `8611b64c220ee1121656d590626dd6cc870815eb`，见 ROADMAP §9；main 仍为 `a885ce6`。
 
 ## 已交行为
 
@@ -78,7 +78,7 @@ D1–D4 核心实现与上述受控检查已完成。实际网络字节有来源
 
 D4 当前预取覆盖最终游戏计划内的已知工件与 sidecar/资产索引重叠；没有并发执行会修改客户端、库或补丁输出的安装处理器，也未扩大为多实例安装事务并行。Forge/NeoForge/Prism 等完整真实安装、启动和进世界仍属 D7 组合验收，现有适配器回归不替代这些结果。
 
-D5 通用 URL、D6 增量哈希/缓冲/同步点与有限分片、D7 公网/长期稳定性和整包实装验收尚未完成。候选未接收进 main，未推送、未发布；旧 Release 不变。
+下文单列 D5 通用链接和 D6 已交切片的证据。D6 缓冲、增量哈希、其他检查点和有限分片，以及 D7 公网、长期稳定性和整包实装验收仍待完成。候选未接收进 main，未推送、未发布；旧 Release 不变。
 
 ## D4 性能自检（2026-11-10）
 
@@ -139,3 +139,32 @@ cargo test --release -p ylmcl-orchestrator --test install_orchestrator controlle
 ```
 
 本次 3 个 release 性能用例、定向 Clippy（编排层全目标）与格式检查通过；独立哈希诊断程序优化编译与运行通过。原 809 项/前端/Tauri/真实窗口证据仍绑定原 D4 生产输入，未重新宣称本轮全仓或全路径性能验收。OMP 对测量口径与热路径作了只读交叉检查；I/O 结论以对应实现为准。
+
+## D5 通用链接（22ec1e7）
+
+入口：原生下载任务页 → 从链接下载；CLI `tasks save-url --url <URL> --directory <DIR> --data-dir <DIR> [--sha1 <DIGEST>] [--json]`。两个壳都发同一 DownloadRecipe、观察同一 Job。支持 HTTP(S) 重定向、未知长度、Content-Disposition（含 UTF-8 文件名）、浏览系统文件夹，以及选择具体 Modrinth 版本页或 CurseForge 文件页。平台从稳定页面标识重新解析，可信内容按现有缓存复用；文件保存后由用户选择现有导入入口。项目页不猜版本，HTML、401/403 给可执行恢复提示。
+
+原生文件保存先写所选卷上的私有暂存，再通过提交门进行不覆盖发布；用户明确取消、正常关闭和等待任务结束沿原控制。无预期校验值的直链只报告本地 SHA-1 指纹，不拼接多次响应，暂停继续或重试从头获取。带查询参数的直链只供本次执行；恢复需要重新粘贴地址，任务记录不保存该查询或 CDN 签名。平台 API 使用现有来源配置，认证密钥不传给文件请求。登录挑战及依赖任意浏览器凭据/Referer 的网站仍需在来源处理。强制杀进程可能遗留选中目录内的私有临时目录；文件已经发布而任务尚未落账时，重试仍保护已有文件，需要人工确认保存结果。
+
+- 根 workspace 813 通过、4 忽略、0 失败；最终入口提示/文件名和 CLI 小改后，定向 App/CLI 复跑通过；最终全目标 Clippy（-D warnings）与格式检查通过。
+- App 真实回环 HTTP：4 项覆盖重定向、chunked 未知长度、UTF-8 文件名、同名保护、截断/HTML/403、预期摘要匹配与拒绝、暂停重新取完整响应、取消清理、临时查询不落盘、Modrinth 精确选择/歧义拒绝和热缓存复用。
+- CLI 真实回环保存与进程重开读任务通过；前端 116 通过、原生前端构建通过；独立 Tauri lib 7 通过、实际桌面程序编译通过。
+- 实际 Tauri/WebView：粘贴、连点只创建一个任务、完整文件保存和验证等级、HTML 恢复操作、本地整合包选择入口、页面重载保留身份。复跑 `node scripts/download-engine/native-task-smoke.mjs <binary> <new-scratch> <port> links`（先运行 native dev server），本地证据 `target/d5-link-native-final/result.json`。
+- OMP 后端、前端、审查并行完成入口解析建议、UI 接线场景、验收矩阵和提交边界复核；测试/执行均由 leader。未做真实 CurseForge 授权链、完整线上整合包安装启动世界、公网吞吐或长期稳定性测试；平台 API 文档核对不作为真实文件验收。
+
+## D6 热缓存与暂存 I/O
+
+生产改动：热缓存 `238a8a5`，最终同步 `9e9ae24`。最终候选的 Download、Storage、Orchestrator、App 串行测试共 589 通过、5 忽略、0 失败；对应全目标 Clippy（`-D warnings`）和 workspace 格式通过。测试复用了受控断线续传、取消和直链验证场景；本轮原生证据仍绑定 D5。
+
+- 非 SHA-1 的热缓存从同一个 `FileHashes` 检查来源摘要和内部 SHA-1，原大小、上限与租约约束保留。新增 SHA-512 回归：外部摘要正确、内部文件名与内容 SHA-1 不一致时仍视为未命中，重新请求并修复别名，随后复用正确缓存。D4 的 16 MiB 诊断显示该校验片段 P50 为 49.14 → 34.44 ms（-29.9%），逻辑读取从两遍变一遍；不代表完整安装耗时。
+- 正常下载和恢复时直接发布完整 part 共用最后一次同步；正常路径复用正在写的句柄，恢复路径打开已有 part 的可写句柄并要求同步成功。恢复依赖应用暂存目录可写；若文件被设为只读或无法同步，则报 I/O 错误，不发布。两条路径均保留长度和整件摘要校验、原子发布。首块/周期同步、暂停和取消策略保持原样。新增同尺寸坏 part 拒绝和正确完整 part 零网络发布回归；本项未量化性能收益。
+- 在同一 Windows 卷上用真实 `InstallTransaction` 比较现有系统复制后校验与候选流式复制同时校验。每臂每档 20 次，顺序交替，源在热页缓存中。仅计进入事务暂存的时间，首轮两臂另做真实提交并逐字节核对结果。
+
+| 单文件 | 系统复制后校验 P50 / P95 | 流式复制同时校验 P50 / P95 |
+| --- | ---: | ---: |
+| 32 KiB | 3.68 / 4.69 ms | 2.80 / 3.60 ms |
+| 16 MiB | 30.00 / 43.11 ms | 40.88 / 49.84 ms |
+
+小文件有局部收益，16 MiB 的中位耗时增加约 36.3%，因此保留当前系统复制和私有副本校验。两臂使用各自已有的暂存实现，对照包含读、写和同步差异，不能单独归因于 SHA-1 或物理磁盘。未测公网或完整安装。
+
+复跑：`cargo test --release -p ylmcl-orchestrator --test install_orchestrator audit_verified_stage_copy --locked --offline -- --ignored --nocapture --test-threads=1`。可用 `YLMCL_STAGE_COPY_EVIDENCE` 指定绝对输出路径。80 次原始样本见 [d6-stage-copy-release.json](../fixtures/download-engine/d6-stage-copy-release.json)。

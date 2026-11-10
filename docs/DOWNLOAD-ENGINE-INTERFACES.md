@@ -14,6 +14,12 @@
 - download 的 `cache_artifact/copy_cached` 接受全部现有 FileHash。SHA-1 内容地址唯一；弱外部散列映射额外绑定来源配方，GC 同步维护别名。
 - 自动/守护从每 origin 16 开始，范围分别到 256/128；这与共享的全局 ceiling 分开。具体受控样本、检查结果和限制见 [VALIDATION](DOWNLOAD-ENGINE-VALIDATION.md)。D4 已知工件准备最多 8 路、只写缓存，任何出口都汇合；实例事务保持单 owner。
 
+## D5 通用链接接口（22ec1e7）
+
+- `DownloadRecipe::Url` wire：`kind: "url"`，`request: {url, directory, sha1?}`。同一 `start_download` 和任务观察；成功的 `result` 是 `UrlDownloadResult {path, bytes, sha1, verification}`，验证等级区分本地指纹、用户指定摘要、平台摘要。
+- 来源页面识别、版本歧义、保存路径和重试配方归 app；共享 DownloadManager 处理重定向、限流、完整性、HTML 响应和缓存。CLI/Tauri 不解析平台。Tauri 文件夹选择器只选系统路径，打开来源依据任务的 `source_page`，不从错误字符串重建链接。
+- 可信平台工件用原缓存/下载链；无预期摘要单来源、每次重新接收完整响应。临时查询不持久化，恢复需要重新输入。最终发布不覆盖，已有本地整合包导入继续用原入口。
+
 ## D0 所有权（历史开工边界）
 
 | Owner | 文件与职责 | 第一份交付 |
