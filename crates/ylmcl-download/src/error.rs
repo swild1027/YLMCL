@@ -51,9 +51,6 @@ pub enum DownloadError {
         /// when the list lost its hosts (malformed URLs are always available).
         retry_after: Option<Duration>,
     },
-
-    #[error("download manager semaphore is closed")]
-    ManagerClosed,
 }
 
 /// Human-readable cooldown summary. This is user-facing text: it must name

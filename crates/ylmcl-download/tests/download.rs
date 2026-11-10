@@ -11,6 +11,7 @@ use ylmcl_download::{
 fn config() -> DownloadConfig {
     DownloadConfig {
         concurrency: 4,
+        origin_concurrency: 4,
         max_attempts: 3,
         base_backoff: Duration::from_millis(5),
         max_backoff: Duration::from_millis(50),
@@ -36,6 +37,101 @@ fn spec(server: &MockServer, paths: &[&str], body: &[u8]) -> DownloadSpec {
         size: Some(body.len() as u64),
         mirror_allowed: true,
     }
+}
+
+#[tokio::test]
+async fn an_origin_wait_does_not_reserve_a_global_slot_and_can_be_cancelled() {
+    let origin_a = MockServer::start().await;
+    let origin_b = MockServer::start().await;
+    let dir = temp_dir();
+    let manager = DownloadManager::new(DownloadConfig {
+        concurrency: 2,
+        origin_concurrency: 1,
+        idle_timeout: Duration::from_secs(10),
+        ..config()
+    })
+    .unwrap();
+    let a1 = spec(&origin_a, &["/hold-body"], b"hello world");
+    let a2 = spec(&origin_a, &["/ok"], b"hello world");
+    let b = spec(&origin_b, &["/ok"], b"hello world");
+    let cancel = CancelToken::default();
+    let first = manager.download(&a1, dir.path().join("a1"), DownloadOptions::default());
+    let other_requests = async {
+        origin_a.held_body_started().await;
+        let queued = manager.download(
+            &a2,
+            dir.path().join("a2"),
+            DownloadOptions {
+                cancel: Some(cancel.clone()),
+                ..Default::default()
+            },
+        );
+        let healthy = async {
+            manager
+                .download(&b, dir.path().join("b"), DownloadOptions::default())
+                .await
+                .unwrap();
+            assert_eq!(origin_a.hits("/ok"), 0);
+            assert_eq!(manager.available_permits(), 1);
+            cancel.cancel();
+        };
+        let (queued, ()) = tokio::join!(biased; queued, healthy);
+        assert!(matches!(queued, Err(DownloadError::Cancelled { .. })));
+        origin_a.finish_held_body();
+    };
+    let (first, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(first, other_requests)
+    })
+    .await
+    .expect("the healthy origin must finish while A's body is held");
+    first.unwrap();
+    assert_eq!(origin_a.hits("/ok"), 0);
+    assert_eq!(manager.available_permits(), 2);
+}
+
+#[tokio::test]
+async fn retry_after_blocks_only_its_origin_and_cancel_stops_the_retry() {
+    let origin_a = MockServer::start().await;
+    let origin_b = MockServer::start().await;
+    let dir = temp_dir();
+    let manager = DownloadManager::new(DownloadConfig {
+        concurrency: 1,
+        ..config()
+    })
+    .unwrap();
+    let a = spec(&origin_a, &["/rate-long"], b"hello world");
+    let b = spec(&origin_b, &["/ok"], b"hello world");
+    let url_a = reqwest::Url::parse(&a.sources[0]).unwrap();
+    let url_b = reqwest::Url::parse(&b.sources[0]).unwrap();
+    let cancel = CancelToken::default();
+    let waiting = manager.download(
+        &a,
+        dir.path().join("a"),
+        DownloadOptions {
+            cancel: Some(cancel.clone()),
+            ..Default::default()
+        },
+    );
+    let healthy = async {
+        while manager.health().remaining(&url_a, Instant::now()).is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert!(manager.health().remaining(&url_b, Instant::now()).is_none());
+        manager
+            .download(&b, dir.path().join("b"), DownloadOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(origin_a.hits("/rate-long"), 1);
+        cancel.cancel();
+    };
+    let (waiting, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(waiting, healthy)
+    })
+    .await
+    .expect("the healthy origin must finish during the other origin's deadline");
+    assert!(matches!(waiting, Err(DownloadError::Cancelled { .. })));
+    assert_eq!(origin_a.hits("/rate-long"), 1);
+    assert_eq!(manager.available_permits(), 1);
 }
 
 #[tokio::test]

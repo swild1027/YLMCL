@@ -7,6 +7,7 @@
 //! final SHA-1/size gate. It deliberately depends on `ylmcl-storage` for atomic
 //! publication, so a failed or cancelled download can never replace a good file.
 
+mod admission;
 pub mod error;
 pub mod gc;
 pub mod health;

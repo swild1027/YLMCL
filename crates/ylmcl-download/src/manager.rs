@@ -13,13 +13,14 @@ use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use tokio::fs::{self, File, OpenOptions};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{mpsc, watch, Semaphore};
+use tokio::sync::{mpsc, watch};
 use tokio::time::timeout;
 
 use ylmcl_storage::atomic::atomic_replace;
 use ylmcl_storage::atomic::AtomicFile;
 use ylmcl_storage::{FileHash, HashAlgorithm, Integrity, StorageError};
 
+use crate::admission::Admission;
 use crate::error::DownloadError;
 use crate::health::{SourceHealth, SourceHealthConfig};
 use crate::mirror::{expand_sources, DownloadSourceMode};
@@ -212,6 +213,8 @@ impl DownloadSpec {
 #[derive(Clone, Debug)]
 pub struct DownloadConfig {
     pub concurrency: usize,
+    /// Maximum active requests to one scheme/host/port.
+    pub origin_concurrency: usize,
     pub max_attempts: u32,
     pub base_backoff: Duration,
     pub max_backoff: Duration,
@@ -239,6 +242,7 @@ impl Default for DownloadConfig {
     fn default() -> Self {
         Self {
             concurrency: 128,
+            origin_concurrency: 128,
             max_attempts: 3,
             base_backoff: Duration::from_millis(200),
             max_backoff: Duration::from_secs(5),
@@ -290,7 +294,7 @@ pub struct DownloadReport {
 pub struct DownloadManager {
     client: Client,
     config: Arc<DownloadConfig>,
-    permits: Arc<Semaphore>,
+    admission: Arc<Admission>,
     network_bytes: Arc<AtomicU64>,
     abort: AbortHandle,
     health: Arc<SourceHealth>,
@@ -303,6 +307,11 @@ impl DownloadManager {
         if config.concurrency == 0 {
             return Err(DownloadError::InvalidConfig {
                 reason: "concurrency must be greater than zero",
+            });
+        }
+        if config.origin_concurrency == 0 {
+            return Err(DownloadError::InvalidConfig {
+                reason: "origin concurrency must be greater than zero",
             });
         }
         if config.max_attempts == 0 {
@@ -332,7 +341,10 @@ impl DownloadManager {
 
         Ok(Self {
             client,
-            permits: Arc::new(Semaphore::new(config.concurrency)),
+            admission: Arc::new(Admission::new(
+                config.concurrency,
+                config.origin_concurrency,
+            )),
             network_bytes: Arc::new(AtomicU64::new(0)),
             config: Arc::new(config),
             abort: AbortHandle::default(),
@@ -364,7 +376,7 @@ impl DownloadManager {
     /// Free concurrency slots. Tests use this to prove a request waiting on a
     /// cooldown is not holding a permit.
     pub fn available_permits(&self) -> usize {
-        self.permits.available_permits()
+        self.admission.available()
     }
 
     /// The failure circuit trips this handle; every in-flight request polls it
@@ -493,7 +505,7 @@ impl DownloadManager {
         // announcement is per host and per trip, so a hundred files do not
         // print the same cooldown line a hundred times.
         let mut waited = Duration::ZERO;
-        loop {
+        let available = loop {
             let now = Instant::now();
             for host in self.health.take_announcements(now) {
                 eprintln!(
@@ -505,7 +517,7 @@ impl DownloadManager {
             }
             let (available, cooling) = self.health.available(&sources, now);
             if !available.is_empty() {
-                break;
+                break available;
             }
             let earliest = cooling.iter().map(|host| host.remaining).min();
             let Some(earliest) = earliest else {
@@ -549,36 +561,7 @@ impl DownloadManager {
                 });
             }
             waited += sleep_for;
-        }
-
-        // Only now take a concurrency permit: a request that is waiting for a
-        // cooling host is not using a connection, so it must not keep a slot
-        // away from files whose sources are healthy.
-        let _permit = tokio::select! {
-            biased;
-            _ = wait_optional_cancel(state.options.cancel.clone()) => {
-                return Err(DownloadError::Cancelled {
-                    url: sources[0].clone(),
-                });
-            }
-            _ = self.abort.wait() => {
-                return Err(DownloadError::CircuitOpen {
-                    url: sources[0].clone(),
-                });
-            }
-            permit = self.permits.clone().acquire_owned() => {
-                permit.map_err(|_| DownloadError::ManagerClosed)?
-            }
         };
-        // While queued for the permit a source may have entered a cooldown.
-        let now = Instant::now();
-        let (available, cooling) = self.health.available(&sources, now);
-        if available.is_empty() {
-            return Err(DownloadError::AllSourcesCooling {
-                sources: sources.clone(),
-                retry_after: cooling.iter().map(|host| host.remaining).min(),
-            });
-        }
 
         let mut last_error = None;
         let mut attempts = 0;
@@ -621,6 +604,10 @@ impl DownloadManager {
                         return Ok(report);
                     }
                     Err(error) => {
+                        if error.is_cooling() {
+                            last_error = Some(error);
+                            break;
+                        }
                         if matches!(
                             &error,
                             DownloadError::CircuitOpen { .. } | DownloadError::Cancelled { .. }
@@ -632,6 +619,13 @@ impl DownloadManager {
                             DownloadError::Storage(StorageError::ChecksumMismatch { .. })
                         );
                         let retry_after = error.retry_after();
+                        let alternate_available = retry_after.is_some_and(|delay| !delay.is_zero())
+                            && self
+                                .health
+                                .available(&sources, Instant::now())
+                                .0
+                                .iter()
+                                .any(|(index, _)| *index != source_index);
                         let retryable = error.is_retryable();
                         let fatal = error.is_fatal();
                         let affects_host = matches!(
@@ -655,6 +649,9 @@ impl DownloadManager {
                         }
                         if fatal {
                             return Err(last_error.take().expect("last error is set"));
+                        }
+                        if alternate_available {
+                            break;
                         }
                         // A bad checksum is retried once on the same source;
                         // the next mismatch is allowed to fall back to the
@@ -750,6 +747,21 @@ impl DownloadManager {
             }
         }
 
+        let permit = tokio::select! {
+            biased;
+            _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                return Err(DownloadError::Cancelled { url: source.to_string() });
+            }
+            _ = self.abort.wait() => {
+                return Err(DownloadError::CircuitOpen { url: source.to_string() });
+            }
+            _ = wait_optional_pause(state.options.cancel.clone()) => return Ok(SourceAttempt::Paused),
+            permit = self.admission.acquire(&url, &self.health) => permit,
+        }.map_err(|delay| DownloadError::AllSourcesCooling {
+            sources: vec![source.to_string()],
+            retry_after: Some(delay),
+        })?;
+
         let response = tokio::select! {
             biased;
             _ = wait_optional_pause(state.options.cancel.clone()) => return Ok(SourceAttempt::Paused),
@@ -788,6 +800,8 @@ impl DownloadManager {
 
         let status = response.status();
         if status == StatusCode::RANGE_NOT_SATISFIABLE {
+            drop(response);
+            drop(permit);
             if initial_part_len > 0 && state.size == Some(initial_part_len) {
                 let mut report = state
                     .verify_and_publish(source_index, attempt, initial_part_len, source)
@@ -805,10 +819,19 @@ impl DownloadManager {
         }
 
         if !status.is_success() {
+            let retry_after = retry_after(&response);
+            if matches!(
+                status,
+                StatusCode::TOO_MANY_REQUESTS | StatusCode::SERVICE_UNAVAILABLE
+            ) {
+                if let Some(delay) = retry_after {
+                    self.health.defer(response.url(), Instant::now(), delay);
+                }
+            }
             return Err(DownloadError::Status {
                 url: source.to_string(),
                 status: status.as_u16(),
-                retry_after: retry_after(&response),
+                retry_after,
                 attempts: attempt,
             });
         }
@@ -818,6 +841,8 @@ impl DownloadManager {
         if status == StatusCode::PARTIAL_CONTENT {
             if let Some((start, _total)) = content_range(&response) {
                 if start != resumed_from {
+                    drop(response);
+                    drop(permit);
                     state.discard().await?;
                     return Err(DownloadError::Status {
                         url: source.to_string(),
@@ -1059,6 +1084,8 @@ impl DownloadManager {
             }
         }
 
+        drop(stream);
+        drop(permit);
         file.flush().await.map_err(|source_error| {
             DownloadError::Storage(StorageError::Io {
                 op: "flush_part",
