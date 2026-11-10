@@ -1,25 +1,20 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 323,
-  "updated_at": "2026-11-10T07:31:49.450Z",
-  "baseline_commit": "1d52bc02006743dcd38f6843ecad14be91c1b00f",
+  "revision": 328,
+  "updated_at": "2026-11-10T13:19:46.583Z",
+  "baseline_commit": "8611b64c220ee1121656d590626dd6cc870815eb",
   "session": null,
   "task": {
     "completed": [
-      "恢复开工基线并保留中断现场",
-      "505dc79固定边界并向三方派卡；前端已领取交a5ea5ff",
-      "ea7832d修复Retry-After，64测试/Clippy/格式通过",
-      "接收0e942a4的native锁闭合；locked metadata复核通过",
-      "核对 main a885ce6、leader 6cbecf8 和前端 8ee8015",
-      "审查通过 OMP 交回双来源用例设计；leader 固定验收边界",
-      "5578cf1、b662825、7dca6b5：共享请求准入、限速、熔断隔离、逐跳重定向和元数据调度",
-      "efafc04：以定时窗口的实际网络字节增量计算吞吐",
-      "de24893、0fa8bb5、6150b53：复用已验证 SHA-1 的资源、整合包成员及在线容器"
+      "D1：唯一共享来源自适应、元信息优先、真实字节采样，来源起点经 5 档各 20 次校准为 16",
+      "D2：全部现有 FileHash 缓存、独立副本与 GC；持久配方、固定缓存根、单记录租约与退出恢复",
+      "D3：Rust 权威任务列表/阶段/控制；完整整合包同任务交接，重试新 execution；CLI/Tauri/React 同步",
+      "D4：最终计划已知工件最多 8 路缓存准备，与 sidecar/索引重叠；任何出口汇合；受控和真实窗口通过"
     ],
-    "objective": "恢复已批准计划的开工基线，固定所有权和三方长任务；主控实现共享调度、缓存恢复、任务事实及事务交集",
+    "objective": "按批准计划交付共享下载、可恢复任务和安全安装流水线；D1–D4 当前切片完成，D5–D7 后续",
     "dependencies": [
-      "1d52bc02006743dcd38f6843ecad14be91c1b00f"
+      "8611b64c220ee1121656d590626dd6cc870815eb"
     ],
     "status": "in_progress",
     "blockers": [],
@@ -30,73 +25,77 @@
       "crates/ylmcl-storage/",
       "crates/ylmcl-app/",
       "crates/ylmcl-contract/",
+      "crates/ylmcl-cli/",
+      "frontend/",
+      "scripts/download-engine/",
+      "fixtures/download-engine/",
       "Cargo.toml",
       "Cargo.lock",
       "docs/ROADMAP.md",
       "docs/DOWNLOAD-ENGINE-INTERFACES.md",
-      "agents/GIT.md",
-      "agents/PROJECT.json",
+      "docs/DOWNLOAD-ENGINE-VALIDATION.md",
       "agents/leader/",
-      "agents/LOG.md",
-      "frontend/src-tauri/Cargo.lock"
+      "agents/LOG.md"
     ],
     "next_actions": [
-      "将 Guarded/Auto 决策迁入共享运行时，按来源压力和真实吞吐调节并完成 D1 定向基准",
-      "继续 D2 外部哈希、缓存回收边界及持久恢复记录，再交 D3 权威任务契约",
-      "在实际可用 OMP 工作树绑定验证后委派明确消费者接线"
+      "D5：沿现有来源适配器实现通用 URL 与当前消费者",
+      "D6：I/O、增量哈希/同步点和有限分片，用实际 A/B 选参",
+      "D7：明确 SHA 的独立集成、真实格式/加载器安装启动世界、公网及长期稳定性验收"
     ],
     "non_goals": [
       "推送或Release",
       "覆盖旧工作树其他身份改动",
       "无意义防御、未发布旧格式兼容"
     ],
-    "stage": "D1 共享运行时与吞吐采样已交；D2 SHA-1 缓存切片已交"
+    "stage": "D4 当前切片已交；D5 待继续"
   },
   "read_next": [
     "docs/ROADMAP.md",
+    "docs/DOWNLOAD-ENGINE-INTERFACES.md",
+    "docs/DOWNLOAD-ENGINE-VALIDATION.md",
     "docs/DOWNLOAD-ENGINE-PLAN.md"
   ],
   "working_copy": {
     "attribution": "leader",
-    "paths": [
-      "docs/ROADMAP.md",
-      "agents/leader/CURRENT.json",
-      "agents/leader/NOTES.md",
-      "agents/LOG.md"
-    ],
-    "note": "产品候选 6150b53 已提交。工作树收尾只记录状态和验证。"
+    "paths": [],
+    "note": "产品 8611b64 已提交。无未提交产品输入；本轮仅剩随收尾提交的文档与协作记录。main 和其他树保持现场。"
   },
   "evidence": [
     {
-      "summary": "cargo test -p ylmcl-download --locked -- --test-threads=1：34+29+1通过；cargo clippy -p ylmcl-download --all-targets --locked -- -D warnings通过；cargo fmt --all --check通过。首次长target MSVC D8050，短target复跑通过。",
       "kind": "verified",
-      "ref": "ea7832d"
-    },
-    {
-      "summary": "三任务卡已发送共享队列；前端直达并已交a5ea5ff；另外两方待领取。原有main dirty保持。",
-      "kind": "observed",
-      "ref": "505dc79"
+      "ref": "8611b64c220ee1121656d590626dd6cc870815eb",
+      "summary": "根 workspace locked/offline 串行测试 809 通过、0 失败、3 忽略；全目标 Clippy -D warnings 和格式通过。末尾仅删除无消费者事件与固定本地配方路径，受影响 app/编译检查及最终原生流程通过。"
     },
     {
       "kind": "verified",
-      "summary": "前端报告native cargo check --locked通过；主控核对相同产品输入，仅接入独立Cargo.lock的7行httpdate增量，locked metadata复核通过。",
-      "ref": "0e942a4"
-    },
-    {
-      "kind": "observed",
-      "ref": "docs/ROADMAP.md#9-当前调度与交付接点",
-      "summary": "OMP 审查已交三组设计；无源码执行和运行结果。前端 8ee8015 已交盘点及锁文件验证。"
+      "ref": "8611b64c220ee1121656d590626dd6cc870815eb",
+      "summary": "前端 116 测试、TypeScript/native 构建通过；独立 Tauri 11 测试、全目标 Clippy、格式、原生编译通过。MSVC 长 target D8050 在短 target 复跑通过。"
     },
     {
       "kind": "verified",
-      "ref": "6150b53",
-      "summary": "cargo test --workspace --locked --offline -- --test-threads=1：790通过、0失败、1忽略；workspace全目标Clippy、cargo fmt --all -- --check、独立Tauri cargo check --locked --offline通过。受控HTTP和临时实例；未做公网性能、实窗或世界终验。"
+      "ref": "fixtures/download-engine/d1-budget-cold.json; fixtures/download-engine/d4-prefetch-cold.json",
+      "summary": "固定 8/16/32/64/128 各 20 次；预取开关各 20 次。预取 P50 481.5→315.6ms、P95 501.6→328.0ms，请求/字节相同。仅回环受控证据。"
+    },
+    {
+      "kind": "verified",
+      "ref": "target/d4-native-final/result.json",
+      "summary": "真实 Tauri/WebView + HTTP/part 写入：接受收窗、暂停/继续/取消、页面重载、暂停退出、重开待继续、同 task 新 execution 与原实例复用通过，截图已查看。"
+    },
+    {
+      "kind": "reported",
+      "ref": "OMP review 59110d96-b11b-498c-9438-803d07b3896f",
+      "summary": "恢复/重试和 create-install 最终纯文本复审通过；无本仓执行工具，不算独立跑测。"
+    },
+    {
+      "kind": "unverified",
+      "ref": "docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "summary": "D5/D6 未实现，D7 公网、长期稳定性、完整格式/加载器实装启动世界未做；未合 main、未推送、未发布。"
     }
   ],
   "handoff": {
-    "summary": "候选6150b53，D1核心运行时和D2 SHA-1已落地。接点是按来源自适应、其他外部哈希与恢复记录。整包尚未验收。",
-    "last_log": "W-177",
-    "released_session": "9f088a21-ebfb-487c-9d4f-7e5db12bcc4d",
-    "released_at": "2026-11-10T07:31:49.449Z"
+    "summary": "D4 当前切片已交，产品8611b64；接手先读ROADMAP与VALIDATION，从D5继续，不重派已交D1–D4。主控树生产代码由leader写，三位OMP仅按需文本协作。",
+    "last_log": "W-178",
+    "released_session": "f6ac8474-5acb-4376-822a-41ca69a17c9a",
+    "released_at": "2026-11-10T13:19:46.583Z"
   }
 }

@@ -2,7 +2,19 @@
 
 本轮从已批准计划提交 `1d52bc02006743dcd38f6843ecad14be91c1b00f` 重新开工，产品输入仍为 `3ac8e95`。进度只在 ROADMAP §9。本文固定所有权和交付条件，不把设计名称当作已实现 API。
 
-## D0 所有权
+## D1–D4 当前接口
+
+本轮生产实现由 leader 在既有独立候选树完成；三位 OMP 角色按需提供入口盘点、方案/代码审查和回归场景，没有在候选树外写入这些文件。下表 D0 是开工边界记录，不能据其等待或重派已交功能。
+
+- Rust 权威见 `crates/ylmcl-contract/src/tasks.rs`。`DownloadRecipe` 覆盖普通安装、本地/在线完整整合包、导入专用、资源和 Mod 更新。`task_id` 在重试和导入交接中稳定；`execution_id` 每次重新执行更新。
+- AppService 提供 `start_download`、`list_downloads`、`download_status`、`wait_download`、`retry_download`、`dismiss_download`，控制沿已有 `control_download`。Tauri 对应命令为 `start_download/list_downloads/status_download/wait_download/retry_download/dismiss_download`；移除已无当前消费者的四个 Channel 获取入口。Tauri 管理共享 `Arc<AppService>`，命令只适配 DTO。
+- CLI 新增 `tasks list|show|continue|discard --data-dir <DIR> [--id <TASK>] [--json]`；独立 game-dir 安装的历史位于 `<game-dir>/.ylmcl/acquisition/tasks/`，实例命令沿原 data-dir。再次执行和清理只调用同一 AppService。
+- `import_modpack/install_modpack/install_resource/apply_local_mod_update` 直接业务调用也进入任务 registry；CLI 导入专用接口不额外启动游戏安装。前端完整包流程使用完整包 recipe，接受后立刻返回任务标识。
+- 任务记录固定本地输入路径与缓存根，先持久化后派发；使用单记录内核租约排除多进程 writer。恢复/取消/提交事实和能力由 Rust 提供，前端仅保留可丢弃快照缓存。未完成总量/验证字节不可计算时返回空值。
+- download 的 `cache_artifact/copy_cached` 接受全部现有 FileHash。SHA-1 内容地址唯一；弱外部散列映射额外绑定来源配方，GC 同步维护别名。
+- 自动/守护从每 origin 16 开始，范围分别到 256/128；这与共享的全局 ceiling 分开。具体受控样本、检查结果和限制见 [VALIDATION](DOWNLOAD-ENGINE-VALIDATION.md)。D4 已知工件准备最多 8 路、只写缓存，任何出口都汇合；实例事务保持单 owner。
+
+## D0 所有权（历史开工边界）
 
 | Owner | 文件与职责 | 第一份交付 |
 | --- | --- | --- |
@@ -20,7 +32,7 @@
 - 健康和服务端等待继续归现有 SourceHealth。Retry-After 的秒数和 HTTP-date 均是最早再请求时间，不能按本地退避上限缩短。
 - 缓存复用 BlobLock、租约和 GC；外部 FileHash 是完整性条件，内部强内容地址与弱外部散列分开。发布前独占校验，实例拿独立可写副本。
 - 任务投影扩展现有 Job/快照，稳定可见 ID 与单次执行句柄分开。Rust 交付阶段状态、可用动作及原因、原始网络字节和结果；前端不推断成功、不把退出当取消。
-- D0 本提交没有新增 Rust/TS wire，消费者不得按本文名称手写虚构 DTO。生产接线必须消费 leader 公布的可构建 SHA；同步当前消费者，不增加旧 wire 回退。
+- 当前 wire 已按上文交付并同步 CLI/Tauri/TS；新增消费者读取实际 contract 与对应产品 SHA，不按旧盘点文档造 DTO，也不增加未发布 wire 的回退。
 
 ## 长包协作与交付
 

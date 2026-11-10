@@ -631,3 +631,17 @@
 结论：产品候选6150b53根workspace 790通过、1忽略、0失败；全目标Clippy、格式与独立Tauri locked检查通过。
 遗留：按来源自适应迁移与真实基准、外部哈希映射、任务恢复与D3–D7仍待交付。
 下一步：先迁移共享运行时的按来源调节，继续D2外部校验和恢复记录。
+
+
+## W-178 · 2026-11-10 21:19 · 下载引擎推进至 D4：持久任务与有界预取
+
+工作轮数：W-178
+时间：2026-11-10 21:19
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、scripts/download-engine/、fixtures/download-engine/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md
+修改：8611b64 完成来源自适应迁移、全散列缓存、持久任务、CLI/Tauri/React 同步与有界缓存准备。
+发现：单任务跨导入/安装，单次执行终态不改写；退出中断与显式取消区分，记录租约排除外部 writer。预取只写缓存，处理器与实例事务顺序保持。受控五档选来源起点16，预取开关P50减少34.4%。
+结论：D1–D4 当前实现和定向验证已交；main仍a885ce6，候选未接收、未推送、未发布。
+遗留：D5通用URL、D6 I/O/有限分片、D7公网/长期稳定性及完整真实格式/加载器安装启动世界；回环结果不是公网提速。
+下一步：从D5继续；三位OMP辅助按实际接口/机械工作和审查需要再派。

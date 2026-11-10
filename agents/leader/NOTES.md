@@ -505,3 +505,15 @@
 - 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/GIT.md、agents/PROJECT.json、agents/leader/、agents/LOG.md、frontend/src-tauri/Cargo.lock。
 - 后续计划：先迁移共享运行时的按来源调节，继续D2外部校验和恢复记录。
 - 未决或分歧：按来源自适应迁移与真实基准、外部哈希映射、任务恢复与D3–D7仍待交付。
+
+
+## W-178 · 2026-11-10 21:19 · 下载引擎推进至 D4：持久任务与有界预取
+
+- 表达类型：修改、验证。
+- 主题与状态：DOWNLOAD-ENGINE；in_progress。
+- 内容：单任务跨导入/安装，单次执行终态不改写；退出中断与显式取消区分，记录租约排除外部 writer。预取只写缓存，处理器与实例事务顺序保持。受控五档选来源起点16，预取开关P50减少34.4%。
+- 工程影响：Rust Job/contract 为事实 owner；CLI/Tauri共享AppService；前端去业务Map和阶段推断，原生重载/退出重开继续可用。
+- 依据：产品8611b64；workspace809通过/3忽略，前端116，Tauri11；Clippy/格式/原生编译；两个基准140次冷缓存；target/d4-native-final；详见DOWNLOAD-ENGINE-VALIDATION。
+- 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、scripts/download-engine/、fixtures/download-engine/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md。
+- 后续计划：从D5继续；三位OMP辅助按实际接口/机械工作和审查需要再派。
+- 未决或分歧：D5通用URL、D6 I/O/有限分片、D7公网/长期稳定性及完整真实格式/加载器安装启动世界；回环结果不是公网提速。
