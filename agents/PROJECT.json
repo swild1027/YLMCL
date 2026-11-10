@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "updated_at": "2026-11-07T10:20:09.000Z",
+  "updated_at": "2026-11-07T10:20:09Z",
   "goal": "围绕玩家任务交付客户端：发现和管理本机版本，按版本启动和管理资源，从统一下载中心获取游戏与内容。当前安排与main/候选边界见ROADMAP。",
   "constraints": [
     "Rust contract为wire权威；CLI/Tauri共用AppService；preview/native分开。",
@@ -14,15 +14,15 @@
   ],
   "authority": {
     "plan": "docs/ROADMAP.md",
-    "delivery_plan": "docs/LOCAL-VERSIONS-PACK.md",
+    "delivery_plan": "docs/DOWNLOAD-ENGINE-PLAN.md",
     "compatibility": "docs/COMPATIBILITY.md",
     "user_decisions": "agents/README.md",
     "handoff_rules": "agents/PROTOCOL.md",
     "review_snapshot": "docs/DOWNLOAD-PACK-ACCEPTANCE.md",
     "current_round": "docs/ROADMAP.md#9-当前调度与交付接点",
     "player_flows": "docs/PLAYER-FLOWS.md",
-    "work_package": "docs/LOCAL-VERSIONS-PACK.md",
-    "interface_design": "docs/LOCAL-VERSIONS-PACK.md#contracts",
+    "work_package": "docs/DOWNLOAD-ENGINE-PLAN.md",
+    "interface_design": "docs/DOWNLOAD-ENGINE-INTERFACES.md",
     "temporary_communication": "agents/comm.mjs"
   },
   "roles": {
@@ -33,7 +33,8 @@
         "fixtures/",
         "docs/INTERFACES.md",
         "Cargo.toml",
-        "Cargo.lock"
+        "Cargo.lock",
+        "docs/DOWNLOAD-ENGINE-CONSUMERS.md"
       ]
     },
     "ds-reviewer": {
@@ -59,7 +60,8 @@
     "gpt-executor": {
       "checkpoint": "agents/gpt-executor/CURRENT.json",
       "allowed_scope": [
-        "frontend/"
+        "frontend/",
+        "docs/DOWNLOAD-ENGINE-FRONTEND.md"
       ]
     },
     "leader": {

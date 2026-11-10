@@ -68,7 +68,16 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 9. 当前调度与交付接点
 
-**DOWNLOAD-ENGINE 当前接点：计划待审，未实施。** leader 在 `workspaces/ylmcl-pack-auth` / `codex/leader-pack-auth` 编写计划，基于 `6cd5e9b` 的产品 `3ac8e95`；本轮仅写计划、此路线入口及本人协调记录。拟由主控负责调度/缓存/恢复/事务等复杂交集，ds-executor 辅助明确接口后的机械接入，gpt-executor 辅助单页任务展示，ds-reviewer 负责受控源、基准、debug 与候选。各执行者均未发送/未接收/未开工本包。下一步是按用户确认后的计划固定 D0 输入、scope 与接口交付，原有未验功能和候选/main 边界继续有效。
+**DOWNLOAD-ENGINE 当前接点：已批准，恢复基线后重新开工 D0。** 用户叫停前任并授权新 leader 回到开工前重做、向三个身份派卡。已保存中断现场并恢复唯一未提交的 leader CURRENT；产品源码与计划提交 `1d52bc02006743dcd38f6843ecad14be91c1b00f` 一致，main 仍 `a885ce6`。旧主树其他身份的 dirty 不属本包，原样保留。计划见 [DOWNLOAD-ENGINE-PLAN](DOWNLOAD-ENGINE-PLAN.md)，所有权及消费门见 [INTERFACES](DOWNLOAD-ENGINE-INTERFACES.md)。本轮委托见 agents/GIT。
+
+| Owner | 独立工作树 / 分支 | 立即开工与后续 |
+| --- | --- | --- |
+| leader | `workspaces/ylmcl-pack-auth` / `codex/leader-pack-auth` | D0 边界及基线；连续负责 D1 共享调度、D2 缓存恢复、D3 任务事实、D4/D5 复杂交集、D6 参数及 D7 终验 |
+| ds-executor | `workspaces/ylmcl-engine-backend` / `codex/download-engine-backend` | D0 入口/消费者盘点及固定清单；按明确 SHA 做 CLI 和逐文件移交的机械接线，不自行改共享调度/事务 |
+| gpt-executor | `workspaces/ylmcl-engine-frontend` / `codex/download-engine-frontend` | D0 观察器/推断事实盘点与原动画回归清单；消费 Rust SHA 后同步 Tauri/TS 和任务页/浮标，不另造业务事实 |
+| ds-reviewer | `workspaces/ylmcl-engine-quality` / `codex/download-engine-quality` | D0 多来源受控源、固定清单和基准；持续 debug、定向回归和组装明确候选，产品修补回 owner |
+
+三个执行树从 `1d52bc0` 开始，先接入本轮 D0 文档提交，再本人 brief/claim/checkpoint；不复用旧树 session。任务卡由共享 comm 队列派发，能直达的前端会话另直接投递。已发送只表示进入队列，不表示对方已接收或开工；确认以回信/目标树 CURRENT 为准。D0 独立盘点和夹具现在可做，新接口接线只等对应可构建 SHA，三方自行消费依赖并推进，不逐节点向主控请示。整包验收、main 接收、远端和 Release 仍按原边界。
 
 **下载页衔接**从 `9ceae55` 完成状态刷新与日志隔离，`3b229db` 增加阶段展开，`dd0c7c5` 增加处理中的旋转图标与完成勾选过渡。当前候选复用整合包导入与游戏安装的任务卡片，交接期间显示正在准备安装。下载状态订阅隔离到任务卡和浮标，技术日志折叠时只保留有界尾部，打开后按批刷新。真实进度更快取样，速率以约一秒的墙钟间隔计算。进度条只在实测位置之间过渡。阶段增多时使用 220 ms 展开，处理中图标持续旋转，完成时淡出并画出勾选。减少动态效果设置下即时更新，离开下载页后旋转暂停。原生对照中，旧版导入交接有 8 个空白采样帧并替换卡片，当前候选空白帧为 0 且保留原卡。实际圈圈旋转、完成时淡出和勾选笔画过渡、阶段展开、日志展开、减少动态效果和取消均通过。两次采样均未观察到超过 34 ms 的帧间隔，不能据此宣称通用帧率改善。证据 `target/download-motion-baseline.log` 和 `target/download-motion-icons-final.log`。
 

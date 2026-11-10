@@ -35,6 +35,10 @@
 
 普通依赖和质量候选接收由执行组协调。接入权只用于本包依赖和质量候选，生产文件和本地会话仍由各自 owner 管理。最终集成和更新 main 归 leader，远端和 Release 仍按本文件的明确授权办理。
 
+### DOWNLOAD-ENGINE 的明确委托（2026-11-10）
+
+用户授权 leader 重新开工并向三身份派卡。本包以 `1d52bc0` 为开工基线，文件 owner 见 `docs/DOWNLOAD-ENGINE-INTERFACES.md`。两个执行者可在独立树接入本包已交、范围明确的依赖 SHA；ds-reviewer 可在本包独立质量树组装三位 owner 的明确 SHA、处理机械冲突并提交候选及证据。业务冲突和生产修补回原 owner，不代提交 dirty。无需逐节点请主控批准；最终整包验收和 main 接收仍归 leader，不授权推送或 Release。
+
 ## 3. 接入工作树
 
 已提交基线：`git worktree add -b codex/<topic> workspaces/<tree> <SHA>`，核对HEAD/status后即可接手；只有确需传递未提交输入才plan/bootstrap。源活动session不继承，失败保留现场，不自动删除。
