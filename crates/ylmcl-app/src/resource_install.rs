@@ -308,16 +308,70 @@ impl AppService {
             (resolved.size > 0).then_some(resolved.size),
         );
         crate::transfer::checkpoint().await?;
+        let cache = self
+            .config
+            .data_dir
+            .as_deref()
+            .map(instances::persisted_launcher_settings)
+            .transpose()?
+            .flatten()
+            .and_then(|settings| settings.download.cache_dir);
+        let token = crate::transfer::token();
         let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
-        let transfer = download.download(
-            &spec,
-            destination,
-            DownloadOptions {
-                cancel: Some(crate::transfer::token()),
+        let transfer = async {
+            let options = DownloadOptions {
+                cancel: Some(token.clone()),
                 progress: Some(sender),
                 ..Default::default()
-            },
-        );
+            };
+            if let Some(cache) = cache {
+                let _lease = ylmcl_download::hold_cache_use(&cache, &token)
+                    .await
+                    .map_err(download_error)?;
+                let (blob, _) = download
+                    .cache_sha1(
+                        &cache,
+                        &spec,
+                        options,
+                        self.config.cache_lock_timeout,
+                        self.config.keep_resumable_parts,
+                    )
+                    .await
+                    .map_err(download_error)?;
+                let mut source = tokio::fs::File::open(&blob).await.map_err(|error| {
+                    CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("cannot read cache file {}: {error}", blob.display()),
+                    )
+                })?;
+                let integrity = ylmcl_storage::Integrity::sha1(&resolved.sha1, spec.size)
+                    .map_err(|error| download_error(error.into()))?;
+                let mut destination =
+                    ylmcl_storage::atomic::AtomicFile::create(destination, integrity)
+                        .await
+                        .map_err(|error| download_error(error.into()))?;
+                tokio::select! {
+                    biased;
+                    _ = token.wait() => return Err(crate::source::cancellation_error("while copying a cached resource")),
+                    result = destination.copy_from(&mut source) => result.map_err(|error| download_error(error.into()))?,
+                };
+                if !token.ready().await {
+                    return Err(crate::source::cancellation_error(
+                        "before publishing a cached resource",
+                    ));
+                }
+                destination
+                    .commit()
+                    .await
+                    .map_err(|error| download_error(error.into()))?;
+            } else {
+                download
+                    .download(&spec, destination, options)
+                    .await
+                    .map_err(download_error)?;
+            }
+            Ok::<(), CommandError>(())
+        };
         tokio::pin!(transfer);
         let name = destination
             .file_name()
@@ -327,7 +381,7 @@ impl AppService {
         let mut last_report = std::time::Instant::now() - std::time::Duration::from_secs(1);
         loop {
             tokio::select! {
-                result = &mut transfer => { result.map_err(download_error)?; break; }
+                result = &mut transfer => { result?; break; }
                 Some(update) = progress.recv() => {
                     if last_report.elapsed().as_millis() >= 200 {
                         modpack::report(ylmcl_contract::PackImportUpdate::DownloadingArchive { name: name.clone(), downloaded: update.downloaded, total: update.total });

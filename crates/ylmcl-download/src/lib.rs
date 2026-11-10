@@ -8,6 +8,7 @@
 //! publication, so a failed or cancelled download can never replace a good file.
 
 mod admission;
+mod cache;
 pub mod error;
 pub mod gc;
 pub mod health;
@@ -16,6 +17,7 @@ pub mod manager;
 pub mod mirror;
 mod rate;
 
+pub use cache::hold_cache_use;
 pub use error::DownloadError;
 pub use gc::{gc_download_cache, CacheGcPolicy, GcReport};
 pub use health::{host_of, CoolingHost, SourceHealth, SourceHealthConfig};

@@ -372,6 +372,57 @@ async fn a_declared_file_is_downloaded_verified_and_receipted() {
     assert_eq!(receipts(&data_dir).len(), 1);
 }
 
+#[tokio::test]
+async fn configured_cache_reuses_one_resource_download_across_instances() {
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let app = service(&source, &directory.path().join("data"));
+    let cache = directory.path().join("cache");
+    let mut settings = ylmcl_contract::LauncherSettings::default();
+    settings.download.cache_dir = Some(cache.clone());
+    app.set_launcher_settings(ylmcl_contract::SetLauncherSettingsRequest { settings })
+        .unwrap();
+    let bytes = b"shared resource content";
+    let sha1 = sha1_of(bytes);
+    let route = "/files/example-mod.jar";
+    source.json(
+        "/v2/version/ver-001",
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url(route),
+            &sha1,
+            bytes.len(),
+        ),
+    );
+    source.bytes(route, bytes.to_vec());
+    let first = installed_instance(&app, mod_instance("First", "1.20.1"));
+    let second = installed_instance(&app, mod_instance("Second", "1.20.1"));
+    let relative = Path::new("mods/example-mod.jar");
+    app.install_resource(request(&first.id, Some(sha1.clone())))
+        .await
+        .unwrap();
+    std::fs::write(first.game_dir.join(relative), b"local edit").unwrap();
+    app.install_resource(request(&second.id, Some(sha1.clone())))
+        .await
+        .unwrap();
+
+    assert_eq!(source.hits(route), 1);
+    assert_eq!(
+        std::fs::read(cache.join(format!("{sha1}.blob"))).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        std::fs::read(second.game_dir.join(relative)).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        std::fs::read(first.game_dir.join(relative)).unwrap(),
+        b"local edit"
+    );
+}
+
 const OLD_MOD: &[u8] = b"original example mod";
 const NEW_MOD: &[u8] = b"updated example mod!";
 const UPDATE_ROUTE: &str = "/files/example-mod-v2.jar";

@@ -30,10 +30,9 @@ use ylmcl_core::{
     apply_asset_index, AssetLayout, ChecksumRef, DownloadSource, FileRole, InstallPlan,
     InstallPlanError, InstanceDocument, PlannedFile, SafeRelativePath,
 };
-use ylmcl_download::lock::{lock_path, BlobLock, STALE_LOCK};
 use ylmcl_download::{
-    gc_download_cache, part_meta_path, part_path, AbortHandle, CacheGcPolicy, CancelToken,
-    DownloadConfig, DownloadError, DownloadManager, DownloadSpec, GcReport,
+    gc_download_cache, AbortHandle, CacheGcPolicy, CancelToken, DownloadConfig, DownloadError,
+    DownloadManager, DownloadSpec, GcReport,
 };
 use ylmcl_storage::install::{legacy_lock_path, transaction_dirs};
 use ylmcl_storage::{sha1_file, Integrity, RecoveryReport, StorageError};
@@ -1189,24 +1188,13 @@ impl InstallOrchestrator {
 
         // Readers share one cache-use lease; GC must own it exclusively.
         // Keep it through all copies and native extraction, not only download.
-        let _cache_reader = loop {
-            check_cancelled(options)?;
-            match ylmcl_storage::FileLease::try_acquire(
-                &cache.join(".ylmcl").join("use.lease"),
-                true,
-            ) {
-                Ok(Some(lease)) => break lease,
-                Ok(None) => tokio::time::sleep(Duration::from_millis(25)).await,
-                Err(source) => {
-                    return Err(StorageError::Io {
-                        op: "lock_cache_use",
-                        path: cache.clone(),
-                        source,
-                    }
-                    .into())
-                }
-            }
-        };
+        let _cache_reader = ylmcl_download::hold_cache_use(&cache, &options.cancel)
+            .await
+            .map_err(|error| match error {
+                DownloadError::Cancelled { .. } => OrchestratorError::Cancelled,
+                DownloadError::Storage(error) => error.into(),
+                other => other.into(),
+            })?;
         let mut bytes_downloaded = 0u64;
         let mut plan = input.plan.clone();
         let mut index_entry: Option<Entry> = None;
@@ -2122,72 +2110,51 @@ impl InstallOrchestrator {
             mirror_allowed,
             target,
         } = request;
-        // One process at a time may inspect, download, or replace a blob. The
-        // in-process flight tracker only deduplicates within this launcher, so
-        // a second launcher sharing the cache needs a real file lock. It stays
-        // held through the cache check and the download, never the staging.
-        let claim = tokio::select! {
-            _ = options.cancel.wait() => return Err(OrchestratorError::Cancelled),
-            result = BlobLock::acquire_async(cache, sha.as_str(), self.config.cache_lock_timeout, STALE_LOCK) => result,
-        };
-        let _cache_lock = claim.map_err(|source| StorageError::Io {
-            op: "acquire_cache_lock",
-            path: lock_path(cache, sha.as_str()),
-            source,
-        })?;
-        let blob = cache.join(format!("{sha}.blob"));
-        if blob.is_file() {
-            if matches!(sha1_file(&blob).await, Ok(actual) if actual == sha.as_str()) {
-                return Ok((blob, None));
-            }
-            // The cached blob is corrupt. Drop it and its resumable sidecars so
-            // the downloader cannot resume from bytes that are known bad.
-            let _ = std::fs::remove_file(&blob);
-            let _ = std::fs::remove_file(part_path(&blob));
-            let _ = std::fs::remove_file(part_meta_path(&blob));
-        }
         let spec = DownloadSpec {
             sources: sources.to_vec(),
             checksum: ylmcl_storage::FileHash::sha1(sha.to_string()),
             size,
             mirror_allowed,
         };
-        let report = self
+        let (blob, report) = self
             .download
-            .download(
+            .cache_sha1(
+                cache,
                 &spec,
-                &blob,
                 ylmcl_download::DownloadOptions {
                     cancel: Some(options.cancel.clone()),
                     progress: None,
                     cooldown_wait_limit: options.cooldown_wait_limit,
                 },
+                self.config.cache_lock_timeout,
+                self.config.keep_resumable_parts,
             )
-            .await;
-        match report {
-            Ok(report) => {
-                *downloaded += report.network_bytes;
-                if report.source_index > 0 {
-                    self.emit(
-                        options,
-                        InstallEvent::FileSource {
-                            target: target.to_path_buf(),
-                            source_index: report.source_index,
-                            url: report.source_url.clone(),
-                            attempts: report.attempts,
-                        },
-                    );
-                }
-                Ok((blob, Some(report)))
-            }
-            Err(error) => {
-                if !self.config.keep_resumable_parts {
-                    let _ = std::fs::remove_file(part_path(&blob));
-                    let _ = std::fs::remove_file(part_meta_path(&blob));
-                }
-                Err(error.into())
+            .await
+            .map_err(|error| match error {
+                DownloadError::Cancelled { .. } => OrchestratorError::Cancelled,
+                DownloadError::Storage(
+                    error @ StorageError::Io {
+                        op: "acquire_cache_lock",
+                        ..
+                    },
+                ) => error.into(),
+                other => other.into(),
+            })?;
+        if let Some(report) = &report {
+            *downloaded += report.network_bytes;
+            if report.source_index > 0 {
+                self.emit(
+                    options,
+                    InstallEvent::FileSource {
+                        target: target.to_path_buf(),
+                        source_index: report.source_index,
+                        url: report.source_url.clone(),
+                        attempts: report.attempts,
+                    },
+                );
             }
         }
+        Ok((blob, report))
     }
 
     fn emit(&self, options: &InstallOptions, event: InstallEvent) {
