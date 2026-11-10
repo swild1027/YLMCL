@@ -462,6 +462,7 @@ async fn a_redirect_releases_its_origin_and_waits_for_the_destination() {
 async fn retry_after_blocks_only_its_origin_and_cancel_stops_the_retry() {
     let origin_a = MockServer::start().await;
     let origin_b = MockServer::start().await;
+    let origin_c = MockServer::start().await;
     let dir = temp_dir();
     let manager = DownloadManager::new(DownloadConfig {
         concurrency: 1,
@@ -470,8 +471,10 @@ async fn retry_after_blocks_only_its_origin_and_cancel_stops_the_retry() {
     .unwrap();
     let a = spec(&origin_a, &["/rate-long"], b"hello world");
     let b = spec(&origin_b, &["/ok"], b"hello world");
+    let c = spec(&origin_c, &["/ok"], b"hello world");
     let url_a = reqwest::Url::parse(&a.sources[0]).unwrap();
     let url_b = reqwest::Url::parse(&b.sources[0]).unwrap();
+    let url_c = reqwest::Url::parse(&c.sources[0]).unwrap();
     let cancel = CancelToken::default();
     let waiting = manager.download(
         &a,
@@ -486,10 +489,17 @@ async fn retry_after_blocks_only_its_origin_and_cancel_stops_the_retry() {
             tokio::task::yield_now().await;
         }
         assert!(manager.health().remaining(&url_b, Instant::now()).is_none());
-        manager
-            .download(&b, dir.path().join("b"), DownloadOptions::default())
-            .await
-            .unwrap();
+        assert!(manager.health().remaining(&url_c, Instant::now()).is_none());
+        let start = Instant::now();
+        let (b, c) = tokio::join!(
+            manager.download(&b, dir.path().join("b"), DownloadOptions::default()),
+            manager.download(&c, dir.path().join("c"), DownloadOptions::default()),
+        );
+        b.unwrap();
+        c.unwrap();
+        eprintln!("both healthy origins published in {:?}", start.elapsed());
+        assert_eq!(origin_b.hits("/ok"), 1);
+        assert_eq!(origin_c.hits("/ok"), 1);
         assert_eq!(origin_a.hits("/rate-long"), 1);
         cancel.cancel();
     };
@@ -497,7 +507,7 @@ async fn retry_after_blocks_only_its_origin_and_cancel_stops_the_retry() {
         tokio::join!(waiting, healthy)
     })
     .await
-    .expect("the healthy origin must finish during the other origin's deadline");
+    .expect("both healthy origins must finish during the other origin's deadline");
     assert!(matches!(waiting, Err(DownloadError::Cancelled { .. })));
     assert_eq!(origin_a.hits("/rate-long"), 1);
     assert_eq!(manager.available_permits(), 1);
