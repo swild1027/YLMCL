@@ -457,3 +457,15 @@
 - 工作范围：frontend/、crates/ylmcl-app/、crates/ylmcl-contract/src/、crates/ylmcl-download/、crates/ylmcl-orchestrator/src/zip/、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
 - 后续计划：共享主树干净后接收产品候选3ac8e95；保持各历史未验项的实际边界。
 - 未决或分歧：候选未入main；本轮未验证完整整包安装/进世界或全品类兼容。安装器执行及原子提交按实际阶段开放暂停，退出先取消或收尾。
+
+
+## W-174 · 2026-11-10 12:54 · 下载引擎系统重构计划
+
+- 表达类型：计划、源码核对。
+- 主题与状态：DOWNLOAD-ENGINE-PLAN；done。
+- 内容：多网站并发值得作为核心；需要共享来源预算、真实采样和早期预取。产品3ac8e95已有后台控制与事务，仍缺整合包缓存覆盖、统一恢复和通用URL流程。计划把复杂交集交主控，辅助执行者只做确定接线，质量负责debug及基准。
+- 工程影响：沿既有AppService/download/storage/orchestrator，禁止旧wire回退、重复owner和无路径的corner-case兜底；主控终验。
+- 依据：输入6cd5e9b（产品3ac8e95）；文档4个本地链接、2个围栏块、D0-D7八阶段检查通过；workspace-hygiene只读plan与git diff --check exit0，未跑产品基准。
+- 工作范围：docs/DOWNLOAD-ENGINE-PLAN.md、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
+- 后续计划：后续按用户任务启动D0，先固定明确输入SHA、scope和接口；不根据旧快照重派已交功能。
+- 未决或分歧：共享main未含候选；本包产品未实现，预算参数、分片净收益、真实恢复与兼容均待后续实施验证。
