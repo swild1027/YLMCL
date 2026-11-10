@@ -820,7 +820,7 @@ impl DownloadManager {
             } else if state.expected.is_some() && part_len == expected_size && state.part.is_file()
             {
                 match state
-                    .verify_and_publish(0, 0, part_len, &diagnostics[0])
+                    .verify_and_publish(0, 0, part_len, &diagnostics[0], None)
                     .await
                 {
                     Ok(mut report) => {
@@ -1224,7 +1224,7 @@ impl DownloadManager {
             drop(permit);
             if initial_part_len > 0 && state.size == Some(initial_part_len) {
                 let mut report = state
-                    .verify_and_publish(source_index, attempt, initial_part_len, &source)
+                    .verify_and_publish(source_index, attempt, initial_part_len, &source, None)
                     .await?;
                 report.elapsed = elapsed;
                 return Ok(SourceAttempt::Complete(report));
@@ -1499,24 +1499,8 @@ impl DownloadManager {
         let elapsed = started.elapsed();
         drop(stream);
         drop(permit);
-        file.flush().await.map_err(|source_error| {
-            DownloadError::Storage(StorageError::Io {
-                op: "flush_part",
-                path: state.part.clone(),
-                source: source_error,
-            })
-        })?;
-        file.sync_all().await.map_err(|source_error| {
-            DownloadError::Storage(StorageError::Io {
-                op: "sync_part",
-                path: state.part.clone(),
-                source: source_error,
-            })
-        })?;
-        drop(file);
-
         let mut report = state
-            .verify_and_publish(source_index, attempt, resumed_from, &source)
+            .verify_and_publish(source_index, attempt, resumed_from, &source, Some(file))
             .await?;
         report.elapsed = elapsed;
         report.suggested_file_name = suggested_file_name;
@@ -1634,7 +1618,35 @@ impl PartState {
         attempts: u32,
         resumed_from: u64,
         source_url: &str,
+        writer: Option<File>,
     ) -> Result<DownloadReport, DownloadError> {
+        // Finish the live writer once. A complete part left by an earlier
+        // execution still needs a successful sync before it can be published.
+        let file = match writer {
+            Some(mut file) => {
+                file.flush().await.map_err(|source| StorageError::Io {
+                    op: "flush_part",
+                    path: self.part.clone(),
+                    source,
+                })?;
+                file
+            }
+            None => OpenOptions::new()
+                .write(true)
+                .open(&self.part)
+                .await
+                .map_err(|source| StorageError::Io {
+                    op: "open_part_for_sync",
+                    path: self.part.clone(),
+                    source,
+                })?,
+        };
+        file.sync_all().await.map_err(|source| StorageError::Io {
+            op: "sync_part",
+            path: self.part.clone(),
+            source,
+        })?;
+        drop(file);
         let actual_len = self.part_len().await?;
         if let Some(expected_size) = self.size {
             if actual_len != expected_size {
@@ -1647,9 +1659,6 @@ impl PartState {
             }
         }
 
-        if let Ok(file) = File::open(&self.part).await {
-            let _ = file.sync_all().await;
-        }
         let algorithm = self
             .expected
             .as_ref()

@@ -959,6 +959,33 @@ async fn server_retry_after_is_not_shortened_by_local_backoff_cap() {
 }
 
 #[tokio::test]
+async fn a_complete_part_is_published_only_if_its_checksum_matches() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let body = b"hello world";
+    let download = manager();
+    let spec = spec(&server, &["/ok"], body);
+
+    for (name, seeded, expected_hits) in [("good", body, 0), ("bad", b"wrong bytes", 1)] {
+        let destination = dir.path().join(name);
+        let part = part_of(&destination);
+        std::fs::write(&destination, b"previous contents").unwrap();
+        std::fs::write(&part, seeded).unwrap();
+        let report = download
+            .download(&spec, &destination, DownloadOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(server.hits("/ok"), expected_hits);
+        assert_eq!(
+            report.network_bytes,
+            expected_hits as u64 * body.len() as u64
+        );
+        assert_eq!(std::fs::read(destination).unwrap(), body);
+        assert!(!part.exists());
+    }
+}
+
+#[tokio::test]
 async fn resumes_partial_download_from_an_existing_part_file() {
     let server = MockServer::start().await;
     let dir = temp_dir();
