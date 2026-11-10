@@ -308,14 +308,7 @@ impl AppService {
             (resolved.size > 0).then_some(resolved.size),
         );
         crate::transfer::checkpoint().await?;
-        let cache = self
-            .config
-            .data_dir
-            .as_deref()
-            .map(instances::persisted_launcher_settings)
-            .transpose()?
-            .flatten()
-            .and_then(|settings| settings.download.cache_dir);
+        let cache = self.configured_file_cache()?;
         let token = crate::transfer::token();
         let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
         let transfer = async {
@@ -325,45 +318,17 @@ impl AppService {
                 ..Default::default()
             };
             if let Some(cache) = cache {
-                let _lease = ylmcl_download::hold_cache_use(&cache, &token)
-                    .await
-                    .map_err(download_error)?;
-                let (blob, _) = download
-                    .cache_sha1(
+                download
+                    .copy_cached_sha1(
                         &cache,
                         &spec,
+                        destination,
                         options,
                         self.config.cache_lock_timeout,
                         self.config.keep_resumable_parts,
                     )
                     .await
                     .map_err(download_error)?;
-                let mut source = tokio::fs::File::open(&blob).await.map_err(|error| {
-                    CommandError::new(
-                        ErrorCode::InstallFailed,
-                        format!("cannot read cache file {}: {error}", blob.display()),
-                    )
-                })?;
-                let integrity = ylmcl_storage::Integrity::sha1(&resolved.sha1, spec.size)
-                    .map_err(|error| download_error(error.into()))?;
-                let mut destination =
-                    ylmcl_storage::atomic::AtomicFile::create(destination, integrity)
-                        .await
-                        .map_err(|error| download_error(error.into()))?;
-                tokio::select! {
-                    biased;
-                    _ = token.wait() => return Err(crate::source::cancellation_error("while copying a cached resource")),
-                    result = destination.copy_from(&mut source) => result.map_err(|error| download_error(error.into()))?,
-                };
-                if !token.ready().await {
-                    return Err(crate::source::cancellation_error(
-                        "before publishing a cached resource",
-                    ));
-                }
-                destination
-                    .commit()
-                    .await
-                    .map_err(|error| download_error(error.into()))?;
             } else {
                 download
                     .download(&spec, destination, options)

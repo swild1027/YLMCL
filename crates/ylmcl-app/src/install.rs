@@ -913,6 +913,17 @@ impl crate::AppService {
             .manager(file_download_config(&self.config)?)
             .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))
     }
+
+    pub(crate) fn configured_file_cache(&self) -> Result<Option<PathBuf>, CommandError> {
+        Ok(self
+            .config
+            .data_dir
+            .as_deref()
+            .map(crate::instances::persisted_launcher_settings)
+            .transpose()?
+            .flatten()
+            .and_then(|settings| settings.download.cache_dir))
+    }
 }
 
 #[cfg(test)]

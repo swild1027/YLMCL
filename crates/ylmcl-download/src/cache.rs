@@ -1,7 +1,8 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use ylmcl_storage::{sha1_file, FileLease, HashAlgorithm, StorageError};
+use ylmcl_storage::atomic::AtomicFile;
+use ylmcl_storage::{sha1_file, FileLease, HashAlgorithm, Integrity, StorageError};
 
 use crate::lock::{lock_path, BlobLock, STALE_LOCK};
 use crate::{
@@ -39,6 +40,43 @@ pub async fn hold_cache_use(
 }
 
 impl DownloadManager {
+    /// Reuse a SHA-1 blob and publish a verified, independently writable copy.
+    pub async fn copy_cached_sha1(
+        &self,
+        cache: &Path,
+        spec: &DownloadSpec,
+        destination: &Path,
+        options: DownloadOptions,
+        lock_timeout: Duration,
+        keep_resumable_parts: bool,
+    ) -> Result<(), DownloadError> {
+        let cancel = options.cancel.clone().unwrap_or_default();
+        let _lease = hold_cache_use(cache, &cancel).await?;
+        let (blob, _) = self
+            .cache_sha1(cache, spec, options, lock_timeout, keep_resumable_parts)
+            .await?;
+        let mut source = tokio::fs::File::open(&blob)
+            .await
+            .map_err(|source| StorageError::Io {
+                op: "read_cache_blob",
+                path: blob,
+                source,
+            })?;
+        let integrity = Integrity::sha1(&spec.checksum.value, spec.size)?;
+        let mut copy = AtomicFile::create(destination, integrity).await?;
+        tokio::select! {
+            biased;
+            _ = cancel.wait() => return Err(DownloadError::Cancelled { url: "cache".into() }),
+            result = copy.copy_from(&mut source) => result?,
+        };
+        if !cancel.ready().await {
+            return Err(DownloadError::Cancelled {
+                url: "cache".into(),
+            });
+        }
+        Ok(copy.commit().await?)
+    }
+
     /// Read or fill the existing SHA-1 blob cache. The caller keeps the
     /// shared cache-use lease until it has finished reading the returned path.
     pub async fn cache_sha1(

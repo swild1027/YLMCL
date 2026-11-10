@@ -7,6 +7,7 @@
 //! install job commits.
 
 use std::path::{Component, Path, PathBuf};
+use std::sync::Arc;
 
 use serde_json::Value;
 use tokio::task::JoinSet;
@@ -467,6 +468,9 @@ async fn populate(
     let token = crate::transfer::token();
     crate::transfer::checkpoint().await?;
     let download = service.file_downloader()?;
+    let cache = service.configured_file_cache()?.map(Arc::new);
+    let cache_lock_timeout = service.config.cache_lock_timeout;
+    let keep_resumable_parts = service.config.keep_resumable_parts;
     let archives = overrides.archives;
     report(PackImportUpdate::FilesPlanned {
         extract_overrides: archive.is_some(),
@@ -534,6 +538,7 @@ async fn populate(
             let Some(file) = files.next() else { break };
             let token = token.clone();
             let download = download.clone();
+            let cache = cache.clone();
             let game_dir = game_dir.to_path_buf();
             let target = game_dir.join(&file.path);
             let hash_format = file.hash_format.clone();
@@ -569,26 +574,35 @@ async fn populate(
                     })?;
                 }
                 let spec = DownloadSpec::with_checksum(sources, checksum, size);
-                download
-                    .download(
-                        &spec,
-                        &target,
-                        DownloadOptions {
-                            cancel: Some(token),
-                            ..Default::default()
-                        },
-                    )
-                    .await
-                    .map(|_| ())
-                    .map_err(|error| match error {
-                        DownloadError::Cancelled { .. } => {
-                            cancellation_error("while downloading a pack file")
-                        }
-                        other => CommandError::new(
-                            ErrorCode::InstallFailed,
-                            format!("cannot download pack file {}: {other}", target.display()),
-                        ),
-                    })
+                let options = DownloadOptions {
+                    cancel: Some(token),
+                    ..Default::default()
+                };
+                let result = if let Some(cache) =
+                    cache.filter(|_| spec.checksum.algorithm == ylmcl_storage::HashAlgorithm::Sha1)
+                {
+                    download
+                        .copy_cached_sha1(
+                            &cache,
+                            &spec,
+                            &target,
+                            options,
+                            cache_lock_timeout,
+                            keep_resumable_parts,
+                        )
+                        .await
+                } else {
+                    download.download(&spec, &target, options).await.map(|_| ())
+                };
+                result.map_err(|error| match error {
+                    DownloadError::Cancelled { .. } => {
+                        cancellation_error("while downloading a pack file")
+                    }
+                    other => CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("cannot download pack file {}: {other}", target.display()),
+                    ),
+                })
             });
         }
         let Some(joined) = set.join_next().await else {
@@ -1268,6 +1282,84 @@ mod tests {
             }
             server.await.unwrap();
         }
+    }
+
+    #[tokio::test]
+    async fn a_cached_pack_member_can_be_imported_again_after_the_source_closes() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/member", listener.local_addr().unwrap());
+        let payload = b"shared modpack bytes";
+        let sha1 = ylmcl_storage::sha1_hex(payload);
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 4096];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket
+                .write_all(
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        payload.len()
+                    )
+                    .as_bytes(),
+                )
+                .await
+                .unwrap();
+            socket.write_all(payload).await.unwrap();
+        });
+        let data = data_dir();
+        let path = data.path().join("shared.mrpack");
+        let cache = data.path().join("cache");
+        let index = serde_json::json!({
+            "formatVersion": 1, "game": "minecraft", "versionId": "fixture-1", "name": "Shared",
+            "dependencies": {"minecraft": "1.20.1", "fabric-loader": "0.16.9"},
+            "files": [{"path": "mods/shared.jar", "fileSize": payload.len(),
+                "hashes": {"sha1": sha1}, "downloads": [url]}]
+        });
+        std::fs::write(
+            &path,
+            zip(&[(MODRINTH_INDEX_ENTRY, index.to_string().as_bytes())]),
+        )
+        .unwrap();
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..Default::default()
+        })
+        .unwrap();
+        let mut settings = ylmcl_contract::LauncherSettings::default();
+        settings.download.cache_dir = Some(cache.clone());
+        service
+            .set_launcher_settings(ylmcl_contract::SetLauncherSettingsRequest { settings })
+            .unwrap();
+
+        let first = service
+            .import_modpack(ImportModpackRequest {
+                path: path.clone(),
+                name: Some("First".into()),
+                java: None,
+            })
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let first_file = first.instance.game_dir.join("mods/shared.jar");
+        std::fs::write(&first_file, b"local edit").unwrap();
+        let second = service
+            .import_modpack(ImportModpackRequest {
+                path,
+                name: Some("Second".into()),
+                java: None,
+            })
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read(second.instance.game_dir.join("mods/shared.jar")).unwrap(),
+            payload
+        );
+        assert_eq!(std::fs::read(first_file).unwrap(), b"local edit");
+        assert_eq!(
+            std::fs::read(cache.join(format!("{sha1}.blob"))).unwrap(),
+            payload
+        );
     }
 
     #[tokio::test]
