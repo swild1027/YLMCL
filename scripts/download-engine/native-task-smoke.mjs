@@ -8,8 +8,8 @@ import { spawn } from 'node:child_process';
 // Run a native debug binary while `pnpm dev:native` serves the current UI.
 // Every instance/profile/record belongs to the new, explicitly supplied scratch directory.
 const [binary, scratchArg, portArg = '9417', scenario = 'controls'] = process.argv.slice(2);
-if (!binary || !scratchArg) throw new Error('usage: node native-task-smoke.mjs <binary> <new-absolute-scratch-dir> [CDP-port] [controls|links]');
-if (!['controls', 'links'].includes(scenario)) throw new Error('unknown smoke scenario');
+if (!binary || !scratchArg) throw new Error('usage: node native-task-smoke.mjs <binary> <new-absolute-scratch-dir> [CDP-port] [controls|links|latency]');
+if (!['controls', 'links', 'latency'].includes(scenario)) throw new Error('unknown smoke scenario');
 const scratch = resolve(scratchArg), port = Number(portArg);
 await mkdir(scratch, { recursive: false });
 const dataDir = join(scratch, 'data');
@@ -196,9 +196,44 @@ async function controlScenario() {
   console.log('PASS native task control, reload, close/restart and explicit continue; evidence:', scratch);
 }
 
+async function latencyScenario() {
+  const task = await invoke('start_download', { recipe: { kind: 'import_pack', request: { pack: { path: fixture }, installer_java: null } } });
+  await poll(async () => (await stat(partial)).size > 0, 'latency sample needs an active writer');
+  await run('location.hash="#download?category=tasks"');
+  await poll(() => run('document.querySelectorAll(".native-job").length===1'), 'latency task not rendered');
+  const samples = [];
+  for (let i = 0; i < 20; i++) {
+    const [action, expected, nextAction] = i % 2 === 0 ? ['暂停', 'paused', '继续'] : ['继续', 'running', '暂停'];
+    await poll(() => run(`[...document.querySelectorAll('button')].some(b=>b.textContent.trim()===${JSON.stringify(action)}&&!b.disabled)`), 'latency control unavailable');
+    const elapsedMs = await run(`(async () => {
+      const button = [...document.querySelectorAll('button')].find(b=>b.textContent.trim()===${JSON.stringify(action)}&&!b.disabled);
+      if (!button) throw new Error('latency control changed before click');
+      const began = performance.now();
+      button.click();
+      while (performance.now() - began < 3000) {
+        const { tasks } = await window.__TAURI_INTERNALS__.invoke('list_downloads');
+        const accepted = tasks.some(t=>t.task_id===${JSON.stringify(task.task_id)}&&t.state===${JSON.stringify(expected)});
+        const displayed = [...document.querySelectorAll('button')].some(b=>b.textContent.trim()===${JSON.stringify(nextAction)}&&!b.disabled);
+        if (accepted && displayed) return performance.now() - began;
+        await new Promise(resolve=>setTimeout(resolve, 10));
+      }
+      throw new Error('latency state or render did not settle');
+    })()`);
+    samples.push({ action, elapsedMs });
+  }
+  await click('取消任务');
+  await poll(async () => (await tasks()).some(t => t.task_id === task.task_id && t.state === 'cancelled'), 'latency sample left an active task');
+  await close();
+  const values = samples.map(s => s.elapsedMs).sort((a, b) => a - b);
+  const result = { metric: 'button click to native accepted state and updated action; writer quiescence measured separately by controls', p50Ms: values[9], p95Ms: values[18], samples };
+  await writeFile(join(scratch, 'result.json'), JSON.stringify(result, null, 2));
+  console.log('Native button P50/P95:', result.p50Ms, result.p95Ms);
+  assert(result.p95Ms <= 200, 'latency exceeds D7 target');
+}
+
 try {
   await launch();
-  await (scenario === "links" ? linkScenario() : controlScenario());
+  await ({ controls: controlScenario, links: linkScenario, latency: latencyScenario }[scenario])();
 } finally {
   ws?.close();
   if (child && child.exitCode === null) child.kill();
