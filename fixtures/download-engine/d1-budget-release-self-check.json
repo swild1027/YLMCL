@@ -1,0 +1,742 @@
+{
+  "product": "8611b64c220ee1121656d590626dd6cc870815eb",
+  "rustc": "1.99.1 (58cf8f9c3 2026-10-13)",
+  "cpu": "AMD Ryzen 9 9955HX3D; 16 cores / 32 logical processors",
+  "platform": "Windows",
+  "profile": "release (optimized)",
+  "fixture": "loopback; 40ms body delay; 65 unique 32KiB artifacts; no prefetch or adaptation; cold isolated cache per run; alternating budget order",
+  "samples": [
+    {
+      "elapsed_ms": 1027.2545,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 0,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 936.9153,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 0,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 956.8403,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 0,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1096.6611,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 0,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1043.5007,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 0,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1165.5637000000002,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 1,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1058.4233000000002,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 1,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 993.8487,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 1,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 936.3135,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 1,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1094.0797,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 1,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1117.5035,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 2,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 857.6935,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 2,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 942.4526,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 2,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1083.9153999999999,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 2,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1117.4826,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 2,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1119.5374,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 3,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1119.7124000000001,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 3,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 951.0809,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 3,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 869.8729,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 3,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1058.6200999999999,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 3,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1083.2012,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 4,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 872.7529000000001,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 4,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 943.7871,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 4,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1146.8465,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 4,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1143.8629,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 4,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1072.556,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 5,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1066.0099,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 5,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 886.2415,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 5,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 973.8059999999999,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 5,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1079.7408,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 5,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1046.1555,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 6,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 830.0425,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 6,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 941.0872999999999,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 6,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1067.8087999999998,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 6,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1057.8004999999998,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 6,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1130.6381999999999,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 7,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1162.1449,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 7,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 904.1512,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 7,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 908.052,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 7,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1058.1617,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 7,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1077.7899,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 8,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 881.3516999999999,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 8,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 944.7442,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 8,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1071.4629,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 8,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1141.9696,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 8,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1153.3072,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 9,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1058.0646,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 9,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 917.5818,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 9,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 939.2933999999999,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 9,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1035.423,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 9,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1200.3772999999999,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 10,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 910.3478,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 10,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 989.6837,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 10,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1031.5527,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 10,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1172.9270000000001,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 10,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1072.1651000000002,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 11,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1104.9853,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 11,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 904.2854,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 11,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 898.548,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 11,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1125.2872,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 11,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1035.9823,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 12,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 874.2846,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 12,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1008.4591999999999,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 12,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1053.7569,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 12,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1122.1662000000001,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 12,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1167.9125,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 13,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1122.7252999999998,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 13,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1045.3304,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 13,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 920.4768,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 13,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1054.8112,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 13,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1128.4993000000002,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 14,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 907.4476,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 14,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 964.171,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 14,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1068.5123,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 14,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1144.07,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 14,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1079.1514,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 15,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1072.3206,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 15,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 934.5708999999999,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 15,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 898.4728,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 15,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1051.7438,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 15,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1085.1369,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 16,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 876.2687999999999,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 16,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 975.4874,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 16,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1057.3322,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 16,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1146.5138,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 16,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1109.5058,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 17,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1103.2806,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 17,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 950.2694,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 17,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1083.311,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 17,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1053.8864999999998,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 17,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1035.6767,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 18,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 919.7070000000001,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 18,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 957.8919999999999,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 18,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1175.3278,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 18,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1215.1397,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 18,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1127.4487,
+      "level": 128,
+      "network_bytes": 2129920,
+      "round": 19,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1070.6165999999998,
+      "level": 64,
+      "network_bytes": 2129920,
+      "round": 19,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 961.0246,
+      "level": 32,
+      "network_bytes": 2129920,
+      "round": 19,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 848.5981,
+      "level": 16,
+      "network_bytes": 2129920,
+      "round": 19,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1014.4841,
+      "level": 8,
+      "network_bytes": 2129920,
+      "round": 19,
+      "verified": true
+    }
+  ],
+  "summary": [
+    {
+      "level": 8,
+      "p50_ms": 1058.1617,
+      "p95_ms": 1128.4993000000002,
+      "runs": 20
+    },
+    {
+      "level": 16,
+      "p50_ms": 898.548,
+      "p95_ms": 973.8059999999999,
+      "runs": 20
+    },
+    {
+      "level": 32,
+      "p50_ms": 950.2694,
+      "p95_ms": 1008.4591999999999,
+      "runs": 20
+    },
+    {
+      "level": 64,
+      "p50_ms": 1071.4629,
+      "p95_ms": 1162.1449,
+      "runs": 20
+    },
+    {
+      "level": 128,
+      "p50_ms": 1127.4487,
+      "p95_ms": 1172.9270000000001,
+      "runs": 20
+    }
+  ]
+}

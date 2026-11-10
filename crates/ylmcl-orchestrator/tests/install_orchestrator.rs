@@ -472,8 +472,85 @@ fn indexed_plan(root: &Path, home: &Path, server: &MockServer, index: &[u8]) -> 
     plan
 }
 
-/// Controlled overlap experiment. It is opt-in because it reports timings,
-/// while the gate-based tests below carry the normal regression assertions.
+/// Opt-in timing comparison with an isolated per-origin limit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore]
+async fn controlled_origin_budget_self_check() {
+    // Isolate origin admission from global and preparation limits. The older
+    // five-level sweep varies all three and cannot identify the origin effect.
+    let mut samples = Vec::new();
+    for round in 0..20 {
+        for origin in if round % 2 == 0 { [16, 128] } else { [128, 16] } {
+            let (_dir, root, home) = temp_root();
+            let server = MockServer::start().await;
+            let body = vec![255_u8; 32 * 1024];
+            server.set_body("/delay-lib-client", body.clone());
+            let mut plan = base_plan(
+                &root,
+                &home,
+                planned(
+                    FileRole::ClientJar,
+                    TargetRoot::GameDir,
+                    "client.jar",
+                    &server.url("/delay-lib-client"),
+                    &body,
+                ),
+            );
+            for i in 0..64 {
+                let body = vec![i as u8; 32 * 1024];
+                let route = format!("/delay-lib-{i}");
+                server.set_body(&route, body.clone());
+                plan.libraries.push(planned(
+                    FileRole::Library,
+                    TargetRoot::LibrariesDir,
+                    &format!("lib-{i}.jar"),
+                    &server.url(&route),
+                    &body,
+                ));
+            }
+            let policy = DownloadConfig {
+                concurrency: 256,
+                origin_concurrency: origin,
+                max_attempts: 1,
+                ..Default::default()
+            };
+            let download = DownloadManager::new(policy.clone()).unwrap();
+            let counter = download.network_counter();
+            let config = OrchestratorConfig {
+                download: policy,
+                max_concurrency: 256,
+                prefetch_concurrency: 0,
+                ..Default::default()
+            };
+            let began = Instant::now();
+            let outcome = InstallOrchestrator::new(download, FakeSidecars::failing(), config)
+                .install(
+                    InstallInput {
+                        plan,
+                        instance: instance(),
+                    },
+                    InstallOptions::default(),
+                )
+                .await
+                .unwrap();
+            assert_eq!(counter.load(Ordering::Relaxed), 65 * 32 * 1024);
+            assert!(outcome.marker.is_file());
+            assert_no_transaction_leftovers(&root);
+            samples.push(serde_json::json!({"round":round,"origin":origin,"global":256,"preparation":256,"prefetch":0,"elapsed_ms":began.elapsed().as_secs_f64()*1000.0,"network_bytes":counter.load(Ordering::Relaxed),"verified":true}));
+        }
+    }
+    let summary: Vec<_> = [16,128].into_iter().map(|origin| {
+        let mut times: Vec<_> = samples.iter().filter(|s| s["origin"] == origin).map(|s| s["elapsed_ms"].as_f64().unwrap()).collect();
+        times.sort_by(f64::total_cmp);
+        serde_json::json!({"origin":origin,"global":256,"preparation":256,"runs":times.len(),"p50_ms":times[9],"p95_ms":times[18]})
+    }).collect();
+    let evidence = serde_json::json!({"fixture":"loopback; 40ms body delay; 65 unique 32KiB artifacts; global and preparation fixed at 256; only origin cap varies; no adaptation/prefetch; alternating order; empty artifact cache per run","summary":summary,"samples":samples});
+    if let Some(path) = std::env::var_os("YLMCL_ORIGIN_EVIDENCE") {
+        std::fs::write(path, serde_json::to_vec_pretty(&evidence).unwrap()).unwrap();
+    }
+    println!("{}", serde_json::to_string(&evidence["summary"]).unwrap());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore]
 async fn controlled_request_budget_comparison() {

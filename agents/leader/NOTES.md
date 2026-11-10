@@ -517,3 +517,15 @@
 - 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、scripts/download-engine/、fixtures/download-engine/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md。
 - 后续计划：从D5继续；三位OMP辅助按实际接口/机械工作和审查需要再派。
 - 未决或分歧：D5通用URL、D6 I/O/有限分片、D7公网/长期稳定性及完整真实格式/加载器安装启动世界；回环结果不是公网提速。
+
+
+## W-179 · 2026-11-10 21:50 · D4 下载与安装性能自检
+
+- 表达类型：验证、测量口径修正。
+- 主题与状态：DOWNLOAD-ENGINE；in_progress。
+- 内容：release 预取 P50 440.4→283.9 ms、P95 460.8→298.9 ms；网络字节和请求相同。固定全局/准备窗口后，来源 16 相比 128 的 P50 只低约 4.4%，P95 略高。16 MiB SHA-512 热缓存诊断：现有两遍 P50 49.14 ms，合并校验 34.44 ms，未接产品。
+- 工程影响：明确可复现的局部收益、暂不改来源默认；以实际读写成本而非提高并发数为性能优先项。
+- 依据：docs/DOWNLOAD-ENGINE-VALIDATION.md；fixtures/download-engine 四组 self-check 样本；三个 release 受控基准、定向 Clippy、格式、独立诊断均通过。
+- 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、scripts/download-engine/、fixtures/download-engine/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md。
+- 后续计划：从 D5 继续；D6 优先合并热缓存校验，再分别做复制、同步与准备窗口 A/B；D7 补公网及完整流程终验。
+- 未决或分歧：仍需查重复 I/O、同步和本地排队耗时；完整冷/热缓存、重试、带宽与玩家链路未验。

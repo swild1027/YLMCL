@@ -1,0 +1,344 @@
+{
+  "product": "8611b64c220ee1121656d590626dd6cc870815eb",
+  "rustc": "1.99.1 (58cf8f9c3 2026-10-13)",
+  "cpu": "AMD Ryzen 9 9955HX3D; 16 cores / 32 logical processors",
+  "platform": "Windows",
+  "profile": "release (optimized)",
+  "fixture": "loopback; 150ms body delay on index and six 32KiB artifacts; cold isolated cache every run; alternating order",
+  "samples": [
+    {
+      "elapsed_ms": 436.86039999999997,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 0,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 273.371,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 0,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 284.3456,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 1,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 439.851,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 1,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 439.16650000000004,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 2,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 273.6138,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 2,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 275.0676,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 3,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 440.1897,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 3,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 449.2654,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 4,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 298.8807,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 4,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 287.4955,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 5,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 432.7523,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 5,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 437.6469,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 6,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 272.22429999999997,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 6,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 290.4336,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 7,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 444.7291,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 7,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 441.1763,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 8,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 282.8905,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 8,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 287.3217,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 9,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 442.8182,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 9,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 443.4363,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 10,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 277.66999999999996,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 10,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 289.8792,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 11,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 459.4339,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 11,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 431.7817,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 12,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 293.17359999999996,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 12,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 281.97319999999996,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 13,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 433.6997,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 13,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 442.11089999999996,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 14,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 276.8553,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 14,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 283.30280000000005,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 15,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 444.338,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 15,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 427.9046,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 16,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 283.90369999999996,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 16,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 295.40529999999995,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 17,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 440.37579999999997,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 17,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 469.68219999999997,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 18,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 290.1899,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 18,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 307.0709,
+      "network_bytes": 196622,
+      "prefetch": true,
+      "requests": 7,
+      "round": 19,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 460.8414,
+      "network_bytes": 196622,
+      "prefetch": false,
+      "requests": 7,
+      "round": 19,
+      "verified": true
+    }
+  ],
+  "summary": [
+    {
+      "p50_ms": 440.37579999999997,
+      "p95_ms": 460.8414,
+      "prefetch": false,
+      "runs": 20
+    },
+    {
+      "p50_ms": 283.90369999999996,
+      "p95_ms": 298.8807,
+      "prefetch": true,
+      "runs": 20
+    }
+  ]
+}

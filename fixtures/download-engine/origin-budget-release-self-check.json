@@ -1,0 +1,428 @@
+{
+  "product": "8611b64c220ee1121656d590626dd6cc870815eb",
+  "rustc": "1.99.1 (58cf8f9c3 2026-10-13)",
+  "cpu": "AMD Ryzen 9 9955HX3D; 16 cores / 32 logical processors",
+  "platform": "Windows",
+  "profile": "release (optimized)",
+  "fixture": "loopback; 40ms body delay; 65 unique 32KiB artifacts; global and preparation fixed at 256; only origin cap varies; no adaptation/prefetch; alternating order; empty artifact cache per run",
+  "samples": [
+    {
+      "elapsed_ms": 808.2387,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 0,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 880.4534000000001,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 0,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1001.0147000000001,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 1,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1047.6523,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 1,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1012.4941999999999,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 2,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1156.8232,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 2,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1105.0689,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 3,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1083.3071,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 3,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1082.6989,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 4,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1156.209,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 4,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1123.8815,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 5,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1061.2855000000002,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 5,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1058.4187,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 6,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1147.3697,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 6,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1110.7929000000001,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 7,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1042.2294000000002,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 7,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1086.3829,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 8,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1107.5119,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 8,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1110.0864,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 9,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1119.52,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 9,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1072.4928,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 10,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1127.0565,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 10,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1131.7726,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 11,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1070.7854000000002,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 11,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1120.5773,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 12,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1123.7003000000002,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 12,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1121.2966,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 13,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1133.6097,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 13,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1163.8607000000002,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 14,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1125.7155,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 14,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1152.8812,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 15,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1113.8696,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 15,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1115.5989,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 16,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1159.5624,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 16,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1092.511,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 17,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1062.0544,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 17,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1045.7217,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 18,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1116.5594,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 18,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1113.5834,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 128,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 19,
+      "verified": true
+    },
+    {
+      "elapsed_ms": 1183.3294999999998,
+      "global": 256,
+      "network_bytes": 2129920,
+      "origin": 16,
+      "prefetch": 0,
+      "preparation": 256,
+      "round": 19,
+      "verified": true
+    }
+  ],
+  "summary": [
+    {
+      "global": 256,
+      "origin": 16,
+      "p50_ms": 1072.4928,
+      "p95_ms": 1163.8607000000002,
+      "preparation": 256,
+      "runs": 20
+    },
+    {
+      "global": 256,
+      "origin": 128,
+      "p50_ms": 1121.2966,
+      "p95_ms": 1156.8232,
+      "preparation": 256,
+      "runs": 20
+    }
+  ]
+}

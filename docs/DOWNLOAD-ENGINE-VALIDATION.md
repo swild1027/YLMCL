@@ -22,6 +22,8 @@
 
 ## 受控性能样本
 
+以下两组初始样本使用未优化的 test profile，不能当作 release 性能或 Rust 语言收益证据。release 复测和测量口径修正见本文末尾性能自检。
+
 原始样本不含本机路径或个人数据：
 
 - `fixtures/download-engine/d1-budget-cold.json`：5 档各 20 次，正反顺序交替；每次独立冷缓存，65 个不同的 32 KiB 工件，每个响应体延迟 40 ms，禁用自适应和预取。每次实际网络字节均为 2,129,920，全部产物校验与事务结束检查通过。
@@ -35,7 +37,7 @@
 | 64 | 1013.9 | 1041.8 |
 | 128 | 1007.5 | 1077.0 |
 
-本机端到端样本显示 16 档更适合作为保守的来源起点；并发增加后，磁盘、校验和事务成本已经影响总耗时。由此将自动/守护的每来源起点设为 16；全局上限分别保留 Auto 256、Guarded 128，来源可依据有效吞吐与排队需求在范围内调整。Fixed 仍表达用户指定的全局上限。这不是所有 CDN/网络的最优值证明，D6 继续对 I/O 和大文件进行校准。
+这组编排层样本同时改变全局请求、来源请求和文件准备窗口，显示联合预算 16 档更快，不能据此单独确定最优来源预算，也未量化磁盘/校验成本占比。自动/守护当前每来源暂从 16 开始；全局上限分别保留 Auto 256、Guarded 128，来源可依据有效吞吐与排队需求在范围内调整。Fixed 仍表达用户指定的全局上限。这不是所有 CDN/网络的最优值证明，D6 继续对 I/O 和大文件进行校准。
 
 | 预取 | P50 ms | P95 ms |
 | --- | ---: | ---: |
@@ -47,9 +49,10 @@
 复跑命令（PowerShell；`CARGO_TARGET_DIR` 选本机可用的短路径）：
 
 ```powershell
-$env:YLMCL_BUDGET_EVIDENCE = 'target/d1-budget-evidence.json'
+$evidenceDir = (New-Item -ItemType Directory -Force -Path target).FullName
+$env:YLMCL_BUDGET_EVIDENCE = Join-Path $evidenceDir 'd1-budget-evidence.json'
 cargo test -p ylmcl-orchestrator --test install_orchestrator controlled_request_budget_comparison --locked --offline -- --ignored --nocapture
-$env:YLMCL_PREFETCH_EVIDENCE = 'target/d4-prefetch-evidence.json'
+$env:YLMCL_PREFETCH_EVIDENCE = Join-Path $evidenceDir 'd4-prefetch-evidence.json'
 cargo test -p ylmcl-orchestrator --test install_orchestrator controlled_prefetch_cold_cache_comparison --locked --offline -- --ignored --nocapture
 ```
 
@@ -76,3 +79,63 @@ D1–D4 核心实现与上述受控检查已完成。实际网络字节有来源
 D4 当前预取覆盖最终游戏计划内的已知工件与 sidecar/资产索引重叠；没有并发执行会修改客户端、库或补丁输出的安装处理器，也未扩大为多实例安装事务并行。Forge/NeoForge/Prism 等完整真实安装、启动和进世界仍属 D7 组合验收，现有适配器回归不替代这些结果。
 
 D5 通用 URL、D6 增量哈希/缓冲/同步点与有限分片、D7 公网/长期稳定性和整包实装验收尚未完成。候选未接收进 main，未推送、未发布；旧 Release 不变。
+
+## D4 性能自检（2026-11-10）
+
+生产实现仍为 `8611b64`。本次新增定向实验、诊断程序与证据，不改下载、缓存或安装生产行为。结论为：**已有确定的局部流水线收益；公网冷下载和完整整合包总耗时未建立旧版/新版对照，Rust 的语言性能优势尚不能量化，更不能宣称已充分发挥。**
+
+### release 复测与来源预算隔离
+
+Rust 1.99.1、Windows、AMD Ryzen 9 9955HX3D（16 核/32 逻辑处理器）；优化构建。各档 20 次、顺序交替、每次工件缓存为空。工件校验、网络字节和事务完成检查通过。
+
+| 同一版本的预取开关 | P50 ms | P95 ms |
+| --- | ---: | ---: |
+| 关闭 | 440.4 | 460.8 |
+| 开启 | 283.9 | 298.9 |
+
+P50 减少 35.5%，P95 减少 35.1%。收益与重叠一段 150 ms 的注入等待相符；这是调度优化证据，不是语言对比，也不是公网吞吐或完整玩家流程测速。fixture 共约 192 KiB，不能用于确定大文件或 CPU 上限。
+
+原五档联合预算的 release 复跑，16 / 128 档 P50 为 898.5 / 1127.4 ms；依然混合了请求与准备窗口的变化。新增隔离实验固定全局上限和文件准备窗口为 256，只改变来源上限：
+
+| 每来源上限（全局/准备窗口均为 256） | P50 ms | P95 ms |
+| --- | ---: | ---: |
+| 16 | 1072.5 | 1163.9 |
+| 128 | 1121.3 | 1156.8 |
+
+只改来源后，P50 差异缩小到约 4.4%，P95 未改善；未测置信区间，不把这个差距定为稳健收益。原“已校准来源最优值”的解释过强，应收紧为“16 是当前保守初值”。五档联合预算实验不能证明该值在真实 Auto（全局/准备窗口 256）下最优。D6 需要分别控制网络和本地工作窗口，而不是以更多并发代替本地流水线优化。
+
+原始数据分别为 `d4-prefetch-release-self-check.json`、`d1-budget-release-self-check.json`、`origin-budget-release-self-check.json`，均在 `fixtures/download-engine/`。
+
+### 确认的额外工作与尚待 profiling 的热点
+
+1. **可明确消除的重复校验：非 SHA-1 热缓存。** `download/src/cache.rs:214` 先通过 `verified` 调用 `hash_file(source_algorithm)`，再调用 `hash_file(Sha1)` 检查内部内容地址；而 `storage/src/file_hash.rs:158` 第一遍已同时计算来源散列和 SHA-1。两种身份可从同一 `FileHashes` 结果检查。单独诊断使用 16 MiB SHA-512 工件、温热的 OS 页缓存、两臂各 20 次；现有两次 hash 调用的 P50 为 49.14 ms，合并检查为 34.44 ms（该校验片段减少 29.9%）。逻辑文件读取从 32 MiB 降为 16 MiB；这不是物理盘读量测量，也不是安装整体提速。本次诊断没有把修法接入产品。
+2. **下载与暂存仍有多遍 I/O。** `manager.rs:1361` 逐网络 chunk 写文件，结束后全件读回校验；普通游戏工件随后复制到事务 scratch，再校验私有副本。来源非 SHA-1 的冷缓存还会经过 incoming 到 canonical 的独立复制。独立副本和最终内容校验有必要，优化方向是把复制与验证合成同一次受控读取，并保证续传/损坏/取消回归，不是直接删除验证。
+3. **同步点和本地工作队列尚未完整校准。** 下载首块、周期检查点和末尾同步之后，`verify_and_publish` 还会重新打开文件并尝试同步（错误被忽略）；需要区分检查点与发布职责后再消除重复同步。编排层获取可以并行，但普通 scratch 复制/校验在单个事务循环内顺序执行。本地工作窗口尚未独立于网络预算做完整吞吐/尾延迟测量。
+4. **异步边界存在阻塞操作。** `Job::record/set_phase` 在重要阶段保存记录，`save_record` 使用 `write_atomic_blocking`，部分调用持有 delivery 锁。并非逐 chunk 或逐文件落盘，但同步写入可能阻塞 executor worker 和状态投递；实际占比、锁等待和尾延迟尚未测量。应保持持久化先后关系，以串行 owner/有界 blocking 入口承接，不并发覆盖旧执行。
+5. **完整整合包尚有明确串行依赖。** app 先完成包文件/覆盖内容准备，再交接游戏安装；目前 D4 主要重叠最终游戏计划中的已知工件与 sidecar/索引。安全的不可变工件准备仍有扩展空间，不能把唯一实例事务和处理器顺序误改成多个实例 writer。
+
+诊断源码为 `scripts/download-engine/cache-read-audit.rs`，原始数据为 `fixtures/download-engine/cache-alias-read-self-check.json`。该程序只对照现有哈希调用，不绕过来源或内部身份检查。
+
+### Rust 优势的实际使用与验证缺口
+
+现有数据路径已使用 Rust 内的异步请求与连接复用、有界任务、固定缓冲/流式文件处理；文件内容不经过 React/IPC 搬运。解析/解压沿现有 blocking 入口，缓存和事务保持独立所有权。这些为高效实现提供基础。
+
+当前仍有重复工作和磁盘等待，Rust 不会自动消除这些成本。此次没有其他语言同功能基线，没有完整 AppService/Tauri/UI 冷/热缓存 A/B，也没有 CPU 时间、内存峰值、实际磁盘字节、fsync 次数和队列等待的归因。因此不能给 Rust 一个相对其他语言的倍率，也不能声称网络或 SSD 已跑满。
+
+后续性能优先级：先合并热缓存重复身份校验；再对复制/哈希/同步点和独立本地准备窗口做 release A/B；最后补完整用户流程的冷下载、热缓存、失败重试、大文件和大整合包的分阶段证据。保留既有 D5–D7 功能与终验边界。
+
+复跑：
+
+```powershell
+# 从仓库根目录运行；可将构建目录替换成自己的短路径。
+$env:CARGO_TARGET_DIR = 'C:/yl-download-audit'
+$evidenceDir = (New-Item -ItemType Directory -Force -Path target).FullName
+$env:YLMCL_PREFETCH_EVIDENCE = Join-Path $evidenceDir 'self-check-prefetch-release.json'
+$env:YLMCL_BUDGET_EVIDENCE = Join-Path $evidenceDir 'self-check-budget-release.json'
+$env:YLMCL_ORIGIN_EVIDENCE = Join-Path $evidenceDir 'self-check-origin-release.json'
+cargo test --release -p ylmcl-orchestrator --test install_orchestrator controlled_ --locked --offline -- --ignored --nocapture --test-threads=1
+# 上述 release 构建已产生依赖；NewScratch 必须是尚未存在的目录。
+./scripts/download-engine/run-cache-read-audit.ps1 -BuildTarget $env:CARGO_TARGET_DIR -NewScratch target/new-cache-read-audit
+```
+
+本次 3 个 release 性能用例、定向 Clippy（编排层全目标）与格式检查通过；独立哈希诊断程序优化编译与运行通过。原 809 项/前端/Tauri/真实窗口证据仍绑定原 D4 生产输入，未重新宣称本轮全仓或全路径性能验收。OMP 对测量口径与热路径作了只读交叉检查；I/O 结论以对应实现为准。

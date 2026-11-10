@@ -645,3 +645,17 @@
 结论：D1–D4 当前实现和定向验证已交；main仍a885ce6，候选未接收、未推送、未发布。
 遗留：D5通用URL、D6 I/O/有限分片、D7公网/长期稳定性及完整真实格式/加载器安装启动世界；回环结果不是公网提速。
 下一步：从D5继续；三位OMP辅助按实际接口/机械工作和审查需要再派。
+
+
+## W-179 · 2026-11-10 21:50 · D4 下载与安装性能自检
+
+工作轮数：W-179
+时间：2026-11-10 21:50
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、scripts/download-engine/、fixtures/download-engine/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md
+修改：新增独立来源预算基准、热缓存哈希诊断与四组原始数据；修正 16 路来源初值的证据口径。生产仍为 8611b64。
+发现：release 预取 P50 440.4→283.9 ms、P95 460.8→298.9 ms；网络字节和请求相同。固定全局/准备窗口后，来源 16 相比 128 的 P50 只低约 4.4%，P95 略高。16 MiB SHA-512 热缓存诊断：现有两遍 P50 49.14 ms，合并校验 34.44 ms，未接产品。
+结论：受控安装片段变快，不能外推到公网吞吐、完整整合包或语言倍率；未改变 main 或产品实现。
+遗留：仍需查重复 I/O、同步和本地排队耗时；完整冷/热缓存、重试、带宽与玩家链路未验。
+下一步：从 D5 继续；D6 优先合并热缓存校验，再分别做复制、同步与准备窗口 A/B；D7 补公网及完整流程终验。
