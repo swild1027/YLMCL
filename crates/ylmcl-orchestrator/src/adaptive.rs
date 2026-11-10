@@ -97,21 +97,18 @@ pub struct WindowMetrics {
     /// even when the transport never produced an attempt.
     pub failures: u64,
     pub local_nanos: u64,
-    /// Sum of every download's own transfer time. Bytes divided by this value
-    /// is the throughput of work that actually happened; queueing and backoff
-    /// are not counted, so a short window cannot look slow just because files
-    /// were still in flight when it closed.
+    /// Sum of completed downloads' individual transfer times for diagnostics.
     pub download_nanos: u64,
-    /// Wall time this window was open, used only to age the cooldown.
+    /// Wall time over which the transport byte counter was sampled.
     pub elapsed_nanos: u64,
 }
 
 impl WindowMetrics {
     pub fn throughput_bps(&self) -> u64 {
-        if self.download_nanos == 0 {
+        if self.elapsed_nanos == 0 {
             return 0;
         }
-        ((self.bytes as u128 * 1_000_000_000) / self.download_nanos as u128) as u64
+        ((self.bytes as u128 * 1_000_000_000) / self.elapsed_nanos as u128) as u64
     }
 
     pub fn retry_rate_ppm(&self) -> u64 {
@@ -350,6 +347,17 @@ mod tests {
             download_nanos: 4_000_000_000,
             elapsed_nanos: 4_000_000_000,
         }
+    }
+
+    #[test]
+    fn throughput_uses_wall_time_for_overlapping_and_unfinished_transfers() {
+        let mut window = metrics(8, 8_000_000, 8, 0);
+        window.elapsed_nanos = 2_000_000_000;
+        window.download_nanos = 32_000_000_000;
+        assert_eq!(window.throughput_bps(), 4_000_000);
+        window.downloads = 0;
+        window.download_nanos = 0;
+        assert_eq!(window.throughput_bps(), 4_000_000);
     }
 
     #[test]

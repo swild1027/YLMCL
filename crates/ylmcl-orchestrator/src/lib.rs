@@ -1865,6 +1865,11 @@ impl InstallOrchestrator {
             .unwrap_or(Duration::from_secs(4));
         let mut metrics = WindowMetrics::default();
         let mut window_started = Instant::now();
+        let mut sample =
+            tokio::time::interval_at(tokio::time::Instant::now() + window_length, window_length);
+        sample.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let network_bytes = self.download.network_counter();
+        let mut sampled_bytes = network_bytes.load(Ordering::Relaxed);
         let mut decisions: Vec<ConcurrencyDecision> = Vec::new();
 
         let mut set: JoinSet<(Entry, Result<Fetched, OrchestratorError>)> = JoinSet::new();
@@ -1903,12 +1908,29 @@ impl InstallOrchestrator {
             if in_flight == 0 {
                 break;
             }
-            match set.join_next().await {
+            let joined = tokio::select! {
+                _ = sample.tick(), if controller.is_some() => {
+                    let elapsed = window_started.elapsed();
+                    let received = network_bytes.load(Ordering::Relaxed);
+                    metrics.bytes = received.saturating_sub(sampled_bytes);
+                    metrics.elapsed_nanos = elapsed.as_nanos() as u64;
+                    if let Some(decision) = controller.as_mut().and_then(|controller| controller.observe(&metrics)) {
+                        level = decision.to;
+                        self.emit(options, InstallEvent::Concurrency(decision.clone()));
+                        decisions.push(decision);
+                    }
+                    metrics = WindowMetrics::default();
+                    window_started = Instant::now();
+                    sampled_bytes = received;
+                    continue;
+                }
+                result = set.join_next() => result,
+            };
+            match joined {
                 Some(Ok((entry, Ok(fetched)))) => {
                     in_flight -= 1;
                     if controller.is_some() && fetched.elapsed_nanos > 0 {
                         metrics.downloads += 1;
-                        metrics.bytes += fetched.downloaded_bytes;
                         metrics.attempts += fetched.attempts as u64;
                         metrics.retries += fetched.attempts.saturating_sub(1) as u64;
                         metrics.download_nanos += fetched.elapsed_nanos;
@@ -1939,19 +1961,6 @@ impl InstallOrchestrator {
                     control.circuit.record_success();
                     installed += 1;
                     bytes_downloaded += fetched.downloaded_bytes;
-                    if let Some(controller) = controller.as_mut() {
-                        let elapsed = window_started.elapsed();
-                        if elapsed >= window_length {
-                            metrics.elapsed_nanos = elapsed.as_nanos() as u64;
-                            if let Some(decision) = controller.observe(&metrics) {
-                                level = decision.to;
-                                self.emit(options, InstallEvent::Concurrency(decision.clone()));
-                                decisions.push(decision);
-                            }
-                            metrics = WindowMetrics::default();
-                            window_started = Instant::now();
-                        }
-                    }
                     if let Some(delay) = self.config.between_files_delay {
                         tokio::time::sleep(delay).await;
                     }
