@@ -1,76 +1,79 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 306,
-  "updated_at": "2026-11-10T04:54:16.062Z",
-  "baseline_commit": "6cd5e9b1d8b62b3db42d4cca0d8e52b74e054327",
+  "revision": 311,
+  "updated_at": "2026-11-10T05:26:46.533Z",
+  "baseline_commit": "1d52bc02006743dcd38f6843ecad14be91c1b00f",
   "session": null,
   "task": {
-    "id": "DOWNLOAD-ENGINE-PLAN",
-    "stage": "系统重构计划已编写，产品尚未开工",
-    "status": "done",
-    "objective": "形成多网站并发、缓存恢复、统一任务与安装流水线的可实施优化计划；本轮仅文档",
+    "completed": [
+      "恢复开工基线并保留中断现场",
+      "505dc79固定边界并向三方派卡；前端已领取交a5ea5ff",
+      "ea7832d修复Retry-After，64测试/Clippy/格式通过"
+    ],
+    "objective": "恢复已批准计划的开工基线，固定所有权和三方长任务；主控实现共享调度、缓存恢复、任务事实及事务交集",
+    "dependencies": [
+      "1d52bc02006743dcd38f6843ecad14be91c1b00f"
+    ],
+    "status": "in_progress",
+    "blockers": [],
+    "id": "DOWNLOAD-ENGINE",
     "scope": [
-      "docs/DOWNLOAD-ENGINE-PLAN.md",
+      "crates/ylmcl-download/",
+      "crates/ylmcl-orchestrator/",
+      "crates/ylmcl-storage/",
+      "crates/ylmcl-app/",
+      "crates/ylmcl-contract/",
+      "Cargo.toml",
+      "Cargo.lock",
       "docs/ROADMAP.md",
+      "docs/DOWNLOAD-ENGINE-INTERFACES.md",
+      "agents/GIT.md",
+      "agents/PROJECT.json",
       "agents/leader/",
       "agents/LOG.md"
     ],
-    "non_goals": [
-      "产品代码实现",
-      "向执行者派发开工",
-      "修改共享 main 或旧验收记录"
-    ],
-    "completed": [
-      "编写DOWNLOAD-ENGINE系统计划，明确多网站准入、真实采样、缓存恢复和安装依赖",
-      "定义D0–D7、主控与辅助执行者边界、定向验收和删除冗余约束",
-      "更新本工作树ROADMAP §7/§9；未派发执行，未修改产品代码",
-      "文档本地链接、代码围栏、D0–D7表与路径标识检查通过"
-    ],
     "next_actions": [
-      "后续实施从D0明确输入SHA、scope及最小契约开始；本轮产品与性能均未实施"
+      "接收前端独立Tauri锁闭合SHA",
+      "继续D1共享准入与来源预算；等待后端消费者和质量基线"
     ],
-    "blockers": [],
-    "dependencies": [
-      "3ac8e9570d7dd998ce94c4406f233066ec553cc5"
-    ]
+    "non_goals": [
+      "推送或Release",
+      "覆盖旧工作树其他身份改动",
+      "无意义防御、未发布旧格式兼容"
+    ],
+    "stage": "D0派发完成；D1协议等待首片已交"
   },
   "read_next": [
     "docs/ROADMAP.md",
     "docs/DOWNLOAD-ENGINE-PLAN.md"
   ],
   "working_copy": {
+    "note": "本轮派发与D1首片已提交，剩余仅本人交接记录；全包in_progress",
     "attribution": "leader",
     "paths": [
-      "docs/DOWNLOAD-ENGINE-PLAN.md",
       "docs/ROADMAP.md",
       "agents/leader/CURRENT.json",
       "agents/leader/NOTES.md",
       "agents/LOG.md"
-    ],
-    "note": "均为本轮计划与本人协调记录；精确暂存检查后提交，产品候选不变。"
+    ]
   },
   "evidence": [
     {
+      "summary": "cargo test -p ylmcl-download --locked -- --test-threads=1：34+29+1通过；cargo clippy -p ylmcl-download --all-targets --locked -- -D warnings通过；cargo fmt --all --check通过。首次长target MSVC D8050，短target复跑通过。",
       "kind": "verified",
-      "ref": "docs/DOWNLOAD-ENGINE-PLAN.md",
-      "summary": "一次性只读Node检查：4个本地文档链接存在、2个代码围栏配对、8个D0-D7阶段唯一且完整、无个人绝对路径/秘密标记；git diff --check exit0。"
+      "ref": "ea7832d"
     },
     {
+      "summary": "三任务卡已发送共享队列；前端直达并已交a5ea5ff；另外两方待领取。原有main dirty保持。",
       "kind": "observed",
-      "ref": "6cd5e9b1d8b62b3db42d4cca0d8e52b74e054327",
-      "summary": "源码输入产品3ac8e95；共享main仍a885ce6。本轮未改产品代码或运行性能基准。"
-    },
-    {
-      "kind": "observed",
-      "ref": "scripts/workspace-hygiene.mjs",
-      "summary": "新包计划前只读mode=plan运行完成exit0；未apply、未删除缓存/工作树/证据。"
+      "ref": "505dc79"
     }
   ],
   "handoff": {
-    "summary": "DOWNLOAD-ENGINE计划交付：仅文档和本人协调记录，多网站共享调度/缓存恢复/统一任务/流水线边界及D0-D7已写；产品未开工。",
-    "last_log": "W-174",
-    "released_session": "cc3692de-8212-47c9-9f92-c2f951743fe7",
-    "released_at": "2026-11-10T04:54:16.062Z"
+    "summary": "基线恢复、三卡派发及D1协议首片完成；后端质量待领取，前端D0已交并正在同步Tauri锁；继续D1共享runtime",
+    "last_log": "W-175",
+    "released_session": "42b4762b-7488-4aca-9203-5e3b87ab7475",
+    "released_at": "2026-11-10T05:26:46.533Z"
   }
 }

@@ -589,3 +589,17 @@
 结论：D0-D7设计、依赖和验收计划已编写；未派发实施。文档结构/本地链接及diff检查通过，不构成产品或性能验收。
 遗留：共享main未含候选；本包产品未实现，预算参数、分片净收益、真实恢复与兼容均待后续实施验证。
 下一步：后续按用户任务启动D0，先固定明确输入SHA、scope和接口；不根据旧快照重派已交功能。
+
+
+## W-175 · 2026-11-10 13:26 · 下载引擎恢复基线并重新派发
+
+工作轮数：W-175
+时间：2026-11-10 13:26
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/GIT.md、agents/PROJECT.json、agents/leader/、agents/LOG.md
+修改：505dc79固定D0文件owner/独立树和依赖消费门，三任务卡已入队；ea7832d修复Retry-After秒数和HTTP-date，不截短服务端等待。
+发现：前任中断仅有leader CURRENT未提交，已另存快照/补丁并恢复；main和旧树其他身份成果保留。前端已领取交a5ea5ff，后端质量待领取。
+结论：开工恢复与派发完成；D1协议首片64测试、Clippy、fmt通过，共享runtime尚未交付。
+遗留：独立Tauri锁闭合在前端执行；D1共享准入和D2-D7、真实窗口/性能/安装终验未完成。
+下一步：继续共享runtime、接收明确消费者与质量基准SHA；不重复重做已终验本地版本包。

@@ -469,3 +469,15 @@
 - 工作范围：docs/DOWNLOAD-ENGINE-PLAN.md、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
 - 后续计划：后续按用户任务启动D0，先固定明确输入SHA、scope和接口；不根据旧快照重派已交功能。
 - 未决或分歧：共享main未含候选；本包产品未实现，预算参数、分片净收益、真实恢复与兼容均待后续实施验证。
+
+
+## W-175 · 2026-11-10 13:26 · 下载引擎恢复基线并重新派发
+
+- 表达类型：修改、验证。
+- 主题与状态：DOWNLOAD-ENGINE；in_progress。
+- 内容：前任中断仅有leader CURRENT未提交，已另存快照/补丁并恢复；main和旧树其他身份成果保留。前端已领取交a5ea5ff，后端质量待领取。
+- 工程影响：维持唯一owner，明确任务/来源/缓存所有权；不增加旧wire兼容。
+- 依据：输入1d52bc0；调度505dc79；产品ea7832d；cargo test download 34+29+1，Clippy -D warnings和fmt通过；check-context 0错误。
+- 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/GIT.md、agents/PROJECT.json、agents/leader/、agents/LOG.md。
+- 后续计划：继续共享runtime、接收明确消费者与质量基准SHA；不重复重做已终验本地版本包。
+- 未决或分歧：独立Tauri锁闭合在前端执行；D1共享准入和D2-D7、真实窗口/性能/安装终验未完成。
