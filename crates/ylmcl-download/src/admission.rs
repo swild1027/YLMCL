@@ -50,7 +50,10 @@ struct Origin {
 impl Active {
     fn origin(&mut self, key: &str) -> &mut Origin {
         self.origins.entry(key.into()).or_insert_with(|| Origin {
-            controller: self.adaptive.clone().map(AdaptiveController::new),
+            controller: self.adaptive.clone().map(|mut policy| {
+                policy.max = policy.max.min(self.origin_limit).min(self.global_limit);
+                AdaptiveController::new(policy)
+            }),
             metrics: WindowMetrics::default(),
             started: Instant::now(),
             received_bytes: 0,
@@ -496,6 +499,39 @@ mod tests {
             .all(|s| s.request_limit == 1));
         drop((wait_a, wait_b, held_a, held_b));
         assert_eq!(admission.available(), 8);
+    }
+    #[tokio::test]
+    async fn the_controller_uses_the_real_ceiling_and_pressure_reduces_it_immediately() {
+        let admission = Arc::new(Admission::new(2, 32));
+        admission.configure(2, 32, Some(AdaptiveConfig::guarded()));
+        admission.sampling.store(true, Ordering::Relaxed);
+        let health = SourceHealth::new(Default::default());
+        let url = Url::parse("https://limited.test/").unwrap();
+        let first = admission
+            .acquire(&url, &health, 0, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let second = admission
+            .acquire(&url, &health, 0, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let mut queued = Box::pin(admission.acquire(&url, &health, 0, RequestClass::Artifact));
+        assert!(futures_util::poll!(&mut queued).is_pending());
+        let now = Instant::now();
+        admission.received(&url, 100_000);
+        admission.sample(now + Duration::from_secs(2));
+        assert!(
+            admission.decisions().is_empty(),
+            "a trial cannot exceed the physical budget"
+        );
+        assert_eq!(admission.snapshots(&health)[0].request_limit, 2);
+        for _ in 0..3 {
+            admission.pressure(url.as_str());
+        }
+        admission.sample(now + Duration::from_secs(4));
+        assert_eq!(admission.snapshots(&health)[0].request_limit, 1);
+        drop((queued, first, second));
+        assert_eq!(admission.available(), 2);
     }
 }
 

@@ -1755,62 +1755,72 @@ impl InstallOrchestrator {
         tokio::task::spawn_blocking(move || {
             let (root, original_root, all_planned) =
                 (&root, &original_root, all_planned.as_slice());
-        let mut candidates: Vec<(Entry, bool)> = Vec::new();
-        for file in all_planned {
-            if cancel.is_cancelled() { return Err(OrchestratorError::Cancelled); }
-            if file.role == FileRole::AssetIndex || file.role == FileRole::AssetObject {
-                continue;
+            let mut candidates: Vec<(Entry, bool)> = Vec::new();
+            for file in all_planned {
+                if cancel.is_cancelled() {
+                    return Err(OrchestratorError::Cancelled);
+                }
+                if file.role == FileRole::AssetIndex || file.role == FileRole::AssetObject {
+                    continue;
+                }
+                let entry = entry_for(root, original_root, &plan.layout, file, &sidecars, 0)?;
+                candidates.push((entry, false));
             }
-            let entry = entry_for(root, original_root, &plan.layout, file, &sidecars, 0)?;
-            candidates.push((entry, false));
-        }
-        if let Some(entry) = index_entry {
-            candidates.push((entry, false));
-        }
-        for object in &plan.assets.objects {
-            if cancel.is_cancelled() { return Err(OrchestratorError::Cancelled); }
-            let entry = entry_for(root, original_root, &plan.layout, &object.file, &sidecars, 0)?;
-            candidates.push((entry, false));
-        }
-        for object in &plan.assets.objects {
-            if cancel.is_cancelled() { return Err(OrchestratorError::Cancelled); }
-            if let Some(entry) = virtual_entry(root, original_root, &plan, object, &sidecars)? {
-                candidates.push((entry, true));
+            if let Some(entry) = index_entry {
+                candidates.push((entry, false));
             }
-        }
+            for object in &plan.assets.objects {
+                if cancel.is_cancelled() {
+                    return Err(OrchestratorError::Cancelled);
+                }
+                let entry = entry_for(root, original_root, &plan.layout, &object.file, &sidecars, 0)?;
+                candidates.push((entry, false));
+            }
+            for object in &plan.assets.objects {
+                if cancel.is_cancelled() {
+                    return Err(OrchestratorError::Cancelled);
+                }
+                if let Some(entry) = virtual_entry(root, original_root, &plan, object, &sidecars)? {
+                    candidates.push((entry, true));
+                }
+            }
 
-        let mut seen: HashMap<String, Sha1Hex> = HashMap::new();
-        let mut items = Vec::with_capacity(candidates.len());
-        for (mut entry, virtual_copy) in candidates {
-            if cancel.is_cancelled() { return Err(OrchestratorError::Cancelled); }
-            let key = entry.key();
-            let disposition = match seen.get(&key) {
-                Some(known) if known != &entry.sha => {
-                    return Err(OrchestratorError::TargetConflict {
-                        target: entry.target.clone(),
-                        first: known.clone(),
-                        second: entry.sha.clone(),
-                    });
+            let mut seen: HashMap<String, Sha1Hex> = HashMap::new();
+            let mut items = Vec::with_capacity(candidates.len());
+            for (mut entry, virtual_copy) in candidates {
+                if cancel.is_cancelled() {
+                    return Err(OrchestratorError::Cancelled);
                 }
-                Some(_) => Disposition::Skip(SkipReason::DuplicateTarget),
-                None => {
-                    seen.insert(key, entry.sha.clone());
-                    if verify_existing && entry.target.is_file() && matches!(sha1_file_blocking(&entry.target), Ok(actual) if actual == entry.sha.as_str()) {
-                        Disposition::Skip(SkipReason::AlreadyValid)
-                    } else {
-                        Disposition::Stage
+                let key = entry.key();
+                let disposition = match seen.get(&key) {
+                    Some(known) if known != &entry.sha => {
+                        return Err(OrchestratorError::TargetConflict {
+                            target: entry.target.clone(),
+                            first: known.clone(),
+                            second: entry.sha.clone(),
+                        });
                     }
-                }
-            };
-            entry.id = items.len() + 1;
-            items.push(InventoryItem {
-                entry,
-                disposition,
-                virtual_copy,
-            });
-        }
-        Ok((plan, sidecars, items))
-        }).await.map_err(|error| OrchestratorError::TaskPanicked(error.to_string()))?
+                    Some(_) => Disposition::Skip(SkipReason::DuplicateTarget),
+                    None => {
+                        seen.insert(key, entry.sha.clone());
+                        if verify_existing && entry.target.is_file() && matches!(sha1_file_blocking(&entry.target), Ok(actual) if actual == entry.sha.as_str()) {
+                            Disposition::Skip(SkipReason::AlreadyValid)
+                        } else {
+                            Disposition::Stage
+                        }
+                    }
+                };
+                entry.id = items.len() + 1;
+                items.push(InventoryItem {
+                    entry,
+                    disposition,
+                    virtual_copy,
+                });
+            }
+            Ok((plan, sidecars, items))
+        })
+        .await
+        .map_err(|error| OrchestratorError::TaskPanicked(error.to_string()))?
     }
 
     /// Fetch one entry into the content-addressed cache. This half never

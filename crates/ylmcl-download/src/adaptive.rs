@@ -178,7 +178,6 @@ pub struct AdaptiveController {
     probe: Option<Probe>,
     probe_delay: Duration,
     cooldown: Duration,
-    windows: usize,
 }
 
 impl AdaptiveController {
@@ -189,7 +188,6 @@ impl AdaptiveController {
             probe: None,
             probe_delay: Duration::from_secs(2),
             cooldown: Duration::ZERO,
-            windows: 0,
 
             config,
         }
@@ -216,7 +214,6 @@ impl AdaptiveController {
         // A single retry or a single failure is noise, and a tiny window cannot
         // justify halving the whole install. Require both evidence and signal.
         if pressure >= PRESSURE_SIGNALS || (enough_signal && retry_rate > RETRY_RATE_LIMIT_PPM) {
-            self.windows += 1;
             let next = (from / 2).max(self.config.min);
             self.level = next;
             self.cooldown = BACKOFF_COOLDOWN;
@@ -273,10 +270,26 @@ impl AdaptiveController {
             }
             return None;
         }
-        if !enough_signal || self.cooldown > Duration::ZERO || pressure > 0 {
+        if pressure > 0 {
+            if let Some(probe) = self.probe.take() {
+                self.level = probe.level;
+                self.cooldown = Duration::from_secs(2);
+                return Some(self.decision(
+                    from,
+                    probe.level,
+                    ConcurrencyAction::Backoff,
+                    "trial encountered retry/failure noise; restoring the validated budget".into(),
+                    metrics,
+                    throughput,
+                    retry_rate,
+                    local_share,
+                ));
+            }
             return None;
         }
-        self.windows += 1;
+        if self.cooldown > Duration::ZERO {
+            return None;
+        }
         if let Some(mut probe) = self.probe.take() {
             probe.bytes = probe.bytes.saturating_add(metrics.bytes);
             probe.elapsed_nanos = probe.elapsed_nanos.saturating_add(metrics.elapsed_nanos);
@@ -310,7 +323,7 @@ impl AdaptiveController {
             }
             self.probe_delay = Duration::from_secs(2);
         }
-        if metrics.queued_requests == 0 || from >= self.config.max {
+        if !enough_signal || metrics.queued_requests == 0 || from >= self.config.max {
             return None;
         }
         let next = from.saturating_mul(2).min(self.config.max);
@@ -325,27 +338,6 @@ impl AdaptiveController {
         Some(self.decision(from, next, ConcurrencyAction::Ramp,
             "queued demand: trial a larger budget, retain it only with measured throughput gain".into(),
             metrics, throughput, retry_rate, local_share))
-    }
-
-    #[cfg(test)]
-    pub fn finalize(self) -> ConcurrencyReport {
-        let note = if self.windows == 0 {
-            format!(
-                "install finished before a full guardrail window; stayed at {}",
-                self.level
-            )
-        } else {
-            format!(
-                "install finished after {} window(s) at {}; the guardrail never settles",
-                self.windows, self.level
-            )
-        };
-        ConcurrencyReport {
-            initial: self.config.initial,
-            final_level: self.level,
-            note,
-            windows: Vec::new(),
-        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -421,10 +413,6 @@ mod tests {
         let controller = AdaptiveController::new(AdaptiveConfig::default());
         assert_eq!(controller.level(), 16);
         assert_eq!(AdaptiveConfig::guarded().initial, 16);
-        let report = controller.finalize();
-        assert_eq!(report.initial, 16);
-        assert_eq!(report.final_level, 16);
-        assert!(report.note.contains("stayed at 16"));
     }
 
     #[test]
@@ -537,6 +525,25 @@ mod tests {
             controller.observe(&metrics(64, 850_000, 64, 0)).unwrap().to,
             16
         );
+    }
+
+    #[test]
+    fn light_pressure_cannot_leave_an_unvalidated_trial_running() {
+        let mut controller = AdaptiveController::new(AdaptiveConfig::guarded());
+        controller.observe(&metrics(64, 1_000_000, 64, 0)).unwrap();
+        let rollback = controller.observe(&metrics(64, 1_000_000, 64, 1)).unwrap();
+        assert_eq!((rollback.from, rollback.to), (32, 16));
+        assert!(rollback.reason.contains("noise"));
+    }
+
+    #[test]
+    fn sparse_windows_still_finish_an_inflight_trial() {
+        let mut controller = AdaptiveController::new(AdaptiveConfig::guarded());
+        controller.observe(&metrics(8, 64 * 1024, 8, 0)).unwrap();
+        let sparse = metrics(7, 56 * 1024, 7, 0);
+        assert!(!sparse.has_enough_signal());
+        assert!(controller.observe(&sparse).is_none());
+        assert_eq!(controller.observe(&sparse).unwrap().to, 16);
     }
 
     #[test]
