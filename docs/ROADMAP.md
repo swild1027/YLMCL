@@ -8,7 +8,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 2. 当前基线
 
-- 当前共享 main 为 `a885ce6`；LittleSkin、扩展整合包导入和统一后台下载仍在 `codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，最新产品候选 `dbbffba`，尚未合入 main。以下本机版本包基线与旧交付为历史接点。
+- 当前共享 main 为 `a885ce6`；LittleSkin、扩展整合包导入和统一后台下载仍在 `codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，最新产品候选 `98bf8d2`，尚未合入 main。优化切片与受测主流程已终验；共享 main 的其他身份未提交协作记录保留，未在脏主树更新 main。以下本机版本包基线与旧交付为历史接点。
 - 本机版本包的产品基线为 main `f5a5e72aea039809357b3aeade89b96c628a7d66`。计划接收后，各角色从开工卡指定的已提交 SHA 接入。新增功能的候选与验收证据由各 owner 和质量绑定实际 SHA。
 - 上一轮产品接收提交为 `5db7eb2`，其后有下载中心精修、CurseForge 接入、验证修补和工作树卫生记录。旧质量树 `c9b7590` 属于 M2/M3 历史快照。上一轮交付 SHA 和证据按[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)追溯。
 - 已实现：游戏/组件目录、一次确认创建安装、真实 Modrinth 查询与具体文件、受管收据和基础管理、在线/本地 mrpack、光影/材质/数据包目标写入。
@@ -41,7 +41,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 7. 当前轮与后续
 
-**DOWNLOAD-ENGINE 已推进至 D7，整包暂不接收，产品候选 `dbbffba`。** D1–D5 已交共享运行时、缓存恢复、任务接线、有界预取和链接保存。D6 收敛热缓存校验和最终发布同步。D7 的原生控制和原版热缓存安装进世界通过。公网冷装、线上整合包与公开包 A/B 仍待完成。D7 后按用户决定为已知大小且带可信摘要的 ≤64 KiB 工件启用一次写入和最终同步。当前分工见 §9，证据见 [VALIDATION](DOWNLOAD-ENGINE-VALIDATION.md)。
+**DOWNLOAD-ENGINE 本轮优化与 D7 受测主流程终验完成，产品候选 `98bf8d2`。** D1–D6 及小文件一次写入基础上，修整发布后清理、重复摘要/复制、内核锁、下载补槽、状态锁内持久化和提交后 GC。最终根 workspace 813、前端116、独立Tauri7通过；原版空缓存实装、公开FO三组交错A/B、两者进世界保存退出通过。本地512件样本P50/P95减少2.88%/5.75%，公网整体提速未证实。真实授权、公开Solder世界和长时稳定性保持未验。共享main脏树中的他人成果保留，候选未自动合入。当前接点见 §9，证据见 [VALIDATION](DOWNLOAD-ENGINE-VALIDATION.md)。
 
 **TRANSFER-CONTROL · 2026-11-10 · leader 独立修复，产品 `3ac8e95`。** 在线整合包曾在确认弹窗中等待整个导入，忙碌状态同时禁用关闭/取消，且导入、资源安装和 Mod 更新没有接入安装 Job 的控制通道。这是本轮需要撤销的实际锁死设计；前轮图标/帧采样验收没有覆盖此入口的操作闭环。
 
@@ -68,18 +68,18 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 9. 当前调度与交付接点
 
-**DOWNLOAD-ENGINE 当前候选 `dbbffba`。** 主控在 `workspaces/ylmcl-pack-auth` / `codex/leader-pack-auth` 接入小文件一次写入。D7 公网接收条件待补，验收证据各自绑定产品提交。计划见 [PLAN](DOWNLOAD-ENGINE-PLAN.md)，当前 wire/消费接口见 [INTERFACES](DOWNLOAD-ENGINE-INTERFACES.md)，复跑方式和限制见 [VALIDATION](DOWNLOAD-ENGINE-VALIDATION.md)。
+**DOWNLOAD-ENGINE 当前产品 `98bf8d2`，本轮优化切片与受测主流程验收通过。** 主控在 `workspaces/ylmcl-pack-auth` / `codex/leader-pack-auth` 交付修整与最终证据；没有待运行的本轮基准或测试窗口。main仍为`a885ce6`，其未提交的其他身份协作记录不由本轮覆盖或代提交；待主树干净后按独立集成流程接收明确SHA，不推送、不Release。计划见 [PLAN](DOWNLOAD-ENGINE-PLAN.md)，当前 wire/消费接口见 [INTERFACES](DOWNLOAD-ENGINE-INTERFACES.md)，复跑方式和限制见 [VALIDATION](DOWNLOAD-ENGINE-VALIDATION.md)。
 
 | Owner | 当前交付与状态 | 下一步边界 |
 | --- | --- | --- |
-| leader | 完成 D6 对照并保留单流；执行 D7 原生、公网、热缓存与运行验收。 | 保留候选与证据；补齐公网、公开包对照和代表性兼容场景才接收。 |
-| ds-executor / OMP 后端 | 交付分片对照建议，拆分每连接限速与来源共享限速。 | 本轮没有实现任务。 |
-| gpt-executor / OMP 前端 | 交付原生任务操作核对点，区分按钮接受与实际停止写入。 | 本轮没有实现任务。 |
-| ds-reviewer / OMP 审查 | 交付 D7 接收矩阵，复核实装、运行与外部来源证据口径。 | 基准和运行验收由 leader 执行。 |
+| leader | 完成性能/架构修整、最终检查、三组公开实装与原版/FO世界核验；代码与证据均提交。 | 保留候选，主树干净后按明确SHA集成；长期/授权/其他公开格式不扩大宣称。 |
+| ds-executor / OMP 后端 | 完成缓存锁、摘要、异步边界与热路径文本复核；leader按源码裁定并实施。 | 本轮无待执行实现。 |
+| gpt-executor / OMP 前端 | 完成任务持久化、GC字段消费者和真实窗口控制范围复核。 | 本轮无待执行实现。 |
+| ds-reviewer / OMP 审查 | 完成发布/GC边界、Retry-After恢复与性能结论口径复核。 | 本轮文本复核已收取；实际跑测由leader承担。 |
 
 三位辅助角色在 OMP 按需提供文本工作，没有本候选终端执行能力；原执行树/旧会话保持现场，不能据旧 CURRENT 重派已交功能，也不能把 OMP 意见算成独立跑测。后续以真实依赖拆出能减少主控工作量的具体任务。
 
-**D6 收口及 D7 验收。** 8 MiB 回环中，四分片在单连接受限时的 P50 为 117.03 ms（单流 340.13 ms），在来源共享限速时为 351.55 ms（单流 341.29 ms）。生产仍用单流。D7 原生任务按钮 P95 18.3 ms；原版 1.20.1 使用已验证缓存提交安装、进入世界并保存退出。公网冷装、公开整合包全程和交错 A/B 证据不足；接收停在 D7。详见 [D7 验证](DOWNLOAD-ENGINE-VALIDATION.md#d7-整包验收)。
+**D6 收口及 D7 当前结果。** 生产保留单流，分片原型只在每连接受限时获益。最终原生按钮P95 28.8 ms；原版空缓存Auto/4提交3,644件用346.575 s；FO三组基线/候选全部实装成功，总耗时中位124.315/125.933 s，未证明公网提速。原版与FO均进世界、保存、exit0，FO窗口由用户操作，主控核日志。512件本地最终20对样本P50 3,807.002→3,697.512 ms，P95 4,133.988→3,896.134 ms。详见 [当前终验](DOWNLOAD-ENGINE-VALIDATION.md#2026-11-11-性能与架构修整终验)，旧D7未验记录保留其原时间与输入。
 
 D1 现在按 origin 独立采样与调整，元信息和文件共享请求/字节预算。D2 全部现有 FileHash 均可复用缓存，已验证文件保留，任务配方、缓存根和单记录租约支持关闭后继续。D3 由现有 Job 投影稳定任务与单次执行，前端只显示事实；完整整合包在一个任务内导入并安装。D4 最多 8 个已知工件与 sidecar/索引解析重叠，正常暂存消费同一结果，任何出口先汇合，实例提交顺序不变。
 

@@ -701,3 +701,31 @@
 结论：切片交候选，正常小文件仅做最终同步。大文件和已有断点沿流式路径。
 遗留：公网整包速度对照和原 D7 接收缺口待补。
 下一步：以真实小文件批次和相同来源复跑冷装及重试。
+
+
+## W-183 · 2026-11-11 14:28 · 下载引擎性能架构修整与受测主流程终验
+
+工作轮数：W-183
+时间：2026-11-11 14:28
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-download/、crates/ylmcl-storage/、crates/ylmcl-orchestrator/、crates/ylmcl-app/、crates/ylmcl-cli/、frontend/src-tauri/、scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/leader/、agents/LOG.md、crates/ylmcl-contract/、docs/DOWNLOAD-ENGINE-REVIEW.md
+修改：75748e1/98bf8d2修整成功边界、缓存锁/摘要/复制、补槽、持久化与后台GC；提交可复跑基准及最终证据。
+发现：最终813根测试、116前端、7Tauri通过；20对512件样本P50/P95减少2.88%/5.75%。原版冷装346.575s，公开FO六次实装与51成员校验全部成功，原版和FO均进世界保存exit0。公网中位124.315/125.933s，没有整体提速结论。
+结论：本轮优化切片及受测主流程验收通过，未扩大授权/全品类/长时稳定性声明。
+遗留：共享main有其他身份未提交记录，未更新main；真实授权、公开Solder世界与长时/干净机仍未验。
+下一步：主树干净后在独立集成树按明确产品及证据SHA接收；其余未验另按用户需求排期。
+
+
+## W-184 · 2026-11-11 14:31 · 终验收尾索引与格式检查
+
+工作轮数：W-184
+时间：2026-11-11 14:31
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-download/、crates/ylmcl-storage/、crates/ylmcl-orchestrator/、crates/ylmcl-app/、crates/ylmcl-cli/、frontend/src-tauri/、scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/leader/、agents/LOG.md、crates/ylmcl-contract/、docs/DOWNLOAD-ENGINE-REVIEW.md
+修改：将新PowerShell基准复跑脚本尾部改为单个换行，完成收尾索引检查；无生产语义变更。
+发现：最终staged diff与git-doctor通过，文档299链接检查无错误。产品、性能、原生及世界结论见W-183与终验记录。
+结论：98bf8d2产品及完整证据可交付；本轮无后台测试或游戏窗口遗留。
+遗留：main仍有其他身份未提交记录；未验范围见ROADMAP与VALIDATION。
+下一步：按W-183接点，在干净主树和独立集成树接收明确SHA。

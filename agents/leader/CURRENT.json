@@ -1,48 +1,54 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 350,
-  "updated_at": "2026-11-11T04:45:29.758Z",
-  "baseline_commit": "dbbffba062b7865df3d2ec66760497fa4a7a4d90",
+  "revision": 361,
+  "updated_at": "2026-11-11T06:31:33.609Z",
+  "baseline_commit": "98bf8d2f67e9fa140be7b4fa46078e9be4342258",
   "session": null,
   "task": {
     "completed": [
-      "D1–D5 统一共享运行时、缓存恢复、权威任务、预取、链接保存已交候选。",
-      "D6 交热缓存双重身份单遍检查与最终同步；暂存、body I/O 与有限 Range 对照后保留现行默认。",
-      "D7 原生控制、来源隔离、原版热装进世界、Prism 补丁实装启动和 Modrinth 容器校验已复验。",
-      "已知长度和可信摘要的 ≤64 KiB 工件使用有界内存接收、一次写入和最终同步。"
+      "75748e1/98bf8d2完成发布边界、小文件摘要、非SHA1缓存提升、内核锁、补槽、持久化与后台GC修整。",
+      "最终workspace813通过/6忽略，frontend116、Tauri7通过；对应Clippy、格式、native smoke与release CLI均有记录。",
+      "原版Auto/4空缓存346.575s提交3644件，实际进世界保存exit0。",
+      "公开FO三组交错A/B六次完整实装；51成员逐项SHA512通过，最终CLI启动149模组条目、用户进世界保存exit0。",
+      "独立target无后台构建/安装的512件20对样本P50/P95减少2.88%/5.75%；公网未证明提速。"
     ],
-    "objective": "启用已知长度、有可信摘要的有界小文件接收与一次最终发布同步",
+    "objective": "完成审查确定的发布边界、流水线、缓存锁、重复I/O和持久化改进，绑定最终输入验收",
     "dependencies": [
       "9e9ae241a4b65c554a8aa71667c2d1c913f74b2c",
       "2673859",
       "dbbffba062b7865df3d2ec66760497fa4a7a4d90"
     ],
-    "status": "blocked",
-    "blockers": [
-      "公网原版冷装未提交；公开包全链路和交错 A/B 不齐。",
-      "公开 Solder 安装启动、授权和长时稳定性未验；一次 natives 发布失败未能复现。"
-    ],
+    "status": "done",
+    "blockers": [],
     "id": "DOWNLOAD-ENGINE",
     "scope": [
-      "crates/ylmcl-download/src/manager.rs",
-      "crates/ylmcl-download/tests/",
+      "crates/ylmcl-download/",
+      "crates/ylmcl-storage/",
+      "crates/ylmcl-orchestrator/",
+      "crates/ylmcl-app/",
+      "crates/ylmcl-cli/",
+      "frontend/src-tauri/",
+      "scripts/download-engine/",
+      "fixtures/download-engine/",
       "docs/ROADMAP.md",
       "docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "docs/DOWNLOAD-ENGINE-INTERFACES.md",
       "agents/leader/",
       "agents/LOG.md",
-      "crates/ylmcl-orchestrator/tests/install_orchestrator.rs"
+      "crates/ylmcl-contract/",
+      "docs/DOWNLOAD-ENGINE-REVIEW.md"
     ],
     "next_actions": [
-      "沿既有 D7 验收补公网冷装和整包对照，按实际可启动耗时评估小文件收益。",
-      "保留既有代表性组合和 Windows natives 复现项。"
+      "主树干净后按独立集成流程接收明确98bf8d2及本轮证据提交；不覆盖主树其他身份记录，不推送或Release。",
+      "真实授权、公开Solder世界、长期稳定性等保留原未验范围，按实际用户路径另排。"
     ],
     "non_goals": [
       "推送或Release",
       "覆盖旧工作树其他身份改动",
       "无意义防御、未发布旧格式兼容"
     ],
-    "stage": "小文件一次写入已交，D7 公网验收待补"
+    "stage": "本轮优化与受测主流程终验完成"
   },
   "read_next": [
     "docs/ROADMAP.md",
@@ -51,56 +57,60 @@
     "docs/DOWNLOAD-ENGINE-PLAN.md"
   ],
   "working_copy": {
-    "attribution": "leader",
-    "paths": [],
-    "note": "小文件实现已提交，验收和本协作记录同轮提交。"
+    "attribution": "leader本轮交付；实际dirty以git status为准",
+    "paths": [
+      "docs/ROADMAP.md",
+      "docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "docs/DOWNLOAD-ENGINE-INTERFACES.md",
+      "docs/DOWNLOAD-ENGINE-REVIEW.md",
+      "fixtures/download-engine/opt-acceptance.json",
+      "fixtures/download-engine/opt-public-pack-pairs.json",
+      "fixtures/download-engine/opt-small-files-install-background-load.json",
+      "fixtures/download-engine/opt-small-files-install-final.json",
+      "scripts/download-engine/compare-install-throughput.mjs",
+      "scripts/download-engine/install-throughput-audit.rs",
+      "scripts/download-engine/run-install-throughput-audit.ps1",
+      "agents/leader/",
+      "agents/LOG.md"
+    ],
+    "note": "终验代码及本轮文档/证据所有权已确认；复跑脚本仅修尾部空行，最终索引检查通过。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "9e9ae241a4b65c554a8aa71667c2d1c913f74b2c",
-      "summary": "生产树；根 workspace 串行 815 通过/6 忽略/0 失败，前端 116、独立 Tauri 7、Clippy、格式及短路径实际原生编译通过。"
+      "ref": "98bf8d2; target/opt-workspace-ship.log; target/opt-tauri-ship.log; target/opt-cache-final-clippy.log",
+      "summary": "最终根串行813通过/6忽略/0失败，Tauri7；最终缓存切片download88通过/1忽略与Clippy通过。前端116/构建、根/Tauri Clippy及native编译绑定75748e1，最后变更只删非SHA1缓存重复读。"
     },
     {
       "kind": "verified",
-      "ref": "fixtures/download-engine/d6-body-ranges-release.json",
-      "summary": "D6 240 次受控发布。四片在每连接限速 340.13→117.03 ms；来源共享限速 341.29→351.55 ms，均为 P50。缓冲与流中校验无稳定净收益，生产保持单流和已有校验。"
+      "ref": "fixtures/download-engine/opt-small-files-install-final.json",
+      "summary": "a48e042对98bf8d2；各20次独立冷缓存512件实际提交和逐字节验证，P50 3807.002→3697.512ms，P95 4133.988→3896.134ms；17/20配对更快，限此样本。"
     },
     {
       "kind": "verified",
-      "ref": "fixtures/download-engine/d7-native-control-latency.json; target/d7-native-controls/result.json; target/d7-native-links/result.json",
-      "summary": "实际原生窗口与 HTTP：暂停停止写入、继续/取消、重开保留原任务和实例、链接保存。20 次按钮响应 P50 16.0 ms、P95 18.3 ms；另验 writer 静止。"
+      "ref": "fixtures/download-engine/opt-public-pack-pairs.json; fixtures/download-engine/opt-acceptance.json",
+      "summary": "原版空缓存成功、三组公开FO A/B六次成功，成员51/27853847B均按SHA512核对；原版及FO世界保存exit0，FO149模组条目，窗口由用户操作。"
     },
     {
       "kind": "verified",
-      "ref": "2673859; C:/yl-d1/d7-short-vanilla/; C:/yl-d1/d7-prism-patch/",
-      "summary": "三来源 429 隔离定向回归：B/C 发布合计 14.74 ms。原版热安装 40.517 s，实进世界保存退出；Prism 补丁导入、热安装、JVM 实参和主菜单退出通过。"
-    },
-    {
-      "kind": "observed",
-      "ref": "target/d7-public-official/; target/d7-verified-cache/; C:/yl-d1/d7-cold-auto/",
-      "summary": "公网原版两次冷装未提交，Modrinth 容器摘要通过；热装有一次 natives 发布返回 OS error 5，同路径和短路径重试均已成功，根因未复现。"
+      "ref": "C:/yl-d1/opt-native-controls/result.json; C:/yl-d1/opt-native-links/result.json; C:/yl-d1/opt-native-latency/result.json; target/opt-source-isolation-final.log",
+      "summary": "实际原生controls/links通过；20次按钮P50/P95 17.4/28.8ms；writer静止另验。RetryAfter60下健康来源12.298ms发布。"
     },
     {
       "kind": "reported",
-      "ref": "OMP 后端 437834a0-2a0e-470f-8ef8-922394b318f7；前端 dc72dbb8-d732-47e9-ad6f-d95525798c00；审查 55375058-9b1a-4043-a2bf-8941a5710100",
-      "summary": "沿用三个会话分别复核 D6 分片方法、原生玩家观察项、D7 接收矩阵；实跑由 leader。"
+      "ref": "OMP原后端、前端、审查会话；docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "summary": "三方按需文本复核边界/消费者/证据口径；实际执行由leader，不把文本复核算独立跑测。"
     },
     {
       "kind": "unverified",
-      "ref": "docs/DOWNLOAD-ENGINE-VALIDATION.md",
-      "summary": "公网原版冷装、公开包全链路、至少 3 组交错 A/B、公开 Solder 安装启动、授权和长时稳定性未完成。暂不接收 main。"
-    },
-    {
-      "kind": "verified",
-      "ref": "dbbffba062b7865df3d2ec66760497fa4a7a4d90",
-      "summary": "根 workspace locked/offline 串行 815 通过、6 忽略。下载器全目标 Clippy 和格式通过。暂停前无 part，暂停后从 8 KiB 继续，128 KiB 强制中断续传通过。"
+      "ref": "docs/DOWNLOAD-ENGINE-VALIDATION.md; docs/ROADMAP.md",
+      "summary": "未证明公网整体提速；真实授权、公开Solder世界和长期/干净机器保持未验。main有其他身份未提交记录，本轮不更新main。"
     }
   ],
   "handoff": {
-    "summary": "候选小文件一次写入已落地，D7 公网与公开包接收条件待补。",
-    "last_log": "W-182",
-    "released_session": "401ee927-3f9f-422a-a2ba-8b9633f86e9d",
-    "released_at": "2026-11-11T04:45:29.758Z"
+    "summary": "优化切片及受测主流程验收通过；代码98bf8d2，证据随收尾提交。公网未证明提速，main待干净主树接收。",
+    "last_log": "W-184",
+    "released_session": "7d5b4e08-e674-4476-9ba8-e6bee3361cef",
+    "released_at": "2026-11-11T06:31:33.609Z"
   }
 }

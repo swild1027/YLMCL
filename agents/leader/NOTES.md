@@ -565,3 +565,27 @@
 - 工作范围：crates/ylmcl-download/src/manager.rs、crates/ylmcl-download/tests/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md、crates/ylmcl-orchestrator/tests/install_orchestrator.rs。
 - 后续计划：以真实小文件批次和相同来源复跑冷装及重试。
 - 未决或分歧：公网整包速度对照和原 D7 接收缺口待补。
+
+
+## W-183 · 2026-11-11 14:28 · 下载引擎性能架构修整与受测主流程终验
+
+- 表达类型：修改、验证、终验。
+- 主题与状态：DOWNLOAD-ENGINE；done。
+- 内容：最终813根测试、116前端、7Tauri通过；20对512件样本P50/P95减少2.88%/5.75%。原版冷装346.575s，公开FO六次实装与51成员校验全部成功，原版和FO均进世界保存exit0。公网中位124.315/125.933s，没有整体提速结论。
+- 工程影响：保持校验/同步/原子发布/恢复与唯一owner，删除可证实的冗余工作，保留原始数据和用户测试存档。
+- 依据：98bf8d2；docs/DOWNLOAD-ENGINE-VALIDATION.md；fixtures/download-engine/opt-{acceptance,public-pack-pairs,small-files-install-final}.json
+- 工作范围：crates/ylmcl-download/、crates/ylmcl-storage/、crates/ylmcl-orchestrator/、crates/ylmcl-app/、crates/ylmcl-cli/、frontend/src-tauri/、scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/leader/、agents/LOG.md、crates/ylmcl-contract/、docs/DOWNLOAD-ENGINE-REVIEW.md。
+- 后续计划：主树干净后在独立集成树按明确产品及证据SHA接收；其余未验另按用户需求排期。
+- 未决或分歧：共享main有其他身份未提交记录，未更新main；真实授权、公开Solder世界与长时/干净机仍未验。
+
+
+## W-184 · 2026-11-11 14:31 · 终验收尾索引与格式检查
+
+- 表达类型：验证、收尾。
+- 主题与状态：DOWNLOAD-ENGINE；done。
+- 内容：最终staged diff与git-doctor通过，文档299链接检查无错误。产品、性能、原生及世界结论见W-183与终验记录。
+- 工程影响：保留原始样本和测试存档，未改测试断言或生产实现。
+- 依据：98bf8d2；W-183；scripts/git-doctor.mjs --check --staged；scripts/check-context.mjs
+- 工作范围：crates/ylmcl-download/、crates/ylmcl-storage/、crates/ylmcl-orchestrator/、crates/ylmcl-app/、crates/ylmcl-cli/、frontend/src-tauri/、scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/leader/、agents/LOG.md、crates/ylmcl-contract/、docs/DOWNLOAD-ENGINE-REVIEW.md。
+- 后续计划：按W-183接点，在干净主树和独立集成树接收明确SHA。
+- 未决或分歧：main仍有其他身份未提交记录；未验范围见ROADMAP与VALIDATION。
