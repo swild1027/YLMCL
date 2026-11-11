@@ -79,6 +79,9 @@ async fn pause_drops_the_connection_and_resumes_its_verified_prefix_without_usin
     })
     .await
     .unwrap();
+    assert!(!ylmcl_download::part_path(&destination).exists());
+    assert!(!ylmcl_download::part_meta_path(&destination).exists());
+    assert!(!destination.exists());
     token.set_paused(true);
     tokio::time::sleep(Duration::from_millis(350)).await;
     assert!(
@@ -100,6 +103,8 @@ async fn pause_drops_the_connection_and_resumes_its_verified_prefix_without_usin
     assert_eq!(result.attempts, 1);
     assert_eq!(result.resumed_from, 8192);
     assert_eq!(resumed.lock().unwrap().as_deref(), Some("bytes=8192-"));
+    assert!(!ylmcl_download::part_path(&destination).exists());
+    assert!(!ylmcl_download::part_meta_path(&destination).exists());
     assert_eq!(std::fs::read(destination).unwrap(), bytes);
     server.await.unwrap();
 }

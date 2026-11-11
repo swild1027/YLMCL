@@ -1835,7 +1835,8 @@ async fn download_error_aborts_transaction_and_leaves_no_marker() {
 async fn interrupted_download_resumes_from_partial_blob() {
     let (_dir, root, home) = temp_root();
     let server = MockServer::start().await;
-    let body = range_body();
+    // Exercise crash recovery for a streamed file above the 64 KiB buffer limit.
+    let body = range_body().repeat(2);
     server.set_body("/resume", body.clone());
     let client = planned(
         FileRole::ClientJar,

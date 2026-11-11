@@ -13,12 +13,12 @@ use reqwest::{Client, StatusCode, Url};
 use serde::{Deserialize, Serialize};
 use tokio::fs::{self, File, OpenOptions};
 use tokio::io::AsyncWriteExt;
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, watch, Semaphore, SemaphorePermit};
 use tokio::time::timeout;
 
 use ylmcl_storage::atomic::atomic_replace;
 use ylmcl_storage::atomic::AtomicFile;
-use ylmcl_storage::{FileHash, HashAlgorithm, Integrity, StorageError};
+use ylmcl_storage::{hash_bytes, FileHash, HashAlgorithm, Integrity, StorageError};
 
 use crate::admission::{Admission, RequestClass, RequestPermit};
 use crate::error::DownloadError;
@@ -33,6 +33,9 @@ pub const PART_META_SUFFIX: &str = ".part.meta";
 pub(crate) const BLOB_SUFFIX: &str = ".blob";
 pub(crate) const BLOB_PART_SUFFIX: &str = ".blob.part";
 pub(crate) const BLOB_PART_META_SUFFIX: &str = ".blob.part.meta";
+const SMALL_FILE_LIMIT: u64 = 64 * 1024;
+// All runtimes share an 8 MiB bound on accumulated small-file response bodies.
+static SMALL_FILE_SLOTS: Semaphore = Semaphore::const_new(128);
 
 /// A cooperative cancellation flag shared by the UI and one download task.
 #[derive(Clone, Debug, Default)]
@@ -133,15 +136,6 @@ async fn wait_optional_pause(token: Option<CancelToken>) {
 enum SourceAttempt {
     Complete(DownloadReport),
     Paused,
-}
-
-async fn pause_download(file: &mut File, part: &Path) -> Result<SourceAttempt, DownloadError> {
-    file.flush().await.map_err(|source| StorageError::Io {
-        op: "flush_part",
-        path: part.to_path_buf(),
-        source,
-    })?;
-    Ok(SourceAttempt::Paused)
 }
 
 /// A one-way tripwire shared by the failure circuit and every in-flight
@@ -1282,226 +1276,142 @@ impl DownloadManager {
                 .and_then(|(_, total)| total)
                 .or_else(|| response.content_length())
         });
-        if let Some(checksum) = &state.expected {
-            let _ = state
-                .save_meta(&PartMeta {
-                    checksum: checksum.clone(),
-                    etag,
-                    last_modified,
-                })
-                .await;
-        }
-
-        let mut file = if append {
-            OpenOptions::new()
-                .write(true)
-                .append(true)
-                .open(&state.part)
-                .await
-                .map_err(|source_error| {
-                    DownloadError::Storage(StorageError::Io {
-                        op: "open_part_append",
-                        path: state.part.clone(),
-                        source: source_error,
+        let meta = state.expected.as_ref().map(|checksum| PartMeta {
+            checksum: checksum.clone(),
+            etag,
+            last_modified,
+        });
+        let mut sink = match state
+            .size
+            .filter(|&size| {
+                (1..=SMALL_FILE_LIMIT).contains(&size)
+                    && initial_part_len == 0
+                    && status == StatusCode::OK
+                    && state.expected.as_ref().is_some_and(|hash| {
+                        matches!(
+                            hash.algorithm,
+                            HashAlgorithm::Sha1 | HashAlgorithm::Sha256 | HashAlgorithm::Sha512
+                        )
                     })
-                })?
-        } else {
-            OpenOptions::new()
-                .create(true)
-                .write(true)
-                .truncate(true)
-                .open(&state.part)
-                .await
-                .map_err(|source_error| {
-                    DownloadError::Storage(StorageError::Io {
-                        op: "open_part_truncate",
-                        path: state.part.clone(),
-                        source: source_error,
-                    })
-                })?
+            })
+            .and_then(BodySink::buffered)
+        {
+            Some(sink) => sink,
+            None => {
+                if let Some(meta) = &meta {
+                    let _ = state.save_meta(meta).await;
+                }
+                BodySink::Streaming {
+                    file: state.open_part(append).await?,
+                    last_sync: None,
+                }
+            }
         };
 
         let mut downloaded = resumed_from;
-        let mut synced_once = false;
-        let mut last_sync_at = Instant::now();
-        let mut last_sync_bytes = downloaded;
         state.emit_progress(downloaded, total);
         let responding_url = response.url().clone();
         let mut stream = response.bytes_stream();
         let mut prefix = Vec::new();
-        loop {
-            if let Some(token) = &state.options.cancel {
-                if token.is_paused() {
-                    return pause_download(&mut file, &state.part).await;
+        let result = async {
+            loop {
+                let wait_started = Instant::now();
+                let next = tokio::select! {
+                    biased;
+                    _ = wait_optional_pause(state.options.cancel.clone()) => return Ok(BodyEnd::Paused),
+                    _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                        return Err(DownloadError::Cancelled { url: source.to_string() });
+                    }
+                    _ = self.abort.wait() => {
+                        return Err(DownloadError::CircuitOpen { url: source.to_string() });
+                    }
+                    next = timeout(self.config.idle_timeout, stream.next()) => next,
+                };
+                let chunk = match next {
+                    Err(_) => {
+                        return Err(DownloadError::NetworkTimeout {
+                            url: source.to_string(),
+                            elapsed_ms: wait_started.elapsed().as_millis() as u64,
+                        });
+                    }
+                    Ok(None) => return Ok(BodyEnd::Complete),
+                    Ok(Some(Err(source_error))) => {
+                        return Err(DownloadError::Http {
+                            url: source.to_string(),
+                            source: source_error.without_url(),
+                        });
+                    }
+                    Ok(Some(Ok(chunk))) => chunk,
+                };
+                state.network_bytes += chunk.len() as u64;
+                self.runtime.admission.received(&responding_url, chunk.len() as u64);
+                self.network_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
+                if state.link && resumed_from == 0 && prefix.len() < 512 {
+                    prefix.extend_from_slice(&chunk[..chunk.len().min(512 - prefix.len())]);
+                    if crate::link::looks_like_html(&prefix) {
+                        return Err(DownloadError::NotDownloadable { url: source.to_string() });
+                    }
                 }
-                if token.is_cancelled() {
-                    let _ = file.flush().await;
-                    return Err(DownloadError::Cancelled {
-                        url: source.to_string(),
-                    });
+                let end = downloaded.saturating_add(chunk.len() as u64);
+                for bound in [state.max_bytes, state.size].into_iter().flatten() {
+                    if end > bound {
+                        return Err(StorageError::SizeMismatch {
+                            target: state.destination.clone(),
+                            expected: bound,
+                            actual: end,
+                        }.into());
+                    }
                 }
+                tokio::select! {
+                    biased;
+                    _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                        return Err(DownloadError::Cancelled { url: source.to_string() });
+                    }
+                    _ = self.abort.wait() => {
+                        return Err(DownloadError::CircuitOpen { url: source.to_string() });
+                    }
+                    _ = wait_optional_pause(state.options.cancel.clone()) => return Ok(BodyEnd::Paused),
+                    _ = self.limit_network_bytes(chunk.len() as u64) => {}
+                }
+                if state.options.cancel.as_ref().is_some_and(CancelToken::is_paused) {
+                    return Ok(BodyEnd::Paused);
+                }
+                sink.write(state, &chunk, end).await?;
+                downloaded = end;
+                state.emit_progress(downloaded, total);
             }
-            if state.is_cancelled() {
-                // Keep the resumable prefix; a later run can continue from it.
-                let _ = file.flush().await;
-                drop(file);
-                return Err(DownloadError::Cancelled {
-                    url: source.to_string(),
-                });
-            }
-
-            let wait_started = Instant::now();
-            let next = tokio::select! {
-                biased;
-                _ = wait_optional_pause(state.options.cancel.clone()) => {
-                    return pause_download(&mut file, &state.part).await;
-                },
-                _ = wait_optional_cancel(state.options.cancel.clone()) => {
-                    let _ = file.flush().await;
-                    return Err(DownloadError::Cancelled {
-                        url: source.to_string(),
-                    });
-            }
-            _ = self.abort.wait() => {
-                    let _ = file.flush().await;
-                    return Err(DownloadError::CircuitOpen {
-                        url: source.to_string(),
-                    });
-                }
-                next = timeout(self.config.idle_timeout, stream.next()) => next,
-            };
-            match next {
-                Err(_) => {
-                    let _ = file.flush().await;
-                    return Err(DownloadError::NetworkTimeout {
-                        url: source.to_string(),
-                        elapsed_ms: wait_started.elapsed().as_millis() as u64,
-                    });
-                }
-                Ok(None) => break,
-                Ok(Some(Err(source_error))) => {
-                    let _ = file.flush().await;
-                    return Err(DownloadError::Http {
-                        url: source.to_string(),
-                        source: source_error.without_url(),
-                    });
-                }
-                Ok(Some(Ok(chunk))) => {
-                    if let Some(token) = &state.options.cancel {
-                        if token.is_paused() {
-                            return pause_download(&mut file, &state.part).await;
-                        }
-                        if token.is_cancelled() {
-                            let _ = file.flush().await;
-                            return Err(DownloadError::Cancelled {
-                                url: source.to_string(),
-                            });
-                        }
-                    }
-                    state.network_bytes += chunk.len() as u64;
-                    self.runtime
-                        .admission
-                        .received(&responding_url, chunk.len() as u64);
-                    self.network_bytes
-                        .fetch_add(chunk.len() as u64, Ordering::Relaxed);
-                    if state.link && resumed_from == 0 && prefix.len() < 512 {
-                        prefix.extend_from_slice(&chunk[..chunk.len().min(512 - prefix.len())]);
-                        if crate::link::looks_like_html(&prefix) {
-                            return Err(DownloadError::NotDownloadable { url: source });
-                        }
-                    }
-                    if let Some(maximum) = state.max_bytes {
-                        if downloaded.saturating_add(chunk.len() as u64) > maximum {
-                            drop(file);
-                            state.discard().await?;
-                            return Err(DownloadError::Storage(StorageError::SizeMismatch {
-                                target: state.destination.clone(),
-                                expected: maximum,
-                                actual: downloaded.saturating_add(chunk.len() as u64),
-                            }));
-                        }
-                    }
-                    if let Some(expected_size) = state.size {
-                        if downloaded + chunk.len() as u64 > expected_size {
-                            drop(file);
-                            state.discard().await?;
-                            return Err(DownloadError::Storage(StorageError::SizeMismatch {
-                                target: state.destination.clone(),
-                                expected: expected_size,
-                                actual: downloaded + chunk.len() as u64,
-                            }));
-                        }
-                    }
-                    tokio::select! {
-                        biased;
-                        _ = wait_optional_cancel(state.options.cancel.clone()) => {
-                            drop(stream);
-                            drop(permit);
-                            let _ = file.flush().await;
-                            return Err(DownloadError::Cancelled { url: source.to_string() });
-                        }
-                        _ = self.abort.wait() => {
-                            drop(stream);
-                            drop(permit);
-                            let _ = file.flush().await;
-                            return Err(DownloadError::CircuitOpen { url: source.to_string() });
-                        }
-                        _ = wait_optional_pause(state.options.cancel.clone()) => {
-                            drop(stream);
-                            drop(permit);
-                            return pause_download(&mut file, &state.part).await;
-                        }
-                        _ = self.limit_network_bytes(chunk.len() as u64) => {}
-                    }
-                    if state
-                        .options
-                        .cancel
-                        .as_ref()
-                        .is_some_and(CancelToken::is_paused)
-                    {
-                        return pause_download(&mut file, &state.part).await;
-                    }
-                    if let Err(source_error) = file.write_all(&chunk).await {
-                        drop(file);
-                        state.discard().await?;
-                        return Err(DownloadError::Storage(StorageError::Io {
-                            op: "write_part",
-                            path: state.part.clone(),
-                            source: source_error,
-                        }));
-                    }
-                    downloaded += chunk.len() as u64;
-                    // Keep a resumable prefix on disk even if the process dies
-                    // mid-download: sync the first chunk, then at most once a
-                    // second or every 4 MiB so throughput is not fsync-bound.
-                    let due = !synced_once
-                        || last_sync_at.elapsed() >= Duration::from_secs(1)
-                        || downloaded.saturating_sub(last_sync_bytes) >= 4 * 1024 * 1024;
-                    if due {
-                        if let Err(source_error) = file.sync_data().await {
-                            drop(file);
-                            state.discard().await?;
-                            return Err(DownloadError::Storage(StorageError::Io {
-                                op: "sync_part",
-                                path: state.part.clone(),
-                                source: source_error,
-                            }));
-                        }
-                        synced_once = true;
-                        last_sync_at = Instant::now();
-                        last_sync_bytes = downloaded;
-                    }
-                    state.emit_progress(downloaded, total);
-                }
-            }
-        }
+        }.await;
 
         let elapsed = started.elapsed();
         drop(stream);
         drop(permit);
-        let mut report = state
-            .verify_and_publish(source_index, attempt, resumed_from, &source, Some(file))
-            .await?;
+        match result {
+            Ok(BodyEnd::Complete) => {}
+            Ok(BodyEnd::Paused) => {
+                sink.checkpoint(state, meta.as_ref()).await?;
+                return Ok(SourceAttempt::Paused);
+            }
+            Err(error @ DownloadError::Storage(_)) => {
+                drop(sink);
+                state.discard().await?;
+                return Err(error);
+            }
+            Err(error) => {
+                let _ = sink.checkpoint(state, meta.as_ref()).await;
+                return Err(error);
+            }
+        }
+        let mut report = match sink {
+            BodySink::Buffered { bytes, _slot } => {
+                let sha1 = state.publish_buffered(&bytes).await?;
+                state.published(source_index, attempt, 0, &source, downloaded, sha1)
+            }
+            BodySink::Streaming { file, .. } => {
+                state
+                    .verify_and_publish(source_index, attempt, resumed_from, &source, Some(file))
+                    .await?
+            }
+        };
         report.elapsed = elapsed;
         report.suggested_file_name = suggested_file_name;
         Ok(SourceAttempt::Complete(report))
@@ -1534,6 +1444,84 @@ struct TransferSpec {
     link: bool,
 }
 
+enum BodyEnd {
+    Complete,
+    Paused,
+}
+
+enum BodySink {
+    Buffered {
+        bytes: Vec<u8>,
+        _slot: SemaphorePermit<'static>,
+    },
+    Streaming {
+        file: File,
+        last_sync: Option<(Instant, u64)>,
+    },
+}
+
+impl BodySink {
+    fn buffered(size: u64) -> Option<Self> {
+        let slot = SMALL_FILE_SLOTS.try_acquire().ok()?;
+        Some(Self::Buffered {
+            bytes: Vec::with_capacity(size as usize),
+            _slot: slot,
+        })
+    }
+
+    async fn write(
+        &mut self,
+        state: &PartState,
+        chunk: &[u8],
+        end: u64,
+    ) -> Result<(), StorageError> {
+        match self {
+            Self::Buffered { bytes, .. } => bytes.extend_from_slice(chunk),
+            Self::Streaming { file, last_sync } => {
+                file.write_all(chunk)
+                    .await
+                    .map_err(|source| state.part_error("write_part", source))?;
+                // Keep a durable prefix from the first chunk, then at most
+                // once a second or every 4 MiB.
+                if last_sync.is_none_or(|(at, bytes)| {
+                    at.elapsed() >= Duration::from_secs(1) || end - bytes >= 4 * 1024 * 1024
+                }) {
+                    file.sync_data()
+                        .await
+                        .map_err(|source| state.part_error("sync_part", source))?;
+                    *last_sync = Some((Instant::now(), end));
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn checkpoint(
+        &mut self,
+        state: &PartState,
+        meta: Option<&PartMeta>,
+    ) -> Result<(), StorageError> {
+        match self {
+            Self::Streaming { file, .. } => file.flush().await,
+            Self::Buffered { bytes, .. } if bytes.is_empty() => Ok(()),
+            Self::Buffered { bytes, .. } => {
+                state
+                    .save_meta(meta.expect("buffered transfers have a checksum"))
+                    .await?;
+                let mut file = state.open_part(false).await?;
+                file.write_all(bytes)
+                    .await
+                    .map_err(|source| state.part_error("write_part", source))?;
+                return file
+                    .sync_data()
+                    .await
+                    .map_err(|source| state.part_error("sync_part", source));
+            }
+        }
+        .map_err(|source| state.part_error("flush_part", source))
+    }
+}
+
 struct PartState {
     destination: PathBuf,
     part: PathBuf,
@@ -1547,6 +1535,32 @@ struct PartState {
 }
 
 impl PartState {
+    fn part_error(&self, op: &'static str, source: std::io::Error) -> StorageError {
+        StorageError::Io {
+            op,
+            path: self.part.clone(),
+            source,
+        }
+    }
+
+    async fn open_part(&self, append: bool) -> Result<File, StorageError> {
+        OpenOptions::new()
+            .write(true)
+            .append(append)
+            .create(!append)
+            .truncate(!append)
+            .open(&self.part)
+            .await
+            .map_err(|source| {
+                let op = if append {
+                    "open_part_append"
+                } else {
+                    "open_part_truncate"
+                };
+                self.part_error(op, source)
+            })
+    }
+
     fn is_cancelled(&self) -> bool {
         self.options
             .cancel
@@ -1610,6 +1624,42 @@ impl PartState {
             return None;
         }
         meta.etag.or(meta.last_modified)
+    }
+
+    async fn publish_buffered(&self, bytes: &[u8]) -> Result<String, DownloadError> {
+        let expected = self
+            .expected
+            .as_ref()
+            .expect("buffered transfers have a checksum");
+        let size = self.size.expect("buffered transfers have a known length");
+        if bytes.len() as u64 != size {
+            return Err(StorageError::SizeMismatch {
+                target: self.destination.clone(),
+                expected: size,
+                actual: bytes.len() as u64,
+            }
+            .into());
+        }
+        let sha1 = if expected.algorithm == HashAlgorithm::Sha1 {
+            expected.value.clone()
+        } else {
+            let actual = hash_bytes(bytes, expected.algorithm);
+            if actual != expected.value {
+                return Err(StorageError::ChecksumMismatch {
+                    target: self.destination.clone(),
+                    expected: expected.value.clone(),
+                    actual,
+                }
+                .into());
+            }
+            hash_bytes(bytes, HashAlgorithm::Sha1)
+        };
+        let mut file =
+            AtomicFile::create(&self.destination, Integrity::sha1(&sha1, self.size)?).await?;
+        file.write_all(bytes).await?;
+        file.commit().await?;
+        self.discard().await?;
+        Ok(sha1)
     }
 
     async fn verify_and_publish(
@@ -1677,18 +1727,37 @@ impl PartState {
 
         atomic_replace(&self.part, &self.destination).await?;
         remove_if_exists(&self.meta).await?;
+        Ok(self.published(
+            source_index,
+            attempts,
+            resumed_from,
+            source_url,
+            actual_len,
+            actual.sha1,
+        ))
+    }
+
+    fn published(
+        &self,
+        source_index: usize,
+        attempts: u32,
+        resumed_from: u64,
+        source_url: &str,
+        actual_len: u64,
+        sha1: String,
+    ) -> DownloadReport {
         self.emit_progress(actual_len, self.size.or(Some(actual_len)));
-        Ok(DownloadReport {
+        DownloadReport {
             source_index,
             attempts,
             resumed_from,
             bytes: actual_len,
             network_bytes: self.network_bytes,
-            sha1: actual.sha1,
+            sha1,
             elapsed: Duration::ZERO,
             source_url: source_url.to_string(),
             suggested_file_name: None,
-        })
+        }
     }
 
     fn emit_progress(&self, downloaded: u64, total: Option<u64>) {
