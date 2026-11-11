@@ -8,7 +8,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 2. 当前基线
 
-- 当前共享 main 为 `a885ce6`；LittleSkin、扩展整合包导入和统一后台下载仍在 `codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，最新产品候选 `9e9ae24`，尚未合入 main。以下本机版本包基线与旧交付为历史接点。
+- 当前共享 main 为 `a885ce6`；LittleSkin、扩展整合包导入和统一后台下载仍在 `codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，最新产品候选 `dbbffba`，尚未合入 main。以下本机版本包基线与旧交付为历史接点。
 - 本机版本包的产品基线为 main `f5a5e72aea039809357b3aeade89b96c628a7d66`。计划接收后，各角色从开工卡指定的已提交 SHA 接入。新增功能的候选与验收证据由各 owner 和质量绑定实际 SHA。
 - 上一轮产品接收提交为 `5db7eb2`，其后有下载中心精修、CurseForge 接入、验证修补和工作树卫生记录。旧质量树 `c9b7590` 属于 M2/M3 历史快照。上一轮交付 SHA 和证据按[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)追溯。
 - 已实现：游戏/组件目录、一次确认创建安装、真实 Modrinth 查询与具体文件、受管收据和基础管理、在线/本地 mrpack、光影/材质/数据包目标写入。
@@ -41,7 +41,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 7. 当前轮与后续
 
-**DOWNLOAD-ENGINE 已推进至 D7，整包暂不接收；产品候选 `9e9ae24`。** D1–D5 的共享下载运行时、缓存恢复、任务接线、有界预取和链接保存已交候选。每来源暂从 16 路起步，独立于全局上限；最优来源预算尚未确定。D6 已收敛热缓存校验和最终发布同步；缓冲、流中校验、有限 Range 经对照后均未启用。D7 已完成原生控制和原版热缓存安装进世界；公网冷装、线上整合包与公开包 A/B 未达到完整接收条件。当前分工见 §9，证据见 [VALIDATION](DOWNLOAD-ENGINE-VALIDATION.md)。
+**DOWNLOAD-ENGINE 已推进至 D7，整包暂不接收，产品候选 `dbbffba`。** D1–D5 已交共享运行时、缓存恢复、任务接线、有界预取和链接保存。D6 收敛热缓存校验和最终发布同步。D7 的原生控制和原版热缓存安装进世界通过。公网冷装、线上整合包与公开包 A/B 仍待完成。D7 后按用户决定为已知大小且带可信摘要的 ≤64 KiB 工件启用一次写入和最终同步。当前分工见 §9，证据见 [VALIDATION](DOWNLOAD-ENGINE-VALIDATION.md)。
 
 **TRANSFER-CONTROL · 2026-11-10 · leader 独立修复，产品 `3ac8e95`。** 在线整合包曾在确认弹窗中等待整个导入，忙碌状态同时禁用关闭/取消，且导入、资源安装和 Mod 更新没有接入安装 Job 的控制通道。这是本轮需要撤销的实际锁死设计；前轮图标/帧采样验收没有覆盖此入口的操作闭环。
 
@@ -68,7 +68,7 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 9. 当前调度与交付接点
 
-**DOWNLOAD-ENGINE：D6 决策完成，D7 验收后保留候选。** 共享 main 仍为 `a885ce6`；本次从 `8b12ea2` 连续实现，候选产品为 `9e9ae241a4b65c554a8aa71667c2d1c913f74b2c`，位于 `workspaces/ylmcl-pack-auth` / `codex/leader-pack-auth`。本轮无 main 接收、推送或发布。计划见 [PLAN](DOWNLOAD-ENGINE-PLAN.md)，当前 wire/消费接口见 [INTERFACES](DOWNLOAD-ENGINE-INTERFACES.md)，复跑方式和限制见 [VALIDATION](DOWNLOAD-ENGINE-VALIDATION.md)。
+**DOWNLOAD-ENGINE 当前候选 `dbbffba`。** 主控在 `workspaces/ylmcl-pack-auth` / `codex/leader-pack-auth` 接入小文件一次写入。D7 公网接收条件待补，验收证据各自绑定产品提交。计划见 [PLAN](DOWNLOAD-ENGINE-PLAN.md)，当前 wire/消费接口见 [INTERFACES](DOWNLOAD-ENGINE-INTERFACES.md)，复跑方式和限制见 [VALIDATION](DOWNLOAD-ENGINE-VALIDATION.md)。
 
 | Owner | 当前交付与状态 | 下一步边界 |
 | --- | --- | --- |

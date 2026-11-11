@@ -687,3 +687,17 @@
 结论：生产保持单流和现有写入/校验；按 D7 结果暂不接收 main。没有公网整包速度提升证据。
 遗留：公开包全链路和 3 组交错 A/B 未达；一次 Windows natives 拒绝访问，后续同目录成功，根因未复现。真实授权、Solder 整包和长时待验。
 下一步：保留 D7 候选和原始证据；接收前补公网和代表性组合，复现 Windows 发布异常。结束本轮，不开下一阶段。
+
+
+## W-182 · 2026-11-11 12:45 · 下载引擎接入小文件一次写入
+
+工作轮数：W-182
+时间：2026-11-11 12:45
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-download/src/manager.rs、crates/ylmcl-download/tests/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md、crates/ylmcl-orchestrator/tests/install_orchestrator.rs
+修改：为 ≤64 KiB 的 SHA-1/SHA-256/SHA-512 新下载接入共享有界缓冲和原子发布，暂停时按需保存前缀。
+发现：工作区 815 通过、6 忽略、0 失败，Clippy 和格式通过。暂停前无 part，显式暂停从 8 KiB 继续，128 KiB 强制中断回归保持原偏移。
+结论：切片交候选，正常小文件仅做最终同步。大文件和已有断点沿流式路径。
+遗留：公网整包速度对照和原 D7 接收缺口待补。
+下一步：以真实小文件批次和相同来源复跑冷装及重试。

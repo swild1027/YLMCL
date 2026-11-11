@@ -553,3 +553,15 @@
 - 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、scripts/download-engine/、fixtures/download-engine/、Cargo.toml、Cargo.lock、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md。
 - 后续计划：保留 D7 候选和原始证据；接收前补公网和代表性组合，复现 Windows 发布异常。结束本轮，不开下一阶段。
 - 未决或分歧：公开包全链路和 3 组交错 A/B 未达；一次 Windows natives 拒绝访问，后续同目录成功，根因未复现。真实授权、Solder 整包和长时待验。
+
+
+## W-182 · 2026-11-11 12:45 · 下载引擎接入小文件一次写入
+
+- 表达类型：修改、验证。
+- 主题与状态：DOWNLOAD-ENGINE；blocked。
+- 内容：工作区 815 通过、6 忽略、0 失败，Clippy 和格式通过。暂停前无 part，显式暂停从 8 KiB 继续，128 KiB 强制中断回归保持原偏移。
+- 工程影响：进程强制退出时可重下尚未落盘的在途小文件，已验证缓存继续复用。
+- 依据：dbbffba062b7865df3d2ec66760497fa4a7a4d90；docs/DOWNLOAD-ENGINE-VALIDATION.md；target/small-download-workspace-final.log
+- 工作范围：crates/ylmcl-download/src/manager.rs、crates/ylmcl-download/tests/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md、crates/ylmcl-orchestrator/tests/install_orchestrator.rs。
+- 后续计划：以真实小文件批次和相同来源复跑冷装及重试。
+- 未决或分歧：公网整包速度对照和原 D7 接收缺口待补。

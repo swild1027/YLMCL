@@ -1,20 +1,22 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 344,
-  "updated_at": "2026-11-10T15:39:51.109Z",
-  "baseline_commit": "2673859",
+  "revision": 350,
+  "updated_at": "2026-11-11T04:45:29.758Z",
+  "baseline_commit": "dbbffba062b7865df3d2ec66760497fa4a7a4d90",
   "session": null,
   "task": {
     "completed": [
       "D1–D5 统一共享运行时、缓存恢复、权威任务、预取、链接保存已交候选。",
       "D6 交热缓存双重身份单遍检查与最终同步；暂存、body I/O 与有限 Range 对照后保留现行默认。",
-      "D7 原生控制、来源隔离、原版热装进世界、Prism 补丁实装启动和 Modrinth 容器校验已复验。"
+      "D7 原生控制、来源隔离、原版热装进世界、Prism 补丁实装启动和 Modrinth 容器校验已复验。",
+      "已知长度和可信摘要的 ≤64 KiB 工件使用有界内存接收、一次写入和最终同步。"
     ],
-    "objective": "完成 D6 方案取舍并执行 D7 验收，按实测证据裁定是否接收候选",
+    "objective": "启用已知长度、有可信摘要的有界小文件接收与一次最终发布同步",
     "dependencies": [
       "9e9ae241a4b65c554a8aa71667c2d1c913f74b2c",
-      "2673859"
+      "2673859",
+      "dbbffba062b7865df3d2ec66760497fa4a7a4d90"
     ],
     "status": "blocked",
     "blockers": [
@@ -23,33 +25,24 @@
     ],
     "id": "DOWNLOAD-ENGINE",
     "scope": [
-      "crates/ylmcl-download/",
-      "crates/ylmcl-orchestrator/",
-      "crates/ylmcl-storage/",
-      "crates/ylmcl-app/",
-      "crates/ylmcl-contract/",
-      "crates/ylmcl-cli/",
-      "frontend/",
-      "scripts/download-engine/",
-      "fixtures/download-engine/",
-      "Cargo.toml",
-      "Cargo.lock",
+      "crates/ylmcl-download/src/manager.rs",
+      "crates/ylmcl-download/tests/",
       "docs/ROADMAP.md",
-      "docs/DOWNLOAD-ENGINE-INTERFACES.md",
       "docs/DOWNLOAD-ENGINE-VALIDATION.md",
       "agents/leader/",
-      "agents/LOG.md"
+      "agents/LOG.md",
+      "crates/ylmcl-orchestrator/tests/install_orchestrator.rs"
     ],
     "next_actions": [
-      "接收前按 VALIDATION 在稳定公网完成空缓存原版和公开包全链路，按 PLAN 补三组交错 A/B；分开冷/热、下载/安装/启动/世界。",
-      "在 Windows 独立目录留存 natives 发布拒绝的复现和现场；复核完整 Solder、授权及长时场景，达到门禁后由 leader 独立接收。"
+      "沿既有 D7 验收补公网冷装和整包对照，按实际可启动耗时评估小文件收益。",
+      "保留既有代表性组合和 Windows natives 复现项。"
     ],
     "non_goals": [
       "推送或Release",
       "覆盖旧工作树其他身份改动",
       "无意义防御、未发布旧格式兼容"
     ],
-    "stage": "D7 整包验收已执行；暂不接收"
+    "stage": "小文件一次写入已交，D7 公网验收待补"
   },
   "read_next": [
     "docs/ROADMAP.md",
@@ -60,7 +53,7 @@
   "working_copy": {
     "attribution": "leader",
     "paths": [],
-    "note": "生产与回归均已提交，文档与本协作记录同轮提交；main 与其他树保持现场。"
+    "note": "小文件实现已提交，验收和本协作记录同轮提交。"
   },
   "evidence": [
     {
@@ -97,12 +90,17 @@
       "kind": "unverified",
       "ref": "docs/DOWNLOAD-ENGINE-VALIDATION.md",
       "summary": "公网原版冷装、公开包全链路、至少 3 组交错 A/B、公开 Solder 安装启动、授权和长时稳定性未完成。暂不接收 main。"
+    },
+    {
+      "kind": "verified",
+      "ref": "dbbffba062b7865df3d2ec66760497fa4a7a4d90",
+      "summary": "根 workspace locked/offline 串行 815 通过、6 忽略。下载器全目标 Clippy 和格式通过。暂停前无 part，暂停后从 8 KiB 继续，128 KiB 强制中断续传通过。"
     }
   ],
   "handoff": {
-    "summary": "D6 选择保留单流和原下载体校验；D7 原生控制及原版热装进世界通过，公网和兼容矩阵尚未达接收条件，候选留在 codex/leader-pack-auth。",
-    "last_log": "W-181",
-    "released_session": "ef8b6c3a-1215-41cc-b3ff-62af102d3e5f",
-    "released_at": "2026-11-10T15:39:51.109Z"
+    "summary": "候选小文件一次写入已落地，D7 公网与公开包接收条件待补。",
+    "last_log": "W-182",
+    "released_session": "401ee927-3f9f-422a-a2ba-8b9633f86e9d",
+    "released_at": "2026-11-11T04:45:29.758Z"
   }
 }

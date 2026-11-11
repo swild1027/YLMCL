@@ -208,3 +208,11 @@ Windows 优化构建，8 MiB 固定内容、已知 SHA-1、隔离临时目录。
 复跑入口：运行原生 dev server 后用 `node scripts/download-engine/native-task-smoke.mjs <binary> <new-scratch> <port> <controls|links|latency>`。原生 20 次样本见 [d7-native-control-latency.json](../fixtures/download-engine/d7-native-control-latency.json)。三来源回归用 `cargo test --release -p ylmcl-download --test download retry_after_blocks_only_its_origin_and_cancel_stops_the_retry --locked --offline -- --exact --nocapture`。本机日志：`target/d7-native-{controls,links,latency}/result.json`、`target/d7-public-official/`、`target/d7-verified-cache/`；另有短路径隔离目录 `C:/yl-d1/d7-{short-vanilla,cold-auto,prism-patch}/`。真实证据由 leader 跑测，OMP 后端、前端和审查分别复核分片方法、原生观察项和接收矩阵。
 
 公网复跑用独立的数据目录、缓存和 Java 17：`instance create --version 1.20.1` 后，从 CLI 调用 `instance install --data-dir <scratch> --id <id> --cache <empty-cache> --download-source official --concurrency 16 --json`；Auto/4 单独用另一个空缓存。只有拿到提交事件后才计为安装成功。热装用新实例和经校验的缓存，记录来源、配置、文件与网络字节。Modrinth 用 D5 入口保存具体版本页，再 `instance import`；中断重开用 `tasks list` 查看持久任务、`tasks continue --data-dir <scratch> --id <task-id> --json` 继续原任务。任何外部超时都注明由实验停止，和产品明确的失败终态区分。
+
+## D7 后的小文件一次写入
+
+候选 `dbbffba` 为 HTTP 200 的新下载启用内存接收。条件为 1 至 64 KiB 的已知长度、SHA-1/SHA-256/SHA-512 预期摘要和空闲缓冲槽。所有运行时共 128 个槽，累积响应缓冲上限 8 MiB。其余工件及已有前缀沿流式路径。
+
+正常收齐后按摘要校验并用现有原子文件一次写入和最终同步。暂停和可处理的传输中断会按需保存已收到的前缀，继续走现有 Range。强制终止时未落盘的在途小文件可重下，已验证缓存照常复用。
+
+锁定依赖的全工作区串行测试 815 通过、6 忽略、0 失败。下载器全目标 Clippy 与格式通过。回环 HTTP 覆盖暂停前无续传文件、暂停后从 8 KiB 继续、校验发布和缓存复用。大文件强制中断回归使用 128 KiB 工件，保留原 Range 偏移和完整内容断言。日志位于 `target/small-download-workspace-final.log`。当前统计为正确性验证，公网整包速度仍待实测。
