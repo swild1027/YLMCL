@@ -5,10 +5,9 @@
 
 use std::time::Duration;
 
-const MIN_WINDOW_BYTES: u64 = 1_000_000;
-const RAMP_STEP: usize = 16;
-const BACKOFF_RAMP_STEP: usize = 32;
-const RAMP_RISE_PPM: u64 = 10_000;
+const MIN_WINDOW_BYTES: u64 = 64 * 1024;
+const PROBE_GAIN_PERCENT: u128 = 110;
+const CLEAR_PROBE_GAIN_PERCENT: u128 = 125;
 const PRESSURE_SIGNALS: u64 = 3;
 const RETRY_RATE_LIMIT_PPM: u64 = 50_000;
 const BACKOFF_COOLDOWN: Duration = Duration::from_secs(10);
@@ -28,7 +27,7 @@ impl Default for AdaptiveConfig {
             initial: 16,
             min: 1,
             max: 256,
-            window: Duration::from_secs(4),
+            window: Duration::from_secs(1),
         }
     }
 }
@@ -40,7 +39,7 @@ impl AdaptiveConfig {
             initial: 16,
             min: 1,
             max: 128,
-            window: Duration::from_secs(4),
+            window: Duration::from_secs(1),
         }
     }
 
@@ -59,9 +58,9 @@ impl AdaptiveConfig {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConcurrencyAction {
-    /// The sliding average kept rising without retries.
+    /// Queued demand starts a trial of a larger origin budget.
     Ramp,
-    /// Retries or failures forced the level down and started a cooldown.
+    /// Pressure or an unsuccessful trial restores a smaller budget.
     Backoff,
 }
 
@@ -76,6 +75,10 @@ impl ConcurrencyAction {
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct WindowMetrics {
+    /// Pending requests for this origin at the sampling boundary.
+    pub queued_requests: usize,
+    /// The shared byte limiter delayed traffic during this window.
+    pub rate_limited: bool,
     pub downloads: u64,
     pub bytes: u64,
     pub attempts: u64,
@@ -115,7 +118,9 @@ impl WindowMetrics {
     }
 
     fn has_enough_signal(&self) -> bool {
-        self.bytes >= MIN_WINDOW_BYTES && self.elapsed_nanos > 0
+        (self.bytes >= MIN_WINDOW_BYTES || self.downloads >= 8)
+            && self.bytes > 0
+            && self.elapsed_nanos > 0
     }
 
     fn pressure(&self) -> u64 {
@@ -158,13 +163,22 @@ impl ConcurrencyReport {
     }
 }
 
+struct Probe {
+    level: usize,
+    baseline_bps: u64,
+    bytes: u64,
+    elapsed_nanos: u64,
+    windows: u8,
+}
+
 pub struct AdaptiveController {
     config: AdaptiveConfig,
     level: usize,
-    average_bps: Option<u64>,
+    /// Last validated level and throughput while a larger budget is on trial.
+    probe: Option<Probe>,
+    probe_delay: Duration,
     cooldown: Duration,
     windows: usize,
-    ramp_step: usize,
 }
 
 impl AdaptiveController {
@@ -172,10 +186,11 @@ impl AdaptiveController {
         let config = config.normalized();
         Self {
             level: config.initial,
-            average_bps: None,
+            probe: None,
+            probe_delay: Duration::from_secs(2),
             cooldown: Duration::ZERO,
             windows: 0,
-            ramp_step: RAMP_STEP,
+
             config,
         }
     }
@@ -205,8 +220,7 @@ impl AdaptiveController {
             let next = (from / 2).max(self.config.min);
             self.level = next;
             self.cooldown = BACKOFF_COOLDOWN;
-            self.average_bps = None;
-            self.ramp_step = BACKOFF_RAMP_STEP;
+            self.probe = None;
             return Some(self.decision(
                 from,
                 next,
@@ -226,45 +240,91 @@ impl AdaptiveController {
             ));
         }
 
-        if !enough_signal || self.cooldown > Duration::ZERO {
+        if metrics.rate_limited {
+            if let Some(probe) = self.probe.take() {
+                self.level = probe.level;
+                self.cooldown = Duration::from_secs(2);
+                return Some(self.decision(
+                    from,
+                    probe.level,
+                    ConcurrencyAction::Backoff,
+                    "trial hit the shared byte limit; restoring the validated budget".into(),
+                    metrics,
+                    throughput,
+                    retry_rate,
+                    local_share,
+                ));
+            }
             return None;
         }
-        if pressure > 0 {
-            // Tolerate light pressure without learning from a noisy window.
+        if metrics.queued_requests == 0 && metrics.bytes == 0 && metrics.downloads == 0 {
+            if let Some(probe) = self.probe.take() {
+                self.level = probe.level;
+                return Some(self.decision(
+                    from,
+                    probe.level,
+                    ConcurrencyAction::Backoff,
+                    "origin became idle before the trial could be validated".into(),
+                    metrics,
+                    throughput,
+                    retry_rate,
+                    local_share,
+                ));
+            }
+            return None;
+        }
+        if !enough_signal || self.cooldown > Duration::ZERO || pressure > 0 {
             return None;
         }
         self.windows += 1;
-
-        let previous = self.average_bps;
-        self.average_bps = Some(match previous {
-            Some(value) => (value.saturating_mul(3) + throughput) / 4,
-            None => throughput,
-        });
-
-        let previous = previous?;
-        let average = self.average_bps.unwrap_or(throughput);
-        let rising =
-            average as u128 * 1_000_000 > previous as u128 * (1_000_000 + RAMP_RISE_PPM) as u128;
-        if rising && from < self.config.max {
-            let step = self.ramp_step;
-            self.ramp_step = RAMP_STEP;
-            let next = (from + step).min(self.config.max);
-            self.level = next;
-            return Some(self.decision(
-                from,
-                next,
-                ConcurrencyAction::Ramp,
-                format!(
-                    "no retries and the sliding average rose from {} to {} B/s; raising {} -> {}",
-                    previous, average, from, next
-                ),
-                metrics,
-                throughput,
-                retry_rate,
-                local_share,
-            ));
+        if let Some(mut probe) = self.probe.take() {
+            probe.bytes = probe.bytes.saturating_add(metrics.bytes);
+            probe.elapsed_nanos = probe.elapsed_nanos.saturating_add(metrics.elapsed_nanos);
+            probe.windows += 1;
+            let measured = probe.bytes as u128 * 1_000_000_000 / probe.elapsed_nanos as u128;
+            // A clear gain can progress immediately. Marginal or noisy samples
+            // get two complete windows, normalized by their actual wall time.
+            if probe.windows < 2
+                && measured * 100 < probe.baseline_bps as u128 * CLEAR_PROBE_GAIN_PERCENT
+            {
+                self.probe = Some(probe);
+                return None;
+            }
+            if measured * 100 < probe.baseline_bps as u128 * PROBE_GAIN_PERCENT {
+                self.level = probe.level;
+                self.cooldown = self.probe_delay;
+                self.probe_delay = (self.probe_delay * 2).min(Duration::from_secs(30));
+                return Some(
+                    self.decision(
+                        from,
+                        probe.level,
+                        ConcurrencyAction::Backoff,
+                        "trial did not improve throughput by 10%; restoring the validated budget"
+                            .into(),
+                        metrics,
+                        throughput,
+                        retry_rate,
+                        local_share,
+                    ),
+                );
+            }
+            self.probe_delay = Duration::from_secs(2);
         }
-        None
+        if metrics.queued_requests == 0 || from >= self.config.max {
+            return None;
+        }
+        let next = from.saturating_mul(2).min(self.config.max);
+        self.probe = Some(Probe {
+            level: from,
+            baseline_bps: throughput,
+            bytes: 0,
+            elapsed_nanos: 0,
+            windows: 0,
+        });
+        self.level = next;
+        Some(self.decision(from, next, ConcurrencyAction::Ramp,
+            "queued demand: trial a larger budget, retain it only with measured throughput gain".into(),
+            metrics, throughput, retry_rate, local_share))
     }
 
     #[cfg(test)]
@@ -332,6 +392,8 @@ mod tests {
 
     fn metrics(downloads: u64, bytes: u64, attempts: u64, retries: u64) -> WindowMetrics {
         WindowMetrics {
+            queued_requests: 128,
+            rate_limited: false,
             downloads,
             bytes,
             attempts,
@@ -339,7 +401,7 @@ mod tests {
             failures: 0,
             local_nanos: 0,
             download_nanos: 4_000_000_000,
-            elapsed_nanos: 4_000_000_000,
+            elapsed_nanos: 1_000_000_000,
         }
     }
 
@@ -363,30 +425,6 @@ mod tests {
         assert_eq!(report.initial, 16);
         assert_eq!(report.final_level, 16);
         assert!(report.note.contains("stayed at 16"));
-    }
-
-    #[test]
-    fn the_guardrail_never_climbs_above_its_own_ceiling() {
-        let mut controller = AdaptiveController::new(AdaptiveConfig::guarded());
-        for window in 1..=20u64 {
-            controller.observe(&metrics(20, 20_000_000 * window, 20, 0));
-            assert!(controller.level() <= 128);
-        }
-        assert_eq!(controller.level(), 128);
-        let report = controller.finalize();
-        assert_eq!(report.final_level, 128);
-    }
-
-    #[test]
-    fn ramps_by_sixteen_when_the_sliding_average_keeps_rising() {
-        let mut controller = AdaptiveController::new(algorithm_profile());
-        assert!(controller
-            .observe(&metrics(20, 20_000_000, 20, 0))
-            .is_none());
-        let decision = controller.observe(&metrics(24, 30_000_000, 24, 0)).unwrap();
-        assert_eq!(decision.action, ConcurrencyAction::Ramp);
-        assert_eq!((decision.from, decision.to), (128, 144));
-        assert!(decision.reason.contains("sliding average"));
     }
 
     #[test]
@@ -437,42 +475,9 @@ mod tests {
     }
 
     #[test]
-    fn the_first_ramp_after_a_backoff_uses_thirty_two() {
-        let mut controller = AdaptiveController::new(algorithm_profile());
-        let decision = controller.observe(&metrics(20, 20_000_000, 20, 3)).unwrap();
-        assert_eq!((decision.from, decision.to), (128, 64));
-
-        for _ in 0..3 {
-            assert!(controller
-                .observe(&metrics(20, 60_000_000, 20, 0))
-                .is_none());
-        }
-        let decision = controller
-            .observe(&metrics(20, 120_000_000, 20, 0))
-            .unwrap();
-        assert_eq!(decision.action, ConcurrencyAction::Ramp);
-        assert_eq!((decision.from, decision.to), (64, 96));
-        assert_eq!(controller.ramp_step, RAMP_STEP);
-    }
-
-    #[test]
-    fn the_final_level_is_the_last_effective_level_not_a_settlement() {
-        let mut controller = AdaptiveController::new(algorithm_profile());
-        assert!(controller
-            .observe(&metrics(20, 20_000_000, 20, 0))
-            .is_none());
-        controller.observe(&metrics(24, 30_000_000, 24, 0)).unwrap();
-        let report = controller.finalize();
-        assert_eq!(report.initial, 128);
-        assert_eq!(report.final_level, 144);
-        assert!(report.note.contains("144"));
-        assert!(report.note.contains("never settles"));
-    }
-
-    #[test]
     fn ignores_a_window_with_too_little_data() {
         let mut controller = AdaptiveController::new(algorithm_profile());
-        assert!(controller.observe(&metrics(2, 100_000, 2, 0)).is_none());
+        assert!(controller.observe(&metrics(2, 1000, 2, 0)).is_none());
         assert_eq!(controller.level(), 128);
     }
 
@@ -481,6 +486,94 @@ mod tests {
         let report = ConcurrencyReport::fixed(64, "fixed by configuration");
         assert_eq!(report.final_level, 64);
         assert!(report.note.contains("fixed"));
+    }
+
+    #[test]
+    fn stable_queued_throughput_gets_a_trial_and_plateau_rolls_back() {
+        let mut controller = AdaptiveController::new(AdaptiveConfig::guarded());
+        let stable = metrics(64, 4_000_000, 64, 0);
+        let trial = controller.observe(&stable).unwrap();
+        assert_eq!((trial.from, trial.to), (16, 32));
+        assert!(controller.observe(&stable).is_none());
+        let rollback = controller.observe(&stable).unwrap();
+        assert_eq!((rollback.from, rollback.to), (32, 16));
+        assert!(rollback.reason.contains("10%"));
+        assert!(controller.observe(&stable).is_none());
+        assert_eq!(controller.level(), 16);
+        assert_eq!(controller.observe(&stable).unwrap().to, 32);
+    }
+
+    #[test]
+    fn useful_trials_keep_climbing_within_the_origin_ceiling() {
+        let mut controller = AdaptiveController::new(AdaptiveConfig::guarded());
+        for (bytes, expected) in [(1_000_000, 32), (2_000_000, 64), (4_000_000, 128)] {
+            assert_eq!(
+                controller.observe(&metrics(64, bytes, 64, 0)).unwrap().to,
+                expected
+            );
+        }
+        assert!(controller.observe(&metrics(64, 8_000_000, 64, 0)).is_none());
+        assert_eq!(controller.level(), 128);
+    }
+
+    #[test]
+    fn a_useful_trial_that_drains_the_queue_is_retained_without_another_probe() {
+        let mut controller = AdaptiveController::new(AdaptiveConfig::guarded());
+        controller.observe(&metrics(64, 4_000_000, 64, 0)).unwrap();
+        let drained = WindowMetrics {
+            queued_requests: 0,
+            ..metrics(96, 6_000_000, 96, 0)
+        };
+        assert!(controller.observe(&drained).is_none());
+        assert_eq!(controller.level(), 32);
+    }
+
+    #[test]
+    fn opposite_noisy_windows_do_not_validate_a_flat_trial() {
+        let mut controller = AdaptiveController::new(AdaptiveConfig::guarded());
+        controller.observe(&metrics(64, 1_000_000, 64, 0)).unwrap();
+        assert!(controller.observe(&metrics(64, 1_150_000, 64, 0)).is_none());
+        assert_eq!(
+            controller.observe(&metrics(64, 850_000, 64, 0)).unwrap().to,
+            16
+        );
+    }
+
+    #[test]
+    fn no_demand_or_a_real_rate_wait_prevents_exploration() {
+        for (queued_requests, rate_limited) in [(0, false), (32, true)] {
+            let mut controller = AdaptiveController::new(AdaptiveConfig::guarded());
+            let stable = metrics(64, 4_000_000, 64, 0);
+            let limited = WindowMetrics {
+                queued_requests,
+                rate_limited,
+                ..stable
+            };
+            assert!(controller.observe(&limited).is_none());
+            assert_eq!(controller.level(), 16);
+            controller.observe(&stable).unwrap();
+            if rate_limited {
+                assert_eq!(controller.observe(&limited).unwrap().to, 16);
+            } else {
+                assert!(controller.observe(&limited).is_none());
+                assert_eq!(controller.level(), 32);
+            }
+        }
+    }
+
+    #[test]
+    fn small_files_can_probe_but_a_pressure_window_cannot() {
+        let mut controller = AdaptiveController::new(AdaptiveConfig::guarded());
+        assert_eq!(
+            controller
+                .observe(&metrics(16, 16 * 1024, 16, 0))
+                .unwrap()
+                .to,
+            32
+        );
+        let decision = controller.observe(&metrics(16, 16 * 1024, 16, 3)).unwrap();
+        assert_eq!(decision.action, ConcurrencyAction::Backoff);
+        assert_eq!(decision.to, 16);
     }
 
     #[test]

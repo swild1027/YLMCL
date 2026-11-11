@@ -3983,3 +3983,234 @@ async fn a_failed_commit_restores_the_previous_natives_tree() {
     assert!(!home.join("cache/natives/.test.previous").exists());
     assert!(!home.join("cache/natives/.test.staged").exists());
 }
+
+struct TrackedSidecars {
+    release: tokio::sync::Notify,
+    released: std::sync::atomic::AtomicBool,
+    calls: Mutex<Vec<String>>,
+    active: Arc<AtomicUsize>,
+    peak: AtomicUsize,
+    fail: bool,
+}
+struct ActiveSidecar(Arc<AtomicUsize>);
+impl Drop for ActiveSidecar {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+impl TrackedSidecars {
+    fn new(fail: bool) -> Arc<Self> {
+        Arc::new(Self {
+            release: tokio::sync::Notify::new(),
+            released: std::sync::atomic::AtomicBool::new(false),
+            calls: Mutex::new(Vec::new()),
+            active: Arc::new(AtomicUsize::new(0)),
+            peak: AtomicUsize::new(0),
+            fail,
+        })
+    }
+    fn release(&self) {
+        self.released.store(true, Ordering::SeqCst);
+        self.release.notify_waiters();
+    }
+}
+impl SidecarResolver for TrackedSidecars {
+    fn resolve_sha1<'a>(
+        &'a self,
+        url: &'a str,
+    ) -> Pin<Box<dyn Future<Output = Result<Sha1Hex, OrchestratorError>> + Send + 'a>> {
+        Box::pin(async move {
+            self.calls.lock().unwrap().push(url.to_owned());
+            let count = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.peak.fetch_max(count, Ordering::SeqCst);
+            let _active = ActiveSidecar(self.active.clone());
+            loop {
+                let released = self.release.notified();
+                if self.released.load(Ordering::SeqCst) {
+                    break;
+                }
+                released.await;
+            }
+            let index: usize = url.rsplit('/').next().unwrap().parse().unwrap();
+            if self.fail {
+                if index == 0 {
+                    return Err(OrchestratorError::InvalidSidecar {
+                        url: url.into(),
+                        value: "bad".into(),
+                    });
+                }
+                std::future::pending::<()>().await;
+            }
+            // Force completion order to differ from declaration order.
+            tokio::time::sleep(Duration::from_millis((8 - index % 8) as u64)).await;
+            Ok(Sha1Hex::parse(sha1_hex(b"library")).unwrap())
+        })
+    }
+}
+fn sidecar_probe_plan(root: &Path, home: &Path, server: &MockServer) -> InstallPlan {
+    server.set_body("/client", b"client");
+    server.set_body("/library", b"library");
+    let mut plan = base_plan(
+        root,
+        home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    for index in 0..17 {
+        let mut file = planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("probe-{index}.jar"),
+            &server.url("/library"),
+            b"library",
+        );
+        file.checksum = ChecksumRef::MavenSidecarSha1 {
+            sidecar_url: format!("https://metadata.test/{}", index % 16),
+        };
+        plan.libraries.push(file);
+    }
+    plan
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sidecars_are_bounded_deduplicated_and_emit_in_declaration_order() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let plan = sidecar_probe_plan(&root, &home, &server);
+    let resolver = TrackedSidecars::new(false);
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let facts = events.clone();
+    let orch = InstallOrchestrator::new(
+        manager(),
+        resolver.clone(),
+        OrchestratorConfig {
+            prefetch_concurrency: 0,
+            ..Default::default()
+        },
+    );
+    let install = tokio::spawn(async move {
+        orch.install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions {
+                facts: Some(ylmcl_orchestrator::FactSink::new(move |event| {
+                    facts.lock().unwrap().push(event.clone())
+                })),
+                ..Default::default()
+            },
+        )
+        .await
+    });
+    wait_until(|| resolver.active.load(Ordering::SeqCst) == 8).await;
+    assert_eq!(resolver.calls.lock().unwrap().len(), 8);
+    resolver.release();
+    let outcome = install.await.unwrap().unwrap();
+    assert_eq!(outcome.files_installed, 18);
+    assert_eq!(resolver.active.load(Ordering::SeqCst), 0);
+    assert_eq!(resolver.peak.load(Ordering::SeqCst), 8);
+    assert_eq!(resolver.calls.lock().unwrap().len(), 16);
+    let events = events.lock().unwrap();
+    let urls: Vec<_> = events
+        .iter()
+        .filter_map(|e| match e {
+            InstallEvent::SidecarResolved { url, .. } => Some(url.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        urls,
+        (0..16)
+            .map(|i| format!("https://metadata.test/{i}"))
+            .collect::<Vec<_>>()
+    );
+    let transaction = events
+        .iter()
+        .position(|e| matches!(e, InstallEvent::StateChanged(InstallState::TransactionOpen)))
+        .unwrap();
+    assert_eq!(
+        events[..transaction]
+            .iter()
+            .filter(|e| matches!(e, InstallEvent::SidecarResolved { .. }))
+            .count(),
+        16
+    );
+    for index in 0..17 {
+        assert_eq!(
+            std::fs::read(root.join(format!("libraries/probe-{index}.jar"))).unwrap(),
+            b"library"
+        );
+    }
+    assert_no_transaction_leftovers(&root);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn sidecar_failure_and_cancel_join_all_started_resolvers_before_returning() {
+    for cancel_run in [false, true] {
+        let (_dir, root, home) = temp_root();
+        let server = MockServer::start().await;
+        let plan = sidecar_probe_plan(&root, &home, &server);
+        let resolver = TrackedSidecars::new(true);
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let facts = events.clone();
+        let cancel = CancelToken::default();
+        let options = InstallOptions {
+            cancel: cancel.clone(),
+            facts: Some(ylmcl_orchestrator::FactSink::new(move |e| {
+                facts.lock().unwrap().push(e.clone())
+            })),
+            ..Default::default()
+        };
+        let orch = InstallOrchestrator::new(
+            manager(),
+            resolver.clone(),
+            OrchestratorConfig {
+                prefetch_concurrency: 0,
+                ..Default::default()
+            },
+        );
+        let install = tokio::spawn(async move {
+            orch.install(
+                InstallInput {
+                    plan,
+                    instance: instance(),
+                },
+                options,
+            )
+            .await
+        });
+        wait_until(|| resolver.active.load(Ordering::SeqCst) == 8).await;
+        if cancel_run {
+            cancel.cancel();
+        } else {
+            resolver.release();
+        }
+        let error = tokio::time::timeout(Duration::from_secs(5), install)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap_err();
+        if cancel_run {
+            assert!(matches!(error, OrchestratorError::Cancelled));
+        } else {
+            assert!(
+                matches!(error,OrchestratorError::InvalidSidecar{url,..} if url.ends_with("/0"))
+            );
+        }
+        assert_eq!(resolver.active.load(Ordering::SeqCst), 0);
+        assert_eq!(resolver.calls.lock().unwrap().len(), 8);
+        assert!(!events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e, InstallEvent::StateChanged(InstallState::TransactionOpen))));
+        assert_eq!(server.hits("/client"), 0);
+        assert_no_transaction_leftovers(&root);
+    }
+}

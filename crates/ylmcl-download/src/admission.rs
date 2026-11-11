@@ -1,5 +1,5 @@
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -13,6 +13,7 @@ pub(crate) struct Admission {
     active: Mutex<Active>,
     released: Notify,
     sampling: AtomicBool,
+    rate_waits: AtomicU64,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -43,6 +44,7 @@ struct Origin {
     metrics: WindowMetrics,
     started: Instant,
     received_bytes: u64,
+    rate_waits: u64,
 }
 
 impl Active {
@@ -52,6 +54,7 @@ impl Active {
             metrics: WindowMetrics::default(),
             started: Instant::now(),
             received_bytes: 0,
+            rate_waits: 0,
         })
     }
 
@@ -121,6 +124,7 @@ impl Admission {
             }),
             released: Notify::new(),
             sampling: AtomicBool::new(false),
+            rate_waits: AtomicU64::new(0),
         }
     }
 
@@ -205,14 +209,18 @@ impl Admission {
             .collect()
     }
 
+    pub(crate) fn rate_limited(&self) {
+        self.rate_waits.fetch_add(1, Ordering::Relaxed);
+    }
+
     fn sample(&self, now: Instant) {
         let mut active = self.active.lock().unwrap();
         let mut decisions = Vec::new();
-        let demanded: std::collections::HashSet<_> = active
-            .waiting
-            .iter()
-            .map(|request| request.origin.clone())
-            .collect();
+        let mut demanded = HashMap::<String, usize>::new();
+        for request in &active.waiting {
+            *demanded.entry(request.origin.clone()).or_default() += 1;
+        }
+        let rate_waits = self.rate_waits.load(Ordering::Relaxed);
         for (key, origin) in &mut active.origins {
             let Some(controller) = origin.controller.as_mut() else {
                 continue;
@@ -222,9 +230,9 @@ impl Admission {
                 continue;
             }
             origin.metrics.elapsed_nanos = elapsed.as_nanos().min(u64::MAX as u128) as u64;
-            if !demanded.contains(key) && origin.metrics.failures == 0 {
-                origin.metrics.bytes = 0;
-            }
+            origin.metrics.queued_requests = demanded.get(key).copied().unwrap_or(0);
+            origin.metrics.rate_limited = rate_waits != origin.rate_waits;
+            origin.rate_waits = rate_waits;
             if let Some(mut decision) = controller.observe(&origin.metrics) {
                 decision.origin.clone_from(key);
                 decisions.push(decision);
@@ -437,6 +445,57 @@ mod tests {
             Poll::Ready(Ok(_))
         ));
         assert_eq!(admission.available(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_shared_rate_wait_is_seen_by_every_origin() {
+        let admission = Arc::new(Admission::new(8, 4));
+        admission.configure(
+            8,
+            4,
+            Some(AdaptiveConfig {
+                initial: 1,
+                min: 1,
+                max: 4,
+                window: Duration::from_millis(200),
+            }),
+        );
+        admission.sampling.store(true, Ordering::Relaxed);
+        let health = SourceHealth::new(Default::default());
+        let a = Url::parse("https://a.test/").unwrap();
+        let b = Url::parse("https://b.test/").unwrap();
+        let held_a = admission
+            .acquire(&a, &health, 1, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let held_b = admission
+            .acquire(&b, &health, 2, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let mut wait_a = Box::pin(admission.acquire(&a, &health, 1, RequestClass::Artifact));
+        let mut wait_b = Box::pin(admission.acquire(&b, &health, 2, RequestClass::Artifact));
+        assert!(futures_util::poll!(&mut wait_a).is_pending());
+        assert!(futures_util::poll!(&mut wait_b).is_pending());
+        let now = Instant::now();
+        for url in [&a, &b] {
+            admission.received(url, 100_000);
+        }
+        admission.sample(now + Duration::from_millis(300));
+        assert!(admission
+            .snapshots(&health)
+            .iter()
+            .all(|s| s.request_limit == 2));
+        admission.rate_limited();
+        for url in [&a, &b] {
+            admission.received(url, 100_000);
+        }
+        admission.sample(now + Duration::from_millis(600));
+        assert!(admission
+            .snapshots(&health)
+            .iter()
+            .all(|s| s.request_limit == 1));
+        drop((wait_a, wait_b, held_a, held_b));
+        assert_eq!(admission.available(), 8);
     }
 }
 

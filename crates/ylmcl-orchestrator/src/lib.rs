@@ -36,7 +36,7 @@ use ylmcl_download::{
     DownloadSpec,
 };
 use ylmcl_storage::install::{legacy_lock_path, transaction_dirs};
-use ylmcl_storage::{sha1_file, Integrity, RecoveryReport, StorageError};
+use ylmcl_storage::{sha1_file_blocking, Integrity, RecoveryReport, StorageError};
 
 use lock::InstallLock;
 pub use ylmcl_download::{
@@ -1162,25 +1162,7 @@ impl InstallOrchestrator {
             options,
             InstallEvent::StateChanged(InstallState::ResolvingSidecars),
         );
-        let mut sidecars: HashMap<String, Sha1Hex> = HashMap::new();
-        for file in &all_planned {
-            if let ChecksumRef::MavenSidecarSha1 { sidecar_url } = &file.checksum {
-                if !sidecars.contains_key(sidecar_url) {
-                    let sha = tokio::select! {
-                        _ = options.cancel.wait() => return Err(OrchestratorError::Cancelled),
-                        result = self.sidecars.resolve_sha1(sidecar_url) => result?,
-                    };
-                    self.emit(
-                        options,
-                        InstallEvent::SidecarResolved {
-                            url: sidecar_url.clone(),
-                            sha1: sha.clone(),
-                        },
-                    );
-                    sidecars.insert(sidecar_url.clone(), sha);
-                }
-            }
-        }
+        let sidecars = self.resolve_sidecars(&all_planned, options).await?;
 
         // Open the transaction before hydration: the asset index is a planned
         // file too, and the final inventory must include everything this
@@ -1283,14 +1265,15 @@ impl InstallOrchestrator {
 
         check_cancelled(options)?;
         let inventory_started = timing.as_ref().map(|_| Instant::now());
-        let inventory = self
+        let (plan, sidecars, inventory) = self
             .build_inventory(
-                &root,
-                &original_root,
-                &plan,
-                &all_planned,
+                root.clone(),
+                original_root.clone(),
+                plan,
+                all_planned,
                 index_entry,
-                &sidecars,
+                sidecars,
+                options.cancel.clone(),
             )
             .await?;
         if let (Some(timing), Some(started)) = (&timing, inventory_started) {
@@ -1682,14 +1665,71 @@ impl InstallOrchestrator {
         ))
     }
 
-    async fn existing_target_is_valid(&self, entry: &Entry) -> bool {
-        if !entry.target.is_file() {
-            return false;
+    async fn resolve_sidecars(
+        &self,
+        planned: &[PlannedFile],
+        options: &InstallOptions,
+    ) -> Result<HashMap<String, Sha1Hex>, OrchestratorError> {
+        let mut seen = HashSet::new();
+        let urls: Vec<_> = planned
+            .iter()
+            .filter_map(|file| match &file.checksum {
+                ChecksumRef::MavenSidecarSha1 { sidecar_url }
+                    if seen.insert(sidecar_url.clone()) =>
+                {
+                    Some(sidecar_url.clone())
+                }
+                _ => None,
+            })
+            .collect();
+        let mut jobs = JoinSet::new();
+        let mut next = 0;
+        let mut emitted = 0;
+        let mut ready = vec![None; urls.len()];
+        let mut sidecars = HashMap::with_capacity(urls.len());
+        let result = async {
+            while next < urls.len() || !jobs.is_empty() {
+                check_cancelled(options)?;
+                while jobs.len() < 8 && next < urls.len() {
+                    let resolver = self.sidecars.clone();
+                    let url = urls[next].clone();
+                    let index = next;
+                    next += 1;
+                    jobs.spawn(async move { (index, resolver.resolve_sha1(&url).await) });
+                }
+                let joined = tokio::select! {
+                    biased;
+                    _ = options.cancel.wait() => return Err(OrchestratorError::Cancelled),
+                    joined = jobs.join_next() => joined.expect("pending sidecar"),
+                };
+                let (index, sha) =
+                    joined.map_err(|error| OrchestratorError::TaskPanicked(error.to_string()))?;
+                ready[index] = Some(sha?);
+                // Completion may be out of order; facts retain first-seen URL order.
+                while emitted < ready.len() {
+                    let Some(sha) = ready[emitted].take() else {
+                        break;
+                    };
+                    let url = urls[emitted].clone();
+                    self.emit(
+                        options,
+                        InstallEvent::SidecarResolved {
+                            url: url.clone(),
+                            sha1: sha.clone(),
+                        },
+                    );
+                    sidecars.insert(url, sha);
+                    emitted += 1;
+                }
+            }
+            check_cancelled(options)?;
+            Ok(sidecars)
         }
-        matches!(
-            sha1_file(&entry.target).await,
-            Ok(actual) if actual == entry.sha.as_str()
-        )
+        .await;
+        // All exits settle request futures before prefetch or transaction cleanup.
+        jobs.abort_all();
+        while jobs.join_next().await.is_some() {}
+        result
     }
 
     /// Build the final list of files this install will account for.
@@ -1697,32 +1737,44 @@ impl InstallOrchestrator {
     /// The list is taken after asset hydration so the planned denominator is a
     /// terminal value. Every candidate gets an id, including duplicates: a
     /// target that appears twice is a skipped file, not a silently dropped one.
+    #[allow(clippy::too_many_arguments)]
     async fn build_inventory(
         &self,
-        root: &Path,
-        original_root: &Path,
-        plan: &InstallPlan,
-        all_planned: &[PlannedFile],
+        root: PathBuf,
+        original_root: PathBuf,
+        plan: InstallPlan,
+        all_planned: Vec<PlannedFile>,
         index_entry: Option<Entry>,
-        sidecars: &HashMap<String, Sha1Hex>,
-    ) -> Result<Vec<InventoryItem>, OrchestratorError> {
+        sidecars: HashMap<String, Sha1Hex>,
+        cancel: CancelToken,
+    ) -> Result<(InstallPlan, HashMap<String, Sha1Hex>, Vec<InventoryItem>), OrchestratorError>
+    {
+        // One blocking batch owns path/metadata checks and hashing. Await it on
+        // token cancellation too, before releasing the install lock.
+        let verify_existing = self.config.verify_existing;
+        tokio::task::spawn_blocking(move || {
+            let (root, original_root, all_planned) =
+                (&root, &original_root, all_planned.as_slice());
         let mut candidates: Vec<(Entry, bool)> = Vec::new();
         for file in all_planned {
+            if cancel.is_cancelled() { return Err(OrchestratorError::Cancelled); }
             if file.role == FileRole::AssetIndex || file.role == FileRole::AssetObject {
                 continue;
             }
-            let entry = entry_for(root, original_root, &plan.layout, file, sidecars, 0)?;
+            let entry = entry_for(root, original_root, &plan.layout, file, &sidecars, 0)?;
             candidates.push((entry, false));
         }
         if let Some(entry) = index_entry {
             candidates.push((entry, false));
         }
         for object in &plan.assets.objects {
-            let entry = entry_for(root, original_root, &plan.layout, &object.file, sidecars, 0)?;
+            if cancel.is_cancelled() { return Err(OrchestratorError::Cancelled); }
+            let entry = entry_for(root, original_root, &plan.layout, &object.file, &sidecars, 0)?;
             candidates.push((entry, false));
         }
         for object in &plan.assets.objects {
-            if let Some(entry) = virtual_entry(root, original_root, plan, object, sidecars)? {
+            if cancel.is_cancelled() { return Err(OrchestratorError::Cancelled); }
+            if let Some(entry) = virtual_entry(root, original_root, &plan, object, &sidecars)? {
                 candidates.push((entry, true));
             }
         }
@@ -1730,6 +1782,7 @@ impl InstallOrchestrator {
         let mut seen: HashMap<String, Sha1Hex> = HashMap::new();
         let mut items = Vec::with_capacity(candidates.len());
         for (mut entry, virtual_copy) in candidates {
+            if cancel.is_cancelled() { return Err(OrchestratorError::Cancelled); }
             let key = entry.key();
             let disposition = match seen.get(&key) {
                 Some(known) if known != &entry.sha => {
@@ -1742,7 +1795,7 @@ impl InstallOrchestrator {
                 Some(_) => Disposition::Skip(SkipReason::DuplicateTarget),
                 None => {
                     seen.insert(key, entry.sha.clone());
-                    if self.config.verify_existing && self.existing_target_is_valid(&entry).await {
+                    if verify_existing && entry.target.is_file() && matches!(sha1_file_blocking(&entry.target), Ok(actual) if actual == entry.sha.as_str()) {
                         Disposition::Skip(SkipReason::AlreadyValid)
                     } else {
                         Disposition::Stage
@@ -1756,7 +1809,8 @@ impl InstallOrchestrator {
                 virtual_copy,
             });
         }
-        Ok(items)
+        Ok((plan, sidecars, items))
+        }).await.map_err(|error| OrchestratorError::TaskPanicked(error.to_string()))?
     }
 
     /// Fetch one entry into the content-addressed cache. This half never

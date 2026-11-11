@@ -284,6 +284,8 @@ fn concurrency_event_carries_the_window_trace() {
         action: ConcurrencyAction::Ramp,
         reason: "throughput improved".to_string(),
         metrics: WindowMetrics {
+            queued_requests: 16,
+            rate_limited: false,
             downloads: 8,
             bytes: 2_000_000,
             attempts: 9,

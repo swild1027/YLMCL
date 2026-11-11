@@ -666,6 +666,7 @@ impl DownloadManager {
             match limiter.reserve(slice) {
                 Ok(()) => remaining -= slice,
                 Err(wait) => {
+                    self.runtime.admission.rate_limited();
                     tokio::select! {
                         _ = tokio::time::sleep(wait) => {}
                         _ = rate.changed() => {}
