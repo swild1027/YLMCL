@@ -729,3 +729,17 @@
 结论：98bf8d2产品及完整证据可交付；本轮无后台测试或游戏窗口遗留。
 遗留：main仍有其他身份未提交记录；未验范围见ROADMAP与VALIDATION。
 下一步：按W-183接点，在干净主树和独立集成树接收明确SHA。
+
+
+## W-185 · 2026-11-11 19:59 · DOWNLOAD-ENGINE 交叉审查定向实测与反证
+
+工作轮数：W-185
+时间：2026-11-11 19:59
+执行者：leader
+审查人：leader
+审查对象文件：scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md
+修改：新增四项诊断的release harness、构建/运行脚本、251条原始测量记录及ROADMAP/VALIDATION；无生产crate改动。
+发现：稳定吞吐控制器保持16、+6%正控升32；受控HTTP Guarded/fixed64中位10.850/2.748s，聚合限速反例消除增益。16件sidecar串行/8路P50 2.716/0.539s且origin1负控通过。已有目标hash内核194/85ms，完整清单955ms不等于纯hash；队列112等待者广播约0.6ms。
+结论：机制与局部优化空间成立；未证明生产公网、整装倍率或通用最优并发，原型未接入产品。
+遗留：默认预取重叠、失败/取消集成、完整清单替换A/B、冷物理盘/真实公网/长时稳定性未验。main保留其他身份脏记录。linked-tree卫生工具异常未处理、未删除现场。
+下一步：优先收敛有界sidecar及自动并发启动/探测；已有目标先分解外围成本，队列保持低优先级。

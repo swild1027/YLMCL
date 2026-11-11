@@ -589,3 +589,15 @@
 - 工作范围：crates/ylmcl-download/、crates/ylmcl-storage/、crates/ylmcl-orchestrator/、crates/ylmcl-app/、crates/ylmcl-cli/、frontend/src-tauri/、scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/leader/、agents/LOG.md、crates/ylmcl-contract/、docs/DOWNLOAD-ENGINE-REVIEW.md。
 - 后续计划：按W-183接点，在干净主树和独立集成树接收明确SHA。
 - 未决或分歧：main仍有其他身份未提交记录；未验范围见ROADMAP与VALIDATION。
+
+
+## W-185 · 2026-11-11 19:59 · DOWNLOAD-ENGINE 交叉审查定向实测与反证
+
+- 表达类型：诊断、验证、文本交叉审查。
+- 主题与状态：DOWNLOAD-ENGINE-VERIFY；done。
+- 内容：稳定吞吐控制器保持16、+6%正控升32；受控HTTP Guarded/fixed64中位10.850/2.748s，聚合限速反例消除增益。16件sidecar串行/8路P50 2.716/0.539s且origin1负控通过。已有目标hash内核194/85ms，完整清单955ms不等于纯hash；队列112等待者广播约0.6ms。
+- 工程影响：三位OMP max仅文本复核，leader执行；实际DownloadManager/resolver/sha实现与共享预算、校验和事务成功语义保留。
+- 依据：输入d885b4c/产品98bf8d2；fixtures/download-engine/cross-review-validation.json；五套退出0；release locked/offline构建与Clippy、格式、PS语法通过；脚本fresh scratch复跑构建及adaptive正控通过。
+- 工作范围：scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md。
+- 后续计划：优先收敛有界sidecar及自动并发启动/探测；已有目标先分解外围成本，队列保持低优先级。
+- 未决或分歧：默认预取重叠、失败/取消集成、完整清单替换A/B、冷物理盘/真实公网/长时稳定性未验。main保留其他身份脏记录。linked-tree卫生工具异常未处理、未删除现场。

@@ -1,54 +1,43 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 361,
-  "updated_at": "2026-11-11T06:31:33.609Z",
-  "baseline_commit": "98bf8d2f67e9fa140be7b4fa46078e9be4342258",
+  "revision": 366,
+  "updated_at": "2026-11-11T11:59:21.907Z",
+  "baseline_commit": "d885b4c8ca54f9f2ee3237029c4fe469421e1746",
   "session": null,
   "task": {
-    "completed": [
-      "75748e1/98bf8d2完成发布边界、小文件摘要、非SHA1缓存提升、内核锁、补槽、持久化与后台GC修整。",
-      "最终workspace813通过/6忽略，frontend116、Tauri7通过；对应Clippy、格式、native smoke与release CLI均有记录。",
-      "原版Auto/4空缓存346.575s提交3644件，实际进世界保存exit0。",
-      "公开FO三组交错A/B六次完整实装；51成员逐项SHA512通过，最终CLI启动149模组条目、用户进世界保存exit0。",
-      "独立target无后台构建/安装的512件20对样本P50/P95减少2.88%/5.75%；公网未证明提速。"
-    ],
-    "objective": "完成审查确定的发布边界、流水线、缓存锁、重复I/O和持久化改进，绑定最终输入验收",
-    "dependencies": [
-      "9e9ae241a4b65c554a8aa71667c2d1c913f74b2c",
-      "2673859",
-      "dbbffba062b7865df3d2ec66760497fa4a7a4d90"
-    ],
-    "status": "done",
     "blockers": [],
-    "id": "DOWNLOAD-ENGINE",
+    "status": "done",
+    "id": "DOWNLOAD-ENGINE-VERIFY",
+    "stage": "定向实测完成，原型未接入生产",
+    "completed": [
+      "实际控制器回放及DownloadManager受控HTTP三次轮换/总限速负控通过。",
+      "实际sidecar解析器20次对照、来源1负控及成功事务/内容一致检查通过。",
+      "1028件已有目标20次生产安装及6种哈希内核20次对照通过；队列8组各20次完成。",
+      "三位OMP max完成设计和结果文本复核；复跑脚本、251条测量记录与边界已落盘。"
+    ],
+    "next_actions": [
+      "后续实现优先有界sidecar与自动并发启动/探测，分别验证默认预取、失败/取消及受限来源。",
+      "已有目标先分解完整清单外围成本；队列待真实授予/释放路径证据后再定。",
+      "候选仍未合入main，不扩大公网、冷物理盘或长时稳定性声明。"
+    ],
+    "objective": "验证自动并发、sidecar串行、已有目标校验和队列唤醒四项成本，不接入生产策略",
     "scope": [
-      "crates/ylmcl-download/",
-      "crates/ylmcl-storage/",
-      "crates/ylmcl-orchestrator/",
-      "crates/ylmcl-app/",
-      "crates/ylmcl-cli/",
-      "frontend/src-tauri/",
       "scripts/download-engine/",
       "fixtures/download-engine/",
       "docs/ROADMAP.md",
       "docs/DOWNLOAD-ENGINE-VALIDATION.md",
-      "docs/DOWNLOAD-ENGINE-INTERFACES.md",
       "agents/leader/",
-      "agents/LOG.md",
-      "crates/ylmcl-contract/",
-      "docs/DOWNLOAD-ENGINE-REVIEW.md"
+      "agents/LOG.md"
     ],
-    "next_actions": [
-      "主树干净后按独立集成流程接收明确98bf8d2及本轮证据提交；不覆盖主树其他身份记录，不推送或Release。",
-      "真实授权、公开Solder世界、长期稳定性等保留原未验范围，按实际用户路径另排。"
+    "dependencies": [
+      "98bf8d2f67e9fa140be7b4fa46078e9be4342258"
     ],
     "non_goals": [
+      "修改生产引擎默认策略",
       "推送或Release",
-      "覆盖旧工作树其他身份改动",
-      "无意义防御、未发布旧格式兼容"
-    ],
-    "stage": "本轮优化与受测主流程终验完成"
+      "覆盖其他身份改动"
+    ]
   },
   "read_next": [
     "docs/ROADMAP.md",
@@ -57,60 +46,46 @@
     "docs/DOWNLOAD-ENGINE-PLAN.md"
   ],
   "working_copy": {
-    "attribution": "leader本轮交付；实际dirty以git status为准",
+    "attribution": "leader本轮诊断与文档；无生产crate改动，实际dirty以git status为准",
     "paths": [
-      "docs/ROADMAP.md",
+      "scripts/download-engine/build-cross-review-validation.ps1",
+      "scripts/download-engine/run-cross-review-validation.ps1",
+      "scripts/download-engine/cross-review-validation.rs",
+      "scripts/download-engine/cross-review-queue-probe.rs",
+      "fixtures/download-engine/cross-review-validation.json",
       "docs/DOWNLOAD-ENGINE-VALIDATION.md",
-      "docs/DOWNLOAD-ENGINE-INTERFACES.md",
-      "docs/DOWNLOAD-ENGINE-REVIEW.md",
-      "fixtures/download-engine/opt-acceptance.json",
-      "fixtures/download-engine/opt-public-pack-pairs.json",
-      "fixtures/download-engine/opt-small-files-install-background-load.json",
-      "fixtures/download-engine/opt-small-files-install-final.json",
-      "scripts/download-engine/compare-install-throughput.mjs",
-      "scripts/download-engine/install-throughput-audit.rs",
-      "scripts/download-engine/run-install-throughput-audit.ps1",
+      "docs/ROADMAP.md",
       "agents/leader/",
       "agents/LOG.md"
     ],
-    "note": "终验代码及本轮文档/证据所有权已确认；复跑脚本仅修尾部空行，最终索引检查通过。"
+    "note": "release/locked/offline构建与Clippy、格式、PowerShell语法通过。工作树及原始日志保留；不覆盖主树他人协作记录。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "98bf8d2; target/opt-workspace-ship.log; target/opt-tauri-ship.log; target/opt-cache-final-clippy.log",
-      "summary": "最终根串行813通过/6忽略/0失败，Tauri7；最终缓存切片download88通过/1忽略与Clippy通过。前端116/构建、根/Tauri Clippy及native编译绑定75748e1，最后变更只删非SHA1缓存重复读。"
+      "ref": "d885b4c8ca54f9f2ee3237029c4fe469421e1746; fixtures/download-engine/cross-review-validation.json",
+      "summary": "生产98bf8d2不变。五套正式诊断退出0，251条记录；Guarded/fixed64中位10849.791/2747.669ms；总限速负控均约8秒。Sidecar16件P50 2715.521/538.839ms；origin1无并发增益。"
     },
     {
       "kind": "verified",
-      "ref": "fixtures/download-engine/opt-small-files-install-final.json",
-      "summary": "a48e042对98bf8d2；各20次独立冷缓存512件实际提交和逐字节验证，P50 3807.002→3697.512ms，P95 4133.988→3896.134ms；17/20配对更快，限此样本。"
-    },
-    {
-      "kind": "verified",
-      "ref": "fixtures/download-engine/opt-public-pack-pairs.json; fixtures/download-engine/opt-acceptance.json",
-      "summary": "原版空缓存成功、三组公开FO A/B六次成功，成员51/27853847B均按SHA512核对；原版及FO世界保存exit0，FO149模组条目，窗口由用户操作。"
-    },
-    {
-      "kind": "verified",
-      "ref": "C:/yl-d1/opt-native-controls/result.json; C:/yl-d1/opt-native-links/result.json; C:/yl-d1/opt-native-latency/result.json; target/opt-source-isolation-final.log",
-      "summary": "实际原生controls/links通过；20次按钮P50/P95 17.4/28.8ms；writer静止另验。RetryAfter60下健康来源12.298ms发布。"
+      "ref": "target/cross-review-final-*.jsonl; target/cross-review-clippy.log; target/cross-review-builder-check.log",
+      "summary": "已有目标生产20次均1028跳过/0下载；独立hash内核194.404/84.549ms不作为安装收益。队列112等待者来源满单轮P50 0.599ms。复跑builder实际运行、Clippy -D warnings、Rust格式与PS语法通过；registry版本与根锁对齐。"
     },
     {
       "kind": "reported",
-      "ref": "OMP原后端、前端、审查会话；docs/DOWNLOAD-ENGINE-VALIDATION.md",
-      "summary": "三方按需文本复核边界/消费者/证据口径；实际执行由leader，不把文本复核算独立跑测。"
+      "ref": "OMP三个新审查会话，DeepSeek-V4.1-Flash/max; docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "summary": "实验前设计、实验后反证文本复核完成；由leader执行，不算独立实测。未采纳特定争用原因、哈希占比或公网倍率推断。"
     },
     {
       "kind": "unverified",
-      "ref": "docs/DOWNLOAD-ENGINE-VALIDATION.md; docs/ROADMAP.md",
-      "summary": "未证明公网整体提速；真实授权、公开Solder世界和长期/干净机器保持未验。main有其他身份未提交记录，本轮不更新main。"
+      "ref": "docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "summary": "生产原型集成、默认预取重叠、完整清单替换A/B、冷物理盘、公网饱和与长时稳定性未验。卫生工具在linked tree报not a work tree，未清理任何现场。"
     }
   ],
   "handoff": {
-    "summary": "优化切片及受测主流程验收通过；代码98bf8d2，证据随收尾提交。公网未证明提速，main待干净主树接收。",
-    "last_log": "W-184",
-    "released_session": "7d5b4e08-e674-4476-9ba8-e6bee3361cef",
-    "released_at": "2026-11-11T06:31:33.609Z"
+    "summary": "四项审查假说已定向实测；两个并发机会明确，哈希仅内核收益，队列暂低优先级。生产98bf8d2未变，完整数据与复跑入口已落盘。",
+    "last_log": "W-185",
+    "released_session": "a72c3b9b-51fb-43e6-abe0-7e9cf6101e90",
+    "released_at": "2026-11-11T11:59:21.907Z"
   }
 }
