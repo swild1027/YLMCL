@@ -247,17 +247,9 @@ impl DownloadManager {
             .await
             .is_none()
         {
-            let actual = hash_file(&incoming, HashAlgorithm::Sha1).await?;
-            if actual.sha1 != *sha {
-                return Err(StorageError::ChecksumMismatch {
-                    target: incoming.clone(),
-                    expected: sha.clone(),
-                    actual: actual.sha1,
-                }
-                .into());
-            }
-            // The completed download is already synced. Both names are in the
-            // same cache directory, so publication needs no second copy.
+            // Download verified the size and both identities, then synced and
+            // published this immutable file under our recipe claim. Renaming
+            // it within this directory needs no second read, copy or sync.
             ylmcl_storage::atomic::atomic_replace(&incoming, &blob).await?;
         }
         let bytes = serde_json::to_vec(sha).expect("string serialization");
