@@ -965,7 +965,7 @@ impl AppService {
             biased;
             _ = token.wait() => return Err(crate::source::cancellation_error("while waiting for the pack container")),
             result = ylmcl_download::lock::BlobLock::acquire_async(
-                &downloads, &key, self.config.cache_lock_timeout, ylmcl_download::lock::STALE_LOCK,
+                &downloads, &key, self.config.cache_lock_timeout,
             ) => result.map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?,
         };
         let cached = path.exists()

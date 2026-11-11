@@ -790,6 +790,7 @@ impl AppService {
         if let Some(job) = current {
             job.wait().await;
         }
+        self.download_runtime.finish_maintenance().await;
     }
 
     /// The job's cancellation handle, sharing the pre-commit cancellation gate.

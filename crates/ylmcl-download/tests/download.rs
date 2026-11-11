@@ -617,6 +617,28 @@ async fn requests_identity_encoding_so_hashes_match_the_wire_bytes() {
 }
 
 #[tokio::test]
+async fn published_file_stays_successful_when_partial_cleanup_fails() {
+    let server = MockServer::start().await;
+    for known_size in [true, false] {
+        let dir = temp_dir();
+        let target = dir.path().join("download");
+        // An inaccessible sidecar must not undo the publication fact.
+        tokio::fs::create_dir(meta_of(&target)).await.unwrap();
+        let mut request = spec(&server, &["/ok"], b"hello world");
+        if !known_size {
+            request.size = None;
+        }
+        let report = manager()
+            .download(&request, &target, DownloadOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(tokio::fs::read(&target).await.unwrap(), b"hello world");
+        assert_eq!(report.sha1, sha1(b"hello world"));
+        assert!(meta_of(&target).is_dir());
+    }
+}
+
+#[tokio::test]
 async fn does_not_retry_404() {
     let server = MockServer::start().await;
     let dir = temp_dir();

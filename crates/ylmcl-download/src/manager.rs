@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{
     atomic::{AtomicU64, Ordering},
-    Arc,
+    Arc, Mutex,
 };
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -319,6 +319,8 @@ pub struct DownloadReport {
     pub suggested_file_name: Option<String>,
 }
 
+type CacheMaintenance = tokio::task::JoinHandle<std::io::Result<crate::GcReport>>;
+
 #[derive(Clone)]
 pub struct DownloadRuntime {
     client: Client,
@@ -326,9 +328,19 @@ pub struct DownloadRuntime {
     health: Arc<SourceHealth>,
     limiter: watch::Sender<Option<Arc<RateLimiter>>>,
     next_task: Arc<AtomicU64>,
+    maintenance: Arc<Mutex<Option<CacheMaintenance>>>,
 }
 
 impl DownloadRuntime {
+    /// Settle maintenance after download users have stopped, for launcher exit.
+    pub async fn finish_maintenance(&self) -> Option<crate::GcReport> {
+        let pending = self.maintenance.lock().unwrap().take();
+        match pending {
+            Some(pending) => pending.await.ok().and_then(Result::ok),
+            None => None,
+        }
+    }
+
     pub fn new(config: &DownloadConfig) -> Result<Self, DownloadError> {
         Self::with_health(config, SourceHealthConfig::default())
     }
@@ -354,6 +366,7 @@ impl DownloadRuntime {
             health: Arc::new(SourceHealth::new(health)),
             limiter: watch::Sender::new(None),
             next_task: Arc::new(AtomicU64::new(0)),
+            maintenance: Arc::new(Mutex::new(None)),
         };
         runtime.configure(config)?;
         Ok(runtime)
@@ -434,6 +447,31 @@ pub struct DownloadManager {
 }
 
 impl DownloadManager {
+    /// At most one cache sweep runs per shared runtime. GC never owns an
+    /// install result and cannot delay publication of a committed instance.
+    pub fn schedule_cache_gc(
+        &self,
+        cache: PathBuf,
+        policy: crate::CacheGcPolicy,
+        keep: std::collections::HashSet<String>,
+    ) {
+        let mut pending = self.runtime.maintenance.lock().unwrap();
+        if pending.as_ref().is_some_and(|task| !task.is_finished()) {
+            return;
+        }
+        *pending = Some(tokio::task::spawn_blocking(move || {
+            let result = crate::gc::collect_cache(&cache, &policy, &keep, SystemTime::now());
+            if let Err(error) = &result {
+                eprintln!("warning: download cache gc failed: {error}");
+            }
+            result
+        }));
+    }
+
+    pub async fn finish_cache_maintenance(&self) -> Option<crate::GcReport> {
+        self.runtime.finish_maintenance().await
+    }
+
     /// Prioritize the small artifact that unlocks the remaining install graph.
     pub fn with_metadata_priority(&self) -> Self {
         let mut manager = self.clone();
@@ -1640,8 +1678,8 @@ impl PartState {
             }
             .into());
         }
-        let sha1 = if expected.algorithm == HashAlgorithm::Sha1 {
-            expected.value.clone()
+        let integrity = if expected.algorithm == HashAlgorithm::Sha1 {
+            Integrity::sha1(&expected.value, self.size)?
         } else {
             let actual = hash_bytes(bytes, expected.algorithm);
             if actual != expected.value {
@@ -1652,13 +1690,12 @@ impl PartState {
                 }
                 .into());
             }
-            hash_bytes(bytes, HashAlgorithm::Sha1)
+            Integrity::None
         };
-        let mut file =
-            AtomicFile::create(&self.destination, Integrity::sha1(&sha1, self.size)?).await?;
+        let mut file = AtomicFile::create(&self.destination, integrity).await?;
         file.write_all(bytes).await?;
-        file.commit().await?;
-        self.discard().await?;
+        let sha1 = file.commit_with_sha1().await?;
+        self.cleanup_published().await;
         Ok(sha1)
     }
 
@@ -1726,7 +1763,7 @@ impl PartState {
         }
 
         atomic_replace(&self.part, &self.destination).await?;
-        remove_if_exists(&self.meta).await?;
+        self.cleanup_published().await;
         Ok(self.published(
             source_index,
             attempts,
@@ -1735,6 +1772,14 @@ impl PartState {
             actual_len,
             actual.sha1,
         ))
+    }
+
+    async fn cleanup_published(&self) {
+        if let Err(error) = self.discard().await {
+            eprintln!(
+                "warning: downloaded file was published; partial-file cleanup failed: {error}"
+            );
+        }
     }
 
     fn published(

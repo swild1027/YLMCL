@@ -569,11 +569,6 @@ pub fn outcome_to_json(outcome: &InstallOutcome) -> Value {
         "concurrency": concurrency_report_to_json(&outcome.concurrency),
         "quarantined": outcome.quarantined.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
         "quarantine_left_behind": outcome.quarantine_left_behind.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
-        "gc": outcome.gc.as_ref().map(|gc| json!({
-            "deleted": gc.deleted.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
-            "bytes_freed": gc.bytes_freed,
-            "kept": gc.kept,
-        })),
     })
 }
 
@@ -1147,7 +1142,6 @@ mod tests {
             bytes_downloaded: 10,
             asset_objects: 0,
             concurrency: ConcurrencyReport::fixed(1, "test"),
-            gc: None,
             quarantined: Vec::new(),
             quarantine_left_behind: Vec::new(),
         }
@@ -1317,7 +1311,7 @@ mod tests {
         assert_eq!(done["outcome"]["transaction_id"], "tx-1");
         assert_eq!(done["outcome"]["files_installed"], 2);
         assert_eq!(done["outcome"]["concurrency"]["initial"], 1);
-        assert!(done["outcome"]["gc"].is_null());
+        assert!(done["outcome"].get("gc").is_none());
         assert_eq!(cancelled_line()["event"], "cancelled");
     }
 

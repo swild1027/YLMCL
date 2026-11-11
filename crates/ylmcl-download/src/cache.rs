@@ -7,7 +7,7 @@ use ylmcl_storage::{
     hash_file, sha1_hex, FileHash, FileLease, HashAlgorithm, Integrity, StorageError,
 };
 
-use crate::lock::{lock_path, BlobLock, STALE_LOCK};
+use crate::lock::{lock_path, BlobLock};
 use crate::{
     part_meta_path, part_path, CancelToken, DownloadError, DownloadManager, DownloadOptions,
     DownloadReport, DownloadSpec,
@@ -26,8 +26,9 @@ pub async fn hold_cache_use(
                 url: "cache".into(),
             });
         }
-        if let Some(lease) =
-            FileLease::try_acquire(&path, true).map_err(|source| StorageError::Io {
+        if let Some(lease) = FileLease::try_acquire_async(&path, true)
+            .await
+            .map_err(|source| StorageError::Io {
                 op: "lock_cache_use",
                 path: cache.to_path_buf(),
                 source,
@@ -110,7 +111,7 @@ impl DownloadManager {
                 .await;
         }
         let sha = &checksum.value;
-        let claim = BlobLock::acquire_async(cache, sha, lock_timeout, STALE_LOCK);
+        let claim = BlobLock::acquire_async(cache, sha, lock_timeout);
         let claim = if let Some(token) = options.cancel.as_ref() {
             tokio::select! {
                 biased;
@@ -198,7 +199,7 @@ impl DownloadManager {
         let lock_key = format!("external-{key}");
         let abort = self.abort_handle();
         let cancel = options.cancel.clone().unwrap_or_default();
-        let claim = BlobLock::acquire_async(cache, &lock_key, lock_timeout, STALE_LOCK);
+        let claim = BlobLock::acquire_async(cache, &lock_key, lock_timeout);
         let _claim = tokio::select! {
             biased;
             _ = abort.wait() => return Err(DownloadError::CircuitOpen { url: "cache".into() }),
@@ -232,7 +233,7 @@ impl DownloadManager {
             }
         };
         let sha = &report.sha1;
-        let canonical_claim = BlobLock::acquire_async(cache, sha, lock_timeout, STALE_LOCK);
+        let canonical_claim = BlobLock::acquire_async(cache, sha, lock_timeout);
         let _canonical = tokio::select! {
             biased;
             _ = abort.wait() => return Err(DownloadError::CircuitOpen { url: "cache".into() }),
@@ -246,17 +247,18 @@ impl DownloadManager {
             .await
             .is_none()
         {
-            let mut input =
-                tokio::fs::File::open(&incoming)
-                    .await
-                    .map_err(|source| StorageError::Io {
-                        op: "read_cache_incoming",
-                        path: incoming.clone(),
-                        source,
-                    })?;
-            let mut output = AtomicFile::create(&blob, Integrity::sha1(sha, spec.size)?).await?;
-            output.copy_from(&mut input).await?;
-            output.commit().await?;
+            let actual = hash_file(&incoming, HashAlgorithm::Sha1).await?;
+            if actual.sha1 != *sha {
+                return Err(StorageError::ChecksumMismatch {
+                    target: incoming.clone(),
+                    expected: sha.clone(),
+                    actual: actual.sha1,
+                }
+                .into());
+            }
+            // The completed download is already synced. Both names are in the
+            // same cache directory, so publication needs no second copy.
+            ylmcl_storage::atomic::atomic_replace(&incoming, &blob).await?;
         }
         let bytes = serde_json::to_vec(sha).expect("string serialization");
         let mut mapping = AtomicFile::create(&alias, Integrity::None).await?;

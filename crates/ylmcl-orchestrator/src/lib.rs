@@ -32,8 +32,8 @@ use ylmcl_core::{
     InstallPlanError, InstanceDocument, PlannedFile, SafeRelativePath,
 };
 use ylmcl_download::{
-    gc_download_cache, AbortHandle, CacheGcPolicy, CancelToken, DownloadConfig, DownloadError,
-    DownloadManager, DownloadSpec, GcReport,
+    AbortHandle, CacheGcPolicy, CancelToken, DownloadConfig, DownloadError, DownloadManager,
+    DownloadSpec,
 };
 use ylmcl_storage::install::{legacy_lock_path, transaction_dirs};
 use ylmcl_storage::{sha1_file, Integrity, RecoveryReport, StorageError};
@@ -50,7 +50,6 @@ struct InstallTiming {
     inventory_nanos: AtomicU64,
     hydrate_nanos: AtomicU64,
     commit_nanos: AtomicU64,
-    gc_nanos: AtomicU64,
 }
 
 impl InstallTiming {
@@ -62,7 +61,6 @@ impl InstallTiming {
             inventory_nanos: AtomicU64::new(0),
             hydrate_nanos: AtomicU64::new(0),
             commit_nanos: AtomicU64::new(0),
-            gc_nanos: AtomicU64::new(0),
         }
     }
 
@@ -78,14 +76,13 @@ impl InstallTiming {
         let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
         let (manifest_writes, manifest_nanos) = ylmcl_storage::manifest_timing();
         eprintln!(
-            "ylmcl timing: total={:.1}ms fetch={:.1}ms stage={:.1}ms inventory={:.1}ms hydrate={:.1}ms commit={:.1}ms gc={:.1}ms manifest={:.1}ms/{}writes",
+            "ylmcl timing: total={:.1}ms fetch={:.1}ms stage={:.1}ms inventory={:.1}ms hydrate={:.1}ms commit={:.1}ms manifest={:.1}ms/{}writes",
             millis(self.started.elapsed().as_nanos() as u64),
             millis(self.fetch_nanos.load(Ordering::Relaxed)),
             millis(self.stage_nanos.load(Ordering::Relaxed)),
             millis(self.inventory_nanos.load(Ordering::Relaxed)),
             millis(self.hydrate_nanos.load(Ordering::Relaxed)),
             millis(self.commit_nanos.load(Ordering::Relaxed)),
-            millis(self.gc_nanos.load(Ordering::Relaxed)),
             millis(manifest_nanos),
             manifest_writes
         );
@@ -517,7 +514,6 @@ pub struct InstallOutcome {
     /// The level the adaptive scheduler started at, the level it finished at,
     /// and every window decision in between.
     pub concurrency: ConcurrencyReport,
-    pub gc: Option<GcReport>,
     /// Transactions that could not be recovered and were moved aside.
     pub quarantined: Vec<PathBuf>,
     /// Transactions that could not even be moved aside; they are still on
@@ -844,7 +840,7 @@ impl InstallOrchestrator {
             preparation.settle().await;
         }
         match result {
-            Ok((mut outcome, keep_sha1, cache)) => {
+            Ok((outcome, keep_sha1, cache)) => {
                 self.emit(
                     &options,
                     InstallEvent::StateChanged(InstallState::Committing),
@@ -907,27 +903,11 @@ impl InstallOrchestrator {
                 if participants_settled {
                     let _ = committed.cleanup().await;
                 }
-                // Cache retention is best-effort: a GC failure must never
-                // turn a committed install into a failure.
-                let keep: HashSet<String> = keep_sha1.into_iter().collect();
-                let gc_started = timing.as_ref().map(|_| Instant::now());
-                outcome.gc = match gc_download_cache(
-                    &cache,
-                    &self.config.cache_gc,
-                    &keep,
-                    std::time::SystemTime::now(),
-                )
-                .await
-                {
-                    Ok(report) => Some(report),
-                    Err(error) => {
-                        eprintln!("warning: download cache gc failed: {error}");
-                        None
-                    }
-                };
-                if let (Some(timing), Some(started)) = (&timing, gc_started) {
-                    InstallTiming::add(&timing.gc_nanos, started);
-                }
+                self.download.schedule_cache_gc(
+                    cache.clone(),
+                    self.config.cache_gc.clone(),
+                    keep_sha1.into_iter().collect(),
+                );
                 if let Some(timing) = &timing {
                     timing.report();
                 }
@@ -1694,7 +1674,6 @@ impl InstallOrchestrator {
                 bytes_downloaded,
                 asset_objects,
                 concurrency,
-                gc: None,
                 quarantined: quarantine.moved,
                 quarantine_left_behind: quarantine.left_behind,
             },
@@ -1878,11 +1857,12 @@ impl InstallOrchestrator {
         let mut set: JoinSet<(Entry, Result<Fetched, OrchestratorError>)> = JoinSet::new();
         let mut iter = entries.iter();
         let mut in_flight = 0usize;
+        let mut pending_stage: Option<(Entry, Fetched)> = None;
         let mut installed = 0usize;
         let mut bytes_downloaded = 0u64;
         let mut failures: Vec<FailedFile> = Vec::new();
         loop {
-            while in_flight < level {
+            while in_flight < level && (!serial_hook || pending_stage.is_none()) {
                 if control.circuit.reason().is_some() {
                     break;
                 }
@@ -1944,6 +1924,35 @@ impl InstallOrchestrator {
                 });
                 in_flight += 1;
             }
+            if let Some((entry, fetched)) = pending_stage.take() {
+                let transaction = transaction_slot.as_mut().expect("transaction open");
+                let stage_started = if control.timing.is_some() {
+                    Some(Instant::now())
+                } else {
+                    None
+                };
+                if let Err(error) = self
+                    .stage_from_cache(transaction, cache, &fetched, &entry, options)
+                    .await
+                {
+                    set.abort_all();
+                    while set.join_next().await.is_some() {}
+                    return Err(error);
+                }
+                if let Some(started) = stage_started {
+                    let nanos = started.elapsed().as_nanos() as u64;
+                    if let Some(timing) = control.timing {
+                        InstallTiming::add_nanos(&timing.stage_nanos, nanos);
+                    }
+                }
+                control.circuit.record_success();
+                installed += 1;
+                bytes_downloaded += fetched.downloaded_bytes;
+                if let Some(delay) = self.config.between_files_delay {
+                    tokio::time::sleep(delay).await;
+                }
+                continue;
+            }
             if in_flight == 0 {
                 break;
             }
@@ -1951,32 +1960,7 @@ impl InstallOrchestrator {
             match joined {
                 Some(Ok((entry, Ok(fetched)))) => {
                     in_flight -= 1;
-                    let transaction = transaction_slot.as_mut().expect("transaction open");
-                    let stage_started = if control.timing.is_some() {
-                        Some(Instant::now())
-                    } else {
-                        None
-                    };
-                    if let Err(error) = self
-                        .stage_from_cache(transaction, cache, &fetched, &entry, options)
-                        .await
-                    {
-                        set.abort_all();
-                        while set.join_next().await.is_some() {}
-                        return Err(error);
-                    }
-                    if let Some(started) = stage_started {
-                        let nanos = started.elapsed().as_nanos() as u64;
-                        if let Some(timing) = control.timing {
-                            InstallTiming::add_nanos(&timing.stage_nanos, nanos);
-                        }
-                    }
-                    control.circuit.record_success();
-                    installed += 1;
-                    bytes_downloaded += fetched.downloaded_bytes;
-                    if let Some(delay) = self.config.between_files_delay {
-                        tokio::time::sleep(delay).await;
-                    }
+                    pending_stage = Some((entry, fetched));
                 }
                 Some(Ok((entry, Err(error)))) => {
                     in_flight -= 1;

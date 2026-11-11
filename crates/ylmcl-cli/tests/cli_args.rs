@@ -343,7 +343,6 @@ fn outcome_serializes_to_the_done_contract() {
         bytes_downloaded: 6,
         asset_objects: 7,
         concurrency: ConcurrencyReport::fixed(16, "test fixture"),
-        gc: None,
         quarantined: Vec::new(),
         quarantine_left_behind: Vec::new(),
     };
@@ -375,7 +374,6 @@ fn outcome_serializes_to_the_done_contract() {
             },
             "quarantined": [],
             "quarantine_left_behind": [],
-            "gc": null,
         })
     );
 }

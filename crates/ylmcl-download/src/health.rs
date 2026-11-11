@@ -81,6 +81,7 @@ pub struct RankedSource {
 struct HostState {
     failures: Vec<Instant>,
     cooldown_until: Option<Instant>,
+    server_deadline: Option<Instant>,
     level: u32,
     last_success: Option<Instant>,
     success_samples: u32,
@@ -88,6 +89,21 @@ struct HostState {
     /// A cooling host is announced once per trip. Per-file callers must not
     /// turn one incident into hundreds of identical lines.
     announced: bool,
+}
+
+impl HostState {
+    fn succeeded(&mut self, now: Instant) {
+        self.failures.clear();
+        self.last_success = Some(now);
+        // Successful in-flight work can disprove a locally inferred outage.
+        // A deadline sent by the server remains authoritative.
+        if self.server_deadline.is_none_or(|until| until <= now) {
+            self.cooldown_until = None;
+            self.server_deadline = None;
+            self.level = 0;
+            self.announced = false;
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -251,6 +267,7 @@ impl SourceHealth {
         let state = hosts
             .entry(source.origin().ascii_serialization())
             .or_default();
+        state.server_deadline = Some(state.server_deadline.map_or(until, |old| old.max(until)));
         if state.cooldown_until.is_none_or(|current| until > current) {
             state.announced &= state.cooldown_until.is_some_and(|current| current > now);
             state.cooldown_until = Some(until);
@@ -270,17 +287,7 @@ impl SourceHealth {
         };
         let mut hosts = self.hosts.lock().unwrap();
         if let Some(state) = hosts.get_mut(&host) {
-            // A success that was already in flight when the host tripped does
-            // not lift the cooldown: new requests must still wait it out, and
-            // the host must not announce the same trip twice.
-            let cooling = state.cooldown_until.is_some_and(|until| until > now);
-            state.failures.clear();
-            state.last_success = Some(now);
-            if !cooling {
-                state.cooldown_until = None;
-                state.level = 0;
-                state.announced = false;
-            }
+            state.succeeded(now);
         } else {
             hosts.insert(
                 host,
@@ -303,14 +310,7 @@ impl SourceHealth {
             (elapsed > Duration::ZERO && bytes > 0).then(|| bytes as f64 / elapsed.as_secs_f64());
         let mut hosts = self.hosts.lock().unwrap();
         let state = hosts.entry(host).or_default();
-        let cooling = state.cooldown_until.is_some_and(|until| until > now);
-        state.failures.clear();
-        state.last_success = Some(now);
-        if !cooling {
-            state.cooldown_until = None;
-            state.level = 0;
-            state.announced = false;
-        }
+        state.succeeded(now);
         if let Some(sample) = sample {
             state.success_samples = state.success_samples.saturating_add(1);
             state.speed_bps = Some(match state.speed_bps {
@@ -582,7 +582,7 @@ mod tests {
     }
 
     #[test]
-    fn an_in_flight_success_does_not_lift_an_active_cooldown() {
+    fn an_in_flight_success_preserves_the_server_deadline() {
         let health = SourceHealth::new(config());
         let now = Instant::now();
         let source = source("libraries.minecraft.net", "/a.jar");
@@ -590,16 +590,31 @@ mod tests {
             health.record_failure(&source, now + Duration::from_secs(index));
         }
         let at = now + Duration::from_secs(5);
+        health.defer(&Url::parse(&source).unwrap(), at, Duration::from_secs(20));
         assert_eq!(health.take_announcements(at).len(), 1);
         health.record_success_sample(&source, at, Duration::from_secs(1), 10_000);
         let ranked = health.rank(std::slice::from_ref(&source), at);
         assert!(
             ranked[0].cooling,
-            "an in-flight success must not lift a cooldown"
+            "an in-flight success must not lift a server deadline"
         );
         assert!(health
             .take_announcements(at + Duration::from_secs(1))
             .is_empty());
+    }
+
+    #[test]
+    fn an_in_flight_success_reopens_a_locally_inferred_outage() {
+        let health = SourceHealth::new(config());
+        let now = Instant::now();
+        let source = source("libraries.minecraft.net", "/a.jar");
+        for index in 0..4 {
+            health.record_failure(&source, now + Duration::from_secs(index));
+        }
+        let at = now + Duration::from_secs(5);
+        assert!(health.rank(std::slice::from_ref(&source), at)[0].cooling);
+        health.record_success_sample(&source, at, Duration::from_secs(1), 10_000);
+        assert!(!health.rank(std::slice::from_ref(&source), at)[0].cooling);
     }
 
     #[test]

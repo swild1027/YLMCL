@@ -689,17 +689,37 @@ impl Job {
     }
 
     pub(crate) fn save_record(&self) -> Result<(), CommandError> {
-        let mut record = self.task_record.lock().unwrap();
-        let Some(record) = record.as_mut() else {
-            return Ok(());
-        };
-        if !record.live {
-            return Ok(());
+        // Admission and terminal checkpoints are synchronous call sites. On a
+        // multithread runtime, hand the worker back while the ordered save runs.
+        if tokio::runtime::Handle::try_current().is_ok_and(|handle| {
+            handle.runtime_flavor() == tokio::runtime::RuntimeFlavor::MultiThread
+        }) {
+            tokio::task::block_in_place(|| self.save_record_blocking())
+        } else {
+            self.save_record_blocking()
         }
-        record.snapshot = self.project(record);
-        record.cancel_requested = self.cancel_requested.load(Ordering::Acquire);
-        if let Some(path) = &record.path {
-            let bytes = serde_json::to_vec(record).map_err(|e| error(e.to_string()))?;
+    }
+
+    fn save_record_blocking(&self) -> Result<(), CommandError> {
+        let _saving = self.saving.lock().unwrap();
+        let checkpoint = {
+            let mut record = self.task_record.lock().unwrap();
+            let Some(record) = record.as_mut() else {
+                return Ok(());
+            };
+            if !record.live {
+                return Ok(());
+            }
+            record.snapshot = self.project(record);
+            record.cancel_requested = self.cancel_requested.load(Ordering::Acquire);
+            if let Some(path) = record.path.clone() {
+                let bytes = serde_json::to_vec(record).map_err(|e| error(e.to_string()))?;
+                Some((path, bytes))
+            } else {
+                None
+            }
+        };
+        if let Some((path, bytes)) = checkpoint {
             ylmcl_storage::write_atomic_blocking(path, &bytes)
                 .map_err(|e| error(format!("cannot save task checkpoint: {e}")))?;
         }

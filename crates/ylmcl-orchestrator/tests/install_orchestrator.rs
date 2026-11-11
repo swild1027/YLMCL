@@ -2020,7 +2020,7 @@ async fn an_unsafe_transaction_is_quarantined_instead_of_blocking_recovery() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn install_reports_cache_gc_deletions() {
+async fn install_schedules_cache_gc_and_its_owner_can_settle_it() {
     let (_dir, root, home) = temp_root();
     let cache = root.join(".ylmcl-download-cache");
     std::fs::create_dir_all(&cache).unwrap();
@@ -2054,8 +2054,9 @@ async fn install_reports_cache_gc_deletions() {
         max_idle: Duration::from_secs(30),
         max_bytes: u64::MAX,
     };
-    let orchestrator = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config);
-    let outcome = orchestrator
+    let download = manager();
+    let orchestrator = InstallOrchestrator::new(download.clone(), FakeSidecars::failing(), config);
+    let _outcome = orchestrator
         .install(
             InstallInput {
                 plan,
@@ -2065,7 +2066,10 @@ async fn install_reports_cache_gc_deletions() {
         )
         .await
         .unwrap();
-    let gc = outcome.gc.expect("install must report its gc pass");
+    let gc = download
+        .finish_cache_maintenance()
+        .await
+        .expect("the cache sweep was scheduled");
     for stale_entry in [&stale, &stale_part] {
         assert!(
             gc.deleted

@@ -72,6 +72,7 @@ pub(crate) struct Job {
     pub(crate) exiting: AtomicBool,
     pub(crate) cancel_requested: AtomicBool,
     pub(crate) persistence_error: Mutex<Option<String>>,
+    pub(crate) saving: Mutex<()>,
     pub(crate) downloads: Mutex<Vec<ylmcl_download::DownloadManager>>,
     /// Where this job's asset objects land. The event DTO renders
     /// `assets_dir` from it, exactly as the CLI does.
@@ -123,6 +124,7 @@ impl Job {
             exiting: AtomicBool::new(false),
             cancel_requested: AtomicBool::new(false),
             persistence_error: Mutex::new(None),
+            saving: Mutex::new(()),
             downloads: Mutex::new(Vec::new()),
             assets_dir,
             progress: Mutex::new(None),
@@ -799,7 +801,6 @@ fn a_second_terminal_write_is_ignored() {
         bytes_downloaded: 10,
         asset_objects: 0,
         concurrency: ylmcl_orchestrator::ConcurrencyReport::fixed(1, "test"),
-        gc: None,
         quarantined: Vec::new(),
         quarantine_left_behind: Vec::new(),
     })));
