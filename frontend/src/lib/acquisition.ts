@@ -37,6 +37,11 @@ export interface ComponentCatalogEntry {
   game_version: string;
   group?: string;
   versions?: string[];
+  version_details?: {
+    version: string;
+    published_at?: string;
+    release_channel?: string;
+  }[];
   source_id: string;
   availability: Availability;
   installable?: boolean;
@@ -303,7 +308,15 @@ const component = object(
     source_id: str,
     availability,
   },
-  { group: str, versions: stringArray, installable: bool, note: str },
+  {
+    group: str,
+    versions: stringArray,
+    version_details: array(
+      object({ version: str }, { published_at: str, release_channel: str }),
+    ),
+    installable: bool,
+    note: str,
+  },
 );
 const catalog = object(
   {

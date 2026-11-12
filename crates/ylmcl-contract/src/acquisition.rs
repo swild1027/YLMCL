@@ -161,6 +161,9 @@ pub struct ComponentCatalogEntry {
     /// meaningful answer ("no release here"), not a missing field.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub versions: Vec<String>,
+    /// Per-release facts from the source. Missing dates/channels stay unknown.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub version_details: Vec<ComponentVersionInfo>,
     pub source_id: String,
     pub availability: AcquisitionAvailability,
     /// M5-2B-1 / DOWNLOAD-PACK M0 (additive): whether this launcher can
@@ -176,6 +179,15 @@ pub struct ComponentCatalogEntry {
     pub installable: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ComponentVersionInfo {
+    pub version: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub published_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub release_channel: Option<String>,
 }
 
 impl ComponentCatalogEntry {

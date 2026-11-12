@@ -49,19 +49,25 @@ try {
       },
     };
   });
-  await page.goto("http://127.0.0.1:1420/#download?category=game");
+  await page.goto(
+    (process.env.FRONTEND_URL || "http://127.0.0.1:1420") +
+      "/#download?category=game",
+  );
   await page
     .getByText("版本目录读取失败：game offline", { exact: false })
     .waitFor();
   await page.getByRole("button", { name: "重试" }).click();
-  await page.getByRole("combobox", { name: /游戏版本/ }).selectOption("A");
+  await page
+    .locator(".game-catalog-group > summary")
+    .filter({ hasText: "正式版" })
+    .click();
+  await page.getByRole("button", { name: /^A / }).click();
   await page
     .getByText("组件目录读取失败：component offline", { exact: false })
     .waitFor();
   await page.getByRole("button", { name: "重试" }).click();
-  await page
-    .getByText("来源错误（catalog_unavailable）：source timeout")
-    .waitFor();
+  await page.getByText("部分组件来源暂时不可用").click();
+  await page.getByText("source timeout", { exact: true }).waitFor();
   assert.equal(
     await page.getByText("没有可用组件", { exact: false }).count(),
     0,

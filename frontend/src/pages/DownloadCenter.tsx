@@ -95,7 +95,7 @@ export default function DownloadCenter({
                 >
                   <Icon size={17} aria-hidden="true" />
                   {id === "game"
-                    ? "游戏版本"
+                    ? "原版游戏"
                     : id === "tasks"
                       ? "下载任务"
                       : name}
@@ -112,7 +112,7 @@ export default function DownloadCenter({
             <div className="center-content page-enter">
               <div className="center-heading">
                 <h2>安装游戏</h2>
-                <p>选择 Minecraft 版本和加载器，创建一个新实例。</p>
+                <p>先选游戏版本，再按需添加适配的基础组件。</p>
               </div>
               {mode === "native" ? (
                 <>

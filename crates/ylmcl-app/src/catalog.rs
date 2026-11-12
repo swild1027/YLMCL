@@ -30,8 +30,8 @@ use serde_json::Value;
 use ylmcl_contract::{
     AcquisitionAvailability, AcquisitionCategory, AcquisitionError, AcquisitionFailureReason,
     CatalogSnapshot, CategoryAvailability, CategoryCapability, CommandError, ComponentCatalogEntry,
-    ComponentCatalogRequest, GameCatalogRequest, GameCatalogSnapshot, GameReleaseChannel,
-    GameVersionEntry, SourcePreference,
+    ComponentCatalogRequest, ComponentVersionInfo, GameCatalogRequest, GameCatalogSnapshot,
+    GameReleaseChannel, GameVersionEntry, SourcePreference,
 };
 use ylmcl_core::{LoaderKind, LoaderRegistry};
 
@@ -178,6 +178,7 @@ struct CandidateProbe {
     state: CandidateState,
     status: u16,
     versions: Vec<String>,
+    version_details: Vec<ComponentVersionInfo>,
     as_of: Option<String>,
     /// This answer used the official empty (`0.0.0`) mapping coordinate, so
     /// it is not a missing release. Profile validation belongs to installation.
@@ -198,6 +199,7 @@ fn fabric_entry(
         game_version: game_version.to_string(),
         group: "loader".to_string(),
         versions,
+        version_details: Vec::new(),
         source_id: source::FABRIC_SOURCE_ID.to_string(),
         availability,
         installable,
@@ -250,6 +252,7 @@ async fn probe_candidate(
         state: CandidateState::Unavailable,
         status: 0,
         versions: Vec::new(),
+        version_details: Vec::new(),
         as_of: None,
         no_op: false,
         detail: String::new(),
@@ -293,6 +296,23 @@ async fn probe_candidate(
         return probe;
     };
     let answer = classify_fabric_entries(items, game_version);
+    probe.version_details = items
+        .iter()
+        .filter_map(|item| {
+            let loader = item.get("loader")?;
+            Some(ComponentVersionInfo {
+                version: loader.get("version")?.as_str()?.to_string(),
+                published_at: loader
+                    .get("releaseTime")
+                    .and_then(Value::as_str)
+                    .map(str::to_string),
+                release_channel: loader
+                    .get("stable")
+                    .and_then(Value::as_bool)
+                    .map(|stable| if stable { "release" } else { "beta" }.to_string()),
+            })
+        })
+        .collect();
     probe.versions = answer.versions;
     probe.no_op = answer.no_op;
 
@@ -489,8 +509,7 @@ fn decide(
                 .cloned()
                 .collect::<Vec<_>>(),
         );
-        return Ok(FabricOutcome {
-            entry: fabric_entry(
+        let mut entry = fabric_entry(
                 game_version,
                 winner.versions.clone(),
                 availability,
@@ -505,7 +524,10 @@ fn decide(
                     },
                     if skipped.is_empty() { "none" } else { &skipped }
                 ),
-            ),
+            );
+        entry.version_details = winner.version_details.clone();
+        return Ok(FabricOutcome {
+            entry,
             as_of: winner.as_of.clone(),
             // Only diagnostics from candidates that did not supply the answer.
             failures: probes
@@ -575,6 +597,191 @@ async fn fabric_component(
     decide(&probes, game_version, &official_url)
 }
 
+// NeoForge documents its exact Minecraft prefix convention in
+// https://docs.neoforged.net/docs/gettingstarted/versioning/ .
+fn neoforge_prefix(game: &str) -> Option<String> {
+    let parts: Vec<_> = game.split('.').collect();
+    if !parts
+        .iter()
+        .all(|part| !part.is_empty() && part.chars().all(|c| c.is_ascii_digit()))
+    {
+        return None;
+    }
+    match parts.as_slice() {
+        ["1", minor] => Some(format!("{minor}.0.")),
+        ["1", minor, patch] => Some(format!("{minor}.{patch}.")),
+        [year, drop] if year.parse::<u32>().ok()? >= 26 => Some(format!("{year}.{drop}.0.")),
+        [year, drop, patch] if year.parse::<u32>().ok()? >= 26 => {
+            Some(format!("{year}.{drop}.{patch}."))
+        }
+        _ => None,
+    }
+}
+
+fn parse_maven_versions(
+    bytes: &[u8],
+    prefix: &str,
+    neo: bool,
+) -> Result<Vec<String>, CommandError> {
+    let text =
+        std::str::from_utf8(bytes).map_err(|_| bad_manifest("Maven catalog is not UTF-8"))?;
+    if !text.contains("<metadata")
+        || !text.contains("</metadata>")
+        || !text.contains("<versions>")
+        || !text.contains("</versions>")
+    {
+        return Err(bad_manifest("invalid Maven version catalog"));
+    }
+    let mut versions = Vec::new();
+    for tail in text.split("<version>").skip(1) {
+        let Some((coordinate, _)) = tail.split_once("</version>") else {
+            return Err(bad_manifest("unterminated Maven version"));
+        };
+        if let Some(version) = coordinate.trim().strip_prefix(prefix) {
+            let version = if neo { coordinate.trim() } else { version };
+            source::validate_segment(version, "catalog component version")?;
+            if !versions.iter().any(|known| known == version) {
+                versions.push(version.to_string());
+            }
+        }
+    }
+    versions.sort_by_cached_key(|version| {
+        std::cmp::Reverse(
+            version
+                .split(|c: char| !c.is_ascii_digit())
+                .filter_map(|part| part.parse::<u64>().ok())
+                .collect::<Vec<_>>(),
+        )
+    });
+    Ok(versions)
+}
+
+async fn probe_maven_candidates(
+    client: &reqwest::Client,
+    candidates: Vec<String>,
+    official_url: &str,
+    prefix: &str,
+    neo: bool,
+    name: &str,
+) -> Result<Vec<String>, CommandError> {
+    let mut last_error = None;
+    let mut winner = None;
+    let mut official_empty = false;
+    for candidate in candidates {
+        let document = match metadata::fetch_document(client, &candidate).await {
+            Ok(document) => document,
+            Err(error) => {
+                last_error = Some(error);
+                continue;
+            }
+        };
+        if candidate == official_url && document.status == reqwest::StatusCode::FORBIDDEN {
+            return Err(bad_manifest(format!(
+                "{name} official catalog access is restricted"
+            )));
+        }
+        if !document.status.is_success() {
+            last_error = Some(bad_manifest(format!(
+                "{name} catalog returned HTTP {}",
+                document.status
+            )));
+            continue;
+        }
+        match parse_maven_versions(&document.bytes, prefix, neo) {
+            Ok(found) => {
+                let has_releases = !found.is_empty();
+                if has_releases && winner.is_none() {
+                    winner = Some(found);
+                }
+                if candidate == official_url {
+                    official_empty = winner.is_none();
+                    if has_releases {
+                        break;
+                    }
+                }
+            }
+            Err(error) => {
+                last_error = Some(error);
+            }
+        }
+    }
+    if let Some(found) = winner {
+        return Ok(found);
+    } else if !official_empty {
+        return Err(last_error.unwrap_or_else(|| {
+            bad_manifest(format!("{name} catalog has no authoritative answer"))
+        }));
+    }
+    Ok(Vec::new())
+}
+
+async fn maven_component(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    preference: SourcePreference,
+    game: &str,
+    neo: bool,
+) -> Result<ComponentCatalogEntry, CommandError> {
+    let (id, name, base, coordinate) = if neo {
+        (
+            source::NEOFORGE_COMPONENT,
+            "NeoForge",
+            &config.neoforge_maven_url,
+            "net/neoforged/neoforge",
+        )
+    } else {
+        (
+            source::FORGE_COMPONENT,
+            "Forge",
+            &config.forge_maven_url,
+            "net/minecraftforge/forge",
+        )
+    };
+    let url = format!(
+        "{}/{coordinate}/maven-metadata.xml",
+        base.trim_end_matches('/')
+    );
+    let prefix = if neo {
+        neoforge_prefix(game)
+    } else {
+        Some(format!("{game}-"))
+    };
+    let mut versions = Vec::new();
+    if let Some(prefix) = prefix {
+        versions = probe_maven_candidates(
+            client,
+            source::metadata_candidates(&url, preference),
+            &url,
+            &prefix,
+            neo,
+            name,
+        )
+        .await?;
+    }
+
+    Ok(ComponentCatalogEntry {
+        id: id.to_string(),
+        display_name: name.to_string(),
+        game_version: game.to_string(),
+        group: "loader".to_string(),
+        availability: if versions.is_empty() {
+            AcquisitionAvailability::NotReleasedForGameVersion
+        } else {
+            AcquisitionAvailability::CompatibilityUnknown
+        },
+        installable: Some(!versions.is_empty()),
+        versions,
+        version_details: Vec::new(),
+        source_id: if neo {
+            source::NEOFORGE_SOURCE_ID
+        } else {
+            source::FORGE_SOURCE_ID
+        }
+        .to_string(),
+        note: None,
+    })
+}
+
 /// Coverage known from the existing adapter registry, not from hardcoded
 /// component names. No versions are invented: a registry entry proves the
 /// launcher can *detect* a loader, not that a source published a version.
@@ -582,7 +789,7 @@ fn registry_components(request: &ComponentCatalogRequest) -> Vec<ComponentCatalo
     LoaderRegistry::new()
         .kinds()
         .into_iter()
-        .filter(|kind| *kind != LoaderKind::Fabric)
+        .filter(|kind| !matches!(kind, LoaderKind::Standard | LoaderKind::Fabric | LoaderKind::Forge | LoaderKind::NeoForge))
         .filter_map(|kind| {
             let id = kind.to_string();
             if !request.wants(&id) {
@@ -604,6 +811,7 @@ fn registry_components(request: &ComponentCatalogRequest) -> Vec<ComponentCatalo
                 game_version: request.game_version.clone(),
                 group: "loader".to_string(),
                 versions: Vec::new(),
+        version_details: Vec::new(),
                 source_id: REGISTRY_SOURCE_ID.to_string(),
                 availability,
                 installable: Some(false),
@@ -653,11 +861,56 @@ pub(crate) async fn component_catalog(
     let mut failures = Vec::new();
     let mut as_of = None;
     let queries_fabric = request.wants(source::FABRIC_COMPONENT);
+    let mut fabric_error = None;
     if queries_fabric {
-        let outcome = fabric_component(client, config, preference, &game_version).await?;
-        failures.extend(outcome.failures);
-        as_of = outcome.as_of;
-        components.push(outcome.entry);
+        match fabric_component(client, config, preference, &game_version).await {
+            Ok(outcome) => {
+                failures.extend(outcome.failures);
+                as_of = outcome.as_of;
+                components.push(outcome.entry);
+            }
+            Err(error) => {
+                failures.push(AcquisitionError::new(
+                    AcquisitionFailureReason::CatalogUnavailable,
+                    error.message.clone(),
+                ));
+                fabric_error = Some(error);
+            }
+        }
+    }
+    // Independent component sources must not hide each other's usable releases.
+    let (forge, neo) = tokio::join!(
+        async {
+            if request.wants(source::FORGE_COMPONENT) {
+                Some(maven_component(client, config, preference, &game_version, false).await)
+            } else {
+                None
+            }
+        },
+        async {
+            if request.wants(source::NEOFORGE_COMPONENT) {
+                Some(maven_component(client, config, preference, &game_version, true).await)
+            } else {
+                None
+            }
+        }
+    );
+    for result in [forge, neo].into_iter().flatten() {
+        match result {
+            Ok(entry) => components.push(entry),
+            Err(error) => failures.push(AcquisitionError::new(
+                AcquisitionFailureReason::CatalogUnavailable,
+                error.message,
+            )),
+        }
+    }
+    if !components
+        .iter()
+        .any(ComponentCatalogEntry::can_try_install)
+    {
+        if let Some(error) = fabric_error {
+            return Err(error);
+        }
     }
     components.extend(registry_components(&request));
     let empty_reason = if components.is_empty() {
@@ -723,6 +976,7 @@ mod tests {
                 _ => 200,
             },
             versions: versions.iter().map(|value| value.to_string()).collect(),
+            version_details: Vec::new(),
             as_of: None,
             no_op: false,
             detail: format!("{state:?} from {url}"),
@@ -925,8 +1179,8 @@ mod tests {
         };
         let entries = registry_components(&request);
         let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-        assert!(ids.contains(&"forge"));
-        assert!(ids.contains(&"neoforge"));
+        assert!(!ids.contains(&"forge"));
+        assert!(!ids.contains(&"neoforge"));
         assert!(ids.contains(&"quilt"));
         assert!(
             !ids.contains(&"fabric"),
@@ -941,11 +1195,6 @@ mod tests {
         assert!(entries.iter().all(|entry| entry.game_version == "1.20.1"));
         let quilt = entries.iter().find(|entry| entry.id == "quilt").unwrap();
         assert_eq!(quilt.availability, AcquisitionAvailability::NotAdapted);
-        let forge = entries.iter().find(|entry| entry.id == "forge").unwrap();
-        assert_eq!(
-            forge.availability,
-            AcquisitionAvailability::CompatibilityUnknown
-        );
         let filtered = ComponentCatalogRequest {
             game_version: "1.20.1".into(),
             component_ids: vec!["quilt".into()],
@@ -1038,5 +1287,43 @@ mod tests {
             "official success must not query the mirror again"
         );
         task.abort();
+    }
+    #[tokio::test]
+    async fn damaged_or_empty_maven_mirrors_do_not_hide_the_official_release() {
+        use tokio::{
+            io::{AsyncReadExt, AsyncWriteExt},
+            net::TcpListener,
+        };
+        let xml = b"<metadata><versioning><versions><version>1.20.1-47.1.0</version><version>1.20.1-47.10.0</version><version>1.20.1-47.2.0</version></versions></versioning></metadata>";
+        for mirror in [
+            b"<html>maintenance</html>".to_vec(),
+            b"<metadata><versions></versions></metadata>".to_vec(),
+            vec![255],
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            let task = tokio::spawn(async move {
+                for body in [mirror, xml.to_vec()] {
+                    let (mut stream, _) = listener.accept().await.unwrap();
+                    let mut request = [0; 4096];
+                    assert!(stream.read(&mut request).await.unwrap() > 0);
+                    stream.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",body.len()).as_bytes()).await.unwrap();
+                    stream.write_all(&body).await.unwrap();
+                }
+            });
+            let official = format!("{base}/official");
+            let result = probe_maven_candidates(
+                &reqwest::Client::new(),
+                vec![format!("{base}/mirror"), official.clone()],
+                &official,
+                "1.20.1-",
+                false,
+                "Forge",
+            )
+            .await
+            .unwrap();
+            assert_eq!(result, vec!["47.10.0", "47.2.0", "47.1.0"]);
+            task.await.unwrap();
+        }
     }
 }

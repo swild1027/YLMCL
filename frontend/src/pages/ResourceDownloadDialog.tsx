@@ -1,3 +1,4 @@
+import VersionFacts from "../components/VersionFacts";
 import PathField from "../components/PathField";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useEffect, useState, type RefObject } from "react";
@@ -251,6 +252,10 @@ export default function ResourceDownloadDialog({
             {file.version_name || file.version_number || file.file_name} ·
             Minecraft {game}
           </p>
+          <VersionFacts
+            published={file.published_at}
+            channel={file.release_channel}
+          />
         </div>
         {isPack && downloadable && (
           <label className="field">

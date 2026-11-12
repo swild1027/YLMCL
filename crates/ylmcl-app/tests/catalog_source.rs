@@ -165,9 +165,26 @@ fn fabric_versions() -> Value {
 }
 
 fn service(server: &MockServer) -> AppService {
+    for path in [
+        "/forge/net/minecraftforge/forge/maven-metadata.xml",
+        "/neo/net/neoforged/neoforge/maven-metadata.xml",
+    ] {
+        server
+            .routes
+            .lock()
+            .unwrap()
+            .entry(path.to_string())
+            .or_insert(Route {
+                status: 200,
+                body: b"<metadata><versioning><versions></versions></versioning></metadata>"
+                    .to_vec(),
+            });
+    }
     AppService::new(AppConfig {
         manifest_url: server.url("/manifest.json"),
         fabric_meta_url: server.url("/loader"),
+        forge_maven_url: server.url("/forge"),
+        neoforge_maven_url: server.url("/neo"),
         http_timeout: Duration::from_secs(5),
         ..AppConfig::default()
     })
@@ -183,6 +200,14 @@ fn component_request(version: &str) -> ComponentCatalogRequest {
 
 fn prepare(server: &MockServer, fabric_status: u16, fabric_body: Vec<u8>) {
     server.set("/manifest.json", manifest().to_string());
+    server.set(
+        "/forge/net/minecraftforge/forge/maven-metadata.xml",
+        "<metadata><versioning><versions></versions></versioning></metadata>",
+    );
+    server.set(
+        "/neo/net/neoforged/neoforge/maven-metadata.xml",
+        "<metadata><versioning><versions></versions></versioning></metadata>",
+    );
     server.set_status("/loader/1.20.1", fabric_status, fabric_body);
 }
 
@@ -300,7 +325,14 @@ async fn real_component_versions_come_from_the_source_and_coverage_is_honest() {
             "no invented versions for {entry:?}"
         );
         assert_ne!(entry.availability, AcquisitionAvailability::Supported);
-        assert_eq!(entry.source_id, "launcher-loader-registry");
+        assert_eq!(
+            entry.source_id,
+            match entry.id.as_str() {
+                "forge" => "forge-maven",
+                "neoforge" => "neoforge-maven",
+                _ => "launcher-loader-registry",
+            }
+        );
     }
     assert_eq!(
         snapshot
@@ -318,7 +350,7 @@ async fn real_component_versions_come_from_the_source_and_coverage_is_honest() {
             .find(|entry| entry.id == "forge")
             .unwrap()
             .availability,
-        AcquisitionAvailability::CompatibilityUnknown
+        AcquisitionAvailability::NotReleasedForGameVersion
     );
     assert!(!snapshot.selection_is_stale("1.20.1"));
     assert!(snapshot.selection_is_stale("1.20.2"));
@@ -631,4 +663,80 @@ async fn an_old_obfuscated_answer_still_needs_the_exact_game_mapping() {
         entry.availability,
         AcquisitionAvailability::NotReleasedForGameVersion
     );
+}
+
+#[tokio::test]
+async fn maven_catalogs_filter_exact_game_and_preserve_fabric_release_facts() {
+    let server = MockServer::start().await;
+    prepare(&server, 200, fabric_versions().to_string().into_bytes());
+    server.set("/forge/net/minecraftforge/forge/maven-metadata.xml", "<metadata><versioning><versions><version>1.20.1-47.1.0</version><version>1.20.10-99.0.0</version><version>1.20.1-47.2.0</version></versions></versioning></metadata>");
+    let app = service(&server);
+    let snapshot = app
+        .component_catalog(component_request("1.20.1"))
+        .await
+        .unwrap();
+    let forge = snapshot
+        .components
+        .iter()
+        .find(|item| item.id == "forge")
+        .unwrap();
+    assert_eq!(forge.versions, vec!["47.2.0", "47.1.0"]);
+    assert!(forge.can_try_install());
+    assert!(
+        forge.version_details.is_empty(),
+        "Maven timestamps are not per-release dates"
+    );
+    let fabric = fabric(&snapshot);
+    assert!(fabric
+        .version_details
+        .iter()
+        .all(|item| item.release_channel.as_deref() == Some("release")));
+    let neo = snapshot
+        .components
+        .iter()
+        .find(|item| item.id == "neoforge")
+        .unwrap();
+    assert!(!neo.can_try_install());
+}
+
+#[tokio::test]
+async fn neoforge_catalog_handles_classic_and_calendar_game_versions() {
+    let server = MockServer::start().await;
+    server.set(
+        "/manifest.json",
+        json!({"versions":[
+          {"id":"1.21.1","type":"release","url":"https://example.test/a"},
+          {"id":"26.2","type":"release","url":"https://example.test/b"}
+        ]})
+        .to_string(),
+    );
+    server.set("/neo/net/neoforged/neoforge/maven-metadata.xml", "<metadata><versioning><versions><version>21.1.200</version><version>21.10.1</version><version>26.2.0.67</version><version>26.2.1.1</version></versions></versioning></metadata>");
+    let app = service(&server);
+    for (game, expected) in [("1.21.1", "21.1.200"), ("26.2", "26.2.0.67")] {
+        let snapshot = app
+            .component_catalog(ComponentCatalogRequest {
+                game_version: game.into(),
+                component_ids: vec!["neoforge".into()],
+            })
+            .await
+            .unwrap();
+        assert_eq!(snapshot.components[0].versions, vec![expected]);
+        assert!(snapshot.components[0].can_try_install());
+    }
+}
+
+#[tokio::test]
+async fn a_fabric_outage_does_not_hide_a_usable_forge_catalog() {
+    let server = MockServer::start().await;
+    prepare(&server, 500, b"offline".to_vec());
+    server.set("/forge/net/minecraftforge/forge/maven-metadata.xml", "<metadata><versioning><versions><version>1.20.1-47.2.0</version></versions></versioning></metadata>");
+    let snapshot = service(&server)
+        .component_catalog(component_request("1.20.1"))
+        .await
+        .unwrap();
+    assert!(snapshot
+        .components
+        .iter()
+        .any(|entry| entry.id == "forge" && entry.can_try_install()));
+    assert!(!snapshot.failures.is_empty());
 }
