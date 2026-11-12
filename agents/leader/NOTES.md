@@ -613,3 +613,15 @@
 - 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/leader/、agents/LOG.md、crates/ylmcl-cli/tests/cli_args.rs。
 - 后续计划：候选按明确SHA等待干净主树集成；后续只按实际未验边界补证，不重派已交功能。
 - 未决或分歧：main仍有其他身份脏记录；公网/冷盘/慢TTFB/H2/TLS/长期未验。1个旧指纹目录残留保留。
+
+
+## W-187 · 2026-11-12 14:04 · 系统重构前后18次简测与OMP high复核
+
+- 表达类型：修改、验证。
+- 主题与状态：DOWNLOAD-ENGINE-FULL-AB；done。
+- 内容：3ac8e95→566e6fc固定128回环：cold配对耗时中位-10.86%，16件sidecar安装-81.19%；1028已有目标-2.13%小于本组波动。18次内容/请求字节/事务均通过。
+- 工程影响：量化系统重构前3ac8e95而非最后98增量；清本轮专属Cargo缓存约0.45GiB，当前C盘58.26GiB。
+- 依据：fixtures/download-engine/full-refactor-ab.json; scripts/download-engine/full-refactor-ab.rs; target/full-ab-*.log
+- 工作范围：scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md。
+- 后续计划：保留候选与证据，main集成遵循原流程。
+- 未决或分歧：公网、Guarded本轮直比、大文件、冷盘与长时稳定性未测。

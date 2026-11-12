@@ -757,3 +757,17 @@
 结论：最终根821/6忽略、Tauri7、两种壳release、Clippy及正反例通过；仅声明受测回环/暖缓存收益，不称公网/物理饱和。
 遗留：main仍有其他身份脏记录；公网/冷盘/慢TTFB/H2/TLS/长期未验。1个旧指纹目录残留保留。
 下一步：候选按明确SHA等待干净主树集成；后续只按实际未验边界补证，不重派已交功能。
+
+
+## W-187 · 2026-11-12 14:04 · 系统重构前后18次简测与OMP high复核
+
+工作轮数：W-187
+时间：2026-11-12 14:04
+执行者：leader
+审查人：leader
+审查对象文件：scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md
+修改：新增同源跨版诊断harness与简测数据，更新验证报告和ROADMAP；生产不改。
+发现：3ac8e95→566e6fc固定128回环：cold配对耗时中位-10.86%，16件sidecar安装-81.19%；1028已有目标-2.13%小于本组波动。18次内容/请求字节/事务均通过。
+结论：OMP DS high方案与算术文本复核完成，leader代理执行；仅声明受测路径，非公网/Guarded总倍率。
+遗留：公网、Guarded本轮直比、大文件、冷盘与长时稳定性未测。
+下一步：保留候选与证据，main集成遵循原流程。
