@@ -743,3 +743,17 @@
 结论：机制与局部优化空间成立；未证明生产公网、整装倍率或通用最优并发，原型未接入产品。
 遗留：默认预取重叠、失败/取消集成、完整清单替换A/B、冷物理盘/真实公网/长时稳定性未验。main保留其他身份脏记录。linked-tree卫生工具异常未处理、未删除现场。
 下一步：优先收敛有界sidecar及自动并发启动/探测；已有目标先分解外围成本，队列保持低优先级。
+
+
+## W-186 · 2026-11-11 22:14 · DOWNLOAD-ENGINE OPT2生产优化、最终验收及构建缓存清理
+
+工作轮数：W-186
+时间：2026-11-11 22:14
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/leader/、agents/LOG.md、crates/ylmcl-cli/tests/cli_args.rs
+修改：产品3d1ec53/7fcf43a接入有界sidecar、主动试探/回退及实际预算限幅、已有目标单批次；交付复跑工具、168条测量及验收记录。
+发现：默认预取8/固定16的16件sidecar P50 2898.303→719.918ms；1028已有目标完整复核1599.083→1391.884ms；最终Guarded等待组9569.133→4132.711ms。限速反例抓到稀疏试探不结束，修复后应用限速0 Ramp、远端试探回16。
+结论：最终根821/6忽略、Tauri7、两种壳release、Clippy及正反例通过；仅声明受测回环/暖缓存收益，不称公网/物理饱和。
+遗留：main仍有其他身份脏记录；公网/冷盘/慢TTFB/H2/TLS/长期未验。1个旧指纹目录残留保留。
+下一步：候选按明确SHA等待干净主树集成；后续只按实际未验边界补证，不重派已交功能。

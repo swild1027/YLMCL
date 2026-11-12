@@ -1,9 +1,10 @@
 param(
     [Parameter(Mandatory)][string]$NewScratch,
-    [Parameter(Mandatory)][string]$BuildTarget
+    [Parameter(Mandatory)][string]$BuildTarget,
+    [string]$SourceTree
 )
 $ErrorActionPreference = 'Stop'
-$tree = (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path.Replace('\', '/')
+$tree = if ($SourceTree) { (Resolve-Path -LiteralPath $SourceTree).Path.Replace('\', '/') } else { (Resolve-Path (Join-Path $PSScriptRoot '../..')).Path.Replace('\', '/') }
 if (Test-Path -LiteralPath $NewScratch) { throw 'NewScratch must not exist' }
 $root = (New-Item -ItemType Directory -Path $NewScratch).FullName
 $source = Join-Path $root 'src'
@@ -20,6 +21,7 @@ $manifest = @('[package]', 'name="ylmcl-cross-review-validation"', 'version="0.1
 )
 $manifest | Set-Content -LiteralPath (Join-Path $root 'Cargo.toml') -Encoding utf8
 $env:YLMCL_SOURCE_HEAD = (git -C $tree rev-parse HEAD).Trim()
+$env:YLMCL_PRODUCTION_INPUT = (git -C $tree log -1 --format=%H -- crates/).Trim()
 $env:YLMCL_ORCH_HELPERS = Join-Path $tree 'crates/ylmcl-orchestrator/tests/install_orchestrator.rs'
 $env:YLMCL_REVIEW_MODULES = Join-Path $source 'real-modules.rs'
 $env:YLMCL_ADMISSION_SOURCE = Join-Path $tree 'crates/ylmcl-download/src/admission.rs'

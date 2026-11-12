@@ -601,3 +601,15 @@
 - 工作范围：scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md。
 - 后续计划：优先收敛有界sidecar及自动并发启动/探测；已有目标先分解外围成本，队列保持低优先级。
 - 未决或分歧：默认预取重叠、失败/取消集成、完整清单替换A/B、冷物理盘/真实公网/长时稳定性未验。main保留其他身份脏记录。linked-tree卫生工具异常未处理、未删除现场。
+
+
+## W-186 · 2026-11-11 22:14 · DOWNLOAD-ENGINE OPT2生产优化、最终验收及构建缓存清理
+
+- 表达类型：优化、最终验收、缓存清理。
+- 主题与状态：DOWNLOAD-ENGINE-OPT2；done。
+- 内容：默认预取8/固定16的16件sidecar P50 2898.303→719.918ms；1028已有目标完整复核1599.083→1391.884ms；最终Guarded等待组9569.133→4132.711ms。限速反例抓到稀疏试探不结束，修复后应用限速0 Ramp、远端试探回16。
+- 工程影响：保留共享预算、校验/原子发布/恢复和唯一事务；未加4/8线程或第二controller。应用户追加指令释放50.75GiB旧缓存，收尾另清16.04GiB本轮缓存，最终可用65.09GiB；有效证据、产物、实例/世界保留。
+- 依据：fixtures/download-engine/opt2-acceptance.json；92次交错运行/168条测量；7fcf43a最终821+7及Clippy/release日志在target；三位OMP max仅文本复核，leader执行。
+- 工作范围：crates/ylmcl-download/、crates/ylmcl-orchestrator/、crates/ylmcl-storage/、scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、docs/DOWNLOAD-ENGINE-INTERFACES.md、agents/leader/、agents/LOG.md、crates/ylmcl-cli/tests/cli_args.rs。
+- 后续计划：候选按明确SHA等待干净主树集成；后续只按实际未验边界补证，不重派已交功能。
+- 未决或分歧：main仍有其他身份脏记录；公网/冷盘/慢TTFB/H2/TLS/长期未验。1个旧指纹目录残留保留。

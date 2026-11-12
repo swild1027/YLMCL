@@ -15,7 +15,7 @@ try {
     # the host's system TEMP permissions. TempDir cleans each completed case.
     $env:TEMP = $runTemp
     $env:TMP = $runTemp
-    foreach ($suite in @('adaptive', 'queue', 'network', 'sidecars', 'inventory')) {
+    foreach ($suite in @('queue', 'network', 'sidecars', 'inventory')) {
         & $binary $suite $Rounds > (Join-Path $output "$suite.jsonl") 2> (Join-Path $output "$suite.stderr")
         if ($LASTEXITCODE -ne 0) { throw "$suite failed with exit code $LASTEXITCODE; inspect its stderr" }
         Write-Output "completed $suite"

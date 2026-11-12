@@ -1,42 +1,47 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 366,
-  "updated_at": "2026-11-11T11:59:21.907Z",
-  "baseline_commit": "d885b4c8ca54f9f2ee3237029c4fe469421e1746",
+  "revision": 372,
+  "updated_at": "2026-11-11T14:14:02.847Z",
+  "baseline_commit": "7fcf43a11a55d45e4f2115549ccbba56b9cc91be",
   "session": null,
   "task": {
-    "blockers": [],
+    "id": "DOWNLOAD-ENGINE-OPT2",
+    "stage": "OPT2生产优化与最终验收完成",
     "status": "done",
-    "id": "DOWNLOAD-ENGINE-VERIFY",
-    "stage": "定向实测完成，原型未接入生产",
-    "completed": [
-      "实际控制器回放及DownloadManager受控HTTP三次轮换/总限速负控通过。",
-      "实际sidecar解析器20次对照、来源1负控及成功事务/内容一致检查通过。",
-      "1028件已有目标20次生产安装及6种哈希内核20次对照通过；队列8组各20次完成。",
-      "三位OMP max完成设计和结果文本复核；复跑脚本、251条测量记录与边界已落盘。"
-    ],
-    "next_actions": [
-      "后续实现优先有界sidecar与自动并发启动/探测，分别验证默认预取、失败/取消及受限来源。",
-      "已有目标先分解完整清单外围成本；队列待真实授予/释放路径证据后再定。",
-      "候选仍未合入main，不扩大公网、冷物理盘或长时稳定性声明。"
-    ],
-    "objective": "验证自动并发、sidecar串行、已有目标校验和队列唤醒四项成本，不接入生产策略",
+    "objective": "落实有界sidecar、需求驱动并发探测及有收益的已有目标校验改法，完成生产路径验收",
     "scope": [
+      "crates/ylmcl-download/",
+      "crates/ylmcl-orchestrator/",
+      "crates/ylmcl-storage/",
       "scripts/download-engine/",
       "fixtures/download-engine/",
       "docs/ROADMAP.md",
       "docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "docs/DOWNLOAD-ENGINE-INTERFACES.md",
       "agents/leader/",
-      "agents/LOG.md"
-    ],
-    "dependencies": [
-      "98bf8d2f67e9fa140be7b4fa46078e9be4342258"
+      "agents/LOG.md",
+      "crates/ylmcl-cli/tests/cli_args.rs"
     ],
     "non_goals": [
-      "修改生产引擎默认策略",
+      "队列调度重写",
       "推送或Release",
-      "覆盖其他身份改动"
+      "覆盖他人工作或用户实例"
+    ],
+    "completed": [
+      "产品3d1ec53/7fcf43a接入有界sidecar、可结束的并发试探/实际预算限幅与已有目标单blocking批次；删除旧EMA和无用计数。",
+      "最终根workspace821通过/6忽略、Clippy全目标与格式通过；独立Tauri7、native前端/原生release、CLI release通过。",
+      "92次交错子进程/168条正式测量：16件sidecar P50 2898.303→719.918ms；1028已有目标总1599.083→1391.884ms；最终Guarded9569.133→4132.711ms，应用及远端限速反证均通过。",
+      "初版稀疏窗口不结束试探的网络结果已否决并修复；Guarded默认预算+预取8、真实提交标记及当前工具补验通过。",
+      "三位OMP max源码/diff/数据文本复核完成，由leader执行裁定；已释放约50.75GiB旧缓存，另清本轮4个专属缓存并退休只读基线树，产物/证据保留。"
+    ],
+    "next_actions": [
+      "候选7fcf43a保留；待共享main干净后由独立集成流程接收明确SHA，不覆盖他人协作记录。",
+      "未验证公网整体提速、物理链路饱和、慢TTFB/TLS/H2、冷盘与长时稳定性；旧窗口/世界证据保持原SHA。"
+    ],
+    "blockers": [],
+    "dependencies": [
+      "18d806034af77cb3846f472fce7f6b7e0b970544"
     ]
   },
   "read_next": [
@@ -46,46 +51,57 @@
     "docs/DOWNLOAD-ENGINE-PLAN.md"
   ],
   "working_copy": {
-    "attribution": "leader本轮诊断与文档；无生产crate改动，实际dirty以git status为准",
+    "attribution": "leader本轮产品、诊断、文档与记录；实际dirty以git status为准",
     "paths": [
-      "scripts/download-engine/build-cross-review-validation.ps1",
-      "scripts/download-engine/run-cross-review-validation.ps1",
-      "scripts/download-engine/cross-review-validation.rs",
-      "scripts/download-engine/cross-review-queue-probe.rs",
-      "fixtures/download-engine/cross-review-validation.json",
-      "docs/DOWNLOAD-ENGINE-VALIDATION.md",
       "docs/ROADMAP.md",
+      "docs/DOWNLOAD-ENGINE-INTERFACES.md",
+      "docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "fixtures/download-engine/opt2-acceptance.json",
+      "scripts/download-engine/build-cross-review-validation.ps1",
+      "scripts/download-engine/cross-review-validation.rs",
+      "scripts/download-engine/compare-engine-acceptance.mjs",
+      "scripts/download-engine/run-cross-review-validation.ps1",
       "agents/leader/",
       "agents/LOG.md"
     ],
-    "note": "release/locked/offline构建与Clippy、格式、PowerShell语法通过。工作树及原始日志保留；不覆盖主树他人协作记录。"
+    "note": "产品已提交，证据/工具/本人记录随收尾提交。复制的CLI/native/audit产物、源快照及原始日志在target；编译缓存已清。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "d885b4c8ca54f9f2ee3237029c4fe469421e1746; fixtures/download-engine/cross-review-validation.json",
-      "summary": "生产98bf8d2不变。五套正式诊断退出0，251条记录；Guarded/fixed64中位10849.791/2747.669ms；总限速负控均约8秒。Sidecar16件P50 2715.521/538.839ms；origin1无并发增益。"
+      "ref": "7fcf43a; target/opt2-ship-workspace-tests.log; target/opt2-ship-clippy.log; target/opt2-tauri-tests.log; target/opt2-native-build.log; target/opt2-release-cli.log",
+      "summary": "最终根821/6忽略/0失败，workspace全目标Clippy、格式；独立Tauri release7/0失败、native模式前端与原生release、CLI release通过，二进制指纹见fixture。未启动新窗口或游戏。"
     },
     {
       "kind": "verified",
-      "ref": "target/cross-review-final-*.jsonl; target/cross-review-clippy.log; target/cross-review-builder-check.log",
-      "summary": "已有目标生产20次均1028跳过/0下载；独立hash内核194.404/84.549ms不作为安装收益。队列112等待者来源满单轮P50 0.599ms。复跑builder实际运行、Clippy -D warnings、Rust格式与PS语法通过；registry版本与根锁对齐。"
+      "ref": "fixtures/download-engine/opt2-acceptance.json; target/opt2-acceptance-pairs.json; target/opt2-final-network-pairs.json",
+      "summary": "固定16预算/预取8的sidecar与已有目标各20对绑定3d1ec53，最终修改未影响这些路径；网络3对正控和两种限制反证重绑7fcf43a；内容/请求数/事务通过。初版网络结果明确否决，非公网或内核倍率外推。"
+    },
+    {
+      "kind": "verified",
+      "ref": "target/opt2-smoke-*.jsonl; target/opt2-tools-final-clippy.log; target/opt2-context-check.log",
+      "summary": "Guarded128预算+预取8默认组合、已有目标真实提交标记、队列和当前复跑工具补验通过。历史缺陷回放退役；资料导航检查通过。"
+    },
+    {
+      "kind": "verified",
+      "ref": "target/opt2-cache-clean-result.json; target/opt2-final-cleanup.json",
+      "summary": "15个Cargo profile清56个旧缓存部件，实际释放50.75GiB，1个指纹残留保留；最终4个专属缓存另释放16.04GiB，只读基线树已退休，最终可用约65.09GiB。保留顶层/复制产物、日志、实例和世界。"
     },
     {
       "kind": "reported",
-      "ref": "OMP三个新审查会话，DeepSeek-V4.1-Flash/max; docs/DOWNLOAD-ENGINE-VALIDATION.md",
-      "summary": "实验前设计、实验后反证文本复核完成；由leader执行，不算独立实测。未采纳特定争用原因、哈希占比或公网倍率推断。"
+      "ref": "OMP网络/I/O/架构三个max会话；docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "summary": "三方提供设计与最终源码/数据文本反证；leader实际执行并修正错误或条件性推断，不算独立跑测。"
     },
     {
       "kind": "unverified",
       "ref": "docs/DOWNLOAD-ENGINE-VALIDATION.md",
-      "summary": "生产原型集成、默认预取重叠、完整清单替换A/B、冷物理盘、公网饱和与长时稳定性未验。卫生工具在linked tree报not a work tree，未清理任何现场。"
+      "summary": "不宣称公网整体提速/最大链路饱和、冷物理盘、慢TTFB/TLS/H2、多源机会成本或长时稳定性；未重做窗口/世界操作，main仍保留他人脏记录。"
     }
   ],
   "handoff": {
-    "summary": "四项审查假说已定向实测；两个并发机会明确，哈希仅内核收益，队列暂低优先级。生产98bf8d2未变，完整数据与复跑入口已落盘。",
-    "last_log": "W-185",
-    "released_session": "a72c3b9b-51fb-43e6-abe0-7e9cf6101e90",
-    "released_at": "2026-11-11T11:59:21.907Z"
+    "summary": "OPT2生产7fcf43a及受测路径验收通过；完整证据与工具随收尾提交。当前无本轮基准/编译后台；新native/CLI产物保留，缓存已清，main待干净集成。",
+    "last_log": "W-186",
+    "released_session": "1bcc35f0-7efe-460c-ade1-e705b4adb626",
+    "released_at": "2026-11-11T14:14:02.847Z"
   }
 }

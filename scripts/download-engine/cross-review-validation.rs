@@ -30,6 +30,8 @@ struct ReviewHttpState {
     traces: Mutex<Vec<ReviewTrace>>,
     active: AtomicUsize,
     peak: AtomicUsize,
+    body_rate: AtomicUsize,
+    body_budget: tokio::sync::Mutex<()>,
     metadata_active: AtomicUsize,
     metadata_peak: AtomicUsize,
 }
@@ -60,6 +62,8 @@ impl ReviewHttp {
             traces: Mutex::new(Vec::new()),
             active: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
+            body_rate: AtomicUsize::new(0),
+            body_budget: tokio::sync::Mutex::new(()),
             metadata_active: AtomicUsize::new(0),
             metadata_peak: AtomicUsize::new(0),
         });
@@ -126,6 +130,17 @@ impl ReviewHttp {
                         body.len()
                     );
                     socket.write_all(header.as_bytes()).await.unwrap();
+                    let rate = state.body_rate.load(Ordering::Relaxed);
+                    let _budget = if rate > 0 {
+                        let budget = state.body_budget.lock().await;
+                        tokio::time::sleep(Duration::from_secs_f64(
+                            body.len() as f64 / rate as f64,
+                        ))
+                        .await;
+                        Some(budget)
+                    } else {
+                        None
+                    };
                     socket.write_all(&body).await.unwrap();
                     state.traces.lock().unwrap()[index].completed_ms =
                         Some(state.started.elapsed().as_secs_f64() * 1000.0);
@@ -186,46 +201,6 @@ impl Drop for ReviewHttp {
     }
 }
 
-fn adaptive_replay() {
-    use adaptive::{AdaptiveController, WindowMetrics};
-    for (name, profile) in [
-        ("guarded", adaptive::AdaptiveConfig::guarded()),
-        ("auto", adaptive::AdaptiveConfig::default()),
-    ] {
-        let mut controller = AdaptiveController::new(profile);
-        let stable = WindowMetrics {
-            downloads: 64,
-            bytes: 4_000_000,
-            attempts: 64,
-            elapsed_nanos: 4_000_000_000,
-            ..Default::default()
-        };
-        let mut decisions = 0;
-        for _ in 0..40 {
-            decisions += usize::from(controller.observe(&stable).is_some());
-        }
-        let stable_level = controller.level();
-        assert_eq!(stable_level, 16);
-        assert_eq!(decisions, 0);
-        let faster = WindowMetrics {
-            bytes: 4_240_000,
-            ..stable
-        };
-        let increased = controller
-            .observe(&faster)
-            .expect("positive control must ramp");
-        assert_eq!(increased.to, 32);
-        emit(serde_json::json!({
-            "suite":"adaptive_replay", "arm":name,
-            "stable_windows":40, "window_seconds":4,
-            "stable_bytes_per_window":stable.bytes,
-            "stable_level":stable_level, "stable_decisions":decisions,
-            "six_percent_rise_level":increased.to,
-            "queue_is_not_a_controller_input":true
-        }));
-    }
-}
-
 fn observe_requests(
     download: &DownloadManager,
 ) -> (Arc<AtomicUsize>, Arc<AtomicUsize>, JoinHandle<()>) {
@@ -249,11 +224,17 @@ fn observe_requests(
 async fn network_once(arm: &str, capped: bool, round: usize) {
     let dir = tempfile::tempdir().unwrap();
     let server = ReviewHttp::start().await;
-    let count = if capped { 64 } else { 1024 };
+    let remote = arm.starts_with("remote-");
+    if remote {
+        server.state.body_rate.store(65536, Ordering::Relaxed);
+    }
+    let count = if capped || remote { 64 } else { 1024 };
     let size = 8192;
-    let origin_limit = if arm == "fixed64" {
+    let origin_limit = if arm.ends_with("fixed64") {
         64
-    } else if arm == "fixed16" {
+    } else if arm.ends_with("fixed32") {
+        32
+    } else if arm.ends_with("fixed16") {
         16
     } else {
         128
@@ -262,7 +243,7 @@ async fn network_once(arm: &str, capped: bool, round: usize) {
         concurrency: 128,
         origin_concurrency: origin_limit,
         max_attempts: 1,
-        adaptive: (arm == "guarded").then(AdaptiveConfig::guarded),
+        adaptive: arm.ends_with("guarded").then(AdaptiveConfig::guarded),
         speed_limit: capped.then_some(64 * 1024),
         ..Default::default()
     })
@@ -323,7 +304,8 @@ async fn network_once(arm: &str, capped: bool, round: usize) {
         })
         .collect();
     emit(serde_json::json!({
-        "suite":if capped {"network_capped"} else {"network"},
+        "suite":if remote {"network_remote_capped"} else if capped {"network_capped"} else {"network"},
+        "server_body_rate_bps":if remote {Some(65536)} else {None},
         "round":round,"arm":arm,"files":count,"file_bytes":size,
         "request_delay_ms":150,"protocol":"HTTP/1.1 connection-close loopback",
         "global_ceiling":128,"origin_ceiling":origin_limit,
@@ -377,7 +359,14 @@ impl SidecarResolver for PreparedSidecars {
     }
 }
 
-async fn sidecar_once(count: usize, parallel: bool, round: usize, origin_limit: usize) {
+async fn sidecar_once(
+    count: usize,
+    parallel: bool,
+    round: usize,
+    origin_limit: usize,
+    prefetch: usize,
+    adaptive: bool,
+) {
     let (_dir, root, home) = temp_root();
     let server = ReviewHttp::start().await;
     let client = body_for(10000, 4096);
@@ -413,8 +402,24 @@ async fn sidecar_once(count: usize, parallel: bool, round: usize, origin_limit: 
         plan.libraries.push(file);
         urls.push(server.url(&checksum));
     }
+    let known = if prefetch > 0 { 8 } else { 0 };
+    for index in 0..known {
+        let body = body_for(20000 + index, 8192);
+        let path = format!("/benchmark/prefetch-{index}");
+        server.set_body(&path, body.clone());
+        plan.libraries.push(planned(
+            FileRole::Library,
+            TargetRoot::LibrariesDir,
+            &format!("known-{index}.jar"),
+            &server.url(&path),
+            &body,
+        ));
+    }
+    let global_ceiling = if adaptive { 128 } else { 16 };
+    let origin_limit = if adaptive { 128 } else { origin_limit };
     let config = DownloadConfig {
-        concurrency: 16,
+        concurrency: global_ceiling,
+        adaptive: adaptive.then(AdaptiveConfig::guarded),
         origin_concurrency: origin_limit,
         max_attempts: 1,
         ..Default::default()
@@ -426,6 +431,7 @@ async fn sidecar_once(count: usize, parallel: bool, round: usize, origin_limit: 
         Duration::from_secs(10),
     ));
     let phase = Arc::new(Mutex::new(HashMap::<&'static str, f64>::new()));
+    let (active, queued, observer) = observe_requests(&download);
     let started = Instant::now();
     let chosen: Arc<dyn SidecarResolver> = if parallel {
         let mut jobs = tokio::task::JoinSet::new();
@@ -479,8 +485,8 @@ async fn sidecar_once(count: usize, parallel: bool, round: usize, origin_limit: 
     };
     let orchestration = OrchestratorConfig {
         download: config,
-        max_concurrency: 16,
-        prefetch_concurrency: 0,
+        max_concurrency: global_ceiling,
+        prefetch_concurrency: prefetch,
         ..Default::default()
     };
     let result = InstallOrchestrator::new(download.clone(), chosen, orchestration)
@@ -494,9 +500,20 @@ async fn sidecar_once(count: usize, parallel: bool, round: usize, origin_limit: 
         .await
         .unwrap();
     let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+    observer.abort();
+    let _ = observer.await;
     download.finish_cache_maintenance().await;
-    server.settle(2 * count + 1).await;
-    assert_eq!(result.files_installed, count + 1);
+    server.settle(2 * count + 1 + known).await;
+    assert_eq!(result.files_installed, count + 1 + known);
+    for index in 0..known {
+        assert_eq!(
+            std::fs::read(root.join(format!("libraries/known-{index}.jar"))).unwrap(),
+            body_for(20000 + index, 8192)
+        );
+        assert_eq!(server.hits(&format!("/benchmark/prefetch-{index}")), 1);
+    }
+    assert!(active.load(Ordering::Relaxed) <= global_ceiling);
+    assert!(server.state.metadata_peak.load(Ordering::Relaxed) <= 8 || origin_limit == 1);
     assert!(result.marker.is_file());
     assert_eq!(std::fs::read(root.join("client.jar")).unwrap(), client);
     for index in 0..count {
@@ -528,11 +545,14 @@ async fn sidecar_once(count: usize, parallel: bool, round: usize, origin_limit: 
         .fold(0.0, f64::max);
     emit(
         serde_json::json!({"suite":if origin_limit==1 {"sidecars_origin1"} else {"sidecars"},"round":round,
-        "arm":if parallel {"bounded8_prepare_prototype"} else {"production_serial"},
-        "sidecars":count,"sidecar_delay_ms":150,"elapsed_ms":elapsed,
+        "arm":if parallel {"bounded8_prepare_prototype"} else {"production"},
+        "sidecars":count,"prefetch":prefetch,"profile":if adaptive {"guarded"} else {"fixed"},
+        "global_ceiling":global_ceiling,"sidecar_delay_ms":150,"elapsed_ms":elapsed,
         "metadata_ready_from_start_ms":phase["transaction_open"],
         "orchestrator_sidecar_phase_ms":phase["transaction_open"]-phase["resolving_sidecars"],
-        "metadata_requests":count,"payload_requests":count+1,
+        "metadata_requests":count,"payload_requests":count+1+known,
+        "known_prefetch_files":known,"peak_active_requests":active.load(Ordering::Relaxed),
+        "peak_queued_requests":queued.load(Ordering::Relaxed),"server_peak_requests":server.state.peak.load(Ordering::Relaxed),
         "server_metadata_makespan_ms":last-first,"origin_ceiling":origin_limit,
         "server_peak_metadata_requests":server.state.metadata_peak.load(Ordering::Relaxed),
         "files_installed":result.files_installed,"all_content_verified":true}),
@@ -547,7 +567,7 @@ async fn sidecars(rounds: usize) {
             } else {
                 [true, false]
             } {
-                sidecar_once(count, parallel, round, 16).await;
+                sidecar_once(count, parallel, round, 16, 0, false).await;
             }
         }
     }
@@ -557,7 +577,7 @@ async fn sidecars(rounds: usize) {
         } else {
             [true, false]
         } {
-            sidecar_once(8, parallel, round, 1).await;
+            sidecar_once(8, parallel, round, 1, 0, false).await;
         }
     }
 }
@@ -704,6 +724,10 @@ async fn inventory(rounds: usize) {
             .unwrap();
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
         download.finish_cache_maintenance().await;
+        assert!(
+            outcome.marker.is_file(),
+            "successful verification still commits its marker"
+        );
         assert_eq!(outcome.files_installed, 0);
         assert_eq!(outcome.files_skipped, files.len());
         assert_eq!(outcome.bytes_downloaded, 0);
@@ -714,6 +738,13 @@ async fn inventory(rounds: usize) {
             "elapsed_ms":elapsed,"downloading_to_planned_ms":phase.1.unwrap()-phase.0.unwrap(),
             "network_bytes":0,"verify_existing":true,"all_existing_verified":true}),
         );
+    }
+    if std::env::args().nth(1).as_deref() == Some("inventory-production") {
+        for (path, expected) in files.iter() {
+            assert_eq!(&sha1_hex(&std::fs::read(path).unwrap()), expected);
+        }
+        assert_no_transaction_leftovers(&root);
+        return;
     }
     let arms = [
         "memory_hash_reference",
@@ -787,18 +818,45 @@ async fn inventory(rounds: usize) {
 #[tokio::main(flavor = "multi_thread", worker_threads = 4)]
 async fn main() {
     let args: Vec<String> = std::env::args().collect();
-    let suite = args.get(1).map(String::as_str).unwrap_or("adaptive");
+    let suite = args.get(1).map(String::as_str).unwrap_or("queue");
     let rounds = args
         .get(2)
         .map(|s| s.parse::<usize>().unwrap())
         .unwrap_or(20);
     emit(
         serde_json::json!({"suite":"metadata","source_head":env!("YLMCL_SOURCE_HEAD"),
-        "production_input":"98bf8d2f67e9fa140be7b4fa46078e9be4342258",
-        "no_production_changes":true,"requested_suite":suite,"rounds":rounds}),
+        "production_input":option_env!("YLMCL_PRODUCTION_INPUT").unwrap_or("98bf8d2f67e9fa140be7b4fa46078e9be4342258"),
+        "diagnostic_patches_production":false,"requested_suite":suite,"rounds":rounds}),
     );
     match suite {
-        "adaptive" => adaptive_replay(),
+        "network-production" => {
+            for round in 0..rounds {
+                for arm in ["guarded", "fixed16", "fixed32", "fixed64"] {
+                    network_once(arm, false, round).await;
+                }
+            }
+        }
+        "network-caps" => {
+            for round in 0..rounds {
+                for (arm, capped) in [
+                    ("guarded", true),
+                    ("fixed16", true),
+                    ("remote-guarded", false),
+                    ("remote-fixed16", false),
+                ] {
+                    network_once(arm, capped, round).await;
+                }
+            }
+        }
+        "sidecars-production" => {
+            for round in 0..rounds {
+                for count in [1, 16] {
+                    sidecar_once(count, false, round, 16, 8, false).await;
+                }
+            }
+        }
+        "sidecars-default" => sidecar_once(16, false, 0, 128, 8, true).await,
+        "inventory-production" => inventory(rounds).await,
         "network" => network().await,
         "sidecars" => sidecars(rounds).await,
         "inventory" => inventory(rounds).await,
