@@ -625,3 +625,15 @@
 - 工作范围：scripts/download-engine/、fixtures/download-engine/、docs/ROADMAP.md、docs/DOWNLOAD-ENGINE-VALIDATION.md、agents/leader/、agents/LOG.md。
 - 后续计划：保留候选与证据，main集成遵循原流程。
 - 未决或分歧：公网、Guarded本轮直比、大文件、冷盘与长时稳定性未测。
+
+
+## W-188 · 2026-11-12 19:04 · 原版版本浏览与基础组件选择92fa851
+
+- 表达类型：修改、验证。
+- 主题与状态：GAME-CATALOG-UX；done。
+- 内容：用户初始模组为基础生态而非普通Mod购物清单；更多生态与缺失源日期仍未实现。审查发现失效选择/镜像损坏回退已修。
+- 工程影响：沿用YLMCL视觉与既有下载/安装状态机；清本轮2.23GiB缓存，原始证据保留；不更新main/远端/Release。
+- 依据：92fa851; docs/GAME-CATALOG-UX.md; target/catalog-*.log; target/catalog-ui/
+- 工作范围：frontend/、crates/ylmcl-app/src/catalog.rs、crates/ylmcl-app/tests/catalog_source.rs、crates/ylmcl-contract/、fixtures/m5/、docs/ROADMAP.md、docs/PLAYER-FLOWS.md、docs/GAME-CATALOG-UX.md、agents/leader/、agents/LOG.md。
+- 后续计划：沿真实安装能力扩生态与元数据；不以占位条目或普通Mod批选顶替。
+- 未决或分歧：OptiFine/Quilt等安装、多组件依赖冲突、缺失元数据待交；旧资源浏览器完整模式仍是旧IPC夹具，本轮versions-only通过；真实窗口/世界未重做。

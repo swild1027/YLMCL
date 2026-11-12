@@ -1,35 +1,42 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 379,
-  "updated_at": "2026-11-12T06:05:34.554Z",
-  "baseline_commit": "566e6fc9bf5304d7531f5b8d66cf710c0066137a",
+  "revision": 385,
+  "updated_at": "2026-11-12T11:04:25.317Z",
+  "baseline_commit": "92fa851badb1da61e51c668ba22793de2fe21c5f",
   "session": null,
   "task": {
-    "id": "DOWNLOAD-ENGINE-FULL-AB",
-    "stage": "重构前后简测完成",
+    "id": "GAME-CATALOG-UX",
+    "stage": "原版目录交互与已有安装组件目录交付",
     "status": "done",
-    "objective": "OMP DS high设计并复核，leader代理执行3对系统重构前后等价安装基准",
+    "objective": "按用户截图调整原版游戏分组目录、适配组件折叠选择，以及下载中心所有具体版本的日期与发行类型",
     "scope": [
-      "scripts/download-engine/",
-      "fixtures/download-engine/",
+      "frontend/",
+      "crates/ylmcl-app/src/catalog.rs",
+      "crates/ylmcl-app/tests/catalog_source.rs",
+      "crates/ylmcl-contract/",
+      "fixtures/m5/",
       "docs/ROADMAP.md",
-      "docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "docs/PLAYER-FLOWS.md",
+      "docs/GAME-CATALOG-UX.md",
       "agents/leader/",
       "agents/LOG.md"
     ],
     "non_goals": [
-      "生产修改",
+      "重写下载引擎",
+      "整合包附加基础组件",
       "推送或Release",
-      "公网倍率外推"
+      "伪造上游发布时间/支持状态"
     ],
     "completed": [
-      "3ac8e95→566e6fc同源release18次交错安装全部通过，逐文件/事务/请求字节一致",
-      "cold配对耗时中位-10.86%；sidecar安装-81.19%；已有目标仅-2.13%，不证明稳定提速",
-      "OMP DS high方案与算术文本复核完成；leader代理终端，生产未改；专属Cargo缓存已清"
+      "产品92fa851交付版本分组浏览、折叠组件选择与失效核销、五类资源日期和类型；整合包无基础组件选择",
+      "Forge/NeoForge真实Maven目录与Fabric源发行类型接通，公开1.21.3读取三种目录；不冒充全版本实装",
+      "目录12/来源19/contract86、前端116及native模式前端构建、Clippy通过；四类浏览器定向路径通过",
+      "独立审查两项P2修复后ship at inspected scope；普通视觉扩展无需新设计系统；专属缓存清2.23GiB"
     ],
     "next_actions": [
-      "候选产品仍7fcf43a；固定128回环结果不外推Guarded或公网，不增加生产实现"
+      "OptiFine/Quilt及更多基础生态安装适配、可组合依赖冲突与缺失逐版本日期/类型仍待交付；不能把本轮界面完成当成全部生态支持",
+      "完整旧资源浏览器脚本的直接安装IPC夹具尚未迁移，本轮仅versions-only通过；真实Tauri窗口/安装/世界未重做"
     ],
     "blockers": [],
     "dependencies": []
@@ -41,38 +48,41 @@
     "docs/DOWNLOAD-ENGINE-PLAN.md"
   ],
   "working_copy": {
-    "attribution": "leader简测harness、证据、文档和本人协作记录",
+    "attribution": "leader目录产品与本人记录",
     "paths": [
-      "scripts/download-engine/full-refactor-ab.rs",
-      "fixtures/download-engine/full-refactor-ab.json",
-      "docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "docs/GAME-CATALOG-UX.md",
       "docs/ROADMAP.md",
       "agents/leader/",
       "agents/LOG.md"
     ],
-    "note": "无生产修改；原始日志/精确旧源/构建清单与二进制在target保留；专属Cargo缓存已清"
+    "note": "产品92fa851已交；收尾文档/本人记录随下一提交。日志/截图/CLI在target保留，专属Cargo缓存已清。"
   },
   "evidence": [
     {
       "kind": "verified",
-      "ref": "fixtures/download-engine/full-refactor-ab.json",
-      "summary": "18次exit0；SHA/内容/marker/事务清理/请求许可与字节一致，固定128，3对AB/BA/AB；cold10.86%、sidecar81.19%、复验2.13%但小幅波动；非公网/Guarded。"
-    },
-    {
-      "kind": "reported",
-      "ref": "OMP DS high",
-      "summary": "提供HTTP服务器和测法草稿，经leader修正实际API与断言；核对全部输出和比例，无独立终端执行。"
+      "ref": "92fa851; target/catalog-rust-test.log; target/catalog-source-test.log; target/catalog-contract-test.log; target/catalog-clippy.log; target/catalog-frontend-tests.log; target/catalog-frontend-build.log",
+      "summary": "目录12/来源19/contract86、前端116、TypeScript/native前端构建和受影响全目标Clippy通过。"
     },
     {
       "kind": "verified",
-      "ref": "target/full-ab-cleanup.json",
-      "summary": "专属构建缓存480497698字节已清，C盘当前58.26GiB；保留证据及复制产物。"
+      "ref": "docs/GAME-CATALOG-UX.md; target/catalog-ui/; target/catalog-public.json",
+      "summary": "目录/安装草稿/错误重试与五类版本事实浏览器IPC定向通过；公开CLI1.21.3读到Fabric255/Forge57/NeoForge99；非全部版本实装证据。"
+    },
+    {
+      "kind": "reported",
+      "ref": "catalog_finish_review; catalog_design_documenter",
+      "summary": "两项P2经修复后只读复核ship at inspected scope；截图补证通过，原视觉系统普通扩展，无新DESIGN/sidecar。"
+    },
+    {
+      "kind": "unverified",
+      "ref": "docs/GAME-CATALOG-UX.md",
+      "summary": "更多组件/多组件组合、部分逐版本元数据、真实Tauri/安装/世界未完成；老资源脚本完整模式因旧IPC夹具未通过，versions-only定向模式通过。"
     }
   ],
   "handoff": {
-    "summary": "全重构前后3场景简测完成；无生产修改，证据/诊断源码交付；不外推公网或Guarded。",
-    "last_log": "W-187",
-    "released_session": "c6a94a4a-7817-4790-a2e9-67007f501687",
-    "released_at": "2026-11-12T06:05:34.554Z"
+    "summary": "92fa851交付原版目录与已有组件目录接通；基础生态全集仍缺OptiFine等适配；全部限制与验证见GAME-CATALOG-UX。",
+    "last_log": "W-188",
+    "released_session": "6d0bf34d-1889-45fc-bbc4-8bcb7acf1afc",
+    "released_at": "2026-11-12T11:04:25.317Z"
   }
 }
