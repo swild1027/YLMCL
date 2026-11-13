@@ -637,3 +637,15 @@
 - 工作范围：frontend/、crates/ylmcl-app/src/catalog.rs、crates/ylmcl-app/tests/catalog_source.rs、crates/ylmcl-contract/、fixtures/m5/、docs/ROADMAP.md、docs/PLAYER-FLOWS.md、docs/GAME-CATALOG-UX.md、agents/leader/、agents/LOG.md。
 - 后续计划：沿真实安装能力扩生态与元数据；不以占位条目或普通Mod批选顶替。
 - 未决或分歧：OptiFine/Quilt等安装、多组件依赖冲突、缺失元数据待交；旧资源浏览器完整模式仍是旧IPC夹具，本轮versions-only通过；真实窗口/世界未重做。
+
+
+## W-189 · 2026-11-13 12:57 · Java管理J0准备与方案复核
+
+- 表达类型：计划、源码现状核对、文本复核。
+- 主题与状态：JAVA-MANAGEMENT-J0；done。
+- 内容：真实启动扫描与手动路径已存在，原生Java页尚无管理；安装器仅文件存在检查需共享探测；缺受管下载与自动补齐。
+- 工程影响：单一生命周期owner、独立安装器需求、复用现有下载和任务；Windows x64首轮。
+- 依据：基线e2818fbb源码定位；Temurin官方API资料；OMP DS high task 5d132c1a文本复核；git差异检查。
+- 工作范围：docs/JAVA-MANAGEMENT.md、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
+- 后续计划：先J1共享探测和清单/选择，随后J2受管安装、J3自动补齐、J4入口、J5组合终验。
+- 未决或分歧：真实下载安装/界面/游戏组合未验；卫生审计报work tree错误未清理。

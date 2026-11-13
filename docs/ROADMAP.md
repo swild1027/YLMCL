@@ -41,6 +41,8 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 7. 当前轮与后续
 
+**2026-11-13 Java 管理进入开工准备。** leader以`e2818fbb`核对现有本机探测/显式路径、元数据主版本和独立安装器Java；J0方案见[JAVA-MANAGEMENT](JAVA-MANAGEMENT.md)。下一包J1–J5覆盖真实清单与共享选择、Temurin受管下载、缺失自动补齐、原生管理入口及组合验收。当前只完成准备，尚无Java管理产品增量；Windows x64首轮，OMP DS high完成方案文本复核。继续使用当前候选树，产品实现前扩大scope，不重派已交目录或下载引擎工作。
+
 **2026-11-12 原版目录与基础组件选择。** leader在73d7ea9之后调整已有原版目录为版本分组→适配组件折叠选择，补Forge/NeoForge真实目录与统一日期/发行类型；整合包保持包内方案。产品候选`92fa851`，目录12/来源19/contract86、前端116及受影响Clippy通过，定向浏览器与独立只读复核通过；专属构建缓存已清约2.23GiB。用户“初始模组”更正为基础生态组件，OptiFine/其他生态安装适配和缺失的上游逐版本日期仍待完成，不能宣称全部组件支持。见[本轮记录](GAME-CATALOG-UX.md)。
 
 **2026-11-12 重构前后简测完成。** OMP DS high设计/文本复核，leader代理执行3ac8e95→566e6fc的18次固定128回环安装对照；小文件配对耗时中位-10.86%、16件sidecar安装-81.19%、已有目标复验-2.13%（小幅波动）。均核对内容/事务/相同请求字节；不代表公网、Guarded或全引擎通用倍率。见[简测](DOWNLOAD-ENGINE-VALIDATION.md#2026-11-12-系统重构前后简测)。
@@ -72,9 +74,11 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 8. 后置独立路线
 
-服务端套件按需分发，方案见 [SERVER-SUITE](SERVER-SUITE.md)。自动 Java、备份恢复、实例克隆、基础 ZIP 之外的导出与回导、第三方认证、跨平台、云同步和完整更新各自排期。
+服务端套件按需分发，方案见 [SERVER-SUITE](SERVER-SUITE.md)。自动 Java 已进入[JAVA-MANAGEMENT](JAVA-MANAGEMENT.md)开工准备；备份恢复、实例克隆、基础 ZIP 之外的导出与回导、第三方认证、跨平台、云同步和完整更新各自排期。
 
 ## 9. 当前调度与交付接点
+
+**2026-11-13 当前下一包：Java管理。** leader唯一产品owner，`codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，输入`e2818fbb`；J0仅准备，J1–J5尚未开工。OMP DS high已接收并完成方案文本复核，无执行权限。下一步先实施J1共享探测与清单/选择，再接入受管安装与自动补齐；具体边界和验收见[JAVA-MANAGEMENT §5](JAVA-MANAGEMENT.md#5-推进与验收)。下方下载引擎调度保留为已交历史，非本轮待办。
 
 **DOWNLOAD-ENGINE 当前产品 `7fcf43a`，OPT2已完成生产优化及受测路径验收。** leader在原候选树交付两个产品提交`3d1ec53`/`7fcf43a`及随后的诊断/证据记录。没有待运行的本轮性能基准；原生release仅完成构建和独立测试，没有新游戏/窗口操作。main仍为`a885ce6`且有他人脏记录，待干净主树按独立集成流程接收明确SHA；不推送、不Release。接口见 [INTERFACES](DOWNLOAD-ENGINE-INTERFACES.md)，证据与复跑见 [最终验收](DOWNLOAD-ENGINE-VALIDATION.md#2026-11-11-opt2-生产优化最终验收)。
 
