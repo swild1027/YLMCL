@@ -1,3 +1,4 @@
+mod java;
 mod tasks;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;
@@ -135,6 +136,9 @@ async fn run(raw: &[String]) -> i32 {
     }
     if raw.first().map(String::as_str) == Some("tasks") {
         return run_tasks(&raw[1..]).await;
+    }
+    if raw.first().map(String::as_str) == Some("java") {
+        return java::run(&raw[1..]).await;
     }
     if raw.first().map(String::as_str) == Some("instance") {
         return run_instance(&raw[1..]).await;

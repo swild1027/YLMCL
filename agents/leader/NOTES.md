@@ -649,3 +649,15 @@
 - 工作范围：docs/JAVA-MANAGEMENT.md、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
 - 后续计划：先J1共享探测和清单/选择，随后J2受管安装、J3自动补齐、J4入口、J5组合终验。
 - 未决或分歧：真实下载安装/界面/游戏组合未验；卫生审计报work tree错误未清理。
+
+
+## W-190 · 2026-11-15 20:07 · Java清单与受管安装实装；纠正Low原生验收入口
+
+- 表达类型：修改、验证。
+- 主题与状态：JAVA-MANAGEMENT；in_progress。
+- 内容：用户提醒后按既有Medium暂存入口消除错误验收条件。官方43,860,024字节Temurin17归档摘要一致，真实内嵌原生安装/卸载/缓存重装/重开通过；修复过长暂存目录、Windows路径身份、旧清单覆盖，保留JVM构建号。
+- 工程影响：复用既有下载/强摘要缓存、任务、租约、原子发布；外部Java只登记，不改系统权限或终止覆盖层。
+- 依据：docs/JAVA-MANAGEMENT.md §7；target/java-delivery-*.log与staging/runtime JSON、java-public-archive-evidence.json、java-final-java-tests.log、java-final-browser.log；最终产物SHA256=1c14c6f26778d2c064b497b8b3e09ee716ccde8ab3a5c65fbd389384d9c56ee4
+- 工作范围：crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、crates/ylmcl-orchestrator/、frontend/、fixtures/m5/、docs/JAVA-MANAGEMENT.md、docs/ROADMAP.md、agents/leader/、agents/LOG.md。
+- 后续计划：沿当前候选继续独立安装器需求及代表组合；游戏窗口由用户手动操作。
+- 未决或分歧：J3安装器自动需求、多Java主版本与游戏组合；公网任务中断恢复和设置切换仍需代表实测。

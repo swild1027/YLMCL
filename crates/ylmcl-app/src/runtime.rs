@@ -940,12 +940,13 @@ fn resolve_target(
 }
 
 pub(crate) async fn launch(
-    config: &AppConfig,
+    service: &crate::AppService,
     coordination: &SharedCoordination,
     request: LaunchRequest,
     identity: Option<&LaunchIdentity>,
     settings: VersionSettingsOverrides,
 ) -> Result<LaunchReport, CommandError> {
+    let config = &service.config;
     if let Some(timeout) = request.timeout_ms {
         if Instant::now()
             .checked_add(std::time::Duration::from_millis(timeout))
@@ -961,7 +962,7 @@ pub(crate) async fn launch(
     let owner = BusyOwner::Session(session_id.clone());
     acquire_scope(coordination, &scope, owner.clone())?;
     match launch_owned(
-        config,
+        service,
         coordination,
         target,
         session_id,
@@ -982,7 +983,7 @@ pub(crate) async fn launch(
 
 #[allow(clippy::too_many_arguments)]
 async fn launch_owned(
-    config: &AppConfig,
+    service: &crate::AppService,
     coordination: &SharedCoordination,
     mut target: LaunchTarget,
     session_id: String,
@@ -991,6 +992,7 @@ async fn launch_owned(
     wait: bool,
     timeout_ms: Option<u64>,
 ) -> Result<LaunchReport, CommandError> {
+    let config = &service.config;
     ensure_previous_session_is_settled(coordination, &target.scope)?;
     prune_terminal_sessions(&target.scope);
     if let Some(instance) = &target.instance {
@@ -1002,15 +1004,40 @@ async fn launch_owned(
     }
     let prepared_config = config.clone();
     let prepared_spec = target.spec.clone();
+    let plan = tokio::task::spawn_blocking(move || launch::plan(&prepared_config, &prepared_spec))
+        .await
+        .map_err(crate::java::error)??;
+    let selected = if config.launch_test_hook.is_some() {
+        None
+    } else {
+        let c = config.clone();
+        let explicit = target.spec.java.clone();
+        let major = plan.java_major;
+        let selection = tokio::task::spawn_blocking(move || {
+            crate::java::select(&c, explicit.as_deref(), major)
+        })
+        .await
+        .map_err(crate::java::error)?;
+        Some(match selection {
+            Ok(selection) => selection,
+            Err(e) if e.code == ErrorCode::JavaNotFound && config.data_dir.is_some() => {
+                let runtime = service.ensure_launch_java(major).await?;
+                (runtime.path, major, "managed".into(), Vec::new())
+            }
+            Err(e) => return Err(e),
+        })
+    };
+    let java_lease = if let Some((path, ..)) = &selected {
+        crate::java::runtime_lease(config.data_dir.as_deref(), path)?
+    } else {
+        None
+    };
+    let c = config.clone();
+    let spec = target.spec.clone();
     let prepared =
-        tokio::task::spawn_blocking(move || launch::prepare(&prepared_config, &prepared_spec))
+        tokio::task::spawn_blocking(move || launch::prepare_from_plan(&c, &spec, plan, selected))
             .await
-            .map_err(|e| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("launch preparation failed: {e}"),
-                )
-            })??;
+            .map_err(crate::java::error)??;
     if target.instance.is_some() {
         tokio::fs::create_dir_all(&prepared.game_dir)
             .await
@@ -1098,6 +1125,7 @@ async fn launch_owned(
             .collect::<Vec<_>>()
     });
     tokio::spawn(async move {
+        let _java_lease = java_lease;
         monitor_session(
             child,
             monitor_scope,

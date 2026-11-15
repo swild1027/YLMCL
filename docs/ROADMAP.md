@@ -8,7 +8,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 2. 当前基线
 
-- 当前共享 main 为 `a885ce6`；LittleSkin、扩展整合包导入和统一后台下载仍在 `codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，最新产品候选 `7fcf43a`，尚未合入main。OPT2生产优化与受测路径终验通过；既有世界/公网实装仍绑定`98bf8d2`，不自动升级为新SHA证据。共享main的其他身份未提交协作记录保留。以下本机版本包基线与旧交付为历史接点。
+- 当前共享 main 为 `a885ce6`；LittleSkin、扩展整合包导入和统一后台下载仍在 `codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，前轮产品候选已推进至 `92fa851`，Java方案基线 `8123b82`；本轮Java实现见§7/§9与JAVA-MANAGEMENT，尚未合入main。OPT2生产优化与受测路径终验通过；既有世界/公网实装仍绑定`98bf8d2`，不自动升级为新SHA证据。共享main的其他身份未提交协作记录保留。以下本机版本包基线与旧交付为历史接点。
 - 本机版本包的产品基线为 main `f5a5e72aea039809357b3aeade89b96c628a7d66`。计划接收后，各角色从开工卡指定的已提交 SHA 接入。新增功能的候选与验收证据由各 owner 和质量绑定实际 SHA。
 - 上一轮产品接收提交为 `5db7eb2`，其后有下载中心精修、CurseForge 接入、验证修补和工作树卫生记录。旧质量树 `c9b7590` 属于 M2/M3 历史快照。上一轮交付 SHA 和证据按[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)追溯。
 - 已实现：游戏/组件目录、一次确认创建安装、真实 Modrinth 查询与具体文件、受管收据和基础管理、在线/本地 mrpack、光影/材质/数据包目标写入。
@@ -41,7 +41,7 @@ Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载�
 
 ## 7. 当前轮与后续
 
-**2026-11-13 Java 管理进入开工准备。** leader以`e2818fbb`核对现有本机探测/显式路径、元数据主版本和独立安装器Java；J0方案见[JAVA-MANAGEMENT](JAVA-MANAGEMENT.md)。下一包J1–J5覆盖真实清单与共享选择、Temurin受管下载、缺失自动补齐、原生管理入口及组合验收。当前只完成准备，尚无Java管理产品增量；Windows x64首轮，OMP DS high完成方案文本复核。继续使用当前候选树，产品实现前扩大scope，不重派已交目录或下载引擎工作。
+**2026-11-15 Java管理实现候选。** leader已实现共享探测/持久清单、Temurin目录与受管任务、游戏缺失自动补齐、原生管理与Java选择器。App库226项、后续Java22项、前端116项及Tauri check有实测；受控补齐与离线重开通过。已纠正Low工作区验收方法，清理后的Medium原生产物通过Java清单操作、官方目录与日期、30秒轮询及正常退出0；官方Temurin17完整归档及内嵌原生安装/卸载/缓存重装/重开识别已通过，并修复过长暂存路径和清单竞态；其它主版本、游戏组合与安装器自动需求尚未完成；不宣称J1–J5整包验收。边界见[JAVA-MANAGEMENT §7](JAVA-MANAGEMENT.md#7-2026-11-14-实施候选与验收边界)。
 
 **2026-11-12 原版目录与基础组件选择。** leader在73d7ea9之后调整已有原版目录为版本分组→适配组件折叠选择，补Forge/NeoForge真实目录与统一日期/发行类型；整合包保持包内方案。产品候选`92fa851`，目录12/来源19/contract86、前端116及受影响Clippy通过，定向浏览器与独立只读复核通过；专属构建缓存已清约2.23GiB。用户“初始模组”更正为基础生态组件，OptiFine/其他生态安装适配和缺失的上游逐版本日期仍待完成，不能宣称全部组件支持。见[本轮记录](GAME-CATALOG-UX.md)。
 
@@ -78,7 +78,7 @@ DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)�
 
 ## 9. 当前调度与交付接点
 
-**2026-11-13 当前下一包：Java管理。** leader唯一产品owner，`codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，输入`e2818fbb`；J0仅准备，J1–J5尚未开工。OMP DS high已接收并完成方案文本复核，无执行权限。下一步先实施J1共享探测与清单/选择，再接入受管安装与自动补齐；具体边界和验收见[JAVA-MANAGEMENT §5](JAVA-MANAGEMENT.md#5-推进与验收)。下方下载引擎调度保留为已交历史，非本轮待办。
+**2026-11-15 当前包：Java管理。** leader唯一产品owner，沿`codex/leader-pack-auth` / `workspaces/ylmcl-pack-auth`，J0提交`8123b82`之上实施；OMP三路DS high提供代码文本和交叉审查，由leader执行验证。已接通真实清单/受管下载/自动补齐/原生入口，Temurin17代表原生闭环已通过，继续其它主版本、游戏组合与安装器独立需求，不是整包完成。共享main未更新；具体结果、证据和下一步见[JAVA-MANAGEMENT §7](JAVA-MANAGEMENT.md#7-2026-11-14-实施候选与验收边界)。下方下载引擎调度属于已交历史。
 
 **DOWNLOAD-ENGINE 当前产品 `7fcf43a`，OPT2已完成生产优化及受测路径验收。** leader在原候选树交付两个产品提交`3d1ec53`/`7fcf43a`及随后的诊断/证据记录。没有待运行的本轮性能基准；原生release仅完成构建和独立测试，没有新游戏/窗口操作。main仍为`a885ce6`且有他人脏记录，待干净主树按独立集成流程接收明确SHA；不推送、不Release。接口见 [INTERFACES](DOWNLOAD-ENGINE-INTERFACES.md)，证据与复跑见 [最终验收](DOWNLOAD-ENGINE-VALIDATION.md#2026-11-11-opt2-生产优化最终验收)。
 

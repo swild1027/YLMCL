@@ -34,6 +34,12 @@ mod install_request;
 mod installer;
 mod instance_service;
 mod instances;
+mod java;
+mod java_catalog;
+mod java_install;
+mod java_probe;
+#[cfg(windows)]
+mod java_process;
 mod job;
 mod launch;
 mod launch_settings;
@@ -84,6 +90,8 @@ use job::Job;
 /// `StartInstallRequest` DTO instead.
 #[derive(Debug, Clone)]
 pub struct AppConfig {
+    /// Official Java metadata API; a controlled fixture may replace it in tests.
+    pub java_api_url: String,
     /// The version manifest host. Tests point this at a local HTTP fixture.
     pub manifest_url: String,
     /// The Fabric loader profile host. Tests point this at a local HTTP fixture.
@@ -167,6 +175,7 @@ pub struct LaunchTestHook {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            java_api_url: "https://api.adoptium.net".into(),
             manifest_url: DEFAULT_MANIFEST_URL.to_string(),
             fabric_meta_url: DEFAULT_FABRIC_META_URL.to_string(),
             modrinth_api_url: resource_source::DEFAULT_MODRINTH_API_URL.to_string(),
@@ -525,7 +534,7 @@ impl AppService {
             }
         };
         runtime::launch(
-            &self.config,
+            self,
             &self.coordination,
             request,
             identity.as_ref(),

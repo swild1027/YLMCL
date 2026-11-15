@@ -427,6 +427,11 @@ fn recipe_identity(recipe: &DownloadRecipe) -> (String, String, Option<String>) 
             Some(request.instance_id.clone()),
         ),
         DownloadRecipe::Url(request) => ("url".into(), crate::url_download::title(request), None),
+        DownloadRecipe::Java(request) => (
+            "java".into(),
+            format!("Java {}", request.release.major),
+            None,
+        ),
         DownloadRecipe::ModUpdate(request) => (
             "mod_update".into(),
             format!("更新 {}", request.file_name),
@@ -1206,6 +1211,12 @@ impl AppService {
                         }
                         DownloadRecipe::Url(request) => {
                             let result = service.save_download_link(&task_job, request).await?;
+                            return Ok(JobOutcome::Completed(
+                                serde_json::to_value(result).map_err(|e| error(e.to_string()))?,
+                            ));
+                        }
+                        DownloadRecipe::Java(request) => {
+                            let result = service.install_java_task(&task_job, request).await?;
                             return Ok(JobOutcome::Completed(
                                 serde_json::to_value(result).map_err(|e| error(e.to_string()))?,
                             ));

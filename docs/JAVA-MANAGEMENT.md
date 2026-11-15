@@ -1,6 +1,6 @@
 # Java 管理实施方案
 
-2026-11-13。开工基线 `e2818fbb7b342bf3c09686639521144b11120228`，产品基线 `92fa851`。当前完成 J0 准备；J1–J5 未实施。共享 main 未接收此候选。
+2026-11-15 更新。开工基线 `e2818fbb7b342bf3c09686639521144b11120228`，产品基线 `92fa851`。J1/J2/J4 的产品代码已实施，J3 游戏自动补齐已接通；安装器自动需求和 J5 公网归档/游戏组合尚未收口；原生管理操作已按 Medium 验收流程通过。共享 main 未接收此候选。
 
 ## 1. 玩家结果
 
@@ -75,4 +75,44 @@ Windows 首轮采用便携 ZIP，不运行系统安装器。保留来源许可�
 
 官方资料：[API Cookbook](https://github.com/adoptium/api.adoptium.net/blob/main/docs/cookbook.adoc)、[OpenAPI](https://api.adoptium.net/q/swagger-ui/)、[可用主版本](https://api.adoptium.net/v3/info/available_releases)。已核对查询/平台类型/校验方式及可用主版本接口；不是逐个平台包存在性或实际下载验证。
 
-新包卫生审计已尝试在当前候选和根树运行，均报告 `fatal: this operation must be run in a work tree`，未执行清理；后续定位具体失效登记树，不为开工批量移除旧树。本轮不产生构建缓存。Java 真实下载、原生页面和游戏组合均未新增验证。
+新包卫生审计已尝试在当前候选和根树运行，均报告 `fatal: this operation must be run in a work tree`，未执行清理；后续定位具体失效登记树，不为开工批量移除旧树。J0准备不产生构建缓存。Java 真实下载、原生页面和游戏组合均未新增验证。
+
+
+## 7. 2026-11-14 实施候选与验收边界
+
+唯一产品 owner 仍是 leader，延续 J0 的独立候选树和 session；OMP 三个 DS high 会话只提供探测、目录、界面与交叉审查文本，未替代 leader 执行或取得文件写权限。共享 main 没有接收本轮实现。
+
+### 已落地行为
+
+- 共享有界 Java 探测：优先java.runtime.version保留构建号，兼容Java8语法、厂商、架构、EA、非零退出、3秒超时、每流64KiB上限。四线程扫描常见位置；持久清单按可执行文件、release及常见JVM DLL的长度/修改时间失效。手动登记/解除登记不复制或删除外部Java。
+- 游戏启动继续使用既有 LaunchPlan 的精确主版本要求。已知匹配项先做只读选择，避免清单扫描租约阻塞已知环境；未命中再发现，确实缺失才查询GA JRE，缺包再查询同主版本JDK。显式错误路径不回退，自动选择不取EA。
+- 官方 Temurin 目录显示发布日期和正式/测试类型。Java 任务固定完整工件与SHA-256，重试不依赖变化的目录；复用下载引擎、强摘要缓存、任务控制、ZIP路径/资源界限、实际探测和同卷暂存原子发布。受管目录以摘要身份区分发行版。
+- 同工件通过跨进程工件租约串行发布，后到消费者复用完整结果；取消等待者不取消拥有者，拥有者取消后其他消费者可重新接手并复用已下载部分。这里没有增加独立引用计数下载器。
+- 启动与安装器使用期间持有共享租约，卸载持独占租约；固定实例路径引用阻止删除。Windows额外查询实际Java/Javaw进程路径，覆盖父启动器退出后仍存活的进程；无法确认占用时保守报错，不宣称能排除任意外部程序与删除并发的所有竞态。
+- 坏收据按单项显示不可用，可卸载，不再封锁其他Java。复用已发布运行时直接重新探测，不受清单锁或此前失败探测缓存影响。卸载先验证所属范围并撤销发布；中断/删除失败留在受管staging，同ID卸载可重试清理，不把部分删除的目录重新标成完整环境。
+- 原生Java页接入真实清单、扫描、添加、查询、任务提交、完成后刷新和卸载；游戏与安装器选择器可取已知环境。CLI、Tauri共用AppService。preview仍为演示模式。
+
+### 当前证据
+
+- AppService库测试226/226通过；随后新增/强化Java业务用例，Java定向22/22通过。覆盖真实Windows子进程超时/超量回收、无父租约的进程识别、受控HTTP安装、单请求并发复用、错误摘要/截断/穿越/主版本、发布前取消、同工件中断暂存清理、坏收据隔离、外部文件保留、文件替换失效、真实任务通过已验证缓存补齐及重开后的离线选择。夹具进程不是JVM，不能代替厂商归档实装或游戏验收。
+- CLI库32/32、前端116/116测试通过，原生模式构建通过，独立Tauri锁定离线check通过。浏览器IPC替身通过默认折叠、卸载拒绝保留、非法路径、旧查询隔离、日期/类型、固定工件提交、900px无横溢出；原版目录和创建安装的既有浏览器回归也通过，截图已人工查看。Impeccable静态检测两项新UI文件无发现。2026-11-15增加真实Tauri原生交互证据，见下文。
+- 构建后的CLI实际添加并探测本机Java17，另一个CLI进程重开清单得到相同可用版本/架构/厂商；不是演示结果。官方GA JRE目录实际查询8/16/17/21/25：分别20/0/20/15/7条（接口本页上限20）。Java16的JRE目录为空，同主版本JDK目录实际返回16.0.2+7；JRE缺包后查同主版本JDK的路径有目录证据，完整归档实装尚未通过。
+- 公网真实下载任务取得Temurin17.0.21+9完整归档43,860,024字节，SHA-256为`fe4656bd78fb09812dc38c49da777f79cc33e7ee435a254be82f9e7f40d9d117`，与官方目录一致。开发树初次JVM探测失败；随后普通Medium原生版本复用这份校验缓存完成实际JVM探测、原子发布、自动刷新、卸载、缓存重装与重开识别。没有将受控夹具替代厂商JVM实装。
+- 本轮本地证据在target/java-*.log、target/java-real-*.json、target/java-public-catalogs/与target/java-ui-evidence/。不提交含个人路径的原始运行记录或截图。新构建仅使用target/java-build，不清理已有世界、实例或其他树缓存。
+
+### 未完成与下一接点
+
+1. J3安装器现在真实探测并持有受管租约，但自动需求尚未形成有依据的适配规则。当前Forge/NeoForge处理器元数据没有被证实提供统一可信的JVM要求，不能拿游戏Java、Build-Jdk或classfile下界冒充完整兼容声明。缺少声明时明确选择独立安装器Java；需要继续为代表组合补来源规则与实测。
+2. J5的Temurin17公网归档和原生安装/卸载/缓存重装已通过；仍需公网任务中断恢复、Java8/16/21/25实装、版本设置切换及原版/旧Forge/现代加载器代表组合。用户保留游戏窗口的手动操作，进入世界/保存退出不能由编译、子进程夹具或旧报告升级为本轮通过。
+3. 本轮是实现候选交付，不是Java管理整包最终验收、main接收或产品发布。
+
+### 2026-11-15 白屏纠正与真实原生验收
+
+- 本轮误从Low工作区直接运行exe，重复触发既有问题。用户提醒后重读[DEVELOPMENT](DEVELOPMENT.md)与[NATIVE-COMPATIBILITY](NATIVE-COMPATIBILITY.md)，按已有`stage-native.ps1`创建默认安全属性的同字节副本。源文件RID4096；实际原生宿主RID8192，不能仅依据父PowerShell或文件无显式标签认作Medium。普通验收目录也用于WebView profile和工作目录；不修改源ACL、不提权、不退出游戏加加。
+- 原有Low运行出现GPP64.dll访问冲突，另一个将profile置于开发树的Medium宿主捕获到WebView浏览器进程C0000005。二者分别保留，不把所有白屏归并成Rust栈问题；采用普通目录后完成业务验证。
+- 临时创建时策略双进程bootstrap、内部child标记、Win32新增依赖特征、WebView诊断依赖和日志模块全部撤回；既有HEAD的显式宿主隔离选项保持原实现，默认standard。未加入GPU开关、DLL黑名单或自动重启。
+- 诊断版同字节Medium副本在GPP64已加载、游戏加加保持运行时完成真实Java17添加/探测/解除登记、外部文件保留、扫描、官方目录与日期展示、30秒轮询和正常关闭。
+- 最终内嵌前端的原生产物SHA-256为`1c14c6f26778d2c064b497b8b3e09ee716ccde8ab3a5c65fbd389384d9c56ee4`，默认standard、实际Medium RID8192。Vite已停止，页面来自`http://tauri.localhost`；真实原生安装Temurin17.0.21+9、实际JVM探测完整版本、完成后清单自动刷新、卸载、缓存重装均通过，正常退出0。新进程重开后未查询发行目录即可识别受管JVM，30秒保持响应并正常退出0。游戏加加9个相关进程保持运行；此前诊断副本另有GPP64已载入时的共存证据，不把最终单次未加载模块快照写成已加载。
+- 实装发现原暂存嵌套使JVM路径263字符，而发布后244字符。复用同工件独占租约，将payload直接放`staging/<id>`，归档另置`staging/download-<id>`；两者用固定名TempDir RAII回收，重开先清理同ID中断槽。新探测路径243字符，在此前失败的实际数据目录复验安装/卸载/重装成功。没有改数据位置、放宽校验或提前发布。
+- OMP前端交叉审查发现旧清单响应可覆盖最新操作，已用清单代次隔离；浏览器补测完成任务自动刷新、扫描新结果后旧响应迟到。leader另修Windows规范路径的verbatim前缀不一致，受管exe删除后申请租约必须报错；Java22/22再次通过。没有采纳静默丢失手动登记或重复扫描掩盖错误的建议。
+- 本地证据：`target/java-delivery-build.log`、`target/java-delivery-staging.json`、`target/java-delivery-runtime.json`、`target/java-delivery-managed-qa.log`、`target/java-delivery-managed-exit.txt`、`target/java-delivery-reopen-qa.log`、`target/java-delivery-reopen-exit.txt`、`target/java-public-archive-evidence.json`、`target/java-staging-path-evidence.json`、`target/java-final-java-tests.log`、`target/java-final-browser.log`。原始路径及截图不入Git。后续每次换产物继续先暂存、核对确切SHA和实际令牌，再开展原生验收。

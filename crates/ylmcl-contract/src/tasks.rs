@@ -17,6 +17,7 @@ pub enum DownloadRecipe {
     Resource(ResourceInstallRequest),
     ModUpdate(ModUpdateApplyRequest),
     Url(UrlDownloadRequest),
+    Java(crate::JavaInstallRequest),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

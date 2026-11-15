@@ -24,6 +24,7 @@ export function formatProgressPercent(completed: number, total: number) {
 }
 
 const stageLabels: Record<string, string> = {
+  extracting_java: "解压并检查 Java 环境",
   waiting_for_install: "等待前一个游戏安装完成",
   preparing: "准备下载与安装",
   installing_loader: "安装 Forge / NeoForge 加载器",
@@ -57,6 +58,10 @@ export function stageLabel(id: string) {
   return stageLabels[id] ?? downloadFileRoles[id] ?? id;
 }
 function taskStageLabel(task: DownloadTaskSnapshot, id: string) {
+  if (task.kind === "java") {
+    if (id === "downloading") return "下载并校验 Java";
+    if (id === "committing") return "保存 Java 环境";
+  }
   if (task.kind === "url") {
     if (id === "preparing") return "准备下载";
     if (id === "downloading") return "获取文件";

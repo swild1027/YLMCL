@@ -161,6 +161,19 @@ pub(crate) async fn run(
     })
     .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
 
+    // Validate the installer JVM independently of the game's runtime requirement.
+    let probe_path = java.path().to_path_buf();
+    let observed = tokio::task::spawn_blocking(move || crate::java_probe::probe(&probe_path))
+        .await
+        .map_err(crate::java::error)?
+        .map_err(CommandError::invalid_argument)?;
+    if observed.architecture != std::env::consts::ARCH {
+        return Err(CommandError::invalid_argument(
+            "安装器 Java 的架构与当前平台不符。",
+        ));
+    }
+    let _runtime_lease = crate::java::runtime_lease(config.data_dir.as_deref(), java.path())?;
+
     // The installer reads the base client jar; it is also the client the
     // later install plan expects, so a verified copy is not downloaded twice.
     let base = safe_name(&material.base_version);

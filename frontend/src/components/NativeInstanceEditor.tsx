@@ -1,4 +1,4 @@
-import PathField from "./PathField";
+import JavaPathField from "./JavaPathField";
 import { useEffect, useState } from "react";
 import {
   ChevronLeft,
@@ -628,12 +628,13 @@ function ManagedInstallation({
         </div>
       </form>
       <div className="version-fields">
-        <PathField
+        <JavaPathField
+          purpose="installer"
           label="安装器 Java（可选）"
           value={java}
           onChange={setJava}
           choose={nativeVersions.chooseJava}
-          placeholder="自动选择 Java"
+          placeholder="按安装要求选择 Java"
           disabled={busy}
           inline
         />

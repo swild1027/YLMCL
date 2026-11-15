@@ -1,5 +1,5 @@
+import JavaPathField from "./JavaPathField";
 import Reveal from "./Reveal";
-import PathField from "./PathField";
 import NumericSlider from "./NumericSlider";
 import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
@@ -227,7 +227,7 @@ export default function NativeVersionOverrides({
               </select>
             </label>
             {input("window_title", "游戏窗口标题", "使用游戏默认标题")}
-            <PathField
+            <JavaPathField
               label="游戏 Java"
               value={draft.java_path ?? ""}
               onChange={(value) => edit("java_path", value || undefined)}

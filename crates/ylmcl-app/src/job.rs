@@ -200,6 +200,7 @@ impl Job {
                     | "processing_files"
                     | "downloading_components"
                     | "extracting_components"
+                    | "extracting_java"
             ),
             title: self.title.clone(),
             phase: activity.phase.into(),

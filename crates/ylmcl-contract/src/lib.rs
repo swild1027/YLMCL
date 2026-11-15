@@ -39,6 +39,10 @@ mod acquisition;
 mod appearance;
 mod commands;
 mod instances;
+mod java;
+pub use java::{
+    JavaCatalogRequest, JavaImageType, JavaInstallRequest, JavaInventory, JavaRelease, JavaRuntime,
+};
 mod mods;
 mod settings;
 mod tasks;
@@ -900,6 +904,7 @@ impl EventCoalescer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    JavaNotFound,
     InvalidArgument,
     NetworkFailed,
     SourceCooling,
@@ -930,6 +935,7 @@ pub enum ErrorCode {
 impl ErrorCode {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::JavaNotFound => "java_not_found",
             Self::InvalidArgument => "invalid_argument",
             Self::NetworkFailed => "network_failed",
             Self::SourceCooling => "source_cooling",

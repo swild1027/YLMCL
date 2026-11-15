@@ -8,6 +8,7 @@ mod launch_entry;
 mod local_mods;
 pub use launch_entry::launch_from_args;
 mod downloads;
+mod java;
 mod service;
 mod startup;
 mod subscriptions;
@@ -67,6 +68,12 @@ pub fn run() -> tauri::Result<()> {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
+            java::list_java,
+            java::scan_java,
+            java::add_java,
+            java::forget_java,
+            java::remove_managed_java,
+            java::java_catalog,
             downloads::list_downloads,
             downloads::status_download,
             downloads::start_download,

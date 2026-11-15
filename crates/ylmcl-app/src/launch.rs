@@ -6,7 +6,6 @@
 //! game reached any internal state: process creation and process exit are the
 //! only observable facts.
 
-use std::collections::HashSet;
 use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -19,9 +18,6 @@ use ylmcl_core::launch::GarbageCollector;
 use ylmcl_core::{resolve_legacy_launch_plan, safe_name, LaunchOptions, LaunchPaths};
 
 use crate::AppConfig;
-
-const ALLOWED_SCAN_DEPTH: usize = 2;
-const MAX_CANDIDATES: usize = 24;
 
 pub(crate) fn game_command(program: &Path) -> Command {
     let mut command = Command::new(program);
@@ -269,10 +265,10 @@ pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
     }
 }
 
-pub(crate) fn prepare(
+pub(crate) fn plan(
     config: &AppConfig,
     spec: &LaunchSpec,
-) -> Result<PreparedLaunch, CommandError> {
+) -> Result<ylmcl_core::LaunchPlan, CommandError> {
     let game_dir = std::path::absolute(&spec.game_dir).unwrap_or_else(|_| spec.game_dir.clone());
     let paths = LaunchPaths::new(&game_dir, &game_dir);
     let paths = if let Some(writable_dir) = &spec.local_writable_dir {
@@ -320,8 +316,25 @@ pub(crate) fn prepare(
             ));
         }
     }
+    Ok(plan)
+}
+
+#[cfg(test)]
+pub(crate) fn prepare(
+    config: &AppConfig,
+    spec: &LaunchSpec,
+) -> Result<PreparedLaunch, CommandError> {
+    prepare_from_plan(config, spec, plan(config, spec)?, None)
+}
+
+pub(crate) fn prepare_from_plan(
+    config: &AppConfig,
+    spec: &LaunchSpec,
+    plan: ylmcl_core::LaunchPlan,
+    selected: Option<crate::java::Selection>,
+) -> Result<PreparedLaunch, CommandError> {
     let (program, args, java, java_major, java_source, candidates) =
-        resolve_program(config, spec.java.as_deref(), &plan)?;
+        resolve_program(config, spec.java.as_deref(), &plan, selected)?;
     #[cfg(windows)]
     if spec.local_writable_dir.is_some() && config.launch_test_hook.is_none() {
         ylmcl_orchestrator::materialize_launch_natives(&plan.natives_dir, &plan.native_archives)
@@ -424,6 +437,7 @@ fn resolve_program(
     config: &AppConfig,
     explicit_java: Option<&Path>,
     plan: &ylmcl_core::LaunchPlan,
+    selected: Option<crate::java::Selection>,
 ) -> Result<ResolvedProgram, CommandError> {
     let mut args = plan.jvm_args.clone();
     args.push(plan.main_class.clone());
@@ -438,8 +452,10 @@ fn resolve_program(
             Vec::new(),
         ));
     }
-    let (java, java_major, java_source, candidates) =
-        discover_java(explicit_java, plan.java_major)?;
+    let (java, java_major, java_source, candidates) = match selected {
+        Some(selection) => selection,
+        None => crate::java::select(config, explicit_java, plan.java_major)?,
+    };
     Ok((
         java.clone(),
         args,
@@ -448,241 +464,6 @@ fn resolve_program(
         java_source,
         candidates,
     ))
-}
-
-pub(crate) fn discover_java(
-    explicit: Option<&Path>,
-    required_major: i32,
-) -> Result<(PathBuf, i32, String, Vec<JavaCandidate>), CommandError> {
-    let (candidates, exact) = inspect_candidates(explicit, required_major);
-    if let Some(index) = exact {
-        let candidate = &candidates[index];
-        return Ok((
-            candidate.path.clone(),
-            candidate.major.unwrap_or_default(),
-            candidate.note.clone(),
-            candidates,
-        ));
-    }
-    let mut reason = format!("no Java {required_major} runtime answered; inspect:");
-    for candidate in candidates.iter().take(8) {
-        reason.push_str(&format!(
-            " {} ({}: {})",
-            candidate.path.display(),
-            candidate.source,
-            candidate.note
-        ));
-    }
-    Err(CommandError::invalid_argument(reason))
-}
-
-fn candidate_paths(explicit: Option<&Path>) -> Vec<(PathBuf, String)> {
-    let mut out: Vec<(PathBuf, String)> = Vec::new();
-    let mut seen: HashSet<PathBuf> = HashSet::new();
-    let mut push = |path: PathBuf, source: String| {
-        let key = path.to_string_lossy().to_lowercase();
-        let dedupe = PathBuf::from(key);
-        if seen.insert(dedupe) {
-            out.push((path, source));
-        }
-    };
-    if let Some(explicit) = explicit {
-        push(explicit.to_path_buf(), "explicit --java".to_string());
-    }
-    if let Some(home) = std::env::var_os("JAVA_HOME") {
-        push(
-            PathBuf::from(home).join("bin").join(java_exe()),
-            "JAVA_HOME".to_string(),
-        );
-    }
-    if let Some(path) = std::env::var_os("PATH") {
-        for entry in std::env::split_paths(&path) {
-            push(entry.join(java_exe()), "PATH".to_string());
-        }
-    }
-    for root in scan_roots() {
-        collect_scan(&root, 0, &mut push);
-    }
-    out
-}
-
-fn scan_roots() -> Vec<PathBuf> {
-    let mut roots = Vec::new();
-    for key in [
-        "ProgramFiles",
-        "ProgramFiles(x86)",
-        "LOCALAPPDATA",
-        "USERPROFILE",
-    ] {
-        if let Some(value) = std::env::var_os(key) {
-            let base = PathBuf::from(value);
-            if key == "LOCALAPPDATA" {
-                roots.push(base.join("Programs"));
-            } else if key == "USERPROFILE" {
-                roots.push(base.join(".jdks"));
-            } else {
-                for vendor in ["Java", "Eclipse Adoptium", "Microsoft", "Zulu", "BellSoft"] {
-                    roots.push(base.join(vendor));
-                }
-            }
-        }
-    }
-    roots
-}
-
-fn collect_scan(root: &Path, depth: usize, push: &mut impl FnMut(PathBuf, String)) {
-    let direct = root.join("bin").join(java_exe());
-    if direct.is_file() {
-        push(direct, format!("scan {}", root.display()));
-    }
-    if depth >= ALLOWED_SCAN_DEPTH {
-        return;
-    }
-    let Ok(entries) = std::fs::read_dir(root) else {
-        return;
-    };
-    let mut children: Vec<PathBuf> = entries
-        .flatten()
-        .map(|entry| entry.path())
-        .filter(|path| path.is_dir())
-        .collect();
-    children.sort();
-    for child in children {
-        collect_scan(&child, depth + 1, push);
-    }
-}
-
-fn inspect_candidates(
-    explicit: Option<&Path>,
-    required_major: i32,
-) -> (Vec<JavaCandidate>, Option<usize>) {
-    let mut candidates = Vec::new();
-    let mut exact = None;
-    for (index, (path, source)) in candidate_paths(explicit).into_iter().enumerate() {
-        if index >= MAX_CANDIDATES {
-            break;
-        }
-        let is_explicit = source == "explicit --java";
-        if explicit.is_some() && !is_explicit {
-            continue;
-        }
-        let probe = if path.is_file() {
-            probe_java(&path)
-        } else {
-            None
-        };
-        let major = probe.as_ref().map(|(major, _)| *major);
-        let architecture = probe.as_ref().and_then(|(_, arch)| arch.as_deref());
-        let compatible_arch = architecture.map(normalize_arch) == Some(std::env::consts::ARCH);
-        let note = match major {
-            Some(major) => format!(
-                "Java {major}, architecture {} (requires {})",
-                architecture.unwrap_or("unknown"),
-                std::env::consts::ARCH
-            ),
-            None if !path.is_file() => "no such executable".to_string(),
-            None => "did not answer -version".to_string(),
-        };
-        let matched = major == Some(required_major) && compatible_arch;
-        candidates.push(JavaCandidate {
-            path,
-            source,
-            major,
-            note: if matched {
-                format!("{note}, matches the plan")
-            } else {
-                note
-            },
-        });
-        if matched && exact.is_none() {
-            exact = Some(candidates.len() - 1);
-            break;
-        }
-    }
-    (candidates, exact)
-}
-
-fn probe_java(path: &Path) -> Option<(i32, Option<String>)> {
-    use std::io::Read;
-    let mut child = game_command(path)
-        .args(["-XshowSettings:properties", "-version"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .ok()?;
-    let stdout = child.stdout.take()?;
-    let stderr = child.stderr.take()?;
-    let out = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = stdout.take(16384).read_to_end(&mut b);
-        b
-    });
-    let err = std::thread::spawn(move || {
-        let mut b = Vec::new();
-        let _ = stderr.take(16384).read_to_end(&mut b);
-        b
-    });
-    let started = Instant::now();
-    loop {
-        match child.try_wait() {
-            Ok(Some(_)) => break,
-            Ok(None) if started.elapsed() < Duration::from_secs(3) => {
-                std::thread::sleep(Duration::from_millis(10))
-            }
-            _ => {
-                let _ = child.kill();
-                let _ = child.wait();
-                break;
-            }
-        }
-    }
-    let mut text = String::from_utf8_lossy(&err.join().ok()?).into_owned();
-    text.push_str(&String::from_utf8_lossy(&out.join().ok()?));
-    Some((parse_java_major(&text)?, java_arch(&text)))
-}
-
-fn java_arch(text: &str) -> Option<String> {
-    text.lines().find_map(|line| {
-        let (key, value) = line.trim().split_once('=')?;
-        (key.trim() == "os.arch").then(|| value.trim().to_string())
-    })
-}
-fn normalize_arch(arch: &str) -> &str {
-    match arch {
-        "amd64" | "x86_64" => "x86_64",
-        "i386" | "i486" | "i586" | "i686" | "x86" => "x86",
-        "arm64" | "aarch64" => "aarch64",
-        other => other,
-    }
-}
-
-/// Parse the major from \`java -version\` output: \`version "1.8.0_402"\` is 8,
-/// \`openjdk version "21.0.2"\` is 21. Anything else is not a version line.
-pub(crate) fn parse_java_major(output: &str) -> Option<i32> {
-    for line in output.lines() {
-        let Some(start) = line.find("version \"") else {
-            continue;
-        };
-        let rest = &line[start + "version \"".len()..];
-        let Some(end) = rest.find('"') else { continue };
-        let token = &rest[..end];
-        let mut parts = token.split(['.', '_', '-']);
-        let first = parts.next()?.parse::<i32>().ok()?;
-        if first == 1 {
-            return parts.next()?.parse::<i32>().ok();
-        }
-        return Some(first);
-    }
-    None
-}
-
-fn java_exe() -> &'static str {
-    if cfg!(windows) {
-        "java.exe"
-    } else {
-        "java"
-    }
 }
 
 #[cfg(test)]
@@ -718,37 +499,13 @@ mod tests {
     }
 
     #[test]
-    fn version_lines_map_to_java_majors() {
-        assert_eq!(parse_java_major("java version \"1.8.0_402\""), Some(8));
-        assert_eq!(
-            parse_java_major("openjdk version \"21.0.2\" 2024-01-16"),
-            Some(21)
-        );
-        assert_eq!(parse_java_major("java version \"25\""), Some(25));
-        assert_eq!(parse_java_major("no version here"), None);
-        assert_eq!(parse_java_major("java version \"1.8\""), Some(8));
-    }
-
-    #[test]
     fn an_explicit_missing_java_is_reported_with_its_origin() {
         let dir = temp_dir("missing-java");
-        let missing = dir.join("bin").join("java.exe");
-        let error = discover_java(Some(&missing), 8).unwrap_err();
-        let message = error.to_string();
-        assert!(message.contains("no Java 8"), "{message}");
-        assert!(message.contains("explicit --java"), "{message}");
-        assert!(message.contains("no such executable"), "{message}");
-    }
-
-    #[test]
-    fn an_explicit_java_outranks_the_environment() {
-        let dir = temp_dir("explicit-first");
-        let fake = dir.join("java.exe");
-        std::fs::write(&fake, b"not a real java").unwrap();
-        let (_, exact) = inspect_candidates(Some(&fake), 8);
-        assert!(exact.is_none(), "a broken explicit java must not match");
-        let (candidates, _) = inspect_candidates(Some(&fake), 8);
-        assert_eq!(candidates[0].source, "explicit --java");
+        let missing = dir.join("bin/java.exe");
+        let error = crate::java::select(&AppConfig::default(), Some(&missing), 8).unwrap_err();
+        assert_eq!(error.code, ErrorCode::InvalidArgument);
+        assert!(error.message.contains("explicit --java"));
+        assert!(error.message.contains("no such executable"));
     }
 
     #[tokio::test]
@@ -861,19 +618,6 @@ mod tests {
 #[cfg(test)]
 mod architecture_tests {
     use super::*;
-    #[test]
-    fn architecture_aliases_and_unknown_are_explicit() {
-        assert_eq!(
-            java_arch("    os.arch = amd64\n")
-                .as_deref()
-                .map(normalize_arch),
-            Some("x86_64")
-        );
-        assert_eq!(normalize_arch("i386"), "x86");
-        assert_eq!(normalize_arch("arm64"), "aarch64");
-        assert_eq!(java_arch("version \"17\""), None);
-    }
-
     #[test]
     fn prepared_launch_debug_never_prints_the_access_token() {
         let prepared = PreparedLaunch {

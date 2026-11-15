@@ -818,3 +818,29 @@
   border-radius: 9px;
   padding-inline: 12px;
 }
+
+.java-layout { display: grid; gap: 20px; min-width:0; }
+.java-layout h2 { font-size: 15px; margin: 0 0 12px; }
+.java-layout p { color: var(--muted); line-height: 1.6; }
+.java-layout .inline-error { color: var(--danger); }
+.java-toolbar, .java-runtime-actions, .java-catalog-controls { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
+.java-layout .native-instance-row > div:first-child { min-width:0; flex:1; }
+.java-layout .native-instance-row { flex-wrap:wrap; gap:12px; padding-block:14px; height:auto; min-height:76px; }
+.java-runtime-path { overflow-wrap:anywhere; font-size:12px; min-width:0; flex-basis:100%; order:2; }
+.java-layout section, .java-layout details, .java-layout form { min-width:0; }
+.java-runtime-actions { flex-shrink:0; }
+.java-layout .version-facts { display:flex; gap:10px; flex-wrap:wrap; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
+.java-layout details > summary { cursor:pointer; font-weight:600; padding-block:10px; }
+.java-layout details[open] > summary { margin-bottom:12px; }
+.java-catalog-controls label { gap:6px; }
+.java-catalog-controls input[type="number"] { width:100px; }
+.java-layout input[type="text"] { min-width:0; }
+.java-path-choice { display:grid; gap:10px; }
+@media(max-width:1000px) {
+  .java-toolbar { align-items:stretch; }
+  .java-layout .native-page-heading { flex-wrap:wrap; gap:12px; }
+  .java-layout .native-page-heading .java-runtime-actions { width:auto; }
+  .java-layout .native-instance-row { align-items:flex-start; }
+  .java-runtime-actions { width:100%; }
+  .java-release-row .java-runtime-actions { width:auto; }
+}

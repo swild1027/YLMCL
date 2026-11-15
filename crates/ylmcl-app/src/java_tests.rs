@@ -1,0 +1,291 @@
+//! Controlled HTTP/subprocess coverage; real vendor JVM evidence is separate.
+#![cfg(all(test, windows, target_arch = "x86_64"))]
+use super::*;
+use sha2::{Digest, Sha256};
+use std::io::{Cursor, Write};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+fn archive(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for (path, bytes) in entries {
+        zip.start_file(*path, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(bytes).unwrap();
+    }
+    zip.finish().unwrap().into_inner()
+}
+async fn serve(bytes: Vec<u8>) -> String {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        let (mut stream, _) = listener.accept().await.unwrap();
+        let mut request = vec![0; 8192];
+        stream.read(&mut request).await.unwrap();
+        stream
+            .write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    bytes.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+        stream.write_all(&bytes).await.unwrap();
+    });
+    format!("http://{address}/runtime.zip")
+}
+fn release(bytes: &[u8], url: String) -> JavaRelease {
+    let hash = format!("{:x}", Sha256::digest(bytes));
+    JavaRelease {
+        id: hash.clone(),
+        sha256: hash,
+        major: 17,
+        version: "17.0.1".into(),
+        image_type: JavaImageType::Jre,
+        architecture: "x64".into(),
+        os: "windows".into(),
+        release_channel: "release".into(),
+        published_at: None,
+        size: bytes.len() as u64,
+        url,
+    }
+}
+async fn acquire(
+    service: &AppService,
+    r: JavaRelease,
+    data: &Path,
+) -> Result<JavaRuntime, CommandError> {
+    let job = Arc::new(Job::new(
+        "java-fixture".into(),
+        data.join("assets"),
+        "Java test".into(),
+    ));
+    // Transport is local only in this private acquisition test. Public entry
+    // points independently enforce official HTTPS URLs.
+    crate::transfer::scope_job(job.clone(), service.acquire_java(&job, r, data)).await
+}
+fn fixture_executable(data: &Path) -> PathBuf {
+    let executable = data.join("fixture.exe");
+    let source =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/m5/java-probe-fixture.rs");
+    assert!(std::process::Command::new("rustc")
+        .arg(source)
+        .args(["--edition=2021", "-o"])
+        .arg(&executable)
+        .status()
+        .unwrap()
+        .success());
+    executable
+}
+#[tokio::test]
+async fn java_acquisition_publishes_reuses_and_protects_lifecycle() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path();
+    let executable = fixture_executable(data);
+    let bytes = archive(&[("fixture/bin/java.exe", &std::fs::read(&executable).unwrap())]);
+    let service = AppService::new(crate::AppConfig {
+        data_dir: Some(data.to_path_buf()),
+        ..Default::default()
+    })
+    .unwrap();
+    let r = release(&bytes, serve(bytes.clone()).await);
+    let (first, second) = tokio::join!(
+        acquire(&service, r.clone(), data),
+        acquire(&service, r.clone(), data)
+    );
+    let installed = first.unwrap();
+    assert_eq!(second.unwrap().path, installed.path);
+    assert_eq!(installed.major, Some(17));
+    assert!(installed.path.is_file());
+    assert_eq!(
+        service.java_inventory(false).await.unwrap().runtimes[0].managed_id,
+        Some(r.id.clone())
+    );
+    // The one-shot source is gone; a second acquire must use the publication.
+    let orphan = java::root(data)
+        .join("staging")
+        .join(&r.id)
+        .join("interrupted");
+    std::fs::create_dir_all(&orphan).unwrap();
+    std::fs::write(orphan.join("partial"), b"unpublished").unwrap();
+    let orphan_download = java::root(data)
+        .join("staging")
+        .join(format!("download-{}", r.id));
+    std::fs::create_dir_all(&orphan_download).unwrap();
+    std::fs::write(orphan_download.join("archive.zip"), b"interrupted").unwrap();
+    assert_eq!(
+        acquire(&service, r.clone(), data).await.unwrap().path,
+        installed.path
+    );
+    assert!(!orphan.exists());
+    assert!(!orphan_download.exists());
+    let lease = java::runtime_lease(Some(data), &installed.path)
+        .unwrap()
+        .unwrap();
+    assert!(service.remove_managed_java(r.id.clone()).await.is_err());
+    assert!(installed.path.is_file());
+    drop(lease);
+    service.add_java(executable.clone()).await.unwrap();
+    let invalid = data.join("invalid.exe");
+    std::fs::write(&invalid, b"invalid program").unwrap();
+    assert_eq!(
+        java::select(&service.config, Some(&invalid), 17)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+    std::fs::write(
+        installed
+            .path
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .parent()
+            .unwrap()
+            .join("receipt.json"),
+        b"broken receipt",
+    )
+    .unwrap();
+    let inventory = service.java_inventory(false).await.unwrap();
+    assert!(inventory
+        .runtimes
+        .iter()
+        .any(|r| r.managed_id.is_some() && !r.available));
+    assert!(inventory
+        .runtimes
+        .iter()
+        .any(|r| r.source == "manual" && r.available));
+    service.remove_managed_java(r.id.clone()).await.unwrap();
+    assert!(!installed.path.exists());
+    assert!(java::runtime_lease(Some(data), &installed.path).is_err());
+    std::fs::write(&executable, b"invalid replacement executable").unwrap();
+    assert!(!service.java_inventory(false).await.unwrap().runtimes[0].available);
+    service.forget_java(executable.clone()).await.unwrap();
+    assert_eq!(
+        std::fs::read(&executable).unwrap(),
+        b"invalid replacement executable"
+    );
+    assert!(service
+        .java_inventory(false)
+        .await
+        .unwrap()
+        .runtimes
+        .is_empty());
+    let mut wrong = release(&bytes, serve(bytes.clone()).await);
+    wrong.major = 21;
+    assert!(acquire(&service, wrong.clone(), data)
+        .await
+        .unwrap_err()
+        .message
+        .contains("实际版本"));
+    assert!(!java::root(data).join("runtimes").join(wrong.id).exists());
+    service.shutdown().await;
+}
+
+#[tokio::test]
+async fn java_ensure_uses_a_verified_cache_then_selects_offline_after_restart() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path();
+    let executable = fixture_executable(data);
+    let bytes = archive(&[("fixture/bin/java.exe", &std::fs::read(executable).unwrap())]);
+    let cache = data.join("cache");
+    let fixture = release(&bytes, serve(bytes.clone()).await);
+    // Fill the real strong-hash cache through HTTP. Its identity is independent
+    // of the URL, and the subsequent task must not contact the vendor URL.
+    let manager = ylmcl_download::DownloadManager::new(Default::default()).unwrap();
+    let spec = DownloadSpec::with_checksum(
+        [fixture.url.clone()],
+        FileHash::new("sha256", &fixture.sha256).unwrap(),
+        Some(fixture.size),
+    );
+    manager
+        .cache_artifact(
+            &cache,
+            &spec,
+            Default::default(),
+            std::time::Duration::from_secs(2),
+            true,
+        )
+        .await
+        .unwrap();
+    let metadata = serde_json::json!([{"release_type":"ga","timestamp":"2026-01-01T00:00:00Z","version_data":{"major":17,"openjdk_version":"17.0.1"},"binaries":[{"architecture":"x64","os":"windows","image_type":"jre","jvm_impl":"hotspot","package":{"name":"fixture.zip","checksum":fixture.sha256,"size":fixture.size,"link":"https://github.com/adoptium/fixture-not-an-online-package.zip"}}]}]);
+    let api = serve(serde_json::to_vec(&metadata).unwrap()).await;
+    let api = api.rsplit_once('/').unwrap().0.to_string();
+    let config = crate::AppConfig {
+        data_dir: Some(data.to_path_buf()),
+        cache: Some(cache),
+        java_api_url: api,
+        ..Default::default()
+    };
+    let service = AppService::new(config.clone()).unwrap();
+    assert!(service
+        .java_inventory(false)
+        .await
+        .unwrap()
+        .runtimes
+        .is_empty());
+    let runtime = service.ensure_launch_java(17).await.unwrap();
+    assert!(runtime.available);
+    assert_eq!(runtime.major, Some(17));
+    assert_eq!(
+        service.list_downloads().tasks[0].state,
+        ylmcl_contract::DownloadTaskState::Succeeded
+    );
+    service.java_inventory(false).await.unwrap();
+    service.shutdown().await;
+    drop(service);
+    // Both one-shot HTTP sources are gone. Selection must use the persisted JVM.
+    let reopened = AppService::new(config).unwrap();
+    let selected = java::select(&reopened.config, None, 17).unwrap();
+    assert_eq!(selected.0, runtime.path);
+    reopened.shutdown().await;
+}
+#[tokio::test]
+async fn java_acquisition_rejects_corruption_traversal_and_cancel_before_publication() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = tmp.path();
+    let service = AppService::new(crate::AppConfig {
+        data_dir: Some(data.to_path_buf()),
+        ..Default::default()
+    })
+    .unwrap();
+    for bytes in [
+        b"truncated zip".to_vec(),
+        archive(&[("../../../../escaped", b"outside")]),
+    ] {
+        let r = release(&bytes, serve(bytes.clone()).await);
+        assert_eq!(
+            acquire(&service, r.clone(), data).await.unwrap_err().code,
+            ErrorCode::InstallFailed
+        );
+        assert!(!java::root(data).join("runtimes").join(r.id).exists());
+    }
+    assert!(!data.join("escaped").exists());
+    let bytes = b"corrupt payload".to_vec();
+    let mut r = release(&bytes, serve(bytes.clone()).await);
+    r.sha256 = "a".repeat(64);
+    r.id = r.sha256.clone();
+    assert!(acquire(&service, r.clone(), data).await.is_err());
+    let job = Arc::new(Job::new(
+        "cancelled-java".into(),
+        data.join("assets"),
+        "cancel".into(),
+    ));
+    job.request_cancel();
+    assert_eq!(
+        crate::transfer::scope_job(job.clone(), service.acquire_java(&job, r, data))
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::Cancelled
+    );
+    assert!(service
+        .java_inventory(false)
+        .await
+        .unwrap()
+        .runtimes
+        .is_empty());
+    service.shutdown().await;
+}

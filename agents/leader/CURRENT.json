@@ -1,32 +1,41 @@
 {
   "schema_version": 1,
   "role": "leader",
-  "revision": 390,
-  "updated_at": "2026-11-13T04:57:41.963Z",
-  "baseline_commit": "e2818fbb7b342bf3c09686639521144b11120228",
+  "revision": 396,
+  "updated_at": "2026-11-15T12:08:46.887Z",
+  "baseline_commit": "8123b82f59f7919d8c84dc1a5c06456028e0f3ef",
   "session": null,
   "task": {
-    "id": "JAVA-MANAGEMENT-J0",
-    "stage": "J0 开工准备完成",
-    "status": "done",
+    "id": "JAVA-MANAGEMENT",
+    "stage": "J1/J2/J4代表实装通过；J3安装器与J5组合继续",
+    "status": "in_progress",
     "objective": "建立Java管理完整闭环计划：真实清单、受管下载、自动选用与补齐、原生管理、故障验收",
     "scope": [
+      "crates/ylmcl-app/",
+      "crates/ylmcl-contract/",
+      "crates/ylmcl-cli/",
+      "crates/ylmcl-orchestrator/",
+      "frontend/",
+      "fixtures/m5/",
       "docs/JAVA-MANAGEMENT.md",
       "docs/ROADMAP.md",
       "agents/leader/",
       "agents/LOG.md"
     ],
     "non_goals": [
-      "本轮准备不冒充产品功能已实现",
       "推送或Release",
-      "修改系统Java或删除外部运行时"
+      "删除外部Java或修改系统环境变量",
+      "重写下载引擎"
     ],
     "completed": [
-      "核对现有启动Java扫描、元数据需求、安装器独立路径及原生/演示页面差异",
-      "提交J1-J5实施顺序、职责边界、来源和验收口径；OMP DS high完成文本交叉检查"
+      "Java共享探测/清单/受管任务/游戏缺失补齐/CLI和原生入口已实现",
+      "已纠正Low工作区启动方式；最终Medium内嵌产物通过原生业务与正常退出",
+      "官方Temurin17归档完整下载并校验，原生实际安装/卸载/缓存重装通过",
+      "修复Windows删除后路径身份、旧清单覆盖与过长暂存目录；探测保留JVM构建号"
     ],
     "next_actions": [
-      "提交J0方案与边界，后续按J1-J5实施并验收"
+      "为Forge/NeoForge代表安装器补齐有来源的独立JVM需求与自动补齐；当前显式选择路径保持可用",
+      "继续Java8/16/21/25及原版/旧Forge/现代加载器组合验证；游戏窗口仍由用户手动操作"
     ],
     "blockers": [],
     "dependencies": []
@@ -36,36 +45,52 @@
     "docs/JAVA-MANAGEMENT.md"
   ],
   "working_copy": {
-    "attribution": "leader本轮Java管理开工计划与协作记录",
+    "attribution": "leader Java管理实现；OMP两路DS high仅文本审查，无外部文件写入",
     "paths": [
+      "crates/ylmcl-app/",
+      "crates/ylmcl-contract/",
+      "crates/ylmcl-cli/",
+      "crates/ylmcl-orchestrator/",
+      "frontend/",
+      "fixtures/m5/",
       "docs/JAVA-MANAGEMENT.md",
       "docs/ROADMAP.md",
       "agents/leader/",
       "agents/LOG.md"
     ],
-    "note": "仅计划文档和本人协调记录；没有Java产品代码变更。"
+    "note": "产品代码可构建；所有临时bootstrap/WebView诊断已撤回。target仅保存本地日志/截图/验证数据，不提交个人路径。"
   },
   "evidence": [
     {
       "kind": "observed",
-      "ref": "crates/ylmcl-app/src/launch.rs; crates/ylmcl-app/src/installer.rs; frontend/src/pages/NativeMaintenance.tsx; frontend/src/pages/Runtime.tsx",
-      "summary": "现有真实扫描和手动指定、安装器独立路径；原生页没有真实受管下载，preview演示不算实现。"
+      "ref": "target/java-final-java-tests.log; target/java-final-browser.log; target/java-final-frontend-build.log",
+      "summary": "当前Java22/22；浏览器验证完成刷新和旧清单隔离；原生前端构建与Rust fmt通过。此前App226、CLI32、前端116的未受影响证据沿用，不作全仓新跑声明。"
     },
     {
-      "kind": "reported",
-      "ref": "OMP task 5d132c1a-f4e0-4764-9b3d-267bbcae3110",
-      "summary": "DS high仅方案文本复核，未读源码/未执行；采用有依据建议，不采纳未经验证的年代映射。"
+      "kind": "observed",
+      "ref": "target/java-public-archive-evidence.json; target/java-delivery-managed-qa.log; target/java-delivery-managed-exit.txt",
+      "summary": "Temurin17完整43860024字节，官方SHA256一致。内嵌原生Java安装/探测/自动刷新/卸载/缓存重装通过，退出0。产物SHA256=1c14c6f26778d2c064b497b8b3e09ee716ccde8ab3a5c65fbd389384d9c56ee4"
+    },
+    {
+      "kind": "observed",
+      "ref": "target/java-delivery-staging.json; target/java-delivery-runtime.json; target/java-staging-path-evidence.json",
+      "summary": "源Low RID4096；实际宿主Medium8192、standard；无Vite。长目录暂存JVM263→243字符，最终JVM244字符，真实复验通过。"
     },
     {
       "kind": "unverified",
-      "ref": "docs/JAVA-MANAGEMENT.md",
-      "summary": "J1-J5产品实现与Java实装/原生/游戏验收未开展；卫生审计命令报work tree错误，无清理。"
+      "ref": "docs/JAVA-MANAGEMENT.md#7-2026-11-14-实施候选与验收边界",
+      "summary": "安装器自动需求、其它主版本与游戏组合尚未完成；不宣称整包/main/Release验收。"
+    },
+    {
+      "kind": "observed",
+      "ref": "target/java-delivery-reopen-qa.log; target/java-delivery-reopen-exit.txt",
+      "summary": "同一最终内嵌产物新进程重开识别完整受管JVM版本，未查询发行目录，30秒响应并退出0。"
     }
   ],
   "handoff": {
-    "summary": "Java管理J0准备完成，下一步J1；J1-J5尚未实施，产品仍为92fa851。",
-    "last_log": "W-189",
-    "released_session": "bcabe7b8-3af1-4bf0-9891-33957a3e9364",
-    "released_at": "2026-11-13T04:57:41.963Z"
+    "summary": "本轮Java代表实装候选交付，最终内嵌Medium产物已验证；全部产品改动归leader，继续J3安装器和J5多版本/游戏组合。",
+    "last_log": "W-190",
+    "released_session": "2f2f2353-71bb-49ff-b70e-88c516d55a76",
+    "released_at": "2026-11-15T12:08:46.887Z"
   }
 }

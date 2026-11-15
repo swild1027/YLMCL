@@ -799,3 +799,17 @@
 结论：J0准备完成，仅文档交付；J1-J5未实施。
 遗留：真实下载安装/界面/游戏组合未验；卫生审计报work tree错误未清理。
 下一步：先J1共享探测和清单/选择，随后J2受管安装、J3自动补齐、J4入口、J5组合终验。
+
+
+## W-190 · 2026-11-15 20:07 · Java清单与受管安装实装；纠正Low原生验收入口
+
+工作轮数：W-190
+时间：2026-11-15 20:07
+执行者：leader
+审查人：leader
+审查对象文件：crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、crates/ylmcl-orchestrator/、frontend/、fixtures/m5/、docs/JAVA-MANAGEMENT.md、docs/ROADMAP.md、agents/leader/、agents/LOG.md
+修改：实现共享Java探测/清单/受管下载与生命周期、游戏缺失补齐、CLI/Tauri和原生管理；清理临时宿主试验。
+发现：用户提醒后按既有Medium暂存入口消除错误验收条件。官方43,860,024字节Temurin17归档摘要一致，真实内嵌原生安装/卸载/缓存重装/重开通过；修复过长暂存目录、Windows路径身份、旧清单覆盖，保留JVM构建号。
+结论：Java22/22、浏览器完成刷新/竞态回归、前端原生构建和Rust fmt通过；最终内嵌产物Medium/standard、无Vite，受管实装与重开30秒后退出0。共享main未接收，不宣称整包完成。
+遗留：J3安装器自动需求、多Java主版本与游戏组合；公网任务中断恢复和设置切换仍需代表实测。
+下一步：沿当前候选继续独立安装器需求及代表组合；游戏窗口由用户手动操作。

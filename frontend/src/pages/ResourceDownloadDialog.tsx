@@ -1,5 +1,5 @@
 import VersionFacts from "../components/VersionFacts";
-import PathField from "../components/PathField";
+import JavaPathField from "../components/JavaPathField";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useEffect, useState, type RefObject } from "react";
 import { ArrowUpRight, Download } from "lucide-react";
@@ -271,7 +271,8 @@ export default function ResourceDownloadDialog({
           </label>
         )}
         {hasInstaller && downloadable && (
-          <PathField
+          <JavaPathField
+            purpose="installer"
             label="安装器 Java"
             value={installerJava}
             onChange={setInstallerJava}
