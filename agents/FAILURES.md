@@ -130,6 +130,13 @@
 - 边界：候选 `11f942a` 已在 Medium 原生窗口扫描到本机三套 Java；其它安装方式的覆盖率仍须实测。
 - 证据：候选 `ca20b6c` 的 `crates/ylmcl-app/src/java.rs` 中 `discover` 和 `scan_roots`；本机探测返回 `17.0.8+7-LTS`、`21.0.7+6-LTS`、`25.0.1+8-LTS`，架构均为 `amd64`。
 
+## F19 · 用隐藏控制台的启动验收覆盖双击场景
+
+- 条件/事实：把带 `custom-protocol` 的 debug 内嵌构建交给用户直接打开，旧的 Windows 子系统属性只随 release 生效。上次自动验收使用 `windowsHide`，没有暴露控制台。用户双击后出现空终端，关闭终端也关闭启动器。旧可执行文件 PE Subsystem 为 3（Windows CUI）。
+- 已否定：内嵌资源、能脱离 Vite、Medium 权限或隐藏方式启动成功足以证明双击时无控制台。
+- 边界：候选 `2b0d1b4` 经普通启动检查，PE Subsystem 为 2（Windows GUI），原生界面运行中 `AttachConsole` 返回错误 6，退出码 0。
+- 证据：旧 SHA256 `0117d403c08ef718b9888fb185ffea975066beb87ec80db02ce39b6fbda7e5d6`；新旧对照记录 `%LOCALAPPDATA%/YLMCL/jx/panel-aJs1hM/acceptance.json`。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。
