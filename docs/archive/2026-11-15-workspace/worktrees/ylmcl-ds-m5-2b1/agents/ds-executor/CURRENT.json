@@ -1,0 +1,120 @@
+{
+  "schema_version": 1,
+  "role": "ds-executor",
+  "revision": 17,
+  "updated_at": "2026-11-06T05:47:45.879Z",
+  "baseline_commit": "4b19b17813144154da0f8978d1692a5a7528fd02",
+  "session": null,
+  "task": {
+    "id": "m5-2b1-real-game-component-catalog",
+    "stage": "M5-2B-1 / 真实游戏与组件目录（首接点 + 实现两 SHA）",
+    "status": "done",
+    "objective": "先交目录请求/AppService 调用签名/错误样例的小 SHA 供 leader 确认并通知前端接线，再交真实目录实现与 CLI 调用的最终 SHA。真实游戏目录复用官方 version manifest 与 sources.version_list 设置策略；按精确 Minecraft 版本查询一个真实来源（Fabric meta）的可用组件及版本，复用 source/LoaderRegistry/设置策略；无发行/未适配/受限/未知如实区分，示例名不构成白名单，网络失败不伪装成空结果。交首接点 SHA、最终 SHA、真实来源与受控测试分别的证据、未验与剩余 dirty 归属。",
+    "scope": [
+      "crates/ylmcl-contract/src/acquisition.rs",
+      "crates/ylmcl-contract/src/lib.rs",
+      "crates/ylmcl-core/src/install_plan.rs",
+      "crates/ylmcl-app/src/lib.rs",
+      "crates/ylmcl-app/src/catalog.rs",
+      "crates/ylmcl-app/src/metadata.rs",
+      "crates/ylmcl-app/src/source.rs",
+      "crates/ylmcl-app/tests/catalog_source.rs",
+      "crates/ylmcl-cli/src/catalog.rs",
+      "crates/ylmcl-cli/src/lib.rs",
+      "crates/ylmcl-cli/src/main.rs",
+      "crates/ylmcl-cli/tests/catalog_cli.rs",
+      "fixtures/m5/acquisition-samples.json",
+      "fixtures/m5/README.md",
+      "docs/INTERFACES.md"
+    ],
+    "non_goals": [
+      "不改 React/Tauri/Gateway 或 frontend/ 任何文件（gpt-executor 工作面）",
+      "不实现社区模组下载、资源查询、一次创建安装、幂等/失败继续（2B-2/2C）",
+      "不改 2A 冻结字段的 wire 字符串与既有样例段落；CONTRACT_VERSION 保持 2；不削弱既有断言或改 golden",
+      "不新建第二套来源注册中心/下载器/任务框架；不把示例名写成支持白名单",
+      "不代提交其他身份 bootstrap CURRENT 与协作记录；不推送、不合 main、不发 Release、不推进 2B-2"
+    ],
+    "completed": [
+      "读 main:docs/ROADMAP.md §7/§9、M5 专项计划、PLAYER-FLOWS、INTERFACES 与 2A 冻结样本；brief(旧 M1 rev12)→claim(rev13)→checkpoint(rev14) 重建本切片 CURRENT，基线 4b19b17。",
+      "首接点 SHA 738fc27f3e81a76610cad8ad0353c3afb9791ebc（6 文件 522+/7-）：冻结两个目录命令名、GameCatalogRequest/GameCatalogSnapshot/GameVersionEntry/GameReleaseChannel、ComponentCatalogRequest；CatalogSnapshot 加法 failures/empty_reason 与 selection_is_stale；AcquisitionFailureReason 加法 catalog_unavailable/catalog_response_invalid；fixtures 新增四段样本与四类错误样例；AppService 两方法可调用且仅返回明确「实现未交」错误，不伪造空目录。",
+      "最终 SHA c541132fb1c097e53aa639462bb6b06a2fac729f（12 文件 1693+/40-）：app/catalog.rs 真实实现、metadata.rs 抽 fetch_document、source.rs 的 fabric_loader_versions_url/metadata_candidates/validate_segment、core 的 LoaderRegistry::kinds、CLI catalog 子命令与渲染、INTERFACES/README 更新为已实现口径。",
+      "游戏目录按来源 releaseTime 排序与四分类（新类型=unknown），as_of 取来源最大时间；组件目录先精确校验官方 manifest，再查 Fabric meta 并核对 intermediary.version，404/空数组=无发行、403/429=受限、2xx 坏响应=兼容未知、候选全失败=顶层 network_failed；其余 loader 由 LoaderRegistry 派生且不编造版本。",
+      "验证：最终全 workspace 616 passed / 0 failed / 1 ignored（37 test result 行；受控 app 12、CLI 4、contract 73、app lib 142）；fmt --check 与 clippy -D warnings exit 0；两次提交的 staged 空白检查与 git-doctor 均 0 failure。",
+      "真实公网与受控 HTTP 证据分别采集（详见 evidence），首接点/最终 SHA 均未推送、未合并 main、未发 Release。"
+    ],
+    "next_actions": [
+      "leader 按首接点 SHA 738fc27 确认命令名/形状并通知 gpt-executor 接 native/Tauri 目录命令；按最终 SHA c541132 做组合验收与集成。",
+      "ds-reviewer 按 ROADMAP 对无发行/限流/超时/坏响应/未知组件与版本变化失效选择做定向复核；不另起实现路线。",
+      "2B-2 另定唯一 scope 实现一次确认创建安装与后端持久幂等/失败继续；2C 社区模组、2D Forge/NeoForge 等真实目录与持续适配另排。",
+      "本树协作 CURRENT 与其他身份 bootstrap 快照保持未提交，不代他人补齐 Git。"
+    ],
+    "blockers": [],
+    "dependencies": [
+      "leader 接收两 SHA 并裁定冻结/前端接线；gpt-executor 并行做 2A 镜像与 native 消费",
+      "ds-reviewer 定向复核；真实公网 429/坏响应未在本轮观测，需后续真实故障或注入证据"
+    ]
+  },
+  "read_next": [
+    "docs/ROADMAP.md",
+    "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md",
+    "docs/PLAYER-FLOWS.md",
+    "docs/DEVELOPMENT.md",
+    "docs/INTERFACES.md",
+    "fixtures/m5/README.md",
+    "fixtures/m5/acquisition-samples.json",
+    "crates/ylmcl-contract/src/acquisition.rs",
+    "crates/ylmcl-app/src/catalog.rs",
+    "crates/ylmcl-app/src/metadata.rs",
+    "crates/ylmcl-app/src/source.rs",
+    "crates/ylmcl-core/src/install_plan.rs",
+    "crates/ylmcl-cli/src/catalog.rs"
+  ],
+  "working_copy": {
+    "attribution": "两个 SHA 提交后无产品 dirty。剩余 4 个非产品 dirty：agents/ds-executor/CURRENT.json 为本人 claim/checkpoint/record/release 记录，agents/{ds-reviewer,gpt-executor,leader}/CURRENT.json 为其他身份 bootstrap 快照；按 ROADMAP §9 不代提交、未改写其内容。target/ 下真实响应快照、测试日志、staged diff 与 patch 均为忽略的本地证据。",
+    "paths": [
+      "agents/ds-executor/CURRENT.json",
+      "agents/ds-reviewer/CURRENT.json",
+      "agents/gpt-executor/CURRENT.json",
+      "agents/leader/CURRENT.json"
+    ],
+    "note": "基线 4b19b17813144154da0f8978d1692a5a7528fd02；首接点 738fc27f3e81a76610cad8ad0353c3afb9791ebc；最终 c541132fb1c097e53aa639462bb6b06a2fac729f；均为追加提交，未改写已交历史。"
+  },
+  "evidence": [
+    {
+      "kind": "observed",
+      "ref": "git show main:docs/ROADMAP.md §9；git worktree list --porcelain；git status --short",
+      "summary": "2B-1 唯一 owner 为 ds-executor，目标树 codex/ds-executor-m5-2b1 HEAD 4b19b17；4 个 dirty 均为协作/bootstrap 快照。"
+    },
+    {
+      "kind": "verified",
+      "ref": "target/m5-2b1-first-workspace-test.log；target/m5-2b1-first-fmt.log；target/m5-2b1-first-clippy.log；target/m5-2b1-first-staged.diff",
+      "summary": "首接点 SHA 738fc27：cargo test --workspace --offline --locked -- --test-threads=1 exit 0，595 passed / 0 failed / 1 ignored（35 行）；fmt --check、clippy -D warnings exit 0；staged 6 文件 522+/7-，空白检查与 git-doctor 417 路径 0 failure。"
+    },
+    {
+      "kind": "verified",
+      "ref": "target/m5-2b1-final-test.log；target/m5-2b1-final-fmt.log；target/m5-2b1-final-clippy.log；target/m5-2b1-final-staged.diff",
+      "summary": "最终 SHA c541132：全 workspace exit 0，616 passed / 0 failed / 1 ignored（37 test result 行）；catalog_source.rs 12/0、catalog_cli.rs 4/0、contract 73/0、app lib 142/0；fmt --check 与 clippy -D warnings exit 0；staged 12 文件 1693+/40-，空白检查与 git-doctor 421 路径 0 failure；完整 staged diff 人工核对无密钥/个人信息，既有 fetch_json 行为未变。"
+    },
+    {
+      "kind": "verified",
+      "ref": "target/m5-2b1-real-games.json；target/m5-2b1-real-components-1.20.1.json；target/m5-2b1-real-components-1.0.json；target/m5-2b1-real-components-1.21.1.json；target/m5-2b1-real-unknown.err（2026-11-06 真实公网 CLI 调用）",
+      "summary": "真实来源证据（非受控）：catalog games exit 0，官方 manifest 922 版本、release 103/snapshot 758/historical 61、latest 26.3 与 26.4-snapshot-7、as_of 2026-11-03T13:08:56+00:00；components 1.20.1 exit 0，Fabric meta 255 个真实 loader 版本且 availability=supported，as_of 取真实 HTTP Date，Forge/NeoForge=compatibility_unknown、Quilt=not_adapted、failures 0；1.0 真实返回 404 → not_released_for_game_version；9.9.9 exit 2 且消息 version 9.9.9 is not in the manifest；1.21.1 快照所有条目 game_version=1.21.1，真实响应 intermediary.version 为 1.21.1（与 1.20.1 不同，证明未按旧版本复用）。"
+    },
+    {
+      "kind": "verified",
+      "ref": "crates/ylmcl-app/tests/catalog_source.rs（12 项）；crates/ylmcl-cli/tests/catalog_cli.rs（4 项）；target/m5-2b1-controlled-unreachable.err",
+      "summary": "受控测试证据（非真实公网）：本地 HTTP fixture 覆盖清单失败/无 versions/真实版本投影与去重/空数组/404/429/坏 JSON/500 顶层错误/未知版本不查来源/他版本答案不复用/组件过滤不编造版本；CLI 二进制受控成功与失败路径；--manifest-url 指向不可达地址时 exit 3 且 stdout 无 versions（错误而非空目录）。"
+    },
+    {
+      "kind": "unverified",
+      "ref": "真实公网 429/超时/坏响应；前端 native 消费；2B-2/2C/2D；逐版本全流程启动与 W6 发布门",
+      "summary": "真实来源本轮均正常应答，未观测到真实 429/超时/坏响应（这些只在受控测试覆盖）；gpt-executor 的 native/Tauri 接线未验；一次创建安装、社区模组、Forge/NeoForge 真实版本目录与其他组件适配未实现；Fabric 的 supported 仅代表真实版本 + 既有 adapter/安装通路，逐版本全流程启动/世界/重开证据仍归 2B-2/W6，本切片不宣称。未推送、未合并 main、未创建 Release。"
+    }
+  ],
+  "handoff": {
+    "summary": "M5-2B-1 完成两阶段交付：首接点 SHA 738fc27f3e81a76610cad8ad0353c3afb9791ebc（目录请求/命令名/服务签名/错误样例，6 文件），最终 SHA c541132fb1c097e53aa639462bb6b06a2fac729f（真实游戏与组件目录、CLI 调用、受控测试，12 文件）。最终全 workspace 616/0/1、fmt/clippy/门禁全通过；真实公网与受控 HTTP 证据分别记录，未测项如实保留。未提交归属为 4 个协作/bootstrap CURRENT；未推送/未合并/未发 Release；2B-2 未推进。",
+    "last_log": "W-140",
+    "released_session": "e6fe2f37-fd71-4b74-8ac1-4cb7fead57c1",
+    "released_at": "2026-11-06T05:47:45.879Z"
+  }
+}

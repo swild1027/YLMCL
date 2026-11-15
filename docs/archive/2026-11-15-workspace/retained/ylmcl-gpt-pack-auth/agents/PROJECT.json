@@ -1,0 +1,88 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-11-07T10:20:09.000Z",
+  "goal": "围绕玩家任务交付客户端：发现和管理本机版本，按版本启动和管理资源，从统一下载中心获取游戏与内容。当前安排与main/候选边界见ROADMAP。",
+  "constraints": [
+    "Rust contract为wire权威；CLI/Tauri共用AppService；preview/native分开。",
+    "低耦合、高内聚、状态/资源唯一owner；复用既有版本/下载/事务机制。",
+    "唯一owner/分支/worktree，交付SHA；调度默认工作区可见或直接会话。",
+    "main与候选证据分开；测试/启动不等于世界或发布验收。",
+    "不覆盖其他成果/真实数据；密钥和个人信息不入Git。",
+    "推送需命令；产品Release需单独明确命令；当前安排只在ROADMAP。",
+    "Greenfield：不维护本软件未发布旧格式；按真实依赖并行，质量决定接收而非无关工作开工。",
+    "主控仅前置长流程与整包终验；执行团队自协调，例行消息不抄送leader，未决原则冲突经人类召回。"
+  ],
+  "authority": {
+    "plan": "docs/ROADMAP.md",
+    "delivery_plan": "docs/LOCAL-VERSIONS-PACK.md",
+    "compatibility": "docs/COMPATIBILITY.md",
+    "user_decisions": "agents/README.md",
+    "handoff_rules": "agents/PROTOCOL.md",
+    "review_snapshot": "docs/DOWNLOAD-PACK-ACCEPTANCE.md",
+    "current_round": "docs/ROADMAP.md#9-当前调度与交付接点",
+    "player_flows": "docs/PLAYER-FLOWS.md",
+    "work_package": "docs/LOCAL-VERSIONS-PACK.md",
+    "interface_design": "docs/LOCAL-VERSIONS-PACK.md#contracts",
+    "temporary_communication": "agents/comm.mjs"
+  },
+  "roles": {
+    "ds-executor": {
+      "checkpoint": "agents/ds-executor/CURRENT.json",
+      "allowed_scope": [
+        "crates/",
+        "fixtures/",
+        "docs/INTERFACES.md",
+        "Cargo.toml",
+        "Cargo.lock"
+      ]
+    },
+    "ds-reviewer": {
+      "checkpoint": "agents/ds-reviewer/CURRENT.json",
+      "allowed_scope": [
+        "agents/ds-reviewer/",
+        "agents/README.md",
+        "agents/PROJECT.json",
+        "target/review-probes/",
+        "README.md",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "docs/",
+        "crates/",
+        "frontend/",
+        "fixtures/",
+        "scripts/",
+        "Cargo.toml",
+        "Cargo.lock"
+      ],
+      "scope_note": "按GIT的专项委托，在指定候选树组装已交SHA并验证；产品修补回原owner。质量测试与记录限本人具体scope。"
+    },
+    "gpt-executor": {
+      "checkpoint": "agents/gpt-executor/CURRENT.json",
+      "allowed_scope": [
+        "frontend/"
+      ]
+    },
+    "leader": {
+      "checkpoint": "agents/leader/CURRENT.json",
+      "allowed_scope": [
+        "agents/",
+        "crates/",
+        "docs/",
+        "fixtures/",
+        "frontend/",
+        "quality-reports/",
+        "scripts/",
+        ".github/",
+        ".gitattributes",
+        ".gitignore",
+        "AGENTS.md",
+        "Cargo.lock",
+        "Cargo.toml",
+        "CONTRIBUTING.md",
+        "README.md",
+        "debug.log"
+      ]
+    }
+  },
+  "bootstrap_note": "根树其他身份可能仍为旧M1快照；不要代改CURRENT。当前交付及实际工作树按ROADMAP §2/§9定位后本人brief/claim。"
+}

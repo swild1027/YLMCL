@@ -10,9 +10,8 @@ export const artifactPaths = Object.freeze([
   'target/release',
   'frontend/node_modules',
   'frontend/dist',
-  'frontend/.native-webview',
-  'frontend/.native-release-webview',
-  'frontend/src-tauri/target',
+  'frontend/src-tauri/target/debug',
+  'frontend/src-tauri/target/release',
 ]);
 
 function customCargoArtifacts(root) {
@@ -22,7 +21,7 @@ function customCargoArtifacts(root) {
     .filter(entry => entry.isDirectory()
       && fs.existsSync(path.join(target, entry.name, 'CACHEDIR.TAG'))
       && fs.existsSync(path.join(target, entry.name, '.rustc_info.json')))
-    .map(entry => `target/${entry.name}`)
+    .flatMap(entry => ['debug', 'release'].map(profile => `target/${entry.name}/${profile}`))
     .sort();
 }
 
@@ -72,8 +71,12 @@ export function cleanWorktreeArtifacts(worktree, options = {}) {
     if (relation.startsWith('..') || path.isAbsolute(relation)) throw new Error(`Outside worktree: ${relative}`);
     if (!fs.existsSync(location)) continue;
     const stat = fs.lstatSync(location);
-    const eligible = !worktree.isMain && worktree.clean && !worktree.prunable && stat.mtimeMs <= cutoff;
-    const item = { path: relative, mtime: stat.mtime.toISOString(), eligible, removed: false };
+    const resolvedRelation = path.relative(fs.realpathSync(worktree.path), fs.realpathSync(location));
+    const safe = stat.isDirectory() && !stat.isSymbolicLink()
+      && !resolvedRelation.startsWith('..') && !path.isAbsolute(resolvedRelation);
+    const eligible = safe && !worktree.isPrimary && worktree.clean && !worktree.prunable && stat.mtimeMs <= cutoff;
+    const item = { path: relative, mtime: stat.mtime.toISOString(), eligible, removed: false,
+      ...(!safe ? { reason: 'Not an owned regular build directory; refusing symlink or outside target' } : {}) };
     if (apply && eligible) {
       fs.rmSync(location, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 });
       item.removed = !fs.existsSync(location);
@@ -96,23 +99,23 @@ function git(cwd, args, allowFailure = false) {
 export function inspectWorkspace(root, options = {}) {
   root = path.resolve(root);
   const entries = parseWorktrees(git(root, ['worktree', 'list', '--porcelain']).stdout);
-  const worktrees = entries.map(entry => {
-    const isMain = entry.branch === 'refs/heads/main';
+  const worktrees = entries.map((entry, index) => {
+    const isPrimary = index === 0;
     if (entry.prunable || !fs.existsSync(entry.path)) {
-      return { ...entry, isMain, clean: false, error: 'Missing or prunable worktree; inspect before removal' };
+      return { ...entry, isPrimary, clean: false, error: 'Missing or prunable worktree; inspect before removal' };
     }
     const status = git(entry.path, ['status', '--porcelain=v1', '-uall']).stdout;
     const dirtyPaths = status.split(/\r?\n/).filter(Boolean);
     const committed = git(entry.path, ['log', '-1', '--format=%cI']).stdout.trim();
     const merged = git(root, ['merge-base', '--is-ancestor', entry.head, 'main'], true).status === 0;
     const clean = dirtyPaths.length === 0;
-    const worktree = { ...entry, isMain, clean, merged, committed, dirtyPaths };
+    const worktree = { ...entry, isPrimary, clean, merged, committed, dirtyPaths };
     try {
       worktree.artifacts = cleanWorktreeArtifacts(worktree, options);
     } catch (error) {
       worktree.error = error.message;
     }
-    worktree.retirementReview = !isMain && clean && merged;
+    worktree.retirementReview = !isPrimary && clean && merged;
     return worktree;
   });
   const checkedOut = new Set(entries.map(entry => entry.branch).filter(Boolean));

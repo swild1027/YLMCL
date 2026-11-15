@@ -1,0 +1,243 @@
+# leader 近期表达
+
+历史原文已[归档](../../docs/archive/journals/2026-11-05-w6-leader-NOTES.md)。当前任务先看 [ROADMAP](../../docs/ROADMAP.md#9-当前调度与交付接点) 与本地CURRENT；归档结论绑定当时SHA。新表达从此向下追加，不回填过去状态。
+
+
+## W-132 · 2026-11-05 19:31 · 接手资料分类归档与连续性收口
+
+- 表达类型：整理、验证。
+- 主题与状态：context-cleanup；done。
+- 内容：旧M1快照与W6候选易混淆，已在唯一ROADMAP区分；36来源/33正文、源提交/路径/双哈希保留；三份按序去重。
+- 工程影响：减少默认阅读和相互索引；权限、状态所有权及历史证据不因归档丢失。
+- 依据：node scripts/check.mjs --scope repository exit0；manifest源哈希与Git核对；三份非空行有序包含。首次PSModulePath问题在本次进程补路径后通过。
+- 工作范围：AGENTS.md、README.md、CONTRIBUTING.md、WORKSPACE-NOTICE.md、docs/、agents/PROJECT.json、agents/README.md、agents/START-HERE.md、agents/PROTOCOL.md、agents/GIT.md、agents/LOG.md、agents/leader/、agents/ds-executor/NOTES.md、agents/ds-reviewer/NOTES.md、agents/gpt-executor/NOTES.md、agents/gpt-executor/FRONTEND.md、agents/gpt-executor/M1-1.md、agents/ds-reviewer/M1-QA-2026-10-30-R23.md、agents/server-designer/、agents/contract-executor/、agents/coord.mjs、agents/coord.test.mjs、scripts/check.mjs、scripts/check-context.mjs、frontend/README.md、frontend/NATIVE-RUNBOOK.md、scripts/check-context.test.mjs。
+- 后续计划：接收本资料提交；后续只按ROADMAP §9补候选验收，不重派已交实现。
+- 未决或分歧：W6重开设置展示、非法输入和公网业务仍未验，未纳入main产品；三份其他身份CURRENT快照不提交。
+
+
+## W-133 · 2026-11-05 20:07 · 按玩家任务重排下载中心与组件适配计划
+
+- 表达类型：需求核对、规划、验证。
+- 主题与状态：player-download-flow-plan；done。
+- 内容：原生创建后另装、loader版本手填；资源分类多为preview，缺真实目标/依赖/内容管理。示例组件不能构成支持白名单。
+- 工程影响：玩家获取与已安装管理分清，目录/适配/执行分层；复用既有app/下载/事务，避免重复入口与假支持。
+- 依据：PLAYER-FLOWS含源码定位、SkillHub/GitHub技能来源和SHA256；M5依赖/边界；repository exit0。
+- 工作范围：docs/ROADMAP.md、docs/M5-DOWNLOAD-COMMUNITY-PLAN.md、docs/PLAYER-FLOWS.md、agents/PROJECT.json、agents/README.md、agents/LOG.md、agents/leader/。
+- 后续计划：leader以0889b6d和main规划组成共同SHA，再启动后端2A与前端导航，冻结后逐包联调。
+- 未决或分歧：本轮未实现新功能/运行窗口；W6原有未验保留，未来全组件覆盖须逐项交付；其他三份CURRENT不提交。
+
+
+## W-134 · 2026-11-05 20:23 · 固定M5共同输入
+
+- 表达类型：修改、验证。
+- 主题与状态：m5-center-dispatch；done。
+- 内容：共同输入生产与0889b6d一致，状态/资料冲突采用最新main并保留来源。
+- 工程影响：统一两端输入，避免旧main/来源树各自推演接口。
+- 依据：7735a0d；git diff产品exit0；check-context、coord check。
+- 工作范围：crates/、fixtures/、frontend/、docs/、AGENTS.md、.gitignore、WORKSPACE-NOTICE.md、agents/、scripts/。
+- 后续计划：创建两执行树，main公布确切SHA及边界。
+- 未决或分歧：W6设置重开与公网观察未验；执行者未认领；生产未进main。
+
+
+## W-135 · 2026-11-05 20:25 · 发布M5两端并行启动接点
+
+- 表达类型：修改、验证。
+- 主题与状态：m5-dispatch-notice；done。
+- 内容：树已plan/bootstrap，执行者未认领；前端导航可与后端2A并行，真实消费等冻结SHA。
+- 工程影响：避免不同基线和重叠scope，明确可立即做与需等待的工作。
+- 依据：4a44d9f；两个worktree HEAD与bootstrap记录；ROADMAP §9。
+- 工作范围：docs/ROADMAP.md、agents/LOG.md、agents/leader/。
+- 后续计划：两执行者本人认领开工；后端交小SHA，leader接入后通知前端消费。
+- 未决或分歧：W6未验保留；未推送发布；其他身份CURRENT快照不提交。
+
+
+## W-137 · 2026-11-05 20:58 · M5两端首批静态验收
+
+- 表达类型：修改、验证。
+- 主题与状态：m5-first-acceptance；done。
+- 内容：P1原生创建入口移除且新流程disabled；P2冲突预览可提交。
+- 工程影响：保护既有功能和冲突提交边界。
+- 依据：M5-FIRST-REVIEW.md所列文件/行为。
+- 工作范围：docs/M5-FIRST-REVIEW.md、docs/ROADMAP.md、agents/LOG.md、agents/leader/。
+- 后续计划：两端先修上述问题，leader再组合接收。
+- 未决或分歧：等待两追加SHA及定向复核，窗口与真实获取未验。
+
+
+## W-139 · 2026-11-06 12:35 · 接收M5-2A修补与导航组合
+
+- 表达类型：修改、验证。
+- 主题与状态：m5-2a-joint-acceptance；done。
+- 内容：冲突提交和native创建回归均关闭；原样本preview保留为负例，真实获取尚未实现。
+- 工程影响：冻结接点并保持旧能力，资源/任务/序列化未另建权威。
+- 依据：M5-2A-ACCEPTANCE；485c5c0与target/joint-*日志。
+- 工作范围：crates/、frontend/、fixtures/、docs/、agents/、scripts/、AGENTS.md、WORKSPACE-NOTICE.md、.gitignore。
+- 后续计划：从本候选建2B-1与2A消费独立树，主线公布SHA及顺序。
+- 未决或分歧：真实窗口/公网/游戏未验；来源dirty不代交，生产未进main。
+
+
+## W-140 · 2026-11-06 12:39 · 发布2B-1与2A消费并行调度
+
+- 表达类型：修改、验证。
+- 主题与状态：m5-2b-dispatch；done。
+- 内容：两旧阻塞已关闭；2A仅形状/样本与导航，一次安装和真实来源仍需实现。
+- 工程影响：固定输入与唯一owner，避免同文件重叠或空猜新命令。
+- 依据：M5-2A-ACCEPTANCE；ROADMAP §9；三树plan/bootstrap与共同HEAD。
+- 工作范围：docs/M5-2A-ACCEPTANCE.md、docs/ROADMAP.md、docs/M5-DOWNLOAD-COMMUNITY-PLAN.md、agents/LOG.md、agents/leader/、agents/PROJECT.json。
+- 后续计划：转发两执行卡和质量辅助；leader先接后端签名再通知前端接线。
+- 未决或分歧：未代认领或声称接收开工；产品未进main，真实窗口/网络/游戏未验。
+
+
+## W-143 · 2026-11-06 14:09 · 目录消费组合核查与连续大包授权
+
+- 表达类型：修改、验证。
+- 主题与状态：download-pack-accept-and-dispatch；done。
+- 内容：前端新catalog reason未消费导致组合98/3；目录Supported与契约定义冲突，镜像负答提前终止回退。
+- 工程影响：保留质量与安全门，移除不必要主控接口小门禁，扩大一次授权任务。
+- 依据：M5-2B1-ACCEPTANCE、DOWNLOAD-PACK、H048；target/pack-*与只读probe。
+- 工作范围：AGENTS.md、agents/、docs/、crates/、frontend/、fixtures/、scripts/、.gitignore、WORKSPACE-NOTICE.md。
+- 后续计划：准备稳定三树，M0绿灯后自动连做M1-M4；不再逐步等待leader调度。
+- 未决或分歧：M0三项需两owner/质量包内闭合，native接线与真实业务未验，生产未进main。
+
+
+## W-144 · 2026-11-06 14:18 · 发布连续包及leader前置接口决策
+
+- 表达类型：修改、验证。
+- 主题与状态：download-pack-notice；done。
+- 内容：主控必须先统一接口语义/owner/消费矩阵；减少逐小SHA批准不转移设计责任。
+- 工程影响：主控把控架构方向，包内少量关键沟通及自主衔接，避免最后才发现各做一套。
+- 依据：DOWNLOAD-INTERFACES、DOWNLOAD-PACK、M5-2B1-ACCEPTANCE、ROADMAP §9；8b13d1ad。
+- 工作范围：AGENTS.md、agents/GIT.md、agents/PROTOCOL.md、agents/PROJECT.json、agents/README.md、agents/LOG.md、agents/leader/、docs/DOWNLOAD-PACK.md、docs/M5-2B1-ACCEPTANCE.md、docs/ROADMAP.md、docs/M5-DOWNLOAD-COMMUNITY-PLAN.md、docs/DOWNLOAD-INTERFACES.md。
+- 后续计划：两端直接接明确接口SHA，质量M0绿灯后连续推进；关键语义/兼容变化由leader及时裁定。
+- 未决或分歧：组合前端98/3与目录语义/回退仍待原owner按前置决策闭合；未合产品、未推送发布。
+
+
+## W-145 · 2026-11-06 14:49 · 裁定Fabric空映射语义并同步外部协作入口
+
+- 表达类型：修改、验证。
+- 主题与状态：m0-fabric-source-boundary；in_progress。
+- 内容：官方0.0.0为非混淆no-op；旧等值校验不适用于全部版本。原路径故障只有环境对照，无首异常根因。
+- 工程影响：保持来源adapter内聚与真实游戏身份校验，不在React散布版本特判。
+- 依据：FabricMC/fabric-meta@14c83c0 Reference/VersionDatabase/ProfileHandler/EndpointsV2；前端9129689报告；本树repository分项检查。
+- 工作范围：docs/DOWNLOAD-INTERFACES.md、docs/ROADMAP.md、agents/LOG.md、agents/leader/。
+- 后续计划：文档入main；后端唯一修复，前端严格消费，质量按精确SHA复核。
+- 未决或分歧：后端Fabric来源/安装修复及质量组合待交付；新增裁定尚无后端/质量回执。
+
+
+## W-146 · 2026-11-06 17:21 · 拒绝Fabric无发行误判并登记后续候选边界
+
+- 表达类型：修改、验证。
+- 主题与状态：m0-fabric-source-boundary；in_progress。
+- 内容：918e808把合法no-op判无发行且可掩盖混合错配；错误测试不能证明正确。质量交接仍旧；M1幂等窗口仅报告待验。
+- 工程影响：来源事实与安装能力分离，避免用错误分类越过接口和阶段门。
+- 依据：918e808 catalog.rs:296-324及新增测试；ca7b9ac官方语义；实际两端/质量HEAD与CURRENT。
+- 工作范围：docs/ROADMAP.md、agents/LOG.md、agents/leader/。
+- 后续计划：后端先读main裁定并新提交；质量组装已有明确M0输入后复核修补；前端不做规则补偿。
+- 未决或分歧：后端新修补与接收回执、质量M0组合绿灯待到位；M1/M2不算完成。
+
+
+## W-147 · 2026-11-06 18:48 · 接收M0并按greenfield删除冗余迁移和串行门
+
+- 表达类型：修改、验证。
+- 主题与状态：greenfield-simplify；in_progress。
+- 内容：自有旧格式适配、目录安装级预验证、官方成功后全镜像探测及全员阶段等待没有当前需求支撑；保留实际外部/磁盘/任务边界。
+- 工程影响：统一当前格式与运行账本，减少无用网络等待；验收管接收，独立实现不串行等审批。
+- 依据：输入6b5553/6d397ed；本树target/greenfield检查；临时消息跨真实worktree测试及前端实际回信。
+- 工作范围：AGENTS.md、agents/、docs/、scripts/check.mjs、crates/ylmcl-app/src/instances.rs、crates/ylmcl-app/src/instance_service.rs、crates/ylmcl-app/src/runtime.rs、crates/ylmcl-contract/src/instances.rs、crates/、frontend/、fixtures/、Cargo.toml、Cargo.lock。
+- 后续计划：前后端直接M1联调，质量并行验行为；用临时消息直交，按真实依赖推进M2–M4。
+- 未决或分歧：M1/M2仍为后端候选；新组合窗口/实际安装/世界未验。外部应用不会被文件工具自动唤醒。
+
+
+## W-148 · 2026-11-06 19:47 · 主控低频介入与长包团队自治
+
+- 表达类型：修改、验证。
+- 主题与状态：low-frequency-leadership；in_progress。
+- 内容：旧关键分歧直达和广播抄送会产生不必要主控调用，改为三方先协调、未决冲突经人类召回。
+- 工程影响：取消例行主控通信与逐节点确认，保留前置架构和最终接收。
+- 依据：用户H051；comm linked-worktree广播路由测试；现有M1消息已转质量。
+- 工作范围：AGENTS.md、agents/、docs/ROADMAP.md、docs/DOWNLOAD-PACK.md、docs/DOWNLOAD-INTERFACES.md。
+- 后续计划：两执行者和质量自行推进M1–M4，主控仅整包终验或人类召回。
+- 未决或分歧：M1交付由质量自行核对，整包最终验收待后续准备。
+
+
+## W-149 · 2026-11-07 12:47 · DOWNLOAD-PACK 终验、架构修补与 UI 精修
+
+- 表达类型：审查、修改、验证。
+- 主题与状态：download-pack-final-acceptance-ui；done。
+- 内容：修复资源分类、依赖及隔离目录错配；收据区分世界，统一下载设置和接口；精修 UI 与物品栏人物。
+- 工程影响：延用 core/AppService/contract 现有所有权，去掉冗余分支和跨层重复规则。
+- 依据：714a80f8a68ba07737ca3361e83e1923fbe43b93；验证与限制见终验记录及 leader CURRENT。
+- 工作范围：crates/、frontend/、fixtures/、docs/、agents/leader/、agents/LOG.md、agents/PROJECT.json、Cargo.toml、Cargo.lock。
+- 后续计划：本轮结束，无后续调度。
+- 未决或分歧：未实现能力、组合世界和逐像素对照见 docs/DOWNLOAD-PACK-ACCEPTANCE.md。
+
+
+## W-150 · 2026-11-07 14:01 · 下载中心发现与下载确认
+
+- 表达类型：修改、验证。
+- 主题与状态：download-center-discovery；done。
+- 内容：旧文件列表请求超过分页上限；资源浏览从实例选择中解耦。
+- 工程影响：复用同一资源 AppService、收据和安装任务；新增信息只随现有契约传输。
+- 依据：56cb0b9a64b671f7b22a70dc433071811260bfb3；target/acceptance/download-center-*。
+- 工作范围：crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、docs/、agents/leader/、agents/LOG.md。
+- 后续计划：本轮收尾，无新调度。
+- 未决或分歧：完整译名与其他来源未接；原生窗口和进入游戏未验。
+
+
+## W-151 · 2026-11-07 15:21 · CurseForge 来源与资源下载确认
+
+- 表达类型：修改、验证。
+- 主题与状态：curseforge-download-center；done。
+- 内容：分类查询的 CDN 缓存会误判凭据；已改用只读批量验证。作者限制保持可见。
+- 工程影响：两个来源共用 AppService、下载校验与实例管理；仅整合包把名称作为新实例名。
+- 依据：93a4708；共享主树 target/curseforge-validation/ 的凭据、原生截图、光影收据和整合包安装结果。
+- 工作范围：crates/ylmcl-app/、crates/ylmcl-contract/、crates/ylmcl-cli/、frontend/、docs/、agents/leader/、agents/LOG.md。
+- 后续计划：无新调度。
+- 未决或分歧：未进入游戏世界；本地通用 ZIP 导入不在本轮。
+
+
+## W-152 · 2026-11-07 16:29 · 工作区磁盘清理与定期退休规则
+
+- 表达类型：修改、验证。
+- 主题与状态：workspace-disk-hygiene；done。
+- 内容：初始根 target 约 67 GiB、旧工作树约 42 GiB，最大项 target/debug 约 42 GiB；自定义 target/tauri-check 与 tauri-next 额外占约 4.5 GiB，已加入通用 Cargo 标记识别；旧独立仓库没有远端，保留历史和报告，仅清构建物与一次性探针。
+- 工程影响：只改 Git/协作规则与检查入口，不改产品代码、fixtures、锁文件或 golden。
+- 依据：6d52bc6 repository：28 项 Node + 3 项 Windows 检查通过；b6941e1 自定义 Cargo 回归和真实仓库审计通过，最终 apply 0 错误；target/workspace-hygiene-final.json；df 164→243 GiB。
+- 工作范围：scripts/、docs/GIT-WORKFLOW.md、docs/ROADMAP.md、agents/GIT.md、AGENTS.md、agents/leader/、agents/LOG.md。
+- 后续计划：后续切片按新规则收尾；每周和新包开工前审计。
+- 未决或分歧：29 棵含未提交历史记录的旧 linked 树和未合并分支保留；根树约 24 GiB 测试实例/世界及有效证据保留。未推送、未发布、未 GC。
+
+
+## W-153 · 2026-11-07 18:26 · 本机版本库与版本设置开工调度
+
+- 表达类型：计划、调度、验证。
+- 主题与状态：LOCAL-VERSIONS-PACK-DISPATCH；done。
+- 内容：主线实例与受管 Mod 列表需要接入真实磁盘内容。前端已接收并认领，后端和审查的开工任务已投递共享队列。
+- 工程影响：按唯一 owner 区分产品文件、前端接线和质量候选，三方接明确 SHA，leader 最终接收。
+- 依据：计划及执行树基线 adb54d4a82050811f61409a2832e49eccb2ebdd3。文档检查通过，28 项 Node 测试和 3 项 PowerShell 7 暂存测试通过。
+- 工作范围：docs/LOCAL-VERSIONS-PACK.md、docs/ROADMAP.md、agents/GIT.md、agents/PROJECT.json、agents/README.md、agents/leader/、agents/LOG.md。
+- 后续计划：leader 开始 LV-L1，后端交首批 Rust 契约，前端并行做页面，审查准备样本与 SSD 基线。
+- 未决或分歧：后端、审查待取信。实现、原生业务和 SSD 数据待候选交付。
+
+
+## W-154 · 2026-11-08 19:41 · 本机版本包重构及实际终验
+
+- 表达类型：修改、验证。
+- 主题与状态：LOCAL-VERSIONS-PACK-FINAL-REFIT；done。
+- 内容：PCL 展平整合包可引用缺版本 JSON 的独立 JAR。Windows 实际运行验证了窗口标题、原版和 Fabric 启动、脚本、自动进服、ZIP 与取消扫描。
+- 工程影响：继续复用 AppService、版本图、现有启动及下载机制，实例设置按单版本生效。
+- 依据：docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md；产品 2635c6d；主树 target/leader-local-versions-refit。
+- 工作范围：crates/、frontend/、docs/LOCAL-VERSIONS-PACK.md、docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md、docs/ROADMAP.md、docs/INTERFACES.md、agents/leader/、agents/LOG.md、target/leader-local-versions-refit/。
+- 后续计划：本地 main 快进后保留验收证据，退休主控临时树。
+- 未决或分歧：ZGC 与内存调优、进阶导出在后置范围。Forge/NeoForge 真世界、正版公网和 SSD 冷缓存与读延迟仍无本轮证据。
+
+
+## W-155 · 2026-11-08 20:49 · 启动器主外壳与单版本池精修
+
+- 表达类型：修改、验证。
+- 主题与状态：LAUNCHER-UI-POLISH；done。
+- 内容：在真实 WebView2 验证了单池切换和菜单两个方向的中间高度。
+- 工程影响：统一共享外观和操作，Rust 外壳只负责本地文件选择。
+- 依据：产品 963f976；主树 target/launcher-ui-polish/；ROADMAP §7。
+- 工作范围：frontend/、docs/ROADMAP.md、agents/leader/、agents/LOG.md、target/launcher-ui-polish/。
+- 后续计划：快进本地 main，保留原生构建与视觉证据。
+- 未决或分歧：Windows 系统 .mrpack 对话框已实际打开并核对过滤，文件回填的证据来自 IPC 回归。

@@ -1,0 +1,98 @@
+{
+  "schema_version": 1,
+  "role": "ds-reviewer",
+  "revision": 22,
+  "updated_at": "2026-11-08T15:04:46.232Z",
+  "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
+  "session": null,
+  "task": {
+    "id": "review-littleskin-modpack-first-batch-2026-11-08",
+    "stage": "LittleSkin 核心候选 e0aeb7f 只读复核完成，等待组合 SHA",
+    "status": "in_progress",
+    "objective": "以 ds-reviewer 身份审查 LittleSkin / 客户端整合包兼容首批；已只读复核 010cadd 与 LittleSkin 候选 e0aeb7f（密码、会话、角色绑定、刷新、Java agent、日志脱敏），待明确组合 SHA 后在独立 review 树复跑检查并核对实际安装。",
+    "scope": [
+      "agents/ds-reviewer/",
+      "target/review-probes/"
+    ],
+    "non_goals": [
+      "不修改业务代码、测试、前端、依赖或 ROADMAP 等产品文档",
+      "不提交、不推送、不 reset/stash/clean",
+      "不经授权代改实现",
+      "不索取或记录真实账号密码、令牌或个人信息"
+    ],
+    "completed": [
+      "只读核对基线 a885ce6 与候选 010cadd，完成 A-G 验收表并交 leader（a3d126ef），记录 W-156。",
+      "候选 010cadd 本地/在线两路核查完成：受限/缺失必需文件在建实例前返回，无半成品；记录 W-158，消息 e35325bc。",
+      "只读复核 LittleSkin 候选 e0aeb7f：密码仅请求体、不落盘不回显；会话 accessToken+clientToken 经 CredentialStore 加密（DPAPI 测试）；角色绑定含 attempt id、5 分钟、generation 守卫与 UUID/name 校验。",
+      "刷新路径 validate→401/403 转 refresh；失败标 needs_reauth，不静默离线；Java agent 仅在无既有 authlib 参数时追加 -javaagent，1.2.8 jar 实测 SHA-256 与常量一致。",
+      "日志脱敏核对 LaunchIdentity/LaunchOptions/PreparedLaunch 均隐藏 token；错误无密码/token/响应体。",
+      "确认前端 2f0666a 与 gpt 分支 bed6524 为同一补丁（patch-id ea34a234…），e0aeb7f 已包含前端与 fixtures。"
+    ],
+    "next_actions": [
+      "等待 leader 明确组合 SHA（e0aeb7f 或 4a2702a）",
+      "在独立 review worktree 组装并复跑 app/zip 检查与导入组合验收",
+      "真实账号、联机皮肤与进世界保持未验，不索取密码"
+    ],
+    "blockers": [
+      "组合 SHA 与验收口径未明确"
+    ],
+    "dependencies": [
+      "leader 明确组合 SHA",
+      "用户现场 LittleSkin 测试账号与联机服务器（仅用于真实项）"
+    ]
+  },
+  "read_next": [
+    "docs/ROADMAP.md",
+    "docs/INTERFACES.md",
+    "docs/PLAYER-FLOWS.md",
+    "crates/ylmcl-app/src/auth_service.rs",
+    "crates/ylmcl-app/src/launch.rs"
+  ],
+  "working_copy": {
+    "attribution": "仅写本人协调记录与 target/review-probes/，未改产品代码；根工作树另有非本人未跟踪 .pnpm-store/ 与他人 CURRENT/NOTES。",
+    "paths": [
+      "agents/ds-reviewer/CURRENT.json",
+      "target/review-probes/littleskin-modpack/"
+    ],
+    "note": "只读复核候选；未建独立树，未跑测试；下载的 authlib-injector jar 仅作哈希核对。",
+    "observed_at": "2026-11-08T15:05:00.000Z"
+  },
+  "evidence": [
+    {
+      "kind": "observed",
+      "ref": "git show e0aeb7f --stat；git diff e0aeb7f -- crates/",
+      "summary": "LittleSkin 候选改 10 文件：littleskin.rs、auth_service.rs、launch.rs、runtime.rs、lib.rs、contract、Cargo；无实现外改动。"
+    },
+    {
+      "kind": "observed",
+      "ref": "e0aeb7f:crates/ylmcl-app/src/littleskin.rs:55-110；auth_service.rs:306-460,571-610",
+      "summary": "密码仅请求体；会话 JSON+DPAPI；角色选择 attempt id/5 分钟/generation；validate→refresh 与 needs_reauth。"
+    },
+    {
+      "kind": "verified",
+      "ref": "curl.exe HEAD https://authlib-injector.yushi.moe/artifact/56/authlib-injector-1.2.8.jar；Get-FileHash SHA256",
+      "summary": "URL 200、未重定向、349681 字节；SHA-256=9c7f4343e6c82034958ffb48c14a2cb0c85928be7283103ce17da00c6d5a7b10，与 littleskin.rs 常量一致。"
+    },
+    {
+      "kind": "observed",
+      "ref": "e0aeb7f:crates/ylmcl-core/src/arguments.rs:325-337；launch.rs options_for",
+      "summary": "仅当参数无 authlib-injector 时追加 -javaagent:<jar>=<api root>；LaunchOptions Debug 脱敏 token。"
+    },
+    {
+      "kind": "unverified",
+      "ref": "真实账号与网络路径",
+      "summary": "无真实 LittleSkin 账号；authenticate/选角/refresh/联机皮肤/进世界未验；start/select/renew/injector 失败分支无 mock 测试。"
+    },
+    {
+      "kind": "verified",
+      "ref": "git show 2f0666a | git patch-id --stable；git show bed6524 | git patch-id --stable",
+      "summary": "两个前端提交 patch-id 均为 ea34a23482d8e08f8b8c4532286c74fe2b2fa29c，内容等价。"
+    }
+  ],
+  "handoff": {
+    "summary": "LittleSkin 核心候选 e0aeb7f 只读复核完成并回传 leader（消息 4d5b151c），记录 W-159：密码不落盘不回显、会话 DPAPI 加密、角色绑定/刷新语义正确、javaagent 与 jar 哈希实测一致、日志脱敏；真实账号全链、网络失败分支、联机皮肤未验，injector 单源无镜像，AccountSummary 无 provider 字段。等待组合 SHA 后在独立 review worktree 复跑与组合验收。",
+    "last_log": "W-159",
+    "released_session": "1cec58f4-94dc-4377-b372-6f6b92f688a5",
+    "released_at": "2026-11-08T15:04:46.232Z"
+  }
+}

@@ -14,7 +14,7 @@ test('allows source, fixtures, lockfiles and environment example', () => {
 
 test('blocks generated/private paths and Windows case collisions', () => {
   assert.equal(inspectPaths(['frontend/node_modules/a', 'target/a', '.env.local',
-    'data-rust/accounts.json', 'agents/.coord.lock', 'src/A.rs', 'src/a.rs']).length, 6);
+    'data-rust/accounts.json', 'src/A.rs', 'src/a.rs']).length, 5);
 });
 
 test('diagnostics preserve refs, index, config and working tree; staged guard rejects private files', () => {

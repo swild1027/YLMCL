@@ -1,0 +1,74 @@
+{
+  "schema_version": 1,
+  "role": "gpt-executor",
+  "revision": 109,
+  "updated_at": "2026-11-06T04:10:23.372Z",
+  "baseline_commit": "4a44d9fbe990f89e824fadce45bd3c1147440b3c",
+  "session": null,
+  "task": {
+    "id": "M5-native-create-regression",
+    "stage": "首轮验收修补",
+    "status": "needs_review",
+    "objective": "恢复 native 空实例用户从下载中心到真实创建及后续安装的路径并增加回归",
+    "scope": [
+      "frontend/src/",
+      "frontend/tests/"
+    ],
+    "non_goals": [
+      "不接入新获取契约或推进2B",
+      "不新增安装状态机"
+    ],
+    "completed": [
+      "下载中心提供原生真实创建入口，创建后回实例页安装",
+      "浏览器替身回归覆盖空实例到创建与安装命令"
+    ],
+    "next_actions": [
+      "交追加 SHA 供定向复核；等待后端契约冻结通知"
+    ],
+    "blockers": [],
+    "dependencies": [
+      "main:docs/M5-FIRST-REVIEW.md",
+      "main:docs/ROADMAP.md"
+    ]
+  },
+  "read_next": [
+    "docs/PLAYER-FLOWS.md",
+    "frontend/src/App.tsx",
+    "frontend/src/components/NativeWorkspace.tsx"
+  ],
+  "working_copy": {
+    "attribution": "本地 worktree 快照；原 owner 与集成关系须重新核对。本人修补前端文件；其余身份 CURRENT 为 bootstrap 快照",
+    "paths": [
+      "frontend/src/pages/DownloadCenter.tsx",
+      "frontend/tests/native-create.browser.mjs"
+    ],
+    "note": "自动化通过；真实原生业务未验"
+  },
+  "evidence": [
+    {
+      "kind": "verified",
+      "ref": "frontend/tests/native-create.browser.mjs",
+      "summary": "native 模式浏览器使用 IPC 替身验证空实例到 create_instance 和 start_instance_install；通过"
+    },
+    {
+      "kind": "verified",
+      "ref": "frontend/",
+      "summary": "pnpm test 97/0；pnpm build 与串行 pnpm build:native 退出0；并发构建曾因共享dist冲突失败"
+    },
+    {
+      "kind": "unverified",
+      "ref": "frontend/",
+      "summary": "真实 Tauri 窗口、真实创建安装和游戏启动未验"
+    }
+  ],
+  "handoff": {
+    "summary": "本地 worktree 快照；活动会话不跨目录迁移。原生新建过渡入口待复核",
+    "last_log": "W-138",
+    "released_session": "6591191a-0044-469a-aa25-76e5ec5f22ec",
+    "released_at": "2026-11-06T04:10:23.372Z",
+    "worktree_snapshot": {
+      "imported_at": "2026-11-06T04:36:35.929Z",
+      "active_session_not_transferred": false
+    }
+  }
+}

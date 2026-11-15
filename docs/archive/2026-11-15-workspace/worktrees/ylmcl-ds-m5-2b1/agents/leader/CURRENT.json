@@ -1,0 +1,69 @@
+{
+  "schema_version": 1,
+  "role": "leader",
+  "revision": 136,
+  "updated_at": "2026-11-06T04:35:34.420Z",
+  "baseline_commit": "593eed1e00acacbf24b705d54f73c1d2b88a1de3",
+  "session": null,
+  "task": {
+    "id": "m5-2a-joint-acceptance",
+    "stage": "两阻塞关闭，组合自动化通过",
+    "status": "done",
+    "objective": "核对25181ac/a4dd345，组合W6+main资料+2A/导航，运行受影响检查并安排后续切片",
+    "scope": [
+      "crates/",
+      "frontend/",
+      "fixtures/",
+      "docs/",
+      "agents/",
+      "scripts/",
+      "AGENTS.md",
+      "WORKSPACE-NOTICE.md",
+      ".gitignore"
+    ],
+    "non_goals": [
+      "不顺手修改生产逻辑",
+      "不修改来源树或冒认其他身份",
+      "不关闭未验窗口/公网发布门",
+      "不推送发布"
+    ],
+    "completed": [
+      "组合485c5c0接入54b383e/25181ac与968acac/a4dd345，未修改生产逻辑",
+      "主控root589/0/1、front97/0、Tauri9/0、双模式资源构建、IPC替身回归通过",
+      "repository22+3及资料/协调检查通过；真实窗口/网络/游戏未验"
+    ],
+    "next_actions": [
+      "从本候选释放后的确切SHA准备后端2B-1、前端2A消费和质量独立树，main发布调度"
+    ],
+    "blockers": [],
+    "dependencies": []
+  },
+  "read_next": [
+    "docs/M5-2A-ACCEPTANCE.md",
+    "docs/ROADMAP.md",
+    "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md"
+  ],
+  "working_copy": {
+    "paths": [],
+    "attribution": "本地 worktree 快照；原 owner 与集成关系须重新核对。leader独立集成；来源dirty保持原状，候选只接明确SHA",
+    "note": "仅组合与验收，发现新问题回原owner"
+  },
+  "evidence": [
+    {
+      "kind": "verified",
+      "ref": "485c5c0af6318e874b1540f051a9af21d32db4ac",
+      "summary": "本轮组合测试root589/0/1、front97/0、Tauri9/0、两种前端构建和IPC替身浏览器回归通过；rootfmt、repository22+3通过；未跑新Clippy/真实窗口/网络/世界。日志target/joint-*。"
+    }
+  ],
+  "handoff": {
+    "summary": "本地 worktree 快照；活动会话不跨目录迁移。2A契约可冻结，导航代码接收；按版本真实目录与类型/样本消费接续，一次安装仍未实现。此候选生产未进main，不关闭W6未验。",
+    "bootstrap_confirmed_by_owner": true,
+    "last_log": "W-139",
+    "released_session": "548ce172-f1d1-41e6-8387-043d9e2677b7",
+    "released_at": "2026-11-06T04:35:34.420Z",
+    "worktree_snapshot": {
+      "imported_at": "2026-11-06T04:36:32.946Z",
+      "active_session_not_transferred": false
+    }
+  }
+}

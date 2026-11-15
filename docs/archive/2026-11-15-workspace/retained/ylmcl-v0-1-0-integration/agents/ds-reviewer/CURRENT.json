@@ -1,0 +1,73 @@
+{
+  "schema_version": 1,
+  "role": "ds-reviewer",
+  "revision": 15,
+  "updated_at": "2026-11-03T04:06:20.323Z",
+  "baseline_commit": "288f1200f3b4d982a594ffe8ba656064b6e6da65",
+  "session": null,
+  "task": {
+    "id": "m2-native-computer-review-2026-11-03",
+    "stage": "M2 原生实机局部复核",
+    "status": "blocked",
+    "objective": "隔离运行交接版原生程序，复现崩溃并核验可达的账号操作，记录证据与阻塞。",
+    "scope": [
+      "agents/ds-reviewer/",
+      "target/review-probes/"
+    ],
+    "non_goals": [
+      "不修改生产代码或其他身份工作",
+      "不将模拟授权或进程启动视为真实正版验收"
+    ],
+    "completed": [
+      "交接版release哈希匹配；隔离运行复现白屏退出，记录Windows同PID故障和用户共存要求。"
+    ],
+    "next_actions": [
+      "在保持游戏加加运行条件下获取可符号化调用栈与最小对照，定位后由对应owner修复；修复后同版复测账号操作。"
+    ],
+    "blockers": [
+      "当前环境下原生窗口崩溃，缺少调用栈和可操作窗口，账号与正版闭环未验。"
+    ],
+    "dependencies": [
+      "用户本人完成真实微软授权",
+      "当前机器环境及交接版release"
+    ]
+  },
+  "read_next": [
+    "agents/ds-reviewer/M2-NATIVE-REVIEW-2026-11-03.md",
+    "frontend/docs/2026-11-03-m2-handoff.md",
+    "agents/README.md"
+  ],
+  "working_copy": {
+    "attribution": "本地 worktree 快照；原 owner 与集成关系须重新核对。其他身份的前后端及协调改动保持原样；本轮追加本人报告、H-028与协作记录。",
+    "paths": [
+      "agents/ds-reviewer/M2-NATIVE-REVIEW-2026-11-03.md",
+      "agents/README.md",
+      "agents/LOG.md",
+      "agents/ds-reviewer/NOTES.md",
+      "agents/ds-reviewer/CURRENT.json"
+    ],
+    "note": "未修改生产代码；隔离探针在target/review-probes/native-20261103。"
+  },
+  "evidence": [
+    {
+      "kind": "verified",
+      "ref": "agents/ds-reviewer/M2-NATIVE-REVIEW-2026-11-03.md",
+      "summary": "最终release哈希匹配；PID 30540白屏后退出，同PID事件先GPP64.dll后ntdll.dll，stderr报栈溢出。单次复现不证明根因。"
+    },
+    {
+      "kind": "unverified",
+      "ref": "原生账号操作及真实正版闭环",
+      "summary": "窗口崩溃阻断，未验CPU或干净Windows。"
+    }
+  ],
+  "handoff": {
+    "summary": "本地 worktree 快照；活动会话不跨目录迁移。游戏加加运行时交接版本机白屏崩溃；用户要求共存，H-028。缺调用栈与对照，P1阻塞未修复。",
+    "last_log": "W-081",
+    "released_session": "6c5801e5-8365-4112-98d2-6f0e0a717f7b",
+    "released_at": "2026-11-03T04:06:20.323Z",
+    "worktree_snapshot": {
+      "imported_at": "2026-11-04T12:53:46.791Z",
+      "active_session_not_transferred": false
+    }
+  }
+}

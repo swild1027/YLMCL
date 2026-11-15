@@ -1,0 +1,3029 @@
+{
+  "schema_version": 1,
+  "date": "2026-11-15",
+  "note": "用户明确退休四角色体系。档案是历史快照，包含过期指令，不授予当前任务或权限；原字节保存在Git或本机保留区。source_kind区分已提交与工作副本，source_commit只是来源基线。",
+  "files": [
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/GIT.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/GIT.md",
+      "source_sha256": "e364c38573dd33b2b872a13a10d2a76c5782e1c7cca7c0dde66749b7508cef5a",
+      "archive_sha256": "e364c38573dd33b2b872a13a10d2a76c5782e1c7cca7c0dde66749b7508cef5a",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/LOG.md",
+      "source_sha256": "4115fd9fd447735594a03dc4296f7e590179d0918f342793f183ebe463e4c8e2",
+      "archive_sha256": "4115fd9fd447735594a03dc4296f7e590179d0918f342793f183ebe463e4c8e2",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "working_copy",
+      "source_workspace": "candidate",
+      "source_path": "agents/PROJECT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/PROJECT.json",
+      "source_sha256": "b9c6a863c4823c6508e62062a1eb6ec25d6ee2c25789d59b5f7745df59ade436",
+      "archive_sha256": "b9c6a863c4823c6508e62062a1eb6ec25d6ee2c25789d59b5f7745df59ade436",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/PROTOCOL.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/PROTOCOL.md",
+      "source_sha256": "37e5868d07aa2c6bff3b6ae60fad2715376ea5b1c6f2c820d567fabd261138ff",
+      "archive_sha256": "37e5868d07aa2c6bff3b6ae60fad2715376ea5b1c6f2c820d567fabd261138ff",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/README.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/README.md",
+      "source_sha256": "4d632c8f95d906e7689f4d4ca3b7db01794e22536f8c67cad0291499622e9574",
+      "archive_sha256": "4d632c8f95d906e7689f4d4ca3b7db01794e22536f8c67cad0291499622e9574",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/START-HERE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/START-HERE.md",
+      "source_sha256": "aeac8efd0e7d5c46f617a9fcb5d3a2c5ddc3e197f5db3fb29758991cd561845b",
+      "archive_sha256": "aeac8efd0e7d5c46f617a9fcb5d3a2c5ddc3e197f5db3fb29758991cd561845b",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/comm.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/comm.mjs.txt",
+      "source_sha256": "ceeb7023243a076a81414f25dd51bfdc6d095aad6d50a26579d2d5046c49fb7d",
+      "archive_sha256": "ceeb7023243a076a81414f25dd51bfdc6d095aad6d50a26579d2d5046c49fb7d",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/comm.test.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/comm.test.mjs.txt",
+      "source_sha256": "9670f6e56429e908d6b14588476b0528f7395f6ad50000c911c75f426d34ec65",
+      "archive_sha256": "9670f6e56429e908d6b14588476b0528f7395f6ad50000c911c75f426d34ec65",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/contract-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/contract-executor/NOTES.md",
+      "source_sha256": "a6a1d6bb610b8928e034fcc5d8b546690c5569d21dd27004ba90133a074825ce",
+      "archive_sha256": "a6a1d6bb610b8928e034fcc5d8b546690c5569d21dd27004ba90133a074825ce",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/coord.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/coord.mjs.txt",
+      "source_sha256": "3a3c05affd5f5bf058b4be0ec1dd33b2fb2a58ffd7e35f543db5fdfd13c61761",
+      "archive_sha256": "3a3c05affd5f5bf058b4be0ec1dd33b2fb2a58ffd7e35f543db5fdfd13c61761",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/coord.test.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/coord.test.mjs.txt",
+      "source_sha256": "da1779e63fb3c79c345bdab265ef470df7d26349665818ce3b6400c35ea6b358",
+      "archive_sha256": "da1779e63fb3c79c345bdab265ef470df7d26349665818ce3b6400c35ea6b358",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/ds-executor/CURRENT.json",
+      "source_sha256": "b708944360077beaa95f13495f59283ab23074a91daf3353077b6fbc319d055d",
+      "archive_sha256": "b708944360077beaa95f13495f59283ab23074a91daf3353077b6fbc319d055d",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/ds-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/ds-executor/NOTES.md",
+      "source_sha256": "b2414e0b92277528d43aaf3e63e83e693a929c9792b564edef4e14721ce3861e",
+      "archive_sha256": "b2414e0b92277528d43aaf3e63e83e693a929c9792b564edef4e14721ce3861e",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "96e02e03aff6f07c291b64139a53539440faee617a8d13937756030d7640ebf2",
+      "archive_sha256": "96e02e03aff6f07c291b64139a53539440faee617a8d13937756030d7640ebf2",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "source_sha256": "05ba709fafc63a5632acbfa3d8be06475e1065c630c8dbe37f2df15fbbc7b619",
+      "archive_sha256": "05ba709fafc63a5632acbfa3d8be06475e1065c630c8dbe37f2df15fbbc7b619",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/ds-reviewer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/ds-reviewer/NOTES.md",
+      "source_sha256": "5ce0729107056b43465fbc0dbbee63cbbee919244c0236e6aa88d5e1785416d7",
+      "archive_sha256": "5ce0729107056b43465fbc0dbbee63cbbee919244c0236e6aa88d5e1785416d7",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "6582382a986988e334d024b8f536acd68ff17681bbf395de122d719e382725b3",
+      "archive_sha256": "6582382a986988e334d024b8f536acd68ff17681bbf395de122d719e382725b3",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/gpt-executor/FRONTEND.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/gpt-executor/FRONTEND.md",
+      "source_sha256": "4e4b2edff8eb6f93a47263e94112c57c8dceea9fd6aa1477163c376197ad4d43",
+      "archive_sha256": "4e4b2edff8eb6f93a47263e94112c57c8dceea9fd6aa1477163c376197ad4d43",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/gpt-executor/M1-1.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/gpt-executor/M1-1.md",
+      "source_sha256": "bb528f47fcb53aa9ad5f3ec98f9777b69cbc9e4073942c9a18569456533a131e",
+      "archive_sha256": "bb528f47fcb53aa9ad5f3ec98f9777b69cbc9e4073942c9a18569456533a131e",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/gpt-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/gpt-executor/NOTES.md",
+      "source_sha256": "130e78ce0f576d8cba602b005e249a2a2e4adc2c8e44a0d4179f55e1bbe0e028",
+      "archive_sha256": "130e78ce0f576d8cba602b005e249a2a2e4adc2c8e44a0d4179f55e1bbe0e028",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "working_copy",
+      "source_workspace": "candidate",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/leader/CURRENT.json",
+      "source_sha256": "2e5f39b70b9176ed2a8422dad2cad2a88548b90a65b65daa94e99119eb2548c7",
+      "archive_sha256": "2e5f39b70b9176ed2a8422dad2cad2a88548b90a65b65daa94e99119eb2548c7",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/leader/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/leader/NOTES.md",
+      "source_sha256": "e2359a0c69c4b345ec4edcac0e15a13cd563319f63b4aa79368132b427652be9",
+      "archive_sha256": "e2359a0c69c4b345ec4edcac0e15a13cd563319f63b4aa79368132b427652be9",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "agents/server-designer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/agents/server-designer/NOTES.md",
+      "source_sha256": "9dd9fc5e55d1f47cf795b7fb677a5269c8e20f34397b6a4d83a0fb0b9a56d367",
+      "archive_sha256": "9dd9fc5e55d1f47cf795b7fb677a5269c8e20f34397b6a4d83a0fb0b9a56d367",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "AGENTS.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/AGENTS.snapshot.md",
+      "source_sha256": "c38cccd8a5979a9ee48c4a3dcdd5d01cb07bfa68afaf73cb379db1eba1106414",
+      "archive_sha256": "c38cccd8a5979a9ee48c4a3dcdd5d01cb07bfa68afaf73cb379db1eba1106414",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "WORKSPACE-NOTICE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/WORKSPACE-NOTICE.md",
+      "source_sha256": "11560d8a2925b579cf51a1447e5436773202db7f326544b0209ffa68ce4e7e08",
+      "archive_sha256": "11560d8a2925b579cf51a1447e5436773202db7f326544b0209ffa68ce4e7e08",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/GIT-WORKFLOW.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/GIT-WORKFLOW.md",
+      "source_sha256": "c1ab453f6e1781f152a0a509d6a6eb5eed55553080089121abfaa9b710686a98",
+      "archive_sha256": "c1ab453f6e1781f152a0a509d6a6eb5eed55553080089121abfaa9b710686a98",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/ROADMAP.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/ROADMAP.md",
+      "source_sha256": "7d3c5ff5d98354a200601e3e21fc1d03889a806f9fb00450c82de2a239ca0913",
+      "archive_sha256": "7d3c5ff5d98354a200601e3e21fc1d03889a806f9fb00450c82de2a239ca0913",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/INTERFACES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/INTERFACES.md",
+      "source_sha256": "cc0f5b0cad46adb7789fe5a41bf79dfff60dcbf581058b63ac7f0cd06aae3e28",
+      "archive_sha256": "cc0f5b0cad46adb7789fe5a41bf79dfff60dcbf581058b63ac7f0cd06aae3e28",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/DEVELOPMENT.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/DEVELOPMENT.md",
+      "source_sha256": "27862807cb85e2f0c918b20c8d1d83dcd77cab6a2ab1169d04d2b118e072f988",
+      "archive_sha256": "27862807cb85e2f0c918b20c8d1d83dcd77cab6a2ab1169d04d2b118e072f988",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/JAVA-MANAGEMENT.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/JAVA-MANAGEMENT.md",
+      "source_sha256": "f753308f04f6ea40d14fa00c46d7e306942f04634fcde73a0139783c6ab8c943",
+      "archive_sha256": "f753308f04f6ea40d14fa00c46d7e306942f04634fcde73a0139783c6ab8c943",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "frontend/NATIVE-RUNBOOK.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/frontend/NATIVE-RUNBOOK.md",
+      "source_sha256": "570895a5f66ed50f8f4a753d0f9acf96e884cb4b1d9f5b2cfc07f1f0e713c92e",
+      "archive_sha256": "570895a5f66ed50f8f4a753d0f9acf96e884cb4b1d9f5b2cfc07f1f0e713c92e",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "frontend/NATIVE-PERFORMANCE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/frontend/NATIVE-PERFORMANCE.md",
+      "source_sha256": "a8ffc4139887ba5508653d589b91e2fba3cd54f7ca1cf8ddb97edd9294b043f9",
+      "archive_sha256": "a8ffc4139887ba5508653d589b91e2fba3cd54f7ca1cf8ddb97edd9294b043f9",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "scripts/worktree-bootstrap.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/scripts/worktree-bootstrap.mjs.txt",
+      "source_sha256": "32884009881ab1bb5f978ae6b6def4f7d09f4e355180ef59fd14ce92a045fe73",
+      "archive_sha256": "32884009881ab1bb5f978ae6b6def4f7d09f4e355180ef59fd14ce92a045fe73",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "scripts/worktree-bootstrap.test.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/scripts/worktree-bootstrap.test.mjs.txt",
+      "source_sha256": "688dcb4bf55c53eb0a9a9f8f9612521b7794d700093af81a99891a29da9f6d73",
+      "archive_sha256": "688dcb4bf55c53eb0a9a9f8f9612521b7794d700093af81a99891a29da9f6d73",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "working_copy",
+      "source_workspace": "candidate",
+      "source_path": "scripts/setup-git-windows.ps1",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/scripts/setup-git-windows.ps1.txt",
+      "source_sha256": "e53f3d9ef4fe2605772e879980b9d031a92f9ba60ca5f4b2ffae8d386e396684",
+      "archive_sha256": "e53f3d9ef4fe2605772e879980b9d031a92f9ba60ca5f4b2ffae8d386e396684",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/DOWNLOAD-ENGINE-PLAN.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-ENGINE-PLAN.md",
+      "source_sha256": "280a6ddaafc404366f17a390b436bab8634ef6bbbcbf7a6b4449a338a2bb9098",
+      "archive_sha256": "280a6ddaafc404366f17a390b436bab8634ef6bbbcbf7a6b4449a338a2bb9098",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/DOWNLOAD-ENGINE-INTERFACES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-ENGINE-INTERFACES.md",
+      "source_sha256": "8ba9afd3cb63ea6c163186cc5f136a4f8eef0729b0e2800e18c9d4ff1b7c46e4",
+      "archive_sha256": "8ba9afd3cb63ea6c163186cc5f136a4f8eef0729b0e2800e18c9d4ff1b7c46e4",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/DOWNLOAD-ENGINE-REVIEW.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-ENGINE-REVIEW.md",
+      "source_sha256": "bcfd3184bcfe99cd2af5a647c0ad7572c91f45431e903453b16dbd074b7aea3b",
+      "archive_sha256": "bcfd3184bcfe99cd2af5a647c0ad7572c91f45431e903453b16dbd074b7aea3b",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-ENGINE-VALIDATION.md",
+      "source_sha256": "5a714a91360616039d854fecc5cb088bf5e6867a9203b905101456d89206da0a",
+      "archive_sha256": "5a714a91360616039d854fecc5cb088bf5e6867a9203b905101456d89206da0a",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/DOWNLOAD-INTERFACES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-INTERFACES.md",
+      "source_sha256": "edce54f3f5017e4cacbb47d9d8ff085ddd20b97fb00fa4207bce9e6532a7259f",
+      "archive_sha256": "edce54f3f5017e4cacbb47d9d8ff085ddd20b97fb00fa4207bce9e6532a7259f",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/DOWNLOAD-PACK.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-PACK.md",
+      "source_sha256": "8f79041f76828d324429c91ac70ae88d7fc1db0d83b7b790c5cd1c2d0fe90796",
+      "archive_sha256": "8f79041f76828d324429c91ac70ae88d7fc1db0d83b7b790c5cd1c2d0fe90796",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/DOWNLOAD-PACK-ACCEPTANCE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-PACK-ACCEPTANCE.md",
+      "source_sha256": "8ddeaa77f24035af2f7933352d21cc77b2c013a954d791d97a42770f3abb00ef",
+      "archive_sha256": "8ddeaa77f24035af2f7933352d21cc77b2c013a954d791d97a42770f3abb00ef",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/LOCAL-VERSIONS-PACK.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/LOCAL-VERSIONS-PACK.md",
+      "source_sha256": "6ce8ef4af1f9e715ff74767750bab5dba5e6c6dee6037be2715bf0de65d868c5",
+      "archive_sha256": "6ce8ef4af1f9e715ff74767750bab5dba5e6c6dee6037be2715bf0de65d868c5",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md",
+      "source_sha256": "95106eba17215c2b06ede06be233375d88a5a94e1ba344b36e750143e464eb95",
+      "archive_sha256": "95106eba17215c2b06ede06be233375d88a5a94e1ba344b36e750143e464eb95",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/M3-M4-PLAN.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/M3-M4-PLAN.md",
+      "source_sha256": "2d19556de8d131a9d6e0b1fd524f285a47c4db81b3d3853d75800c242da6b5e2",
+      "archive_sha256": "2d19556de8d131a9d6e0b1fd524f285a47c4db81b3d3853d75800c242da6b5e2",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/M5-DOWNLOAD-COMMUNITY-PLAN.md",
+      "source_sha256": "210520d2faa8afaab1593b5a35b0ef2b2cc4eb04f6547d1d6412659d0f4adb66",
+      "archive_sha256": "210520d2faa8afaab1593b5a35b0ef2b2cc4eb04f6547d1d6412659d0f4adb66",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/M5-2A-ACCEPTANCE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/M5-2A-ACCEPTANCE.md",
+      "source_sha256": "56e61676cb439e298c2aeb2ad7ef81670a2078a42b75b41a38c73669ebb8e88a",
+      "archive_sha256": "56e61676cb439e298c2aeb2ad7ef81670a2078a42b75b41a38c73669ebb8e88a",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/M5-2B1-ACCEPTANCE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/M5-2B1-ACCEPTANCE.md",
+      "source_sha256": "f6687abe7aa159baa6498aac66170a6b3fdd82c9c68ea02038899a9302b797fc",
+      "archive_sha256": "f6687abe7aa159baa6498aac66170a6b3fdd82c9c68ea02038899a9302b797fc",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/M5-FIRST-REVIEW.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/M5-FIRST-REVIEW.md",
+      "source_sha256": "40158a202904a3146739a86c97b732b34822c2ef2a0939844d79f8470f49354b",
+      "archive_sha256": "40158a202904a3146739a86c97b732b34822c2ef2a0939844d79f8470f49354b",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/NATIVE-COMPATIBILITY.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/NATIVE-COMPATIBILITY.md",
+      "source_sha256": "2fb175e8deae3e20faecf1d94f7d9d4f662eb4a72829139942677544ce829e71",
+      "archive_sha256": "2fb175e8deae3e20faecf1d94f7d9d4f662eb4a72829139942677544ce829e71",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/RELEASE-V0.1.0.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/RELEASE-V0.1.0.md",
+      "source_sha256": "44ef8019abb91097c2539a168b2111803a1ece0249c22d96abc74b7acf065978",
+      "archive_sha256": "44ef8019abb91097c2539a168b2111803a1ece0249c22d96abc74b7acf065978",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/W6-INTEGRATION.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/W6-INTEGRATION.md",
+      "source_sha256": "f2e34d6f0f6a156e9fe5104257dd4bec5f7e7a8b58b24bbd2fd8261dc5ff42e0",
+      "archive_sha256": "f2e34d6f0f6a156e9fe5104257dd4bec5f7e7a8b58b24bbd2fd8261dc5ff42e0",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "AGENTS.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/AGENTS.snapshot.md",
+      "source_sha256": "c38cccd8a5979a9ee48c4a3dcdd5d01cb07bfa68afaf73cb379db1eba1106414",
+      "archive_sha256": "c38cccd8a5979a9ee48c4a3dcdd5d01cb07bfa68afaf73cb379db1eba1106414",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/GIT.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/GIT.md",
+      "source_sha256": "9247e1498b2d4fa74dc3c38d1c193e65d65fc052fe844d22b788618d0f9b0205",
+      "archive_sha256": "9247e1498b2d4fa74dc3c38d1c193e65d65fc052fe844d22b788618d0f9b0205",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "working_copy",
+      "source_workspace": "primary",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/LOG.md",
+      "source_sha256": "6f68d8a80efd019ca8ed354acb1f555b6caf20680362c56b1763a599173c606a",
+      "archive_sha256": "6f68d8a80efd019ca8ed354acb1f555b6caf20680362c56b1763a599173c606a",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/PROJECT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/PROJECT.json",
+      "source_sha256": "6803d35546d91caa96ff709f5100cd385f5811ef88fd0c3d2580fe7719c60130",
+      "archive_sha256": "6803d35546d91caa96ff709f5100cd385f5811ef88fd0c3d2580fe7719c60130",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/PROTOCOL.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/PROTOCOL.md",
+      "source_sha256": "37e5868d07aa2c6bff3b6ae60fad2715376ea5b1c6f2c820d567fabd261138ff",
+      "archive_sha256": "37e5868d07aa2c6bff3b6ae60fad2715376ea5b1c6f2c820d567fabd261138ff",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/README.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/README.md",
+      "source_sha256": "4d632c8f95d906e7689f4d4ca3b7db01794e22536f8c67cad0291499622e9574",
+      "archive_sha256": "4d632c8f95d906e7689f4d4ca3b7db01794e22536f8c67cad0291499622e9574",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/START-HERE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/START-HERE.md",
+      "source_sha256": "aeac8efd0e7d5c46f617a9fcb5d3a2c5ddc3e197f5db3fb29758991cd561845b",
+      "archive_sha256": "aeac8efd0e7d5c46f617a9fcb5d3a2c5ddc3e197f5db3fb29758991cd561845b",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/comm.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/comm.mjs.txt",
+      "source_sha256": "ceeb7023243a076a81414f25dd51bfdc6d095aad6d50a26579d2d5046c49fb7d",
+      "archive_sha256": "ceeb7023243a076a81414f25dd51bfdc6d095aad6d50a26579d2d5046c49fb7d",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/comm.test.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/comm.test.mjs.txt",
+      "source_sha256": "9670f6e56429e908d6b14588476b0528f7395f6ad50000c911c75f426d34ec65",
+      "archive_sha256": "9670f6e56429e908d6b14588476b0528f7395f6ad50000c911c75f426d34ec65",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/contract-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/contract-executor/NOTES.md",
+      "source_sha256": "a6a1d6bb610b8928e034fcc5d8b546690c5569d21dd27004ba90133a074825ce",
+      "archive_sha256": "a6a1d6bb610b8928e034fcc5d8b546690c5569d21dd27004ba90133a074825ce",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/coord.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/coord.mjs.txt",
+      "source_sha256": "3a3c05affd5f5bf058b4be0ec1dd33b2fb2a58ffd7e35f543db5fdfd13c61761",
+      "archive_sha256": "3a3c05affd5f5bf058b4be0ec1dd33b2fb2a58ffd7e35f543db5fdfd13c61761",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/coord.test.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/coord.test.mjs.txt",
+      "source_sha256": "da1779e63fb3c79c345bdab265ef470df7d26349665818ce3b6400c35ea6b358",
+      "archive_sha256": "da1779e63fb3c79c345bdab265ef470df7d26349665818ce3b6400c35ea6b358",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "working_copy",
+      "source_workspace": "primary",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/ds-executor/CURRENT.json",
+      "source_sha256": "e0b7762caa12614cadfbd28b9ca657b94a13344a13ec880dc0accf3935c2ed67",
+      "archive_sha256": "e0b7762caa12614cadfbd28b9ca657b94a13344a13ec880dc0accf3935c2ed67",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "working_copy",
+      "source_workspace": "primary",
+      "source_path": "agents/ds-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/ds-executor/NOTES.md",
+      "source_sha256": "1f36d287f6a0cf424db518468d004d92aef583ed7b188be58b1cca193207f1bc",
+      "archive_sha256": "1f36d287f6a0cf424db518468d004d92aef583ed7b188be58b1cca193207f1bc",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "working_copy",
+      "source_workspace": "primary",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "cb474de5a7f6968d8e69d1c6a78e38de6fc8c8792bca43c07f63e04f8c39e251",
+      "archive_sha256": "cb474de5a7f6968d8e69d1c6a78e38de6fc8c8792bca43c07f63e04f8c39e251",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "source_sha256": "05ba709fafc63a5632acbfa3d8be06475e1065c630c8dbe37f2df15fbbc7b619",
+      "archive_sha256": "05ba709fafc63a5632acbfa3d8be06475e1065c630c8dbe37f2df15fbbc7b619",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "working_copy",
+      "source_workspace": "primary",
+      "source_path": "agents/ds-reviewer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/ds-reviewer/NOTES.md",
+      "source_sha256": "a77dd440fef4f5f310d6c010d38d7e46d39820695a3726a87e06f9bc11fd7a86",
+      "archive_sha256": "a77dd440fef4f5f310d6c010d38d7e46d39820695a3726a87e06f9bc11fd7a86",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "working_copy",
+      "source_workspace": "primary",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "cfdb2998eb2c427de666b0ab9349b170b6e75781ce23e31f3c6e5038da7ce75c",
+      "archive_sha256": "cfdb2998eb2c427de666b0ab9349b170b6e75781ce23e31f3c6e5038da7ce75c",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/gpt-executor/FRONTEND.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/gpt-executor/FRONTEND.md",
+      "source_sha256": "4e4b2edff8eb6f93a47263e94112c57c8dceea9fd6aa1477163c376197ad4d43",
+      "archive_sha256": "4e4b2edff8eb6f93a47263e94112c57c8dceea9fd6aa1477163c376197ad4d43",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/gpt-executor/M1-1.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/gpt-executor/M1-1.md",
+      "source_sha256": "bb528f47fcb53aa9ad5f3ec98f9777b69cbc9e4073942c9a18569456533a131e",
+      "archive_sha256": "bb528f47fcb53aa9ad5f3ec98f9777b69cbc9e4073942c9a18569456533a131e",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/gpt-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/gpt-executor/NOTES.md",
+      "source_sha256": "130e78ce0f576d8cba602b005e249a2a2e4adc2c8e44a0d4179f55e1bbe0e028",
+      "archive_sha256": "130e78ce0f576d8cba602b005e249a2a2e4adc2c8e44a0d4179f55e1bbe0e028",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/leader/CURRENT.json",
+      "source_sha256": "78264e3a570aa6b8a3d913467f91d2d79e7ee241899529d45858b7a752e51887",
+      "archive_sha256": "78264e3a570aa6b8a3d913467f91d2d79e7ee241899529d45858b7a752e51887",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/leader/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/leader/NOTES.md",
+      "source_sha256": "c1cdd2c6dc3b3ddbbcc3a28f50b358e800da535c626e55fc9a2365c6af6e8251",
+      "archive_sha256": "c1cdd2c6dc3b3ddbbcc3a28f50b358e800da535c626e55fc9a2365c6af6e8251",
+      "transformations": []
+    },
+    {
+      "source_commit": "a885ce699d776822832a1e56418278d65acd888c",
+      "source_kind": "commit",
+      "source_workspace": "primary",
+      "source_path": "agents/server-designer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/primary/agents/server-designer/NOTES.md",
+      "source_sha256": "9dd9fc5e55d1f47cf795b7fb677a5269c8e20f34397b6a4d83a0fb0b9a56d367",
+      "archive_sha256": "9dd9fc5e55d1f47cf795b7fb677a5269c8e20f34397b6a4d83a0fb0b9a56d367",
+      "transformations": []
+    },
+    {
+      "source_commit": "b8bc11ea69480f32beadd623be4644d5b2c04d6f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-context-cleanup",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-context-cleanup/agents/ds-executor/CURRENT.json",
+      "source_sha256": "eaada56bc68849906514a370567bb936ee9c4a9b419c5805a17cc999ccf3ceb9",
+      "archive_sha256": "eaada56bc68849906514a370567bb936ee9c4a9b419c5805a17cc999ccf3ceb9",
+      "transformations": []
+    },
+    {
+      "source_commit": "b8bc11ea69480f32beadd623be4644d5b2c04d6f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-context-cleanup",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-context-cleanup/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "4237487861116719bcf53eec6953016c4523e15cca77e6ae3f1f9a9e395c9b25",
+      "archive_sha256": "4237487861116719bcf53eec6953016c4523e15cca77e6ae3f1f9a9e395c9b25",
+      "transformations": []
+    },
+    {
+      "source_commit": "b8bc11ea69480f32beadd623be4644d5b2c04d6f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-context-cleanup",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-context-cleanup/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "64e3d500e6e26599e19e94cfdce8ca69c74ebbcf527833943ab0ec28616dbefb",
+      "archive_sha256": "64e3d500e6e26599e19e94cfdce8ca69c74ebbcf527833943ab0ec28616dbefb",
+      "transformations": []
+    },
+    {
+      "source_commit": "d7001187a96e7964a4b2e882dbfea4dc8b6d982a",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-dispatch-rule",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-dispatch-rule/agents/ds-executor/CURRENT.json",
+      "source_sha256": "0cef4bb6e3d4bd9ed87d21bc37cab2baac9d95ea575df7196a24d1ebe99d2759",
+      "archive_sha256": "0cef4bb6e3d4bd9ed87d21bc37cab2baac9d95ea575df7196a24d1ebe99d2759",
+      "transformations": []
+    },
+    {
+      "source_commit": "d7001187a96e7964a4b2e882dbfea4dc8b6d982a",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-dispatch-rule",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-dispatch-rule/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "d60d995522b2fcbd447dd30b2e56416ea5cda20b42fde2d420be544ecb715c84",
+      "archive_sha256": "d60d995522b2fcbd447dd30b2e56416ea5cda20b42fde2d420be544ecb715c84",
+      "transformations": []
+    },
+    {
+      "source_commit": "d7001187a96e7964a4b2e882dbfea4dc8b6d982a",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-dispatch-rule",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-dispatch-rule/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "86dbd5d570ee5db3bb717b49bbd64a4f74087e7d667748524574c1cb81da8499",
+      "archive_sha256": "86dbd5d570ee5db3bb717b49bbd64a4f74087e7d667748524574c1cb81da8499",
+      "transformations": []
+    },
+    {
+      "source_commit": "f5d7db757a9b891d79529e1be8fb31f6891339e4",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-download-pack-dispatch",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-download-pack-dispatch/agents/ds-executor/CURRENT.json",
+      "source_sha256": "e36393ae8e75518691fd3b4126d9c031dab8ede4803f6c1030e70856c0cd9e46",
+      "archive_sha256": "e36393ae8e75518691fd3b4126d9c031dab8ede4803f6c1030e70856c0cd9e46",
+      "transformations": []
+    },
+    {
+      "source_commit": "f5d7db757a9b891d79529e1be8fb31f6891339e4",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-download-pack-dispatch",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-download-pack-dispatch/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "6cd23a484d2d47e6a2c94657d3c0ae59e739897bc338ad5c4ed800bae81dbc27",
+      "archive_sha256": "6cd23a484d2d47e6a2c94657d3c0ae59e739897bc338ad5c4ed800bae81dbc27",
+      "transformations": []
+    },
+    {
+      "source_commit": "f5d7db757a9b891d79529e1be8fb31f6891339e4",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-download-pack-dispatch",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-download-pack-dispatch/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "a9ef82067b14c2025cea071ac11a0072a817753c43145d8662f2c28bbca83105",
+      "archive_sha256": "a9ef82067b14c2025cea071ac11a0072a817753c43145d8662f2c28bbca83105",
+      "transformations": []
+    },
+    {
+      "source_commit": "66c6bf4cf70137c0b57391cf16ed1d7b78cc7fe9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-leader-greenfield-simplify",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-leader-greenfield-simplify/agents/ds-executor/CURRENT.json",
+      "source_sha256": "f81df52704f3baec54fc059bc96363ee73ca0b8c49df6b1f7037148856b930b4",
+      "archive_sha256": "f81df52704f3baec54fc059bc96363ee73ca0b8c49df6b1f7037148856b930b4",
+      "transformations": []
+    },
+    {
+      "source_commit": "66c6bf4cf70137c0b57391cf16ed1d7b78cc7fe9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-leader-greenfield-simplify",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-leader-greenfield-simplify/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "ce95f58612187d84a43b3899710a0b8e5732f285cb85105f518d3f0d75e5b0f8",
+      "archive_sha256": "ce95f58612187d84a43b3899710a0b8e5732f285cb85105f518d3f0d75e5b0f8",
+      "transformations": []
+    },
+    {
+      "source_commit": "66c6bf4cf70137c0b57391cf16ed1d7b78cc7fe9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-leader-greenfield-simplify",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-leader-greenfield-simplify/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "c3ae5dca3fdc4169a8ed7dbea526aa88538494ce574a3ef82af421e20038546c",
+      "archive_sha256": "c3ae5dca3fdc4169a8ed7dbea526aa88538494ce574a3ef82af421e20038546c",
+      "transformations": []
+    },
+    {
+      "source_commit": "df8f11f500acb9078a16378d8db7768f677283ea",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-leader-m0-fabric-boundary",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-leader-m0-fabric-boundary/agents/ds-executor/CURRENT.json",
+      "source_sha256": "3c404655ad79e48308449e7217d8a13a1e573481a881e8a616aa1cc124acde0c",
+      "archive_sha256": "3c404655ad79e48308449e7217d8a13a1e573481a881e8a616aa1cc124acde0c",
+      "transformations": []
+    },
+    {
+      "source_commit": "df8f11f500acb9078a16378d8db7768f677283ea",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-leader-m0-fabric-boundary",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-leader-m0-fabric-boundary/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "64018717c0d6546a6674669267ae03d0b117cfa9f6d1313aa23ab28275fbdd04",
+      "archive_sha256": "64018717c0d6546a6674669267ae03d0b117cfa9f6d1313aa23ab28275fbdd04",
+      "transformations": []
+    },
+    {
+      "source_commit": "df8f11f500acb9078a16378d8db7768f677283ea",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-leader-m0-fabric-boundary",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-leader-m0-fabric-boundary/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "c955ab3e8336e67b698bc75dc9250c98d608c753163214b863ecd880fe9516fc",
+      "archive_sha256": "c955ab3e8336e67b698bc75dc9250c98d608c753163214b863ecd880fe9516fc",
+      "transformations": []
+    },
+    {
+      "source_commit": "42c8c5e67670d28e716665445b81de32a2d6e5c8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-m5-2b-dispatch",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-m5-2b-dispatch/agents/ds-executor/CURRENT.json",
+      "source_sha256": "809db171c89839b5f802ac514835a129f9db2e7ad8e553e8e6c00cb96c2fdb89",
+      "archive_sha256": "809db171c89839b5f802ac514835a129f9db2e7ad8e553e8e6c00cb96c2fdb89",
+      "transformations": []
+    },
+    {
+      "source_commit": "42c8c5e67670d28e716665445b81de32a2d6e5c8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-m5-2b-dispatch",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-m5-2b-dispatch/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "6478c290b329d065466206e499cdb33049392488afd8636a5749cd307ca48c18",
+      "archive_sha256": "6478c290b329d065466206e499cdb33049392488afd8636a5749cd307ca48c18",
+      "transformations": []
+    },
+    {
+      "source_commit": "42c8c5e67670d28e716665445b81de32a2d6e5c8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-m5-2b-dispatch",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-m5-2b-dispatch/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "b226d81137283a0b70cd2037729b4e0ab777edf8bc170fbda656c1703342b8e9",
+      "archive_sha256": "b226d81137283a0b70cd2037729b4e0ab777edf8bc170fbda656c1703342b8e9",
+      "transformations": []
+    },
+    {
+      "source_commit": "fd7d0f0da2c5746c3b800fb81e3e976ce23eaa64",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-m5-dispatch",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-m5-dispatch/agents/ds-executor/CURRENT.json",
+      "source_sha256": "4626be258f7b51b9aa270a756f745497fbf21730278e2e1c6e191af267a69924",
+      "archive_sha256": "4626be258f7b51b9aa270a756f745497fbf21730278e2e1c6e191af267a69924",
+      "transformations": []
+    },
+    {
+      "source_commit": "fd7d0f0da2c5746c3b800fb81e3e976ce23eaa64",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-m5-dispatch",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-m5-dispatch/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "6810f25629ccadb0c27def7efa7cc41ea3dfb18efa798f31da383b872eda8e74",
+      "archive_sha256": "6810f25629ccadb0c27def7efa7cc41ea3dfb18efa798f31da383b872eda8e74",
+      "transformations": []
+    },
+    {
+      "source_commit": "fd7d0f0da2c5746c3b800fb81e3e976ce23eaa64",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-m5-dispatch",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-m5-dispatch/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "ef6a15836db7d61cb198629c0ad5145ae808eb9c97bffe86b813b25f7df9a50a",
+      "archive_sha256": "ef6a15836db7d61cb198629c0ad5145ae808eb9c97bffe86b813b25f7df9a50a",
+      "transformations": []
+    },
+    {
+      "source_commit": "593eed1e00acacbf24b705d54f73c1d2b88a1de3",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-m5-first-review",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-m5-first-review/agents/ds-executor/CURRENT.json",
+      "source_sha256": "d9be5f3c776e0f78c76dbff8314d51b75670e198317fe5b3301a38e534248a86",
+      "archive_sha256": "d9be5f3c776e0f78c76dbff8314d51b75670e198317fe5b3301a38e534248a86",
+      "transformations": []
+    },
+    {
+      "source_commit": "593eed1e00acacbf24b705d54f73c1d2b88a1de3",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-m5-first-review",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-m5-first-review/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "3671c9fd11a7627fddaf109179426e9b41128cca0a54c8196851c73b5e3588cf",
+      "archive_sha256": "3671c9fd11a7627fddaf109179426e9b41128cca0a54c8196851c73b5e3588cf",
+      "transformations": []
+    },
+    {
+      "source_commit": "593eed1e00acacbf24b705d54f73c1d2b88a1de3",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-m5-first-review",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-m5-first-review/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "6cbc7fd21a27d1bea7dcf09abdeb173c858e29e6a22fc74fd6fcd5d865d7577b",
+      "archive_sha256": "6cbc7fd21a27d1bea7dcf09abdeb173c858e29e6a22fc74fd6fcd5d865d7577b",
+      "transformations": []
+    },
+    {
+      "source_commit": "6d84ff9f021689550ce163f2d5d6e633aacc549d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-native-product",
+      "source_path": "agents/gpt-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-native-product/agents/gpt-reviewer/CURRENT.json",
+      "source_sha256": "cbd101bddd258ccd67ee16f3cdc20813d3d50886f9037c789ebbe6c06655b735",
+      "archive_sha256": "cbd101bddd258ccd67ee16f3cdc20813d3d50886f9037c789ebbe6c06655b735",
+      "transformations": []
+    },
+    {
+      "source_commit": "7c69355337bba770db4f8ba5a3b5537b95ff1643",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-player-flow-plan",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-player-flow-plan/agents/ds-executor/CURRENT.json",
+      "source_sha256": "63262feabe7a8e206bca01677c5f4a87cb80cca54000c293499d8ddf1637f82d",
+      "archive_sha256": "63262feabe7a8e206bca01677c5f4a87cb80cca54000c293499d8ddf1637f82d",
+      "transformations": []
+    },
+    {
+      "source_commit": "7c69355337bba770db4f8ba5a3b5537b95ff1643",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-player-flow-plan",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-player-flow-plan/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "f9beeca2f073ec016ebee2d697301cb08b91de43ee1a56b6c65a7b67e08fd7ae",
+      "archive_sha256": "f9beeca2f073ec016ebee2d697301cb08b91de43ee1a56b6c65a7b67e08fd7ae",
+      "transformations": []
+    },
+    {
+      "source_commit": "7c69355337bba770db4f8ba5a3b5537b95ff1643",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-player-flow-plan",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-player-flow-plan/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "ec94509c8ba61277339b5af3b9591cb1090ba049b43d7f0990395553ecfb549b",
+      "archive_sha256": "ec94509c8ba61277339b5af3b9591cb1090ba049b43d7f0990395553ecfb549b",
+      "transformations": []
+    },
+    {
+      "source_commit": "a1a5079d4c81ad2a2d2c02e9721415a20617a6a7",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-download-pack",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-download-pack/agents/ds-executor/CURRENT.json",
+      "source_sha256": "380d2d3e54443baee8d461bb0f0b028739fe63f460658cc63a44a0b5b9102864",
+      "archive_sha256": "380d2d3e54443baee8d461bb0f0b028739fe63f460658cc63a44a0b5b9102864",
+      "transformations": []
+    },
+    {
+      "source_commit": "604142051a6624dea1a4cf2445915928da54fd78",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-littleskin-wiring",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-littleskin-wiring/agents/ds-executor/CURRENT.json",
+      "source_sha256": "a171dc36f60b193e3e0cd287339eaa7f97dc7a1f45d3098d303a65921c9f385a",
+      "archive_sha256": "a171dc36f60b193e3e0cd287339eaa7f97dc7a1f45d3098d303a65921c9f385a",
+      "transformations": []
+    },
+    {
+      "source_commit": "f3f246f8129ba408e5c59edca191d1579982edbe",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-1",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-1/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "fc154bd0fcfaaeff81a07b9de6da9c122f109167c43ad3fc3c7ce37d3e963583",
+      "archive_sha256": "fc154bd0fcfaaeff81a07b9de6da9c122f109167c43ad3fc3c7ce37d3e963583",
+      "transformations": []
+    },
+    {
+      "source_commit": "f3f246f8129ba408e5c59edca191d1579982edbe",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-1",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-1/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "fa6632f86a960a642c5b6cd7ed669bb5f9a2334bec8521244b1d3b5d3a73cc2e",
+      "archive_sha256": "fa6632f86a960a642c5b6cd7ed669bb5f9a2334bec8521244b1d3b5d3a73cc2e",
+      "transformations": []
+    },
+    {
+      "source_commit": "f3f246f8129ba408e5c59edca191d1579982edbe",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-1",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-1/agents/leader/CURRENT.json",
+      "source_sha256": "fd06a9d7abb81dda15c7dc8b20d0a294a6a0e580a17015ef2fbb23c86eb1f532",
+      "archive_sha256": "fd06a9d7abb81dda15c7dc8b20d0a294a6a0e580a17015ef2fbb23c86eb1f532",
+      "transformations": []
+    },
+    {
+      "source_commit": "25181aca2c8ffba3c4790fa1c0844a697e0c659f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2a",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2a/agents/LOG.md",
+      "source_sha256": "1eaf4a78c1d8973f6e80e56febd84f1f4ccb324b6cfd72b27024566446a6c2f7",
+      "archive_sha256": "1eaf4a78c1d8973f6e80e56febd84f1f4ccb324b6cfd72b27024566446a6c2f7",
+      "transformations": []
+    },
+    {
+      "source_commit": "25181aca2c8ffba3c4790fa1c0844a697e0c659f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2a",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2a/agents/ds-executor/CURRENT.json",
+      "source_sha256": "d488e4501cfab6e2510f9a865b90d4190831e8600f69ad5c6d39fd723c816bec",
+      "archive_sha256": "d488e4501cfab6e2510f9a865b90d4190831e8600f69ad5c6d39fd723c816bec",
+      "transformations": []
+    },
+    {
+      "source_commit": "25181aca2c8ffba3c4790fa1c0844a697e0c659f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2a",
+      "source_path": "agents/ds-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2a/agents/ds-executor/NOTES.md",
+      "source_sha256": "4f75524c43ff4fc70b014c4cd1555d5e59cac9794d141e559678964788223330",
+      "archive_sha256": "4f75524c43ff4fc70b014c4cd1555d5e59cac9794d141e559678964788223330",
+      "transformations": []
+    },
+    {
+      "source_commit": "25181aca2c8ffba3c4790fa1c0844a697e0c659f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2a",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2a/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "989b644d7af750fce57e0b7138d0b654f54b301734cc357a9fac350afd231bd0",
+      "archive_sha256": "989b644d7af750fce57e0b7138d0b654f54b301734cc357a9fac350afd231bd0",
+      "transformations": []
+    },
+    {
+      "source_commit": "25181aca2c8ffba3c4790fa1c0844a697e0c659f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2a",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2a/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "f332ceb9b106b02e5e06def6dd7060114d281710457453e98a14cfabdfa0827b",
+      "archive_sha256": "f332ceb9b106b02e5e06def6dd7060114d281710457453e98a14cfabdfa0827b",
+      "transformations": []
+    },
+    {
+      "source_commit": "25181aca2c8ffba3c4790fa1c0844a697e0c659f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2a",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2a/agents/leader/CURRENT.json",
+      "source_sha256": "86d2a1abfdcd00b1ef0ffb2d705efef7d938bd58c1d46200fcaefa292d4a9ed4",
+      "archive_sha256": "86d2a1abfdcd00b1ef0ffb2d705efef7d938bd58c1d46200fcaefa292d4a9ed4",
+      "transformations": []
+    },
+    {
+      "source_commit": "19d6cf06cd2b741de25c628b72891677e6606639",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2b-quality",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2b-quality/agents/ds-executor/CURRENT.json",
+      "source_sha256": "508eaec3855aeb07a769cce03a096d26ff7beccb6326c1e2ffe38df6fe3310e2",
+      "archive_sha256": "508eaec3855aeb07a769cce03a096d26ff7beccb6326c1e2ffe38df6fe3310e2",
+      "transformations": []
+    },
+    {
+      "source_commit": "19d6cf06cd2b741de25c628b72891677e6606639",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2b-quality",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2b-quality/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "4b73aa1da8183a6e1b068b944d19a1cdd053f7e9197ca5a5713024e9e4f6da36",
+      "archive_sha256": "4b73aa1da8183a6e1b068b944d19a1cdd053f7e9197ca5a5713024e9e4f6da36",
+      "transformations": []
+    },
+    {
+      "source_commit": "19d6cf06cd2b741de25c628b72891677e6606639",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2b-quality",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2b-quality/agents/leader/CURRENT.json",
+      "source_sha256": "0f44d6ba9c9737b584eec7b7b8d01cb465815aeb8ce70f3aec1b42b1a843502f",
+      "archive_sha256": "0f44d6ba9c9737b584eec7b7b8d01cb465815aeb8ce70f3aec1b42b1a843502f",
+      "transformations": []
+    },
+    {
+      "source_commit": "c541132fb1c097e53aa639462bb6b06a2fac729f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2b1",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2b1/agents/LOG.md",
+      "source_sha256": "2b8c426a82af1046e7b4c60901bdd0a96ec86ecd9a201cf97b29f15279d751f6",
+      "archive_sha256": "2b8c426a82af1046e7b4c60901bdd0a96ec86ecd9a201cf97b29f15279d751f6",
+      "transformations": []
+    },
+    {
+      "source_commit": "c541132fb1c097e53aa639462bb6b06a2fac729f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2b1",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2b1/agents/ds-executor/CURRENT.json",
+      "source_sha256": "fd674664cd901e48e782b381ae982c513aad7dde8d6490a78333d8e6d82c40ae",
+      "archive_sha256": "fd674664cd901e48e782b381ae982c513aad7dde8d6490a78333d8e6d82c40ae",
+      "transformations": []
+    },
+    {
+      "source_commit": "c541132fb1c097e53aa639462bb6b06a2fac729f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2b1",
+      "source_path": "agents/ds-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2b1/agents/ds-executor/NOTES.md",
+      "source_sha256": "5d369d37e193bd127663190b838569439023ca9d02b8963f72079a139250b7f4",
+      "archive_sha256": "5d369d37e193bd127663190b838569439023ca9d02b8963f72079a139250b7f4",
+      "transformations": []
+    },
+    {
+      "source_commit": "c541132fb1c097e53aa639462bb6b06a2fac729f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2b1",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2b1/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "289a32c0d3ce5a1606b8c9679c37d46d813e40f1fbef14e623e81c5d5f1cc92d",
+      "archive_sha256": "289a32c0d3ce5a1606b8c9679c37d46d813e40f1fbef14e623e81c5d5f1cc92d",
+      "transformations": []
+    },
+    {
+      "source_commit": "c541132fb1c097e53aa639462bb6b06a2fac729f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2b1",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2b1/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "9c495bbfc460afe25fd47f978b5b1246b7fde92559ef1aea7b396596b06e5e1c",
+      "archive_sha256": "9c495bbfc460afe25fd47f978b5b1246b7fde92559ef1aea7b396596b06e5e1c",
+      "transformations": []
+    },
+    {
+      "source_commit": "c541132fb1c097e53aa639462bb6b06a2fac729f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-m5-2b1",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-m5-2b1/agents/leader/CURRENT.json",
+      "source_sha256": "da125aa56c277cce0cd8ee7ad307a431e79026b30519425d18a453df23e9b753",
+      "archive_sha256": "da125aa56c277cce0cd8ee7ad307a431e79026b30519425d18a453df23e9b753",
+      "transformations": []
+    },
+    {
+      "source_commit": "bc5765797732adf1c5e01c01a1e1bbc5f8065647",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-pack-auth",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-pack-auth/agents/LOG.md",
+      "source_sha256": "48fda16997444173ac71a346de19b22cefb394c3b5243683ed71537637266ce2",
+      "archive_sha256": "48fda16997444173ac71a346de19b22cefb394c3b5243683ed71537637266ce2",
+      "transformations": []
+    },
+    {
+      "source_commit": "bc5765797732adf1c5e01c01a1e1bbc5f8065647",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-pack-auth",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-pack-auth/agents/ds-executor/CURRENT.json",
+      "source_sha256": "25ee484576e07cac130a2bfeadbf57fda9c479d26af5ed629cd10a1425341949",
+      "archive_sha256": "25ee484576e07cac130a2bfeadbf57fda9c479d26af5ed629cd10a1425341949",
+      "transformations": []
+    },
+    {
+      "source_commit": "bc5765797732adf1c5e01c01a1e1bbc5f8065647",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-pack-auth",
+      "source_path": "agents/ds-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-pack-auth/agents/ds-executor/NOTES.md",
+      "source_sha256": "e8b8f30624840d43cf10cda0a62b9495d0f8f3447e6a0d30ea2970f7ef07468e",
+      "archive_sha256": "e8b8f30624840d43cf10cda0a62b9495d0f8f3447e6a0d30ea2970f7ef07468e",
+      "transformations": []
+    },
+    {
+      "source_commit": "fb108e414ec039b53cd5be0ea018d70dafd2b5c6",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-w6-compat",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-w6-compat/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "d17e3253b7ab99d83b8b25ebe8e1fc57f30c6189b16f2372e9a65c4b4d7410f4",
+      "archive_sha256": "d17e3253b7ab99d83b8b25ebe8e1fc57f30c6189b16f2372e9a65c4b4d7410f4",
+      "transformations": []
+    },
+    {
+      "source_commit": "fb108e414ec039b53cd5be0ea018d70dafd2b5c6",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-w6-compat",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-w6-compat/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "fceaf4d3814c16dc6492cb2b5eab7588c701ca8318c86291f897efe0ea8a67f9",
+      "archive_sha256": "fceaf4d3814c16dc6492cb2b5eab7588c701ca8318c86291f897efe0ea8a67f9",
+      "transformations": []
+    },
+    {
+      "source_commit": "fb108e414ec039b53cd5be0ea018d70dafd2b5c6",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-w6-compat",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-w6-compat/agents/leader/CURRENT.json",
+      "source_sha256": "55abfe7d62b64c7f08e4d9ebc25f085d1a8ec6caf2874fb1b9a094fc9799f857",
+      "archive_sha256": "55abfe7d62b64c7f08e4d9ebc25f085d1a8ec6caf2874fb1b9a094fc9799f857",
+      "transformations": []
+    },
+    {
+      "source_commit": "287c3bd4d834ef6bd4fdb36aa21b69c3930b9829",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-w6-download-fix",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-w6-download-fix/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "1c1767258ba09306d7c1243ce6717eb85fd4f5108b07d1ac97e8a9f665e3541a",
+      "archive_sha256": "1c1767258ba09306d7c1243ce6717eb85fd4f5108b07d1ac97e8a9f665e3541a",
+      "transformations": []
+    },
+    {
+      "source_commit": "287c3bd4d834ef6bd4fdb36aa21b69c3930b9829",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-w6-download-fix",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-w6-download-fix/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "d6780d9fc69747b4675e39c5d0c5e9924875def2fefbb95a2a7eb760acddffb4",
+      "archive_sha256": "d6780d9fc69747b4675e39c5d0c5e9924875def2fefbb95a2a7eb760acddffb4",
+      "transformations": []
+    },
+    {
+      "source_commit": "287c3bd4d834ef6bd4fdb36aa21b69c3930b9829",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-w6-download-fix",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-ds-w6-download-fix/agents/leader/CURRENT.json",
+      "source_sha256": "b1aa42148aa2e62eb1b7a93d4c6f46f496ddd563f7b499a4592a59d3b344f2d3",
+      "archive_sha256": "b1aa42148aa2e62eb1b7a93d4c6f46f496ddd563f7b499a4592a59d3b344f2d3",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4dd345648bfffa0963da8cd8cf1987929a11af6",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-download-center",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-download-center/agents/ds-executor/CURRENT.json",
+      "source_sha256": "6f52b12ab807392aa57a7ab531642e7f3923e4e0be5517750986f16f8ad67825",
+      "archive_sha256": "6f52b12ab807392aa57a7ab531642e7f3923e4e0be5517750986f16f8ad67825",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4dd345648bfffa0963da8cd8cf1987929a11af6",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-download-center",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-download-center/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "365716ebbf2621706df70fdb99c0d5aba96d183299e853266ce5714028fb4810",
+      "archive_sha256": "365716ebbf2621706df70fdb99c0d5aba96d183299e853266ce5714028fb4810",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4dd345648bfffa0963da8cd8cf1987929a11af6",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-download-center",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-download-center/agents/leader/CURRENT.json",
+      "source_sha256": "5c02e181cb4bd47cbd68738d90ad5bdb21bb7c668de4be8810a385e4afa4fc80",
+      "archive_sha256": "5c02e181cb4bd47cbd68738d90ad5bdb21bb7c668de4be8810a385e4afa4fc80",
+      "transformations": []
+    },
+    {
+      "source_commit": "fc2cc7510c69c23d4e7e849d619972ee733b7b14",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-download-pack",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-download-pack/agents/ds-executor/CURRENT.json",
+      "source_sha256": "b30aabbffe57407abc6ef9bdbcc4e866c74fe5810e25fb4e36417d7171a9a5a3",
+      "archive_sha256": "b30aabbffe57407abc6ef9bdbcc4e866c74fe5810e25fb4e36417d7171a9a5a3",
+      "transformations": []
+    },
+    {
+      "source_commit": "fc2cc7510c69c23d4e7e849d619972ee733b7b14",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-download-pack",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-download-pack/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "68e87e4a7c0ecb03bda240a87e40c446b569d009eb44cf3983c16cffdfe9b7df",
+      "archive_sha256": "68e87e4a7c0ecb03bda240a87e40c446b569d009eb44cf3983c16cffdfe9b7df",
+      "transformations": []
+    },
+    {
+      "source_commit": "fc2cc7510c69c23d4e7e849d619972ee733b7b14",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-download-pack",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-download-pack/agents/leader/CURRENT.json",
+      "source_sha256": "d3cbb765c5457ee3fd54f443e9579f6fd427e16607c19808b5a52e7e4ae4815f",
+      "archive_sha256": "d3cbb765c5457ee3fd54f443e9579f6fd427e16607c19808b5a52e7e4ae4815f",
+      "transformations": []
+    },
+    {
+      "source_commit": "062f713864b4cf1a96d96431bbd708df578358de",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-launcher-pain-research",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-launcher-pain-research/agents/LOG.md",
+      "source_sha256": "54e575a26448a15b05ed897f843b4075ecb8b18c5428db8665461b63535c2536",
+      "archive_sha256": "54e575a26448a15b05ed897f843b4075ecb8b18c5428db8665461b63535c2536",
+      "transformations": []
+    },
+    {
+      "source_commit": "062f713864b4cf1a96d96431bbd708df578358de",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-launcher-pain-research",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-launcher-pain-research/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "5a5e41444513af01734a74d771e9c2f5fdb18163ed6cac179ca3df705c8bf498",
+      "archive_sha256": "5a5e41444513af01734a74d771e9c2f5fdb18163ed6cac179ca3df705c8bf498",
+      "transformations": []
+    },
+    {
+      "source_commit": "062f713864b4cf1a96d96431bbd708df578358de",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-launcher-pain-research",
+      "source_path": "agents/gpt-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-launcher-pain-research/agents/gpt-executor/NOTES.md",
+      "source_sha256": "2b7d497655e5dfec41941ede4ab359cb0c6773b4cfa7a07969dba5ff9d830b8b",
+      "archive_sha256": "2b7d497655e5dfec41941ede4ab359cb0c6773b4cfa7a07969dba5ff9d830b8b",
+      "transformations": []
+    },
+    {
+      "source_commit": "7e0818163899fe4cb31a338cdf6b2165a317e0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-littleskin-ui",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-littleskin-ui/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "522043293e1e3ab4af2d00e15fb35811d3eda0b2cdaea10e123ed0fd9422045e",
+      "archive_sha256": "522043293e1e3ab4af2d00e15fb35811d3eda0b2cdaea10e123ed0fd9422045e",
+      "transformations": []
+    },
+    {
+      "source_commit": "0c0072f908675021e5b14c9f2192cdd503f5122a",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-contract-consume",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-m5-contract-consume/agents/ds-executor/CURRENT.json",
+      "source_sha256": "196ee5e76067b6a7d248cebcecdfd23ee1a5ee79a9aac4b6ecc3308b13ff5661",
+      "archive_sha256": "196ee5e76067b6a7d248cebcecdfd23ee1a5ee79a9aac4b6ecc3308b13ff5661",
+      "transformations": []
+    },
+    {
+      "source_commit": "0c0072f908675021e5b14c9f2192cdd503f5122a",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-contract-consume",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-m5-contract-consume/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "968481a512db7f663dd5fc5c203525fa67a52026a96b39fb1487916a557863d9",
+      "archive_sha256": "968481a512db7f663dd5fc5c203525fa67a52026a96b39fb1487916a557863d9",
+      "transformations": []
+    },
+    {
+      "source_commit": "0c0072f908675021e5b14c9f2192cdd503f5122a",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-contract-consume",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-m5-contract-consume/agents/leader/CURRENT.json",
+      "source_sha256": "487d9fd9387bdff410f6658d90dfd104fd8b91f9865ca612eb73ebdb1c170edd",
+      "archive_sha256": "487d9fd9387bdff410f6658d90dfd104fd8b91f9865ca612eb73ebdb1c170edd",
+      "transformations": []
+    },
+    {
+      "source_commit": "06bf451468954d012ac1ef7d360826ccbc4cb29f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-copy-fix",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-m5-copy-fix/agents/LOG.md",
+      "source_sha256": "fedb18896df75154f6ee0197d22260599f49e3aa438c4bbc323929547c13a4ce",
+      "archive_sha256": "fedb18896df75154f6ee0197d22260599f49e3aa438c4bbc323929547c13a4ce",
+      "transformations": []
+    },
+    {
+      "source_commit": "06bf451468954d012ac1ef7d360826ccbc4cb29f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-copy-fix",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-m5-copy-fix/agents/ds-executor/CURRENT.json",
+      "source_sha256": "8efcc594f2fb498979647b278e73682024beaa26413d7342a15b6fa613b7f883",
+      "archive_sha256": "8efcc594f2fb498979647b278e73682024beaa26413d7342a15b6fa613b7f883",
+      "transformations": []
+    },
+    {
+      "source_commit": "06bf451468954d012ac1ef7d360826ccbc4cb29f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-copy-fix",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-m5-copy-fix/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "4810cf471bf1bebdc6ce2eb940050819d77f7ff119ea7b8c2c8ae01938d02ca7",
+      "archive_sha256": "4810cf471bf1bebdc6ce2eb940050819d77f7ff119ea7b8c2c8ae01938d02ca7",
+      "transformations": []
+    },
+    {
+      "source_commit": "06bf451468954d012ac1ef7d360826ccbc4cb29f",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-copy-fix",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-m5-copy-fix/agents/leader/CURRENT.json",
+      "source_sha256": "a119010b36d50a5f0ab302845c359ed2eea25136be0b982dc2dbe0491888e0bd",
+      "archive_sha256": "a119010b36d50a5f0ab302845c359ed2eea25136be0b982dc2dbe0491888e0bd",
+      "transformations": []
+    },
+    {
+      "source_commit": "c425a0b6db6b868d7ffc3a5c9a1ae34097846c46",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-native-check",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-m5-native-check/agents/LOG.md",
+      "source_sha256": "bdfad8a8b9cef93e2b2672283c8714d5130bebe165dab0a3fc33d5fa8b0b8364",
+      "archive_sha256": "bdfad8a8b9cef93e2b2672283c8714d5130bebe165dab0a3fc33d5fa8b0b8364",
+      "transformations": []
+    },
+    {
+      "source_commit": "c425a0b6db6b868d7ffc3a5c9a1ae34097846c46",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-native-check",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-m5-native-check/agents/ds-executor/CURRENT.json",
+      "source_sha256": "e4a5edf0593bf93f55efa2df438eefc4d70d408594fbcb696098ea1d8bd5d678",
+      "archive_sha256": "e4a5edf0593bf93f55efa2df438eefc4d70d408594fbcb696098ea1d8bd5d678",
+      "transformations": []
+    },
+    {
+      "source_commit": "c425a0b6db6b868d7ffc3a5c9a1ae34097846c46",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-native-check",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-m5-native-check/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "67fa31611a91dd6c86f728c826d4d877cbf37322be1e92c61620e5cac9b3ca06",
+      "archive_sha256": "67fa31611a91dd6c86f728c826d4d877cbf37322be1e92c61620e5cac9b3ca06",
+      "transformations": []
+    },
+    {
+      "source_commit": "c425a0b6db6b868d7ffc3a5c9a1ae34097846c46",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-native-check",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-m5-native-check/agents/leader/CURRENT.json",
+      "source_sha256": "147aa7a5639431d237b5569f4973d7844aeed044d45f2f2b79f01eb39220c135",
+      "archive_sha256": "147aa7a5639431d237b5569f4973d7844aeed044d45f2f2b79f01eb39220c135",
+      "transformations": []
+    },
+    {
+      "source_commit": "159de9b24fbda7f6a081548718edfe0d1a3457e4",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-w6-second",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-w6-second/agents/LOG.md",
+      "source_sha256": "4f303b2a9892a84eb90bc989ea8fccf8ad7c4d8063644b0a5104a880b9ae00ef",
+      "archive_sha256": "4f303b2a9892a84eb90bc989ea8fccf8ad7c4d8063644b0a5104a880b9ae00ef",
+      "transformations": []
+    },
+    {
+      "source_commit": "159de9b24fbda7f6a081548718edfe0d1a3457e4",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-w6-second",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-w6-second/agents/ds-executor/CURRENT.json",
+      "source_sha256": "ca24b997b207e835a486015e2da431695d2b717aaf12f316a9bd139e0857f227",
+      "archive_sha256": "ca24b997b207e835a486015e2da431695d2b717aaf12f316a9bd139e0857f227",
+      "transformations": []
+    },
+    {
+      "source_commit": "159de9b24fbda7f6a081548718edfe0d1a3457e4",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-w6-second",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-w6-second/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "03bfeaf09efbd230a2c211c410ec55d60020ae5e4bf15bbb54017631bf816f35",
+      "archive_sha256": "03bfeaf09efbd230a2c211c410ec55d60020ae5e4bf15bbb54017631bf816f35",
+      "transformations": []
+    },
+    {
+      "source_commit": "159de9b24fbda7f6a081548718edfe0d1a3457e4",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-w6-second",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-w6-second/agents/leader/CURRENT.json",
+      "source_sha256": "085595a8e042fbbd5929a9e0cafd2a3149db1913715d33b15e6e6309ec1d02ac",
+      "archive_sha256": "085595a8e042fbbd5929a9e0cafd2a3149db1913715d33b15e6e6309ec1d02ac",
+      "transformations": []
+    },
+    {
+      "source_commit": "08c63b96049e5c317741cbba22e60aa872adbef0",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-w6-verify",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-w6-verify/agents/LOG.md",
+      "source_sha256": "fa79455e50b8640589398f058ab73d16cd6da65d6e5ca6d2a322d0a60b5722c4",
+      "archive_sha256": "fa79455e50b8640589398f058ab73d16cd6da65d6e5ca6d2a322d0a60b5722c4",
+      "transformations": []
+    },
+    {
+      "source_commit": "08c63b96049e5c317741cbba22e60aa872adbef0",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-w6-verify",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-w6-verify/agents/ds-executor/CURRENT.json",
+      "source_sha256": "e8ec69624019e9ff773744f7ef973d06d10b3be1cfe7f92d6a78eb73a0fc4aaf",
+      "archive_sha256": "e8ec69624019e9ff773744f7ef973d06d10b3be1cfe7f92d6a78eb73a0fc4aaf",
+      "transformations": []
+    },
+    {
+      "source_commit": "08c63b96049e5c317741cbba22e60aa872adbef0",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-w6-verify",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-w6-verify/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "9359501a6a874e138190f1005a7c3167e466e5849d82274b05d1ca876d76771f",
+      "archive_sha256": "9359501a6a874e138190f1005a7c3167e466e5849d82274b05d1ca876d76771f",
+      "transformations": []
+    },
+    {
+      "source_commit": "08c63b96049e5c317741cbba22e60aa872adbef0",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-w6-verify",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-gpt-w6-verify/agents/leader/CURRENT.json",
+      "source_sha256": "1ea8a40d80b3048d74195e1f7f812ca919452c141802c179929ed01fcefa672e",
+      "archive_sha256": "1ea8a40d80b3048d74195e1f7f812ca919452c141802c179929ed01fcefa672e",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-w6-coordination",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-w6-coordination/agents/ds-executor/CURRENT.json",
+      "source_sha256": "d41eca9e8faeefc1141e21bdbcc86f01442ca7c31670b04be482c5b749d4f79c",
+      "archive_sha256": "d41eca9e8faeefc1141e21bdbcc86f01442ca7c31670b04be482c5b749d4f79c",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-w6-coordination",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-w6-coordination/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "516f5e2afef9b5ebe6872cab427ffd7a3eb7be4608c996a21192ca8c4e605e5f",
+      "archive_sha256": "516f5e2afef9b5ebe6872cab427ffd7a3eb7be4608c996a21192ca8c4e605e5f",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-w6-coordination",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/worktrees/ylmcl-w6-coordination/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "6907e6a75df75e22604406de61b6ad1dd2d2915224652efe2ba84aaac7e1a35b",
+      "archive_sha256": "6907e6a75df75e22604406de61b6ad1dd2d2915224652efe2ba84aaac7e1a35b",
+      "transformations": []
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "scripts/workspace-hygiene.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/scripts/workspace-hygiene.mjs.txt",
+      "source_sha256": "4fa716ebb61666054e88c6a7afa60492b781e480049120ec3fb69476b81db744",
+      "archive_sha256": "4fa716ebb61666054e88c6a7afa60492b781e480049120ec3fb69476b81db744",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "a4e01d7709895e5868784391d2e02eb6962bb8c0",
+      "source_kind": "commit",
+      "source_workspace": "candidate",
+      "source_path": "docs/GITHUB-UPLOAD.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/candidate/docs/GITHUB-UPLOAD.md",
+      "source_sha256": "518b704dcf6466cee2d76a469ed73f312f19af87679d182740aa4f37d19063c9",
+      "archive_sha256": "011985994e8e475776d5a2a3dbc62d344523d498ede78a6d4ef51603ce3a0495",
+      "transformations": [
+        "redact_local_user_identifier"
+      ]
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "AGENTS.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/AGENTS.snapshot.md",
+      "source_sha256": "91c17472d4360a454d338fa836c89d38e23b29c65a60f8ee04d8d4c50ceb1de0",
+      "archive_sha256": "91c17472d4360a454d338fa836c89d38e23b29c65a60f8ee04d8d4c50ceb1de0",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/GIT.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/GIT.md",
+      "source_sha256": "606aa600c91fb40891d8533e8774225174e19e59cccb9802811fd07c6560516c",
+      "archive_sha256": "606aa600c91fb40891d8533e8774225174e19e59cccb9802811fd07c6560516c",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/LOG.md",
+      "source_sha256": "f3b6104046fbe592cf12db49e237addeea0b3bb9fa3ac816121e9a9b14114c08",
+      "archive_sha256": "f3b6104046fbe592cf12db49e237addeea0b3bb9fa3ac816121e9a9b14114c08",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/PROJECT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/PROJECT.json",
+      "source_sha256": "88d4a4b8c688ec6366dcb47252c6beca79b152c834c7c07b5d1975d9498f31f9",
+      "archive_sha256": "88d4a4b8c688ec6366dcb47252c6beca79b152c834c7c07b5d1975d9498f31f9",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/PROTOCOL.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/PROTOCOL.md",
+      "source_sha256": "e1998a03fcb883dab0255ece0f8f43e1a1d777681d30a39a53ec006b09cb5643",
+      "archive_sha256": "e1998a03fcb883dab0255ece0f8f43e1a1d777681d30a39a53ec006b09cb5643",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/README.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/README.md",
+      "source_sha256": "6d0eb141acf9a34ddb88015d2db47eccc1e40bff9a716dec1f0372610e1549d5",
+      "archive_sha256": "6d0eb141acf9a34ddb88015d2db47eccc1e40bff9a716dec1f0372610e1549d5",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/START-HERE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/START-HERE.md",
+      "source_sha256": "7cb962cad702bb71bba3199d1150f7203113e4bad36264a447cf6cfa88fab533",
+      "archive_sha256": "7cb962cad702bb71bba3199d1150f7203113e4bad36264a447cf6cfa88fab533",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/contract-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/contract-executor/NOTES.md",
+      "source_sha256": "c51c2f98d3abc495f43918e6cc6f07482268ed565aa060792f624df88e2572a2",
+      "archive_sha256": "c51c2f98d3abc495f43918e6cc6f07482268ed565aa060792f624df88e2572a2",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/coord.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/coord.mjs.txt",
+      "source_sha256": "a6920c461c657a5255328d7bab09ca5175a51789374181a1528d101ebce55ff0",
+      "archive_sha256": "a6920c461c657a5255328d7bab09ca5175a51789374181a1528d101ebce55ff0",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/coord.test.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/coord.test.mjs.txt",
+      "source_sha256": "9ac3e24f82412b5bdb57e25e7ba329d73db15250a655c00cadb1a05bb85bcf41",
+      "archive_sha256": "9ac3e24f82412b5bdb57e25e7ba329d73db15250a655c00cadb1a05bb85bcf41",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/ds-executor/CURRENT.json",
+      "source_sha256": "4aea68a21303e3627fd541931d29e67a0f12ebca79489a12407f4a1910033b62",
+      "archive_sha256": "4aea68a21303e3627fd541931d29e67a0f12ebca79489a12407f4a1910033b62",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/ds-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/ds-executor/NOTES.md",
+      "source_sha256": "f546535b723d06ad2b4fe68a08d335f5565fb1ede852ac273c608435e05c44a4",
+      "archive_sha256": "f546535b723d06ad2b4fe68a08d335f5565fb1ede852ac273c608435e05c44a4",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "cfb9449ab2b9c66b9836291d841e7e6eac5c76d3c4d6db7071fced760b4c2e6c",
+      "archive_sha256": "cfb9449ab2b9c66b9836291d841e7e6eac5c76d3c4d6db7071fced760b4c2e6c",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "source_sha256": "636b7968aadf2d4b4b4b56a8efbbfcf0a2b8362f511dba09af050bf51cb4f6bd",
+      "archive_sha256": "636b7968aadf2d4b4b4b56a8efbbfcf0a2b8362f511dba09af050bf51cb4f6bd",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/ds-reviewer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/ds-reviewer/NOTES.md",
+      "source_sha256": "0377ed2abbb1b65461e19c575ac74a2491b9eafc6dcced7211c7200cbf701ab6",
+      "archive_sha256": "0377ed2abbb1b65461e19c575ac74a2491b9eafc6dcced7211c7200cbf701ab6",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "f883d4a07c5bd0a89e677a0784f0e77b15087885d90aef00029cb2028e2273be",
+      "archive_sha256": "f883d4a07c5bd0a89e677a0784f0e77b15087885d90aef00029cb2028e2273be",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/gpt-executor/FRONTEND.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/gpt-executor/FRONTEND.md",
+      "source_sha256": "fb6db9fa6bd7704883ba80cc917b83e7103321e080fb05afc118b99eb33e7214",
+      "archive_sha256": "fb6db9fa6bd7704883ba80cc917b83e7103321e080fb05afc118b99eb33e7214",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/gpt-executor/M1-1.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/gpt-executor/M1-1.md",
+      "source_sha256": "e0b9cf89e12fd036822c10f2f99a255f3d5aabfee6375242ca6a8b553474fb84",
+      "archive_sha256": "e0b9cf89e12fd036822c10f2f99a255f3d5aabfee6375242ca6a8b553474fb84",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/gpt-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/gpt-executor/NOTES.md",
+      "source_sha256": "e6b1e85c0c0a62cd79d33f4226c6bc087970c813824e5fc3df37a26c6c20ba23",
+      "archive_sha256": "e6b1e85c0c0a62cd79d33f4226c6bc087970c813824e5fc3df37a26c6c20ba23",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/leader/CURRENT.json",
+      "source_sha256": "f38d8ccd23e712db18efa372eb5c9be670ea627726f3d8af1ecb30343a0fc768",
+      "archive_sha256": "f38d8ccd23e712db18efa372eb5c9be670ea627726f3d8af1ecb30343a0fc768",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/leader/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/leader/NOTES.md",
+      "source_sha256": "3f6b19ba86c79dca46de1faa1ee3b21042012358878dc2570e8f74a943602749",
+      "archive_sha256": "3f6b19ba86c79dca46de1faa1ee3b21042012358878dc2570e8f74a943602749",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/server-designer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/server-designer/NOTES.md",
+      "source_sha256": "3350a383e599910d77a8792f24706e933525909bc252d2d3cd73a1c0706bf5d7",
+      "archive_sha256": "3350a383e599910d77a8792f24706e933525909bc252d2d3cd73a1c0706bf5d7",
+      "transformations": []
+    },
+    {
+      "source_commit": "1826f71d935f3daf1a98c0726d5bb25b1fc70cf9",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-ds-review-w6",
+      "source_path": "agents/ds-reviewer/W6-M5-1-REVIEW-2026-11-05.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-ds-review-w6/agents/ds-reviewer/W6-M5-1-REVIEW-2026-11-05.md",
+      "source_sha256": "d8b29a4d49923a25b8c4ea9d3c6882c52b565f61c2cba1b361c351eb4a9260a1",
+      "archive_sha256": "03f093fda8d5c4fb116a32f6881c86dacebaf3a41200c1cd15daecbc40659115",
+      "transformations": [
+        "redact_local_user_identifier"
+      ]
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "AGENTS.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/AGENTS.snapshot.md",
+      "source_sha256": "91c17472d4360a454d338fa836c89d38e23b29c65a60f8ee04d8d4c50ceb1de0",
+      "archive_sha256": "91c17472d4360a454d338fa836c89d38e23b29c65a60f8ee04d8d4c50ceb1de0",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/GIT.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/GIT.md",
+      "source_sha256": "606aa600c91fb40891d8533e8774225174e19e59cccb9802811fd07c6560516c",
+      "archive_sha256": "606aa600c91fb40891d8533e8774225174e19e59cccb9802811fd07c6560516c",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/LOG.md",
+      "source_sha256": "bee617bc6e31813aad9de818138db148f4d6d6c35e271f4e8fa256b3a807d257",
+      "archive_sha256": "bee617bc6e31813aad9de818138db148f4d6d6c35e271f4e8fa256b3a807d257",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/PROJECT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/PROJECT.json",
+      "source_sha256": "eacb59b32bf90ee18746c45144a9e335f989036917138a4b9631d7932a6f22ec",
+      "archive_sha256": "eacb59b32bf90ee18746c45144a9e335f989036917138a4b9631d7932a6f22ec",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/PROTOCOL.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/PROTOCOL.md",
+      "source_sha256": "e1998a03fcb883dab0255ece0f8f43e1a1d777681d30a39a53ec006b09cb5643",
+      "archive_sha256": "e1998a03fcb883dab0255ece0f8f43e1a1d777681d30a39a53ec006b09cb5643",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/README.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/README.md",
+      "source_sha256": "9cca06824cfeb862fc40f9db509a65c76b3338e67592e55453f07127c5cbede6",
+      "archive_sha256": "9cca06824cfeb862fc40f9db509a65c76b3338e67592e55453f07127c5cbede6",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/START-HERE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/START-HERE.md",
+      "source_sha256": "7cb962cad702bb71bba3199d1150f7203113e4bad36264a447cf6cfa88fab533",
+      "archive_sha256": "7cb962cad702bb71bba3199d1150f7203113e4bad36264a447cf6cfa88fab533",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/contract-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/contract-executor/NOTES.md",
+      "source_sha256": "c51c2f98d3abc495f43918e6cc6f07482268ed565aa060792f624df88e2572a2",
+      "archive_sha256": "c51c2f98d3abc495f43918e6cc6f07482268ed565aa060792f624df88e2572a2",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/coord.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/coord.mjs.txt",
+      "source_sha256": "a6920c461c657a5255328d7bab09ca5175a51789374181a1528d101ebce55ff0",
+      "archive_sha256": "a6920c461c657a5255328d7bab09ca5175a51789374181a1528d101ebce55ff0",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/coord.test.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/coord.test.mjs.txt",
+      "source_sha256": "9ac3e24f82412b5bdb57e25e7ba329d73db15250a655c00cadb1a05bb85bcf41",
+      "archive_sha256": "9ac3e24f82412b5bdb57e25e7ba329d73db15250a655c00cadb1a05bb85bcf41",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/ds-executor/CURRENT.json",
+      "source_sha256": "c8ee6fe89a840d0981a9bfc76e566b353cf4ec6b08e69be0326dfe96b041a7cb",
+      "archive_sha256": "c8ee6fe89a840d0981a9bfc76e566b353cf4ec6b08e69be0326dfe96b041a7cb",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/ds-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/ds-executor/NOTES.md",
+      "source_sha256": "f546535b723d06ad2b4fe68a08d335f5565fb1ede852ac273c608435e05c44a4",
+      "archive_sha256": "f546535b723d06ad2b4fe68a08d335f5565fb1ede852ac273c608435e05c44a4",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "a43dfb57bb207f72273baeb896a137581651deddc0d86862a7621f660df91ab4",
+      "archive_sha256": "a43dfb57bb207f72273baeb896a137581651deddc0d86862a7621f660df91ab4",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "source_sha256": "636b7968aadf2d4b4b4b56a8efbbfcf0a2b8362f511dba09af050bf51cb4f6bd",
+      "archive_sha256": "636b7968aadf2d4b4b4b56a8efbbfcf0a2b8362f511dba09af050bf51cb4f6bd",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/ds-reviewer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/ds-reviewer/NOTES.md",
+      "source_sha256": "319dc7c2da90969d84ad4e30745f83b2dff78b272483e1eaa0c08e70b4b6a595",
+      "archive_sha256": "319dc7c2da90969d84ad4e30745f83b2dff78b272483e1eaa0c08e70b4b6a595",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "fb05467c786158d22a0dcebe7b8ad6b70d5bf27ece4a9709a1d8cd21c95d25c2",
+      "archive_sha256": "fb05467c786158d22a0dcebe7b8ad6b70d5bf27ece4a9709a1d8cd21c95d25c2",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/gpt-executor/FRONTEND.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/gpt-executor/FRONTEND.md",
+      "source_sha256": "fb6db9fa6bd7704883ba80cc917b83e7103321e080fb05afc118b99eb33e7214",
+      "archive_sha256": "fb6db9fa6bd7704883ba80cc917b83e7103321e080fb05afc118b99eb33e7214",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/gpt-executor/M1-1.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/gpt-executor/M1-1.md",
+      "source_sha256": "e0b9cf89e12fd036822c10f2f99a255f3d5aabfee6375242ca6a8b553474fb84",
+      "archive_sha256": "e0b9cf89e12fd036822c10f2f99a255f3d5aabfee6375242ca6a8b553474fb84",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/gpt-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/gpt-executor/NOTES.md",
+      "source_sha256": "ca8335c62d3cb53a261d77c0db4503183c905a2390af437e6f2e0a2d190981f0",
+      "archive_sha256": "ca8335c62d3cb53a261d77c0db4503183c905a2390af437e6f2e0a2d190981f0",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/leader/CURRENT.json",
+      "source_sha256": "b6b980bf41be922a229f3802e813461167c8313df562ff8692dd69cab877395e",
+      "archive_sha256": "b6b980bf41be922a229f3802e813461167c8313df562ff8692dd69cab877395e",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/leader/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/leader/NOTES.md",
+      "source_sha256": "7774fa4c64f163b8b56c41e8c4040418d1ceaa3cb625a224052d0cdf6730c502",
+      "archive_sha256": "7774fa4c64f163b8b56c41e8c4040418d1ceaa3cb625a224052d0cdf6730c502",
+      "transformations": []
+    },
+    {
+      "source_commit": "fbbbb07c75b8adc250f83f2ac314332425cfffe5",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-m5-0",
+      "source_path": "agents/server-designer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-m5-0/agents/server-designer/NOTES.md",
+      "source_sha256": "3350a383e599910d77a8792f24706e933525909bc252d2d3cd73a1c0706bf5d7",
+      "archive_sha256": "3350a383e599910d77a8792f24706e933525909bc252d2d3cd73a1c0706bf5d7",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "AGENTS.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/AGENTS.snapshot.md",
+      "source_sha256": "c38cccd8a5979a9ee48c4a3dcdd5d01cb07bfa68afaf73cb379db1eba1106414",
+      "archive_sha256": "c38cccd8a5979a9ee48c4a3dcdd5d01cb07bfa68afaf73cb379db1eba1106414",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/GIT.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/GIT.md",
+      "source_sha256": "9247e1498b2d4fa74dc3c38d1c193e65d65fc052fe844d22b788618d0f9b0205",
+      "archive_sha256": "9247e1498b2d4fa74dc3c38d1c193e65d65fc052fe844d22b788618d0f9b0205",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/LOG.md",
+      "source_sha256": "c2ad217e9f2c5b8d7aa651137515811fe4920d1e6ab06afd436e96a0a2302657",
+      "archive_sha256": "c2ad217e9f2c5b8d7aa651137515811fe4920d1e6ab06afd436e96a0a2302657",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/PROJECT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/PROJECT.json",
+      "source_sha256": "6803d35546d91caa96ff709f5100cd385f5811ef88fd0c3d2580fe7719c60130",
+      "archive_sha256": "6803d35546d91caa96ff709f5100cd385f5811ef88fd0c3d2580fe7719c60130",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/PROTOCOL.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/PROTOCOL.md",
+      "source_sha256": "37e5868d07aa2c6bff3b6ae60fad2715376ea5b1c6f2c820d567fabd261138ff",
+      "archive_sha256": "37e5868d07aa2c6bff3b6ae60fad2715376ea5b1c6f2c820d567fabd261138ff",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/README.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/README.md",
+      "source_sha256": "4d632c8f95d906e7689f4d4ca3b7db01794e22536f8c67cad0291499622e9574",
+      "archive_sha256": "4d632c8f95d906e7689f4d4ca3b7db01794e22536f8c67cad0291499622e9574",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/START-HERE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/START-HERE.md",
+      "source_sha256": "aeac8efd0e7d5c46f617a9fcb5d3a2c5ddc3e197f5db3fb29758991cd561845b",
+      "archive_sha256": "aeac8efd0e7d5c46f617a9fcb5d3a2c5ddc3e197f5db3fb29758991cd561845b",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/comm.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/comm.mjs.txt",
+      "source_sha256": "ceeb7023243a076a81414f25dd51bfdc6d095aad6d50a26579d2d5046c49fb7d",
+      "archive_sha256": "ceeb7023243a076a81414f25dd51bfdc6d095aad6d50a26579d2d5046c49fb7d",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/comm.test.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/comm.test.mjs.txt",
+      "source_sha256": "9670f6e56429e908d6b14588476b0528f7395f6ad50000c911c75f426d34ec65",
+      "archive_sha256": "9670f6e56429e908d6b14588476b0528f7395f6ad50000c911c75f426d34ec65",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/contract-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/contract-executor/NOTES.md",
+      "source_sha256": "a6a1d6bb610b8928e034fcc5d8b546690c5569d21dd27004ba90133a074825ce",
+      "archive_sha256": "a6a1d6bb610b8928e034fcc5d8b546690c5569d21dd27004ba90133a074825ce",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/coord.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/coord.mjs.txt",
+      "source_sha256": "3a3c05affd5f5bf058b4be0ec1dd33b2fb2a58ffd7e35f543db5fdfd13c61761",
+      "archive_sha256": "3a3c05affd5f5bf058b4be0ec1dd33b2fb2a58ffd7e35f543db5fdfd13c61761",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/coord.test.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/coord.test.mjs.txt",
+      "source_sha256": "da1779e63fb3c79c345bdab265ef470df7d26349665818ce3b6400c35ea6b358",
+      "archive_sha256": "da1779e63fb3c79c345bdab265ef470df7d26349665818ce3b6400c35ea6b358",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/ds-executor/CURRENT.json",
+      "source_sha256": "b708944360077beaa95f13495f59283ab23074a91daf3353077b6fbc319d055d",
+      "archive_sha256": "b708944360077beaa95f13495f59283ab23074a91daf3353077b6fbc319d055d",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/ds-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/ds-executor/NOTES.md",
+      "source_sha256": "b2414e0b92277528d43aaf3e63e83e693a929c9792b564edef4e14721ce3861e",
+      "archive_sha256": "b2414e0b92277528d43aaf3e63e83e693a929c9792b564edef4e14721ce3861e",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "96e02e03aff6f07c291b64139a53539440faee617a8d13937756030d7640ebf2",
+      "archive_sha256": "96e02e03aff6f07c291b64139a53539440faee617a8d13937756030d7640ebf2",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "source_sha256": "05ba709fafc63a5632acbfa3d8be06475e1065c630c8dbe37f2df15fbbc7b619",
+      "archive_sha256": "05ba709fafc63a5632acbfa3d8be06475e1065c630c8dbe37f2df15fbbc7b619",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/ds-reviewer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/ds-reviewer/NOTES.md",
+      "source_sha256": "5ce0729107056b43465fbc0dbbee63cbbee919244c0236e6aa88d5e1785416d7",
+      "archive_sha256": "5ce0729107056b43465fbc0dbbee63cbbee919244c0236e6aa88d5e1785416d7",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "d4838d7622b0a01be9c73e39da3d5c49957474f1b186cceec3d1e36c2f608641",
+      "archive_sha256": "d4838d7622b0a01be9c73e39da3d5c49957474f1b186cceec3d1e36c2f608641",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/gpt-executor/FRONTEND.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/gpt-executor/FRONTEND.md",
+      "source_sha256": "4e4b2edff8eb6f93a47263e94112c57c8dceea9fd6aa1477163c376197ad4d43",
+      "archive_sha256": "4e4b2edff8eb6f93a47263e94112c57c8dceea9fd6aa1477163c376197ad4d43",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/gpt-executor/M1-1.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/gpt-executor/M1-1.md",
+      "source_sha256": "bb528f47fcb53aa9ad5f3ec98f9777b69cbc9e4073942c9a18569456533a131e",
+      "archive_sha256": "bb528f47fcb53aa9ad5f3ec98f9777b69cbc9e4073942c9a18569456533a131e",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/gpt-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/gpt-executor/NOTES.md",
+      "source_sha256": "130e78ce0f576d8cba602b005e249a2a2e4adc2c8e44a0d4179f55e1bbe0e028",
+      "archive_sha256": "130e78ce0f576d8cba602b005e249a2a2e4adc2c8e44a0d4179f55e1bbe0e028",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/leader/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/leader/CURRENT.json",
+      "source_sha256": "78264e3a570aa6b8a3d913467f91d2d79e7ee241899529d45858b7a752e51887",
+      "archive_sha256": "78264e3a570aa6b8a3d913467f91d2d79e7ee241899529d45858b7a752e51887",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/leader/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/leader/NOTES.md",
+      "source_sha256": "c1cdd2c6dc3b3ddbbcc3a28f50b358e800da535c626e55fc9a2365c6af6e8251",
+      "archive_sha256": "c1cdd2c6dc3b3ddbbcc3a28f50b358e800da535c626e55fc9a2365c6af6e8251",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": "agents/server-designer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/agents/server-designer/NOTES.md",
+      "source_sha256": "9dd9fc5e55d1f47cf795b7fb677a5269c8e20f34397b6a4d83a0fb0b9a56d367",
+      "archive_sha256": "9dd9fc5e55d1f47cf795b7fb677a5269c8e20f34397b6a4d83a0fb0b9a56d367",
+      "transformations": []
+    },
+    {
+      "source_commit": "bed6524ac32cfc09122181ad4aebd87f3e886926",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-gpt-pack-auth",
+      "source_path": ".checkpoint-patch.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-gpt-pack-auth/.checkpoint-patch.json",
+      "source_sha256": "424e79c25932700431d88f8ed6b8130e434016a80909a05df9b9b5aec8ac1ee3",
+      "archive_sha256": "424e79c25932700431d88f8ed6b8130e434016a80909a05df9b9b5aec8ac1ee3",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "AGENTS.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/AGENTS.snapshot.md",
+      "source_sha256": "d259e44e14d869a90c45b3e4401edec28607f28d49ea49c3b98e0555e931f6b4",
+      "archive_sha256": "d259e44e14d869a90c45b3e4401edec28607f28d49ea49c3b98e0555e931f6b4",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/GIT.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/GIT.md",
+      "source_sha256": "b6db1fc2a3fb986739a38203bc1c0fa1442390a4a192ededb1717e8c19f227f4",
+      "archive_sha256": "b6db1fc2a3fb986739a38203bc1c0fa1442390a4a192ededb1717e8c19f227f4",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/LOG.md",
+      "source_sha256": "6d23284583b4e1a68ed8cd01f3977867b909250ecd446f46349bcc8880e0360b",
+      "archive_sha256": "6d23284583b4e1a68ed8cd01f3977867b909250ecd446f46349bcc8880e0360b",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/PROJECT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/PROJECT.json",
+      "source_sha256": "d6abbe9b37a025ba5547bbfe39ea76b8ddfb68481ed7e3c803082c7e1d54c870",
+      "archive_sha256": "d6abbe9b37a025ba5547bbfe39ea76b8ddfb68481ed7e3c803082c7e1d54c870",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/PROTOCOL.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/PROTOCOL.md",
+      "source_sha256": "22ff5ffb4138be230f5233544586a17b88e90ac144b1c99ee2fa8bfdfe3cb639",
+      "archive_sha256": "22ff5ffb4138be230f5233544586a17b88e90ac144b1c99ee2fa8bfdfe3cb639",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/README.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/README.md",
+      "source_sha256": "aadc720126612bb8a11f5810ffec786e58d25b30477c5f716d4b472ee48dae39",
+      "archive_sha256": "aadc720126612bb8a11f5810ffec786e58d25b30477c5f716d4b472ee48dae39",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/START-HERE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/START-HERE.md",
+      "source_sha256": "401740ad13588a54014aad5e7aa3d2dff6178e146f0ac7946718b23c9557c689",
+      "archive_sha256": "401740ad13588a54014aad5e7aa3d2dff6178e146f0ac7946718b23c9557c689",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/contract-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/contract-executor/NOTES.md",
+      "source_sha256": "c51c2f98d3abc495f43918e6cc6f07482268ed565aa060792f624df88e2572a2",
+      "archive_sha256": "c51c2f98d3abc495f43918e6cc6f07482268ed565aa060792f624df88e2572a2",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/coord.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/coord.mjs.txt",
+      "source_sha256": "3919473627f1dfd9a6dc2486b9837c32ad61fd883947f5cbc3e0075e4a252d19",
+      "archive_sha256": "3919473627f1dfd9a6dc2486b9837c32ad61fd883947f5cbc3e0075e4a252d19",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/coord.test.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/coord.test.mjs.txt",
+      "source_sha256": "0b8984089b8a7f17026ed8167844387945d41e274a560ce2e3739377b5f96c2d",
+      "archive_sha256": "0b8984089b8a7f17026ed8167844387945d41e274a560ce2e3739377b5f96c2d",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/ds-executor/CURRENT.json",
+      "source_sha256": "36ff650a124bf64773a449607977c1158d7f88b07d76e801f609c1db2b5278cf",
+      "archive_sha256": "36ff650a124bf64773a449607977c1158d7f88b07d76e801f609c1db2b5278cf",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/ds-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/ds-executor/NOTES.md",
+      "source_sha256": "2576604c4909dc2d2dcee893dc1a856fd75cf000fe388f5d22145a39ae1c7827",
+      "archive_sha256": "2576604c4909dc2d2dcee893dc1a856fd75cf000fe388f5d22145a39ae1c7827",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "cd7ca6400eed50d49f5442902f528d81a364d6bcf45112b00bb0420f0d7fcc16",
+      "archive_sha256": "cd7ca6400eed50d49f5442902f528d81a364d6bcf45112b00bb0420f0d7fcc16",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "source_sha256": "636b7968aadf2d4b4b4b56a8efbbfcf0a2b8362f511dba09af050bf51cb4f6bd",
+      "archive_sha256": "636b7968aadf2d4b4b4b56a8efbbfcf0a2b8362f511dba09af050bf51cb4f6bd",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/ds-reviewer/M2-NATIVE-REVIEW-2026-11-03.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/ds-reviewer/M2-NATIVE-REVIEW-2026-11-03.md",
+      "source_sha256": "cb4a213c4321c508629a209aebcb08087578e4bf005efffbb1876c34aadfe1ac",
+      "archive_sha256": "a15d1b437a1e2359f8a6c9d404901036391900a8cf6d23f6220cf8d7d2a17859",
+      "transformations": [
+        "redact_local_user_identifier"
+      ]
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/ds-reviewer/M2-QA-2026-11-02-R86.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/ds-reviewer/M2-QA-2026-11-02-R86.md",
+      "source_sha256": "6abad12f6c3fd326100479fd6fb823066595f029cefca8eddd821af16c86890b",
+      "archive_sha256": "6abad12f6c3fd326100479fd6fb823066595f029cefca8eddd821af16c86890b",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/ds-reviewer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/ds-reviewer/NOTES.md",
+      "source_sha256": "c9c5a59a5e102cc1d498284f36e7b7ad172771e30a148a6227e59976fecf7f5f",
+      "archive_sha256": "c9c5a59a5e102cc1d498284f36e7b7ad172771e30a148a6227e59976fecf7f5f",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "bee7bb9918ff9542d9b81d4d752e1c35a571683244af264b44e7646642114d54",
+      "archive_sha256": "bee7bb9918ff9542d9b81d4d752e1c35a571683244af264b44e7646642114d54",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/gpt-executor/FRONTEND.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/gpt-executor/FRONTEND.md",
+      "source_sha256": "fb6db9fa6bd7704883ba80cc917b83e7103321e080fb05afc118b99eb33e7214",
+      "archive_sha256": "fb6db9fa6bd7704883ba80cc917b83e7103321e080fb05afc118b99eb33e7214",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/gpt-executor/M1-1.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/gpt-executor/M1-1.md",
+      "source_sha256": "e0b9cf89e12fd036822c10f2f99a255f3d5aabfee6375242ca6a8b553474fb84",
+      "archive_sha256": "e0b9cf89e12fd036822c10f2f99a255f3d5aabfee6375242ca6a8b553474fb84",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/gpt-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/gpt-executor/NOTES.md",
+      "source_sha256": "7b24bf4e5de2b130c9a90ed18c45587e291b6ca82e662caf8e56c1cd961aaa29",
+      "archive_sha256": "7b24bf4e5de2b130c9a90ed18c45587e291b6ca82e662caf8e56c1cd961aaa29",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/gpt-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/gpt-reviewer/CURRENT.json",
+      "source_sha256": "348d8cbb22e7e9fec19fb4430584d2e50885eded0cb0398aaedaad397998f689",
+      "archive_sha256": "348d8cbb22e7e9fec19fb4430584d2e50885eded0cb0398aaedaad397998f689",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/gpt-reviewer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/gpt-reviewer/NOTES.md",
+      "source_sha256": "a35ef6742879b6d8dd523e19dd5b731f41f92083aaf16edfe982a0a71a82f5f6",
+      "archive_sha256": "a35ef6742879b6d8dd523e19dd5b731f41f92083aaf16edfe982a0a71a82f5f6",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "agents/server-designer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/agents/server-designer/NOTES.md",
+      "source_sha256": "3350a383e599910d77a8792f24706e933525909bc252d2d3cd73a1c0706bf5d7",
+      "archive_sha256": "3350a383e599910d77a8792f24706e933525909bc252d2d3cd73a1c0706bf5d7",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "quality-reports/COMMANDER-REPORT.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/quality-reports/COMMANDER-REPORT.md",
+      "source_sha256": "49d084d793915f4806c90b6fc1fec0ab5f01789fb256eff82ae5cbb5d2995d5f",
+      "archive_sha256": "49d084d793915f4806c90b6fc1fec0ab5f01789fb256eff82ae5cbb5d2995d5f",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "quality-reports/issues.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/quality-reports/issues.md",
+      "source_sha256": "aa620c7852283a8e0e1f672f944eee3c630e5ddc40c6ea8fff74b298dc2593c7",
+      "archive_sha256": "aa620c7852283a8e0e1f672f944eee3c630e5ddc40c6ea8fff74b298dc2593c7",
+      "transformations": []
+    },
+    {
+      "source_commit": "ff05d1bab10dc7570c2ba08dcd7089c8fdfdd0b8",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-pre-v0-1-0-main",
+      "source_path": "quality-reports/rounds/2026-11-04-2026-round-19.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-pre-v0-1-0-main/quality-reports/rounds/2026-11-04-2026-round-19.md",
+      "source_sha256": "683a44ffb2d2ada67502de33d5800b053684e995539834324ac82bf7bad59cf1",
+      "archive_sha256": "683a44ffb2d2ada67502de33d5800b053684e995539834324ac82bf7bad59cf1",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "AGENTS.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/AGENTS.snapshot.md",
+      "source_sha256": "8143c42276034c8f170d3343724bf14db98b75334538bbbf9b9204b2c5d9b9a8",
+      "archive_sha256": "8143c42276034c8f170d3343724bf14db98b75334538bbbf9b9204b2c5d9b9a8",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/GIT.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/GIT.md",
+      "source_sha256": "b6db1fc2a3fb986739a38203bc1c0fa1442390a4a192ededb1717e8c19f227f4",
+      "archive_sha256": "b6db1fc2a3fb986739a38203bc1c0fa1442390a4a192ededb1717e8c19f227f4",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/LOG.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/LOG.md",
+      "source_sha256": "6214589c59334ef589a7034460ec76692de03e14f1c5398bdd50d6b07c380787",
+      "archive_sha256": "6214589c59334ef589a7034460ec76692de03e14f1c5398bdd50d6b07c380787",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/PROJECT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/PROJECT.json",
+      "source_sha256": "6d8c95b3fee7701dc8a2dca8097f0320f98729db48cb444baee5f7a28cdaf960",
+      "archive_sha256": "6d8c95b3fee7701dc8a2dca8097f0320f98729db48cb444baee5f7a28cdaf960",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/PROTOCOL.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/PROTOCOL.md",
+      "source_sha256": "22ff5ffb4138be230f5233544586a17b88e90ac144b1c99ee2fa8bfdfe3cb639",
+      "archive_sha256": "22ff5ffb4138be230f5233544586a17b88e90ac144b1c99ee2fa8bfdfe3cb639",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/README.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/README.md",
+      "source_sha256": "aadc720126612bb8a11f5810ffec786e58d25b30477c5f716d4b472ee48dae39",
+      "archive_sha256": "aadc720126612bb8a11f5810ffec786e58d25b30477c5f716d4b472ee48dae39",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/START-HERE.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/START-HERE.md",
+      "source_sha256": "401740ad13588a54014aad5e7aa3d2dff6178e146f0ac7946718b23c9557c689",
+      "archive_sha256": "401740ad13588a54014aad5e7aa3d2dff6178e146f0ac7946718b23c9557c689",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/contract-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/contract-executor/NOTES.md",
+      "source_sha256": "c51c2f98d3abc495f43918e6cc6f07482268ed565aa060792f624df88e2572a2",
+      "archive_sha256": "c51c2f98d3abc495f43918e6cc6f07482268ed565aa060792f624df88e2572a2",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/coord.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/coord.mjs.txt",
+      "source_sha256": "3919473627f1dfd9a6dc2486b9837c32ad61fd883947f5cbc3e0075e4a252d19",
+      "archive_sha256": "3919473627f1dfd9a6dc2486b9837c32ad61fd883947f5cbc3e0075e4a252d19",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/coord.test.mjs",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/coord.test.mjs.txt",
+      "source_sha256": "0b8984089b8a7f17026ed8167844387945d41e274a560ce2e3739377b5f96c2d",
+      "archive_sha256": "0b8984089b8a7f17026ed8167844387945d41e274a560ce2e3739377b5f96c2d",
+      "transformations": [
+        "non_active_archive_filename"
+      ]
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/ds-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/ds-executor/CURRENT.json",
+      "source_sha256": "3f779c422366d976c674c044ca42d52546f2f8b6ce04da62931c3c279bdc3d4b",
+      "archive_sha256": "3f779c422366d976c674c044ca42d52546f2f8b6ce04da62931c3c279bdc3d4b",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/ds-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/ds-executor/NOTES.md",
+      "source_sha256": "2576604c4909dc2d2dcee893dc1a856fd75cf000fe388f5d22145a39ae1c7827",
+      "archive_sha256": "2576604c4909dc2d2dcee893dc1a856fd75cf000fe388f5d22145a39ae1c7827",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/ds-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/ds-reviewer/CURRENT.json",
+      "source_sha256": "1fdbd8b2444e74bec5a1fc77b1d5d7651a69da41a9a2bf15f57e7236bb64e111",
+      "archive_sha256": "1fdbd8b2444e74bec5a1fc77b1d5d7651a69da41a9a2bf15f57e7236bb64e111",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/ds-reviewer/M1-QA-2026-10-30-R23.md",
+      "source_sha256": "636b7968aadf2d4b4b4b56a8efbbfcf0a2b8362f511dba09af050bf51cb4f6bd",
+      "archive_sha256": "636b7968aadf2d4b4b4b56a8efbbfcf0a2b8362f511dba09af050bf51cb4f6bd",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/ds-reviewer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/ds-reviewer/NOTES.md",
+      "source_sha256": "c9c5a59a5e102cc1d498284f36e7b7ad172771e30a148a6227e59976fecf7f5f",
+      "archive_sha256": "c9c5a59a5e102cc1d498284f36e7b7ad172771e30a148a6227e59976fecf7f5f",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/gpt-executor/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/gpt-executor/CURRENT.json",
+      "source_sha256": "5fbb7bb847c85988faed3260a4c8d115322841e1b7eaaf167019f05bc1ea10da",
+      "archive_sha256": "5fbb7bb847c85988faed3260a4c8d115322841e1b7eaaf167019f05bc1ea10da",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/gpt-executor/FRONTEND.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/gpt-executor/FRONTEND.md",
+      "source_sha256": "fb6db9fa6bd7704883ba80cc917b83e7103321e080fb05afc118b99eb33e7214",
+      "archive_sha256": "fb6db9fa6bd7704883ba80cc917b83e7103321e080fb05afc118b99eb33e7214",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/gpt-executor/M1-1.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/gpt-executor/M1-1.md",
+      "source_sha256": "e0b9cf89e12fd036822c10f2f99a255f3d5aabfee6375242ca6a8b553474fb84",
+      "archive_sha256": "e0b9cf89e12fd036822c10f2f99a255f3d5aabfee6375242ca6a8b553474fb84",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/gpt-executor/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/gpt-executor/NOTES.md",
+      "source_sha256": "7b24bf4e5de2b130c9a90ed18c45587e291b6ca82e662caf8e56c1cd961aaa29",
+      "archive_sha256": "7b24bf4e5de2b130c9a90ed18c45587e291b6ca82e662caf8e56c1cd961aaa29",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/gpt-reviewer/CURRENT.json",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/gpt-reviewer/CURRENT.json",
+      "source_sha256": "3b9cd93564b49fff2c7d6cc98fdf98a812ba24d82bc85a41cb13b8056e5dd62a",
+      "archive_sha256": "3b9cd93564b49fff2c7d6cc98fdf98a812ba24d82bc85a41cb13b8056e5dd62a",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/gpt-reviewer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/gpt-reviewer/NOTES.md",
+      "source_sha256": "0e2d2639ba86ba91f5c559f46f4b265fa640f0186ba61330c728c8680e2f961d",
+      "archive_sha256": "0e2d2639ba86ba91f5c559f46f4b265fa640f0186ba61330c728c8680e2f961d",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/server-designer/NOTES.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/server-designer/NOTES.md",
+      "source_sha256": "3350a383e599910d77a8792f24706e933525909bc252d2d3cd73a1c0706bf5d7",
+      "archive_sha256": "3350a383e599910d77a8792f24706e933525909bc252d2d3cd73a1c0706bf5d7",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/ds-reviewer/M2-NATIVE-REVIEW-2026-11-03.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/ds-reviewer/M2-NATIVE-REVIEW-2026-11-03.md",
+      "source_sha256": "85da11aae4c4280760eb9bd352a6050fa74a56b74ad6bb22b0b7f5fa3d2532e0",
+      "archive_sha256": "263754a92af4c402c28142acd09faea889e95e5556c89562ef5b935bf92898f1",
+      "transformations": [
+        "redact_local_user_identifier"
+      ]
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "agents/ds-reviewer/M2-QA-2026-11-02-R86.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/agents/ds-reviewer/M2-QA-2026-11-02-R86.md",
+      "source_sha256": "6abad12f6c3fd326100479fd6fb823066595f029cefca8eddd821af16c86890b",
+      "archive_sha256": "6abad12f6c3fd326100479fd6fb823066595f029cefca8eddd821af16c86890b",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "frontend/docs/2026-11-02-m2-ui-design.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/frontend/docs/2026-11-02-m2-ui-design.md",
+      "source_sha256": "c406623443610eac7937157f62cd9d574a4e9506fb0e85217b704e4db8ca1770",
+      "archive_sha256": "c406623443610eac7937157f62cd9d574a4e9506fb0e85217b704e4db8ca1770",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "frontend/docs/2026-11-02-m2-ui-implementation-plan.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/frontend/docs/2026-11-02-m2-ui-implementation-plan.md",
+      "source_sha256": "92ee76e148df4fb989454db78506c2e98457b5101a97b4bcdd9df707b1990441",
+      "archive_sha256": "92ee76e148df4fb989454db78506c2e98457b5101a97b4bcdd9df707b1990441",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "frontend/docs/2026-11-02-workbench-visual-revision.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/frontend/docs/2026-11-02-workbench-visual-revision.md",
+      "source_sha256": "15169a1067199e9568a7d6486dda0bc0d9b00ee712766cb526e0386b2111be3b",
+      "archive_sha256": "15169a1067199e9568a7d6486dda0bc0d9b00ee712766cb526e0386b2111be3b",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "frontend/docs/2026-11-03-m2-handoff.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/frontend/docs/2026-11-03-m2-handoff.md",
+      "source_sha256": "478c5c937cf317cdad7e4d33cd2025c8396e52f8af5c08f233ff5fb18cf82c0a",
+      "archive_sha256": "25440678afbcf2851d556b280978665e9d0babab827d6904db0d675d4f62d657",
+      "transformations": [
+        "redact_local_user_identifier"
+      ]
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "frontend/docs/2026-11-03-m3-w0-display-gap.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/frontend/docs/2026-11-03-m3-w0-display-gap.md",
+      "source_sha256": "e3a766d16f660734e3e368ad4e6528a3444032a84a0bb2befd0a87e452748193",
+      "archive_sha256": "e3a766d16f660734e3e368ad4e6528a3444032a84a0bb2befd0a87e452748193",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "frontend/docs/2026-11-03-r3-clean-windows-checklist.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/frontend/docs/2026-11-03-r3-clean-windows-checklist.md",
+      "source_sha256": "603d0295efc82abfcf0d79ac851b49f2af607ef9e3bb5602b331f333b4f00558",
+      "archive_sha256": "603d0295efc82abfcf0d79ac851b49f2af607ef9e3bb5602b331f333b4f00558",
+      "transformations": []
+    },
+    {
+      "source_commit": "09dcc8313000165b2aee183c60a8c8a5a518857d",
+      "source_kind": "working_copy",
+      "source_workspace": "ylmcl-v0-1-0-integration",
+      "source_path": "frontend/docs/2026-11-04-w5-frontend-release-report.md",
+      "archive_path": "docs/archive/2026-11-15-workspace/retained/ylmcl-v0-1-0-integration/frontend/docs/2026-11-04-w5-frontend-release-report.md",
+      "source_sha256": "26b7b9102736d3570ddce69cc0ac6b6b9d5d70d0189b065e675d22011433823a",
+      "archive_sha256": "26b7b9102736d3570ddce69cc0ac6b6b9d5d70d0189b065e675d22011433823a",
+      "transformations": []
+    }
+  ]
+}

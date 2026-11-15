@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "role": "gpt-executor",
+  "revision": 104,
+  "updated_at": "2026-11-09T13:13:35.430Z",
+  "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
+  "session": null,
+  "task": {
+    "id": "global-launcher-complaints-research",
+    "stage": "玩家体验调查",
+    "status": "needs_review",
+    "objective": "调查全球主要Minecraft Java启动器社区的玩家抱怨并交付带来源报告。",
+    "scope": [
+      "frontend/docs/MC-LAUNCHER-PLAYER-PAIN-POINTS-2026-11.md"
+    ],
+    "non_goals": [
+      "不将公开帖子当作全球发生率",
+      "不修改产品代码"
+    ],
+    "completed": [
+      "报告已提交 062f713864b4cf1a96d96431bbd708df578358de；覆盖账号、启动、下载、数据、性能与地区变化。"
+    ],
+    "next_actions": [
+      "由产品负责人按当前实际基线评估建议。"
+    ],
+    "blockers": [],
+    "dependencies": []
+  },
+  "read_next": [
+    "frontend/docs/MC-LAUNCHER-PLAYER-PAIN-POINTS-2026-11.md",
+    "docs/ROADMAP.md"
+  ],
+  "working_copy": {
+    "attribution": "本人调查报告；协作登记由本人更新。",
+    "paths": [
+      "frontend/docs/MC-LAUNCHER-PLAYER-PAIN-POINTS-2026-11.md"
+    ],
+    "note": "报告已提交，调查未运行产品验收。"
+  },
+  "evidence": [
+    {
+      "kind": "verified",
+      "ref": "062f713864b4cf1a96d96431bbd708df578358de",
+      "summary": "报告含公开来源、研究方法、优先级和样本局限；git diff --cached --check 与 git-doctor staged 通过。"
+    }
+  ],
+  "handoff": {
+    "summary": "报告提交 062f713；论坛样本不代表全球发生率，未验YLMCL产品行为。",
+    "last_log": "W-156",
+    "released_session": "6e8c6544-edf0-4be4-90c6-b94d50896623",
+    "released_at": "2026-11-09T13:13:35.430Z"
+  }
+}

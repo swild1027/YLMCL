@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "role": "ds-executor",
+  "revision": 16,
+  "updated_at": "2026-11-08T13:21:45.807Z",
+  "baseline_commit": "a885ce699d776822832a1e56418278d65acd888c",
+  "session": null,
+  "task": {
+    "id": "modpack-compat-samples-round-1",
+    "stage": "整合包兼容首批辅助卡 / 公开样本盘点",
+    "status": "needs_review",
+    "objective": "只读整理首批公开可复现整合包样本（本地/公开 mrpack、CurseForge ZIP、Prism/MultiMC GTNH、HMCL/PCL2、packwiz、ATLauncher、Technic、FTB），给出来源、发行版本、包内识别文件、预期 Minecraft/加载器与取得限制，并经共享队列回传。",
+    "scope": [
+      "fixtures/"
+    ],
+    "non_goals": [
+      "修改产品代码、契约或现有 fixtures",
+      "完整下载大包、执行安装/启动或提交/推送",
+      "代其他身份写入或改写 MAIN/CURRENT"
+    ],
+    "completed": [
+      "核对仓内固定 mrpack：fixtures/m4/fabulously-optimized-5.4.1.mrpack 58,960 bytes，sha256 256b1ae9… 与 fixtures/m4/sources.json 一致；包内为 modrinth.index.json + overrides/（34 entries）。",
+      "实测 GTNH Mobile 2.9.0 mrpack：738,543,409 bytes/18,146 entries；modrinth.index.json 仅声明 minecraft=1.7.10、files=[]，mods 全在 overrides/mods。",
+      "实测 CurseForge ATM9 0.3.2 ZIP：94,182,396 bytes/1,148 entries；manifest.json 声明 minecraft 1.20.1 + forge-47.3.7，另有 modlist.html 与 overrides/。",
+      "实测 GTNH 2.9.0 Prism ZIP：747,848,389 bytes/18,157 entries；含 instance.cfg、mmc-pack.json、patches/、.minecraft/mods；mmc-pack 组件为 net.minecraft 1.7.10、net.minecraftforge 10.13.4.1614、LWJGL3 3.4.3、lwjgl3ify 3.0.42。",
+      "核对 HMCL/PCL2：HMCL 自有格式为 modpack.json + minecraft/pack.json（源码定义）；PCL CE 文档默认导出 Modrinth 格式，两者均无固定公开容器样本。",
+      "核对 packwiz 示例 v1：pack.toml/index.toml/mods/*.pw.toml，minecraft=1.19、quilt=0.17.0，需 packwiz-installer 而非纯解压。",
+      "核对 ATLauncher All The Forge 10 v11.3.0：MC 1.21.1 / NeoForge 21.1.264；实例识别 instance.json；导出支持 MultiMC/CurseForge/Modrinth。",
+      "核对 Technic GTNH 2.8.4：MC 1.7.10、Solder；本地识别 bin/modpack.jar + mods/ + config/；匿名 API 返回 401。",
+      "核对 FTB Evolution 1.47.0：7,672 files；targets minecraft 1.21.1 / neoforge 21.1.265 / java 21.0.4+7-LTS；实例识别 instance.json + version.json（FTB App 源码）。",
+      "清单已通过共享队列发送给 leader（消息 ID 7c44f2bc-1498-41f2-a3d4-27368bf95458）。"
+    ],
+    "next_actions": [
+      "leader 审阅清单，确认是否落盘为持久证据或直接排期适配。",
+      "如需真实导入回归，按清单 URL 在测试副本执行，不覆盖用户实例。",
+      "前端如复用样本，以 leader 转发的同一清单为准，避免重复抓取。"
+    ],
+    "blockers": [
+      "Technic api.technicpack.net 匿名返回 401，无静态包文件可直接复现。",
+      "HMCL/PCL2 无固定公开容器样本，只能由对应启动器导出复现。",
+      "ATLauncher/FTB 无单一静态包 ZIP，需启动器/API 语义。"
+    ],
+    "dependencies": [
+      "leader 对首批样本范围与后续适配优先级的决定。"
+    ]
+  },
+  "read_next": [
+    "docs/COMPATIBILITY.md",
+    "docs/INTERFACES.md",
+    "docs/ROADMAP.md"
+  ],
+  "working_copy": {
+    "attribution": "只读盘点，未修改产品代码、契约或 fixtures；根树未跟踪 .pnpm-store/ 为既有状态，非本人改动。",
+    "paths": [],
+    "note": "HEAD a885ce6；临时脚本位于系统 TEMP，未写入仓库。"
+  },
+  "evidence": [
+    {
+      "kind": "verified",
+      "ref": "fixtures/m4/fabulously-optimized-5.4.1.mrpack",
+      "summary": "Get-FileHash SHA256=256b1ae9ebc3abfddd187e6fe0fb1bbc2119a9b2a71394b813340758080965a9，大小 58,960 bytes，与 fixtures/m4/sources.json 记录一致；ZIP 内 34 entries，含 modrinth.index.json 与 overrides/。"
+    },
+    {
+      "kind": "observed",
+      "ref": "https://downloads.gtnewhorizons.com/Mobile/GT_New_Horizons_2.9.0.mrpack",
+      "summary": "HTTP HEAD 200，738,543,409 bytes；远端中央目录 18,146 entries；modrinth.index.json 仅 dependencies.minecraft=1.7.10、files=[]，mods 位于 overrides/mods/。"
+    },
+    {
+      "kind": "observed",
+      "ref": "https://mediafilez.forgecdn.net/files/5682/518/All%20the%20Mods%209-0.3.2.zip",
+      "summary": "HTTP HEAD 200，94,182,396 bytes；1,148 entries；manifest.json 为 manifestType=minecraftModpack、manifestVersion=1、minecraft.version=1.20.1、forge-47.3.7 primary，另有 modlist.html 与 overrides/。"
+    },
+    {
+      "kind": "observed",
+      "ref": "https://downloads.gtnewhorizons.com/Multi_mc_downloads/GT_New_Horizons_2.9.0_Java_17-26.zip",
+      "summary": "747,848,389 bytes；18,157 entries；根目录含 instance.cfg、mmc-pack.json、patches/、.minecraft/mods；mmc-pack.json 组件 net.minecraft=1.7.10、net.minecraftforge=10.13.4.1614、org.lwjgl3=3.4.3、lwjgl3ify=3.0.42。"
+    },
+    {
+      "kind": "observed",
+      "ref": "https://api.feed-the-beast.com/v1/modpacks/public/modpack/125/100598",
+      "summary": "公开 JSON：7,672 files；targets minecraft=1.21.1、neoforge=21.1.265、java=21.0.4+7-LTS；FTB App 源码 Instances.java 以 instance.json/instance.json.bak + version.json 识别实例。"
+    },
+    {
+      "kind": "observed",
+      "ref": "https://api.atlauncher.com/v1/pack/AllTheForge10/v11.3.0",
+      "summary": "公开 API 200：MC 1.21.1、NeoForge 21.1.264（changelog）；ATLauncher Instance.java 写 instance.json，并支持 MultiMC/CurseForge/Modrinth 导出。"
+    },
+    {
+      "kind": "observed",
+      "ref": "https://github.com/packwiz/packwiz-example-pack",
+      "summary": "v1 分支 pack.toml: pack-format=packwiz:1.1.0，minecraft=1.19，quilt=0.17.0；index.toml 与 mods/*.pw.toml 为识别文件。"
+    }
+  ],
+  "handoff": {
+    "summary": "首批整合包公开样本清单已完成并发送 leader：覆盖本地/公开 mrpack、CurseForge ZIP、GTNH Prism/MultiMC、HMCL/PCL2、packwiz、ATLauncher、Technic、FTB；未改产品代码/契约/fixtures，未完整下载大包或执行安装。",
+    "last_log": "W-157",
+    "note": "等待 leader 审阅与后续排期；样本清单以共享队列消息为准。",
+    "released_session": "52a49f45-ca2a-402d-a8d6-f4512c9653bf",
+    "released_at": "2026-11-08T13:21:45.807Z"
+  }
+}

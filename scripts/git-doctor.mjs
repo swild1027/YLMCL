@@ -17,9 +17,7 @@ export function inspectPaths(paths) {
     // Match known generated/private locations, not source files named accounts.
     if (/(^|\/)(target|node_modules|dist|\.native-webview|\.native-release-webview)(\/|$)/i.test(name)
       || /^(data-rust|webview|\.taste-skill)\//i.test(name)
-      || /(^|\/)\.env(?:\..*)?$/i.test(name) && !/(^|\/)\.env\.example$/i.test(name)
-      || /^agents\/(\.coord\.lock|\.coord-record\.json(?:\..*\.tmp)?)$/.test(name)
-      || /^agents\/[^/]+\/CURRENT\.json\..*\.tmp$/.test(name)) {
+      || /(^|\/)\.env(?:\..*)?$/i.test(name) && !/(^|\/)\.env\.example$/i.test(name)) {
       issues.push(`Generated/private path in index: ${name}`);
     }
   }
@@ -80,15 +78,15 @@ export function doctor(args = [], cwd = process.cwd()) {
     if (result.status !== 0) fail('Git object connectivity check failed');
     else console.log('Object connectivity: OK (no garbage collection)');
   }
-  if (process.platform === 'win32' || args.includes('--require-bash')) {
-    const candidates = [process.env.KIMI_SHELL_PATH,
+  if (args.includes('--require-bash')) {
+    const candidates = [
       process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Git/bin/bash.exe'),
       process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs/Git/bin/bash.exe'),
       process.env.LOCALAPPDATA && path.join(process.env.LOCALAPPDATA, 'Programs/YLMCL-DevTools/PortableGit/bin/bash.exe'),
     ].filter(Boolean);
     const bash = candidates.find(candidate => fs.existsSync(candidate));
     if (!bash) {
-      const message = 'Git Bash not found in KIMI_SHELL_PATH/common install paths; see docs/GIT-WORKFLOW.md';
+      const message = 'Requested Bash not found in common install paths; Git commands do not require it';
       if (args.includes('--require-bash')) fail(message);
       else console.log(`WARN ${message} (does not prevent repository Git commands)`);
     } else {

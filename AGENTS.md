@@ -1,33 +1,33 @@
-# AI 工程入口
+# 主控工程协议
 
-先读 [agents/START-HERE.md](agents/START-HERE.md)，再运行 `node agents/coord.mjs brief <身份>`。身份仅 leader、ds-executor、ds-reviewer、gpt-executor；代号不永久限定模型或职责。
+本仓库只有一个持久角色：主控。用户向主控提出需求；主控负责计划、架构、边界、实施取舍、集成和最终验收。子代理的执行平台、会话/模型等由用户指定；指定后持续沿用，直到用户明确更改，主控不得因工具可用或个人判断自行切换。当前用户指定OMP代理（DeepSeek V4.1 Flash，思考强度high），由主控通过OMP MCP按需创建或复用并直接通信；在新指令前不自行改用Codex内置代理。子代理按需承担明确子任务，直接向主控报告；不再沿用固定前端/后端/审查身份、四方自治、人类中转、claim/revision/session或本地邮箱。
 
-## 只读到能接手
+## 接手：先事实，后行动
 
-1. [ROADMAP §2](docs/ROADMAP.md#2-当前基线)：main、未合候选、已验证和未验项。
-2. [ROADMAP §7/§9](docs/ROADMAP.md#7-当前轮与后续)：当前阶段、owner、边界、依赖和下一步。
-3. 本身份 CURRENT.json 与真实 HEAD/diff；仅按需读取证据。旧快照不能重派已交功能。
-4. [PROTOCOL](agents/PROTOCOL.md) 管接手/会话/记录；[GIT](agents/GIT.md) 管写入与权限。历史索引在 [agents/README](agents/README.md)，不默认遍历 archive、LOG 或 NOTES 全文。
+1. 运行 `node scripts/brief.mjs`，定位主仓、当前树、HEAD与未提交改动。
+2. 读主仓唯一的 [当前交接](agents/CURRENT.md)。linked worktree里的同名文件是Git快照，不是第二个当前状态；在别的树接手也先读主仓版本。
+3. 读 [失败事实日志](agents/FAILURES.md) 中与任务有关的条目。只查需要的证据；不默认遍历档案或全部日志。
+4. 按需读 [产品路线](docs/ROADMAP.md)、[开发验证](docs/DEVELOPMENT.md)和实际所有者源码。用户最新指令优先；旧快照不重派已完成工作。
 
-## 写入与调度
+## 工作与交接
 
-- 写代码、测试、配置或文档前完成 brief/claim、scope、本人分支和独立 worktree；新工作树只放根目录 `workspaces/`。接入/迁移方法见 [Git流程](docs/GIT-WORKFLOW.md)，先 plan/bootstrap，不复制源活动 session 的写权限。
-- main 是权威主线，候选有自己的基线/证据，不能把候选测试算给 main。交付须有 owner 提交 SHA；主控在独立集成树接收明确 SHA；本轮DOWNLOAD-PACK另授权执行者接入明确依赖SHA、ds-reviewer组装指定候选（见GIT），共享main仍只由leader最终接收。不覆盖、不 reset/stash/代提交他人改动。
-- 主控安排默认更新工作区 ROADMAP；能直达目标会话时可直接发，未直达者仍须可见文件入口。明确已发送/接收/开工，说明基线、范围、并行/等待和交付；逐字指挥卡只在对话给出。
-- 主控低频介入：前置下发长流程、边界和关键节点，包内由两执行者与质量自行协调；普通进展/接口/局部修补不直呼主控、不逐节点要确认。三方仍无法解决的协调或原则冲突才给人类一份短摘要，由人类召回主控；整包准备好后由主控最终验收。
-- leader 可按用户任务管理全仓本地分支/工作树/集成；推送需用户命令，产品 Release 需单独明确命令。coord release 只释放协作登记。
-- 切片验收后即退休工作树和已合并分支，并清理该树构建缓存；每周及新包开工前用 `node scripts/workspace-hygiene.mjs` 补查残留，显式 `--apply` 只清超过 24 小时的干净旧树缓存。不自动删脏树、未合并成果、实例、世界或证据。
-- session/revision 拒绝旧会话覆盖；无登记不证明没有外部写入。结束用 checkpoint → record → release，规则详见 PROTOCOL。
-- 临时讨论用 `node agents/comm.mjs send <本人> <对方|all> "内容"`，读信用 `read <本人>`；all只广播执行团队，常规消息不抄送leader。跨worktree共用本地消息，不需提交/认领。工作开始、接口提交前和等待依赖时读取；已读24小时后随交流清理，持久结论再写INTERFACES/ROADMAP。
+- 先核对改动归属，复用合适的当前工作树。需要并行修改相同文件或独立候选时才增加独立worktree；新树放主仓 `workspaces/`，分支前缀 `codex/`。不为每个小任务创建工作树、登记文件或审批步骤。
+- 子任务写清目标、基线、可写范围、接口、禁止项和验收结果；避免同文件并发写入。子代理通过用户指定平台的实际工具直接通信；没有执行工具的代理只提供文本，不能称已实施或已验证。
+- 主控决定是否派工，不凑固定人数；审查默认只读。没有代理工具或小任务不值得分派时主控直接完成。当前OMP最多8个并行活跃会话，历史会话不计。
+- 只维护主仓 `agents/CURRENT.md`：需求、实际代码SHA/分支/树、已交与未完、在途子任务、未提交归属、验证范围、下一步。阶段/边界变化、交接或收尾时更新，普通每一步不记流水账。中断也留下可继续的事实；任务切换不抹掉原任务未完成项。
+- main与未合候选分别记录，证据绑定实际源码/工件与环境。交付提交SHA；不把候选结果算给main，不把目录存在、构建、spawn或标题出现当作进入世界/保存退出。
 
-## 工程不变量
+## 工程边界
 
-- **Greenfield**：没有老用户或本软件旧协议兼容义务。自有schema/wire改动同步当前消费者即可，不另造迁移、双写或旧格式回退；Minecraft历史版本、外部整合包/来源格式兼容仍属产品需求。只为实际用户路径和真实外部边界增加校验；根本不可达的corner case直接删除分支及专用测试，不替换成另一层通用兜底。
-- CLI/Tauri 共用 AppService；Rust contract 是 wire 权威；React 仅展示。preview/native 分离，不静默 mock 回退。
-- core 规则、storage 事务恢复、download 下载缓存、orchestrator 安装顺序/进程、app 用例与任务；壳仅适配。必要功能内建仍要低耦合、高内聚、单一状态/资源所有者。
-- 兼容沿 VersionGraph、LoaderAdapter/Registry 和既有机制演进，不另建注册中心；下载/安装/管理/启动逐项有证据才宣称支持。服务端套件不进默认客户端依赖。
-- 保留用户数据、锁文件、fixtures、来源和有效证据；不因忽略就删除 target/test-tmp、实例或世界。密钥、凭据、真实个人信息不进 Git。
-- 审查默认只读；实现需任务授权。检查耦合方向、状态/资源所有权、重复规则/序列化，问题回唯一 owner。
-- 验证见 [DEVELOPMENT](docs/DEVELOPMENT.md)，使用 --locked；根7 crate测试不覆盖独立Tauri/前端。不削弱断言、改golden或用构建/spawn代替真实业务。
-- 验收限制成果接收与完成声明，不是所有后续开发的开工门。真实依赖未定才等待；已知缺陷由owner修，其他独立工作继续。只跑受影响检查，组合验收复用绑定SHA且未被后续改动影响的证据。
-- 搜索排除 workspaces、target、node_modules、dist、WebView、.taste-skill；只在明确分配树搜索。长历史只归档不重写事实，整理流程见 PROTOCOL。
+- Greenfield：自有schema/wire同步当前消费者即可，不造旧格式迁移、双写或兼容回退；Minecraft历史版本与真实外部格式仍需支持。删除不可达分支，不用另一层通用兜底替代。
+- Rust contract是wire权威；CLI/Tauri共用AppService，React只拥有展示和选择草稿。preview/native分离，失败不静默mock。
+- core拥有版本/规则，storage拥有事务/恢复，download拥有传输/缓存，orchestrator拥有安装顺序与进程，app拥有用例/任务。沿既有VersionGraph、LoaderAdapter/Registry扩展；保持唯一状态与资源所有者。
+- 只为真实用户路径和外部边界校验、测试；不削弱断言或重写golden换绿。使用锁文件，只跑受影响检查；根Rust、前端、独立Tauri和真实业务分别报告。
+- 搜索限明确工作树；默认排除docs/archive、workspaces、target、node_modules、dist、WebView、.taste-skill。档案中相互矛盾的旧判断须读后续纠正，不能重当现行规范。
+
+## 数据、Git与清理
+
+- 保留用户数据、凭据、锁文件、fixtures、来源和有效证据；凭据及真实个人信息不入Git。未提交/未合并成果不当垃圾。
+- 精确暂存并检查diff；不覆盖未知改动，不用reset/stash/clean解决归属。主控可在任务授权内管理本地分支、worktree和集成；推送及产品Release分别需要用户明确命令。
+- 清理先列出确切绝对路径、用途和保存依据；确认无写入者，检查symlink/reparsepoint和路径边界。只删已识别的可再生缓存，不能按名字把整个target、test-tmp、实例或世界清空。退休树先保留提交引用、未提交输入和非缓存数据。
+- 不定期凑审查、重跑全仓或把成功方法写成永久最优。新证据可取代实现选择；已证实失败的条件与反例集中记录在FAILURES，保留来源和适用边界。

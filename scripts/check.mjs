@@ -6,12 +6,13 @@ import { fileURLToPath } from 'node:url';
 
 export function checksFor(scope) {
   const task = (command, args, cwd = '.') => ({ command, args, cwd });
+  const windowsShell = process.platform === 'win32' && spawnSync('where.exe', ['pwsh.exe'], { windowsHide: true, stdio: 'ignore' }).status === 0 ? 'pwsh' : 'powershell';
   const repository = [
     task('node', ['scripts/git-doctor.mjs', '--check']),
     task('node', ['scripts/check-context.mjs']),
-    task('node', ['--test', 'scripts/git-doctor.test.mjs', 'scripts/check.test.mjs', 'scripts/worktree-bootstrap.test.mjs', 'scripts/workspace-hygiene.test.mjs', 'scripts/check-context.test.mjs', 'agents/coord.test.mjs', 'agents/comm.test.mjs']),
+    task('node', ['--test', 'scripts/git-doctor.test.mjs', 'scripts/check.test.mjs', 'scripts/workspace-hygiene.test.mjs', 'scripts/check-context.test.mjs', 'scripts/brief.test.mjs']),
     ...(process.platform === 'win32'
-      ? [task('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/stage-native.test.ps1'])] : []),
+      ? [task(windowsShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/stage-native.test.ps1'])] : []),
   ];
   const rust = [
     task('cargo', ['fmt', '--all', '--check']),

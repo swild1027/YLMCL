@@ -30,7 +30,7 @@
 - 不开放第三方上传、不加载任意动态代码、不允许套件自带任意 shell 命令执行。
 
 **理由**
-- `docs/ROADMAP.md:33`：首个扩展限定官方套件，不提前建设任意第三方代码平台。
+- `docs/archive/2026-11-15-workspace/candidate/docs/ROADMAP.md:33`：首个扩展限定官方套件，不提前建设任意第三方代码平台。
 - 第三方平台需要审核、沙箱、撤回、计费与法务边界，收益与风险不成比例。
 - vanilla+Paper 覆盖绝大多数开服需求；模组服务端（Fabric/Forge/NeoForge）放到后续阶段。
 

@@ -1,0 +1,133 @@
+{
+  "schema_version": 1,
+  "role": "ds-executor",
+  "revision": 66,
+  "updated_at": "2026-11-04T08:35:00.000Z",
+  "baseline_commit": "7d91b664bae8b6726826f9ca8c044f76c931582b",
+  "session": null,
+  "task": {
+    "id": "backend-W5-M4-4B",
+    "stage": "W5 后端完成：缺陷与矩阵（W-113）、M4-4B 版本隔离（W-117）已交付；前端与发布门开放",
+    "status": "implemented",
+    "objective": "完成 W5 后端：关闭孤儿 natives journal 缺陷、把 M4 安装证据补入支持矩阵，并实现 M4-4B 五种版本隔离策略、实例覆盖、安装/启动共用布局与 Rust contract；前端/Tauri 与 R 线发布门不由本工作面关闭。",
+    "scope": [
+      "crates/ylmcl-core/src/",
+      "crates/ylmcl-core/tests/",
+      "crates/ylmcl-contract/src/",
+      "crates/ylmcl-app/src/",
+      "crates/ylmcl-orchestrator/src/",
+      "docs/INTERFACES.md",
+      "fixtures/"
+    ],
+    "non_goals": [
+      "frontend/ 与 frontend/src-tauri/（gpt-executor 工作面，W-114/W-115/W-116 由其独立交付）",
+      "启动游戏、进入世界、在线授权、系统 Java 设置",
+      "自动迁移已有实例的用户文件（本轮只拒绝，不搬移）",
+      "CLI 新策略命令（旧 CLI 行为保持不变）",
+      "更新 ROADMAP 阶段状态（gpt-reviewer 维护）",
+      "服务端 B4/B5、M5"
+    ],
+    "completed": [
+      "孤儿 natives journal：事务目录已消失时保留活树、目标缺失恢复 previous、journal 与残留树移入 <state>/quarantine；不再永久阻断安装；natives 20 passed。",
+      "支持矩阵新增 Forge 1.20.1-47.2.0、NeoForge 21.1.265、FO 5.4.1 三条 M4 组合，install=verified、launch/management=unverified；M3 四组合按名称校验。",
+      "core IsolationPolicy 五值与 IsolationFacts 纯 resolve；类型未知返回 IsolationUnknown，不静默共享。",
+      "LaunchOptions.isolation 覆盖旧目录启发式；隔离只移动可写目录，classpath/assets/natives 共享；core 新增布局测试。",
+      "contract 加法式新增 InstanceSummary.isolation_policy/effective_isolation、SetInstanceIsolationRequest、SetLauncherIsolationRequest、LauncherStateDto.isolation_policy；CONTRACT_VERSION 仍为 2。",
+      "app 持久化显式策略与 resolved_isolation；launcher.json 保存默认策略；安装按 version type + loader 组件决定并在成功后记录 resolved；启动优先读取 resolved。",
+      "布局变更守卫遇到 mods/config/saves/options.txt 等用户文件时拒绝，不搬移/合并；导入在隔离策略下明确拒绝；ad-hoc install 不受默认策略影响。",
+      "回归：连续两轮 workspace 510 passed / 0 failed / 1 ignored；fmt/clippy EXIT=0；CLI release SHA-256 295B68C6…；Tauri workspace cargo check EXIT=0。",
+      "accounts reconciliation 时序测试改为等待发布闭包真正进入，替代固定 30ms 猜测；断言未削弱，连续两轮全量通过。",
+      "报告落盘 quality-reports/rounds/2026-11-04-w5-backend.md，含本轮自主决定与未关闭门。"
+    ],
+    "next_actions": [
+      "gpt-executor 按已冻结 DTO 接现有实例设置的 isolation_policy 与隔离恢复展示；新候选需重新冻结后重跑构建/性能采样。",
+      "gpt-reviewer 按 W-117 证据把 M4-4B 后端标为 implemented/待复核；全局审核仍只在用户明确指示时执行。",
+      "用户在授权与环境具备后验证 Forge/NeoForge/FO 标题/世界/自然退出/重开；Fabric 0.14.23/0.20.1 remap 集中处理；Java 8 环境补测。",
+      "按需追加 CLI 策略命令与显式迁移（当前明确不做自动迁移）。",
+      "可选优化：安装器无 outputs 声明的步骤按产物缓存决定重跑。"
+    ],
+    "blockers": [
+      "M4-4B 前端设置与真实 UI 隔离流程未完成（gpt-executor）。",
+      "Fabric remap、Java 8、R1 在线会话、R2 黑屏/性能复采、R3 干净 Windows/第二用户仍开放。",
+      "本机删除语义导致部分全量测试与幂等复装的删除断言不稳；accounts 30ms 时序测试并发全量偶发失败、单跑通过。",
+      "NeoForge 官方 maven 从本机不可达，真实安装经 bmclapi 镜像完成。"
+    ],
+    "dependencies": [
+      "W-110 的 M4-1/2/3/4 真实安装与导入证据。",
+      "W-114/W-115/W-116 为 gpt-executor 并行交付的前端接入与 W5 候选证据；其 W-116 已记录本轮后端 isolation_policy 使候选漂移。",
+      "M4-4B 计划见 ROADMAP §7、M3-M4-PLAN §5 与 H-034。"
+    ]
+  },
+  "read_next": [
+    "target/integration-evidence/w5-backend.md",
+    "crates/ylmcl-core/src/isolation.rs",
+    "crates/ylmcl-app/src/instances.rs",
+    "docs/INTERFACES.md",
+    "docs/ROADMAP.md"
+  ],
+  "working_copy": {
+    "attribution": "本地 worktree 快照；原 owner 与集成关系须重新核对。W5 后端改动与并行前端改动均未提交；前端 W-114/W-115/W-116、W4 成果与他人记录保持原样。真实实例在 target/m3-e2e 与 target/m4-e2e。",
+    "paths": [
+      "crates/ylmcl-core/src/isolation.rs",
+      "crates/ylmcl-core/src/launch.rs",
+      "crates/ylmcl-core/src/lib.rs",
+      "crates/ylmcl-core/tests/launch_plan.rs",
+      "crates/ylmcl-contract/src/instances.rs",
+      "crates/ylmcl-contract/src/lib.rs",
+      "crates/ylmcl-app/src/install.rs",
+      "crates/ylmcl-app/src/instance_service.rs",
+      "crates/ylmcl-app/src/instances.rs",
+      "crates/ylmcl-app/src/launch.rs",
+      "crates/ylmcl-app/src/runtime.rs",
+      "crates/ylmcl-app/src/modpack.rs",
+      "crates/ylmcl-orchestrator/src/natives.rs",
+      "crates/ylmcl-orchestrator/src/lib.rs",
+      "docs/INTERFACES.md",
+      "fixtures/m3/support-matrix.json",
+      "quality-reports/rounds/2026-11-04-w5-backend.md"
+    ],
+    "note": "HEAD=7d91b66；未提交、未推送。工作树含并行前端改动，未覆盖。"
+  },
+  "evidence": [
+    {
+      "kind": "verified",
+      "ref": "crates/ylmcl-orchestrator/src/natives.rs；natives 20 passed",
+      "summary": "孤儿 journal 保留活树并隔离证据，下一次 publish 可继续；伪造路径/损坏 manifest 仍拒绝。"
+    },
+    {
+      "kind": "verified",
+      "ref": "cargo test --workspace --locked",
+      "summary": "510 passed / 0 failed / 1 ignored；app 94、core 22；M4-4B 新增策略矩阵、启动布局与实例持久化/守卫测试全绿。"
+    },
+    {
+      "kind": "verified",
+      "ref": "cargo fmt --all -- --check；cargo clippy --workspace --all-targets --locked -- -D warnings",
+      "summary": "fmt EXIT=0；clippy EXIT=0。"
+    },
+    {
+      "kind": "verified",
+      "ref": "target/release/ylmcl-cli.exe",
+      "summary": "release 构建 EXIT=0；SHA-256 295B68C645ED592E4FCD41D34BBE397DD94A36FBBDCC3C2C2100640A5649E642。"
+    },
+    {
+      "kind": "verified",
+      "ref": "cargo check --locked --manifest-path frontend/src-tauri/Cargo.toml",
+      "summary": "Tauri workspace 针对新 contract 编译通过（仅编译，未运行壳测试/窗口）。"
+    },
+    {
+      "kind": "verified",
+      "ref": "fixtures/m3/support-matrix.json；crates/ylmcl-core/tests/m3_samples.rs",
+      "summary": "7 个组合；Forge/NeoForge/FO install=verified、launch/management=unverified；矩阵测试通过。"
+    }
+  ],
+  "handoff": {
+    "summary": "本地 worktree 快照；活动会话不跨目录迁移。W5 后端完成：孤儿 natives journal 关闭、M4 支持矩阵补证、M4-4B 五种隔离策略与实例覆盖实现并接入安装/启动（安装写 resolved、启动优先读取），contract 加法式冻结，布局变更遇用户文件拒绝。workspace 510 passed、fmt/clippy EXIT=0、CLI SHA-256 295B68C6…、Tauri check 通过。W5 整体仍未结束：前端设置/真实 UI 隔离流程与 R1/R2/R3 发布门开放；未启动游戏、未提交。",
+    "last_log": "W-117",
+    "released_session": null,
+    "released_at": null,
+    "worktree_snapshot": {
+      "imported_at": "2026-11-04T12:53:46.791Z",
+      "active_session_not_transferred": false
+    }
+  }
+}

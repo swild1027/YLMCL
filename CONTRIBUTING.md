@@ -1,6 +1,6 @@
 # 参与开发
 
-先读 [README](README.md)（项目定位）与 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)（构建与工程入口），以及 AGENTS 和 ROADMAP 当前阶段。AI 接手依照 agents/START-HERE；人工改动同样遵守共享工作区的归属边界。
+先读 [README](README.md)（项目定位）与 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md)（构建与工程入口），以及 AGENTS 和 ROADMAP 当前阶段。AI接手只遵循AGENTS和主仓agents/CURRENT.md；子代理按主控明确范围工作，保护既有改动。
 
 分支、worktree、精确暂存、集成与故障恢复见 [Git 工作流程](docs/GIT-WORKFLOW.md)。提交前运行 `node scripts/git-doctor.mjs --check --staged`；本地 Git Bash/Kimi 依赖也在该指南说明。共享目录不批量暂存他人成果，不用切分支隔离同时写入。
 

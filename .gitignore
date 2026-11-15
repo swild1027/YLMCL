@@ -1,10 +1,6 @@
 /target/
 **/*.rs.bk
 /.taste-skill/
-/agents/.coord.lock
-/agents/.coord-record.json
-/agents/.coord-record.json.*.tmp
-/agents/*/CURRENT.json.*.tmp
 
 # Local secrets/configuration; examples remain publishable.
 .env
@@ -32,3 +28,5 @@ Thumbs.db
 # Linked development worktrees and local assistant runtime state.
 /workspaces/
 /.workbuddy/
+
+/.pnpm-store/

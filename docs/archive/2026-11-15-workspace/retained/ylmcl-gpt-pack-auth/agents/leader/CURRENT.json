@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "role": "leader",
+  "revision": 204,
+  "updated_at": "2026-11-08T12:49:25.962Z",
+  "baseline_commit": "963f976d0777f2da944291d067b95e27860caa00",
+  "session": null,
+  "task": {
+    "id": "LAUNCHER-UI-POLISH",
+    "stage": "主控终验完成",
+    "status": "done",
+    "objective": "统一 YLMCL 主外壳、单池选择、全局动效与直接操控",
+    "scope": [
+      "frontend/",
+      "docs/ROADMAP.md",
+      "agents/leader/",
+      "agents/LOG.md",
+      "target/launcher-ui-polish/"
+    ],
+    "non_goals": [
+      "启动、安装和存储业务契约调整"
+    ],
+    "completed": [
+      "右侧版本池选择器、单池分类与筛选、常驻导航和主题",
+      "页面和栏目切换、展开收起、常用弹层与减少动态效果",
+      "系统路径浏览、下载预设、滑块与精确输入、Windows 原生窗口验收"
+    ],
+    "next_actions": [
+      "以当前本地 main 和 ROADMAP 为入口"
+    ],
+    "blockers": [],
+    "dependencies": [
+      "150b58e"
+    ]
+  },
+  "read_next": [
+    "docs/ROADMAP.md",
+    "docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md"
+  ],
+  "working_copy": {
+    "paths": [],
+    "attribution": "leader",
+    "note": "产品与本轮记录由本地提交交付。"
+  },
+  "evidence": [
+    {
+      "kind": "verified",
+      "ref": "963f976d0777f2da944291d067b95e27860caa00",
+      "summary": "锁定原生构建、浏览器预览构建、111 项前端测试、6 组原生 IPC 回归与预览目录回归通过。"
+    },
+    {
+      "kind": "verified",
+      "ref": "target/launcher-ui-polish/native-ui-check.json",
+      "summary": "Windows WebView 1280×820 实测切换实际 .minecraft 与测试 vanilla 池，主列表仅显示所选池，菜单开合有中间高度，深浅色和各主栏目可达。"
+    },
+    {
+      "kind": "unverified",
+      "ref": "target/launcher-ui-polish/staged-native.json",
+      "summary": "系统 .mrpack 对话框与过滤已实测，实际文件选择后的回填和 Java 选择流程以 IPC 浏览器回归验证。"
+    }
+  ],
+  "handoff": {
+    "summary": "界面精修已终验，产品 963f976，证据位于主树 target/launcher-ui-polish。",
+    "last_log": "W-155",
+    "released_session": "73a4983f-cce2-4bc2-b858-c7b4214bbcaa",
+    "released_at": "2026-11-08T12:49:25.962Z"
+  }
+}

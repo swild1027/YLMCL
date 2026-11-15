@@ -1,0 +1,77 @@
+{
+  "schema_version": 1,
+  "updated_at": "2026-11-05T06:49:03.2830976Z",
+  "goal": "W6/M5 下载与内容体验：接续已提交设置契约，前端消费者与后端真实下载行为短链并行；原有兼容、CPU、在线及环境发布门保留。",
+  "constraints": [
+    "CLI/Tauri 共用 AppService；Rust contract 为 DTO/序列化权威。",
+    "必要功能内建，仍须低耦合高内聚；沿现有 LoaderAdapter/Registry 演进全流程兼容。",
+    "默认客户端不携带服务端套件；M3/M4 固定组合有证据才宣称支持，不扩大到全部加载器/平台。",
+    "实施交付、独立复核、最终验收分别记录；不把测试或 spawn 当作真实可玩性证据。",
+    "共享工作区一文件一写入者；历史 NOTES/LOG/H 决定只追加；未登记不代表无人正在写。",
+    "Git 是所有 AI 开发的强制底层流程：写入前完成 agents/GIT.md 门禁，开发交付必须有 owner 提交 SHA；主控直接对接用户并可自主管理本地分支/worktree/集成，密钥/个人信息不入 Git，推送需用户命令，产品 release 仅由用户明确命令授权主控创建。",
+    "leader 是仅次于用户的主控，可在用户授权任务内修改仓库任何模块；协调工具不限制其模块范围，但仍要求具体 task scope、真实 HEAD/diff 与独立工作树，其他角色仍受 allowed_scope 限制。",
+    "当前调度：ROADMAP §9 W6。后端 ds-executor 单独拥有契约与下载行为，前端 gpt-executor 消费冻结样例，ds-reviewer 按交付SHA局部复核，leader 管理工作树/分支及集成；不重复已交M5-0。"
+  ],
+  "authority": {
+    "plan": "docs/ROADMAP.md",
+    "delivery_plan": "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md",
+    "compatibility": "docs/COMPATIBILITY.md",
+    "user_decisions": "agents/README.md",
+    "handoff_rules": "agents/PROTOCOL.md",
+    "review_snapshot": "docs/archive/ACCEPTANCE-M2-2026-11-03.md",
+    "current_round": "docs/ROADMAP.md#m5-download-community"
+  },
+  "roles": {
+    "ds-executor": {
+      "checkpoint": "agents/ds-executor/CURRENT.json",
+      "allowed_scope": [
+        "crates/",
+        "fixtures/",
+        "docs/INTERFACES.md",
+        "Cargo.toml",
+        "Cargo.lock"
+      ]
+    },
+    "ds-reviewer": {
+      "checkpoint": "agents/ds-reviewer/CURRENT.json",
+      "allowed_scope": [
+        "agents/ds-reviewer/",
+        "agents/README.md",
+        "agents/PROJECT.json",
+        "target/review-probes/",
+        "README.md",
+        "AGENTS.md",
+        "CONTRIBUTING.md",
+        "docs/"
+      ]
+    },
+    "gpt-executor": {
+      "checkpoint": "agents/gpt-executor/CURRENT.json",
+      "allowed_scope": [
+        "frontend/"
+      ]
+    },
+    "leader": {
+      "checkpoint": "agents/leader/CURRENT.json",
+      "allowed_scope": [
+        "agents/",
+        "crates/",
+        "docs/",
+        "fixtures/",
+        "frontend/",
+        "quality-reports/",
+        "scripts/",
+        ".github/",
+        ".gitattributes",
+        ".gitignore",
+        "AGENTS.md",
+        "Cargo.lock",
+        "Cargo.toml",
+        "CONTRIBUTING.md",
+        "README.md",
+        "debug.log"
+      ]
+    }
+  },
+  "bootstrap_note": "初始 CURRENT 由 leader 按工作区/记录观察建立，不是其他三个代号已认领、停止或已验收的声明；首次接手核对 HEAD/diff、前任活动与目标后自行确认。"
+}
