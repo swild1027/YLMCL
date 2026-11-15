@@ -215,6 +215,7 @@ mod tests {
             window_title: Some("YLMCL".to_string()),
             custom_info: Some("info".to_string()),
             java_path: Some(PathBuf::from("C:/java/bin/java.exe")),
+            java_auto: None,
             memory: Some(MemorySetting::Fixed { megabytes: 2048 }),
             gc: Some(GcSetting::StandardG1),
             jvm_arguments: Some(vec!["-XX:+UseG1GC".to_string()]),

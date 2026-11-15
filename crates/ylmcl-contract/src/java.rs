@@ -19,6 +19,24 @@ pub struct JavaRuntime {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JavaInventory {
     pub runtimes: Vec<JavaRuntime>,
+    pub failures: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JavaDeletePreview {
+    pub path: PathBuf,
+    pub root: PathBuf,
+    pub version: Option<String>,
+    pub instances: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceJavaStatus {
+    pub instance_id: String,
+    pub recommended_major: Option<i32>,
+    pub compatible_majors: Vec<i32>,
+    pub configured_path: Option<PathBuf>,
+    pub runtime: Option<JavaRuntime>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

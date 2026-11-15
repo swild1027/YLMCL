@@ -819,28 +819,50 @@
   padding-inline: 12px;
 }
 
-.java-layout { display: grid; gap: 20px; min-width:0; }
-.java-layout h2 { font-size: 15px; margin: 0 0 12px; }
-.java-layout p { color: var(--muted); line-height: 1.6; }
-.java-layout .inline-error { color: var(--danger); }
-.java-toolbar, .java-runtime-actions, .java-catalog-controls { display:flex; flex-wrap:wrap; gap:10px; align-items:center; }
-.java-layout .native-instance-row > div:first-child { min-width:0; flex:1; }
-.java-layout .native-instance-row { flex-wrap:wrap; gap:12px; padding-block:14px; height:auto; min-height:76px; }
-.java-runtime-path { overflow-wrap:anywhere; font-size:12px; min-width:0; flex-basis:100%; order:2; }
-.java-layout section, .java-layout details, .java-layout form { min-width:0; }
-.java-runtime-actions { flex-shrink:0; }
-.java-layout .version-facts { display:flex; gap:10px; flex-wrap:wrap; color:var(--muted); font-size:12px; font-variant-numeric:tabular-nums; }
-.java-layout details > summary { cursor:pointer; font-weight:600; padding-block:10px; }
-.java-layout details[open] > summary { margin-bottom:12px; }
-.java-catalog-controls label { gap:6px; }
-.java-catalog-controls input[type="number"] { width:100px; }
-.java-layout input[type="text"] { min-width:0; }
-.java-path-choice { display:grid; gap:10px; }
-@media(max-width:1000px) {
-  .java-toolbar { align-items:stretch; }
-  .java-layout .native-page-heading { flex-wrap:wrap; gap:12px; }
-  .java-layout .native-page-heading .java-runtime-actions { width:auto; }
-  .java-layout .native-instance-row { align-items:flex-start; }
-  .java-runtime-actions { width:100%; }
-  .java-release-row .java-runtime-actions { width:auto; }
+.java-layout { display: grid; gap: clamp(16px, 2vw, 28px); min-width: 0; }
+.java-layout .java-heading { align-items: start; margin-bottom: 0; }
+.java-heading-actions { display: grid; gap: 6px; }
+.java-heading-actions .button { justify-content: flex-start; }
+.java-section { min-width: 0; }
+.java-section h2 { font-size: 15px; margin: 0 0 9px; }
+.java-empty, .java-feedback { margin: 0; color: var(--muted); }
+.java-empty { padding: 13px 0; border-block: 1px solid var(--border); }
+.java-list { padding: 0; margin: 0; list-style: none; border-top: 1px solid var(--border); }
+.java-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+  padding-block: 9px;
+  border-bottom: 1px solid var(--border);
+}
+.java-row-copy { flex: 1; min-width: 0; display: grid; gap: 3px; }
+.java-row-copy strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.java-row-copy span, .java-instance-note, .java-catalog-result span { color: var(--muted); font-size: 12px; }
+.java-runtime-path { overflow-wrap: anywhere; min-width: 0; font-size: 12px; }
+.java-row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
+.java-row-actions .button, .java-instance .button { min-height: 32px; padding: 4px 8px; }
+.java-layout .button-quiet:not(:hover) { background: transparent; border-color: transparent; }
+.java-instance > .version-cover { width: 34px; height: 34px; flex: 0 0 34px; }
+.java-instance select { flex: 0 1 230px; min-width: 0; max-width: 100%; }
+.java-force-select, .java-path-choice { display: grid; gap: 8px; }
+.java-force-select select { min-width: 0; }
+.java-catalog { border-block: 1px solid var(--border); }
+.java-catalog summary { cursor: pointer; font-weight: 600; padding-block: 11px; }
+.java-catalog-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.java-catalog-fields label { display: grid; gap: 5px; min-width: 0; font-size: 13px; }
+.java-catalog-fields select { width: 100%; min-width: 0; }
+.java-catalog-result { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
+.java-advanced { margin-block: 6px 10px; }
+.java-advanced .java-catalog-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.java-advanced summary { font-size: 13px; color: var(--muted); }
+@media (max-width: 1000px) {
+  .java-row { flex-wrap: wrap; }
+  .java-catalog-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .java-catalog-fields > label:nth-child(3) { grid-column: 1 / -1; }
+}
+@media (max-width: 580px) {
+  .java-row-actions { flex-basis: 100%; }
+  .java-instance select { flex-basis: 100%; }
+  .java-catalog-fields, .java-advanced .java-catalog-fields { grid-template-columns: minmax(0, 1fr); }
 }

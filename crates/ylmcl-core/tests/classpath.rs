@@ -68,6 +68,7 @@ fn build_classpath_with_is_reachable_from_outside_the_crate() {
     assert_eq!(classpath, vec![jar, client_jar.clone()]);
 
     let mut plan = LaunchPlan {
+        compatible_java_majors: Vec::new(),
         folder: "1.8.9".to_string(),
         id: "1.8.9".to_string(),
         main_class: "net.minecraft.client.main.Main".to_string(),

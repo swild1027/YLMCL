@@ -454,7 +454,13 @@ fn resolve_program(
     }
     let (java, java_major, java_source, candidates) = match selected {
         Some(selection) => selection,
-        None => crate::java::select(config, explicit_java, plan.java_major)?,
+        None => crate::java::select_for(
+            config,
+            explicit_java,
+            plan.java_major,
+            &plan.compatible_java_majors,
+            false,
+        )?,
     };
     Ok((
         java.clone(),

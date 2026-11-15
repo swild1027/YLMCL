@@ -1,6 +1,11 @@
 import { invoke } from "@tauri-apps/api/core";
 import { refreshTaskObservation } from "./nativeTransferActivity";
 import type { DownloadTaskSnapshot } from "./nativeDownloadTasks";
+
+export function displayJavaPath(path: string) {
+  if (path.startsWith("\\\\?\\UNC\\")) return "\\\\" + path.slice(8);
+  return path.startsWith("\\\\?\\") ? path.slice(4) : path;
+}
 export interface JavaRuntime {
   path: string;
   source: string;
@@ -28,13 +33,40 @@ export interface JavaRelease {
 }
 interface Inventory {
   runtimes: JavaRuntime[];
+  failures: number;
 }
+
+export interface InstanceJavaStatus {
+  instance_id: string;
+  recommended_major: number | null;
+  compatible_majors: number[];
+  configured_path: string | null;
+  runtime: JavaRuntime | null;
+}
+
+export interface JavaDeletePreview {
+  path: string;
+  root: string;
+  version: string | null;
+  instances: string[];
+}
+
 export const nativeJava = {
   list: () => invoke<Inventory>("list_java"),
   scan: () => invoke<Inventory>("scan_java"),
   add: (path: string) => invoke<Inventory>("add_java", { path }),
-  forget: (path: string) => invoke<Inventory>("forget_java", { path }),
-  remove: (id: string) => invoke<void>("remove_managed_java", { id }),
+  openFolder: (path: string) => invoke<void>("open_java_folder", { path }),
+  deletePreview: (path: string) =>
+    invoke<JavaDeletePreview>("java_delete_preview", { path }),
+  remove: (preview: JavaDeletePreview) =>
+    invoke<Inventory>("delete_java", {
+      path: preview.path,
+      confirmedRoot: preview.root,
+    }),
+  instanceStatuses: (instanceId?: string) =>
+    invoke<InstanceJavaStatus[]>("instance_java_statuses", { instanceId }),
+  setForInstance: (instanceId: string, path: string | null) =>
+    invoke<void>("set_instance_java", { instanceId, path }),
   catalog: (major: number, image_type: "jre" | "jdk", early_access: boolean) =>
     invoke<JavaRelease[]>("java_catalog", {
       request: { major, image_type, early_access },

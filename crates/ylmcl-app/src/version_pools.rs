@@ -172,6 +172,13 @@ fn read_registry(data_dir: &Path) -> Result<Vec<RegisteredRoot>, CommandError> {
     Ok(read_document(data_dir)?.roots)
 }
 
+pub(crate) fn registered_paths(data_dir: &Path) -> Result<Vec<PathBuf>, CommandError> {
+    Ok(read_registry(data_dir)?
+        .into_iter()
+        .map(|root| root.path)
+        .collect())
+}
+
 /// Persist newly confirmed roots. The caller holds the pool lock, so a
 /// concurrent manual add cannot be overwritten by a scan that read an older
 /// document: the merge re-reads the current file.

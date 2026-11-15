@@ -138,6 +138,8 @@ pub async fn launch_instance(
     app: AppHandle,
     instance_id: String,
     account_id: Option<String>,
+    download_java: Option<bool>,
+    force_java: Option<std::path::PathBuf>,
 ) -> Result<ylmcl_contract::LaunchReport, CommandError> {
     let service_app = app.clone();
     tauri::async_runtime::spawn(async move {
@@ -145,7 +147,7 @@ pub async fn launch_instance(
         request.account_id = account_id;
         service_app
             .state::<std::sync::Arc<AppService>>()
-            .launch(request)
+            .launch_desktop(request, download_java.unwrap_or(false), force_java)
             .await
     })
     .await

@@ -180,7 +180,7 @@ export function VersionArtwork({
   );
 }
 
-function DiskVersionCover({
+export function DiskVersionCover({
   entry,
   managedId,
 }: {

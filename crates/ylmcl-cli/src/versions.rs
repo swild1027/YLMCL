@@ -430,6 +430,7 @@ pub fn merge_version_settings(
         window_title: patch.window_title.or(base.window_title),
         custom_info: patch.custom_info.or(base.custom_info),
         java_path: patch.java_path.or(base.java_path),
+        java_auto: patch.java_auto.or(base.java_auto),
         memory: patch.memory.or(base.memory),
         gc: patch.gc.or(base.gc),
         jvm_arguments: patch.jvm_arguments.or(base.jvm_arguments),

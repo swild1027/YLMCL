@@ -41,7 +41,8 @@ mod commands;
 mod instances;
 mod java;
 pub use java::{
-    JavaCatalogRequest, JavaImageType, JavaInstallRequest, JavaInventory, JavaRelease, JavaRuntime,
+    InstanceJavaStatus, JavaCatalogRequest, JavaDeletePreview, JavaImageType, JavaInstallRequest,
+    JavaInventory, JavaRelease, JavaRuntime,
 };
 mod mods;
 mod settings;

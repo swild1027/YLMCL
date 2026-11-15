@@ -40,6 +40,10 @@ mod java_install;
 mod java_probe;
 #[cfg(windows)]
 mod java_process;
+mod java_remove;
+mod java_settings;
+#[cfg(windows)]
+mod java_windows;
 mod job;
 mod launch;
 mod launch_settings;
@@ -511,6 +515,32 @@ impl AppService {
     /// owned runtime session, whether it names an instance or an ad-hoc game
     /// directory.
     pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchReport, CommandError> {
+        self.launch_with_java(request, java_settings::LaunchJavaMode::Download)
+            .await
+    }
+
+    pub async fn launch_desktop(
+        &self,
+        mut request: LaunchRequest,
+        download_java: bool,
+        force_java: Option<PathBuf>,
+    ) -> Result<LaunchReport, CommandError> {
+        let mode = if let Some(path) = force_java {
+            request.java = Some(self.java_executable(path).await?);
+            java_settings::LaunchJavaMode::Force
+        } else if download_java {
+            java_settings::LaunchJavaMode::ReplaceMissing
+        } else {
+            java_settings::LaunchJavaMode::Check
+        };
+        self.launch_with_java(request, mode).await
+    }
+
+    async fn launch_with_java(
+        &self,
+        request: LaunchRequest,
+        java_mode: java_settings::LaunchJavaMode,
+    ) -> Result<LaunchReport, CommandError> {
         if self.inner.lock().unwrap().shutting_down {
             return Err(CommandError::invalid_argument("launcher is shutting down"));
         }
@@ -539,6 +569,7 @@ impl AppService {
             request,
             identity.as_ref(),
             settings,
+            java_mode,
         )
         .await
     }

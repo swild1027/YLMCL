@@ -858,17 +858,9 @@ fn resolve_target(
             settings.memory,
             instance.document.memory_mb,
         )?;
-        let java = request
-            .java
-            .clone()
-            .or_else(|| settings.java_path.clone())
-            .or_else(|| {
-                instance
-                    .document
-                    .java
-                    .as_ref()
-                    .map(|java| java.path.clone())
-            });
+        let java = request.java.clone().or_else(|| {
+            crate::java_settings::configured_path(&settings, instance.document.java.as_ref())
+        });
         let scope = SessionScope::for_instance(&instance);
         Ok(LaunchTarget {
             scope,
@@ -945,6 +937,7 @@ pub(crate) async fn launch(
     request: LaunchRequest,
     identity: Option<&LaunchIdentity>,
     settings: VersionSettingsOverrides,
+    java_mode: crate::java_settings::LaunchJavaMode,
 ) -> Result<LaunchReport, CommandError> {
     let config = &service.config;
     if let Some(timeout) = request.timeout_ms {
@@ -970,6 +963,7 @@ pub(crate) async fn launch(
         started,
         request.wait,
         request.timeout_ms,
+        java_mode,
     )
     .await
     {
@@ -991,7 +985,9 @@ async fn launch_owned(
     started: Instant,
     wait: bool,
     timeout_ms: Option<u64>,
+    java_mode: crate::java_settings::LaunchJavaMode,
 ) -> Result<LaunchReport, CommandError> {
+    use crate::java_settings::LaunchJavaMode;
     let config = &service.config;
     ensure_previous_session_is_settled(coordination, &target.scope)?;
     prune_terminal_sessions(&target.scope);
@@ -1013,16 +1009,45 @@ async fn launch_owned(
         let c = config.clone();
         let explicit = target.spec.java.clone();
         let major = plan.java_major;
+        let compatible = plan.compatible_java_majors.clone();
         let selection = tokio::task::spawn_blocking(move || {
-            crate::java::select(&c, explicit.as_deref(), major)
+            let selected = crate::java::select_for(
+                &c,
+                explicit.as_deref(),
+                major,
+                &compatible,
+                java_mode == LaunchJavaMode::Force,
+            );
+            if java_mode == LaunchJavaMode::ReplaceMissing
+                && explicit.is_some()
+                && selected
+                    .as_ref()
+                    .is_err_and(|err| err.code == ErrorCode::InvalidArgument)
+            {
+                return crate::java::select_for(&c, None, major, &compatible, false);
+            }
+            selected
         })
         .await
         .map_err(crate::java::error)?;
         Some(match selection {
             Ok(selection) => selection,
-            Err(e) if e.code == ErrorCode::JavaNotFound && config.data_dir.is_some() => {
+            Err(e)
+                if e.code == ErrorCode::JavaNotFound
+                    && config.data_dir.is_some()
+                    && matches!(
+                        java_mode,
+                        LaunchJavaMode::Download | LaunchJavaMode::ReplaceMissing
+                    ) =>
+            {
                 let runtime = service.ensure_launch_java(major).await?;
                 (runtime.path, major, "managed".into(), Vec::new())
+            }
+            Err(e)
+                if java_mode == LaunchJavaMode::Check
+                    && matches!(e.code, ErrorCode::InvalidArgument | ErrorCode::JavaNotFound) =>
+            {
+                return Err(CommandError::new(ErrorCode::JavaNotFound, e.message));
             }
             Err(e) => return Err(e),
         })

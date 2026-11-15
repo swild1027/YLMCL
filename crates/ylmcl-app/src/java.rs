@@ -1,4 +1,4 @@
-//! Java inventory and selection. External installations remain owned by the user.
+//! Java inventory and selection.
 use crate::{java_probe, AppConfig, AppService};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -86,6 +86,10 @@ fn save(data: &Path, index: &Index) -> Result<(), CommandError> {
 }
 pub(crate) fn key(path: &Path) -> PathBuf {
     let path = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    literal_key(&path)
+}
+
+pub(crate) fn literal_key(path: &Path) -> PathBuf {
     if cfg!(windows) {
         let text = path.to_string_lossy().to_lowercase();
         // canonicalize adds a verbatim prefix on Windows. Missing paths must
@@ -96,7 +100,7 @@ pub(crate) fn key(path: &Path) -> PathBuf {
             PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text))
         }
     } else {
-        path
+        path.to_path_buf()
     }
 }
 pub(crate) fn exe() -> &'static str {
@@ -128,6 +132,28 @@ fn observe(path: PathBuf, source: String, managed_id: Option<String>) -> Entry {
     };
     match observation {
         Ok(o) => {
+            if runtime.managed_id.is_none() {
+                if let Some(home) = o.home.as_ref().filter(|home| home.is_absolute()) {
+                    let home_java = home.join("bin").join(exe());
+                    let parent_jdk = home
+                        .parent()
+                        .filter(|parent| {
+                            o.major == 8
+                                && home
+                                    .file_name()
+                                    .is_some_and(|name| name.eq_ignore_ascii_case("jre"))
+                                && parent.join("lib/tools.jar").is_file()
+                        })
+                        .map(|parent| parent.join("bin").join(exe()));
+                    let authoritative = parent_jdk
+                        .filter(|path| path.is_file())
+                        .unwrap_or(home_java);
+                    if authoritative.is_file() {
+                        runtime.path =
+                            std::fs::canonicalize(&authoritative).unwrap_or(authoritative);
+                    }
+                }
+            }
             runtime.version = Some(o.version);
             runtime.major = Some(o.major);
             runtime.architecture = Some(o.architecture);
@@ -137,6 +163,7 @@ fn observe(path: PathBuf, source: String, managed_id: Option<String>) -> Entry {
         }
         Err(e) => runtime.diagnostic = Some(e),
     }
+    let stamp = self::stamp(&runtime.path).or(stamp);
     Entry {
         runtime,
         stamp,
@@ -169,7 +196,7 @@ fn add_candidate(entries: &mut Vec<Entry>, path: PathBuf, source: &str) {
         });
     }
 }
-fn discover(entries: &mut Vec<Entry>) {
+fn discover(entries: &mut Vec<Entry>, data: Option<&Path>) -> Result<(), CommandError> {
     if let Some(home) = std::env::var_os("JAVA_HOME") {
         add_candidate(
             entries,
@@ -185,13 +212,27 @@ fn discover(entries: &mut Vec<Entry>) {
             }
         }
     }
-    for root in scan_roots() {
-        collect(&root, 0, entries);
+    for (root, depth) in scan_roots() {
+        collect(&root, depth, &mut 512, entries);
     }
+    if let Some(data) = data {
+        for root in crate::version_pools::registered_paths(data)? {
+            collect(&root.join("runtime"), 3, &mut 512, entries);
+        }
+    }
+    #[cfg(windows)]
+    for home in crate::java_windows::registered_homes() {
+        let candidate = home.join("bin").join(exe());
+        if candidate.is_file() {
+            add_candidate(entries, candidate, "registry");
+        }
+    }
+    Ok(())
 }
-fn scan_roots() -> Vec<PathBuf> {
+fn scan_roots() -> Vec<(PathBuf, usize)> {
     let mut out = Vec::new();
     for env in [
+        "APPDATA",
         "ProgramFiles",
         "ProgramFiles(x86)",
         "LOCALAPPDATA",
@@ -199,11 +240,12 @@ fn scan_roots() -> Vec<PathBuf> {
     ] {
         if let Some(base) = std::env::var_os(env).map(PathBuf::from) {
             match env {
-                "LOCALAPPDATA" => out.push(base.join("Programs")),
-                "USERPROFILE" => out.push(base.join(".jdks")),
+                "APPDATA" => out.push((base.join(".minecraft").join("runtime"), 3)),
+                "LOCALAPPDATA" => out.push((base.join("Programs"), 2)),
+                "USERPROFILE" => out.push((base.join(".jdks"), 2)),
                 _ => {
                     for vendor in ["Java", "Eclipse Adoptium", "Microsoft", "Zulu", "BellSoft"] {
-                        out.push(base.join(vendor));
+                        out.push((base.join(vendor), 2));
                     }
                 }
             }
@@ -211,15 +253,16 @@ fn scan_roots() -> Vec<PathBuf> {
     }
     out
 }
-fn collect(root: &Path, depth: usize, entries: &mut Vec<Entry>) {
-    if entries.len() >= 64 {
+fn collect(root: &Path, depth: usize, budget: &mut usize, entries: &mut Vec<Entry>) {
+    if entries.len() >= 64 || *budget == 0 {
         return;
     }
+    *budget -= 1;
     let p = root.join("bin").join(exe());
     if p.is_file() {
         add_candidate(entries, p, "scan");
     }
-    if depth >= 2 {
+    if depth == 0 {
         return;
     }
     if let Ok(dirs) = std::fs::read_dir(root) {
@@ -229,7 +272,10 @@ fn collect(root: &Path, depth: usize, entries: &mut Vec<Entry>) {
             .collect();
         dirs.sort();
         for dir in dirs {
-            collect(&dir, depth + 1, entries);
+            collect(&dir, depth - 1, budget, entries);
+            if *budget == 0 || entries.len() >= 64 {
+                break;
+            }
         }
     }
 }
@@ -382,7 +428,7 @@ pub(crate) fn inventory(
             .retain(|e| !(e.runtime.source == "manual" && key(&e.runtime.path) == k));
     }
     if scan {
-        discover(&mut index.entries);
+        discover(&mut index.entries, Some(data))?;
     }
     if let Some(path) = add {
         if !path.is_absolute() {
@@ -415,34 +461,65 @@ pub(crate) fn inventory(
         }
     }
     refresh(&mut index.entries, scan);
+    let mut paths = std::collections::HashSet::new();
+    // Receipts are the authoritative identity when a scan also finds the executable.
+    index
+        .entries
+        .sort_by_key(|e| e.runtime.managed_id.is_none());
+    index.entries.retain(|e| paths.insert(key(&e.runtime.path)));
     save(data, &index)?;
     Ok(JavaInventory {
+        failures: index
+            .entries
+            .iter()
+            .filter(|e| !e.runtime.available && e.runtime.path.exists())
+            .count(),
         runtimes: index.entries.into_iter().map(|e| e.runtime).collect(),
     })
 }
 
+#[cfg(test)]
 pub(crate) fn select(
     config: &AppConfig,
     explicit: Option<&Path>,
     major: i32,
+) -> Result<Selection, CommandError> {
+    select_for(config, explicit, major, &[], false)
+}
+
+pub(crate) fn select_for(
+    config: &AppConfig,
+    explicit: Option<&Path>,
+    major: i32,
+    compatible: &[i32],
+    force: bool,
 ) -> Result<Selection, CommandError> {
     let mut runtimes = if let Some(path) = explicit {
         vec![observe(path.to_path_buf(), "explicit --java".into(), None).runtime]
     } else if let Some(data) = config.data_dir.as_deref() {
         let mut index = known(data)?;
         refresh(&mut index.entries, false);
-        if index.entries.iter().any(|e| matches(&e.runtime, major)) {
+        if index
+            .entries
+            .iter()
+            .any(|e| matches(&e.runtime, major, compatible, false))
+        {
             index.entries.into_iter().map(|e| e.runtime).collect()
         } else {
             inventory(data, true, None, None)?.runtimes
         }
     } else {
         let mut entries = Vec::new();
-        discover(&mut entries);
+        discover(&mut entries, None)?;
         refresh(&mut entries, false);
         entries.into_iter().map(|e| e.runtime).collect()
     };
-    let chosen = runtimes.iter().position(|r| matches(r, major));
+    let chosen = runtimes
+        .iter()
+        .enumerate()
+        .filter(|(_, r)| matches(r, major, compatible, force))
+        .min_by_key(|(_, r)| (r.major != Some(major), std::cmp::Reverse(r.major)))
+        .map(|(i, _)| i);
     let selected = chosen.map(|i| runtimes[i].clone());
     let candidates = runtimes
         .drain(..)
@@ -460,7 +537,12 @@ pub(crate) fn select(
         })
         .collect::<Vec<_>>();
     if let Some(r) = selected {
-        return Ok((r.path, major, r.source, candidates));
+        return Ok((
+            r.path,
+            r.major.expect("matching runtime has a version"),
+            r.source,
+            candidates,
+        ));
     }
     let detail = candidates
         .iter()
@@ -474,12 +556,13 @@ pub(crate) fn select(
         } else {
             ErrorCode::JavaNotFound
         },
-        format!("no Java {major} runtime answered; inspect: {detail}"),
+        format!("需要 Java {major}，当前未找到匹配的运行时。{detail}"),
     ))
 }
-fn matches(r: &JavaRuntime, major: i32) -> bool {
+pub(crate) fn matches(r: &JavaRuntime, major: i32, compatible: &[i32], force: bool) -> bool {
     r.available
-        && r.major == Some(major)
+        && r.major
+            .is_some_and(|actual| force || actual == major || compatible.contains(&actual))
         && r.architecture.as_deref() == Some(std::env::consts::ARCH)
         && (!r.early_access || r.source == "explicit --java")
 }
@@ -492,7 +575,11 @@ pub(crate) fn runtime_lease(
     let managed_root = key(&root(data).join("runtimes"));
     let resolved = key(path);
     let Ok(relative) = resolved.strip_prefix(&managed_root) else {
-        return Ok(None);
+        let lease = external_lease(data, &resolved, true)?;
+        if !path.is_file() {
+            return Err(error("Java 可执行文件已被移除，请重新选择。"));
+        }
+        return Ok(Some(lease));
     };
     let id = relative
         .components()
@@ -507,6 +594,44 @@ pub(crate) fn runtime_lease(
         return Err(error("Java 可执行文件已被移除，请重新选择。"));
     }
     Ok(Some(lease))
+}
+
+pub(crate) fn external_lease(
+    data: &Path,
+    executable: &Path,
+    shared: bool,
+) -> Result<FileLease, CommandError> {
+    use sha2::{Digest, Sha256};
+    let resolved = key(executable);
+    let id = Sha256::digest(resolved.as_os_str().as_encoded_bytes());
+    FileLease::try_acquire(
+        &root(data)
+            .join("leases")
+            .join(format!("external-{id:x}.lease")),
+        shared,
+    )
+    .map_err(error)?
+    .ok_or_else(|| CommandError::invalid_argument("该 Java 正在使用或删除，请稍后重试。"))
+}
+
+pub(crate) fn known_runtime(data: &Path, path: &Path) -> Result<JavaRuntime, CommandError> {
+    let resolved = key(path);
+    known(data)?
+        .entries
+        .into_iter()
+        .find(|e| key(&e.runtime.path) == resolved)
+        .map(|e| e.runtime)
+        .ok_or_else(|| CommandError::invalid_argument("此 Java 已不在清单中，请重新扫描。"))
+}
+
+pub(crate) fn current_runtimes(data: &Path) -> Result<Vec<JavaRuntime>, CommandError> {
+    let mut index = known(data)?;
+    refresh(&mut index.entries, false);
+    Ok(index
+        .entries
+        .into_iter()
+        .map(|entry| entry.runtime)
+        .collect())
 }
 
 impl AppService {

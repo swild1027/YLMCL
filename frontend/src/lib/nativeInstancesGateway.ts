@@ -162,7 +162,11 @@ export interface InstancesGateway {
     player_name: string;
     memory_mb: number;
   }): Promise<InstanceSummary>;
-  launch(instanceId: string, accountId?: string): Promise<LaunchReport>;
+  launch(
+    instanceId: string,
+    accountId?: string,
+    java?: { downloadJava: true } | { forceJava: string },
+  ): Promise<LaunchReport>;
   sessions(instanceId: string): Promise<{
     sessions: SessionReport[];
     issues?: { path: string; message: string }[];
@@ -199,11 +203,12 @@ export const nativeInstances: InstancesGateway = {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("update_instance_config", { request });
   },
-  async launch(instanceId, accountId) {
+  async launch(instanceId, accountId, java) {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("launch_instance", {
       instanceId,
       ...(accountId === undefined ? {} : { accountId }),
+      ...java,
     });
   },
   async sessions(instanceId) {

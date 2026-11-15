@@ -78,6 +78,98 @@ fn fixture_executable(data: &Path) -> PathBuf {
         .success());
     executable
 }
+
+#[tokio::test]
+async fn desktop_requires_a_choice_before_starting_an_incompatible_java() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = temp.path().join("game");
+    let version = game.join("versions/fixture");
+    std::fs::create_dir_all(&version).unwrap();
+    std::fs::write(
+        version.join("fixture.json"),
+        serde_json::to_vec(&serde_json::json!({
+            "id": "fixture", "mainClass": "Example",
+            "javaVersion": { "majorVersion": 99 }, "libraries": []
+        }))
+        .unwrap(),
+    )
+    .unwrap();
+    std::fs::write(version.join("fixture.jar"), b"fixture").unwrap();
+    let service = AppService::new(crate::AppConfig {
+        data_dir: Some(temp.path().join("data")),
+        ..Default::default()
+    })
+    .unwrap();
+    let java = fixture_executable(temp.path());
+    service.add_java(java.clone()).await.unwrap();
+    let mut request = ylmcl_contract::LaunchRequest::new("fixture", game);
+    request.java = Some(java.clone());
+    request.wait = true;
+    assert_eq!(
+        service
+            .launch_desktop(request.clone(), false, None)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::JavaNotFound
+    );
+    let report = service
+        .launch_desktop(request, false, Some(java))
+        .await
+        .unwrap();
+    assert_eq!(report.java_major, 17);
+    assert_eq!(report.exit_code, Some(0));
+}
+
+#[tokio::test]
+async fn portable_java_deletion_preserves_neighbors_and_respects_live_leases() {
+    let temp = tempfile::tempdir().unwrap();
+    let data = temp.path().join("data");
+    let home = temp.path().join("portable-java");
+    let executable = home.join("bin/java.exe");
+    std::fs::create_dir_all(home.join("bin/server")).unwrap();
+    std::fs::copy(fixture_executable(temp.path()), &executable).unwrap();
+    std::fs::write(home.join("release"), "JAVA_VERSION=\"17.0.1\"").unwrap();
+    std::fs::write(home.join("bin/server/jvm.dll"), b"fixture marker").unwrap();
+    let neighbor = temp.path().join("other-runtime-evidence");
+    std::fs::write(&neighbor, b"keep").unwrap();
+    let service = AppService::new(crate::AppConfig {
+        data_dir: Some(data.clone()),
+        ..Default::default()
+    })
+    .unwrap();
+    service.add_java(executable.clone()).await.unwrap();
+    let preview = service
+        .java_delete_preview(executable.clone())
+        .await
+        .unwrap();
+    assert_eq!(java::key(&preview.root), java::key(&home));
+    assert!(service
+        .delete_java(executable.clone(), temp.path().to_path_buf())
+        .await
+        .is_err());
+
+    let lease = java::runtime_lease(Some(&data), &executable)
+        .unwrap()
+        .unwrap();
+    assert!(service
+        .delete_java(executable.clone(), preview.root.clone())
+        .await
+        .is_err());
+    drop(lease);
+    let foreign = home.join("unrelated-world");
+    std::fs::write(&foreign, b"keep").unwrap();
+    assert!(service
+        .delete_java(executable.clone(), preview.root.clone())
+        .await
+        .is_err());
+    assert!(foreign.is_file());
+    std::fs::remove_file(foreign).unwrap();
+    let result = service.delete_java(executable, preview.root).await.unwrap();
+    assert!(!home.exists());
+    assert_eq!(std::fs::read(neighbor).unwrap(), b"keep");
+    assert!(result.runtimes.iter().all(|runtime| !runtime.available));
+}
 #[tokio::test]
 async fn java_acquisition_publishes_reuses_and_protects_lifecycle() {
     let tmp = tempfile::tempdir().unwrap();

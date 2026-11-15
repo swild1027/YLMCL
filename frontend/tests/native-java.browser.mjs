@@ -16,6 +16,22 @@ try {
     window.__calls = [];
     window.__queries = {};
     window.__tasks = [];
+    window.__instance = {
+      id: "gtnh",
+      name: "GT New Horizons",
+      game_dir: "C:\\games\\gtnh",
+      source: { kind: "local", id: "prism" },
+      components: [
+        { id: "game", version: "1.7.10" },
+        { id: "forge", version: "10.13.4" },
+      ],
+      identity: { name: "Player", uuid: "a".repeat(32) },
+      installed: true,
+      install_revision: 1,
+      selected: true,
+    };
+    window.__pin = null;
+    window.__deleteRejected = true;
     window.__rows = [
       {
         path: "C:\\runtime\\17\\bin\\java.exe",
@@ -47,7 +63,45 @@ try {
             model: "classic",
             source: "default",
           };
-        if (cmd === "list_instances") return { instances: [], issues: [] };
+        if (cmd === "list_instances")
+          return {
+            instances: [window.__instance],
+            selected_instance_id: "gtnh",
+            issues: [],
+          };
+        if (cmd === "list_version_pools") return { pools: [] };
+        if (cmd === "version_scan_bootstrap")
+          return { should_auto_scan: false };
+        if (cmd === "list_accounts") return { accounts: [] };
+        if (cmd === "list_instance_sessions") return { sessions: [] };
+        if (cmd === "launch_instance") {
+          if (args.downloadJava || args.forceJava) return {};
+          throw { code: "java_not_found", message: "需要 Java 21。" };
+        }
+        if (cmd === "instance_java_statuses")
+          return [
+            {
+              instance_id: "gtnh",
+              recommended_major: 21,
+              compatible_majors: [17, 21, 25],
+              configured_path: window.__pin,
+              runtime:
+                window.__rows.find((row) => row.path === window.__pin) ?? null,
+            },
+          ];
+        if (cmd === "set_instance_java") {
+          window.__pin = args.path;
+          return;
+        }
+        if (cmd === "open_java_folder") return;
+        if (cmd === "choose_java_executable") return "C:\\invalid.exe";
+        if (cmd === "java_delete_preview")
+          return {
+            path: args.path,
+            root: "C:\\runtime\\17",
+            version: "17.0.1",
+            instances: ["测试实例"],
+          };
         if (cmd === "launcher_state")
           return { isolation_policy: "off", settings: {} };
         if (cmd === "list_downloads")
@@ -65,11 +119,15 @@ try {
             window.__queries[args.request.major] = resolve;
           });
         if (cmd === "start_download") return { task_id: "java-task" };
-        if (cmd === "remove_managed_java")
-          throw {
-            code: "invalid_argument",
-            message: "实例仍指定此 Java，请先更换。",
-          };
+        if (cmd === "delete_java") {
+          if (window.__deleteRejected)
+            throw {
+              code: "invalid_argument",
+              message: "此 Java 正在运行。",
+            };
+          window.__rows = window.__rows.filter((row) => row.path !== args.path);
+          return { runtimes: window.__rows, failures: 0 };
+        }
         if (cmd === "add_java")
           throw {
             code: "invalid_argument",
@@ -84,25 +142,34 @@ try {
   );
   await page.getByRole("heading", { name: "Java 环境", exact: true }).waitFor();
   await page.getByText("17.0.1", { exact: true }).waitFor();
-  assert.equal(
-    await page.locator(".java-layout details").getAttribute("open"),
-    null,
-  );
-  await page.getByRole("button", { name: "卸载", exact: true }).click();
-  await page.getByRole("button", { name: "确认卸载", exact: true }).click();
-  await page.getByRole("alert").filter({ hasText: "实例仍指定" }).waitFor();
-  assert.equal(await page.getByText("17.0.1", { exact: true }).count(), 1);
-  await page.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(await page.locator(".java-catalog").getAttribute("open"), null);
   await page
-    .getByLabel("Java 可执行文件路径", { exact: true })
-    .fill("C:\\invalid.exe");
-  await page.getByRole("button", { name: "添加", exact: true }).click();
+    .getByRole("button", { name: "打开 Java 17.0.1 所在文件夹" })
+    .click();
+  await page.waitForFunction(() =>
+    window.__calls.some((call) => call.cmd === "open_java_folder"),
+  );
+  await page.getByRole("button", { name: "删除 Java 17.0.1" }).click();
+  await page
+    .getByRole("dialog")
+    .getByText(/测试实例/)
+    .waitFor();
+  await page.getByRole("button", { name: "确认删除", exact: true }).click();
+  await page.getByRole("alert").filter({ hasText: "正在运行" }).waitFor();
+  await page.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(await page.getByText("17.0.1", { exact: true }).count(), 1);
+  const selection = page.getByRole("combobox", {
+    name: "GT New Horizons 的 Java",
+  });
+  await selection.selectOption("C:\\runtime\\17\\bin\\java.exe");
+  await page.waitForFunction(() => window.__pin !== null);
+  await selection.selectOption("");
+  await page.waitForFunction(() => window.__pin === null);
+  await page.getByRole("button", { name: "添加 Java", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "不是可用" }).waitFor();
   await page.getByText("下载并安装 Java", { exact: true }).click();
-  await page.getByRole("button", { name: "查询可用版本", exact: true }).click();
   await page.waitForFunction(() => window.__queries[21]);
-  await page.getByLabel("主版本", { exact: true }).fill("17");
-  await page.getByRole("button", { name: "查询可用版本", exact: true }).click();
+  await page.getByLabel("主版本", { exact: true }).selectOption("17");
   await page.waitForFunction(() => window.__queries[17]);
   await page.evaluate(() => {
     const release = {
@@ -131,31 +198,32 @@ try {
     ]);
     window.__queries[21]([{ ...release, version: "STALE-21" }]);
   });
-  await page.getByText("Java 17.0.2", { exact: true }).waitFor();
+  await page
+    .getByLabel("具体版本")
+    .getByText(/17\.0\.2/)
+    .waitFor({ state: "attached" });
   assert.equal(
-    await page.getByText("Java STALE-21", { exact: true }).count(),
+    await page
+      .getByLabel("具体版本")
+      .getByText(/STALE-21/)
+      .count(),
     0,
   );
   assert.equal(await page.locator(".java-layout time[datetime]").count(), 1);
-  await page.getByText("测试版", { exact: true }).last().waitFor();
-  await page
-    .locator(".java-release-row")
-    .first()
-    .getByRole("button", { name: "下载", exact: true })
-    .click();
+  await page.getByRole("button", { name: "下载并安装", exact: true }).click();
   const submission = await page.evaluate(() =>
     window.__calls.find((c) => c.cmd === "start_download"),
   );
   assert.equal(submission.args.recipe.kind, "java");
   assert.equal(submission.args.recipe.request.release.id, "b".repeat(64));
-  fs.mkdirSync("target/java-ui-evidence", { recursive: true });
+  fs.mkdirSync("target/java-ui-evidence/player", { recursive: true });
   await page.screenshot({
-    path: "target/java-ui-evidence/desktop.png",
+    path: "target/java-ui-evidence/player/desktop.png",
     fullPage: true,
   });
   await page.setViewportSize({ width: 900, height: 900 });
   await page.screenshot({
-    path: "target/java-ui-evidence/compact.png",
+    path: "target/java-ui-evidence/player/compact.png",
     fullPage: true,
   });
   const overflow = await page.locator(".java-layout").evaluate((el) => {
@@ -236,8 +304,38 @@ try {
   );
   assert.equal(await page.getByText("17.0.5", { exact: true }).count(), 0);
   assert(await page.getByText("17.0.9", { exact: true }).isVisible());
+  await page.evaluate(() => {
+    location.hash = "#home";
+  });
+  const launch = page.getByRole("button", { name: "启动游戏", exact: true });
+  await launch.click();
+  const dialog = page.getByRole("dialog", { name: "缺少适合此游戏的 Java" });
+  assert(await dialog.getByRole("button", { name: "仍然启动" }).isDisabled());
+  await dialog.getByRole("button", { name: "取消", exact: true }).click();
+  assert.equal(
+    await page.evaluate(
+      () =>
+        window.__calls.filter((call) => call.cmd === "launch_instance").length,
+    ),
+    1,
+  );
+  await launch.click();
+  await dialog.getByRole("combobox").selectOption({ index: 1 });
+  await dialog.getByRole("button", { name: "仍然启动" }).click();
+  await page.waitForFunction(() =>
+    window.__calls.some(
+      (call) => call.cmd === "launch_instance" && call.args.forceJava,
+    ),
+  );
+  await launch.click();
+  await dialog.getByRole("button", { name: "下载并启动" }).click();
+  await page.waitForFunction(() =>
+    window.__calls.some(
+      (call) => call.cmd === "launch_instance" && call.args.downloadJava,
+    ),
+  );
   console.log(
-    "PASS Java UI: collapsed catalog, protected removal, invalid path, stale query, release dates/types, pinned recipe, 900px no overflow, completion refresh, stale inventory isolation.",
+    "PASS Java UI: unified inventory, real-delete preview, protected removal, reveal folder, instance switching, stale catalog, pinned artifact, responsive layout, completion refresh, stale inventory isolation.",
   );
 } finally {
   await browser.close();

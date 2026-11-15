@@ -24,6 +24,8 @@ pub(crate) struct LaunchPatch {
 struct ProfileReplacement {
     client_sha1: String,
     java_major: u32,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    compatible_java_majors: Vec<u32>,
     minecraft_arguments: String,
 }
 
@@ -285,10 +287,11 @@ impl LaunchPatch {
             }
             root.insert("libraries".into(), Value::Array(Vec::new()));
             root.remove("arguments");
-            root.insert(
-                "javaVersion".into(),
-                serde_json::json!({"majorVersion": replacement.java_major}),
-            );
+            let mut java = serde_json::json!({"majorVersion": replacement.java_major});
+            if !replacement.compatible_java_majors.is_empty() {
+                java["compatibleMajors"] = serde_json::json!(replacement.compatible_java_majors);
+            }
+            root.insert("javaVersion".into(), java);
             root.insert(
                 "minecraftArguments".into(),
                 Value::String(replacement.minecraft_arguments.clone()),
@@ -557,14 +560,21 @@ fn parse_replacement(bytes: &[u8]) -> Result<Option<ProfileReplacement>, Command
         .pointer("/downloads/artifact/sha1")
         .and_then(Value::as_str)
         .ok_or_else(|| unsupported("Prism 替换配置缺少客户端 SHA-1。"))?;
-    let java_major = document
+    let mut compatible_java_majors: Vec<u32> = document
         .get("compatibleJavaMajors")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
         .filter_map(Value::as_u64)
         .filter_map(|major| u32::try_from(major).ok())
-        .min()
+        .filter(|major| *major > 0 && *major <= i32::MAX as u32)
+        .collect();
+    compatible_java_majors.sort_unstable();
+    compatible_java_majors.dedup();
+    let java_major = [25, 21, 17, 11, 8]
+        .into_iter()
+        .find(|major| compatible_java_majors.contains(major))
+        .or_else(|| compatible_java_majors.first().copied())
         .ok_or_else(|| unsupported("Prism 替换配置未声明 Java 版本。"))?;
     let minecraft_arguments = document
         .get("minecraftArguments")
@@ -573,6 +583,7 @@ fn parse_replacement(bytes: &[u8]) -> Result<Option<ProfileReplacement>, Command
     Ok(Some(ProfileReplacement {
         client_sha1: client_sha1.to_owned(),
         java_major,
+        compatible_java_majors,
         minecraft_arguments: minecraft_arguments.to_owned(),
     }))
 }
@@ -646,6 +657,7 @@ mod tests {
             replacement: Some(ProfileReplacement {
                 client_sha1: "official-sha1".into(),
                 java_major: 17,
+                compatible_java_majors: vec![17, 21, 25],
                 minecraft_arguments: "--username ${auth_player_name}".into(),
             }),
             patches: vec![Patch {
@@ -665,6 +677,10 @@ mod tests {
         );
         assert_eq!(document["mainClass"], "example.Bootstrap");
         assert_eq!(document["javaVersion"]["majorVersion"], 17);
+        assert_eq!(
+            document["javaVersion"]["compatibleMajors"],
+            json!([17, 21, 25])
+        );
         assert_eq!(
             document["minecraftArguments"],
             "--username ${auth_player_name} --tweakClass example.Tweaker"

@@ -286,6 +286,14 @@ impl AppService {
     }
 
     pub async fn remove_managed_java(&self, id: String) -> Result<(), CommandError> {
+        self.remove_managed_java_inner(id, false).await
+    }
+
+    pub(crate) async fn remove_managed_java_inner(
+        &self,
+        id: String,
+        allow_configured: bool,
+    ) -> Result<(), CommandError> {
         validate_id(&id)?;
         let data = self.require_data_dir()?.to_path_buf();
         tokio::task::spawn_blocking(move || {
@@ -306,7 +314,11 @@ impl AppService {
                 .find(|r| r.id == id)
                 .ok_or_else(|| CommandError::invalid_argument("未找到该受管 Java。"))?;
             let dir = managed.dir;
-            for instance in crate::instances::list(&data)?.instances {
+            for instance in crate::instances::list(&data)?
+                .instances
+                .into_iter()
+                .filter(|_| !allow_configured)
+            {
                 let configured = crate::version_settings::overrides(&data, &instance.id)?.java_path;
                 if configured
                     .as_deref()

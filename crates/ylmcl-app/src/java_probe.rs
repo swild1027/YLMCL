@@ -14,6 +14,7 @@ pub(crate) struct JavaObservation {
     pub architecture: String,
     pub vendor: Option<String>,
     pub early_access: bool,
+    pub home: Option<std::path::PathBuf>,
 }
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(3);
@@ -206,6 +207,7 @@ pub(crate) fn parse(text: &str) -> Result<JavaObservation, String> {
     let mut runtime_version: Option<String> = None;
     let mut vendor: Option<String> = None;
     let mut architecture: Option<String> = None;
+    let mut home = None;
 
     for line in text.lines() {
         let line = line.trim();
@@ -224,6 +226,7 @@ pub(crate) fn parse(text: &str) -> Result<JavaObservation, String> {
             "java.runtime.version" => runtime_version = Some(value.to_string()),
             "java.vendor" => vendor = Some(value.to_string()),
             "os.arch" => architecture = Some(value.to_string()),
+            "java.home" => home = Some(std::path::PathBuf::from(value)),
             _ => {}
         }
     }
@@ -249,6 +252,7 @@ pub(crate) fn parse(text: &str) -> Result<JavaObservation, String> {
         architecture: normalize_arch(&architecture).to_string(),
         vendor,
         early_access,
+        home,
     })
 }
 

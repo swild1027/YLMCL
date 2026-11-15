@@ -7,6 +7,12 @@ import {
 } from "../lib/nativeInstancesGateway";
 import { getErrorMessage } from "../lib/gateway";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
+import {
+  nativeJava,
+  type InstanceJavaStatus,
+  type JavaRuntime,
+} from "../lib/nativeJavaGateway";
+import Dialog from "./Dialog";
 
 export default function NativeRuntime({
   instance,
@@ -24,6 +30,15 @@ export default function NativeRuntime({
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   const [log, setLog] = useState("");
+  const [missingJava, setMissingJava] = useState<{
+    instanceId: string;
+    status: InstanceJavaStatus | undefined;
+    runtimes: JavaRuntime[];
+    message: string;
+  } | null>(null);
+  const [forcePath, setForcePath] = useState("");
+  const pendingJava =
+    missingJava?.instanceId === instance.id ? missingJava : null;
   useEffect(() => {
     active.current = true;
     return () => {
@@ -62,18 +77,55 @@ export default function NativeRuntime({
   );
   const accountUnavailable =
     accounts.loading || accounts.refreshing || Boolean(accounts.error);
-  const launch = async () => {
+  const launch = async (
+    java?: { downloadJava: true } | { forceJava: string },
+  ) => {
     setLaunching(true);
     setError("");
     setLog("");
+    setMissingJava(null);
     try {
       if (accountUnavailable) throw new Error("账号状态尚未确认，请稍后重试。");
       await nativeInstances.launch(
         instance.id,
         accounts.selectedAccountId || undefined,
+        java,
       );
     } catch (cause) {
-      if (active.current) setError(getErrorMessage(cause));
+      if (!active.current) return;
+      if (
+        !java &&
+        typeof cause === "object" &&
+        cause !== null &&
+        "code" in cause &&
+        cause.code === "java_not_found"
+      ) {
+        try {
+          const [{ runtimes }, statuses] = await Promise.all([
+            nativeJava.list(),
+            nativeJava.instanceStatuses(instance.id),
+          ]);
+          const available = runtimes.filter(
+            (runtime) =>
+              runtime.available &&
+              runtime.architecture &&
+              !runtime.early_access,
+          );
+          if (active.current) {
+            setForcePath("");
+            setMissingJava({
+              instanceId: instance.id,
+              runtimes: available,
+              status: statuses[0],
+              message: getErrorMessage(cause),
+            });
+          }
+        } catch (loadError) {
+          if (active.current) setError(getErrorMessage(loadError));
+        }
+      } else {
+        setError(getErrorMessage(cause));
+      }
     } finally {
       if (!active.current) return;
       setLaunching(false);
@@ -186,6 +238,68 @@ export default function NativeRuntime({
             {log}
           </pre>
         </details>
+      )}
+      {pendingJava && (
+        <Dialog
+          title="缺少适合此游戏的 Java"
+          onClose={() => setMissingJava(null)}
+        >
+          <div className="dialog-body">
+            <p>
+              <strong>{instance.name}</strong>
+              {pendingJava.status?.compatible_majors.length
+                ? " 需要 Java " +
+                  pendingJava.status.compatible_majors.join(" / ") +
+                  "。"
+                : " 缺少适用的 Java。"}
+            </p>
+            {pendingJava.status?.configured_path && (
+              <p className="java-runtime-path">
+                当前设置：{pendingJava.status.configured_path}
+              </p>
+            )}
+            {!pendingJava.status?.recommended_major && (
+              <p>{pendingJava.message}</p>
+            )}
+            {pendingJava.runtimes.length > 0 ? (
+              <label className="java-force-select">
+                尝试用本机 Java 启动
+                <select
+                  value={forcePath}
+                  onChange={(event) => setForcePath(event.target.value)}
+                >
+                  <option value="">选择 Java</option>
+                  {pendingJava.runtimes.map((runtime) => (
+                    <option key={runtime.path} value={runtime.path}>
+                      Java {runtime.version} · {runtime.path}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            ) : (
+              <p>本机没有可供尝试的 Java。</p>
+            )}
+          </div>
+          <footer className="dialog-actions">
+            <button className="button" onClick={() => setMissingJava(null)}>
+              取消
+            </button>
+            <button
+              className="button"
+              disabled={!forcePath}
+              onClick={() => void launch({ forceJava: forcePath })}
+            >
+              仍然启动
+            </button>
+            <button
+              className="button button-primary"
+              disabled={!pendingJava.status?.recommended_major}
+              onClick={() => void launch({ downloadJava: true })}
+            >
+              下载并启动
+            </button>
+          </footer>
+        </Dialog>
       )}
     </section>
   );
