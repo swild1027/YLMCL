@@ -1,0 +1,20 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { brief } from './brief.mjs';
+import { inspectWorkspace } from './workspace-hygiene.mjs';
+test('linked-tree inspection reads the one primary handoff and reports its own dirty HEAD',t=>{
+ const root=fs.mkdtempSync(path.join(os.tmpdir(),'ylmcl-brief-'));
+ t.after(()=>{assert.equal(path.dirname(root),os.tmpdir());fs.rmSync(root,{recursive:true,force:true});});
+ const git=(cwd,...args)=>execFileSync('git',args,{cwd,encoding:'utf8',windowsHide:true,stdio:['ignore','pipe','pipe']});
+ git(root,'init','-b','codex/primary');git(root,'config','user.name','Fixture');git(root,'config','user.email','fixture@example.invalid');
+ fs.mkdirSync(path.join(root,'agents'));fs.writeFileSync(path.join(root,'agents/CURRENT.md'),'primary facts');git(root,'add','--','agents/CURRENT.md');git(root,'commit','-m','fixture');
+ const linked=path.join(root,'workspaces','linked');git(root,'worktree','add','-b','main',linked);
+ fs.writeFileSync(path.join(linked,'agents/CURRENT.md'),'stale linked snapshot');
+ const b=brief(linked);assert.equal(fs.realpathSync(b.primary),fs.realpathSync(root));assert.equal(b.handoff,'primary facts');assert.equal(b.branch,'main');assert.match(b.dirty,/CURRENT.md/);
+ const audit=inspectWorkspace(root);assert.equal(audit.worktrees[0].isPrimary,true);assert.equal(audit.worktrees.find(w=>fs.realpathSync(w.path)===fs.realpathSync(linked)).isPrimary,false);
+ fs.unlinkSync(path.join(root,'agents/CURRENT.md'));assert.throws(()=>brief(linked),/Primary handoff missing/);
+});

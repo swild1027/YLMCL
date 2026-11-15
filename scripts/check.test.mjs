@@ -11,7 +11,7 @@ test('all checks cover both Rust workspaces, frontend and repository guards', ()
   assert.ok(tasks.some(t => t.cwd === 'frontend' && t.args.includes('build:native')));
   assert.ok(tasks.some(t => t.args.includes('scripts/git-doctor.mjs')));
   if (process.platform === 'win32') {
-    assert.ok(tasks.some(t => t.command === 'powershell' && t.args.includes('scripts/stage-native.test.ps1')));
+    assert.ok(tasks.some(t => ['pwsh', 'powershell'].includes(t.command) && t.args.includes('scripts/stage-native.test.ps1')));
   }
   for (const task of tasks.filter(t => t.command === 'cargo' && !t.args.includes('fmt'))) {
     assert.ok(task.args.includes('--locked'));

@@ -1,0 +1,81 @@
+{
+  "schema_version": 1,
+  "role": "leader",
+  "revision": 142,
+  "updated_at": "2026-11-06T06:09:37.984Z",
+  "baseline_commit": "42c8c5e67670d28e716665445b81de32a2d6e5c8",
+  "session": null,
+  "task": {
+    "id": "download-pack-accept-and-dispatch",
+    "stage": "组合核查红灯明确，连续包授权准备完成",
+    "status": "done",
+    "objective": "接收已提交基础，核对目录边界，取消不必要主控小门禁，发布连续大包与候选自治集成规则",
+    "scope": [
+      "AGENTS.md",
+      "agents/",
+      "docs/",
+      "crates/",
+      "frontend/",
+      "fixtures/",
+      "scripts/",
+      ".gitignore",
+      "WORKSPACE-NOTICE.md"
+    ],
+    "non_goals": [
+      "不顺手修生产逻辑",
+      "不代提交来源dirty或认领别人",
+      "不推送发布或提前关闭真实业务未验"
+    ],
+    "completed": [
+      "合入后端738fc27/c541132、前端0c0072f、质量19d6cf0已提交基础，来源dirty保留",
+      "受影响Rust333/0；组合前端98/3定位新增目录reason未消费，双构建与native样本隔离通过",
+      "记录Supported语义及镜像404/空答回退M0缺口；不称整体验收通过",
+      "H048授权M0-M4连续包、两端直交与质量候选组装，main/远端/发布边界保持",
+      "文档/协调及repository22+3通过"
+    ],
+    "next_actions": [
+      "以本提交后的确切红灯调试SHA准备稳定连续包三树，main公布输入与调度",
+      "两端与质量先闭合M0绿灯再按包连续推进，主控只整包或边界"
+    ],
+    "blockers": [],
+    "dependencies": []
+  },
+  "read_next": [
+    "docs/ROADMAP.md",
+    "docs/DOWNLOAD-PACK.md",
+    "docs/M5-2B1-ACCEPTANCE.md"
+  ],
+  "working_copy": {
+    "paths": [],
+    "attribution": "本地 worktree 快照；原 owner 与集成关系须重新核对。leader独立候选只接明确SHA，来源工作树不修改",
+    "note": "主控仅整包和边界裁定"
+  },
+  "evidence": [
+    {
+      "kind": "verified",
+      "ref": "191a7f09bf1008ba7754e93e2c101dfb785b9115",
+      "summary": "受影响contract/app/cli333/0；前端98/3（新增catalog reason导致共享样本解析失败，target/probe-consumer-drift.ts定位）；preview/native构建通过、native样本chunk不存在。真实窗口/公网/游戏未复验。"
+    },
+    {
+      "kind": "verified",
+      "ref": "docs/M5-2B1-ACCEPTANCE.md",
+      "summary": "Supported含义与契约相冲突、mirror_first首404提前返回由静态路径确认，M0回原owner修补、质量验证。旧616/0/1和前端101/0仅来源各自旧输入，不能给本组合背书。"
+    },
+    {
+      "kind": "verified",
+      "ref": "node scripts/check.mjs --scope repository",
+      "summary": "exit0，Node22/0+Windows3/0；资料61/247、36源33档案无错误，coord check通过。"
+    }
+  ],
+  "handoff": {
+    "summary": "本地 worktree 快照；活动会话不跨目录迁移。下载中心连续包已授权，当前组合红灯仅供M0调试，不进main。新规则允许明确依赖直交和质量候选集成，原owner修补后质量里程碑绿灯自动继续M1-M4，无需leader逐项确认。",
+    "last_log": "W-143",
+    "bootstrap_confirmed_by_owner": true,
+    "released_session": "ea15af80-8a2f-4563-a4fc-0766b4746d7d",
+    "released_at": "2026-11-06T06:09:37.984Z",
+    "worktree_snapshot": {
+      "imported_at": "2026-11-06T06:10:42.407Z",
+      "active_session_not_transferred": false
+    }
+  }
+}

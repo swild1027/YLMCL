@@ -11,7 +11,7 @@
 在 PowerShell 执行：
 
 ~~~powershell
-Set-Location '<profile>\Documents\deepseek-harness\default-workspace\ylmcl-rust'
+Set-Location 'C:\Users\<local-user>\Documents\deepseek-harness\default-workspace\ylmcl-rust'
 git status --short
 git branch --show-current
 git remote -v

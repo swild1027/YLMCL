@@ -1,0 +1,99 @@
+{
+  "schema_version": 1,
+  "role": "ds-executor",
+  "revision": 17,
+  "updated_at": "2026-11-05T06:34:39.540Z",
+  "baseline_commit": "5ce8434ffb7e51784a2b23aa9e5141de5546f1bd",
+  "session": null,
+  "task": {
+    "id": "backend-W6-M5-0",
+    "stage": "W6 M5-0 设置契约与来源样本已实现并提交，前端消费与行为接线开放",
+    "status": "implemented",
+    "objective": "冻结文件下载/版本列表/社区三类独立来源偏好，以及下载并发/限速/目标与缓存目录、Mod 展示、游戏与启动器辅助的最小 Rust DTO、旧缺省和错误样例；配置持久化归 app，默认行为不变，contract v2 加法式演进。",
+    "scope": [
+      "crates/ylmcl-contract/src/",
+      "crates/ylmcl-app/src/",
+      "crates/ylmcl-app/tests/",
+      "fixtures/m5/",
+      "docs/INTERFACES.md"
+    ],
+    "non_goals": [
+      "frontend/ 与 frontend/src-tauri/（gpt-executor 消费与薄适配，按冻结样例接合）",
+      "M5-1 真实下载策略、限速执行与目录切换行为",
+      "M5-2 社区真实来源 adapter 与访问限制",
+      "M5-3/M5-4 的展示与游戏辅助行为实现",
+      "M5-5 启动器更新/公告/缓存迁移",
+      "改动现有旧命令/旧字段语义或 CONTRACT_VERSION"
+    ],
+    "completed": [
+      "contract 新增 settings.rs：SourcePreference（official_first/mirror_first/official_only）、三类独立 SourceSettings、DownloadSettings（ConcurrencyLimit/ SpeedLimit/ target_dir/ cache_dir）、DisplaySettings、AuxiliarySettings 与 LauncherSettings 分组；CONTRACT_VERSION 仍为 2。",
+      "LauncherStateDto 加法式新增 settings；SetLauncherSettingsRequest 与 LauncherSettings::validate 在边界拒绝 1–256 之外的固定并发、0 限速与空目录。",
+      "app 在 launcher.json 持久化 settings：旧文档无 settings 键读为旧缺省且读取不重写，未知顶层字段、选择与隔离默认在写入后保留；AppService::set_launcher_settings 校验后写入。",
+      "fixtures/m5 提供 launcher-pre-m5.json、settings-defaults.json 与 settings-full.json；contract 与 app 测试直接读取，防止样例漂移。",
+      "验证：workspace 526 passed / 0 failed / 1 ignored；contract 53、app lib 100、app_service 23、CLI 21+6+26+5+1；fmt 0、clippy 目标 crate 0。",
+      "提交 def5e5e（codex/ds-executor-m5-0，基线 main 5ce8434），仅含本切片 11 个文件。"
+    ],
+    "next_actions": [
+      "gpt-executor 按 fixtures/m5 冻结样例补 TS 镜像、Tauri get/set 命令与现有设置页展示；不得从文件名或版本名推断业务。",
+      "M5-1 将 file_downloads/version_list 偏好、并发、限速与目录接入现有下载/来源/任务；M5-2 再接社区 adapter。",
+      "leader 按 def5e5e 集成；真实下载、限速、目录切换与 UI 行为未验证，不按完成宣称。"
+    ],
+    "blockers": [
+      "M5-0 退出门中的 TS 消费与 Tauri 命令映射属 gpt-executor 工作面，尚未接续。",
+      "M4 真实启动/在线/干净 Windows 发布门仍开放；本轮只冻结契约，不改变用户可见行为。"
+    ],
+    "dependencies": [
+      "ROADMAP §7 M5-0 与 docs/M5-DOWNLOAD-COMMUNITY-PLAN.md §3。",
+      "gpt-executor 的 TS/Tauri 消费；M5-1 的真实行为接线。"
+    ]
+  },
+  "read_next": [
+    "docs/M5-DOWNLOAD-COMMUNITY-PLAN.md",
+    "docs/ROADMAP.md",
+    "crates/ylmcl-contract/src/commands.rs",
+    "crates/ylmcl-app/src/instances.rs",
+    "docs/INTERFACES.md"
+  ],
+  "working_copy": {
+    "attribution": "本地 worktree 快照；原 owner 与集成关系须重新核对。本地 worktree 快照；原 owner 与集成关系须重新核对。本地 worktree 快照；原 owner 与集成关系须重新核对。M5-0 生产切片与 W-089 协作记录均由 ds-executor 在本 worktree 提交；其他工作树与主目录未提交成果保持原样。",
+    "paths": [],
+    "note": "生产切片 def5e5e；协作记录随本次 release 后提交。工作树将保持干净。"
+  },
+  "evidence": [
+    {
+      "kind": "verified",
+      "ref": "cargo test --workspace --offline --locked -- --test-threads=1（TMP=target/acceptance-tmp，DEV/TEST_DEBUG=0）",
+      "summary": "526 passed / 0 failed / 1 ignored，exit 0；含新增 contract 10 项与 app 3 项。"
+    },
+    {
+      "kind": "verified",
+      "ref": "cargo fmt --all -- --check；cargo clippy -p ylmcl-contract -p ylmcl-app --all-targets --offline --locked -- -D warnings",
+      "summary": "fmt EXIT=0；目标 crate clippy EXIT=0。"
+    },
+    {
+      "kind": "verified",
+      "ref": "crates/ylmcl-contract/src/settings.rs；fixtures/m5/*.json",
+      "summary": "旧缺省、分组往返、未知枚举拒绝、非法并发/限速/目录与样例同步均有断言；样例由 Rust 直接读取。"
+    },
+    {
+      "kind": "verified",
+      "ref": "git commit def5e5e",
+      "summary": "codex/ds-executor-m5-0 上 11 files / +677/−7，精确暂存；基线 5ce8434。"
+    },
+    {
+      "kind": "observed",
+      "ref": "frontend/（未写）",
+      "summary": "TS/Tauri 尚未消费 settings；真实下载、限速与目录行为未接线，保持未验。"
+    }
+  ],
+  "handoff": {
+    "summary": "本地 worktree 快照；活动会话不跨目录迁移。本地 worktree 快照；活动会话不跨目录迁移。本地 worktree 快照；活动会话不跨目录迁移。M5-0 后端契约冻结完成并提交 def5e5e，W-089 记录已写：三类独立来源偏好与设置分组进入 contract v2 加法式形状，launcher.json 旧缺省/往返有测试，workspace 526/0/1、fmt/clippy 通过。未改变现有下载或 UI 行为；TS/Tauri 消费与 M5-1 行为接线仍开放。",
+    "last_log": "W-089",
+    "released_session": "c8ab62cb-be87-4d3c-8120-bb1d606bda82",
+    "released_at": "2026-11-05T06:34:39.540Z",
+    "worktree_snapshot": {
+      "imported_at": "2026-11-05T08:54:54.475Z",
+      "active_session_not_transferred": false
+    }
+  }
+}

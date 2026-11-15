@@ -1,0 +1,103 @@
+{
+  "schema_version": 1,
+  "role": "gpt-reviewer",
+  "revision": 127,
+  "updated_at": "2026-11-04T13:23:25.246Z",
+  "baseline_commit": "7d91b664bae8b6726826f9ca8c044f76c931582b",
+  "session": null,
+  "task": {
+    "id": "v0-1-0-integration-release",
+    "stage": "v0.1.0早期预览Release已生成并完成当前验收；环境发布门保留",
+    "status": "done",
+    "objective": "按用户明确指示集中验收W5，接管并正式集成当前前后端成果，复判自动审查报告，修复确认阻断项，统一v0.1.0元数据并生成可验证的Release成品与报告。",
+    "scope": [
+      "crates/",
+      "frontend/",
+      "scripts/",
+      "docs/",
+      "agents/gpt-reviewer/",
+      "agents/README.md",
+      "agents/PROJECT.json",
+      "agents/START-HERE.md",
+      "agents/PROTOCOL.md",
+      "agents/GIT.md",
+      "AGENTS.md",
+      "README.md",
+      "Cargo.toml",
+      "Cargo.lock",
+      ".gitignore",
+      "CONTRIBUTING.md"
+    ],
+    "non_goals": [
+      "不把历史报告当当前缺陷而不复核",
+      "不把旧产物/旧测试绑定到新Release",
+      "不启动游戏或真实账号授权作为默认验证",
+      "不实施M5或服务端功能",
+      "不关闭用户软件或修改系统/源目录ACL",
+      "不创建签名安装器或自动更新承诺"
+    ],
+    "completed": [
+      "当前前后端成果经专用worktree接管并完成集中审查；修复账号故障显式离线与CLI实例账号启动，复判Q-20/Q-21及其余报告。",
+      "集成提交1998e594a2ff99f7c4a1793ee7870ef7aef0cad5；正式main合并43b0a21182ab94da1d71f5dc2f8b8c7230b4b222，树内容一致。",
+      "本地v0.1.0标签指向43b0a21；CLI/桌面/配置版本均为0.1.0。",
+      "Rust510/0/1、前端87/0、Tauri9/0、Node17/0、暂存3/0；fmt/Clippy/TS/构建和统一repository通过。",
+      "最终桌面从交付目录实际运行，窗口响应、RID8192、正常关闭；ZIP三条公开文件，manifest全部散列复核一致。",
+      "Release目录为%LOCALAPPDATA%\\YLMCL\\releases\\v0.1.0；生产153文件指纹4c889fbf1e6d6891e1e25e4b8fe517fce5aeabee90fe25bd032380fdb40096de。",
+      "docs/RELEASE-V0.1.0.md、README、ROADMAP、AGENTS与H-039已更新；原主目录现场保留在codex/pre-v0-1-0-main。"
+    ],
+    "next_actions": [
+      "保留v0.1.0成品和当前限制；后续M5或远程发布由用户另行指示，不自动追加审核或上传。"
+    ],
+    "blockers": [],
+    "dependencies": [
+      "真实游戏/在线/干净Windows与第二用户未获新证据，保持未验；本地release不冒充公开发布认证。"
+    ]
+  },
+  "read_next": [
+    "docs/RELEASE-V0.1.0.md",
+    "docs/ROADMAP.md",
+    "agents/GIT.md",
+    "target/v0-1-0-release-artifact-manifest.json"
+  ],
+  "working_copy": {
+    "attribution": "用户授权接管并集成全部现有前后端成果；运行期CURRENT/LOG/NOTES、本机质量报告和未知来源文件未混入产品提交。",
+    "paths": [
+      "docs/RELEASE-V0.1.0.md",
+      "docs/ROADMAP.md",
+      "README.md",
+      "AGENTS.md",
+      "agents/README.md",
+      "target/v0-1-0-release-artifact-manifest.json"
+    ],
+    "note": "原主目录不覆盖并保留在codex/pre-v0-1-0-main；集成与main工作树保留供核对。未reset/stash/clean，未推送或上传。"
+  },
+  "evidence": [
+    {
+      "kind": "verified",
+      "ref": "docs/RELEASE-V0.1.0.md; target/v0-1-0-release-artifact-manifest.json",
+      "summary": "总报告与成品清单完整；target=43b0a21，integrated=1998e59，生产指纹4c889fbf…96de，五成品散列已重读一致。"
+    },
+    {
+      "kind": "verified",
+      "ref": "scripts/check.mjs --scope rust/frontend/repository；Tauri独立检查",
+      "summary": "Rust510/0/1，前端87/0，Tauri9/0，Node17/0，暂存3/0；所有相关构建/静态检查通过。"
+    },
+    {
+      "kind": "verified",
+      "ref": "最终交付目录YLMCL.exe实际窗口；ZIP/manifest复核",
+      "summary": "最终PID16796，YLMCL窗口有效且responding，RID8192，CloseMainWindow后退出；ZIP仅YLMCL.exe/ylmcl-cli.exe/RELEASE-NOTES.md，CLI版本0.1.0。"
+    },
+    {
+      "kind": "verified",
+      "ref": "git merge/tag/status与文档链接检查",
+      "summary": "main合并树与集成树一致；v0.1.0^{}=43b0a21；8份文档33个本地链接0坏链。"
+    }
+  ],
+  "handoff": {
+    "bootstrap_confirmed_by_owner": true,
+    "last_log": "W-121",
+    "summary": "v0.1.0早期预览Release完成。前后端集成1998e59，main正式合并43b0a21，本地v0.1.0标签同目标；桌面/CLI/ZIP/SHA256SUMS/manifest/总报告齐全。Rust510/0/1、前端87/0、Tauri9/0、Node17/0、暂存3/0；最终窗口Medium、响应和正常退出通过，散列复核一致。原主目录现场保留，未推送上传，未验项目保持开放。",
+    "released_session": "c823dbe3-db02-461b-8f24-d4cc0bb95902",
+    "released_at": "2026-11-04T13:23:25.246Z"
+  }
+}

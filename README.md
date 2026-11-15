@@ -2,7 +2,7 @@
 
 A small, independent, non-commercial Minecraft: Java Edition launcher for Windows, built with Rust, Tauri and React.
 
-> **v0.1.0 is an early preview release.** The code integrates Microsoft accounts, desktop instances, multi-version metadata, real Forge/NeoForge installers, local Modrinth packs and version-isolation policies. Not every combination has completed title-screen, world, online-session or clean-Windows verification. See the [v0.1.0 release report](docs/RELEASE-V0.1.0.md) for exact evidence and limitations.
+> **v0.1.0 is an early preview release.** The code integrates Microsoft accounts, desktop instances, multi-version metadata, real Forge/NeoForge installers, local Modrinth packs and version-isolation policies. Not every combination has completed title-screen, world, online-session or clean-Windows verification. See the [v0.1.0 release report](docs/archive/2026-11-15-workspace/candidate/docs/RELEASE-V0.1.0.md) for exact evidence and limitations.
 
 ## Why YLMCL
 
@@ -32,7 +32,7 @@ The [support matrix](fixtures/m3/support-matrix.json) records the evidence level
 
 ## Download
 
-The v0.1.0 package contains a portable Windows x64 desktop executable, a CLI and SHA-256 checksums. It is not a signed installer and does not certify another machine or a clean Windows installation. Exact local artifact paths and verification results are indexed in the [v0.1.0 release report](docs/RELEASE-V0.1.0.md).
+The v0.1.0 package contains a portable Windows x64 desktop executable, a CLI and SHA-256 checksums. It is not a signed installer and does not certify another machine or a clean Windows installation. Exact local artifact paths and verification results are indexed in the [v0.1.0 release report](docs/archive/2026-11-15-workspace/candidate/docs/RELEASE-V0.1.0.md).
 
 ## Build from source
 
@@ -79,13 +79,14 @@ See [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) and [docs/INTERFACES.md](docs/I
 
 ## Documentation
 
-- [Roadmap](docs/ROADMAP.md) — current stage and delivery order
-- [M3/M4 delivery plan](docs/M3-M4-PLAN.md) — compatibility and isolation packages
-- [M5 plan](docs/M5-DOWNLOAD-COMMUNITY-PLAN.md) — planned download, community and assistance features; not v0.1.0 commitments
+- [Current handoff](agents/CURRENT.md) — actual main/candidate and next work
+- [Roadmap](docs/ROADMAP.md) — product scope and future work
+- [M3/M4 delivery plan](docs/archive/2026-11-15-workspace/candidate/docs/M3-M4-PLAN.md) — compatibility and isolation packages
+- [M5 plan](docs/archive/2026-11-15-workspace/candidate/docs/M5-DOWNLOAD-COMMUNITY-PLAN.md) — planned download, community and assistance features; not v0.1.0 commitments
 - [Compatibility](docs/COMPATIBILITY.md) — full-flow compatibility constraints
 - [Development guide](docs/DEVELOPMENT.md) — build, test and maintenance entry
 - [M2 verification notes](docs/archive/verification/ACCEPTANCE-M2-2026-11-03.md) — historical Microsoft-account evidence
-- [v0.1.0 release report](docs/RELEASE-V0.1.0.md) — current integrated evidence and limitations
+- [Historical v0.1.0 release report](docs/archive/2026-11-15-workspace/candidate/docs/RELEASE-V0.1.0.md) — current integrated evidence and limitations
 
 ## Contributing
 
@@ -101,4 +102,4 @@ YLMCL is an independent community project. It is not affiliated with, endorsed b
 
 ## 中文简介
 
-YLMCL 是一个面向 Windows 的 Minecraft Java 版启动器，使用 Rust、Tauri 和 React。v0.1.0 是早期预览版，集成微软账号、受保护凭据、实例管理、多版本元数据、真实 Forge/NeoForge 安装器、本地 Modrinth 整合包导入与版本隔离策略。不同组合的启动、世界、在线会话和干净 Windows 验证范围不同，详见 [v0.1.0 发布报告](docs/RELEASE-V0.1.0.md)；不要把预览版当作所有组合均已通过的可玩性认证。
+YLMCL 是一个面向 Windows 的 Minecraft Java 版启动器，使用 Rust、Tauri 和 React。v0.1.0 是早期预览版，集成微软账号、受保护凭据、实例管理、多版本元数据、真实 Forge/NeoForge 安装器、本地 Modrinth 整合包导入与版本隔离策略。不同组合的启动、世界、在线会话和干净 Windows 验证范围不同，详见 [v0.1.0 发布报告](docs/archive/2026-11-15-workspace/candidate/docs/RELEASE-V0.1.0.md)；不要把预览版当作所有组合均已通过的可玩性认证。

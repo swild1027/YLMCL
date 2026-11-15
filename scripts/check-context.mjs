@@ -5,8 +5,7 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 
-const manifestPath = 'docs/archive/context-2026-11-05/manifest.json';
-const roles = ['leader', 'ds-executor', 'ds-reviewer', 'gpt-executor'];
+const manifestPath = ['docs/archive/context-2026-11-05/manifest.json', 'docs/archive/2026-11-15-workspace/manifest.json'];
 const markdown = p => p.endsWith('.md');
 const entries = (root, dir) => fs.readdirSync(path.join(root, dir)).filter(markdown).map(p => `${dir}/${p}`);
 function withoutCode(text) {
@@ -32,13 +31,10 @@ export function checkContext(root, { documents, manifest = manifestPath } = {}) 
   root = path.resolve(root);
   const errors = [];
   documents ??= [
-    'AGENTS.md', 'README.md', 'CONTRIBUTING.md', 'WORKSPACE-NOTICE.md',
-    ...entries(root, 'agents'), ...roles.map(r => `agents/${r}/NOTES.md`),
-    'agents/server-designer/NOTES.md', 'agents/contract-executor/NOTES.md',
-    'agents/gpt-executor/FRONTEND.md', 'agents/gpt-executor/M1-1.md', 'agents/ds-reviewer/M1-QA-2026-10-30-R23.md',
-    ...entries(root, 'docs'), ...entries(root, 'docs/archive'),
-    ...['governance', 'planning', 'journals', 'verification', 'frontend', 'quality-reports', 'context-2026-11-05'].map(d => `docs/archive/${d}/README.md`),
-    'frontend/README.md', 'frontend/NATIVE-RUNBOOK.md',
+    'AGENTS.md', 'README.md', 'CONTRIBUTING.md',
+    ...entries(root, 'agents'), ...entries(root, 'docs'),
+    'docs/archive/README.md', 'docs/archive/2026-11-15-workspace/README.md',
+    'frontend/README.md', 'frontend/NATIVE-RUNBOOK.md', 'frontend/NATIVE-PERFORMANCE.md',
   ];
   let links = 0;
   for (const doc of new Set(documents)) {
@@ -59,11 +55,12 @@ export function checkContext(root, { documents, manifest = manifestPath } = {}) 
     } catch (error) { errors.push(`${doc}: ${error.message}`); }
   }
   let files = [];
-  try {
-    const index = JSON.parse(fs.readFileSync(within(root, manifest), 'utf8'));
+  const manifests = Array.isArray(manifest) ? manifest : [manifest];
+  for (const manifestFile of manifests) try {
+    const index = JSON.parse(fs.readFileSync(within(root, manifestFile), 'utf8'));
     if (index.schema_version !== 1 || !Array.isArray(index.files)) throw new Error('Invalid archive manifest schema');
-    files = index.files;
-    for (const entry of files) {
+    files.push(...index.files);
+    for (const entry of index.files) {
       if (!/^[a-f0-9]{40}$/.test(entry.source_commit) || !/^[a-f0-9]{64}$/.test(entry.source_sha256)
         || !entry.source_path || !entry.archive_path?.startsWith('docs/archive/')) throw new Error('Invalid archive source/path/digest');
       within(root, entry.source_path);
@@ -71,7 +68,7 @@ export function checkContext(root, { documents, manifest = manifestPath } = {}) 
       const actual = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
       if (actual !== entry.archive_sha256) errors.push(`${entry.archive_path}: archived bytes differ from manifest`);
     }
-  } catch (error) { errors.push(`${manifest}: ${error.message}`); }
+  } catch (error) { errors.push(`${manifestFile}: ${error.message}`); }
   return { documents: new Set(documents).size, links, sources: files.length, archives: new Set(files.map(e => e.archive_path)).size, errors };
 }
 

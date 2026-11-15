@@ -1,75 +1,21 @@
-# 当前路线与调度
+# 产品路线
 
-2026-11-07 用户确认开工 [本机版本库与版本设置](LOCAL-VERSIONS-PACK.md)。DOWNLOAD-PACK 已按交付范围收尾，结论与实际缺口见[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)。
+会话状态、main/候选SHA和下一步只在[主控当前交接](../agents/CURRENT.md)，不在路线中重复维护派工表。旧阶段计划及验收流水已[归档](archive/2026-11-15-workspace/README.md)，不作为当前任务。
 
-## 1. 目标与成功口径
+## 产品目标
 
-Rust 内核、共享 AppService、CLI/Tauri 与 React 构成客户端。下载中心统一获取游戏与资源，实例管理已安装内容；工程保持低耦合、高内聚，必要功能内建。Minecraft 历史版本和外部来源仍按实际适配持续兼容，不维护本软件未发布旧格式。
+面向玩家闭环：发现/管理本机版本，从统一下载中心获取原版、组件和社区内容，按实例安装、管理并启动。必要能力内建，保持低耦合、高内聚和单一状态所有者；Minecraft历史版本与外部整合包兼容逐组合举证。
 
-## 2. 当前基线
+## 当前主线
 
-- 本机版本包的产品基线为 main `f5a5e72aea039809357b3aeade89b96c628a7d66`。计划接收后，各角色从开工卡指定的已提交 SHA 接入。新增功能的候选与验收证据由各 owner 和质量绑定实际 SHA。
-- 上一轮产品接收提交为 `5db7eb2`，其后有下载中心精修、CurseForge 接入、验证修补和工作树卫生记录。旧质量树 `c9b7590` 属于 M2/M3 历史快照。上一轮交付 SHA 和证据按[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)追溯。
-- 已实现：游戏/组件目录、一次确认创建安装、真实 Modrinth 查询与具体文件、受管收据和基础管理、在线/本地 mrpack、光影/材质/数据包目标写入。
-- 下载中心精修：热门目录、资源详情和下载确认。五类社区资源可切换 Modrinth / CurseForge；仅整合包需要命名新实例。CurseForge 授权、客户端清单和来源限制见[接口](INTERFACES.md)，操作见[玩家流程 §2](PLAYER-FLOWS.md#2-信息架构与导航)。
-- 代码测试、浏览器 IPC 替身、真实原生窗口、真实下载安装及进入世界分别记录。已有来源实测不自动覆盖新组合；未实现项不因计划结尾升级为完成。
-- LOCAL-VERSIONS-PACK 的接收产品为 `2635c6d`。原候选 `64952ef` 的终验退回及其后主控复验均见[本包终验记录](LOCAL-VERSIONS-PACK-ACCEPTANCE.md)。
+Java管理继续完成安装器独立需求与自动补齐，以及多Java版本/加载器组合的实机验收。详细边界见[JAVA-MANAGEMENT](JAVA-MANAGEMENT.md)。已有下载引擎与下载中心成果直接沿用，不按旧开工卡重建。
 
-## 3. 不变的架构边界
+## 后续需求
 
-- React → Gateway/DTO → Tauri → AppService；CLI → 同一 AppService。Rust contract 是 wire 权威，壳不重建业务判据，preview/native 不静默切换。
-- core 拥有版本图/规则；storage 拥有校验/原子文件/事务；download 拥有传输/缓存；orchestrator 拥有安装顺序与进程；app 拥有用例与任务。沿既有 VersionGraph、LoaderAdapter/Registry 扩展。
-- 安装任务、授权、运行会话和受管文件各有唯一所有者。UI 只拥有选择草稿；断开观察不等于业务取消。文件就绪不等于游戏内启用。
-- 边界索引为 [ARCHITECTURE](ARCHITECTURE.md)、[INTERFACES](INTERFACES.md)、[COMPATIBILITY](COMPATIBILITY.md)。本机版本功能沿现有 crate、版本解析、任务和文件事务实现。
+- 备份恢复、实例克隆、基础ZIP之外的导出与回导。
+- 第三方认证及完整更新；跨平台需各平台安装/权限/启动证据。
+- 服务端套件独立按需分发，见[SERVER-SUITE](SERVER-SUITE.md)。
 
-## 4. 已有历史证据
+## 验收口径
 
-- 原版 1.20.1 / Java17 / Windows x64 的离线安装→世界→退出→重开二启已有 M1 历史证据；微软设备码链、DPAPI、续期与正版启动已有 M2 历史证据。
-- 跨代原版及 Fabric/Forge/NeoForge、mrpack 与隔离能力逐组合核对，不能用目录发现或安装成功替代世界支持。
-- 查询来源按需查[旧 M3/M4 交付](M3-M4-PLAN.md)、[M2 历史验收](archive/verification/ACCEPTANCE-M2-2026-11-03.md)、[支持矩阵](../fixtures/m3/support-matrix.json)。
-
-## 5. 发布边界
-
-本轮不推送、不发布。v0.1.0 制品不随源码改变。CPU 预算、干净 Windows、第二用户隔离、长时资源、部分游戏世界和公网在线会话的旧未验项继续保留，详见[W6](W6-INTEGRATION.md)及[Release 记录](RELEASE-V0.1.0.md)。这些是完成声明的界限，不是给独立开发新增审批流程。
-
-## 6. 上轮收尾范围
-
-- 接收 M1–M4 已交代码，修复资源分类、依赖判定、文件归属、世界/隔离目录、下载偏好衔接和 UI 状态归属。
-- 下载中心改为紧凑版本/组件选择、可发现的世界目标和受管内容；首页复用方块地形，清除面向玩家的实现细节文案。
-- 左下人物采用官方 Java 26.2 物品栏鼠标曲线、正交投影及无世界名牌；放大预览保留独立观察相机。逐像素一致性仍以真实对照为准。
-
-## 7. 当前轮与后续
-
-<a id="m5-download-community"></a>
-DOWNLOAD-PACK 已结束。原目标定义保留在[连续包](DOWNLOAD-PACK.md)，实际交付与未实现项以[终验记录](DOWNLOAD-PACK-ACCEPTANCE.md)为准。初始模组批量选择、自动依赖安装、社区资源统一后台任务与取消、进阶译名和持续组件覆盖留待以后排期。
-
-**本轮 LOCAL-VERSIONS-PACK 已终验。** 主控以 PCL2 的玩家路径重构同窗导航、版本库和四栏设置，完成首次自动扫描、手动扫描与添加、三类版本和封面、真实 Mod 管理及基础导出。原版与 Fabric 进入世界，自动进入回环测试服和导出脚本完成复验。已有证据和实测边界见[终验记录](LOCAL-VERSIONS-PACK-ACCEPTANCE.md)。
-
-**启动器界面精修由主控独立交付。** 产品提交 `963f976` 把游戏实例和版本设置接回 YLMCL 主外壳。标题右侧的版本池选择器支持悬停、点击和键盘，列表和搜索始终只作用于所选目录。共享动效覆盖页面、栏目、展开收起和常用对话框。原生设置提供全局外观与减少动态效果，常用路径支持系统浏览和直接编辑，内存与并发支持滑块和精确数值。
-
-## 8. 后置独立路线
-
-服务端套件按需分发，方案见 [SERVER-SUITE](SERVER-SUITE.md)。自动 Java、备份恢复、实例克隆、基础 ZIP 之外的导出与回导、第三方认证、跨平台、云同步和完整更新各自排期。
-
-## 9. 当前调度与交付接点
-
-主控完成本包终验，当前接收点为产品提交 `2635c6d` 与[终验记录](LOCAL-VERSIONS-PACK-ACCEPTANCE.md)。下表保留开工时的 owner 和接点。
-
-| Owner | 原任务工作树和分支 | 原交付边界 |
-|---|---|---|
-| leader | `workspaces/ylmcl-leader-local-versions` · `codex/leader-local-versions` | 已定身份、目录、能力及启动语义。负责外部版本原地接入、共享目录补全和删除、设置生效、启动脚本与 Mod 更新替换。交可消费的目标解析与启动 SHA，最后在专用集成树终验。 |
-| ds-executor | `workspaces/ylmcl-ds-local-versions` · `codex/ds-local-versions` | 先交 Rust 契约、CLI 接口和可运行的扫描/添加用例。继续设置持久化、真实 Mod、更新查询、ZIP。实际目标写入依赖 leader 的目录解析，独立模块先做。 |
-| gpt-executor | `workspaces/ylmcl-gpt-local-versions` · `codex/gpt-local-versions` | 先做版本池、选择列表及四栏结构。通过已交契约 SHA 接 Tauri 和原生调用，继续 Mod 与导出交互。 |
-| ds-reviewer | `workspaces/ylmcl-review-local-versions` · `codex/review-local-versions` | 先准备双根、损坏版本、共享与隔离样本，并测 SSD 首屏和前台基线。按提交组装候选、debug、定位和回归，集中交候选 SHA 与证据。 |
-
-三棵执行树从开工提交 `adb54d4a82050811f61409a2832e49eccb2ebdd3` 建立。开工首发时，前端会话已接收并在新树认领，后端与审查的任务已进入各自共享队列，待目标会话取信。后续开工与交付以本轮工作树 CURRENT 及明确提交为准。
-
-开工按[任务分解](LOCAL-VERSIONS-PACK.md#dispatch)和[本包 Git 委托](../agents/GIT.md#local-versions-delegation)接入。首个契约、实际玩家流程、整包证据是三方自检点。旧树沿[工作区定期清理](GIT-WORKFLOW.md#工作区定期清理)处理。
-
-## 10. 验证与维护
-
-统一入口[DEVELOPMENT](DEVELOPMENT.md)；根 workspace、前端、独立 Tauri 与真实业务分别检查，使用锁文件。只为实际用户路径和外部边界保留验证；删除不可达分支，不用通用兜底替代。检查结果、未验与修补来源绑定到终验提交。
-
-## 11. 按需历史
-
-[历史索引](archive/README.md)与[旧路线归档](archive/context-2026-11-05/README.md)供追溯。LOG 是简短索引，CURRENT 是该身份在该树的交接。真实 main、候选代码及绑定证据决定实际状态。
+下载、安装、管理、启动、进入世界、保存退出分项声明；未验明确写未验。性能注明负载、网络/磁盘、缓存、统计口径及源码/工件，不能将微基准倍率称为完整流程倍率。

@@ -1,0 +1,105 @@
+{
+  "schema_version": 1,
+  "role": "gpt-executor",
+  "revision": 181,
+  "updated_at": "2026-11-04T11:49:57.841Z",
+  "baseline_commit": "7d91b664bae8b6726826f9ca8c044f76c931582b",
+  "session": null,
+  "task": {
+    "id": "M3-W5-M4-4B-frontend-isolation",
+    "stage": "W5 前端 M4-4B 接入已实现；R18 登记的 Q-20/Q-21 已按最小改动修复（W-119）；Rust 壳检查通过，TS 与真实 UI 未验证，W5 未完成",
+    "status": "implemented",
+    "objective": "在现有实例设置、Gateway 与 Tauri 薄适配接入冻结的 M4-4B 隔离契约：五值策略、实例覆盖与启动器默认策略，展示生效结果；布局拒绝时显示后端 message，不搬移或猜测。",
+    "scope": [
+      "frontend/src-tauri/src/instances.rs",
+      "frontend/src-tauri/src/lib.rs",
+      "frontend/src/lib/nativeInstancesGateway.ts",
+      "frontend/src/lib/instanceDisplay.ts",
+      "frontend/src/pages/NativeInstances.tsx",
+      "frontend/tests/nativeInstancesGateway.test.ts"
+    ],
+    "non_goals": [
+      "不改 crates/、contract 或其他身份记录，不提交/推送",
+      "不在前端搬移/合并文件，不按 mods 目录或版本名猜测隔离结果",
+      "不新建页面或第二套策略/布局规则，不引入新依赖",
+      "不把编译/检查当作真实 UI 隔离与恢复通过，不宣称 W5 完成"
+    ],
+    "completed": [
+      "W5 前端证据与报告仍有效（W-115/W-116：真实实例展示、启动/空闲基线、根 502 测试、前端 86 测试），但绑定旧候选 e9b7ba44…，新树未冻结。",
+      "壳新增 set_instance_isolation、set_launcher_isolation_policy、launcher_state 三个 with_service 薄命令并注册 invoke_handler。",
+      "Gateway 加法式镜像 IsolationPolicy、InstanceSummary.isolation_policy/effective_isolation、LauncherStateDto、SetInstanceIsolationRequest、SetLauncherIsolationRequest；select 复用 LauncherStateDto。",
+      "现有实例设置区加入实例级隔离选择（继承+五值）与启动器默认策略表单，展示策略、生效结果与 game_dir。",
+      "nativeInstancesGateway.test.ts 增加三个新命令的 invoke 名称/参数断言与缺失能力拒绝用例。",
+      "根与 Tauri workspace fmt EXIT=0（Tauri 首轮 1 处差异已修）；cargo check --locked EXIT=0；clippy --all-targets -D warnings EXIT=0。",
+      "W-119 修 Q-20：reload/首次加载改 Promise.allSettled，list 失败仍走原错误路径，launcherState 失败仅非阻断提示并保留旧策略显示，禁用启动器默认策略下拉与保存按钮直到下一次刷新成功。",
+      "W-119 修 Q-21：新增 launcherEdited ref，下拉改动置 true、保存成功置 false，reload/首次加载仅在未编辑时应用服务端值；实例级 editorInstance 守卫未动。"
+    ],
+    "next_actions": [
+      "环境恢复后用 node 跑前端测试（node --test）与构建，修正本机无法暴露的 TS 问题，并回归 launcher.json 损坏与未保存策略场景。",
+      "真实 UI 完成一次 Mod 实例隔离与恢复，并验证已有用户文件时拒绝与提示。",
+      "在合并后端契约后的新候选上重冻结并重跑全量测试/构建与性能采样。",
+      "W5 其余发布门（真实游戏全链、R1/R3、Fabric remap、Java 8）按授权与环境继续。"
+    ],
+    "blockers": [
+      "本机 PATH 无 node/pnpm，前端测试、类型检查与构建无法运行（unverified）。",
+      "未获授权进入游戏世界；无干净 Windows 与第二用户环境；R1 需账号授权。",
+      "后端 M4-4B 契约已冻结但工作树候选已漂移，新候选尚未重新冻结。"
+    ],
+    "dependencies": [
+      "后端 M4-4B 契约与 AppService 方法（ds-executor W-117，contract instances.rs 冻结）。",
+      "frontend/src-tauri 独立 workspace 编译通过，依赖未改动。"
+    ]
+  },
+  "read_next": [
+    "docs/M3-M4-PLAN.md（M4-4B）",
+    "crates/ylmcl-contract/src/instances.rs",
+    "frontend/src/lib/nativeInstancesGateway.ts",
+    "frontend/src/pages/NativeInstances.tsx",
+    "frontend/docs/2026-11-04-w5-frontend-release-report.md"
+  ],
+  "working_copy": {
+    "attribution": "本轮仅改 frontend/ 与本人 CURRENT/NOTES 及共享 LOG；未改 crates/、contract 或其他身份记录；未提交、未推送、未 reset/stash。",
+    "paths": [
+      "frontend/src-tauri/src/instances.rs",
+      "frontend/src-tauri/src/lib.rs",
+      "frontend/src/lib/nativeInstancesGateway.ts",
+      "frontend/src/lib/instanceDisplay.ts",
+      "frontend/src/pages/NativeInstances.tsx",
+      "frontend/tests/nativeInstancesGateway.test.ts"
+    ],
+    "note": "改动可继续；Rust 壳 fmt/check/clippy 已通过，TS 未编译。工作树含其他身份大量未提交改动，全部保留原样。"
+  },
+  "evidence": [
+    {
+      "kind": "verified",
+      "ref": "cargo fmt --all -- --check（根与 frontend/src-tauri）；cargo check --locked --manifest-path frontend/src-tauri/Cargo.toml；cargo clippy --locked --manifest-path frontend/src-tauri/Cargo.toml --all-targets -- -D warnings",
+      "summary": "2026-11-04 工作树：三条命令 EXIT=0；Tauri workspace fmt 首轮报 1 处格式差异，修正后 EXIT=0。"
+    },
+    {
+      "kind": "verified",
+      "ref": "W-119：cargo fmt --all --manifest-path frontend/src-tauri/Cargo.toml -- --check；cargo check --locked --manifest-path frontend/src-tauri/Cargo.toml",
+      "summary": "2026-11-04 修复 Q-20/Q-21 后两条命令 EXIT=0；改动仅在 frontend/src/pages/NativeInstances.tsx。"
+    },
+    {
+      "kind": "verified",
+      "ref": "cargo test --locked --manifest-path frontend/src-tauri/Cargo.toml --test account_verification",
+      "summary": "2 passed / 0 failed / 0 ignored，EXIT=0。"
+    },
+    {
+      "kind": "observed",
+      "ref": "cargo test --locked --manifest-path frontend/src-tauri/Cargo.toml",
+      "summary": "lib 测试 4 passed / 1 failed：startup::tests::diagnostics_cannot_replace_a_file_created_after_validation 在 src/startup.rs:79 写临时文件 PermissionDenied；该文件工作树未改，属既有/环境用例；集成测试因 lib 失败未继续，单独运行 account_verification 通过。"
+    },
+    {
+      "kind": "unverified",
+      "ref": "frontend/tests/nativeInstancesGateway.test.ts；frontend 类型检查与构建；真实 UI 隔离与恢复",
+      "summary": "本机无 node/pnpm，未运行前端测试/类型检查/构建；未在真实窗口操作隔离策略、拒绝提示与恢复流程；未在新候选冻结。"
+    }
+  ],
+  "handoff": {
+    "summary": "W-119 只做前端小修：Q-20 用 Promise.allSettled 把 launcherState 降为可选附属（list 失败仍报错，launcherState 失败仅非阻断提示并禁用默认策略下拉/保存直到刷新成功），Q-21 用 launcherEdited ref 防止 reload/首次加载覆盖用户未保存的启动器默认策略。仅改 NativeInstances.tsx；Tauri workspace fmt/check EXIT=0。coord.mjs 不可用（node 不在 PATH），本轮为手动记账（revision 180→181，session 保持 null）。TS 类型检查/测试/构建与真实 UI 回归 unverified；未提交、未推送。",
+    "last_log": "W-119",
+    "released_session": null,
+    "released_at": null
+  }
+}

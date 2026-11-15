@@ -1,0 +1,109 @@
+{
+  "schema_version": 1,
+  "role": "ds-executor",
+  "revision": 22,
+  "updated_at": "2026-11-06T04:21:34.625Z",
+  "baseline_commit": "54b383ee150543ecfca2ded9d6aedff0b935c97e",
+  "session": null,
+  "task": {
+    "id": "m5-2a-preview-submittability-fix",
+    "stage": "M5-2A 修补 / 第一批验收 P2 变更预览提交判据",
+    "status": "done",
+    "objective": "按 main:docs/M5-FIRST-REVIEW.md 接收前修补第 2 点：让未解决 conflicts 阻止 ChangePreview::is_submittable 返回 true，并拒绝 Ready 与未解决冲突并存的矛盾形状；补 Ready+冲突、正常无冲突、既有不可提交状态三类回归。保留旧 wire、冻结样例语义与既有断言强度；明确纯函数不替代真实提交时的目标/fingerprint/依赖复核。交追加 SHA 后暂停，不推进 2B。",
+    "scope": [
+      "crates/ylmcl-contract/src/acquisition.rs"
+    ],
+    "non_goals": [
+      "不改 fixtures/m5/acquisition-samples.json 的任何字段或值，不改 CONTRACT_VERSION、枚举/字段名与 serde wire 形状",
+      "不削弱或删除既有断言（frozen round-trip、files_only、is_stale、Stale 不可提交等一律保留）",
+      "不把 is_submittable 扩成目标/fingerprint/依赖复核，也不新增真实提交路径或状态机（留给 2B）",
+      "不改 React/Tauri/Gateway、app 侧用例、docs/INTERFACES.md 与 fixtures 说明；不代提交协作 LOG/NOTES/CURRENT 及其他身份 bootstrap 快照",
+      "不合并 main、不推送、不创建 Release、不推进 M5-2B~2F"
+    ],
+    "completed": [
+      "读 main 的 M5-FIRST-REVIEW.md 与 ROADMAP.md（§2/§7/§9），确认修补归 ds-executor 且暂不推进 2B。",
+      "在本树 brief/claim（revision 18，session 56c4635b-28d2-4a22-9a12-e94c7bb807c8）+ checkpoint（revision 19）重建本切片 CURRENT，scope 精确限定 crates/ylmcl-contract/src/acquisition.rs。",
+      "定位唯一判据 acquisition.rs:510 is_submittable 与同文件 validate（:492）；确认全仓无生产调用点。",
+      "确认冻结样例 preview 本身即 status=ready + 非空 conflicts，且现有测试断言其 is_submittable 为 true，即验收所指矛盾形状。",
+      "is_submittable 增加 conflicts.is_empty() 并写明纯函数边界（不复核 target/fingerprint/依赖）；validate 拒绝 Ready+非空 conflicts，返回 InvalidArgument 并提示 re-resolve。",
+      "冻结样例 JSON 一字未改，保留为反例；常规路径基准改为其清空 conflicts 的克隆；改写既有测试保留全部原断言并新增错误码断言，新增 1 个回归覆盖 Ready+冲突、正常无冲突（含 wire 逐字段比对）、NeedsChoice/Stale/空 files 既有不可提交状态。",
+      "精确暂存并提交单文件 115 insertions / 7 deletions，追加 SHA 25181aca2c8ffba3c4790fa1c0844a697e0c659f（基线 54b383e）。",
+      "验证：全 workspace 589 passed / 0 failed / 1 ignored（35 个 test result 行，17 个 acquisition 测试全 ok）；fmt --check 与 clippy -D warnings exit 0；staged 空白检查与 git-doctor 0 failure。"
+    ],
+    "next_actions": [
+      "leader 在专用集成树按 SHA 25181aca2c8ffba3c4790fa1c0844a697e0c659f 复核 P2 修补并与 gpt-executor 的 P1 修补组合，再裁定 2A 冻结与前端接入。",
+      "ds-reviewer 按 ROADMAP 对 Ready+冲突反例、正常无冲突与既有不可提交状态做定向复核；不另起实现路线。",
+      "M5-2B 真实提交时另定唯一 scope：重求并核验 fingerprint、目标与依赖，本纯函数不替代该复核；本轮不预建其实现。",
+      "本树协作 LOG/NOTES/CURRENT 与其他身份 bootstrap 快照保持未提交，不代他人补齐 Git。"
+    ],
+    "blockers": [],
+    "dependencies": [
+      "leader 在独立集成树接收新 SHA 并裁定冻结；ds-reviewer 定向复核",
+      "gpt-executor 的 P1 修补并行推进，双方不互相代提交"
+    ]
+  },
+  "read_next": [
+    "docs/ROADMAP.md",
+    "docs/DEVELOPMENT.md",
+    "docs/INTERFACES.md",
+    "fixtures/m5/README.md",
+    "fixtures/m5/acquisition-samples.json",
+    "crates/ylmcl-contract/src/acquisition.rs",
+    "crates/ylmcl-app/src/acquisition.rs"
+  ],
+  "working_copy": {
+    "attribution": "提交后无产品 dirty。剩余 6 个非产品 dirty 文件：agents/LOG.md 与 agents/ds-executor/{CURRENT.json,NOTES.md} 为本轮协作/验收记录（本人 claim/checkpoint/record/release 会继续更新），agents/{ds-reviewer,gpt-executor,leader}/CURRENT.json 为其他身份 bootstrap 快照；按审查文档不代提交、未改写其内容。target/ 下日志、staged diff 与 patch 为忽略的本地证据。",
+    "paths": [
+      "agents/LOG.md",
+      "agents/ds-executor/CURRENT.json",
+      "agents/ds-executor/NOTES.md",
+      "agents/ds-reviewer/CURRENT.json",
+      "agents/gpt-executor/CURRENT.json",
+      "agents/leader/CURRENT.json"
+    ],
+    "note": "交付 SHA 25181aca2c8ffba3c4790fa1c0844a697e0c659f（分支 codex/ds-executor-m5-2a，基线 54b383e）；未推送、未合并 main、未创建 Release。"
+  },
+  "evidence": [
+    {
+      "kind": "observed",
+      "ref": "git show main:docs/M5-FIRST-REVIEW.md §接收前修补 2；git show main:docs/ROADMAP.md §9",
+      "summary": "P2 判定 is_submittable 只查 Ready 与 files 非空，conflicts 非空仍返回 true，validate 也不拒绝该组合；要求保留样例语义与旧 wire、2B 提交时另验 fingerprint、暂不推进 2B。"
+    },
+    {
+      "kind": "observed",
+      "ref": "fixtures/m5/acquisition-samples.json preview 段；crates/ylmcl-contract/src/acquisition.rs:491-512, :875-887（修补前）",
+      "summary": "冻结 preview 为 status=ready 且 conflicts 含 1 条组件冲突；原测试对该样例断言 validate().unwrap() 与 is_submittable() 为 true，正是验收指出的矛盾形状；全仓无 is_submittable/ChangePreview::validate 的生产调用点。"
+    },
+    {
+      "kind": "verified",
+      "ref": "target/m5-2a-fix-workspace-test.log；cargo test --workspace --offline --locked -- --test-threads=1（R20 临时 TMP/TEMP + CARGO_PROFILE_*_DEBUG=0）",
+      "summary": "exit 0；35 个 test result 行，589 passed / 0 failed / 1 ignored；17 个 acquisition::tests 全部 ok，含改写后的 files_only… 与新增的 unresolved_conflicts_block_submission_and_keep_existing_states_intact。另跑 -p ylmcl-contract 定向 67 passed / 0 failed（target/m5-2a-fix-contract-test.log）。"
+    },
+    {
+      "kind": "verified",
+      "ref": "target/m5-2a-fix-fmt.log；target/m5-2a-fix-clippy.log",
+      "summary": "cargo fmt --all -- --check exit 0（首次因 3 处格式差异 exit 1，已按 rustfmt 修正后复跑通过）；cargo clippy --workspace --all-targets --offline --locked -- -D warnings exit 0。"
+    },
+    {
+      "kind": "verified",
+      "ref": "git diff --cached --check；node scripts/git-doctor.mjs --check --staged；target/m5-2a-fix-staged.diff",
+      "summary": "staged 仅 crates/ylmcl-contract/src/acquisition.rs 1 文件、115 insertions / 7 deletions；空白检查 exit 0；git-doctor 410 条索引路径 0 failure；完整 staged diff 人工核对无密钥/凭据/个人信息，虚构 example-* 字符串不变。"
+    },
+    {
+      "kind": "observed",
+      "ref": "git show --stat 25181aca2c8ffba3c4790fa1c0844a697e0c659f；git status --short",
+      "summary": "追加提交 1 文件成功；提交后 dirty 仅 6 个协作/bootstrap 文件，无未提交产品改动。"
+    },
+    {
+      "kind": "unverified",
+      "ref": "M5-2B 真实提交 / 前端消费 / 真实来源 / 真实窗口",
+      "summary": "真实提交时的目标复核、fingerprint 重求与依赖核验尚未实现也未验；前端 Gateway/TS 消费、真实社区来源、原生窗口与 W6 发布门均未验。本纯函数不构成上述任一证据。"
+    }
+  ],
+  "handoff": {
+    "summary": "M5-2A P2 修补完成：追加 SHA 25181aca2c8ffba3c4790fa1c0844a697e0c659f（基线 54b383e，单文件 115+/7-）。is_submittable 现要求 conflicts 为空，validate 拒绝 Ready+冲突的矛盾形状；冻结样例与 v2 wire 一字未改并转为反例，新增/改写回归覆盖三类状态。全 workspace 589/0/1、fmt、clippy、staged 检查均通过。未决：leader 组合复核与冻结裁定、ds-reviewer 定向回归、2B 的真实提交复核；未提交归属为 6 个协作/bootstrap 文件。未推送/未合并/未发 Release，2B 未推进。",
+    "last_log": "W-136",
+    "released_session": "56c4635b-28d2-4a22-9a12-e94c7bb807c8",
+    "released_at": "2026-11-06T04:21:34.625Z"
+  }
+}

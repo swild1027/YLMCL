@@ -1,6 +1,6 @@
 # YLMCL 桌面前端
 
-React + TypeScript + Vite，配套独立 Tauri workspace。native 调用共享 AppService；preview 保留演示。当前主线、未合候选、下一步和验证边界统一见 [ROADMAP](../docs/ROADMAP.md#2-当前基线)，内部职责见 [架构入口](../docs/ARCHITECTURE.md)。
+React + TypeScript + Vite，配套独立 Tauri workspace。native 调用共享 AppService；preview 保留演示。当前主线、未合候选、下一步和验证边界统一见 [ROADMAP](../agents/CURRENT.md)，内部职责见 [架构入口](../docs/ARCHITECTURE.md)。
 
 ## 运行
 

@@ -1,6 +1,6 @@
 # 历史证据索引
 
-当前接手从[START-HERE](../../agents/START-HERE.md) → [ROADMAP](../ROADMAP.md)。这里按用途分类，日期报告只代表当时SHA/环境，不默认加入阅读集。
+当前接手只读[AGENTS](../../AGENTS.md)和主仓[CURRENT](../../agents/CURRENT.md)。这里是历史查证入口，档案中的身份、领取、派工指令全部失效，不进入默认阅读集。
 
 - [规范、用户决定与通知](governance/README.md)：查授权、旧规矩和迁移依据。
 - [规划与设计](planning/README.md)：查旧阶段、工程方案和已结束的安排。
