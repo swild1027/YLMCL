@@ -1,4 +1,8 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// Embedded desktop builds are opened directly, including local acceptance builds.
+#![cfg_attr(
+    all(windows, any(feature = "custom-protocol", not(debug_assertions))),
+    windows_subsystem = "windows"
+)]
 
 mod host_compatibility;
 

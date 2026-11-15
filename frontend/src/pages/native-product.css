@@ -839,12 +839,59 @@
 .java-row-copy { flex: 1; min-width: 0; display: grid; gap: 3px; }
 .java-row-copy strong { font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 .java-row-copy span, .java-instance-note, .java-catalog-result span { color: var(--muted); font-size: 12px; }
+.java-runtime-cover {
+  display: grid;
+  place-content: center;
+  place-items: center;
+  gap: 2px;
+  flex: 0 0 44px;
+  height: 44px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface);
+  color: var(--accent);
+  font-size: 11px;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+}
+.java-runtime-build { font-variant-numeric: tabular-nums; }
 .java-runtime-path { overflow-wrap: anywhere; min-width: 0; font-size: 12px; }
 .java-row-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 6px; }
 .java-row-actions .button, .java-instance .button { min-height: 32px; padding: 4px 8px; }
 .java-layout .button-quiet:not(:hover) { background: transparent; border-color: transparent; }
-.java-instance > .version-cover { width: 34px; height: 34px; flex: 0 0 34px; }
-.java-instance select { flex: 0 1 230px; min-width: 0; max-width: 100%; }
+.java-instances-section { container-type: inline-size; }
+.java-instance-grid {
+  display: grid;
+  gap: 10px;
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  grid-template-columns: minmax(0, 1fr);
+}
+.java-instance {
+  display: grid;
+  grid-template-columns: 34px minmax(0, 1fr);
+  grid-template-rows: auto auto;
+  align-content: start;
+  align-items: center;
+  gap: 8px 10px;
+  padding: 10px 12px;
+  min-width: 0;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.java-instance > .version-cover { width: 34px; height: 34px; }
+.java-instance .java-row-copy span { overflow-wrap: anywhere; }
+.java-instance > select, .java-instance > button, .java-instance-note { grid-column: 1 / -1; }
+.java-instance > select { width: 100%; min-width: 0; }
+.java-instance > button { justify-self: start; }
+@container (min-width: 560px) {
+  .java-instance-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@container (min-width: 930px) {
+  .java-instance-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 .java-force-select, .java-path-choice { display: grid; gap: 8px; }
 .java-force-select select { min-width: 0; }
 .java-catalog { border-block: 1px solid var(--border); }
@@ -863,6 +910,5 @@
 }
 @media (max-width: 580px) {
   .java-row-actions { flex-basis: 100%; }
-  .java-instance select { flex-basis: 100%; }
   .java-catalog-fields, .java-advanced .java-catalog-fields { grid-template-columns: minmax(0, 1fr); }
 }

@@ -65,7 +65,26 @@ try {
           };
         if (cmd === "list_instances")
           return {
-            instances: [window.__instance],
+            instances: [
+              window.__instance,
+              {
+                ...window.__instance,
+                id: "vanilla",
+                name: "原版生存",
+                selected: false,
+                components: [{ id: "game", version: "26.3" }],
+              },
+              {
+                ...window.__instance,
+                id: "atm10",
+                name: "All the Mods 10",
+                selected: false,
+                components: [
+                  { id: "game", version: "1.21.1" },
+                  { id: "neoforge", version: "21.1.215" },
+                ],
+              },
+            ],
             selected_instance_id: "gtnh",
             issues: [],
           };
@@ -142,6 +161,8 @@ try {
   );
   await page.getByRole("heading", { name: "Java 环境", exact: true }).waitFor();
   await page.getByText("17.0.1", { exact: true }).waitFor();
+  await page.getByText("Java 17 · Eclipse Temurin", { exact: true }).waitFor();
+  assert.equal(await page.locator(".java-runtime-cover").innerText(), "17");
   assert.equal(await page.locator(".java-catalog").getAttribute("open"), null);
   await page
     .getByRole("button", { name: "打开 Java 17.0.1 所在文件夹" })
@@ -216,14 +237,22 @@ try {
   );
   assert.equal(submission.args.recipe.kind, "java");
   assert.equal(submission.args.recipe.request.release.id, "b".repeat(64));
-  fs.mkdirSync("target/java-ui-evidence/player", { recursive: true });
+  const grid = page.locator(".java-instance-grid");
+  const columns = () =>
+    grid.evaluate(
+      (list) => getComputedStyle(list).gridTemplateColumns.split(" ").length,
+    );
+  assert.equal(await grid.locator("> li").count(), 3);
+  assert.equal(await columns(), 3);
+  fs.mkdirSync("target/java-ui-evidence/density", { recursive: true });
   await page.screenshot({
-    path: "target/java-ui-evidence/player/desktop.png",
+    path: "target/java-ui-evidence/density/desktop.png",
     fullPage: true,
   });
   await page.setViewportSize({ width: 900, height: 900 });
+  assert.equal(await columns(), 2);
   await page.screenshot({
-    path: "target/java-ui-evidence/player/compact.png",
+    path: "target/java-ui-evidence/density/compact.png",
     fullPage: true,
   });
   const overflow = await page.locator(".java-layout").evaluate((el) => {

@@ -1,5 +1,12 @@
 import { useEffect, useRef, useState } from "react";
-import { Download, FolderOpen, Plus, RefreshCw, Trash2 } from "lucide-react";
+import {
+  Coffee,
+  Download,
+  FolderOpen,
+  Plus,
+  RefreshCw,
+  Trash2,
+} from "lucide-react";
 import Dialog from "../components/Dialog";
 import { useNativeTransfers } from "../lib/nativeTransferActivity";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
@@ -45,6 +52,20 @@ function usable(runtimes: JavaRuntime[]) {
     .sort(
       (a, b) => (b.major ?? 0) - (a.major ?? 0) || a.path.localeCompare(b.path),
     );
+}
+
+function runtimeTitle(runtime: JavaRuntime) {
+  const vendor = runtime.vendor?.trim();
+  const version = runtime.major === null ? "Java" : "Java " + runtime.major;
+  switch (vendor?.toLowerCase()) {
+    case "microsoft":
+      return version + " · Microsoft Build of OpenJDK";
+    case "eclipse adoptium":
+    case "temurin":
+      return version + " · Eclipse Temurin";
+    default:
+      return vendor ? version + " · " + vendor : version;
+  }
 }
 
 export default function NativeJava() {
@@ -291,8 +312,26 @@ export default function NativeJava() {
           <ul className="java-list">
             {runtimes.map((runtime) => (
               <li className="java-row" key={runtime.path}>
+                <span className="java-runtime-cover" aria-hidden="true">
+                  <Coffee size={18} />
+                  {runtime.major !== null && <span>{runtime.major}</span>}
+                </span>
                 <div className="java-row-copy">
-                  <strong>{runtime.version}</strong>
+                  <strong>{runtimeTitle(runtime)}</strong>
+                  <span className="java-runtime-build">
+                    <span>{runtime.version}</span>
+                    {runtime.architecture && (
+                      <span>
+                        {" "}
+                        ·{" "}
+                        {runtime.architecture === "x86_64"
+                          ? "x64"
+                          : runtime.architecture === "aarch64"
+                            ? "ARM64"
+                            : runtime.architecture}
+                      </span>
+                    )}
+                  </span>
                   <span
                     className="java-runtime-path"
                     title={displayJavaPath(runtime.path)}
@@ -335,7 +374,10 @@ export default function NativeJava() {
         )}
       </section>
 
-      <section aria-labelledby="java-instances-title" className="java-section">
+      <section
+        aria-labelledby="java-instances-title"
+        className="java-section java-instances-section"
+      >
         <h2 id="java-instances-title">游戏实例</h2>
         {statusError && (
           <p className="inline-error" role="alert">
@@ -345,7 +387,7 @@ export default function NativeJava() {
         {instances.length === 0 ? (
           <p className="java-empty">还没有游戏实例。</p>
         ) : (
-          <ul className="java-list">
+          <ul className="java-instance-grid">
             {instances.map((instance) => {
               const row = statuses.find(
                 (status) => status.instance_id === instance.id,
@@ -361,7 +403,7 @@ export default function NativeJava() {
                 row.compatible_majors.length > 0 &&
                 !row.compatible_majors.includes(row.runtime.major);
               return (
-                <li className="java-row java-instance" key={instance.id}>
+                <li className="java-instance" key={instance.id}>
                   {cover ? (
                     <DiskVersionCover entry={cover} />
                   ) : (
@@ -371,25 +413,6 @@ export default function NativeJava() {
                     <strong>{cover?.display_name ?? instance.name}</strong>
                     <span>{versionSubtitle(instance)}</span>
                   </div>
-                  {row && !row.runtime && row.recommended_major && (
-                    <button
-                      className="button button-quiet"
-                      onClick={() => {
-                        chooseTarget(instance.id);
-                        if (catalogPanel.current) {
-                          catalogPanel.current.open = true;
-                          catalogPanel.current.scrollIntoView({
-                            block: "nearest",
-                          });
-                          catalogPanel.current
-                            .querySelector("summary")
-                            ?.focus({ preventScroll: true });
-                        }
-                      }}
-                    >
-                      下载 Java {row.recommended_major}
-                    </button>
-                  )}
                   <select
                     aria-label={
                       (cover?.display_name ?? instance.name) + " 的 Java"
@@ -425,12 +448,13 @@ export default function NativeJava() {
                         (runtime) => runtime.path === selectedPath,
                       ) && (
                         <option value={selectedPath}>
-                          Java {row.runtime.version}
+                          {runtimeTitle(row.runtime)} · {row.runtime.version}
                         </option>
                       )}
                     {runtimes.map((runtime) => (
                       <option key={runtime.path} value={runtime.path}>
-                        {"Java " +
+                        {runtimeTitle(runtime) +
+                          " · " +
                           runtime.version +
                           (row?.compatible_majors.length &&
                           runtime.major &&
@@ -440,6 +464,25 @@ export default function NativeJava() {
                       </option>
                     ))}
                   </select>
+                  {row && !row.runtime && row.recommended_major && (
+                    <button
+                      className="button button-quiet"
+                      onClick={() => {
+                        chooseTarget(instance.id);
+                        if (catalogPanel.current) {
+                          catalogPanel.current.open = true;
+                          catalogPanel.current.scrollIntoView({
+                            block: "nearest",
+                          });
+                          catalogPanel.current
+                            .querySelector("summary")
+                            ?.focus({ preventScroll: true });
+                        }
+                      }}
+                    >
+                      下载 Java {row.recommended_major}
+                    </button>
+                  )}
                   {mismatch ? (
                     <span className="java-instance-note">
                       需要 Java {row.compatible_majors.join(" / ")}
