@@ -109,12 +109,20 @@
 - 边界：被明确否决的解释，不是现行缺陷。
 - 证据：[下载引擎验证](../docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-ENGINE-VALIDATION.md)原50、84行。
 
-## 追加口径
-
-只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。
 ## F16 · 旧清理器把整个自定义target当缓存
 
 - 条件/事实：旧workspace-hygiene的apply选中整个自定义Cargo根及整个原生target；受控临时夹具中，根内邻接的模拟evidence.txt被一并删除。
 - 已否定：有Cargo标记就能递归删除整根，或旧单测通过就证明邻接验收材料会保留。
 - 边界：本轮已修工具并增加邻接证据保留回归；反例使用合成文件，没有删除真实用户数据。不能由此认定其它所有清理器有同一缺陷。
 - 证据：[旧清理器](../docs/archive/2026-11-15-workspace/candidate/scripts/workspace-hygiene.mjs.txt)；本机`target/hygiene-negative-evidence.json`；`scripts/workspace-hygiene.test.mjs`。
+
+## F17 · 候选差异路径不能原样用于主仓的 git add
+
+- 条件/事实：治理变更在候选树移除了其独有的旧文档，主仓从未跟踪这些路径。主仓部分删除已暂存后，重试仍从 HEAD 枚举待暂存路径。两种情况都使批量 git add 报 pathspec did not match any files。
+- 已否定：把候选的完整差异路径，或把包含已暂存删除的 HEAD 差异，直接当作主仓当前可暂存清单。
+- 边界：本轮主仓切换的实际失败，涉及 Git 索引与工作树的当前状态。
+- 证据：候选治理提交 `ca20b6c`、主仓切换前提交 `a885ce6`，以及本轮两次主仓暂存命令的失败输出。
+
+## 追加口径
+
+只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。
