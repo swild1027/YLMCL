@@ -4,7 +4,7 @@
 
 ## 当前任务
 
-Java 管理进入玩家使用流程调整。开工前已定位本机漏扫并核对 GTNH 包内声明，先在现有 Java 候选树实现下列闭环。
+Java 管理的玩家流程已在候选树实现和验证。下列口径供后续验收与维护。
 
 1. 扫描与清单。识别官方启动器、已配置版本池的已知运行时布局，补查 Windows 有明确 Java 路径的登记来源。入口先读缓存，首次没有清单时发起有界扫描。扫描、手动添加和下载安装进入同一张清单，按实际运行时去重，仅展示通过探测、本机可运行的 Java；探测失败可在扫描反馈中查看。已知环境紧接页标题，每条只显示实际版本、路径及“打开所在文件夹”“删除”。右侧按“重新扫描”“添加 Java”上下排列。删除实际安装，确认时显示版本、准确路径和已知的实例引用；系统登记安装交给原卸载程序，独立运行时只处理经核实的运行时根。操作成功后立即刷新清单，固定使用该路径的实例显示缺失。
 2. 实例切换。复用实例封面与版本设置，一行一版本，显示 MC/加载器与当前 Java 或所缺主版本。默认自动，同一处快速切换已探测的本地 Java。自动选择、缺失提示和下载推荐共用 Rust 需求解析，包内可信声明优先于原版继承信息，历史推断只补空缺。Prism 替换配置保留完整 `compatibleJavaMajors`；推荐受支持的 LTS 时不可扩大声明范围。旧 GTNH Java 8 发行包单独对待。
@@ -14,15 +14,16 @@ Java 管理进入玩家使用流程调整。开工前已定位本机漏扫并核
 ## 代码与证据
 
 - main产品基线：`a885ce699d776822832a1e56418278d65acd888c`。主仓治理切换提交为 `f73eb8b5a0b06209fdfddfafa666472e7e13d716`，产品候选独立。
-- 最新产品候选：`a4e01d7709895e5868784391d2e02eb6962bb8c0`，分支 `codex/leader-pack-auth`，树 `workspaces/ylmcl-pack-auth`。候选树的治理提交为 `ca20b6ce3c21b6d51accecb096db1f5af5b1feae`，产品证据仍绑定原源码和工件。
+- 最新产品候选：`11f942ae289c5fa93cae9bc7f4a719b41c5ace74`，分支 `codex/leader-pack-auth`，树 `workspaces/ylmcl-pack-auth`。此前 Java 基线为 `a4e01d7709895e5868784391d2e02eb6962bb8c0`，旧实装证据绑定旧工件。
 - Java：共享探测/清单/受管安装/游戏缺失补齐/CLI及原生入口已实现。Temurin17官方43,860,024字节归档校验通过；最终内嵌前端产物实际Medium8192、standard、无Vite，安装/卸载/缓存重装、重开识别和30秒响应后正常退出0。
-- Java候选工件SHA256：`1c14c6f26778d2c064b497b8b3e09ee716ccde8ab3a5c65fbd389384d9c56ee4`。22项Java定向、浏览器清单竞态/完成刷新、原生构建通过。前轮App226、CLI32、前端116是先前范围证据，不冒作本次全量重跑。
-- 本轮只排查和定设计。Windows 本机 `%APPDATA%/.minecraft/runtime` 的三套 x64 Java（17.0.8+7-LTS、21.0.7+6-LTS、25.0.1+8-LTS）均通过 `-XshowSettings:properties -version`，候选扫描漏掉该目录，见 [F18](FAILURES.md#f18--手动重新扫描漏掉官方启动器运行时)。本地 GTNH 2.8.4 的 Prism 现代 Java ZIP `patches/net.minecraft.json` 声明 `[17,21,23,24,25]`，候选导入目前只取 `min()`。GTNH 2.9.0 `43cba59` 的 Java 17 历史世界证据见[旧路线快照](../docs/archive/2026-11-15-workspace/candidate/docs/ROADMAP.md)，Java 25 未做过该验收。
+- 最新候选工件 SHA256 为 `0117d403c08ef718b9888fb185ffea975066beb87ec80db02ce39b6fbda7e5d6`，在 `%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。锁定 native 内嵌构建，实际 Medium 8192，无 Vite，退出 0。原生界面扫描命中真实 Java 17.0.8+7-LTS、21.0.7+6-LTS、25.0.1+8-LTS。删除真实 Java 17 隔离副本时保留原安装和相邻文件，通过实时 Temurin 目录查到 Java 17.0.21+9 的正式渠道及发布时间。受控实例验证自动 25 → 固定 17 → 自动 25。证据在 `%LOCALAPPDATA%/YLMCL/jx/accept-A3Vehq/java-native.json`。
+- 本轮 Rust App、CLI、Core、Contract 库测试、116 个前端测试及 IPC 浏览器回归通过，启动三选项有浏览器覆盖，真实启动决策有受控进程回归。外部已注册 MSI 未做实机卸载。OMP DeepSeek high 只读复核了删除边界，采纳 Java 8 嵌套运行时、安装注册和路径别名问题。
+- 本地 GTNH 2.8.4 的 Prism 现代 Java ZIP `patches/net.minecraft.json` 声明 `[17,21,23,24,25]`，新版导入保留全表；此前已导入且只保留 17 的实例需要重新导入以读取原包声明。GTNH 2.9.0 `43cba59` 的 Java 17 历史世界证据见[旧路线快照](../docs/archive/2026-11-15-workspace/candidate/docs/ROADMAP.md)，Java 25 进入世界与保存退出待验。
 - 下载引擎D0–D7/OPT2已有交付与受测验收，历史见本轮档案；不是新待办。旧世界证据绑定`98bf8d2`，不自动升级到Java候选。
 
 ## 未完成与下一步
 
-1. 先落实扫描、统一清单与删除、共享 Java 需求，再接玩家安装选择、实例切换和缺失确认。在 Medium 原生候选中实测本机三套命中、切换/保存、安装选择与启动三条分支。使用隔离运行时和受控卸载验证删除及相邻目录保留。用原版、GTNH 现代包和旧包验证兼容性判定。
+1. 继续真实整合包与原版游戏启动验收，包括 GTNH Java 25 和本轮桌面“下载并启动”的实装闭环。Windows 注册安装卸载另用隔离样本验证。
 2. Java J3：Forge/NeoForge安装器独立JVM需求与自动补齐；目前显式选择可用，不能拿游戏版本或classfile下界当完整兼容声明。
 3. Java J5：8/16/21/25实装、实际任务中断恢复、版本设置切换、原版/旧Forge/现代加载器代表组合。Java16 JRE目录为空，但JDK16.0.2+7有目录证据；不能写成Java16完全无来源。
 4. 用户手动操作游戏窗口；进入世界与保存退出须实际确认。当前不推送、不发布、不将Java整包标完成。

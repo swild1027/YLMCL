@@ -127,7 +127,7 @@
 
 - 条件/事实：Windows 用户没有通过 `PATH` 或 `JAVA_HOME` 暴露 Java，三套 x64 JVM 位于 `%APPDATA%/.minecraft/runtime/<组件>/bin/java.exe`。现有候选扫描只读环境变量及有限的安装目录，未枚举这个根。直接运行三个 JVM 的 `-XshowSettings:properties -version` 均退出 0。
 - 已否定：将此环境下的扫描空结果解释为本机没有 Java，或用再次扫描补齐未枚举的来源。
-- 边界：已定位本机缺失的发现路径，待修；其它安装方式的覆盖率仍须实测。
+- 边界：候选 `11f942a` 已在 Medium 原生窗口扫描到本机三套 Java；其它安装方式的覆盖率仍须实测。
 - 证据：候选 `ca20b6c` 的 `crates/ylmcl-app/src/java.rs` 中 `discover` 和 `scan_roots`；本机探测返回 `17.0.8+7-LTS`、`21.0.7+6-LTS`、`25.0.1+8-LTS`，架构均为 `amd64`。
 
 ## 追加口径
