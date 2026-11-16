@@ -182,3 +182,76 @@
 - `<workspace>-audit-2026-11-16-9876c28d/recovery-fixture/` 保留 storage 的故障注入夹具及两份结果，分别为候选的 `data/recovery.json` 和 main 的 `main-baseline/data/recovery.json`。
 - 两树均完成 `cargo test --offline --locked -p ylmcl-download -p ylmcl-storage`。main 通过 107 项，候选通过 144 项，另有 1 项性能基准按原配置跳过。输出为 `<workspace>-audit-2026-11-16-9876c28d/` 下的 `main-download-storage-test.log` 和 `candidate-download-storage-test.log`。
 - 主仓与候选的根 Rust workspace、独立 Tauri workspace 均完成 `cargo metadata --locked --offline --no-deps` 投影检查。依赖锁、ZIP/PNG/ICO 及 JSON 夹具做了独立格式和字节检查。运行证据用于这些有条件的发现，完整安装、窗口长时内存与真实游戏兼容分别举证。
+
+## 模块边界与 Greenfield 遗留复核
+
+基线为 main `f280469f5df970e785175e1b325fea9c25ca3efa` 和候选 `0b5b0289a86686c73dd6c866278a80e32e21ac77`。沿当前写入方、读取方、CLI/Tauri 入口与 React 消费者核对。行号以候选为准，注明 main 独有或候选独有的行为。
+
+### C1 · P2 每次安装都为程序自有的旧事务布局扫描额外目录
+
+**两树，源码。** `crates/ylmcl-orchestrator/src/lib.rs:1015` 取得当前游戏根的租约，随后在 :1023 探测并恢复旧的父目录事务，在 :1075 再枚举父目录处理遗留项。普通游戏根找不到旧锁时，父目录也会被读取两遍。:1511 又调用 `natives.rs:433` 扫描旧的 `.<name>.previous-<pid>` 备份。 `crates/ylmcl-storage/src/install.rs:93` 还支持早期纯 SHA-1 应用标记，因而恢复同时理解两个标记形状。它们全是本项目旧写入器留下的形状。删除这些分支和旧格式专项兼容断言，收敛到当前实例租约、`.ylmcl` 事务和 natives journal。当前备份损坏时的保留策略按 B17 修正。
+
+### C2 · P2 兼容省略字段的写接口会清空已保存的配置
+
+**两树源码，候选原生复现。** `crates/ylmcl-contract/src/settings.rs:234` 将省略 `settings` 的设置写请求解码成完整默认值，`crates/ylmcl-app/src/instances.rs:1365` 随后整组替换。夹具先保存固定并发 3，再提交 `{ "request": {} }`，实际退回 `guarded`，其它已保存值也回落到默认。 `ylmcl-contract/src/versions.rs:546` 同样让只有 `instance_id` 的版本写请求清空覆盖。首次使用的默认值由读入口生成，整份替换请求应要求明确的载荷，版本继承仍由当前载荷中允许省略的字段表达。
+
+设置还保留「未显式保存就让旧 AppConfig 胜出」的分支。 `instances.rs:508` 保存可选设置，:1087 为展示补默认，:1579 为安装保留原始缺省，`install.rs:150` 又解析请求、保存值、AppConfig 三层。文件下载策略从 `SourcePreference` 过旧 `SourceMode`，再到 `DownloadSourceMode`，有两处 Rust 映射。CLI 本次覆盖和当前设置的优先级应在 App 入参处解析一次，配置展示与执行使用同一份有效配置。
+
+### C3 · P3 自有配置与账本接受不同代的 schema
+
+**两树源码，候选原生确认账号旧索引。** `crates/ylmcl-app/src/accounts.rs:117` 将缺失或为 0 的 schema 读成当前版，下一次写操作会持久化成 1。合成的 schema 0 账号在原生接口中仍能列出。 `runtime.rs:572` 对会话账本只拒绝高于当前的数字，能接受带齐必要字段的显式 schema 0。实例、启动器和版本设置的读取入口严格检查版本，但部分文档先转通用 JSON 再转类型，并为假定存在的旧新写入器保留 `extra`。统一当前自有文档的解析规则，类型化读一次并校验当前版本。缺文件按首次使用处理，异常文档留盘并报告。
+
+### C4 · P3 可协商的旧协议和早期获取模型留在公开契约中
+
+**两树，生产引用复核。** `crates/ylmcl-contract/src/commands.rs:40` 和 :67 声称接受 v1–v2 peer，检查器只被测试调用。Tauri 注册固定命令，CLI 直接调用 AppService。前端校验 `contract_version === 2` 的代码在样本解析器中，候选原生下载中心也按构建模式排除了样本页面。 `crates/ylmcl-app/src/acquisition.rs:23` 记录旧的多步命令映射，`ChangePreview` 和 `AcquisitionTaskRef` 也随样本和测试保留。实际创建安装走 `create_and_install`，下载走当前任务接口。移除测试自证的版本协商和旧映射，样本形状留在其消费者所在的预览范围。
+
+### C5 · P2 一份 DTO 就依赖整个安装和下载实现
+
+**两树，依赖图。** `crates/ylmcl-contract/Cargo.toml:6` 直接依赖 core、download、orchestrator。 `ylmcl-contract/src/lib.rs:28` 导入内部错误和安装事件，:36 重导出执行事件，:653 继续决定内部事件的队列交付方式。候选 `tasks.rs:146` 又把 `DownloadManager` 的来源活动类型直接放进公共 DTO。只依赖契约也会编译到 HTTP/TLS、ZIP 和安装运行时。把内部结果到公共 DTO 的翻译及队列策略放到 App 的适配边界。安装器可以在保持既有语义的情况下增加内部阶段，CLI/Tauri/React 继续共享小而明确的 wire 形状。此项影响模块编译边界和改动范围，尚无成品体积或运行内存差值。
+
+### C6 · P2 实例与版本设置各自写入 Java、内存和隔离
+
+**两树有双写入方，候选原生复现。** `crates/ylmcl-app/src/instances.rs:1437` 在实例文档中保存 Java 和内存，`version_settings.rs:178` 更新另一份按实例 ID 索引的设置。 `runtime.rs:856` 和 `java_settings.rs:17` 再定优先级。实际更新实例文档返回 3072 MiB 和新 Java 路径，版本设置仍为 6144 MiB 和另一条路径，启动配置预览给出 6144 MiB。版本接口接受 65537 MiB，而实例接口拒绝同一个数。候选还允许 `java_auto=true` 和指定路径同时存在，此时启动代码优先读指定路径。
+
+实例是否存在也有两套判断。 `version_service.rs:358` 仅在隔离字段变化时查实例，原生夹具能为不存在的 ID 保存普通版本设置。 `java_settings.rs:101` 会先查实例。隔离还有实例策略、已安装事实及版本覆盖三个入口。 `version_service.rs:370` 的隔离更新取得游戏根租约，`instance_service.rs:218` 的入口只对本地登记取得元数据租约。让实例身份校验和 Java、内存、布局偏好的写入各只有一个入口及一套校验。安装收据继续记录实际使用的布局。
+
+### C7 · P2 托管安装在 Tauri 和 App 之间往返实例事实
+
+**两树，源码。** `StartInstallRequest` 要求提供 `version` 和 `game_dir`，又可带 `instance_id`。 `frontend/src-tauri/src/instances.rs:103` 为满足这个形状先让 App 全库查一次，填入实例掌握的版本和路径。 `crates/ylmcl-app/src/lib.rs:628` 再全库查一次并校验刚填的字段。两次 `load_registry` 都读启动器文件，`install.rs:83` 和 :197 还分别为下载设置和隔离读取启动器文件。一条普通按 ID 安装请求到准备阶段前可读两次全库和四次 `launcher.json`。按 ID 安装直接传 ID 和真正的作业选项。CLI 的指定目录用例有明确的目录及版本入参，App 一次查目标并取当前配置。
+
+### C8 · P2 同一版本图生成三份完整安装计划
+
+**两树，源码。** `crates/ylmcl-app/src/install.rs:456` 跑整套规划取版本类型，:496 在确定隔离目录后再跑，:502 调用 `crates/ylmcl-core/src/install_plan.rs:675` 生成启动标记，内部 :682 复跑。每次从 core :903 开始选择 Adapter、合并继承文档及构建计划。正常新建安装为同一版本链重复解析规则、库清单并分配文件计划。让 core 一次返回版本和加载器事实，用已解析结果确定布局并生成计划和当前启动标记。保留实际外部版本文档的合并规则及已有 golden。
+
+### C9 · P2 任务调度、执行和展示快照交叉持有同一事实
+
+**候选源码及原生 IPC。** `crates/ylmcl-app/src/tasks.rs:22` 直接保存 UI 用的 `DownloadTaskSnapshot`。:568 投影完整执行快照，又单独挂结果、错误和任务状态。真实 URL 任务的同一结果同时在 IPC 和持久文件的 `result` 与 `execution.outcome.outcome` 出现。:1046 中等待结果的内部调用又从这个投影反序列化结果。断点恢复时还把任务状态写为 `requires_resume`，嵌套执行状态则写为 `cancelled`。
+
+`transfer.rs:7` 的 task-local 同时决定当前作业和取消，`lib.rs:487`、`resource_install.rs:206` 和 :899 会根据是否在该作用域，选择提交新任务或直接执行本身。把执行移入单独 Tokio 任务就需要保持隐式上下文，否则入口可能走回提交分支，取消也会得到默认 token。一次调度后显式向用例传入作业和取消上下文。磁盘记录持久意图与提交证据，状态 DTO 从同一份运行事实投影，按需提供历史和详情。
+
+### C10 · P2 安装快照和全局设置都能改所有任务的下载预算
+
+**候选源码及原生 IPC。** `crates/ylmcl-app/src/instance_service.rs:262` 保存设置后立即重配共享 runtime。 `install.rs:361` 也用单个安装的快照重配同一对象，故旧快照和显式作业覆盖可以改服务预算。界面 `frontend/src/pages/NativeSettings.tsx:270` 表述为应用到之后的任务。两个本地来源的原生夹具中，固定并发从 3 改为 1，两个仍在下载的原执行看到来源上限同时变为 1。 `crates/ylmcl-download/src/admission.rs:143` 变化时也清除来源控制器和近期决策。全局实时预算应有一个写入者，作业自己的准备窗口和覆写单独生效，界面按所选语义说明生效时机。
+
+### C11 · P2 每个任务反复构造共享来源诊断
+
+**候选源码及原生 IPC。** `crates/ylmcl-app/src/tasks.rs:587` 对作业登记的每个 manager 构造完整来源快照，再按来源去重。所有 manager 的 `origin_activity()` 都从同一共享 runtime 取全局来源。 `crates/ylmcl-download/src/admission.rs:172` 持锁枚举来源，并对每个来源重新扫等待队列。任务轮询因此会反复算、复制和传输相同数据。用两个各自只连一个本地来源的任务验证，两份任务 IPC 都报告了两个来源。前端标题已标为共享预算，可由统一的全局诊断接口按需取一次。作业清单保留任务自身计量。
+
+### C12 · P3 新下载契约仍通过旧 IPC 名称转译
+
+**候选转译、两树桌面旧入口，生产引用复核。** `frontend/src/lib/nativeTransferActivity.ts:101` 接收 `install_modpack`、`import_modpack`、`install_resource_file` 等旧命令名字与 `object` 参数，实际重写为 `start_download` 的 recipe。标题和初始文案参数仍由各入口拼装，转译器从未读取它们。两树还注册桌面原始 `start_install`，当前 React 页未调用 `tauriGateway.ts:109` 的对应方法，调用该方法抽象的断言使用测试 transport。把仍在使用的入口切到当前类型化请求，移除专为旧桌面调用保留的转译、空参数和注册。继续允许 CLI 直接安装到指定目录。
+
+### C13 · P3 storage 保留了一套只有自身测试使用的传输接口
+
+**两树，生产引用复核。** `crates/ylmcl-storage/src/download.rs:39` 暴露有取消、超时、进度的 `fetch_to_atomic` 和另一种 `DownloadOptions`。实际产品传输和相同语义由 `ylmcl-download` 执行。旧入口剩下重导出和自身集成测试，会给后续调用者两个实现可选。删除无生产消费者的传输入口，把有价值的完整性和旧文件保护断言归到当前下载及原子发布测试。
+
+### C14 · P3 只可保存的功能占用了长期设置契约
+
+**两树，生产引用复核。** `crates/ylmcl-contract/src/settings.rs:83` 的社区来源策略有序列化和测试，社区来源选择尚无实际消费者。 `frontend/src/pages/NativeSettings.tsx:447` 明示展示和辅助功能尚未启用，仍把其全部字段纳入正式设置读写、前端表单和样本。把未启用的选项留在产品计划，随真实消费者一起进入当前 schema。已接入的版本来源、文件并发、限速与缓存偏好继续由相应入口验证。
+
+### 实施顺序与证据
+
+1. 先收掉 C1–C4 中仅服务本项目旧形状的路径，并更新同步发布的客户端和相应夹具。Minecraft 的旧版本元数据、加载器与外部整合包由现有适配器支持，当前事务、备份证据和租约继续守住崩溃恢复。
+2. 优先修复 C6、C10 的配置所有权，再通过 C7、C8 缩短安装入口与计划生成。以按 ID 安装、指定目录安装、预览与实际启动内存一致作为验收。
+3. 最后处理 C5、C9、C11，把共享诊断移出每个任务快照，同时验证 A3 的终态历史 IPC 对照。未使用的入口和字段可按 C12–C14 独立移除。
+4. 新运行证据为 `<workspace>-architecture-audit-2026-11-16-f280469/settings-ipc.json` 和 `runtime-ipc.json`，同目录保留重放脚本。候选工件 SHA256 为 `11f422243bc80a0ceae6baad5037525a46d89e0b147b9eb38d214de0eeb2c0ea`。所有写入在隔离数据目录，下载只连接两个回环夹具。另以 `cargo tree --locked --offline -p ylmcl-contract -e normal --depth 2` 核对依赖。
