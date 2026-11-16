@@ -156,8 +156,14 @@ test("history read issues remain visible while valid tasks stay observable", asy
     10_000,
   );
   const stop = store.start();
-  await tick();
-  assert.equal(store.getSnapshot().tasks[0], task);
-  assert.equal(store.getSnapshot().error, "unreadable history record");
-  stop();
+  try {
+    await tick();
+    assert.equal(store.getSnapshot().tasks[0], task);
+    assert.equal(
+      store.getSnapshot().error,
+      "记录无法读取。请重试，若问题持续，可在「运行与诊断」查看详情。",
+    );
+  } finally {
+    stop();
+  }
 });

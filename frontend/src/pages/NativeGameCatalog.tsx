@@ -286,7 +286,7 @@ export default function NativeGameCatalog({
                 <summary>部分组件来源暂时不可用</summary>
                 {currentComponents.failures.map((failure, index) => (
                   <p role="alert" key={index}>
-                    {failure.message}
+                    {getErrorMessage(failure)}
                   </p>
                 ))}
                 <button

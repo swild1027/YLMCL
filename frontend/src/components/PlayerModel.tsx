@@ -1,4 +1,5 @@
 import { memo, useEffect, useRef, useState } from "react";
+import { getErrorMessage } from "../lib/gateway";
 import type { Account } from "../lib/types";
 import { resolveSkin } from "../lib/skins";
 import { VanillaScene, type View } from "../lib/vanilla26/scene";
@@ -43,10 +44,12 @@ function PlayerModel({
   useEffect(() => {
     let scene: VanillaScene;
     try {
-      scene = new VanillaScene(ref.current!, current.current, setError);
+      scene = new VanillaScene(ref.current!, current.current, (message) => {
+        setError(message ? getErrorMessage(message) : "");
+      });
       renderer.current = scene;
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : "原版预览未能创建。");
+    } catch {
+      setError("人物预览未能打开。请刷新预览，或检查设备是否支持图形加速。");
       return;
     }
     return () => {

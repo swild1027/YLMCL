@@ -1,5 +1,6 @@
 // Consumer mirror of ylmcl-contract/src/tasks.rs. Rust owns lifecycle and stages.
 import type { JobStatusSnapshot, CommandError } from "./tauriGateway";
+import { getErrorMessage } from "./gateway";
 export interface UrlDownloadRequest {
   url: string;
   directory: string;
@@ -94,15 +95,16 @@ export function createTaskObserver(
       if (!running || epoch !== generation) return;
       publish({
         tasks: result.tasks,
-        error: result.issues.map((issue) => issue.message).join("\n"),
+        error: [
+          ...new Set(result.issues.map((issue) => getErrorMessage(issue))),
+        ].join("\n"),
         loading: false,
       });
     } catch (cause) {
       if (!running || epoch !== generation) return;
       publish({
         tasks: snapshot.tasks,
-        error:
-          cause instanceof Error ? cause.message : "无法读取下载任务，请重试。",
+        error: getErrorMessage(cause),
         loading: false,
       });
     }

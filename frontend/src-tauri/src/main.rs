@@ -11,7 +11,22 @@ fn main() {
         Ok(Some(code)) => std::process::exit(code),
         Ok(None) => {}
         Err(error) => {
-            report_error("YLMCL · 游戏启动失败", &error.to_string());
+            let action = error
+                .downcast_ref::<ylmcl_contract::CommandError>()
+                .map(|error| match error.code {
+                    ylmcl_contract::ErrorCode::JavaNotFound => {
+                        "找不到此游戏需要的 Java。请在「Java 环境」检查或安装后重试。"
+                    }
+                    ylmcl_contract::ErrorCode::NetworkFailed => {
+                        "启动准备时无法完成网络请求。请检查网络后重试。"
+                    }
+                    _ => "请在启动器中检查实例的运行设置和最近的运行日志，再重试。",
+                })
+                .unwrap_or("请从启动器打开对应实例，检查运行设置后重试。");
+            report_error(
+                "YLMCL · 游戏启动失败",
+                &format!("{action}\n\n技术详情\n{error}"),
+            );
             std::process::exit(1);
         }
     }
@@ -26,9 +41,18 @@ fn main() {
 }
 
 fn report_startup_error(error: &str) {
-    report_error("YLMCL · 启动失败", &format!(
-        "YLMCL 无法启动。\n\n{error}\n\n如果提示缺少 WebView2，请安装 Microsoft Edge WebView2 Runtime 后重试。\n官方下载：https://developer.microsoft.com/microsoft-edge/webview2/"
-    ));
+    let lower = error.to_ascii_lowercase();
+    let action = if lower.contains("access is denied") || error.contains("拒绝访问") {
+        "启动器无法访问所需文件。请检查数据目录是否可访问，再重新打开启动器。"
+    } else if lower.contains("webview2") {
+        "Windows 界面组件未能启动。请修复或安装 Microsoft Edge WebView2 Runtime 后重试。\nhttps://developer.microsoft.com/microsoft-edge/webview2/"
+    } else {
+        "启动器未能打开。请重新打开启动器，若仍失败，请保留下方的技术详情。"
+    };
+    report_error(
+        "YLMCL · 启动失败",
+        &format!("{action}\n\n技术详情\n{error}"),
+    );
 }
 
 #[cfg(windows)]

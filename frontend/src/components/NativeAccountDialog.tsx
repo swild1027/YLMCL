@@ -272,7 +272,11 @@ export default function NativeAccountDialog({
                           ? "授权已取消"
                           : "授权未完成"}
                   </h3>
-                  <p>{attempt.error?.message ?? "可以开始一次新的授权。"}</p>
+                  <p>
+                    {attempt.error
+                      ? getErrorMessage(attempt.error)
+                      : "可以开始一次新的授权。"}
+                  </p>
                 </div>
                 <button
                   className="button button-primary"

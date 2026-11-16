@@ -133,6 +133,12 @@ try {
         }
         if (cmd === "list_java" || cmd === "scan_java")
           return { runtimes: window.__rows };
+        if (cmd === "java_catalog" && window.__catalogFailure)
+          throw {
+            code: "network_failed",
+            message:
+              "http request failed for https://api.adoptium.net/v3/assets/feature_releases/25/ga: client error (Connect): dns error: 不知道这样的主机。(os error 11001)",
+          };
         if (cmd === "java_catalog")
           return new Promise((resolve) => {
             window.__queries[args.request.major] = resolve;
@@ -189,6 +195,51 @@ try {
   await page.getByRole("button", { name: "添加 Java", exact: true }).click();
   await page.getByRole("alert").filter({ hasText: "不是可用" }).waitFor();
   await page.getByText("下载并安装 Java", { exact: true }).click();
+  assert.equal(await page.getByLabel("适用游戏", { exact: true }).count(), 0);
+  assert.equal(
+    await page.getByLabel("主版本", { exact: true }).inputValue(),
+    "",
+  );
+  await page
+    .locator(".java-download-brand img")
+    .evaluate((image) => image.decode());
+  assert.equal(
+    await page.evaluate(
+      () =>
+        window.__calls.filter((entry) => entry.cmd === "java_catalog").length,
+    ),
+    0,
+  );
+  await page.evaluate(() => {
+    window.__catalogFailure = true;
+  });
+  await page.context().setOffline(true);
+  await page.getByLabel("主版本", { exact: true }).selectOption("25");
+  const networkAlert = page
+    .getByRole("alert")
+    .filter({ hasText: "无法读取 Java 版本列表" });
+  await networkAlert
+    .getByText("当前设备未连接网络。请连接网络后重试。")
+    .waitFor();
+  assert.doesNotMatch(
+    await networkAlert.innerText(),
+    /https?:|dns error|11001/,
+  );
+  fs.mkdirSync("target/java-ui-evidence/offline-help", { recursive: true });
+  await networkAlert.scrollIntoViewIfNeeded();
+  await page.screenshot({
+    path: "target/java-ui-evidence/offline-help/disconnected.png",
+    animations: "disabled",
+  });
+  await page.context().setOffline(false);
+  await page.getByRole("button", { name: "重新查询" }).click();
+  await networkAlert
+    .getByText("无法连接服务器。请检查网络连接，恢复后重试。")
+    .waitFor();
+  await page.evaluate(() => {
+    window.__catalogFailure = false;
+  });
+  await page.getByLabel("主版本", { exact: true }).selectOption("21");
   await page.waitForFunction(() => window.__queries[21]);
   await page.getByLabel("主版本", { exact: true }).selectOption("17");
   await page.waitForFunction(() => window.__queries[17]);
@@ -244,15 +295,14 @@ try {
     );
   assert.equal(await grid.locator("> li").count(), 3);
   assert.equal(await columns(), 3);
-  fs.mkdirSync("target/java-ui-evidence/density", { recursive: true });
   await page.screenshot({
-    path: "target/java-ui-evidence/density/desktop.png",
+    path: "target/java-ui-evidence/offline-help/desktop.png",
     fullPage: true,
   });
   await page.setViewportSize({ width: 900, height: 900 });
   assert.equal(await columns(), 2);
   await page.screenshot({
-    path: "target/java-ui-evidence/density/compact.png",
+    path: "target/java-ui-evidence/offline-help/compact.png",
     fullPage: true,
   });
   const overflow = await page.locator(".java-layout").evaluate((el) => {

@@ -493,7 +493,9 @@ function TaskCard({
         <CurrentFiles activity={activity} />
       )}
       {task.control_reason && (
-        <p className="native-job-notice">{task.control_reason}</p>
+        <p className="native-job-notice">
+          {getErrorMessage(task.control_reason)}
+        </p>
       )}
       {notice && (
         <p className="native-job-notice" role="status">
@@ -502,7 +504,7 @@ function TaskCard({
       )}
       {task.error && (
         <p className="inline-error" role="alert">
-          {task.error.message}
+          {getErrorMessage(task.error)}
         </p>
       )}
       {linkResult && (
@@ -542,7 +544,7 @@ function TaskCard({
       )}
       {task.persistence_error && (
         <p className="inline-error" role="alert">
-          任务检查点未能保存。{task.persistence_error}
+          下载进度未能保存。{getErrorMessage(task.persistence_error)}
         </p>
       )}
       {task.sources.length > 0 && (
@@ -574,7 +576,9 @@ function TaskCard({
             {task.previous_attempts.map((attempt) => (
               <li key={attempt.execution_id}>
                 第 {attempt.attempt} 次 ·{" "}
-                {attempt.error?.message ?? "执行已中断"}
+                {attempt.error
+                  ? getErrorMessage(attempt.error)
+                  : "执行已中断，可从任务列表重试。"}
               </li>
             ))}
           </ul>

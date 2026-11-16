@@ -54,7 +54,9 @@ export default function NativeRuntime({
         if (!current) return;
         setSessions(result.sessions);
         if (result.issues?.length)
-          setError(result.issues.map((issue) => issue.message).join("；"));
+          setError(
+            result.issues.map((issue) => getErrorMessage(issue)).join(" "),
+          );
         if (
           result.sessions.some(
             (session) =>

@@ -8,6 +8,7 @@ import {
   Trash2,
 } from "lucide-react";
 import Dialog from "../components/Dialog";
+import temurinLogo from "../assets/temurin-official.png";
 import { useNativeTransfers } from "../lib/nativeTransferActivity";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import { getErrorMessage } from "../lib/gateway";
@@ -69,7 +70,7 @@ function runtimeTitle(runtime: JavaRuntime) {
 }
 
 export default function NativeJava() {
-  const { instances, selectedInstanceId } = useNativeInstances();
+  const { instances } = useNativeInstances();
   const completedJava = useNativeTransfers()
     .filter((task) => task.kind === "java" && task.state === "succeeded")
     .map((task) => task.execution_id)
@@ -92,8 +93,7 @@ export default function NativeJava() {
   const activeAction = useRef(false);
 
   const [catalogOpen, setCatalogOpen] = useState(false);
-  const [targetId, setTargetId] = useState<string | null>(null);
-  const [pickedMajor, setPickedMajor] = useState<number | null>(null);
+  const [major, setMajor] = useState<number | null>(null);
   const [image, setImage] = useState<"auto" | "jre" | "jdk">("auto");
   const [earlyAccess, setEarlyAccess] = useState(false);
   const [catalogRevision, retryCatalog] = useState(0);
@@ -102,12 +102,10 @@ export default function NativeJava() {
   const [releaseId, setReleaseId] = useState("");
   const catalogPanel = useRef<HTMLDetailsElement>(null);
 
-  const activeTargetId = targetId ?? selectedInstanceId;
-  const target = statuses.find((row) => row.instance_id === activeTargetId);
-  const major = pickedMajor ?? target?.recommended_major ?? null;
-  const majors = [
-    ...new Set([...PLAYER_MAJORS, ...(target?.compatible_majors ?? [])]),
-  ].sort((a, b) => a - b);
+  const majors =
+    major !== null && !PLAYER_MAJORS.includes(major)
+      ? [...PLAYER_MAJORS, major].sort((a, b) => a - b)
+      : PLAYER_MAJORS;
   const release = releases?.find(
     (item) =>
       item.id === releaseId &&
@@ -240,11 +238,16 @@ export default function NativeJava() {
     return { available, failures };
   }
 
-  function chooseTarget(instanceId: string) {
-    setTargetId(instanceId);
-    setPickedMajor(null);
+  function openJavaDownloads(major: number) {
+    setMajor(major);
     setImage("auto");
     setEarlyAccess(false);
+    const panel = catalogPanel.current;
+    if (panel) {
+      panel.open = true;
+      panel.scrollIntoView({ block: "nearest" });
+      panel.querySelector("summary")?.focus({ preventScroll: true });
+    }
   }
 
   return (
@@ -468,16 +471,8 @@ export default function NativeJava() {
                     <button
                       className="button button-quiet"
                       onClick={() => {
-                        chooseTarget(instance.id);
-                        if (catalogPanel.current) {
-                          catalogPanel.current.open = true;
-                          catalogPanel.current.scrollIntoView({
-                            block: "nearest",
-                          });
-                          catalogPanel.current
-                            .querySelector("summary")
-                            ?.focus({ preventScroll: true });
-                        }
+                        if (row.recommended_major)
+                          openJavaDownloads(row.recommended_major);
                       }}
                     >
                       下载 Java {row.recommended_major}
@@ -501,39 +496,27 @@ export default function NativeJava() {
         onToggle={(event) => setCatalogOpen(event.currentTarget.open)}
       >
         <summary>下载并安装 Java</summary>
-        <div className="java-catalog-fields">
-          <label>
-            适用游戏
-            <select
-              aria-label="适用游戏"
-              value={activeTargetId}
-              onChange={(event) => chooseTarget(event.target.value)}
-            >
-              <option value="">直接选 Java 版本</option>
-              {instances.map((item) => (
-                <option key={item.id} value={item.id}>
-                  {item.name}
-                </option>
-              ))}
-            </select>
-          </label>
+        <div className="java-catalog-fields java-download-fields">
+          <div className="java-download-brand">
+            <img src={temurinLogo} width={44} height={44} alt="" />
+            <div>
+              <strong>Eclipse Temurin</strong>
+              <span>{major === null ? "OpenJDK 发行版" : "Java " + major}</span>
+            </div>
+          </div>
           <label>
             主版本
             <select
               aria-label="主版本"
               value={major ?? ""}
-              onChange={(event) =>
-                setPickedMajor(Number(event.target.value) || null)
-              }
+              onChange={(event) => setMajor(Number(event.target.value) || null)}
             >
               <option value="" disabled>
                 选择 Java 主版本
               </option>
               {majors.map((item) => (
                 <option key={item} value={item}>
-                  {"Java " +
-                    item +
-                    (target?.recommended_major === item ? " · 推荐" : "")}
+                  {"Java " + item}
                 </option>
               ))}
             </select>
@@ -566,26 +549,25 @@ export default function NativeJava() {
           </label>
         </div>
         {catalogError && (
-          <div className="java-row-actions">
-            <p className="inline-error" role="alert">
-              {catalogError}
-            </p>
+          <div className="java-catalog-problem">
+            <div role="alert">
+              <strong>无法读取 Java 版本列表</strong>
+              <p>{catalogError}</p>
+            </div>
             <button
               className="button"
               onClick={() => retryCatalog((value) => value + 1)}
             >
-              重试
+              重新查询
             </button>
           </div>
         )}
-        {target?.compatible_majors.length &&
-        major !== null &&
-        !target.compatible_majors.includes(major) ? (
-          <p className="inline-error">
-            此游戏需要 Java {target.compatible_majors.join(" / ")}
-            。所选版本不匹配。
+        {releases?.length === 0 && (
+          <p className="java-feedback" role="status">
+            当前没有符合条件的安装包。可以选择其他 Java
+            主版本，或在高级选项中更换包类型和发布渠道。
           </p>
-        ) : null}
+        )}
         {release && (
           <div className="java-catalog-result">
             <span>

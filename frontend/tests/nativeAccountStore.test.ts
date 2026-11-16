@@ -122,7 +122,7 @@ test("failed mutations preserve the last account facts and expose the error", as
   await store.ensureLoaded();
   await assert.rejects(store.selectAccount("msa-real-1"), (cause) => cause === failure);
   assert.equal(store.getSnapshot().selectedAccountId, "msa-real-1");
-  assert.equal(store.getSnapshot().error, "disk full");
+  assert.equal(store.getSnapshot().error, "磁盘空间不足。请释放一些空间后重试。");
   await assert.rejects(store.removeAccount("msa-real-1"), (cause) => cause === failure);
   assert.deepEqual(store.getSnapshot().accounts, selected.accounts);
 });
@@ -143,7 +143,7 @@ test("a partial remove failure refreshes authoritative accounts and preserves th
   await assert.rejects(store.removeAccount("msa-real-1"), (cause) => cause === failure);
   assert.deepEqual(store.getSnapshot().accounts, []);
   assert.equal(store.getSnapshot().selectedAccountId, "");
-  assert.equal(store.getSnapshot().error, "delete failed; retry");
+  assert.equal(store.getSnapshot().error, "无法访问本机保存的账号凭据。请重试，若问题持续，请重新登录。");
 });
 
 test("an initial account-list failure stays unknown instead of becoming offline", async () => {
@@ -153,7 +153,7 @@ test("an initial account-list failure stays unknown instead of becoming offline"
   }));
   await assert.rejects(store.ensureLoaded(), (cause) => cause === failure);
   assert.equal(store.getSnapshot().loading, false);
-  assert.equal(store.getSnapshot().error, "account index unavailable");
+  assert.equal(store.getSnapshot().error, "无法访问本机保存的账号凭据。请重试，若问题持续，请重新登录。");
   assert.deepEqual(store.getSnapshot().accounts, []);
   assert.equal(store.getSnapshot().selectedAccountId, "");
 });

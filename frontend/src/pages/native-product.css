@@ -899,6 +899,25 @@
 .java-catalog-fields { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .java-catalog-fields label { display: grid; gap: 5px; min-width: 0; font-size: 13px; }
 .java-catalog-fields select { width: 100%; min-width: 0; }
+.java-download-fields { grid-template-columns: minmax(152px, .65fr) minmax(0, 1fr) minmax(0, 1.25fr); align-items: end; }
+.java-download-brand { display: flex; align-items: center; gap: 10px; min-width: 0; min-height: 46px; }
+.java-download-brand img { flex: 0 0 auto; }
+.java-download-brand div { display: grid; gap: 3px; min-width: 0; }
+.java-download-brand strong { overflow-wrap: anywhere; }
+.java-download-brand span { color: var(--muted); font-size: 12px; }
+.java-catalog-problem {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 16px;
+  padding: 12px;
+  margin-top: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.java-catalog-problem p { margin: 4px 0 0; color: var(--muted); }
+.java-catalog > .java-feedback { margin-top: 10px; }
 .java-catalog-result { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: 12px; }
 .java-advanced { margin-block: 6px 10px; }
 .java-advanced .java-catalog-fields { grid-template-columns: repeat(2, minmax(0, 1fr)); }

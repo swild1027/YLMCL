@@ -255,7 +255,7 @@ export default function NativeInstances({
             {store.issues.map((issue) => (
               <li key={issue.path}>
                 <code>{issue.path}</code>
-                <p>{issue.message}</p>
+                <p>{getErrorMessage(issue)}</p>
               </li>
             ))}
           </ul>

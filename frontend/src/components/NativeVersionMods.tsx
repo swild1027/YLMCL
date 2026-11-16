@@ -335,7 +335,7 @@ export default function NativeVersionMods({
         )}
         {listing?.issues?.map((issue) => (
           <p className="version-help version-path" key={issue.path}>
-            {issue.path} · {issue.message}
+            {issue.path} · {getErrorMessage(issue)}
           </p>
         ))}
         {!listing ? (
@@ -484,7 +484,8 @@ export default function NativeVersionMods({
                       {update && (
                         <p>
                           {updateLabels[update.state]}
-                          {update.message && ` · ${update.message}`}
+                          {update.message &&
+                            ` · ${update.state === "check_failed" ? getErrorMessage(update.message) : update.message}`}
                         </p>
                       )}
                       {update?.state === "update_available" &&
@@ -495,7 +496,7 @@ export default function NativeVersionMods({
                           </p>
                         )}
                       {row.issues?.map((issue) => (
-                        <p key={issue.code}>{issue.message}</p>
+                        <p key={issue.code}>{getErrorMessage(issue)}</p>
                       ))}
                     </div>
                   </Reveal>
