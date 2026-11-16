@@ -7,6 +7,7 @@ use std::time::Duration;
 use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::Notify;
 use tokio::task::JoinHandle;
 
 pub struct MockServer {
@@ -21,6 +22,9 @@ struct State {
     active: AtomicUsize,
     max_active: AtomicUsize,
     slow_calls: AtomicUsize,
+    body_started: Notify,
+    finish_body: Notify,
+    redirect_to: Mutex<Option<String>>,
 }
 
 impl MockServer {
@@ -33,6 +37,9 @@ impl MockServer {
             active: AtomicUsize::new(0),
             max_active: AtomicUsize::new(0),
             slow_calls: AtomicUsize::new(0),
+            body_started: Notify::new(),
+            finish_body: Notify::new(),
+            redirect_to: Mutex::new(None),
         });
         let task_state = Arc::clone(&state);
         let task = tokio::spawn(async move {
@@ -73,6 +80,18 @@ impl MockServer {
 
     pub fn max_active(&self) -> usize {
         self.state.max_active.load(Ordering::SeqCst)
+    }
+
+    pub async fn held_body_started(&self) {
+        self.state.body_started.notified().await;
+    }
+
+    pub fn finish_held_body(&self) {
+        self.state.finish_body.notify_one();
+    }
+
+    pub fn redirect_to(&self, url: String) {
+        *self.state.redirect_to.lock().unwrap() = Some(url);
     }
 }
 
@@ -132,7 +151,15 @@ async fn handle(mut socket: TcpStream, state: Arc<State>) -> std::io::Result<()>
     let mut chunk_delay = None;
 
     match path.as_str() {
-        "/ok" => {}
+        "/ok" | "/ok?signature=test-only" | "/hold-body" => {}
+        "/redirect" => {
+            status = 302;
+            reply_headers.push((
+                "Location".into(),
+                state.redirect_to.lock().unwrap().clone().unwrap(),
+            ));
+            body.clear();
+        }
         "/identity" => {
             if headers.get("accept-encoding").map(String::as_str) != Some("identity") {
                 status = 400;
@@ -159,6 +186,18 @@ async fn handle(mut socket: TcpStream, state: Arc<State>) -> std::io::Result<()>
                 body = b"slow down".to_vec();
                 reply_headers.push(("Retry-After".to_string(), "0".to_string()));
             }
+        }
+        "/rate-wait" => {
+            if count == 1 {
+                status = 429;
+                body = b"slow down".to_vec();
+                reply_headers.push(("Retry-After".to_string(), "1".to_string()));
+            }
+        }
+        "/rate-long" => {
+            status = 429;
+            body = b"slow down".to_vec();
+            reply_headers.push(("Retry-After".to_string(), "60".to_string()));
         }
         "/bad-sha" => {
             body = b"hello worle".to_vec();
@@ -250,7 +289,12 @@ async fn handle(mut socket: TcpStream, state: Arc<State>) -> std::io::Result<()>
     );
     socket.write_all(head.as_bytes()).await?;
 
-    if let Some(prefix_len) = prefix {
+    if path == "/hold-body" {
+        socket.write_all(&body[..1]).await?;
+        state.body_started.notify_one();
+        state.finish_body.notified().await;
+        socket.write_all(&body[1..]).await?;
+    } else if let Some(prefix_len) = prefix {
         let cut = prefix_len.min(body.len());
         socket.write_all(&body[..cut]).await?;
         socket.flush().await?;
@@ -283,6 +327,7 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         206 => "Partial Content",
+        302 => "Found",
         404 => "Not Found",
         416 => "Range Not Satisfiable",
         429 => "Too Many Requests",

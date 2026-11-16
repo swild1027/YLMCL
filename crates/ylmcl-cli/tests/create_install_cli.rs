@@ -161,6 +161,10 @@ fn repeating_the_same_confirmation_in_a_new_process_reuses_the_instance() {
     assert_eq!(second_value["created_now"], false, "no second instance");
     assert_eq!(second_value["instance_id"], instance_id);
     assert_eq!(
+        second_value["job_id"], first_value["job_id"],
+        "the resumed execution keeps one visible task"
+    );
+    assert_eq!(
         second_value["resumed"], true,
         "only the install is restarted"
     );

@@ -13,6 +13,11 @@ import {
   useState,
 } from "react";
 import {
+  announceDownload,
+  refreshTaskObservation,
+  subscribeInstallJob,
+} from "./lib/nativeTransferActivity";
+import {
   ArrowDownToLine,
   ArrowLeft,
   ArrowRight,
@@ -33,7 +38,10 @@ import { useLauncher } from "./lib/store";
 import type { Instance } from "./lib/types";
 import Home from "./pages/Home";
 import Dialog from "./components/Dialog";
-import ErrorBoundary from "./components/ErrorBoundary";
+import {
+  NativeDownloadIndicator,
+  NativeInstallProvider,
+} from "./components/NativeDownloadActivity";
 import PlayerModel from "./components/PlayerModel";
 import NativePlayer from "./components/NativePlayer";
 const NativePlayerPreview = lazy(
@@ -125,7 +133,7 @@ export default function App() {
   const [centerVisited, setCenterVisited] = useState(
     () => getRoute(location.hash) === "download",
   );
-  const [nativeJobId, setNativeJobId] = useState("");
+
   const [playerTarget, setPlayerTarget] = useState<AppearanceTarget | null>(
     null,
   );
@@ -179,11 +187,28 @@ export default function App() {
     if (history.state?.versionParent) history.back();
     else navigate("instances");
   };
+  useEffect(() => {
+    const unsubscribe = subscribeInstallJob(() => {
+      refreshTaskObservation();
+      announceDownload();
+    });
+    const failed = (event: Event) =>
+      notify((event as CustomEvent<string>).detail);
+    window.addEventListener("native-download-error", failed);
+    return () => {
+      unsubscribe();
+      window.removeEventListener("native-download-error", failed);
+    };
+  }, [notify]);
   const modpackDrop = useNativeModpackDrop(
     mode === "native",
-    (id) => {
-      setNativeJobId(id);
+    () => {
+      setDialog(null);
+      setToast("");
       navigate("downloads");
+    },
+    () => {
+      refreshTaskObservation();
     },
     notify,
   );
@@ -303,7 +328,7 @@ export default function App() {
       notify("窗口操作未完成，请重试。"),
     );
   return (
-    <ErrorBoundary>
+    <NativeInstallProvider>
       <div className="app-shell">
         <aside className="sidebar">
           <div className="brand">
@@ -507,15 +532,17 @@ export default function App() {
                     instance={centerLocation.instance}
                     mode={mode}
                     onNavigate={navigate}
-                    onOpenJob={(id) => {
-                      setNativeJobId(id);
-                      navigate("downloads");
+                    onOpenJob={() => {
+                      refreshTaskObservation();
                     }}
                   >
                     {mode === "native" ? (
                       <NativeConnection
-                        key={nativeJobId}
-                        initialJobId={nativeJobId}
+                        onImportLocal={() => setDialog("import")}
+                        visible={
+                          route === "download" &&
+                          centerLocation.category === "tasks"
+                        }
                       />
                     ) : (
                       <Downloads notify={notify} />
@@ -526,6 +553,9 @@ export default function App() {
               {mode === "native" ? (
                 <NativeWorkspace
                   route={route}
+                  importOpen={dialog === "import"}
+                  onImport={() => setDialog("import")}
+                  onCloseImport={() => setDialog(null)}
                   appearance={nativeAppearance}
                   onAppearanceChange={applyAppearance}
                   versionId={versionId}
@@ -544,9 +574,8 @@ export default function App() {
                         encodeURIComponent(id),
                     )
                   }
-                  onOpenJob={(id) => {
-                    setNativeJobId(id);
-                    navigate("downloads");
+                  onOpenJob={() => {
+                    refreshTaskObservation();
                   }}
                 />
               ) : (
@@ -609,7 +638,8 @@ export default function App() {
             </Dialog>
           }
         >
-          {dialog === "create" || dialog === "import" ? (
+          {mode === "preview" &&
+          (dialog === "create" || dialog === "import") ? (
             <CreateDialog
               importing={dialog === "import"}
               onClose={() => setDialog(null)}
@@ -705,17 +735,19 @@ export default function App() {
             </div>
           </Dialog>
         )}
-        {(modpackDrop.dragging || modpackDrop.busy) && (
+        {modpackDrop.dragging && (
           <div className="native-drop-overlay" role="status" aria-live="polite">
-            <strong>
-              {modpackDrop.busy ? "正在导入整合包" : "松开以导入整合包"}
-            </strong>
+            <strong>松开以导入整合包</strong>
             <span>
-              {modpackDrop.busy
-                ? "正在校验文件并准备实例安装，请勿重复拖入。"
-                : "支持本地 Modrinth .mrpack；随后进入真实安装任务。"}
+              支持 .mrpack、整合包 .zip 和分发清单 .json；松开后直接安装。
             </span>
           </div>
+        )}
+        {mode === "native" && (
+          <NativeDownloadIndicator
+            busy={modpackDrop.busy}
+            onOpen={() => navigate("downloads")}
+          />
         )}
         <div
           className={`toast ${toast ? "toast-visible" : ""}`}
@@ -732,6 +764,6 @@ export default function App() {
           </button>
         </div>
       </div>
-    </ErrorBoundary>
+    </NativeInstallProvider>
   );
 }

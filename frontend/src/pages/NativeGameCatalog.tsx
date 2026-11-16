@@ -1,17 +1,80 @@
-import NativeAcquireForm from "../components/NativeAcquireForm";
 import { useEffect, useState } from "react";
+import { ArrowLeft, Box, Check, ChevronDown, Layers } from "lucide-react";
+import NativeAcquireForm from "../components/NativeAcquireForm";
+import VersionFacts from "../components/VersionFacts";
 import { getErrorMessage } from "../lib/gateway";
 import { nativeCatalogGateway } from "../lib/nativeCatalogGateway";
 import {
-  availabilityLabel,
   canTryComponent,
   selectGameVersion,
   selectComponent,
   type CatalogSnapshot,
   type GameCatalogSnapshot,
-  type GameCatalogRequest,
 } from "../lib/acquisition";
 
+type GameVersion = GameCatalogSnapshot["versions"][number];
+const groups = [
+  ["release", "正式版"],
+  ["snapshot", "测试版与快照"],
+  ["historical", "历史版本"],
+  ["unknown", "其他版本"],
+] as const;
+function VersionGroup({
+  title,
+  versions,
+  onChoose,
+}: {
+  title: string;
+  versions: GameVersion[];
+  onChoose: (id: string) => void;
+}) {
+  const [expanded, setExpanded] = useState(false);
+  const [limit, setLimit] = useState(40);
+  if (!versions.length) return null;
+  return (
+    <details
+      className="game-catalog-group"
+      onToggle={(e) => setExpanded(e.currentTarget.open)}
+    >
+      <summary>
+        <strong>{title}</strong>
+        <span>{versions.length} 个版本</span>
+        <ChevronDown size={18} />
+      </summary>
+      {expanded && (
+        <>
+          <ul className="game-release-list">
+            {versions.slice(0, limit).map((item) => (
+              <li key={item.id}>
+                <button
+                  className="game-release-row"
+                  onClick={() => onChoose(item.id)}
+                >
+                  <Box size={23} aria-hidden="true" />
+                  <span>
+                    <strong>{item.id}</strong>
+                    <VersionFacts
+                      published={item.released}
+                      channel={item.channel}
+                    />
+                  </span>
+                </button>
+              </li>
+            ))}
+          </ul>
+          {versions.length > limit && (
+            <button
+              className="button catalog-more"
+              onClick={() => setLimit((n) => n + 80)}
+            >
+              显示更多版本
+            </button>
+          )}
+        </>
+      )}
+    </details>
+  );
+}
 export default function NativeGameCatalog({
   onOpenJob,
 }: {
@@ -20,9 +83,6 @@ export default function NativeGameCatalog({
   const [games, setGames] = useState<GameCatalogSnapshot | null>(null);
   const [gameError, setGameError] = useState("");
   const [gameReload, setGameReload] = useState(0);
-  const [channel, setChannel] = useState<
-    NonNullable<GameCatalogRequest["channel"]> | "all"
-  >("release");
   const [selection, setSelection] = useState({
     gameVersion: "",
     componentId: "",
@@ -33,13 +93,15 @@ export default function NativeGameCatalog({
   const [componentError, setComponentError] = useState("");
   const [componentLoading, setComponentLoading] = useState(false);
   const [componentReload, setComponentReload] = useState(0);
+  const [selectionNotice, setSelectionNotice] = useState("");
+  const [opened, setOpened] = useState<Record<string, boolean>>({});
+  const [limits, setLimits] = useState<Record<string, number>>({});
   useEffect(() => {
     let active = true;
     setGames(null);
     setGameError("");
-    setSelection((old) => selectGameVersion(old, ""));
     nativeCatalogGateway
-      .games(channel === "all" ? {} : { channel })
+      .games({})
       .then((value) => {
         if (active) setGames(value);
       })
@@ -49,14 +111,14 @@ export default function NativeGameCatalog({
     return () => {
       active = false;
     };
-  }, [gameReload, channel]);
+  }, [gameReload]);
   useEffect(() => {
     let active = true;
+    setSelectionNotice("");
     setComponents(null);
     setComponentError("");
-    setSelection((old) =>
-      old.componentId ? { ...old, componentId: "", componentVersion: "" } : old,
-    );
+    setOpened({});
+    setLimits({});
     if (!version) {
       setComponentLoading(false);
       return () => {
@@ -67,7 +129,9 @@ export default function NativeGameCatalog({
     nativeCatalogGateway
       .components({ game_version: version })
       .then((value) => {
-        if (active) setComponents(value);
+        if (active) {
+          setComponents(value);
+        }
       })
       .catch((error) => {
         if (active) setComponentError(getErrorMessage(error));
@@ -79,156 +143,287 @@ export default function NativeGameCatalog({
       active = false;
     };
   }, [version, componentReload]);
+  function choose(id: string) {
+    setSelection((old) => selectGameVersion(old, id));
+  }
   const currentComponents =
     components?.game_version === version ? components : null;
+  const available =
+    currentComponents?.components.filter(
+      (entry) => canTryComponent(entry) && entry.versions?.length,
+    ) ?? [];
+  useEffect(() => {
+    if (!currentComponents || !selection.componentId) return;
+    const entry = currentComponents.components.find(
+      (item) => item.id === selection.componentId,
+    );
+    if (
+      entry &&
+      canTryComponent(entry) &&
+      entry.versions?.includes(selection.componentVersion)
+    )
+      return;
+    setSelection((old) => ({ ...old, componentId: "", componentVersion: "" }));
+    setSelectionNotice(
+      "此前选择的组件版本已不可用，请重新选择组件或确认安装纯净原版。",
+    );
+  }, [currentComponents, selection.componentId, selection.componentVersion]);
+  const chosenGame = games?.versions.find((item) => item.id === version);
+  const latest = [games?.latest_release, games?.latest_snapshot]
+    .filter((id, index, ids) => id && ids.indexOf(id) === index)
+    .flatMap((id) => games?.versions.find((item) => item.id === id) ?? []);
   return (
     <section aria-label="游戏版本目录" className="game-acquisition">
-      <div className="game-version-fields">
-        <label className="field">
-          版本类别
-          <select
-            value={channel}
-            onChange={(e) => {
-              setSelection((old) => selectGameVersion(old, ""));
-              setGames(null);
-              setChannel(e.target.value as typeof channel);
-            }}
-          >
-            <option value="all">全部版本</option>
-            <option value="release">正式版</option>
-            <option value="snapshot">快照版</option>
-            <option value="historical">历史版本</option>
-            <option value="unknown">未知类别</option>
-          </select>
-        </label>
-        <label className="field">
-          游戏版本
-          <select
-            value={version}
-            onChange={(e) =>
-              setSelection((old) => selectGameVersion(old, e.target.value))
-            }
-            disabled={!games}
-          >
-            <option value="">
-              {gameError
-                ? "版本目录不可用"
-                : games
-                  ? "请选择游戏版本"
-                  : "正在读取版本目录…"}
-            </option>
-            {games?.versions.map((item) => (
-              <option key={item.id} value={item.id}>
-                {item.id} · {item.channel}
-              </option>
-            ))}
-          </select>
-        </label>
-      </div>
-      {gameError && (
-        <p role="alert">
-          版本目录读取失败：{gameError}{" "}
-          <button
-            className="button"
-            onClick={() => setGameReload((v) => v + 1)}
-          >
-            重试
-          </button>
-        </p>
-      )}
-      {games && (
-        <p>
-          来源：{games.source_id}
-          {games.versions.length === 0 && " · " + games.empty_reason}
-        </p>
-      )}
-      {version && (
-        <div className="component-selection" aria-live="polite">
-          <h3>启动方式</h3>
-          <button
-            className="button"
-            aria-pressed={!selection.componentId}
-            onClick={() =>
-              setSelection((old) => ({
-                ...old,
-                componentId: "",
-                componentVersion: "",
-              }))
-            }
-          >
-            原版
-          </button>
-          {componentLoading && <p>正在读取组件目录…</p>}
-          {componentError && (
+      {!version ? (
+        <>
+          {!games && !gameError && <p role="status">正在读取游戏版本…</p>}
+          {gameError && (
             <p role="alert">
-              组件目录读取失败：{componentError}{" "}
+              版本目录读取失败：{gameError}{" "}
               <button
                 className="button"
-                onClick={() => setComponentReload((v) => v + 1)}
+                onClick={() => setGameReload((n) => n + 1)}
               >
                 重试
               </button>
             </p>
           )}
-          {currentComponents?.failures?.map((failure, index) => (
-            <p role="alert" key={index}>
-              来源错误（{failure.reason}）：{failure.message}
-            </p>
-          ))}
-          {currentComponents?.empty_reason && (
-            <p>{currentComponents.empty_reason}</p>
+          {latest.length > 0 && (
+            <section className="game-latest" aria-label="最新版本">
+              <h3>最新版本</h3>
+              <ul className="game-release-list">
+                {latest.map((item) => (
+                  <li key={item.id}>
+                    <button
+                      className="game-release-row"
+                      onClick={() => choose(item.id)}
+                    >
+                      <Box size={24} aria-hidden="true" />
+                      <span>
+                        <strong>{item.id}</strong>
+                        <VersionFacts
+                          published={item.released}
+                          channel={item.channel}
+                        />
+                      </span>
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            </section>
           )}
-          {currentComponents?.components.map((entry, index) => (
-            <div
-              className="component-row"
-              key={entry.source_id + ":" + entry.id + ":" + index}
+          {games &&
+            groups.map(([channel, title]) => (
+              <VersionGroup
+                key={channel}
+                title={title}
+                versions={games.versions.filter(
+                  (item) => item.channel === channel,
+                )}
+                onChoose={choose}
+              />
+            ))}
+          {games?.empty_reason && <p role="status">{games.empty_reason}</p>}
+        </>
+      ) : (
+        <>
+          <header className="game-chosen-header">
+            <button
+              className="button catalog-back"
+              aria-label="返回游戏版本列表"
+              onClick={() => choose("")}
             >
+              <ArrowLeft size={18} />
+              返回
+            </button>
+            <Box size={28} aria-hidden="true" />
+            <div>
+              <h3>Minecraft {version}</h3>
+              <VersionFacts
+                published={chosenGame?.released}
+                channel={chosenGame?.channel}
+              />
+            </div>
+          </header>
+          <section className="game-components" aria-label="基础组件选择">
+            <div className="game-components-heading">
               <div>
-                <strong>{entry.display_name}</strong>
-                <p>
-                  {availabilityLabel[entry.availability]}
-                  {entry.note ? " · " + entry.note : ""}
-                </p>
+                <h3>基础组件</h3>
+                <p>按需选择；不添加组件即可安装纯净原版。</p>
               </div>
-              {canTryComponent(entry) ? (
-                <label className="field">
-                  <span className="sr-only">{entry.display_name}版本</span>
-                  <select
-                    aria-label={entry.display_name + "版本"}
-                    value={
-                      selection.componentId === entry.id
-                        ? selection.componentVersion
-                        : ""
-                    }
-                    onChange={(e) =>
-                      setSelection((old) =>
-                        e.target.value
-                          ? selectComponent(old, entry, e.target.value)
-                          : { ...old, componentId: "", componentVersion: "" },
-                      )
-                    }
-                  >
-                    <option value="">选择版本</option>
-                    {entry.versions?.map((v) => (
-                      <option key={v} value={v}>
-                        {v}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-              ) : (
-                <span className="muted">暂不可安装</span>
+              {selection.componentId && (
+                <button
+                  className="button"
+                  onClick={() =>
+                    setSelection((old) => ({
+                      ...old,
+                      componentId: "",
+                      componentVersion: "",
+                    }))
+                  }
+                >
+                  清除组件
+                </button>
               )}
             </div>
-          ))}
-        </div>
+            {selectionNotice && <p role="status">{selectionNotice}</p>}
+            {componentLoading && (
+              <p role="status">正在查找适用于 {version} 的组件…</p>
+            )}
+            {componentError && (
+              <p role="alert">
+                组件目录读取失败：{componentError}{" "}
+                <button
+                  className="button"
+                  onClick={() => setComponentReload((n) => n + 1)}
+                >
+                  重试
+                </button>
+              </p>
+            )}
+            {currentComponents?.failures?.length ? (
+              <details className="catalog-source-errors">
+                <summary>部分组件来源暂时不可用</summary>
+                {currentComponents.failures.map((failure, index) => (
+                  <p role="alert" key={index}>
+                    {getErrorMessage(failure)}
+                  </p>
+                ))}
+                <button
+                  className="button"
+                  onClick={() => setComponentReload((n) => n + 1)}
+                >
+                  重新读取组件
+                </button>
+              </details>
+            ) : null}
+            {available.map((entry) => {
+              const selected = selection.componentId === entry.id;
+              return (
+                <details
+                  className="game-catalog-group component-group"
+                  key={entry.id}
+                  open={opened[entry.id] ?? false}
+                  onToggle={(e) => {
+                    const open = e.currentTarget.open;
+                    setOpened((old) =>
+                      old[entry.id] === open
+                        ? old
+                        : { ...old, [entry.id]: open },
+                    );
+                  }}
+                >
+                  <summary>
+                    <Layers size={20} aria-hidden="true" />
+                    <strong>{entry.display_name}</strong>
+                    <span className={selected ? "component-chosen" : undefined}>
+                      {selected ? selection.componentVersion : "不添加"}
+                    </span>
+                    <ChevronDown size={18} />
+                  </summary>
+                  {opened[entry.id] && (
+                    <>
+                      <ul
+                        className="game-release-list"
+                        aria-label={`${entry.display_name}版本`}
+                      >
+                        <li>
+                          <button
+                            className="component-version-row"
+                            aria-pressed={!selected}
+                            onClick={() => {
+                              if (selected)
+                                setSelection((old) => ({
+                                  ...old,
+                                  componentId: "",
+                                  componentVersion: "",
+                                }));
+                            }}
+                          >
+                            <span>不添加 {entry.display_name}</span>
+                            {!selected && <Check size={17} />}
+                          </button>
+                        </li>
+                        {entry
+                          .versions!.slice(0, limits[entry.id] ?? 40)
+                          .map((id) => {
+                            const info = entry.version_details?.find(
+                              (item) => item.version === id,
+                            );
+                            const checked =
+                              selected && selection.componentVersion === id;
+                            return (
+                              <li key={id}>
+                                <button
+                                  className="component-version-row"
+                                  aria-pressed={checked}
+                                  onClick={() =>
+                                    setSelection((old) =>
+                                      selectComponent(old, entry, id),
+                                    )
+                                  }
+                                >
+                                  <span>
+                                    <strong>{id}</strong>
+                                    <VersionFacts
+                                      published={info?.published_at}
+                                      channel={info?.release_channel}
+                                    />
+                                  </span>
+                                  {checked && (
+                                    <Check size={18} aria-hidden="true" />
+                                  )}
+                                </button>
+                              </li>
+                            );
+                          })}
+                      </ul>
+                      {entry.versions!.length > (limits[entry.id] ?? 40) && (
+                        <button
+                          className="button catalog-more"
+                          onClick={() =>
+                            setLimits((old) => ({
+                              ...old,
+                              [entry.id]: (old[entry.id] ?? 40) + 80,
+                            }))
+                          }
+                        >
+                          显示更多版本
+                        </button>
+                      )}
+                    </>
+                  )}
+                </details>
+              );
+            })}
+            {currentComponents &&
+              !available.length &&
+              !currentComponents.failures?.length && (
+                <p className="muted">
+                  此版本暂无可安装的附加组件，可以直接安装原版。
+                </p>
+              )}
+          </section>
+        </>
       )}
-      <NativeAcquireForm
-        version={version}
-        componentId={selection.componentId}
-        componentVersion={selection.componentVersion}
-        onOpenJob={onOpenJob}
-      />
+      <div>
+        <NativeAcquireForm
+          version={version}
+          componentId={selection.componentId}
+          componentVersion={selection.componentVersion}
+          onOpenJob={onOpenJob}
+          disabled={
+            !!selection.componentId &&
+            (!currentComponents ||
+              componentLoading ||
+              !available.some(
+                (entry) =>
+                  entry.id === selection.componentId &&
+                  entry.versions?.includes(selection.componentVersion),
+              ))
+          }
+        />
+      </div>
     </section>
   );
 }

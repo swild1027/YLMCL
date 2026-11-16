@@ -110,7 +110,7 @@ impl fmt::Display for CliError {
 }
 
 pub fn usage() -> &'static str {
-    "ylmcl-cli install --version <VERSION> --game-dir <DIR> [--json] [--assets-base <URL>] [--cache <DIR>] [--lock-timeout <SECS>] [--concurrency <N|auto|low|balanced|fast|max>] [--config <FILE>] [--download-source <auto|official|bmclapi>] [--installer-java <EXE>] [--installer-sha1 <HEX>] [--verbose]\n       ylmcl-cli launch --version <VERSION> --game-dir <DIR> [--json] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--account <ID>] [--wait] [--timeout <MS>] [--config <FILE>] [--verbose]\n       ylmcl-cli --version"
+    "ylmcl-cli install --version <VERSION> --game-dir <DIR> [--json] [--assets-base <URL>] [--cache <DIR>] [--lock-timeout <SECS>] [--concurrency <N|auto|low|balanced|fast|max>] [--config <FILE>] [--download-source <auto|official|bmclapi>] [--installer-java <EXE>] [--installer-sha1 <HEX>] [--verbose]\n       ylmcl-cli launch --version <VERSION> --game-dir <DIR> [--json] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--account <ID>] [--wait] [--timeout <MS>] [--config <FILE>] [--verbose]\n       ylmcl-cli tasks save-url --url <URL> --directory <DIR> --data-dir <DIR> [--sha1 <DIGEST>] [--json]\n       ylmcl-cli java list|scan|add|forget|catalog|install|remove --data-dir <DIR> [--json]\n       ylmcl-cli --version"
 }
 
 pub(crate) fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {

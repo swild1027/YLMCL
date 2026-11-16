@@ -373,8 +373,9 @@ async fn version_settings_isolate_launch_mods_and_export_and_select_the_login_mo
     let mut launch = LaunchRequest::for_instance(&isolated.id);
     launch.wait = true;
     let error = service.launch(launch.clone()).await.unwrap_err();
+    assert_eq!(error.code, ylmcl_contract::ErrorCode::InvalidArgument);
     assert!(
-        error.message.contains("select a Microsoft account"),
+        error.message.contains("select an online account"),
         "{error}"
     );
 

@@ -1,3 +1,4 @@
+import { publishedDate, releaseType } from "../components/VersionFacts";
 import {
   useEffect,
   useLayoutEffect,
@@ -15,7 +16,6 @@ import {
 import { nativeResourceGateway as gateway } from "../lib/nativeResourceGateway";
 import { getErrorMessage } from "../lib/gateway";
 import {
-  dateLabel,
   downloadsLabel,
   gameVersions,
   loaderLabel,
@@ -28,12 +28,6 @@ import {
 } from "./ResourceProjectSummary";
 import ResourceDownloadDialog from "./ResourceDownloadDialog";
 import type { PackDraft, ResourceCategory } from "./NativeResourceSearch";
-
-const channelLabels: Record<string, string> = {
-  release: "正式版",
-  beta: "测试版",
-  alpha: "早期测试版",
-};
 
 export default function ResourceDetail({
   project,
@@ -286,7 +280,7 @@ export default function ResourceDetail({
                     className="release-channel"
                     data-channel={file.release_channel}
                   >
-                    {channelLabels[file.release_channel ?? ""] ?? "发行版"}
+                    {releaseType(file.release_channel)}
                   </span>
                   <span className="release-name">
                     <strong>
@@ -315,7 +309,7 @@ export default function ResourceDetail({
                     }
                   >
                     <time dateTime={file.published_at}>
-                      {dateLabel(file.published_at)}
+                      {publishedDate(file.published_at)}
                     </time>
                     {file.downloads !== undefined && (
                       <small>{downloadsLabel(file.downloads)} 次下载</small>
@@ -347,11 +341,9 @@ export default function ResourceDetail({
           packDraft={packDraft}
           onClose={() => setChosen(null)}
           onInstalled={(message) => {
-            setChosen(null);
             setNotice(message);
           }}
           onOpenJob={(id) => {
-            setChosen(null);
             onOpenJob(id);
           }}
         />

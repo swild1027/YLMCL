@@ -64,8 +64,8 @@ impl ExpectedSha1 {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Integrity {
     Sha1(ExpectedSha1),
-    /// Only for bytes generated locally (JSON/config). Download staging rejects
-    /// this value with StorageError::MissingChecksum.
+    /// The caller owns integrity checks, for local documents or immutable bytes
+    /// already checked against a source digest. Install staging requires Sha1.
     None,
 }
 

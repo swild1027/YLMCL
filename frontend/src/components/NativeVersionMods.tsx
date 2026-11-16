@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { getErrorMessage } from "../lib/gateway";
+import { backgroundDownload } from "../lib/nativeTransferActivity";
 import {
   nativeLocalMods,
   type LocalModListing,
@@ -334,7 +335,7 @@ export default function NativeVersionMods({
         )}
         {listing?.issues?.map((issue) => (
           <p className="version-help version-path" key={issue.path}>
-            {issue.path} · {issue.message}
+            {issue.path} · {getErrorMessage(issue)}
           </p>
         ))}
         {!listing ? (
@@ -483,7 +484,8 @@ export default function NativeVersionMods({
                       {update && (
                         <p>
                           {updateLabels[update.state]}
-                          {update.message && ` · ${update.message}`}
+                          {update.message &&
+                            ` · ${update.state === "check_failed" ? getErrorMessage(update.message) : update.message}`}
                         </p>
                       )}
                       {update?.state === "update_available" &&
@@ -494,7 +496,7 @@ export default function NativeVersionMods({
                           </p>
                         )}
                       {row.issues?.map((issue) => (
-                        <p key={issue.code}>{issue.message}</p>
+                        <p key={issue.code}>{getErrorMessage(issue)}</p>
                       ))}
                     </div>
                   </Reveal>
@@ -511,7 +513,6 @@ export default function NativeVersionMods({
             setRemoveId(undefined);
             setError("");
           }}
-          dismissible={!busy}
         >
           <div className="dialog-body form-stack">
             <p>将从此版本的 Mod 文件夹删除 {removal.file_name}。</p>
@@ -556,7 +557,6 @@ export default function NativeVersionMods({
         <Dialog
           title={`兼容更新 · ${reviewRow.metadata.name}`}
           onClose={closeReview}
-          dismissible={!busy}
         >
           <div className="dialog-body form-stack">
             <p>当前版本 {reviewRow.metadata.version ?? "—"}</p>
@@ -578,7 +578,7 @@ export default function NativeVersionMods({
               </p>
             )}
             <div className="version-actions">
-              <button className="button" onClick={closeReview} disabled={busy}>
+              <button className="button" onClick={closeReview}>
                 返回 Mod 列表
               </button>
               <button
@@ -586,7 +586,8 @@ export default function NativeVersionMods({
                 disabled={busy || !updateRequest}
                 onClick={() => {
                   if (!updateRequest) return;
-                  void perform(async () => {
+                  closeReview();
+                  backgroundDownload(async () => {
                     const result =
                       await nativeLocalMods.applyUpdate(updateRequest);
                     setListing(
@@ -609,7 +610,6 @@ export default function NativeVersionMods({
                     setUpdateNotice(
                       `已更新 ${result.row.metadata.name} · ${result.row.metadata.version ?? candidate.version_number}`,
                     );
-                    closeReview();
                   });
                 }}
               >

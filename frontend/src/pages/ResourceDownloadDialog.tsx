@@ -1,4 +1,5 @@
-import PathField from "../components/PathField";
+import VersionFacts from "../components/VersionFacts";
+import JavaPathField from "../components/JavaPathField";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useEffect, useState, type RefObject } from "react";
 import { ArrowUpRight, Download } from "lucide-react";
@@ -10,6 +11,7 @@ import {
 } from "../lib/acquisition";
 import { downloadHash } from "../lib/downloadCenter";
 import { getErrorMessage } from "../lib/gateway";
+import { backgroundDownload } from "../lib/nativeTransferActivity";
 import {
   nativeInstanceStore,
   useNativeInstances,
@@ -189,26 +191,19 @@ export default function ResourceDownloadDialog({
           ? file.checksum.value
           : undefined;
       if (isPack) {
-        let created = resuming ? packDraft.current?.instanceId : undefined;
-        if (!created) {
-          const result = await gateway.pack({
+        const result = await gateway.pack(
+          {
             source: file.source_id,
             project_id: file.project_id,
             file_id: file.file_id,
             name: name.trim(),
             expected_sha1,
-          });
-          created = result.instance.id;
-          packDraft.current = { key: packKey, instanceId: created };
-        }
-        await nativeInstanceStore.refresh();
-        const java = installerJava.trim();
-        const job = await nativeInstanceStore.install(
-          created,
-          java ? { installer_java: java } : undefined,
+          },
+          installerJava.trim() || undefined,
         );
+        await nativeInstanceStore.refresh();
         packDraft.current = null;
-        onOpenJob(job.job_id);
+        onOpenJob(result.task_id);
         return;
       }
       if (!target) return;
@@ -234,23 +229,21 @@ export default function ResourceDownloadDialog({
           : `已将「${response.receipt.file_name}」安装到「${isData ? world : target.name}」。`,
       );
     } catch (cause) {
-      setError(getErrorMessage(cause));
+      if (isPack) await nativeInstanceStore.refresh();
+      throw cause;
     } finally {
       setBusy(false);
     }
   }
 
   return (
-    <Dialog
-      title={isPack ? "下载整合包" : "确认下载"}
-      onClose={onClose}
-      dismissible={!busy}
-    >
+    <Dialog title={isPack ? "下载整合包" : "确认下载"} onClose={onClose}>
       <form
         className="form-stack resource-confirm"
         onSubmit={(event) => {
           event.preventDefault();
-          void download();
+          backgroundDownload(download);
+          onClose();
         }}
       >
         <div className="resource-confirm-item">
@@ -259,6 +252,10 @@ export default function ResourceDownloadDialog({
             {file.version_name || file.version_number || file.file_name} ·
             Minecraft {game}
           </p>
+          <VersionFacts
+            published={file.published_at}
+            channel={file.release_channel}
+          />
         </div>
         {isPack && downloadable && (
           <label className="field">
@@ -274,7 +271,8 @@ export default function ResourceDownloadDialog({
           </label>
         )}
         {hasInstaller && downloadable && (
-          <PathField
+          <JavaPathField
+            purpose="installer"
             label="安装器 Java"
             value={installerJava}
             onChange={setInstallerJava}
@@ -379,12 +377,7 @@ export default function ResourceDownloadDialog({
           </p>
         )}
         <div className="resource-confirm-actions">
-          <button
-            className="button"
-            type="button"
-            onClick={onClose}
-            disabled={busy}
-          >
+          <button className="button" type="button" onClick={onClose}>
             {downloadable ? "取消" : "关闭"}
           </button>
           {downloadable && (
@@ -395,7 +388,7 @@ export default function ResourceDownloadDialog({
             >
               <Download size={16} aria-hidden="true" />
               {busy
-                ? "正在下载…"
+                ? "处理中…"
                 : resuming
                   ? "继续安装"
                   : isPack

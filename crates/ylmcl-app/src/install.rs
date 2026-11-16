@@ -22,8 +22,7 @@ use ylmcl_core::{
     LaunchOptions, LaunchPaths, LaunchProfile, LoaderSelection, PlanPaths, RuleEnvironment,
     SafeRelativePath, VersionDocument, VersionGraph,
 };
-use ylmcl_download::{CancelToken, DownloadManager, DownloadSourceMode};
-use ylmcl_orchestrator::installer_java::{InstallerJava, InstallerJavaRequest};
+use ylmcl_download::{DownloadManager, DownloadSourceMode};
 use ylmcl_orchestrator::installer_run::StepProgress;
 use ylmcl_orchestrator::{
     AdaptiveConfig, HttpSidecarResolver, InstallEvent, InstallInput, InstallOptions,
@@ -51,7 +50,7 @@ pub(crate) struct Settings {
     /// Where version-list metadata may come from. It is independent of the
     /// file-download policy and is never used for authentication.
     pub(crate) version_source: SourcePreference,
-    /// One task-wide byte rate for every download of this job.
+    /// Byte-rate policy selected when this job starts.
     pub(crate) speed_limit: SpeedLimit,
     /// The persisted instance this job installs for, when it is not an
     /// ad-hoc game directory.
@@ -87,7 +86,7 @@ impl Settings {
         };
         let (root, version, scope) = match instance.as_ref() {
             Some(instance) => {
-                let version = if instance.is_local() {
+                let version = if instance.preserves_existing_layout() {
                     instance.runtime_version()?
                 } else {
                     instance.game_version()?
@@ -244,22 +243,11 @@ impl AppConfig {
         config.download.source_mode = download_source(settings.source_mode);
         config.download.speed_limit = speed_limit_bytes(settings.speed_limit);
         config.download.verbose = self.verbose;
-        match settings.concurrency {
-            ConcurrencyLimit::Fixed { level } => {
-                config.max_concurrency = level;
-                config.download.concurrency = level;
-                config.adaptive = None;
-            }
-            ConcurrencyLimit::Guarded | ConcurrencyLimit::Auto => {
-                let adaptive = match settings.concurrency {
-                    ConcurrencyLimit::Guarded => AdaptiveConfig::guarded(),
-                    _ => AdaptiveConfig::default(),
-                };
-                config.download.concurrency = adaptive.max;
-                config.max_concurrency = adaptive.max;
-                config.adaptive = Some(adaptive);
-            }
-        }
+        let ceiling = download_ceiling(settings.concurrency);
+        config.max_concurrency = ceiling;
+        config.download.concurrency = ceiling;
+        config.download.origin_concurrency = ceiling;
+        config.download.adaptive = download_adaptation(settings.concurrency);
         config
     }
 }
@@ -364,28 +352,34 @@ struct InstallerPhase {
 /// Fetch metadata, resolve the plan and the asset index, and build the one
 /// orchestrator this job uses.
 async fn prepare(
-    client: &reqwest::Client,
+    runtime: &ylmcl_download::DownloadRuntime,
     config: &AppConfig,
     settings: &Settings,
-    cancel: &CancelToken,
+    job: &Job,
 ) -> Result<PreparedInstall, CommandError> {
     let mut orchestrator_config = config.orchestrator_config(settings);
-    let download = DownloadManager::new(orchestrator_config.download.clone()).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot start downloader: {error}"),
-        )
-    })?;
-    let sidecars = HttpSidecarResolver::new(config.sidecar_timeout).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot start sidecar resolver: {error}"),
-        )
-    })?;
+    runtime
+        .configure(&orchestrator_config.download)
+        .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+    let download = runtime
+        .manager(orchestrator_config.download.clone())
+        .map_err(|error| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("cannot start downloader: {error}"),
+            )
+        })?;
+    job.track_download(&download);
+    let cancel = &job.cancel;
+    let sidecars = HttpSidecarResolver::with_download(
+        download.clone(),
+        cancel.clone(),
+        config.sidecar_timeout,
+    );
     if let Some(instance) = settings
         .instance
         .as_ref()
-        .filter(|instance| instance.is_local())
+        .filter(|instance| instance.preserves_existing_layout())
     {
         let input = prepare_local_repair(settings, instance).await?;
         orchestrator_config.verify_existing = true;
@@ -400,23 +394,42 @@ async fn prepare(
         });
     }
     let game_dir = prepare_game_dir(&settings.root)?;
+    let blob_cache = settings
+        .cache
+        .clone()
+        .unwrap_or_else(|| settings.root.join(".ylmcl-download-cache"));
     // The source owns which documents a combination needs: the official
     // manifest chain for vanilla, or a Fabric profile plus its inherited game
     // version. The planner stays offline and only sees the finished graph.
-    let resolved = crate::source::resolve(
-        client,
+    let prism_patch = match settings.instance.as_ref() {
+        Some(instance) => crate::modpack::prism::load_patch(instance).await?,
+        None => None,
+    };
+    let components = if prism_patch
+        .as_ref()
+        .is_some_and(|patch| patch.replaces_profile())
+    {
+        &[]
+    } else {
+        settings.components.as_slice()
+    };
+    let mut resolved = crate::source::resolve(
         config,
         &settings.version,
-        &settings.components,
+        components,
         settings.installer_sha1.as_deref(),
         crate::source::SourceChoices {
             download: &download,
+            cache: &blob_cache,
             installer_dir: &game_dir.join(".ylmcl").join("installers"),
             version: settings.version_source,
         },
         cancel,
     )
     .await?;
+    if let Some(patch) = prism_patch {
+        patch.apply(&mut resolved)?;
+    }
     let installer_material = resolved.installer;
     let mut graph = VersionGraph::new();
     let mut seen = std::collections::HashSet::new();
@@ -534,7 +547,10 @@ async fn prepare_local_repair(
         )?;
         graph.insert_document(document);
     }
-    if graph.get(&launch.jar_id).is_none() {
+    let jar_document = local_version_dir(root, &launch.jar_id)
+        .map_err(error)?
+        .join(format!("{}.json", launch.jar_id));
+    if graph.get(&launch.jar_id).is_none() && jar_document.is_file() {
         graph.insert_document(read_local_document(root, launch.jar_id.clone()).await?);
     }
     let request = InstallRequest {
@@ -548,10 +564,26 @@ async fn prepare_local_repair(
     };
     let plan =
         resolve_local_repair_plan(&graph, &request, &launch.jar_id, &writable).map_err(error)?;
-    let marker = InstanceDocument {
-        relative: SafeRelativePath::parse(format!(".ylmcl/repairs/{}.json", instance.id()))
-            .map_err(error)?,
-        json: serde_json::json!({ "version": folder }),
+    let marker = if instance.document.source.adapter.as_deref()
+        == Some(crate::source::CLIENT_PACK_ADAPTER)
+    {
+        let mut json = graph
+            .get(folder)
+            .expect("root document was loaded")
+            .json
+            .clone();
+        json["jar"] = serde_json::Value::String(launch.jar_id.clone());
+        InstanceDocument {
+            relative: SafeRelativePath::parse(format!("versions/{folder}/{folder}.json"))
+                .map_err(error)?,
+            json,
+        }
+    } else {
+        InstanceDocument {
+            relative: SafeRelativePath::parse(format!(".ylmcl/repairs/{}.json", instance.id()))
+                .map_err(error)?,
+            json: serde_json::json!({ "version": folder }),
+        }
     };
     Ok(InstallInput {
         plan,
@@ -588,11 +620,6 @@ async fn run_installer_phase(
     settings: &Settings,
     phase: InstallerPhase,
 ) -> Result<(), CommandError> {
-    let java = InstallerJava::resolve(&InstallerJavaRequest {
-        explicit: settings.installer_java.clone(),
-        candidates: config.installer_java_candidates.clone(),
-    })
-    .map_err(|error| CommandError::new(ErrorCode::InvalidArgument, error.to_string()))?;
     let job_for_step = Arc::clone(job);
     let events_for_step = events.clone();
     let mut observe = move |step: &StepProgress| {
@@ -615,9 +642,13 @@ async fn run_installer_phase(
         &phase.download,
         crate::installer::InstallerJob {
             game_dir: &settings.root,
+            download_cache: &settings
+                .cache
+                .clone()
+                .unwrap_or_else(|| settings.root.join(".ylmcl-download-cache")),
             job_id: &job.id,
             material: &phase.material,
-            installer_java: java.path(),
+            installer_java: settings.installer_java.as_deref(),
         },
         &job.cancel,
         &mut observe,
@@ -756,7 +787,7 @@ fn flush_batch(
 /// metadata errors, orchestrator errors and cancellation all become outcomes.
 pub(crate) async fn run(
     job: Arc<Job>,
-    client: reqwest::Client,
+    runtime: ylmcl_download::DownloadRuntime,
     config: AppConfig,
     settings: Settings,
     events: broadcast::Sender<JobEvent>,
@@ -771,7 +802,7 @@ pub(crate) async fn run(
         orchestrator,
         input,
         installer,
-    } = match prepare(&client, &config, &settings, &job.cancel).await {
+    } = match prepare(&runtime, &config, &settings, &job).await {
         Ok(prepared) => prepared,
         // A cancelled job reports Cancelled even when the request that lost the
         // race failed first: the user asked to stop, not to fail.
@@ -789,6 +820,7 @@ pub(crate) async fn run(
     // the normal install below still owns the marker, so a failure here
     // leaves the previous revision usable.
     if let Some(phase) = installer {
+        job.set_phase("installing_loader");
         let result = run_installer_phase(&job, &events, &config, &settings, phase).await;
         if let Err(error) = result {
             return if job.cancel.is_cancelled() {
@@ -839,9 +871,23 @@ pub(crate) async fn run(
     }
 }
 
-/// Shared file-transfer settings for resource acquisition and pack imports.
-/// Adaptive controllers belong to game install jobs; these transfers use a
-/// fixed limit and snapshot the same persisted bandwidth/source preferences.
+fn download_ceiling(concurrency: ConcurrencyLimit) -> usize {
+    match concurrency {
+        ConcurrencyLimit::Fixed { level } => level,
+        ConcurrencyLimit::Guarded => AdaptiveConfig::guarded().max,
+        ConcurrencyLimit::Auto => AdaptiveConfig::default().max,
+    }
+}
+
+fn download_adaptation(concurrency: ConcurrencyLimit) -> Option<AdaptiveConfig> {
+    match concurrency {
+        ConcurrencyLimit::Fixed { .. } => None,
+        ConcurrencyLimit::Guarded => Some(AdaptiveConfig::guarded()),
+        ConcurrencyLimit::Auto => Some(AdaptiveConfig::default()),
+    }
+}
+
+/// The current launcher-wide file transfer policy.
 pub(crate) fn file_download_config(
     config: &AppConfig,
 ) -> Result<ylmcl_download::DownloadConfig, CommandError> {
@@ -851,27 +897,64 @@ pub(crate) fn file_download_config(
         .map(crate::instances::persisted_launcher_settings)
         .transpose()?
         .flatten();
-    let Some(settings) = settings else {
-        return Ok(ylmcl_download::DownloadConfig {
-            source_mode: crate::install::download_source(config.default_source_mode),
-            verbose: config.verbose,
-            ..ylmcl_download::DownloadConfig::default()
+    if let Some(settings) = &settings {
+        settings.validate()?;
+    }
+    let concurrency = settings
+        .as_ref()
+        .map_or(config.default_concurrency, |settings| {
+            settings.download.concurrency
         });
-    };
-    settings.validate()?;
-    let concurrency = match settings.download.concurrency {
-        ConcurrencyLimit::Fixed { level } => level,
-        ConcurrencyLimit::Auto | ConcurrencyLimit::Guarded => {
-            ylmcl_download::DownloadConfig::default().concurrency
-        }
-    };
-    Ok(ylmcl_download::DownloadConfig {
-        concurrency,
-        source_mode: settings.sources.file_downloads.download_source_mode(),
-        speed_limit: crate::install::speed_limit_bytes(settings.download.speed_limit),
+    let mut policy = ylmcl_download::DownloadConfig {
+        concurrency: download_ceiling(concurrency),
+        origin_concurrency: download_ceiling(concurrency),
+        adaptive: download_adaptation(concurrency),
+        source_mode: settings.as_ref().map_or_else(
+            || download_source(config.default_source_mode),
+            |settings| settings.sources.file_downloads.download_source_mode(),
+        ),
+        speed_limit: settings
+            .as_ref()
+            .and_then(|settings| speed_limit_bytes(settings.download.speed_limit)),
         verbose: config.verbose,
-        ..ylmcl_download::DownloadConfig::default()
-    })
+        ..Default::default()
+    };
+    if let Some(agent) = &config.user_agent {
+        policy.user_agent.clone_from(agent);
+    }
+    Ok(policy)
+}
+
+impl crate::AppService {
+    pub(crate) fn file_downloader(&self) -> Result<DownloadManager, CommandError> {
+        let manager = self
+            .download_runtime
+            .manager(file_download_config(&self.config)?)
+            .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+        if let Some(job) = crate::transfer::current_job() {
+            job.track_download(&manager);
+        }
+        Ok(manager)
+    }
+
+    pub(crate) fn configured_file_cache(&self) -> Result<Option<PathBuf>, CommandError> {
+        if let Some(cache) = crate::transfer::current_job().and_then(|job| job.pinned_cache()) {
+            return Ok(cache);
+        }
+        self.config
+            .data_dir
+            .as_deref()
+            .map(crate::instances::persisted_launcher_settings)
+            .transpose()?
+            .flatten()
+            .and_then(|settings| settings.download.cache_dir)
+            .or_else(|| self.config.cache.clone())
+            .map(std::path::absolute)
+            .transpose()
+            .map_err(|error| {
+                CommandError::invalid_argument(format!("invalid cache directory: {error}"))
+            })
+    }
 }
 
 #[cfg(test)]
@@ -891,7 +974,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_late_forwarder_cannot_publish_after_the_job_terminal() {
-        let job = Arc::new(Job::new("panic-tail".into(), PathBuf::from("assets")));
+        let job = Arc::new(Job::new(
+            "panic-tail".into(),
+            PathBuf::from("assets"),
+            "Test instance".into(),
+        ));
         let (sender, receiver) = mpsc::channel(4);
         let (events, mut observer) = broadcast::channel(16);
         sender.send(staged(1)).await.unwrap();
@@ -928,7 +1015,11 @@ mod tests {
     async fn a_file_storm_is_coalesced_into_a_bounded_batch_and_reported() {
         let (sender, receiver) = mpsc::channel(65_536);
         let (events, mut subscriber) = broadcast::channel(4096);
-        let job = Arc::new(Job::new("job-storm".to_string(), PathBuf::from("assets")));
+        let job = Arc::new(Job::new(
+            "job-storm".to_string(),
+            PathBuf::from("assets"),
+            "Test instance".into(),
+        ));
         let dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
         let forwarder = tokio::spawn(forward_events(
             Arc::clone(&job),

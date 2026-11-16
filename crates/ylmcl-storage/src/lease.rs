@@ -10,6 +10,13 @@ pub struct FileLease {
 }
 
 impl FileLease {
+    pub async fn try_acquire_async(path: &Path, shared: bool) -> io::Result<Option<Self>> {
+        let path = path.to_path_buf();
+        tokio::task::spawn_blocking(move || Self::try_acquire(&path, shared))
+            .await
+            .map_err(io::Error::other)?
+    }
+
     pub fn try_acquire(path: &Path, shared: bool) -> io::Result<Option<Self>> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;

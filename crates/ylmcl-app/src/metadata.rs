@@ -13,6 +13,7 @@ pub const DEFAULT_MANIFEST_URL: &str =
 /// The version graph refuses a chain longer than 16 documents; fetching beyond
 /// that would download metadata the planner can never use.
 pub(crate) const MAX_VERSION_DOCUMENTS: usize = 16;
+pub(crate) const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
 
 /// Fetch and parse one JSON document. Network and parsing failures both carry
 /// the URL, so a log line names the host that failed.
@@ -41,6 +42,29 @@ pub(crate) async fn fetch_request(
     request: reqwest::RequestBuilder,
     description: &str,
 ) -> Result<FetchedDocument, CommandError> {
+    let token = crate::transfer::token();
+    loop {
+        if !token.ready().await {
+            return Err(crate::source::cancellation_error(
+                "before fetching metadata",
+            ));
+        }
+        let attempt = request
+            .try_clone()
+            .expect("metadata requests have buffered bodies");
+        tokio::select! {
+            biased;
+            _ = token.wait() => return Err(crate::source::cancellation_error("while fetching metadata")),
+            _ = token.paused() => continue,
+            result = read_request(attempt, description) => return result,
+        }
+    }
+}
+
+async fn read_request(
+    request: reqwest::RequestBuilder,
+    description: &str,
+) -> Result<FetchedDocument, CommandError> {
     let mut response = request.send().await.map_err(|error| {
         let mut detail = error.to_string();
         let mut cause = error.source();
@@ -65,14 +89,18 @@ pub(crate) async fn fetch_request(
             bytes: Vec::new(),
         });
     }
-    const MAX_METADATA_BYTES: usize = 16 * 1024 * 1024;
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
-        CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("{description} failed while reading the body: {error}"),
-        )
-    })? {
+    loop {
+        let received = response.chunk().await;
+        let Some(chunk) = received.map_err(|error| {
+            CommandError::new(
+                ErrorCode::NetworkFailed,
+                format!("{description} failed while reading the body: {error}"),
+            )
+        })?
+        else {
+            break;
+        };
         if bytes.len().saturating_add(chunk.len()) > MAX_METADATA_BYTES {
             return Err(CommandError::new(
                 ErrorCode::NetworkFailed,
@@ -114,9 +142,16 @@ pub(crate) async fn fetch_json_verified(
             format!("GET {url} returned http {}", document.status),
         ));
     }
-    let bytes = document.bytes;
+    parse_version_json(&document.bytes, url, expected_sha1)
+}
+
+pub(crate) fn parse_version_json(
+    bytes: &[u8],
+    url: &str,
+    expected_sha1: Option<&str>,
+) -> Result<Value, CommandError> {
     if let Some(expected) = expected_sha1 {
-        let actual = ylmcl_storage::sha1_hex(&bytes);
+        let actual = ylmcl_storage::sha1_hex(bytes);
         if !actual.eq_ignore_ascii_case(expected) {
             return Err(CommandError::new(
                 ErrorCode::InstallFailed,
@@ -124,52 +159,12 @@ pub(crate) async fn fetch_json_verified(
             ));
         }
     }
-    serde_json::from_slice(&bytes).map_err(|error| {
+    serde_json::from_slice(bytes).map_err(|error| {
         CommandError::new(
             ErrorCode::NetworkFailed,
             format!("GET {url} returned invalid json: {error}"),
         )
     })
-}
-
-/// Fetch a small text document, such as a Maven `.sha1` sidecar.
-///
-/// The body is trimmed and bounded: a sidecar is one checksum, and a host that
-/// returns a page instead must not be mistaken for a checksum.
-pub(crate) async fn fetch_text(
-    client: &reqwest::Client,
-    url: &str,
-) -> Result<String, CommandError> {
-    let mut response = client.get(url).send().await.map_err(|error| {
-        CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("GET {url} failed: {error}"),
-        )
-    })?;
-    let status = response.status();
-    if !status.is_success() {
-        return Err(CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("GET {url} returned http {status}"),
-        ));
-    }
-    const MAX_TEXT_BYTES: usize = 1024 * 1024;
-    let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|error| {
-        CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("GET {url} failed while reading the body: {error}"),
-        )
-    })? {
-        if bytes.len().saturating_add(chunk.len()) > MAX_TEXT_BYTES {
-            return Err(CommandError::new(
-                ErrorCode::NetworkFailed,
-                format!("GET {url} exceeds 1 MiB"),
-            ));
-        }
-        bytes.extend_from_slice(&chunk);
-    }
-    Ok(String::from_utf8_lossy(&bytes).trim().to_string())
 }
 
 /// One manifest entry's download location and declared checksum. The checksum
@@ -433,5 +428,49 @@ mod tests {
         assert_eq!(versions[1].id, "26w01a");
         assert_eq!(versions[1].kind, "");
         assert_eq!(versions[1].released, "");
+    }
+
+    #[tokio::test]
+    async fn metadata_pause_reopens_a_timed_out_connection_on_resume() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/metadata", listener.local_addr().unwrap());
+        let (sent, received) = tokio::sync::oneshot::channel();
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = [0; 1024];
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{")
+                .await
+                .unwrap();
+            sent.send(()).unwrap();
+            tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+            drop(socket);
+            let (mut socket, _) = listener.accept().await.unwrap();
+            assert!(socket.read(&mut request).await.unwrap() > 0);
+            socket.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 14\r\nConnection: close\r\n\r\n{\"ready\":true}").await.unwrap();
+        });
+        let token = ylmcl_download::CancelToken::default();
+        let copied = token.clone();
+        let job = tokio::spawn(async move {
+            let client = reqwest::Client::builder()
+                .timeout(std::time::Duration::from_millis(200))
+                .build()
+                .unwrap();
+            crate::transfer::scope(copied, fetch_json(&client, &url)).await
+        });
+        received.await.unwrap();
+        token.set_paused(true);
+        tokio::time::sleep(std::time::Duration::from_millis(350)).await;
+        assert!(!job.is_finished());
+        token.set_paused(false);
+        let document = tokio::time::timeout(std::time::Duration::from_secs(3), job)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+        assert_eq!(document["ready"], true);
+        server.await.unwrap();
     }
 }

@@ -4,21 +4,24 @@ use tauri::{AppHandle, Manager};
 use ylmcl_app::AppService;
 use ylmcl_contract::{
     AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot, AuthAttemptTargetRequest,
-    CommandError, ErrorCode, StartAuthRequest,
+    CommandError, ErrorCode, LittleSkinLogin, SelectLittleSkinProfileRequest, StartAuthRequest,
+    StartLittleSkinRequest,
 };
 
 async fn with_service<T: Send + 'static>(
     app: AppHandle,
     operation: impl FnOnce(&AppService) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
-    tauri::async_runtime::spawn_blocking(move || operation(&app.state::<AppService>()))
-        .await
-        .map_err(|error| {
-            CommandError::new(
-                ErrorCode::AuthFailed,
-                format!("desktop account worker failed: {error}"),
-            )
-        })?
+    tauri::async_runtime::spawn_blocking(move || {
+        operation(&app.state::<std::sync::Arc<AppService>>())
+    })
+    .await
+    .map_err(|error| {
+        CommandError::new(
+            ErrorCode::AuthFailed,
+            format!("desktop account worker failed: {error}"),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -26,7 +29,29 @@ pub async fn start_auth(
     app: AppHandle,
     request: StartAuthRequest,
 ) -> Result<AuthAttemptSnapshot, CommandError> {
-    app.state::<AppService>().start_auth(request).await
+    app.state::<std::sync::Arc<AppService>>()
+        .start_auth(request)
+        .await
+}
+
+#[tauri::command]
+pub async fn start_littleskin(
+    app: AppHandle,
+    request: StartLittleSkinRequest,
+) -> Result<LittleSkinLogin, CommandError> {
+    app.state::<std::sync::Arc<AppService>>()
+        .start_littleskin(&request)
+        .await
+}
+
+#[tauri::command]
+pub async fn select_littleskin_profile(
+    app: AppHandle,
+    request: SelectLittleSkinProfileRequest,
+) -> Result<LittleSkinLogin, CommandError> {
+    app.state::<std::sync::Arc<AppService>>()
+        .select_littleskin_profile(&request)
+        .await
 }
 
 #[tauri::command]

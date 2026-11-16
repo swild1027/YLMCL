@@ -7,19 +7,29 @@
 //! final SHA-1/size gate. It deliberately depends on `ylmcl-storage` for atomic
 //! publication, so a failed or cancelled download can never replace a good file.
 
+mod adaptive;
+mod admission;
+pub use admission::OriginActivity;
+mod cache;
 pub mod error;
 pub mod gc;
 pub mod health;
+mod link;
 pub mod lock;
 pub mod manager;
 pub mod mirror;
 mod rate;
 
+pub use adaptive::{
+    AdaptiveConfig, ConcurrencyAction, ConcurrencyDecision, ConcurrencyReport, WindowMetrics,
+};
+pub use cache::hold_cache_use;
 pub use error::DownloadError;
 pub use gc::{gc_download_cache, CacheGcPolicy, GcReport};
 pub use health::{host_of, CoolingHost, SourceHealth, SourceHealthConfig};
 pub use manager::{
     part_meta_path, part_path, AbortHandle, CancelToken, DownloadConfig, DownloadManager,
-    DownloadOptions, DownloadProgress, DownloadReport, DownloadSpec, PART_META_SUFFIX, PART_SUFFIX,
+    DownloadOptions, DownloadProgress, DownloadReport, DownloadRuntime, DownloadSpec,
+    PART_META_SUFFIX, PART_SUFFIX,
 };
 pub use mirror::{expand_sources, mirror_url, DownloadSourceMode, BMCLAPI_BASE};

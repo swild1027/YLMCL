@@ -1,0 +1,546 @@
+use std::collections::{HashMap, VecDeque};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use reqwest::Url;
+use tokio::sync::Notify;
+
+use crate::adaptive::{AdaptiveConfig, AdaptiveController, ConcurrencyDecision, WindowMetrics};
+use crate::SourceHealth;
+
+pub(crate) struct Admission {
+    active: Mutex<Active>,
+    released: Notify,
+    sampling: AtomicBool,
+    rate_waits: AtomicU64,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum RequestClass {
+    Metadata,
+    Artifact,
+}
+
+const METADATA_BURST: u8 = 4;
+
+struct Active {
+    global_limit: usize,
+    origin_limit: usize,
+    total: usize,
+    by_origin: HashMap<String, usize>,
+    waiting: VecDeque<Waiting>,
+    next_ticket: u64,
+    last_origin: String,
+    last_task: Option<u64>,
+    metadata_streak: u8,
+    adaptive: Option<AdaptiveConfig>,
+    origins: HashMap<String, Origin>,
+    decisions: VecDeque<ConcurrencyDecision>,
+}
+
+struct Origin {
+    controller: Option<AdaptiveController>,
+    metrics: WindowMetrics,
+    started: Instant,
+    received_bytes: u64,
+    rate_waits: u64,
+}
+
+impl Active {
+    fn origin(&mut self, key: &str) -> &mut Origin {
+        self.origins.entry(key.into()).or_insert_with(|| Origin {
+            controller: self.adaptive.clone().map(|mut policy| {
+                policy.max = policy.max.min(self.origin_limit).min(self.global_limit);
+                AdaptiveController::new(policy)
+            }),
+            metrics: WindowMetrics::default(),
+            started: Instant::now(),
+            received_bytes: 0,
+            rate_waits: 0,
+        })
+    }
+
+    fn origin_limit(&self, key: &str) -> usize {
+        self.origins
+            .get(key)
+            .and_then(|origin| origin.controller.as_ref())
+            .map_or(self.origin_limit, |controller| {
+                controller.level().min(self.origin_limit)
+            })
+    }
+}
+
+struct Waiting {
+    ticket: u64,
+    origin: String,
+    url: Url,
+    task: u64,
+    class: RequestClass,
+}
+
+impl Active {
+    fn next_ready(&self, health: &SourceHealth, now: Instant) -> Option<u64> {
+        if self.total >= self.global_limit {
+            return None;
+        }
+        self.waiting
+            .iter()
+            .filter(|waiting| {
+                self.by_origin.get(&waiting.origin).copied().unwrap_or(0)
+                    < self.origin_limit(&waiting.origin)
+                    && health.remaining(&waiting.url, now).is_none()
+            })
+            .min_by_key(|waiting| {
+                let preferred = if self.metadata_streak < METADATA_BURST {
+                    RequestClass::Metadata
+                } else {
+                    RequestClass::Artifact
+                };
+                (
+                    waiting.class != preferred,
+                    waiting.origin == self.last_origin,
+                    Some(waiting.task) == self.last_task,
+                    waiting.ticket,
+                )
+            })
+            .map(|waiting| waiting.ticket)
+    }
+}
+
+impl Admission {
+    pub(crate) fn new(global_limit: usize, origin_limit: usize) -> Self {
+        Self {
+            active: Mutex::new(Active {
+                global_limit,
+                origin_limit,
+                total: 0,
+                by_origin: HashMap::new(),
+                waiting: VecDeque::new(),
+                next_ticket: 0,
+                last_origin: String::new(),
+                last_task: None,
+                metadata_streak: 0,
+                adaptive: None,
+                origins: HashMap::new(),
+                decisions: VecDeque::new(),
+            }),
+            released: Notify::new(),
+            sampling: AtomicBool::new(false),
+            rate_waits: AtomicU64::new(0),
+        }
+    }
+
+    pub(crate) fn ceiling(&self) -> usize {
+        self.active.lock().unwrap().global_limit
+    }
+
+    pub(crate) fn available(&self) -> usize {
+        let active = self.active.lock().unwrap();
+        active.global_limit.saturating_sub(active.total)
+    }
+
+    pub(crate) fn configure(
+        &self,
+        global_limit: usize,
+        origin_limit: usize,
+        adaptive: Option<AdaptiveConfig>,
+    ) {
+        {
+            let mut active = self.active.lock().unwrap();
+            if active.global_limit == global_limit
+                && active.origin_limit == origin_limit
+                && active.adaptive == adaptive
+            {
+                return;
+            }
+            active.global_limit = global_limit;
+            active.origin_limit = origin_limit;
+            active.adaptive = adaptive;
+            active.origins.clear();
+            active.decisions.clear();
+        }
+        self.released.notify_waiters();
+    }
+
+    pub(crate) fn received(&self, url: &Url, bytes: u64) {
+        let mut active = self.active.lock().unwrap();
+        let origin = active.origin(&url.origin().ascii_serialization());
+        origin.metrics.bytes += bytes;
+        origin.received_bytes += bytes;
+    }
+    pub(crate) fn snapshots(&self, health: &SourceHealth) -> Vec<OriginActivity> {
+        let active = self.active.lock().unwrap();
+        active
+            .origins
+            .iter()
+            .map(|(key, origin)| OriginActivity {
+                origin: key.clone(),
+                request_limit: active.origin_limit(key),
+                active_requests: active.by_origin.get(key).copied().unwrap_or(0),
+                queued_requests: active
+                    .waiting
+                    .iter()
+                    .filter(|waiting| waiting.origin == *key)
+                    .count(),
+                network_bytes: origin.received_bytes,
+                retry_after_ms: health
+                    .remaining(&Url::parse(key).expect("normalized origin"), Instant::now())
+                    .map(|delay| delay.as_millis().min(u64::MAX as u128) as u64),
+            })
+            .collect()
+    }
+
+    pub(crate) fn pressure(&self, url: &str) {
+        if let Ok(url) = Url::parse(url) {
+            self.active
+                .lock()
+                .unwrap()
+                .origin(&url.origin().ascii_serialization())
+                .metrics
+                .failures += 1;
+        }
+    }
+
+    pub(crate) fn decisions(&self) -> Vec<ConcurrencyDecision> {
+        self.active
+            .lock()
+            .unwrap()
+            .decisions
+            .iter()
+            .cloned()
+            .collect()
+    }
+
+    pub(crate) fn rate_limited(&self) {
+        self.rate_waits.fetch_add(1, Ordering::Relaxed);
+    }
+
+    fn sample(&self, now: Instant) {
+        let mut active = self.active.lock().unwrap();
+        let mut decisions = Vec::new();
+        let mut demanded = HashMap::<String, usize>::new();
+        for request in &active.waiting {
+            *demanded.entry(request.origin.clone()).or_default() += 1;
+        }
+        let rate_waits = self.rate_waits.load(Ordering::Relaxed);
+        for (key, origin) in &mut active.origins {
+            let Some(controller) = origin.controller.as_mut() else {
+                continue;
+            };
+            let elapsed = now.duration_since(origin.started);
+            if elapsed < controller.window() {
+                continue;
+            }
+            origin.metrics.elapsed_nanos = elapsed.as_nanos().min(u64::MAX as u128) as u64;
+            origin.metrics.queued_requests = demanded.get(key).copied().unwrap_or(0);
+            origin.metrics.rate_limited = rate_waits != origin.rate_waits;
+            origin.rate_waits = rate_waits;
+            if let Some(mut decision) = controller.observe(&origin.metrics) {
+                decision.origin.clone_from(key);
+                decisions.push(decision);
+            }
+            origin.metrics = WindowMetrics::default();
+            origin.started = now;
+        }
+        for decision in decisions {
+            if active.decisions.len() == 64 {
+                active.decisions.pop_front();
+            }
+            active.decisions.push_back(decision);
+        }
+        drop(active);
+        self.released.notify_waiters();
+    }
+
+    fn start_sampling(self: &Arc<Self>) {
+        if self.sampling.swap(true, Ordering::AcqRel) {
+            return;
+        }
+        let weak = Arc::downgrade(self);
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                let Some(admission) = weak.upgrade() else {
+                    break;
+                };
+                admission.sample(Instant::now());
+            }
+        });
+    }
+
+    pub(crate) async fn acquire(
+        self: &Arc<Self>,
+        url: &Url,
+        health: &SourceHealth,
+        task: u64,
+        class: RequestClass,
+    ) -> Result<RequestPermit, Duration> {
+        self.start_sampling();
+        let origin = url.origin().ascii_serialization();
+        let mut queued = {
+            let mut active = self.active.lock().unwrap();
+            let ticket = active.next_ticket;
+            active.next_ticket += 1;
+            active.waiting.push_back(Waiting {
+                ticket,
+                origin: origin.clone(),
+                url: url.clone(),
+                task,
+                class,
+            });
+            Queued {
+                admission: self,
+                ticket: Some(ticket),
+            }
+        };
+        loop {
+            let released = self.released.notified();
+            {
+                let mut active = self.active.lock().unwrap();
+                let now = Instant::now();
+                if let Some(delay) = health.remaining(url, now) {
+                    return Err(delay);
+                }
+                if active.next_ready(health, now) == queued.ticket {
+                    let ticket = queued.ticket.take().unwrap();
+                    active.waiting.retain(|waiting| waiting.ticket != ticket);
+                    active.total += 1;
+                    *active.by_origin.entry(origin.clone()).or_default() += 1;
+                    active.origin(&origin).metrics.attempts += 1;
+                    active.last_origin.clone_from(&origin);
+                    active.last_task = Some(task);
+                    active.metadata_streak = match class {
+                        RequestClass::Metadata => active.metadata_streak.saturating_add(1),
+                        RequestClass::Artifact => 0,
+                    };
+                    let admit_another =
+                        active.total < active.global_limit && !active.waiting.is_empty();
+                    drop(active);
+                    if admit_another {
+                        self.released.notify_waiters();
+                    }
+                    return Ok(RequestPermit {
+                        admission: Arc::clone(self),
+                        origin,
+                    });
+                }
+            }
+            released.await;
+        }
+    }
+}
+
+struct Queued<'a> {
+    admission: &'a Admission,
+    ticket: Option<u64>,
+}
+
+impl Drop for Queued<'_> {
+    fn drop(&mut self) {
+        if let Some(ticket) = self.ticket {
+            self.admission
+                .active
+                .lock()
+                .unwrap()
+                .waiting
+                .retain(|waiting| waiting.ticket != ticket);
+            self.admission.released.notify_waiters();
+        }
+    }
+}
+
+pub(crate) struct RequestPermit {
+    admission: Arc<Admission>,
+    origin: String,
+}
+
+impl Drop for RequestPermit {
+    fn drop(&mut self) {
+        {
+            let mut active = self.admission.active.lock().unwrap();
+            active.total -= 1;
+            active.origin(&self.origin).metrics.downloads += 1;
+            let count = active.by_origin.get_mut(&self.origin).unwrap();
+            *count -= 1;
+            if *count == 0 {
+                active.by_origin.remove(&self.origin);
+            }
+        }
+        self.admission.released.notify_waiters();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::task::Poll;
+
+    #[tokio::test]
+    async fn origin_pressure_does_not_reduce_another_origin_or_global_budget() {
+        let admission = Arc::new(Admission::new(8, 4));
+        admission.configure(
+            8,
+            4,
+            Some(AdaptiveConfig {
+                initial: 4,
+                min: 1,
+                max: 4,
+                window: Duration::from_millis(200),
+            }),
+        );
+        let health = SourceHealth::new(Default::default());
+        let bad = Url::parse("https://bad.test/").unwrap();
+        let good = Url::parse("https://good.test/").unwrap();
+        let held = admission
+            .acquire(&bad, &health, 1, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let other = admission
+            .acquire(&good, &health, 2, RequestClass::Artifact)
+            .await
+            .unwrap();
+        for _ in 0..3 {
+            admission.pressure(bad.as_str());
+        }
+        admission.sample(Instant::now() + Duration::from_secs(1));
+        {
+            let active = admission.active.lock().unwrap();
+            assert_eq!(active.origin_limit(&bad.origin().ascii_serialization()), 2);
+            assert_eq!(active.origin_limit(&good.origin().ascii_serialization()), 4);
+            assert_eq!(active.global_limit, 8);
+        }
+        drop((held, other));
+    }
+
+    #[tokio::test]
+    async fn metadata_has_priority_but_cannot_starve_an_artifact() {
+        let admission = Arc::new(Admission::new(1, 1));
+        let health = SourceHealth::new(Default::default());
+        let url = Url::parse("https://example.test/").unwrap();
+        let held = admission
+            .acquire(&url, &health, 0, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let mut artifact = Box::pin(admission.acquire(&url, &health, 1, RequestClass::Artifact));
+        assert!(futures_util::poll!(&mut artifact).is_pending());
+        let mut metadata: [_; 5] = std::array::from_fn(|i| {
+            Box::pin(admission.acquire(&url, &health, (i + 2) as u64, RequestClass::Metadata))
+        });
+        for request in &mut metadata {
+            assert!(futures_util::poll!(request).is_pending());
+        }
+        drop(held);
+        for request in &mut metadata[..4] {
+            assert!(futures_util::poll!(&mut artifact).is_pending());
+            let Poll::Ready(Ok(permit)) = futures_util::poll!(request) else {
+                panic!("ready metadata must precede the regular request");
+            };
+            drop(permit);
+        }
+        assert!(futures_util::poll!(&mut metadata[4]).is_pending());
+        let Poll::Ready(Ok(permit)) = futures_util::poll!(&mut artifact) else {
+            panic!("an artifact must run after a bounded metadata burst");
+        };
+        drop(permit);
+        assert!(matches!(
+            futures_util::poll!(&mut metadata[4]),
+            Poll::Ready(Ok(_))
+        ));
+        assert_eq!(admission.available(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_shared_rate_wait_is_seen_by_every_origin() {
+        let admission = Arc::new(Admission::new(8, 4));
+        admission.configure(
+            8,
+            4,
+            Some(AdaptiveConfig {
+                initial: 1,
+                min: 1,
+                max: 4,
+                window: Duration::from_millis(200),
+            }),
+        );
+        admission.sampling.store(true, Ordering::Relaxed);
+        let health = SourceHealth::new(Default::default());
+        let a = Url::parse("https://a.test/").unwrap();
+        let b = Url::parse("https://b.test/").unwrap();
+        let held_a = admission
+            .acquire(&a, &health, 1, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let held_b = admission
+            .acquire(&b, &health, 2, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let mut wait_a = Box::pin(admission.acquire(&a, &health, 1, RequestClass::Artifact));
+        let mut wait_b = Box::pin(admission.acquire(&b, &health, 2, RequestClass::Artifact));
+        assert!(futures_util::poll!(&mut wait_a).is_pending());
+        assert!(futures_util::poll!(&mut wait_b).is_pending());
+        let now = Instant::now();
+        for url in [&a, &b] {
+            admission.received(url, 100_000);
+        }
+        admission.sample(now + Duration::from_millis(300));
+        assert!(admission
+            .snapshots(&health)
+            .iter()
+            .all(|s| s.request_limit == 2));
+        admission.rate_limited();
+        for url in [&a, &b] {
+            admission.received(url, 100_000);
+        }
+        admission.sample(now + Duration::from_millis(600));
+        assert!(admission
+            .snapshots(&health)
+            .iter()
+            .all(|s| s.request_limit == 1));
+        drop((wait_a, wait_b, held_a, held_b));
+        assert_eq!(admission.available(), 8);
+    }
+    #[tokio::test]
+    async fn the_controller_uses_the_real_ceiling_and_pressure_reduces_it_immediately() {
+        let admission = Arc::new(Admission::new(2, 32));
+        admission.configure(2, 32, Some(AdaptiveConfig::guarded()));
+        admission.sampling.store(true, Ordering::Relaxed);
+        let health = SourceHealth::new(Default::default());
+        let url = Url::parse("https://limited.test/").unwrap();
+        let first = admission
+            .acquire(&url, &health, 0, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let second = admission
+            .acquire(&url, &health, 0, RequestClass::Artifact)
+            .await
+            .unwrap();
+        let mut queued = Box::pin(admission.acquire(&url, &health, 0, RequestClass::Artifact));
+        assert!(futures_util::poll!(&mut queued).is_pending());
+        let now = Instant::now();
+        admission.received(&url, 100_000);
+        admission.sample(now + Duration::from_secs(2));
+        assert!(
+            admission.decisions().is_empty(),
+            "a trial cannot exceed the physical budget"
+        );
+        assert_eq!(admission.snapshots(&health)[0].request_limit, 2);
+        for _ in 0..3 {
+            admission.pressure(url.as_str());
+        }
+        admission.sample(now + Duration::from_secs(4));
+        assert_eq!(admission.snapshots(&health)[0].request_limit, 1);
+        drop((queued, first, second));
+        assert_eq!(admission.available(), 2);
+    }
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct OriginActivity {
+    pub origin: String,
+    pub request_limit: usize,
+    pub active_requests: usize,
+    pub queued_requests: usize,
+    pub network_bytes: u64,
+    pub retry_after_ms: Option<u64>,
+}

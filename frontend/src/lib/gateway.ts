@@ -27,17 +27,148 @@ export class GatewayError extends Error {
   }
 }
 
-export function getErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (typeof error === "string") return error;
+export function getErrorMessage(
+  error: unknown,
+  offline = globalThis.navigator?.onLine === false,
+): string {
+  const record = error && typeof error === "object" ? error : null;
+  const message = (
+    typeof error === "string"
+      ? error
+      : record && "message" in record && typeof record.message === "string"
+        ? record.message
+        : ""
+  ).trim();
+  const code = record && "code" in record ? record.code : undefined;
+  if (code === "cancelled") return "操作已取消。";
+
   if (
-    error &&
-    typeof error === "object" &&
-    "message" in error &&
-    typeof error.message === "string"
+    /disk full|no space left|not enough (?:disk )?space|os error (?:112|28)\b|磁盘空间不足/i.test(
+      message,
+    )
   )
-    return error.message;
-  return "操作未完成，请重试。";
+    return "磁盘空间不足。请释放一些空间后重试。";
+  if (
+    /sharing violation|being used by another process|os error (?:32|33)\b|另一个进程正在使用/i.test(
+      message,
+    )
+  )
+    return "文件正在被其他程序使用。请关闭相关程序后重试。";
+  if (
+    /permission denied|access is denied|os error (?:5|13)\b|拒绝访问/i.test(
+      message,
+    )
+  )
+    return "无法访问所需文件夹或文件。请检查权限，或改用可写入的文件夹。";
+  if (
+    /\b(?:checksum|hash|digest) mismatch\b|checksum verification failed/i.test(
+      message,
+    )
+  )
+    return "文件校验失败。请重试下载，或换一个下载来源。";
+  if (/no such file|file not found|os error (?:2|3)\b/i.test(message))
+    return "找不到操作所需的文件。请检查路径，必要时重新安装或校验。";
+
+  const status = /\b(?:HTTP|status(?: code)?)\s*[:=]?\s*([45]\d\d)\b/i.exec(
+    message,
+  )?.[1];
+  const disconnected =
+    /ERR_INTERNET_DISCONNECTED|network is down|os error 10050\b/i.test(message);
+  const connection =
+    /dns error|getaddrinfo|os error (?:11001|11004|10051|10061)\b|no such host|name resolution|不知道这样的主机|network is unreachable|network connection was lost|connection (?:refused|reset|lost)|failed to fetch|error sending request|http request failed|ERR_(?:NAME_NOT_RESOLVED|CONNECTION_\w+)/i.test(
+      message,
+    );
+  const timeout =
+    /network timeout|operation timed out|request timed out|connection timed out|ERR_TIMED_OUT|os error 10060\b/i.test(
+      message,
+    );
+  if (
+    disconnected ||
+    (offline &&
+      (connection ||
+        timeout ||
+        (code === "network_failed" && !status) ||
+        code === "source_cooling"))
+  )
+    return "当前设备未连接网络。请连接网络后重试。";
+  if (
+    /certificate|invalid peer certificate|TLS (?:alert|handshake)/i.test(
+      message,
+    ) &&
+    (connection || code === "network_failed")
+  )
+    return "无法建立安全连接。请检查系统日期与时间，或换一个网络后重试。";
+  if (timeout) return "等待服务器响应超时。请检查网络，稍后重试。";
+  if (connection) return "无法连接服务器。请检查网络连接，恢复后重试。";
+
+  if (
+    status &&
+    (/\bhttp \d{3} for\b|^HTTP \d{3}\b|status code|HTTP status/i.test(
+      message,
+    ) ||
+      (code === "network_failed" && !/\p{Script=Han}/u.test(message)))
+  ) {
+    if (status === "429") return "请求过于频繁。请稍等片刻再重试。";
+    if (status === "401" || status === "403")
+      return "服务器拒绝了这次请求。请检查登录状态，或换一个来源重试。";
+    if (status === "404" || status === "410")
+      return "服务器上已找不到这个文件或版本。请刷新列表后重新选择。";
+    if (status.startsWith("5")) return "服务器暂时不可用。请稍后重试。";
+    return "服务器无法处理这次请求。请刷新后重试。";
+  }
+  if (
+    /all download sources are cooling down|failure circuit is open/i.test(
+      message,
+    ) ||
+    code === "source_cooling"
+  )
+    return "下载来源暂时不可用。请稍后重试，或切换下载来源。";
+  if (/is not a downloadable file/i.test(message))
+    return "链接没有返回可下载的文件。请确认这是文件的直接下载链接。";
+  if (
+    /failed to parse|error decoding response body|invalid type:|expected value at line/i.test(
+      message,
+    ) &&
+    code === "network_failed"
+  )
+    return "服务器返回的数据无法读取。请刷新，或稍后重试。";
+  if (
+    /failed to invoke|unhandled rejection|^TypeError:|^Error:|(?:^|: )os error \d+|stack backtrace/i.test(
+      message,
+    )
+  )
+    return "操作未完成。请重试，若问题持续，可在「运行与诊断」查看详情。";
+  // Business errors already written for players can carry more context than a generic translation.
+  if (/\p{Script=Han}/u.test(message)) return message;
+  if (/corrupt|invalid json|unreadable .*record|cannot decode/i.test(message))
+    return "记录无法读取。请重试，若问题持续，可在「运行与诊断」查看详情。";
+  switch (code) {
+    case "network_failed":
+      return "服务器请求未完成。请检查网络，稍后重试。";
+    case "invalid_argument":
+      return "当前选项无法使用。请检查填写的内容和文件路径。";
+    case "install_failed":
+      return "安装或本机操作未完成。请检查文件路径和剩余磁盘空间，再重试。";
+    case "java_not_found":
+      return "找不到可用的 Java。请到「Java 环境」重新扫描或安装。";
+    case "auth_expired":
+    case "needs_reauth":
+      return "登录已过期。请重新登录账号。";
+    case "auth_failed":
+    case "auth_rejected":
+      return "登录未完成。请检查账号授权，或重新登录。";
+    case "auth_not_configured":
+      return "此版本的登录服务暂未配置。请使用已配置登录服务的版本。";
+    case "credential_storage_failed":
+      return "无法访问本机保存的账号凭据。请重试，若问题持续，请重新登录。";
+    case "no_entitlement":
+      return "此账号没有 Minecraft Java 版游玩权限。请切换到拥有此游戏的账号。";
+    case "xbox_restricted":
+      return "此账号受到 Xbox 登录限制。请检查账号的 Xbox 资料和家庭设置。";
+    case "link_requires_action":
+      return "这个链接需要先在浏览器中处理。请打开来源页面取得下载链接。";
+  }
+  return "操作未完成。请重试，若问题持续，可在「运行与诊断」查看详情。";
 }
 
 export interface PreviewStorage {

@@ -90,15 +90,21 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
       await refresh();
       return result;
     } catch (cause) {
-      publish({ refreshing: false, error: getErrorMessage(cause) });
+      if (
+        typeof cause === "object" &&
+        cause !== null &&
+        "code" in cause &&
+        cause.code === "cancelled"
+      )
+        await refresh();
+      else publish({ refreshing: false, error: getErrorMessage(cause) });
       throw cause;
     }
   }
   async function importAndInstall(path: string, name?: string) {
-    const imported = await mutate(() => adapter.importModpack({ path, name }));
-    await mutate(() => adapter.select({ instance_id: imported.instance.id }));
-    const job = await adapter.install(imported.instance.id);
-    return { jobId: job.job_id, imported };
+    publish({ error: "" });
+    const result = await mutate(() => adapter.importModpack({ path, name }));
+    return { jobId: result.task_id };
   }
   const actions = {
     refresh,

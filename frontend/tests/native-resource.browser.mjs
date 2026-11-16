@@ -247,311 +247,367 @@ const version = (page) => page.getByLabel("游戏版本", { exact: true });
 const back = (page) => page.getByRole("button", { name: "返回资源列表" });
 
 try {
-  {
-    const page = await browser.newPage();
-    await page.route("**/test-cover.png", (route) =>
-      route.fulfill({
-        contentType: "image/svg+xml",
-        body: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#83bd65"/></svg>',
-      }),
-    );
-    await setup(page, "mod", { empty: true });
-    await project(page).waitFor();
-    assert.equal((await calls(page, "search_resources"))[0].request.search, "");
-    assert.equal(
-      (await calls(page, "search_resources"))[0].request.game_version,
-      undefined,
-    );
-    await project(page).getByText("Sodium", { exact: true }).waitFor();
-    assert.match(
-      await project(page).innerText(),
-      /1\.20\.1 – 1\.21\.1[\s\S]*12\.5万[\s\S]*Modrinth/,
-    );
-    await page.waitForFunction(
-      () => document.querySelector(".project-cover img")?.naturalWidth > 0,
-    );
-    await page.getByRole("button", { name: "查看更多模组" }).click();
-    await page.getByRole("button", { name: /Other project/ }).waitFor();
-    assert.equal(
-      (await calls(page, "search_resources")).at(-1).request.page.offset,
-      20,
-    );
-    const search = page.getByRole("searchbox", { name: "搜索模组" });
-    for (const term of ["钠", "Sodium"]) {
-      await search.fill(term);
-      await search.press("Enter");
-      await page.getByRole("heading", { name: "搜索结果" }).waitFor();
-      await project(page).waitFor();
+  if (process.argv.includes("--versions-only")) {
+    for (const category of [
+      "mod",
+      "modpack",
+      "shader",
+      "resourcepack",
+      "datapack",
+    ]) {
+      const page = await browser.newPage({
+        viewport: { width: 1280, height: 800 },
+      });
+      await setup(page, category, { context: category === "mod" });
+      await project(page).click();
+      await version(page).selectOption("1.20.1");
+      const list = page.getByRole("list", { name: "发行版（最新优先）" });
+      await list.getByRole("button", { name: /稳定发行版/ }).waitFor();
+      const rows = list.locator(".release-row");
+      for (let i = 0; i < (await rows.count()); i++) {
+        assert.match(
+          await rows.nth(i).locator("time").innerText(),
+          /^发布于 2026/,
+        );
+        assert.match(
+          await rows.nth(i).locator(".release-channel").innerText(),
+          /正式版|测试版/,
+        );
+      }
+      await list.getByRole("button", { name: /稳定发行版/ }).click();
+      const dialog = page.getByRole("dialog");
+      await dialog.waitFor();
+      await dialog.getByText("正式版", { exact: true }).waitFor();
+      await dialog.locator("time").filter({ hasText: "2026/10/26" }).waitFor();
       assert.equal(
-        (await calls(page, "search_resources")).at(-1).request.search,
-        term,
-      );
-    }
-    await project(page).click();
-    await page.getByRole("link", { name: "查看 Modrinth" }).click();
-    await page.getByRole("link", { name: "MC 百科", exact: true }).click();
-    await page.waitForFunction(
-      () =>
-        window.calls.filter((call) => call.cmd === "plugin:opener|open_url")
-          .length === 2,
-    );
-    assert.deepEqual(
-      (await calls(page, "plugin:opener|open_url")).map((call) => call.url),
-      [
-        "https://modrinth.com/mod/sodium",
-        "https://www.mcmod.cn/class/2785.html",
-      ],
-    );
-    await version(page).selectOption("1.20.1");
-    await page.getByRole("button", { name: /稳定发行版/ }).click();
-    await page
-      .getByText("还没有适配 Minecraft 1.20.1", { exact: false })
-      .waitFor();
-    assert.equal(
-      await page.getByRole("button", { name: "开始下载" }).isDisabled(),
-      true,
-    );
-    await page.getByRole("button", { name: "取消", exact: true }).click();
-    await back(page).click();
-    assert.equal(await search.inputValue(), "Sodium");
-    assert.equal(
-      await project(page).evaluate((row) => row === document.activeElement),
-      true,
-    );
-    assert.equal((await calls(page, "install_resource_file")).length, 0);
-    await page.close();
-  }
-
-  for (const [category, wire, kind] of [
-    ["mod", "mod", "mods"],
-    ["shader", "shader_pack", "shader_packs"],
-    ["resourcepack", "resource_pack", "resource_packs"],
-    ["datapack", "data_pack", "data_packs"],
-    ["modpack", "modpack", null],
-  ]) {
-    const page = await browser.newPage();
-    await setup(page, category, { context: category === "mod" });
-    await project(page).click();
-    await version(page).selectOption("1.20.1");
-    if (category === "mod") {
-      const loader = page.getByLabel("加载器", { exact: true });
-      await loader.selectOption("forge");
-      await page.getByRole("button", { name: /测试发行版/ }).waitFor();
-      assert.equal(
-        await page.getByRole("button", { name: /稳定发行版/ }).count(),
+        await dialog.getByRole("region", { name: "基础组件选择" }).count(),
         0,
       );
-      await loader.selectOption("fabric");
+      if (process.env.SCREENSHOT_DIR && category === "modpack")
+        await page.screenshot({
+          path: process.env.SCREENSHOT_DIR + "/pack-confirm.png",
+        });
+      await page.close();
     }
-    if (category === "modpack") {
-      const list = page.getByRole("list", { name: "发行版（最新优先）" });
-      await list.getByText("正式版", { exact: true }).waitFor();
-      assert.deepEqual(
-        await list.locator(".release-channel").allTextContents(),
-        ["早期测试版", "正式版", "测试版"],
+    console.log(
+      "PASS: dates/types across all five categories and confirmations; no pack component selector",
+    );
+  } else {
+    {
+      const page = await browser.newPage();
+      await page.route("**/test-cover.png", (route) =>
+        route.fulfill({
+          contentType: "image/svg+xml",
+          body: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#83bd65"/></svg>',
+        }),
       );
-      await page.getByRole("button", { name: "查看更多发行版" }).click();
-      await list.getByText("早期发行版", { exact: true }).waitFor();
+      await setup(page, "mod", { empty: true });
+      await project(page).waitFor();
       assert.equal(
-        (await calls(page, "list_resource_files")).at(-1).request.page.offset,
-        30,
+        (await calls(page, "search_resources"))[0].request.search,
+        "",
       );
-    }
-    await page.getByRole("button", { name: /稳定发行版/ }).click();
-    await page.getByText("查看项目依赖（2）").click();
-    await page.getByText("必需依赖：needed", { exact: true }).waitFor();
-    const confirmation = page.getByRole("dialog");
-    if (kind) {
-      assert.equal(await confirmation.getByRole("textbox").count(), 0);
-    } else {
-      await confirmation
-        .getByRole("textbox", { name: /版本名称/ })
-        .fill("我的测试版本");
-      await confirmation
-        .getByRole("textbox", { name: /安装器 Java/ })
-        .fill("C:/Java/bin/java.exe");
-    }
-    if (category === "datapack") {
+      assert.equal(
+        (await calls(page, "search_resources"))[0].request.game_version,
+        undefined,
+      );
+      await project(page).getByText("Sodium", { exact: true }).waitFor();
+      assert.match(
+        await project(page).innerText(),
+        /1\.20\.1 – 1\.21\.1[\s\S]*12\.5万[\s\S]*Modrinth/,
+      );
+      await page.waitForFunction(
+        () => document.querySelector(".project-cover img")?.naturalWidth > 0,
+      );
+      await page.getByRole("button", { name: "查看更多模组" }).click();
+      await page.getByRole("button", { name: /Other project/ }).waitFor();
+      assert.equal(
+        (await calls(page, "search_resources")).at(-1).request.page.offset,
+        20,
+      );
+      const search = page.getByRole("searchbox", { name: "搜索模组" });
+      for (const term of ["钠", "Sodium"]) {
+        await search.fill(term);
+        await search.press("Enter");
+        await page.getByRole("heading", { name: "搜索结果" }).waitFor();
+        await project(page).waitFor();
+        assert.equal(
+          (await calls(page, "search_resources")).at(-1).request.search,
+          term,
+        );
+      }
+      await project(page).click();
+      await page.getByRole("link", { name: "查看 Modrinth" }).click();
+      await page.getByRole("link", { name: "MC 百科", exact: true }).click();
+      await page.waitForFunction(
+        () =>
+          window.calls.filter((call) => call.cmd === "plugin:opener|open_url")
+            .length === 2,
+      );
+      assert.deepEqual(
+        (await calls(page, "plugin:opener|open_url")).map((call) => call.url),
+        [
+          "https://modrinth.com/mod/sodium",
+          "https://www.mcmod.cn/class/2785.html",
+        ],
+      );
+      await version(page).selectOption("1.20.1");
+      await page.getByRole("button", { name: /稳定发行版/ }).click();
+      await page
+        .getByText("还没有适配 Minecraft 1.20.1", { exact: false })
+        .waitFor();
       assert.equal(
         await page.getByRole("button", { name: "开始下载" }).isDisabled(),
         true,
       );
-      await page.getByLabel("目标世界").selectOption("TestWorld");
-    }
-    await page
-      .getByRole("button", {
-        name: kind ? "开始下载" : "下载整合包并安装",
-        exact: true,
-      })
-      .click();
-    if (!kind) {
-      await page
-        .getByRole("alert")
-        .filter({ hasText: "受控安装失败，保留已创建实例" })
-        .waitFor();
-      await page.getByRole("button", { name: "继续安装", exact: true }).click();
-      await page.waitForFunction(() => location.hash === "#downloads");
-      const requests = await calls(page, "install_modpack");
-      assert.equal(requests.length, 1, "retry reuses the created instance");
-      assert.equal(requests[0].request.name, "我的测试版本");
-      assert.equal(requests[0].request.file_id, "file");
-      assert.equal(requests[0].request.source, "modrinth-v2");
-      assert.deepEqual(
-        (await calls(page, "start_instance_install")).map(
-          (args) => args.installerJava,
-        ),
-        ["C:/Java/bin/java.exe", "C:/Java/bin/java.exe"],
+      await page.getByRole("button", { name: "取消", exact: true }).click();
+      await back(page).click();
+      assert.equal(await search.inputValue(), "Sodium");
+      assert.equal(
+        await project(page).evaluate((row) => row === document.activeElement),
+        true,
       );
-    } else {
+      assert.equal((await calls(page, "install_resource_file")).length, 0);
+      await page.close();
+    }
+
+    for (const [category, wire, kind] of [
+      ["mod", "mod", "mods"],
+      ["shader", "shader_pack", "shader_packs"],
+      ["resourcepack", "resource_pack", "resource_packs"],
+      ["datapack", "data_pack", "data_packs"],
+      ["modpack", "modpack", null],
+    ]) {
+      const page = await browser.newPage();
+      await setup(page, category, { context: category === "mod" });
+      await project(page).click();
+      await version(page).selectOption("1.20.1");
+      if (category === "mod") {
+        const loader = page.getByLabel("加载器", { exact: true });
+        await loader.selectOption("forge");
+        await page.getByRole("button", { name: /测试发行版/ }).waitFor();
+        assert.equal(
+          await page.getByRole("button", { name: /稳定发行版/ }).count(),
+          0,
+        );
+        await loader.selectOption("fabric");
+      }
+      if (category === "modpack") {
+        const list = page.getByRole("list", { name: "发行版（最新优先）" });
+        await list.getByText("正式版", { exact: true }).waitFor();
+        assert.deepEqual(
+          await list.locator(".release-channel").allTextContents(),
+          ["早期测试版", "正式版", "测试版"],
+        );
+        await page.getByRole("button", { name: "查看更多发行版" }).click();
+        await list.getByText("早期发行版", { exact: true }).waitFor();
+        assert.equal(
+          (await calls(page, "list_resource_files")).at(-1).request.page.offset,
+          30,
+        );
+      }
+      await page.getByRole("button", { name: /稳定发行版/ }).click();
+      await page.getByText("查看项目依赖（2）").click();
+      await page.getByText("必需依赖：needed", { exact: true }).waitFor();
+      const confirmation = page.getByRole("dialog");
+      if (kind) {
+        assert.equal(await confirmation.getByRole("textbox").count(), 0);
+      } else {
+        await confirmation
+          .getByRole("textbox", { name: /版本名称/ })
+          .fill("我的测试版本");
+        await confirmation
+          .getByRole("textbox", { name: /安装器 Java/ })
+          .fill("C:/Java/bin/java.exe");
+      }
+      if (category === "datapack") {
+        assert.equal(
+          await page.getByRole("button", { name: "开始下载" }).isDisabled(),
+          true,
+        );
+        await page.getByLabel("目标世界").selectOption("TestWorld");
+      }
+      await page
+        .getByRole("button", {
+          name: kind ? "开始下载" : "下载整合包并安装",
+          exact: true,
+        })
+        .click();
+      if (!kind) {
+        await page
+          .getByRole("alert")
+          .filter({ hasText: "受控安装失败，保留已创建实例" })
+          .waitFor();
+        await page
+          .getByRole("button", { name: "继续安装", exact: true })
+          .click();
+        await page.waitForFunction(() => location.hash === "#downloads");
+        const requests = await calls(page, "install_modpack");
+        assert.equal(requests.length, 1, "retry reuses the created instance");
+        assert.equal(requests[0].request.name, "我的测试版本");
+        assert.equal(requests[0].request.file_id, "file");
+        assert.equal(requests[0].request.source, "modrinth-v2");
+        assert.deepEqual(
+          (await calls(page, "start_instance_install")).map(
+            (args) => args.installerJava,
+          ),
+          ["C:/Java/bin/java.exe", "C:/Java/bin/java.exe"],
+        );
+      } else {
+        await page
+          .getByRole("status")
+          .filter({ hasText: "已将「file." })
+          .waitFor();
+        const [{ request }] = await calls(page, "install_resource_file");
+        assert.equal(request.file_id, "file");
+        assert.equal(request.source, "modrinth-v2");
+        assert.equal(request.file_stem, undefined);
+        assert.equal(request.game_version, "1.20.1");
+        assert.equal(request.loader, category === "mod" ? "fabric" : undefined);
+        assert.deepEqual(request.target, {
+          kind,
+          instance_id: "instance-a",
+          ...(category === "datapack" ? { world_id: "TestWorld" } : {}),
+        });
+        await back(page).click();
+        await page.getByRole("button", { name: "已安装资源" }).click();
+        const managed = page.getByRole("dialog", { name: "已安装资源" });
+        await managed
+          .getByRole("button", { name: "停用", exact: true })
+          .click();
+        await managed
+          .getByRole("button", { name: "启用", exact: true })
+          .waitFor();
+        await managed
+          .getByRole("button", { name: "移除", exact: true })
+          .click();
+        await managed
+          .getByRole("button", { name: "确认移除", exact: true })
+          .click();
+        await managed
+          .getByText("这个实例还没有通过启动器安装的社区资源。")
+          .waitFor();
+      }
+      assert.equal(
+        (await calls(page, "search_resources"))[0].request.category,
+        wire,
+      );
+      for (const { request } of await calls(page, "list_resource_files")) {
+        assert.ok(request.page.limit <= 50);
+      }
+      await page.close();
+      console.log("resource flow passed:", category);
+    }
+
+    {
+      const page = await browser.newPage({
+        viewport: { width: 900, height: 640 },
+      });
+      await setup(page, "mod", { curseforgeRestricted: true });
+      await page.getByRole("button", { name: "查看更多模组" }).click();
+      await page.getByRole("button", { name: /Other project/ }).waitFor();
+      await page
+        .getByLabel("来源", { exact: true })
+        .selectOption("curseforge-v1");
+      await project(page).getByText("CurseForge", { exact: true }).waitFor();
+      assert.equal(
+        await page.getByRole("button", { name: /Other project/ }).count(),
+        0,
+      );
+      const searches = await calls(page, "search_resources");
+      assert.equal(searches.at(-1).request.source, "curseforge-v1");
+      assert.equal(searches.at(-1).request.page.offset, 0);
+      await project(page).click();
+      await version(page).selectOption("1.20.1");
+      await page.getByRole("button", { name: /稳定发行版.*来源受限/ }).click();
+      const dialog = page.getByRole("dialog");
+      assert.equal(
+        await dialog.getByRole("button", { name: "开始下载" }).count(),
+        0,
+      );
+      await dialog.getByRole("button", { name: "查看 CurseForge" }).click();
+      await page.waitForFunction(() =>
+        window.calls.some(({ cmd }) => cmd === "plugin:opener|open_url"),
+      );
+      assert.equal(
+        (await calls(page, "plugin:opener|open_url")).at(-1).url,
+        "https://www.curseforge.com/minecraft/mc-mods/sodium",
+      );
+      await dialog
+        .getByRole("button", { name: "关闭", exact: true })
+        .last()
+        .click();
+      await page.getByRole("button", { name: /下一版试验/ }).click();
+      await dialog.getByRole("button", { name: "开始下载" }).click();
       await page
         .getByRole("status")
-        .filter({ hasText: "已将「file." })
+        .filter({ hasText: "已将「alpha.jar」" })
         .waitFor();
-      const [{ request }] = await calls(page, "install_resource_file");
-      assert.equal(request.file_id, "file");
-      assert.equal(request.source, "modrinth-v2");
-      assert.equal(request.file_stem, undefined);
-      assert.equal(request.game_version, "1.20.1");
-      assert.equal(request.loader, category === "mod" ? "fabric" : undefined);
-      assert.deepEqual(request.target, {
-        kind,
-        instance_id: "instance-a",
-        ...(category === "datapack" ? { world_id: "TestWorld" } : {}),
-      });
-      await back(page).click();
-      await page.getByRole("button", { name: "已安装资源" }).click();
-      const managed = page.getByRole("dialog", { name: "已安装资源" });
-      await managed.getByRole("button", { name: "停用", exact: true }).click();
-      await managed
-        .getByRole("button", { name: "启用", exact: true })
-        .waitFor();
-      await managed.getByRole("button", { name: "移除", exact: true }).click();
-      await managed
-        .getByRole("button", { name: "确认移除", exact: true })
-        .click();
-      await managed
-        .getByText("这个实例还没有通过启动器安装的社区资源。")
-        .waitFor();
-    }
-    assert.equal(
-      (await calls(page, "search_resources"))[0].request.category,
-      wire,
-    );
-    for (const { request } of await calls(page, "list_resource_files")) {
-      assert.ok(request.page.limit <= 50);
-    }
-    await page.close();
-    console.log("resource flow passed:", category);
-  }
-
-  {
-    const page = await browser.newPage({
-      viewport: { width: 900, height: 640 },
-    });
-    await setup(page, "mod", { curseforgeRestricted: true });
-    await page.getByRole("button", { name: "查看更多模组" }).click();
-    await page.getByRole("button", { name: /Other project/ }).waitFor();
-    await page
-      .getByLabel("来源", { exact: true })
-      .selectOption("curseforge-v1");
-    await project(page).getByText("CurseForge", { exact: true }).waitFor();
-    assert.equal(
-      await page.getByRole("button", { name: /Other project/ }).count(),
-      0,
-    );
-    const searches = await calls(page, "search_resources");
-    assert.equal(searches.at(-1).request.source, "curseforge-v1");
-    assert.equal(searches.at(-1).request.page.offset, 0);
-    await project(page).click();
-    await version(page).selectOption("1.20.1");
-    await page.getByRole("button", { name: /稳定发行版.*来源受限/ }).click();
-    const dialog = page.getByRole("dialog");
-    assert.equal(
-      await dialog.getByRole("button", { name: "开始下载" }).count(),
-      0,
-    );
-    await dialog.getByRole("button", { name: "查看 CurseForge" }).click();
-    await page.waitForFunction(() =>
-      window.calls.some(({ cmd }) => cmd === "plugin:opener|open_url"),
-    );
-    assert.equal(
-      (await calls(page, "plugin:opener|open_url")).at(-1).url,
-      "https://www.curseforge.com/minecraft/mc-mods/sodium",
-    );
-    await dialog
-      .getByRole("button", { name: "关闭", exact: true })
-      .last()
-      .click();
-    await page.getByRole("button", { name: /下一版试验/ }).click();
-    await dialog.getByRole("button", { name: "开始下载" }).click();
-    await page
-      .getByRole("status")
-      .filter({ hasText: "已将「alpha.jar」" })
-      .waitFor();
-    const files = await calls(page, "list_resource_files");
-    const [install] = await calls(page, "install_resource_file");
-    assert.equal(files.at(-1).request.source, "curseforge-v1");
-    assert.equal(install.request.source, "curseforge-v1");
-    assert.equal(install.request.file_id, "alpha");
-    await page.close();
-    console.log(
-      "CurseForge switch, restricted file and original filename passed",
-    );
-  }
-
-  if (process.env.RESOURCE_CATALOG_SAMPLE && process.env.SCREENSHOT_DIR) {
-    const sample = JSON.parse(
-      await readFile(process.env.RESOURCE_CATALOG_SAMPLE, "utf8"),
-    );
-    const page = await browser.newPage({
-      viewport: { width: 1280, height: 800 },
-    });
-    await setup(page, "mod", { sample });
-    const firstRow = page.locator(".catalog-row").first();
-    await firstRow.waitFor();
-    await page.waitForFunction(() => {
-      const cover = document.querySelector(".catalog-row img");
-      return (
-        cover?.naturalWidth > 0 && cover.getBoundingClientRect().height >= 42
+      const files = await calls(page, "list_resource_files");
+      const [install] = await calls(page, "install_resource_file");
+      assert.equal(files.at(-1).request.source, "curseforge-v1");
+      assert.equal(install.request.source, "curseforge-v1");
+      assert.equal(install.request.file_id, "alpha");
+      await page.close();
+      console.log(
+        "CurseForge switch, restricted file and original filename passed",
       );
-    });
-    const screenshot = (name) =>
-      page.screenshot({
-        path: resolve(process.env.SCREENSHOT_DIR, name + ".png"),
-        animations: "disabled",
+    }
+
+    if (process.env.RESOURCE_CATALOG_SAMPLE && process.env.SCREENSHOT_DIR) {
+      const sample = JSON.parse(
+        await readFile(process.env.RESOURCE_CATALOG_SAMPLE, "utf8"),
+      );
+      const page = await browser.newPage({
+        viewport: { width: 1280, height: 800 },
       });
-    await screenshot("download-center-catalog");
-    await page.setViewportSize({ width: 900, height: 640 });
-    await screenshot("download-center-compact");
-    assert.ok(
-      await page
-        .locator(".main-content")
-        .evaluate((element) => element.scrollWidth <= element.clientWidth),
-    );
-    await page.setViewportSize({ width: 1280, height: 800 });
-    await page.evaluate(
-      () => (document.documentElement.dataset.theme = "light"),
-    );
-    await screenshot("download-center-light");
-    await page.evaluate(
-      () => (document.documentElement.dataset.theme = "dark"),
-    );
-    const sodium = page.getByRole("button", { name: /钠 Sodium/ });
-    await sodium.click();
-    await page.locator(".release-row").first().waitFor();
-    assert.ok(
-      await page
-        .locator(".community-detail")
-        .evaluate((element) => element.clientWidth > 700),
-    );
-    await page.waitForFunction(
-      () => document.querySelector(".community-detail img")?.naturalWidth > 0,
-    );
-    await screenshot("download-center-detail");
-    await page.locator(".release-row").first().click();
-    await page.getByRole("dialog").waitFor();
-    await screenshot("download-center-confirm");
-    await page.close();
+      await setup(page, "mod", { sample });
+      const firstRow = page.locator(".catalog-row").first();
+      await firstRow.waitFor();
+      await page.waitForFunction(() => {
+        const cover = document.querySelector(".catalog-row img");
+        return (
+          cover?.naturalWidth > 0 && cover.getBoundingClientRect().height >= 42
+        );
+      });
+      const screenshot = (name) =>
+        page.screenshot({
+          path: resolve(process.env.SCREENSHOT_DIR, name + ".png"),
+          animations: "disabled",
+        });
+      await screenshot("download-center-catalog");
+      await page.setViewportSize({ width: 900, height: 640 });
+      await screenshot("download-center-compact");
+      assert.ok(
+        await page
+          .locator(".main-content")
+          .evaluate((element) => element.scrollWidth <= element.clientWidth),
+      );
+      await page.setViewportSize({ width: 1280, height: 800 });
+      await page.evaluate(
+        () => (document.documentElement.dataset.theme = "light"),
+      );
+      await screenshot("download-center-light");
+      await page.evaluate(
+        () => (document.documentElement.dataset.theme = "dark"),
+      );
+      const sodium = page.getByRole("button", { name: /钠 Sodium/ });
+      await sodium.click();
+      await page.locator(".release-row").first().waitFor();
+      assert.ok(
+        await page
+          .locator(".community-detail")
+          .evaluate((element) => element.clientWidth > 700),
+      );
+      await page.waitForFunction(
+        () => document.querySelector(".community-detail img")?.naturalWidth > 0,
+      );
+      await screenshot("download-center-detail");
+      await page.locator(".release-row").first().click();
+      await page.getByRole("dialog").waitFor();
+      await screenshot("download-center-confirm");
+      await page.close();
+    }
   }
 } finally {
   await browser.close();

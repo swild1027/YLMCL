@@ -180,7 +180,7 @@ export function VersionArtwork({
   );
 }
 
-function DiskVersionCover({
+export function DiskVersionCover({
   entry,
   managedId,
 }: {
@@ -607,7 +607,7 @@ export default function NativeVersionLibrary({
                               className="version-row-issue"
                               key={issue.code}
                             >
-                              {issue.message}
+                              {getErrorMessage(issue)}
                             </small>
                           ))}
                         </span>
@@ -654,7 +654,7 @@ export default function NativeVersionLibrary({
               {[...(snapshot?.issues ?? []), ...(scan?.issues ?? [])].map(
                 (issue) => (
                   <li key={issue.path + issue.message}>
-                    {issue.path} · {issue.message}
+                    {issue.path} · {getErrorMessage(issue)}
                   </li>
                 ),
               )}

@@ -7,10 +7,9 @@ use tauri::{AppHandle, Manager};
 use ylmcl_app::AppService;
 use ylmcl_contract::{
     CommandError, CreateAndInstallRequest, CreateAndInstallResponse, CreateInstanceRequest,
-    ErrorCode, ImportModpackRequest, ImportModpackResponse, InstanceSummary, LauncherStateDto,
-    ListInstancesResponse, RenameInstanceRequest, SelectInstanceRequest,
-    SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
-    SetLauncherSettingsRequest, StartInstallResponse,
+    ErrorCode, InstanceSummary, LauncherStateDto, ListInstancesResponse, RenameInstanceRequest,
+    SelectInstanceRequest, SetInstanceIsolationRequest, SetInstanceLoaderRequest,
+    SetLauncherIsolationRequest, SetLauncherSettingsRequest, StartInstallResponse,
 };
 
 // Persistence performs filesystem IO; keep it off the window thread and
@@ -19,14 +18,16 @@ pub(crate) async fn with_service<T: Send + 'static>(
     app: AppHandle,
     operation: impl FnOnce(&AppService) -> Result<T, CommandError> + Send + 'static,
 ) -> Result<T, CommandError> {
-    tauri::async_runtime::spawn_blocking(move || operation(&app.state::<AppService>()))
-        .await
-        .map_err(|error| {
-            CommandError::new(
-                ErrorCode::InstallFailed,
-                format!("desktop instance worker failed: {error}"),
-            )
-        })?
+    tauri::async_runtime::spawn_blocking(move || {
+        operation(&app.state::<std::sync::Arc<AppService>>())
+    })
+    .await
+    .map_err(|error| {
+        CommandError::new(
+            ErrorCode::InstallFailed,
+            format!("desktop instance worker failed: {error}"),
+        )
+    })?
 }
 
 #[tauri::command]
@@ -125,14 +126,6 @@ pub async fn set_instance_loader(
 }
 
 #[tauri::command]
-pub async fn import_modpack(
-    app: AppHandle,
-    request: ImportModpackRequest,
-) -> Result<ImportModpackResponse, CommandError> {
-    app.state::<AppService>().import_modpack(request).await
-}
-
-#[tauri::command]
 pub async fn update_instance_config(
     app: AppHandle,
     request: ylmcl_contract::UpdateInstanceConfigRequest,
@@ -145,12 +138,17 @@ pub async fn launch_instance(
     app: AppHandle,
     instance_id: String,
     account_id: Option<String>,
+    download_java: Option<bool>,
+    force_java: Option<std::path::PathBuf>,
 ) -> Result<ylmcl_contract::LaunchReport, CommandError> {
     let service_app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut request = ylmcl_contract::LaunchRequest::for_instance(instance_id);
         request.account_id = account_id;
-        service_app.state::<AppService>().launch(request).await
+        service_app
+            .state::<std::sync::Arc<AppService>>()
+            .launch_desktop(request, download_java.unwrap_or(false), force_java)
+            .await
     })
     .await
     .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?

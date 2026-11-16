@@ -1,4 +1,4 @@
-import PathField from "./PathField";
+import JavaPathField from "./JavaPathField";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useRef, useState } from "react";
 import {
@@ -27,11 +27,13 @@ export default function NativeAcquireForm({
   componentId,
   componentVersion,
   onOpenJob,
+  disabled = false,
 }: {
   version: string;
   componentId: string;
   componentVersion: string;
   onOpenJob: (id: string) => void;
+  disabled?: boolean;
 }) {
   const [name, setName] = useState("");
   const [java, setJava] = useState("");
@@ -48,12 +50,13 @@ export default function NativeAcquireForm({
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [error, setError] = useState("");
+  if (!version && !draft) return null;
   return (
     <form
       className="form-stack"
       onSubmit={async (event) => {
         event.preventDefault();
-        if (lock.current) return;
+        if (disabled || lock.current) return;
         lock.current = true;
         setBusy(true);
         setError("");
@@ -127,12 +130,13 @@ export default function NativeAcquireForm({
           </label>
           <details className="acquisition-advanced">
             <summary>高级选项</summary>
-            <PathField
+            <JavaPathField
+              purpose="installer"
               label="安装器 Java（可选）"
               value={java}
               onChange={setJava}
               choose={nativeVersions.chooseJava}
-              placeholder="自动选择 Java"
+              placeholder="按安装要求选择 Java"
               disabled={busy}
             />
           </details>
@@ -149,7 +153,7 @@ export default function NativeAcquireForm({
       )}
       <button
         className="button button-primary"
-        disabled={busy || (!draft && (!version || !name.trim()))}
+        disabled={disabled || busy || (!draft && (!version || !name.trim()))}
       >
         {busy ? "正在提交…" : draft ? "继续安装 / 查看任务" : "下载并安装"}
       </button>

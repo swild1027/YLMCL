@@ -14,7 +14,7 @@ use ylmcl_contract::{
     SourcePreference,
 };
 use ylmcl_core::{ChecksumPolicy, LoaderKind, LoaderSelection};
-use ylmcl_download::{mirror::expand_sources, CancelToken};
+use ylmcl_download::{mirror::expand_sources, CancelToken, DownloadError, DownloadManager};
 
 use crate::AppConfig;
 
@@ -34,6 +34,14 @@ pub(crate) const NEOFORGE_PROFILE_ADAPTER: &str = "neoforge-installer-v1";
 /// declared dependency, not from a network profile.
 pub(crate) const MODRINTH_ADAPTER: &str = "modrinth-mrpack-v1";
 pub(crate) const CURSEFORGE_PACK_ADAPTER: &str = "curseforge-pack-v1";
+pub(crate) const PRISM_PACK_ADAPTER: &str = "prism-pack-v1";
+pub(crate) const HMCL_PACK_ADAPTER: &str = "hmcl-pack";
+pub(crate) const MCBBS_PACK_ADAPTER: &str = "mcbbs-pack";
+pub(crate) const CLIENT_PACK_ADAPTER: &str = "complete-client-zip";
+pub(crate) const PACKWIZ_ADAPTER: &str = "packwiz-v1";
+pub(crate) const FTB_PACK_ADAPTER: &str = "ftb-manifest";
+pub(crate) const SOLDER_PACK_ADAPTER: &str = "solder-build";
+pub(crate) const ATLAUNCHER_PACK_ADAPTER: &str = "atlauncher-configs";
 
 /// Whether one persisted source record is the right origin for a loader id.
 pub(crate) fn loader_matches_source(loader_id: &str, adapter: Option<&str>) -> bool {
@@ -41,7 +49,17 @@ pub(crate) fn loader_matches_source(loader_id: &str, adapter: Option<&str>) -> b
         Some(FABRIC_PROFILE_ADAPTER) => loader_id == FABRIC_COMPONENT,
         Some(FORGE_PROFILE_ADAPTER) => loader_id == FORGE_COMPONENT,
         Some(NEOFORGE_PROFILE_ADAPTER) => loader_id == NEOFORGE_COMPONENT,
-        Some(MODRINTH_ADAPTER | CURSEFORGE_PACK_ADAPTER) => matches!(
+        Some(
+            MODRINTH_ADAPTER
+            | CURSEFORGE_PACK_ADAPTER
+            | PRISM_PACK_ADAPTER
+            | HMCL_PACK_ADAPTER
+            | MCBBS_PACK_ADAPTER
+            | PACKWIZ_ADAPTER
+            | FTB_PACK_ADAPTER
+            | SOLDER_PACK_ADAPTER
+            | ATLAUNCHER_PACK_ADAPTER,
+        ) => matches!(
             loader_id,
             FABRIC_COMPONENT | FORGE_COMPONENT | NEOFORGE_COMPONENT
         ),
@@ -97,17 +115,22 @@ pub(crate) fn check_cancel(cancel: &CancelToken, stage: &str) -> Result<(), Comm
 
 /// One metadata request that stops as soon as the job is cancelled. Dropping
 /// the request future aborts the in-flight HTTP exchange.
-async fn fetch_json_cancellable(
-    client: &reqwest::Client,
+async fn fetch_metadata(
+    download: &DownloadManager,
     url: &str,
+    max_bytes: usize,
     cancel: &CancelToken,
-) -> Result<Value, CommandError> {
-    check_cancel(cancel, "before a metadata request")?;
-    tokio::select! {
-        biased;
-        _ = cancel.wait() => Err(cancellation_error("while fetching metadata")),
-        result = crate::metadata::fetch_json(client, url) => result,
-    }
+) -> Result<Vec<u8>, CommandError> {
+    download
+        .fetch_bytes(url, max_bytes, cancel)
+        .await
+        .map_err(|error| {
+            if matches!(error, DownloadError::Cancelled { .. }) {
+                cancellation_error("while fetching metadata")
+            } else {
+                CommandError::new(ErrorCode::NetworkFailed, error.to_string())
+            }
+        })
 }
 
 /// Ordered metadata URLs for one version-list preference.
@@ -124,37 +147,19 @@ pub(crate) fn metadata_candidates(url: &str, preference: SourcePreference) -> Ve
 /// candidate (network, status, parse) is followed by the next one; a
 /// cancellation stops immediately instead of walking the list.
 async fn fetch_json_preferred(
-    client: &reqwest::Client,
+    download: &DownloadManager,
     url: &str,
     preference: SourcePreference,
     cancel: &CancelToken,
 ) -> Result<Value, CommandError> {
-    let mut last_error = None;
-    for candidate in metadata_candidates(url, preference) {
-        match fetch_json_cancellable(client, &candidate, cancel).await {
-            Ok(value) => return Ok(value),
-            Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
-            Err(error) => {
-                last_error = Some(CommandError::new(
-                    error.code,
-                    format!("{candidate}: {}", error.message),
-                ))
-            }
-        }
-    }
-    Err(last_error.unwrap_or_else(|| {
-        CommandError::new(
-            ErrorCode::NetworkFailed,
-            format!("no source served metadata {url}"),
-        )
-    }))
+    fetch_json_verified_preferred(download, url, None, preference, cancel).await
 }
 
 /// The checksum-verified counterpart of [`fetch_json_preferred`]. A corrupt
 /// mirror that fails its SHA-1 is not accepted, and the next candidate is
 /// tried; the declared checksum is never disabled to make a mirror succeed.
 async fn fetch_json_verified_preferred(
-    client: &reqwest::Client,
+    download: &DownloadManager,
     url: &str,
     expected_sha1: Option<&str>,
     preference: SourcePreference,
@@ -163,13 +168,17 @@ async fn fetch_json_verified_preferred(
     check_cancel(cancel, "before fetching version metadata")?;
     let mut last_error = None;
     for candidate in metadata_candidates(url, preference) {
-        let result = tokio::select! {
-            biased;
-            _ = cancel.wait() => return Err(cancellation_error("while fetching version metadata")),
-            result = crate::metadata::fetch_json_verified(client, &candidate, expected_sha1) => result,
-        };
+        let result = fetch_metadata(
+            download,
+            &candidate,
+            crate::metadata::MAX_METADATA_BYTES,
+            cancel,
+        )
+        .await
+        .and_then(|bytes| crate::metadata::parse_version_json(&bytes, &candidate, expected_sha1));
         match result {
             Ok(value) => return Ok(value),
+            Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
             Err(error) => {
                 last_error = Some(CommandError::new(
                     error.code,
@@ -186,21 +195,27 @@ async fn fetch_json_verified_preferred(
     }))
 }
 
-/// The version-list manifest, fetched with the version-source preference.
-/// `list_versions` has no cancellation token of its own, so it passes an
-/// untouched one; the install path keeps its job token.
+/// Fetch the manifest for catalog browsing. Installation uses the task's
+/// download manager, with the same ordering and checksum checks.
 pub(crate) async fn fetch_version_manifest(
     client: &reqwest::Client,
     config: &AppConfig,
     preference: SourcePreference,
 ) -> Result<Value, CommandError> {
-    fetch_json_preferred(
-        client,
-        &config.manifest_url,
-        preference,
-        &CancelToken::default(),
-    )
-    .await
+    let mut last_error = None;
+    for candidate in metadata_candidates(&config.manifest_url, preference) {
+        match crate::metadata::fetch_json(client, &candidate).await {
+            Ok(value) => return Ok(value),
+            Err(error) if error.code == ErrorCode::Cancelled => return Err(error),
+            Err(error) => last_error = Some(error),
+        }
+    }
+    Err(last_error.unwrap_or_else(|| {
+        CommandError::new(
+            ErrorCode::NetworkFailed,
+            "no source served the version manifest",
+        )
+    }))
 }
 
 /// The source record for a Fabric loader profile.
@@ -256,13 +271,13 @@ pub(crate) fn loader_component(
 pub(crate) struct SourceChoices<'a> {
     pub(crate) download: &'a ylmcl_download::DownloadManager,
     pub(crate) installer_dir: &'a std::path::Path,
+    pub(crate) cache: &'a std::path::Path,
     pub(crate) version: SourcePreference,
 }
 
 /// Resolve the requested game version (plus optional loader component) into
 /// the root document and its parent chain.
 pub(crate) async fn resolve(
-    client: &reqwest::Client,
     config: &AppConfig,
     game_version: &str,
     components: &[InstanceComponent],
@@ -275,7 +290,7 @@ pub(crate) async fn resolve(
     match loader_component(components)? {
         Some(component) if component.id == FABRIC_COMPONENT => {
             resolve_fabric(
-                client,
+                choices.download,
                 config,
                 game_version,
                 component.version.trim(),
@@ -286,7 +301,6 @@ pub(crate) async fn resolve(
         }
         Some(component) => {
             resolve_installer(
-                client,
                 config,
                 InstallerSourceRequest {
                     game_version,
@@ -295,31 +309,42 @@ pub(crate) async fn resolve(
                     installer_sha1,
                     download: choices.download,
                     installer_dir: choices.installer_dir,
+                    cache: choices.cache,
                     version_source: choices.version,
                 },
                 cancel,
             )
             .await
         }
-        None => resolve_vanilla(client, config, game_version, choices.version, cancel).await,
+        None => {
+            resolve_vanilla(
+                choices.download,
+                config,
+                game_version,
+                choices.version,
+                cancel,
+            )
+            .await
+        }
     }
 }
 
 async fn resolve_vanilla(
-    client: &reqwest::Client,
+    download: &DownloadManager,
     config: &AppConfig,
     game_version: &str,
     version_source: SourcePreference,
     cancel: &CancelToken,
 ) -> Result<ResolvedSource, CommandError> {
     let manifest =
-        fetch_json_preferred(client, &config.manifest_url, version_source, cancel).await?;
+        fetch_json_preferred(download, &config.manifest_url, version_source, cancel).await?;
     let root = crate::metadata::manifest_version(&manifest, game_version)?;
     check_cancel(cancel, "before fetching the version document")?;
     let root_json =
-        fetch_json_verified_preferred(client, root.url, root.sha1, version_source, cancel).await?;
+        fetch_json_verified_preferred(download, root.url, root.sha1, version_source, cancel)
+            .await?;
     let documents = fetch_document_chain(
-        client,
+        download,
         &manifest,
         game_version,
         root_json,
@@ -337,7 +362,7 @@ async fn resolve_vanilla(
 }
 
 async fn resolve_fabric(
-    client: &reqwest::Client,
+    download: &DownloadManager,
     config: &AppConfig,
     game_version: &str,
     loader_version: &str,
@@ -345,14 +370,21 @@ async fn resolve_fabric(
     cancel: &CancelToken,
 ) -> Result<ResolvedSource, CommandError> {
     let profile_url = fabric_profile_url(&config.fabric_meta_url, game_version, loader_version)?;
-    let profile = fetch_json_preferred(client, &profile_url, version_source, cancel).await?;
+    let profile = fetch_json_preferred(download, &profile_url, version_source, cancel).await?;
     let root_id = fabric_root_id(&profile)?;
     fabric_requires_parent(&profile, game_version)?;
     fabric_declares_loader(&profile, loader_version)?;
     let manifest =
-        fetch_json_preferred(client, &config.manifest_url, version_source, cancel).await?;
-    let documents =
-        fetch_document_chain(client, &manifest, &root_id, profile, version_source, cancel).await?;
+        fetch_json_preferred(download, &config.manifest_url, version_source, cancel).await?;
+    let documents = fetch_document_chain(
+        download,
+        &manifest,
+        &root_id,
+        profile,
+        version_source,
+        cancel,
+    )
+    .await?;
     Ok(ResolvedSource {
         root_id,
         documents,
@@ -377,11 +409,11 @@ struct InstallerSourceRequest<'a> {
     installer_sha1: Option<&'a str>,
     download: &'a ylmcl_download::DownloadManager,
     installer_dir: &'a std::path::Path,
+    cache: &'a std::path::Path,
     version_source: SourcePreference,
 }
 
 async fn resolve_installer(
-    client: &reqwest::Client,
     config: &AppConfig,
     request: InstallerSourceRequest<'_>,
     cancel: &CancelToken,
@@ -393,6 +425,7 @@ async fn resolve_installer(
         installer_sha1,
         download,
         installer_dir,
+        cache,
         version_source,
     } = request;
     let loader = match loader_id {
@@ -410,11 +443,9 @@ async fn resolve_installer(
         None => {
             check_cancel(cancel, "before fetching the installer")?;
             let sidecar_url = format!("{url}.sha1");
-            let sidecar = tokio::select! {
-                biased;
-                _ = cancel.wait() => return Err(cancellation_error("while fetching installer metadata")),
-                result = crate::metadata::fetch_text(client, &sidecar_url) => result?,
-            };
+            let sidecar = fetch_metadata(download, &sidecar_url, 1024 * 1024, cancel).await?;
+            let sidecar = String::from_utf8(sidecar)
+                .map_err(|error| CommandError::new(ErrorCode::NetworkFailed, error.to_string()))?;
             validate_sha1(&sidecar)?
         }
     };
@@ -422,7 +453,9 @@ async fn resolve_installer(
     // Metadata sidecars remain small requests; the jar uses this task's file
     // transport, source ordering, retries, cancellation and shared byte bucket.
     let destination = installer_dir.join(format!("{sha1}.jar"));
-    let bytes = fetch_installer_artifact(download, &destination, &url, &sha1, cancel).await?;
+    let bytes =
+        fetch_installer_artifact(download, &destination, &url, &sha1, cancel, cache, config)
+            .await?;
     let package =
         ylmcl_orchestrator::installer_package::read_installer_package(&bytes).map_err(|error| {
             CommandError::new(
@@ -487,9 +520,9 @@ async fn resolve_installer(
         }
     }
     let manifest =
-        fetch_json_preferred(client, &config.manifest_url, version_source, cancel).await?;
+        fetch_json_preferred(download, &config.manifest_url, version_source, cancel).await?;
     let documents = fetch_document_chain(
-        client,
+        download,
         &manifest,
         &root_id,
         package.version,
@@ -531,6 +564,8 @@ async fn fetch_installer_artifact(
     url: &str,
     sha1: &str,
     cancel: &CancelToken,
+    cache: &std::path::Path,
+    config: &AppConfig,
 ) -> Result<Vec<u8>, CommandError> {
     const MAX_INSTALLER_BYTES: u64 = 32 * 1024 * 1024;
     let parent = destination
@@ -546,7 +581,7 @@ async fn fetch_installer_artifact(
     // digest must not race on the manager's resumable part files.
     let _lease = loop {
         check_cancel(cancel, "while waiting for installer cache")?;
-        match ylmcl_download::lock::BlobLock::try_acquire(parent, sha1)
+        match ylmcl_download::lock::BlobLock::try_acquire(parent, &format!("installer-{sha1}"))
             .map_err(|error| failure(error.to_string()))?
         {
             Some(lease) => break lease,
@@ -565,28 +600,41 @@ async fn fetch_installer_artifact(
         _ => false,
     };
     if !cached {
-        download
-            .download_bounded(
-                &ylmcl_download::DownloadSpec::new([url], sha1, None),
+        let spec = ylmcl_download::DownloadSpec::new([url], sha1, None);
+        let options = ylmcl_download::DownloadOptions {
+            cancel: Some(cancel.clone()),
+            max_bytes: Some(MAX_INSTALLER_BYTES),
+            ..Default::default()
+        };
+        let transferred = download
+            .copy_cached(
+                cache,
+                &spec,
                 destination,
-                ylmcl_download::DownloadOptions {
-                    cancel: Some(cancel.clone()),
-                    ..Default::default()
-                },
-                MAX_INSTALLER_BYTES,
+                options,
+                config.cache_lock_timeout,
+                config.keep_resumable_parts,
             )
-            .await
-            .map_err(|error| match error {
-                ylmcl_download::DownloadError::Cancelled { .. } => {
-                    cancellation_error("while downloading installer jar")
-                }
-                other => failure(other.to_string()),
-            })?;
+            .await;
+        transferred.map_err(|error| match error {
+            ylmcl_download::DownloadError::Cancelled { .. } => {
+                cancellation_error("while downloading installer jar")
+            }
+            other => failure(other.to_string()),
+        })?;
     }
     check_cancel(cancel, "before reading installer jar")?;
-    tokio::fs::read(destination)
+    let bytes = tokio::fs::read(destination)
         .await
-        .map_err(|error| failure(error.to_string()))
+        .map_err(|error| failure(error.to_string()))?;
+    if bytes.len() as u64 > MAX_INSTALLER_BYTES
+        || !ylmcl_storage::sha1_hex(&bytes).eq_ignore_ascii_case(sha1)
+    {
+        return Err(failure(
+            "installer content changed before consumption".into(),
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The exact installer jar location for one fixed combination.
@@ -668,7 +716,18 @@ pub(crate) fn source_supports_install(source: &InstanceSource) -> bool {
         // arbitrary local directory has no documents to install from.
         InstanceSourceKind::Local => matches!(
             source.adapter.as_deref(),
-            Some(MODRINTH_ADAPTER | CURSEFORGE_PACK_ADAPTER)
+            Some(
+                MODRINTH_ADAPTER
+                    | CURSEFORGE_PACK_ADAPTER
+                    | PRISM_PACK_ADAPTER
+                    | HMCL_PACK_ADAPTER
+                    | MCBBS_PACK_ADAPTER
+                    | CLIENT_PACK_ADAPTER
+                    | PACKWIZ_ADAPTER
+                    | FTB_PACK_ADAPTER
+                    | SOLDER_PACK_ADAPTER
+                    | ATLAUNCHER_PACK_ADAPTER
+            )
         ),
     }
 }
@@ -775,7 +834,7 @@ pub(crate) fn fabric_declares_loader(
 /// Walk the declared parent chain, fetching each document from the official
 /// manifest and bounding it with the same depth and cycle rules as the planner.
 async fn fetch_document_chain(
-    client: &reqwest::Client,
+    download: &DownloadManager,
     manifest: &Value,
     root_id: &str,
     root_json: Value,
@@ -798,7 +857,7 @@ async fn fetch_document_chain(
         check_cancel(cancel, "before fetching inherited version metadata")?;
         let entry = crate::metadata::manifest_version(manifest, &parent)?;
         current_json =
-            fetch_json_verified_preferred(client, entry.url, entry.sha1, version_source, cancel)
+            fetch_json_verified_preferred(download, entry.url, entry.sha1, version_source, cancel)
                 .await?;
         current_id = parent;
     }
@@ -1075,6 +1134,8 @@ mod tests {
             &url,
             &sha1,
             &CancelToken::default(),
+            &dir.path().join("cache"),
+            &AppConfig::default(),
         )
         .await
         .unwrap();
@@ -1107,6 +1168,8 @@ mod tests {
             &url,
             &ylmcl_storage::sha1_hex(b"trusted jar"),
             &CancelToken::default(),
+            &dir.path().join("cache"),
+            &AppConfig::default(),
         )
         .await
         .unwrap_err();
@@ -1132,7 +1195,16 @@ mod tests {
         let task_cancel = cancel.clone();
         let task_target = target.clone();
         let task = tokio::spawn(async move {
-            fetch_installer_artifact(&download, &task_target, &url, &sha1, &task_cancel).await
+            fetch_installer_artifact(
+                &download,
+                &task_target,
+                &url,
+                &sha1,
+                &task_cancel,
+                &task_target.parent().unwrap().join("cache"),
+                &AppConfig::default(),
+            )
+            .await
         });
         tokio::time::sleep(std::time::Duration::from_millis(100)).await;
         cancel.cancel();

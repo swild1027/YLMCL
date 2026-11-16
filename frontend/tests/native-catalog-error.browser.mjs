@@ -21,7 +21,11 @@ try {
           return { isolation_policy: "off", settings: {} };
         if (cmd === "list_game_catalog") {
           if (++games <= 2)
-            throw { code: "network_failed", message: "game offline" };
+            throw {
+              code: "network_failed",
+              message:
+                "http request failed for https://example.com/versions: dns error",
+            };
           return {
             source_id: "test",
             versions: [{ id: "A", channel: "release" }],
@@ -29,7 +33,10 @@ try {
         }
         if (cmd === "query_component_catalog") {
           if (++components === 1)
-            throw { code: "network_failed", message: "component offline" };
+            throw {
+              code: "network_failed",
+              message: "http 503 for https://example.com/components",
+            };
           return {
             game_version: "A",
             source_id: "test",
@@ -39,7 +46,7 @@ try {
               {
                 code: "network_failed",
                 reason: "catalog_unavailable",
-                message: "source timeout",
+                message: "network timeout for https://example.com/components",
                 retryable: true,
               },
             ],
@@ -49,18 +56,26 @@ try {
       },
     };
   });
-  await page.goto("http://127.0.0.1:1420/#download?category=game");
+  await page.goto(
+    (process.env.FRONTEND_URL || "http://127.0.0.1:1420") +
+      "/#download?category=game",
+  );
   await page
-    .getByText("版本目录读取失败：game offline", { exact: false })
+    .getByText("无法连接服务器。请检查网络连接，恢复后重试。", { exact: false })
     .waitFor();
   await page.getByRole("button", { name: "重试" }).click();
-  await page.getByRole("combobox", { name: /游戏版本/ }).selectOption("A");
   await page
-    .getByText("组件目录读取失败：component offline", { exact: false })
+    .locator(".game-catalog-group > summary")
+    .filter({ hasText: "正式版" })
+    .click();
+  await page.getByRole("button", { name: /^A / }).click();
+  await page
+    .getByText("服务器暂时不可用。请稍后重试。", { exact: false })
     .waitFor();
   await page.getByRole("button", { name: "重试" }).click();
+  await page.getByText("部分组件来源暂时不可用").click();
   await page
-    .getByText("来源错误（catalog_unavailable）：source timeout")
+    .getByText("等待服务器响应超时。请检查网络，稍后重试。", { exact: false })
     .waitFor();
   assert.equal(
     await page.getByText("没有可用组件", { exact: false }).count(),

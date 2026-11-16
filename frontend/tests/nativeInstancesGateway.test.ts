@@ -109,17 +109,11 @@ test("create/rename/select/install keep opaque values and use stable instance id
   assert.equal(instance.name, "Renamable name");
 });
 
-test("loader declaration and modpack import use closed commands with exact references", async () => {
+test("loader declaration and pack tasks use exact service recipes and one stable task id", async () => {
   const calls: unknown[] = [];
   mockIPC((command, args) => {
     calls.push([command, args]);
-    if (command === "import_modpack")
-      return {
-        instance,
-        managed_files: 51,
-        overrides: 27,
-        loader: { id: "fabric", version: "0.14.23-1.20.1" },
-      };
+    if (command === "start_download") return { task_id: "pack-task" };
     if (command === "start_instance_install")
       return { job_id: "installer-job" };
     return instance;
@@ -132,14 +126,12 @@ test("loader declaration and modpack import use closed commands with exact refer
     instance,
   );
   await nativeInstances.setLoader({ instance_id: instance.id, loader: null });
-  const imported = await nativeInstances.importModpack({
+  const result = await nativeInstances.importModpack({
     path: "C:/packs/FO 5.4.1.mrpack",
     name: "FO 5.4.1",
     java: "C:/Java 17/bin/java.exe",
   });
-  assert.equal(imported.managed_files, 51);
-  assert.equal(imported.overrides, 27);
-  assert.equal(imported.loader?.version, "0.14.23-1.20.1");
+  assert.equal(result.task_id, "pack-task");
   assert.deepEqual(
     await nativeInstances.install(instance.id, {
       installer_java: "C:/Java 17/bin/java.exe",
@@ -162,12 +154,18 @@ test("loader declaration and modpack import use closed commands with exact refer
       { request: { instance_id: instance.id, loader: null } },
     ],
     [
-      "import_modpack",
+      "start_download",
       {
-        request: {
-          path: "C:/packs/FO 5.4.1.mrpack",
-          name: "FO 5.4.1",
-          java: "C:/Java 17/bin/java.exe",
+        recipe: {
+          kind: "import_pack",
+          request: {
+            pack: {
+              path: "C:/packs/FO 5.4.1.mrpack",
+              name: "FO 5.4.1",
+              java: "C:/Java 17/bin/java.exe",
+            },
+            installer_java: null,
+          },
         },
       },
     ],

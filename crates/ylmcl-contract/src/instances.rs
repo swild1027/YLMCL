@@ -256,6 +256,43 @@ pub struct ImportModpackRequest {
     pub java: Option<PathBuf>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "phase", rename_all = "snake_case")]
+pub enum PackImportUpdate {
+    ResolvingSource,
+    DownloadingArchive {
+        name: String,
+        downloaded: u64,
+        total: Option<u64>,
+    },
+    ReadingManifest,
+    ResolvingDependencies,
+    FilesPlanned {
+        extract_overrides: bool,
+        files: usize,
+        components: usize,
+    },
+    ExtractingOverrides,
+    ProcessingFiles {
+        completed: usize,
+        total: usize,
+    },
+    DownloadingComponents {
+        completed: usize,
+        total: usize,
+    },
+    ExtractingComponents,
+    InstallingResource,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DownloadAction {
+    Pause,
+    Resume,
+    Cancel,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportModpackResponse {
     pub instance: InstanceSummary,

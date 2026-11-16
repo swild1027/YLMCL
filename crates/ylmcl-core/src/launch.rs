@@ -175,6 +175,7 @@ pub struct LaunchPlan {
     pub id: String,
     pub main_class: String,
     pub java_major: i32,
+    pub compatible_java_majors: Vec<i32>,
     pub isolation: bool,
     pub game_dir: PathBuf,
     pub jar_id: String,
@@ -215,6 +216,39 @@ impl std::fmt::Debug for LaunchPlan {
 }
 
 impl LaunchPlan {
+    /// BootstrapLauncher filters by filename. A Forge child can inherit the
+    /// vanilla JAR even though its version name denotes the Forge profile.
+    pub fn resolve_bootstrap_ignore_list(&mut self) {
+        if self.main_class != "cpw.mods.bootstraplauncher.BootstrapLauncher" {
+            return;
+        }
+        let version_jar = format!("{}.jar", self.id);
+        let client_jar = self
+            .client_jar
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy();
+        if client_jar == version_jar {
+            return;
+        }
+        for argument in &mut self.jvm_args {
+            if let Some(list) = argument.strip_prefix("-DignoreList=") {
+                let entries = list
+                    .split(',')
+                    .map(|entry| {
+                        if entry == version_jar {
+                            client_jar.as_ref()
+                        } else {
+                            entry
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join(",");
+                *argument = format!("-DignoreList={entries}");
+            }
+        }
+    }
+
     /// Drop classpath entries whose jar no longer exists on disk.
     pub fn retain_existing(&mut self) {
         self.classpath.retain(|path| path.exists());
@@ -258,11 +292,18 @@ struct Resolved {
     jar_id: String,
     minecraft_arguments: String,
     java_major: i32,
+    compatible_java_majors: Vec<i32>,
     libraries: Vec<Library>,
     game_arguments: Vec<Value>,
     jvm_arguments: Vec<Value>,
     default_user_jvm_arguments: Vec<Value>,
     asset_index: Option<Value>,
+}
+
+/// Resolve the same metadata used by launch without assembling a command.
+pub fn resolve_java_requirement(paths: &LaunchPaths, folder: &str) -> PlanResult<(i32, Vec<i32>)> {
+    let resolved = resolve_internal(paths, folder, 0)?;
+    Ok((resolved.java_major, resolved.compatible_java_majors))
 }
 
 /// Resolve a version folder into a fully-formed launch plan without touching
@@ -438,6 +479,7 @@ pub fn resolve_legacy_launch_plan(
         id: resolved.id,
         main_class: resolved.main_class,
         java_major: resolved.java_major,
+        compatible_java_majors: resolved.compatible_java_majors,
         isolation,
         game_dir,
         jar_id: resolved.jar_id,
@@ -492,6 +534,14 @@ fn resolve_internal(paths: &LaunchPaths, folder: &str, depth: usize) -> PlanResu
     let child_jvm_arguments = args_array(json.get("arguments"), "jvm");
     let child_default_user_jvm_arguments = args_array(json.get("arguments"), "default-user-jvm");
     let child_java_major = get_java_major(&json);
+    let compatible_java_majors = json
+        .pointer("/javaVersion/compatibleMajors")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|major| i32::try_from(major.as_i64()?).ok())
+        .filter(|major| *major > 0)
+        .collect();
 
     let id = get_str_or(&json, "id", folder);
     let own_jar = if paths.local_writable_dir.is_some() {
@@ -508,6 +558,7 @@ fn resolve_internal(paths: &LaunchPaths, folder: &str, depth: usize) -> PlanResu
         jar_id: folder.to_string(),
         minecraft_arguments: get_str_or(&json, "minecraftArguments", ""),
         java_major: child_java_major,
+        compatible_java_majors,
         libraries: Vec::new(),
         game_arguments: Vec::new(),
         jvm_arguments: Vec::new(),
@@ -549,6 +600,7 @@ fn resolve_internal(paths: &LaunchPaths, folder: &str, depth: usize) -> PlanResu
             resolved.java_major = if child_java_major > 0 {
                 child_java_major
             } else {
+                resolved.compatible_java_majors = parent.compatible_java_majors;
                 parent.java_major
             };
 
@@ -754,6 +806,7 @@ mod parity_tests {
             jar_id: "test".to_string(),
             minecraft_arguments: String::new(),
             java_major: 8,
+            compatible_java_majors: Vec::new(),
             libraries,
             game_arguments: Vec::new(),
             jvm_arguments: Vec::new(),

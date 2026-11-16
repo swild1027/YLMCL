@@ -146,7 +146,14 @@ async fn handle(
                 route.body.len()
             );
             socket.write_all(header.as_bytes()).await?;
-            socket.write_all(&route.body).await?;
+            if path.starts_with("/slow/") {
+                for chunk in route.body.chunks(4096) {
+                    socket.write_all(chunk).await?;
+                    tokio::time::sleep(Duration::from_millis(25)).await;
+                }
+            } else {
+                socket.write_all(&route.body).await?;
+            }
         }
         None => {
             socket
@@ -240,6 +247,74 @@ fn request(instance_id: &str, sha1: Option<String>) -> ResourceInstallRequest {
     }
 }
 
+#[tokio::test]
+async fn resource_transfer_can_pause_and_cancel_without_publishing_a_file_or_receipt() {
+    use ylmcl_contract::{DownloadAction, DownloadRecipe, DownloadTaskState};
+    let source = MockSource::start().await;
+    let data = tempfile::tempdir().unwrap();
+    let app = Arc::new(service(&source, data.path()));
+    let instance = installed_instance(&app, mod_instance("Control test", "1.20.1"));
+    let bytes = vec![1; 512 * 1024];
+    let sha1 = sha1_of(&bytes);
+    source.json(
+        "/v2/version/ver-001",
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url("/slow/mod.jar"),
+            &sha1,
+            bytes.len(),
+        ),
+    );
+    source.bytes("/slow/mod.jar", bytes);
+    let req = request(&instance.id, Some(sha1));
+    let id = app
+        .start_download(DownloadRecipe::Resource(req))
+        .unwrap()
+        .task_id;
+    let worker = app.clone();
+    let task_id = id.clone();
+    let task = tokio::spawn(async move {
+        let result = worker.wait_download(&task_id).await.unwrap();
+        assert_eq!(result.state, DownloadTaskState::Cancelled);
+        Err::<(), _>(ylmcl_contract::CommandError::new(
+            ErrorCode::Cancelled,
+            "cancelled",
+        ))
+    });
+    let target = instance.game_dir.join("mods/example-mod.jar");
+    let partial = instance.game_dir.join("mods/example-mod.jar.part");
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while !std::fs::metadata(&partial).is_ok_and(|m| m.len() > 0) {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    app.control_download(&id, DownloadAction::Pause).unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    let size = std::fs::metadata(&partial).unwrap().len();
+    tokio::time::sleep(Duration::from_millis(180)).await;
+    assert_eq!(std::fs::metadata(&partial).unwrap().len(), size);
+    app.control_download(&id, DownloadAction::Cancel).unwrap();
+    let error = tokio::time::timeout(Duration::from_secs(2), task)
+        .await
+        .unwrap()
+        .unwrap()
+        .unwrap_err();
+    assert_eq!(error.code, ErrorCode::Cancelled);
+    assert!(!target.exists());
+    assert!(receipts(data.path()).is_empty());
+    let final_size = std::fs::metadata(&partial).unwrap().len();
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        std::fs::metadata(&partial).unwrap().len(),
+        final_size,
+        "resource writer outlived cancellation"
+    );
+}
+
 fn receipts(data_dir: &Path) -> Vec<std::path::PathBuf> {
     std::fs::read_dir(data_dir.join("acquisition").join("receipts"))
         .map(|entries| {
@@ -292,6 +367,57 @@ async fn a_declared_file_is_downloaded_verified_and_receipted() {
     assert!(again.reused);
     assert_eq!(source.hits("/files/example-mod.jar"), 1);
     assert_eq!(receipts(&data_dir).len(), 1);
+}
+
+#[tokio::test]
+async fn configured_cache_reuses_one_resource_download_across_instances() {
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let app = service(&source, &directory.path().join("data"));
+    let cache = directory.path().join("cache");
+    let mut settings = ylmcl_contract::LauncherSettings::default();
+    settings.download.cache_dir = Some(cache.clone());
+    app.set_launcher_settings(ylmcl_contract::SetLauncherSettingsRequest { settings })
+        .unwrap();
+    let bytes = b"shared resource content";
+    let sha1 = sha1_of(bytes);
+    let route = "/files/example-mod.jar";
+    source.json(
+        "/v2/version/ver-001",
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url(route),
+            &sha1,
+            bytes.len(),
+        ),
+    );
+    source.bytes(route, bytes.to_vec());
+    let first = installed_instance(&app, mod_instance("First", "1.20.1"));
+    let second = installed_instance(&app, mod_instance("Second", "1.20.1"));
+    let relative = Path::new("mods/example-mod.jar");
+    app.install_resource(request(&first.id, Some(sha1.clone())))
+        .await
+        .unwrap();
+    std::fs::write(first.game_dir.join(relative), b"local edit").unwrap();
+    app.install_resource(request(&second.id, Some(sha1.clone())))
+        .await
+        .unwrap();
+
+    assert_eq!(source.hits(route), 1);
+    assert_eq!(
+        std::fs::read(cache.join(format!("{sha1}.blob"))).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        std::fs::read(second.game_dir.join(relative)).unwrap(),
+        bytes
+    );
+    assert_eq!(
+        std::fs::read(first.game_dir.join(relative)).unwrap(),
+        b"local edit"
+    );
 }
 
 const OLD_MOD: &[u8] = b"original example mod";
@@ -974,19 +1100,21 @@ async fn reinstall_preserves_player_changes_and_a_disabled_copy() {
 }
 
 #[tokio::test]
-async fn cancelling_an_inflight_call_releases_the_instance_scope() {
+async fn cancelling_a_durable_task_releases_the_instance_scope_after_it_settles() {
     let source = MockSource::start().await;
     let directory = tempfile::tempdir().unwrap();
     let app = service(&source, &directory.path().join("data"));
     let instance = installed_instance(&app, mod_instance("Cancelled", "1.20.1"));
-    // The source call suspends after acquiring the game scope. Dropping the
-    // future must permit an ordinary edit immediately, without restarting app.
-    let result = tokio::time::timeout(
-        Duration::ZERO,
-        app.install_resource(request(&instance.id, None)),
-    )
-    .await;
-    assert!(result.is_err());
+    let task = app
+        .start_download(ylmcl_contract::DownloadRecipe::Resource(request(
+            &instance.id,
+            None,
+        )))
+        .unwrap();
+    app.control_download(&task.task_id, ylmcl_contract::DownloadAction::Cancel)
+        .unwrap();
+    let settled = app.wait_download(&task.task_id).await.unwrap();
+    assert_eq!(settled.state, ylmcl_contract::DownloadTaskState::Cancelled);
     app.rename_instance(ylmcl_contract::RenameInstanceRequest {
         instance_id: instance.id,
         name: "Released".into(),
@@ -1122,6 +1250,64 @@ async fn a_mod_file_is_not_accepted_as_a_modpack() {
         0,
         "a refused pack must not be downloaded"
     );
+}
+
+#[tokio::test]
+async fn concurrent_online_imports_share_one_verified_container_download() {
+    use std::io::Write;
+
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let data_dir = directory.path().join("data");
+    let cache = directory.path().join("cache");
+    let app = service(&source, &data_dir);
+    let mut settings = ylmcl_contract::LauncherSettings::default();
+    settings.download.cache_dir = Some(cache.clone());
+    app.set_launcher_settings(ylmcl_contract::SetLauncherSettingsRequest { settings })
+        .unwrap();
+
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    archive
+        .start_file(
+            "modrinth.index.json",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+    archive.write_all(json!({
+        "formatVersion": 1, "game": "minecraft", "versionId": "fixture-1", "name": "Online fixture",
+        "dependencies": {"minecraft": "1.20.1"}, "files": []
+    }).to_string().as_bytes()).unwrap();
+    let bytes = archive.finish().unwrap().into_inner();
+    let sha1 = sha1_of(&bytes);
+    let route = "/files/example-pack.mrpack";
+    source.json(
+        "/v2/version/pack-ver-001",
+        &json!({
+            "id": "pack-ver-001", "project_id": "proj-pack", "game_versions": ["1.20.1"],
+            "loaders": [], "dependencies": [], "files": [{"primary": true,
+                "filename": "example-pack.mrpack", "url": source.url(route), "size": bytes.len(),
+                "hashes": {"sha1": sha1}}]
+        }),
+    );
+    source.bytes(route, bytes.clone());
+
+    let mut second = pack_request(Some(sha1.clone()));
+    second.name = Some("Second pack".into());
+    let (first, second) = tokio::join!(
+        app.install_modpack(pack_request(Some(sha1.clone()))),
+        app.install_modpack(second)
+    );
+    assert_ne!(first.unwrap().instance.id, second.unwrap().instance.id);
+    assert_eq!(source.hits(route), 1);
+    assert_eq!(
+        std::fs::read(cache.join(format!("{sha1}.blob"))).unwrap(),
+        bytes
+    );
+    assert!(!data_dir
+        .join("acquisition/downloads")
+        .join(format!("{sha1}.mrpack"))
+        .exists());
 }
 
 #[tokio::test]

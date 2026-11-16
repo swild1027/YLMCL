@@ -4,6 +4,7 @@ import {
   createPreviewGateway,
   DEFAULT_SETTINGS,
   GatewayError,
+  getErrorMessage,
   PREVIEW_STORAGE_KEY,
 } from "../src/lib/gateway";
 import { createLauncherStore } from "../src/lib/store";
@@ -543,11 +544,54 @@ test("store exposes bootstrap failure and can recover on retry", async () => {
   const store = createLauncherStore(adapter);
   await assert.rejects(store.ensureLoaded(), /Connection lost/);
   assert.equal(store.getSnapshot().loading, false);
-  assert.equal(store.getSnapshot().error, "Connection lost");
+  assert.equal(
+    store.getSnapshot().error,
+    "无法连接服务器。请检查网络连接，恢复后重试。",
+  );
   shouldFail = false;
   await store.refresh();
   assert.equal(store.getSnapshot().error, null);
   assert.ok(store.getSnapshot().instances.length > 0);
+});
+
+test("player messages distinguish disconnects, server responses and local failures", () => {
+  const dns = {
+    code: "network_failed",
+    message:
+      "http request failed for https://example.com/version: dns error: 不知道这样的主机。(os error 11001)",
+  };
+  assert.equal(
+    getErrorMessage(dns, true),
+    "当前设备未连接网络。请连接网络后重试。",
+  );
+  assert.equal(
+    getErrorMessage(dns, false),
+    "无法连接服务器。请检查网络连接，恢复后重试。",
+  );
+  assert.match(
+    getErrorMessage(
+      new Error("network timeout for https://example.com"),
+      false,
+    ),
+    /超时/,
+  );
+  assert.match(
+    getErrorMessage(
+      { code: "network_failed", message: "http 503 for https://example.com" },
+      true,
+    ),
+    /服务器暂时不可用/,
+  );
+  assert.match(
+    getErrorMessage(new Error("os error 112"), true),
+    /磁盘空间不足/,
+  );
+  assert.match(getErrorMessage(new Error("os error 5"), false), /权限/);
+  const hint = "整合包要求 Java 25。请先安装这个版本。";
+  assert.equal(
+    getErrorMessage({ code: "java_not_found", message: hint }),
+    hint,
+  );
 });
 
 test("store retains unchanged collection and row references across unrelated saves", async () => {

@@ -1,5 +1,6 @@
 import type { LauncherAppearance } from "../lib/launcherAppearance";
 import PathField from "./PathField";
+import { backgroundDownload } from "../lib/nativeTransferActivity";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useEffect, useState } from "react";
 import { PackagePlus } from "lucide-react";
@@ -11,10 +12,13 @@ import NativeVersionLibrary from "../pages/NativeVersionLibrary";
 import NativeMaintenance from "../pages/NativeMaintenance";
 import NativeSettings from "../pages/NativeSettings";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
-import { getErrorMessage } from "../lib/gateway";
+import { useNativeTransferActivity } from "../lib/nativeTransferActivity";
 
 export default function NativeWorkspace({
   route,
+  importOpen,
+  onImport,
+  onCloseImport,
   appearance,
   onAppearanceChange,
   versionId,
@@ -31,6 +35,9 @@ export default function NativeWorkspace({
   onBrowseMods,
 }: {
   route: string;
+  importOpen: boolean;
+  onImport: () => void;
+  onCloseImport: () => void;
   appearance: LauncherAppearance;
   onAppearanceChange: (value: LauncherAppearance) => void;
   versionId: string;
@@ -47,7 +54,7 @@ export default function NativeWorkspace({
   onBrowseMods: (id: string) => void;
 }) {
   const store = useNativeInstances();
-  const [dialog, setDialog] = useState<"import" | null>(null);
+  const transfer = useNativeTransferActivity();
   const [libraryVisited, setLibraryVisited] = useState(route === "instances");
   const [deleting, setDeleting] = useState("");
   const [libraryRevision, setLibraryRevision] = useState(0);
@@ -76,7 +83,7 @@ export default function NativeWorkspace({
             <NativeInstances
               onCreate={onDownloadGame}
               onChooseVersion={onChooseVersion}
-              onImport={() => setDialog("import")}
+              onImport={onImport}
               onEdit={openVersion}
               onInstall={onOpenJob}
               onBrowseMods={onBrowseMods}
@@ -111,25 +118,20 @@ export default function NativeWorkspace({
               onOpenJob((await store.install(id)).job_id)
             }
             onDelete={setDeleting}
-            onImport={() => setDialog("import")}
+            onImport={onImport}
             onDownload={onDownloadGame}
           />
         </div>
       )}
-      {dialog === "import" && (
-        <Dialog
-          title="导入本地整合包"
-          onClose={() => {
-            if (!busy) setDialog(null);
-          }}
-        >
+      {importOpen && (
+        <Dialog title="导入本地整合包" onClose={onCloseImport}>
           <div className="dialog-body form-stack">
             <div className="native-import-instruction">
               <PackagePlus size={28} />
               <h3>拖入即可开始</h3>
               <p>
-                把 Modrinth .mrpack
-                文件拖到启动器窗口，松开后自动创建实例并进入安装任务。
+                把 .mrpack、整合包 .zip 或分发清单 .json
+                拖到启动器窗口，松开后自动创建实例并进入安装流程。
               </p>
             </div>
             <form
@@ -138,14 +140,15 @@ export default function NativeWorkspace({
                 event.preventDefault();
                 setBusy(true);
                 setError("");
-                void store
-                  .importAndInstall(path.trim())
-                  .then((result) => {
-                    setDialog(null);
+                backgroundDownload(async () => {
+                  try {
+                    const result = await store.importAndInstall(path.trim());
                     onOpenJob(result.jobId);
-                  })
-                  .catch((cause) => setError(getErrorMessage(cause)))
-                  .finally(() => setBusy(false));
+                  } finally {
+                    setBusy(false);
+                  }
+                });
+                onCloseImport();
               }}
             >
               <PathField
@@ -154,7 +157,7 @@ export default function NativeWorkspace({
                 value={path}
                 disabled={busy}
                 onChange={setPath}
-                placeholder="选择或粘贴 .mrpack 文件路径"
+                placeholder="选择或粘贴 .mrpack、.zip 或 .json 文件路径"
                 required
               />
               <button
@@ -164,6 +167,11 @@ export default function NativeWorkspace({
                 {busy ? "正在导入…" : "导入并安装"}
               </button>
             </form>
+            {busy && (
+              <p className="secondary-intro" role="status">
+                {transfer ? taskPhase(transfer) : "正在准备游戏安装任务"}
+              </p>
+            )}
             {error && (
               <p className="inline-error" role="alert">
                 {error}
@@ -208,3 +216,4 @@ export default function NativeWorkspace({
     </>
   );
 }
+import { taskPhase } from "../lib/downloadStages";

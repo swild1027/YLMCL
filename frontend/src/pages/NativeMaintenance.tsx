@@ -1,14 +1,12 @@
 import { useState } from "react";
-import { Settings2 } from "lucide-react";
 import type { VersionTab } from "../components/NativeInstanceEditor";
 import NativeRuntime from "../components/NativeRuntime";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
-import { describeInstanceJava } from "../lib/instanceDisplay";
+import NativeJava from "./NativeJava";
 import "./native-product.css";
 
 export default function NativeMaintenance({
   mode,
-  onEdit,
 }: {
   mode: "java" | "tools";
   onEdit: (id: string, tab: VersionTab) => void;
@@ -23,43 +21,21 @@ export default function NativeMaintenance({
     null;
   return (
     <section aria-label={mode === "java" ? "Java 环境" : "运行与诊断"}>
-      <header className="native-page-heading">
-        <div>
-          <h1>{mode === "java" ? "Java 环境" : "运行与诊断"}</h1>
-          <p>
-            {mode === "java"
-              ? "查看各实例的 Java，或为其中一个实例更换运行环境。"
-              : "查看所选实例的运行状态和最近一次游戏日志。"}
-          </p>
-        </div>
-      </header>
+      {mode !== "java" && (
+        <header className="native-page-heading">
+          <div>
+            <h1>运行与诊断</h1>
+            <p>查看所选实例的运行状态和最近一次游戏日志。</p>
+          </div>
+        </header>
+      )}
       {store.error && (
         <p className="inline-error" role="alert">
           {store.error}
         </p>
       )}
       {mode === "java" ? (
-        <div className="native-instance-list">
-          {store.instances.map((item) => (
-            <div className="native-instance-row" key={item.id}>
-              <div className="native-row-select">
-                <strong>{item.name}</strong>
-                <span>{describeInstanceJava(item.java)}</span>
-              </div>
-              <button
-                className="button"
-                onClick={() => onEdit(item.id, "settings")}
-              >
-                <Settings2 size={15} /> 设置 Java
-              </button>
-            </div>
-          ))}
-          {!store.loading && !store.instances.length && (
-            <p className="native-empty-row">
-              创建实例后，可在这里查看并调整 Java。
-            </p>
-          )}
-        </div>
+        <NativeJava />
       ) : (
         <>
           <label className="field native-diagnostics-select">

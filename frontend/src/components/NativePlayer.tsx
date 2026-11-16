@@ -56,7 +56,12 @@ export default function NativePlayer({
             {account?.name ?? (loading ? "正在读取玩家" : "玩家外观")}
           </strong>
           <small>
-            {target.kind === "account" ? "微软正版" : "实例离线身份"} · 更换皮肤
+            {target.kind === "account"
+              ? target.id.startsWith("littleskin-")
+                ? "LittleSkin"
+                : "微软正版"
+              : "实例离线身份"}{" "}
+            · 更换皮肤
           </small>
         </span>
         <Shirt size={17} />

@@ -32,8 +32,8 @@ pub struct PackFile {
     /// A validated game-directory-relative path.
     pub path: String,
     pub size: Option<u64>,
-    pub sha1: String,
-    pub sha512: Option<String>,
+    pub hash_format: String,
+    pub hash: String,
     pub downloads: Vec<String>,
 }
 
@@ -202,12 +202,6 @@ fn parse_files(value: Option<&Value>) -> Result<Vec<PackFile>, ModpackError> {
                 field: "files.hashes.sha1",
                 reason: format!("{path} has no 40-character SHA-1"),
             })?;
-        let sha512 = hashes
-            .get("sha512")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|sha512| is_hex_digest(sha512, 128))
-            .map(str::to_string);
         let downloads = entry
             .get("downloads")
             .and_then(Value::as_array)
@@ -229,8 +223,8 @@ fn parse_files(value: Option<&Value>) -> Result<Vec<PackFile>, ModpackError> {
         files.push(PackFile {
             path: path.to_string(),
             size: entry.get("fileSize").and_then(Value::as_u64),
-            sha1: sha1.to_string(),
-            sha512,
+            hash_format: "sha1".into(),
+            hash: sha1.to_string(),
             downloads,
         });
     }
@@ -240,7 +234,7 @@ fn parse_files(value: Option<&Value>) -> Result<Vec<PackFile>, ModpackError> {
 /// Launcher-managed directories a pack must not overwrite.
 const MANAGED_PREFIXES: &[&str] = &[".ylmcl", "assets", "libraries", "versions"];
 
-fn validate_game_path(path: &str) -> Result<(), ModpackError> {
+pub fn validate_game_path(path: &str) -> Result<(), ModpackError> {
     let normalized = path.replace('\\', "/");
     if normalized.starts_with('/')
         || normalized
@@ -319,7 +313,9 @@ mod tests {
         assert_eq!(loader.version, "0.14.23");
         assert_eq!(plan.files.len(), 51);
         assert!(
-            plan.files.iter().all(|file| is_hex_digest(&file.sha1, 40)),
+            plan.files
+                .iter()
+                .all(|file| file.hash_format == "sha1" && is_hex_digest(&file.hash, 40)),
             "every managed file keeps its SHA-1"
         );
         let counts = count_by_top_level(&plan.files);

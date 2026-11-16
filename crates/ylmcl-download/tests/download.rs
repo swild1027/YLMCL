@@ -4,13 +4,15 @@ use std::time::{Duration, Instant};
 
 use common::{meta_of, part_of, range_body, sha1, temp_dir, MockServer};
 use ylmcl_download::{
-    CancelToken, DownloadConfig, DownloadError, DownloadManager, DownloadOptions, DownloadSpec,
-    SourceHealthConfig,
+    CancelToken, DownloadConfig, DownloadError, DownloadManager, DownloadOptions, DownloadRuntime,
+    DownloadSpec, SourceHealthConfig,
 };
 
 fn config() -> DownloadConfig {
     DownloadConfig {
         concurrency: 4,
+        origin_concurrency: 4,
+        adaptive: None,
         max_attempts: 3,
         base_backoff: Duration::from_millis(5),
         max_backoff: Duration::from_millis(50),
@@ -29,13 +31,548 @@ fn manager() -> DownloadManager {
     DownloadManager::new(config()).unwrap()
 }
 
+#[tokio::test]
+async fn all_external_hashes_share_verified_blobs_and_gc_prunes_aliases() {
+    use ylmcl_storage::{hash_bytes, FileHash, HashAlgorithm};
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let body = b"hello world";
+    for (index, algorithm) in [
+        HashAlgorithm::Sha1,
+        HashAlgorithm::Sha256,
+        HashAlgorithm::Sha512,
+        HashAlgorithm::Md5,
+        HashAlgorithm::Murmur2,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let cache = dir.path().join(format!("cache-{index}"));
+        let spec = DownloadSpec::with_checksum(
+            [server.url("/ok")],
+            FileHash {
+                algorithm,
+                value: hash_bytes(body, algorithm),
+            },
+            Some(body.len() as u64),
+        );
+        let first = dir.path().join(format!("first-{index}"));
+        let second = dir.path().join(format!("second-{index}"));
+        let download = manager();
+        let (a, b) = tokio::join!(
+            download.copy_cached(
+                &cache,
+                &spec,
+                &first,
+                DownloadOptions::default(),
+                Duration::from_secs(3),
+                true
+            ),
+            download.copy_cached(
+                &cache,
+                &spec,
+                &second,
+                DownloadOptions::default(),
+                Duration::from_secs(3),
+                true
+            )
+        );
+        a.unwrap();
+        b.unwrap();
+        assert_eq!(
+            server.hits("/ok"),
+            index + 1,
+            "concurrent users download once for {algorithm:?}"
+        );
+        assert_eq!(std::fs::read(&second).unwrap(), body);
+        std::fs::write(&first, b"user edit").unwrap();
+        assert_eq!(std::fs::read(&second).unwrap(), body);
+        assert_eq!(
+            std::fs::read(cache.join(format!("{}.blob", sha1(body)))).unwrap(),
+            body
+        );
+        let aliases = cache.join(".ylmcl/aliases");
+        let report = ylmcl_download::gc_download_cache(
+            &cache,
+            &ylmcl_download::CacheGcPolicy {
+                max_idle: Duration::ZERO,
+                max_bytes: 0,
+            },
+            &Default::default(),
+            std::time::SystemTime::now() + Duration::from_secs(1),
+        )
+        .await
+        .unwrap();
+        assert!(!report.deleted.is_empty());
+        if aliases.exists() {
+            assert_eq!(std::fs::read_dir(aliases).unwrap().count(), 0);
+        }
+    }
+}
+
+#[tokio::test]
+async fn corrupt_external_cache_is_revalidated_and_refetched() {
+    use ylmcl_storage::{hash_bytes, FileHash, HashAlgorithm};
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let cache = dir.path().join("cache");
+    let spec = DownloadSpec::with_checksum(
+        [server.url("/ok")],
+        FileHash::new("sha512", hash_bytes(b"hello world", HashAlgorithm::Sha512)).unwrap(),
+        Some(11),
+    );
+    let download = manager();
+    download
+        .copy_cached(
+            &cache,
+            &spec,
+            &dir.path().join("a"),
+            DownloadOptions::default(),
+            Duration::from_secs(3),
+            true,
+        )
+        .await
+        .unwrap();
+    std::fs::write(
+        cache.join(format!("{}.blob", sha1(b"hello world"))),
+        b"wrong bytes",
+    )
+    .unwrap();
+    download
+        .copy_cached(
+            &cache,
+            &spec,
+            &dir.path().join("b"),
+            DownloadOptions::default(),
+            Duration::from_secs(3),
+            true,
+        )
+        .await
+        .unwrap();
+    assert_eq!(server.hits("/ok"), 2);
+    assert_eq!(std::fs::read(dir.path().join("b")).unwrap(), b"hello world");
+}
+
+#[tokio::test]
+async fn external_cache_requires_the_canonical_sha1_even_when_the_external_hash_matches() {
+    use ylmcl_storage::{hash_bytes, FileHash, HashAlgorithm};
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let cache = dir.path().join("cache");
+    let body = b"hello world";
+    let spec = DownloadSpec::with_checksum(
+        [server.url("/ok")],
+        FileHash::new("sha512", hash_bytes(body, HashAlgorithm::Sha512)).unwrap(),
+        Some(body.len() as u64),
+    );
+    let download = manager();
+    let copy = |name| {
+        let target = dir.path().join(name);
+        let download = &download;
+        let cache = &cache;
+        let spec = &spec;
+        async move {
+            download
+                .copy_cached(
+                    cache,
+                    spec,
+                    &target,
+                    DownloadOptions::default(),
+                    Duration::from_secs(3),
+                    true,
+                )
+                .await
+                .unwrap();
+            assert_eq!(std::fs::read(target).unwrap(), body);
+        }
+    };
+    copy("first").await;
+    let mut aliases = std::fs::read_dir(cache.join(".ylmcl/aliases")).unwrap();
+    let alias = aliases.next().unwrap().unwrap().path();
+    assert!(aliases.next().is_none());
+    let wrong_sha = sha1(b"unrelated content");
+    let wrong_blob = cache.join(format!("{wrong_sha}.blob"));
+    std::fs::write(&wrong_blob, body).unwrap();
+    std::fs::write(&alias, serde_json::to_vec(&wrong_sha).unwrap()).unwrap();
+
+    copy("second").await;
+    assert_eq!(server.hits("/ok"), 2, "wrong canonical identity is a miss");
+    let repaired: String = serde_json::from_slice(&std::fs::read(&alias).unwrap()).unwrap();
+    assert_eq!(repaired, sha1(body));
+    assert_eq!(std::fs::read(&wrong_blob).unwrap(), body);
+    copy("third").await;
+    assert_eq!(server.hits("/ok"), 2, "repaired alias is a cache hit");
+}
+
 fn spec(server: &MockServer, paths: &[&str], body: &[u8]) -> DownloadSpec {
     DownloadSpec {
         sources: paths.iter().map(|path| server.url(path)).collect(),
-        sha1: sha1(body),
+        checksum: ylmcl_storage::FileHash::sha1(sha1(body)),
         size: Some(body.len() as u64),
         mirror_allowed: true,
     }
+}
+
+#[tokio::test]
+async fn metadata_uses_the_same_health_memory_without_counting_a_failure_twice() {
+    let server = MockServer::start().await;
+    let download = manager();
+    let cancel = CancelToken::default();
+    let source = server.url("/always-500");
+    for _ in 0..3 {
+        assert!(download.fetch_bytes(&source, 1024, &cancel).await.is_err());
+    }
+    assert_eq!(
+        download
+            .health()
+            .rank(std::slice::from_ref(&source), Instant::now())[0]
+            .failures,
+        3
+    );
+    download
+        .fetch_bytes(&server.url("/ok"), 1024, &cancel)
+        .await
+        .unwrap();
+    assert_eq!(
+        download
+            .health()
+            .rank(std::slice::from_ref(&source), Instant::now())[0]
+            .failures,
+        0
+    );
+}
+
+#[tokio::test]
+async fn child_preparation_stop_preserves_parent_pause_and_parent_stop_wakes_children() {
+    let parent = CancelToken::default();
+    let child = parent.child();
+    parent.set_paused(true);
+    child.cancel();
+    assert!(parent.is_paused());
+    assert!(!parent.is_cancelled());
+    assert!(!child.ready().await);
+    let next = parent.child();
+    parent.cancel();
+    assert!(!next.ready().await);
+    tokio::time::timeout(Duration::from_secs(1), next.wait())
+        .await
+        .unwrap();
+}
+
+#[tokio::test]
+async fn real_http_pressure_reduces_only_the_affected_origin() {
+    let bad = MockServer::start().await;
+    let good = MockServer::start().await;
+    let dir = temp_dir();
+    let config = DownloadConfig {
+        concurrency: 8,
+        origin_concurrency: 4,
+        adaptive: Some(ylmcl_download::AdaptiveConfig {
+            initial: 4,
+            min: 1,
+            max: 4,
+            window: Duration::from_millis(200),
+        }),
+        max_attempts: 3,
+        base_backoff: Duration::from_millis(1),
+        max_backoff: Duration::from_millis(2),
+        ..config()
+    };
+    let runtime = DownloadRuntime::new(&config).unwrap();
+    let download = runtime.manager(config).unwrap();
+    download
+        .download(
+            &spec(&good, &["/ok"], b"hello world"),
+            dir.path().join("good"),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    assert!(download
+        .download(
+            &spec(&bad, &["/always-500"], b"hello world"),
+            dir.path().join("bad"),
+            Default::default()
+        )
+        .await
+        .is_err());
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            let origins = download.origin_activity();
+            if origins
+                .iter()
+                .any(|origin| origin.origin == bad.url("") && origin.request_limit == 2)
+            {
+                assert_eq!(
+                    origins
+                        .iter()
+                        .find(|origin| origin.origin == good.url(""))
+                        .unwrap()
+                        .request_limit,
+                    4
+                );
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("per-origin sampler did not observe real HTTP pressure");
+    assert_eq!(download.available_permits(), 8);
+}
+
+#[tokio::test]
+async fn an_origin_wait_does_not_reserve_a_global_slot_and_can_be_cancelled() {
+    let origin_a = MockServer::start().await;
+    let origin_b = MockServer::start().await;
+    let dir = temp_dir();
+    let config = DownloadConfig {
+        concurrency: 2,
+        origin_concurrency: 1,
+        adaptive: None,
+        idle_timeout: Duration::from_secs(10),
+        ..config()
+    };
+    let runtime = DownloadRuntime::new(&config).unwrap();
+    let manager = runtime.manager(config.clone()).unwrap();
+    let second_task = runtime.manager(config.clone()).unwrap();
+    let healthy_task = runtime.manager(config).unwrap();
+    let a1 = spec(&origin_a, &["/hold-body"], b"hello world");
+    let a2 = spec(&origin_a, &["/ok"], b"hello world");
+    let b = spec(&origin_b, &["/ok"], b"hello world");
+    let cancel = CancelToken::default();
+    let first = manager.download(&a1, dir.path().join("a1"), DownloadOptions::default());
+    let other_requests = async {
+        origin_a.held_body_started().await;
+        let queued = second_task.download(
+            &a2,
+            dir.path().join("a2"),
+            DownloadOptions {
+                cancel: Some(cancel.clone()),
+                ..Default::default()
+            },
+        );
+        let healthy = async {
+            healthy_task
+                .download(&b, dir.path().join("b"), DownloadOptions::default())
+                .await
+                .unwrap();
+            assert_eq!(origin_a.hits("/ok"), 0);
+            assert_eq!(manager.available_permits(), 1);
+            cancel.cancel();
+        };
+        let (queued, ()) = tokio::join!(biased; queued, healthy);
+        assert!(matches!(queued, Err(DownloadError::Cancelled { .. })));
+        origin_a.finish_held_body();
+    };
+    let (first, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(first, other_requests)
+    })
+    .await
+    .expect("the healthy origin must finish while A's body is held");
+    first.unwrap();
+    assert_eq!(origin_a.hits("/ok"), 0);
+    assert_eq!(manager.available_permits(), 2);
+}
+
+#[tokio::test]
+async fn tripping_one_tasks_circuit_releases_its_slot_without_stopping_others() {
+    let origin_a = MockServer::start().await;
+    let origin_b = MockServer::start().await;
+    let dir = temp_dir();
+    let config = DownloadConfig {
+        concurrency: 1,
+        idle_timeout: Duration::from_secs(10),
+        ..config()
+    };
+    let runtime = DownloadRuntime::new(&config).unwrap();
+    let task_a = runtime.manager(config.clone()).unwrap();
+    let task_b = runtime.manager(config).unwrap();
+    let a = spec(&origin_a, &["/hold-body"], b"hello world");
+    let b = spec(&origin_b, &["/ok"], b"hello world");
+    let a_transfer = task_a.download(&a, dir.path().join("a"), Default::default());
+    let b_transfer = async {
+        origin_a.held_body_started().await;
+        assert_eq!(task_b.available_permits(), 0);
+        task_a.abort_handle().abort();
+        task_b
+            .download(&b, dir.path().join("b"), Default::default())
+            .await
+    };
+    let (a_result, b_result) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(a_transfer, b_transfer)
+    })
+    .await
+    .expect("a task's circuit must release shared capacity");
+    assert!(matches!(a_result, Err(DownloadError::CircuitOpen { .. })));
+    assert_eq!(b_result.unwrap().bytes, 11);
+    let source = task_b.health().rank(&a.sources, Instant::now());
+    assert_eq!(source[0].failures, 0);
+    assert!(!source[0].cooling);
+    assert_eq!(task_b.available_permits(), 1);
+    origin_a.finish_held_body();
+}
+
+#[tokio::test]
+async fn a_redirect_releases_its_origin_and_waits_for_the_destination() {
+    let origin_a = MockServer::start().await;
+    let origin_b = MockServer::start().await;
+    origin_b.redirect_to(origin_a.url("/ok?signature=test-only"));
+    let dir = temp_dir();
+    let manager = DownloadManager::new(DownloadConfig {
+        concurrency: 2,
+        origin_concurrency: 1,
+        adaptive: None,
+        idle_timeout: Duration::from_secs(10),
+        ..config()
+    })
+    .unwrap();
+    let held = spec(&origin_a, &["/hold-body"], b"hello world");
+    let redirect = spec(&origin_b, &["/redirect"], b"hello world");
+    let healthy = spec(&origin_b, &["/ok"], b"hello world");
+    let hold = manager.download(&held, dir.path().join("held"), Default::default());
+    let redirects = async {
+        origin_a.held_body_started().await;
+        let redirected =
+            manager.download(&redirect, dir.path().join("redirected"), Default::default());
+        let check = async {
+            while origin_b.hits("/redirect") == 0 {
+                tokio::task::yield_now().await;
+            }
+            manager
+                .download(&healthy, dir.path().join("healthy"), Default::default())
+                .await
+                .unwrap();
+            assert_eq!(origin_a.hits("/ok?signature=test-only"), 0);
+            origin_a.finish_held_body();
+        };
+        let (report, ()) = tokio::join!(redirected, check);
+        assert_eq!(report.unwrap().source_url, origin_a.url("/ok"));
+    };
+    let (held_report, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(hold, redirects)
+    })
+    .await
+    .expect("the redirect must release the first origin while waiting for the second");
+    held_report.unwrap();
+    assert_eq!(origin_a.hits("/ok?signature=test-only"), 1);
+}
+
+#[tokio::test]
+async fn retry_after_blocks_only_its_origin_and_cancel_stops_the_retry() {
+    let origin_a = MockServer::start().await;
+    let origin_b = MockServer::start().await;
+    let origin_c = MockServer::start().await;
+    let dir = temp_dir();
+    let manager = DownloadManager::new(DownloadConfig {
+        concurrency: 1,
+        ..config()
+    })
+    .unwrap();
+    let a = spec(&origin_a, &["/rate-long"], b"hello world");
+    let b = spec(&origin_b, &["/ok"], b"hello world");
+    let c = spec(&origin_c, &["/ok"], b"hello world");
+    let url_a = reqwest::Url::parse(&a.sources[0]).unwrap();
+    let url_b = reqwest::Url::parse(&b.sources[0]).unwrap();
+    let url_c = reqwest::Url::parse(&c.sources[0]).unwrap();
+    let cancel = CancelToken::default();
+    let waiting = manager.download(
+        &a,
+        dir.path().join("a"),
+        DownloadOptions {
+            cancel: Some(cancel.clone()),
+            ..Default::default()
+        },
+    );
+    let healthy = async {
+        while manager.health().remaining(&url_a, Instant::now()).is_none() {
+            tokio::task::yield_now().await;
+        }
+        assert!(manager.health().remaining(&url_b, Instant::now()).is_none());
+        assert!(manager.health().remaining(&url_c, Instant::now()).is_none());
+        let start = Instant::now();
+        let (b, c) = tokio::join!(
+            manager.download(&b, dir.path().join("b"), DownloadOptions::default()),
+            manager.download(&c, dir.path().join("c"), DownloadOptions::default()),
+        );
+        b.unwrap();
+        c.unwrap();
+        eprintln!("both healthy origins published in {:?}", start.elapsed());
+        assert_eq!(origin_b.hits("/ok"), 1);
+        assert_eq!(origin_c.hits("/ok"), 1);
+        assert_eq!(origin_a.hits("/rate-long"), 1);
+        cancel.cancel();
+    };
+    let (waiting, ()) = tokio::time::timeout(Duration::from_secs(5), async {
+        tokio::join!(waiting, healthy)
+    })
+    .await
+    .expect("both healthy origins must finish during the other origin's deadline");
+    assert!(matches!(waiting, Err(DownloadError::Cancelled { .. })));
+    assert_eq!(origin_a.hits("/rate-long"), 1);
+    assert_eq!(manager.available_permits(), 1);
+}
+
+#[tokio::test]
+async fn source_declared_hashes_share_fallback_and_atomic_publication() {
+    use ylmcl_storage::{hash_bytes, FileHash, HashAlgorithm};
+    for algorithm in [
+        HashAlgorithm::Sha1,
+        HashAlgorithm::Sha256,
+        HashAlgorithm::Sha512,
+        HashAlgorithm::Md5,
+        HashAlgorithm::Murmur2,
+    ] {
+        let server = MockServer::start().await;
+        let dir = temp_dir();
+        let destination = dir.path().join("artifact");
+        tokio::fs::write(&destination, b"previous good file")
+            .await
+            .unwrap();
+        let checksum =
+            FileHash::new(algorithm.name(), hash_bytes(b"hello world", algorithm)).unwrap();
+        let report = manager()
+            .download(
+                &DownloadSpec::with_checksum(
+                    [server.url("/bad-sha"), server.url("/ok")],
+                    checksum,
+                    Some(11),
+                ),
+                &destination,
+                DownloadOptions::default(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(report.source_index, 1);
+        assert_eq!(report.sha1, sha1(b"hello world"));
+        assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
+        assert!(!part_of(&destination).exists());
+        assert!(!meta_of(&destination).exists());
+    }
+}
+
+#[tokio::test]
+async fn sha256_parts_resume_and_verify_before_replacing_the_target() {
+    use ylmcl_storage::{hash_bytes, FileHash, HashAlgorithm};
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("resume");
+    let body = range_body();
+    tokio::fs::write(part_of(&destination), &body[..1000])
+        .await
+        .unwrap();
+    let checksum = FileHash::new("sha256", hash_bytes(&body, HashAlgorithm::Sha256)).unwrap();
+    let report = manager()
+        .download(
+            &DownloadSpec::with_checksum([server.url("/range")], checksum, Some(body.len() as u64)),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(server.last_range().as_deref(), Some("bytes=1000-"));
+    assert_eq!(report.resumed_from, 1000);
+    assert_eq!(tokio::fs::read(destination).await.unwrap(), body);
 }
 
 #[tokio::test]
@@ -80,6 +617,28 @@ async fn requests_identity_encoding_so_hashes_match_the_wire_bytes() {
 }
 
 #[tokio::test]
+async fn published_file_stays_successful_when_partial_cleanup_fails() {
+    let server = MockServer::start().await;
+    for known_size in [true, false] {
+        let dir = temp_dir();
+        let target = dir.path().join("download");
+        // An inaccessible sidecar must not undo the publication fact.
+        tokio::fs::create_dir(meta_of(&target)).await.unwrap();
+        let mut request = spec(&server, &["/ok"], b"hello world");
+        if !known_size {
+            request.size = None;
+        }
+        let report = manager()
+            .download(&request, &target, DownloadOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(tokio::fs::read(&target).await.unwrap(), b"hello world");
+        assert_eq!(report.sha1, sha1(b"hello world"));
+        assert!(meta_of(&target).is_dir());
+    }
+}
+
+#[tokio::test]
 async fn does_not_retry_404() {
     let server = MockServer::start().await;
     let dir = temp_dir();
@@ -121,6 +680,8 @@ async fn falls_back_to_mirror_after_404() {
     assert_eq!(server.hits("/mirror-primary"), 1);
     assert_eq!(server.hits("/mirror-secondary"), 1);
     assert_eq!(report.source_index, 1);
+    assert_eq!(report.attempts, 2);
+    assert_eq!(report.network_bytes, 11);
     assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
 }
 
@@ -194,7 +755,7 @@ async fn a_cooling_primary_is_skipped_before_any_request_is_sent() {
         .download(
             &DownloadSpec {
                 sources: vec![primary, fallback],
-                sha1: sha1(b"hello world"),
+                checksum: ylmcl_storage::FileHash::sha1(sha1(b"hello world")),
                 size: Some(11),
                 mirror_allowed: true,
             },
@@ -236,7 +797,7 @@ async fn waits_for_a_cooldown_that_returns_inside_the_limit() {
         .download(
             &DownloadSpec {
                 sources: vec![source],
-                sha1: sha1(b"hello world"),
+                checksum: ylmcl_storage::FileHash::sha1(sha1(b"hello world")),
                 size: Some(11),
                 mirror_allowed: true,
             },
@@ -282,7 +843,7 @@ async fn a_cooldown_wait_does_not_hold_a_concurrency_permit() {
         let destination = dir.path().join("one.bin");
         let spec = DownloadSpec {
             sources: vec![cooling],
-            sha1: sha1(b"hello world"),
+            checksum: ylmcl_storage::FileHash::sha1(sha1(b"hello world")),
             size: Some(11),
             mirror_allowed: true,
         };
@@ -310,7 +871,7 @@ async fn a_cooldown_wait_does_not_hold_a_concurrency_permit() {
         .download(
             &DownloadSpec {
                 sources: vec![healthy],
-                sha1: sha1(b"hello world"),
+                checksum: ylmcl_storage::FileHash::sha1(sha1(b"hello world")),
                 size: Some(11),
                 mirror_allowed: true,
             },
@@ -355,7 +916,7 @@ async fn every_source_cooling_is_a_distinct_error_without_a_request() {
         .download(
             &DownloadSpec {
                 sources: vec![primary],
-                sha1: sha1(b"hello world"),
+                checksum: ylmcl_storage::FileHash::sha1(sha1(b"hello world")),
                 size: Some(11),
                 mirror_allowed: true,
             },
@@ -410,6 +971,53 @@ async fn retries_429_and_honors_retry_after_zero() {
 }
 
 #[tokio::test]
+async fn server_retry_after_is_not_shortened_by_local_backoff_cap() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let destination = dir.path().join("rate-wait.bin");
+    let started = Instant::now();
+    let report = manager()
+        .download(
+            &spec(&server, &["/rate-wait"], b"hello world"),
+            &destination,
+            DownloadOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert!(started.elapsed() >= Duration::from_secs(1));
+    assert_eq!(server.hits("/rate-wait"), 2);
+    assert_eq!(report.attempts, 2);
+    assert_eq!(tokio::fs::read(destination).await.unwrap(), b"hello world");
+}
+
+#[tokio::test]
+async fn a_complete_part_is_published_only_if_its_checksum_matches() {
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let body = b"hello world";
+    let download = manager();
+    let spec = spec(&server, &["/ok"], body);
+
+    for (name, seeded, expected_hits) in [("good", body, 0), ("bad", b"wrong bytes", 1)] {
+        let destination = dir.path().join(name);
+        let part = part_of(&destination);
+        std::fs::write(&destination, b"previous contents").unwrap();
+        std::fs::write(&part, seeded).unwrap();
+        let report = download
+            .download(&spec, &destination, DownloadOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(server.hits("/ok"), expected_hits);
+        assert_eq!(
+            report.network_bytes,
+            expected_hits as u64 * body.len() as u64
+        );
+        assert_eq!(std::fs::read(destination).unwrap(), body);
+        assert!(!part.exists());
+    }
+}
+
+#[tokio::test]
 async fn resumes_partial_download_from_an_existing_part_file() {
     let server = MockServer::start().await;
     let dir = temp_dir();
@@ -429,6 +1037,7 @@ async fn resumes_partial_download_from_an_existing_part_file() {
         .unwrap();
 
     assert_eq!(report.resumed_from, 1000);
+    assert_eq!(report.network_bytes, (body.len() - 1000) as u64);
     assert_eq!(server.last_range().as_deref(), Some("bytes=1000-"));
     assert_eq!(tokio::fs::read(&destination).await.unwrap(), body);
 }
@@ -528,7 +1137,7 @@ async fn a_stalled_source_is_replaced_by_the_next_mirror() {
         .await
         .unwrap();
 
-    assert_eq!(report.attempts, 1);
+    assert_eq!(report.attempts, 2);
     assert_eq!(tokio::fs::read(&destination).await.unwrap(), b"hello world");
 }
 
@@ -600,8 +1209,7 @@ async fn cancellation_keeps_part_for_resume() {
             &destination,
             DownloadOptions {
                 cancel: Some(token),
-                progress: None,
-                cooldown_wait_limit: None,
+                ..DownloadOptions::default()
             },
         )
         .await
@@ -684,7 +1292,7 @@ async fn rejects_an_empty_source_list_without_touching_disk() {
     let destination = dir.path().join("empty.bin");
     let spec = DownloadSpec {
         sources: Vec::new(),
-        sha1: sha1(b"hello world"),
+        checksum: ylmcl_storage::FileHash::sha1(sha1(b"hello world")),
         size: Some(11),
         mirror_allowed: true,
     };
@@ -724,23 +1332,35 @@ async fn bounded_unknown_size_rejects_overflow_without_replacing_a_good_file() {
 }
 
 #[tokio::test]
-async fn parallel_files_share_one_bucket() {
+async fn file_and_metadata_tasks_share_one_bucket_and_keep_separate_byte_counters() {
     let body = range_body();
     let server = MockServer::start().await;
-    let download = DownloadManager::new(DownloadConfig {
+    let config = DownloadConfig {
         speed_limit: Some(128 * 1024),
         ..config()
-    })
-    .unwrap();
+    };
+    let runtime = DownloadRuntime::new(&config).unwrap();
+    let download_one = runtime.manager(config.clone()).unwrap();
+    let download_two = runtime.manager(config).unwrap();
     let dir = temp_dir();
     let artifact = spec(&server, &["/no-range"], &body);
+    let url = server.url("/no-range");
+    let cancel = CancelToken::default();
     let started = Instant::now();
     let (first, second) = tokio::join!(
-        download.download(&artifact, dir.path().join("one"), Default::default()),
-        download.download(&artifact, dir.path().join("two"), Default::default()),
+        download_one.download(&artifact, dir.path().join("one"), Default::default()),
+        download_two.fetch_bytes(&url, body.len(), &cancel),
     );
     first.unwrap();
-    second.unwrap();
+    assert_eq!(second.unwrap(), body);
+    for download in [&download_one, &download_two] {
+        assert_eq!(
+            download
+                .network_counter()
+                .load(std::sync::atomic::Ordering::Relaxed),
+            body.len() as u64
+        );
+    }
     assert!(
         started.elapsed() >= Duration::from_millis(900),
         "two 64 KiB files at 128 KiB/s: {:?}",

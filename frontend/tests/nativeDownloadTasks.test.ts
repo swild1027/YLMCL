@@ -1,0 +1,169 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import {
+  createTaskObserver,
+  type DownloadTaskList,
+  type DownloadTaskSnapshot,
+} from "../src/lib/nativeDownloadTasks";
+import { taskStages } from "../src/lib/downloadStages";
+
+function deferred<T>() {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((done) => {
+    resolve = done;
+  });
+  return { promise, resolve };
+}
+const tick = () => new Promise<void>((resolve) => setImmediate(resolve));
+function snapshot(attempt = 1): DownloadTaskSnapshot {
+  return {
+    task_id: "stable-task",
+    execution_id: "execution-" + attempt,
+    attempt,
+    kind: "pack",
+    title: "Fixture",
+    instance_id: null,
+    created_unix_ms: 1,
+    updated_unix_ms: 2,
+    state: "running",
+    phase: "downloading_archive",
+    stages: [
+      {
+        id: "reading_manifest",
+        state: "waiting",
+        completed: null,
+        total: null,
+        unit: null,
+      },
+      {
+        id: "downloading_archive",
+        state: "active",
+        completed: 10,
+        total: null,
+        unit: "bytes",
+      },
+    ],
+    execution: { job_id: "stable-task", state: "running" },
+    network_bytes: 10,
+    verified_bytes: null,
+    total_bytes: null,
+    total_bytes_complete: false,
+    can_pause: true,
+    can_resume: false,
+    can_cancel: true,
+    can_retry: false,
+    control_reason: null,
+    error: null,
+    persistence_error: null,
+    result: null,
+    previous_attempts: [],
+    sources: [],
+  };
+}
+const list = (task = snapshot()): DownloadTaskList => ({
+  tasks: [task],
+  issues: [],
+});
+
+test("initial observation stays unknown until Rust returns its durable list", async () => {
+  const pending = deferred<DownloadTaskList>();
+  const store = createTaskObserver(() => pending.promise, 10_000);
+  assert.equal(store.getSnapshot().loading, true);
+  const stop = store.start();
+  pending.resolve(list());
+  await tick();
+  assert.equal(store.getSnapshot().loading, false);
+  assert.equal(store.getSnapshot().tasks[0].task_id, "stable-task");
+  stop();
+});
+
+test("a disposed observer and an old read cannot overwrite a restarted execution", async () => {
+  const old = deferred<DownloadTaskList>(),
+    fresh = deferred<DownloadTaskList>();
+  let calls = 0;
+  const store = createTaskObserver(
+    () => (++calls === 1 ? old : fresh).promise,
+    10_000,
+  );
+  const stop = store.start();
+  stop();
+  const stopNew = store.start();
+  fresh.resolve(list(snapshot(2)));
+  await tick();
+  old.resolve(list(snapshot(1)));
+  await tick();
+  assert.equal(store.getSnapshot().tasks[0].attempt, 2);
+  stopNew();
+});
+
+test("refresh invalidates a pending old snapshot without inventing control results", async () => {
+  const old = deferred<DownloadTaskList>(),
+    fresh = deferred<DownloadTaskList>();
+  let calls = 0;
+  const store = createTaskObserver(
+    () => (++calls === 1 ? old : fresh).promise,
+    10_000,
+  );
+  const stop = store.start();
+  store.refresh();
+  fresh.resolve(list(snapshot(2)));
+  await tick();
+  old.resolve(
+    list({
+      ...snapshot(1),
+      state: "failed",
+      error: { code: "install_failed", message: "old" },
+    }),
+  );
+  await tick();
+  assert.equal(store.getSnapshot().tasks[0].state, "running");
+  assert.equal(store.getSnapshot().tasks[0].error, null);
+  assert.equal(store.getSnapshot().tasks.length, 1);
+  stop();
+});
+
+test("the view preserves simultaneous stages and unknown byte totals exactly", () => {
+  const task = snapshot();
+  const stages = taskStages(task);
+  assert.equal(
+    stages[0].state,
+    "queued",
+    "a later active phase cannot complete an earlier dependency",
+  );
+  assert.equal(stages[1].state, "active");
+  assert.equal(stages[1].total, undefined);
+  assert.equal(taskStages({ ...task, state: "paused" })[1].state, "paused");
+  assert.equal(
+    taskStages({
+      ...task,
+      state: "running",
+      can_pause: false,
+      control_reason: "committing",
+    })[1].state,
+    "active",
+  );
+});
+
+test("history read issues remain visible while valid tasks stay observable", async () => {
+  const task = snapshot();
+  const store = createTaskObserver(
+    async () => ({
+      tasks: [task],
+      issues: [
+        { code: "install_failed", message: "unreadable history record" },
+      ],
+    }),
+    10_000,
+  );
+  const stop = store.start();
+  try {
+    await tick();
+    assert.equal(store.getSnapshot().tasks[0], task);
+    assert.equal(
+      store.getSnapshot().error,
+      "记录无法读取。请重试，若问题持续，可在「运行与诊断」查看详情。",
+    );
+  } finally {
+    stop();
+  }
+});

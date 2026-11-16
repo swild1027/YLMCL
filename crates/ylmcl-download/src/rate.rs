@@ -1,9 +1,7 @@
-//! A task-wide byte-rate limiter.
+//! An aggregate byte-rate limiter for a download runtime.
 //!
-//! One limiter is shared by every download of one manager (one install/import
-//! job). Callers reserve bytes in bounded slices so a slice can always fit in
-//! the bucket even when the rate is far below the network chunk size; the whole
-//! task therefore sees one aggregate rate, not one rate per file.
+//! Callers reserve bytes in bounded slices so a slice can always fit in the
+//! shared bucket even when the rate is far below the network chunk size.
 
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -15,7 +13,7 @@ pub(crate) fn slice_size() -> u64 {
 }
 
 pub(crate) struct RateLimiter {
-    bytes_per_second: f64,
+    pub(crate) bytes_per_second: u64,
     /// The bucket must hold at least one slice, otherwise a low rate could
     /// never admit a complete slice and every caller would wait forever.
     capacity: f64,
@@ -31,7 +29,7 @@ impl RateLimiter {
     pub(crate) fn new(bytes_per_second: u64) -> Self {
         let rate = bytes_per_second as f64;
         Self {
-            bytes_per_second: rate,
+            bytes_per_second,
             capacity: rate.max(RATE_SLICE as f64),
             state: Mutex::new(State {
                 // No free burst: the aggregate rate holds from the first
@@ -53,16 +51,15 @@ impl RateLimiter {
             .unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = Instant::now();
         let elapsed = now.saturating_duration_since(state.updated).as_secs_f64();
-        state.tokens = (state.tokens + elapsed * self.bytes_per_second).min(self.capacity);
+        let rate = self.bytes_per_second as f64;
+        state.tokens = (state.tokens + elapsed * rate).min(self.capacity);
         state.updated = now;
         let needed = bytes as f64;
         if state.tokens >= needed {
             state.tokens -= needed;
             return Ok(());
         }
-        Err(Duration::from_secs_f64(
-            (needed - state.tokens) / self.bytes_per_second,
-        ))
+        Err(Duration::from_secs_f64((needed - state.tokens) / rate))
     }
 }
 

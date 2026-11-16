@@ -16,8 +16,10 @@ use ylmcl_contract::{
     ResourceInstallResponse, ResourceInstallTarget, ResourceInstalledResponse, ResourceReceipt,
     ResourceSetEnabledRequest, ResourceSource,
 };
-use ylmcl_contract::{ImportModpackRequest, ImportModpackResponse, ModpackInstallRequest};
-use ylmcl_download::{DownloadManager, DownloadOptions, DownloadSpec};
+use ylmcl_contract::{
+    ImportModpackRequest, ImportModpackResponse, ModpackInstallRequest, PackImportUpdate,
+};
+use ylmcl_download::{DownloadOptions, DownloadSpec};
 use ylmcl_storage::sha1_hex;
 
 use crate::{instances, modpack, resource_source, runtime, AppService};
@@ -201,6 +203,10 @@ impl AppService {
         &self,
         request: ResourceInstallRequest,
     ) -> Result<ResourceInstallResponse, CommandError> {
+        if crate::transfer::current_job().is_none() {
+            let task = self.start_download(ylmcl_contract::DownloadRecipe::Resource(request))?;
+            return self.download_result(&task.task_id).await;
+        }
         request.validate()?;
         let data_dir = self.require_data_dir()?.to_path_buf();
         let instance = self.instance(&request.instance_id)?;
@@ -299,23 +305,69 @@ impl AppService {
         resolved: &resource_source::ResolvedFile,
         destination: &Path,
     ) -> Result<(), CommandError> {
-        let download = DownloadManager::new(crate::install::file_download_config(&self.config)?)
-            .map_err(|error| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("cannot start the download manager: {error}"),
-                )
-            })?;
         let spec = DownloadSpec::new(
             [resolved.url.as_str()],
             resolved.sha1.clone(),
             (resolved.size > 0).then_some(resolved.size),
         );
-        download
-            .download(&spec, destination, DownloadOptions::default())
-            .await
-            .map_err(download_error)?;
+        crate::transfer::checkpoint().await?;
+        let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
+        let transfer = self.transfer_sha1_file(
+            &spec,
+            destination,
+            DownloadOptions {
+                cancel: Some(crate::transfer::token()),
+                progress: Some(sender),
+                ..Default::default()
+            },
+        );
+        tokio::pin!(transfer);
+        let name = destination
+            .file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned();
+        let mut last_report = std::time::Instant::now() - std::time::Duration::from_secs(1);
+        loop {
+            tokio::select! {
+                result = &mut transfer => { result?; break; }
+                Some(update) = progress.recv() => {
+                    if last_report.elapsed().as_millis() >= 200 {
+                        modpack::report(ylmcl_contract::PackImportUpdate::DownloadingArchive { name: name.clone(), downloaded: update.downloaded, total: update.total });
+                        last_report = std::time::Instant::now();
+                    }
+                }
+            }
+        }
+        modpack::report(PackImportUpdate::InstallingResource);
         Ok(())
+    }
+
+    async fn transfer_sha1_file(
+        &self,
+        spec: &DownloadSpec,
+        destination: &Path,
+        options: DownloadOptions,
+    ) -> Result<(), CommandError> {
+        let download = self.file_downloader()?;
+        let result = if let Some(cache) = self.configured_file_cache()? {
+            download
+                .copy_cached(
+                    &cache,
+                    spec,
+                    destination,
+                    options,
+                    self.config.cache_lock_timeout,
+                    self.config.keep_resumable_parts,
+                )
+                .await
+        } else {
+            download
+                .download(spec, destination, options)
+                .await
+                .map(|_| ())
+        };
+        result.map_err(download_error)
     }
 
     async fn install_resource_locked(
@@ -844,7 +896,13 @@ impl AppService {
         &self,
         request: ModpackInstallRequest,
     ) -> Result<ImportModpackResponse, CommandError> {
+        if crate::transfer::current_job().is_none() {
+            let task =
+                self.start_download(ylmcl_contract::DownloadRecipe::PrepareOnlinePack(request))?;
+            return self.download_result(&task.task_id).await;
+        }
         request.validate()?;
+        modpack::report(PackImportUpdate::ResolvingSource);
         let data_dir = self.require_data_dir()?.to_path_buf();
         let curseforge = match request.source {
             ResourceSource::Modrinth => None,
@@ -899,31 +957,57 @@ impl AppService {
             )
         })?;
         let path = downloads.join(format!("{}.{extension}", resolved.sha1));
+        // The cache lock protects the blob. This lock protects the staged
+        // container through parsing and removal.
+        let token = crate::transfer::token();
+        let key = format!("transport-{}", resolved.sha1);
+        let _container_lock = tokio::select! {
+            biased;
+            _ = token.wait() => return Err(crate::source::cancellation_error("while waiting for the pack container")),
+            result = ylmcl_download::lock::BlobLock::acquire_async(
+                &downloads, &key, self.config.cache_lock_timeout,
+            ) => result.map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?,
+        };
         let cached = path.exists()
             && file_sha1(&path).is_some_and(|sha1| sha1.eq_ignore_ascii_case(&resolved.sha1));
         if !cached {
-            let download = DownloadManager::new(crate::install::file_download_config(
-                &self.config,
-            )?)
-            .map_err(|error| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("cannot start the download manager: {error}"),
-                )
-            })?;
-            let spec = DownloadSpec::new(
-                [resolved.url.as_str()],
-                resolved.sha1.clone(),
-                if resolved.size > 0 {
-                    Some(resolved.size)
-                } else {
-                    None
+            let total = (resolved.size > 0).then_some(resolved.size);
+            modpack::report(PackImportUpdate::DownloadingArchive {
+                name: resolved.file_name.clone(),
+                downloaded: 0,
+                total,
+            });
+            let spec = DownloadSpec::new([resolved.url.as_str()], resolved.sha1.clone(), total);
+            let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
+            let transfer = self.transfer_sha1_file(
+                &spec,
+                &path,
+                DownloadOptions {
+                    progress: Some(sender),
+                    cancel: Some(crate::transfer::token()),
+                    ..Default::default()
                 },
             );
-            download
-                .download(&spec, &path, DownloadOptions::default())
-                .await
-                .map_err(download_error)?;
+            tokio::pin!(transfer);
+            let mut last_report = std::time::Instant::now();
+            loop {
+                tokio::select! {
+                    result = &mut transfer => {
+                        result?;
+                        break;
+                    }
+                    Some(update) = progress.recv() => {
+                        if last_report.elapsed().as_millis() >= 200 {
+                            modpack::report(PackImportUpdate::DownloadingArchive {
+                                name: resolved.file_name.clone(),
+                                downloaded: update.downloaded,
+                                total: update.total,
+                            });
+                            last_report = std::time::Instant::now();
+                        }
+                    }
+                }
+            }
         }
 
         let request = ImportModpackRequest {
@@ -936,9 +1020,9 @@ impl AppService {
             }),
             java: request.java,
         };
-        let imported = match &curseforge {
-            Some(api) => modpack::import_curseforge(&self.config, &data_dir, request, api).await,
-            None => modpack::import(&self.config, &data_dir, request).await,
+        let imported = match curseforge {
+            Some(api) => modpack::import_curseforge(self, &data_dir, request, api).await,
+            None => modpack::import(self, &data_dir, request).await,
         };
         // The container is only a transport artifact once the import ran.
         let _ = std::fs::remove_file(&path);

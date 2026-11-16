@@ -74,6 +74,7 @@ export interface VersionOverrides {
   window_title?: string;
   custom_info?: string;
   java_path?: string;
+  java_auto?: boolean;
   memory?: "follow_global" | "auto" | { fixed: { megabytes: number } };
   gc?: "follow_global" | "standard_g1" | "unspecified";
   jvm_arguments?: string[];

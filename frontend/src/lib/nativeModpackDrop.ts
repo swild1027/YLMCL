@@ -3,28 +3,29 @@ import { nativeInstanceStore } from "./nativeInstanceStore";
 import { getErrorMessage } from "./gateway";
 
 export function droppedModpack(paths: string[]): string {
-  if (paths.length !== 1) throw new Error("一次只能拖入一个 .mrpack 整合包。");
+  if (paths.length !== 1) throw new Error("一次只能拖入一个整合包文件。");
   const path = paths[0].trim();
   if (!/^(?:[A-Za-z]:[\\/]|\\\\)/.test(path))
     throw new Error("请拖入本地文件，不能使用链接或相对路径。");
-  if (!path.toLowerCase().endsWith(".mrpack"))
-    throw new Error(
-      "当前仅支持本地 Modrinth .mrpack，不支持把链接或其他压缩包当作整合包。",
-    );
+  if (!/\.(?:mrpack|zip|json)$/i.test(path))
+    throw new Error("请选择本地 .mrpack、.zip 整合包或 .json 分发清单。");
   return path;
 }
 
 export function useNativeModpackDrop(
   enabled: boolean,
+  onStart: () => void,
   onJob: (id: string) => void,
   notify: (message: string) => void,
 ) {
   const [dragging, setDragging] = useState(false);
   const [busy, setBusy] = useState(false);
   const running = useRef(false);
+  const currentStart = useRef(onStart);
   const currentJob = useRef(onJob);
   const currentNotify = useRef(notify);
   currentJob.current = onJob;
+  currentStart.current = onStart;
   currentNotify.current = notify;
   useEffect(() => {
     if (!enabled || !("__TAURI_INTERNALS__" in window)) return;
@@ -51,11 +52,9 @@ export function useNativeModpackDrop(
           void (async () => {
             try {
               const path = droppedModpack(paths);
-              const result = await nativeInstanceStore.importAndInstall(path);
-              currentNotify.current(
-                `已导入 ${result.imported.instance.name}，正在进入安装任务。`,
-              );
-              currentJob.current(result.jobId);
+              currentStart.current();
+              const { jobId } = await nativeInstanceStore.importAndInstall(path);
+              currentJob.current(jobId);
             } catch (cause) {
               currentNotify.current(
                 `整合包未能进入安装：${getErrorMessage(cause)}`,

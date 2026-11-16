@@ -172,7 +172,7 @@ export default function NativeInstances({
           <Box size={36} strokeWidth={1.25} />
           <div>
             <h2>从第一个世界开始</h2>
-            <p>下载游戏，或直接把 .mrpack 整合包拖入窗口，开始安装。</p>
+            <p>下载游戏，或直接把 .mrpack / 整合包 .zip 拖入窗口，开始安装。</p>
           </div>
           <div className="native-first-run-actions">
             <button className="button button-primary" onClick={onCreate}>
@@ -255,7 +255,7 @@ export default function NativeInstances({
             {store.issues.map((issue) => (
               <li key={issue.path}>
                 <code>{issue.path}</code>
-                <p>{issue.message}</p>
+                <p>{getErrorMessage(issue)}</p>
               </li>
             ))}
           </ul>

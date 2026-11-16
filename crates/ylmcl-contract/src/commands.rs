@@ -330,6 +330,35 @@ pub struct JobProgress {
     pub total: Option<u64>,
 }
 
+/// The work currently visible in an install job, independent of sampled events.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallActivity {
+    pub paused: bool,
+    pub can_pause: bool,
+    pub title: String,
+    pub phase: String,
+    pub reached_phases: Vec<String>,
+    pub loader_progress: Option<JobProgress>,
+    pub file_groups: Vec<InstallFileGroup>,
+    pub files_in_progress: usize,
+    pub current_files: Vec<InstallActivityFile>,
+    pub network_bytes: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallFileGroup {
+    pub role: String,
+    pub total: usize,
+    pub completed: usize,
+    pub in_progress: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InstallActivityFile {
+    pub name: String,
+    pub role: String,
+}
+
 /// One file that failed inside a job, recorded by the terminating snapshot.
 ///
 /// Since contract version 20, additive: it travels in the new
@@ -363,6 +392,8 @@ fn is_zero(value: &u64) -> bool {
 pub struct JobStatusSnapshot {
     pub job_id: String,
     pub state: JobStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<InstallActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub progress: Option<JobProgress>,
     /// Structured failure; absent while running and on a successful commit.
@@ -483,7 +514,7 @@ pub struct AuthAttemptSnapshot {
     pub error: Option<CommandError>,
 }
 
-/// What the launcher may show about one stored Microsoft account. No token,
+/// What the launcher may show about one stored online account. No token,
 /// refresh credential or protected blob appears here.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AccountSummary {
@@ -495,6 +526,37 @@ pub struct AccountSummary {
     /// interactive authorization.
     #[serde(default)]
     pub needs_reauth: bool,
+}
+
+/// Password is used for the current request and never returned.
+#[derive(Deserialize)]
+pub struct StartLittleSkinRequest {
+    pub username: String,
+    pub password: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LittleSkinProfile {
+    pub id: String,
+    pub name: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(tag = "state", rename_all = "snake_case")]
+pub enum LittleSkinLogin {
+    Ready {
+        accounts: AccountsResponse,
+    },
+    ChooseProfile {
+        attempt_id: String,
+        profiles: Vec<LittleSkinProfile>,
+    },
+}
+
+#[derive(Deserialize)]
+pub struct SelectLittleSkinProfileRequest {
+    pub attempt_id: String,
+    pub profile_id: String,
 }
 
 /// The stored accounts plus the explicit selection, if any.
@@ -693,6 +755,7 @@ mod tests {
         let snapshot = JobStatusSnapshot {
             job_id: "job-1".to_string(),
             state: JobStatus::Failed,
+            activity: None,
             progress: Some(JobProgress {
                 completed: 3,
                 total: Some(10),
@@ -739,6 +802,7 @@ mod tests {
         let snapshot = JobStatusSnapshot {
             job_id: "job-1".to_string(),
             state: JobStatus::Running,
+            activity: None,
             progress: None,
             error: None,
             outcome: None,

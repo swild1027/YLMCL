@@ -6,7 +6,8 @@ import type {
   ResourceSource,
   PageRequest,
 } from "./acquisition";
-import type { ImportModpackResponse } from "./nativeInstancesGateway";
+import type { DownloadTaskSnapshot } from "./nativeDownloadTasks";
+import { invokePackImport, invokeTransfer } from "./nativeTransferActivity";
 export interface ResourceReceipt {
   receipt_id: string;
   instance_id: string;
@@ -52,7 +53,9 @@ export interface ResourceInstallResponse {
   }[];
 }
 export type ResourceInvokeArgs =
-  { request: object } | { instanceId: string } | { key: string };
+  | { request: object; installerJava?: string }
+  | { instanceId: string }
+  | { key: string };
 export function createResourceGateway(
   invoke: (command: string, args: ResourceInvokeArgs) => Promise<unknown>,
 ) {
@@ -115,22 +118,43 @@ export function createResourceGateway(
         request,
       })) as InstalledResources;
     },
-    async pack(request: {
-      source?: ResourceSource;
-      project_id: string;
-      file_id: string;
-      name?: string;
-      expected_sha1?: string;
-      java?: string;
-    }) {
+    async pack(
+      request: {
+        source?: ResourceSource;
+        project_id: string;
+        file_id: string;
+        name?: string;
+        expected_sha1?: string;
+        java?: string;
+      },
+      installerJava?: string,
+    ) {
       return (await invoke("install_modpack", {
         request,
-      })) as ImportModpackResponse;
+        installerJava,
+      })) as DownloadTaskSnapshot;
     },
   };
 }
 export const nativeResourceGateway = createResourceGateway(
   async (command, args) => {
+    if (command === "install_resource_file" && "request" in args) {
+      return invokeTransfer(
+        command,
+        args,
+        "资源安装",
+        "获取文件和依赖的下载信息",
+      );
+    }
+    if (command === "install_modpack" && "request" in args) {
+      const title =
+        "name" in args.request &&
+        typeof args.request.name === "string" &&
+        args.request.name
+          ? args.request.name
+          : "在线整合包";
+      return invokePackImport(command, args, title, "正在准备整合包下载");
+    }
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke(command, args);
   },

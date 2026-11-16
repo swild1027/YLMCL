@@ -45,6 +45,9 @@ pub(crate) struct StoredLayout {
     game: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     local_version: Option<String>,
+    /// A managed complete-client import keeps its original profile folder.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    imported_version: Option<String>,
 }
 
 impl Default for StoredLayout {
@@ -52,6 +55,7 @@ impl Default for StoredLayout {
         Self {
             game: default_game_dir_name(),
             local_version: None,
+            imported_version: None,
         }
     }
 }
@@ -135,6 +139,11 @@ impl LoadedInstance {
         self.document.layout.local_version.is_some()
     }
 
+    pub(crate) fn preserves_existing_layout(&self) -> bool {
+        self.is_local()
+            || self.document.source.adapter.as_deref() == Some(crate::source::CLIENT_PACK_ADAPTER)
+    }
+
     pub(crate) fn game_version(&self) -> Result<String, CommandError> {
         let mut games = self
             .document
@@ -167,7 +176,12 @@ impl LoadedInstance {
     /// recorded by the last successful install decides; an older document falls
     /// back to the base game version.
     pub(crate) fn runtime_version(&self) -> Result<String, CommandError> {
-        if let Some(folder) = &self.document.layout.local_version {
+        if let Some(folder) = self.document.layout.local_version.as_ref().or(self
+            .document
+            .layout
+            .imported_version
+            .as_ref())
+        {
             return Ok(folder.clone());
         }
         let game_version = self.game_version()?;
@@ -264,7 +278,7 @@ impl LoadedInstance {
 
     pub(crate) fn version_dir(&self, version: &str) -> PathBuf {
         let versions = self.game_dir().join("versions");
-        if self.is_local() {
+        if self.preserves_existing_layout() {
             versions.join(version)
         } else {
             versions.join(safe_name(version))
@@ -281,7 +295,7 @@ impl LoadedInstance {
         let isolation = isolation.or_else(|| self.effective_isolation());
         match isolation {
             Some(false) => root,
-            Some(true) if !self.is_local() => version_dir.join("game"),
+            Some(true) if !self.preserves_existing_layout() => version_dir.join("game"),
             _ => {
                 let detected = detected_writable_game_dir(&root, &version_dir);
                 if isolation == Some(true) && detected == root {
@@ -320,10 +334,12 @@ impl LoadedInstance {
     }
 
     fn client_jar_path(&self, jar_id: &str) -> PathBuf {
-        self.game_dir()
-            .join("versions")
-            .join(safe_name(jar_id))
-            .join(format!("{}.jar", safe_name(jar_id)))
+        let file_name = if self.preserves_existing_layout() {
+            jar_id.to_string()
+        } else {
+            safe_name(jar_id)
+        };
+        self.version_dir(jar_id).join(format!("{file_name}.jar"))
     }
 
     /// True when a component that can load mods is present. This is the real
@@ -689,6 +705,7 @@ pub(crate) fn local_layout(
         StoredLayout {
             game: game_root,
             local_version: Some(exact_folder.to_string()),
+            imported_version: None,
         },
         id,
     ))
@@ -1465,9 +1482,9 @@ pub(crate) fn set_loader(
     let loaded = registry
         .find(&request.instance_id)
         .ok_or_else(|| invalid_argument(format!("unknown instance: {}", request.instance_id)))?;
-    if loaded.is_local() {
+    if loaded.preserves_existing_layout() {
         return Err(invalid_argument(
-            "the loader of a local version comes from its existing version files",
+            "此客户端的加载器由现有版本文件决定；更换加载器请新建实例，保留原客户端的启动配置。",
         ));
     }
     let game_version = loaded.game_version()?;
@@ -1547,16 +1564,6 @@ fn plain_segment(value: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'-' | b'_' | b'+'))
 }
 
-/// Remove a partially imported instance. Only the importer calls this, and
-/// only before the instance can have an install marker.
-pub(crate) fn delete_failed_import(data_dir: &Path, id: &str) -> Result<(), CommandError> {
-    if !valid_instance_id(id) {
-        return Err(invalid_argument(format!("invalid instance id: {id}")));
-    }
-    let dir = instances_root(data_dir).join(id);
-    fs::remove_dir_all(&dir).map_err(|error| storage_error(&dir, "remove", error))
-}
-
 pub(crate) fn launcher_state(data_dir: &Path) -> Result<LauncherStateDto, CommandError> {
     load_launcher_state(data_dir)
 }
@@ -1573,6 +1580,35 @@ pub(crate) fn persisted_launcher_settings(
     data_dir: &Path,
 ) -> Result<Option<LauncherSettings>, CommandError> {
     Ok(read_launcher_document(data_dir)?.and_then(|document| document.settings))
+}
+
+pub(crate) fn pin_imported_client(
+    instance: &mut LoadedInstance,
+    version: &str,
+) -> Result<(), CommandError> {
+    let classified = crate::version_pools::classify_pool_detailed(
+        &instance.game_dir(),
+        ylmcl_contract::VersionPoolKind::Managed,
+        instance.id().into(),
+        instance.document.name.clone(),
+        None,
+    )
+    .map_err(|issue| invalid_argument(issue.message))?;
+    let components = classified
+        .components
+        .get(version)
+        .filter(|components| !components.is_empty())
+        .ok_or_else(|| invalid_argument("完整客户端的版本关系无法解析。"))?;
+    instance.document.components = components.clone();
+    instance.document.layout.imported_version = Some(version.into());
+    instance.document.resolved_isolation = Some(
+        detected_writable_game_dir(&instance.game_dir(), &instance.version_dir(version))
+            != instance.game_dir(),
+    );
+    let file = instance.instance_file();
+    let bytes = serde_json::to_vec_pretty(&instance.document)
+        .map_err(|error| storage_error(&file, "encode", error))?;
+    write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))
 }
 
 pub(crate) async fn record_install(
@@ -1633,7 +1669,11 @@ pub(crate) async fn record_install(
             dir: instance.dir.clone(),
             document: document.clone(),
         };
-        if let Ok(decision) = policy.resolve(updated.isolation_facts()) {
+        if updated.preserves_existing_layout() {
+            document.resolved_isolation = Some(
+                updated.writable_game_dir(&updated.runtime_version()?, None) != updated.game_dir(),
+            );
+        } else if let Ok(decision) = policy.resolve(updated.isolation_facts()) {
             document.resolved_isolation = Some(decision);
         }
     }

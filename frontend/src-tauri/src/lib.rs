@@ -7,6 +7,8 @@ mod instances;
 mod launch_entry;
 mod local_mods;
 pub use launch_entry::launch_from_args;
+mod downloads;
+mod java;
 mod service;
 mod startup;
 mod subscriptions;
@@ -66,14 +68,29 @@ pub fn run() -> tauri::Result<()> {
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
+            java::list_java,
+            java::scan_java,
+            java::add_java,
+            java::java_delete_preview,
+            java::delete_java,
+            java::open_java_folder,
+            java::instance_java_statuses,
+            java::set_instance_java,
+            java::java_catalog,
+            downloads::list_downloads,
+            downloads::status_download,
+            downloads::start_download,
+            downloads::retry_download,
+            downloads::dismiss_download,
+            downloads::wait_download,
+            downloads::choose_download_directory,
+            downloads::open_download_source,
             service::list_versions,
             service::list_game_catalog,
             service::query_component_catalog,
             service::configure_curseforge,
             service::search_resources,
             service::list_resource_files,
-            service::install_resource_file,
-            service::install_modpack,
             service::list_installed_resources,
             service::list_resource_worlds,
             service::set_resource_enabled,
@@ -81,11 +98,14 @@ pub fn run() -> tauri::Result<()> {
             service::start_install,
             instances::create_and_install,
             service::cancel,
+            service::control_download,
             service::status,
             service::subscribe_job,
             service::unsubscribe_job,
             service::data_directory,
             accounts::start_auth,
+            accounts::start_littleskin,
+            accounts::select_littleskin_profile,
             accounts::auth_status,
             accounts::cancel_auth,
             accounts::list_accounts,
@@ -103,7 +123,6 @@ pub fn run() -> tauri::Result<()> {
             instances::set_launcher_settings,
             instances::start_instance_install,
             instances::set_instance_loader,
-            instances::import_modpack,
             instances::update_instance_config,
             instances::launch_instance,
             instances::list_instance_sessions,
@@ -133,7 +152,6 @@ pub fn run() -> tauri::Result<()> {
             local_mods::remove_local_mod,
             local_mods::install_local_mod,
             local_mods::check_local_mod_updates,
-            local_mods::apply_local_mod_update,
             local_mods::export_version_zip,
             local_mods::choose_local_mod,
             local_mods::choose_version_zip,
@@ -158,7 +176,10 @@ pub fn run() -> tauri::Result<()> {
                     {
                         let window = window.clone();
                         tauri::async_runtime::spawn(async move {
-                            window.state::<ylmcl_app::AppService>().shutdown().await;
+                            window
+                                .state::<std::sync::Arc<ylmcl_app::AppService>>()
+                                .shutdown()
+                                .await;
                             window.state::<Closing>().0.store(2, Ordering::Release);
                             let _ = window.close();
                         });
@@ -174,7 +195,7 @@ pub fn run() -> tauri::Result<()> {
         .setup(move |app| {
             let data_dir = resolve_shell_data_dir(std::env::args())?;
             let service = create_shell_service(&data_dir)?;
-            app.manage(service);
+            app.manage(std::sync::Arc::new(service));
             app.manage(ShellPaths { data_dir });
             let config = &app.config().app.windows[0];
             let mut window = tauri::WebviewWindowBuilder::from_config(app, config)?;

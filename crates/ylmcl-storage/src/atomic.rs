@@ -130,7 +130,12 @@ impl AtomicFile {
         Ok(self.written - start)
     }
 
-    pub async fn commit(mut self) -> Result<(), StorageError> {
+    pub async fn commit(self) -> Result<(), StorageError> {
+        self.commit_with_sha1().await.map(|_| ())
+    }
+
+    /// Return the content identity already calculated while writing.
+    pub async fn commit_with_sha1(mut self) -> Result<String, StorageError> {
         let mut file = self
             .file
             .take()
@@ -157,8 +162,8 @@ impl AtomicFile {
             }
         }
 
+        let actual = hex::encode(self.hasher.clone().finalize());
         if let Some(expected) = self.integrity.expected_sha1() {
-            let actual = hex::encode(self.hasher.clone().finalize());
             if actual != expected.hex() {
                 return Err(StorageError::ChecksumMismatch {
                     target: self.target.clone(),
@@ -170,7 +175,7 @@ impl AtomicFile {
 
         atomic_replace(&self.temp, &self.target).await?;
         self.committed = true;
-        Ok(())
+        Ok(actual)
     }
 
     pub async fn abort(mut self) -> Result<(), StorageError> {

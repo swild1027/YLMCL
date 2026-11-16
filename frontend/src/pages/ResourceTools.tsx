@@ -1,5 +1,8 @@
 import { useEffect, useState } from "react";
 import Dialog from "../components/Dialog";
+import { backgroundDownload } from "../lib/nativeTransferActivity";
+import PathField from "../components/PathField";
+import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { getErrorMessage } from "../lib/gateway";
 import {
   nativeInstanceStore,
@@ -27,7 +30,7 @@ export function InstalledResourceDialog({
     ) ?? choices[0]?.id;
   const [busy, setBusy] = useState(false);
   return (
-    <Dialog title="已安装资源" onClose={onClose} wide dismissible={!busy}>
+    <Dialog title="已安装资源" onClose={onClose} wide>
       <div className="form-stack resource-confirm">
         {id ? (
           <>
@@ -227,34 +230,29 @@ export function ImportLocalPack({
         path.trim(),
         name.trim() || undefined,
       );
-      onClose();
       onOpenJob(result.jobId);
-    } catch (cause) {
-      setError(getErrorMessage(cause));
     } finally {
       setBusy(false);
     }
   }
   return (
-    <Dialog title="导入本地整合包" onClose={onClose} dismissible={!busy}>
+    <Dialog title="导入本地整合包" onClose={onClose}>
       <form
         className="form-stack resource-confirm"
         onSubmit={(event) => {
           event.preventDefault();
-          void install();
+          backgroundDownload(install);
+          onClose();
         }}
       >
-        <label className="field">
-          整合包文件路径
-          <input
-            autoFocus
-            required
-            placeholder="输入 .mrpack 文件的完整路径"
-            value={path}
-            disabled={busy}
-            onChange={(event) => setPath(event.target.value)}
-          />
-        </label>
+        <PathField
+          label="整合包文件"
+          required
+          value={path}
+          onChange={setPath}
+          choose={nativeVersions.chooseModpack}
+          placeholder="选择或粘贴 .mrpack、.zip 或 .json 文件路径"
+        />
         <label className="field">
           版本名称（可选）
           <input
@@ -270,12 +268,7 @@ export function ImportLocalPack({
           </p>
         )}
         <div className="resource-confirm-actions">
-          <button
-            className="button"
-            type="button"
-            onClick={onClose}
-            disabled={busy}
-          >
+          <button className="button" type="button" onClick={onClose}>
             取消
           </button>
           <button

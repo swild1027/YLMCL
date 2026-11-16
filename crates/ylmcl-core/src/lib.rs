@@ -23,8 +23,8 @@ pub use install_plan::{
     RuleEnvironment, SafeRelativePath, TargetRoot, VersionDocument, VersionGraph,
 };
 pub use launch::{
-    build_classpath_with, resolve_legacy_launch_plan, LaunchNativeArchive, LaunchOptions,
-    LaunchPaths, LaunchPlan, Library,
+    build_classpath_with, resolve_java_requirement, resolve_legacy_launch_plan,
+    LaunchNativeArchive, LaunchOptions, LaunchPaths, LaunchPlan, Library,
 };
 pub use libraries::{
     maven_path, resolve_library, resolve_native_classifier, LibraryUrlPolicy, ResolvedLibrary,

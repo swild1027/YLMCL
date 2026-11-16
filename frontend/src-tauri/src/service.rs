@@ -9,23 +9,22 @@ use crate::ShellPaths;
 use ylmcl_app::{AppService, JobEvent};
 use ylmcl_contract::{
     CancelResponse, CatalogSnapshot, CommandError, ComponentCatalogRequest, GameCatalogRequest,
-    GameCatalogSnapshot, ImportModpackResponse, JobEventDto, JobStatusSnapshot,
-    ListVersionsResponse, ModpackInstallRequest, ResourceFilesRequest, ResourceFilesResponse,
-    ResourceHandleRequest, ResourceInstallRequest, ResourceInstallResponse,
-    ResourceInstalledResponse, ResourceQuery, ResourceQueryResult, ResourceReceipt,
-    ResourceSetEnabledRequest, StartInstallRequest, StartInstallResponse,
+    GameCatalogSnapshot, JobEventDto, JobStatusSnapshot, ListVersionsResponse,
+    ResourceFilesRequest, ResourceFilesResponse, ResourceHandleRequest, ResourceInstalledResponse,
+    ResourceQuery, ResourceQueryResult, ResourceReceipt, ResourceSetEnabledRequest,
+    StartInstallRequest, StartInstallResponse,
 };
 
 #[tauri::command]
 pub async fn list_versions(
-    service: State<'_, AppService>,
+    service: State<'_, std::sync::Arc<AppService>>,
 ) -> Result<ListVersionsResponse, CommandError> {
     service.list_versions().await
 }
 
 #[tauri::command]
 pub async fn list_game_catalog(
-    service: State<'_, AppService>,
+    service: State<'_, std::sync::Arc<AppService>>,
     request: GameCatalogRequest,
 ) -> Result<GameCatalogSnapshot, CommandError> {
     service.game_catalog(request).await
@@ -33,7 +32,7 @@ pub async fn list_game_catalog(
 
 #[tauri::command]
 pub async fn query_component_catalog(
-    service: State<'_, AppService>,
+    service: State<'_, std::sync::Arc<AppService>>,
     request: ComponentCatalogRequest,
 ) -> Result<CatalogSnapshot, CommandError> {
     service.component_catalog(request).await
@@ -41,7 +40,7 @@ pub async fn query_component_catalog(
 
 #[tauri::command]
 pub async fn configure_curseforge(
-    service: State<'_, AppService>,
+    service: State<'_, std::sync::Arc<AppService>>,
     key: String,
 ) -> Result<(), CommandError> {
     service.configure_curseforge(&key).await
@@ -49,7 +48,7 @@ pub async fn configure_curseforge(
 
 #[tauri::command]
 pub async fn search_resources(
-    service: State<'_, AppService>,
+    service: State<'_, std::sync::Arc<AppService>>,
     request: ResourceQuery,
 ) -> Result<ResourceQueryResult, CommandError> {
     service.search_resources(request).await
@@ -57,18 +56,19 @@ pub async fn search_resources(
 
 #[tauri::command]
 pub async fn list_resource_files(
-    service: State<'_, AppService>,
+    service: State<'_, std::sync::Arc<AppService>>,
     request: ResourceFilesRequest,
 ) -> Result<ResourceFilesResponse, CommandError> {
     service.list_resource_files(request).await
 }
 
 #[tauri::command]
-pub async fn install_resource_file(
-    service: State<'_, AppService>,
-    request: ResourceInstallRequest,
-) -> Result<ResourceInstallResponse, CommandError> {
-    service.install_resource(request).await
+pub fn control_download(
+    service: State<'_, std::sync::Arc<AppService>>,
+    id: String,
+    action: ylmcl_contract::DownloadAction,
+) -> Result<bool, CommandError> {
+    service.control_download(&id, action)
 }
 
 #[tauri::command]
@@ -108,7 +108,7 @@ pub async fn remove_resource_file(
 
 #[tauri::command]
 pub async fn start_install(
-    service: State<'_, AppService>,
+    service: State<'_, std::sync::Arc<AppService>>,
     request: StartInstallRequest,
 ) -> Result<StartInstallResponse, CommandError> {
     service.start_install(request)
@@ -116,7 +116,7 @@ pub async fn start_install(
 
 #[tauri::command]
 pub fn cancel(
-    service: State<'_, AppService>,
+    service: State<'_, std::sync::Arc<AppService>>,
     job_id: String,
 ) -> Result<CancelResponse, CommandError> {
     service.cancel(&job_id)
@@ -124,7 +124,7 @@ pub fn cancel(
 
 #[tauri::command]
 pub fn status(
-    service: State<'_, AppService>,
+    service: State<'_, std::sync::Arc<AppService>>,
     job_id: String,
 ) -> Result<JobStatusSnapshot, CommandError> {
     service.status(&job_id)
@@ -138,7 +138,7 @@ pub fn status(
 /// cannot leave a task behind forever.
 #[tauri::command]
 pub async fn subscribe_job(
-    service: State<'_, AppService>,
+    service: State<'_, std::sync::Arc<AppService>>,
     job_id: String,
     on_event: Channel<JobEventDto>,
     window: tauri::WebviewWindow,
@@ -234,12 +234,4 @@ mod catalog_tests {
             ylmcl_contract::RESOURCE_WORLDS_COMMAND
         );
     }
-}
-
-#[tauri::command]
-pub async fn install_modpack(
-    service: State<'_, AppService>,
-    request: ModpackInstallRequest,
-) -> Result<ImportModpackResponse, CommandError> {
-    service.install_modpack(request).await
 }

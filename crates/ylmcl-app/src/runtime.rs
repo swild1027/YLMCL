@@ -231,6 +231,9 @@ pub(crate) struct ScopeGuard {
 }
 
 impl ScopeGuard {
+    pub(crate) fn owns(&self, scope: &SessionScope) -> bool {
+        self.scope.key == scope.key
+    }
     pub(crate) fn acquire(
         coordination: &SharedCoordination,
         scope: SessionScope,
@@ -781,6 +784,11 @@ fn resolve_target(
     identity: Option<&LaunchIdentity>,
     settings: VersionSettingsOverrides,
 ) -> Result<LaunchTarget, CommandError> {
+    let account_type = match identity {
+        Some(who) if who.injector.is_some() => "littleskin",
+        Some(_) => "microsoft",
+        None => "offline",
+    };
     if let Some(instance_id) = request.instance_id.as_deref() {
         let data_dir = config.data_dir.as_deref().ok_or_else(|| {
             CommandError::new(
@@ -850,17 +858,9 @@ fn resolve_target(
             settings.memory,
             instance.document.memory_mb,
         )?;
-        let java = request
-            .java
-            .clone()
-            .or_else(|| settings.java_path.clone())
-            .or_else(|| {
-                instance
-                    .document
-                    .java
-                    .as_ref()
-                    .map(|java| java.path.clone())
-            });
+        let java = request.java.clone().or_else(|| {
+            crate::java_settings::configured_path(&settings, instance.document.java.as_ref())
+        });
         let scope = SessionScope::for_instance(&instance);
         Ok(LaunchTarget {
             scope,
@@ -878,11 +878,8 @@ fn resolve_target(
                         .unwrap_or_else(|| instance.document.identity.uuid.clone()),
                 ),
                 access_token: identity.map(|who| who.access_token.clone()),
-                account_type: if identity.is_some() {
-                    "microsoft".to_string()
-                } else {
-                    "offline".to_string()
-                },
+                account_type: account_type.to_owned(),
+                authlib_injector: identity.and_then(|who| who.injector.clone()),
                 client_id: identity.map(|who| who.client_id.clone()),
                 xuid: identity.and_then(|who| who.xuid.clone()),
                 isolation: None,
@@ -922,11 +919,8 @@ fn resolve_target(
                 memory_mb: request.memory_mb.unwrap_or(4096),
                 uuid: identity.map(|who| who.player_uuid.clone()),
                 access_token: identity.map(|who| who.access_token.clone()),
-                account_type: if identity.is_some() {
-                    "microsoft".to_string()
-                } else {
-                    "offline".to_string()
-                },
+                account_type: account_type.to_owned(),
+                authlib_injector: identity.and_then(|who| who.injector.clone()),
                 client_id: identity.map(|who| who.client_id.clone()),
                 xuid: identity.and_then(|who| who.xuid.clone()),
                 isolation: None,
@@ -938,12 +932,14 @@ fn resolve_target(
 }
 
 pub(crate) async fn launch(
-    config: &AppConfig,
+    service: &crate::AppService,
     coordination: &SharedCoordination,
     request: LaunchRequest,
     identity: Option<&LaunchIdentity>,
     settings: VersionSettingsOverrides,
+    java_mode: crate::java_settings::LaunchJavaMode,
 ) -> Result<LaunchReport, CommandError> {
+    let config = &service.config;
     if let Some(timeout) = request.timeout_ms {
         if Instant::now()
             .checked_add(std::time::Duration::from_millis(timeout))
@@ -959,7 +955,7 @@ pub(crate) async fn launch(
     let owner = BusyOwner::Session(session_id.clone());
     acquire_scope(coordination, &scope, owner.clone())?;
     match launch_owned(
-        config,
+        service,
         coordination,
         target,
         session_id,
@@ -967,6 +963,7 @@ pub(crate) async fn launch(
         started,
         request.wait,
         request.timeout_ms,
+        java_mode,
     )
     .await
     {
@@ -980,7 +977,7 @@ pub(crate) async fn launch(
 
 #[allow(clippy::too_many_arguments)]
 async fn launch_owned(
-    config: &AppConfig,
+    service: &crate::AppService,
     coordination: &SharedCoordination,
     mut target: LaunchTarget,
     session_id: String,
@@ -988,27 +985,84 @@ async fn launch_owned(
     started: Instant,
     wait: bool,
     timeout_ms: Option<u64>,
+    java_mode: crate::java_settings::LaunchJavaMode,
 ) -> Result<LaunchReport, CommandError> {
+    use crate::java_settings::LaunchJavaMode;
+    let config = &service.config;
     ensure_previous_session_is_settled(coordination, &target.scope)?;
     prune_terminal_sessions(&target.scope);
     if let Some(instance) = &target.instance {
         let isolation = instance.isolation_override()?;
         target.spec.isolation = isolation.or_else(|| instance.effective_isolation());
         target.spec.local_writable_dir = instance
-            .is_local()
+            .preserves_existing_layout()
             .then(|| instance.writable_game_dir(&target.spec.version, isolation));
     }
     let prepared_config = config.clone();
     let prepared_spec = target.spec.clone();
+    let plan = tokio::task::spawn_blocking(move || launch::plan(&prepared_config, &prepared_spec))
+        .await
+        .map_err(crate::java::error)??;
+    let selected = if config.launch_test_hook.is_some() {
+        None
+    } else {
+        let c = config.clone();
+        let explicit = target.spec.java.clone();
+        let major = plan.java_major;
+        let compatible = plan.compatible_java_majors.clone();
+        let selection = tokio::task::spawn_blocking(move || {
+            let selected = crate::java::select_for(
+                &c,
+                explicit.as_deref(),
+                major,
+                &compatible,
+                java_mode == LaunchJavaMode::Force,
+            );
+            if java_mode == LaunchJavaMode::ReplaceMissing
+                && explicit.is_some()
+                && selected
+                    .as_ref()
+                    .is_err_and(|err| err.code == ErrorCode::InvalidArgument)
+            {
+                return crate::java::select_for(&c, None, major, &compatible, false);
+            }
+            selected
+        })
+        .await
+        .map_err(crate::java::error)?;
+        Some(match selection {
+            Ok(selection) => selection,
+            Err(e)
+                if e.code == ErrorCode::JavaNotFound
+                    && config.data_dir.is_some()
+                    && matches!(
+                        java_mode,
+                        LaunchJavaMode::Download | LaunchJavaMode::ReplaceMissing
+                    ) =>
+            {
+                let runtime = service.ensure_launch_java(major).await?;
+                (runtime.path, major, "managed".into(), Vec::new())
+            }
+            Err(e)
+                if java_mode == LaunchJavaMode::Check
+                    && matches!(e.code, ErrorCode::InvalidArgument | ErrorCode::JavaNotFound) =>
+            {
+                return Err(CommandError::new(ErrorCode::JavaNotFound, e.message));
+            }
+            Err(e) => return Err(e),
+        })
+    };
+    let java_lease = if let Some((path, ..)) = &selected {
+        crate::java::runtime_lease(config.data_dir.as_deref(), path)?
+    } else {
+        None
+    };
+    let c = config.clone();
+    let spec = target.spec.clone();
     let prepared =
-        tokio::task::spawn_blocking(move || launch::prepare(&prepared_config, &prepared_spec))
+        tokio::task::spawn_blocking(move || launch::prepare_from_plan(&c, &spec, plan, selected))
             .await
-            .map_err(|e| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("launch preparation failed: {e}"),
-                )
-            })??;
+            .map_err(crate::java::error)??;
     if target.instance.is_some() {
         tokio::fs::create_dir_all(&prepared.game_dir)
             .await
@@ -1096,6 +1150,7 @@ async fn launch_owned(
             .collect::<Vec<_>>()
     });
     tokio::spawn(async move {
+        let _java_lease = java_lease;
         monitor_session(
             child,
             monitor_scope,

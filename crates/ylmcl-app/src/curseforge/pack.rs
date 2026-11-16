@@ -94,9 +94,9 @@ impl Manifest {
     }
 }
 
-pub(crate) async fn prepare(
+pub(crate) async fn prepare<'a>(
     bytes: &[u8],
-    api: &Api<'_>,
+    api: impl FnOnce() -> Result<Api<'a>, CommandError>,
 ) -> Result<(ModpackPlan, String), CommandError> {
     let manifest = Manifest::parse(bytes)?;
     let loader = manifest.loader()?;
@@ -106,6 +106,25 @@ pub(crate) async fn prepare(
         .iter()
         .filter(|entry| entry.required && entries.insert((entry.project_id, entry.file_id)))
         .collect();
+    let files = if required.is_empty() {
+        Vec::new()
+    } else {
+        resolve_required(required, &api()?).await?
+    };
+    Ok((
+        ModpackPlan {
+            minecraft: manifest.minecraft.version,
+            loader,
+            files,
+        },
+        manifest.overrides,
+    ))
+}
+
+async fn resolve_required(
+    required: Vec<&Entry>,
+    api: &Api<'_>,
+) -> Result<Vec<PackFile>, CommandError> {
     let mut project_ids: Vec<_> = required.iter().map(|entry| entry.project_id).collect();
     project_ids.sort_unstable();
     project_ids.dedup();
@@ -139,7 +158,7 @@ pub(crate) async fn prepare(
         },
     )?;
     let mut paths = HashSet::new();
-    let files = required
+    required
         .into_iter()
         .map(|entry| {
             let missing = || {
@@ -164,15 +183,27 @@ pub(crate) async fn prepare(
             }
             Ok(file)
         })
-        .collect::<Result<_, _>>()?;
-    Ok((
-        ModpackPlan {
-            minecraft: manifest.minecraft.version,
-            loader,
-            files,
-        },
-        manifest.overrides,
-    ))
+        .collect()
+}
+
+pub(crate) async fn prepare_references<'a>(
+    references: Vec<(u32, u32)>,
+    api: impl FnOnce() -> Result<Api<'a>, CommandError>,
+) -> Result<Vec<PackFile>, CommandError> {
+    if references.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut seen = HashSet::new();
+    let entries: Vec<_> = references
+        .into_iter()
+        .filter(|pair| seen.insert(*pair))
+        .map(|(project_id, file_id)| Entry {
+            project_id,
+            file_id,
+            required: true,
+        })
+        .collect();
+    resolve_required(entries.iter().collect(), &api()?).await
 }
 
 fn resolve_entry(project: &Project, file: &File) -> Result<PackFile, CommandError> {
@@ -194,8 +225,8 @@ fn resolve_entry(project: &Project, file: &File) -> Result<PackFile, CommandErro
     Ok(PackFile {
         path: format!("{directory}/{}", safe_file_name(&file.file_name)?),
         size: Some(file.size),
-        sha1: file.sha1,
-        sha512: None,
+        hash_format: "sha1".into(),
+        hash: file.sha1,
         downloads: vec![file.url],
     })
 }

@@ -34,9 +34,20 @@ mod install_request;
 mod installer;
 mod instance_service;
 mod instances;
+mod java;
+mod java_catalog;
+mod java_install;
+mod java_probe;
+#[cfg(windows)]
+mod java_process;
+mod java_remove;
+mod java_settings;
+#[cfg(windows)]
+mod java_windows;
 mod job;
 mod launch;
 mod launch_settings;
+mod littleskin;
 mod metadata;
 mod modpack;
 mod mods;
@@ -45,6 +56,9 @@ mod resource_names;
 mod resource_source;
 mod runtime;
 mod source;
+mod tasks;
+mod transfer;
+mod url_download;
 mod version_pools;
 mod version_service;
 mod version_settings;
@@ -58,10 +72,10 @@ use ylmcl_contract::{
     AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot, AuthAttemptTargetRequest,
     CancelResponse, CatalogSnapshot, CommandError, ComponentCatalogRequest, ConcurrencyLimit,
     ErrorCode, GameCatalogRequest, GameCatalogSnapshot, ImportModpackRequest,
-    ImportModpackResponse, JobStatus, JobStatusSnapshot, LaunchReport, LaunchRequest,
-    ListSessionsResponse, ListVersionsResponse, ResourceFilesRequest, ResourceFilesResponse,
-    ResourceQuery, ResourceQueryResult, ResourceSource, SetInstanceLoaderRequest, SourceMode,
-    SourcePreference, StartAuthRequest, StartInstallRequest, StartInstallResponse,
+    ImportModpackResponse, JobStatusSnapshot, LaunchReport, LaunchRequest, ListSessionsResponse,
+    ListVersionsResponse, ResourceFilesRequest, ResourceFilesResponse, ResourceQuery,
+    ResourceQueryResult, ResourceSource, SetInstanceLoaderRequest, SourceMode, SourcePreference,
+    StartAuthRequest, StartInstallRequest, StartInstallResponse,
 };
 use ylmcl_download::CacheGcPolicy;
 
@@ -71,6 +85,7 @@ pub use job::{job_event_to_dto, JobEvent, JobOutcome};
 pub use metadata::DEFAULT_MANIFEST_URL;
 pub use resource_source::DEFAULT_MODRINTH_API_URL;
 pub use source::{DEFAULT_FABRIC_META_URL, DEFAULT_FORGE_MAVEN_URL, DEFAULT_NEOFORGE_MAVEN_URL};
+pub use ylmcl_download::AdaptiveConfig;
 
 use job::Job;
 
@@ -79,6 +94,8 @@ use job::Job;
 /// `StartInstallRequest` DTO instead.
 #[derive(Debug, Clone)]
 pub struct AppConfig {
+    /// Official Java metadata API; a controlled fixture may replace it in tests.
+    pub java_api_url: String,
     /// The version manifest host. Tests point this at a local HTTP fixture.
     pub manifest_url: String,
     /// The Fabric loader profile host. Tests point this at a local HTTP fixture.
@@ -162,6 +179,7 @@ pub struct LaunchTestHook {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            java_api_url: "https://api.adoptium.net".into(),
             manifest_url: DEFAULT_MANIFEST_URL.to_string(),
             fabric_meta_url: DEFAULT_FABRIC_META_URL.to_string(),
             modrinth_api_url: resource_source::DEFAULT_MODRINTH_API_URL.to_string(),
@@ -199,37 +217,39 @@ struct ServiceState {
     /// The only job that may be running (or the most recently finished one,
     /// until another job replaces it).
     current: Option<Arc<Job>>,
-    /// Recently finished jobs, newest last. Status and wait still answer for
-    /// these, so a shell that reconnects can read the result it missed.
-    finished: Vec<Arc<Job>>,
 }
 
-/// How many finished jobs stay queryable.
-const RETAINED_JOBS: usize = 4;
+enum InstallAdmission {
+    Started(StartInstallResponse),
+    Waiting(Arc<Job>),
+}
 
 /// The application service. Cheap to share: every field is either immutable or
 /// explicitly synchronized.
+#[derive(Clone)]
 pub struct AppService {
     client: reqwest::Client,
     curseforge_client: reqwest::Client,
+    download_runtime: ylmcl_download::DownloadRuntime,
     config: AppConfig,
     events: broadcast::Sender<JobEvent>,
-    inner: Mutex<ServiceState>,
+    inner: Arc<Mutex<ServiceState>>,
     coordination: runtime::SharedCoordination,
     /// Microsoft accounts are optional: a service configured without a data
     /// directory keeps working for installs and offline launches, and answers
     /// account commands with an explicit error instead of a fake account.
-    auth: Option<Arc<auth_service::MicrosoftAccounts>>,
+    auth: Option<Arc<auth_service::OnlineAccounts>>,
     /// Serializes confirmations within this service; persisted request records
     /// keep retry identity across restarts. This mutex is not an interprocess
     /// create lock. Install jobs and game-directory locks retain their owners.
-    install_request_lock: Mutex<()>,
+    install_request_lock: Arc<Mutex<()>>,
     /// One scan enumerator at a time; the last task stays queryable until a new
     /// scan replaces it.
-    version_scan: Mutex<Option<Arc<version_pools::ScanTask>>>,
+    version_scan: Arc<Mutex<Option<Arc<version_pools::ScanTask>>>>,
     /// Serializes version-pool registry writes between a background scan and a
     /// manual "add folder". Reads stay lock-free and use the atomic file.
     version_pool_lock: Arc<Mutex<()>>,
+    tasks: Arc<tasks::Tasks>,
 }
 
 impl AppService {
@@ -251,36 +271,43 @@ impl AppService {
             .auth_dir
             .clone()
             .or_else(|| config.data_dir.as_ref().map(|dir| dir.join("auth")));
+        let strict_client = curseforge::client(&config)?;
+        let download_runtime =
+            ylmcl_download::DownloadRuntime::new(&install::file_download_config(&config)?)
+                .map_err(|error| CommandError::new(ErrorCode::NetworkFailed, error.to_string()))?;
         let auth = auth_dir.map(|dir| {
-            Arc::new(auth_service::MicrosoftAccounts::new(
+            Arc::new(auth_service::OnlineAccounts::new(
                 client.clone(),
+                strict_client.clone(),
                 &dir,
                 config.auth.clone(),
             ))
         });
+        let tasks = tasks::Tasks::load(config.data_dir.as_deref())?;
         Ok(Self {
             client,
-            curseforge_client: curseforge::client(&config)?,
+            curseforge_client: strict_client,
+            download_runtime,
             config,
             events,
-            inner: Mutex::new(ServiceState {
+            inner: Arc::new(Mutex::new(ServiceState {
                 shutting_down: false,
                 current: None,
-                finished: Vec::new(),
-            }),
+            })),
             coordination: runtime::new_coordination(),
             auth,
-            install_request_lock: Mutex::new(()),
-            version_scan: Mutex::new(None),
+            install_request_lock: Arc::new(Mutex::new(())),
+            version_scan: Arc::new(Mutex::new(None)),
             version_pool_lock: Arc::new(Mutex::new(())),
+            tasks: Arc::new(tasks),
         })
     }
 
-    fn require_auth(&self) -> Result<&Arc<auth_service::MicrosoftAccounts>, CommandError> {
+    fn require_auth(&self) -> Result<&Arc<auth_service::OnlineAccounts>, CommandError> {
         self.auth.as_ref().ok_or_else(|| {
             CommandError::new(
                 ErrorCode::InvalidArgument,
-                "this service has no data directory; Microsoft accounts need one",
+                "this service has no data directory; online accounts need one",
             )
         })
     }
@@ -322,6 +349,22 @@ impl AppService {
 
     pub fn accounts(&self) -> Result<AccountsResponse, CommandError> {
         self.require_auth()?.list()
+    }
+
+    pub async fn start_littleskin(
+        &self,
+        request: &ylmcl_contract::StartLittleSkinRequest,
+    ) -> Result<ylmcl_contract::LittleSkinLogin, CommandError> {
+        self.require_auth()?.start_littleskin(request).await
+    }
+
+    pub async fn select_littleskin_profile(
+        &self,
+        request: &ylmcl_contract::SelectLittleSkinProfileRequest,
+    ) -> Result<ylmcl_contract::LittleSkinLogin, CommandError> {
+        self.require_auth()?
+            .select_littleskin_profile(request)
+            .await
     }
 
     pub fn select_account(
@@ -434,14 +477,37 @@ impl AppService {
         instances::set_loader(self.require_data_dir()?, request)
     }
 
-    /// Import one local Modrinth `.mrpack` as a new managed instance. Managed
+    /// Import a local client pack as a new instance. Managed
     /// files are verified and overrides copied; the instance still needs the
     /// normal install job before it can launch.
     pub async fn import_modpack(
         &self,
         request: ImportModpackRequest,
     ) -> Result<ImportModpackResponse, CommandError> {
-        modpack::import(&self.config, self.require_data_dir()?, request).await
+        if transfer::current_job().is_none() {
+            let task = self.start_download(ylmcl_contract::DownloadRecipe::PreparePack(request))?;
+            return self.download_result(&task.task_id).await;
+        }
+        modpack::import_local(self, self.require_data_dir()?, request).await
+    }
+
+    /// One control endpoint for pack acquisition, resources and install jobs.
+    pub fn control_download(
+        &self,
+        id: &str,
+        action: ylmcl_contract::DownloadAction,
+    ) -> Result<bool, CommandError> {
+        use ylmcl_contract::DownloadAction;
+        let job = self.find(id).ok_or_else(|| unknown_job(id))?;
+        if job.is_finished() || !job.is_live() {
+            return Ok(false);
+        }
+        match action {
+            DownloadAction::Cancel => Ok(job.request_cancel()),
+            DownloadAction::Pause | DownloadAction::Resume => {
+                Ok(job.set_paused(matches!(action, DownloadAction::Pause)))
+            }
+        }
     }
 
     /// Start one installed version. Returns after the child is spawned, or
@@ -449,6 +515,32 @@ impl AppService {
     /// owned runtime session, whether it names an instance or an ad-hoc game
     /// directory.
     pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchReport, CommandError> {
+        self.launch_with_java(request, java_settings::LaunchJavaMode::Download)
+            .await
+    }
+
+    pub async fn launch_desktop(
+        &self,
+        mut request: LaunchRequest,
+        download_java: bool,
+        force_java: Option<PathBuf>,
+    ) -> Result<LaunchReport, CommandError> {
+        let mode = if let Some(path) = force_java {
+            request.java = Some(self.java_executable(path).await?);
+            java_settings::LaunchJavaMode::Force
+        } else if download_java {
+            java_settings::LaunchJavaMode::ReplaceMissing
+        } else {
+            java_settings::LaunchJavaMode::Check
+        };
+        self.launch_with_java(request, mode).await
+    }
+
+    async fn launch_with_java(
+        &self,
+        request: LaunchRequest,
+        java_mode: java_settings::LaunchJavaMode,
+    ) -> Result<LaunchReport, CommandError> {
         if self.inner.lock().unwrap().shutting_down {
             return Err(CommandError::invalid_argument("launcher is shutting down"));
         }
@@ -472,11 +564,12 @@ impl AppService {
             }
         };
         runtime::launch(
-            &self.config,
+            self,
             &self.coordination,
             request,
             identity.as_ref(),
             settings,
+            java_mode,
         )
         .await
     }
@@ -518,6 +611,20 @@ impl AppService {
         &self,
         request: StartInstallRequest,
     ) -> Result<StartInstallResponse, CommandError> {
+        match self.start_install_job(request, None)? {
+            InstallAdmission::Started(response) => Ok(response),
+            InstallAdmission::Waiting(job) => Err(CommandError::invalid_argument(format!(
+                "an install job is already running: {}",
+                job.id
+            ))),
+        }
+    }
+
+    fn start_install_job(
+        &self,
+        mut request: StartInstallRequest,
+        provided: Option<Arc<Job>>,
+    ) -> Result<InstallAdmission, CommandError> {
         let instance = match request.instance_id.as_deref() {
             Some(instance_id) => {
                 let registry = instances::find(self.require_data_dir()?, instance_id)?;
@@ -532,9 +639,25 @@ impl AppService {
             }
             None => None,
         };
-        let settings = install::Settings::resolve(&self.config, &request, instance)?;
-        let job_id = job::next_id();
-        let owner = runtime::BusyOwner::Install(job_id.clone());
+        let mut settings = install::Settings::resolve(&self.config, &request, instance)?;
+        let cache = std::path::absolute(
+            settings
+                .cache
+                .clone()
+                .unwrap_or_else(|| settings.root.join(".ylmcl-download-cache")),
+        )
+        .map_err(|error| {
+            CommandError::invalid_argument(format!("cannot resolve cache: {error}"))
+        })?;
+        settings.cache = Some(cache.clone());
+        request.cache = Some(cache.clone());
+        request.game_dir = settings.root.clone();
+        request.version.clone_from(&settings.version);
+        request.concurrency = Some(settings.concurrency);
+        request.source_mode = Some(settings.source_mode);
+        let job_id = provided
+            .as_ref()
+            .map_or_else(job::next_id, |job| job.id.clone());
         let job = {
             let mut state = self.inner.lock().unwrap();
             if state.shutting_down {
@@ -542,39 +665,49 @@ impl AppService {
             }
             if let Some(current) = state.current.as_ref() {
                 if !current.is_finished() {
-                    return Err(CommandError::invalid_argument(format!(
-                        "an install job is already running: {}",
-                        current.id
-                    )));
+                    return Ok(InstallAdmission::Waiting(Arc::clone(current)));
                 }
+                let _settled = current.delivery.lock().unwrap();
             }
-            runtime::acquire_scope(&self.coordination, &settings.scope, owner.clone())?;
-            if let Err(error) =
-                runtime::ensure_previous_session_is_settled(&self.coordination, &settings.scope)
-            {
-                runtime::release_scope(&self.coordination, &settings.scope, &owner);
+            let title = settings
+                .instance
+                .as_ref()
+                .map(|instance| instance.document.name.clone())
+                .unwrap_or_else(|| format!("Minecraft {}", settings.version));
+            let job = provided.unwrap_or_else(|| {
+                Arc::new(Job::new(
+                    job_id,
+                    settings.root.join("assets"),
+                    title.clone(),
+                ))
+            });
+            job.reserve_scope(&self.coordination, settings.scope.clone())?;
+            if let Err(error) = self.tasks.register(
+                &job,
+                ylmcl_contract::DownloadRecipe::Install(request.clone()),
+                self.config.data_dir.as_deref(),
+                Some(cache),
+            ) {
+                job.scope_guard.lock().unwrap().take();
                 return Err(error);
             }
-            if let Some(finished) = state.current.take() {
-                state.finished.push(finished);
-                if state.finished.len() > RETAINED_JOBS {
-                    state.finished.remove(0);
-                }
+            if let Err(error) = job.bind_install(request, &title) {
+                job.finish(JobOutcome::Failed(error.clone()));
+                return Err(error);
             }
-            let job = Arc::new(Job::new(job_id, settings.root.join("assets")));
+            job.set_phase("preparing");
             state.current = Some(Arc::clone(&job));
             job
         };
 
-        let client = self.client.clone();
         let config = self.config.clone();
         let events = self.events.clone();
+        let download_runtime = self.download_runtime.clone();
         let coordination = Arc::clone(&self.coordination);
         let job_for_task = Arc::clone(&job);
         let job_id = job.id.clone();
         let settings_for_record = settings.clone();
-        let scope = settings.scope.clone();
-        let owner_for_task = owner.clone();
+        let cleanup_config = self.config.clone();
         tokio::spawn(async move {
             // The pipeline runs in its own task so that a panic inside it is
             // observable: a task that panics never returns a value, and a job
@@ -584,9 +717,19 @@ impl AppService {
             let pipeline_job = Arc::clone(&job_for_task);
             let pipeline_events = events.clone();
             let pipeline = tokio::spawn(async move {
-                install::run(pipeline_job, client, config, settings, pipeline_events).await
+                transfer::scope_job(
+                    Arc::clone(&pipeline_job),
+                    install::run(
+                        pipeline_job,
+                        download_runtime,
+                        config,
+                        settings,
+                        pipeline_events,
+                    ),
+                )
+                .await
             });
-            let outcome = match pipeline.await {
+            let mut outcome = match pipeline.await {
                 Ok(outcome) => outcome,
                 Err(join_error) => {
                     let message = if join_error.is_panic() {
@@ -607,7 +750,13 @@ impl AppService {
                     );
                 }
             }
-            runtime::release_scope(&coordination, &scope, &owner_for_task);
+            if matches!(outcome, JobOutcome::Cancelled) && !job_for_task.preserve_for_exit() {
+                if let Err(error) =
+                    job_for_task.cleanup_owned_instance(&cleanup_config, &coordination)
+                {
+                    outcome = JobOutcome::Failed(error);
+                }
+            }
             job_for_task.finish(outcome.clone());
             // `install::run` awaited its event forwarder, so every progress
             // event is already queued ahead of this terminal notification.
@@ -617,9 +766,9 @@ impl AppService {
             });
         });
 
-        Ok(StartInstallResponse {
+        Ok(InstallAdmission::Started(StartInstallResponse {
             job_id: job.id.clone(),
-        })
+        }))
     }
 
     /// Ask the running job to stop. `cancelled: false` means the job had
@@ -627,7 +776,7 @@ impl AppService {
     /// that case, and the caller should read `status` for the real outcome.
     pub fn cancel(&self, job_id: &str) -> Result<CancelResponse, CommandError> {
         let job = self.find(job_id).ok_or_else(|| unknown_job(job_id))?;
-        let cancelled = !job.is_finished() && job.request_cancel();
+        let cancelled = job.is_live() && !job.is_finished() && job.request_cancel();
         Ok(CancelResponse {
             job_id: job.id.clone(),
             cancelled,
@@ -644,28 +793,10 @@ impl AppService {
     /// answer what happened without replaying the stream.
     pub fn status(&self, job_id: &str) -> Result<JobStatusSnapshot, CommandError> {
         let job = self.find(job_id).ok_or_else(|| unknown_job(job_id))?;
-        // One read of the terminal slot decides every terminal field: the
-        // state, the error, the outcome object and whether a reason exists.
-        let outcome = job.outcome();
-        let (state, error) = match &outcome {
-            None => (JobStatus::Running, None),
-            Some(JobOutcome::Succeeded(_)) => (JobStatus::Committed, None),
-            Some(JobOutcome::Cancelled) => (JobStatus::Cancelled, None),
-            Some(JobOutcome::Failed(error)) => (JobStatus::Failed, Some(error.clone())),
-        };
-        let (failed_files, failed_files_dropped) = job.failed_files();
-        Ok(JobStatusSnapshot {
-            job_id: job.id.clone(),
-            state,
-            progress: job.progress(),
-            error,
-            outcome: outcome.as_ref().map(crate::job::outcome_to_dto),
-            failed_files,
-            failed_files_dropped,
-            reason: match outcome {
-                None => None,
-                Some(_) => job.reason(),
-            },
+        Ok(if job.is_live() {
+            job.status_snapshot()
+        } else {
+            job.task_snapshot().execution
         })
     }
 
@@ -673,6 +804,11 @@ impl AppService {
     /// job, so a reconnecting shell can recover the result it missed.
     pub async fn wait(&self, job_id: &str) -> Result<JobOutcome, CommandError> {
         let job = self.find(job_id).ok_or_else(|| unknown_job(job_id))?;
+        if !job.is_live() {
+            return Err(CommandError::invalid_argument(
+                "任务执行已中断，请从任务列表继续。",
+            ));
+        }
         Ok(job.wait().await)
     }
 
@@ -687,15 +823,21 @@ impl AppService {
             state.shutting_down = true;
             state.current.clone()
         };
+        if let Some(job) = &current {
+            job.interrupt();
+        }
+        self.tasks.shutdown().await;
         if let Some(job) = current {
-            job.request_cancel();
             job.wait().await;
         }
+        self.download_runtime.finish_maintenance().await;
     }
 
     /// The job's cancellation handle, sharing the pre-commit cancellation gate.
     pub fn cancel_handle(&self, job_id: &str) -> Option<CancelHandle> {
-        self.find(job_id).map(|job| CancelHandle { job })
+        self.find(job_id)
+            .filter(|job| job.is_live())
+            .map(|job| CancelHandle { job })
     }
 
     /// Subscribe to every job event. The receiver sees events for all jobs and
@@ -721,18 +863,7 @@ impl AppService {
     }
 
     fn find(&self, job_id: &str) -> Option<Arc<Job>> {
-        let state = self.inner.lock().unwrap();
-        if let Some(current) = state.current.as_ref() {
-            if current.id == job_id {
-                return Some(Arc::clone(current));
-            }
-        }
-        state
-            .finished
-            .iter()
-            .rev()
-            .find(|job| job.id == job_id)
-            .map(Arc::clone)
+        self.tasks.get(job_id)
     }
 }
 

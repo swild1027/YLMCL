@@ -39,9 +39,20 @@ mod acquisition;
 mod appearance;
 mod commands;
 mod instances;
+mod java;
+pub use java::{
+    InstanceJavaStatus, JavaCatalogRequest, JavaDeletePreview, JavaImageType, JavaInstallRequest,
+    JavaInventory, JavaRelease, JavaRuntime,
+};
 mod mods;
 mod settings;
+mod tasks;
 mod versions;
+pub use tasks::{
+    DownloadAttempt, DownloadRecipe, DownloadStage, DownloadStageState, DownloadTaskList,
+    DownloadTaskSnapshot, DownloadTaskState, LocalPackDownloadRequest, OnlinePackDownloadRequest,
+    PackDownloadResult, UrlDownloadRequest, UrlDownloadResult, UrlVerification,
+};
 
 /// M5-2A frozen acquisition wire shapes: categories/capabilities, query,
 /// concrete files, targets, change preview, task references and failures.
@@ -49,36 +60,39 @@ pub use acquisition::{
     AcquisitionAvailability, AcquisitionCategory, AcquisitionError, AcquisitionFailureReason,
     AcquisitionTaskKind, AcquisitionTaskRef, CatalogSnapshot, CategoryAvailability,
     CategoryCapability, ChangePreview, ComponentCatalogEntry, ComponentCatalogRequest,
-    CreateAndInstallRequest, CreateAndInstallResponse, DependencyKind, DependencyReport,
-    DependencyState, GameCatalogRequest, GameCatalogSnapshot, GameReleaseChannel, GameVersionEntry,
-    InstallTarget, ModpackInstallRequest, PageInfo, PageRequest, PreviewStatus, ResourceChecksum,
-    ResourceDependency, ResourceFile, ResourceFileRef, ResourceFilesRequest, ResourceFilesResponse,
-    ResourceHandleRequest, ResourceInstallRequest, ResourceInstallResponse, ResourceInstallTarget,
-    ResourceInstalledResponse, ResourceProject, ResourceQuery, ResourceQueryResult,
-    ResourceReceipt, ResourceSetEnabledRequest, ResourceSource, CATALOG_COMPONENT_COMMAND,
-    CATALOG_GAME_COMMAND, GAME_CATALOG_LIMIT_MAX, MODPACK_INSTALL_COMMAND, PAGE_LIMIT_DEFAULT,
-    PAGE_LIMIT_MAX, RESOURCE_ENABLED_COMMAND, RESOURCE_FILES_COMMAND, RESOURCE_INSTALLED_COMMAND,
-    RESOURCE_INSTALL_COMMAND, RESOURCE_REMOVE_COMMAND, RESOURCE_SEARCH_COMMAND,
-    RESOURCE_WORLDS_COMMAND,
+    ComponentVersionInfo, CreateAndInstallRequest, CreateAndInstallResponse, DependencyKind,
+    DependencyReport, DependencyState, GameCatalogRequest, GameCatalogSnapshot, GameReleaseChannel,
+    GameVersionEntry, InstallTarget, ModpackInstallRequest, PageInfo, PageRequest, PreviewStatus,
+    ResourceChecksum, ResourceDependency, ResourceFile, ResourceFileRef, ResourceFilesRequest,
+    ResourceFilesResponse, ResourceHandleRequest, ResourceInstallRequest, ResourceInstallResponse,
+    ResourceInstallTarget, ResourceInstalledResponse, ResourceProject, ResourceQuery,
+    ResourceQueryResult, ResourceReceipt, ResourceSetEnabledRequest, ResourceSource,
+    CATALOG_COMPONENT_COMMAND, CATALOG_GAME_COMMAND, GAME_CATALOG_LIMIT_MAX,
+    MODPACK_INSTALL_COMMAND, PAGE_LIMIT_DEFAULT, PAGE_LIMIT_MAX, RESOURCE_ENABLED_COMMAND,
+    RESOURCE_FILES_COMMAND, RESOURCE_INSTALLED_COMMAND, RESOURCE_INSTALL_COMMAND,
+    RESOURCE_REMOVE_COMMAND, RESOURCE_SEARCH_COMMAND, RESOURCE_WORLDS_COMMAND,
 };
 pub use appearance::{
     AppearanceSnapshot, AppearanceSource, AppearanceTarget, SkinModel, UpdateAppearanceRequest,
 };
+pub use commands::InstallFileGroup;
 pub use commands::{
     check_peer_version, compatibility, AccountSummary, AccountTargetRequest, AccountsResponse,
     AuthAttemptSnapshot, AuthAttemptTargetRequest, AuthState, CancelResponse, Compatibility,
-    ConcurrencyLimit, FailedFile, JavaCandidate, JobEventDto, JobOutcomeDto, JobProgress,
-    JobStatusSnapshot, LaunchReport, LaunchRequest, LaunchState, ListVersionsResponse, SourceMode,
-    StartAuthRequest, StartInstallRequest, StartInstallResponse, CONTRACT_VERSION_FIELD,
-    MIN_CONTRACT_VERSION,
+    ConcurrencyLimit, FailedFile, InstallActivity, InstallActivityFile, JavaCandidate, JobEventDto,
+    JobOutcomeDto, JobProgress, JobStatusSnapshot, LaunchReport, LaunchRequest, LaunchState,
+    ListVersionsResponse, LittleSkinLogin, LittleSkinProfile, SelectLittleSkinProfileRequest,
+    SourceMode, StartAuthRequest, StartInstallRequest, StartInstallResponse,
+    StartLittleSkinRequest, CONTRACT_VERSION_FIELD, MIN_CONTRACT_VERSION,
 };
 pub use instances::{
-    CreateInstanceRequest, ImportModpackRequest, ImportModpackResponse, InstanceComponent,
-    InstanceIssue, InstanceJava, InstanceSource, InstanceSourceKind, InstanceSummary,
-    LauncherStateDto, ListInstancesResponse, ListSessionsResponse, OfflineIdentity,
-    RenameInstanceRequest, SelectInstanceRequest, SessionEndReason, SessionReport, SessionState,
-    SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
-    UpdateInstanceConfigRequest, INSTANCE_SCHEMA_VERSION,
+    CreateInstanceRequest, DownloadAction, ImportModpackRequest, ImportModpackResponse,
+    InstanceComponent, InstanceIssue, InstanceJava, InstanceSource, InstanceSourceKind,
+    InstanceSummary, LauncherStateDto, ListInstancesResponse, ListSessionsResponse,
+    OfflineIdentity, PackImportUpdate, RenameInstanceRequest, SelectInstanceRequest,
+    SessionEndReason, SessionReport, SessionState, SetInstanceIsolationRequest,
+    SetInstanceLoaderRequest, SetLauncherIsolationRequest, UpdateInstanceConfigRequest,
+    INSTANCE_SCHEMA_VERSION,
 };
 pub use mods::{
     CheckModUpdatesRequest, CheckModUpdatesResponse, ExportVersionLaunchScriptRequest,
@@ -139,9 +153,11 @@ pub enum TerminalKind {
 pub fn classify(event: &InstallEvent) -> TerminalKind {
     match event {
         InstallEvent::Failed { .. } => TerminalKind::Terminal,
-        InstallEvent::StateChanged(_)
+        InstallEvent::CachePreparation { .. }
+        | InstallEvent::StateChanged(_)
         | InstallEvent::Recovery(_)
         | InstallEvent::Planned { .. }
+        | InstallEvent::FileGroupsPlanned(_)
         | InstallEvent::SidecarResolved { .. }
         | InstallEvent::FileStarted { .. }
         | InstallEvent::FileStaged { .. }
@@ -384,6 +400,14 @@ pub fn failure_line(message: &str) -> Value {
 /// PathBuf, Instant, or Duration ever reaches the other side.
 pub fn event_to_json(event: &InstallEvent, assets_dir: &Path) -> Value {
     match event {
+        InstallEvent::CachePreparation {
+            available,
+            total,
+            failed,
+            settled,
+        } => json!({
+            "event": "cache_preparation", "available": available, "total": total, "failed": failed, "settled": settled,
+        }),
         InstallEvent::StateChanged(state) => {
             json!({"event": "state", "state": state_name(*state)})
         }
@@ -403,6 +427,14 @@ pub fn event_to_json(event: &InstallEvent, assets_dir: &Path) -> Value {
             "bytes": bytes,
             "asset_objects": asset_objects,
             "assets_dir": path_string(assets_dir),
+        }),
+        InstallEvent::FileGroupsPlanned(groups) => json!({
+            "event": "file_groups_planned",
+            "groups": groups.iter().map(|group| json!({
+                "role": role_name(group.role),
+                "total": group.total,
+                "reusable": group.reusable,
+            })).collect::<Vec<_>>(),
         }),
         InstallEvent::SidecarResolved { url, sha1 } => json!({
             "event": "sidecar_resolved",
@@ -542,11 +574,6 @@ pub fn outcome_to_json(outcome: &InstallOutcome) -> Value {
         "concurrency": concurrency_report_to_json(&outcome.concurrency),
         "quarantined": outcome.quarantined.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
         "quarantine_left_behind": outcome.quarantine_left_behind.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
-        "gc": outcome.gc.as_ref().map(|gc| json!({
-            "deleted": gc.deleted.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
-            "bytes_freed": gc.bytes_freed,
-            "kept": gc.kept,
-        })),
     })
 }
 
@@ -626,6 +653,7 @@ pub enum EventClass {
 pub fn event_class(event: &InstallEvent) -> EventClass {
     match event {
         InstallEvent::Failed { .. } => EventClass::Terminal,
+        InstallEvent::CachePreparation { .. } => EventClass::Progress,
         InstallEvent::FileStarted { .. }
         | InstallEvent::FileStaged { .. }
         | InstallEvent::FileSkipped { .. }
@@ -637,6 +665,7 @@ pub fn event_class(event: &InstallEvent) -> EventClass {
         InstallEvent::StateChanged(_)
         | InstallEvent::Recovery(_)
         | InstallEvent::Planned { .. }
+        | InstallEvent::FileGroupsPlanned(_)
         | InstallEvent::SidecarResolved { .. }
         | InstallEvent::InstallerStep { .. }
         | InstallEvent::Concurrency(_)
@@ -876,9 +905,11 @@ impl EventCoalescer {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorCode {
+    JavaNotFound,
     InvalidArgument,
     NetworkFailed,
     SourceCooling,
+    LinkRequiresAction,
     Cancelled,
     Committed,
     InstallFailed,
@@ -905,9 +936,11 @@ pub enum ErrorCode {
 impl ErrorCode {
     pub fn as_str(self) -> &'static str {
         match self {
+            Self::JavaNotFound => "java_not_found",
             Self::InvalidArgument => "invalid_argument",
             Self::NetworkFailed => "network_failed",
             Self::SourceCooling => "source_cooling",
+            Self::LinkRequiresAction => "link_requires_action",
             Self::Cancelled => "cancelled",
             Self::Committed => "committed",
             Self::InstallFailed => "install_failed",
@@ -1116,7 +1149,6 @@ mod tests {
             bytes_downloaded: 10,
             asset_objects: 0,
             concurrency: ConcurrencyReport::fixed(1, "test"),
-            gc: None,
             quarantined: Vec::new(),
             quarantine_left_behind: Vec::new(),
         }
@@ -1286,7 +1318,7 @@ mod tests {
         assert_eq!(done["outcome"]["transaction_id"], "tx-1");
         assert_eq!(done["outcome"]["files_installed"], 2);
         assert_eq!(done["outcome"]["concurrency"]["initial"], 1);
-        assert!(done["outcome"]["gc"].is_null());
+        assert!(done["outcome"].get("gc").is_none());
         assert_eq!(cancelled_line()["event"], "cancelled");
     }
 

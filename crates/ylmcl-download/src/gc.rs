@@ -26,7 +26,7 @@ pub struct GcReport {
     pub bytes_freed: u64,
     pub kept: usize,
     /// How many times a candidate was spared because its lock was still
-    /// beating. A file can be counted once per sweep phase; the point of the
+    /// held. A file can be counted once per sweep phase; the point of the
     /// number is that "a live holder kept this" is visible in the outcome
     /// instead of being silent.
     pub locked_kept: usize,
@@ -48,6 +48,20 @@ struct Candidate {
 /// directory are skipped, and symlinks are not followed. The current time is
 /// injected so retention is testable.
 pub async fn gc_download_cache(
+    cache: &Path,
+    policy: &CacheGcPolicy,
+    keep: &HashSet<String>,
+    now: SystemTime,
+) -> Result<GcReport, std::io::Error> {
+    let cache = cache.to_path_buf();
+    let policy = policy.clone();
+    let keep = keep.clone();
+    tokio::task::spawn_blocking(move || collect_cache(&cache, &policy, &keep, now))
+        .await
+        .map_err(std::io::Error::other)?
+}
+
+pub(crate) fn collect_cache(
     cache: &Path,
     policy: &CacheGcPolicy,
     keep: &HashSet<String>,
@@ -95,9 +109,7 @@ pub async fn gc_download_cache(
     };
     // Age first: a file untouched for longer than max_idle is garbage unless
     // the caller says the current install still needs it, or another launcher
-    // holds the cross-process cache lock for it right now. "Holds" means the
-    // holder's heartbeat is still refreshing the lock file
-    // (see crate::lock); a lock whose owner stopped beating is debris.
+    // holds its kernel-owned cross-process cache lease.
     for candidate in &candidates {
         if keep.contains(&candidate.sha) {
             continue;
@@ -152,10 +164,38 @@ pub async fn gc_download_cache(
         .iter()
         .filter(|candidate| candidate.path.exists())
         .count();
+    // Aliases are disposable indexes. A missing canonical blob is a cache miss.
+    let aliases = cache.join(".ylmcl/aliases");
+    if let Ok(entries) = fs::read_dir(aliases) {
+        for entry in entries.flatten() {
+            if !entry.file_type()?.is_file() {
+                continue;
+            }
+            if let Ok(bytes) = fs::read(entry.path()) {
+                if let Ok(sha) = serde_json::from_slice::<String>(&bytes) {
+                    if sha.len() == 40
+                        && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        && !cache.join(format!("{sha}.blob")).is_file()
+                    {
+                        fs::remove_file(entry.path())?;
+                    }
+                }
+            }
+        }
+    }
     Ok(report)
 }
 
 fn cache_key(name: &str) -> Option<String> {
+    let fetch = name
+        .strip_suffix(".fetch.part.meta")
+        .or_else(|| name.strip_suffix(".fetch.part"))
+        .or_else(|| name.strip_suffix(".fetch"));
+    if let Some(key) =
+        fetch.filter(|key| key.len() == 40 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+    {
+        return Some(format!("external-{}", key.to_ascii_lowercase()));
+    }
     // The downloader writes <sha>.blob next to <sha>.blob.part and
     // <sha>.blob.part.meta. All three belong to the same cache entry; the
     // suffix only describes its state, never whether it is safe to collect.
@@ -362,13 +402,10 @@ mod tests {
         let now = SystemTime::now();
         let blob = dir.path().join(format!("{}.blob", sha('f')));
         write_file(&blob, b"busy", now - Duration::from_secs(100 * 24 * 3600));
-        let live = crate::lock::BlobLock::acquire(
-            dir.path(),
-            &sha('f'),
-            Duration::from_millis(50),
-            crate::lock::STALE_LOCK,
-        )
-        .unwrap();
+        let live =
+            crate::lock::BlobLock::acquire_async(dir.path(), &sha('f'), Duration::from_millis(50))
+                .await
+                .unwrap();
         let policy = CacheGcPolicy {
             max_idle: Duration::from_secs(24 * 3600),
             max_bytes: 0,
@@ -391,11 +428,8 @@ mod tests {
         assert_eq!(report.locked_kept, 0);
     }
 
-    /// A lock file whose owner stopped beating is debris: it must not protect
-    /// an idle blob forever, which is why the stale window is short and the
-    /// heartbeat, not the creation time, is what keeps a lock alive.
     #[tokio::test]
-    async fn a_blob_whose_lock_stopped_beating_is_collected() {
+    async fn a_blob_with_an_unheld_lease_is_collected() {
         let dir = cache_dir();
         let now = SystemTime::now();
         let sha = sha('9');
@@ -411,10 +445,6 @@ mod tests {
             &lock,
             b"pid=1 token=dead sha=9\n",
             now - Duration::from_secs(3600),
-        );
-        assert!(
-            !crate::lock::is_locked(dir.path(), &sha, crate::lock::STALE_LOCK, now),
-            "a lock untouched for an hour is debris"
         );
         let policy = CacheGcPolicy {
             max_idle: Duration::from_secs(24 * 3600),
