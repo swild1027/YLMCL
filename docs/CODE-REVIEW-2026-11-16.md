@@ -1,6 +1,6 @@
 # 全仓架构与运行资源审查
 
-2026-11-16，接续中断的主控审查。主仓基线为 `main` 的 `43619ec170afd55a1d44507dc21ca0372e62b531`。最新产品候选为 `codex/leader-pack-auth` 的 `0b5b0289a86686c73dd6c866278a80e32e21ac77`，位于 `workspaces/ylmcl-pack-auth`。下文行号以候选为准，逐项注明已核对的分支范围。
+2026-11-16，接续中断的主控审查。首轮沿主调用链检查，基线为 `main` 的 `43619ec170afd55a1d44507dc21ca0372e62b531`。最新产品候选为 `codex/leader-pack-auth` 的 `0b5b0289a86686c73dd6c866278a80e32e21ac77`，位于 `workspaces/ylmcl-pack-auth`。两树的逐文件范围和版本见[覆盖清单](CODE-REVIEW-COVERAGE-2026-11-16.md)。除 main 专属条目外，报告行号以候选为准。
 
 入口覆盖 React、独立 Tauri 和 CLI，经 contract 与 AppService 追到版本及 Java 解析、下载调度、安装事务、Mod 和整合包、游戏进程及本地账本。检查了仓库构建和验证入口。以下优先级按实际触发、工作量放大和故障后果确定。
 
@@ -70,12 +70,115 @@
 
 ## A10 · P3 下载准入广播存在放大，保留现有引擎优化
 
-**候选。** `admission.rs:253` 的采样每 200 ms 广播唤醒，释放许可也广播。全局还有位而来源已满时，多个等待者会在同一锁内各自遍历队列。采样启动后随共享运行时存活，即使暂时无流量也继续唤醒和采样。
+**候选。** `admission.rs:253` 的采样每 200 ms 广播唤醒，释放许可也广播。全局还有位而来源已满时，多个等待者会在同一锁内各自遍历队列。采样启动后随共享运行时存活，零下载时继续运行。固定并发明确禁用自适应控制器（`crates/ylmcl-app/src/install.rs:882`），采样器仍遍历等待队列并广播。
 
 已归档的真实 `Admission::sample` 手动单轮对照在 112 个等待者时量得全局满约 0.044 ms、来源满而全局空闲约 0.599 ms 的中位数。此证据属于当时的夹具，完整流水线及真实请求释放路径的收益仍需测量。保留已经验证的共享预算、校验、回退、事务与取消语义。调度改动优先验证无任务时停采样、没有可准入者时避免广播；只有在真实调度负载确认收益后再考虑定向唤醒。
 
-## 证据与处理顺序
+## 首轮运行证据
 
 - 桌面证据使用 Windows 候选内嵌工件，SHA256 为 `11f422243bc80a0ceae6baad5037525a46d89e0b147b9eb38d214de0eeb2c0ea`。沿用前序主控保留的 `%LOCALAPPDATA%/YLMCL/jx/review-ca42f49c/`，其中有 `audit.mjs`、`deep-scan.json`、`runtime.json`、`history.json`、`observer.json`、`mods.json`、`java.json`。本轮重新核对工件哈希和夹具口径，新增 `%LOCALAPPDATA%/YLMCL/jx/review-registry-25da9f48/registry.json` 与复现脚本。
 - 进程读传输计数包含热页缓存和进程的其它读操作。IPC 量是稳定 JSON 大小乘观测调用次数。桌面夹具走真实 IPC，游戏进程由夹具代替。以上数字用于定位重复工作，实际物理磁盘流量、峰值内存、长时性能、线上下载和进入世界仍需分别举证。前序两个 OMP DeepSeek V4.1 Flash（high）会话只做文本复核。
-- 优先处理 A1、A2 和 A4，再收敛 A3 的任务所有权及观察接口。A5、A6 可沿实例和 Mod 两个现有入口独立验收。A7 随 Java 管理维护，A8、A9 跟进安装恢复和缓存回收。A10 继续按性能证据排期。
+
+## 逐文件复核新增发现
+
+本轮基线为主仓 `0e192e6b0401858b24ad7a593623051894dba343` 与同一候选 `0b5b0289a86686c73dd6c866278a80e32e21ac77`。前序 A1–A10 继续有效，新增条目以下列源码和隔离证据为准。
+
+### B1 · P1 安装收尾重新决定隔离路径
+
+**两树，源码。** `crates/ylmcl-app/src/install.rs:462` 使用作业开始时固定的策略选择实际写入目录。完成后，`crates/ylmcl-app/src/instances.rs:1664` 从磁盘重新读全局设置和实例文档，写入另一次计算得到的 `resolved_isolation`。安装途中由共享切到隔离或反向切换时，账本可能指向另一目录。下一次启动按已记录的决策找可写游戏数据，可能显示不同世界和 Mod 集合。应该记录安装计划真正使用的布局，测试在安装准备和写收据之间修改全局设置。
+
+### B2 · P1 加载器处理器的非零退出有路径被当作成功
+
+**两树，源码及既有单元测试复核。** `crates/ylmcl-orchestrator/src/installer_run.rs:770` 保留退出码，`installer_run.rs:240` 的执行层只读取输出是否截断，然后验证声明输出。当步骤无声明输出或写出的声明输出已经匹配时，非零退出仍会进入成功报告和后续发布。现有 `a_non_zero_exit_is_reported_with_the_log` 验证的是子进程包装器拿到 7，执行层需要用独立的非零子进程夹具验证失败传播及提交边界。
+
+### B3 · P2 读取工具入口类涉及整包解压和多余快照
+
+**两树，源码。** `crates/ylmcl-orchestrator/src/installer_run.rs:205` 为获取工具 JAR 的 Main-Class 把整包读入、解压到 `.ylmcl-tools`，实际进程仍以原 JAR 为 classpath。`installer_run.rs:644` 给快照上的整个 staging 文件树逐件整读算哈希，`crates/ylmcl-app/src/installer.rs:284` 在枚举和哈希结束后才按 libraries/versions 筛选，临时工具文件及安装器解压内容已经产生了 IO。直接读取有上限的 Manifest 条目。快照从入口就限定到可发布目标，复用流式哈希，保留外部安装器所需产物验证。
+
+### B4 · P2 外观读取与保存共用修订，重复加载可重建侧栏画布并锁住忙碌状态
+
+**两树源码，候选实测。** `frontend/src/lib/nativeAppearanceStore.ts:71` 每次加载都清空当前账号，`nativeAppearanceStore.ts:124` 的第二个订阅者即使打开同一身份也发起加载。实际原生窗口打开玩家预览触发了一次额外的 `get_appearance`，原侧栏 canvas 被销毁重建。另一个受控测试在实际状态库发出保存、再加载同一身份、随后完成保存，保存函数返回后 `busy` 仍为 true。读取递增了同一个 revision，导致保存的 finally 跳过清理。
+
+按身份去重并复用已读快照，保持当前可显示的皮肤。保存的归属与忙碌状态应由该次写操作收尾，读取使用自己的新鲜度判断。
+
+### B5 · P3 指针事件在一帧内重复读取全局头像几何
+
+**两树源码，候选实测。** `frontend/src/components/PlayerModel.tsx:101` 的窗口级 pointermove 处理器每次同步调用 `getBoundingClientRect`、计算姿态并创建新 view，渲染器随后才合并帧。原生窗口在一个浏览器任务里发送 150 个指针事件，观察到 150 次同步矩形读取，之后两帧再读一次。矩形读取计数与样式回流次数分别衡量。可以把最新坐标的消费放进现有帧回调，让几何和姿态也合并。
+
+### B6 · P2 组件浏览反复取同一版本清单，候选还串行等候独立来源
+
+**两树共享清单重取，候选有 Forge/NeoForge 目录，源码。** `frontend/src/pages/NativeGameCatalog.tsx:129` 切换游戏版本时发组件查询，清理只丢弃返回值。`crates/ylmcl-app/src/catalog.rs:856` 在每次组件查询重新取整份 Mojang 清单，游戏目录自身也在 `catalog.rs:60` 请求这份数据。候选组件查询先等待 Fabric，再一起查询两个 Maven 源。快速切换会留下过期请求，任一慢 Fabric 分支还延迟独立来源启动。
+
+版本清单交给 Rust 同一来源按新鲜度复用和合并在途读，保持显式刷新与来源失败的语义。来源调用并发仍服从真实网络预算。
+
+### B7 · P2 整合包组件把并发限制当成暂存限制
+
+**候选，源码。** `crates/ylmcl-app/src/modpack.rs:724` 最多同时下载八个 ZIP，但每个完成包都留在 `containers`，`modpack.rs:775` 等所有下载结束才解压，最后一起清除压缩包。Technic Solder 的组件覆盖顺序确实要保留。可以有界预取，在按原顺序消费后释放已验证的临时容器，避免慢尾部让全部压缩包在磁盘上同时驻留。
+
+### B8 · P2 Java 控件挂载和启动未命中重复触发昂贵清单操作
+
+**候选，源码。** `frontend/src/components/JavaPathField.tsx:14` 每挂载一次直接调 `list_java`，包括闭合的高级安装选项。`crates/ylmcl-app/src/java.rs:490` 启动未找到兼容 Java 时又进强制扫描，按多个扫描根和已登记版本池各自消耗遍历预算，并对已有条目重新起 JVM 探测。条件未变化的再次启动可重复整条路径。结合 A7 收敛为可订阅清单，在首次或相关配置变化时扫描，保留用户手动重扫、明确的新路径及启动前有效性检查。
+
+### B9 · P2 授权代次失配后轮询缺少终态
+
+**两树，源码。** 同一 AppService 收到并发的移除账号请求时，`crates/ylmcl-app/src/auth_service.rs:478` 会增加 generation，就算请求的账号已经不存在。若设备码流程已在异步验证中，随后成功返回会在 `auth_service.rs:206` 直接退出，跳过 `settle`。观察器仅靠终态停止轮询。让真正改变状态的操作推进代次，将并发失配的尝试落为明确终态，并覆盖并发验证和移除请求。
+
+### B10 · P2 CLI 接受世界选择却丢弃到默认目标
+
+**两树，源码。** `crates/ylmcl-cli/src/resources.rs:291` 对显式其它 target 拒绝 `--world`，但省略 target 时仍通过。`resources.rs:375` 随后返回空安装目标，AppService 按 Mod 目标处理。对玩家显式提供世界的输入应校验并绑定正确的目标类型。相同边界的其他低优先问题包括 `instance import` 接受却丢弃 `--player-name` 和 `--memory-mb`，以及 `instance create-install` 成功提示指向未注册的顶层 `status` 命令。
+
+### B11 · P2 工件源指纹漏掉前端构建入口
+
+**两树，隔离 Git 夹具复现。** `frontend/scripts/candidate-fingerprint.mjs:7` 没把 Vite 入口 `frontend/index.html` 纳入生产输入。改入口 HTML 后指纹与原始值相等，修改 App.tsx 的正控会改变指纹。验证“同源码”时纳入实际构建入口及会改变解析的工作区配置。
+
+### B12 · P2 现有验证入口漏掉原生集成测试和浏览器回归
+
+**两树，检查任务计划，候选测试和调用链复核。** `scripts/check.mjs:23` 为独立 Tauri 执行 `cargo test --lib`，因此 `frontend/src-tauri/tests/account_verification.rs` 的测试未进入该门。`pnpm test` 的匹配仅覆盖 `*.test.ts`。候选有八份独立浏览器脚本，其中 `frontend/tests/native-resource.browser.mjs:215` 的桩仍等待 `install_modpack`、`start_instance_install` 的分步调用，实际下载弹窗已经提交 `start_download`。更新桩以观察实际任务生命周期，使关键 IPC 回归有明确可执行的门。
+
+### B13 · P2 安装事务提交后仍同步等待缓存整理
+
+**main，源码。** `crates/ylmcl-orchestrator/src/lib.rs:903` 在主要安装事务已经落定后，仍在安装函数和 `lib.rs:851` 的锁范围内等待缓存整理。目录枚举、容量和逐项回收进入任务对外报告成功的路径。候选用了共享后台维护，关闭时才汇合，可按 A9 继续缩小扫描范围。
+
+### B14 · P1 本地 Mod 覆盖失败会丢失原文件
+
+**两树源码，候选实测。** `crates/ylmcl-app/src/mods.rs:779` 先删启用和禁用的已有文件，`mods.rs:802` 才将新来源复制到临时路径。原生桌面夹具选中实例自己的 Mod 文件并确认覆盖，复制失败并返回错误，原文件也消失。来源读取、磁盘配额或临时文件写入失败都会经过相同顺序。先校验来源与目标是否指向同一文件，把新文件完整暂存后再发布，启用与禁用槽位的切换也要有明确的失败恢复。
+
+### B15 · P1 添加托管目录会创建共享游戏根的本地实例
+
+**两树源码，候选实测。** `crates/ylmcl-app/src/version_service.rs:178` 识别托管根后，仍调用通用的 `register_pool`，把其中的行交给 `register_local_version`。原生测试将一个已登记的托管游戏根加入版本池，返回分类为 `managed`，实例数从 1 变成 2，两条记录的游戏根相同。之后的设置、管理和删除会面对两个拥有不同生命周期的实例身份。托管目录的版本行应绑定已知托管身份。外部版本的扫描登记和手动登记也应统一租约，当前 `version_service.rs:29` 与 `instance_service.rs:46` 使用不同范围。
+
+### B16 · P2 实例写成功后，回读失败仍被当成写失败
+
+**两树，实际状态库及受控 adapter。** `frontend/src/lib/nativeInstanceStore.ts:87` 在同一个异常边界里等待写操作及列表刷新。实例创建、重命名或导入已确认成功后，如果列表读取失败，调用方拿不到已完成的结果或导入任务 ID。夹具中第一次创建已经写入一条记录，列表失败使创建调用拒绝，重试后变成两条。返回已确认的操作结果，让清单回读单独报告失败并重试。
+
+### B17 · P1 恢复遇到缺失或损坏的标记会销毁可用备份
+
+**两树，实际 storage crate 隔离测试。** `crates/ylmcl-storage/src/install.rs:998` 遇到缺失或无法解析的 `.applied` 标记会返回 `Ok(false)`，在检查旧文件备份之前结束。外层 `install.rs:849` 把结果当作回滚成功并移除暂存目录。在两树中分别构造带有效备份的未提交状态，完整标记都能回滚 1 个文件，缺失和截断的标记均报告回滚 0 个、保留新内容并移除旧备份。恢复应利用可验证的备份，遇到无法判定的状态保留现场并报告。
+
+### B18 · P3 暂存事务 JSON 时重复计算同一份 SHA-1
+
+**两树，源码。** `crates/ylmcl-storage/src/atomic.rs:100` 写入时已更新 SHA-1，`crates/ylmcl-storage/src/install.rs:477` 生成事务记录时又对同一字节算一次。候选已有 `commit_with_sha1`，下载发布已复用这一结果，事务尚未接入。沿同一摘要接口合并计算，并让无需校验也无需返回摘要的原子写跳过计算。
+
+### B19 · P2 main 的下载重试睡眠占住网络槽
+
+**main，源码。** `crates/ylmcl-download/src/manager.rs:476` 在整次下载范围内持有一个并发许可，HTTP 返回后在 `manager.rs:594` 等待重试期间仍持有。遇到同一来源的一批失败时，等待重试的文件可以占满该任务的并发槽，拖住健康来源。旧实现还在 `manager.rs:949` 把服务器要求的等待时间裁到本地退避上限。候选已经按请求持有网络许可，各来源分别遵守服务端冷却，已有回归验证独立来源可继续下载。
+
+### B20 · P2 main 的下载在发布成功后仍可报错
+
+**main，源码。** `crates/ylmcl-download/src/manager.rs:1079` 先原子发布已校验产物，随后删除断点元数据文件，删除失败直接返回错误。调用者看到失败时目标已经被替换，重试会重复传输或恢复工作。候选把发布后的清理改为诊断，现有测试覆盖元数据无法删除时，已知和未知长度的工件均返回成功且文件完整。
+
+## 架构热点和处理顺序
+
+1. **实例身份、布局和事务。** 加载器进程结果、安装期使用的布局、事务备份和实例注册分别经不同入口解释。优先处理 B14、B17、B1、B2、B15 和 A4，先让这些入口消费已确认的状态。用 A1、A8 验证扫描和恢复始终停在各自拥有的根。数据变更后的前端展示按 B16 分开处理回读。
+2. **运行任务与展示投影。** 先降 A2 的静止日志成本，同时核对多实例运行下的 I/O 和内存。A3 需要任务执行、持久历史、进度摘要各有清楚的生命周期。B4、B5 可在前端独立修复外观请求、WebGL 画布和帧调度，避免这些问题依赖任务引擎改造。
+3. **查询、下载与临时文件。** A5、A6、A7、B6、B8 优先消除从点查扩展成全量扫描的路径。B3、B7、A9、A10、B13 和 B18 再针对实际约束收紧锁持有时间、暂存量或唤醒条件。B19、B20 的候选路径已有回归证据，可随候选集成验证消除 main 的差距。
+4. **验证入口。** B11、B12 影响工件证据的归属与回归判断，适合在对应修复开始时接入有效场景。
+
+### 新增可重复证据
+
+- `%LOCALAPPDATA%/YLMCL/jx/review-full-9876c28d/appearance-desktop.json` 记录同一候选内嵌工件的外观读调用、canvas 替换与指针事件计数。
+- 同目录 `appearance-store.json` 记录实际状态库在受控 IPC 返回顺序下的忙碌状态复现。`instance-store.json` 记录两树实际实例状态库的写成功、回读失败及重试。`fingerprint.json` 是实际指纹程序在隔离 Git 仓库中的反例和正控。
+- 同目录 `ownership-desktop.json` 记录候选原生工件的本地 Mod 覆盖失败和托管游戏根重复登记，使用独立数据目录和合成文件。
+- `<workspace>-audit-2026-11-16-9876c28d/recovery-fixture/` 保留 storage 的故障注入夹具及两份结果，分别为候选的 `data/recovery.json` 和 main 的 `main-baseline/data/recovery.json`。
+- 两树均完成 `cargo test --offline --locked -p ylmcl-download -p ylmcl-storage`。main 通过 107 项，候选通过 144 项，另有 1 项性能基准按原配置跳过。输出为 `<workspace>-audit-2026-11-16-9876c28d/` 下的 `main-download-storage-test.log` 和 `candidate-download-storage-test.log`。
+- 主仓与候选的根 Rust workspace、独立 Tauri workspace 均完成 `cargo metadata --locked --offline --no-deps` 投影检查。依赖锁、ZIP/PNG/ICO 及 JSON 夹具做了独立格式和字节检查。运行证据用于这些有条件的发现，完整安装、窗口长时内存与真实游戏兼容分别举证。
