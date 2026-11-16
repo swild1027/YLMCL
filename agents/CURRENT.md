@@ -1,6 +1,6 @@
 # 主控当前交接
 
-更新：2026-11-15。这里是主仓唯一在用的交接；其它worktree副本只作快照。运行 `node scripts/brief.mjs`读取真实主仓/当前树与Git状态。
+更新：2026-11-16。这里是主仓唯一在用的交接；其它worktree副本只作快照。运行 `node scripts/brief.mjs`读取真实主仓/当前树与Git状态。
 
 ## 当前任务
 
@@ -8,14 +8,15 @@ Java 管理的玩家流程已在候选树实现和验证。下列口径供后续
 
 1. 扫描与清单。识别官方启动器、已配置版本池的已知运行时布局，补查 Windows 有明确 Java 路径的登记来源。入口先读缓存，首次没有清单时发起有界扫描。扫描、手动添加和下载安装进入同一张清单，按实际运行时去重，仅展示通过探测、本机可运行的 Java；探测失败可在扫描反馈中查看。已知环境紧接页标题，每条显示带版本号的 Java 图标、发行名称、完整构建号、架构、路径及“打开所在文件夹”“删除”。右侧按“重新扫描”“添加 Java”上下排列。删除实际安装，确认时显示版本、准确路径和已知的实例引用；系统登记安装交给原卸载程序，独立运行时只处理经核实的运行时根。操作成功后立即刷新清单，固定使用该路径的实例显示缺失。
 2. 实例切换。复用实例封面与版本设置，按内容宽度一到三列，显示 MC/加载器与当前 Java 或所缺主版本。默认自动，同一处快速切换已探测的本地 Java。自动选择、缺失提示和下载推荐共用 Rust 需求解析，包内可信声明优先于原版继承信息，历史推断只补空缺。Prism 替换配置保留完整 `compatibleJavaMajors`；推荐受支持的 LTS 时不可扩大声明范围。旧 GTNH Java 8 发行包单独对待。
-3. 安装选择。默认显示目标实例匹配的正式构建，主版本和具体发布版均可选，每个构建显示发布时间和正式/测试渠道。适用架构有 JRE 时优先，无 JRE 时显示同主版本 JDK。无实例上下文时提示选择适用版本，专家设置展开 JDK、历史构建与测试版。仍通过现有任务安装固定工件。
+3. 安装选择。Java 下载区与实例绑定分离。独立选择 Java 主版本与具体发布版，显示 Eclipse Temurin 官方标识、发布时间和正式/测试渠道。适用架构有 JRE 时优先，无 JRE 时显示同主版本 JDK。实例的「下载 Java」只预填主版本。安装继续通过现有任务使用固定工件。
 4. 启动缺 Java。桌面启动在创建进程前给出目标、需要的 Java 与原因，提供“下载并启动”“仍然启动”“取消”。下载校验并安装成功后重新检查并继续。仍然启动仅本次使用用户点选、已探测的本地 JVM，不改实例设置，无可用 JVM 时显示原因。原生与 CLI 共用需求和有效性判断，CLI 的非交互自动补齐行为单独保持。Forge/NeoForge 安装器 JVM 仍按 J3 单独处理。
 
 ## 代码与证据
 
 - main产品基线：`a885ce699d776822832a1e56418278d65acd888c`。主仓治理切换提交为 `f73eb8b5a0b06209fdfddfafa666472e7e13d716`，产品候选独立。
-- 最新产品候选：`2b0d1b42d0cd2be6afeb08bd628f3711376e2990`，分支 `codex/leader-pack-auth`，树 `workspaces/ylmcl-pack-auth`。此前玩家流程候选为 `11f942a`，首次 Java 实装基线为 `a4e01d7`。
-- 最新工件 SHA256 为 `37e4b444fa79425ca1268d26af5bf0bb71ed65a7f455374bfe5c8fa72d28cb85`，在 `%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。原生验收核对 GUI 子系统、进程无控制台、Medium 8192、内嵌 WebView、显示三套 Microsoft Java 正式发行名称及退出 0。证据为 `%LOCALAPPDATA%/YLMCL/jx/panel-aJs1hM/acceptance.json`。IPC 浏览器回归验证 1320px 三列、900px 两列。
+- 最新产品候选：`0b5b0289a86686c73dd6c866278a80e32e21ac77`，分支 `codex/leader-pack-auth`，树 `workspaces/ylmcl-pack-auth`。此前布局与控制台候选为 `2b0d1b4`、玩家流程候选为 `11f942a`、首次 Java 实装基线为 `a4e01d7`。
+- 最新工件 SHA256 为 `11f422243bc80a0ceae6baad5037525a46d89e0b147b9eb38d214de0eeb2c0ea`，在 `%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。实际 Medium 8192、GUI 子系统、无控制台，采用仅对验证进程生效的不可达代理测试真实 Java 目录请求失败，图标仍可解码、提示可读并可重新查询，退出 0。证据为 `%LOCALAPPDATA%/YLMCL/jx/offline-help-LrHGbb/acceptance.json`。117 项前端测试以及 Java 断网及恢复、游戏目录失败和安装任务入口浏览器回归通过。全启动器的普通提示统一处理常见异常，任务技术日志保留诊断原文。
+- 前一版工件 `37e4b444fa79425ca1268d26af5bf0bb71ed65a7f455374bfe5c8fa72d28cb85` 的证据为 `%LOCALAPPDATA%/YLMCL/jx/panel-aJs1hM/acceptance.json`，验证无控制台和三套 Microsoft Java 正式发行名称。IPC 浏览器回归验证 1320px 三列、900px 两列。
 - Java：共享探测/清单/受管安装/游戏缺失补齐/CLI及原生入口已实现。Temurin17官方43,860,024字节归档校验通过；最终内嵌前端产物实际Medium8192、standard、无Vite，安装/卸载/缓存重装、重开识别和30秒响应后正常退出0。
 - 玩家流程初版工件 SHA256 为 `0117d403c08ef718b9888fb185ffea975066beb87ec80db02ce39b6fbda7e5d6`。原生界面扫描命中真实 Java 17.0.8+7-LTS、21.0.7+6-LTS、25.0.1+8-LTS。删除真实 Java 17 隔离副本时保留原安装和相邻文件，通过实时 Temurin 目录查到 Java 17.0.21+9 的正式渠道及发布时间。受控实例验证自动 25 → 固定 17 → 自动 25。证据在 `%LOCALAPPDATA%/YLMCL/jx/accept-A3Vehq/java-native.json`。该工件的控制台问题见 [F19](FAILURES.md#f19--用隐藏控制台的启动验收覆盖双击场景)。
 - 本轮 Rust App、CLI、Core、Contract 库测试、116 个前端测试及 IPC 浏览器回归通过，启动三选项有浏览器覆盖，真实启动决策有受控进程回归。外部已注册 MSI 未做实机卸载。OMP DeepSeek high 只读复核了删除边界，采纳 Java 8 嵌套运行时、安装注册和路径别名问题。

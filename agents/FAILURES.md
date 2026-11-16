@@ -137,6 +137,13 @@
 - 边界：候选 `2b0d1b4` 经普通启动检查，PE Subsystem 为 2（Windows GUI），原生界面运行中 `AttachConsole` 返回错误 6，退出码 0。
 - 证据：旧 SHA256 `0117d403c08ef718b9888fb185ffea975066beb87ec80db02ce39b6fbda7e5d6`；新旧对照记录 `%LOCALAPPDATA%/YLMCL/jx/panel-aJs1hM/acceptance.json`。
 
+## F20 · 向玩家直接显示网络请求异常
+
+- 条件/事实：旧版 Java 下载目录遇到 DNS 解析失败，将嵌套 HTTP 请求异常、URL 和 Winsock 11001 原样显示在主提示中。用户处于断网场景，无法从界面判断原因。
+- 已否定：原样显示底层异常链足以让玩家判断无法联网及恢复操作。DNS 失败本身也不足以证明设备已断开网络。
+- 边界：候选 `0b5b028` 已验证浏览器离线分支、DNS 分支和原生受控请求失败。平台指示离线及服务不可达分别说明。
+- 证据：`2b0d1b4` 的 `frontend/src/lib/gateway.ts`；用户 2026-11-16 的报错截图；`frontend/tests/native-java.browser.mjs` 和原生 `%LOCALAPPDATA%/YLMCL/jx/offline-help-LrHGbb/acceptance.json`。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。
