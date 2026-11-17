@@ -16,9 +16,19 @@
 
 Java 页截图后的修复见 [F30](FAILURES.md#f30--java-清单读取失败被显示为零个运行时)。产品提交 `b7639acabf0ca2ce6de288420d7e1adf9a5b4a00`。按现行格式一次性补齐本机 `java/inventory.json` 的 `schema_version` 和空扫描记录，逐字节备份在 `%APPDATA%/YLMCL-rust/java/inventory.json.before-20261117-java.bak`。Rust 错误携带清单路径。前端明确报告读不到清单，清单未确认时暂停实例 Java 状态请求。真实 Windows 窗口重新扫描找到 Microsoft OpenJDK 17.0.8+7-LTS、21.0.7+6-LTS、25.0.1+8-LTS，18 个实例选择器可用。隔离实例验证固定 Java 25 并恢复自动。无参数打开新工件并停在 Java 页，SHA-256 `1e78e50b496cc9fce071dcbe32abad57c1cdbb55d0c927e76033141e5fd6d99a`，`%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。Java 相关 App 测试 25 项、Tauri 11 项、前端 120 项、浏览器 8 条通过。证据 `<workspace>-ui-polish-2026-11-17/java-recovery/`。
 
+### 实例库恢复与逐项实机验收
+
+产品提交 `055ddbea33f6b77595ce7214be1c7ebd39f4b686` 已在主仓 `main`。实例库默认显示「全部实例」，单个版本池仍可切换。首次和普通扫描查已知目录，固定卷搜索使用「深度扫描」。深扫跳过识别到的缓存、其他 YLMCL 受管实例及项目夹具。扫描完成或取消后刷新共享实例列表。修复了大 JAR 的总大小门槛、NeoForge 描述符优先级，以及启用与禁用的同名 Mod 并存时的提示。见 [F31](FAILURES.md#f31--默认版本池随启动选中项变动并隐藏可读实例) 和 [F32](FAILURES.md#f32--真实-neoforge-整合包的可读-mod-元数据被跳过或误报)。
+
+本机数据恢复前有 95 条可读记录，其中 77 条为扫描写入的未编辑测试索引，来自 26 个验收、基准和仓库样本目录。按确切清单移至 `%APPDATA%/YLMCL-rust/record-backups/20261117-scan-recovery`，操作范围仅为启动器索引。核对保存原 18 份记录及原启动器配置的哈希。恢复后全部 18 条，受管池 2 条，本机池 16 条，实例读取错误为 0。日常扫描检查 2 个已知目录，确认 1 个版本池。
+
+内嵌工件 SHA-256 `6d5228e82a370055c7f68bdcfb204832c62b7ec58b96b9db28aebb17dc438ba9`，位于 `%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。Windows ShellExecute 无参数打开，进程 RID 8192，已停在「游戏实例 → 全部实例」，证据 `<workspace>-ui-polish-2026-11-17/function-audit/default-launch.json`。同目录 `window-actual.json` 记录首页、筛选、实际实例设置、ATM10 的 479 个 Mod 和 0 条读取告警、Java 17/21/25 和 18 个选择器、本机账号与皮肤、诊断与历史及七个在线目录请求。Mojang 可浏览具体版本，Modrinth 五类资源查询和 Temurin 目录通过。
+
+隔离 Windows 实机完成本地 ZIP 整合包导入安装、收藏筛选、固定 Java 17 与恢复自动、Mod 启停、ZIP 导出和样本 JVM 启动。诊断可读到样本输出并记录退出码 0。真实 Modrinth 资源包安装到隔离实例并校验 8,379,950 字节文件的 SHA-1。回环链接下载验证文件、进度及校验回执，设置实写验证重读。见同目录 `window-lifecycle.json` 和 `native-window-acceptance.json`。受影响 Rust 包 526 项、Tauri 11 项、前端 120 项、浏览器回归 8 条，Clippy 与格式通过。真人账号授权、CurseForge 凭据、其他类型的在线资源实装、真实 Minecraft 世界进入与保存退出仍分别待验。
+
 ## 上一轮全仓审查
 
-全仓审查的 A1–A10、B1–B20、C1–C14 共 44 项已修复并集成本地 `main`。[修复与验收](../docs/CODE-REVIEW-2026-11-16.md#修复与验收)逐项记录改动。初次版本扫描查已知游戏根，手动扫描包含固定卷。当前自有文档、Rust wire、CLI、Tauri 和前端同步使用 Greenfield 契约。
+全仓审查的 A1–A10、B1–B20、C1–C14 共 44 项已修复并集成本地 `main`。[修复与验收](../docs/CODE-REVIEW-2026-11-16.md#修复与验收)逐项记录当时的改动。当前自有文档、Rust wire、CLI、Tauri 和前端同步使用 Greenfield 契约。
 
 审查基线为当时的 main `0e192e6b0401858b24ad7a593623051894dba343`、模块边界复核 main `f280469` 和完整产品候选 `0b5b0289a86686c73dd6c866278a80e32e21ac77`。[逐文件覆盖清单](../docs/CODE-REVIEW-COVERAGE-2026-11-16.md)记录 457 个在用路径与原始证据。修复树 `workspaces/ylmcl-audit-fixes` 的合并基线 `b9c1ad29cbb4ba346c43f1e7c887f9b5209089d3` 已核对保留原候选生产源码。主控负责实施、集成和验收，OMP DeepSeek V4.1 Flash（high）提供只读补丁意见。
 

@@ -193,6 +193,16 @@
 
 证据见 `<workspace>-ui-polish-2026-11-17/java-recovery/candidate-readback.json`。原文副本验证可以展开文件路径和解析原因，且保留原文件。真实目录验证重新扫描后识别三套 Java 和 18 个可用的实例下拉框。见同目录 `webview-fixtures.json`、`webview-actual.json` 和 `default-launch.json`。
 
+## F31 · 默认版本池随启动选中项变动并隐藏可读实例
+
+`b7639ac` 的工件用本机默认数据启动。首页选中受管实例后，实例库按当前选中项决定默认池，只显示 2 条受管记录。Java 和实例服务能读取另外 16 条。此前的窗口验收只断言当前池行数大于零，因而漏掉这项不一致。
+
+同一工件的「扫描本机」直接遍历固定卷。截图在下载缓存时已扫描 82,752 个目录。扫描之后，原有 18 条记录仍可读且无记录错误，另登记了来自 26 个开发样本及测试目录的 77 条记录。来源、登记文件和恢复前后的哈希在 `<workspace>-ui-polish-2026-11-17/function-audit/scan-metadata-plan.json` 与同目录 `scan-metadata-restoration.json`。
+
+## F32 · 真实 NeoForge 整合包的可读 Mod 元数据被跳过或误报
+
+实例库修复版的实机复验读取本机 ATM10 的 479 个 JAR，出现 4 条告警。3 个 JAR 只因总大小超过 64 MiB 被跳过，归档读取器实际使用可寻址的文件与大小受限的元数据条目。另一个 JAR 同时有 0 B 的 `META-INF/mods.toml` 和 4,218 B 的 `META-INF/neoforge.mods.toml`。旧顺序先尝试 Forge 占位条目，使元数据可读的包仍留下告警。证据见 `<workspace>-ui-polish-2026-11-17/function-audit/window-before-mod-fix.json`。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。
