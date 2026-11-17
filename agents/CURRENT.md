@@ -10,6 +10,10 @@
 
 用户反馈原 EXE 双击打不开。[F28](FAILURES.md#f28--默认启动路径的配置错误导致静默退出)复现了本机默认开发配置缺少 `settings` 时的退出 101。当前产品修复 `66e4d925646f1ed3d5547fa128ba684f58cabd9b` 将配置和路径初始化移到 Tauri `setup` 前，坏配置通过启动错误窗口明确提示。本机单独备份 `%APPDATA%/YLMCL-rust/launcher.json.before-20261117-open.bak`，仅补齐当前格式的默认 `settings`，已有字段值保留。修复版内嵌工件 SHA-256 `dcc0a5824b67b4297364802d459e9d2595026677bc1a89a0ace6aed15faef33e`，位于 `%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。已用 ShellExecute 无参数和默认数据及 WebView2 目录打开原工件及修复版，UI Automation 读到“开始游戏”，运行 RID 8192。独立 Tauri 11 项通过。验收 `<workspace>-ui-polish-2026-11-17/direct-open/acceptance.json`。
 
+随后据截图完成 [F29](FAILURES.md#f29--无参数启动成功后本机实例记录与玩家外观仍不可用) 修复。产品提交 `03f77ec0f7c3b0aa740cfa2d9c9927c255c85744`。Rust 列表只返回可读实例的已保存选中项。首页有记录问题时显示诊断入口，运行与诊断展示实际文件路径和读取原因。对本机 18 份旧 `instance.json` 逐条校验并做一次性原子替换，原文备份在 `%APPDATA%/YLMCL-rust/record-backups/20261117-instance-settings`，保留原标识、选中项和游戏路径。恢复后 18 条记录可读、0 条读取错误、16 条已安装。另一个 26.3 实例待安装，已存在的本地 1.7.10 目录有 JAR、缺版本 JSON。
+
+新工件 SHA-256 `3cd5ec57937db1b70842aeaf654e78df8dd89a4311d3d1f109d3a75cd2ee94af`，位于 `%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。受影响的 App 与 Contract 428 项、Tauri 11 项、前端 120 项、浏览器 8 条通过。默认真实数据验证首页、实例库、玩家外观与皮肤入口、账号、Java、诊断、设置、任务页。旧记录副本验证错误详情和默认玩家外观。Windows 无参数打开后已呈现“启动游戏”和“打开实例库”。证据在 `<workspace>-ui-polish-2026-11-17/record-recovery/`。
+
 ## 上一轮全仓审查
 
 全仓审查的 A1–A10、B1–B20、C1–C14 共 44 项已修复并集成本地 `main`。[修复与验收](../docs/CODE-REVIEW-2026-11-16.md#修复与验收)逐项记录改动。初次版本扫描查已知游戏根，手动扫描包含固定卷。当前自有文档、Rust wire、CLI、Tauri 和前端同步使用 Greenfield 契约。
