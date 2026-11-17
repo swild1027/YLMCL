@@ -2,6 +2,8 @@ import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
 import {
   Ban,
   Check,
+  ChevronLeft,
+  ChevronRight,
   Circle,
   Download,
   LoaderCircle,
@@ -30,11 +32,12 @@ import {
 import {
   downloadFileRoles,
   formatProgressPercent,
+  formatTransferRate,
+  formatTransferSize,
   taskStages,
   taskPhase,
   type DownloadStage,
 } from "../lib/downloadStages";
-import { formatTransferRate } from "../lib/downloadStages";
 import { isActiveTask, type UrlDownloadResult, type DownloadTaskSummary, type DownloadTaskPage, type DownloadOriginActivity } from "../lib/nativeDownloadTasks";
 import DownloadLinkDialog from "./DownloadLinkDialog";
 import "../pages/secondary.css";
@@ -94,7 +97,7 @@ const StageRow = memo(function StageRow({
   const count = Math.min(completed ?? 0, total ?? Infinity);
   const detail = known
     ? unit === "bytes"
-      ? `${(count / 1024 ** 2).toFixed(1)} / ${(total / 1024 ** 2).toFixed(1)} MiB`
+      ? `${formatTransferSize(count)} / ${formatTransferSize(total)}`
       : `${count} / ${total} ${unit === "steps" ? "步" : unit === "components" ? "个组件" : "个文件"}`
     : null;
   return (
@@ -483,7 +486,7 @@ function TaskCard({
             </div>
             <div>
               <dt>实际网络传输</dt>
-              <dd>{(task.network_bytes / 1024 ** 2).toFixed(1)} MiB</dd>
+              <dd>{formatTransferSize(task.network_bytes)}</dd>
             </div>
             <div>
               <dt>当前速率</dt>
@@ -509,6 +512,14 @@ function TaskCard({
         <p className="inline-error" role="alert">
           {getErrorMessage(task.error)}
         </p>
+      )}
+      {task.state === "succeeded" && task.instance_id && (
+        <a
+          className="button task-result-link"
+          href={`#instances?${new URLSearchParams({ version: task.instance_id })}`}
+        >
+          查看游戏实例 <ChevronRight size={15} aria-hidden="true" />
+        </a>
       )}
       {linkResult && (
         <div className="native-job-notice" role="status">
@@ -698,22 +709,26 @@ export default function NativeConnection({
   for (const task of history?.tasks ?? []) if (!rows.has(task.task_id)) rows.set(task.task_id, task);
   if (latest_finished && offset === 0 && !rows.has(latest_finished.task_id))
     rows.set(latest_finished.task_id, latest_finished);
-  const focused = (selectedId ? rows.get(selectedId) : undefined) ?? tasks[0] ?? (offset === 0 ? latest_finished : null);
+  const focused = (selectedId ? rows.get(selectedId) : undefined) ??
+    (offset > 0 ? history?.tasks[0] : tasks[0] ?? latest_finished) ??
+    rows.values().next().value;
   const [linkForm, setLinkForm] = useState<{ id: number } | null>(null);
   const nextLinkForm = useRef(0);
+  function pageTo(next: number) {
+    setHistory(null);
+    setSelectedId(null);
+    setOffset(next);
+  }
   return (
     <section className="native-downloads" aria-label="下载任务">
-      <header className="native-page-heading">
-        <div>
-          <h1>下载任务</h1>
-          <p>查看安装进度、正在处理的文件和任务结果。</p>
-        </div>
+      <header className="download-workspace-toolbar">
+        <p>{tasks.length ? `${tasks.length} 个任务进行中` : "当前没有进行中的任务"}</p>
         <button
           type="button"
           className="button"
           onClick={() => setLinkForm({ id: ++nextLinkForm.current })}
         >
-          从链接下载
+          <Download size={16} aria-hidden="true" /> 从链接下载
         </button>
       </header>
       {visible && linkForm && (
@@ -734,39 +749,62 @@ export default function NativeConnection({
       )}
       {visible && !rows.size && (loading || (!history && !historyError)) && <p role="status">正在读取下载任务…</p>}
       {visible && !rows.size && history && !error && !historyError && (
-        <div className="native-first-run">
-          <Download size={32} strokeWidth={1.3} aria-hidden="true" />
+        <div className="download-empty">
+          <Download size={26} strokeWidth={1.4} aria-hidden="true" />
           <div>
             <h2>暂无下载任务</h2>
-            <p>安装游戏，或将整合包拖入窗口。任务开始后可在这里查看进度。</p>
+            <p>游戏、整合包和资源的安装进度会显示在这里。</p>
           </div>
           <a href="#download?category=game" className="button button-primary">
             下载游戏
           </a>
         </div>
       )}
-      {visible && (
+      {visible && rows.size > 0 && (
         <>
-          {[...rows.values()].map((task) =>
-            task.task_id === focused?.task_id ? (
-              <TaskDetail key={task.task_id} summary={task} onImportLocal={onImportLocal} />
-            ) : (
-              <button className="button" type="button" key={task.task_id}
-                onClick={() => setSelectedId(task.task_id)}>
-                {task.title} · {taskPhase(task)}
-              </button>
-            ),
-          )}
-          {(offset > 0 || history?.next_offset != null) && (
-            <nav aria-label="下载历史分页">
-              <button className="button" disabled={offset === 0}
-                onClick={() => { setOffset(Math.max(0, offset - 20)); setSelectedId(null); }}>上一页</button>
-              <button className="button" disabled={history?.next_offset == null}
-                onClick={() => { if (history?.next_offset != null) setOffset(history.next_offset); setSelectedId(null); }}>下一页</button>
-            </nav>
-          )}
-          {rows.size > 0 && <OriginPanel running={tasks.length > 0} />}
+          <div className="download-task-workspace" data-has-list={rows.size > 1}>
+            {rows.size > 1 && (
+              <div className="download-task-queue">
+                <h2>任务列表</h2>
+                <ul aria-label="下载任务列表">
+                  {[...rows.values()].map((task) => (
+                    <li key={task.task_id}>
+                      <button type="button"
+                        data-state={task.state}
+                        aria-pressed={task.task_id === focused?.task_id}
+                        onClick={() => setSelectedId(task.task_id)}>
+                        <span>
+                          <strong title={task.title}>{task.title}</strong>
+                          <small>{taskPhase(task)}</small>
+                        </span>
+                        <ChevronRight size={15} aria-hidden="true" />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+            {focused && (
+              <div className="download-task-detail">
+                <TaskDetail key={focused.task_id} summary={focused} onImportLocal={onImportLocal} />
+              </div>
+            )}
+          </div>
+          <OriginPanel running={tasks.length > 0} />
         </>
+      )}
+      {visible && (offset > 0 || history?.next_offset != null) && (
+        <nav className="download-history-paging" aria-label="下载历史分页">
+          <button className="button" disabled={!offset}
+            onClick={() => pageTo(Math.max(0, offset - 20))}>
+            <ChevronLeft size={15} aria-hidden="true" /> 上一页
+          </button>
+          <span>第 {Math.floor(offset / 20) + 1} 页</span>
+          <button className="button" disabled={history?.next_offset == null}
+            onClick={() => { if (history?.next_offset != null) pageTo(history.next_offset); }}>
+            下一页 <ChevronRight size={15} aria-hidden="true" />
+          </button>
+        </nav>
       )}
     </section>
   );

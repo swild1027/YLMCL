@@ -472,7 +472,7 @@ try {
         await page.waitForFunction(() => location.hash === "#downloads");
         await page.getByRole("button", { name: "重试失败内容", exact: true }).click();
         await page.waitForFunction(() =>
-          window.calls.some((call) => call.cmd === "status_download" && call.args.id === "pack-task"),
+          window.calls.some((call) => call.cmd === "retry_download" && call.args.id === "pack-task"),
         );
         const submissions = (await calls(page, "start_download")).map(({ recipe }) => recipe);
         assert.equal(submissions.length, 1, "retry does not enqueue the pack again");
@@ -482,6 +482,12 @@ try {
         assert.equal(submissions[0].request.pack.source, "modrinth-v2");
         assert.equal(submissions[0].request.installer_java, "C:/Java/bin/java.exe");
         assert.deepEqual(await calls(page, "retry_download"), [{ id: "pack-task" }]);
+        if (process.env.SCREENSHOT_DIR) {
+          await page.screenshot({ path: process.env.SCREENSHOT_DIR + "/download-tasks.png" });
+        }
+        await page.getByRole("link", { name: "返回浏览" }).click();
+        await page.getByRole("heading", { name: /钠 Sodium/ }).waitFor();
+        assert.equal(await version(page).inputValue(), "1.20.1");
       } else {
         await page
           .getByRole("status")
@@ -582,6 +588,23 @@ try {
       console.log(
         "CurseForge switch, restricted file and original filename passed",
       );
+    }
+
+    {
+      const page = await browser.newPage();
+      await setup(page, "mod");
+      await page.evaluate(() => {
+        location.hash = "#download?category=mod&instance=missing-instance";
+      });
+      await page.getByText("原实例当前不可用于安装", { exact: false }).waitFor();
+      await project(page).click();
+      await version(page).selectOption("1.20.1");
+      await page.getByRole("button", { name: /稳定发行版/ }).click();
+      const dialog = page.getByRole("dialog");
+      assert.equal(await dialog.getByLabel("目标实例").inputValue(), "");
+      assert.equal(await dialog.getByRole("button", { name: "开始下载" }).isDisabled(), true);
+      assert.equal((await calls(page, "start_download")).length, 0);
+      await page.close();
     }
 
     if (process.env.RESOURCE_CATALOG_SAMPLE && process.env.SCREENSHOT_DIR) {

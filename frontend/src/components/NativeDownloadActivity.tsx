@@ -1,9 +1,8 @@
-import { useEffect, useRef, type ReactNode } from "react";
-import { Download } from "lucide-react";
+import { useEffect, type ReactNode } from "react";
+import { ArrowDownToLine } from "lucide-react";
 import {
   startTaskObservation,
   useDownloadTaskObservation,
-  useNativeTransferActivity,
 } from "../lib/nativeTransferActivity";
 import { taskPhase } from "../lib/downloadStages";
 import { nativeInstanceStore } from "../lib/nativeInstanceStore";
@@ -31,85 +30,41 @@ export function NativeInstallProvider({ children }: { children: ReactNode }) {
 
 export function NativeDownloadIndicator({
   busy,
+  current,
   onOpen,
 }: {
   busy: boolean;
+  current: boolean;
   onOpen: () => void;
 }) {
-  const transfer = useNativeTransferActivity();
-  const { latest_finished } = useDownloadTaskObservation();
-  const target = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    const flights = new Set<HTMLElement>();
-    const start = (event: Event) => {
-      const origin = (event as CustomEvent<{ x: number; y: number }>).detail;
-      requestAnimationFrame(() => {
-        const button = target.current;
-        if (!button) return;
-        const reduce =
-          matchMedia("(prefers-reduced-motion: reduce)").matches ||
-          document.documentElement.dataset.reduceMotion === "true";
-        if (reduce || !origin) {
-          button.animate([{ opacity: 0.55 }, { opacity: 1 }], {
-            duration: 180,
-          });
-          return;
-        }
-        const bounds = button.getBoundingClientRect();
-        const flight = document.createElement("span");
-        flight.className = "download-flight";
-        flight.style.left = `${origin.x - 18}px`;
-        flight.style.top = `${origin.y - 18}px`;
-        const icon = button.querySelector("svg");
-        if (icon) flight.append(icon.cloneNode(true));
-        document.body.append(flight);
-        flights.add(flight);
-        const dx = bounds.x + 28 - origin.x;
-        const dy = bounds.y + bounds.height / 2 - origin.y;
-        const animation = flight.animate(
-          [
-            { transform: "translate(0, 0) scale(1)", opacity: 1 },
-            {
-              transform: `translate(${dx * 0.45}px, ${dy * 0.25 - 24}px) scale(.9)`,
-              opacity: 1,
-              offset: 0.45,
-            },
-            { transform: `translate(${dx}px, ${dy}px) scale(.35)`, opacity: 0 },
-          ],
-          { duration: 280, easing: "cubic-bezier(.22,.61,.36,1)" },
-        );
-        const cleanup = () => {
-          flight.remove();
-          flights.delete(flight);
-        };
-        animation.onfinish = cleanup;
-        animation.oncancel = cleanup;
-      });
-    };
-    window.addEventListener("native-download-start", start);
-    return () => {
-      window.removeEventListener("native-download-start", start);
-      flights.forEach((flight) => flight.remove());
-    };
-  }, []);
-  if (!transfer && !latest_finished && !busy) return null;
+  const { tasks, latest_finished } = useDownloadTaskObservation();
+  const attention =
+    latest_finished?.state === "failed" ||
+    latest_finished?.state === "requires_resume";
+  const title = tasks.length
+    ? `${tasks.length} 个进行中的下载任务 · ${taskPhase(tasks[0])}`
+    : busy
+      ? "正在提交整合包安装"
+      : attention
+        ? taskPhase(latest_finished)
+        : "查看下载任务";
   return (
     <button
       type="button"
-      ref={target}
-      className="native-download-float page-enter"
+      className="command-trigger task-trigger"
       aria-label="查看下载任务"
+      aria-description={title === "查看下载任务" ? undefined : title}
+      aria-current={current ? "page" : undefined}
+      title={title}
       onClick={onOpen}
     >
-      <Download size={19} aria-hidden="true" />
-      <span>
-        <strong>下载与安装</strong>
-        <small>
-          {transfer
-            ? taskPhase(transfer)
-            : latest_finished ? taskPhase(latest_finished) : "查看任务"}
-        </small>
-      </span>
+      <ArrowDownToLine size={17} aria-hidden="true" />
+      <span className="task-trigger-label">任务</span>
+      {tasks.length > 0 ? (
+        <span className="task-trigger-count" aria-hidden="true">{tasks.length}</span>
+      ) : (busy || attention) && (
+        <span className="task-trigger-dot" data-attention={attention} aria-hidden="true" />
+      )}
     </button>
   );
 }

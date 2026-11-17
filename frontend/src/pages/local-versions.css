@@ -16,11 +16,16 @@
   justify-content: space-between;
   flex-wrap: wrap;
   padding-block: 12px;
-  border-block: 1px solid var(--border);
+  border-bottom: 1px solid var(--border);
 }
 
 .version-library-actions {
   flex-wrap: wrap;
+}
+.version-favorite-filter[aria-pressed="true"] {
+  background: var(--surface-hover);
+  color: var(--accent);
+  border-color: var(--accent);
 }
 
 .version-library-search {
@@ -202,26 +207,26 @@
 
 .version-editor-layout {
   display: grid;
-  grid-template-columns: clamp(116px, 14vw, 166px) minmax(0, 1fr);
-  align-items: start;
-  gap: 18px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 13px;
 }
 
 .version-editor-tabs {
-  display: grid;
-  gap: 4px;
-  position: sticky;
-  top: 0;
+  display: flex;
+  overflow-x: auto;
+  gap: 8px;
+  border-bottom: 1px solid var(--border);
 }
 
 .version-editor-tabs button {
   display: flex;
   align-items: center;
-  gap: 9px;
+  gap: 7px;
   min-height: 40px;
-  padding: 8px 10px;
+  padding: 8px 12px;
   text-align: start;
-  border-radius: 6px;
+  border: 0;
+  border-bottom: 2px solid transparent;
   color: var(--muted);
   transition:
     background-color var(--ui-fast) ease,
@@ -230,15 +235,18 @@
 
 .version-editor-tabs button svg {
   flex: none;
+  width: 17px;
+  height: 17px;
 }
 
-.version-editor-tabs button:hover,
-.version-editor-tabs button[aria-selected="true"] {
+.version-editor-tabs button:hover {
   color: var(--text);
   background: var(--surface-hover);
 }
 
 .version-editor-tabs button[aria-selected="true"] {
+  border-color: var(--accent);
+  color: var(--text);
   font-weight: 650;
 }
 
@@ -436,13 +444,17 @@ img.version-cover,
 .version-summary {
   display: flex;
   align-items: center;
-  gap: 12px;
+  gap: 14px;
+  flex-wrap: wrap;
 }
 
 .version-summary h1 {
-  font-size: clamp(19px, 2.1vw, 27px);
+  font-size: 25px;
   overflow-wrap: anywhere;
 }
+.version-summary-copy { flex: 1 1 200px; }
+.version-summary-actions { flex: 0 1 210px; }
+.version-empty .text-button { margin-top: 6px; }
 
 .version-fields {
   min-inline-size: 0;
@@ -510,8 +522,8 @@ img.version-cover,
 .version-scope-note {
   margin: 0;
   padding: 10px 14px;
-  border-inline-start: 3px solid var(--accent);
-  background: var(--surface-hover);
+  border: 1px solid var(--border);
+  border-radius: 6px;
 }
 
 .version-memory-modes,
@@ -693,25 +705,15 @@ img.version-cover,
 }
 
 @media (max-width: 650px) {
-  .version-editor-layout {
-    display: block;
-  }
-
   .version-editor-tabs {
-    position: static;
-    grid-template-columns: repeat(4, minmax(0, 1fr));
-    margin-bottom: 15px;
+    gap: 3px;
   }
 
   .version-editor-tabs button {
     justify-content: center;
-    padding-inline: 4px;
+    padding-inline: 9px;
     gap: 4px;
     font-size: 12px;
-  }
-
-  .version-editor-tabs svg {
-    display: none;
   }
 
   .version-library .version-library-heading {

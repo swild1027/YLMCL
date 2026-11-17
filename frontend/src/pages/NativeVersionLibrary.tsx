@@ -249,6 +249,7 @@ export default function NativeVersionLibrary({
   const [scanId, setScanId] = useState("");
   const [scan, setScan] = useState<VersionScanStatus>();
   const [query, setQuery] = useState("");
+  const [favoritesOnly, setFavoritesOnly] = useState(false);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   const [cancelling, setCancelling] = useState(false);
@@ -419,7 +420,9 @@ export default function NativeVersionLibrary({
   const current =
     sources.find((source) => source.id === (poolId ?? defaultPoolId)) ??
     sources[0];
-  const visibleRows = current.versions.filter(match);
+  const visibleRows = current.versions.filter(
+    (row) => match(row) && (!favoritesOnly || row.entry?.favorite),
+  );
   const groups = [
     ["mod_capable", "可安装 Mod"],
     ["vanilla", "原版"],
@@ -434,7 +437,6 @@ export default function NativeVersionLibrary({
       <header className="native-page-heading version-library-heading">
         <div>
           <h1 id="version-library-title">游戏实例</h1>
-          <p>从本机目录选择、启动或管理你的 Minecraft 版本。</p>
         </div>
         <VersionPoolPicker
           pools={sources}
@@ -449,6 +451,7 @@ export default function NativeVersionLibrary({
         <div className="version-search version-library-search">
           <Search size={17} aria-hidden="true" />
           <input
+            data-page-search
             aria-label="查找版本"
             placeholder="搜索当前版本池"
             value={query}
@@ -465,6 +468,11 @@ export default function NativeVersionLibrary({
             </button>
           )}
         </div>
+        <button className="button version-favorite-filter"
+          aria-pressed={favoritesOnly}
+          onClick={() => setFavoritesOnly((value) => !value)}>
+          <Heart size={16} aria-hidden="true" /> 仅收藏
+        </button>
         <div className="version-library-actions">
           <button
             className="button"
@@ -515,7 +523,7 @@ export default function NativeVersionLibrary({
       </div>
       <div className="version-library-meta">
         <span>
-          {search ? "匹配版本" : "当前版本池"}
+          {search || favoritesOnly ? "筛选结果" : "当前版本池"}
           {snapshot && <strong>{visibleRows.length} 个版本</strong>}
         </span>
         {scan && (
@@ -542,11 +550,21 @@ export default function NativeVersionLibrary({
         )}
         {!snapshot && !error && <p role="status">正在读取版本库…</p>}
         {snapshot && !visibleRows.length && (
-          <p className="version-panel version-empty">
-            {search
-              ? "没有匹配的版本。可以试试游戏版本号或加载器名称。"
-              : "此目录暂无版本。"}
-          </p>
+          <div className="version-panel version-empty">
+            <p>
+              {search
+                ? "没有匹配的版本。可以试试游戏版本号或加载器名称。"
+                : favoritesOnly
+                  ? "此目录没有已收藏的版本。"
+                  : "此目录暂无版本。"}
+            </p>
+            {(search || favoritesOnly) && (
+              <button className="text-button" onClick={() => {
+                setQuery("");
+                setFavoritesOnly(false);
+              }}>清除筛选</button>
+            )}
+          </div>
         )}
         {snapshot &&
           groups.map(([category, label]) => {
@@ -578,6 +596,7 @@ export default function NativeVersionLibrary({
                     >
                       <button
                         className="version-row-select"
+                        title={id && category !== "broken" ? "设为当前实例并返回开始游戏" : undefined}
                         aria-pressed={!!id && selectedId === id}
                         disabled={!id || busy || category === "broken"}
                         onClick={() => id && void perform(() => onSelect(id))}

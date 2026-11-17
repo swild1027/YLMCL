@@ -94,6 +94,7 @@ export default function NativeAccountDialog({
     attempt_id: string;
     profiles: { id: string; name: string }[];
   } | null>(null);
+  const loginForm = useRef<HTMLFormElement>(null);
   const startController = useRef<ReturnType<
     typeof createAuthStartController
   > | null>(null);
@@ -101,6 +102,11 @@ export default function NativeAccountDialog({
   if (!startController.current)
     startController.current = createAuthStartController(nativeAccounts);
   useEffect(() => () => startController.current?.invalidate(), []);
+  useEffect(() => {
+    if (littleSkinOpen && !attempt && !profileChoice) {
+      loginForm.current?.querySelector<HTMLInputElement>("input")?.focus();
+    }
+  }, [littleSkinOpen, attempt, profileChoice]);
 
   useEffect(() => {
     if (!attempt || isTerminalAuthState(attempt.state)) return;
@@ -213,6 +219,9 @@ export default function NativeAccountDialog({
   const returnToAccounts = () => {
     startController.current?.invalidate();
     setAttempt(null);
+    setProfileChoice(null);
+    setPassword("");
+    setError("");
   };
   const activeAttempt = attempt && !isTerminalAuthState(attempt.state);
   return (
@@ -374,11 +383,10 @@ export default function NativeAccountDialog({
           </section>
         ) : (
           <section className="native-account-list-section">
-            <div className="section-heading">
+            <div className="section-heading account-list-heading">
               <div>
-                <p>
-                  点击头像或名称即可切换默认启动身份。垃圾桶仅移除对应账号。
-                </p>
+                <h3>默认启动身份</h3>
+                <p>实例单独设置了登录方式时，优先使用实例设置。</p>
               </div>
               <button
                 className="icon-button"
@@ -415,7 +423,7 @@ export default function NativeAccountDialog({
                     />
                     <span className="account-card-copy">
                       <strong>{offlineName}</strong>
-                      <small>实例离线身份</small>
+                      <small>实例离线身份{!selectedAccountId && " · 当前默认"}</small>
                     </span>
                     {!selectedAccountId && (
                       <Check className="account-current" size={16} />
@@ -457,6 +465,7 @@ export default function NativeAccountDialog({
                           <strong>{account.player_name}</strong>
                           <small>
                             {littleSkin ? "LittleSkin" : "微软正版"}
+                             {selected && " · 当前默认"}
                             {account.needs_reauth ? " · 需重新登录" : ""}
                           </small>
                         </span>
@@ -512,6 +521,7 @@ export default function NativeAccountDialog({
             {littleSkinOpen && (
               <form
                 className="form-stack"
+                ref={loginForm}
                 onSubmit={(event) => {
                   event.preventDefault();
                   void startLittleSkin();
@@ -555,9 +565,11 @@ export default function NativeAccountDialog({
         )}
         <button
           className="button"
-          onClick={() => (attempt ? returnToAccounts() : closeDialog())}
+          onClick={() => (attempt || profileChoice ? returnToAccounts() : closeDialog())}
         >
-          <ArrowLeft size={15} /> {attempt ? "返回账号列表" : "关闭"}
+          {attempt || profileChoice
+            ? <><ArrowLeft size={15} aria-hidden="true" /> 返回账号列表</>
+            : "关闭"}
         </button>
         {activeAttempt ? (
           <button

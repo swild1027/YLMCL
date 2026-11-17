@@ -36,6 +36,7 @@ export default function ResourceDetail({
   preferredGame,
   preferredLoader,
   packDraft,
+  visible,
   onBack,
   onOpenJob,
 }: {
@@ -45,6 +46,7 @@ export default function ResourceDetail({
   preferredGame?: string;
   preferredLoader?: string;
   packDraft: RefObject<PackDraft | null>;
+  visible: boolean;
   onBack: () => void;
   onOpenJob: (id: string) => void;
 }) {
@@ -70,6 +72,9 @@ export default function ResourceDetail({
     back.current?.focus({ preventScroll: true });
     back.current?.closest(".main-content")?.scrollTo(0, 0);
   }, []);
+  useEffect(() => {
+    if (!visible) setChosen(null);
+  }, [visible]);
 
   useEffect(() => {
     if (!game) return;
@@ -331,7 +336,7 @@ export default function ResourceDetail({
           </button>
         )}
       </section>
-      {chosen && (
+      {visible && chosen && (
         <ResourceDownloadDialog
           project={project}
           file={chosen}

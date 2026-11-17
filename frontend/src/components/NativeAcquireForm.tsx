@@ -51,7 +51,14 @@ export default function NativeAcquireForm({
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [error, setError] = useState("");
-  if (!version && !draft) return null;
+  const [submitted, setSubmitted] = useState("");
+  const confirmation = submitted && (
+    <div className="button-group acquire-confirmation">
+      <p className="inline-success" role="status">已提交「{submitted}」的安装任务。</p>
+      <a className="button" href="#download?category=tasks">查看下载任务</a>
+    </div>
+  );
+  if (!version && !draft) return confirmation || null;
   return (
     <form
       className="form-stack"
@@ -61,6 +68,7 @@ export default function NativeAcquireForm({
         lock.current = true;
         setBusy(true);
         setError("");
+        setSubmitted("");
         try {
           const request = draft ?? {
             dedupe_key: crypto.randomUUID(),
@@ -83,6 +91,9 @@ export default function NativeAcquireForm({
           const result = await nativeAcquisitionGateway.submit(request);
           localStorage.removeItem(draftKey);
           setDraft(null);
+          setName("");
+          setJava("");
+          setSubmitted(request.instance.name);
           void nativeInstanceStore.refresh().catch(() => {});
           onOpenJob(result.job_id);
         } catch (cause) {
@@ -161,8 +172,9 @@ export default function NativeAcquireForm({
         className="button button-primary"
         disabled={disabled || busy || (!draft && (!version || !name.trim()))}
       >
-        {busy ? "正在提交…" : draft ? "继续安装 / 查看任务" : "下载并安装"}
+        {busy ? "正在提交…" : draft ? "继续安装" : "下载并安装"}
       </button>
+      {confirmation}
     </form>
   );
 }

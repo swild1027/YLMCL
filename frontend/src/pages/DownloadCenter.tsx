@@ -1,5 +1,4 @@
 import {
-  Fragment,
   lazy,
   Suspense,
   useLayoutEffect,
@@ -45,6 +44,7 @@ const categoryIcons = {
 type Props = {
   category: DownloadCategory;
   instance: string;
+  visible: boolean;
   mode: "native" | "preview";
   onNavigate: (hash: string) => void;
   onOpenJob: (id: string) => void;
@@ -54,6 +54,7 @@ type Props = {
 export default function DownloadCenter({
   category,
   instance,
+  visible,
   mode,
   onNavigate,
   onOpenJob,
@@ -62,9 +63,21 @@ export default function DownloadCenter({
   const [creating, setCreating] = useState(false);
   const [source, setSource] = useState<ResourceSource>("modrinth-v2");
   const center = useRef<HTMLElement>(null);
+  const lastBrowse = useRef<{ category: Exclude<DownloadCategory, "tasks">; instance: string } | null>(null);
+  const scroll = useRef(new Map<string, number>());
+  const viewingTasks = category === "tasks";
+  const browse = category === "tasks" ? lastBrowse.current : { category, instance };
   useLayoutEffect(() => {
-    center.current?.closest(".main-content")?.scrollTo(0, 0);
-  }, [category, instance]);
+    if (category !== "tasks") lastBrowse.current = { category, instance };
+    if (!visible) return;
+    const main = center.current?.closest(".main-content");
+    if (!main) return;
+    const key = viewingTasks ? "tasks" : downloadHash(category, instance);
+    main.scrollTo(0, scroll.current.get(key) ?? 0);
+    const remember = () => scroll.current.set(key, main.scrollTop);
+    main.addEventListener("scroll", remember, { passive: true });
+    return () => main.removeEventListener("scroll", remember);
+  }, [category, instance, viewingTasks, visible]);
   return (
     <section
       ref={center}
@@ -73,47 +86,37 @@ export default function DownloadCenter({
     >
       <header className="page-header secondary-header">
         <div>
-          <h1 id="download-center-title">下载中心</h1>
-          <p className="secondary-intro">
-            安装 Minecraft，发现值得一试的社区资源。
-          </p>
+          <h1 id="download-center-title">{viewingTasks ? "下载任务" : "下载中心"}</h1>
         </div>
+        {viewingTasks && browse && (
+          <a className="button" href={"#" + downloadHash(browse.category, browse.instance)}>
+            返回浏览
+          </a>
+        )}
       </header>
       <div className="center-layout">
         <nav className="center-nav" aria-label="下载分类">
           {downloadCategories.map(([id, name]) => {
             const Icon = categoryIcons[id];
             return (
-              <Fragment key={id}>
-                {id === "mod" && (
-                  <span className="center-nav-caption">社区资源</span>
-                )}
-                <a
-                  href={"#" + downloadHash(id, instance)}
-                  className={id === "tasks" ? "center-nav-tasks" : undefined}
-                  aria-current={id === category ? "page" : undefined}
-                >
-                  <Icon size={17} aria-hidden="true" />
-                  {id === "game"
-                    ? "原版游戏"
-                    : id === "tasks"
-                      ? "下载任务"
-                      : name}
-                </a>
-              </Fragment>
+              <a
+                key={id}
+                href={"#" + downloadHash(id, id === "tasks" ? "" : browse?.instance)}
+                className={id === "tasks" ? "center-nav-tasks" : undefined}
+                aria-current={id === category ? "page" : undefined}
+              >
+                <Icon size={16} aria-hidden="true" />
+                {id === "game" ? "原版游戏" : id === "tasks" ? "下载任务" : name}
+              </a>
             );
           })}
         </nav>
         <div className="center-pane">
-          <div className="page-enter" hidden={category !== "tasks"}>
+          <div hidden={!viewingTasks}>
             {children}
           </div>
-          {category === "game" && (
-            <div className="center-content page-enter">
-              <div className="center-heading">
-                <h2>安装游戏</h2>
-                <p>先选游戏版本，再按需添加适配的基础组件。</p>
-              </div>
+          {browse?.category === "game" && (
+            <div className="center-content" hidden={viewingTasks}>
               {mode === "native" ? (
                 <>
                   <NativeGameCatalog onOpenJob={onOpenJob} />
@@ -136,12 +139,13 @@ export default function DownloadCenter({
               )}
             </div>
           )}
-          {category !== "game" && category !== "tasks" && (
-            <div className="page-enter" key={category + ":" + instance}>
+          {browse && browse.category !== "game" && (
+            <div hidden={viewingTasks} key={downloadHash(browse.category, browse.instance)}>
               {mode === "native" ? (
                 <NativeResourceSearch
-                  instanceId={instance}
-                  category={category}
+                  instanceId={browse.instance}
+                  category={browse.category}
+                  visible={visible && !viewingTasks}
                   source={source}
                   onSourceChange={setSource}
                   onOpenJob={onOpenJob}
@@ -156,7 +160,7 @@ export default function DownloadCenter({
           )}
         </div>
       </div>
-      {mode === "native" && creating && (
+      {mode === "native" && creating && visible && !viewingTasks && (
         <NativeCreateDialog
           onClose={() => setCreating(false)}
           onCreated={() => onNavigate("instances")}

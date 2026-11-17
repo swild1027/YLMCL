@@ -31,7 +31,7 @@
 .native-account-copy strong, .native-account-copy small { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .native-account-copy strong { font-size: 12px; }
 .native-account-copy small { margin-top: 2px; font-size: 10px; }
-.native-account-layout { padding: 0 24px 20px; }
+.native-account-layout { padding: 0 20px 18px; }
 .native-account-intro {
   display: flex;
   align-items: flex-start;
@@ -41,7 +41,7 @@
   border-bottom: 1px solid var(--border);
 }
 .native-account-intro h3 { font-size: 20px; }
-.native-account-intro p:not(.eyebrow) { margin-top: 6px; max-width: 520px; font-size: 12px; }
+.native-account-intro p { margin-top: 6px; max-width: 520px; font-size: 13px; }
 .provider-badge {
   display: inline-flex;
   align-items: center;
@@ -54,25 +54,25 @@
   font-size: 11px;
 }
 .native-account-list-section { padding-top: 18px; }
+.account-list-heading h3 { margin-bottom: 4px; font-size: 16px; }
 .native-account-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 270px), 1fr));
+  grid-template-columns: minmax(0, 1fr);
   align-items: start;
-  gap: 12px;
+  gap: 7px;
 }
 .native-account-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: start;
   gap: 8px;
-  padding: 7px;
+  padding: 5px 8px;
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
 }
 .native-account-row.selected {
-  border-color: var(--accent);
-  background: color-mix(in srgb, var(--accent) 8%, var(--surface));
+  background: var(--surface-hover);
 }
 .native-account-row > .icon-button { margin: 3px 3px 0 0; color: var(--muted); }
 .native-account-row > .icon-button:hover { color: var(--danger); }
@@ -83,7 +83,7 @@
   align-items: center;
   gap: 12px;
   min-width: 0;
-  min-height: 70px;
+  min-height: 58px;
   padding: 8px;
   border-radius: 5px;
   text-align: left;
@@ -93,8 +93,8 @@
 .native-account-select:hover:not(:disabled) { background: var(--surface-hover); }
 .native-account-select:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
 .native-account-select:disabled { opacity: 1; cursor: default; }
-.native-account-select .skin-avatar { width: 48px; height: 48px; flex: 0 0 48px; }
-.native-account-select .skin-avatar i { width: 32px; height: 32px; transform: scale(1.5); transform-origin: top left; }
+.native-account-select .skin-avatar { width: 36px; height: 36px; flex: 0 0 36px; }
+.native-account-select .skin-avatar i { width: 32px; height: 32px; transform: scale(1.125); transform-origin: top left; }
 .account-card-copy { flex: 1; min-width: 0; }
 .account-card-copy strong, .account-card-copy small { display: block; overflow-wrap: anywhere; }
 .account-card-copy strong { color: var(--text); font-size: 15px; }
@@ -136,8 +136,8 @@
 .device-code-panel > div { display: flex; align-items: center; justify-content: center; gap: 12px; margin: 8px 0; }
 .device-code-panel code { color: var(--gold, #e3b65b); font: 700 30px/1.2 "Cascadia Mono", Consolas, monospace; letter-spacing: 4px; }
 .device-verification-actions { display: flex; align-items: center; gap: 14px; margin-top: 14px; }
-.device-verification-actions > code { min-width: 0; color: var(--muted); font-size: 10px; overflow-wrap: anywhere; }
-.auth-observation { margin-top: 18px; padding-left: 12px; border-left: 2px solid var(--gold, #e3b65b); font-size: 12px; }
+.device-verification-actions > code { min-width: 0; color: var(--muted); font-size: 12px; overflow-wrap: anywhere; }
+.auth-observation { margin-top: 18px; color: var(--muted); font-size: 13px; }
 .auth-result { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 16px; padding: 22px; border: 1px solid var(--border); border-radius: 8px; }
 .auth-result p { margin-top: 5px; overflow-wrap: anywhere; }
 .auth-success { color: var(--accent); }

@@ -4,7 +4,7 @@ import PathField from "../components/PathField";
 import Reveal from "../components/Reveal";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import type { LauncherAppearance } from "../lib/launcherAppearance";
-import { useEffect, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import {
   describeIsolationPolicy,
@@ -20,13 +20,25 @@ import { getErrorMessage } from "../lib/gateway";
 import { nativeResourceGateway } from "../lib/nativeResourceGateway";
 import "./native-product.css";
 
+const sections = [
+  ["appearance", "外观"],
+  ["isolation", "游戏隔离"],
+  ["download", "下载"],
+  ["sources", "资源来源"],
+] as const;
+
 export default function NativeSettings({
   appearance,
   onAppearanceChange,
+  section,
 }: {
   appearance: LauncherAppearance;
   onAppearanceChange: (appearance: LauncherAppearance) => void;
+  section: string;
 }) {
+  const current = sections.find(([id]) => id === section)?.[0] ?? "appearance";
+  const container = useRef<HTMLElement>(null);
+  const [downloadVisited, setDownloadVisited] = useState(current === "download");
   const store = useNativeInstances();
   const [editedPolicy, setEditedPolicy] = useState<IsolationPolicy | null>(
     null,
@@ -35,22 +47,39 @@ export default function NativeSettings({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
+  const dirty = editedPolicy !== null && editedPolicy !== store.launcherPolicy;
+  useLayoutEffect(() => {
+    container.current?.closest(".main-content")?.scrollTo(0, 0);
+  }, [current]);
+  useEffect(() => {
+    if (current === "download") setDownloadVisited(true);
+  }, [current]);
   return (
-    <section className="native-settings" aria-label="启动器设置">
+    <section className="native-settings" aria-label="启动器设置" ref={container}>
       <header className="native-page-heading">
         <div>
           <h1>设置</h1>
-          <p>调整启动器外观、游戏下载和默认实例行为。</p>
         </div>
       </header>
-      <AppearanceSettings
-        appearance={appearance}
-        onChange={onAppearanceChange}
-      />
+      <nav className="settings-section-nav" aria-label="设置分组">
+        {sections.map(([id, label]) => (
+          <a key={id}
+            href={id === "appearance" ? "#settings" : `#settings?section=${id}`}
+            aria-current={id === current ? "page" : undefined}>
+            {label}
+            {id === "isolation" && dirty && <span className="status-dot" title="修改未保存" />}
+          </a>
+        ))}
+      </nav>
+      <div hidden={current !== "appearance"}>
+        <AppearanceSettings appearance={appearance} onChange={onAppearanceChange} />
+      </div>
       <form
         className="native-settings-section"
+        hidden={current !== "isolation"}
         onSubmit={(event) => {
           event.preventDefault();
+          if (busy || !dirty || store.launcherError) return;
           setBusy(true);
           setError("");
           setNotice("");
@@ -87,24 +116,34 @@ export default function NativeSettings({
           </label>
           <button
             className="button button-primary native-save"
-            disabled={busy || Boolean(store.launcherError)}
+            disabled={!dirty || busy || Boolean(store.launcherError)}
           >
-            保存默认策略
+            {busy ? "正在保存…" : "保存默认策略"}
           </button>
+          {store.launcherError && (
+            <div className="inline-error" role="alert">
+              <p>{store.launcherError}</p>
+              <button className="button" type="button" onClick={() => void store.refresh().catch(() => {})}>
+                重新读取
+              </button>
+            </div>
+          )}
           {error && (
             <p className="inline-error" role="alert">
               {error}
             </p>
           )}
-          {notice && (
+          {notice && !dirty && (
             <p className="inline-success" role="status">
               {notice}
             </p>
           )}
         </div>
       </form>
-      <DownloadSettings />
-      <CurseForgeSettings />
+      {(downloadVisited || current === "download") && (
+        <div hidden={current !== "download"}><DownloadSettings /></div>
+      )}
+      <div hidden={current !== "sources"}><CurseForgeSettings /></div>
     </section>
   );
 }
@@ -175,6 +214,7 @@ const SOURCE_OPTIONS: { value: SourcePreference; label: string }[] = [
 
 function DownloadSettings() {
   const [settings, setSettings] = useState<LauncherSettings | null>(null);
+  const [saved, setSaved] = useState<LauncherSettings | null>(null);
   const [concurrency, setConcurrency] = useState("8");
   const [speed, setSpeed] = useState("10485760");
   const [loading, setLoading] = useState(true);
@@ -184,6 +224,8 @@ function DownloadSettings() {
 
   function apply(value: LauncherSettings) {
     setSettings(value);
+    setSaved(value);
+    setNotice("");
     setConcurrency(
       typeof value.download.concurrency === "object"
         ? String(value.download.concurrency.fixed.level)
@@ -217,11 +259,18 @@ function DownloadSettings() {
       current = false;
     };
   }, []);
+  const fixed = settings && typeof settings.download.concurrency === "object";
+  const limited = settings && typeof settings.download.speed_limit === "object";
+  const dirty = saved && settings && (
+    JSON.stringify(saved) !== JSON.stringify(settings) ||
+    (fixed && typeof saved.download.concurrency === "object" &&
+      String(saved.download.concurrency.fixed.level) !== concurrency) ||
+    (limited && typeof saved.download.speed_limit === "object" &&
+      String(saved.download.speed_limit.bytes_per_second.bytes_per_second) !== speed)
+  );
 
   function save() {
-    if (!settings) return;
-    const fixed = typeof settings.download.concurrency === "object";
-    const limited = typeof settings.download.speed_limit === "object";
+    if (!settings || saving || !dirty) return;
     const count = Number(concurrency);
     const rate = Number(speed);
     if (fixed && (!Number.isInteger(count) || count < 1 || count > 256)) {
@@ -443,12 +492,19 @@ function DownloadSettings() {
                 }}
               />
             ))}
-            <button
-              className="button button-primary native-save"
-              disabled={saving}
-            >
-              {saving ? "正在保存…" : "保存偏好"}
-            </button>
+            <div className="button-group settings-save-row">
+              <button className="button button-primary" disabled={saving || !dirty}>
+                {saving ? "正在保存…" : "保存偏好"}
+              </button>
+              {dirty && saved && (
+                <button className="button" type="button" disabled={saving} onClick={() => {
+                  setError("");
+                  apply(saved);
+                }}>
+                  恢复已保存设置
+                </button>
+              )}
+            </div>
           </>
         )}
         {error && (
@@ -456,7 +512,7 @@ function DownloadSettings() {
             {error}
           </p>
         )}
-        {notice && (
+        {notice && !dirty && (
           <p className="inline-success" role="status">
             {notice}
           </p>

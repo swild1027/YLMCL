@@ -2,7 +2,7 @@
 // truth come from AppService. Keep fields in sync with contract, never localStorage.
 // Exact consumer shapes of ylmcl-contract/src/instances.rs (engineering round 21; wire protocol v1).
 import type { DownloadTaskSnapshot } from "./nativeDownloadTasks";
-import { publishInstallJob, startDownload } from "./nativeTransferActivity";
+import { refreshTaskObservation, startDownload } from "./nativeTransferActivity";
 /** The five wire policies; names are part of the contract. */
 export type IsolationPolicy =
   "off" | "mod_capable" | "non_release" | "mod_capable_or_non_release" | "all";
@@ -245,7 +245,7 @@ export const nativeInstances: InstancesGateway = {
       installerJava: options?.installer_java || null,
       installerSha1: options?.installer_sha1 || null,
     });
-    publishInstallJob(result.job_id);
+    refreshTaskObservation();
     return result;
   },
   async setLoader(request) {

@@ -27,12 +27,14 @@ export type PackDraft = { key: string; instanceId: string };
 export default function NativeResourceSearch({
   category,
   instanceId,
+  visible,
   source,
   onSourceChange,
   onOpenJob,
 }: {
   category: ResourceCategory;
   instanceId: string;
+  visible: boolean;
   source: ResourceSource;
   onSourceChange: (source: ResourceSource) => void;
   onOpenJob: (id: string) => void;
@@ -41,9 +43,9 @@ export default function NativeResourceSearch({
   const target = store.instances.find(
     (entry) => entry.id === instanceId && entry.installed,
   );
-  const activeInstance =
-    target ??
-    (store.selectedInstance?.installed ? store.selectedInstance : null);
+  const activeInstance = instanceId
+    ? target
+    : store.selectedInstance?.installed ? store.selectedInstance : null;
   const targetGame = target?.components.find(
     (entry) => entry.id === "game",
   )?.version;
@@ -113,6 +115,9 @@ export default function NativeResourceSearch({
       returnTo.current = null;
     }
   }, [project]);
+  useEffect(() => {
+    if (!visible) setTool(null);
+  }, [visible]);
 
   function search(query: string, compatible = matching) {
     setLoading(true);
@@ -126,11 +131,7 @@ export default function NativeResourceSearch({
         <header className="catalog-heading">
           <div>
             <h2>{label}</h2>
-            <p>
-              {pack
-                ? "挑一个现成的玩法，装成独立游戏实例。"
-                : "看看大家在用什么，或按名称找你想要的资源。"}
-            </p>
+            {pack && <p>安装到独立的游戏实例。</p>}
           </div>
           <button
             className="button catalog-tool"
@@ -195,6 +196,11 @@ export default function NativeResourceSearch({
             </select>
           </label>
         </form>
+        {instanceId && !target && !store.loading && !pack && (
+          <p className="catalog-scope-note" role="status">
+            原实例当前不可用于安装。你仍可浏览资源，安装时重新选择目标。
+          </p>
+        )}
         <div className="catalog-results-heading">
           <h3>{query ? "搜索结果" : `热门${label}`}</h3>
           {target && !pack ? (
@@ -224,6 +230,9 @@ export default function NativeResourceSearch({
             >
               重试
             </button>
+            {source === "curseforge-v1" && (
+              <a className="button" href="#settings?section=sources">CurseForge 设置</a>
+            )}
           </div>
         )}
         {!error && !loading && !results?.items.length && (
@@ -319,17 +328,18 @@ export default function NativeResourceSearch({
               : undefined
           }
           packDraft={packDraft}
+          visible={visible}
           onBack={() => setProject(null)}
           onOpenJob={onOpenJob}
         />
       )}
-      {tool === "manage" && (
+      {visible && tool === "manage" && (
         <InstalledResourceDialog
           instanceId={instanceId}
           onClose={() => setTool(null)}
         />
       )}
-      {tool === "import" && (
+      {visible && tool === "import" && (
         <ImportLocalPack onClose={() => setTool(null)} onOpenJob={onOpenJob} />
       )}
     </section>

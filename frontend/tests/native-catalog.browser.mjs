@@ -66,16 +66,19 @@ try {
     (process.env.FRONTEND_URL || "http://127.0.0.1:1420") +
       "/#download?category=game",
   );
-  assert.equal(
-    await page.getByRole("searchbox", { name: "搜索游戏" }).count(),
-    0,
-  );
+  const search = page.getByRole("searchbox", { name: "搜索游戏版本" });
+  await search.fill("26.4");
+  await page.getByRole("region", { name: "版本搜索结果" })
+    .getByRole("button", { name: /26.4-snapshot-8/ }).waitFor();
+  await page.getByRole("heading", { name: "1 个匹配版本" }).waitFor();
+  await search.fill("");
 
   const choose = async (id) => {
     const group = page
       .locator(".game-catalog-group")
       .filter({ has: page.locator("summary").filter({ hasText: "正式版" }) });
-    await group.locator("summary").click();
+    if (!(await group.evaluate((element) => element.open)))
+      await group.locator("summary").click();
     await group
       .getByRole("button", { name: new RegExp("^" + id + " ") })
       .click();
@@ -83,6 +86,7 @@ try {
   await choose("A");
   await page.waitForFunction(() => window.__resolveCatalog.A);
   await page.getByRole("button", { name: "返回游戏版本列表" }).click();
+  assert.equal(await page.evaluate(() => document.activeElement.textContent.trim().startsWith("A")), true);
   await choose("B");
   await page.waitForFunction(() => window.__resolveCatalog.B);
   await page.evaluate(() =>
@@ -222,6 +226,11 @@ try {
   );
   if (process.env.SCREENSHOT_DIR) {
     await page.setViewportSize({ width: 1280, height: 800 });
+    const groups = await page.locator(".game-catalog-group").all();
+    for (const group of groups) {
+      if (await group.evaluate((item) => item.open))
+        await group.locator("summary").click();
+    }
     await page.evaluate(() =>
       document
         .querySelector(".main-content")
@@ -230,16 +239,19 @@ try {
     await page.screenshot({
       path: process.env.SCREENSHOT_DIR + "/games-collapsed.png",
     });
-    for (const label of ["正式版", "测试版与快照", "历史版本"])
-      await page
-        .locator(".game-catalog-group > summary")
-        .filter({ hasText: label })
-        .click();
-    await page.waitForFunction(() => document.querySelectorAll('.game-catalog-group[open]').length === 3);
-    await page.evaluate(() => document.querySelector('.main-content').scrollTo({top:0,behavior:'instant'}));
-    await page.screenshot({path:process.env.SCREENSHOT_DIR+'/games-expanded.png'});
-    await page.locator('.game-catalog-group').last().scrollIntoViewIfNeeded();
-    await page.screenshot({path:process.env.SCREENSHOT_DIR+'/games-expanded-bottom.png'});
+    for (const group of groups) {
+      if (!(await group.evaluate((item) => item.open)))
+        await group.locator("summary").click();
+    }
+    assert.equal(await page.locator(".game-catalog-group[open]").count(), 3);
+    await page.locator(".main-content").evaluate((main) => main.scrollTo(0, 0));
+    await page.screenshot({
+      path: process.env.SCREENSHOT_DIR + "/games-expanded.png",
+    });
+    await page.locator(".game-catalog-group").last().scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: process.env.SCREENSHOT_DIR + "/games-expanded-bottom.png",
+    });
   }
   const calls = await page.evaluate(() =>
     window.__calls.filter((c) => c.cmd === "query_component_catalog"),

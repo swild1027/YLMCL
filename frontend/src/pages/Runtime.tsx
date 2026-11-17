@@ -133,8 +133,7 @@ export default function Runtime({
     <div className="runtime-page tools-page">
       <header className="page-header">
         <div>
-          <p className="eyebrow">运行环境</p>
-          <h1>Java 管理</h1>
+          <h1>Java 环境</h1>
           <p>为每个世界找到合适的运行环境。</p>
         </div>
         <button

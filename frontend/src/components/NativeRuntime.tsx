@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Play, Wrench } from "lucide-react";
+import { Clipboard, Play, RefreshCw, Terminal, Wrench } from "lucide-react";
 import {
   nativeInstances,
   type InstanceSummary,
@@ -18,10 +18,12 @@ export default function NativeRuntime({
   instance,
   compact = false,
   onInstall,
+  onViewDiagnostics,
 }: {
   instance: InstanceSummary;
   compact?: boolean;
   onInstall?: () => void;
+  onViewDiagnostics?: () => void;
 }) {
   const accounts = useNativeAccounts();
   const active = useRef(true);
@@ -29,7 +31,12 @@ export default function NativeRuntime({
   const [launching, setLaunching] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
-  const [log, setLog] = useState("");
+  const [sessionNotice, setSessionNotice] = useState("");
+  const [checkingSessions, setCheckingSessions] = useState(true);
+  const [log, setLog] = useState<string | null>(null);
+  const [readingLog, setReadingLog] = useState(false);
+  const [logMessage, setLogMessage] = useState("");
+  const logView = useRef<HTMLPreElement>(null);
   const [missingJava, setMissingJava] = useState<{
     instanceId: string;
     status: InstanceJavaStatus | undefined;
@@ -48,15 +55,13 @@ export default function NativeRuntime({
   useEffect(() => {
     let current = true;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    setCheckingSessions(true);
     const observe = async () => {
       try {
         const result = await nativeInstances.sessions(instance.id);
         if (!current) return;
         setSessions(result.sessions);
-        if (result.issues?.length)
-          setError(
-            result.issues.map((issue) => getErrorMessage(issue)).join(" "),
-          );
+        setSessionNotice((result.issues ?? []).map((issue) => getErrorMessage(issue)).join(" "));
         if (
           result.sessions.some(
             (session) =>
@@ -65,7 +70,9 @@ export default function NativeRuntime({
         )
           timer = setTimeout(() => void observe(), 1500);
       } catch (cause) {
-        if (current) setError(getErrorMessage(cause));
+        if (current) setSessionNotice(getErrorMessage(cause));
+      } finally {
+        if (current) setCheckingSessions(false);
       }
     };
     void observe();
@@ -84,7 +91,8 @@ export default function NativeRuntime({
   ) => {
     setLaunching(true);
     setError("");
-    setLog("");
+    setLog(null);
+    setLogMessage("");
     setMissingJava(null);
     try {
       if (accountUnavailable) throw new Error("账号状态尚未确认，请稍后重试。");
@@ -140,19 +148,47 @@ export default function NativeRuntime({
     terminated: "已终止",
     lost: "已失去监督连接",
   };
+  const defaultIdentity = accounts.selectedAccount?.player_name ?? instance.identity.name;
   const identity = accounts.error
     ? "账号状态不可用，请刷新账号状态后再启动"
     : accounts.loading || accounts.refreshing
       ? "正在读取启动器账号…"
-      : accounts.selectedAccount
-        ? `启动器默认账号：${accounts.selectedAccount.player_name} · 单版本登录优先`
-        : `启动器默认身份：${instance.identity.name} · 单版本登录优先`;
+      : compact
+        ? `默认启动身份：${defaultIdentity}`
+        : `启动器默认${accounts.selectedAccount ? "账号" : "身份"}：${defaultIdentity} · 单版本登录优先`;
+  const lastExitFailed = !running && sessions[0]?.exit_code != null &&
+    sessions[0].exit_code !== 0;
+  async function readLog() {
+    setReadingLog(true);
+    setLogMessage("");
+    try {
+      const value = await nativeInstances.log(instance.id);
+      if (active.current) setLog(value);
+    } catch (cause) {
+      if (active.current) setLogMessage(getErrorMessage(cause));
+    } finally {
+      if (active.current) setReadingLog(false);
+    }
+  }
+  async function copyLog() {
+    if (!log) return;
+    try {
+      await navigator.clipboard.writeText(log);
+      if (active.current) setLogMessage("已复制当前日志。");
+    } catch {
+      if (active.current) setLogMessage("无法访问剪贴板。可选中日志后手动复制。");
+    }
+  }
+  useEffect(() => {
+    if (logView.current) logView.current.scrollTop = logView.current.scrollHeight;
+  }, [log]);
+
   return (
     <section
       className={compact ? "native-runtime-compact" : "native-runtime"}
       aria-label={`运行 ${instance.name}`}
     >
-      {!compact && <h3>运行游戏</h3>}
+      {!compact && <h2>会话与日志</h2>}
       <div className="button-group">
         {instance.installed ? (
           <button
@@ -168,7 +204,7 @@ export default function NativeRuntime({
                 ? "游戏正在运行"
                 : "启动游戏"}
           </button>
-        ) : (
+        ) : onInstall ? (
           <button
             className="button button-primary"
             disabled={!onInstall || launching}
@@ -176,38 +212,35 @@ export default function NativeRuntime({
           >
             <Wrench size={16} /> 安装 / 校验实例
           </button>
-        )}
+        ) : <span className="runtime-not-installed">实例尚未安装</span>}
         {!compact && (
           <>
             <button
               className="button"
-              disabled={launching}
+              disabled={launching || checkingSessions}
               onClick={() => {
-                setError("");
                 setRefresh((value) => value + 1);
               }}
             >
-              刷新运行状态
+              <RefreshCw size={15} aria-hidden="true" /> 刷新运行状态
             </button>
             <button
               className="button"
-              onClick={() =>
-                void nativeInstances
-                  .log(instance.id)
-                  .then((value) => {
-                    if (active.current) setLog(value);
-                  })
-                  .catch((cause) => {
-                    if (active.current) setError(getErrorMessage(cause));
-                  })
-              }
+              disabled={readingLog}
+              onClick={() => void readLog()}
             >
-              读取最近日志
+              <Terminal size={15} aria-hidden="true" />
+              {readingLog ? "正在读取…" : log === null ? "读取最近日志" : "刷新日志"}
             </button>
           </>
         )}
       </div>
-      <p className="secondary-intro">{identity}</p>
+      <p
+        className="secondary-intro"
+        title={compact && !accountUnavailable ? "实例单独设置的登录方式优先" : undefined}
+      >
+        {identity}
+      </p>
       {launching && (
         <p className="secondary-intro" role="status">
           正在检查启动身份、Java 和版本文件，准备打开游戏。
@@ -218,28 +251,52 @@ export default function NativeRuntime({
           {error}
         </p>
       )}
+      {compact && onViewDiagnostics && (error || lastExitFailed) && (
+        <button className="text-button" type="button" onClick={onViewDiagnostics}>
+          <Terminal size={15} aria-hidden="true" /> 查看运行与诊断
+        </button>
+      )}
       {!compact && (
-        <div role="status" aria-live="polite">
-          {sessions.slice(0, 4).map((session) => (
-            <p key={session.session_id}>
-              {labels[session.state]} · PID {session.pid}
-              {session.exit_code !== undefined
-                ? ` · 退出码 ${session.exit_code}`
-                : ""}
-              {session.state === "lost"
-                ? ` · 进程${session.process_alive === true ? "仍在运行" : session.process_alive === false ? "已结束" : "状态未知"}`
-                : ""}
-            </p>
-          ))}
+        <div className="runtime-sessions">
+          {sessionNotice && <p className="inline-error" role="alert">{sessionNotice}</p>}
+          {sessions.length > 0 ? (
+            <ul aria-label="最近的游戏会话">
+              {sessions.slice(0, 4).map((session) => (
+                <li key={session.session_id}>
+                  <strong>{labels[session.state]}</strong>
+                  <span>
+                    PID {session.pid}
+                    {session.exit_code != null ? ` · 退出码 ${session.exit_code}` : ""}
+                    {session.state === "lost"
+                      ? ` · 进程${session.process_alive === true ? "仍在运行" : session.process_alive === false ? "已结束" : "状态未知"}`
+                      : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : !sessionNotice && (
+            <p role="status">{checkingSessions ? "正在读取会话…" : "还没有运行记录。"}</p>
+          )}
         </div>
       )}
-      {log && (
-        <details open>
-          <summary>最近会话日志（最多 32 KiB）</summary>
-          <pre className="native-log" tabIndex={0}>
-            {log}
-          </pre>
-        </details>
+      {logMessage && <p role="status">{logMessage}</p>}
+      {log !== null && (
+        <div className="runtime-log-section">
+          <header>
+            <h3>最近会话日志</h3>
+            {log && (
+              <button className="button" onClick={() => void copyLog()}>
+                <Clipboard size={15} aria-hidden="true" /> 复制日志
+              </button>
+            )}
+          </header>
+          {log ? (
+            <pre className="native-log" ref={logView} tabIndex={0}
+              aria-label="最近会话日志尾部（最多 32 KiB）">
+              {log}
+            </pre>
+          ) : <p role="status">没有可显示的运行日志。</p>}
+        </div>
       )}
       {pendingJava && (
         <Dialog

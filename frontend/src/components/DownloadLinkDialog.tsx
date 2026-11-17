@@ -1,7 +1,6 @@
 import { useRef, useState } from "react";
 import { getErrorMessage } from "../lib/gateway";
 import {
-  announceDownload,
   chooseDownloadDirectory,
   startUrlDownload,
 } from "../lib/nativeTransferActivity";
@@ -31,7 +30,6 @@ export default function DownloadLinkDialog({
         directory: directory.trim(),
         sha1: sha1.trim() || undefined,
       });
-      announceDownload();
       onClose();
     } catch (cause) {
       setError(getErrorMessage(cause));

@@ -29,6 +29,7 @@ export default function NativeInstances({
   onEdit,
   onInstall,
   onBrowseMods,
+  onViewDiagnostics,
 }: {
   onCreate: () => void;
   onChooseVersion: () => void;
@@ -36,6 +37,7 @@ export default function NativeInstances({
   onEdit: (id: string, tab?: "overview" | "mods") => void;
   onInstall: (id: string) => void;
   onBrowseMods: (id: string) => void;
+  onViewDiagnostics: (id: string) => void;
 }) {
   const store = useNativeInstances();
   const [query, setQuery] = useState("");
@@ -84,16 +86,17 @@ export default function NativeInstances({
       <header className="native-page-heading">
         <div>
           <h1>开始游戏</h1>
-          <p>启动选中的实例，或从游戏库切换版本。</p>
         </div>
-        <div className="native-page-actions">
-          <button className="button" onClick={onImport}>
-            <PackagePlus size={16} /> 导入整合包
-          </button>
-          <button className="button button-primary" onClick={onCreate}>
-            <Plus size={16} /> 下载游戏
-          </button>
-        </div>
+        {selected && (
+          <div className="native-page-actions">
+            <button className="button" onClick={onImport}>
+              <PackagePlus size={16} /> 导入整合包
+            </button>
+            <button className="button" onClick={onCreate}>
+              <Plus size={16} /> 下载游戏
+            </button>
+          </div>
+        )}
       </header>
       {installError && (
         <p className="native-error" role="alert">
@@ -128,10 +131,6 @@ export default function NativeInstances({
             </p>
             <dl className="native-instance-facts">
               <div>
-                <dt>实例离线名称</dt>
-                <dd>{selected.identity.name}</dd>
-              </div>
-              <div>
                 <dt>Java</dt>
                 <dd>{describeInstanceJava(selected.java)}</dd>
               </div>
@@ -149,53 +148,60 @@ export default function NativeInstances({
               instance={selected}
               compact
               onInstall={() => void install(selected.id)}
+              onViewDiagnostics={() => onViewDiagnostics(selected.id)}
             />
-            <button
-              className="button"
-
-              onClick={() =>
-                selected.source.id === "local-version"
-                  ? onEdit(selected.id, "mods")
-                  : onBrowseMods(selected.id)
-              }
-            >
-              {selected.source.id === "local-version" ? "管理 Mod" : "获取模组"}
-            </button>
-            <button className="button" onClick={() => onEdit(selected.id)}>
-              <Settings2 size={16} /> 管理实例
-            </button>
+            <div className="native-current-links">
+              <button className="button" onClick={() => onEdit(selected.id)}>
+                <Settings2 size={16} /> 管理实例
+              </button>
+              <button
+                className="button"
+                onClick={() =>
+                  selected.source.id === "local-version"
+                    ? onEdit(selected.id, "mods")
+                    : onBrowseMods(selected.id)
+                }
+              >
+                {selected.source.id === "local-version" ? "管理 Mod" : "获取模组"}
+              </button>
+            </div>
           </div>
         </section>
       )}
       {!selected && !store.loading && !store.error && (
         <section className="native-first-run">
-          <Box size={36} strokeWidth={1.25} />
-          <div>
-            <h2>从第一个世界开始</h2>
-            <p>下载游戏，或直接把 .mrpack / 整合包 .zip 拖入窗口，开始安装。</p>
+          <div className="native-first-run-art" aria-hidden="true">
+            <Terrain cover="forest" />
+            <Box size={38} strokeWidth={1.4} />
           </div>
-          <div className="native-first-run-actions">
-            <button className="button button-primary" onClick={onCreate}>
-              <Play size={16} /> 下载游戏
-            </button>
-            <button className="button" onClick={onImport}>
-              导入本地整合包
+          <div className="native-first-run-copy">
+            <h2>从第一个世界开始</h2>
+            <p>选择 Minecraft 版本，或导入已有整合包。</p>
+            <div className="native-first-run-actions">
+              <button className="button button-primary" onClick={onCreate}>
+                <Play size={16} /> 下载游戏
+              </button>
+              <button className="button" onClick={onImport}>导入本地整合包</button>
+            </div>
+            <button className="text-button" onClick={onChooseVersion}>
+              查看本机版本 <ChevronRight size={14} />
             </button>
           </div>
         </section>
       )}
-      <section className="native-library" aria-label="我的实例">
+      {store.loading && <p className="native-list-loading" role="status">正在读取实例…</p>}
+      {!!store.instances.length && <section className="native-library" aria-label="我的实例">
         <header className="native-section-heading">
           <div>
             <h2>
               我的实例 <span>{store.instances.length}</span>
             </h2>
-            <p>{query.trim() ? "搜索结果" : "快捷切换实例"}</p>
           </div>
           <div className="native-page-actions native-library-actions">
             <label className="native-search">
               <Search size={15} />
               <input
+                data-page-search
                 aria-label="查找实例"
                 placeholder="查找名称或版本"
                 value={query}
@@ -207,11 +213,7 @@ export default function NativeInstances({
             </button>
           </div>
         </header>
-        {store.loading ? (
-          <div className="native-list-loading" role="status">
-            正在读取实例…
-          </div>
-        ) : rows.length ? (
+        {rows.length ? (
           <div className="native-instance-grid">
             {visibleRows.map((item) => (
               <div
@@ -224,9 +226,11 @@ export default function NativeInstances({
                   onClick={() => void select(item.id)}
                 >
                   <VersionCover instance={item} />
-                  <strong>{item.name}</strong>
-                  <span>{versionSubtitle(item)}</span>
-                  <small>{describeInstanceInstallState(item)}</small>
+                  <span className="native-instance-choice-copy">
+                    <strong title={item.name}>{item.name}</strong>
+                    <span>{versionSubtitle(item)}</span>
+                    <small>{selected?.id === item.id ? "当前实例" : describeInstanceInstallState(item)}</small>
+                  </span>
                 </button>
                 <button
                   className="icon-button"
@@ -240,12 +244,11 @@ export default function NativeInstances({
           </div>
         ) : (
           <p className="native-empty-row">
-            {store.instances.length
-              ? "没有匹配的实例。"
-              : "还没有实例。创建或拖入一个整合包即可开始。"}
+            没有匹配的实例。{" "}
+            <button className="text-button" onClick={() => setQuery("")}>清除搜索</button>
           </p>
         )}
-      </section>
+      </section>}
       {!!store.issues.length && (
         <details className="native-record-issues">
           <summary>

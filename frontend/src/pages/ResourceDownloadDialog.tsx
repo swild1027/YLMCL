@@ -158,10 +158,11 @@ export default function ResourceDownloadDialog({
           )
         );
       });
-  const target =
-    [targetChoice, instanceId, selectedInstanceId]
-      .map((id) => targets.find((entry) => entry.id === id))
-      .find(Boolean) ?? (targets.length === 1 ? targets[0] : undefined);
+  const requestedInstance = targetChoice || instanceId;
+  const target = requestedInstance
+    ? targets.find((entry) => entry.id === requestedInstance)
+    : targets.find((entry) => entry.id === selectedInstanceId) ??
+      (targets.length === 1 ? targets[0] : undefined);
   // Source compatibility is a declaration. AppService validates installation
   // against the instance and the current file, including dependencies.
   const downloadable =
@@ -201,7 +202,7 @@ export default function ResourceDownloadDialog({
           },
           installerJava.trim() || undefined,
         );
-        await nativeInstanceStore.refresh();
+        void nativeInstanceStore.refresh().catch(() => {});
         packDraft.current = null;
         onOpenJob(result.task_id);
         return;
@@ -229,7 +230,7 @@ export default function ResourceDownloadDialog({
           : `已将「${response.receipt.file_name}」安装到「${isData ? world : target.name}」。`,
       );
     } catch (cause) {
-      if (isPack) await nativeInstanceStore.refresh();
+      if (isPack) void nativeInstanceStore.refresh().catch(() => {});
       throw cause;
     } finally {
       setBusy(false);

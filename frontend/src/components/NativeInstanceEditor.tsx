@@ -13,6 +13,7 @@ import Dialog from "./Dialog";
 import NativeVersionOverrides from "./NativeVersionOverrides";
 import NativeVersionExport from "./NativeVersionExport";
 import NativeVersionMods from "./NativeVersionMods";
+import NativeRuntime from "./NativeRuntime";
 import {
   VersionCover,
   VersionArtwork,
@@ -48,6 +49,7 @@ export default function NativeInstanceEditor({
   onBrowseMods,
   onDelete,
   onGlobalSettings,
+  onViewDiagnostics,
   onChanged,
 }: {
   instance: InstanceSummary;
@@ -58,6 +60,7 @@ export default function NativeInstanceEditor({
   onBrowseMods: (id: string) => void;
   onDelete: () => void;
   onGlobalSettings: () => void;
+  onViewDiagnostics: () => void;
   onChanged: () => Promise<void>;
 }) {
   const external = instance.source.id === "local-version";
@@ -69,6 +72,7 @@ export default function NativeInstanceEditor({
   const [editing, setEditing] = useState<"display_name" | "description">();
   const [editedValue, setEditedValue] = useState("");
   const [coverRevision, setCoverRevision] = useState(0);
+  const [settingsRevision, retrySettings] = useState(0);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -86,7 +90,7 @@ export default function NativeInstanceEditor({
     return () => {
       active = false;
     };
-  }, [instance.id]);
+  }, [instance.id, settingsRevision]);
   useEffect(() => {
     let active = true;
     void nativeVersions.cover(instance.id).then(
@@ -167,11 +171,20 @@ export default function NativeInstanceEditor({
           ) : (
             <VersionCover instance={instance} />
           )}
-          <div>
-            <h1>{instance.name}</h1>
+          <div className="version-summary-copy">
+            <h1>{draft?.display_name ?? instance.name}</h1>
             <p>{versionSubtitle(instance)}</p>
             {draft?.description && <p>{draft.description}</p>}
           </div>
+          {tab === "overview" && instance.installed && (
+            <div className="version-summary-actions">
+              <NativeRuntime
+                instance={instance}
+                compact
+                onViewDiagnostics={onViewDiagnostics}
+              />
+            </div>
+          )}
         </header>
       </div>
       <div className="version-editor-layout">
@@ -246,6 +259,14 @@ export default function NativeInstanceEditor({
             >
               {notice}
             </p>
+          )}
+          {!draft && (tab === "overview" || tab === "settings") && (
+            error ? (
+              <button className="button version-read-retry" onClick={() => {
+                setError("");
+                retrySettings((value) => value + 1);
+              }}>重新读取版本设置</button>
+            ) : <p role="status">正在读取版本设置…</p>
           )}
           {tab === "overview" && (
             <>

@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
 
 export default function Dialog({
@@ -6,15 +6,18 @@ export default function Dialog({
   onClose,
   children,
   wide = false,
+  initialFocus,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
+  initialFocus?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
   const closing = useRef<Animation | null>(null);
+  const backdropPressed = useRef(false);
 
   function dismiss() {
     if (closing.current) return;
@@ -39,12 +42,23 @@ export default function Dialog({
     const target = document.activeElement as HTMLElement;
     const dialog = ref.current!;
     dialog.showModal();
+    if (initialFocus) dialog.querySelector<HTMLElement>(initialFocus)?.focus();
     return () => {
       closing.current?.cancel();
       dialog.close();
-      target?.focus();
+      if (target?.isConnected) target.focus({ preventScroll: true });
     };
-  }, []);
+  }, [initialFocus]);
+  function isBackdrop(event: MouseEvent<HTMLDialogElement>) {
+    if (event.target !== event.currentTarget) return false;
+    const bounds = event.currentTarget.getBoundingClientRect();
+    return (
+      event.clientX < bounds.left ||
+      event.clientX > bounds.right ||
+      event.clientY < bounds.top ||
+      event.clientY > bounds.bottom
+    );
+  }
   return (
     <dialog
       ref={ref}
@@ -54,17 +68,12 @@ export default function Dialog({
         event.preventDefault();
         dismiss();
       }}
-      onClick={(e) => {
-        if (e.target === e.currentTarget) {
-          const r = e.currentTarget.getBoundingClientRect();
-          if (
-            e.clientX < r.left ||
-            e.clientX > r.right ||
-            e.clientY < r.top ||
-            e.clientY > r.bottom
-          )
-            dismiss();
-        }
+      onPointerDown={(event) => {
+        backdropPressed.current = isBackdrop(event);
+      }}
+      onClick={(event) => {
+        if (backdropPressed.current && isBackdrop(event)) dismiss();
+        backdropPressed.current = false;
       }}
     >
       <header className="dialog-heading">

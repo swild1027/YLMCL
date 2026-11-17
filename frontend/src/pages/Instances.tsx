@@ -112,7 +112,6 @@ export default function Instances({
     <div>
       <header className="page-header">
         <div>
-          <div className="eyebrow">每个世界，各自精彩</div>
           <h1>
             游戏实例<span className="subtle-count">{instances.length}</span>
           </h1>

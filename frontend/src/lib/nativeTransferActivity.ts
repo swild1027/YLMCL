@@ -43,21 +43,7 @@ export const refreshTaskObservation = () => observer.refresh();
 export function useDownloadTaskObservation() {
   return useSyncExternalStore(observer.subscribe, observer.getSnapshot);
 }
-export function useNativeTransferActivity() {
-  return useDownloadTaskObservation().tasks[0] ?? null;
-}
 export type TransferActivity = DownloadTaskSnapshot;
-const installListeners = new Set<(jobId: string) => void>();
-export function publishInstallJob(jobId: string) {
-  refreshTaskObservation();
-  installListeners.forEach((listener) => listener(jobId));
-}
-export function subscribeInstallJob(listener: (jobId: string) => void) {
-  installListeners.add(listener);
-  return () => {
-    installListeners.delete(listener);
-  };
-}
 export async function controlTransfer(
   id: string,
   action: "pause" | "resume" | "cancel",
@@ -77,18 +63,7 @@ export async function dismissTransfer(id: string) {
   await invoke("dismiss_download", { id });
   refreshTaskObservation();
 }
-export function announceDownload() {
-  const source = document.activeElement?.getBoundingClientRect();
-  window.dispatchEvent(
-    new CustomEvent("native-download-start", {
-      detail: source
-        ? { x: source.x + source.width / 2, y: source.y + source.height / 2 }
-        : undefined,
-    }),
-  );
-}
 export function backgroundDownload(work: () => Promise<unknown>) {
-  announceDownload();
   void work().catch((cause) => {
     if ((cause as { code?: string })?.code !== "cancelled")
       window.dispatchEvent(

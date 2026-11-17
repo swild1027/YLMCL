@@ -105,10 +105,13 @@ export function taskPhase(task: DownloadTaskSummary & { can_retry?: boolean }): 
   }
 }
 
+export function formatTransferSize(bytes: number) {
+  if (bytes >= 1024 ** 3) return `${(bytes / 1024 ** 3).toFixed(1)} GiB`;
+  if (bytes >= 1024 ** 2) return `${(bytes / 1024 ** 2).toFixed(1)} MiB`;
+  if (bytes >= 1024) return `${(bytes / 1024).toFixed(1)} KiB`;
+  return `${Math.round(bytes)} B`;
+}
+
 export function formatTransferRate(bytesPerSecond: number) {
-  if (bytesPerSecond >= 1024 ** 2)
-    return `${(bytesPerSecond / 1024 ** 2).toFixed(1)} MiB/s`;
-  if (bytesPerSecond >= 1024)
-    return `${(bytesPerSecond / 1024).toFixed(1)} KiB/s`;
-  return `${Math.round(bytesPerSecond)} B/s`;
+  return `${formatTransferSize(bytesPerSecond)}/s`;
 }

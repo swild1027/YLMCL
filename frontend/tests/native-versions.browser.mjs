@@ -280,6 +280,8 @@ try {
             };
           case "list_instance_sessions":
             return { sessions: [] };
+          case "instance_log_tail":
+            return "[fixture] Minecraft session finished\n";
           case "get_appearance":
             return {
               target: args.target,
@@ -623,11 +625,13 @@ try {
   await page
     .getByRole("heading", { name: "收藏显示名", exact: true })
     .waitFor();
-  if (process.env.VERSION_SCREENSHOT_DIR)
+  if (process.env.VERSION_SCREENSHOT_DIR) {
+    await page.locator(".main-content").evaluate((main) => main.scrollTo(0, 0));
     await page.screenshot({
       animations: "disabled",
       path: process.env.VERSION_SCREENSHOT_DIR + "/version-overview.png",
     });
+  }
 
   await dialog.getByRole("tab", { name: "Mod 管理" }).click();
   await dialog.getByRole("button", { name: "禁用 (1)", exact: true }).click();
@@ -860,12 +864,18 @@ try {
   assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
   assert.equal(await page.locator("html").getAttribute("data-biome"), "cherry");
 
+  const settingSections = page.getByRole("navigation", { name: "设置分组" });
+  await settingSections.getByRole("link", { name: "下载", exact: true }).click();
   await page.getByLabel("下载并发", { exact: true }).selectOption("fixed");
   const concurrency = page.getByRole("spinbutton", {
     name: "固定并发数",
     exact: true,
   });
   await concurrency.fill("37");
+  await settingSections.getByRole("link", { name: "外观", exact: true }).click();
+  await page.getByLabel("配色", { exact: true }).waitFor();
+  await settingSections.getByRole("link", { name: "下载", exact: true }).click();
+  assert.equal(await concurrency.inputValue(), "37");
   await page.getByLabel("任务总限速", { exact: true }).selectOption("limited");
   await page
     .getByRole("combobox", { name: "常用限速", exact: true })
@@ -885,6 +895,7 @@ try {
       target_dir: "test/手选根",
     },
   );
+  await settingSections.getByRole("link", { name: "外观", exact: true }).click();
   await page.getByLabel("减少动态效果").check();
   await page.getByRole("link", { name: "游戏实例", exact: true }).click();
   await library.waitFor();
@@ -914,6 +925,22 @@ try {
     await page.locator("html").getAttribute("data-reduce-motion"),
     "true",
   );
+  await page.keyboard.press("Control+k");
+  const quickSearch = page.getByRole("combobox", { name: "搜索页面或操作" });
+  await quickSearch.waitFor();
+  await quickSearch.fill("日志");
+  await quickSearch.press("Enter");
+  await page.getByRole("heading", { name: "运行与诊断", exact: true }).waitFor();
+  await page.getByRole("button", { name: "读取最近日志" }).click();
+  await page.getByLabel("最近会话日志尾部（最多 32 KiB）").waitFor();
+  if (process.env.VERSION_SCREENSHOT_DIR) {
+    await page.screenshot({ path: process.env.VERSION_SCREENSHOT_DIR + "/diagnostics-dark.png" });
+  }
+  await page.getByRole("link", { name: "游戏实例", exact: true }).click();
+  const librarySearch = page.getByRole("textbox", { name: "查找版本" });
+  await librarySearch.waitFor();
+  await page.keyboard.press("/");
+  assert.ok(await librarySearch.evaluate((input) => input === document.activeElement));
   if (process.env.VERSION_SCREENSHOT_DIR) {
     const screenshot = (name) =>
       page.screenshot({
@@ -922,6 +949,21 @@ try {
     await page.getByRole("link", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "深色", exact: true }).click();
     await page.getByLabel("配色", { exact: true }).selectOption("forest");
+    await screenshot("settings-dark");
+    await page.keyboard.press("Control+k");
+    await quickSearch.waitFor();
+    await screenshot("quick-navigate-dark");
+    await page.keyboard.press("Escape");
+    await quickSearch.waitFor({ state: "hidden" });
+    await page.keyboard.press("Control+k");
+    await quickSearch.fill("账号");
+    await quickSearch.press("Enter");
+    const accounts = page.getByRole("dialog", { name: "账号管理" });
+    await accounts.waitFor();
+    await accounts.getByRole("heading", { name: "默认启动身份" }).waitFor();
+    await screenshot("accounts-dark");
+    await page.keyboard.press("Escape");
+    await accounts.waitFor({ state: "hidden" });
     await page.getByRole("link", { name: "开始游戏" }).click();
     await page
       .getByRole("heading", { name: "开始游戏", exact: true })

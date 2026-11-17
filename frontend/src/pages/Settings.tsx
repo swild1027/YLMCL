@@ -160,7 +160,6 @@ export default function Settings({
     >
       <header className="page-header secondary-header">
         <div>
-          <p className="eyebrow">按你的习惯</p>
           <h1 id="settings-title">启动器设置</h1>
           <p className="secondary-intro">让每一次启动，都恰到好处。</p>
         </div>

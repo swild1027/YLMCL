@@ -12,26 +12,24 @@ import {
   useRef,
   useState,
 } from "react";
-import {
-  announceDownload,
-  refreshTaskObservation,
-  subscribeInstallJob,
-} from "./lib/nativeTransferActivity";
+import { refreshTaskObservation } from "./lib/nativeTransferActivity";
 import {
   ArrowDownToLine,
   ArrowLeft,
   ArrowRight,
   Box,
   ChevronDown,
-  Command,
   Coffee,
   Download,
+  Ellipsis,
   Home as HomeIcon,
   Maximize2,
   Minus,
+  PackagePlus,
   Search,
   Settings as SettingsIcon,
   Terminal,
+  UserRound,
   X,
 } from "lucide-react";
 import { useLauncher } from "./lib/store";
@@ -44,6 +42,7 @@ import {
 } from "./components/NativeDownloadActivity";
 import PlayerModel from "./components/PlayerModel";
 import NativePlayer from "./components/NativePlayer";
+import QuickNavigate, { type LauncherCommand } from "./components/QuickNavigate";
 const NativePlayerPreview = lazy(
   () => import("./components/NativePlayerPreview"),
 );
@@ -144,7 +143,6 @@ export default function App() {
   const [managed, setManaged] = useState<Instance | null>(null);
   const [launch, setLaunch] = useState<Instance | null>(null);
   const [toast, setToast] = useState("");
-  const [command, setCommand] = useState("");
   const mainRef = useRef<HTMLElement>(null);
   const libraryScroll = useRef(0);
   const showLibrary = versionPage && !versionId;
@@ -188,17 +186,10 @@ export default function App() {
     else navigate("instances");
   };
   useEffect(() => {
-    const unsubscribe = subscribeInstallJob(() => {
-      refreshTaskObservation();
-      announceDownload();
-    });
     const failed = (event: Event) =>
       notify((event as CustomEvent<string>).detail);
     window.addEventListener("native-download-error", failed);
-    return () => {
-      unsubscribe();
-      window.removeEventListener("native-download-error", failed);
-    };
+    return () => window.removeEventListener("native-download-error", failed);
   }, [notify]);
   const modpackDrop = useNativeModpackDrop(
     mode === "native",
@@ -225,7 +216,9 @@ export default function App() {
     return () => window.removeEventListener("hashchange", listener);
   }, []);
   useLayoutEffect(() => {
-    mainRef.current?.scrollTo(0, showLibrary ? libraryScroll.current : 0);
+    if (route !== "download") {
+      mainRef.current?.scrollTo(0, showLibrary ? libraryScroll.current : 0);
+    }
     mainRef.current?.focus({ preventScroll: true });
   }, [route, versionId, showLibrary]);
   useLayoutEffect(() => {
@@ -264,37 +257,34 @@ export default function App() {
   }, [settings.closeBehavior, notify]);
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      if (mode !== "preview") return;
-      if (
-        (event.ctrlKey || event.metaKey) &&
-        event.key.toLowerCase() === "k" &&
-        dialog === "command"
-      ) {
+      if (event.isComposing || event.altKey) return;
+      const modifier = event.ctrlKey || event.metaKey;
+      const key = event.key.toLowerCase();
+      if (modifier && key === "k" && dialog === "command") {
         event.preventDefault();
         setDialog(null);
         return;
       }
       if (document.querySelector("dialog[open]")) return;
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
+      if (modifier && key === "k") {
         event.preventDefault();
-        setDialog((d) => (d === "command" ? null : "command"));
-      } else if (
-        (event.ctrlKey || event.metaKey) &&
-        event.key.toLowerCase() === "n"
-      ) {
+        setDialog("command");
+      } else if (modifier && key === "n") {
         event.preventDefault();
         navigate("download?category=game");
-      } else if ((event.ctrlKey || event.metaKey) && event.key === ",") {
+      } else if (modifier && key === ",") {
         event.preventDefault();
         navigate("settings");
       } else if (
-        event.key === "/" &&
-        !["INPUT", "TEXTAREA", "SELECT"].includes(
-          (event.target as HTMLElement).tagName,
-        ) &&
-        !document.querySelector("dialog[open]")
+        !modifier && key === "/" &&
+        !(event.target as HTMLElement)?.closest(
+          "input, textarea, select, [contenteditable]",
+        )
       ) {
-        const input = mainRef.current?.querySelector<HTMLInputElement>("input");
+        const inputs = mainRef.current?.querySelectorAll<HTMLInputElement>(
+          "input[data-page-search]:not(:disabled), input[type=search]:not(:disabled)",
+        );
+        const input = inputs && [...inputs].find((field) => field.getClientRects().length);
         if (input) {
           event.preventDefault();
           input.focus();
@@ -303,7 +293,7 @@ export default function App() {
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [navigate, dialog, mode]);
+  }, [navigate, dialog]);
   const select = (id: string) => {
     setSelectedId(id);
     try {
@@ -327,11 +317,53 @@ export default function App() {
     void windowAction(action, settings.closeBehavior).catch(() =>
       notify("窗口操作未完成，请重试。"),
     );
+  const pageName = route === "download" && centerLocation.category === "tasks"
+    ? "下载任务"
+    : routes.find((item) => item.id === route)?.label;
+  const commands: LauncherCommand[] = [
+    ...routes.map(({ id, label, icon }) => ({
+      id,
+      label,
+      icon,
+      shortcut: id === "settings" ? "Ctrl ," : undefined,
+      keywords: id === "tools" ? "日志 崩溃 排错" : undefined,
+      run: () => navigate(id),
+    })),
+    {
+      id: "install",
+      label: "下载游戏",
+      icon: Box,
+      shortcut: "Ctrl N",
+      keywords: "新建 原版 Minecraft",
+      run: () => navigate("download?category=game"),
+    },
+    {
+      id: "import",
+      label: "导入整合包",
+      icon: PackagePlus,
+      keywords: "本地 mrpack zip",
+      run: () => setDialog("import"),
+    },
+    {
+      id: "tasks",
+      label: "下载任务",
+      icon: ArrowDownToLine,
+      keywords: "进度 暂停 重试 历史",
+      run: () => navigate("downloads"),
+    },
+    {
+      id: "account",
+      label: "玩家与账号",
+      icon: UserRound,
+      keywords: "切换 微软 登录 皮肤",
+      run: () => setDialog("account"),
+    },
+  ];
   return (
     <NativeInstallProvider>
-      <div className="app-shell">
+      <div className="app-shell" data-mode={mode}>
         <aside className="sidebar">
-          <div className="brand">
+          <a href="#home" className="brand" aria-label="YLMCL 首页">
             <svg width="30" height="32" viewBox="0 0 30 32" aria-hidden="true">
               <path
                 d="M2 4h7v8h5v6h3v-6h5V4h7v12h-6v6h-5v9h-8v-9H5v-6H2Z"
@@ -339,16 +371,10 @@ export default function App() {
               />
             </svg>
             <div>
-              <strong>
-                YLMCL<span> RUST</span>
-              </strong>
-              <small>你的方块世界</small>
+              <strong>YLMCL</strong>
+              <small>Minecraft Java Edition</small>
             </div>
-          </div>
-          <div className="workspace-label">
-            <span className="status-dot" />
-            个人游戏空间
-          </div>
+          </a>
           <nav aria-label="主导航">
             <div className="nav-group-label">游玩</div>
             {routes.slice(0, 3).map(({ id, label, icon: Icon }) => (
@@ -356,6 +382,7 @@ export default function App() {
                 href={`#${id}`}
                 key={id}
                 aria-label={label}
+                title={label}
                 className={`nav-item ${route === id ? "active" : ""}`}
                 aria-current={route === id ? "page" : undefined}
               >
@@ -375,6 +402,7 @@ export default function App() {
                 href={`#${id}`}
                 key={id}
                 aria-label={label}
+                title={label}
                 className={`nav-item ${route === id ? "active" : ""}`}
                 aria-current={route === id ? "page" : undefined}
               >
@@ -382,11 +410,20 @@ export default function App() {
                 <span>{label}</span>
               </a>
             ))}
+            <button
+              type="button"
+              className="nav-item nav-more"
+              onClick={() => setDialog("command")}
+            >
+              <Ellipsis size={18} aria-hidden="true" />
+              <span>更多</span>
+            </button>
           </nav>
           <div className="sidebar-bottom">
             <a
               href="#settings"
               aria-label="设置"
+              title="设置 (Ctrl+,)"
               className={`nav-item ${route === "settings" ? "active" : ""}`}
               aria-current={route === "settings" ? "page" : undefined}
             >
@@ -457,24 +494,32 @@ export default function App() {
                 if (e.button === 0 && e.detail === 1 && isDesktop())
                   nativeAction("drag");
               }}
-              onDoubleClick={() => nativeAction("maximize")}
+              onDoubleClick={() => {
+                if (isDesktop()) nativeAction("maximize");
+              }}
             >
-              {!versionPage && (
-                <span className="breadcrumb">
-                  个人空间 <span>/</span>{" "}
-                  {routes.find((r) => r.id === route)?.label}
-                </span>
-              )}
+              <span className="breadcrumb">
+                {pageName}
+                {versionId && <span> / 版本详情</span>}
+              </span>
             </div>
             <button
               className="command-trigger"
               aria-label="快速前往"
+              title="快速前往 (Ctrl+K)"
               onClick={() => setDialog("command")}
             >
               <Search size={14} />
               <span>快速前往</span>
               <kbd>Ctrl K</kbd>
             </button>
+            {mode === "native" && (
+              <NativeDownloadIndicator
+                busy={modpackDrop.busy}
+                current={route === "download" && centerLocation.category === "tasks"}
+                onOpen={() => navigate("downloads")}
+              />
+            )}
             {isDesktop() ? (
               <div className="window-controls">
                 <button
@@ -498,16 +543,14 @@ export default function App() {
                 </button>
               </div>
             ) : (
-              <span className="browser-preview">
-                {mode === "preview" ? "界面预览" : "JAVA EDITION"}
-              </span>
+              mode === "preview" && <span className="browser-preview">界面预览</span>
             )}
           </header>
           <main
             className="main-content"
             ref={mainRef}
             tabIndex={-1}
-            aria-label={routes.find((r) => r.id === route)?.label}
+            aria-label={pageName}
             onScroll={(event) => {
               if (showLibrary)
                 libraryScroll.current = event.currentTarget.scrollTop;
@@ -530,6 +573,7 @@ export default function App() {
                   <DownloadCenter
                     category={centerLocation.category}
                     instance={centerLocation.instance}
+                    visible={route === "download"}
                     mode={mode}
                     onNavigate={navigate}
                     onOpenJob={() => {
@@ -555,11 +599,15 @@ export default function App() {
                   route={route}
                   importOpen={dialog === "import"}
                   onImport={() => setDialog("import")}
-                  onCloseImport={() => setDialog(null)}
+                  onCloseImport={() =>
+                    setDialog((current) => current === "import" ? null : current)
+                  }
                   appearance={nativeAppearance}
                   onAppearanceChange={applyAppearance}
                   versionId={versionId}
                   versionTab={versionTab}
+                  diagnosticsInstance={route === "tools" ? versionParams.get("instance") ?? "" : ""}
+                  settingsSection={route === "settings" ? versionParams.get("section") ?? "" : ""}
                   onEditVersion={editVersion}
                   onVersionTab={changeVersionTab}
                   onPlaySelected={() => navigate("home")}
@@ -568,6 +616,9 @@ export default function App() {
                   onVersionDeleted={leaveVersionPage}
                   onGlobalSettings={() => navigate("settings")}
                   onDownloadGame={() => navigate("download?category=game")}
+                  onViewDiagnostics={(id) =>
+                    navigate(`tools?${new URLSearchParams({ instance: id })}`)
+                  }
                   onBrowseMods={(id) =>
                     navigate(
                       "download?category=mod&instance=" +
@@ -576,6 +627,7 @@ export default function App() {
                   }
                   onOpenJob={() => {
                     refreshTaskObservation();
+                    notify("安装任务已提交，可在标题栏查看进度。");
                   }}
                 />
               ) : (
@@ -600,20 +652,6 @@ export default function App() {
               )}
             </Suspense>
           </main>
-          <footer className="statusbar">
-            <span>
-              <span className="status-dot" />
-              {mode === "preview" ? "本地模拟工作区" : "准备好下一次冒险"}
-            </span>
-            <span>
-              <ArrowDownToLine size={12} />
-              {mode === "preview"
-                ? `${instances.length} 个实例`
-                : "Minecraft Java Edition"}
-              <span className="status-divider">|</span>
-              v0.1.0
-            </span>
-          </footer>
         </div>
         <Suspense
           fallback={
@@ -683,57 +721,7 @@ export default function App() {
           )}
         </Suspense>
         {dialog === "command" && (
-          <Dialog
-            title="快速前往"
-            onClose={() => {
-              setDialog(null);
-              setCommand("");
-            }}
-          >
-            <div className="command-search">
-              <Search size={18} />
-              <input
-                autoFocus
-                placeholder="搜索页面或操作…"
-                aria-label="搜索页面或操作"
-                value={command}
-                onChange={(e) => setCommand(e.target.value)}
-              />
-              <kbd>Esc</kbd>
-            </div>
-            <div className="command-results">
-              {[
-                ...routes,
-                ...(mode === "preview"
-                  ? [{ id: "create", label: "下载游戏", icon: Box }]
-                  : []),
-                { id: "account", label: "切换玩家账号", icon: Command },
-              ]
-                .filter(
-                  (r) =>
-                    r.label.includes(command) ||
-                    r.id.includes(command.toLowerCase()),
-                )
-                .map(({ id, label, icon: Icon }) => (
-                  <button
-                    key={id}
-                    onClick={() => {
-                      if (id === "create") navigate("download?category=game");
-                      else if (id === "account") setDialog(id);
-                      else navigate(id);
-                      setCommand("");
-                    }}
-                  >
-                    <Icon size={17} />
-                    {label}
-                    <ArrowRight size={14} />
-                  </button>
-                ))}
-            </div>
-            <div className="command-footer">
-              Tab 切换选项 · Enter 打开 · Esc 关闭
-            </div>
-          </Dialog>
+          <QuickNavigate commands={commands} onClose={() => setDialog(null)} />
         )}
         {modpackDrop.dragging && (
           <div className="native-drop-overlay" role="status" aria-live="polite">
@@ -742,12 +730,6 @@ export default function App() {
               支持 .mrpack、整合包 .zip 和分发清单 .json；松开后直接安装。
             </span>
           </div>
-        )}
-        {mode === "native" && (
-          <NativeDownloadIndicator
-            busy={modpackDrop.busy}
-            onOpen={() => navigate("downloads")}
-          />
         )}
         <div
           className={`toast ${toast ? "toast-visible" : ""}`}

@@ -1,5 +1,5 @@
 import type { CreateInstanceRequest } from "./nativeInstancesGateway";
-import { publishInstallJob } from "./nativeTransferActivity";
+import { refreshTaskObservation } from "./nativeTransferActivity";
 
 // Mirrors contract/acquisition.rs. The app owns deduplication and installation.
 export interface CreateAndInstallRequest {
@@ -30,7 +30,7 @@ export const nativeAcquisitionGateway = createAcquisitionGateway(
   async (command, args) => {
     const { invoke } = await import("@tauri-apps/api/core");
     const result = await invoke<CreateAndInstallResponse>(command, args);
-    publishInstallJob(result.job_id);
+    refreshTaskObservation();
     return result;
   },
 );

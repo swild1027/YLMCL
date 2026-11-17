@@ -1,6 +1,5 @@
 import type { LauncherAppearance } from "../lib/launcherAppearance";
 import PathField from "./PathField";
-import { backgroundDownload } from "../lib/nativeTransferActivity";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useEffect, useState } from "react";
 import { PackagePlus } from "lucide-react";
@@ -12,7 +11,7 @@ import NativeVersionLibrary from "../pages/NativeVersionLibrary";
 import NativeMaintenance from "../pages/NativeMaintenance";
 import NativeSettings from "../pages/NativeSettings";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
-import { useNativeTransferActivity } from "../lib/nativeTransferActivity";
+import { getErrorMessage } from "../lib/gateway";
 
 export default function NativeWorkspace({
   route,
@@ -23,6 +22,8 @@ export default function NativeWorkspace({
   onAppearanceChange,
   versionId,
   versionTab,
+  diagnosticsInstance,
+  settingsSection,
   onEditVersion,
   onVersionTab,
   onPlaySelected,
@@ -32,6 +33,7 @@ export default function NativeWorkspace({
   onGlobalSettings,
   onOpenJob,
   onDownloadGame,
+  onViewDiagnostics,
   onBrowseMods,
 }: {
   route: string;
@@ -42,6 +44,8 @@ export default function NativeWorkspace({
   onAppearanceChange: (value: LauncherAppearance) => void;
   versionId: string;
   versionTab: VersionTab;
+  diagnosticsInstance: string;
+  settingsSection: string;
   onEditVersion: (id: string, tab?: VersionTab) => void;
   onVersionTab: (tab: VersionTab) => void;
   onPlaySelected: () => void;
@@ -51,10 +55,10 @@ export default function NativeWorkspace({
   onGlobalSettings: () => void;
   onOpenJob: (id: string) => void;
   onDownloadGame: () => void;
+  onViewDiagnostics: (id: string) => void;
   onBrowseMods: (id: string) => void;
 }) {
   const store = useNativeInstances();
-  const transfer = useNativeTransferActivity();
   const [libraryVisited, setLibraryVisited] = useState(route === "instances");
   const [deleting, setDeleting] = useState("");
   const [libraryRevision, setLibraryRevision] = useState(0);
@@ -67,7 +71,7 @@ export default function NativeWorkspace({
   }, [route]);
   async function refreshVersions() {
     setLibraryRevision((value) => value + 1);
-    await store.refresh();
+    await store.refresh().catch(() => {});
   }
   const openVersion = (id: string, tab?: VersionTab) => {
     if (!store.instances.some((item) => item.id === id)) {
@@ -75,6 +79,21 @@ export default function NativeWorkspace({
     }
     onEditVersion(id, tab);
   };
+  async function importPack() {
+    if (busy || !path.trim()) return;
+    setBusy(true);
+    setError("");
+    try {
+      const { jobId } = await store.importAndInstall(path.trim());
+      onOpenJob(jobId);
+      onCloseImport();
+      setPath("");
+    } catch (cause) {
+      setError(getErrorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
   return (
     <>
       {route !== "instances" && route !== "download" && (
@@ -87,14 +106,22 @@ export default function NativeWorkspace({
               onEdit={openVersion}
               onInstall={onOpenJob}
               onBrowseMods={onBrowseMods}
+              onViewDiagnostics={onViewDiagnostics}
             />
           ) : route === "settings" ? (
             <NativeSettings
               appearance={appearance}
               onAppearanceChange={onAppearanceChange}
+              section={settingsSection}
             />
           ) : route === "java" || route === "tools" ? (
-            <NativeMaintenance mode={route} onEdit={openVersion} />
+            <NativeMaintenance
+              key={route + diagnosticsInstance}
+              mode={route}
+              initialInstance={diagnosticsInstance}
+              onEdit={openVersion}
+              onChooseVersion={onChooseVersion}
+            />
           ) : null}
         </div>
       )}
@@ -128,27 +155,13 @@ export default function NativeWorkspace({
           <div className="dialog-body form-stack">
             <div className="native-import-instruction">
               <PackagePlus size={28} />
-              <h3>拖入即可开始</h3>
-              <p>
-                把 .mrpack、整合包 .zip 或分发清单 .json
-                拖到启动器窗口，松开后自动创建实例并进入安装流程。
-              </p>
+              <p>从 .mrpack、整合包 .zip 或分发清单 .json 创建独立的游戏实例。</p>
             </div>
             <form
-              className="form-stack native-disclosure-body"
+              className="form-stack"
               onSubmit={(event) => {
                 event.preventDefault();
-                setBusy(true);
-                setError("");
-                backgroundDownload(async () => {
-                  try {
-                    const result = await store.importAndInstall(path.trim());
-                    onOpenJob(result.jobId);
-                  } finally {
-                    setBusy(false);
-                  }
-                });
-                onCloseImport();
+                void importPack();
               }}
             >
               <PathField
@@ -156,27 +169,23 @@ export default function NativeWorkspace({
                 choose={nativeVersions.chooseModpack}
                 value={path}
                 disabled={busy}
-                onChange={setPath}
+                onChange={(value) => {
+                  setPath(value);
+                  setError("");
+                }}
                 placeholder="选择或粘贴 .mrpack、.zip 或 .json 文件路径"
                 required
               />
-              <button
-                className="button button-primary"
-                disabled={busy || !path.trim()}
-              >
-                {busy ? "正在导入…" : "导入并安装"}
-              </button>
+              {error && <p className="inline-error" role="alert">{error}</p>}
+              <div className="button-group">
+                <button className="button" type="button" onClick={onCloseImport}>
+                  {busy ? "后台继续" : "取消"}
+                </button>
+                <button className="button button-primary" disabled={busy || !path.trim()}>
+                  {busy ? "正在提交…" : "导入并安装"}
+                </button>
+              </div>
             </form>
-            {busy && (
-              <p className="secondary-intro" role="status">
-                {transfer ? taskPhase(transfer) : "正在准备游戏安装任务"}
-              </p>
-            )}
-            {error && (
-              <p className="inline-error" role="alert">
-                {error}
-              </p>
-            )}
           </div>
         </Dialog>
       )}
@@ -192,14 +201,19 @@ export default function NativeWorkspace({
             onDelete={() => setDeleting(instance.id)}
             onBrowseMods={onBrowseMods}
             onGlobalSettings={onGlobalSettings}
+            onViewDiagnostics={() => onViewDiagnostics(instance.id)}
             onChanged={refreshVersions}
           />
         ) : (
-          <p className="version-unavailable" role="status">
-            {store.loading || store.refreshing
-              ? "正在读取版本…"
-              : store.error || "此版本已从版本库移除。"}
-          </p>
+            <div className="version-unavailable">
+              <h1>版本详情</h1>
+              <p role="status">
+                {store.loading || store.refreshing
+                  ? "正在读取版本…"
+                  : store.error || "此版本已从版本库移除。"}
+              </p>
+              <button className="button" onClick={onBackToLibrary}>返回游戏实例</button>
+            </div>
         ))}
       {deleting && (
         <NativeLocalDeleteDialog
@@ -216,4 +230,3 @@ export default function NativeWorkspace({
     </>
   );
 }
-import { taskPhase } from "../lib/downloadStages";

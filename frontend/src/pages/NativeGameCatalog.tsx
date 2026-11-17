@@ -1,5 +1,5 @@
-import { useEffect, useState } from "react";
-import { ArrowLeft, Box, Check, ChevronDown, Layers } from "lucide-react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ArrowLeft, Box, Check, ChevronDown, ChevronRight, Layers, Search } from "lucide-react";
 import NativeAcquireForm from "../components/NativeAcquireForm";
 import VersionFacts from "../components/VersionFacts";
 import { getErrorMessage } from "../lib/gateway";
@@ -19,6 +19,23 @@ const groups = [
   ["historical", "历史版本"],
   ["unknown", "其他版本"],
 ] as const;
+type ChooseVersion = (id: string, trigger: HTMLButtonElement) => void;
+
+function ReleaseRow({ item, onChoose }: { item: GameVersion; onChoose: ChooseVersion }) {
+  return (
+    <li>
+      <button className="game-release-row" onClick={(event) => onChoose(item.id, event.currentTarget)}>
+        <Box size={21} aria-hidden="true" />
+        <span>
+          <strong>{item.id}</strong>
+          <VersionFacts published={item.released} channel={item.channel} />
+        </span>
+        <ChevronRight className="release-row-forward" size={16} aria-hidden="true" />
+      </button>
+    </li>
+  );
+}
+
 function VersionGroup({
   title,
   versions,
@@ -26,7 +43,7 @@ function VersionGroup({
 }: {
   title: string;
   versions: GameVersion[];
-  onChoose: (id: string) => void;
+  onChoose: ChooseVersion;
 }) {
   const [expanded, setExpanded] = useState(false);
   const [limit, setLimit] = useState(40);
@@ -45,21 +62,7 @@ function VersionGroup({
         <>
           <ul className="game-release-list">
             {versions.slice(0, limit).map((item) => (
-              <li key={item.id}>
-                <button
-                  className="game-release-row"
-                  onClick={() => onChoose(item.id)}
-                >
-                  <Box size={23} aria-hidden="true" />
-                  <span>
-                    <strong>{item.id}</strong>
-                    <VersionFacts
-                      published={item.released}
-                      channel={item.channel}
-                    />
-                  </span>
-                </button>
-              </li>
+              <ReleaseRow key={item.id} item={item} onChoose={onChoose} />
             ))}
           </ul>
           {versions.length > limit && (
@@ -83,6 +86,10 @@ export default function NativeGameCatalog({
   const [games, setGames] = useState<GameCatalogSnapshot | null>(null);
   const [gameError, setGameError] = useState("");
   const [gameReload, setGameReload] = useState(0);
+  const [query, setQuery] = useState("");
+  const [searchLimit, setSearchLimit] = useState(40);
+  const opener = useRef<{ element: HTMLButtonElement; scrollTop: number }>(null);
+  const backButton = useRef<HTMLButtonElement>(null);
   const [selection, setSelection] = useState({
     gameVersion: "",
     componentId: "",
@@ -143,9 +150,24 @@ export default function NativeGameCatalog({
       active = false;
     };
   }, [version, componentReload]);
-  function choose(id: string) {
+  function choose(id: string, trigger?: HTMLButtonElement) {
+    if (trigger) opener.current = {
+      element: trigger,
+      scrollTop: trigger.closest(".main-content")?.scrollTop ?? 0,
+    };
     setSelection((old) => selectGameVersion(old, id));
   }
+  useLayoutEffect(() => {
+    if (version) {
+      backButton.current?.closest(".main-content")?.scrollTo(0, 0);
+      backButton.current?.focus({ preventScroll: true });
+    } else if (opener.current) {
+      const { element, scrollTop } = opener.current;
+      element.closest(".main-content")?.scrollTo(0, scrollTop);
+      element.focus({ preventScroll: true });
+      opener.current = null;
+    }
+  }, [version]);
   const currentComponents =
     components?.game_version === version ? components : null;
   const available =
@@ -172,10 +194,28 @@ export default function NativeGameCatalog({
   const latest = [games?.latest_release, games?.latest_snapshot]
     .filter((id, index, ids) => id && ids.indexOf(id) === index)
     .flatMap((id) => games?.versions.find((item) => item.id === id) ?? []);
+  const needle = query.trim().toLowerCase();
+  const matches = needle
+    ? games?.versions.filter((item) => item.id.toLowerCase().includes(needle)) ?? []
+    : [];
   return (
     <section aria-label="游戏版本目录" className="game-acquisition">
-      {!version ? (
-        <>
+      <div className="game-catalog-list" hidden={Boolean(version)}>
+          {games && (
+            <label className="catalog-search-input game-version-search">
+              <Search size={17} aria-hidden="true" />
+              <input
+                type="search"
+                aria-label="搜索游戏版本"
+                placeholder="搜索版本，如 1.21.1"
+                value={query}
+                onChange={(event) => {
+                  setQuery(event.target.value);
+                  setSearchLimit(40);
+                }}
+              />
+            </label>
+          )}
           {!games && !gameError && <p role="status">正在读取游戏版本…</p>}
           {gameError && (
             <p role="alert">
@@ -188,31 +228,35 @@ export default function NativeGameCatalog({
               </button>
             </p>
           )}
-          {latest.length > 0 && (
+          {needle && games && (
+            <section className="game-search-results" aria-label="版本搜索结果">
+              <h2>{matches.length ? `${matches.length} 个匹配版本` : "没有匹配的游戏版本"}</h2>
+              {matches.length > 0 && (
+                <ul className="game-release-list">
+                  {matches.slice(0, searchLimit).map((item) => (
+                    <ReleaseRow key={item.id} item={item} onChoose={choose} />
+                  ))}
+                </ul>
+              )}
+              {matches.length > searchLimit && (
+                <button className="button catalog-more" onClick={() => setSearchLimit((limit) => limit + 80)}>
+                  显示更多版本
+                </button>
+              )}
+              {!matches.length && (
+                <button className="text-button" onClick={() => setQuery("")}>清除搜索</button>
+              )}
+            </section>
+          )}
+          {!needle && latest.length > 0 && (
             <section className="game-latest" aria-label="最新版本">
               <h3>最新版本</h3>
               <ul className="game-release-list">
-                {latest.map((item) => (
-                  <li key={item.id}>
-                    <button
-                      className="game-release-row"
-                      onClick={() => choose(item.id)}
-                    >
-                      <Box size={24} aria-hidden="true" />
-                      <span>
-                        <strong>{item.id}</strong>
-                        <VersionFacts
-                          published={item.released}
-                          channel={item.channel}
-                        />
-                      </span>
-                    </button>
-                  </li>
-                ))}
+                {latest.map((item) => <ReleaseRow key={item.id} item={item} onChoose={choose} />)}
               </ul>
             </section>
           )}
-          {games &&
+          {!needle && games &&
             groups.map(([channel, title]) => (
               <VersionGroup
                 key={channel}
@@ -224,12 +268,13 @@ export default function NativeGameCatalog({
               />
             ))}
           {games?.empty_reason && <p role="status">{games.empty_reason}</p>}
-        </>
-      ) : (
+      </div>
+      {version && (
         <>
           <header className="game-chosen-header">
             <button
               className="button catalog-back"
+              ref={backButton}
               aria-label="返回游戏版本列表"
               onClick={() => choose("")}
             >

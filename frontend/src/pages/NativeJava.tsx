@@ -69,7 +69,7 @@ function runtimeTitle(runtime: JavaRuntime) {
   }
 }
 
-export default function NativeJava() {
+export default function NativeJava({ onEdit }: { onEdit: (id: string) => void }) {
   const { instances } = useNativeInstances();
   const { java_revision: completedJava } = useDownloadTaskObservation();
 
@@ -234,14 +234,16 @@ export default function NativeJava() {
     return { available, failures };
   }
 
-  function openJavaDownloads(major: number) {
-    setMajor(major);
-    setImage("auto");
-    setEarlyAccess(false);
+  function openJavaDownloads(recommended?: number) {
+    if (recommended !== undefined) {
+      setMajor(recommended);
+      setImage("auto");
+      setEarlyAccess(false);
+    }
     const panel = catalogPanel.current;
     if (panel) {
       panel.open = true;
-      panel.scrollIntoView({ block: "nearest" });
+      panel.scrollIntoView({ block: "start" });
       panel.querySelector("summary")?.focus({ preventScroll: true });
     }
   }
@@ -301,11 +303,17 @@ export default function NativeJava() {
       </header>
 
       <section aria-label="已知 Java 环境" className="java-section">
+        <header className="java-section-heading">
+          <h2>本机 Java{!loading && <small> · {runtimes.length} 个</small>}</h2>
+          <button className="button" onClick={() => openJavaDownloads()}>
+            <Download size={16} aria-hidden="true" /> 下载 Java
+          </button>
+        </header>
         {loading ? (
           <p role="status">正在查找 Java…</p>
         ) : runtimes.length === 0 ? (
           <p className="java-empty">
-            未找到可运行的 Java。可以添加本机 Java，或为游戏下载安装。
+            未找到可运行的 Java。你可以下载安装，或添加本机已有的 Java。
           </p>
         ) : (
           <ul className="java-list">
@@ -409,7 +417,14 @@ export default function NativeJava() {
                     <VersionCover instance={instance} />
                   )}
                   <div className="java-row-copy">
-                    <strong>{cover?.display_name ?? instance.name}</strong>
+                    <button
+                      type="button"
+                      className="java-instance-name"
+                      title="打开版本设置"
+                      onClick={() => onEdit(instance.id)}
+                    >
+                      {cover?.display_name ?? instance.name}
+                    </button>
                     <span>{versionSubtitle(instance)}</span>
                   </div>
                   <select

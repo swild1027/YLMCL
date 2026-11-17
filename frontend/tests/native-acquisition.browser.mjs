@@ -112,7 +112,7 @@ try {
   );
   await page.reload();
   await page
-    .getByRole("button", { name: "继续安装 / 查看任务", exact: true })
+    .getByRole("button", { name: "继续安装", exact: true })
     .click();
   await page.waitForFunction(
     () => localStorage.getItem("ylmcl:acquisition-draft") === null,
@@ -140,6 +140,9 @@ try {
     ),
     false,
   );
+  await page.getByText("已提交「Survival」的安装任务。", { exact: true }).waitFor();
+  await page.getByRole("link", { name: "查看下载任务", exact: true }).click();
+  await page.getByRole("heading", { name: "下载任务", exact: true }).waitFor();
   console.log(
     "PASS: native empty-user catalog confirmation, persisted retry identity and existing task observer navigation",
   );

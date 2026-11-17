@@ -35,15 +35,12 @@ export default function Home({
     <div className="home-page">
       <header className="page-header">
         <div>
-          <div className="eyebrow">你的下一次冒险</div>
-          <h1>
-            开始游戏<span className="heading-dot">.</span>
-          </h1>
+          <h1>开始游戏</h1>
         </div>
-        <button className="button" onClick={onCreate}>
+        {selected && <button className="button" onClick={onCreate}>
           <Plus size={16} />
           下载游戏
-        </button>
+        </button>}
       </header>
       {loading ? (
         <div
@@ -52,19 +49,12 @@ export default function Home({
         />
       ) : selected ? (
         <section className="world-panel" aria-label="当前游戏实例">
-          <div className="world-art">
+          <div className="world-art" aria-hidden="true">
             <Terrain cover={selected.cover} />
-            <span className="coordinate">OVERWORLD / {selected.version}</span>
           </div>
           <div className="world-content">
-            <div className="world-status">
-              <span className="status-dot" />
-              已选择的世界
-            </div>
             <h2>{selected.name}</h2>
-            <p>
-              {selected.description || "从一块方块开始，建造属于你的世界。"}
-            </p>
+            {selected.description && <p>{selected.description}</p>}
             <div className="world-tags">
               <span>
                 <Box size={13} />
@@ -77,15 +67,11 @@ export default function Home({
                 <Clock3 size={13} />
                 {selected.playTimeMinutes
                   ? `${(selected.playTimeMinutes / 60).toFixed(1)} 小时`
-                  : "还未出发"}
+                  : "尚未游玩"}
               </span>
             </div>
           </div>
           <div className="world-launch">
-            <div>
-              <span className="muted">当前玩家</span>
-              <strong>{account.name}</strong>
-            </div>
             <button
               className="button button-primary launch-button"
               onClick={() => onLaunch(selected)}
@@ -101,6 +87,7 @@ export default function Home({
             >
               <Settings2 size={19} />
             </button>
+            <p>当前玩家 <strong>{account.name}</strong></p>
           </div>
         </section>
       ) : (
@@ -119,7 +106,6 @@ export default function Home({
             <h2>
               我的实例 <span className="subtle-count">{instances.length}</span>
             </h2>
-            <p>熟悉的世界，总在这里。</p>
           </div>
           <button
             className="text-button"
@@ -176,8 +162,7 @@ export default function Home({
             <i />
           </span>
           <div>
-            <span className="eyebrow">给世界加点新东西</span>
-            <h2>下一种玩法，由你发现</h2>
+            <h2>发现资源</h2>
             <p>整合包、模组、光影与资源包</p>
           </div>
           <ArrowRight size={22} />
@@ -208,10 +193,6 @@ export default function Home({
           </button>
         </div>
       </section>
-      <div className="home-footnote">
-        <span>方块很小，世界很大。</span>
-        <span>YLMCL / 让每次出发更简单</span>
-      </div>
     </div>
   );
 }

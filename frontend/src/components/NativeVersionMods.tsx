@@ -202,6 +202,7 @@ export default function NativeVersionMods({
       <label className="version-panel version-search">
         <Search size={18} aria-hidden="true" />
         <input
+          data-page-search
           aria-label="搜索 Mod"
           placeholder="搜索 Mod 名称 / 描述 / 标签"
           value={query}

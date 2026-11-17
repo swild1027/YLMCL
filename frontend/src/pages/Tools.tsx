@@ -102,8 +102,7 @@ export default function Tools({
     <div className="tools-page">
       <header className="page-header">
         <div>
-          <p className="eyebrow">实用工具</p>
-          <h1>照顾好你的世界</h1>
+          <h1>运行与诊断</h1>
           <p>备份、恢复与问题诊断，集中在一处。</p>
         </div>
       </header>

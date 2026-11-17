@@ -77,9 +77,7 @@ export default function Downloads({
     >
       <header className="page-header secondary-header">
         <div>
-          <p className="eyebrow">任务中心</p>
-          <h1 id="downloads-title">下载管理</h1>
-          <p className="secondary-intro">游戏、模组与资源，进度尽在掌握。</p>
+          <h2 id="downloads-title">预览任务记录</h2>
         </div>
         <span className="secondary-counter">
           <ArrowDownToLine size={16} aria-hidden="true" />

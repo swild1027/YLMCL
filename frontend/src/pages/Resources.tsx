@@ -133,7 +133,6 @@ export default function Resources({
     >
       <header className="page-header secondary-header">
         <div>
-          <p className="eyebrow">为世界添一点不同</p>
           <h1 id="resources-title">发现资源</h1>
           <p className="secondary-intro">
             从一次小小的改变，到一个全新的世界。
