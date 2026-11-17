@@ -14,6 +14,8 @@
 
 新工件 SHA-256 `3cd5ec57937db1b70842aeaf654e78df8dd89a4311d3d1f109d3a75cd2ee94af`，位于 `%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。受影响的 App 与 Contract 428 项、Tauri 11 项、前端 120 项、浏览器 8 条通过。默认真实数据验证首页、实例库、玩家外观与皮肤入口、账号、Java、诊断、设置、任务页。旧记录副本验证错误详情和默认玩家外观。Windows 无参数打开后已呈现“启动游戏”和“打开实例库”。证据在 `<workspace>-ui-polish-2026-11-17/record-recovery/`。
 
+Java 页截图后的修复见 [F30](FAILURES.md#f30--java-清单读取失败被显示为零个运行时)。产品提交 `b7639acabf0ca2ce6de288420d7e1adf9a5b4a00`。按现行格式一次性补齐本机 `java/inventory.json` 的 `schema_version` 和空扫描记录，逐字节备份在 `%APPDATA%/YLMCL-rust/java/inventory.json.before-20261117-java.bak`。Rust 错误携带清单路径。前端明确报告读不到清单，清单未确认时暂停实例 Java 状态请求。真实 Windows 窗口重新扫描找到 Microsoft OpenJDK 17.0.8+7-LTS、21.0.7+6-LTS、25.0.1+8-LTS，18 个实例选择器可用。隔离实例验证固定 Java 25 并恢复自动。无参数打开新工件并停在 Java 页，SHA-256 `1e78e50b496cc9fce071dcbe32abad57c1cdbb55d0c927e76033141e5fd6d99a`，`%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。Java 相关 App 测试 25 项、Tauri 11 项、前端 120 项、浏览器 8 条通过。证据 `<workspace>-ui-polish-2026-11-17/java-recovery/`。
+
 ## 上一轮全仓审查
 
 全仓审查的 A1–A10、B1–B20、C1–C14 共 44 项已修复并集成本地 `main`。[修复与验收](../docs/CODE-REVIEW-2026-11-16.md#修复与验收)逐项记录改动。初次版本扫描查已知游戏根，手动扫描包含固定卷。当前自有文档、Rust wire、CLI、Tauri 和前端同步使用 Greenfield 契约。
