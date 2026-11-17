@@ -617,7 +617,9 @@ export default function App() {
                   onGlobalSettings={() => navigate("settings")}
                   onDownloadGame={() => navigate("download?category=game")}
                   onViewDiagnostics={(id) =>
-                    navigate(`tools?${new URLSearchParams({ instance: id })}`)
+                    navigate(
+                      id ? `tools?${new URLSearchParams({ instance: id })}` : "tools",
+                    )
                   }
                   onBrowseMods={(id) =>
                     navigate(

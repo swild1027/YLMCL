@@ -14,8 +14,9 @@ try {
     const calls = [];
     let instances = [];
     let selected = "";
+    const unreadable = sessionStorage.getItem("unreadable-instance") === "yes";
     const state = () => ({
-      selected_instance_id: selected,
+      selected_instance_id: unreadable ? "damaged" : selected,
       isolation_policy: "off",
       settings: {},
     });
@@ -26,9 +27,26 @@ try {
       invoke: async (cmd, args) => {
         calls.push({ cmd, args });
         if (cmd === "list_version_pools") return { pools: [] };
+        if (cmd === "list_instances" && unreadable)
+          return {
+            instances: [],
+            issues: [
+              {
+                path: "test/damaged/instance.json",
+                message: "invalid instance document (missing field settings)",
+              },
+            ],
+          };
         if (cmd === "list_instances")
           return { instances, issues: [], selected_instance_id: selected };
         if (cmd === "launcher_state") return state();
+        if (cmd === "get_appearance")
+          return {
+            target: args.target,
+            display_name: "Player",
+            model: "classic",
+            source: "default",
+          };
         if (cmd === "list_versions")
           return {
             versions: [{ id: "1.20.1", kind: "release", released: "" }],
@@ -90,8 +108,39 @@ try {
   });
   const install = calls.find((call) => call.cmd === "start_instance_install");
   assert.equal(install.args.instanceId, "test-instance");
+
+  await page.evaluate(() => {
+    sessionStorage.setItem("unreadable-instance", "yes");
+    location.hash = "#home";
+  });
+  await page.reload();
+  await page.getByRole("heading", { name: "1 条实例记录需要检查" }).waitFor();
+  assert.equal(
+    await page.getByRole("heading", { name: "从第一个世界开始" }).count(),
+    0,
+  );
+  await page.getByRole("button", { name: "查看实例记录" }).click();
+  await page.getByRole("heading", { name: "运行与诊断" }).waitFor();
+  await page.getByText("test/damaged/instance.json", { exact: true }).waitFor();
+  await page
+    .getByText("invalid instance document (missing field settings)", { exact: true })
+    .waitFor();
+  const reads = await page.evaluate(
+    () => window.__testCalls.filter((call) => call.cmd === "list_instances").length,
+  );
+  await page.getByRole("button", { name: "重试读取" }).click();
+  await page.waitForFunction(
+    (count) => window.__testCalls.filter((call) => call.cmd === "list_instances").length > count,
+    reads,
+  );
+  assert.equal(
+    await page.evaluate(() =>
+      window.__testCalls.some((call) => call.cmd === "get_appearance" && call.args.target.kind === "instance"),
+    ),
+    false,
+  );
   console.log(
-    "PASS: native empty instance → center → create → existing install command",
+    "PASS: native first run, create and install, unreadable records and technical details",
   );
 } finally {
   await browser.close();

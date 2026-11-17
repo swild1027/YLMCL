@@ -191,8 +191,7 @@ impl InstanceSummary {
     }
 }
 
-/// One document that could not be read or migrated. The file is left as it is;
-/// an operator can inspect it and decide, instead of the launcher guessing.
+/// A record that needs attention. Listing leaves the source file unchanged.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceIssue {
     pub path: PathBuf,
@@ -204,6 +203,7 @@ pub struct ListInstancesResponse {
     pub instances: Vec<InstanceSummary>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<InstanceIssue>,
+    /// The saved selection when its instance is present in this response.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selected_instance_id: Option<String>,
 }

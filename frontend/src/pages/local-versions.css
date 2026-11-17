@@ -318,6 +318,11 @@
   color: var(--muted);
 }
 
+.version-diagnostics li {
+  overflow-wrap: anywhere;
+  margin-block: 8px;
+}
+
 .version-row,
 .version-mod-row {
   display: flex;

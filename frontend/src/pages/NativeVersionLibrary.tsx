@@ -673,7 +673,8 @@ export default function NativeVersionLibrary({
               {[...(snapshot?.issues ?? []), ...(scan?.issues ?? [])].map(
                 (issue) => (
                   <li key={issue.path + issue.message}>
-                    {issue.path} · {getErrorMessage(issue)}
+                    <code>{issue.path}</code>
+                    <p>{issue.message}</p>
                   </li>
                 ),
               )}

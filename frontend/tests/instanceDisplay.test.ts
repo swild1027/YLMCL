@@ -53,7 +53,7 @@ test("install state presents the service fact in player-facing language", () => 
 });
 
 test("java reports an unobserved major instead of guessing a match", () => {
-  assert.equal(describeInstanceJava(undefined), "未指定");
+  assert.equal(describeInstanceJava(undefined), "自动选择");
   assert.equal(
     describeInstanceJava({ path: "C:/Java/bin/java.exe" }),
     "主版本未观测 · C:/Java/bin/java.exe",

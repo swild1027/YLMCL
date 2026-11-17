@@ -39,7 +39,7 @@ export function describeInstanceInstallState(
 }
 
 export function describeInstanceJava(java?: InstanceJava): string {
-  if (!java) return "未指定";
+  if (!java) return "自动选择";
   return java.major === undefined
     ? `主版本未观测 · ${java.path}`
     : `主版本 ${java.major} · ${java.path}`;
@@ -69,6 +69,6 @@ export function describeIsolationPolicy(policy?: IsolationPolicy): string {
 
 /** The resolved decision, or an explicit unknown; never inferred from disk. */
 export function describeEffectiveIsolation(effective?: boolean): string {
-  if (effective === undefined) return "未决定（首次安装时记录）";
+  if (effective === undefined) return "未记录";
   return effective ? "已隔离（可写目录独立）" : "共享（可写目录与根目录共用）";
 }

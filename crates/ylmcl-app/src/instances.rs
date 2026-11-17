@@ -504,7 +504,11 @@ impl Registry {
     }
 
     pub(crate) fn into_response(self) -> ListInstancesResponse {
-        let selected = self.selected_instance_id.clone();
+        let selected = self.selected_instance_id.filter(|id| {
+            self.instances
+                .iter()
+                .any(|instance| instance.id() == id.as_str())
+        });
         ListInstancesResponse {
             instances: self
                 .instances
@@ -1780,6 +1784,40 @@ mod tests {
         );
         let error = find(data.path(), "i-future").unwrap_err();
         assert!(error.message.contains("could not be loaded"), "{error}");
+    }
+
+    #[test]
+    fn listing_omits_an_unreadable_selection_until_the_record_can_be_read() {
+        let data = data_dir("unreadable-selection");
+        let first = create(data.path(), create_request("Selected", "1.20.1")).unwrap();
+        let second = create(data.path(), create_request("Readable", "1.21.1")).unwrap();
+        let file = first.instance_file();
+        let original = fs::read(&file).unwrap();
+        let mut bad_document: Value = serde_json::from_slice(&original).unwrap();
+        bad_document.as_object_mut().unwrap().remove("settings");
+        let bad_bytes = serde_json::to_vec(&bad_document).unwrap();
+        fs::write(&file, &bad_bytes).unwrap();
+
+        let response = list(data.path()).unwrap();
+        assert_eq!(response.instances.len(), 1);
+        assert_eq!(response.instances[0].id, second.id());
+        assert!(!response.instances[0].selected);
+        assert_eq!(response.issues.len(), 1);
+        assert_eq!(response.issues[0].path, file);
+        assert!(response.selected_instance_id.is_none());
+        assert_eq!(
+            launcher_state(data.path())
+                .unwrap()
+                .selected_instance_id
+                .as_deref(),
+            Some(first.id())
+        );
+        assert_eq!(fs::read(&file).unwrap(), bad_bytes);
+
+        fs::write(file, original).unwrap();
+        let recovered = list(data.path()).unwrap();
+        assert!(recovered.issues.is_empty());
+        assert_eq!(recovered.selected_instance_id.as_deref(), Some(first.id()));
     }
 
     #[test]

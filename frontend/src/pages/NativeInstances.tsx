@@ -43,6 +43,8 @@ export default function NativeInstances({
   const [query, setQuery] = useState("");
   const [installError, setInstallError] = useState("");
   const search = useDeferredValue(query);
+  const readError = store.error || store.launcherError;
+  const recordCount = store.issues.length;
   const selected =
     store.instances.find((item) => item.id === store.selectedInstanceId) ??
     store.instances[0] ??
@@ -87,7 +89,7 @@ export default function NativeInstances({
         <div>
           <h1>开始游戏</h1>
         </div>
-        {selected && (
+        {(selected || recordCount > 0) && (
           <div className="native-page-actions">
             <button className="button" onClick={onImport}>
               <PackagePlus size={16} /> 导入整合包
@@ -103,9 +105,9 @@ export default function NativeInstances({
           {installError}
         </p>
       )}
-      {(store.error || store.launcherError) && (
+      {readError && (
         <div className="native-error" role="alert">
-          <span>{store.error || store.launcherError}</span>
+          <span>{readError}</span>
           <button
             className="text-button"
             onClick={() => void store.refresh().catch(() => {})}
@@ -113,6 +115,21 @@ export default function NativeInstances({
             重试
           </button>
         </div>
+      )}
+      {recordCount > 0 && (
+        <section
+          className="native-record-notice"
+          aria-labelledby="home-record-title"
+        >
+          <h2 id="home-record-title">{recordCount} 条实例记录需要检查</h2>
+          <button
+            type="button"
+            className="button"
+            onClick={() => onViewDiagnostics("")}
+          >
+            查看实例记录 <ChevronRight size={16} aria-hidden="true" />
+          </button>
+        </section>
       )}
       {selected && (
         <section
@@ -168,7 +185,7 @@ export default function NativeInstances({
           </div>
         </section>
       )}
-      {!selected && !store.loading && !store.error && (
+      {!selected && !store.loading && !store.refreshing && !readError && recordCount === 0 && (
         <section className="native-first-run">
           <div className="native-first-run-art" aria-hidden="true">
             <Terrain cover="forest" />
@@ -209,7 +226,7 @@ export default function NativeInstances({
               />
             </label>
             <button className="button" onClick={onChooseVersion}>
-              查看全部 <ChevronRight size={16} />
+              打开实例库 <ChevronRight size={16} />
             </button>
           </div>
         </header>
@@ -249,21 +266,6 @@ export default function NativeInstances({
           </p>
         )}
       </section>}
-      {!!store.issues.length && (
-        <details className="native-record-issues">
-          <summary>
-            {store.issues.length} 条实例记录需要处理（原文件保留）
-          </summary>
-          <ul>
-            {store.issues.map((issue) => (
-              <li key={issue.path}>
-                <code>{issue.path}</code>
-                <p>{getErrorMessage(issue)}</p>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
     </section>
   );
 }

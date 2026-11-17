@@ -282,13 +282,35 @@
   padding: 24px 0;
   color: var(--muted);
 }
+.native-record-notice {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.native-record-notice,
 .native-record-issues {
-  margin-top: 22px;
+  margin-bottom: 20px;
+  padding: 14px 16px;
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+.native-record-issues summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+.native-record-issues ul {
+  list-style: none;
+  padding: 0;
+  margin: 8px 0 12px;
 }
 .native-record-issues li {
-  padding: 10px 0;
+  padding: 12px 0;
   overflow-wrap: anywhere;
 }
+.native-record-issues li + li { border-top: 1px solid var(--border); }
+.native-record-issues li p { margin-top: 5px; }
 .native-player-area {
   border-top: 1px solid var(--border);
   padding-top: 5px;

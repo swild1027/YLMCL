@@ -39,6 +39,8 @@ function Diagnostics({
 }) {
   const store = useNativeInstances();
   const [focused, setFocused] = useState(initialInstance);
+  const readError = store.error || store.launcherError;
+  const retry = () => void store.refresh().catch(() => {});
   const instance =
     store.instances.find(
       (item) => item.id === (focused || store.selectedInstanceId),
@@ -50,10 +52,46 @@ function Diagnostics({
       <header className="native-page-heading">
         <h1 id="diagnostics-title">运行与诊断</h1>
       </header>
-      {store.error && (
-        <p className="inline-error" role="alert">
-          {store.error}
-        </p>
+      {readError && (
+        <div className="native-error" role="alert">
+          <span>{readError}</span>
+          <button
+            type="button"
+            className="text-button"
+            onClick={retry}
+            disabled={store.refreshing}
+          >
+            重试读取
+          </button>
+        </div>
+      )}
+      {store.issues.length > 0 && (
+        <details className="native-record-issues" open={!instance}>
+          <summary>{store.issues.length} 条实例记录需要检查</summary>
+          <ul>
+            {store.issues.map(({ path, message }) => (
+              <li key={path + message}>
+                <code>{path}</code>
+                <p>{message}</p>
+              </li>
+            ))}
+          </ul>
+          <div className="button-group">
+            <button type="button" className="button" onClick={onChooseVersion}>
+              查看游戏实例
+            </button>
+            {!readError && (
+              <button
+                type="button"
+                className="button"
+                onClick={retry}
+                disabled={store.refreshing}
+              >
+                {store.refreshing ? "正在读取…" : "重试读取"}
+              </button>
+            )}
+          </div>
+        </details>
       )}
       {instance ? (
         <>
@@ -77,7 +115,7 @@ function Diagnostics({
         </>
       ) : store.loading ? (
         <p className="native-empty-row" role="status">正在读取游戏实例…</p>
-      ) : !store.error && (
+      ) : !readError && !store.issues.length && (
         <div className="native-empty-row diagnostics-empty">
           <Terminal size={20} aria-hidden="true" />
           <p>启动一个游戏实例后，这里会显示运行记录和日志。</p>
