@@ -1,16 +1,12 @@
 # 主控当前交接
 
-更新：2026-11-16。这里是主仓唯一在用的交接；其它worktree副本只作快照。运行 `node scripts/brief.mjs`读取真实主仓/当前树与Git状态。
+更新于 2026-11-17。这里是主仓唯一在用的交接，其他 worktree 副本供溯源。`node scripts/brief.mjs` 显示实际主仓、当前树与 Git 状态。
 
 ## 当前任务
 
-用户要求的全仓逐文件审查已完成。基线为 main `0e192e6b0401858b24ad7a593623051894dba343` 和候选 `0b5b0289a86686c73dd6c866278a80e32e21ac77`。457 个在用 Git 路径含 React、Tauri、CLI、Rust、测试、工具、配置、文档及资产。531 段文本审查和 59 个数据路径的核对结果见[逐文件覆盖清单](../docs/CODE-REVIEW-COVERAGE-2026-11-16.md)，历史归档另核验 385 个路径。
+全仓审查的 A1–A10、B1–B20、C1–C14 共 44 项已修复并集成本地 `main`。[修复与验收](../docs/CODE-REVIEW-2026-11-16.md#修复与验收)逐项记录改动。初次版本扫描查已知游戏根，手动扫描包含固定卷。当前自有文档、Rust wire、CLI、Tauri 和前端同步使用 Greenfield 契约。
 
-[全仓审查报告](../docs/CODE-REVIEW-2026-11-16.md)保留首轮 A1–A10，补充 B1–B20。在候选原生工件中复现外观重载、Mod 覆盖丢失和托管根重复登记。两树实际 storage crate 复现恢复标记异常时丢弃旧备份。下载与存储现有测试通过 main 107 项、候选 144 项，候选另有 1 项性能基准按原配置跳过。证据入口见报告，文本复核使用 OMP DeepSeek V4.1 Flash（high）。
-
-用户要求处理全部 44 项审查发现。修复位于 `workspaces/ylmcl-audit-fixes`（`codex/audit-fixes`），合并基线 `b9c1ad29cbb4ba346c43f1e7c887f9b5209089d3` 已核对与产品候选源码一致，保留两条原始提交引用。先修数据、安装和任务提交边界，再处理运行开销与 Greenfield 契约。构建、回归和隔离证据使用 A 盘。OMP DeepSeek V4.1 Flash（high）按主题提供只读补丁意见，主控实施与验证。完整原生游戏业务仍沿下方 Java 交接继续验收。
-
-用户重申 Greenfield，并要求复核模块契约和自有旧格式。已完成[模块边界与 Greenfield 复核](../docs/CODE-REVIEW-2026-11-16.md#模块边界与-greenfield-遗留复核)，基线 main `f280469`、候选 `0b5b028`，新增 C1–C14。原生隔离夹具验证配置清空、实例与版本双重内存值、账号 schema 0、在途并发重配和任务快照重复。复现脚本和结果位于 `<workspace>-architecture-audit-2026-11-16-f280469/`。实施时优先去掉老事务父目录扫描和旧写载荷默认化，合并启动配置及下载预算写入点，再消除安装的重复查找和规划。
+审查基线为当时的 main `0e192e6b0401858b24ad7a593623051894dba343`、模块边界复核 main `f280469` 和完整产品候选 `0b5b0289a86686c73dd6c866278a80e32e21ac77`。[逐文件覆盖清单](../docs/CODE-REVIEW-COVERAGE-2026-11-16.md)记录 457 个在用路径与原始证据。修复树 `workspaces/ylmcl-audit-fixes` 的合并基线 `b9c1ad29cbb4ba346c43f1e7c887f9b5209089d3` 已核对保留原候选生产源码。主控负责实施、集成和验收，OMP DeepSeek V4.1 Flash（high）提供只读补丁意见。
 
 ## Java 管理交接
 
@@ -23,9 +19,11 @@ Java 管理的玩家流程已在候选树实现和验证。下列口径供后续
 
 ## 代码与证据
 
-- main产品基线：`a885ce699d776822832a1e56418278d65acd888c`。主仓治理切换提交为 `f73eb8b5a0b06209fdfddfafa666472e7e13d716`，产品候选独立。
-- 最新产品候选：`0b5b0289a86686c73dd6c866278a80e32e21ac77`，分支 `codex/leader-pack-auth`，树 `workspaces/ylmcl-pack-auth`。此前布局与控制台候选为 `2b0d1b4`、玩家流程候选为 `11f942a`、首次 Java 实装基线为 `a4e01d7`。
-- 最新工件 SHA256 为 `11f422243bc80a0ceae6baad5037525a46d89e0b147b9eb38d214de0eeb2c0ea`，在 `%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。实际 Medium 8192、GUI 子系统、无控制台，采用仅对验证进程生效的不可达代理测试真实 Java 目录请求失败，图标仍可解码、提示可读并可重新查询，退出 0。证据为 `%LOCALAPPDATA%/YLMCL/jx/offline-help-LrHGbb/acceptance.json`。117 项前端测试以及 Java 断网及恢复、游戏目录失败和安装任务入口浏览器回归通过。全启动器的普通提示统一处理常见异常，任务技术日志保留诊断原文。
+- 当前产品修复为 `ea0d529d025751451aea2b3bc163cf3a844902b5`，本地 main 集成为 `4522a17469bedbe72fc4c1a46df94a1d31c1196a`。原始候选仍以 `codex/leader-pack-auth` 指向 `0b5b0289a86686c73dd6c866278a80e32e21ac77`，树为 `workspaces/ylmcl-pack-auth`。
+- 修复验证通过根 Rust 817 项、独立 Tauri 11 项、前端 120 项、preview/native 构建、8 条浏览器回归、仓库工具 13 项和工件暂存 3 项。格式及根 Clippy 通过。
+- 本轮内嵌工件 SHA256 为 `ce13ebd388af82033cb6bdecb84dd541aaf640a40bb5ed80ed9c330e34f44df1`。隔离原生 IPC 验收的 500 条历史记录配置在约 5.8 秒空闲期产生 0 次观察轮询，活跃摘要 66 字节。已通过任务持久历史查询、真实回环下载、Java 清单稳定性和设置契约，实际 RID 8192、退出 0。索引在 `<workspace>-audit-fixes-496cffc/native-ipc.json`。
+- 先前 main 产品基线为 `a885ce699d776822832a1e56418278d65acd888c`，主仓治理切换提交为 `f73eb8b5a0b06209fdfddfafa666472e7e13d716`。布局与控制台候选为 `2b0d1b4`、玩家流程候选为 `11f942a`、首次 Java 实装基线为 `a4e01d7`。
+- 前一轮 Java 工件 SHA256 为 `11f422243bc80a0ceae6baad5037525a46d89e0b147b9eb38d214de0eeb2c0ea`，在 `%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。实际 Medium 8192、GUI 子系统、无控制台，采用仅对验证进程生效的不可达代理测试真实 Java 目录请求失败，图标仍可解码、提示可读并可重新查询，退出 0。证据为 `%LOCALAPPDATA%/YLMCL/jx/offline-help-LrHGbb/acceptance.json`。117 项前端测试以及 Java 断网及恢复、游戏目录失败和安装任务入口浏览器回归通过。全启动器的普通提示统一处理常见异常，任务技术日志保留诊断原文。
 - 前一版工件 `37e4b444fa79425ca1268d26af5bf0bb71ed65a7f455374bfe5c8fa72d28cb85` 的证据为 `%LOCALAPPDATA%/YLMCL/jx/panel-aJs1hM/acceptance.json`，验证无控制台和三套 Microsoft Java 正式发行名称。IPC 浏览器回归验证 1320px 三列、900px 两列。
 - Java：共享探测/清单/受管安装/游戏缺失补齐/CLI及原生入口已实现。Temurin17官方43,860,024字节归档校验通过；最终内嵌前端产物实际Medium8192、standard、无Vite，安装/卸载/缓存重装、重开识别和30秒响应后正常退出0。
 - 玩家流程初版工件 SHA256 为 `0117d403c08ef718b9888fb185ffea975066beb87ec80db02ce39b6fbda7e5d6`。原生界面扫描命中真实 Java 17.0.8+7-LTS、21.0.7+6-LTS、25.0.1+8-LTS。删除真实 Java 17 隔离副本时保留原安装和相邻文件，通过实时 Temurin 目录查到 Java 17.0.21+9 的正式渠道及发布时间。受控实例验证自动 25 → 固定 17 → 自动 25。证据在 `%LOCALAPPDATA%/YLMCL/jx/accept-A3Vehq/java-native.json`。该工件的控制台问题见 [F19](FAILURES.md#f19--用隐藏控制台的启动验收覆盖双击场景)。
@@ -46,8 +44,8 @@ Java 管理的玩家流程已在候选树实现和验证。下列口径供后续
 
 接手以 `node scripts/brief.mjs` 读取的实际 HEAD 和未提交状态为准。
 
-## 本轮收尾
+## 上轮工作区清理
 
-维护工具回归13/13、档案/链接检查通过；本轮不改产品代码，没有重跑产品全量测试。已回收约28.84GB可再生缓存，退休37棵checkout，保留5棵独立未交/外部历史树并关闭其旧规则入口；主仓与Java候选是唯二活动工作树。保存的分支、补丁、ignored数据和结果索引见[本轮结果](../docs/archive/2026-11-15-workspace/RESULTS.md)。
+该轮维护工具回归 13/13，档案与链接检查通过。回收约 28.84 GB 可再生缓存，退休 37 棵 checkout，保留 5 棵独立未交或外部历史树并关闭旧规则入口。保存的分支、补丁、ignored 数据和结果索引见[归档结果](../docs/archive/2026-11-15-workspace/RESULTS.md)。
 
 OMP的DS high已复核本轮核心协议和工具；采纳了档案默认搜索排除及主仓识别修正，来源原始SHA是溯源记录、归档SHA是自动验证，不混称两者全部自动复验。
