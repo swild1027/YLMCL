@@ -64,7 +64,32 @@ struct Closing(std::sync::atomic::AtomicU8);
 /// Desktop transport owns no installation or task-state logic.
 pub fn run() -> tauri::Result<()> {
     let probe = startup::StartupProbe::from_args(std::time::Instant::now())?;
+    let data_dir = resolve_shell_data_dir(std::env::args())?;
+    // An error returned from Tauri's setup hook panics in the event loop.
+    // Preflight local settings here so main can display the startup error.
+    let profile_argument = std::env::args().find_map(|argument| {
+        argument
+            .strip_prefix("--webview-data-dir=")
+            .map(std::ffi::OsString::from)
+    });
+    let profile_dir = profile_argument
+        .or_else(|| std::env::var_os("YLMCL_WEBVIEW_DATA_DIR"))
+        .map(PathBuf::from);
+    if profile_dir
+        .as_deref()
+        .is_some_and(|path| !path.is_absolute())
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "YLMCL_WEBVIEW_DATA_DIR must be an absolute path",
+        )
+        .into());
+    }
+    let service = create_shell_service(&data_dir)?;
+    let mut download_changes = service.subscribe_download_changes();
     tauri::Builder::default()
+        .manage(std::sync::Arc::new(service))
+        .manage(ShellPaths { data_dir })
         .manage(service::CatalogQueries::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
@@ -199,9 +224,6 @@ pub fn run() -> tauri::Result<()> {
             }
         })
         .setup(move |app| {
-            let data_dir = resolve_shell_data_dir(std::env::args())?;
-            let service = create_shell_service(&data_dir)?;
-            let mut download_changes = service.subscribe_download_changes();
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 while download_changes.changed().await.is_ok() {
@@ -209,28 +231,9 @@ pub fn run() -> tauri::Result<()> {
                     let _ = handle.emit("download-tasks-changed", revision);
                 }
             });
-            app.manage(std::sync::Arc::new(service));
-            app.manage(ShellPaths { data_dir });
             let config = &app.config().app.windows[0];
             let mut window = tauri::WebviewWindowBuilder::from_config(app, config)?;
-            // Explicit profile location for restricted development environments.
-            // Production keeps Tauri's per-user default; never silently changes it.
-            let profile_argument = std::env::args().find_map(|argument| {
-                argument
-                    .strip_prefix("--webview-data-dir=")
-                    .map(std::ffi::OsString::from)
-            });
-            if let Some(directory) =
-                profile_argument.or_else(|| std::env::var_os("YLMCL_WEBVIEW_DATA_DIR"))
-            {
-                let directory = std::path::PathBuf::from(directory);
-                if !directory.is_absolute() {
-                    return Err(std::io::Error::new(
-                        std::io::ErrorKind::InvalidInput,
-                        "YLMCL_WEBVIEW_DATA_DIR must be an absolute path",
-                    )
-                    .into());
-                }
+            if let Some(directory) = profile_dir {
                 window = window.data_directory(directory);
             }
             if let Some(probe) = probe {

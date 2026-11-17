@@ -44,6 +44,11 @@ fn report_startup_error(error: &str) {
     let lower = error.to_ascii_lowercase();
     let action = if lower.contains("access is denied") || error.contains("拒绝访问") {
         "启动器无法访问所需文件。请检查数据目录是否可访问，再重新打开启动器。"
+    } else if lower.contains("launcher state ")
+        && (lower.contains("has an invalid shape")
+            || lower.contains("uses unsupported schema_version"))
+    {
+        "启动器配置格式无效。请备份下方路径中的 launcher.json，检查其配置内容后重试。"
     } else if lower.contains("webview2") {
         "Windows 界面组件未能启动。请修复或安装 Microsoft Edge WebView2 Runtime 后重试。\nhttps://developer.microsoft.com/microsoft-edge/webview2/"
     } else {
