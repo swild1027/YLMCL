@@ -158,12 +158,6 @@ export default function App() {
     },
     [],
   );
-  useEffect(() => {
-    if (mode !== "native") return;
-    void import("./lib/nativeVersionsGateway")
-      .then(({ startNativeVersionDiscovery }) => startNativeVersionDiscovery())
-      .catch(() => notify("首次扫描未能启动，可在游戏实例中手动重试。"));
-  }, [mode, notify]);
   const navigate = useCallback((r: string) => {
     location.hash = r;
     setDialog(null);
@@ -604,6 +598,7 @@ export default function App() {
                   }
                   appearance={nativeAppearance}
                   onAppearanceChange={applyAppearance}
+                  notify={notify}
                   versionId={versionId}
                   versionTab={versionTab}
                   diagnosticsInstance={route === "tools" ? versionParams.get("instance") ?? "" : ""}

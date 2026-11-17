@@ -23,7 +23,7 @@ mod rate;
 pub use adaptive::{
     AdaptiveConfig, ConcurrencyAction, ConcurrencyDecision, ConcurrencyReport, WindowMetrics,
 };
-pub use cache::hold_cache_use;
+pub use cache::{hold_cache_use, is_download_cache};
 pub use error::DownloadError;
 pub use gc::{gc_download_cache, CacheGcPolicy, GcReport};
 pub use health::{host_of, CoolingHost, SourceHealth, SourceHealthConfig};

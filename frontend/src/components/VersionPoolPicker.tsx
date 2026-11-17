@@ -6,7 +6,7 @@ type Pool = {
   id: string;
   name: string;
   root?: string;
-  versions: readonly unknown[];
+  count: number;
 };
 
 export default function VersionPoolPicker({
@@ -57,7 +57,7 @@ export default function VersionPoolPicker({
         aria-label={"版本池：" + current.name}
         title={current.root}
         onClick={() => {
-          if (open) close();
+          if (pinned) close();
           else setPinned(true);
         }}
       >
@@ -96,9 +96,7 @@ export default function VersionPoolPicker({
                   <strong>{pool.name}</strong>
                   {pool.root && <small>{pool.root}</small>}
                 </span>
-                <span className="version-pool-count">
-                  {pool.versions.length}
-                </span>
+                <span className="version-pool-count">{pool.count}</span>
                 {selected ? <Check size={16} aria-hidden="true" /> : <span />}
               </button>
             );

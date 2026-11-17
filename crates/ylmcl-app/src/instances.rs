@@ -37,6 +37,18 @@ const LAUNCHER_FILE: &str = "launcher.json";
 const LAUNCHER_SCHEMA_VERSION: u32 = 1;
 const GAME_COMPONENT: &str = "game";
 
+/// Recognize instance metadata in another YLMCL data directory during discovery.
+pub(crate) fn is_instance_directory(dir: &Path) -> bool {
+    dir.parent()
+        .filter(|parent| {
+            parent
+                .file_name()
+                .is_some_and(|name| name.eq_ignore_ascii_case(INSTANCES_DIR))
+        })
+        .and_then(Path::parent)
+        .is_some_and(|data| data.join(LAUNCHER_FILE).is_file() && dir.join(INSTANCE_FILE).is_file())
+}
+
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

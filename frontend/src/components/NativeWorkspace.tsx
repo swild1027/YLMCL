@@ -1,7 +1,7 @@
 import type { LauncherAppearance } from "../lib/launcherAppearance";
 import PathField from "./PathField";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { PackagePlus } from "lucide-react";
 import Dialog from "./Dialog";
 import NativeLocalDeleteDialog from "./NativeLocalDeleteDialog";
@@ -12,6 +12,7 @@ import NativeMaintenance from "../pages/NativeMaintenance";
 import NativeSettings from "../pages/NativeSettings";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import { getErrorMessage } from "../lib/gateway";
+import { useNativeVersionScan } from "../lib/useNativeVersionScan";
 
 export default function NativeWorkspace({
   route,
@@ -20,6 +21,7 @@ export default function NativeWorkspace({
   onCloseImport,
   appearance,
   onAppearanceChange,
+  notify,
   versionId,
   versionTab,
   diagnosticsInstance,
@@ -42,6 +44,7 @@ export default function NativeWorkspace({
   onCloseImport: () => void;
   appearance: LauncherAppearance;
   onAppearanceChange: (value: LauncherAppearance) => void;
+  notify: (message: string) => void;
   versionId: string;
   versionTab: VersionTab;
   diagnosticsInstance: string;
@@ -65,14 +68,16 @@ export default function NativeWorkspace({
   const [path, setPath] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const refreshInstances = store.refresh;
+  const refreshVersions = useCallback(async () => {
+    setLibraryRevision((value) => value + 1);
+    await refreshInstances().catch(() => {});
+  }, [refreshInstances]);
+  const versionScan = useNativeVersionScan(refreshVersions, notify);
   const instance = store.instances.find((item) => item.id === versionId);
   useEffect(() => {
     if (route === "instances") setLibraryVisited(true);
   }, [route]);
-  async function refreshVersions() {
-    setLibraryRevision((value) => value + 1);
-    await store.refresh().catch(() => {});
-  }
   const openVersion = (id: string, tab?: VersionTab) => {
     if (!store.instances.some((item) => item.id === id)) {
       void store.refresh().catch(() => {});
@@ -131,11 +136,13 @@ export default function NativeWorkspace({
           hidden={route !== "instances" || !!versionId}
         >
           <NativeVersionLibrary
-            rows={store.instances.filter(
-              (item) => item.source.id !== "local-version",
-            )}
+            rows={store.instances}
+            instancesLoading={store.loading}
+            instancesError={store.error}
             selectedId={store.selectedInstanceId}
             revision={libraryRevision}
+            scan={versionScan}
+            onRootAdded={refreshInstances}
             onSelect={async (id) => {
               await store.select(id);
               onPlaySelected();

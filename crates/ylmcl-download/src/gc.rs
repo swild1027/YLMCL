@@ -3,6 +3,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
+use crate::cache::cache_use_lease_path;
+
 /// How long a cache entry may sit unused, and how large the cache may grow.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CacheGcPolicy {
@@ -76,7 +78,7 @@ pub(crate) fn collect_cache(
         Err(error) => return Err(error),
     }
     let Some(_collector) =
-        ylmcl_storage::FileLease::try_acquire(&cache.join(".ylmcl/use.lease"), false)?
+        ylmcl_storage::FileLease::try_acquire(&cache_use_lease_path(cache), false)?
     else {
         report.skipped_in_use = true;
         return Ok(report);

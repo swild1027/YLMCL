@@ -265,10 +265,7 @@ const LOCAL_VERSION_SOURCE: &str = "local-version";
 /// Known roots for the first screen: registered roots and the conventional
 /// per-user Minecraft directories. Launcher-managed instance game directories
 /// are projected by the read side, never walked as an external pool.
-pub(crate) fn known_roots(
-    data_dir: &Path,
-    _managed: &[(String, String, PathBuf)],
-) -> Result<Vec<PathBuf>, CommandError> {
+fn known_roots(registered: &[RegisteredRoot]) -> Vec<PathBuf> {
     let mut roots: Vec<PathBuf> = Vec::new();
     let mut keys: HashSet<String> = HashSet::new();
     let mut push = |path: PathBuf| {
@@ -277,13 +274,13 @@ pub(crate) fn known_roots(
             roots.push(path);
         }
     };
-    for registered in read_registry(data_dir)? {
-        push(registered.path);
+    for root in registered {
+        push(root.path.clone());
     }
     for root in default_roots() {
         push(root);
     }
-    Ok(roots)
+    roots
 }
 
 fn default_roots() -> Vec<PathBuf> {
@@ -954,7 +951,7 @@ impl ScanTask {
         self.cancel.load(Ordering::SeqCst)
     }
 
-    fn finish(&self, state: VersionScanState, error: Option<String>) {
+    fn finish(&self, state: VersionScanState, error: Option<String>, directories_visited: u64) {
         let mut progress = self.progress.lock().unwrap();
         if progress.state.is_terminal() {
             return;
@@ -962,6 +959,7 @@ impl ScanTask {
         progress.state = state;
         progress.finished_unix_ms = Some(now_unix_ms());
         progress.current = None;
+        progress.directories_visited = directories_visited;
         progress.error = error;
     }
 }
@@ -994,6 +992,7 @@ pub(crate) fn spawn_scan(
         Err(error) => task.finish(
             VersionScanState::Failed,
             Some(format!("cannot start version scan worker: {error}")),
+            0,
         ),
     }
 }
@@ -1006,33 +1005,34 @@ fn run_scan(
     pool_lock: Arc<Mutex<()>>,
     register: RegisterFn,
 ) {
-    let registered_keys: HashSet<String> = match read_registry(&data_dir) {
-        Ok(roots) => roots.iter().map(|root| path_key(&root.path)).collect(),
+    let registered = match read_registry(&data_dir) {
+        Ok(roots) => roots,
         Err(error) => {
-            task.finish(VersionScanState::Failed, Some(error.to_string()));
+            task.finish(VersionScanState::Failed, Some(error.to_string()), 0);
             return;
         }
     };
-    let managed_keys: HashSet<String> = managed.iter().map(|(_, _, root)| path_key(root)).collect();
+    let registered_keys: HashSet<String> =
+        registered.iter().map(|root| path_key(&root.path)).collect();
+    let mut managed_keys: HashSet<String> =
+        managed.iter().map(|(_, _, root)| path_key(root)).collect();
     let mut found: Vec<PathBuf> = Vec::new();
     // Known roots first: registered roots and the conventional Minecraft
     // locations. Launcher-managed instance game directories are never walked.
     // The first screen stays usable while the deep pass continues.
-    let known = match known_roots(&data_dir, &managed) {
-        Ok(roots) => roots,
-        Err(error) => {
-            task.finish(VersionScanState::Failed, Some(error.to_string()));
-            return;
-        }
-    };
     let mut visited_keys: HashSet<String> = HashSet::new();
-    for root in known {
+    let mut visited = 0;
+    for root in known_roots(&registered) {
         if task.cancelled() {
             break;
         }
         let key = path_key(&root);
         if visited_keys.contains(&key) || managed_keys.contains(&key) {
             continue;
+        }
+        if root.is_dir() {
+            visited += 1;
+            task.set_current(&root, visited);
         }
         if !is_game_root(&root) {
             // A registered root that stopped looking like a game root is
@@ -1058,7 +1058,14 @@ fn run_scan(
     }
 
     if include_fixed_volumes && !task.cancelled() {
-        let mut visited: u64 = 0;
+        managed_keys.insert(path_key(&data_dir));
+        #[cfg(windows)]
+        if let Some(local_app_data) = std::env::var_os("LOCALAPPDATA") {
+            let staging = PathBuf::from(local_app_data).join("YLMCL");
+            if staging.join("dev-builds").is_dir() {
+                managed_keys.insert(path_key(&staging));
+            }
+        }
         for drive in fixed_drives() {
             if task.cancelled() {
                 break;
@@ -1087,9 +1094,9 @@ fn run_scan(
     }
 
     if task.cancelled() {
-        task.finish(VersionScanState::Cancelled, None);
+        task.finish(VersionScanState::Cancelled, None, visited);
     } else {
-        task.finish(VersionScanState::Completed, None);
+        task.finish(VersionScanState::Completed, None, visited);
     }
 }
 
@@ -1163,7 +1170,12 @@ fn walk_root(
             continue;
         }
         let name = entry.file_name().to_string_lossy().to_lowercase();
-        if SKIP_DIRS.contains(&name.as_str()) {
+        if SKIP_DIRS.contains(&name.as_str())
+            || (matches!(name.as_str(), "cache" | ".ylmcl-download-cache")
+                && ylmcl_download::is_download_cache(&path))
+            || (name == "fixtures" && dir.join("Cargo.toml").is_file())
+            || instances::is_instance_directory(&path)
+        {
             continue;
         }
         walk_root(
@@ -1589,6 +1601,47 @@ mod tests {
     }
 
     #[test]
+    fn deep_scan_skips_cache_and_test_trees_without_hiding_custom_game_roots() {
+        let temp = TempDir::new().unwrap();
+        let base = temp.path();
+        let player_root = base.join("user-games/cache");
+        for root in [
+            &player_root,
+            &base.join("download/cache/sample"),
+            &base.join("project/fixtures/game"),
+            &base.join("another-profile/instances/i-123/game"),
+        ] {
+            write(
+                &root.join("versions/1.20.1/1.20.1.json"),
+                r#"{"id":"1.20.1","type":"release","mainClass":"net.minecraft.client.main.Main"}"#,
+            );
+            write(&root.join("versions/1.20.1/1.20.1.jar"), "jar");
+        }
+        write(&base.join("download/cache/.ylmcl/use.lease"), "");
+        write(&base.join("project/Cargo.toml"), "[workspace]");
+        write(&base.join("another-profile/launcher.json"), "{}");
+        write(
+            &base.join("another-profile/instances/i-123/instance.json"),
+            "{}",
+        );
+
+        let task = Arc::new(ScanTask::new("scan-pruned".to_string(), true));
+        let mut found = Vec::new();
+        walk_root(
+            &task,
+            base,
+            0,
+            &mut 0,
+            &mut HashSet::new(),
+            &HashSet::new(),
+            &mut found,
+            &test_register(),
+        );
+
+        assert_eq!(found, [player_root]);
+    }
+
+    #[test]
     fn classification_separates_vanilla_loader_and_broken_rows() {
         let temp = vanilla_root();
         let root = temp.path();
@@ -1802,7 +1855,7 @@ mod tests {
     fn cancelling_before_any_result_keeps_the_task_terminal() {
         let task = ScanTask::new("scan-1".to_string(), false);
         assert!(task.cancel());
-        task.finish(VersionScanState::Cancelled, None);
+        task.finish(VersionScanState::Cancelled, None, 0);
         assert!(
             !task.cancel(),
             "a terminal scan cannot be cancelled a second time"
@@ -1848,6 +1901,7 @@ mod tests {
         );
         let status = task.status();
         assert_eq!(status.state, VersionScanState::Completed);
+        assert!(status.directories_visited > 0);
         assert!(status
             .pools
             .iter()

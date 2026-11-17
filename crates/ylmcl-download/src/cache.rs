@@ -13,13 +13,22 @@ use crate::{
     DownloadReport, DownloadSpec,
 };
 
+pub(crate) fn cache_use_lease_path(cache: &Path) -> PathBuf {
+    cache.join(".ylmcl").join("use.lease")
+}
+
+/// Recognizes a directory used by the download cache without enumerating it.
+pub fn is_download_cache(directory: &Path) -> bool {
+    cache_use_lease_path(directory).is_file()
+}
+
 /// Pin the cache while a consumer reads verified blobs. GC takes the same
 /// lease exclusively before deleting any entry.
 pub async fn hold_cache_use(
     cache: &Path,
     cancel: &CancelToken,
 ) -> Result<FileLease, DownloadError> {
-    let path = cache.join(".ylmcl").join("use.lease");
+    let path = cache_use_lease_path(cache);
     loop {
         if cancel.is_cancelled() {
             return Err(DownloadError::Cancelled {

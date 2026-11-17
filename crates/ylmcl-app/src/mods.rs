@@ -26,15 +26,13 @@ use ylmcl_storage::sha1_hex;
 
 use crate::{resource_install, resource_source, runtime, AppService};
 
-/// Metadata is read from the archive. A larger JAR is listed with its file name
-/// only instead of allocating an unbounded byte buffer.
-const MAX_JAR_BYTES: usize = 64 * 1024 * 1024;
 const MAX_METADATA_BYTES: usize = 1024 * 1024;
 const METADATA_ENTRIES: &[&str] = &[
     "fabric.mod.json",
     "quilt.mod.json",
-    "META-INF/mods.toml",
+    // Some NeoForge builds ship an empty Forge descriptor beside the real one.
     "META-INF/neoforge.mods.toml",
+    "META-INF/mods.toml",
     "META-INF/mcmod.info",
 ];
 
@@ -348,19 +346,9 @@ fn parse_mcmod_info(
 
 /// Read metadata from one JAR. Errors are reported on the row instead of
 /// hiding the file from the list.
-fn read_jar_metadata(path: &Path, size: u64, file_name: &str) -> (LocalModMetadata, Vec<ModIssue>) {
-    let fallback = || (LocalModMetadata::from_file_name(file_name), Vec::new());
-    if size > MAX_JAR_BYTES as u64 {
-        return (
-            LocalModMetadata::from_file_name(file_name),
-            vec![ModIssue {
-                code: ModIssueCode::JarTooLarge,
-                message: format!(
-                    "JAR is {size} bytes; metadata is not read above {MAX_JAR_BYTES} bytes"
-                ),
-            }],
-        );
-    }
+fn read_jar_metadata(path: &Path, file_name: &str) -> (LocalModMetadata, Vec<ModIssue>) {
+    // The archive is seekable. Only its directory and bounded metadata entries
+    // are read, regardless of the size of the mod's assets and classes.
     let mut jar = match PackArchive::open(path) {
         Ok(bytes) => bytes,
         Err(error) => {
@@ -405,9 +393,7 @@ fn read_jar_metadata(path: &Path, size: u64, file_name: &str) -> (LocalModMetada
             }
         }
     }
-    let (metadata, mut fallback_issues) = fallback();
-    fallback_issues.extend(issues);
-    (metadata, fallback_issues)
+    (LocalModMetadata::from_file_name(file_name), issues)
 }
 
 // ---------------------------------------------------------------------------
@@ -452,17 +438,17 @@ fn collect_disk_rows(mods_dir: &Path) -> Result<DiskRows, CommandError> {
             disabled: None,
         });
         if enabled {
-            if row.active.is_some() && row.disabled.is_some() {
-                issues.push(VersionPoolIssue {
-                    path: entry.path(),
-                    message: format!(
-                        "{base} exists both enabled and disabled; the enabled file is used"
-                    ),
-                });
-            }
             row.active = Some(entry.path());
         } else {
             row.disabled = Some(entry.path());
+        }
+        if let (Some(active), Some(_)) = (&row.active, &row.disabled) {
+            issues.push(VersionPoolIssue {
+                path: active.clone(),
+                message: format!(
+                    "{base} exists both enabled and disabled; the enabled file is used"
+                ),
+            });
         }
     }
     Ok((rows.into_iter().collect(), issues))
@@ -476,7 +462,7 @@ fn describe_row(
     receipt: Option<&ResourceReceipt>,
 ) -> LocalModRow {
     let size_bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-    let (metadata, issues) = read_jar_metadata(path, size_bytes, &file_name);
+    let (metadata, issues) = read_jar_metadata(path, &file_name);
     LocalModRow {
         row_id: row_id(&relative_path),
         file_name,
@@ -1240,7 +1226,7 @@ mod tests {
             )]),
         )
         .unwrap();
-        let (metadata, issues) = read_jar_metadata(&jar, 20, "example.jar");
+        let (metadata, issues) = read_jar_metadata(&jar, "example.jar");
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(metadata.name, "Example Mod");
         assert_eq!(metadata.version.as_deref(), Some("1.2.3"));
@@ -1259,11 +1245,44 @@ mod tests {
     }
 
     #[test]
+    fn neoforge_reads_its_descriptor_before_the_forge_placeholder() {
+        let temp = TempDir::new().unwrap();
+        let jar = temp.path().join("example.jar");
+        fs::write(
+            &jar,
+            stored_zip(&[
+                ("META-INF/mods.toml", b""),
+                (
+                    "META-INF/neoforge.mods.toml",
+                    b"[[mods]]\nmodId='example'\ndisplayName='Example NeoForge'\n",
+                ),
+            ]),
+        )
+        .unwrap();
+        let (metadata, issues) = read_jar_metadata(&jar, "example.jar");
+        assert_eq!(metadata.name, "Example NeoForge");
+        assert!(issues.is_empty(), "{issues:?}");
+    }
+
+    #[test]
+    fn detects_a_mod_with_both_enabled_and_disabled_files() {
+        let temp = TempDir::new().unwrap();
+        let active = temp.path().join("example.jar");
+        fs::write(&active, "").unwrap();
+        fs::write(temp.path().join("example.jar.disabled"), "").unwrap();
+        let (rows, issues) = collect_disk_rows(temp.path()).unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].1.active.as_ref(), Some(&active));
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].path, active);
+    }
+
+    #[test]
     fn an_unreadable_jar_keeps_the_row_with_a_reported_issue() {
         let temp = TempDir::new().unwrap();
         let jar = temp.path().join("broken.jar");
         fs::write(&jar, b"not a zip").unwrap();
-        let (metadata, issues) = read_jar_metadata(&jar, 9, "broken.jar");
+        let (metadata, issues) = read_jar_metadata(&jar, "broken.jar");
         assert_eq!(metadata.name, "broken");
         assert_eq!(metadata.source, ModMetadataSource::FileName);
         assert!(!issues.is_empty());

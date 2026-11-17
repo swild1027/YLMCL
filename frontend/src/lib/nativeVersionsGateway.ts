@@ -117,7 +117,7 @@ export const nativeVersions = {
       "version_scan_bootstrap",
     ),
   list: () => invoke<VersionPoolList>("list_version_pools"),
-  start: (includeFixedVolumes = true) =>
+  start: (includeFixedVolumes: boolean) =>
     invoke<{ scan_id: string; reused: boolean }>("start_version_scan", {
       request: { include_fixed_volumes: includeFixedVolumes },
     }),
@@ -163,12 +163,14 @@ export const nativeVersions = {
     }),
 };
 
-let startupScan: Promise<void> | undefined;
+let startupScan: Promise<string | undefined> | undefined;
 
 export function startNativeVersionDiscovery() {
   startupScan ??= nativeVersions.bootstrap().then(async (result) => {
-    if (result.should_auto_scan && result.active_scan?.state !== "scanning")
-      await nativeVersions.start(false);
+    if (result.active_scan?.state === "scanning")
+      return result.active_scan.scan_id;
+    if (result.should_auto_scan)
+      return (await nativeVersions.start(false)).scan_id;
   });
   return startupScan;
 }

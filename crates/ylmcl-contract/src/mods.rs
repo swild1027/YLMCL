@@ -49,8 +49,6 @@ impl ModMetadataSource {
 pub enum ModIssueCode {
     /// The JAR could not be read as a ZIP container.
     UnreadableJar,
-    /// The JAR exceeded the bounded metadata read size.
-    JarTooLarge,
     /// A metadata entry exists but could not be parsed.
     MetadataUnreadable,
     /// A receipt refers to a file that is no longer on disk.
@@ -61,7 +59,6 @@ impl ModIssueCode {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::UnreadableJar => "unreadable_jar",
-            Self::JarTooLarge => "jar_too_large",
             Self::MetadataUnreadable => "metadata_unreadable",
             Self::ReceiptFileMissing => "receipt_file_missing",
         }
