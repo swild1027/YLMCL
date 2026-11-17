@@ -30,9 +30,6 @@ use crate::{curseforge, instances, AppService};
 const MAX_INDEX_BYTES: usize = 16 * 1024 * 1024;
 use ylmcl_contract::PackImportUpdate;
 
-pub(crate) fn report(update: PackImportUpdate) {
-    crate::transfer::record_update(&update);
-}
 mod atlauncher;
 mod client;
 mod ftb;
@@ -62,10 +59,11 @@ struct LocalPack {
 
 pub(crate) async fn import_local(
     service: &AppService,
+    job: &crate::job::Job,
     data_dir: &Path,
-    mut request: ImportModpackRequest,
+    request: ImportModpackRequest,
 ) -> Result<ImportModpackResponse, CommandError> {
-    report(PackImportUpdate::ReadingManifest);
+    job.import_update(&PackImportUpdate::ReadingManifest);
     if request
         .path
         .extension()
@@ -96,23 +94,7 @@ pub(crate) async fn import_local(
                 "无法识别此分发清单，请选择具体版本的 FTB、Solder 或 ATLauncher 清单。",
             ));
         };
-        if request
-            .name
-            .as_deref()
-            .is_none_or(|name| name.trim().is_empty())
-        {
-            request.name = pack.name;
-        }
-        return import_plan(
-            service,
-            data_dir,
-            request,
-            None,
-            pack.plan,
-            pack.overrides,
-            format,
-        )
-        .await;
+        return import_plan(service, job, data_dir, request, None, pack, format).await;
     }
     let mut archive = open_pack(&request.path).await?;
     let metadata = |archive: &mut PackArchive, name| {
@@ -121,22 +103,25 @@ pub(crate) async fn import_local(
             .map_err(|error| CommandError::invalid_argument(format!("无法读取整合包：{error}")))
     };
     if let Some(index) = metadata(&mut archive, MODRINTH_INDEX_ENTRY)? {
-        return import_modrinth_index(service, data_dir, request, archive, &index).await;
+        return import_modrinth_index(service, job, data_dir, request, archive, &index).await;
     }
     let (format, pack) = if let Some(manifest) = metadata(&mut archive, "mcbbs.packmeta")? {
         (
             PackFormat::Mcbbs,
-            hmcl::mcbbs(service, &archive, &manifest).await?,
+            job.metadata(|| hmcl::mcbbs(service, &archive, &manifest))
+                .await?,
         )
     } else if let Some(manifest) = metadata(&mut archive, "manifest.json")? {
         if hmcl::is_mcbbs_manifest(&manifest) {
             (
                 PackFormat::Mcbbs,
-                hmcl::mcbbs(service, &archive, &manifest).await?,
+                job.metadata(|| hmcl::mcbbs(service, &archive, &manifest))
+                    .await?,
             )
         } else {
             return import_curseforge_manifest(
                 service,
+                job,
                 data_dir,
                 request,
                 archive,
@@ -158,31 +143,16 @@ pub(crate) async fn import_local(
             "未找到支持的客户端整合包清单或完整客户端。请选择 Modrinth、CurseForge、Prism / MultiMC、HMCL、MCBBS 整合包或包含 versions 目录的完整客户端 ZIP。",
         ));
     };
-    if request
-        .name
-        .as_deref()
-        .is_none_or(|name| name.trim().is_empty())
-    {
-        request.name = pack.name;
-    }
-    import_plan(
-        service,
-        data_dir,
-        request,
-        Some(archive),
-        pack.plan,
-        pack.overrides,
-        format,
-    )
-    .await
+    import_plan(service, job, data_dir, request, Some(archive), pack, format).await
 }
 
 pub(crate) async fn import(
     service: &AppService,
+    job: &crate::job::Job,
     data_dir: &Path,
     request: ImportModpackRequest,
 ) -> Result<ImportModpackResponse, CommandError> {
-    report(PackImportUpdate::ReadingManifest);
+    job.import_update(&PackImportUpdate::ReadingManifest);
     let mut archive = open_pack(&request.path).await?;
     let index_bytes = archive
         .read(MODRINTH_INDEX_ENTRY, MAX_INDEX_BYTES)
@@ -195,11 +165,12 @@ pub(crate) async fn import(
                 ),
             )
         })?;
-    import_modrinth_index(service, data_dir, request, archive, &index_bytes).await
+    import_modrinth_index(service, job, data_dir, request, archive, &index_bytes).await
 }
 
 async fn import_modrinth_index(
     service: &AppService,
+    job: &crate::job::Job,
     data_dir: &Path,
     request: ImportModpackRequest,
     archive: PackArchive,
@@ -218,11 +189,15 @@ async fn import_modrinth_index(
     let overrides = checked_overrides_prefix(&overrides_prefix(&index_json))?;
     import_plan(
         service,
+        job,
         data_dir,
         request,
         Some(archive),
-        plan,
-        overrides,
+        LocalPack {
+            plan,
+            overrides,
+            name: None,
+        },
         PackFormat::Modrinth,
     )
     .await
@@ -230,38 +205,50 @@ async fn import_modrinth_index(
 
 pub(crate) async fn import_curseforge(
     service: &AppService,
+    job: &crate::job::Job,
     data_dir: &Path,
     request: ImportModpackRequest,
     api: curseforge::Api<'_>,
 ) -> Result<ImportModpackResponse, CommandError> {
-    report(PackImportUpdate::ReadingManifest);
+    job.import_update(&PackImportUpdate::ReadingManifest);
     let mut archive = open_pack(&request.path).await?;
     let manifest = archive
         .read("manifest.json", MAX_INDEX_BYTES)
         .map_err(|error| {
             CommandError::invalid_argument(format!("无法读取 CurseForge 整合包清单：{error}"))
         })?;
-    import_curseforge_manifest(service, data_dir, request, archive, &manifest, || Ok(api)).await
+    import_curseforge_manifest(service, job, data_dir, request, archive, &manifest, || {
+        Ok(api)
+    })
+    .await
 }
 
 async fn import_curseforge_manifest<'a>(
     service: &AppService,
+    job: &crate::job::Job,
     data_dir: &Path,
     request: ImportModpackRequest,
     archive: PackArchive,
     manifest: &[u8],
     api: impl FnOnce() -> Result<curseforge::Api<'a>, CommandError>,
 ) -> Result<ImportModpackResponse, CommandError> {
-    report(PackImportUpdate::ResolvingDependencies);
-    let (plan, prefix) = curseforge::pack::prepare(manifest, api).await?;
+    job.import_update(&PackImportUpdate::ResolvingDependencies);
+    let api = api()?;
+    let (plan, prefix) = job
+        .metadata(|| curseforge::pack::prepare(manifest, || Ok(api.clone())))
+        .await?;
     let overrides = checked_overrides_prefix(&prefix)?;
     import_plan(
         service,
+        job,
         data_dir,
         request,
         Some(archive),
-        plan,
-        overrides,
+        LocalPack {
+            plan,
+            overrides,
+            name: None,
+        },
         PackFormat::CurseForge,
     )
     .await
@@ -269,13 +256,18 @@ async fn import_curseforge_manifest<'a>(
 
 async fn import_plan(
     service: &AppService,
+    job: &crate::job::Job,
     data_dir: &Path,
     request: ImportModpackRequest,
     archive: Option<PackArchive>,
-    plan: ModpackPlan,
-    overrides: OverridesDir,
+    pack: LocalPack,
     source: PackFormat,
 ) -> Result<ImportModpackResponse, CommandError> {
+    let LocalPack {
+        plan,
+        overrides,
+        name,
+    } = pack;
     let (adapter, format) = match source {
         PackFormat::Modrinth => (MODRINTH_ADAPTER, "mrpack"),
         PackFormat::CurseForge => (CURSEFORGE_PACK_ADAPTER, "curseforge"),
@@ -298,6 +290,11 @@ async fn import_plan(
         .as_deref()
         .map(str::trim)
         .filter(|name| !name.is_empty())
+        .or_else(|| {
+            name.as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+        })
         .map(str::to_string)
         .or_else(|| {
             request
@@ -350,8 +347,8 @@ async fn import_plan(
         }
     }
 
-    crate::transfer::checkpoint().await?;
-    let remembered = crate::transfer::current_job().and_then(|job| job.owned_instance());
+    job.checkpoint().await?;
+    let remembered = job.owned_instance();
     let mut instance = if let Some(id) = remembered {
         let registry = instances::find(data_dir, &id)?;
         let existing = registry.find(&id).expect("instance found").clone();
@@ -402,31 +399,19 @@ async fn import_plan(
         })?
     };
 
-    let mut import_guard = None;
     let scope = crate::runtime::SessionScope::for_instance(&instance);
-    if let Some(job) = crate::transfer::current_job() {
-        if let Err(error) = job.reserve_scope(&service.coordination, scope) {
-            job.remember_instance(instance.id())?;
-            return Err(error);
-        }
-    } else {
-        import_guard = Some(crate::runtime::ScopeGuard::acquire(
-            &service.coordination,
-            scope.clone(),
-            crate::runtime::BusyOwner::Config("pack-import".into()),
-        )?);
-        crate::runtime::ensure_previous_session_is_settled(&service.coordination, &scope)?;
+    if let Err(error) = job.reserve_scope(&service.coordination, scope) {
+        job.remember_instance(instance.id())?;
+        return Err(error);
     }
     let game_dir = instance.game_dir();
     let result = async {
-        if let Some(job) = crate::transfer::current_job() {
-            job.remember_instance(instance.id())?;
-        }
+        job.remember_instance(instance.id())?;
         if let Some(patch) = &overrides.prism_patch {
             prism::save_patch(&instance, patch)?;
         }
-        let stats = populate(service, &game_dir, archive, overrides, &plan).await?;
-        crate::transfer::checkpoint().await?;
+        let stats = populate(service, job, &game_dir, archive, overrides, &plan).await?;
+        job.checkpoint().await?;
         if matches!(source, PackFormat::Client) {
             instances::pin_imported_client(&mut instance, &plan.minecraft)?;
         }
@@ -446,19 +431,16 @@ async fn import_plan(
                 .cloned(),
         }),
         Err(error) => {
-            if crate::transfer::current_job().is_some_and(|job| job.preserve_for_exit()) {
+            if job.preserve_for_exit() {
                 return Err(error);
             }
             // All writers have joined before removing the unfinished instance.
-            let guard = if let Some(job) = crate::transfer::current_job() {
-                job.scope_guard
-                    .lock()
-                    .unwrap()
-                    .take()
-                    .expect("import owns scope")
-            } else {
-                import_guard.take().expect("import owns scope")
-            };
+            let guard = job
+                .scope_guard
+                .lock()
+                .unwrap()
+                .take()
+                .expect("import owns scope");
             if let Err(cleanup) = remove_import_under_guard(&instance, guard) {
                 return Err(CommandError::new(
                     ErrorCode::InstallFailed,
@@ -470,9 +452,7 @@ async fn import_plan(
                     ),
                 ));
             }
-            if let Some(job) = crate::transfer::current_job() {
-                job.forget_instance();
-            }
+            job.forget_instance();
             Err(error)
         }
     }
@@ -512,26 +492,27 @@ struct ComponentArchive {
 
 async fn populate(
     service: &AppService,
+    job: &crate::job::Job,
     game_dir: &Path,
     archive: Option<PackArchive>,
     overrides: OverridesDir,
     plan: &ModpackPlan,
 ) -> Result<PopulateStats, CommandError> {
-    let token = crate::transfer::token().child();
-    crate::transfer::checkpoint().await?;
-    let download = service.file_downloader()?;
-    let cache = service.configured_file_cache()?.map(Arc::new);
+    let token = job.cancel.child();
+    job.checkpoint().await?;
+    let download = service.file_downloader(Some(job))?;
+    let cache = service.configured_file_cache(Some(job))?.map(Arc::new);
     let cache_lock_timeout = service.config.cache_lock_timeout;
     let keep_resumable_parts = service.config.keep_resumable_parts;
     let archives = overrides.archives;
-    report(PackImportUpdate::FilesPlanned {
+    job.import_update(&PackImportUpdate::FilesPlanned {
         extract_overrides: archive.is_some(),
         files: plan.files.len(),
         components: archives.len(),
     });
     let destination = game_dir.to_path_buf();
     let overrides_count = if let Some(mut archive) = archive {
-        report(PackImportUpdate::ExtractingOverrides);
+        job.import_update(&PackImportUpdate::ExtractingOverrides);
         let token = token.clone();
         tokio::task::spawn_blocking(move || {
             let staging = destination.join(format!(".import-{}", std::process::id()));
@@ -576,7 +557,7 @@ async fn populate(
 
     let total = plan.files.len();
     if total != 0 {
-        report(PackImportUpdate::ProcessingFiles {
+        job.import_update(&PackImportUpdate::ProcessingFiles {
             completed: 0,
             total,
         });
@@ -662,7 +643,7 @@ async fn populate(
             Ok(Ok(())) => {
                 completed += 1;
                 if completed == total || last_report.elapsed().as_millis() >= 200 {
-                    report(PackImportUpdate::ProcessingFiles { completed, total });
+                    job.import_update(&PackImportUpdate::ProcessingFiles { completed, total });
                     last_report = std::time::Instant::now();
                 }
             }
@@ -683,6 +664,7 @@ async fn populate(
     }
     let archive_count = populate_components(
         service,
+        job,
         &download,
         game_dir,
         archives,
@@ -697,6 +679,7 @@ async fn populate(
 
 async fn populate_components(
     service: &AppService,
+    job: &crate::job::Job,
     download: &DownloadManager,
     game_dir: &Path,
     archives: Vec<ComponentArchive>,
@@ -706,109 +689,169 @@ async fn populate_components(
         return Ok(0);
     }
     let count = archives.len();
-    let cache = service.configured_file_cache()?;
+    let cache = service.configured_file_cache(Some(job))?;
     let lock_timeout = service.config.cache_lock_timeout;
     let keep_parts = service.config.keep_resumable_parts;
-    let token = crate::transfer::token().child();
-    report(PackImportUpdate::DownloadingComponents {
+    let token = job.cancel.child();
+    job.import_update(&PackImportUpdate::DownloadingComponents {
         completed: 0,
         total: count,
     });
-    let directory = game_dir.join(".ylmcl/pack-import");
-    tokio::fs::create_dir_all(&directory)
+    let state_dir = game_dir.join(".ylmcl");
+    tokio::fs::create_dir_all(&state_dir)
         .await
         .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+    let scratch = tempfile::Builder::new()
+        .prefix("pack-import-")
+        .tempdir_in(&state_dir)
+        .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+    let directory = scratch.path();
+    let staging = directory.join("extracted");
     let mut set = JoinSet::new();
+    let mut pending = archives.into_iter().enumerate().peekable();
     let mut containers = std::collections::BTreeMap::new();
-    let mut last_report = std::time::Instant::now();
-    for (index, component) in archives.into_iter().enumerate() {
-        // Solder bundles can direct hundreds of ZIPs at a single server.
-        // Keep this archive lane small while the normal download limit still applies.
-        if set.len() == 8 {
-            collect_component(&mut set, &mut containers, &token).await?;
-            if last_report.elapsed().as_millis() >= 200 {
-                report(PackImportUpdate::DownloadingComponents {
-                    completed: containers.len(),
-                    total: count,
-                });
-                last_report = std::time::Instant::now();
+    let mut admitted = std::collections::BTreeMap::new();
+    let mut reserved = 0u64;
+    let max_zip = ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES;
+    const WINDOW_BYTES: u64 = 512 * 1024 * 1024;
+    let mut remaining = max_zip;
+    for next in 0..count {
+        // Both finished and in-flight archives count against the window.
+        // Old Solder manifests can omit sizes, so reserve the full cap then.
+        while let Some((_, component)) = pending.peek() {
+            let bytes = component.size.unwrap_or(max_zip).min(max_zip);
+            if admitted.len() == 8 || (!admitted.is_empty() && reserved + bytes > WINDOW_BYTES) {
+                break;
             }
-        }
-        let download = download.clone();
-        let destination = directory.join(format!("{index}.zip"));
-        let token = token.clone();
-        let cache = cache.clone();
-        set.spawn(async move {
-            let spec =
-                DownloadSpec::with_checksum([component.url], component.checksum, component.size);
-            let options = DownloadOptions {
-                cancel: Some(token),
-                max_bytes: Some(ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES),
-                ..Default::default()
-            };
-            let fetched = if let Some(cache) = cache {
-                download
-                    .copy_cached(
-                        &cache,
-                        &spec,
-                        &destination,
-                        options,
-                        lock_timeout,
-                        keep_parts,
+            let (index, component) = pending.next().expect("peeked component");
+            admitted.insert(index, bytes);
+            reserved += bytes;
+            let download = download.clone();
+            let destination = directory.join(format!("{index}.zip"));
+            let token = token.clone();
+            let cache = cache.clone();
+            set.spawn(async move {
+                let spec = DownloadSpec::with_checksum(
+                    [component.url],
+                    component.checksum,
+                    component.size,
+                );
+                let options = DownloadOptions {
+                    cancel: Some(token),
+                    max_bytes: Some(bytes),
+                    ..Default::default()
+                };
+                let fetched = if let Some(cache) = cache {
+                    download
+                        .copy_cached(
+                            &cache,
+                            &spec,
+                            &destination,
+                            options,
+                            lock_timeout,
+                            keep_parts,
+                        )
+                        .await
+                } else {
+                    download
+                        .download(&spec, &destination, options)
+                        .await
+                        .map(|_| ())
+                };
+                fetched.map_err(|error| {
+                    CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("组件 ZIP 下载失败：{error}"),
                     )
-                    .await
-            } else {
-                download
-                    .download(&spec, &destination, options)
-                    .await
-                    .map(|_| ())
-            };
-            fetched.map_err(|error| {
-                CommandError::new(
-                    ErrorCode::InstallFailed,
-                    format!("组件 ZIP 下载失败：{error}"),
-                )
-            })?;
-            Ok::<_, CommandError>((index, destination))
+                })?;
+                Ok::<_, CommandError>((index, destination))
+            });
+        }
+        while !containers.contains_key(&next) {
+            collect_component(&mut set, &mut containers, &token).await?;
+        }
+        job.import_update(&PackImportUpdate::DownloadingComponents {
+            completed: next + 1,
+            total: count,
         });
-    }
-    while !set.is_empty() {
-        collect_component(&mut set, &mut containers, &token).await?;
-    }
-    report(PackImportUpdate::ExtractingComponents);
-    let game_dir = game_dir.to_path_buf();
-    tokio::task::spawn_blocking(move || {
-        let staging = directory.join("extracted");
-        let mut remaining = ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES;
-        for path in containers.into_values() {
-            let mut archive = PackArchive::open(&path).map_err(CommandError::invalid_argument)?;
-            for name in archive.names() {
-                let lower = name.to_ascii_lowercase();
-                if lower.split('/').next() == Some(".ylmcl") {
-                    return Err(CommandError::invalid_argument("组件 ZIP 不能覆盖启动器管理目录。"));
-                }
-                if !has_loader && (matches!(lower.as_str(), "bin/modpack.jar" | "bin/version.json")
-                    || (lower.starts_with("mods/") && lower.ends_with(".jar")))
-                {
-                    return Err(CommandError::invalid_argument(
-                        "组件包含 Mod 或自定义启动入口，但清单没有声明受支持的加载器，无法按原版安装。",
-                    ));
-                }
-            }
-            archive.extract_controlled(Path::new(""), &staging, &[], &[], &mut remaining, &|| blocking_checkpoint(&token).map_err(|error| error.message))
-                .map_err(|error| if token.is_cancelled() { cancellation_error("while extracting components") } else { CommandError::invalid_argument(error) })?;
-            if staging.is_dir() {
-                merge_directory(&staging, &game_dir, &token)?;
-                std::fs::remove_dir_all(&staging)
-                    .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+        if next + 1 == count {
+            job.import_update(&PackImportUpdate::ExtractingComponents);
+        }
+        let path = containers.remove(&next).expect("next archive downloaded");
+        let staging = staging.clone();
+        let game_dir = game_dir.to_path_buf();
+        let extract_token = token.clone();
+        let result = tokio::task::spawn_blocking(move || {
+            extract_component(
+                &path,
+                &staging,
+                &game_dir,
+                has_loader,
+                &extract_token,
+                &mut remaining,
+            )?;
+            std::fs::remove_file(path)
+                .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
+            Ok(remaining)
+        })
+        .await
+        .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))
+        .and_then(|result| result);
+        match result {
+            Ok(budget) => remaining = budget,
+            Err(error) => {
+                token.cancel();
+                while set.join_next().await.is_some() {}
+                return Err(error);
             }
         }
-        std::fs::remove_dir_all(&directory)
+        reserved -= admitted.remove(&next).expect("next archive had a budget");
+    }
+    Ok(count)
+}
+
+fn extract_component(
+    path: &Path,
+    staging: &Path,
+    game_dir: &Path,
+    has_loader: bool,
+    token: &CancelToken,
+    remaining: &mut u64,
+) -> Result<(), CommandError> {
+    let mut archive = PackArchive::open(path).map_err(CommandError::invalid_argument)?;
+    for name in archive.names() {
+        let lower = name.to_ascii_lowercase();
+        if lower.split('/').next() == Some(".ylmcl") {
+            return Err(CommandError::invalid_argument(
+                "组件 ZIP 不能覆盖启动器管理目录。",
+            ));
+        }
+        if !has_loader
+            && (matches!(lower.as_str(), "bin/modpack.jar" | "bin/version.json")
+                || (lower.starts_with("mods/") && lower.ends_with(".jar")))
+        {
+            return Err(CommandError::invalid_argument(
+                "组件包含 Mod 或自定义启动入口，但清单没有声明受支持的加载器，无法按原版安装。",
+            ));
+        }
+    }
+    archive
+        .extract_controlled(Path::new(""), staging, &[], &[], remaining, &|| {
+            blocking_checkpoint(token).map_err(|error| error.message)
+        })
+        .map_err(|error| {
+            if token.is_cancelled() {
+                cancellation_error("while extracting components")
+            } else {
+                CommandError::invalid_argument(error)
+            }
+        })?;
+    if staging.is_dir() {
+        merge_directory(staging, game_dir, token)?;
+        std::fs::remove_dir_all(staging)
             .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
-        Ok(count)
-    })
-    .await
-    .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?
+    }
+    Ok(())
 }
 
 async fn collect_component(
@@ -975,7 +1018,7 @@ mod tests {
             serde_json::to_vec(&serde_json::json!({
                 "schema_version": 1,
                 "settings": {
-                    "sources": {"file_downloads": "mirror_first"},
+                    "sources": {"file_downloads": "mirror_first", "version_list": "official_first"},
                     "download": {
                         "concurrency": {"fixed": {"level": 32}},
                         "speed_limit": {"bytes_per_second": {"bytes_per_second": 2097152}}
@@ -1012,63 +1055,22 @@ mod tests {
         assert_eq!(download.concurrency, DownloadConfig::default().concurrency);
     }
 
-    fn assert_absent_settings_keep_import_defaults(data_dir: &Path) {
+    #[test]
+    fn missing_launcher_uses_the_same_download_policy_before_and_after_selection() {
+        let data = data_dir();
         let config = AppConfig {
-            data_dir: Some(data_dir.to_path_buf()),
-            default_source_mode: ylmcl_contract::SourceMode::Official,
-            default_concurrency: ConcurrencyLimit::Fixed { level: 4 },
+            data_dir: Some(data.path().to_owned()),
             ..AppConfig::default()
         };
-        let download = crate::install::file_download_config(&config).unwrap();
-        assert_eq!(
-            download.source_mode,
-            ylmcl_download::DownloadSourceMode::Official
-        );
-        assert_eq!(download.concurrency, 4);
-    }
-
-    #[test]
-    fn an_import_with_absent_settings_in_a_new_directory_keeps_config_source() {
-        let data = data_dir();
-        let new_dir = data.path().join("new-data");
-        assert_absent_settings_keep_import_defaults(&new_dir);
-        assert!(!new_dir.exists());
-    }
-
-    #[test]
-    fn an_import_with_absent_settings_in_an_old_document_keeps_config_source() {
-        let data = data_dir();
-        let file = data.path().join("launcher.json");
-        let original = br#"{"schema_version":1,"future_field":{"kept":true}}"#;
-        std::fs::write(&file, original).unwrap();
-        assert_absent_settings_keep_import_defaults(data.path());
-        assert_eq!(std::fs::read(file).unwrap(), original);
-    }
-
-    #[test]
-    fn an_import_with_absent_settings_after_selection_and_isolation_keeps_config_source() {
-        let data = data_dir();
-        let instance = instances::create(
+        let before = crate::install::file_download_config(&config).unwrap();
+        instances::create(
             data.path(),
             ylmcl_contract::CreateInstanceRequest::new("Demo", "1.20.1"),
         )
         .unwrap();
-        instances::select(
-            data.path(),
-            ylmcl_contract::SelectInstanceRequest {
-                instance_id: instance.id().to_string(),
-            },
-        )
-        .unwrap();
-        assert_absent_settings_keep_import_defaults(data.path());
-        instances::set_launcher_isolation_policy(
-            data.path(),
-            ylmcl_contract::SetLauncherIsolationRequest {
-                policy: ylmcl_core::IsolationPolicy::All,
-            },
-        )
-        .unwrap();
-        assert_absent_settings_keep_import_defaults(data.path());
+        let after = crate::install::file_download_config(&config).unwrap();
+        assert_eq!(before.source_mode, after.source_mode);
+        assert_eq!(before.concurrency, after.concurrency);
     }
 
     #[test]
@@ -1234,8 +1236,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let mut request = ylmcl_contract::StartInstallRequest::new("", "");
-        request.instance_id = Some(result.instance.id.clone());
+        let request = ylmcl_contract::StartInstallRequest::for_instance(&result.instance.id);
         let job = service.start_install(request).unwrap();
         let outcome = service.wait(&job.job_id).await.unwrap();
         assert!(
@@ -1761,8 +1762,7 @@ mod tests {
             })
             .await
             .unwrap();
-        let mut request = ylmcl_contract::StartInstallRequest::new("", "");
-        request.instance_id = Some(imported.instance.id.clone());
+        let request = ylmcl_contract::StartInstallRequest::for_instance(&imported.instance.id);
         let job = service.start_install(request).unwrap();
         let outcome = service.wait(&job.job_id).await.unwrap();
         assert!(
@@ -1900,15 +1900,16 @@ mod tests {
         let path = data.path().join("empty.mrpack");
         let index = r#"{"formatVersion":1,"game":"minecraft","dependencies":{"minecraft":"1.20.1","fabric-loader":"0.14.23"},"files":[]}"#;
         std::fs::write(&path, pack(index, true)).unwrap();
-        let response = import(
-            &AppService::new(AppConfig::default()).unwrap(),
-            data.path(),
-            ImportModpackRequest {
-                path,
-                name: Some("Imported pack".to_string()),
-                java: None,
-            },
-        )
+        let response = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        })
+        .unwrap()
+        .import_modpack(ImportModpackRequest {
+            path,
+            name: Some("Imported pack".to_string()),
+            java: None,
+        })
         .await
         .unwrap();
         assert_eq!(response.instance.components.len(), 2);
@@ -1983,15 +1984,16 @@ mod tests {
         let data = data_dir();
         let path = data.path().join("bad.mrpack");
         std::fs::write(&path, pack("not json", false)).unwrap();
-        let error = import(
-            &AppService::new(AppConfig::default()).unwrap(),
-            data.path(),
-            ImportModpackRequest {
-                path,
-                name: None,
-                java: None,
-            },
-        )
+        let error = AppService::new(AppConfig {
+            data_dir: Some(data.path().to_path_buf()),
+            ..AppConfig::default()
+        })
+        .unwrap()
+        .import_modpack(ImportModpackRequest {
+            path,
+            name: None,
+            java: None,
+        })
         .await
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgument);

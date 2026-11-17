@@ -79,9 +79,9 @@ impl AppService {
         let channel = if request.early_access { "ea" } else { "ga" };
         let url=format!("{}/v3/assets/feature_releases/{}/{channel}?architecture=x64&os=windows&image_type={kind}&jvm_impl=hotspot&vendor=eclipse&page_size=20&page=0&sort_order=DESC",self.config.java_api_url.trim_end_matches('/'),request.major);
         const LIMIT: usize = 8 * 1024 * 1024;
-        let manager = self.file_downloader()?;
+        let manager = self.file_downloader(None)?;
         let bytes = match manager
-            .fetch_bytes(&url, LIMIT, &crate::transfer::token())
+            .fetch_bytes(&url, LIMIT, &ylmcl_download::CancelToken::default())
             .await
         {
             Ok(bytes) => bytes,
@@ -119,7 +119,7 @@ impl AppService {
         // A cancelled waiter never cancels the owning execution. After its lease
         // is released, the next waiter reuses a complete publication or retries.
         let _lease = loop {
-            crate::transfer::checkpoint().await?;
+            job.checkpoint().await?;
             if let Some(lease) = FileLease::try_acquire_async(&lock, false)
                 .await
                 .map_err(error)?
@@ -177,7 +177,7 @@ impl AppService {
             .tempdir_in(&staging_root)
             .map_err(error)?;
         let archive = download.path().join("archive.zip");
-        let manager = self.file_downloader()?;
+        let manager = self.file_downloader(Some(job))?;
         let spec = DownloadSpec::with_checksum(
             [release.url.clone()],
             FileHash::new("sha256", &release.sha256).map_err(error)?,
@@ -186,14 +186,14 @@ impl AppService {
         let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
         let options = DownloadOptions {
             require_file_response: true,
-            cancel: Some(crate::transfer::token()),
+            cancel: Some(job.cancel.clone()),
             progress: Some(tx),
             ..Default::default()
         };
         job.set_phase("downloading");
         {
             let download = async {
-                if let Some(cache) = self.configured_file_cache()? {
+                if let Some(cache) = self.configured_file_cache(Some(job))? {
                     manager
                         .copy_cached(
                             &cache,
@@ -224,7 +224,7 @@ impl AppService {
         let payload = scratch.path().to_path_buf();
         let target = payload.clone();
         let release_for_probe = release.clone();
-        let token = crate::transfer::token();
+        let token = job.cancel.clone();
         let observed = tokio::task::spawn_blocking(move || {
             let mut zip = ylmcl_orchestrator::zip::PackArchive::open(&archive).map_err(error)?;
             let mut budget = 2 * 1024 * 1024 * 1024u64;
@@ -319,15 +319,9 @@ impl AppService {
                 .into_iter()
                 .filter(|_| !allow_configured)
             {
-                let configured = crate::version_settings::overrides(&data, &instance.id)?.java_path;
-                if configured
-                    .as_deref()
-                    .is_some_and(|p| java::key(p).starts_with(java::key(&dir)))
-                    || instance
-                        .java
-                        .as_ref()
-                        .is_some_and(|j| java::key(&j.path).starts_with(java::key(&dir)))
-                {
+                if instance.java.as_ref().is_some_and(|java_path| {
+                    java::key(&java_path.path).starts_with(java::key(&dir))
+                }) {
                     return Err(CommandError::invalid_argument(format!(
                         "实例「{}」仍指定此 Java，请先更换或恢复自动选择。",
                         instance.name

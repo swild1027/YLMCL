@@ -12,19 +12,26 @@ export type CatalogInvoke = (
   args: { request: object },
 ) => Promise<unknown>;
 export function createCatalogGateway(invoke: CatalogInvoke) {
+  let componentRead: { key: string; promise: Promise<CatalogSnapshot> } | undefined;
   return {
     async games(request: GameCatalogRequest): Promise<GameCatalogSnapshot> {
       return parseGameCatalog(await invoke("list_game_catalog", { request }));
     },
-    async components(
+    components(
       request: ComponentCatalogRequest,
     ): Promise<CatalogSnapshot> {
-      const result = parseComponentCatalog(
-        await invoke("query_component_catalog", { request }),
-      );
-      if (result.game_version !== request.game_version)
-        throw new Error("组件目录返回了不匹配的游戏版本");
-      return result;
+      const key = JSON.stringify(request);
+      if (componentRead?.key === key) return componentRead.promise;
+      const promise = invoke("query_component_catalog", { request }).then((value) => {
+        const result = parseComponentCatalog(value);
+        if (result.game_version !== request.game_version)
+          throw new Error("组件目录返回了不匹配的游戏版本");
+        return result;
+      }).finally(() => {
+        if (componentRead?.promise === promise) componentRead = undefined;
+      });
+      componentRead = { key, promise };
+      return promise;
     },
   };
 }

@@ -12,8 +12,18 @@ use ylmcl_contract::{
     GameCatalogSnapshot, JobEventDto, JobStatusSnapshot, ListVersionsResponse,
     ResourceFilesRequest, ResourceFilesResponse, ResourceHandleRequest, ResourceInstalledResponse,
     ResourceQuery, ResourceQueryResult, ResourceReceipt, ResourceSetEnabledRequest,
-    StartInstallRequest, StartInstallResponse,
 };
+
+#[derive(Default)]
+pub(crate) struct CatalogQueries(
+    std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+);
+
+impl CatalogQueries {
+    pub(crate) fn close(&self, window: &str) {
+        self.0.lock().unwrap().remove(window);
+    }
+}
 
 #[tauri::command]
 pub async fn list_versions(
@@ -33,9 +43,21 @@ pub async fn list_game_catalog(
 #[tauri::command]
 pub async fn query_component_catalog(
     service: State<'_, std::sync::Arc<AppService>>,
+    window: tauri::WebviewWindow,
+    queries: State<'_, CatalogQueries>,
     request: ComponentCatalogRequest,
 ) -> Result<CatalogSnapshot, CommandError> {
-    service.component_catalog(request).await
+    let (stop, cancelled) = tokio::sync::oneshot::channel();
+    queries
+        .0
+        .lock()
+        .unwrap()
+        .insert(window.label().to_owned(), stop);
+    tokio::select! {
+        biased;
+        _ = cancelled => Err(CommandError::new(ylmcl_contract::ErrorCode::Cancelled, "component selection changed")),
+        result = service.component_catalog(request) => result,
+    }
 }
 
 #[tauri::command]
@@ -104,14 +126,6 @@ pub async fn remove_resource_file(
     request: ResourceHandleRequest,
 ) -> Result<ResourceInstalledResponse, CommandError> {
     crate::instances::with_service(app, move |service| service.remove_resource(request)).await
-}
-
-#[tauri::command]
-pub async fn start_install(
-    service: State<'_, std::sync::Arc<AppService>>,
-    request: StartInstallRequest,
-) -> Result<StartInstallResponse, CommandError> {
-    service.start_install(request)
 }
 
 #[tauri::command]

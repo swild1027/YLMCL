@@ -3,29 +3,48 @@ import { getErrorMessage } from "./gateway";
 import {
   createTaskObserver,
   type DownloadTaskSnapshot,
-  type DownloadTaskList,
+  type ActiveDownloads,
+  type DownloadTaskPage,
+  type DownloadOriginActivity,
   type UrlDownloadRequest,
 } from "./nativeDownloadTasks";
 
+import type { ImportModpackRequest } from "./nativeInstancesGateway";
+import type { OnlinePackRequest, ResourceInstallRequest } from "./nativeResourceGateway";
+import type { ModUpdateApplyRequest } from "./nativeLocalModsGateway";
+import type { JavaRelease } from "./nativeJavaGateway";
+
 const observer = createTaskObserver(async () => {
   const { invoke } = await import("@tauri-apps/api/core");
-  const result = await invoke<DownloadTaskList>("list_downloads");
-  return result;
+  return invoke<ActiveDownloads>("active_downloads");
 });
-export const startTaskObservation = () => observer.start();
+export function startTaskObservation() {
+  const stop = observer.start();
+  let closed = false;
+  let unlisten: (() => void) | undefined;
+  void import("@tauri-apps/api/event")
+    .then(({ listen }) => listen<number>("download-tasks-changed", () => observer.refresh()))
+    .then((dispose) => {
+      if (closed) dispose();
+      else {
+        unlisten = dispose;
+        // Close the gap between first read and subscription.
+        observer.refresh();
+      }
+    })
+    .catch((cause) => console.warn("Download change subscription failed", cause));
+  return () => {
+    closed = true;
+    unlisten?.();
+    stop();
+  };
+}
 export const refreshTaskObservation = () => observer.refresh();
 export function useDownloadTaskObservation() {
   return useSyncExternalStore(observer.subscribe, observer.getSnapshot);
 }
-export function useNativeTransfers() {
-  return useDownloadTaskObservation().tasks;
-}
 export function useNativeTransferActivity() {
-  return (
-    useNativeTransfers().find((task) =>
-      ["running", "paused", "cancelling"].includes(task.state),
-    ) ?? null
-  );
+  return useDownloadTaskObservation().tasks[0] ?? null;
 }
 export type TransferActivity = DownloadTaskSnapshot;
 const installListeners = new Set<(jobId: string) => void>();
@@ -87,48 +106,37 @@ export async function openDownloadSource(id: string) {
   const { invoke } = await import("@tauri-apps/api/core");
   await invoke("open_download_source", { id });
 }
-async function submitRecipe(kind: string, request: object) {
+export type DownloadRecipe =
+  | { kind: "url"; request: UrlDownloadRequest }
+  | { kind: "java"; request: { release: JavaRelease } }
+  | { kind: "resource"; request: ResourceInstallRequest }
+  | { kind: "mod_update"; request: ModUpdateApplyRequest }
+  | { kind: "import_pack"; request: { pack: ImportModpackRequest; installer_java: string | null } }
+  | { kind: "online_pack"; request: { pack: OnlinePackRequest; installer_java: string | null } };
+
+export type DownloadInvokeArgs = { recipe: DownloadRecipe } | { id: string };
+type DownloadInvoke = (
+  command: "start_download" | "wait_download",
+  args: DownloadInvokeArgs,
+) => Promise<unknown>;
+
+const invokeNative: DownloadInvoke = async (command, args) => {
   const { invoke } = await import("@tauri-apps/api/core");
-  const task = await invoke<DownloadTaskSnapshot>("start_download", {
-    recipe: { kind, request },
-  });
+  return invoke(command, args);
+};
+
+export async function startDownload(recipe: DownloadRecipe, invoke = invokeNative) {
+  const task = await invoke("start_download", { recipe }) as DownloadTaskSnapshot;
   refreshTaskObservation();
   return task;
 }
-export const startUrlDownload = (request: UrlDownloadRequest) =>
-  submitRecipe("url", request);
 
-async function startTransferTask(
-  command: string,
-  args: { request: object; installerJava?: string },
-  _title: string,
-  _initial: string,
-): Promise<DownloadTaskSnapshot> {
-  const kinds: Record<string, string> = {
-    import_modpack: "import_pack",
-    install_modpack: "online_pack",
-    install_resource_file: "resource",
-    apply_local_mod_update: "mod_update",
-  };
-  const kind = kinds[command];
-  if (!kind) throw new Error("不支持的下载任务。");
-  const request =
-    kind === "import_pack" || kind === "online_pack"
-      ? { pack: args.request, installer_java: args.installerJava || null }
-      : args.request;
-  return submitRecipe(kind, request);
-}
-export async function invokeTransfer<T>(
-  command: string,
-  args: { request: object; installerJava?: string },
-  title: string,
-  initial: string,
-): Promise<T> {
-  const task = await startTransferTask(command, args, title, initial);
-  const { invoke } = await import("@tauri-apps/api/core");
-  const result = await invoke<DownloadTaskSnapshot>("wait_download", {
-    id: task.task_id,
-  });
+export const startUrlDownload = (request: UrlDownloadRequest) =>
+  startDownload({ kind: "url", request });
+
+export async function runDownload<T>(recipe: DownloadRecipe, invoke = invokeNative): Promise<T> {
+  const task = await startDownload(recipe, invoke);
+  const result = await invoke("wait_download", { id: task.task_id }) as DownloadTaskSnapshot;
   refreshTaskObservation();
   if (result.state === "succeeded") return result.result as T;
   if (result.state === "cancelled")
@@ -137,11 +145,18 @@ export async function invokeTransfer<T>(
     throw { code: "cancelled", message: "任务已保存，可在下次打开后继续。" };
   throw result.error ?? new Error("下载任务未能完成。");
 }
-export function invokePackImport(
-  command: "import_modpack" | "install_modpack",
-  args: { request: object; installerJava?: string },
-  title: string,
-  initial: string,
-) {
-  return startTransferTask(command, args, title, initial);
+
+export async function readDownloadTask(id: string) {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<DownloadTaskSnapshot>("status_download", { id });
+}
+
+export async function readDownloadHistory(offset: number, limit: number) {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<DownloadTaskPage>("download_history", { offset, limit });
+}
+
+export async function readDownloadOrigins() {
+  const { invoke } = await import("@tauri-apps/api/core");
+  return invoke<DownloadOriginActivity[]>("download_origin_activity");
 }

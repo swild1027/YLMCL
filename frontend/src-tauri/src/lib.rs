@@ -1,6 +1,6 @@
 use std::path::{Path, PathBuf};
 
-use tauri::{Listener, Manager};
+use tauri::{Emitter, Listener, Manager};
 pub mod accounts;
 mod appearance;
 mod instances;
@@ -65,10 +65,12 @@ struct Closing(std::sync::atomic::AtomicU8);
 pub fn run() -> tauri::Result<()> {
     let probe = startup::StartupProbe::from_args(std::time::Instant::now())?;
     tauri::Builder::default()
+        .manage(service::CatalogQueries::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
             java::list_java,
+            java::discover_java,
             java::scan_java,
             java::add_java,
             java::java_delete_preview,
@@ -77,7 +79,9 @@ pub fn run() -> tauri::Result<()> {
             java::instance_java_statuses,
             java::set_instance_java,
             java::java_catalog,
-            downloads::list_downloads,
+            downloads::active_downloads,
+            downloads::download_history,
+            downloads::download_origin_activity,
             downloads::status_download,
             downloads::start_download,
             downloads::retry_download,
@@ -95,7 +99,6 @@ pub fn run() -> tauri::Result<()> {
             service::list_resource_worlds,
             service::set_resource_enabled,
             service::remove_resource_file,
-            service::start_install,
             instances::create_and_install,
             service::cancel,
             service::control_download,
@@ -188,6 +191,9 @@ pub fn run() -> tauri::Result<()> {
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
                 window
+                    .state::<service::CatalogQueries>()
+                    .close(window.label());
+                window
                     .state::<subscriptions::Subscriptions>()
                     .remove_window(window.label());
             }
@@ -195,6 +201,14 @@ pub fn run() -> tauri::Result<()> {
         .setup(move |app| {
             let data_dir = resolve_shell_data_dir(std::env::args())?;
             let service = create_shell_service(&data_dir)?;
+            let mut download_changes = service.subscribe_download_changes();
+            let handle = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                while download_changes.changed().await.is_ok() {
+                    let revision = *download_changes.borrow_and_update();
+                    let _ = handle.emit("download-tasks-changed", revision);
+                }
+            });
             app.manage(std::sync::Arc::new(service));
             app.manage(ShellPaths { data_dir });
             let config = &app.config().app.windows[0];

@@ -1,24 +1,10 @@
 {
   "sources": {
     "file_downloads": "official_first",
-    "version_list": "official_first",
-    "community_resources": "official_first"
+    "version_list": "official_first"
   },
   "download": {
     "concurrency": "guarded",
     "speed_limit": "unlimited"
-  },
-  "display": {
-    "mod_name_style": "file_then_translated",
-    "hide_quilt_mods": false
-  },
-  "auxiliary": {
-    "game_update_prompts": {
-      "release": false,
-      "snapshot": false
-    },
-    "chinese_for_new_instances": false,
-    "launcher_update": "off",
-    "announcements": "off"
   }
 }

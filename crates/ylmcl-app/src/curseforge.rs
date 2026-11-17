@@ -88,6 +88,7 @@ pub(crate) async fn configure(client: &Client, raw: &str) -> Result<(), CommandE
     })
 }
 
+#[derive(Clone)]
 pub(crate) struct Api<'a> {
     client: &'a Client,
     key: HeaderValue,

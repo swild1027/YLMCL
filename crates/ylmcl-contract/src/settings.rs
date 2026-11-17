@@ -57,30 +57,17 @@ impl SourcePreference {
             Self::OfficialOnly => crate::SourceMode::Official,
         }
     }
-
-    /// The one mapping from the settings vocabulary to the download engine.
-    pub fn download_source_mode(self) -> ylmcl_download::DownloadSourceMode {
-        match self.source_mode() {
-            crate::SourceMode::Auto => ylmcl_download::DownloadSourceMode::Auto,
-            crate::SourceMode::Official => ylmcl_download::DownloadSourceMode::Official,
-            crate::SourceMode::Bmclapi => ylmcl_download::DownloadSourceMode::Bmclapi,
-        }
-    }
 }
 
 /// Three independent source policies. A change to one family never applies to
 /// the other two.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SourceSettings {
     /// Game files, libraries, assets and installer artifacts.
-    #[serde(default)]
     pub file_downloads: SourcePreference,
     /// Version manifest, loader profile and version documents used to plan.
-    #[serde(default)]
     pub version_list: SourcePreference,
-    /// Community resources (Modrinth/CurseForge queries and file downloads).
-    #[serde(default)]
-    pub community_resources: SourcePreference,
 }
 
 /// A task-level total byte rate. Off by default: the pre-M5 build had no
@@ -98,12 +85,11 @@ pub enum SpeedLimit {
 /// Download control settings. `target_dir` and `cache_dir` are absent until the
 /// user picks one; absent must keep the existing per-instance/cache behaviour.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DownloadSettings {
     /// Fixed, guarded or adaptive task concurrency. The existing 1..=256 range
     /// is the backend contract; the UI no longer caps at 64.
-    #[serde(default)]
     pub concurrency: ConcurrencyLimit,
-    #[serde(default)]
     pub speed_limit: SpeedLimit,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target_dir: Option<PathBuf>,
@@ -111,87 +97,14 @@ pub struct DownloadSettings {
     pub cache_dir: Option<PathBuf>,
 }
 
-/// Which name a Mod title shows. This is a display mapping only: it never
-/// changes a resource id, file name, dependency or enabled state.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum ModNameStyle {
-    /// Title shows the translated name, details show the file name.
-    TranslatedThenFile,
-    /// Title shows the file name, details show the translated name. This is
-    /// the pre-M5 display, where only the stored file name was known.
-    #[default]
-    FileThenTranslated,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct DisplaySettings {
-    #[serde(default)]
-    pub mod_name_style: ModNameStyle,
-    /// Hide Quilt Mods in the loader display only. Mods are never removed and
-    /// their dependencies are never changed.
-    #[serde(default)]
-    pub hide_quilt_mods: bool,
-}
-
-/// Release and snapshot game-update prompts are independent switches. Off by
-/// default: the pre-M5 build showed neither.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct GameUpdatePrompts {
-    #[serde(default)]
-    pub release: bool,
-    #[serde(default)]
-    pub snapshot: bool,
-}
-
-/// Update prompts only check and notify; nothing downloads or replaces the
-/// launcher.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum LauncherUpdatePolicy {
-    #[default]
-    Off,
-    Notify,
-}
-
-/// Announcement display policy. Reading an announcement records a local
-/// read mark; no remote script or HTML is executed.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AnnouncementPolicy {
-    #[default]
-    Off,
-    UnreadOnly,
-    All,
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AuxiliarySettings {
-    #[serde(default)]
-    pub game_update_prompts: GameUpdatePrompts,
-    /// First configuration of a new instance may set Chinese; existing
-    /// instances and worlds are never rewritten.
-    #[serde(default)]
-    pub chinese_for_new_instances: bool,
-    #[serde(default)]
-    pub launcher_update: LauncherUpdatePolicy,
-    #[serde(default)]
-    pub announcements: AnnouncementPolicy,
-}
-
 /// The grouped settings persisted in `launcher.json` and returned with
 /// `LauncherStateDto`. Groups stay separate so a transport can render or
 /// update one family without inventing a second business owner.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LauncherSettings {
-    #[serde(default)]
     pub sources: SourceSettings,
-    #[serde(default)]
     pub download: DownloadSettings,
-    #[serde(default)]
-    pub display: DisplaySettings,
-    #[serde(default)]
-    pub auxiliary: AuxiliarySettings,
 }
 
 /// Same fixed-concurrency guard as `start_install`, plus a positive byte rate
@@ -231,11 +144,10 @@ impl LauncherSettings {
     }
 }
 
-/// Replace the whole grouped settings document. Fields absent from the request
-/// read as the old defaults, matching the additive wire rules.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// Replace the complete active launcher preferences.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct SetLauncherSettingsRequest {
-    #[serde(default)]
     pub settings: LauncherSettings,
 }
 
@@ -260,7 +172,6 @@ mod tests {
             sources: SourceSettings {
                 file_downloads: SourcePreference::MirrorFirst,
                 version_list: SourcePreference::OfficialOnly,
-                community_resources: SourcePreference::OfficialFirst,
             },
             download: DownloadSettings {
                 concurrency: ConcurrencyLimit::Fixed { level: 64 },
@@ -270,46 +181,14 @@ mod tests {
                 target_dir: Some(PathBuf::from("<workspace>/downloads")),
                 cache_dir: Some(PathBuf::from("<workspace>/cache")),
             },
-            display: DisplaySettings {
-                mod_name_style: ModNameStyle::TranslatedThenFile,
-                hide_quilt_mods: true,
-            },
-            auxiliary: AuxiliarySettings {
-                game_update_prompts: GameUpdatePrompts {
-                    release: true,
-                    snapshot: false,
-                },
-                chinese_for_new_instances: true,
-                launcher_update: LauncherUpdatePolicy::Notify,
-                announcements: AnnouncementPolicy::UnreadOnly,
-            },
         }
     }
 
     #[test]
-    fn an_empty_document_keeps_the_pre_m5_defaults() {
-        let settings: LauncherSettings = serde_json::from_value(json!({})).unwrap();
-        assert_eq!(settings, LauncherSettings::default());
-        assert_eq!(
-            settings.sources.file_downloads,
-            SourcePreference::OfficialFirst
-        );
-        assert_eq!(settings.download.concurrency, ConcurrencyLimit::Guarded);
-        assert_eq!(settings.download.speed_limit, SpeedLimit::Unlimited);
-        assert_eq!(settings.download.target_dir, None);
-        assert_eq!(
-            settings.display.mod_name_style,
-            ModNameStyle::FileThenTranslated
-        );
-        assert!(!settings.display.hide_quilt_mods);
-        assert!(!settings.auxiliary.game_update_prompts.release);
-        assert!(!settings.auxiliary.game_update_prompts.snapshot);
-        assert!(!settings.auxiliary.chinese_for_new_instances);
-        assert_eq!(
-            settings.auxiliary.launcher_update,
-            LauncherUpdatePolicy::Off
-        );
-        assert_eq!(settings.auxiliary.announcements, AnnouncementPolicy::Off);
+    fn replacement_requires_the_complete_settings_payload() {
+        for value in [json!({}), json!({"settings": {}})] {
+            assert!(serde_json::from_value::<SetLauncherSettingsRequest>(value).is_err());
+        }
     }
 
     #[test]
@@ -317,7 +196,6 @@ mod tests {
         let value = serde_json::to_value(sample_settings()).unwrap();
         assert_eq!(value["sources"]["file_downloads"], "mirror_first");
         assert_eq!(value["sources"]["version_list"], "official_only");
-        assert_eq!(value["sources"]["community_resources"], "official_first");
     }
 
     #[test]
@@ -326,32 +204,6 @@ mod tests {
         let value = serde_json::to_value(&settings).unwrap();
         let reread: LauncherSettings = serde_json::from_value(value).unwrap();
         assert_eq!(reread, settings);
-    }
-
-    #[test]
-    fn a_missing_group_reads_as_its_default_without_inventing_a_value() {
-        let partial: LauncherSettings = serde_json::from_value(json!({
-            "sources": {"file_downloads": "official_only"},
-            "download": {"concurrency": {"fixed": {"level": 128}}}
-        }))
-        .unwrap();
-        assert_eq!(
-            partial.sources.file_downloads,
-            SourcePreference::OfficialOnly
-        );
-        assert_eq!(
-            partial.sources.version_list,
-            SourcePreference::OfficialFirst
-        );
-        assert_eq!(
-            partial.sources.community_resources,
-            SourcePreference::OfficialFirst
-        );
-        assert_eq!(
-            partial.download.concurrency,
-            ConcurrencyLimit::Fixed { level: 128 }
-        );
-        assert_eq!(partial.auxiliary, AuxiliarySettings::default());
     }
 
     #[test]
@@ -376,18 +228,6 @@ mod tests {
         assert_eq!(
             SourcePreference::OfficialOnly.source_mode(),
             crate::SourceMode::Official
-        );
-        assert_eq!(
-            SourcePreference::OfficialFirst.download_source_mode(),
-            ylmcl_download::DownloadSourceMode::Auto
-        );
-        assert_eq!(
-            SourcePreference::MirrorFirst.download_source_mode(),
-            ylmcl_download::DownloadSourceMode::Bmclapi
-        );
-        assert_eq!(
-            SourcePreference::OfficialOnly.download_source_mode(),
-            ylmcl_download::DownloadSourceMode::Official
         );
     }
 
@@ -426,15 +266,5 @@ mod tests {
             fixture("settings-full.json"),
             "the full fixture must stay in sync with the frozen wire shape"
         );
-    }
-
-    #[test]
-    fn the_pre_m5_launcher_fixture_carries_no_settings_group() {
-        let value = fixture("launcher-pre-m5.json");
-        assert!(value.get("settings").is_none());
-        let settings: LauncherSettings =
-            serde_json::from_value(value.get("settings").cloned().unwrap_or_else(|| json!({})))
-                .unwrap();
-        assert_eq!(settings, LauncherSettings::default());
     }
 }

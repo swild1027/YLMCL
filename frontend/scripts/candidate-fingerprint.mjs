@@ -5,7 +5,7 @@ import { resolve, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export function isProductionPath(path) {
-  return /^(Cargo\.(toml|lock)|rust-toolchain(\.toml)?|frontend\/(package\.json|pnpm-lock\.yaml|vite\.config\.ts|tsconfig[^/]*\.json|src\/.*|public\/.*|src-tauri\/(Cargo\.(toml|lock)|build\.rs|tauri\.conf\.json|src\/.*|capabilities\/.*|icons\/.*))|crates\/[^/]+\/(Cargo\.toml|build\.rs|src\/.*))$/.test(path);
+  return /^(Cargo\.(toml|lock)|\.cargo\/config(\.toml)?|rust-toolchain(\.toml)?|frontend\/(index\.html|package\.json|pnpm-(lock|workspace)\.yaml|vite\.config\.ts|tsconfig[^/]*\.json|src\/.*|public\/.*|src-tauri\/(Cargo\.(toml|lock)|build\.rs|tauri\.conf\.json|src\/.*|capabilities\/.*|icons\/.*))|crates\/[^/]+\/(Cargo\.toml|build\.rs|src\/.*))$/.test(path);
 }
 
 export async function fingerprintCandidate(root) {

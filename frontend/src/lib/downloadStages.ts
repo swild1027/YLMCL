@@ -1,4 +1,4 @@
-import type { DownloadTaskSnapshot } from "./nativeDownloadTasks";
+import type { DownloadTaskSnapshot, DownloadTaskSummary } from "./nativeDownloadTasks";
 
 export interface DownloadStage {
   id: string;
@@ -57,7 +57,7 @@ const stageLabels: Record<string, string> = {
 export function stageLabel(id: string) {
   return stageLabels[id] ?? downloadFileRoles[id] ?? id;
 }
-function taskStageLabel(task: DownloadTaskSnapshot, id: string) {
+function taskStageLabel(task: DownloadTaskSummary, id: string) {
   if (task.kind === "java") {
     if (id === "downloading") return "下载并校验 Java";
     if (id === "committing") return "保存 Java 环境";
@@ -84,7 +84,7 @@ export function taskStages(task: DownloadTaskSnapshot): DownloadStage[] {
     unit: stage.unit ?? undefined,
   }));
 }
-export function taskPhase(task: DownloadTaskSnapshot): string {
+export function taskPhase(task: DownloadTaskSummary & { can_retry?: boolean }): string {
   switch (task.state) {
     case "succeeded":
       return "已完成";

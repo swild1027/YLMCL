@@ -35,7 +35,7 @@ use ylmcl_download::{
     AbortHandle, CacheGcPolicy, CancelToken, DownloadConfig, DownloadError, DownloadManager,
     DownloadSpec,
 };
-use ylmcl_storage::install::{legacy_lock_path, transaction_dirs};
+use ylmcl_storage::install::transaction_dirs;
 use ylmcl_storage::{sha1_file_blocking, Integrity, RecoveryReport, StorageError};
 
 use lock::InstallLock;
@@ -1015,26 +1015,6 @@ impl InstallOrchestrator {
         let lock = InstallLock::acquire(state_dir.join("install.lock"), self.config.lock_timeout)?;
         *lock_slot = Some(lock);
 
-        // Older releases kept the lock and transactions beside the target
-        // root. Recover them best-effort before scanning the new state dir; a
-        // failure here must not block an otherwise healthy install.
-        let mut recovery = RecoveryReport::default();
-        if let Some(parent) = root.parent() {
-            if has_legacy_transactions(parent) {
-                match ylmcl_storage::InstallTransaction::recover_legacy(parent).await {
-                    Ok(legacy) => {
-                        recovery.cleaned += legacy.cleaned;
-                        recovery.rolled_back += legacy.rolled_back;
-                        recovery.skipped += legacy.skipped;
-                        recovery.outcomes.extend(legacy.outcomes);
-                    }
-                    Err(error) => {
-                        eprintln!("warning: legacy transaction recovery failed: {error}");
-                    }
-                }
-            }
-        }
-
         // Natives sit outside the transaction, so their journal is settled
         // before the transaction recovery deletes the only record of whether
         // the owning commit landed. Recovery validates the journal's paths
@@ -1061,20 +1041,12 @@ impl InstallOrchestrator {
             Err(error) => return Err(error),
         }
 
-        let inside = ylmcl_storage::InstallTransaction::recover(&state_dir).await?;
-        recovery.cleaned += inside.cleaned;
-        recovery.rolled_back += inside.rolled_back;
-        recovery.skipped += inside.skipped;
-        recovery.outcomes.extend(inside.outcomes);
+        let recovery = ylmcl_storage::InstallTransaction::recover(&state_dir).await?;
         // Recovery may leave transactions it refuses to touch (for example a
         // manifest with a corrupt target root). They must not block the
         // install forever: move them into a quarantine directory and report
         // the paths instead.
-        let mut leftovers: Vec<PathBuf> = Vec::new();
-        if let Some(parent) = root.parent() {
-            leftovers.extend(transaction_dirs(parent));
-        }
-        leftovers.extend(transaction_dirs(&state_dir));
+        let leftovers = transaction_dirs(&state_dir);
         let quarantine = quarantine_transactions(&leftovers, &state_dir.join("quarantine"));
         self.emit(options, InstallEvent::Recovery(recovery.clone()));
 
@@ -1502,18 +1474,9 @@ impl InstallOrchestrator {
             options,
             InstallEvent::StateChanged(InstallState::ExtractingNatives),
         );
-        // Natives are not in the file ledger, but they must not outlive a
-        // failed commit as a mixed tree. Older releases swapped them in before
-        // the marker and could die mid-swap, so finish those first; the new
-        // tree is unpacked beside the destination and swapped under a journal
-        // right before the marker is staged.
+        // Build the new natives tree beside the destination. The journal
+        // protects the swap until the file transaction reaches its commit point.
         let natives_final = plan.layout.natives_dir.clone();
-        if let Some(restored) = natives::sweep_legacy(&natives_final)? {
-            eprintln!(
-                "natives recovery: restored a legacy backup at {}",
-                restored.display()
-            );
-        }
         let natives_staged = natives::staged_dir(&natives_final);
         if !plan.natives.is_empty() {
             let parent = natives_final
@@ -2654,10 +2617,6 @@ fn quarantine_transactions(dirs: &[PathBuf], destination: &Path) -> QuarantineRe
         }
     }
     result
-}
-
-fn has_legacy_transactions(parent: &Path) -> bool {
-    legacy_lock_path(parent).is_file() || !transaction_dirs(parent).is_empty()
 }
 
 #[cfg(test)]

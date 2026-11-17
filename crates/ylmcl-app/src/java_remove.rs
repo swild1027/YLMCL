@@ -126,11 +126,12 @@ fn describe(
     let key = java::key(&root);
     let mut instances = Vec::new();
     for instance in crate::instances::list(data)?.instances {
-        let settings = crate::version_settings::overrides(data, &instance.id)?;
-        if crate::java_settings::configured_path(&settings, instance.java.as_ref())
-            .is_some_and(|path| java::key(&path).starts_with(&key))
+        if instance
+            .java
+            .as_ref()
+            .is_some_and(|java_path| java::key(&java_path.path).starts_with(&key))
         {
-            instances.push(settings.display_name.unwrap_or(instance.name));
+            instances.push(instance.name);
         }
     }
     Ok(JavaDeletePreview {

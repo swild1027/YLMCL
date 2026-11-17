@@ -118,6 +118,26 @@ test("an accepted pack task returns immediately without selecting or starting a 
   assert.deepEqual(calls, ["import:C:/fixtures/pack.mrpack", "list"]);
 });
 
+test("a saved instance remains successful when refreshing the list fails", async () => {
+  let writes = 0;
+  const { adapter } = gateway({
+    async create() {
+      writes += 1;
+      return instance;
+    },
+    async list() {
+      throw { code: "install_failed", message: "failed to read instance list" };
+    },
+  });
+  const store = createNativeInstanceStore(adapter);
+  assert.deepEqual(
+    await store.create({ name: instance.name, version: "1.20.1" }),
+    instance,
+  );
+  assert.equal(writes, 1);
+  assert.match(store.getSnapshot().error, /^实例列表读取失败。/);
+});
+
 test("a failed pack task preserves the service error and never starts another install", async () => {
   const { adapter, calls } = gateway({
     async importModpack() {

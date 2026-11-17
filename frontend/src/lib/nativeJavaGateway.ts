@@ -1,6 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
-import { refreshTaskObservation } from "./nativeTransferActivity";
-import type { DownloadTaskSnapshot } from "./nativeDownloadTasks";
+import { startDownload } from "./nativeTransferActivity";
 
 export function displayJavaPath(path: string) {
   if (path.startsWith("\\\\?\\UNC\\")) return "\\\\" + path.slice(8);
@@ -51,9 +50,16 @@ export interface JavaDeletePreview {
   instances: string[];
 }
 
+let inventoryRead: Promise<Inventory> | undefined;
+
 export const nativeJava = {
-  list: () => invoke<Inventory>("list_java"),
+  list() {
+    return (inventoryRead ??= invoke<Inventory>("list_java").finally(() => {
+      inventoryRead = undefined;
+    }));
+  },
   scan: () => invoke<Inventory>("scan_java"),
+  discover: () => invoke<Inventory>("discover_java"),
   add: (path: string) => invoke<Inventory>("add_java", { path }),
   openFolder: (path: string) => invoke<void>("open_java_folder", { path }),
   deletePreview: (path: string) =>
@@ -72,13 +78,5 @@ export const nativeJava = {
       request: { major, image_type, early_access },
     }),
   choose: () => invoke<string | null>("choose_java_executable"),
-  install: async (release: JavaRelease) => {
-    await invoke<DownloadTaskSnapshot>("start_download", {
-      recipe: {
-        kind: "java",
-        request: { release },
-      },
-    });
-    refreshTaskObservation();
-  },
+  install: (release: JavaRelease) => startDownload({ kind: "java", request: { release } }),
 };

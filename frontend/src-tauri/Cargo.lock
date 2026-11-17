@@ -5135,6 +5135,7 @@ name = "ylmcl-app"
 version = "0.1.0"
 dependencies = [
  "reqwest 0.12.28",
+ "same-file",
  "semver",
  "serde",
  "serde_json",
@@ -5157,8 +5158,6 @@ dependencies = [
  "serde",
  "serde_json",
  "ylmcl-core",
- "ylmcl-download",
- "ylmcl-orchestrator",
 ]
 
 [[package]]

@@ -11,16 +11,15 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::{broadcast, mpsc};
 use ylmcl_contract::{
-    CommandError, ConcurrencyLimit, ErrorCode, EventCoalescer, InstanceComponent, PushOutcome,
-    SourceMode, SourcePreference, SpeedLimit, StartInstallRequest,
+    CommandError, ConcurrencyLimit, ErrorCode, InstanceComponent, SourceMode, SourcePreference,
+    SpeedLimit, StartInstallRequest,
 };
-use ylmcl_core::install_plan::resolve_local_repair_plan;
+use ylmcl_core::install_plan::{resolve_install_version, resolve_local_repair_plan};
 use ylmcl_core::launch::local_version_dir;
 use ylmcl_core::{
-    resolve_install_plan, resolve_instance_document, resolve_legacy_launch_plan, ChecksumPolicy,
-    InstallRequest, InstanceDocument, InstanceOverrides, IsolationFacts, IsolationPolicy,
-    LaunchOptions, LaunchPaths, LaunchProfile, LoaderSelection, PlanPaths, RuleEnvironment,
-    SafeRelativePath, VersionDocument, VersionGraph,
+    resolve_legacy_launch_plan, ChecksumPolicy, InstallRequest, InstanceDocument,
+    InstanceOverrides, IsolationFacts, IsolationPolicy, LaunchOptions, LaunchPaths, LaunchProfile,
+    LoaderSelection, PlanPaths, RuleEnvironment, SafeRelativePath, VersionDocument, VersionGraph,
 };
 use ylmcl_download::{DownloadManager, DownloadSourceMode};
 use ylmcl_orchestrator::installer_run::StepProgress;
@@ -29,6 +28,7 @@ use ylmcl_orchestrator::{
     InstallOrchestrator, OrchestratorConfig, OrchestratorError,
 };
 
+use crate::install_events::{install_error, EventCoalescer, PushOutcome};
 use crate::source::InstallerMaterial;
 
 use crate::job::Job;
@@ -75,76 +75,49 @@ impl Settings {
         request: &StartInstallRequest,
         instance: Option<crate::instances::LoadedInstance>,
     ) -> Result<Self, CommandError> {
-        let requested_version = request.version.trim();
-        // The persisted M5 settings are snapshotted here, when the job starts.
-        // A later settings edit affects the next job; this job keeps the values
-        // it began with. Precedence is request > persisted settings > the
-        // legacy AppConfig default used by headless/older callers.
-        let persisted = match config.data_dir.as_deref() {
-            Some(data_dir) => crate::instances::persisted_launcher_settings(data_dir)?,
-            None => None,
+        let (persisted, launcher_isolation_policy) = match config.data_dir.as_deref() {
+            Some(data_dir) => {
+                let (settings, isolation) = crate::instances::launcher_preferences(data_dir)?;
+                (Some(settings), isolation)
+            }
+            None => (None, IsolationPolicy::default()),
         };
-        let (root, version, scope) = match instance.as_ref() {
-            Some(instance) => {
+        let (root, version, scope) = match (&request.target, instance.as_ref()) {
+            (ylmcl_contract::InstallDestination::Instance { .. }, Some(instance)) => {
                 let version = if instance.preserves_existing_layout() {
                     instance.runtime_version()?
                 } else {
                     instance.game_version()?
                 };
-                if !requested_version.is_empty() && requested_version != version {
-                    return Err(CommandError::invalid_argument(format!(
-                        "instance {} is for version {version}, not {requested_version}; the request was not silently rewritten",
-                        instance.id()
-                    )));
-                }
-                let game_dir = instance.game_dir();
-                if !request.game_dir.as_os_str().is_empty() {
-                    let requested = std::path::absolute(&request.game_dir)
-                        .unwrap_or_else(|_| request.game_dir.clone());
-                    let expected =
-                        std::path::absolute(&game_dir).unwrap_or_else(|_| game_dir.clone());
-                    if requested != expected {
-                        return Err(CommandError::invalid_argument(format!(
-                            "instance {} lives at {}, not {}; the request was not silently rewritten",
-                            instance.id(),
-                            expected.display(),
-                            requested.display()
-                        )));
-                    }
-                }
                 (
-                    game_dir,
+                    instance.game_dir(),
                     version,
                     crate::runtime::SessionScope::for_instance(instance),
                 )
             }
-            None => {
-                if requested_version.is_empty() {
-                    return Err(CommandError::invalid_argument(
-                        "version must not be empty when no instance is named",
-                    ));
+            (ylmcl_contract::InstallDestination::Directory { version, game_dir }, None) => {
+                let version = version.trim();
+                if version.is_empty() {
+                    return Err(CommandError::invalid_argument("version must not be empty"));
                 }
-                let root = if request.game_dir.as_os_str().is_empty() {
-                    // An ad-hoc install may fall back to the persisted target
-                    // directory, but only when the request names no directory.
-                    // An existing instance always keeps its own directory.
-                    match persisted
+                let root = if game_dir.as_os_str().is_empty() {
+                    let target = persisted
                         .as_ref()
                         .and_then(|settings| settings.download.target_dir.as_deref())
-                    {
-                        Some(target) => prepare_setting_directory(target, "target_dir")?,
-                        None => {
-                            return Err(CommandError::invalid_argument(
-                                "game_dir must not be empty when no instance is named",
-                            ))
-                        }
-                    }
+                        .ok_or_else(|| {
+                            CommandError::invalid_argument("game_dir must not be empty")
+                        })?;
+                    prepare_setting_directory(target, "target_dir")?
                 } else {
-                    std::path::absolute(&request.game_dir)
-                        .unwrap_or_else(|_| request.game_dir.clone())
+                    std::path::absolute(game_dir).unwrap_or_else(|_| game_dir.clone())
                 };
                 let scope = crate::runtime::SessionScope::for_game_dir(&root);
-                (root, requested_version.to_string(), scope)
+                (root, version.to_owned(), scope)
+            }
+            _ => {
+                return Err(CommandError::invalid_argument(
+                    "install target could not be resolved",
+                ))
             }
         };
         let concurrency = request
@@ -170,8 +143,6 @@ impl Settings {
                     .map(|settings| settings.sources.file_downloads.source_mode())
             })
             .unwrap_or(config.default_source_mode);
-        // The community policy is deliberately not read here: official
-        // authentication and these file/version sources never consume it.
         let version_source = persisted
             .as_ref()
             .map(|settings| settings.sources.version_list)
@@ -194,12 +165,6 @@ impl Settings {
         } else {
             config.cache.clone()
         };
-        let launcher_isolation_policy = config
-            .data_dir
-            .as_deref()
-            .map(crate::instances::launcher_isolation_policy)
-            .transpose()?
-            .unwrap_or_default();
         Ok(Self {
             root,
             version,
@@ -214,7 +179,7 @@ impl Settings {
             speed_limit,
             isolation_policy: instance
                 .as_ref()
-                .and_then(|instance| instance.document.isolation_policy),
+                .and_then(|instance| instance.document.settings.isolation_policy),
             launcher_isolation_policy,
             instance,
             scope,
@@ -358,9 +323,6 @@ async fn prepare(
     job: &Job,
 ) -> Result<PreparedInstall, CommandError> {
     let mut orchestrator_config = config.orchestrator_config(settings);
-    runtime
-        .configure(&orchestrator_config.download)
-        .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
     let download = runtime
         .manager(orchestrator_config.download.clone())
         .map_err(|error| {
@@ -442,7 +404,7 @@ async fn prepare(
             )
         })?;
     }
-    let mut request = InstallRequest {
+    let request = InstallRequest {
         root_id: resolved.root_id.clone(),
         environment: RuleEnvironment::default(),
         paths: PlanPaths::new(game_dir.clone(), game_dir.clone()),
@@ -453,7 +415,7 @@ async fn prepare(
     };
     // Read the merged version type from the identity facts first: isolation
     // only changes where the writable directory lives, never the identity.
-    let probe = resolve_install_plan(&graph, &request).map_err(|error| {
+    let version = resolve_install_version(&graph, request).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
             format!("cannot plan install: {error}"),
@@ -462,21 +424,11 @@ async fn prepare(
     let policy = settings
         .isolation_policy
         .unwrap_or(settings.launcher_isolation_policy);
-    let isolation_override = settings
-        .instance
-        .as_ref()
-        .map(|instance| instance.isolation_override())
-        .transpose()?
-        .flatten();
-    // An ad-hoc install names no instance and has no policy; it keeps the
-    // legacy layout instead of inheriting the launcher default.
-    let isolation = if let Some(isolation) = isolation_override {
-        isolation
-    } else if settings.instance.is_some() {
+    let isolation = if settings.instance.is_some() {
         let mod_capable = crate::source::loader_component(&settings.components)?.is_some();
         let facts = IsolationFacts {
             mod_capable,
-            release: Some(probe.identity.version_type.eq_ignore_ascii_case("release")),
+            release: Some(version.version_type().eq_ignore_ascii_case("release")),
         };
         policy.resolve(facts).map_err(|error| {
             CommandError::new(
@@ -487,22 +439,13 @@ async fn prepare(
     } else {
         false
     };
-    if isolation_override.is_none() {
-        if let Some(instance) = settings.instance.as_ref() {
-            crate::instances::ensure_isolation_change(instance, isolation)?;
-        }
+    if let Some(instance) = settings.instance.as_ref() {
+        crate::instances::ensure_isolation_change(instance, isolation)?;
     }
-    request.instance.isolation = isolation;
-    let plan = resolve_install_plan(&graph, &request).map_err(|error| {
+    let (plan, instance) = version.finish(isolation).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
             format!("cannot plan install: {error}"),
-        )
-    })?;
-    let instance = resolve_instance_document(&graph, &request).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot build instance: {error}"),
         )
     })?;
 
@@ -854,6 +797,7 @@ pub(crate) async fn run(
         cooldown_wait_limit: None,
         retry_skip: Default::default(),
     };
+    let isolated = input.plan.layout.game_dir != input.plan.layout.root_game_dir;
     let result = orchestrator.install_with_retry(input, options).await;
     // Drain the event channel before reporting the outcome, so a subscriber
     // that sees `Finished` has already seen every progress event.
@@ -861,12 +805,22 @@ pub(crate) async fn run(
     match result {
         Ok(outcome) => {
             job.settle_failed_files(&[]);
+            if let Some(instance) = settings.instance.as_ref() {
+                if let Err(error) =
+                    crate::instances::record_install(instance, &outcome, isolated).await
+                {
+                    eprintln!(
+                        "instance {} installed, but its record could not be updated: {error}",
+                        instance.id()
+                    );
+                }
+            }
             JobOutcome::Succeeded(Box::new(outcome))
         }
         Err(OrchestratorError::Cancelled) => JobOutcome::Cancelled,
         Err(error) => {
             job.settle_failed_files(error.failed_files());
-            JobOutcome::Failed(CommandError::from(error))
+            JobOutcome::Failed(install_error(error))
         }
     }
 }
@@ -894,12 +848,15 @@ pub(crate) fn file_download_config(
     let settings = config
         .data_dir
         .as_deref()
-        .map(crate::instances::persisted_launcher_settings)
-        .transpose()?
-        .flatten();
-    if let Some(settings) = &settings {
-        settings.validate()?;
-    }
+        .map(crate::instances::launcher_settings)
+        .transpose()?;
+    Ok(download_policy(config, settings.as_ref()))
+}
+
+pub(crate) fn download_policy(
+    config: &AppConfig,
+    settings: Option<&ylmcl_contract::LauncherSettings>,
+) -> ylmcl_download::DownloadConfig {
     let concurrency = settings
         .as_ref()
         .map_or(config.default_concurrency, |settings| {
@@ -911,7 +868,7 @@ pub(crate) fn file_download_config(
         adaptive: download_adaptation(concurrency),
         source_mode: settings.as_ref().map_or_else(
             || download_source(config.default_source_mode),
-            |settings| settings.sources.file_downloads.download_source_mode(),
+            |settings| download_source(settings.sources.file_downloads.source_mode()),
         ),
         speed_limit: settings
             .as_ref()
@@ -922,31 +879,36 @@ pub(crate) fn file_download_config(
     if let Some(agent) = &config.user_agent {
         policy.user_agent.clone_from(agent);
     }
-    Ok(policy)
+    policy
 }
 
 impl crate::AppService {
-    pub(crate) fn file_downloader(&self) -> Result<DownloadManager, CommandError> {
+    pub(crate) fn file_downloader(
+        &self,
+        job: Option<&Job>,
+    ) -> Result<DownloadManager, CommandError> {
         let manager = self
             .download_runtime
             .manager(file_download_config(&self.config)?)
             .map_err(|error| CommandError::new(ErrorCode::InstallFailed, error.to_string()))?;
-        if let Some(job) = crate::transfer::current_job() {
+        if let Some(job) = job {
             job.track_download(&manager);
         }
         Ok(manager)
     }
 
-    pub(crate) fn configured_file_cache(&self) -> Result<Option<PathBuf>, CommandError> {
-        if let Some(cache) = crate::transfer::current_job().and_then(|job| job.pinned_cache()) {
+    pub(crate) fn configured_file_cache(
+        &self,
+        job: Option<&Job>,
+    ) -> Result<Option<PathBuf>, CommandError> {
+        if let Some(cache) = job.and_then(Job::pinned_cache) {
             return Ok(cache);
         }
         self.config
             .data_dir
             .as_deref()
-            .map(crate::instances::persisted_launcher_settings)
+            .map(crate::instances::launcher_settings)
             .transpose()?
-            .flatten()
             .and_then(|settings| settings.download.cache_dir)
             .or_else(|| self.config.cache.clone())
             .map(std::path::absolute)
@@ -1151,73 +1113,36 @@ mod tests {
     fn settings_with(
         file: SourcePreference,
         version: SourcePreference,
-        community: SourcePreference,
         concurrency: ConcurrencyLimit,
     ) -> ylmcl_contract::LauncherSettings {
         ylmcl_contract::LauncherSettings {
             sources: ylmcl_contract::SourceSettings {
                 file_downloads: file,
                 version_list: version,
-                community_resources: community,
             },
             download: ylmcl_contract::DownloadSettings {
                 concurrency,
                 ..Default::default()
             },
-            ..Default::default()
         }
     }
 
-    fn assert_custom_config_is_inherited(data_dir: &Path) {
+    #[test]
+    fn first_use_has_the_same_settings_as_the_launcher_read() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("new-data");
         let config = AppConfig {
-            data_dir: Some(data_dir.to_path_buf()),
-            default_concurrency: ConcurrencyLimit::Fixed { level: 4 },
-            default_source_mode: SourceMode::Official,
+            data_dir: Some(path.clone()),
             ..AppConfig::default()
         };
-        let settings = Settings::resolve(&config, &request(), None).unwrap();
-        assert_eq!(settings.concurrency, ConcurrencyLimit::Fixed { level: 4 });
-        assert_eq!(settings.source_mode, SourceMode::Official);
-        assert_eq!(settings.version_source, SourcePreference::OfficialFirst);
-    }
-
-    #[test]
-    fn absent_settings_in_a_new_data_dir_inherit_custom_config() {
-        let data = tempfile::tempdir().unwrap();
-        let new_dir = data.path().join("new-data");
-        assert_custom_config_is_inherited(&new_dir);
-        assert!(
-            !new_dir.exists(),
-            "resolving must not create launcher state"
+        let resolved = Settings::resolve(&config, &request(), None).unwrap();
+        let state = crate::instances::launcher_state(&path).unwrap();
+        assert_eq!(resolved.concurrency, state.settings.download.concurrency);
+        assert_eq!(
+            resolved.source_mode,
+            state.settings.sources.file_downloads.source_mode()
         );
-    }
-
-    #[test]
-    fn absent_settings_in_an_old_document_inherit_custom_config_without_rewriting() {
-        let data = tempfile::tempdir().unwrap();
-        let file = data.path().join("launcher.json");
-        let original = br#"{"schema_version":1,"future_field":{"kept":true}}"#;
-        std::fs::write(&file, original).unwrap();
-        assert_custom_config_is_inherited(data.path());
-        assert_eq!(std::fs::read(file).unwrap(), original);
-    }
-
-    #[test]
-    fn absent_settings_after_an_isolation_update_still_inherit_custom_config() {
-        let data = tempfile::tempdir().unwrap();
-        std::fs::write(
-            data.path().join("launcher.json"),
-            br#"{"schema_version":1,"selected_instance_id":"demo"}"#,
-        )
-        .unwrap();
-        crate::instances::set_launcher_isolation_policy(
-            data.path(),
-            ylmcl_contract::SetLauncherIsolationRequest {
-                policy: IsolationPolicy::All,
-            },
-        )
-        .unwrap();
-        assert_custom_config_is_inherited(data.path());
+        assert!(!path.exists());
     }
 
     #[test]
@@ -1249,7 +1174,6 @@ mod tests {
             &settings_with(
                 SourcePreference::MirrorFirst,
                 SourcePreference::OfficialOnly,
-                SourcePreference::MirrorFirst,
                 ConcurrencyLimit::Fixed { level: 64 },
             ),
         );
@@ -1268,7 +1192,6 @@ mod tests {
     fn the_task_speed_limit_is_snapshotted_from_the_persisted_settings() {
         let data = tempfile::tempdir().unwrap();
         let mut settings = settings_with(
-            SourcePreference::OfficialFirst,
             SourcePreference::OfficialFirst,
             SourcePreference::OfficialFirst,
             ConcurrencyLimit::Guarded,
@@ -1309,7 +1232,6 @@ mod tests {
             &settings_with(
                 SourcePreference::MirrorFirst,
                 SourcePreference::OfficialOnly,
-                SourcePreference::MirrorFirst,
                 ConcurrencyLimit::Fixed { level: 64 },
             ),
         );
@@ -1332,14 +1254,13 @@ mod tests {
     }
 
     #[test]
-    fn the_community_policy_never_reorders_files_or_version_listing() {
+    fn the_file_policy_never_reorders_version_listing() {
         let data = tempfile::tempdir().unwrap();
         persist_settings(
             data.path(),
             &settings_with(
                 SourcePreference::OfficialOnly,
                 SourcePreference::OfficialFirst,
-                SourcePreference::MirrorFirst,
                 ConcurrencyLimit::Guarded,
             ),
         );
@@ -1373,7 +1294,6 @@ mod tests {
         let original = settings_with(
             SourcePreference::OfficialOnly,
             SourcePreference::OfficialOnly,
-            SourcePreference::OfficialOnly,
             ConcurrencyLimit::Fixed { level: 32 },
         );
         persist_settings(data.path(), &original);
@@ -1386,7 +1306,6 @@ mod tests {
         persist_settings(
             data.path(),
             &settings_with(
-                SourcePreference::MirrorFirst,
                 SourcePreference::MirrorFirst,
                 SourcePreference::MirrorFirst,
                 ConcurrencyLimit::Fixed { level: 128 },
@@ -1405,7 +1324,6 @@ mod tests {
             &settings_with(
                 SourcePreference::OfficialFirst,
                 SourcePreference::OfficialFirst,
-                SourcePreference::OfficialFirst,
                 ConcurrencyLimit::Fixed { level: 300 },
             ),
         );
@@ -1421,9 +1339,7 @@ mod tests {
     }
 
     fn ad_hoc_request(game_dir: impl Into<PathBuf>) -> StartInstallRequest {
-        let mut request = StartInstallRequest::new("1.20.1", "");
-        request.game_dir = game_dir.into();
-        request
+        StartInstallRequest::new("1.20.1", game_dir)
     }
 
     #[test]
@@ -1431,7 +1347,6 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let target = data.path().join("downloads/new-game");
         let mut settings = settings_with(
-            SourcePreference::OfficialFirst,
             SourcePreference::OfficialFirst,
             SourcePreference::OfficialFirst,
             ConcurrencyLimit::Guarded,
@@ -1453,7 +1368,6 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let persisted_target = data.path().join("downloads/persisted-game");
         let mut settings = settings_with(
-            SourcePreference::OfficialFirst,
             SourcePreference::OfficialFirst,
             SourcePreference::OfficialFirst,
             ConcurrencyLimit::Guarded,
@@ -1479,7 +1393,6 @@ mod tests {
         let data = tempfile::tempdir().unwrap();
         let cache = data.path().join("cache/new-location");
         let mut settings = settings_with(
-            SourcePreference::OfficialFirst,
             SourcePreference::OfficialFirst,
             SourcePreference::OfficialFirst,
             ConcurrencyLimit::Guarded,
@@ -1515,7 +1428,6 @@ mod tests {
         let mut settings = settings_with(
             SourcePreference::OfficialFirst,
             SourcePreference::OfficialFirst,
-            SourcePreference::OfficialFirst,
             ConcurrencyLimit::Guarded,
         );
         settings.download.cache_dir = Some(persisted_cache.clone());
@@ -1541,7 +1453,6 @@ mod tests {
         let not_a_directory = data.path().join("cache-file");
         std::fs::write(&not_a_directory, b"not a directory").unwrap();
         let mut settings = settings_with(
-            SourcePreference::OfficialFirst,
             SourcePreference::OfficialFirst,
             SourcePreference::OfficialFirst,
             ConcurrencyLimit::Guarded,

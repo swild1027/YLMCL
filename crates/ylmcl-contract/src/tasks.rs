@@ -76,6 +76,52 @@ pub struct DownloadTaskList {
     pub issues: Vec<CommandError>,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadTaskSummary {
+    pub task_id: String,
+    pub execution_id: String,
+    pub kind: String,
+    pub title: String,
+    pub instance_id: Option<String>,
+    pub created_unix_ms: u64,
+    pub state: DownloadTaskState,
+    pub phase: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadTaskPage {
+    pub tasks: Vec<DownloadTaskSummary>,
+    pub next_offset: Option<usize>,
+    pub issues: Vec<CommandError>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ActiveDownloads {
+    pub tasks: Vec<DownloadTaskSummary>,
+    pub latest_finished: Option<DownloadTaskSummary>,
+    pub java_revision: u64,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DownloadOriginActivity {
+    pub origin: String,
+    pub request_limit: usize,
+    pub active_requests: usize,
+    pub queued_requests: usize,
+    pub network_bytes: u64,
+    pub retry_after_ms: Option<u64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DownloadExecutionDetails {
+    pub activity: Option<crate::InstallActivity>,
+    pub progress: Option<crate::JobProgress>,
+    pub failed_files: Vec<crate::FailedFile>,
+    pub failed_files_dropped: u64,
+    pub reason: Option<String>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum DownloadTaskState {
@@ -116,7 +162,7 @@ pub struct DownloadAttempt {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DownloadTaskSnapshot {
-    pub execution: crate::JobStatusSnapshot,
+    pub execution: DownloadExecutionDetails,
     pub task_id: String,
     pub execution_id: String,
     pub attempt: u32,
@@ -143,5 +189,4 @@ pub struct DownloadTaskSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_page: Option<String>,
     pub previous_attempts: Vec<DownloadAttempt>,
-    pub sources: Vec<ylmcl_download::OriginActivity>,
 }

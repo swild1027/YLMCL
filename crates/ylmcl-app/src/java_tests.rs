@@ -20,7 +20,7 @@ async fn serve(bytes: Vec<u8>) -> String {
     tokio::spawn(async move {
         let (mut stream, _) = listener.accept().await.unwrap();
         let mut request = vec![0; 8192];
-        stream.read(&mut request).await.unwrap();
+        assert!(stream.read(&mut request).await.unwrap() > 0);
         stream
             .write_all(
                 format!(
@@ -63,7 +63,7 @@ async fn acquire(
     ));
     // Transport is local only in this private acquisition test. Public entry
     // points independently enforce official HTTPS URLs.
-    crate::transfer::scope_job(job.clone(), service.acquire_java(&job, r, data)).await
+    service.acquire_java(&job, r, data).await
 }
 fn fixture_executable(data: &Path) -> PathBuf {
     let executable = data.join("fixture.exe");
@@ -367,10 +367,7 @@ async fn java_acquisition_rejects_corruption_traversal_and_cancel_before_publica
     ));
     job.request_cancel();
     assert_eq!(
-        crate::transfer::scope_job(job.clone(), service.acquire_java(&job, r, data))
-            .await
-            .unwrap_err()
-            .code,
+        service.acquire_java(&job, r, data).await.unwrap_err().code,
         ErrorCode::Cancelled
     );
     assert!(service

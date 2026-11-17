@@ -543,12 +543,12 @@ fn the_cli_serializer_is_the_shared_contract_serializer() {
     let assets = std::path::Path::new("assets");
     assert_eq!(
         event_to_json(&event, assets),
-        ylmcl_contract::event_to_json(&event, assets),
+        ylmcl_app::install_events::event_to_json(&event, assets),
         "the CLI must call the contract, not a second copy"
     );
     assert_eq!(
         failure_line("bad argument"),
-        ylmcl_contract::failure_line("bad argument")
+        ylmcl_app::install_events::failure_line("bad argument")
     );
 }
 

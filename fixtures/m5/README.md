@@ -1,14 +1,14 @@
 # M5 设置契约样例
 
-M5-0 冻结的 `LauncherSettings` 样例，供 Rust serde 守卫、CLI 映射与前端/Tauri 消费共用。样例只描述 wire 形状，不代表功能已接入；真实下载、社区来源、展示与辅助行为在 M5-1 之后实现。
+当前 `LauncherSettings` 样例供 Rust 和前端核对 wire 形状。
 
-- `launcher-pre-m5.json`：M5 之前的 `launcher.json`，没有 `settings` 键；读取必须是旧缺省，且不得因读取而重写。
-- `settings-defaults.json`：`LauncherSettings::default()` 的完整序列化结果（旧缺省）。
-- `settings-full.json`：所有分组字段都非缺省的样例，用于逐字段对照 TS/Tauri 镜像。
+- `settings-defaults.json` 是 `LauncherSettings::default()` 的完整序列化结果。
+- `settings-full.json` 展示当前分组的非默认字段，用于逐字段对照 TS/Tauri。
+- `launcher-pre-m5.json` 保留审查前的历史格式供溯源。
 
 约定：
 
-- 三个来源族独立：`sources.file_downloads`、`sources.version_list`、`sources.community_resources`，值均为 `official_first` / `mirror_first` / `official_only`。
+- 文件下载和版本清单分别使用 `sources.file_downloads`、`sources.version_list`。值为 `official_first`、`mirror_first` 或 `official_only`。
 - 并发沿用 `ConcurrencyLimit` 的 `guarded` / `auto` / `fixed { level }`，后端范围 1–256。
 - 限速为 `unlimited` 或 `bytes_per_second { bytes_per_second }`，0 不是合法限速。
 - 目录为可选绝对路径；缺省表示沿用现有实例目录/缓存行为。
@@ -16,9 +16,9 @@ M5-0 冻结的 `LauncherSettings` 样例，供 Rust serde 守卫、CLI 映射与
 
 ## M5-2A 获取契约冻结样本
 
-`acquisition-samples.json` 是统一下载中心的 wire 形状样本集（contract v2 加法），供 Rust serde 守卫、CLI/Tauri 与前端 TS 镜像共用；只描述形状，不代表功能已接入。全文为虚构值，不含真实来源、账号、路径或凭据。
+`acquisition-samples.json` 保存 M5-2A 的虚构演示样本，包含 preview 界面仍读取的旧形状。Rust 测试核对仍共用的目录、资源和错误字段。
 
-- `contract_version`：样本冻结于 `CONTRACT_VERSION=2`，由 Rust 测试守卫。
+- `contract_version=2` 是样本的格式标记。
 - `catalog`：精确 `game_version` 下的六类 `CategoryCapability` 与动态发现组件。`game`/`mod` 为 `first_slice`，其余四类为 `extension_pending` 并带 `extension` 包号。组件 `id`/`group` 均为来源字符串；样例中的 OptiFine 等名称只是数据示例，**不构成白名单**。`availability` 六种状态分别表达"该版本未发布/尚未适配/来源受限/组合冲突/已支持/兼容未知"，目录中可见不等于可安装；改游戏版本必须重新求解。
 - `query` / `query_result` / `empty_result`：分页（缺省 limit 20，最大 50）、搜索命中与空结果解释。网络或来源失败走 `CommandError`，不得伪装成空结果；命中项目不等于存在匹配的具体文件。
 - `file`：project/version/file 三级 ID、来源声明的 hash 算法与值、必需/可选/互斥依赖及兼容状态；不为接新 hash 关闭既有校验。

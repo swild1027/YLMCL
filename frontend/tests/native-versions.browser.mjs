@@ -45,19 +45,8 @@ try {
       sources: {
         file_downloads: "official_first",
         version_list: "official_first",
-        community_resources: "official_first",
       },
       download: { concurrency: "guarded", speed_limit: "unlimited" },
-      display: {
-        mod_name_style: "file_then_translated",
-        hide_quilt_mods: false,
-      },
-      auxiliary: {
-        game_update_prompts: { release: false, snapshot: false },
-        chinese_for_new_instances: false,
-        launcher_update: "off",
-        announcements: "off",
-      },
     };
     let addedRoot;
     const mod = (id, file, enabled) => ({
@@ -122,9 +111,10 @@ try {
     };
     let cancelled = false;
     const settingsByInstance = new Map([
-      ["fabric", { disable_mod_updates: false, java_path: "test/java.exe" }],
+      ["fabric", { disable_mod_updates: false, java: { kind: "path", path: "test/java.exe" } }],
     ]);
     window.calls = [];
+    const tasks = new Map();
     window.__TAURI_INTERNALS__ = {
       metadata: {
         currentWindow: { label: "main" },
@@ -137,6 +127,14 @@ try {
         window.calls.push({ command, args });
         const request = args?.request;
         switch (command) {
+          case "active_downloads":
+            return { tasks: [], latest_finished: null, java_revision: 0, revision: tasks.size };
+          case "download_history":
+            return { tasks: [], next_offset: null, issues: [] };
+          case "wait_download":
+            return tasks.get(args.id);
+          case "list_java":
+            return { runtimes: [], failures: 0 };
           case "choose_java_executable":
             return "test/chosen-java.exe";
           case "choose_local_modpack":
@@ -336,12 +334,20 @@ try {
               ],
               unverified_rows: 1,
             };
-          case "apply_local_mod_update": {
-            applyAttempts += 1;
-            if (applyAttempts === 1) throw { message: "现有 JAR 正被占用" };
+          case "start_download": {
+            if (args.recipe.kind !== "mod_update") throw Error("unexpected recipe " + args.recipe.kind);
+            const request = args.recipe.request;
+            const taskId = "mod-update-" + ++applyAttempts;
             const row = mods.find(({ row_id }) => row_id === request.row_id);
-            row.metadata.version = "1.1";
-            return { instance_id: request.instance_id, row };
+            if (applyAttempts > 1) row.metadata.version = "1.1";
+            const task = {
+              task_id: taskId,
+              state: applyAttempts === 1 ? "failed" : "succeeded",
+              error: applyAttempts === 1 ? { message: "现有 JAR 正被占用" } : null,
+              result: applyAttempts > 1 ? { instance_id: request.instance_id, row } : null,
+            };
+            tasks.set(taskId, task);
+            return task;
           }
           case "choose_local_mod":
             if (!choseMod) {
@@ -439,6 +445,7 @@ try {
 
   await page.getByRole("button", { name: "取消扫描" }).click();
   await page.getByRole("status").filter({ hasText: "扫描已取消" }).waitFor();
+  await page.getByRole("button", { name: "扫描本机", exact: true }).click();
   await library
     .getByRole("button", { name: "版本池：YLMCL 管理版本" })
     .waitFor();
@@ -695,10 +702,9 @@ try {
   await dialog.getByRole("button", { name: "检查兼容更新" }).click();
   await dialog.getByRole("button", { name: "有兼容更新" }).click();
   await updateReview.getByRole("button", { name: "确认更新" }).click();
-  await updateReview
-    .getByRole("alert")
-    .filter({ hasText: "现有 JAR 正被占用" })
-    .waitFor();
+  await updateReview.waitFor({ state: "hidden" });
+  await page.getByText("现有 JAR 正被占用", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "有兼容更新" }).click();
   await updateReview.getByRole("button", { name: "确认更新" }).click();
   await updateReview.waitFor({ state: "hidden" });
   await dialog
@@ -724,8 +730,8 @@ try {
   );
   const calls = await page.evaluate(() => window.calls);
   const applyRequests = calls
-    .filter(({ command }) => command === "apply_local_mod_update")
-    .map(({ args }) => args.request);
+    .filter(({ command, args }) => command === "start_download" && args.recipe.kind === "mod_update")
+    .map(({ args }) => args.recipe.request);
   assert.equal(applyRequests.length, 2);
   assert.deepEqual(applyRequests[0], {
     instance_id: "fabric",
@@ -781,17 +787,18 @@ try {
     calls.filter(({ command }) => command === "version_scan_bootstrap").length,
     1,
   );
-  assert.equal(
-    calls.filter(({ command }) => command === "start_version_scan").length,
-    1,
-  );
   assert.deepEqual(
     calls.find(({ command }) => command === "launch_instance").args,
     { instanceId: "external" },
   );
   assert.deepEqual(
-    calls.find(({ command }) => command === "start_version_scan").args,
-    { request: { include_fixed_volumes: true } },
+    calls
+      .filter(({ command }) => command === "start_version_scan")
+      .map(({ args }) => args),
+    [
+      { request: { include_fixed_volumes: false } },
+      { request: { include_fixed_volumes: true } },
+    ],
   );
   assert.deepEqual(
     calls.find(({ command }) => command === "cancel_version_scan").args,
@@ -865,7 +872,7 @@ try {
     .selectOption(String(20 * 1048576));
   await page.getByRole("button", { name: "浏览：独立安装目标目录" }).click();
   await page.getByRole("button", { name: "保存偏好" }).click();
-  await page.getByText("设置已保存。新的下载任务会使用这些偏好。").waitFor();
+  await page.getByText("下载设置已保存。", { exact: true }).waitFor();
   assert.deepEqual(
     await page.evaluate(
       () =>

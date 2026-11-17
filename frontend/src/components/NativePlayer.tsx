@@ -30,7 +30,7 @@ export default function NativePlayer({
   const { account, loading, error } = useNativeAppearance(target);
   return (
     <div className="native-player-area">
-      {account && !loading && !error && (
+      {account && (
         <PlayerModel
           account={account}
           onClick={() => onPlayer(target)}

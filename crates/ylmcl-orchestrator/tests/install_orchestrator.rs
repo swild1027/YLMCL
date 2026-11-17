@@ -27,9 +27,7 @@ use ylmcl_orchestrator::{
     AdaptiveConfig, InstallEvent, InstallInput, InstallOptions, InstallOrchestrator, InstallState,
     OrchestratorConfig, OrchestratorError, Sha1Hex, SidecarResolver, RETRY_COOLDOWN_WAIT_LIMIT,
 };
-use ylmcl_storage::install::{
-    transaction_dirs, LEGACY_LOCK_FILE_NAME, MANIFEST_FILE_NAME, TRANSACTION_PREFIX,
-};
+use ylmcl_storage::install::{transaction_dirs, MANIFEST_FILE_NAME, TRANSACTION_PREFIX};
 use ylmcl_storage::{sha1_hex, ExpectedSha1, InstallTransaction, Integrity};
 
 // ---------------------------------------------------------------------------
@@ -978,13 +976,13 @@ fn assert_no_transaction_leftovers(root: &Path) {
     );
 }
 
-fn assert_parent_has_no_legacy_artifacts(parent: &Path) {
+fn assert_no_parent_transactions(parent: &Path) {
     for entry in std::fs::read_dir(parent).unwrap() {
         let entry = entry.unwrap();
         let name = entry.file_name().to_string_lossy().to_string();
         assert!(
-            name != LEGACY_LOCK_FILE_NAME && !name.starts_with(TRANSACTION_PREFIX),
-            "legacy artifact beside the target root: {name}"
+            !name.starts_with(TRANSACTION_PREFIX),
+            "transaction beside the target root: {name}"
         );
     }
 }
@@ -1921,7 +1919,7 @@ async fn leftover_transaction_is_recovered_before_begin() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn legacy_transaction_skips_are_not_swallowed() {
+async fn recovery_does_not_mutate_the_parent_of_its_target_root() {
     let (dir, root, home) = temp_root();
     let broken = dir.path().join(".ylmcl-txn-broken");
     std::fs::create_dir_all(&broken).unwrap();
@@ -1946,21 +1944,11 @@ async fn legacy_transaction_skips_are_not_swallowed() {
         .await
         .unwrap();
     assert_eq!(outcome.files_installed, 1);
-    assert!(
-        !broken.exists(),
-        "the broken transaction must be moved away"
-    );
-    let moved = root
-        .join(".ylmcl")
-        .join("quarantine")
-        .join(".ylmcl-txn-broken");
-    assert!(moved.is_dir(), "quarantine copy is missing");
-    assert_eq!(outcome.quarantined.len(), 1);
     assert_eq!(
-        std::fs::canonicalize(&outcome.quarantined[0]).unwrap(),
-        std::fs::canonicalize(&moved).unwrap()
+        std::fs::read(broken.join(MANIFEST_FILE_NAME)).unwrap(),
+        b"{not json"
     );
-    assert_parent_has_no_legacy_artifacts(dir.path());
+    assert!(outcome.quarantined.is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2016,7 +2004,7 @@ async fn an_unsafe_transaction_is_quarantined_instead_of_blocking_recovery() {
         "the unusable transaction must be moved aside"
     );
     assert_no_transaction_leftovers(&root);
-    assert_parent_has_no_legacy_artifacts(dir.path());
+    assert_no_parent_transactions(dir.path());
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2110,7 +2098,7 @@ async fn install_state_lives_inside_the_root() {
         .unwrap();
 
     assert!(root.join(".ylmcl/install.lock").is_file());
-    assert_parent_has_no_legacy_artifacts(dir.path());
+    assert_no_parent_transactions(dir.path());
     assert_no_transaction_leftovers(&root);
 }
 

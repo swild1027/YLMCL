@@ -5,10 +5,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use tokio::fs;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncReadExt};
 
-use crate::atomic::{absolute_path, atomic_replace, io_error, AtomicFile};
-use crate::checksum::{sha1_hex, Integrity};
+use crate::atomic::{absolute_path, atomic_replace, io_error, write_atomic, AtomicFile};
+use crate::checksum::Integrity;
 use crate::error::StorageError;
 
 /// File name of the transaction manifest inside a staging directory.
@@ -21,8 +21,6 @@ pub const TRANSACTION_PREFIX: &str = ".ylmcl-txn-";
 pub const STAGED_FILES_DIR_NAME: &str = "files";
 /// Directory holding pre-replacement backups inside a staging directory.
 pub const BACKUP_DIR_NAME: &str = "backup";
-/// Lock file used by installs that predate the in-root state directory.
-pub const LEGACY_LOCK_FILE_NAME: &str = ".ylmcl-install.lock";
 const MANIFEST_VERSION: u32 = 1;
 const COPY_BUFFER: usize = 64 * 1024;
 static TXN_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -84,25 +82,7 @@ struct Manifest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct AppliedMarker {
     sha1: String,
-    /// `None` for markers written by older releases, which only stored the
-    /// sha1. Those markers never justify deleting a target.
-    #[serde(default)]
-    existed: Option<bool>,
-}
-
-fn parse_applied_marker(bytes: &[u8]) -> Option<AppliedMarker> {
-    if let Ok(marker) = serde_json::from_slice::<AppliedMarker>(bytes) {
-        return Some(marker);
-    }
-    let text = String::from_utf8_lossy(bytes);
-    let trimmed = text.trim();
-    if trimmed.len() == 40 && trimmed.chars().all(|value| value.is_ascii_hexdigit()) {
-        return Some(AppliedMarker {
-            sha1: trimmed.to_string(),
-            existed: None,
-        });
-    }
-    None
+    existed: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -244,11 +224,6 @@ pub fn staged_files_dir(staging: &Path) -> PathBuf {
 /// Path of the backup directory inside a staging directory.
 pub fn backup_dir(staging: &Path) -> PathBuf {
     staging.join(BACKUP_DIR_NAME)
-}
-
-/// Path of the pre-state-directory install lock beside a target root.
-pub fn legacy_lock_path(parent: &Path) -> PathBuf {
-    parent.join(LEGACY_LOCK_FILE_NAME)
 }
 
 /// A durable commit receipt. Cleanup is explicit, never performed by Drop.
@@ -469,12 +444,12 @@ impl InstallTransaction {
                 .await
                 .map_err(|source| io_error("create_staging", parent, source))?;
         }
-        let mut file = AtomicFile::create(&staged, Integrity::None).await?;
+        let mut file = AtomicFile::create_with_sha1(&staged, Integrity::None).await?;
         file.write_all(bytes).await?;
-        file.commit().await?;
+        let sha1 = file.commit_with_sha1().await?;
         self.entries.push(Entry {
             relative: relative.to_path_buf(),
-            sha1: sha1_hex(bytes),
+            sha1,
             size: bytes.len() as u64,
             is_marker,
         });
@@ -572,15 +547,7 @@ impl InstallTransaction {
                 path: state_dir.clone(),
                 reason: "state directory has no target root",
             })?;
-        recover_in(&state_dir, expected_root, false).await
-    }
-
-    /// Recover transaction directories left beside a target root by older
-    /// releases (the pre-`.ylmcl` layout). This is a best-effort migration
-    /// path; new transactions are always discovered through [Self::recover].
-    pub async fn recover_legacy(parent: impl AsRef<Path>) -> Result<RecoveryReport, StorageError> {
-        let parent = absolute_path(parent.as_ref())?;
-        recover_in(&parent, &parent, true).await
+        recover_in(&state_dir, expected_root).await
     }
 
     async fn apply_entry(&self, entry: &Entry) -> Result<(), StorageError> {
@@ -623,16 +590,14 @@ impl InstallTransaction {
                     .await
                     .map_err(|source| io_error("create_backup", parent, source))?;
             }
-            match fs::hard_link(&target, &backup).await {
-                Ok(()) => {}
-                Err(_) => {
-                    fs::copy(&target, &backup)
-                        .await
-                        .map_err(|source| io_error("backup", &target, source))?;
-                }
-            }
-            if let Ok(file) = fs::File::open(&backup).await {
-                let _ = file.sync_all().await;
+            if fs::hard_link(&target, &backup).await.is_err() {
+                // Only a complete copy may occupy the recoverable backup path.
+                let mut source = fs::File::open(&target)
+                    .await
+                    .map_err(|source| io_error("open_backup_source", &target, source))?;
+                let mut copy = AtomicFile::create(&backup, Integrity::None).await?;
+                copy.copy_from(&mut source).await?;
+                copy.commit().await?;
             }
         }
 
@@ -640,28 +605,15 @@ impl InstallTransaction {
             .staging_root
             .join(APPLIED_DIR_NAME)
             .join(&entry.relative);
-        if let Some(parent) = applied.parent() {
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|source| io_error("create_applied_marker", parent, source))?;
-        }
         let marker = AppliedMarker {
             sha1: entry.sha1.clone(),
-            existed: Some(existed),
+            existed,
         };
         let bytes = serde_json::to_vec(&marker).map_err(|source| StorageError::Json {
             path: applied.clone(),
             source,
         })?;
-        let mut file = fs::File::create(&applied)
-            .await
-            .map_err(|source| io_error("write_applied_marker", &applied, source))?;
-        file.write_all(&bytes)
-            .await
-            .map_err(|source| io_error("write_applied_marker", &applied, source))?;
-        file.sync_all()
-            .await
-            .map_err(|source| io_error("write_applied_marker", &applied, source))?;
+        write_atomic(&applied, &bytes).await?;
 
         atomic_replace(&staged, &target).await
     }
@@ -735,11 +687,7 @@ impl InstallTransaction {
     }
 }
 
-async fn recover_in(
-    dir: &Path,
-    expected_root: &Path,
-    legacy: bool,
-) -> Result<RecoveryReport, StorageError> {
+async fn recover_in(dir: &Path, expected_root: &Path) -> Result<RecoveryReport, StorageError> {
     let mut report = RecoveryReport::default();
     let mut reader = match fs::read_dir(dir).await {
         Ok(reader) => reader,
@@ -802,15 +750,7 @@ async fn recover_in(
             continue;
         }
 
-        let belongs = if legacy {
-            manifest
-                .target_root
-                .parent()
-                .is_some_and(|parent| same_root(parent, dir))
-        } else {
-            same_root(&manifest.target_root, expected_root)
-        };
-        if !belongs {
+        if !same_root(&manifest.target_root, expected_root) {
             report.skipped += 1;
             report.outcomes.push(RecoveryOutcome::Skipped {
                 id: manifest.id,
@@ -995,38 +935,56 @@ async fn rollback_entry(
 ) -> Result<bool, StorageError> {
     validate_relative(&entry.relative, target_root)?;
     let applied = staging_root.join(APPLIED_DIR_NAME).join(&entry.relative);
-    let marker = match fs::read(&applied).await {
-        Ok(bytes) => match parse_applied_marker(&bytes) {
-            Some(marker) => marker,
-            None => return Ok(false),
-        },
+    let target = target_root.join(&entry.relative);
+    let backup = staging_root.join(BACKUP_DIR_NAME).join(&entry.relative);
+    let staged = staging_root
+        .join(STAGED_FILES_DIR_NAME)
+        .join(&entry.relative);
+    match fs::symlink_metadata(&backup).await {
+        Ok(metadata) if metadata.file_type().is_file() => {
+            // A payload still in staging has never replaced the target.
+            if fs::try_exists(&staged)
+                .await
+                .map_err(|source| io_error("stat_staged", &staged, source))?
+            {
+                return Ok(false);
+            }
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)
+                    .await
+                    .map_err(|source| io_error("create_target", parent, source))?;
+                ensure_within_root(target_root, parent).await?;
+            }
+            // The backup is published atomically before the target changes.
+            // Its bytes remain useful even if the applied marker is damaged.
+            atomic_replace(&backup, &target).await?;
+            let _ = fs::remove_file(&applied).await;
+            return Ok(true);
+        }
+        Ok(_) => {
+            return Err(io_error(
+                "stat_backup",
+                &backup,
+                std::io::Error::other("backup is not a regular file"),
+            ));
+        }
+        Err(source) if source.kind() == std::io::ErrorKind::NotFound => {}
+        Err(source) => return Err(io_error("stat_backup", &backup, source)),
+    }
+
+    let marker: AppliedMarker = match fs::read(&applied).await {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(|source| StorageError::Json {
+            path: applied.clone(),
+            source,
+        })?,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => return Ok(false),
         Err(source) => return Err(io_error("read_applied_marker", &applied, source)),
     };
-    let target = target_root.join(&entry.relative);
-    let backup = staging_root.join(BACKUP_DIR_NAME).join(&entry.relative);
-    let backup_exists = backup.is_file();
-
-    // If a backup exists, restoring it is always the right answer: it is the
-    // exact pre-transaction bytes. Consuming it also makes a second recovery a
-    // no-op instead of a second destructive step.
-    if backup_exists {
-        if let Some(parent) = target.parent() {
-            fs::create_dir_all(parent)
-                .await
-                .map_err(|source| io_error("create_target", parent, source))?;
-        }
-        atomic_replace(&backup, &target).await?;
-        let _ = fs::remove_file(&applied).await;
-        return Ok(true);
-    }
-
     // No backup. Only a marker that explicitly says "the target did not exist"
     // may delete it, and only when the bytes are the ones we published. A
     // hash match alone is not ownership: an earlier install of the same version
-    // leaves identical bytes. Legacy markers carry no pre-state, so they never
-    // authorize a delete.
-    if marker.existed != Some(false) {
+    // leaves identical bytes.
+    if marker.existed || marker.sha1 != entry.sha1 {
         return Ok(false);
     }
     match fs::symlink_metadata(&target).await {
@@ -1037,6 +995,9 @@ async fn rollback_entry(
             return Ok(false);
         }
         Err(source) => return Err(io_error("stat_target", &target, source)),
+    }
+    if let Some(parent) = target.parent() {
+        ensure_within_root(target_root, parent).await?;
     }
     let actual = hash_file(&target).await?;
     if actual != marker.sha1 {
@@ -1163,6 +1124,7 @@ async fn hash_file(path: &Path) -> Result<String, StorageError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::checksum::sha1_hex;
     use serde_json::json;
     use std::fs;
     use tempfile::tempdir_in;
@@ -1216,7 +1178,7 @@ mod tests {
         // exactly like a second install of an already-installed version.
         fs::write(
             staging.join(APPLIED_DIR_NAME).join("marker.json"),
-            sha1_hex(old),
+            serde_json::to_vec(&json!({ "sha1": sha1_hex(old), "existed": true })).unwrap(),
         )
         .unwrap();
         fs::write(staging.join(BACKUP_DIR_NAME).join("marker.json"), previous).unwrap();
@@ -1252,7 +1214,7 @@ mod tests {
         root: &Path,
         relative: &str,
         sha1: &str,
-        existed: Option<bool>,
+        existed: bool,
         target_bytes: Option<&[u8]>,
         backup_bytes: Option<&[u8]>,
         version: u32,
@@ -1264,14 +1226,11 @@ mod tests {
         fs::create_dir_all(staging.join(BACKUP_DIR_NAME)).unwrap();
         let applied = staging.join(APPLIED_DIR_NAME).join(relative);
         fs::create_dir_all(applied.parent().unwrap()).unwrap();
-        match existed {
-            Some(existed) => fs::write(
-                &applied,
-                serde_json::to_vec(&json!({ "sha1": sha1, "existed": existed })).unwrap(),
-            )
-            .unwrap(),
-            None => fs::write(&applied, sha1).unwrap(),
-        }
+        fs::write(
+            &applied,
+            serde_json::to_vec(&json!({ "sha1": sha1, "existed": existed })).unwrap(),
+        )
+        .unwrap();
         if let Some(bytes) = target_bytes {
             fs::write(root.join(relative), bytes).unwrap();
         }
@@ -1316,7 +1275,7 @@ mod tests {
             &root,
             "marker.json",
             &sha1,
-            Some(true),
+            true,
             Some(bytes),
             None,
             1,
@@ -1331,26 +1290,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_legacy_marker_never_authorizes_a_delete() {
+    async fn a_damaged_marker_does_not_authorize_a_delete() {
         let dir = test_dir();
         let root = dir.path().join("game");
         fs::create_dir_all(&root).unwrap();
         let root = fs::canonicalize(&root).unwrap();
         let bytes = b"same";
-        crash_fixture(
+        let staging = crash_fixture(
             &root,
             "marker.json",
             &sha1_hex(bytes),
-            None,
+            false,
             Some(bytes),
             None,
             1,
             "Applying",
         );
-        InstallTransaction::recover(state_dir_for(&root))
+        fs::write(staging.join(APPLIED_DIR_NAME).join("marker.json"), b"{").unwrap();
+        let report = InstallTransaction::recover(state_dir_for(&root))
             .await
             .unwrap();
+        assert_eq!(report.skipped, 1);
+        assert!(staging.is_dir());
         assert_eq!(fs::read(root.join("marker.json")).unwrap(), bytes);
+    }
+
+    #[tokio::test]
+    async fn recovery_restores_a_published_backup_when_the_marker_is_lost_or_damaged() {
+        for damaged in [false, true] {
+            let dir = test_dir();
+            let root = dir.path().join("game");
+            fs::create_dir_all(&root).unwrap();
+            let root = fs::canonicalize(&root).unwrap();
+            let staging = crash_fixture(
+                &root,
+                "marker.json",
+                &sha1_hex(b"new!"),
+                true,
+                Some(b"new!"),
+                Some(b"old!"),
+                MANIFEST_VERSION,
+                "Applying",
+            );
+            let marker = staging.join(APPLIED_DIR_NAME).join("marker.json");
+            if damaged {
+                fs::write(marker, b"{").unwrap();
+            } else {
+                fs::remove_file(marker).unwrap();
+            }
+            let report = InstallTransaction::recover(state_dir_for(&root))
+                .await
+                .unwrap();
+            assert_eq!(report.rolled_back, 1);
+            assert_eq!(fs::read(root.join("marker.json")).unwrap(), b"old!");
+            assert!(!staging.exists());
+        }
     }
 
     #[tokio::test]
@@ -1364,7 +1358,7 @@ mod tests {
             &root,
             "marker.json",
             &sha1_hex(bytes),
-            Some(false),
+            false,
             Some(bytes),
             None,
             1,
@@ -1395,7 +1389,7 @@ mod tests {
             &root,
             "marker.json",
             &sha1_hex(new_bytes),
-            Some(true),
+            true,
             Some(new_bytes),
             Some(old_bytes),
             1,
@@ -1424,7 +1418,7 @@ mod tests {
             &root,
             "marker.json",
             &sha1_hex(bytes),
-            Some(false),
+            false,
             Some(bytes),
             None,
             99,

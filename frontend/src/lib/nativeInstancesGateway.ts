@@ -2,7 +2,7 @@
 // truth come from AppService. Keep fields in sync with contract, never localStorage.
 // Exact consumer shapes of ylmcl-contract/src/instances.rs (engineering round 21; wire protocol v1).
 import type { DownloadTaskSnapshot } from "./nativeDownloadTasks";
-import { publishInstallJob, invokePackImport } from "./nativeTransferActivity";
+import { publishInstallJob, startDownload } from "./nativeTransferActivity";
 /** The five wire policies; names are part of the contract. */
 export type IsolationPolicy =
   "off" | "mod_capable" | "non_release" | "mod_capable_or_non_release" | "all";
@@ -86,23 +86,12 @@ export interface LauncherSettings {
   sources: {
     file_downloads: SourcePreference;
     version_list: SourcePreference;
-    community_resources: SourcePreference;
   };
   download: {
     concurrency: ConcurrencyLimit;
     speed_limit: SpeedLimit;
     target_dir?: string;
     cache_dir?: string;
-  };
-  display: {
-    mod_name_style: "translated_then_file" | "file_then_translated";
-    hide_quilt_mods: boolean;
-  };
-  auxiliary: {
-    game_update_prompts: { release: boolean; snapshot: boolean };
-    chinese_for_new_instances: boolean;
-    launcher_update: "off" | "notify";
-    announcements: "off" | "unread_only" | "all";
   };
 }
 export interface SetLauncherSettingsRequest {
@@ -158,9 +147,7 @@ export interface LaunchReport {
 export interface InstancesGateway {
   update(request: {
     instance_id: string;
-    java?: string;
     player_name: string;
-    memory_mb: number;
   }): Promise<InstanceSummary>;
   launch(
     instanceId: string,
@@ -266,13 +253,6 @@ export const nativeInstances: InstancesGateway = {
     return invoke("set_instance_loader", { request });
   },
   async importModpack(request) {
-    const title =
-      request.name || request.path.split(/[\\/]/).pop() || "本地整合包";
-    return invokePackImport(
-      "import_modpack",
-      { request },
-      title,
-      "正在打开本地整合包",
-    );
+    return startDownload({ kind: "import_pack", request: { pack: request, installer_java: null } });
   },
 };

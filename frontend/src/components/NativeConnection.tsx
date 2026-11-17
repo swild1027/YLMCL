@@ -22,6 +22,9 @@ import {
   controlTransfer,
   dismissTransfer,
   openDownloadSource,
+  readDownloadHistory,
+  readDownloadOrigins,
+  readDownloadTask,
   type TransferActivity,
 } from "../lib/nativeTransferActivity";
 import {
@@ -32,7 +35,7 @@ import {
   type DownloadStage,
 } from "../lib/downloadStages";
 import { formatTransferRate } from "../lib/downloadStages";
-import type { UrlDownloadResult } from "../lib/nativeDownloadTasks";
+import { isActiveTask, type UrlDownloadResult, type DownloadTaskSummary, type DownloadTaskPage, type DownloadOriginActivity } from "../lib/nativeDownloadTasks";
 import DownloadLinkDialog from "./DownloadLinkDialog";
 import "../pages/secondary.css";
 import "../pages/native-product.css";
@@ -175,7 +178,7 @@ function JobLog({
   enabled: boolean;
   executionId: string;
   jobId: string;
-  snapshot: JobStatusSnapshot | null;
+  snapshot: (TransferActivity['execution'] & Pick<TransferActivity, 'state' | 'error'>) | null;
   visible: boolean;
 }) {
   const tail = useRef({ lines: [] as string[], revision: 0 });
@@ -344,7 +347,7 @@ function TaskCard({
         execution: task.execution_id,
       };
     }
-  }, [task.execution_id, task.network_bytes, task.updated_unix_ms]);
+  });
   const active = ["running", "paused", "cancelling"].includes(task.state);
   const snapshot = task.execution,
     activity = snapshot.activity;
@@ -547,28 +550,6 @@ function TaskCard({
           下载进度未能保存。{getErrorMessage(task.persistence_error)}
         </p>
       )}
-      {task.sources.length > 0 && (
-        <details className="native-job-files">
-          <summary>下载来源与共享预算</summary>
-          <ul>
-            {task.sources.map((source) => (
-              <li key={source.origin}>
-                <strong>{source.origin}</strong>
-                <span>
-                  {source.active_requests} 个请求正在传输，
-                  {source.queued_requests} 个等待，来源上限{" "}
-                  {source.request_limit}
-                  {source.retry_after_ms !== null
-                    ? "，等待约 " +
-                      Math.ceil(source.retry_after_ms / 1000) +
-                      " 秒"
-                    : ""}
-                </span>
-              </li>
-            ))}
-          </ul>
-        </details>
-      )}
       {task.previous_attempts.length > 0 && (
         <details className="native-job-files">
           <summary>此前的 {task.previous_attempts.length} 次执行</summary>
@@ -587,7 +568,7 @@ function TaskCard({
       <JobLog
         jobId={task.task_id}
         executionId={task.execution_id}
-        snapshot={snapshot}
+        snapshot={{ ...snapshot, state: task.state, error: task.error }}
         visible={visible}
         enabled={
           active &&
@@ -602,6 +583,90 @@ function TaskCard({
     </section>
   );
 }
+function OriginPanel({ running }: { running: boolean }) {
+  const [open, setOpen] = useState(false);
+  const [sources, setSources] = useState<DownloadOriginActivity[]>([]);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!open) return;
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      try {
+        const latest = await readDownloadOrigins();
+        if (!disposed) {
+          setSources(latest);
+          setError("");
+        }
+      } catch (cause) {
+        if (!disposed) setError(getErrorMessage(cause));
+      }
+      if (!disposed && running) timer = setTimeout(read, 750);
+    }
+    void read();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [open, running]);
+  return (
+    <details className="native-job-files" onToggle={(event) => setOpen(event.currentTarget.open)}>
+      <summary>下载来源与共享预算</summary>
+      {error && <p role="alert">{error}</p>}
+      {!error && !sources.length && <p>当前没有来源活动。</p>}
+      <ul>
+        {sources.map((source) => (
+          <li key={source.origin}>
+            <strong>{source.origin}</strong>
+            <span>{source.active_requests} 个请求正在传输，{source.queued_requests} 个等待，来源上限 {source.request_limit}
+              {source.retry_after_ms === null ? "" : "，等待约 " + Math.ceil(source.retry_after_ms / 1000) + " 秒"}
+            </span>
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+function TaskDetail({ summary, onImportLocal }: {
+  summary: DownloadTaskSummary;
+  onImportLocal: () => void;
+}) {
+  const [task, setTask] = useState<TransferActivity>();
+  const [error, setError] = useState("");
+  const [revision, retry] = useState(0);
+  const { task_id: id, execution_id, state } = summary;
+  const active = isActiveTask(summary);
+  useEffect(() => {
+    let disposed = false;
+    let timer: ReturnType<typeof setTimeout>;
+    async function read() {
+      try {
+        const detail = await readDownloadTask(id);
+        if (!disposed) {
+          setTask(detail);
+          setError("");
+        }
+      } catch (cause) {
+        if (!disposed) setError(getErrorMessage(cause));
+      }
+      if (!disposed && active) timer = setTimeout(read, 400);
+    }
+    void read();
+    return () => { disposed = true; clearTimeout(timer); };
+  }, [id, execution_id, state, active, revision]);
+  return (
+    <>
+      {error && (
+        <div role="alert">
+          <p>{error}</p>
+          <button className="button" onClick={() => retry((value) => value + 1)}>重新读取</button>
+        </div>
+      )}
+      {task?.execution_id === execution_id
+        ? <TaskCard task={task} visible onImportLocal={onImportLocal} />
+        : !error && <p role="status">正在读取任务详情…</p>}
+    </>
+  );
+}
+
 export default function NativeConnection({
   visible,
   onImportLocal,
@@ -609,7 +674,31 @@ export default function NativeConnection({
   visible: boolean;
   onImportLocal: () => void;
 }) {
-  const { tasks, error, loading } = useDownloadTaskObservation();
+  const { tasks, error, loading, revision, latest_finished } = useDownloadTaskObservation();
+  const [history, setHistory] = useState<DownloadTaskPage | null>(null);
+  const [historyError, setHistoryError] = useState("");
+  const [offset, setOffset] = useState(0);
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [historyRequest, retryHistory] = useState(0);
+  useEffect(() => {
+    if (!visible) return;
+    let disposed = false;
+    void readDownloadHistory(offset, 20).then(
+      (page) => {
+        if (disposed) return;
+        setHistory(page);
+        setHistoryError([...new Set(page.issues.map((issue) => getErrorMessage(issue)))].join("\n"));
+      },
+      (cause) => { if (!disposed) setHistoryError(getErrorMessage(cause)); },
+    );
+    return () => { disposed = true; };
+  }, [visible, offset, revision, historyRequest]);
+  const rows = new Map<string, DownloadTaskSummary>();
+  for (const task of tasks) rows.set(task.task_id, task);
+  for (const task of history?.tasks ?? []) if (!rows.has(task.task_id)) rows.set(task.task_id, task);
+  if (latest_finished && offset === 0 && !rows.has(latest_finished.task_id))
+    rows.set(latest_finished.task_id, latest_finished);
+  const focused = (selectedId ? rows.get(selectedId) : undefined) ?? tasks[0] ?? (offset === 0 ? latest_finished : null);
   const [linkForm, setLinkForm] = useState<{ id: number } | null>(null);
   const nextLinkForm = useRef(0);
   return (
@@ -635,16 +724,16 @@ export default function NativeConnection({
           }
         />
       )}
-      {error && (
+      {(error || historyError) && (
         <div className="inline-error" role="alert">
-          <p>{error}</p>
-          <button className="button" onClick={refreshTaskObservation}>
+          <p>{error || historyError}</p>
+          <button className="button" onClick={() => { refreshTaskObservation(); retryHistory((value) => value + 1); }}>
             重新读取
           </button>
         </div>
       )}
-      {!tasks.length && loading && <p role="status">正在读取下载任务…</p>}
-      {!tasks.length && !error && !loading && (
+      {visible && !rows.size && (loading || (!history && !historyError)) && <p role="status">正在读取下载任务…</p>}
+      {visible && !rows.size && history && !error && !historyError && (
         <div className="native-first-run">
           <Download size={32} strokeWidth={1.3} aria-hidden="true" />
           <div>
@@ -656,14 +745,29 @@ export default function NativeConnection({
           </a>
         </div>
       )}
-      {tasks.map((task) => (
-        <TaskCard
-          key={task.task_id}
-          task={task}
-          visible={visible}
-          onImportLocal={onImportLocal}
-        />
-      ))}
+      {visible && (
+        <>
+          {[...rows.values()].map((task) =>
+            task.task_id === focused?.task_id ? (
+              <TaskDetail key={task.task_id} summary={task} onImportLocal={onImportLocal} />
+            ) : (
+              <button className="button" type="button" key={task.task_id}
+                onClick={() => setSelectedId(task.task_id)}>
+                {task.title} · {taskPhase(task)}
+              </button>
+            ),
+          )}
+          {(offset > 0 || history?.next_offset != null) && (
+            <nav aria-label="下载历史分页">
+              <button className="button" disabled={offset === 0}
+                onClick={() => { setOffset(Math.max(0, offset - 20)); setSelectedId(null); }}>上一页</button>
+              <button className="button" disabled={history?.next_offset == null}
+                onClick={() => { if (history?.next_offset != null) setOffset(history.next_offset); setSelectedId(null); }}>下一页</button>
+            </nav>
+          )}
+          {rows.size > 0 && <OriginPanel running={tasks.length > 0} />}
+        </>
+      )}
     </section>
   );
 }

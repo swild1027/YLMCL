@@ -4,21 +4,20 @@ import {
   startTaskObservation,
   useDownloadTaskObservation,
   useNativeTransferActivity,
-  useNativeTransfers,
 } from "../lib/nativeTransferActivity";
 import { taskPhase } from "../lib/downloadStages";
 import { nativeInstanceStore } from "../lib/nativeInstanceStore";
 import ErrorBoundary from "./ErrorBoundary";
 
 export function NativeInstallProvider({ children }: { children: ReactNode }) {
-  const { tasks } = useDownloadTaskObservation();
+  const { tasks, latest_finished } = useDownloadTaskObservation();
   const targets = tasks
     .map(
       (task) =>
         `${task.task_id}:${task.execution_id}:${task.instance_id}:${task.state}`,
     )
     .sort()
-    .join("|");
+    .join("|") + (latest_finished?.execution_id ?? "");
   useEffect(() => {
     if (!("__TAURI_INTERNALS__" in window)) return;
     void nativeInstanceStore.refresh().catch(() => {});
@@ -38,7 +37,7 @@ export function NativeDownloadIndicator({
   onOpen: () => void;
 }) {
   const transfer = useNativeTransferActivity();
-  const transfers = useNativeTransfers();
+  const { latest_finished } = useDownloadTaskObservation();
   const target = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     const flights = new Set<HTMLElement>();
@@ -93,7 +92,7 @@ export function NativeDownloadIndicator({
       flights.forEach((flight) => flight.remove());
     };
   }, []);
-  if (!transfers.length && !busy) return null;
+  if (!transfer && !latest_finished && !busy) return null;
   return (
     <button
       type="button"
@@ -108,7 +107,7 @@ export function NativeDownloadIndicator({
         <small>
           {transfer
             ? taskPhase(transfer)
-            : `${transfers.length} 个任务 · 查看结果`}
+            : latest_finished ? taskPhase(latest_finished) : "查看任务"}
         </small>
       </span>
     </button>

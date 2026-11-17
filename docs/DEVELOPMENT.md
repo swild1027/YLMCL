@@ -24,7 +24,7 @@ pnpm run build:native
 pnpm native:build
 ```
 
-根7个crate不包括独立Tauri；需要时另外执行`cargo test --manifest-path frontend/src-tauri/Cargo.toml --locked --lib`。临时验证`custom-protocol`时先构建native前端，再构建内嵌资产的壳，记录实际编译选项；普通debug默认devUrl，不能将它当脱离Vite可运行的产物。
+根工作区和独立 Tauri 工作区分别验证。`node scripts/check.mjs --scope native` 包含 Tauri 单测和 `tests/` 中的集成测试。验证 `custom-protocol` 时先构建 native 前端，再构建内嵌资产的壳并记录编译选项。普通 debug 壳使用 devUrl。
 
 ## Windows原生验收
 
@@ -38,7 +38,7 @@ pwsh -File scripts/stage-native.ps1 -SourceExe '本次构建的确切exe绝对�
 
 ## 检查与清理
 
-`node scripts/check.mjs --scope repository|rust|frontend|native|all`是显式检查入口，`--plan`只列命令。只跑受影响部分。文档检查覆盖当前导航和档案摘要，不执行旧协调工具。
+`node scripts/check.mjs --scope repository|rust|frontend|native|browser|all` 是检查入口，`--plan` 只列命令。浏览器门使用独立 Vite 端口执行 preview 与 native IPC 桩脚本。使用外置 Playwright 时设置 `PLAYWRIGHT_MODULE`，使用已安装的 Chromium 兼容浏览器时设置 `BROWSER_EXECUTABLE`。按变更范围选择检查。
 
 `node scripts/workspace-hygiene.mjs`默认只读。实际清理遵循AGENTS的数据/路径边界；不能将target整体当缓存。Windows删除/移动先验证绝对路径和reparsepoint，保留未交成果、实例、世界和证据。自定义Cargo target只删除其中已识别debug/release等构建目录，不能连同邻接验收材料一起删除。
 

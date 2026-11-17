@@ -65,7 +65,7 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
       publish({
         loading: false,
         refreshing: false,
-        error: getErrorMessage(result.reason),
+        error: `实例列表读取失败。${getErrorMessage(result.reason)}`,
       });
       throw result.reason;
     }
@@ -85,10 +85,9 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
     }
   }
   async function mutate<T>(operation: () => Promise<T>) {
+    let result: T;
     try {
-      const result = await operation();
-      await refresh();
-      return result;
+      result = await operation();
     } catch (cause) {
       if (
         typeof cause === "object" &&
@@ -96,10 +95,13 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
         "code" in cause &&
         cause.code === "cancelled"
       )
-        await refresh();
+        await refresh().catch(() => {});
       else publish({ refreshing: false, error: getErrorMessage(cause) });
       throw cause;
     }
+    // The list publishes its own read error. The completed write still succeeds.
+    await refresh().catch(() => {});
+    return result;
   }
   async function importAndInstall(path: string, name?: string) {
     publish({ error: "" });
@@ -114,20 +116,8 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
       mutate(() => adapter.create(request)),
     rename: (instanceId: string, name: string) =>
       mutate(() => adapter.rename({ instance_id: instanceId, name })),
-    update: (
-      instanceId: string,
-      playerName: string,
-      java: string,
-      memoryMb: number,
-    ) =>
-      mutate(() =>
-        adapter.update({
-          instance_id: instanceId,
-          player_name: playerName,
-          ...(java ? { java } : {}),
-          memory_mb: memoryMb,
-        }),
-      ),
+    update: (instanceId: string, playerName: string) =>
+      mutate(() => adapter.update({ instance_id: instanceId, player_name: playerName })),
     setLoader: (
       instanceId: string,
       loader: { id: string; version: string } | null,

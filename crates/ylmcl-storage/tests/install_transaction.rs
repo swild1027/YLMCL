@@ -214,21 +214,18 @@ async fn recover_restores_a_hard_link_backup_after_a_crash_mid_apply() {
     let state_dir = instance.join(".ylmcl");
     fs::create_dir_all(&state_dir).await.unwrap();
     let staging = state_dir.join(".ylmcl-txn-crash");
-    fs::create_dir_all(staging.join("files/libraries"))
-        .await
-        .unwrap();
     fs::create_dir_all(staging.join("backup/libraries"))
         .await
         .unwrap();
     fs::create_dir_all(staging.join(".applied/libraries"))
         .await
         .unwrap();
-    fs::write(staging.join(".applied/libraries/a.jar"), sha1_hex(b"new-a"))
-        .await
-        .unwrap();
-    fs::write(staging.join("files/libraries/a.jar"), b"new-a")
-        .await
-        .unwrap();
+    fs::write(
+        staging.join(".applied/libraries/a.jar"),
+        serde_json::to_vec(&json!({"sha1": sha1_hex(b"new-a"), "existed": true})).unwrap(),
+    )
+    .await
+    .unwrap();
     fs::write(staging.join("backup/libraries/a.jar"), b"old")
         .await
         .unwrap();

@@ -3,9 +3,9 @@ use ylmcl_contract::{CommandError, ErrorCode, MemorySetting, VersionMemoryPrevie
 pub(crate) fn memory_mb(
     requested: Option<i32>,
     saved: Option<MemorySetting>,
-    instance_default: Option<i32>,
 ) -> Result<i32, CommandError> {
     if let Some(megabytes) = requested {
+        ylmcl_contract::validate_memory_mb(megabytes)?;
         return Ok(megabytes);
     }
     let system_total = if saved == Some(MemorySetting::Auto) {
@@ -13,16 +13,18 @@ pub(crate) fn memory_mb(
     } else {
         None
     };
-    allocation(saved, instance_default, system_total)
+    allocation(saved, system_total)
 }
 
 fn allocation(
     saved: Option<MemorySetting>,
-    instance_default: Option<i32>,
     system_total: Option<u64>,
 ) -> Result<i32, CommandError> {
     match saved {
-        Some(MemorySetting::Fixed { megabytes }) => Ok(megabytes),
+        Some(MemorySetting::Fixed { megabytes }) => {
+            ylmcl_contract::validate_memory_mb(megabytes)?;
+            Ok(megabytes)
+        }
         Some(MemorySetting::Auto) => system_total
             .map(|total| (total / 2).clamp(512, 8192) as i32)
             .ok_or_else(|| {
@@ -31,20 +33,19 @@ fn allocation(
                     "cannot determine system memory for automatic allocation",
                 )
             }),
-        Some(MemorySetting::FollowGlobal) | None => Ok(instance_default.unwrap_or(4096)),
+        Some(MemorySetting::FollowGlobal) | None => Ok(4096),
     }
 }
 
 pub(crate) fn memory_preview(
     saved: Option<MemorySetting>,
-    instance_default: Option<i32>,
 ) -> Result<VersionMemoryPreview, CommandError> {
     let (total_mb, available_mb) = system_memory()
         .ok_or_else(|| CommandError::new(ErrorCode::InstallFailed, "cannot read system memory"))?;
     Ok(VersionMemoryPreview {
         total_mb,
         available_mb,
-        allocated_mb: allocation(saved, instance_default, Some(total_mb))?,
+        allocated_mb: allocation(saved, Some(total_mb))?,
     })
 }
 

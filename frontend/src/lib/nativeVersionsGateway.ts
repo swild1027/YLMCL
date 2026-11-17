@@ -70,11 +70,10 @@ export interface VersionOverrides {
   description?: string;
   favorite?: boolean;
   category?: Exclude<VersionCategory, "broken">;
-  isolation?: boolean;
+  isolation_policy?: import("./nativeInstancesGateway").IsolationPolicy;
   window_title?: string;
   custom_info?: string;
-  java_path?: string;
-  java_auto?: boolean;
+  java?: { kind: "auto" } | { kind: "path"; path: string };
   memory?: "follow_global" | "auto" | { fixed: { megabytes: number } };
   gc?: "follow_global" | "standard_g1" | "unspecified";
   jvm_arguments?: string[];
@@ -118,9 +117,9 @@ export const nativeVersions = {
       "version_scan_bootstrap",
     ),
   list: () => invoke<VersionPoolList>("list_version_pools"),
-  start: () =>
+  start: (includeFixedVolumes = true) =>
     invoke<{ scan_id: string; reused: boolean }>("start_version_scan", {
-      request: { include_fixed_volumes: true },
+      request: { include_fixed_volumes: includeFixedVolumes },
     }),
   status: (scanId: string) =>
     invoke<VersionScanStatus>("version_scan_status", { scanId }),
@@ -169,7 +168,7 @@ let startupScan: Promise<void> | undefined;
 export function startNativeVersionDiscovery() {
   startupScan ??= nativeVersions.bootstrap().then(async (result) => {
     if (result.should_auto_scan && result.active_scan?.state !== "scanning")
-      await nativeVersions.start();
+      await nativeVersions.start(false);
   });
   return startupScan;
 }

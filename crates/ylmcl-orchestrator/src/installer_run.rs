@@ -8,6 +8,8 @@
 
 use std::collections::BTreeMap;
 use std::ffi::OsString;
+use std::fs::File;
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -16,9 +18,8 @@ use std::time::Duration;
 use tokio::io::AsyncReadExt;
 use tokio::process::Command;
 use ylmcl_core::libraries::maven_path;
-use ylmcl_core::safe_name;
 use ylmcl_download::CancelToken;
-use ylmcl_storage::sha1_file;
+use ylmcl_storage::{sha1_file, sha1_file_blocking};
 
 use crate::installer::{InstallerProfile, InstallerSide, PlanArg, PlanContext, PlannedStep};
 use crate::zip::extract_zip;
@@ -204,15 +205,7 @@ pub async fn run_profile_observed(
         }
         let log = config.log_dir.join(format!("installer-{index}.log"));
         let tool_jar = resolve_coordinate(&step.tool, &config.libraries)?;
-        let tool_dir = config
-            .root
-            .join(".ylmcl-tools")
-            .join(safe_name(&format!("{index}-{}", step.tool)));
-        let tool_bytes =
-            std::fs::read(&tool_jar).map_err(|error| InstallerRunError::Io(error.to_string()))?;
-        extract_zip(&tool_bytes, &tool_dir, &[])
-            .map_err(|error| InstallerRunError::Io(format!("extract tool: {error}")))?;
-        let main_class = read_main_class(&tool_dir, &step.tool)?;
+        let main_class = read_main_class(&tool_jar, &step.tool)?;
 
         let mut classpath = Vec::new();
         classpath.push(tool_jar.clone());
@@ -237,7 +230,15 @@ pub async fn run_profile_observed(
             output_limit_bytes: config.output_limit_bytes,
             log: &log,
         };
-        let outcome = run_command(&config.java, &args, &config.root, &limits, cancel).await?;
+        let truncated = run_command(
+            &step.tool,
+            &config.java,
+            &args,
+            &config.root,
+            &limits,
+            cancel,
+        )
+        .await?;
         for output in &step.outputs {
             verify_output(output, &step.tool, config).await?;
         }
@@ -246,7 +247,7 @@ pub async fn run_profile_observed(
             ran: true,
             log: Some(log),
             outputs: output_reports(step, config).await?,
-            output_truncated: outcome.truncated,
+            output_truncated: truncated,
         };
         if let Some(products) = products.as_deref() {
             record_products(products, config, &mut report.products).await?;
@@ -257,7 +258,7 @@ pub async fn run_profile_observed(
             tool: step_report.tool.clone(),
             ran: true,
             outputs: step_report.outputs.len(),
-            output_truncated: outcome.truncated,
+            output_truncated: truncated,
         });
         report.steps.push(step_report);
     }
@@ -323,10 +324,28 @@ fn join_classpath(paths: &[PathBuf]) -> String {
         .join(separator)
 }
 
-fn read_main_class(tool_dir: &Path, tool: &str) -> Result<String, InstallerRunError> {
-    let manifest = tool_dir.join("META-INF").join("MANIFEST.MF");
-    let bytes =
-        std::fs::read(&manifest).map_err(|error| InstallerRunError::Io(error.to_string()))?;
+fn read_main_class(tool_jar: &Path, tool: &str) -> Result<String, InstallerRunError> {
+    const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+    let archive_error = |error: &dyn std::fmt::Display| {
+        InstallerRunError::Io(format!("read {} manifest: {error}", tool_jar.display()))
+    };
+    let file = File::open(tool_jar).map_err(|error| archive_error(&error))?;
+    let mut archive = ::zip::ZipArchive::new(file).map_err(|error| archive_error(&error))?;
+    let manifest = match archive.by_name("META-INF/MANIFEST.MF") {
+        Ok(manifest) => manifest,
+        Err(::zip::result::ZipError::FileNotFound) => {
+            return Err(InstallerRunError::MissingMainClass(tool.to_owned()));
+        }
+        Err(error) => return Err(archive_error(&error)),
+    };
+    let mut bytes = Vec::new();
+    manifest
+        .take(MAX_MANIFEST_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| archive_error(&error))?;
+    if bytes.len() as u64 > MAX_MANIFEST_BYTES {
+        return Err(archive_error(&"manifest exceeds 1 MiB"));
+    }
     let text = String::from_utf8_lossy(&bytes);
     parse_manifest_main_class(&text)
         .ok_or_else(|| InstallerRunError::MissingMainClass(tool.to_string()))
@@ -611,15 +630,31 @@ pub struct InstallerArtifact {
     pub sha1: String,
 }
 
-/// Hash every regular file below `root`, keyed by its root-relative path.
+/// Hash candidate products under the two publishable game directories.
 ///
 /// The installer runs in a staging root that starts with copies of its own
 /// inputs. Diffing the tree before and after proves which files the processors
 /// actually created or changed, without trusting a profile that declares no
 /// outputs (NeoForge's current profile is such a case).
-pub fn snapshot_tree(root: &Path) -> Result<BTreeMap<PathBuf, String>, InstallerRunError> {
+pub fn snapshot_artifacts(root: &Path) -> Result<BTreeMap<PathBuf, String>, InstallerRunError> {
     let mut files = BTreeMap::new();
-    let mut stack = vec![root.to_path_buf()];
+    let mut stack = Vec::new();
+    for name in ["libraries", "versions"] {
+        let directory = root.join(name);
+        match std::fs::symlink_metadata(&directory) {
+            Ok(metadata) if metadata.is_dir() && !metadata.file_type().is_symlink() => {
+                stack.push(directory)
+            }
+            Ok(_) => {}
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => {
+                return Err(InstallerRunError::Io(format!(
+                    "stat {}: {error}",
+                    directory.display()
+                )));
+            }
+        }
+    }
     while let Some(directory) = stack.pop() {
         let entries = std::fs::read_dir(&directory).map_err(|error| {
             InstallerRunError::Io(format!("read {}: {error}", directory.display()))
@@ -628,22 +663,22 @@ pub fn snapshot_tree(root: &Path) -> Result<BTreeMap<PathBuf, String>, Installer
             let entry =
                 entry.map_err(|error| InstallerRunError::Io(format!("read entry: {error}")))?;
             let path = entry.path();
-            let metadata = entry.metadata().map_err(|error| {
+            let file_type = entry.file_type().map_err(|error| {
                 InstallerRunError::Io(format!("stat {}: {error}", path.display()))
             })?;
-            if metadata.is_dir() {
+            if file_type.is_dir() {
                 stack.push(path);
                 continue;
             }
-            if !metadata.is_file() {
+            if !file_type.is_file() {
                 continue;
             }
             let relative = path.strip_prefix(root).map_err(|_| {
                 InstallerRunError::Io("a snapshot path escaped its root".to_string())
             })?;
-            let bytes =
-                std::fs::read(&path).map_err(|error| InstallerRunError::Io(error.to_string()))?;
-            files.insert(relative.to_path_buf(), ylmcl_storage::sha1_hex(&bytes));
+            let sha1 = sha1_file_blocking(&path)
+                .map_err(|error| InstallerRunError::Io(error.to_string()))?;
+            files.insert(relative.to_path_buf(), sha1);
         }
     }
     Ok(files)
@@ -654,7 +689,7 @@ pub fn changed_artifacts(
     root: &Path,
     before: &BTreeMap<PathBuf, String>,
 ) -> Result<Vec<InstallerArtifact>, InstallerRunError> {
-    let after = snapshot_tree(root)?;
+    let after = snapshot_artifacts(root)?;
     let mut artifacts = Vec::new();
     for (relative, sha1) in after {
         if before.get(&relative) == Some(&sha1) {
@@ -702,22 +737,17 @@ pub struct CommandLimit<'a> {
     pub log: &'a Path,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct CommandOutcome {
-    pub exit_code: Option<i32>,
-    pub truncated: bool,
-}
-
 /// Run one already-built command with bounded lifetime and output. stdout and
 /// stderr are merged into one log; the file never exceeds the configured
 /// limit, and the tail is replaced by a truncation marker.
-pub async fn run_command(
+async fn run_command(
+    tool: &str,
     program: &Path,
     args: &[OsString],
     cwd: &Path,
     limit: &CommandLimit<'_>,
     cancel: &CancelToken,
-) -> Result<CommandOutcome, InstallerRunError> {
+) -> Result<bool, InstallerRunError> {
     if let Some(parent) = limit.log.parent() {
         std::fs::create_dir_all(parent)
             .map_err(|error| InstallerRunError::Io(error.to_string()))?;
@@ -768,16 +798,18 @@ pub async fn run_command(
     write_log(limit.log, program, args, &bytes, truncated)?;
 
     match signal {
-        Signal::Exited(code) => Ok(CommandOutcome {
-            exit_code: code,
-            truncated,
+        Signal::Exited(Some(0)) => Ok(truncated),
+        Signal::Exited(code) => Err(InstallerRunError::Exit {
+            tool: tool.to_owned(),
+            code,
+            log: limit.log.to_path_buf(),
         }),
         Signal::TimedOut => Err(InstallerRunError::Timeout {
-            tool: program.display().to_string(),
+            tool: tool.to_owned(),
             log: limit.log.to_path_buf(),
         }),
         Signal::Cancelled => Err(InstallerRunError::Cancelled {
-            tool: program.display().to_string(),
+            tool: tool.to_owned(),
             log: limit.log.to_path_buf(),
         }),
     }
@@ -948,10 +980,12 @@ mod tests {
         let libraries = staging.join("libraries");
         std::fs::create_dir_all(&libraries).unwrap();
         std::fs::write(libraries.join("input.jar"), b"input").unwrap();
-        let before = snapshot_tree(&staging).unwrap();
+        let before = snapshot_artifacts(&staging).unwrap();
 
         std::fs::write(libraries.join("generated.jar"), b"generated").unwrap();
         std::fs::write(libraries.join("input.jar"), b"changed input").unwrap();
+        std::fs::create_dir_all(staging.join(".ylmcl-installer")).unwrap();
+        std::fs::write(staging.join(".ylmcl-installer/unpacked.bin"), b"private").unwrap();
         let artifacts = changed_artifacts(&staging, &before).unwrap();
         let mut names = artifacts
             .iter()
@@ -1150,7 +1184,8 @@ mod tests {
             log: &log,
         };
         let args = vec![OsString::from("/C"), OsString::from("echo hello & exit 7")];
-        let outcome = run_command(
+        let error = run_command(
+            "test processor",
             Path::new("cmd.exe"),
             &args,
             data.path(),
@@ -1158,8 +1193,12 @@ mod tests {
             &CancelToken::default(),
         )
         .await
-        .expect("the process starts");
-        assert_eq!(outcome.exit_code, Some(7));
+        .unwrap_err();
+        assert!(matches!(
+            error,
+            InstallerRunError::Exit { tool, code: Some(7), log: path }
+                if tool == "test processor" && path == log
+        ));
         let text = std::fs::read_to_string(&log).expect("log is written");
         assert!(text.contains("hello"), "{text}");
     }
@@ -1179,6 +1218,7 @@ mod tests {
             OsString::from("ping -n 6 127.0.0.1 > nul"),
         ];
         let error = run_command(
+            "test processor",
             Path::new("cmd.exe"),
             &args,
             data.path(),
@@ -1214,9 +1254,16 @@ mod tests {
             OsString::from("/C"),
             OsString::from("ping -n 6 127.0.0.1 > nul"),
         ];
-        let error = run_command(Path::new("cmd.exe"), &args, data.path(), &limit, &token)
-            .await
-            .expect_err("a cancelled process must stop");
+        let error = run_command(
+            "test processor",
+            Path::new("cmd.exe"),
+            &args,
+            data.path(),
+            &limit,
+            &token,
+        )
+        .await
+        .expect_err("a cancelled process must stop");
         assert!(
             matches!(error, InstallerRunError::Cancelled { .. }),
             "{error}"

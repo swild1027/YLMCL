@@ -88,7 +88,15 @@ function PlayerModel({
       media = matchMedia("(prefers-reduced-motion: reduce)"),
       mobile = matchMedia("(max-width:540px)");
     let remove = () => {};
+    let pendingFrame: number | null = null;
+    let pointerX = 0;
+    let pointerY = 0;
+    const cancelPose = () => {
+      if (pendingFrame !== null) cancelAnimationFrame(pendingFrame);
+      pendingFrame = null;
+    };
     const reset = () => {
+      cancelPose();
       current.current = {
         ...current.current,
         bodyYaw: 0,
@@ -98,19 +106,25 @@ function PlayerModel({
       };
       renderer.current?.update(current.current);
     };
-    const track = (event: PointerEvent) => {
-      if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
+    const updatePose = () => {
+      pendingFrame = null;
       const rect = element.getBoundingClientRect();
       current.current = {
         ...current.current,
         ...inventoryPose(
           rect.width,
           rect.height,
-          event.clientX - rect.left,
-          event.clientY - rect.top,
+          pointerX - rect.left,
+          pointerY - rect.top,
         ),
       };
       renderer.current?.update(current.current);
+    };
+    const track = (event: PointerEvent) => {
+      if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
+      pointerX = event.clientX;
+      pointerY = event.clientY;
+      pendingFrame ??= requestAnimationFrame(updatePose);
     };
     const leave = (event: PointerEvent) => {
       if (!event.relatedTarget) reset();
@@ -127,6 +141,7 @@ function PlayerModel({
       window.addEventListener("blur", reset);
       document.addEventListener("visibilitychange", visibility);
       remove = () => {
+        cancelPose();
         window.removeEventListener("pointermove", track);
         window.removeEventListener("pointerout", leave);
         window.removeEventListener("blur", reset);

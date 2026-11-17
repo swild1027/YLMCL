@@ -13,6 +13,8 @@ Rust源码是当前契约。本文只作定位，不复制DTO或历次交付流�
 | adapters | `crates/ylmcl-cli/`、`frontend/src-tauri/` | 调同一AppService，不重建业务规则 |
 | UI | `frontend/src/lib/`、`frontend/src/pages/` | Gateway、展示、选择草稿；与Rust DTO一致 |
 
-重点接口从源码定位：`tasks.rs`的持久下载配方/状态、`settings.rs`的设置、`instances.rs`的实例、`java.rs`的运行时/目录/固定工件。Java实现仅在未合候选上时不能按main已具备来调用；先看真实HEAD。
+- `contract/tasks.rs` 定义 `DownloadRecipe` 和任务视图。`start_download` 接收配方，`active_downloads` 提供活跃摘要，`download_history` 分页，`status_download` 读取单条详情。`download_origin_activity` 读取共享调度器。`app/tasks.rs` 持有任务记录和恢复逻辑。
+- `contract/commands.rs` 的安装目标有实例 ID 与指定目录两种。托管实例的路径和版本由 AppService 解析，CLI 的目录入口提供目录和版本。
+- `contract/settings.rs` 的启动器设置以完整对象替换。`contract/versions.rs` 的版本设置覆盖写入实例文档，Java、内存与布局使用同一 App 写入口。Java 清单快照由 `list_java` 读取，由发现、重扫、添加与安装用例更新。
 
 任何资源在任务/事务/进程之间只有一个权威所有者。UI退订不取消后台操作；文件存在不证明发布完成，发布完成不证明游戏内部启用。preview与native分别构建，IPC失败明确报错。

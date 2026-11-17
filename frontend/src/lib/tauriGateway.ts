@@ -4,14 +4,6 @@
 import type { LauncherGateway } from "./types";
 
 // Wire shapes from ylmcl-contract/src/commands.rs; never instance view models.
-export interface StartInstallRequest {
-  version: string;
-  game_dir: string;
-  cache?: string;
-  instance_id?: string;
-  source_mode?: "auto" | "official" | "bmclapi";
-  concurrency?: "auto" | "guarded" | { fixed: { level: number } };
-}
 export interface CommandError {
   code: string;
   message: string;
@@ -63,7 +55,6 @@ export interface DesktopTransport {
   listVersions(): Promise<{
     versions: { id: string; kind: string; released: string }[];
   }>;
-  startInstall(request: StartInstallRequest): Promise<{ job_id: string }>;
   cancel(jobId: string): Promise<{ job_id: string; cancelled: boolean }>;
   status(jobId: string): Promise<JobStatusSnapshot>;
   /** Optional so an older shell still satisfies the transport; native mode has it. */
@@ -77,9 +68,6 @@ export class TauriGateway implements DesktopTransport {
   constructor(private transport: DesktopTransport) {}
   listVersions() {
     return this.transport.listVersions();
-  }
-  startInstall(request: StartInstallRequest) {
-    return this.transport.startInstall(request);
   }
   cancel(jobId: string) {
     return this.transport.cancel(jobId);
@@ -105,10 +93,6 @@ export const nativeTransport: DesktopTransport = {
   async listVersions() {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("list_versions");
-  },
-  async startInstall(request) {
-    const { invoke } = await import("@tauri-apps/api/core");
-    return invoke("start_install", { request });
   },
   async cancel(jobId) {
     const { invoke } = await import("@tauri-apps/api/core");

@@ -264,16 +264,9 @@ fn scratch_game_dir() -> TempDir {
 }
 
 fn request(game: &std::path::Path) -> StartInstallRequest {
-    StartInstallRequest {
-        version: VERSION.to_string(),
-        game_dir: game.to_path_buf(),
-        cache: None,
-        concurrency: Some(ConcurrencyLimit::Fixed { level: 1 }),
-        source_mode: None,
-        instance_id: None,
-        installer_java: None,
-        installer_sha1: None,
-    }
+    let mut request = StartInstallRequest::new(VERSION, game);
+    request.concurrency = Some(ConcurrencyLimit::Fixed { level: 1 });
+    request
 }
 
 async fn collect_until_finished(
@@ -372,9 +365,7 @@ async fn shutdown_saves_an_interrupted_recipe_and_explicit_continue_finishes_it(
         .unwrap();
     tokio::time::timeout(Duration::from_secs(5), async {
         while !service
-            .download_status(&first.task_id)
-            .unwrap()
-            .sources
+            .download_origin_activity()
             .iter()
             .any(|source| source.active_requests > 0)
         {
@@ -704,8 +695,7 @@ async fn an_unknown_version_fails_the_job_as_an_argument_error() {
     let service = AppService::new(config(&server)).expect("service starts");
     let mut events = service.subscribe();
 
-    let mut request = request(dir.path());
-    request.version = "9.9.9".to_string();
+    let request = StartInstallRequest::new("9.9.9", dir.path());
     let started = service.start_install(request).unwrap();
     let (_, outcome) = collect_until_finished(&mut events, &started.job_id).await;
 
@@ -735,13 +725,65 @@ async fn status_rejects_an_unknown_job() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn changing_the_launcher_default_during_install_keeps_the_plan_layout() {
+    let dir = scratch_game_dir();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    server.set_delayed("/client", CLIENT, Duration::from_millis(500));
+    let mut config = config(&server);
+    config.data_dir = Some(dir.path().join("launcher"));
+    let service = AppService::new(config).unwrap();
+    let instance = service
+        .create_instance(CreateInstanceRequest::new("Layout", VERSION))
+        .unwrap();
+    let mut events = service.subscribe();
+    let started = service.start_instance_install(&instance.id).unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        loop {
+            if let JobEvent::Progress {
+                job_id,
+                event:
+                    InstallEvent::FileStarted {
+                        role: ylmcl_core::FileRole::ClientJar,
+                        ..
+                    },
+            } = events.recv().await.unwrap()
+            {
+                if job_id == started.job_id {
+                    break;
+                }
+            }
+        }
+    })
+    .await
+    .expect("the prepared plan started its client transfer");
+    service
+        .set_launcher_isolation_policy(ylmcl_contract::SetLauncherIsolationRequest {
+            policy: ylmcl_core::IsolationPolicy::All,
+        })
+        .unwrap();
+    assert!(matches!(
+        service.wait(&started.job_id).await.unwrap(),
+        JobOutcome::Succeeded(_)
+    ));
+    let recorded = service.instance(&instance.id).unwrap();
+    assert_eq!(recorded.effective_isolation, Some(false));
+    assert_eq!(
+        service
+            .instance_directories(&instance.id)
+            .unwrap()
+            .writable_dir,
+        recorded.game_dir
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_empty_request_is_rejected_before_a_job_is_created() {
     let server = MockServer::start().await;
     let service = AppService::new(config(&server)).expect("service starts");
     let dir = scratch_game_dir();
 
-    let mut empty_version = request(dir.path());
-    empty_version.version = "  ".to_string();
+    let empty_version = StartInstallRequest::new("  ", dir.path());
     let error = service.start_install(empty_version).unwrap_err();
     assert_eq!(error.code, ErrorCode::InvalidArgument);
     assert!(error.message.contains("version"));
@@ -1225,16 +1267,7 @@ async fn install_and_run_on_the_same_instance_are_mutually_exclusive() {
         install_error.message
     );
     // The legacy entry point must reach the same scope for the same game tree.
-    let legacy_install = StartInstallRequest {
-        version: VERSION.to_string(),
-        game_dir: instance.game_dir.clone(),
-        cache: None,
-        concurrency: None,
-        source_mode: None,
-        instance_id: None,
-        installer_java: None,
-        installer_sha1: None,
-    };
+    let legacy_install = StartInstallRequest::new(VERSION, &instance.game_dir);
     let legacy_error = service
         .start_install(legacy_install)
         .expect_err("a legacy install of the same game tree must conflict");
@@ -1380,12 +1413,22 @@ async fn editing_runtime_configuration_preserves_identity_and_reopens() {
     let original = service
         .create_instance(CreateInstanceRequest::new("Test", "1.20.1"))
         .unwrap();
+    service
+        .set_version_settings(ylmcl_contract::SetVersionSettingsRequest {
+            instance_id: original.id.clone(),
+            settings: ylmcl_contract::VersionSettingsOverrides {
+                java: ylmcl_contract::JavaSelection::Path {
+                    path: "C:/JDK/bin/java.exe".into(),
+                },
+                memory: Some(ylmcl_contract::MemorySetting::Fixed { megabytes: 2048 }),
+                ..Default::default()
+            },
+        })
+        .unwrap();
     let changed = service
         .update_instance_config(ylmcl_contract::UpdateInstanceConfigRequest {
             instance_id: original.id.clone(),
-            java: Some(std::path::PathBuf::from("C:/JDK/bin/java.exe")),
             player_name: "M1Player".into(),
-            memory_mb: 2048,
         })
         .unwrap();
     assert_eq!(changed.id, original.id);
@@ -1399,6 +1442,7 @@ async fn editing_runtime_configuration_preserves_identity_and_reopens() {
     assert_eq!(reopened.identity, changed.identity);
     assert_eq!(reopened.java, changed.java);
     assert_eq!(reopened.memory_mb, Some(2048));
+    assert!(reopened.java.is_some());
 }
 
 // ---------------------------------------------------------------------------
@@ -1561,8 +1605,11 @@ mod local_versions {
     fn per_version_settings_round_trip_through_the_service() {
         let data = TempDir::new().unwrap();
         let service = service(data.path());
+        let instance = service
+            .create_instance(CreateInstanceRequest::new("Fixture", "1.20.1"))
+            .unwrap();
         let request = SetVersionSettingsRequest {
-            instance_id: "i-test".to_string(),
+            instance_id: instance.id.clone(),
             settings: VersionSettingsOverrides {
                 window_title: Some("YLMCL".to_string()),
                 memory: Some(ylmcl_contract::MemorySetting::Fixed { megabytes: 2048 }),
@@ -1576,7 +1623,7 @@ mod local_versions {
         assert!(saved.updated_unix_ms > 0);
         let reread = service
             .version_settings(&GetVersionSettingsRequest {
-                instance_id: "i-test".to_string(),
+                instance_id: instance.id.clone(),
             })
             .unwrap();
         assert_eq!(reread.settings, saved.settings);
@@ -1590,7 +1637,7 @@ mod local_versions {
 
         let error = service
             .set_version_settings(SetVersionSettingsRequest {
-                instance_id: "i-test".to_string(),
+                instance_id: instance.id.clone(),
                 settings: VersionSettingsOverrides {
                     memory: Some(ylmcl_contract::MemorySetting::Fixed { megabytes: 100 }),
                     ..Default::default()
@@ -1601,12 +1648,22 @@ mod local_versions {
         assert_eq!(
             service
                 .version_settings(&GetVersionSettingsRequest {
-                    instance_id: "i-test".to_string(),
+                    instance_id: instance.id.clone(),
                 })
                 .unwrap()
                 .settings,
             saved.settings,
             "a rejected update leaves the saved document unchanged"
+        );
+        assert_eq!(
+            service
+                .set_version_settings(SetVersionSettingsRequest {
+                    instance_id: "i-missing".into(),
+                    settings: saved.settings,
+                })
+                .unwrap_err()
+                .code,
+            ErrorCode::InvalidArgument
         );
     }
 
@@ -1741,10 +1798,11 @@ mod local_versions {
             .unwrap();
         let instance_id = added.versions[0].instance_id.clone().unwrap();
 
-        // Repair uses the existing install request with the version folder.
-        let request = service.instance_install_request(&instance_id).unwrap();
-        assert_eq!(request.version, "1.20.1");
-        assert_eq!(request.game_dir, std::path::absolute(root.path()).unwrap());
+        let registered = service.instance(&instance_id).unwrap();
+        assert_eq!(
+            registered.game_dir,
+            std::path::absolute(root.path()).unwrap()
+        );
 
         let preview = service
             .local_version_delete_preview(&LocalVersionDeletePreviewRequest {
@@ -1926,6 +1984,23 @@ mod local_versions {
             .expect("managed pool");
         assert_eq!(managed.pool.pool_id, instance.id);
         assert_eq!(managed.versions.len(), 1);
+        let added = service
+            .add_version_root(AddVersionRootRequest {
+                path: instance.game_dir.clone(),
+            })
+            .unwrap();
+        assert_eq!(added.pool.kind, ylmcl_contract::VersionPoolKind::Managed);
+        assert_eq!(
+            added.versions[0].instance_id.as_deref(),
+            Some(instance.id.as_str())
+        );
+        let instances = service.list_instances().unwrap().instances;
+        let for_root: Vec<_> = instances
+            .iter()
+            .filter(|entry| entry.game_dir == instance.game_dir)
+            .collect();
+        assert_eq!(for_root.len(), 1);
+        assert_eq!(for_root[0].id, instance.id);
     }
 
     #[test]
@@ -2199,6 +2274,15 @@ mod local_mods {
             std::fs::read(instance.game_dir.join("mods/same.jar")).unwrap(),
             b"replacement"
         );
+        let destination = instance.game_dir.join("mods/same.jar");
+        service
+            .install_local_mod(InstallLocalModRequest {
+                instance_id: instance.id,
+                path: destination.clone(),
+                overwrite: true,
+            })
+            .unwrap();
+        assert_eq!(std::fs::read(destination).unwrap(), b"replacement");
     }
 
     #[test]

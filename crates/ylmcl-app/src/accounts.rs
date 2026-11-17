@@ -45,13 +45,10 @@ impl AccountRecord {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct AccountsFile {
-    #[serde(default)]
     schema_version: u32,
-    #[serde(default)]
     accounts: Vec<AccountRecord>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     selected_account_id: Option<String>,
-    #[serde(default)]
     generation: u64,
 }
 
@@ -117,15 +114,12 @@ impl AccountsStore {
     fn read(&self) -> Result<AccountsFile, CommandError> {
         match std::fs::read(&self.path) {
             Ok(bytes) => {
-                let mut file: AccountsFile = serde_json::from_slice(&bytes).map_err(|error| {
+                let file: AccountsFile = serde_json::from_slice(&bytes).map_err(|error| {
                     invalid(format!(
                         "account index {} is not readable: {error}",
                         self.path.display()
                     ))
                 })?;
-                if file.schema_version == 0 {
-                    file.schema_version = ACCOUNTS_SCHEMA_VERSION;
-                }
                 if file.schema_version != ACCOUNTS_SCHEMA_VERSION {
                     return Err(invalid(format!(
                         "account index {} uses schema {} but this build writes {}",
@@ -524,7 +518,8 @@ mod tests {
         let dir = temp_dir("future-schema");
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("accounts.json");
-        let original = br#"{"schema_version":99,"accounts":[],"selected_account_id":null}"#;
+        let original =
+            br#"{"schema_version":99,"accounts":[],"selected_account_id":null,"generation":0}"#;
         std::fs::write(&path, original).unwrap();
         let store = AccountsStore::new(&dir);
         let error = store.list().expect_err("a newer schema is not readable");
@@ -637,58 +632,49 @@ mod tests {
 
     #[test]
     fn reconciliation_waits_for_the_credential_publication_transaction() {
-        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::mpsc;
 
         let dir = temp_dir("reconcile-lock");
         let store = AccountsStore::new(&dir);
         let generation = store.generation().unwrap();
         let summary = account("msa-1", "First");
-        // Wait for the writer to actually hold the publication lease instead of
-        // guessing with a sleep. Under a loaded test runner a 30 ms head start
-        // is not a guaranteed ordering.
-        let publishing = std::sync::Arc::new(AtomicBool::new(false));
+        let (publishing, publishing_rx) = mpsc::channel();
+        let (release, release_rx) = mpsc::channel();
         let writer = {
             let store = store.clone();
-            let summary = summary.clone();
-            let publishing = std::sync::Arc::clone(&publishing);
             std::thread::spawn(move || {
                 store.upsert_credential(
                     generation,
                     &summary,
                     false,
                     || {
-                        publishing.store(true, Ordering::SeqCst);
-                        std::thread::sleep(Duration::from_millis(150));
+                        publishing.send(()).unwrap();
+                        release_rx.recv().unwrap();
                         Ok(())
                     },
                     || Ok(()),
                 )
             })
         };
-        let deadline = std::time::Instant::now() + Duration::from_secs(5);
-        while !publishing.load(Ordering::SeqCst) {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the writer never entered its publication closure"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
+        publishing_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        let (scanning, scanning_rx) = mpsc::channel();
         let reader = {
             let store = store.clone();
             std::thread::spawn(move || {
                 store.reconcile(
                     || {
-                        assert!(
-                            writer.is_finished(),
-                            "the scan must start after publication releases the lease"
-                        );
+                        scanning.send(()).unwrap();
                         Ok(vec!["msa-1".to_string()])
                     },
                     |_| panic!("the published credential is not an orphan"),
                 )
             })
         };
+        let started_early = scanning_rx.recv_timeout(Duration::from_millis(100));
+        release.send(()).unwrap();
+        writer.join().unwrap().expect("publish the credential");
         reader.join().unwrap().expect("reconcile after publication");
+        assert_eq!(started_early, Err(mpsc::RecvTimeoutError::Timeout));
         assert!(!store.list().unwrap().accounts[0].needs_reauth);
         let _ = std::fs::remove_dir_all(&dir);
     }

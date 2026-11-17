@@ -128,7 +128,9 @@ export default function NativeInstanceEditor({
       ...settings,
       window_title: settings.window_title?.trim() || undefined,
       custom_info: settings.custom_info?.trim() || undefined,
-      java_path: settings.java_path?.trim() || undefined,
+      java: settings.java?.kind === "path" && settings.java.path.trim()
+        ? { kind: "path", path: settings.java.path.trim() }
+        : undefined,
       auto_join_server: settings.auto_join_server?.trim() || undefined,
       pre_launch_command: settings.pre_launch_command?.trim() || undefined,
       game_arguments: settings.game_arguments?.filter((value) => value.trim()),
@@ -531,6 +533,7 @@ function ManagedInstallation({
   const [version, setVersion] = useState(component?.version ?? "");
   const [player, setPlayer] = useState(instance.identity.name);
   const [java, setJava] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [sha, setSha] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -549,7 +552,10 @@ function ManagedInstallation({
     }
   }
   return (
-    <details className="version-panel version-advanced">
+    <details
+      className="version-panel version-advanced"
+      onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+    >
       <summary>
         组件与安装 <ChevronDown size={16} />
       </summary>
@@ -562,8 +568,6 @@ function ManagedInstallation({
               await nativeInstances.update({
                 instance_id: instance.id,
                 player_name: player.trim(),
-                java: instance.java?.path,
-                memory_mb: instance.memory_mb ?? 4096,
               });
             }
             if (
@@ -628,16 +632,18 @@ function ManagedInstallation({
         </div>
       </form>
       <div className="version-fields">
-        <JavaPathField
-          purpose="installer"
-          label="安装器 Java（可选）"
-          value={java}
-          onChange={setJava}
-          choose={nativeVersions.chooseJava}
-          placeholder="按安装要求选择 Java"
-          disabled={busy}
-          inline
-        />
+        {advancedOpen && (
+          <JavaPathField
+            purpose="installer"
+            label="安装器 Java（可选）"
+            value={java}
+            onChange={setJava}
+            choose={nativeVersions.chooseJava}
+            placeholder="按安装要求选择 Java"
+            disabled={busy}
+            inline
+          />
+        )}
         <label className="version-field">
           <span>安装器 SHA-1（可选）</span>
           <input value={sha} onChange={(event) => setSha(event.target.value)} />

@@ -425,54 +425,6 @@ fn marker_matches(record: &NativesRecord) -> Result<bool, OrchestratorError> {
     }
 }
 
-/// Clean up backups left by the pre-journal swap (`.<name>.previous-<pid>`).
-///
-/// That scheme deleted its backup right after the rename, so a leftover means
-/// the process died in that window. When the destination is missing the
-/// newest leftover is the old tree and is restored; the rest are dropped.
-pub(crate) fn sweep_legacy(destination: &Path) -> Result<Option<PathBuf>, OrchestratorError> {
-    let Some(parent) = destination.parent() else {
-        return Ok(None);
-    };
-    let name = destination
-        .file_name()
-        .map(|value| value.to_string_lossy().into_owned())
-        .unwrap_or_else(|| "natives".to_string());
-    let prefix = format!(".{name}.previous-");
-    let entries = match std::fs::read_dir(parent) {
-        Ok(entries) => entries,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(natives_io_error(parent, "list the natives parent", error)),
-    };
-    let mut legacy: Vec<PathBuf> = Vec::new();
-    for entry in entries.flatten() {
-        let Ok(file_name) = entry.file_name().into_string() else {
-            continue;
-        };
-        if file_name.starts_with(&prefix) {
-            legacy.push(entry.path());
-        }
-    }
-    if legacy.is_empty() {
-        return Ok(None);
-    }
-    legacy.sort();
-    let mut restored = None;
-    if !destination.exists() {
-        if let Some(candidate) = legacy.pop() {
-            std::fs::rename(&candidate, destination).map_err(|error| {
-                natives_io_error(&candidate, "restore a legacy natives backup", error)
-            })?;
-            sync_parent(destination)?;
-            restored = Some(destination.to_path_buf());
-        }
-    }
-    for path in legacy {
-        remove_dir_if_exists(&path)?;
-    }
-    Ok(restored)
-}
-
 /// Prove that a journal describes this instance's natives tree before
 /// touching anything.
 ///
@@ -1061,27 +1013,6 @@ mod tests {
         assert_eq!(tree(&fixture.destination), "old");
     }
 
-    #[test]
-    fn a_legacy_backup_is_restored_when_the_destination_is_missing() {
-        let fixture = Fixture::new("legacy-restore");
-        let legacy = fixture.destination.with_file_name(".test.previous-4242");
-        write_tree(&legacy, "old");
-        let restored = sweep_legacy(&fixture.destination).unwrap();
-        assert_eq!(restored.as_deref(), Some(fixture.destination.as_path()));
-        assert_eq!(tree(&fixture.destination), "old");
-        assert!(!legacy.exists());
-    }
-
-    #[test]
-    fn legacy_backups_are_dropped_when_the_destination_exists() {
-        let fixture = Fixture::new("legacy-drop");
-        write_tree(&fixture.destination, "new");
-        let legacy = fixture.destination.with_file_name(".test.previous-7");
-        write_tree(&legacy, "old");
-        assert!(sweep_legacy(&fixture.destination).unwrap().is_none());
-        assert_eq!(tree(&fixture.destination), "new");
-        assert!(!legacy.exists());
-    }
     #[test]
     fn publish_swaps_the_tree_and_leaves_the_journal() {
         let fixture = Fixture::new("publish");

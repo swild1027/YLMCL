@@ -17,8 +17,8 @@ use ylmcl_download::{CancelToken, DownloadError, DownloadManager, DownloadOption
 use ylmcl_orchestrator::installer::{InstallerProfile, InstallerSide};
 use ylmcl_orchestrator::installer_java::{InstallerJava, InstallerJavaRequest};
 use ylmcl_orchestrator::installer_run::{
-    changed_artifacts, publish_artifacts, run_profile_observed, snapshot_tree, InstallerRunConfig,
-    InstallerRunError, StepProgress,
+    changed_artifacts, publish_artifacts, run_profile_observed, snapshot_artifacts,
+    InstallerRunConfig, InstallerRunError, StepProgress,
 };
 
 use crate::source::{cancellation_error, InstallerMaterial};
@@ -257,7 +257,11 @@ pub(crate) async fn run(
         })?;
     }
 
-    let before = snapshot_tree(&staging).map_err(map_run_error)?;
+    let inputs_root = staging.clone();
+    let before = tokio::task::spawn_blocking(move || snapshot_artifacts(&inputs_root))
+        .await
+        .map_err(map_scan_join_error)?
+        .map_err(map_run_error)?;
     let log_dir = game_dir
         .join(".ylmcl")
         .join("logs")
@@ -279,13 +283,11 @@ pub(crate) async fn run(
         .await
         .map_err(map_run_error)?;
 
-    // Only published game files are candidates: the extracted installer data
-    // and tool jars stay staging details.
-    let artifacts = changed_artifacts(&staging, &before).map_err(map_run_error)?;
-    let artifacts = artifacts
-        .into_iter()
-        .filter(|artifact| installed_path(&artifact.relative))
-        .collect::<Vec<_>>();
+    let outputs_root = staging.clone();
+    let artifacts = tokio::task::spawn_blocking(move || changed_artifacts(&outputs_root, &before))
+        .await
+        .map_err(map_scan_join_error)?
+        .map_err(map_run_error)?;
     let published = publish_artifacts(game_dir, &artifacts)
         .await
         .map_err(map_run_error)?;
@@ -299,14 +301,6 @@ pub(crate) async fn run(
         published,
         steps: report.steps.len(),
     })
-}
-
-fn installed_path(relative: &Path) -> bool {
-    matches!(
-        relative.components().next(),
-        Some(Component::Normal(first))
-            if first == "libraries" || first == "versions"
-    )
 }
 
 fn profile_libraries(profile: &Value) -> Result<Vec<ToolLibrary>, CommandError> {
@@ -533,6 +527,13 @@ fn map_run_error(error: InstallerRunError) -> CommandError {
     CommandError::new(code, message)
 }
 
+fn map_scan_join_error(error: tokio::task::JoinError) -> CommandError {
+    CommandError::new(
+        ErrorCode::InstallFailed,
+        format!("installer artifact scan failed: {error}"),
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -670,16 +671,5 @@ mod tests {
             "downloads": { "client": { "url": "https://example.test/client.jar" } }
         });
         assert!(base_client(&no_checksum).is_err());
-    }
-
-    #[test]
-    fn only_game_files_are_published_from_staging() {
-        assert!(installed_path(Path::new("libraries/net/example/lib.jar")));
-        assert!(installed_path(Path::new("versions/1.20.1/1.20.1.jar")));
-        assert!(!installed_path(Path::new(
-            ".ylmcl-installer/data/client.lzma"
-        )));
-        assert!(!installed_path(Path::new(".ylmcl-tools/0/tool.jar")));
-        assert!(!installed_path(Path::new("run.sh")));
     }
 }

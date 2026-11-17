@@ -11,6 +11,12 @@ pub async fn list_java(service: State<'_, Arc<AppService>>) -> Result<JavaInvent
     service.java_inventory(false).await
 }
 #[tauri::command]
+pub async fn discover_java(
+    service: State<'_, Arc<AppService>>,
+) -> Result<JavaInventory, CommandError> {
+    service.discover_java().await
+}
+#[tauri::command]
 pub async fn scan_java(service: State<'_, Arc<AppService>>) -> Result<JavaInventory, CommandError> {
     service.java_inventory(true).await
 }

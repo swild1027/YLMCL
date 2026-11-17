@@ -1,88 +1,11 @@
-//! Command payloads for the shell/backend contract.
-//!
-//! Every type here is plain Rust + serde: no Tauri type appears in this crate,
-//! so the future shell, the CLI, and the tests all share one wire shape.
-//!
-//! # DTOs are defined, not implemented
-//!
-//! Defining a request or a response type does not mean an application service
-//! can execute it yet. There is deliberately no function here that fabricates a
-//! job id, a status snapshot, or a fake success: the shell must not be able to
-//! start a pretend install just because the shape exists. Wiring these DTOs to
-//! a real job service is a separate step, and until then the types are only a
-//! contract.
-//!
-//! # Versioning rules
-//!
-//! [`CONTRACT_VERSION`] covers both the event stream and these command shapes.
-//!
-//! * Adding an optional field is compatible: it must carry `#[serde(default)]`,
-//!   and new peers must keep it `None` when talking to an old peer so no
-//!   required data is invented. Unknown fields are ignored by serde, so an old
-//!   peer also tolerates a new optional field it does not know about.
-//! * Removing a field, renaming it, changing its type, or changing its meaning
-//!   is breaking. Bump [`CONTRACT_VERSION`] and reject peers outside
-//!   `MIN_CONTRACT_VERSION..=CONTRACT_VERSION` with [`check_peer_version`].
-//! * Adding an enum variant is breaking too: an old peer cannot name it. Keep
-//!   the wire strings stable and bump the version instead.
-//! * A missing required field, a field of the wrong type, and an unknown enum
-//!   string are all deserialization errors. Never `#[serde(default)]` a
-//!   field that is part of the command's meaning.
+//! Serde payloads shared by the application and its transports.
 
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{CommandError, ErrorCode, JobStatus, VersionSummary, CONTRACT_VERSION};
-
-/// Oldest contract version this build can still read.
-pub const MIN_CONTRACT_VERSION: u32 = 1;
-
-/// The optional field a future handshake may carry the peer version in.
-pub const CONTRACT_VERSION_FIELD: &str = "contract_version";
-
-/// Whether a peer's contract version can be served by this build.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Compatibility {
-    Compatible,
-    PeerTooNew,
-    PeerTooOld,
-}
-
-/// Classify a peer version against `MIN_CONTRACT_VERSION..=CONTRACT_VERSION`.
-pub fn compatibility(peer: u32) -> Compatibility {
-    if peer > CONTRACT_VERSION {
-        Compatibility::PeerTooNew
-    } else if peer < MIN_CONTRACT_VERSION {
-        Compatibility::PeerTooOld
-    } else {
-        Compatibility::Compatible
-    }
-}
-
-/// Reject a peer whose version this build cannot speak, before any command is
-/// interpreted. A version mismatch is an argument error, not an install error:
-/// nothing has been started and nothing needs cleanup.
-pub fn check_peer_version(peer: u32) -> Result<(), CommandError> {
-    match compatibility(peer) {
-        Compatibility::Compatible => Ok(()),
-        Compatibility::PeerTooNew => Err(CommandError::new(
-            ErrorCode::InvalidArgument,
-            format!(
-                "peer contract version {peer} is newer than this build's {CONTRACT_VERSION}; \
-                 update the shell instead of guessing at the new shape"
-            ),
-        )),
-        Compatibility::PeerTooOld => Err(CommandError::new(
-            ErrorCode::InvalidArgument,
-            format!(
-                "peer contract version {peer} is older than the minimum supported version \
-                 {MIN_CONTRACT_VERSION}"
-            ),
-        )),
-    }
-}
+use crate::{CommandError, JobStatus, VersionSummary};
 
 /// Where a download may come from. `None` on a request means "the config file
 /// or the built-in auto default decides".
@@ -135,25 +58,24 @@ pub enum ConcurrencyLimit {
     },
 }
 
-/// Arguments of the `start_install` command.
-///
-/// Added in engineering round 21 (wire protocol version 1) the request may name a persisted instance. When
-/// `instance_id` is set, the instance's own directory and game version decide
-/// where and what is installed; a conflicting `game_dir` or `version` is
-/// rejected instead of being silently overridden.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum InstallDestination {
+    Instance { instance_id: String },
+    Directory { version: String, game_dir: PathBuf },
+}
+
+/// A managed install receives its version and directory from the instance.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct StartInstallRequest {
-    pub version: String,
-    pub game_dir: PathBuf,
+    pub target: InstallDestination,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cache: Option<PathBuf>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub concurrency: Option<ConcurrencyLimit>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_mode: Option<SourceMode>,
-    /// Added in engineering round 21 (wire protocol version 1). Additive: older peers never see it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub instance_id: Option<String>,
     /// Added for installer-backed loaders (Forge/NeoForge). An explicit Java
     /// for the external installer. It is never derived from the game version;
     /// absent means the service's configured candidates are used, and their
@@ -171,14 +93,35 @@ pub struct StartInstallRequest {
 impl StartInstallRequest {
     pub fn new(version: impl Into<String>, game_dir: impl Into<PathBuf>) -> Self {
         Self {
-            version: version.into(),
-            game_dir: game_dir.into(),
+            target: InstallDestination::Directory {
+                version: version.into(),
+                game_dir: game_dir.into(),
+            },
             cache: None,
             concurrency: None,
             source_mode: None,
-            instance_id: None,
             installer_java: None,
             installer_sha1: None,
+        }
+    }
+
+    pub fn for_instance(instance_id: impl Into<String>) -> Self {
+        Self {
+            target: InstallDestination::Instance {
+                instance_id: instance_id.into(),
+            },
+            cache: None,
+            concurrency: None,
+            source_mode: None,
+            installer_java: None,
+            installer_sha1: None,
+        }
+    }
+
+    pub fn instance_id(&self) -> Option<&str> {
+        match &self.target {
+            InstallDestination::Instance { instance_id } => Some(instance_id),
+            InstallDestination::Directory { .. } => None,
         }
     }
 }
@@ -188,6 +131,7 @@ impl StartInstallRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StartInstallResponse {
     pub job_id: String,
+    pub game_dir: PathBuf,
 }
 
 /// `cancel` acknowledges that the request reached a job. `cancelled` is false
@@ -588,32 +532,32 @@ pub struct ListVersionsResponse {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ErrorCode;
 
     #[test]
     fn optional_fields_are_omitted_and_default_to_none() {
         let minimal = StartInstallRequest::new("1.8.9", "C:/game");
         let value = serde_json::to_value(&minimal).expect("serialize");
-        assert_eq!(value["version"], "1.8.9");
-        assert_eq!(value["game_dir"], "C:/game");
+        assert_eq!(value["target"]["version"], "1.8.9");
+        assert_eq!(value["target"]["game_dir"], "C:/game");
         assert!(value.get("cache").is_none());
         assert!(value.get("concurrency").is_none());
         assert!(value.get("source_mode").is_none());
 
         let back: StartInstallRequest =
-            serde_json::from_str(r#"{"version":"1.8.9","game_dir":"C:/game"}"#)
-                .expect("minimal request parses");
+            serde_json::from_value(value).expect("minimal request parses");
         assert_eq!(back, minimal);
     }
 
     #[test]
     fn a_full_request_round_trips_every_optional_field() {
         let request = StartInstallRequest {
-            version: "1.8.9".to_string(),
-            game_dir: PathBuf::from("C:/game"),
+            target: InstallDestination::Instance {
+                instance_id: "i-1".into(),
+            },
             cache: Some(PathBuf::from("C:/cache")),
             concurrency: Some(ConcurrencyLimit::Fixed { level: 64 }),
             source_mode: Some(SourceMode::Bmclapi),
-            instance_id: Some("i-1".to_string()),
             installer_java: Some(PathBuf::from("C:/jdk/bin/java.exe")),
             installer_sha1: Some("0123456789abcdef0123456789abcdef01234567".to_string()),
         };
@@ -680,57 +624,26 @@ mod tests {
     }
 
     #[test]
-    fn unknown_fields_are_tolerated_for_forward_compatibility() {
-        // A newer peer may add optional fields; an old peer ignores them
-        // instead of rejecting the whole command.
-        let request: StartInstallRequest = serde_json::from_str(
-            r#"{"version":"1.8.9","game_dir":"C:/game","future_optional_field":true}"#,
-        )
-        .expect("unknown fields are ignored");
-        assert_eq!(request.version, "1.8.9");
-        assert!(request.cache.is_none());
-    }
-
-    #[test]
-    fn missing_required_fields_are_rejected() {
-        assert!(serde_json::from_str::<StartInstallRequest>(r#"{"game_dir":"C:/game"}"#).is_err());
-        assert!(serde_json::from_str::<StartInstallRequest>(r#"{"version":"1.8.9"}"#).is_err());
-    }
-
-    #[test]
-    fn wrong_types_and_unknown_enum_strings_are_rejected() {
-        assert!(
-            serde_json::from_str::<StartInstallRequest>(r#"{"version":"1.8.9","game_dir":7}"#)
-                .is_err()
-        );
-        assert!(serde_json::from_str::<StartInstallRequest>(
-            r#"{"version":"1.8.9","game_dir":"C:/game","source_mode":"ftp"}"#
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn the_peer_version_range_is_enforced() {
-        assert_eq!(compatibility(CONTRACT_VERSION), Compatibility::Compatible);
-        assert_eq!(
-            compatibility(CONTRACT_VERSION + 1),
-            Compatibility::PeerTooNew
-        );
-        assert_eq!(compatibility(0), Compatibility::PeerTooOld);
-
-        assert!(check_peer_version(CONTRACT_VERSION).is_ok());
-        let newer = check_peer_version(CONTRACT_VERSION + 1).expect_err("too new");
-        assert_eq!(newer.code, ErrorCode::InvalidArgument);
-        assert!(newer.message.contains("newer"));
-        let older = check_peer_version(0).expect_err("too old");
-        assert_eq!(older.code, ErrorCode::InvalidArgument);
-        assert!(older.message.contains("older"));
+    fn install_target_fields_cannot_be_mixed_or_omitted() {
+        for body in [
+            r#"{}"#,
+            r#"{"target":{"kind":"instance","instance_id":"i-1","game_dir":"wrong"}}"#,
+            r#"{"target":{"kind":"directory","version":"1.8.9"}}"#,
+            r#"{"target":{"kind":"directory","version":"1.8.9","game_dir":7}}"#,
+            r#"{"target":{"kind":"instance","instance_id":"i-1"},"source_mode":"ftp"}"#,
+        ] {
+            assert!(
+                serde_json::from_str::<StartInstallRequest>(body).is_err(),
+                "{body}"
+            );
+        }
     }
 
     #[test]
     fn response_dtos_round_trip() {
         let start = StartInstallResponse {
             job_id: "job-1".to_string(),
+            game_dir: PathBuf::from("game"),
         };
         assert_eq!(
             serde_json::from_str::<StartInstallResponse>(
@@ -894,8 +807,6 @@ mod tests {
     #[test]
     fn instance_targeting_is_additive_on_the_existing_requests() {
         let text = r#"{"version":"1.8.9","game_dir":"C:/game"}"#;
-        let install: StartInstallRequest = serde_json::from_str(text).expect("old install parses");
-        assert!(install.instance_id.is_none());
         let launch: LaunchRequest = serde_json::from_str(text).expect("old launch parses");
         assert!(launch.instance_id.is_none());
 

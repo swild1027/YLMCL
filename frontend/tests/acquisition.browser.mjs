@@ -9,7 +9,8 @@ const browser = await chromium.launch({
 });
 try {
   const page = await browser.newPage();
-  await page.goto("http://127.0.0.1:1420/#download?category=game");
+  const url = process.env.FRONTEND_URL || "http://127.0.0.1:1420";
+  await page.goto(url + "/#download?category=game");
   const area = page.getByRole("region", { name: "目录交互样本" });
   await area.getByText("预览样本", { exact: false }).waitFor();
   assert.equal(

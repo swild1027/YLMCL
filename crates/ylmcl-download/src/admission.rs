@@ -80,6 +80,24 @@ struct Waiting {
 }
 
 impl Active {
+    fn room_for_waiter(&self) -> bool {
+        self.total < self.global_limit
+            && self.waiting.iter().any(|waiting| {
+                self.by_origin.get(&waiting.origin).copied().unwrap_or(0)
+                    < self.origin_limit(&waiting.origin)
+            })
+    }
+
+    fn needs_sampling(&self) -> bool {
+        self.adaptive.is_some()
+            && (self.total != 0
+                || !self.waiting.is_empty()
+                || self
+                    .origins
+                    .values()
+                    .any(|origin| origin.metrics != WindowMetrics::default()))
+    }
+
     fn next_ready(&self, health: &SourceHealth, now: Instant) -> Option<u64> {
         if self.total >= self.global_limit {
             return None;
@@ -141,12 +159,12 @@ impl Admission {
     }
 
     pub(crate) fn configure(
-        &self,
+        self: &Arc<Self>,
         global_limit: usize,
         origin_limit: usize,
         adaptive: Option<AdaptiveConfig>,
     ) {
-        {
+        let wake = {
             let mut active = self.active.lock().unwrap();
             if active.global_limit == global_limit
                 && active.origin_limit == origin_limit
@@ -159,8 +177,12 @@ impl Admission {
             active.adaptive = adaptive;
             active.origins.clear();
             active.decisions.clear();
+            self.start_sampling(&active);
+            active.room_for_waiter()
+        };
+        if wake {
+            self.released.notify_waiters();
         }
-        self.released.notify_waiters();
     }
 
     pub(crate) fn received(&self, url: &Url, bytes: u64) {
@@ -171,6 +193,11 @@ impl Admission {
     }
     pub(crate) fn snapshots(&self, health: &SourceHealth) -> Vec<OriginActivity> {
         let active = self.active.lock().unwrap();
+        let mut queued = std::collections::HashMap::new();
+        for waiting in &active.waiting {
+            *queued.entry(waiting.origin.as_str()).or_insert(0usize) += 1;
+        }
+        let now = Instant::now();
         active
             .origins
             .iter()
@@ -178,14 +205,10 @@ impl Admission {
                 origin: key.clone(),
                 request_limit: active.origin_limit(key),
                 active_requests: active.by_origin.get(key).copied().unwrap_or(0),
-                queued_requests: active
-                    .waiting
-                    .iter()
-                    .filter(|waiting| waiting.origin == *key)
-                    .count(),
+                queued_requests: queued.get(key.as_str()).copied().unwrap_or(0),
                 network_bytes: origin.received_bytes,
                 retry_after_ms: health
-                    .remaining(&Url::parse(key).expect("normalized origin"), Instant::now())
+                    .remaining(&Url::parse(key).expect("normalized origin"), now)
                     .map(|delay| delay.as_millis().min(u64::MAX as u128) as u64),
             })
             .collect()
@@ -199,6 +222,21 @@ impl Admission {
                 .origin(&url.origin().ascii_serialization())
                 .metrics
                 .failures += 1;
+        }
+    }
+
+    pub(crate) fn cooling(&self, url: &str) {
+        let Ok(url) = Url::parse(url) else { return };
+        let origin = url.origin().ascii_serialization();
+        if self
+            .active
+            .lock()
+            .unwrap()
+            .waiting
+            .iter()
+            .any(|waiting| waiting.origin == origin)
+        {
+            self.released.notify_waiters();
         }
     }
 
@@ -218,6 +256,9 @@ impl Admission {
 
     fn sample(&self, now: Instant) {
         let mut active = self.active.lock().unwrap();
+        if active.adaptive.is_none() {
+            return;
+        }
         let mut decisions = Vec::new();
         let mut demanded = HashMap::<String, usize>::new();
         for request in &active.waiting {
@@ -243,6 +284,7 @@ impl Admission {
             origin.metrics = WindowMetrics::default();
             origin.started = now;
         }
+        let wake = !decisions.is_empty() && active.room_for_waiter();
         for decision in decisions {
             if active.decisions.len() == 64 {
                 active.decisions.pop_front();
@@ -250,11 +292,15 @@ impl Admission {
             active.decisions.push_back(decision);
         }
         drop(active);
-        self.released.notify_waiters();
+        if wake {
+            self.released.notify_waiters();
+        }
     }
 
-    fn start_sampling(self: &Arc<Self>) {
-        if self.sampling.swap(true, Ordering::AcqRel) {
+    /// Called while the admission lock is held, including the transition from
+    /// idle to work. The exiting sampler checks under the same lock.
+    fn start_sampling(self: &Arc<Self>, active: &Active) {
+        if !active.needs_sampling() || self.sampling.swap(true, Ordering::AcqRel) {
             return;
         }
         let weak = Arc::downgrade(self);
@@ -265,6 +311,11 @@ impl Admission {
                     break;
                 };
                 admission.sample(Instant::now());
+                let active = admission.active.lock().unwrap();
+                if !active.needs_sampling() {
+                    admission.sampling.store(false, Ordering::Release);
+                    break;
+                }
             }
         });
     }
@@ -276,7 +327,6 @@ impl Admission {
         task: u64,
         class: RequestClass,
     ) -> Result<RequestPermit, Duration> {
-        self.start_sampling();
         let origin = url.origin().ascii_serialization();
         let mut queued = {
             let mut active = self.active.lock().unwrap();
@@ -289,6 +339,7 @@ impl Admission {
                 task,
                 class,
             });
+            self.start_sampling(&active);
             Queued {
                 admission: self,
                 ticket: Some(ticket),
@@ -306,16 +357,21 @@ impl Admission {
                     let ticket = queued.ticket.take().unwrap();
                     active.waiting.retain(|waiting| waiting.ticket != ticket);
                     active.total += 1;
-                    *active.by_origin.entry(origin.clone()).or_default() += 1;
-                    active.origin(&origin).metrics.attempts += 1;
+                    let count = active.by_origin.entry(origin.clone()).or_default();
+                    *count += 1;
+                    let first = *count == 1;
+                    let origin_state = active.origin(&origin);
+                    if first && origin_state.metrics == WindowMetrics::default() {
+                        origin_state.started = now;
+                    }
+                    origin_state.metrics.attempts += 1;
                     active.last_origin.clone_from(&origin);
                     active.last_task = Some(task);
                     active.metadata_streak = match class {
                         RequestClass::Metadata => active.metadata_streak.saturating_add(1),
                         RequestClass::Artifact => 0,
                     };
-                    let admit_another =
-                        active.total < active.global_limit && !active.waiting.is_empty();
+                    let admit_another = active.room_for_waiter();
                     drop(active);
                     if admit_another {
                         self.released.notify_waiters();
@@ -339,13 +395,11 @@ struct Queued<'a> {
 impl Drop for Queued<'_> {
     fn drop(&mut self) {
         if let Some(ticket) = self.ticket {
-            self.admission
-                .active
-                .lock()
-                .unwrap()
-                .waiting
-                .retain(|waiting| waiting.ticket != ticket);
-            self.admission.released.notify_waiters();
+            let mut active = self.admission.active.lock().unwrap();
+            active.waiting.retain(|waiting| waiting.ticket != ticket);
+            if active.room_for_waiter() {
+                self.admission.released.notify_waiters();
+            }
         }
     }
 }
@@ -357,7 +411,7 @@ pub(crate) struct RequestPermit {
 
 impl Drop for RequestPermit {
     fn drop(&mut self) {
-        {
+        let wake = {
             let mut active = self.admission.active.lock().unwrap();
             active.total -= 1;
             active.origin(&self.origin).metrics.downloads += 1;
@@ -366,8 +420,11 @@ impl Drop for RequestPermit {
             if *count == 0 {
                 active.by_origin.remove(&self.origin);
             }
+            active.room_for_waiter()
+        };
+        if wake {
+            self.admission.released.notify_waiters();
         }
-        self.admission.released.notify_waiters();
     }
 }
 

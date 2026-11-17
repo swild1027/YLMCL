@@ -251,7 +251,7 @@ function DownloadSettings() {
       .setLauncherSettings({ settings: next })
       .then((state) => {
         apply(state.settings);
-        setNotice("设置已保存。新的下载任务会使用这些偏好。");
+        setNotice("下载设置已保存。");
       })
       .catch((cause) => setError(getErrorMessage(cause)))
       .finally(() => setSaving(false));
@@ -267,7 +267,9 @@ function DownloadSettings() {
     >
       <div>
         <h2>游戏下载</h2>
-        <p>选择下载来源、速度和安装目录。更改会应用到之后的任务。</p>
+        <p>
+          并发和限速即时应用于共享下载预算。新的任务使用更新后的来源和目录。
+        </p>
       </div>
       <div className="form-stack">
         {loading && <p role="status">正在读取设置…</p>}
@@ -441,129 +443,6 @@ function DownloadSettings() {
                 }}
               />
             ))}
-            <details className="native-setting-disclosure">
-              <summary>展示与辅助选项</summary>
-              <div className="form-stack native-disclosure-body">
-                <p>这里的偏好可保存，对应功能尚未启用。</p>
-                <label className="field">
-                  Mod 名称显示
-                  <select
-                    disabled={saving}
-                    value={settings.display.mod_name_style}
-                    onChange={(event) =>
-                      setSettings({
-                        ...settings,
-                        display: {
-                          ...settings.display,
-                          mod_name_style: event.target
-                            .value as LauncherSettings["display"]["mod_name_style"],
-                        },
-                      })
-                    }
-                  >
-                    <option value="file_then_translated">文件名优先</option>
-                    <option value="translated_then_file">译名优先</option>
-                  </select>
-                </label>
-                <label>
-                  <input
-                    type="checkbox"
-                    disabled={saving}
-                    checked={settings.display.hide_quilt_mods}
-                    onChange={(event) =>
-                      setSettings({
-                        ...settings,
-                        display: {
-                          ...settings.display,
-                          hide_quilt_mods: event.target.checked,
-                        },
-                      })
-                    }
-                  />{" "}
-                  隐藏 Quilt 展示
-                </label>
-                {(["release", "snapshot"] as const).map((key) => (
-                  <label key={key}>
-                    <input
-                      type="checkbox"
-                      disabled={saving}
-                      checked={settings.auxiliary.game_update_prompts[key]}
-                      onChange={(event) =>
-                        setSettings({
-                          ...settings,
-                          auxiliary: {
-                            ...settings.auxiliary,
-                            game_update_prompts: {
-                              ...settings.auxiliary.game_update_prompts,
-                              [key]: event.target.checked,
-                            },
-                          },
-                        })
-                      }
-                    />{" "}
-                    提示游戏{key === "release" ? "正式版" : "测试版"}更新
-                  </label>
-                ))}
-                <label>
-                  <input
-                    type="checkbox"
-                    disabled={saving}
-                    checked={settings.auxiliary.chinese_for_new_instances}
-                    onChange={(event) =>
-                      setSettings({
-                        ...settings,
-                        auxiliary: {
-                          ...settings.auxiliary,
-                          chinese_for_new_instances: event.target.checked,
-                        },
-                      })
-                    }
-                  />{" "}
-                  新实例首次配置中文
-                </label>
-                <label className="field">
-                  启动器更新提示
-                  <select
-                    disabled={saving}
-                    value={settings.auxiliary.launcher_update}
-                    onChange={(event) =>
-                      setSettings({
-                        ...settings,
-                        auxiliary: {
-                          ...settings.auxiliary,
-                          launcher_update: event.target.value as
-                            "off" | "notify",
-                        },
-                      })
-                    }
-                  >
-                    <option value="off">关闭</option>
-                    <option value="notify">提示</option>
-                  </select>
-                </label>
-                <label className="field">
-                  公告
-                  <select
-                    disabled={saving}
-                    value={settings.auxiliary.announcements}
-                    onChange={(event) =>
-                      setSettings({
-                        ...settings,
-                        auxiliary: {
-                          ...settings.auxiliary,
-                          announcements: event.target.value as
-                            "off" | "unread_only" | "all",
-                        },
-                      })
-                    }
-                  >
-                    <option value="off">关闭</option>
-                    <option value="unread_only">仅未读</option>
-                    <option value="all">全部</option>
-                  </select>
-                </label>
-              </div>
-            </details>
             <button
               className="button button-primary native-save"
               disabled={saving}

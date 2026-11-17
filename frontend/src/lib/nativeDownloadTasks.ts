@@ -12,15 +12,13 @@ export interface UrlDownloadResult {
   sha1: string;
   verification: "local_fingerprint" | "provided_checksum" | "source_checksum";
 }
-export interface DownloadTaskSnapshot {
+export interface DownloadTaskSummary {
   task_id: string;
   execution_id: string;
-  attempt: number;
   kind: string;
   title: string;
   instance_id: string | null;
   created_unix_ms: number;
-  updated_unix_ms: number;
   state:
     | "running"
     | "paused"
@@ -30,6 +28,11 @@ export interface DownloadTaskSnapshot {
     | "cancelled"
     | "requires_resume";
   phase: string;
+}
+
+export interface DownloadTaskSnapshot extends DownloadTaskSummary {
+  attempt: number;
+  updated_unix_ms: number;
   stages: {
     id: string;
     state: "waiting" | "active" | "done" | "incomplete";
@@ -37,7 +40,7 @@ export interface DownloadTaskSnapshot {
     total: number | null;
     unit: "files" | "steps" | "bytes" | "components" | null;
   }[];
-  execution: JobStatusSnapshot;
+  execution: Pick<JobStatusSnapshot, "activity" | "progress" | "failed_files" | "failed_files_dropped" | "reason">;
   network_bytes: number;
   verified_bytes: number | null;
   total_bytes: number | null;
@@ -54,86 +57,117 @@ export interface DownloadTaskSnapshot {
   previous_attempts: {
     execution_id: string;
     attempt: number;
-    state: DownloadTaskSnapshot["state"];
+    state: DownloadTaskSummary["state"];
     error: CommandError | null;
   }[];
-  sources: {
-    origin: string;
-    request_limit: number;
-    active_requests: number;
-    queued_requests: number;
-    network_bytes: number;
-    retry_after_ms: number | null;
-  }[];
+}
+
+export interface DownloadOriginActivity {
+  origin: string;
+  request_limit: number;
+  active_requests: number;
+  queued_requests: number;
+  network_bytes: number;
+  retry_after_ms: number | null;
 }
 export interface DownloadTaskList {
   tasks: DownloadTaskSnapshot[];
   issues: CommandError[];
 }
-export interface TaskObservation {
-  tasks: DownloadTaskSnapshot[];
-  error: string;
-  loading: boolean;
+export interface DownloadTaskPage {
+  tasks: DownloadTaskSummary[];
+  next_offset: number | null;
+  issues: CommandError[];
 }
-/** One serial loop. Disposed observers cannot publish a late response. */
-export function createTaskObserver(
-  read: () => Promise<DownloadTaskList>,
-  delay = 200,
+export interface ActiveDownloads {
+  tasks: DownloadTaskSummary[];
+  latest_finished: DownloadTaskSummary | null;
+  java_revision: number;
+  revision: number;
+}
+export function isActiveTask(task: DownloadTaskSummary) {
+  return task.state === "running" || task.state === "paused" || task.state === "cancelling";
+}
+
+type TaskRead<T> = Omit<Partial<ActiveDownloads>, "tasks"> & {
+  tasks: T[];
+  issues?: CommandError[];
+};
+
+export function createTaskObserver<T extends DownloadTaskSummary>(
+  read: () => Promise<TaskRead<T>>,
+  delay = 400,
 ) {
-  let snapshot: TaskObservation = { tasks: [], error: "", loading: true };
+  let snapshot = {
+    tasks: [] as T[],
+    latest_finished: null as DownloadTaskSummary | null,
+    java_revision: 0,
+    revision: 0,
+    error: "",
+    loading: true,
+  };
   const listeners = new Set<() => void>();
   let generation = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let running = false;
-  const publish = (next: TaskObservation) => {
+  let inFlight = false;
+  let pending = false;
+  const publish = (next: typeof snapshot) => {
     snapshot = next;
     listeners.forEach((listener) => listener());
   };
-  const poll = async (epoch: number) => {
+  const refresh = () => {
+    if (!running) return;
+    clearTimeout(timer);
+    if (inFlight) {
+      pending = true;
+      return;
+    }
+    void poll();
+  };
+  const poll = async () => {
+    inFlight = true;
+    pending = false;
+    const epoch = generation;
     try {
       const result = await read();
-      if (!running || epoch !== generation) return;
+      if (!running || epoch !== generation || pending) return;
       publish({
         tasks: result.tasks,
-        error: [
-          ...new Set(result.issues.map((issue) => getErrorMessage(issue))),
-        ].join("\n"),
+        latest_finished: result.latest_finished ?? null,
+        java_revision: result.java_revision ?? 0,
+        revision: result.revision ?? 0,
+        error: [...new Set((result.issues ?? []).map((issue) => getErrorMessage(issue)))].join("\n"),
         loading: false,
       });
     } catch (cause) {
-      if (!running || epoch !== generation) return;
-      publish({
-        tasks: snapshot.tasks,
-        error: getErrorMessage(cause),
-        loading: false,
-      });
+      if (running && epoch === generation && !pending)
+        publish({ ...snapshot, error: getErrorMessage(cause), loading: false });
+    } finally {
+      inFlight = false;
+      if (running && pending) refresh();
+      else if (running && snapshot.tasks.some(isActiveTask))
+        timer = setTimeout(refresh, delay);
     }
-    if (running && epoch === generation)
-      timer = setTimeout(() => void poll(epoch), delay);
   };
   return {
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
       listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
+      return () => { listeners.delete(listener); };
     },
     start() {
       if (running) return () => {};
       running = true;
-      const epoch = ++generation;
-      void poll(epoch);
+      ++generation;
+      refresh();
       return () => {
         running = false;
+        pending = false;
         ++generation;
         clearTimeout(timer);
       };
     },
-    refresh() {
-      if (!running) return;
-      clearTimeout(timer);
-      void poll(++generation);
-    },
+    refresh,
   };
 }

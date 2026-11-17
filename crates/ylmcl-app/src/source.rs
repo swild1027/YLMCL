@@ -140,7 +140,11 @@ async fn fetch_metadata(
 /// candidate is still verified against the manifest's SHA-1, so a fallback
 /// never weakens integrity.
 pub(crate) fn metadata_candidates(url: &str, preference: SourcePreference) -> Vec<String> {
-    expand_sources(&[url.to_string()], preference.download_source_mode(), true)
+    expand_sources(
+        &[url.to_string()],
+        crate::install::download_source(preference.source_mode()),
+        true,
+    )
 }
 
 /// Fetch one metadata document, trying the preferred source order. A failed

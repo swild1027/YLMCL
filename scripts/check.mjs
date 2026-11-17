@@ -23,9 +23,10 @@ export function checksFor(scope) {
   const native = [
     task('cargo', ['fmt', '--manifest-path', 'frontend/src-tauri/Cargo.toml', '--check']),
     task('pnpm', ['build:native'], 'frontend'),
-    task('cargo', ['test', '--manifest-path', 'frontend/src-tauri/Cargo.toml', '--locked', '--lib']),
+    task('cargo', ['test', '--manifest-path', 'frontend/src-tauri/Cargo.toml', '--locked', '--', '--test-threads=1']),
   ];
-  const groups = { repository, rust, frontend, native, all: [...repository, ...rust, ...frontend, ...native] };
+  const browser = [task('node', ['tests/browser.mjs'], 'frontend')];
+  const groups = { repository, rust, frontend, native, browser, all: [...repository, ...rust, ...frontend, ...native] };
   if (!Object.hasOwn(groups, scope)) throw new Error(`Unknown scope: ${scope}`);
   return groups[scope];
 }
@@ -33,7 +34,7 @@ export function checksFor(scope) {
 export function main(args) {
   if (args.length < 2 || args[0] !== '--scope' || args.length > 3
     || args.length === 3 && args[2] !== '--plan') {
-    console.error('Usage: node scripts/check.mjs --scope repository|rust|frontend|native|all [--plan]');
+    console.error('Usage: node scripts/check.mjs --scope repository|rust|frontend|native|browser|all [--plan]');
     return 2;
   }
   let tasks;

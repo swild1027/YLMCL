@@ -214,13 +214,12 @@ pub struct RenameInstanceRequest {
     pub name: String,
 }
 
-/// Mutable user configuration; instance identity and installed components stay fixed.
+/// Replace the offline player identity associated with an instance.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct UpdateInstanceConfigRequest {
     pub instance_id: String,
-    pub java: Option<PathBuf>,
     pub player_name: String,
-    pub memory_mb: i32,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

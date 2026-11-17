@@ -63,23 +63,49 @@ export function createNativeAppearanceStore(adapter: NativeAppearanceGateway) {
     error: "",
   };
   const subscribers = new Set<() => void>();
-  let revision = 0;
+  let read: { key: string; promise: Promise<void> } | undefined;
+  let writes = 0;
+  let writeQueue = Promise.resolve();
   const publish = (patch: Partial<NativeAppearanceSnapshot>) => {
     snapshot = { ...snapshot, ...patch };
     subscribers.forEach((listener) => listener());
   };
-  async function load(target: AppearanceTarget) {
-    const current = ++revision;
-    publish({ target, loading: true, account: null, error: "" });
-    try {
-      const result = await adapter.get(target);
-      if (current === revision)
-        publish({ account: appearanceAccount(result), loading: false });
-    } catch (cause) {
-      if (current === revision)
-        publish({ loading: false, error: getErrorMessage(cause) });
-      throw cause;
-    }
+  function load(target: AppearanceTarget): Promise<void> {
+    const key = appearanceTargetKey(target);
+    if (read?.key === key) return read.promise;
+    const same = key === appearanceTargetKey(snapshot.target);
+    const promise: Promise<void> = Promise.resolve()
+      .then(() => adapter.get(target))
+      .then(
+        (result) => {
+          if (read?.promise === promise)
+            publish({ account: appearanceAccount(result), loading: false });
+        },
+        (cause: unknown) => {
+          if (read?.promise === promise)
+            publish({ loading: false, error: getErrorMessage(cause) });
+          throw cause;
+        },
+      )
+      .finally(() => {
+        if (read?.promise === promise) read = undefined;
+      });
+    read = { key, promise };
+    publish({
+      target,
+      ...(same ? {} : { account: null }),
+      loading: true,
+      error: "",
+    });
+    return promise;
+  }
+  function ensure(target: AppearanceTarget) {
+    if (
+      snapshot.account &&
+      appearanceTargetKey(target) === appearanceTargetKey(snapshot.target)
+    )
+      return Promise.resolve();
+    return load(target);
   }
   async function update(target: AppearanceTarget, skin: PlayerSkin | null) {
     if (
@@ -88,27 +114,48 @@ export function createNativeAppearanceStore(adapter: NativeAppearanceGateway) {
       ![DEFAULT_SKIN, ALEX_SKIN].includes(skin.source)
     )
       throw new Error("皮肤来源不受支持；请选择本地 PNG 或内置默认皮肤。");
-    const current = ++revision;
-    publish({ target, busy: true, error: "" });
-    try {
-      const result = await adapter.update({
+    const key = appearanceTargetKey(target);
+    const same = key === appearanceTargetKey(snapshot.target);
+    const png = skin?.source.startsWith("data:image/png;base64,")
+      ? decodePng(skin.source)
+      : undefined;
+    const pending = writeQueue.then(() =>
+      adapter.update({
         target,
         model: skin?.model ?? "classic",
-        ...(skin?.source.startsWith("data:image/png;base64,")
-          ? { png: decodePng(skin.source) }
-          : {}),
-      });
-      if (current === revision)
+        ...(png ? { png } : {}),
+      }),
+    );
+    writeQueue = pending.then(
+      () => {},
+      () => {},
+    );
+    if (!same) read = undefined;
+    writes += 1;
+    publish({
+      target,
+      ...(same ? {} : { account: null, loading: false }),
+      busy: true,
+      error: "",
+    });
+    try {
+      const result = await pending;
+      if (key === appearanceTargetKey(snapshot.target)) {
+        read = undefined;
         publish({ account: appearanceAccount(result), loading: false });
+      }
     } catch (cause) {
-      if (current === revision) publish({ error: getErrorMessage(cause) });
+      if (key === appearanceTargetKey(snapshot.target))
+        publish({ error: getErrorMessage(cause) });
       throw cause;
     } finally {
-      if (current === revision) publish({ busy: false });
+      writes -= 1;
+      if (writes === 0) publish({ busy: false });
     }
   }
   return {
     load,
+    ensure,
     update,
     getSnapshot: () => snapshot,
     subscribe(listener: () => void) {
@@ -129,10 +176,13 @@ export function useNativeAppearance(target: AppearanceTarget) {
   );
   const key = appearanceTargetKey(target);
   useEffect(() => {
-    void nativeAppearanceStore.load(target).catch(() => {});
+    void nativeAppearanceStore.ensure(target).catch(() => {});
   }, [key]);
   return {
     ...state,
+    ...(appearanceTargetKey(state.target) === key
+      ? {}
+      : { target, account: null, loading: true, error: "" }),
     update: (skin: PlayerSkin | null) =>
       nativeAppearanceStore.update(target, skin),
     reload: () => nativeAppearanceStore.load(target),

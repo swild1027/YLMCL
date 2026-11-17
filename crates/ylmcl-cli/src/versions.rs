@@ -8,7 +8,8 @@
 use std::path::PathBuf;
 
 use ylmcl_contract::{
-    GcSetting, MemorySetting, VersionLogin, VersionSettingsOverrides, MEMORY_MIN_MB,
+    GcSetting, IsolationPolicy, JavaSelection, MemorySetting, VersionLogin,
+    VersionSettingsOverrides, MEMORY_MIN_MB,
 };
 
 use crate::CliError;
@@ -195,10 +196,13 @@ pub fn parse_versions_args(args: &[String]) -> Result<VersionsArgs, CliError> {
                 index += 2;
             }
             "--isolation" => {
-                settings.isolation = Some(parse_bool(
-                    &take_value(args, index, "--isolation")?,
-                    "--isolation",
-                )?);
+                settings.isolation_policy = Some(
+                    if parse_bool(&take_value(args, index, "--isolation")?, "--isolation")? {
+                        IsolationPolicy::All
+                    } else {
+                        IsolationPolicy::Off
+                    },
+                );
                 index += 2;
             }
             "--display-name" => {
@@ -225,7 +229,9 @@ pub fn parse_versions_args(args: &[String]) -> Result<VersionsArgs, CliError> {
                 index += 2;
             }
             "--java" => {
-                settings.java_path = Some(PathBuf::from(take_value(args, index, "--java")?));
+                settings.java = JavaSelection::Path {
+                    path: PathBuf::from(take_value(args, index, "--java")?),
+                };
                 index += 2;
             }
             "--memory" => {
@@ -426,11 +432,14 @@ pub fn merge_version_settings(
         description: patch.description.or(base.description),
         favorite: patch.favorite.or(base.favorite),
         category: patch.category.or(base.category),
-        isolation: patch.isolation.or(base.isolation),
+        isolation_policy: patch.isolation_policy.or(base.isolation_policy),
         window_title: patch.window_title.or(base.window_title),
         custom_info: patch.custom_info.or(base.custom_info),
-        java_path: patch.java_path.or(base.java_path),
-        java_auto: patch.java_auto.or(base.java_auto),
+        java: if patch.java.is_auto() {
+            base.java
+        } else {
+            patch.java
+        },
         memory: patch.memory.or(base.memory),
         gc: patch.gc.or(base.gc),
         jvm_arguments: patch.jvm_arguments.or(base.jvm_arguments),
@@ -498,7 +507,7 @@ mod tests {
             Some(MemorySetting::Fixed { megabytes: 2048 })
         );
         assert_eq!(parsed.settings.gc, Some(GcSetting::StandardG1));
-        assert_eq!(parsed.settings.isolation, Some(true));
+        assert_eq!(parsed.settings.isolation_policy, Some(IsolationPolicy::All));
         assert_eq!(
             parsed.settings.jvm_arguments,
             Some(vec!["-XX:+UseG1GC".to_string()])

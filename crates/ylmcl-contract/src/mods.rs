@@ -1,7 +1,7 @@
 //! Local Mod files, their metadata and the basic version export.
 //!
-//! Additive to `CONTRACT_VERSION=2`. A row is one JAR in the instance's real
-//! writable `mods/` directory. Managed rows carry their receipt; player-dropped
+//! A row is one JAR in the instance's writable `mods/` directory.
+//! Managed rows carry their receipt; player-dropped
 //! files stay local rows. Listing never claims a source it cannot prove, and an
 //! update check only matches source-confirmed receipts.
 

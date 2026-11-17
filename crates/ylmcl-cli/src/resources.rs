@@ -295,7 +295,7 @@ pub fn parse_resources_args(raw: &[String]) -> Result<ResourcesArgs, CliError> {
                 ))
             }
             Some("data_pack") => {}
-            Some(_) if world.is_some() => {
+            _ if world.is_some() => {
                 return Err(CliError::Args(
                     "--world only applies to --target data_pack".to_string(),
                 ))

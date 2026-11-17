@@ -365,10 +365,14 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
     }
 
     let configure_new_instance = matches!(action, InstanceAction::Create | InstanceAction::Import);
-    if !configure_new_instance && (java.is_some() || player_name.is_some() || memory_mb.is_some()) {
+    if !configure_new_instance && java.is_some() {
         return Err(CliError::Args(
-            "--java, --player-name and --memory-mb configure create/import and are not supported by this action"
-                .to_string(),
+            "--java configures create or import".to_string(),
+        ));
+    }
+    if action != InstanceAction::Create && (player_name.is_some() || memory_mb.is_some()) {
+        return Err(CliError::Args(
+            "--player-name and --memory-mb configure instance create".to_string(),
         ));
     }
     if action != InstanceAction::Create && (source.is_some() || loader.is_some()) {

@@ -13,22 +13,17 @@ test("desktop transport preserves backend failures without returning preview suc
   };
   const gateway = new TauriGateway({
     listVersions: reject,
-    startInstall: reject,
     cancel: reject,
     status: reject,
   });
   await assert.rejects(gateway.status("real-job"), (e) => e === failure);
   await assert.rejects(gateway.listVersions(), (e) => e === failure);
 });
-test("four-command gateway forwards requests and returns the actual status", async () => {
+test("job gateway forwards controls and returns the actual status", async () => {
   const calls: unknown[] = [];
   const transport: DesktopTransport = {
     async listVersions() {
       return { versions: [] };
-    },
-    async startInstall(request) {
-      calls.push(request);
-      return { job_id: "job-1" };
     },
     async cancel(id) {
       calls.push(id);
@@ -39,15 +34,13 @@ test("four-command gateway forwards requests and returns the actual status", asy
     },
   };
   const gateway = new TauriGateway(transport);
-  const request = { version: "26.2", game_dir: "C:/game" };
-  assert.deepEqual(await gateway.startInstall(request), { job_id: "job-1" });
   assert.deepEqual(await gateway.status("job-1"), {
     job_id: "job-1",
     state: "running",
     progress: { completed: 3 },
   });
   assert.equal((await gateway.cancel("job-1")).cancelled, false);
-  assert.deepEqual(calls, [request, "job-1"]);
+  assert.deepEqual(calls, ["job-1"]);
 });
 test("native page adapter exposes unavailable capabilities instead of demo truth", async () => {
   const gateway = createNativeLauncherGateway();

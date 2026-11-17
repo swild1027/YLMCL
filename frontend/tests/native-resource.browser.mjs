@@ -85,6 +85,28 @@ async function setup(page, category, options = {}) {
         ],
       }));
       window.calls = [];
+      const tasks = new Map();
+      let latest = null;
+      let revision = 0;
+      const visibleTask = (kind, result, error = null) => {
+        const task = {
+          task_id: kind + "-task",
+          execution_id: kind + "-attempt-1",
+          created_unix_ms: 1,
+          updated_unix_ms: 1,
+          instance_id: kind === "pack" ? "prepared-pack-instance" : instance.id,
+          attempt: 1, kind, title: kind === "pack" ? "我的测试版本" : "资源安装",
+          state: error ? "failed" : "succeeded", phase: "preparing",
+          stages: [], execution: { activity: null, progress: null, failed_files: [], failed_files_dropped: 0 },
+          network_bytes: 10, can_pause: false, can_resume: false, can_cancel: false,
+          can_retry: !!error, error, result, control_reason: null,
+          previous_attempts: [],
+        };
+        tasks.set(task.task_id, task);
+        latest = task;
+        revision += 1;
+        return task;
+      };
       let receipts = [];
       window.__TAURI_INTERNALS__ = {
         metadata: {
@@ -184,7 +206,16 @@ async function setup(page, category, options = {}) {
             return { instance_id: instance.id, receipts };
           }
           if (cmd === "list_resource_worlds") return ["新世界", "TestWorld"];
-          if (cmd === "install_resource_file") {
+          if (cmd === "list_java") return { runtimes: [], failures: 0 };
+          if (cmd === "active_downloads")
+            return { tasks: [], revision, latest_finished: latest, java_revision: 0 };
+          if (cmd === "download_history")
+            return { tasks: Array.from(tasks.values()), next_offset: null, issues: [] };
+          if (cmd === "wait_download" || cmd === "status_download")
+            return tasks.get(args.id);
+          if (cmd === "download_origin_activity") return [];
+          if (cmd === "start_download" && args.recipe.kind === "resource") {
+            const request = args.recipe.request;
             const file_name = request.file_id + ext;
             const receipt = {
               receipt_id: "receipt",
@@ -202,7 +233,7 @@ async function setup(page, category, options = {}) {
               installed_unix_ms: 0,
             };
             receipts = [receipt];
-            return { instance_id: instance.id, receipt, reused: false };
+            return visibleTask("resource", { instance_id: instance.id, receipt, reused: false });
           }
           if (cmd === "set_resource_enabled") {
             receipts[0].enabled = request.enabled;
@@ -212,15 +243,18 @@ async function setup(page, category, options = {}) {
             receipts = [];
             return { instance_id: instance.id, receipts };
           }
-          if (cmd === "install_modpack")
-            return { instance, managed_files: 1, overrides: 0 };
-          if (cmd === "start_instance_install") {
-            if (window.calls.filter((call) => call.cmd === cmd).length === 1)
-              throw { message: "受控安装失败，保留已创建实例" };
-            return { job_id: "pack-job" };
+          if (cmd === "start_download" && args.recipe.kind === "online_pack") {
+            return visibleTask("pack", null, { code: "install_failed", message: "受控安装失败，保留已创建实例" });
           }
-          if (cmd === "status")
-            return { job_id: "pack-job", state: "committed" };
+          if (cmd === "retry_download") {
+            const before = tasks.get(args.id);
+            const task = { ...before, execution_id: "pack-attempt-2", attempt: 2,
+              can_retry: false, error: null, state: "succeeded", result: { task_id: args.id } };
+            tasks.set(args.id, task);
+            latest = task;
+            revision += 1;
+            return task;
+          }
           if (cmd === "subscribe_job" || cmd === "unsubscribe_job") return;
           throw Error("unexpected " + cmd);
         },
@@ -367,7 +401,7 @@ try {
         await project(page).evaluate((row) => row === document.activeElement),
         true,
       );
-      assert.equal((await calls(page, "install_resource_file")).length, 0);
+      assert.equal((await calls(page, "start_download")).length, 0);
       await page.close();
     }
 
@@ -397,7 +431,7 @@ try {
         await list.getByText("正式版", { exact: true }).waitFor();
         assert.deepEqual(
           await list.locator(".release-channel").allTextContents(),
-          ["早期测试版", "正式版", "测试版"],
+          ["测试版 · Alpha", "正式版", "测试版 · Beta"],
         );
         await page.getByRole("button", { name: "查看更多发行版" }).click();
         await list.getByText("早期发行版", { exact: true }).waitFor();
@@ -434,31 +468,27 @@ try {
         })
         .click();
       if (!kind) {
-        await page
-          .getByRole("alert")
-          .filter({ hasText: "受控安装失败，保留已创建实例" })
-          .waitFor();
-        await page
-          .getByRole("button", { name: "继续安装", exact: true })
-          .click();
+        await page.getByRole("button", { name: "查看下载任务" }).click();
         await page.waitForFunction(() => location.hash === "#downloads");
-        const requests = await calls(page, "install_modpack");
-        assert.equal(requests.length, 1, "retry reuses the created instance");
-        assert.equal(requests[0].request.name, "我的测试版本");
-        assert.equal(requests[0].request.file_id, "file");
-        assert.equal(requests[0].request.source, "modrinth-v2");
-        assert.deepEqual(
-          (await calls(page, "start_instance_install")).map(
-            (args) => args.installerJava,
-          ),
-          ["C:/Java/bin/java.exe", "C:/Java/bin/java.exe"],
+        await page.getByRole("button", { name: "重试失败内容", exact: true }).click();
+        await page.waitForFunction(() =>
+          window.calls.some((call) => call.cmd === "status_download" && call.args.id === "pack-task"),
         );
+        const submissions = (await calls(page, "start_download")).map(({ recipe }) => recipe);
+        assert.equal(submissions.length, 1, "retry does not enqueue the pack again");
+        assert.equal(submissions[0].kind, "online_pack");
+        assert.equal(submissions[0].request.pack.name, "我的测试版本");
+        assert.equal(submissions[0].request.pack.file_id, "file");
+        assert.equal(submissions[0].request.pack.source, "modrinth-v2");
+        assert.equal(submissions[0].request.installer_java, "C:/Java/bin/java.exe");
+        assert.deepEqual(await calls(page, "retry_download"), [{ id: "pack-task" }]);
       } else {
         await page
           .getByRole("status")
           .filter({ hasText: "已将「file." })
           .waitFor();
-        const [{ request }] = await calls(page, "install_resource_file");
+        const [{ recipe: { kind: recipeKind, request } }] = await calls(page, "start_download");
+        assert.equal(recipeKind, "resource");
         assert.equal(request.file_id, "file");
         assert.equal(request.source, "modrinth-v2");
         assert.equal(request.file_stem, undefined);
@@ -544,7 +574,7 @@ try {
         .filter({ hasText: "已将「alpha.jar」" })
         .waitFor();
       const files = await calls(page, "list_resource_files");
-      const [install] = await calls(page, "install_resource_file");
+      const [{ recipe: install }] = await calls(page, "start_download");
       assert.equal(files.at(-1).request.source, "curseforge-v1");
       assert.equal(install.request.source, "curseforge-v1");
       assert.equal(install.request.file_id, "alpha");

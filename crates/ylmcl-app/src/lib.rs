@@ -21,7 +21,6 @@
 //!   CLI downloading and parsing it a second time.
 
 mod accounts;
-mod acquisition;
 mod appearance;
 mod auth;
 mod auth_service;
@@ -30,6 +29,7 @@ mod credentials;
 mod curseforge;
 mod export;
 mod install;
+pub mod install_events;
 mod install_request;
 mod installer;
 mod instance_service;
@@ -55,9 +55,9 @@ mod resource_install;
 mod resource_names;
 mod resource_source;
 mod runtime;
+mod session_log;
 mod source;
 mod tasks;
-mod transfer;
 mod url_download;
 mod version_pools;
 mod version_service;
@@ -79,7 +79,6 @@ use ylmcl_contract::{
 };
 use ylmcl_download::CacheGcPolicy;
 
-pub use acquisition::{existing_use_cases, task_ref_from_start_install, validate_target};
 pub use auth::AuthSettings;
 pub use job::{job_event_to_dto, JobEvent, JobOutcome};
 pub use metadata::DEFAULT_MANIFEST_URL;
@@ -243,6 +242,8 @@ pub struct AppService {
     /// keep retry identity across restarts. This mutex is not an interprocess
     /// create lock. Install jobs and game-directory locks retain their owners.
     install_request_lock: Arc<Mutex<()>>,
+    settings_update: Arc<Mutex<()>>,
+    catalog_manifest: Arc<catalog::ManifestCache>,
     /// One scan enumerator at a time; the last task stays queryable until a new
     /// scan replaces it.
     version_scan: Arc<Mutex<Option<Arc<version_pools::ScanTask>>>>,
@@ -297,6 +298,8 @@ impl AppService {
             coordination: runtime::new_coordination(),
             auth,
             install_request_lock: Arc::new(Mutex::new(())),
+            settings_update: Arc::new(Mutex::new(())),
+            catalog_manifest: Arc::new(catalog::ManifestCache::default()),
             version_scan: Arc::new(Mutex::new(None)),
             version_pool_lock: Arc::new(Mutex::new(())),
             tasks: Arc::new(tasks),
@@ -399,8 +402,10 @@ impl AppService {
     /// preference. Without a data directory it keeps the frozen default.
     pub async fn list_versions(&self) -> Result<ListVersionsResponse, CommandError> {
         let preference = self.version_list_preference()?;
-        let manifest =
-            source::fetch_version_manifest(&self.client, &self.config, preference).await?;
+        let manifest = self
+            .catalog_manifest
+            .load(&self.client, &self.config, preference)
+            .await?;
         metadata::list_versions(&manifest)
     }
 
@@ -455,7 +460,14 @@ impl AppService {
         request: GameCatalogRequest,
     ) -> Result<GameCatalogSnapshot, CommandError> {
         let preference = self.version_list_preference()?;
-        catalog::game_catalog(&self.client, &self.config, preference, request).await
+        catalog::game_catalog(
+            &self.catalog_manifest,
+            &self.client,
+            &self.config,
+            preference,
+            request,
+        )
+        .await
     }
 
     /// M5-2B-1: the component catalog for one exact game version. Discovery
@@ -465,7 +477,14 @@ impl AppService {
         request: ComponentCatalogRequest,
     ) -> Result<CatalogSnapshot, CommandError> {
         let preference = self.version_list_preference()?;
-        catalog::component_catalog(&self.client, &self.config, preference, request).await
+        catalog::component_catalog(
+            &self.catalog_manifest,
+            &self.client,
+            &self.config,
+            preference,
+            request,
+        )
+        .await
     }
 
     /// Declare or clear an instance's loader component. The previous marker
@@ -484,11 +503,8 @@ impl AppService {
         &self,
         request: ImportModpackRequest,
     ) -> Result<ImportModpackResponse, CommandError> {
-        if transfer::current_job().is_none() {
-            let task = self.start_download(ylmcl_contract::DownloadRecipe::PreparePack(request))?;
-            return self.download_result(&task.task_id).await;
-        }
-        modpack::import_local(self, self.require_data_dir()?, request).await
+        let task = self.start_download(ylmcl_contract::DownloadRecipe::PreparePack(request))?;
+        self.download_result(&task.task_id).await
     }
 
     /// One control endpoint for pack acquisition, resources and install jobs.
@@ -544,13 +560,17 @@ impl AppService {
         if self.inner.lock().unwrap().shutting_down {
             return Err(CommandError::invalid_argument("launcher is shutting down"));
         }
-        let settings = match request.instance_id.as_deref() {
-            Some(id) => version_settings::overrides(self.require_data_dir()?, id)?,
-            None => Default::default(),
-        };
+        let instance = request
+            .instance_id
+            .as_deref()
+            .map(|id| instances::load(self.require_data_dir()?, id))
+            .transpose()?;
+        let saved_login = instance
+            .as_ref()
+            .and_then(|instance| instance.document.settings.login.as_ref());
         let identity = match self.auth.as_ref() {
             Some(auth) => {
-                auth.launch_identity(request.account_id.as_deref(), settings.login.as_ref())
+                auth.launch_identity(request.account_id.as_deref(), saved_login)
                     .await?
             }
             None => {
@@ -568,7 +588,7 @@ impl AppService {
             &self.coordination,
             request,
             identity.as_ref(),
-            settings,
+            instance,
             java_mode,
         )
         .await
@@ -625,15 +645,9 @@ impl AppService {
         mut request: StartInstallRequest,
         provided: Option<Arc<Job>>,
     ) -> Result<InstallAdmission, CommandError> {
-        let instance = match request.instance_id.as_deref() {
+        let instance = match request.instance_id() {
             Some(instance_id) => {
-                let registry = instances::find(self.require_data_dir()?, instance_id)?;
-                let instance = registry
-                    .find(instance_id)
-                    .ok_or_else(|| {
-                        CommandError::invalid_argument("instance disappeared; refresh and retry")
-                    })?
-                    .clone();
+                let instance = instances::load(self.require_data_dir()?, instance_id)?;
                 instance.ensure_supported_install()?;
                 Some(instance)
             }
@@ -651,8 +665,12 @@ impl AppService {
         })?;
         settings.cache = Some(cache.clone());
         request.cache = Some(cache.clone());
-        request.game_dir = settings.root.clone();
-        request.version.clone_from(&settings.version);
+        if let ylmcl_contract::InstallDestination::Directory { version, game_dir } =
+            &mut request.target
+        {
+            game_dir.clone_from(&settings.root);
+            version.clone_from(&settings.version);
+        }
         request.concurrency = Some(settings.concurrency);
         request.source_mode = Some(settings.source_mode);
         let job_id = provided
@@ -706,8 +724,8 @@ impl AppService {
         let coordination = Arc::clone(&self.coordination);
         let job_for_task = Arc::clone(&job);
         let job_id = job.id.clone();
-        let settings_for_record = settings.clone();
         let cleanup_config = self.config.clone();
+        let game_dir = settings.root.clone();
         tokio::spawn(async move {
             // The pipeline runs in its own task so that a panic inside it is
             // observable: a task that panics never returns a value, and a job
@@ -717,15 +735,12 @@ impl AppService {
             let pipeline_job = Arc::clone(&job_for_task);
             let pipeline_events = events.clone();
             let pipeline = tokio::spawn(async move {
-                transfer::scope_job(
-                    Arc::clone(&pipeline_job),
-                    install::run(
-                        pipeline_job,
-                        download_runtime,
-                        config,
-                        settings,
-                        pipeline_events,
-                    ),
+                install::run(
+                    pipeline_job,
+                    download_runtime,
+                    config,
+                    settings,
+                    pipeline_events,
                 )
                 .await
             });
@@ -740,16 +755,6 @@ impl AppService {
                     JobOutcome::Failed(CommandError::new(ErrorCode::InstallFailed, message))
                 }
             };
-            if let (Some(instance), JobOutcome::Succeeded(install)) =
-                (settings_for_record.instance.as_ref(), &outcome)
-            {
-                if let Err(error) = instances::record_install(instance, install).await {
-                    eprintln!(
-                        "instance {} installed, but its record could not be updated: {error}",
-                        instance.id()
-                    );
-                }
-            }
             if matches!(outcome, JobOutcome::Cancelled) && !job_for_task.preserve_for_exit() {
                 if let Err(error) =
                     job_for_task.cleanup_owned_instance(&cleanup_config, &coordination)
@@ -768,6 +773,7 @@ impl AppService {
 
         Ok(InstallAdmission::Started(StartInstallResponse {
             job_id: job.id.clone(),
+            game_dir,
         }))
     }
 
@@ -796,7 +802,7 @@ impl AppService {
         Ok(if job.is_live() {
             job.status_snapshot()
         } else {
-            job.task_snapshot().execution
+            tasks::restored_install_status(job.task_snapshot())
         })
     }
 

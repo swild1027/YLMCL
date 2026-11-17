@@ -10,7 +10,6 @@
 
 pub mod atomic;
 pub mod checksum;
-pub mod download;
 pub mod error;
 pub mod file_hash;
 pub mod install;
@@ -19,12 +18,11 @@ pub mod lease;
 
 pub use atomic::{write_atomic, write_atomic_blocking};
 pub use checksum::{sha1_digest, sha1_file, sha1_file_blocking, sha1_hex, ExpectedSha1, Integrity};
-pub use download::{fetch_to_atomic, DownloadOptions};
 pub use error::StorageError;
 pub use file_hash::{hash_bytes, hash_file, FileHash, HashAlgorithm};
 pub use install::{
-    backup_dir, legacy_lock_path, manifest_timing, set_manifest_timing, staged_files_dir,
-    state_dir_for, transaction_commit_state, transaction_dirs, CommitState, InstallTransaction,
-    RecoveryOutcome, RecoveryReport,
+    backup_dir, manifest_timing, set_manifest_timing, staged_files_dir, state_dir_for,
+    transaction_commit_state, transaction_dirs, CommitState, InstallTransaction, RecoveryOutcome,
+    RecoveryReport,
 };
 pub use lease::FileLease;

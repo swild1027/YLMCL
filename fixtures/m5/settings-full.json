@@ -1,8 +1,7 @@
 {
   "sources": {
     "file_downloads": "mirror_first",
-    "version_list": "official_only",
-    "community_resources": "official_first"
+    "version_list": "official_only"
   },
   "download": {
     "concurrency": {
@@ -17,18 +16,5 @@
     },
     "target_dir": "<workspace>/downloads",
     "cache_dir": "<workspace>/cache"
-  },
-  "display": {
-    "mod_name_style": "translated_then_file",
-    "hide_quilt_mods": true
-  },
-  "auxiliary": {
-    "game_update_prompts": {
-      "release": true,
-      "snapshot": false
-    },
-    "chinese_for_new_instances": true,
-    "launcher_update": "notify",
-    "announcements": "unread_only"
   }
 }

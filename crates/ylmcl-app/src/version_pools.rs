@@ -1031,7 +1031,7 @@ fn run_scan(
             break;
         }
         let key = path_key(&root);
-        if !visited_keys.insert(key.clone()) || managed_keys.contains(&key) {
+        if visited_keys.contains(&key) || managed_keys.contains(&key) {
             continue;
         }
         if !is_game_root(&root) {
@@ -1046,6 +1046,7 @@ fn run_scan(
             }
             continue;
         }
+        visited_keys.insert(key);
         match classify_discovered_root(&root) {
             Ok(classified) => {
                 found.push(root.clone());
@@ -1068,7 +1069,7 @@ fn run_scan(
                 0,
                 &mut visited,
                 &mut visited_keys,
-                &managed,
+                &managed_keys,
                 &mut found,
                 &register,
             );
@@ -1109,11 +1110,15 @@ fn walk_root(
     depth: usize,
     visited: &mut u64,
     visited_keys: &mut HashSet<String>,
-    managed: &[(String, String, PathBuf)],
+    managed_keys: &HashSet<String>,
     found: &mut Vec<PathBuf>,
     register: &RegisterFn,
 ) {
     if depth > MAX_DEPTH || task.cancelled() {
+        return;
+    }
+    let key = path_key(dir);
+    if managed_keys.contains(&key) || !visited_keys.insert(key) {
         return;
     }
     *visited += 1;
@@ -1121,17 +1126,13 @@ fn walk_root(
         task.set_current(dir, *visited);
     }
     if is_game_root(dir) {
-        let key = path_key(dir);
-        let is_managed = managed.iter().any(|(_, _, root)| path_key(root) == key);
-        if visited_keys.insert(key) && !is_managed {
-            match classify_discovered_root(dir) {
-                Ok(classified) => {
-                    found.push(dir.to_path_buf());
-                    let classified = register_pool(classified, register.as_ref());
-                    task.push_pool(classified.snapshot);
-                }
-                Err(issue) => task.push_issue(issue),
+        match classify_discovered_root(dir) {
+            Ok(classified) => {
+                found.push(dir.to_path_buf());
+                let classified = register_pool(classified, register.as_ref());
+                task.push_pool(classified.snapshot);
             }
+            Err(issue) => task.push_issue(issue),
         }
         // A game root's own subtrees (assets, libraries, saves) are irrelevant.
         return;
@@ -1165,16 +1166,13 @@ fn walk_root(
         if SKIP_DIRS.contains(&name.as_str()) {
             continue;
         }
-        if !visited_keys.insert(path_key(&path)) {
-            continue;
-        }
         walk_root(
             task,
             &path,
             depth + 1,
             visited,
             visited_keys,
-            managed,
+            managed_keys,
             found,
             register,
         );
@@ -1251,18 +1249,7 @@ pub(crate) fn list_pools(
             None,
         ) {
             Ok(mut pool) => {
-                if let Ok(version) = instance.runtime_version() {
-                    let target = path_key(&instance.version_dir(&version));
-                    if let Some(entry) = pool
-                        .versions
-                        .iter_mut()
-                        .find(|entry| path_key(&entry.version_dir) == target)
-                    {
-                        entry.instance_id = Some(instance_id.to_string());
-                        entry.display_name = instance_name.clone();
-                        personalize(data_dir, entry);
-                    }
-                }
+                attach_managed_version(data_dir, instance, &mut pool);
                 pools.push(pool);
             }
             Err(issue) => {
@@ -1333,6 +1320,25 @@ fn fill_local_ids(data_dir: &Path, registry: &instances::Registry, pool: &mut Ve
     }
 }
 
+pub(crate) fn attach_managed_version(
+    data_dir: &Path,
+    instance: &instances::LoadedInstance,
+    pool: &mut VersionPoolSnapshot,
+) {
+    if let Ok(version) = instance.runtime_version() {
+        let target = path_key(&instance.version_dir(&version));
+        if let Some(entry) = pool
+            .versions
+            .iter_mut()
+            .find(|entry| path_key(&entry.version_dir) == target)
+        {
+            entry.instance_id = Some(instance.id().to_string());
+            entry.display_name = instance.document.name.clone();
+            personalize(data_dir, entry);
+        }
+    }
+}
+
 fn empty_pool(
     root: &Path,
     kind: VersionPoolKind,
@@ -1380,10 +1386,11 @@ pub(crate) fn add_root(
     }
 
     let managed = managed_roots(data_dir)?;
-    if let Some((instance_id, name, _)) = managed
-        .iter()
-        .find(|(_, _, managed_root)| path_key(managed_root) == path_key(&root))
-    {
+    let physical_root = fs::canonicalize(&root).unwrap_or_else(|_| root.clone());
+    if let Some((instance_id, name, _)) = managed.iter().find(|(_, _, managed_root)| {
+        let physical = fs::canonicalize(managed_root).unwrap_or_else(|_| managed_root.clone());
+        path_key(&physical) == path_key(&physical_root)
+    }) {
         return classify_pool_detailed(
             &root,
             VersionPoolKind::Managed,
@@ -1546,6 +1553,39 @@ mod tests {
         assert!(!is_game_root(empty.path()));
         fs::create_dir_all(empty.path().join(".minecraft")).unwrap();
         assert!(!is_game_root(&empty.path().join(".minecraft")));
+    }
+
+    #[test]
+    fn deep_scan_registers_a_nested_game_root_once() {
+        let temp = TempDir::new().unwrap();
+        let root = temp.path().join("games/custom");
+        write(
+            &root.join("versions/1.20.1/1.20.1.json"),
+            r#"{"id":"1.20.1","type":"release","mainClass":"net.minecraft.client.main.Main"}"#,
+        );
+        write(&root.join("versions/1.20.1/1.20.1.jar"), "jar");
+        let task = Arc::new(ScanTask::new("scan-deep".to_string(), true));
+        let mut visited = 0;
+        let mut seen = HashSet::new();
+        let mut found = Vec::new();
+        let managed = HashSet::new();
+        for _ in 0..2 {
+            walk_root(
+                &task,
+                temp.path(),
+                0,
+                &mut visited,
+                &mut seen,
+                &managed,
+                &mut found,
+                &test_register(),
+            );
+        }
+        assert_eq!(found, [root]);
+        assert_eq!(
+            task.status().pools[0].versions[0].instance_id.as_deref(),
+            Some("i-test-1.20.1")
+        );
     }
 
     #[test]

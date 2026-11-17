@@ -1,13 +1,11 @@
-//! M1 CLI contact point: argument validation plus a real two-process
-//! create/install idempotency path. Terminal install behaviour is owned by
-//! the existing job; these tests only prove the request record and reuse.
+//! Argument validation and a two-process check of durable install retry identity.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use ylmcl_cli::parse_create_install_args;
+use ylmcl_cli::{parse_create_install_args, EXIT_INSTALL};
 
 /// A directory this test creates and owns; no external crate or lock change.
 struct TestDir(PathBuf);
@@ -127,8 +125,7 @@ fn repeating_the_same_confirmation_in_a_new_process_reuses_the_instance() {
             "--data-dir",
         ]);
         command.arg(&data_dir);
-        // Unreachable metadata host keeps the controlled test offline; the
-        // job fails in the background after the CLI has returned.
+        // An unreachable loopback host makes both executions fail predictably.
         command.args([
             "--manifest-url",
             "http://127.0.0.1:9/manifest.json",
@@ -138,26 +135,31 @@ fn repeating_the_same_confirmation_in_a_new_process_reuses_the_instance() {
     };
 
     let first = base().output().unwrap();
-    assert!(
-        first.status.success(),
+    assert_eq!(
+        first.status.code(),
+        Some(EXIT_INSTALL),
         "stderr: {}",
         String::from_utf8_lossy(&first.stderr)
     );
     let first_value: Value = serde_json::from_slice(&first.stdout).unwrap();
     assert_eq!(first_value["created_now"], true);
     assert_eq!(first_value["resumed"], false);
+    assert_eq!(first_value["state"], "failed");
+    assert_eq!(first_value["error"]["code"], "network_failed");
     let instance_id = first_value["instance_id"].as_str().unwrap().to_string();
     assert!(!instance_id.is_empty());
 
     // A fresh process is the restart case: the in-memory job is gone but the
     // persisted request record must still prevent a second instance.
     let second = base().output().unwrap();
-    assert!(
-        second.status.success(),
+    assert_eq!(
+        second.status.code(),
+        Some(EXIT_INSTALL),
         "stderr: {}",
         String::from_utf8_lossy(&second.stderr)
     );
     let second_value: Value = serde_json::from_slice(&second.stdout).unwrap();
+    assert_eq!(second_value["state"], "failed");
     assert_eq!(second_value["created_now"], false, "no second instance");
     assert_eq!(second_value["instance_id"], instance_id);
     assert_eq!(

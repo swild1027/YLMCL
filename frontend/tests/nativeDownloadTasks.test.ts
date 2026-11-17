@@ -43,7 +43,7 @@ function snapshot(attempt = 1): DownloadTaskSnapshot {
         unit: "bytes",
       },
     ],
-    execution: { job_id: "stable-task", state: "running" },
+    execution: { failed_files: [], failed_files_dropped: 0 },
     network_bytes: 10,
     verified_bytes: null,
     total_bytes: null,
@@ -57,7 +57,6 @@ function snapshot(attempt = 1): DownloadTaskSnapshot {
     persistence_error: null,
     result: null,
     previous_attempts: [],
-    sources: [],
   };
 }
 const list = (task = snapshot()): DownloadTaskList => ({
@@ -106,6 +105,9 @@ test("refresh invalidates a pending old snapshot without inventing control resul
   );
   const stop = store.start();
   store.refresh();
+  store.refresh();
+  store.refresh();
+  assert.equal(calls, 1);
   fresh.resolve(list(snapshot(2)));
   await tick();
   old.resolve(
@@ -119,7 +121,21 @@ test("refresh invalidates a pending old snapshot without inventing control resul
   assert.equal(store.getSnapshot().tasks[0].state, "running");
   assert.equal(store.getSnapshot().tasks[0].error, null);
   assert.equal(store.getSnapshot().tasks.length, 1);
+  assert.equal(calls, 2);
   stop();
+});
+
+test("an idle observer makes no periodic history calls", async () => {
+  let calls = 0;
+  const store = createTaskObserver(async () => { calls++; return { tasks: [] }; }, 1);
+  const stop = store.start();
+  try {
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(calls, 1);
+    store.refresh();
+    await tick();
+    assert.equal(calls, 2);
+  } finally { stop(); }
 });
 
 test("the view preserves simultaneous stages and unknown byte totals exactly", () => {

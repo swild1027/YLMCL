@@ -11,10 +11,9 @@
 //! another launcher process. A previous session whose process may still be
 //! running also blocks new work on the same instance.
 
-use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};
-use std::io::{Read, Seek, SeekFrom, Write};
+use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 #[cfg(test)]
 use std::process::Command;
@@ -24,11 +23,10 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
 use tokio::sync::oneshot;
 use ylmcl_contract::{
     CommandError, ErrorCode, InstanceIssue, LaunchReport, LaunchRequest, LaunchState,
-    ListSessionsResponse, SessionEndReason, SessionReport, SessionState, VersionSettingsOverrides,
+    ListSessionsResponse, SessionEndReason, SessionReport, SessionState,
 };
 use ylmcl_storage::write_atomic;
 
@@ -36,6 +34,7 @@ use crate::auth_service::LaunchIdentity;
 use crate::instances::{self, LoadedInstance};
 use crate::launch::{self, LaunchSpec};
 use crate::launch_settings;
+use crate::session_log::SessionLog;
 use crate::AppConfig;
 
 const SESSION_SCHEMA_VERSION: u32 = 1;
@@ -466,10 +465,7 @@ struct SessionRecord {
     reason: Option<SessionEndReason>,
     /// Relative to the scope root. An absolute or escaping path is ignored on
     /// read and replaced with the session's own log location.
-    #[serde(default)]
     log_path: PathBuf,
-    #[serde(flatten)]
-    extra: BTreeMap<String, Value>,
 }
 
 fn valid_session_id(id: &str) -> bool {
@@ -557,43 +553,28 @@ fn read_session_records(
         let parsed = std::fs::read(&path)
             .map_err(|error| error.to_string())
             .and_then(|bytes| {
-                serde_json::from_slice::<Value>(&bytes).map_err(|error| error.to_string())
+                serde_json::from_slice::<SessionRecord>(&bytes).map_err(|error| error.to_string())
             });
-        let value = match parsed {
-            Ok(value) => value,
-            Err(error) => {
-                issues.push(InstanceIssue {
-                    path,
-                    message: format!("session record is not valid JSON ({error}); left unchanged"),
-                });
-                continue;
-            }
-        };
-        let schema = value
-            .get("schema_version")
-            .and_then(Value::as_u64)
-            .unwrap_or(0);
-        if schema > SESSION_SCHEMA_VERSION as u64 {
-            issues.push(InstanceIssue {
-                path,
-                message: format!(
-                    "session record uses unknown schema_version {schema}; left unchanged"
-                ),
-            });
-            continue;
-        }
-        let record: SessionRecord = match serde_json::from_value(value) {
+        let record = match parsed {
             Ok(record) => record,
             Err(error) => {
                 issues.push(InstanceIssue {
                     path,
-                    message: format!(
-                        "session record does not match schema {SESSION_SCHEMA_VERSION} ({error}); left unchanged"
-                    ),
+                    message: format!("invalid session record ({error}); left unchanged"),
                 });
                 continue;
             }
         };
+        if record.schema_version != SESSION_SCHEMA_VERSION {
+            issues.push(InstanceIssue {
+                path,
+                message: format!(
+                    "session record uses unknown schema_version {}; left unchanged",
+                    record.schema_version
+                ),
+            });
+            continue;
+        }
         if !valid_session_id(&record.session_id) {
             issues.push(InstanceIssue {
                 path,
@@ -779,28 +760,18 @@ struct LaunchTarget {
 }
 
 fn resolve_target(
-    config: &AppConfig,
     request: &LaunchRequest,
     identity: Option<&LaunchIdentity>,
-    settings: VersionSettingsOverrides,
+    instance: Option<LoadedInstance>,
 ) -> Result<LaunchTarget, CommandError> {
     let account_type = match identity {
         Some(who) if who.injector.is_some() => "littleskin",
         Some(_) => "microsoft",
         None => "offline",
     };
-    if let Some(instance_id) = request.instance_id.as_deref() {
-        let data_dir = config.data_dir.as_deref().ok_or_else(|| {
-            CommandError::new(
-                ErrorCode::InvalidArgument,
-                "this service has no data directory; instance launches require one",
-            )
-        })?;
-        let registry = instances::find(data_dir, instance_id)?;
-        let instance = registry
-            .find(instance_id)
-            .expect("find returned a registry containing the instance")
-            .clone();
+    if let Some(instance) = instance {
+        let instance_id = instance.id();
+        let settings = instance.document.settings.clone();
         instance.ensure_supported_components()?;
         let version = instance.runtime_version()?;
         let requested_version = request.version.trim();
@@ -853,14 +824,11 @@ fn resolve_target(
                 }
             }
         }
-        let memory_mb = launch_settings::memory_mb(
-            request.memory_mb,
-            settings.memory,
-            instance.document.memory_mb,
-        )?;
-        let java = request.java.clone().or_else(|| {
-            crate::java_settings::configured_path(&settings, instance.document.java.as_ref())
-        });
+        let memory_mb = launch_settings::memory_mb(request.memory_mb, settings.memory)?;
+        let java = request
+            .java
+            .clone()
+            .or_else(|| settings.java.path().map(Path::to_path_buf));
         let scope = SessionScope::for_instance(&instance);
         Ok(LaunchTarget {
             scope,
@@ -916,7 +884,7 @@ fn resolve_target(
                     .map(|who| who.player_name.clone())
                     .or_else(|| request.player_name.clone().filter(|name| !name.is_empty()))
                     .unwrap_or_else(|| "Player".to_string()),
-                memory_mb: request.memory_mb.unwrap_or(4096),
+                memory_mb: launch_settings::memory_mb(request.memory_mb, None)?,
                 uuid: identity.map(|who| who.player_uuid.clone()),
                 access_token: identity.map(|who| who.access_token.clone()),
                 account_type: account_type.to_owned(),
@@ -936,10 +904,9 @@ pub(crate) async fn launch(
     coordination: &SharedCoordination,
     request: LaunchRequest,
     identity: Option<&LaunchIdentity>,
-    settings: VersionSettingsOverrides,
+    instance: Option<LoadedInstance>,
     java_mode: crate::java_settings::LaunchJavaMode,
 ) -> Result<LaunchReport, CommandError> {
-    let config = &service.config;
     if let Some(timeout) = request.timeout_ms {
         if Instant::now()
             .checked_add(std::time::Duration::from_millis(timeout))
@@ -948,7 +915,7 @@ pub(crate) async fn launch(
             return Err(CommandError::invalid_argument("timeout is too large"));
         }
     }
-    let target = resolve_target(config, &request, identity, settings)?;
+    let target = resolve_target(&request, identity, instance)?;
     let scope = target.scope.clone();
     let started = Instant::now();
     let session_id = new_session_id(&scope);
@@ -1120,7 +1087,6 @@ async fn launch_owned(
             .strip_prefix(&target.scope.root)
             .map(Path::to_path_buf)
             .unwrap_or_else(|_| PathBuf::from("logs").join(format!("{session_id}.log"))),
-        extra: BTreeMap::new(),
     };
     if let Err(error) = write_session(&target.scope, &record).await {
         let mut child = child;
@@ -1249,10 +1215,12 @@ async fn monitor_session(
     timeout_ms: Option<u64>,
     sender: Option<oneshot::Sender<SessionReport>>,
 ) {
+    let log = Arc::new(Mutex::new(SessionLog::new(log_path.clone(), secrets)));
     let outcome = {
         let waiting = launch::wait_for_exit(&mut child, timeout_ms);
         tokio::pin!(waiting);
         let mut ticker = tokio::time::interval(Duration::from_secs(1));
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut title_tick = tokio::time::interval(Duration::from_millis(250));
         title_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         #[cfg(not(windows))]
@@ -1265,10 +1233,7 @@ async fn monitor_session(
                     launch::set_game_window_title(record.pid, window_title.as_deref().expect("title tick enabled"));
                 },
                 _ = ticker.tick() => {
-                    cap_session_log(&log_path);
-                    if let Err(error) = redact_session_log(&log_path, &secrets) {
-                        eprintln!("session log redaction failed: {error}");
-                    }
+                    maintain_session_log(&log).await;
                 },
             }
         }
@@ -1314,10 +1279,7 @@ async fn monitor_session(
             record.session_id
         );
     }
-    cap_session_log(&log_path);
-    if let Err(error) = redact_session_log(&log_path, &secrets) {
-        eprintln!("session log redaction failed: {error}");
-    }
+    maintain_session_log(&log).await;
     append_log_footer(&log_path, &record, process_alive);
     prune_terminal_sessions(&scope);
     release_scope(&coordination, &scope, &owner);
@@ -1328,16 +1290,14 @@ async fn monitor_session(
     }
 }
 
-/// Only launcher-owned stdout/stderr. Game/world logs are never pruned here.
-const MAX_SESSION_LOG_BYTES: u64 = 8 * 1024 * 1024;
 const RETAIN_TERMINAL_SESSIONS: usize = 8;
-fn cap_session_log(path: &Path) {
-    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_SESSION_LOG_BYTES) {
-        if let Ok(mut file) = OpenOptions::new().write(true).open(path) {
-            if file.set_len(0).is_ok() {
-                let _ = file.write_all(b"[launcher: older session output truncated at 8 MiB]\n");
-            }
-        }
+
+async fn maintain_session_log(log: &Arc<Mutex<SessionLog>>) {
+    let log = Arc::clone(log);
+    match tokio::task::spawn_blocking(move || log.lock().unwrap().maintain()).await {
+        Ok(Ok(())) => {}
+        Ok(Err(error)) => eprintln!("session log redaction failed: {error}"),
+        Err(error) => eprintln!("session log worker failed: {error}"),
     }
 }
 
@@ -1352,79 +1312,6 @@ fn launch_secrets(args: &[String]) -> Vec<String> {
         .map(|pair| pair[1].clone())
         .filter(|value| value.len() >= 8)
         .collect()
-}
-
-fn redact_session_log(path: &Path, secrets: &[String]) -> std::io::Result<()> {
-    let mut file = OpenOptions::new().read(true).write(true).open(path)?;
-    let mut original = Vec::new();
-    file.read_to_end(&mut original)?;
-    let redacted = redact_bytes(&original, secrets);
-    if redacted != original {
-        file.seek(SeekFrom::Start(0))?;
-        file.write_all(&redacted)?;
-        file.flush()?;
-    }
-    Ok(())
-}
-
-pub(crate) fn redact_log_for_display(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(&redact_bytes(bytes, &[])).into_owned()
-}
-
-fn redact_bytes(original: &[u8], secrets: &[String]) -> Vec<u8> {
-    let mut bytes = original.to_vec();
-    for secret in secrets.iter().filter(|secret| secret.len() >= 8) {
-        replace_bytes(&mut bytes, secret.as_bytes(), b'*');
-    }
-    for flag in [
-        b"--accessToken".as_slice(),
-        b"--access_token".as_slice(),
-        b"--auth_session".as_slice(),
-    ] {
-        let mut cursor = 0;
-        while cursor < bytes.len() {
-            let Some(relative) = find_bytes(&bytes[cursor..], flag) else {
-                break;
-            };
-            let flag_start = cursor + relative;
-            let mut start = flag_start + flag.len();
-            while start < bytes.len() && matches!(bytes[start], b' ' | b'\t' | b'=' | b'"') {
-                start += 1;
-            }
-            let mut end = start;
-            while end < bytes.len()
-                && !matches!(bytes[end], b' ' | b'\t' | b'\r' | b'\n' | b',' | b'"')
-            {
-                end += 1;
-            }
-            if end > start {
-                bytes[start..end].fill(b'*');
-            }
-            cursor = end.max(flag_start + flag.len());
-        }
-    }
-    bytes
-}
-
-fn replace_bytes(bytes: &mut [u8], needle: &[u8], replacement: u8) {
-    if needle.is_empty() {
-        return;
-    }
-    let mut cursor = 0;
-    while cursor + needle.len() <= bytes.len() {
-        let Some(relative) = find_bytes(&bytes[cursor..], needle) else {
-            return;
-        };
-        let start = cursor + relative;
-        bytes[start..start + needle.len()].fill(replacement);
-        cursor = start + needle.len();
-    }
-}
-
-fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
 }
 
 fn prune_terminal_sessions(scope: &SessionScope) {
@@ -1631,7 +1518,6 @@ mod tests {
             exit_code: None,
             reason: None,
             log_path: PathBuf::from("logs/s-dead.log"),
-            extra: BTreeMap::new(),
         };
         std::fs::write(
             session_path(&scope, "s-dead"),
@@ -1657,7 +1543,7 @@ mod tests {
         let scope = SessionScope::for_game_dir(dir.path());
         std::fs::create_dir_all(&scope.sessions_dir).unwrap();
         let path = scope.sessions_dir.join("s-bad.json");
-        let bytes = br#"{"schema_version":999,"session_id":"s-bad"}"#;
+        let bytes = br#"{"schema_version":999,"session_id":"s-bad","pid":1,"owner_pid":1,"state":"started","started_unix_ms":1,"log_path":"logs/s-bad.log"}"#;
         std::fs::write(&path, bytes).unwrap();
 
         let response = list_sessions(&new_coordination(), &scope).unwrap();
@@ -1673,64 +1559,5 @@ mod tests {
             "{}",
             error.message
         );
-    }
-}
-
-#[cfg(test)]
-mod log_bound_tests {
-    use super::*;
-
-    fn temp_dir() -> tempfile::TempDir {
-        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/runtime");
-        std::fs::create_dir_all(&base).unwrap();
-        tempfile::tempdir_in(&base).unwrap()
-    }
-
-    #[test]
-    fn capped_output_can_continue_appending() {
-        let dir = temp_dir();
-        let path = dir.path().join("owned.log");
-        let mut writer = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&path)
-            .unwrap();
-        std::fs::OpenOptions::new()
-            .write(true)
-            .open(&path)
-            .unwrap()
-            .set_len(MAX_SESSION_LOG_BYTES + 1)
-            .unwrap();
-        cap_session_log(&path);
-        writer.write_all(b"new output").unwrap();
-        assert!(std::fs::metadata(&path).unwrap().len() < 1024);
-        assert!(std::fs::read_to_string(&path)
-            .unwrap()
-            .ends_with("new output"));
-    }
-
-    #[test]
-    fn game_output_redaction_masks_secrets_and_flag_echoes_without_resizing() {
-        let original = b"MC-SECRET --accessToken OTHER-SECRET\n";
-        let redacted = redact_bytes(original, &["MC-SECRET".to_string()]);
-        assert_eq!(redacted.len(), original.len());
-        let text = String::from_utf8(redacted).unwrap();
-        assert!(!text.contains("MC-SECRET"), "{text}");
-        assert!(!text.contains("OTHER-SECRET"), "{text}");
-        assert!(text.contains("--accessToken"), "{text}");
-    }
-
-    #[test]
-    fn redacted_log_files_accept_later_output_at_the_same_length() {
-        let dir = temp_dir();
-        let path = dir.path().join("redacted.log");
-        std::fs::write(&path, b"MC-SECRET").unwrap();
-        redact_session_log(&path, &["MC-SECRET".to_string()]).unwrap();
-        let mut writer = OpenOptions::new().append(true).open(&path).unwrap();
-        writer.write_all(b"\nnew output").unwrap();
-        let bytes = std::fs::read(&path).unwrap();
-        assert_eq!(bytes.len(), b"MC-SECRET\nnew output".len());
-        assert!(!String::from_utf8_lossy(&bytes).contains("MC-SECRET"));
-        assert!(bytes.ends_with(b"new output"));
     }
 }

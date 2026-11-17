@@ -229,7 +229,7 @@ impl AppService {
             }
             None => None,
         };
-        crate::transfer::checkpoint().await?;
+        job.checkpoint().await?;
         job.finish_stage("resolving_source");
 
         // Keep uncommitted bytes off the public path, on the same filesystem
@@ -240,11 +240,11 @@ impl AppService {
             .tempdir_in(&request.directory)
             .map_err(|e| file_error(&request.directory, e))?;
         let staging = scratch.path().join("payload");
-        let manager = self.file_downloader()?;
+        let manager = self.file_downloader(Some(job))?;
         let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
         let options = DownloadOptions {
             require_file_response: true,
-            cancel: Some(crate::transfer::token()),
+            cancel: Some(job.cancel.clone()),
             progress: Some(sender),
             ..Default::default()
         };
@@ -260,7 +260,7 @@ impl AppService {
                     FileHash::sha1(&file.sha1),
                     (file.size > 0).then_some(file.size),
                 );
-                if let Some(cache) = self.configured_file_cache()? {
+                if let Some(cache) = self.configured_file_cache(Some(job))? {
                     manager
                         .copy_cached(
                             &cache,

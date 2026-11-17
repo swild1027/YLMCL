@@ -30,6 +30,8 @@ pub struct GcReport {
     /// number is that "a live holder kept this" is visible in the outcome
     /// instead of being silent.
     pub locked_kept: usize,
+    /// The cache lease was busy, so no entries were enumerated.
+    pub skipped_in_use: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -68,12 +70,19 @@ pub(crate) fn collect_cache(
     now: SystemTime,
 ) -> Result<GcReport, std::io::Error> {
     let mut report = GcReport::default();
-    let mut candidates = Vec::new();
-    let reader = match fs::read_dir(cache) {
-        Ok(reader) => reader,
+    match fs::metadata(cache) {
+        Ok(_) => {}
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(report),
         Err(error) => return Err(error),
+    }
+    let Some(_collector) =
+        ylmcl_storage::FileLease::try_acquire(&cache.join(".ylmcl/use.lease"), false)?
+    else {
+        report.skipped_in_use = true;
+        return Ok(report);
     };
+    let reader = fs::read_dir(cache)?;
+    let mut candidates = Vec::new();
     for entry in reader {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -100,40 +109,22 @@ pub(crate) fn collect_cache(
         });
     }
 
-    let Some(_collector) =
-        ylmcl_storage::FileLease::try_acquire(&cache.join(".ylmcl").join("use.lease"), false)?
-    else {
-        report.kept = candidates.len();
-        report.locked_kept = candidates.len();
-        return Ok(report);
-    };
-    // Age first: a file untouched for longer than max_idle is garbage unless
-    // the caller says the current install still needs it, or another launcher
-    // holds its kernel-owned cross-process cache lease.
-    for candidate in &candidates {
-        if keep.contains(&candidate.sha) {
-            continue;
-        }
-        let Some(_blob_guard) = crate::lock::BlobLock::try_acquire(cache, &candidate.sha)? else {
-            report.locked_kept += 1;
-            continue;
-        };
-        let idle = now
+    let mut remaining = Vec::new();
+    let mut total = 0u64;
+    for candidate in candidates {
+        let expired = now
             .duration_since(candidate.mtime)
-            .map(|age| age > policy.max_idle)
-            .unwrap_or(false);
-        if idle && fs::remove_file(&candidate.path).is_ok() {
-            report.bytes_freed += candidate.bytes;
-            report.deleted.push(candidate.path.clone());
+            .is_ok_and(|age| age > policy.max_idle);
+        if expired
+            && !keep.contains(&candidate.sha)
+            && delete_candidate(cache, &candidate, &mut report)?
+        {
+            continue;
         }
+        total = total.saturating_add(candidate.bytes);
+        remaining.push(candidate);
     }
-
-    // Capacity second: LRU by mtime, oldest first, never touching keep.
-    let mut remaining: Vec<&Candidate> = candidates
-        .iter()
-        .filter(|candidate| candidate.path.exists())
-        .collect();
-    let mut total: u64 = remaining.iter().map(|candidate| candidate.bytes).sum();
+    report.kept = remaining.len();
     if total > policy.max_bytes {
         remaining.sort_by(|left, right| {
             left.mtime
@@ -144,26 +135,16 @@ pub(crate) fn collect_cache(
             if total <= policy.max_bytes {
                 break;
             }
-            if keep.contains(&candidate.sha) {
-                continue;
-            }
-            let Some(_blob_guard) = crate::lock::BlobLock::try_acquire(cache, &candidate.sha)?
-            else {
-                report.locked_kept += 1;
-                continue;
-            };
-            if fs::remove_file(&candidate.path).is_ok() {
+            if !keep.contains(&candidate.sha) && delete_candidate(cache, &candidate, &mut report)? {
                 total -= candidate.bytes;
-                report.bytes_freed += candidate.bytes;
-                report.deleted.push(candidate.path.clone());
+                report.kept -= 1;
             }
         }
     }
 
-    report.kept = candidates
-        .iter()
-        .filter(|candidate| candidate.path.exists())
-        .count();
+    if report.deleted.is_empty() {
+        return Ok(report);
+    }
     // Aliases are disposable indexes. A missing canonical blob is a cache miss.
     let aliases = cache.join(".ylmcl/aliases");
     if let Ok(entries) = fs::read_dir(aliases) {
@@ -184,6 +165,24 @@ pub(crate) fn collect_cache(
         }
     }
     Ok(report)
+}
+
+fn delete_candidate(
+    cache: &Path,
+    candidate: &Candidate,
+    report: &mut GcReport,
+) -> Result<bool, std::io::Error> {
+    let Some(_blob_guard) = crate::lock::BlobLock::try_acquire(cache, &candidate.sha)? else {
+        report.locked_kept += 1;
+        return Ok(false);
+    };
+    if fs::remove_file(&candidate.path).is_ok() {
+        report.bytes_freed += candidate.bytes;
+        report.deleted.push(candidate.path.clone());
+        Ok(true)
+    } else {
+        Ok(false)
+    }
 }
 
 fn cache_key(name: &str) -> Option<String> {
@@ -270,8 +269,8 @@ mod tests {
             .await
             .unwrap();
         assert!(blob.exists(), "a live reader keeps its blobs");
-        assert_eq!(report.kept, 1);
-        assert!(report.locked_kept >= 1);
+        assert!(report.skipped_in_use);
+        assert_eq!(report.kept, 0, "the busy cache wasn't enumerated");
 
         let _ = child.kill();
         child.wait().unwrap();

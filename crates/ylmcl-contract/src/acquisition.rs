@@ -763,133 +763,6 @@ impl ResourceFile {
 }
 
 // ---------------------------------------------------------------------------
-// Install target and change preview
-// ---------------------------------------------------------------------------
-
-/// Where an acquisition lands. Every variant names an existing use case; no
-/// variant carries its own install state machine. `World` and `FilesOnly`
-/// are explicit extension points for M5-2F, not implemented flows.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum InstallTarget {
-    /// Reuses `CreateInstanceRequest` + `StartInstallRequest`.
-    NewInstance { name: String },
-    /// Reuses an existing instance and `StartInstallRequest.instance_id`.
-    ExistingInstance { instance_id: String },
-    /// Data packs install into an explicitly chosen world (M5-2F extension).
-    World {
-        instance_id: String,
-        world_id: String,
-    },
-    /// Only downloads files. The result must never be recorded as installed.
-    FilesOnly,
-}
-
-impl InstallTarget {
-    pub fn validate(&self) -> Result<(), CommandError> {
-        match self {
-            Self::NewInstance { name } => require_text(name, "new instance name"),
-            Self::ExistingInstance { instance_id } => {
-                require_text(instance_id, "target instance_id")
-            }
-            Self::World {
-                instance_id,
-                world_id,
-            } => {
-                require_text(instance_id, "target instance_id")?;
-                require_text(world_id, "target world_id")
-            }
-            Self::FilesOnly => Ok(()),
-        }
-    }
-
-    /// Files-only is a secondary action; it must not produce an installed
-    /// marker or an "installed content" entry.
-    pub fn records_installed(self) -> bool {
-        !matches!(self, Self::FilesOnly)
-    }
-}
-
-/// A stable reference to one exact file, used by the change preview.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ResourceFileRef {
-    pub source_id: String,
-    pub project_id: String,
-    pub file_id: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PreviewStatus {
-    Ready,
-    NeedsChoice,
-    /// The target or component selection changed after the preview.
-    Stale,
-}
-
-/// The change summary shown before one confirmation. `fingerprint` is an
-/// opaque backend value: the consumer sends it back, and a mismatch (or a
-/// `Stale` status) means the app must re-resolve instead of writing into a
-/// target the player no longer chose.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ChangePreview {
-    pub target: InstallTarget,
-    pub files: Vec<ResourceFileRef>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub required_dependencies: Vec<ResourceFileRef>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub optional_dependencies: Vec<ResourceFileRef>,
-    /// Source/adapter explanations for mutually exclusive selections. Any
-    /// unresolved entry blocks submission: a `Ready` preview carrying
-    /// conflicts is a contradictory shape and is refused by `validate`.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub conflicts: Vec<String>,
-    pub fingerprint: String,
-    pub status: PreviewStatus,
-}
-
-impl ChangePreview {
-    pub fn validate(&self) -> Result<(), CommandError> {
-        self.target.validate()?;
-        require_text(&self.fingerprint, "preview fingerprint")?;
-        if self.files.is_empty() {
-            return Err(CommandError::invalid_argument(
-                "a change preview must name at least one concrete file",
-            ));
-        }
-        for file in &self.files {
-            require_text(&file.file_id, "preview file_id")?;
-        }
-        // `Ready` promises the selection can be confirmed, while a non-empty
-        // `conflicts` says it cannot. Refuse that contradictory shape here as
-        // well as in `is_submittable`, so no consumer can carry a preview that
-        // both claims readiness and reports unresolved conflicts.
-        if self.status == PreviewStatus::Ready && !self.conflicts.is_empty() {
-            return Err(CommandError::invalid_argument(
-                "a ready change preview must not carry unresolved conflicts; re-resolve the selection",
-            ));
-        }
-        Ok(())
-    }
-
-    pub fn is_stale(&self, presented_fingerprint: &str) -> bool {
-        self.status == PreviewStatus::Stale || self.fingerprint != presented_fingerprint
-    }
-
-    /// Pure shape check for the confirmation step. Unresolved conflicts, a
-    /// non-`Ready` status and an empty file list all block submission.
-    ///
-    /// This deliberately does not re-check the target, the fingerprint a
-    /// caller presented, or declared dependencies against a live source.
-    /// Those belong to the real submission path (M5-2B), not to this pure
-    /// function: `is_stale` compares fingerprints and the app layer owns
-    /// target re-validation. Passing here is never a real commit check.
-    pub fn is_submittable(&self) -> bool {
-        self.status == PreviewStatus::Ready && !self.files.is_empty() && self.conflicts.is_empty()
-    }
-}
-
-// ---------------------------------------------------------------------------
 // DOWNLOAD-PACK M1: one-confirmation create + install (additive)
 // ---------------------------------------------------------------------------
 
@@ -902,10 +775,6 @@ pub struct CreateAndInstallRequest {
     /// with this key is idempotent; a different request must use a new key.
     pub dedupe_key: String,
     pub instance: CreateInstanceRequest,
-    /// Optional explicit game directory. Absent means the instance's own
-    /// persisted directory; a retry never moves an existing instance.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub game_dir: Option<PathBuf>,
     /// Optional install source policy; the persisted settings remain the
     /// default when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1351,44 +1220,6 @@ pub struct ResourceInstallResponse {
 // Task references and structured failures
 // ---------------------------------------------------------------------------
 
-/// Which existing use case an acquisition task reuses. This is a mapping to
-/// existing commands, not a new task type or scheduler.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum AcquisitionTaskKind {
-    /// `create_instance` followed by `start_install`.
-    CreateAndInstall,
-    /// `start_install` with `instance_id`.
-    InstallIntoInstance,
-    /// `import_modpack` followed by the existing instance install.
-    ImportModpack,
-}
-
-/// A reference to an existing install job. Progress/terminal truth remains in
-/// `JobStatusSnapshot` and the job event channel; this object never claims a
-/// status of its own. `dedupe_key` lets a retry reuse the same submission, and
-/// `resume_of` records the prior job when creation succeeded but installation
-/// failed, so a retry does not create a second same-named instance.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct AcquisitionTaskRef {
-    /// Exactly `StartInstallResponse.job_id`; query it with the `status`
-    /// command. No second job id space is introduced.
-    pub job_id: String,
-    pub kind: AcquisitionTaskKind,
-    pub dedupe_key: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub resume_of: Option<String>,
-    pub target: InstallTarget,
-}
-
-impl AcquisitionTaskRef {
-    pub fn validate(&self) -> Result<(), CommandError> {
-        require_text(&self.job_id, "task job_id")?;
-        require_text(&self.dedupe_key, "task dedupe_key")?;
-        self.target.validate()
-    }
-}
-
 /// Structured reason for an acquisition failure. The four component states
 /// (`NotReleasedForGameVersion`, `NotAdapted`, `SourceRestricted`,
 /// `CombinationConflict`) stay distinct here too, alongside the failure
@@ -1479,16 +1310,13 @@ impl AcquisitionFailureReason {
 }
 
 /// A structured acquisition failure. `code`/`message` are the same wire
-/// fields as [`CommandError`]; `reason` is the additive, machine-readable
-/// detail and `task` carries a resumable reference when one exists.
+/// fields as [`CommandError`], with machine-readable reason and retryability.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AcquisitionError {
     pub code: ErrorCode,
     pub reason: AcquisitionFailureReason,
     pub message: String,
     pub retryable: bool,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub task: Option<AcquisitionTaskRef>,
 }
 
 impl AcquisitionError {
@@ -1498,13 +1326,7 @@ impl AcquisitionError {
             retryable: reason.retryable(),
             reason,
             message: message.into(),
-            task: None,
         }
-    }
-
-    pub fn with_task(mut self, task: AcquisitionTaskRef) -> Self {
-        self.task = Some(task);
-        self
     }
 
     /// The existing shell/IPC error shape stays authoritative.
@@ -1553,24 +1375,28 @@ mod tests {
     }
 
     #[test]
-    fn the_sample_set_is_frozen_on_contract_v2() {
-        assert_eq!(section("contract_version"), json!(crate::CONTRACT_VERSION));
-        assert_eq!(crate::CONTRACT_VERSION, 2);
-    }
-
-    #[test]
     fn all_sections_round_trip_without_inventing_fields() {
         let _catalog: CatalogSnapshot = frozen("catalog");
         let _query: ResourceQuery = frozen("query");
         let _result: ResourceQueryResult = frozen("query_result");
         let _empty: ResourceQueryResult = frozen("empty_result");
         let _file: ResourceFile = frozen("file");
-        let _preview: ChangePreview = frozen("preview");
-        let _task: AcquisitionTaskRef = frozen("task");
-        let errors: Vec<AcquisitionError> = serde_json::from_value(section("errors")).unwrap();
+        let mut wire_errors = section("errors");
+        let array = wire_errors.as_array_mut().unwrap();
+        let preview_error = array
+            .iter_mut()
+            .find(|error| error["reason"] == "create_succeeded_install_failed")
+            .unwrap();
+        // The preview fixture still carries its example task for the TS parser.
+        assert!(preview_error
+            .as_object_mut()
+            .unwrap()
+            .remove("task")
+            .is_some());
+        let errors: Vec<AcquisitionError> = serde_json::from_value(wire_errors.clone()).unwrap();
         assert_eq!(
             serde_json::to_value(&errors).unwrap(),
-            section("errors"),
+            wire_errors,
             "frozen error samples changed wire shape"
         );
         assert!(errors.len() >= 10);
@@ -1724,130 +1550,6 @@ mod tests {
     }
 
     #[test]
-    fn files_only_is_never_recorded_as_installed_and_stale_previews_are_refused() {
-        assert!(!InstallTarget::FilesOnly.records_installed());
-        assert!(InstallTarget::NewInstance { name: "A".into() }.records_installed());
-        let preview: ChangePreview = frozen("preview");
-        // The frozen sample keeps its original wire and meaning: a ready
-        // preview that still reports a component conflict. It stays as the
-        // regression case for the first-review finding, so the ordinary
-        // no-conflict path is the same preview with conflicts resolved.
-        let mut ready = preview.clone();
-        ready.conflicts.clear();
-        ready.validate().unwrap();
-        assert!(ready.is_submittable());
-        assert!(!ready.is_stale(&ready.fingerprint));
-        assert!(ready.is_stale("fingerprint-from-an-older-selection"));
-        let mut stale = ready.clone();
-        stale.status = PreviewStatus::Stale;
-        assert!(stale.is_stale(&stale.fingerprint));
-        assert!(!stale.is_submittable());
-        // The unmodified frozen sample is the contradictory shape itself.
-        assert!(!preview.conflicts.is_empty());
-        assert!(!preview.is_submittable());
-        let contradiction = preview.validate().unwrap_err();
-        assert_eq!(contradiction.code, ErrorCode::InvalidArgument);
-        assert!(
-            contradiction.message.contains("conflicts"),
-            "{contradiction}"
-        );
-    }
-
-    #[test]
-    fn unresolved_conflicts_block_submission_and_keep_existing_states_intact() {
-        let sample: ChangePreview = frozen("preview");
-        assert_eq!(sample.status, PreviewStatus::Ready);
-        assert!(
-            !sample.conflicts.is_empty(),
-            "the frozen sample must keep the conflict that exposed the finding"
-        );
-
-        // 1) Ready + unresolved conflicts: both the frozen sample and a
-        //    freshly constructed preview are refused and never submittable.
-        assert!(!sample.is_submittable());
-        let contradiction = sample.validate().unwrap_err();
-        assert_eq!(contradiction.code, ErrorCode::InvalidArgument);
-        assert!(
-            contradiction.message.contains("conflicts"),
-            "{contradiction}"
-        );
-
-        let mut clean = sample.clone();
-        clean.conflicts.clear();
-        clean.validate().unwrap();
-        assert!(
-            clean.is_submittable(),
-            "a ready, conflict-free preview is submittable"
-        );
-
-        let mut conflicted = clean.clone();
-        conflicted
-            .conflicts
-            .push("example-loader-a conflicts with example-loader-b for 1.20.1".into());
-        assert_eq!(conflicted.status, PreviewStatus::Ready);
-        assert!(!conflicted.is_submittable());
-        assert_eq!(
-            conflicted.validate().unwrap_err().code,
-            ErrorCode::InvalidArgument
-        );
-
-        // Conflicts remain meaningful in states that ask for a choice or a
-        // re-resolve; only the Ready + conflicts combination is contradictory.
-        for status in [PreviewStatus::NeedsChoice, PreviewStatus::Stale] {
-            let mut unresolved = conflicted.clone();
-            unresolved.status = status;
-            assert!(unresolved.validate().is_ok(), "{status:?} with conflicts");
-            assert!(!unresolved.is_submittable(), "{status:?} with conflicts");
-        }
-
-        // 2) Normal no-conflict previews keep the exact old wire: resolving
-        //    the conflict only removes that optional field, nothing else.
-        let mut expected = section("preview");
-        expected.as_object_mut().unwrap().remove("conflicts");
-        assert_eq!(
-            serde_json::to_value(&clean).unwrap(),
-            expected,
-            "no other frozen wire field changed"
-        );
-
-        // 3) Existing non-submittable states stay non-submittable; resolving
-        //    conflicts alone must not rescue them.
-        let mut no_files = clean.clone();
-        no_files.files.clear();
-        assert!(!no_files.is_submittable());
-        assert_eq!(
-            no_files.validate().unwrap_err().code,
-            ErrorCode::InvalidArgument
-        );
-        for status in [PreviewStatus::NeedsChoice, PreviewStatus::Stale] {
-            let mut not_ready = clean.clone();
-            not_ready.status = status;
-            assert!(not_ready.validate().is_ok(), "{status:?} without conflicts");
-            assert!(!not_ready.is_submittable(), "{status:?} without conflicts");
-        }
-    }
-
-    #[test]
-    fn task_refs_reuse_the_existing_job_id_and_resume_record() {
-        let task: AcquisitionTaskRef = frozen("task");
-        task.validate().unwrap();
-        assert_eq!(task.job_id, "job-example-001");
-        assert!(
-            task.resume_of.is_some(),
-            "creation succeeded, install failed"
-        );
-        let error = AcquisitionError::new(
-            AcquisitionFailureReason::CreateSucceededInstallFailed,
-            "instance exists; installation did not finish",
-        )
-        .with_task(task.clone());
-        assert!(error.retryable);
-        assert_eq!(error.code, ErrorCode::InstallFailed);
-        assert_eq!(error.to_command_error().code, ErrorCode::InstallFailed);
-        assert_eq!(error.to_command_error().message, error.message);
-    }
-
-    #[test]
     fn error_samples_cover_target_busy_dedupe_and_the_four_availability_reasons() {
         let errors: Vec<AcquisitionError> = serde_json::from_value(section("errors")).unwrap();
         let reasons: HashSet<AcquisitionFailureReason> = errors.iter().map(|e| e.reason).collect();
@@ -1873,9 +1575,6 @@ mod tests {
             assert_eq!(error.code, error.reason.error_code());
             assert_eq!(error.retryable, error.reason.retryable());
             assert!(!error.message.is_empty());
-            if let Some(task) = &error.task {
-                task.validate().unwrap();
-            }
         }
     }
 
@@ -1883,12 +1582,6 @@ mod tests {
     fn old_requests_keep_their_existing_defaults() {
         // The frozen shapes are additive: an old install request has none of
         // the new fields and still reads exactly as before.
-        let old_install: crate::StartInstallRequest = serde_json::from_value(json!({
-            "version": "1.20.1", "game_dir": "<workspace>/instances/demo"
-        }))
-        .unwrap();
-        assert!(old_install.instance_id.is_none());
-        assert_eq!(old_install.version, "1.20.1");
         let old_create: crate::CreateInstanceRequest = serde_json::from_value(json!({
             "name": "demo", "version": "1.20.1"
         }))

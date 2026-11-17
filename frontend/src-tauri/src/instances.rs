@@ -109,7 +109,7 @@ pub async fn start_instance_install(
     with_service(app, move |service| {
         // The instance document owns version, directory and loader. Only the
         // explicit installer overrides come from this transport request.
-        let mut request = service.instance_install_request(&instance_id)?;
+        let mut request = ylmcl_contract::StartInstallRequest::for_instance(instance_id);
         request.installer_java = installer_java.map(PathBuf::from);
         request.installer_sha1 = installer_sha1;
         service.start_install(request)

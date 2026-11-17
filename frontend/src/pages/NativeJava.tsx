@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 import Dialog from "../components/Dialog";
 import temurinLogo from "../assets/temurin-official.png";
-import { useNativeTransfers } from "../lib/nativeTransferActivity";
+import { useDownloadTaskObservation } from "../lib/nativeTransferActivity";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import { getErrorMessage } from "../lib/gateway";
 import {
@@ -71,11 +71,7 @@ function runtimeTitle(runtime: JavaRuntime) {
 
 export default function NativeJava() {
   const { instances } = useNativeInstances();
-  const completedJava = useNativeTransfers()
-    .filter((task) => task.kind === "java" && task.state === "succeeded")
-    .map((task) => task.execution_id)
-    .sort()
-    .join(",");
+  const { java_revision: completedJava } = useDownloadTaskObservation();
 
   const [runtimes, setRuntimes] = useState<JavaRuntime[]>([]);
   const [statuses, setStatuses] = useState<InstanceJavaStatus[]>([]);
@@ -136,7 +132,7 @@ export default function NativeJava() {
           !inventory.runtimes.some((runtime) => runtime.available)
         ) {
           attemptedAutoScan.current = true;
-          inventory = await nativeJava.scan();
+          inventory = await nativeJava.discover();
           if (!current()) return;
           if (inventory.failures)
             setNotice("有 " + inventory.failures + " 个候选未通过运行探测。");

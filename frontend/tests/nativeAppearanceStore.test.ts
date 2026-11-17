@@ -53,6 +53,31 @@ test("appearance uses the requested account and ignores a late previous response
   assert.equal(store.getSnapshot().account?.type, "offline");
 });
 
+test("sidebar and editor share reads and a late read cannot undo a completed save", async () => {
+  const old = deferred<AppearanceSnapshot>();
+  const saved = deferred<AppearanceSnapshot>();
+  let reads = 0;
+  const store = createNativeAppearanceStore({
+    get: async () => (++reads === 1 ? offline : old.promise),
+    update: async () => saved.promise,
+  });
+  await store.ensure(offline.target);
+  const existing = store.getSnapshot().account;
+  const reload = store.load(offline.target);
+  assert.equal(store.load(offline.target), reload);
+  await store.ensure(offline.target);
+  assert.equal(store.getSnapshot().account, existing);
+  assert.equal(reads, 2);
+  const pending = store.update(offline.target, null);
+  assert.equal(store.getSnapshot().busy, true);
+  saved.resolve({ ...offline, display_name: "Saved appearance" });
+  await pending;
+  old.resolve(offline);
+  await reload;
+  assert.equal(store.getSnapshot().busy, false);
+  assert.equal(store.getSnapshot().account?.name, "Saved appearance");
+});
+
 test("a native skin is serialized to the service and default Alex stays a built-in asset", async () => {
   const requests: UpdateAppearanceRequest[] = [];
   const adapter: NativeAppearanceGateway = {

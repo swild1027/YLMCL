@@ -362,7 +362,11 @@ async fn version_settings_isolate_launch_mods_and_export_and_select_the_login_mo
     let settings = |isolation, login| SetVersionSettingsRequest {
         instance_id: isolated.id.clone(),
         settings: VersionSettingsOverrides {
-            isolation: Some(isolation),
+            isolation_policy: Some(if isolation {
+                ylmcl_core::IsolationPolicy::All
+            } else {
+                ylmcl_core::IsolationPolicy::Off
+            }),
             login: Some(login),
             ..Default::default()
         },

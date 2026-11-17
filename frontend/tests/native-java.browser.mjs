@@ -1,8 +1,9 @@
 // Start dev:native; this covers UI/IPC behavior, not native JVM installation.
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
-import fs from "node:fs";
+import { join } from "node:path";
 const require = createRequire(import.meta.url);
+const evidence = process.env.SCREENSHOT_DIR;
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
 const browser = await chromium.launch({
   headless: true,
@@ -16,6 +17,13 @@ try {
     window.__calls = [];
     window.__queries = {};
     window.__tasks = [];
+    let revision = 0;
+    let taskListener;
+    const callbacks = new Map();
+    window.__emitTaskChange = () => {
+      revision += 1;
+      taskListener?.({ event: "download-tasks-changed", id: 1, payload: revision });
+    };
     window.__instance = {
       id: "gtnh",
       name: "GT New Horizons",
@@ -51,10 +59,18 @@ try {
         currentWindow: { label: "main" },
         currentWebview: { label: "main" },
       },
-      transformCallback: () => 1,
+      transformCallback: (handler) => {
+        const id = callbacks.size + 1;
+        callbacks.set(id, handler);
+        return id;
+      },
       convertFileSrc: (p) => p,
       invoke: async (cmd, args) => {
         window.__calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") {
+          if (args.event === "download-tasks-changed") taskListener = callbacks.get(args.handler);
+          return 1;
+        }
         if (cmd.startsWith("plugin:")) return;
         if (cmd === "get_appearance")
           return {
@@ -123,15 +139,15 @@ try {
           };
         if (cmd === "launcher_state")
           return { isolation_policy: "off", settings: {} };
-        if (cmd === "list_downloads")
-          return { tasks: window.__tasks, issues: [] };
+        if (cmd === "active_downloads")
+          return { tasks: [], latest_finished: window.__tasks.at(-1) ?? null, java_revision: revision, revision };
         if (cmd === "list_java" && window.__deferInventory) {
           const previous = structuredClone(window.__rows);
           return new Promise((resolve) => {
             window.__resolveInventory = () => resolve({ runtimes: previous });
           });
         }
-        if (cmd === "list_java" || cmd === "scan_java")
+        if (["list_java", "scan_java", "discover_java"].includes(cmd))
           return { runtimes: window.__rows };
         if (cmd === "java_catalog" && window.__catalogFailure)
           throw {
@@ -225,12 +241,13 @@ try {
     await networkAlert.innerText(),
     /https?:|dns error|11001/,
   );
-  fs.mkdirSync("target/java-ui-evidence/offline-help", { recursive: true });
-  await networkAlert.scrollIntoViewIfNeeded();
-  await page.screenshot({
-    path: "target/java-ui-evidence/offline-help/disconnected.png",
-    animations: "disabled",
-  });
+  if (evidence) {
+    await networkAlert.scrollIntoViewIfNeeded();
+    await page.screenshot({
+      path: join(evidence, "java-disconnected.png"),
+      animations: "disabled",
+    });
+  }
   await page.context().setOffline(false);
   await page.getByRole("button", { name: "重新查询" }).click();
   await networkAlert
@@ -295,16 +312,14 @@ try {
     );
   assert.equal(await grid.locator("> li").count(), 3);
   assert.equal(await columns(), 3);
-  await page.screenshot({
-    path: "target/java-ui-evidence/offline-help/desktop.png",
-    fullPage: true,
-  });
+  if (evidence) {
+    await page.screenshot({ path: join(evidence, "java-desktop.png"), fullPage: true });
+  }
   await page.setViewportSize({ width: 900, height: 900 });
   assert.equal(await columns(), 2);
-  await page.screenshot({
-    path: "target/java-ui-evidence/offline-help/compact.png",
-    fullPage: true,
-  });
+  if (evidence) {
+    await page.screenshot({ path: join(evidence, "java-compact.png"), fullPage: true });
+  }
   const overflow = await page.locator(".java-layout").evaluate((el) => {
     const r = el.getBoundingClientRect();
     return {
@@ -358,6 +373,7 @@ try {
         sources: [],
       },
     ];
+    window.__emitTaskChange();
   });
   await page.getByText("17.0.5", { exact: true }).waitFor();
   await page.evaluate(() => {
@@ -366,6 +382,7 @@ try {
       ...window.__tasks[0],
       execution_id: "java-completed-2",
     };
+    window.__emitTaskChange();
   });
   await page.waitForFunction(() => !!window.__resolveInventory);
   await page.evaluate(() => {

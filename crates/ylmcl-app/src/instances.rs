@@ -10,7 +10,7 @@
 //! Greenfield: one current document format, with no launcher-history migration.
 //! Reading a registry never renames directories or rewrites documents.
 
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -20,10 +20,10 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use ylmcl_contract::{
     CommandError, CreateInstanceRequest, ErrorCode, InstanceComponent, InstanceIssue, InstanceJava,
-    InstanceSource, InstanceSourceKind, InstanceSummary, LauncherSettings, LauncherStateDto,
-    ListInstancesResponse, OfflineIdentity, RenameInstanceRequest, SelectInstanceRequest,
-    SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
-    SetLauncherSettingsRequest, INSTANCE_SCHEMA_VERSION,
+    InstanceSource, InstanceSourceKind, InstanceSummary, JavaSelection, LauncherSettings,
+    LauncherStateDto, ListInstancesResponse, MemorySetting, OfflineIdentity, RenameInstanceRequest,
+    SelectInstanceRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
+    SetLauncherSettingsRequest, VersionSettingsOverrides, INSTANCE_SCHEMA_VERSION,
 };
 use ylmcl_core::isolation::{detected_writable_game_dir, has_writable_game_data};
 use ylmcl_core::launch::local_version_dir;
@@ -81,15 +81,8 @@ pub(crate) struct StoredInstance {
     pub(crate) name: String,
     pub(crate) source: InstanceSource,
     pub(crate) components: Vec<InstanceComponent>,
-    #[serde(default)]
-    pub(crate) java: Option<InstanceJava>,
     pub(crate) identity: OfflineIdentity,
-    #[serde(default)]
-    pub(crate) memory_mb: Option<i32>,
-    /// `None` inherits the launcher default. An explicit `Off` is kept as a
-    /// per-instance opt-out, not rewritten back to `None`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(crate) isolation_policy: Option<IsolationPolicy>,
+    pub(crate) settings: VersionSettingsOverrides,
     /// The decision the last successful install used. Launch prefers this
     /// exact fact, so a later default-policy change cannot move existing
     /// instances without an explicit action.
@@ -105,8 +98,6 @@ pub(crate) struct StoredInstance {
     pub(crate) created_unix_ms: u64,
     #[serde(default)]
     pub(crate) updated_unix_ms: u64,
-    #[serde(flatten)]
-    extra: BTreeMap<String, Value>,
 }
 
 #[derive(Debug, Clone)]
@@ -286,7 +277,20 @@ impl LoadedInstance {
     }
 
     pub(crate) fn isolation_override(&self) -> Result<Option<bool>, CommandError> {
-        Ok(crate::version_settings::overrides(self.data_dir(), self.id())?.isolation)
+        self.document
+            .settings
+            .isolation_policy
+            .map(|policy| self.resolve_isolation(policy))
+            .transpose()
+    }
+
+    pub(crate) fn resolve_isolation(&self, policy: IsolationPolicy) -> Result<bool, CommandError> {
+        policy.resolve(self.isolation_facts()).map_err(|error| {
+            invalid_argument(format!(
+                "cannot decide isolation policy {policy} for instance {}: {error}",
+                self.id()
+            ))
+        })
     }
 
     pub(crate) fn writable_game_dir(&self, version: &str, isolation: Option<bool>) -> PathBuf {
@@ -331,6 +335,12 @@ impl LoadedInstance {
             )));
         }
         Ok(())
+    }
+
+    pub(crate) fn detected_version_isolation(&self) -> Result<bool, CommandError> {
+        let root = self.game_dir();
+        let version_dir = self.version_dir(&self.runtime_version()?);
+        Ok(detected_writable_game_dir(&root, &version_dir) != root)
     }
 
     fn client_jar_path(&self, jar_id: &str) -> PathBuf {
@@ -381,7 +391,7 @@ impl LoadedInstance {
         if let Some(decision) = self.document.resolved_isolation {
             return Some(decision);
         }
-        let policy = self.document.isolation_policy?;
+        let policy = self.document.settings.isolation_policy?;
         policy.resolve(self.isolation_facts()).ok()
     }
 
@@ -415,17 +425,26 @@ impl LoadedInstance {
         InstanceSummary {
             schema_version: self.document.schema_version,
             id: self.document.id.clone(),
-            name: crate::version_settings::overrides(self.data_dir(), self.id())
-                .ok()
-                .and_then(|settings| settings.display_name)
-                .unwrap_or_else(|| self.document.name.clone()),
+            name: self
+                .document
+                .settings
+                .display_name
+                .as_ref()
+                .unwrap_or(&self.document.name)
+                .clone(),
             game_dir: self.game_dir(),
             source: self.document.source.clone(),
             components: self.document.components.clone(),
-            java: self.document.java.clone(),
+            java: self.document.settings.java.path().map(|path| InstanceJava {
+                path: path.to_path_buf(),
+                major: None,
+            }),
             identity: self.document.identity.clone(),
-            memory_mb: self.document.memory_mb,
-            isolation_policy: self.document.isolation_policy,
+            memory_mb: match self.document.settings.memory {
+                Some(MemorySetting::Fixed { megabytes }) => Some(megabytes),
+                _ => None,
+            },
+            isolation_policy: self.document.settings.isolation_policy,
             effective_isolation: self.effective_isolation(),
             install_revision: self.document.install_revision,
             installed: self.is_installed(),
@@ -499,18 +518,14 @@ impl Registry {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct LauncherDocument {
     schema_version: u32,
     #[serde(default)]
     selected_instance_id: Option<String>,
     #[serde(default)]
     isolation_policy: IsolationPolicy,
-    /// Only explicitly saved M5 settings override service defaults. Keep absence
-    /// through unrelated writes; display defaults are supplied by the DTO read.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    settings: Option<LauncherSettings>,
-    #[serde(flatten)]
-    extra: BTreeMap<String, Value>,
+    settings: LauncherSettings,
 }
 
 pub(crate) fn instances_root(data_dir: &Path) -> PathBuf {
@@ -736,6 +751,7 @@ pub(crate) fn register_local_version(
     let dir = instances_root(data_dir).join(&id);
     let file = dir.join(INSTANCE_FILE);
     let now = now_unix_ms();
+    let _document = crate::version_settings::lock(data_dir, &id)?;
     let document = if file.is_file() {
         let current = load_instance_dir(&dir).map_err(|error| {
             invalid_argument(format!("{}: {}", error.path.display(), error.message))
@@ -763,17 +779,14 @@ pub(crate) fn register_local_version(
                 note: None,
             },
             components,
-            java: None,
             identity: default_identity("Player"),
-            memory_mb: None,
-            isolation_policy: None,
+            settings: VersionSettingsOverrides::default(),
             resolved_isolation: None,
             layout,
             install_revision: 0,
             last_install: None,
             created_unix_ms: now,
             updated_unix_ms: now,
-            extra: BTreeMap::new(),
         }
     };
     let bytes = serde_json::to_vec_pretty(&document)
@@ -970,24 +983,21 @@ fn load_instance_dir(dir: &Path) -> Result<LoadedInstance, InstanceIssue> {
     let file = dir.join(INSTANCE_FILE);
     let bytes =
         fs::read(&file).map_err(|error| issue(&file, format!("cannot read instance: {error}")))?;
-    let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
+    let document: StoredInstance = serde_json::from_slice(&bytes).map_err(|error| {
         issue(
             &file,
-            format!("instance document is not valid JSON ({error}); left unchanged"),
+            format!("invalid instance document ({error}); left unchanged"),
         )
     })?;
-    let schema = value.get("schema_version").and_then(Value::as_u64);
-    if schema != Some(u64::from(INSTANCE_SCHEMA_VERSION)) {
-        return Err(issue(&file, format!("instance document uses unknown schema_version {} (expected {INSTANCE_SCHEMA_VERSION}); left unchanged", schema.map(|value| value.to_string()).unwrap_or_else(|| "missing".to_string()))));
-    }
-    let document: StoredInstance = serde_json::from_value(value).map_err(|error| {
-        issue(
+    if document.schema_version != INSTANCE_SCHEMA_VERSION {
+        return Err(issue(
             &file,
             format!(
-                "instance document does not match the current format ({error}); left unchanged"
+                "instance document uses unknown schema_version {}; left unchanged",
+                document.schema_version
             ),
-        )
-    })?;
+        ));
+    }
     if !valid_instance_id(&document.id) {
         return Err(issue(&file, "instance id is not a safe directory name"));
     }
@@ -998,8 +1008,7 @@ fn load_instance_dir(dir: &Path) -> Result<LoadedInstance, InstanceIssue> {
     })
 }
 
-pub(crate) fn load_registry(data_dir: &Path) -> Result<Registry, CommandError> {
-    let root = instances_root(data_dir);
+fn registry_with_selection(data_dir: &Path) -> Registry {
     let mut registry = Registry::default();
     match load_launcher_state(data_dir) {
         Ok(state) => registry.selected_instance_id = state.selected_instance_id,
@@ -1008,6 +1017,12 @@ pub(crate) fn load_registry(data_dir: &Path) -> Result<Registry, CommandError> {
             format!("launcher selection could not be read: {}", error.message),
         )),
     }
+    registry
+}
+
+pub(crate) fn load_registry(data_dir: &Path) -> Result<Registry, CommandError> {
+    let root = instances_root(data_dir);
+    let mut registry = registry_with_selection(data_dir);
     let entries = match fs::read_dir(&root) {
         Ok(entries) => entries,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(registry),
@@ -1019,18 +1034,24 @@ pub(crate) fn load_registry(data_dir: &Path) -> Result<Registry, CommandError> {
         .filter(|path| path.is_dir())
         .collect();
     dirs.sort();
+    let mut by_id = HashMap::<String, usize>::new();
     for dir in dirs {
         match load_instance_dir(&dir) {
-            Ok(instance) => {
-                if registry.find(instance.id()).is_some() {
+            Ok(mut instance) => {
+                if let Some(&index) = by_id.get(instance.id()) {
+                    // Prefer the normal location when there are duplicate documents.
+                    if instance.dir == root.join(instance.id()) {
+                        std::mem::swap(&mut registry.instances[index], &mut instance);
+                    }
                     registry.issues.push(issue(
                         instance.instance_file(),
                         format!(
-                            "instance id {} appears more than once; keeping the first document",
+                            "instance id {} appears more than once; ignoring this duplicate document",
                             instance.id()
                         ),
                     ));
                 } else {
+                    by_id.insert(instance.id().to_string(), registry.instances.len());
                     registry.instances.push(instance);
                 }
             }
@@ -1050,37 +1071,20 @@ fn read_launcher_document(data_dir: &Path) -> Result<Option<LauncherDocument>, C
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(storage_error(&file, "read launcher state", error)),
     };
-    let value: Value = serde_json::from_slice(&bytes).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InvalidArgument,
-            format!(
-                "launcher state {} is not valid JSON ({error}); left unchanged",
-                file.display()
-            ),
-        )
+    let document: LauncherDocument = serde_json::from_slice(&bytes).map_err(|error| {
+        invalid_argument(format!(
+            "launcher state {} has an invalid shape ({error}); left unchanged",
+            file.display()
+        ))
     })?;
-    let schema = value
-        .get("schema_version")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    if schema != LAUNCHER_SCHEMA_VERSION as u64 {
-        return Err(CommandError::new(
-            ErrorCode::InvalidArgument,
-            format!(
-                "launcher state {} uses unsupported schema_version {schema} (this build writes {LAUNCHER_SCHEMA_VERSION}); left unchanged",
-                file.display()
-            ),
-        ));
+    if document.schema_version != LAUNCHER_SCHEMA_VERSION {
+        return Err(invalid_argument(format!(
+            "launcher state {} uses unsupported schema_version {}; left unchanged",
+            file.display(),
+            document.schema_version,
+        )));
     }
-    let document: LauncherDocument = serde_json::from_value(value).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InvalidArgument,
-            format!(
-                "launcher state {} has an unknown shape ({error}); left unchanged",
-                file.display()
-            ),
-        )
-    })?;
+    document.settings.validate()?;
     Ok(Some(document))
 }
 
@@ -1095,7 +1099,7 @@ fn load_launcher_state(data_dir: &Path) -> Result<LauncherStateDto, CommandError
             .map(|document| document.isolation_policy)
             .unwrap_or_default(),
         settings: document
-            .and_then(|document| document.settings)
+            .map(|document| document.settings)
             .unwrap_or_default(),
     })
 }
@@ -1117,8 +1121,7 @@ fn update_launcher_document(
         schema_version: LAUNCHER_SCHEMA_VERSION,
         selected_instance_id: None,
         isolation_policy: IsolationPolicy::default(),
-        settings: None,
-        extra: BTreeMap::new(),
+        settings: LauncherSettings::default(),
     });
     update(&mut document);
     let bytes = serde_json::to_vec_pretty(&document).map_err(|error| {
@@ -1249,20 +1252,24 @@ pub(crate) fn create(
         name: name.to_string(),
         source,
         components: all_components,
-        java: request.java.map(|path| InstanceJava {
-            path: absolute_or_original(path),
-            major: None,
-        }),
         identity: default_identity(&player_name),
-        memory_mb: request.memory_mb,
-        isolation_policy: None,
+        settings: VersionSettingsOverrides {
+            java: request
+                .java
+                .map_or(JavaSelection::Auto, |path| JavaSelection::Path {
+                    path: absolute_or_original(path),
+                }),
+            memory: request
+                .memory_mb
+                .map(|megabytes| MemorySetting::Fixed { megabytes }),
+            ..Default::default()
+        },
         resolved_isolation: None,
         layout: StoredLayout::default(),
         install_revision: 0,
         last_install: None,
         created_unix_ms: now,
         updated_unix_ms: now,
-        extra: BTreeMap::new(),
     };
     let file = dir.join(INSTANCE_FILE);
     let bytes = serde_json::to_vec_pretty(&document).map_err(|error| {
@@ -1289,10 +1296,21 @@ pub(crate) fn create(
     Ok(LoadedInstance { dir, document })
 }
 
-pub(crate) fn find(data_dir: &Path, id: &str) -> Result<Registry, CommandError> {
+pub(crate) fn load(data_dir: &Path, id: &str) -> Result<LoadedInstance, CommandError> {
+    if !valid_instance_id(id) {
+        return Err(invalid_argument(format!("invalid instance id: {id}")));
+    }
+    let expected = instances_root(data_dir).join(id);
+    if let Ok(instance) = load_instance_dir(&expected) {
+        if instance.id() == id {
+            return Ok(instance);
+        }
+    }
+    // A player can move a directory inside the registry without changing its
+    // identity. Resolve this exceptional case and report damaged documents.
     let registry = load_registry(data_dir)?;
-    if registry.find(id).is_some() {
-        return Ok(registry);
+    if let Some(instance) = registry.find(id) {
+        return Ok(instance.clone());
     }
     if let Some(issue) = registry.issues.iter().find(|issue| {
         issue
@@ -1312,6 +1330,13 @@ pub(crate) fn find(data_dir: &Path, id: &str) -> Result<Registry, CommandError> 
     Err(invalid_argument(format!("unknown instance: {id}")))
 }
 
+pub(crate) fn find(data_dir: &Path, id: &str) -> Result<Registry, CommandError> {
+    let instance = load(data_dir, id)?;
+    let mut registry = registry_with_selection(data_dir);
+    registry.instances.push(instance);
+    Ok(registry)
+}
+
 pub(crate) fn list(data_dir: &Path) -> Result<ListInstancesResponse, CommandError> {
     Ok(load_registry(data_dir)?.into_response())
 }
@@ -1324,6 +1349,7 @@ pub(crate) fn rename(
     if name.is_empty() {
         return Err(invalid_argument("instance name must not be empty"));
     }
+    let _document = crate::version_settings::lock(data_dir, &request.instance_id)?;
     let registry = find(data_dir, &request.instance_id)?;
     let loaded = registry
         .find(&request.instance_id)
@@ -1359,91 +1385,45 @@ pub(crate) fn set_launcher_isolation_policy(
     load_launcher_state(data_dir)
 }
 
-/// Replace the grouped M5 settings after validating them once. Absent fields
-/// were already folded into the old defaults by serde, so an old caller can
-/// send `{}` and keep the pre-M5 behaviour. Existing instances are not touched.
+/// Validate and replace the launcher preferences in one write.
 pub(crate) fn set_launcher_settings(
     data_dir: &Path,
     request: SetLauncherSettingsRequest,
 ) -> Result<LauncherStateDto, CommandError> {
     request.settings.validate()?;
     update_launcher_document(data_dir, |document| {
-        document.settings = Some(request.settings);
+        document.settings = request.settings;
     })?;
     load_launcher_state(data_dir)
 }
 
-/// Change one instance's explicit policy (or return it to inheriting the
-/// launcher default). The layout change guard refuses to rewrite an instance
-/// that already holds user files, so no directory is ever moved implicitly.
-pub(crate) fn set_isolation(
-    data_dir: &Path,
-    request: SetInstanceIsolationRequest,
-) -> Result<InstanceSummary, CommandError> {
-    let registry = find(data_dir, &request.instance_id)?;
-    let loaded = registry
-        .find(&request.instance_id)
-        .ok_or_else(|| invalid_argument("instance disappeared; refresh and retry"))?
-        .clone();
-    let default_policy = launcher_isolation_policy(data_dir)?;
-    let policy = request.policy.unwrap_or(default_policy);
-    let decision = policy.resolve(loaded.isolation_facts()).map_err(|error| {
-        invalid_argument(format!(
-            "cannot set isolation policy {} for instance {}: {error}",
-            policy,
-            loaded.id()
-        ))
-    })?;
-    ensure_isolation_change(&loaded, decision)?;
-    let mut document = loaded.document.clone();
-    document.isolation_policy = request.policy;
-    // An installed instance records the exact decision launch must use. An
-    // instance that is not installed yet decides at its first install.
-    document.resolved_isolation = loaded.is_installed().then_some(decision);
-    document.updated_unix_ms = now_unix_ms();
-    let bytes = serde_json::to_vec_pretty(&document).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot encode instance: {error}"),
-        )
-    })?;
-    let file = loaded.instance_file();
-    write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))?;
-    Ok(LoadedInstance {
-        dir: loaded.dir,
-        document,
-    }
-    .summary(registry.selected_instance_id.as_deref() == Some(&request.instance_id)))
+pub(crate) fn write_document(instance: &mut LoadedInstance) -> Result<(), CommandError> {
+    instance.document.updated_unix_ms = now_unix_ms();
+    let file = instance.instance_file();
+    let bytes = serde_json::to_vec_pretty(&instance.document)
+        .map_err(|error| storage_error(&file, "encode instance", error))?;
+    write_atomic_blocking(&file, &bytes)
+        .map_err(|error| storage_error(&file, "write instance", error))
 }
 
 pub(crate) fn update_config(
     data_dir: &Path,
     request: ylmcl_contract::UpdateInstanceConfigRequest,
 ) -> Result<InstanceSummary, CommandError> {
-    if !(256..=65536).contains(&request.memory_mb) {
-        return Err(invalid_argument("memory must be between 256 and 65536 MiB"));
-    }
     let player = request.player_name.trim();
     if player.is_empty() || player.chars().any(char::is_control) {
         return Err(invalid_argument(
             "offline player name must be non-empty and contain no control characters",
         ));
     }
+    let _document = crate::version_settings::lock(data_dir, &request.instance_id)?;
     let registry = find(data_dir, &request.instance_id)?;
     let loaded = registry
         .find(&request.instance_id)
         .ok_or_else(|| invalid_argument("instance disappeared; refresh and retry"))?
         .clone();
     let mut document = loaded.document.clone();
-    document.java = request
-        .java
-        .filter(|p| !p.as_os_str().is_empty())
-        .map(|path| InstanceJava {
-            path: absolute_or_original(path),
-            major: None,
-        });
     document.identity = default_identity(player);
-    document.memory_mb = Some(request.memory_mb);
     document.updated_unix_ms = now_unix_ms();
     let bytes = serde_json::to_vec_pretty(&document)
         .map_err(|error| invalid_argument(error.to_string()))?;
@@ -1478,6 +1458,7 @@ pub(crate) fn set_loader(
     data_dir: &Path,
     request: SetInstanceLoaderRequest,
 ) -> Result<InstanceSummary, CommandError> {
+    let _document = crate::version_settings::lock(data_dir, &request.instance_id)?;
     let registry = find(data_dir, &request.instance_id)?;
     let loaded = registry
         .find(&request.instance_id)
@@ -1574,12 +1555,11 @@ pub(crate) fn launcher_settings(data_dir: &Path) -> Result<LauncherSettings, Com
     Ok(load_launcher_state(data_dir)?.settings)
 }
 
-/// The actual persisted override, without synthesizing display defaults for
-/// new directories or pre-M5 documents.
-pub(crate) fn persisted_launcher_settings(
+pub(crate) fn launcher_preferences(
     data_dir: &Path,
-) -> Result<Option<LauncherSettings>, CommandError> {
-    Ok(read_launcher_document(data_dir)?.and_then(|document| document.settings))
+) -> Result<(LauncherSettings, IsolationPolicy), CommandError> {
+    let state = load_launcher_state(data_dir)?;
+    Ok((state.settings, state.isolation_policy))
 }
 
 pub(crate) fn pin_imported_client(
@@ -1614,11 +1594,21 @@ pub(crate) fn pin_imported_client(
 pub(crate) async fn record_install(
     instance: &LoadedInstance,
     outcome: &InstallOutcome,
+    isolated: bool,
 ) -> Result<(), CommandError> {
     if instance.is_local() {
         // Repair leaves the registered layout and the player's version metadata in place.
         return Ok(());
     }
+    // Configuration edits and install receipts replace the same document.
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(1);
+    let _document = loop {
+        match crate::version_settings::lock(instance.data_dir(), instance.id()) {
+            Ok(lease) => break lease,
+            Err(error) if tokio::time::Instant::now() >= deadline => return Err(error),
+            Err(_) => tokio::time::sleep(std::time::Duration::from_millis(20)).await,
+        }
+    };
     let file = instance.instance_file();
     let bytes = tokio::fs::read(&file)
         .await
@@ -1656,27 +1646,7 @@ pub(crate) async fn record_install(
     // Record the exact layout decision this install used. Launch prefers this
     // fact, so a later default-policy change cannot move the instance without
     // an explicit action.
-    if let Some(data_dir) = instance
-        .dir
-        .parent()
-        .and_then(|instances| instances.parent())
-    {
-        let default_policy = load_launcher_state(data_dir)
-            .map(|state| state.isolation_policy)
-            .unwrap_or_default();
-        let policy = document.isolation_policy.unwrap_or(default_policy);
-        let updated = LoadedInstance {
-            dir: instance.dir.clone(),
-            document: document.clone(),
-        };
-        if updated.preserves_existing_layout() {
-            document.resolved_isolation = Some(
-                updated.writable_game_dir(&updated.runtime_version()?, None) != updated.game_dir(),
-            );
-        } else if let Ok(decision) = policy.resolve(updated.isolation_facts()) {
-            document.resolved_isolation = Some(decision);
-        }
-    }
+    document.resolved_isolation = Some(isolated);
     let encoded = serde_json::to_vec_pretty(&document).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -1692,7 +1662,18 @@ pub(crate) async fn record_install(
 mod tests {
     use super::*;
     use serde_json::json;
-    use ylmcl_contract::InstanceSourceKind;
+    use ylmcl_contract::{InstanceSourceKind, SetInstanceIsolationRequest};
+
+    fn set_isolation(
+        data: &Path,
+        request: SetInstanceIsolationRequest,
+    ) -> Result<InstanceSummary, CommandError> {
+        crate::AppService::new(crate::AppConfig {
+            data_dir: Some(data.to_owned()),
+            ..Default::default()
+        })?
+        .set_instance_isolation(request)
+    }
 
     fn data_dir(tag: &str) -> tempfile::TempDir {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp/instances");
@@ -1788,9 +1769,7 @@ mod tests {
         assert!(response.instances.is_empty());
         assert_eq!(response.issues.len(), 1);
         assert!(
-            response.issues[0]
-                .message
-                .contains("unknown schema_version 999"),
+            response.issues[0].message.contains("left unchanged"),
             "{}",
             response.issues[0].message
         );
@@ -1848,7 +1827,7 @@ mod tests {
         )
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgument);
-        assert!(error.message.contains("schema_version 999"), "{error}");
+        assert!(error.message.contains("left unchanged"), "{error}");
         assert_eq!(std::fs::read(&file).unwrap(), bytes);
     }
 
@@ -2264,68 +2243,21 @@ mod tests {
     }
 
     #[test]
-    fn a_pre_m5_launcher_document_reads_the_old_defaults_without_a_rewrite() {
-        use ylmcl_contract::{LauncherSettings, SourcePreference};
-
-        let data = data_dir("m5-old-launcher");
+    fn an_incomplete_launcher_document_is_rejected_without_rewriting_it() {
+        let data = data_dir("incomplete-launcher");
         let file = launcher_file(data.path());
-        let original = std::fs::read(
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/m5/launcher-pre-m5.json"),
-        )
-        .unwrap();
-        std::fs::write(&file, &original).unwrap();
-
-        let state = launcher_state(data.path()).unwrap();
-        assert_eq!(state.selected_instance_id.as_deref(), Some("demo-instance"));
-        assert_eq!(state.isolation_policy, IsolationPolicy::All);
-        assert_eq!(state.settings, LauncherSettings::default());
-        assert_eq!(
-            state.settings.sources.file_downloads,
-            SourcePreference::OfficialFirst
-        );
-        assert_eq!(
-            std::fs::read(&file).unwrap(),
-            original,
-            "a read must not rewrite or migrate a pre-M5 document"
-        );
+        let bytes = br#"{"schema_version":1,"selected_instance_id":"example"}"#;
+        std::fs::write(&file, bytes).unwrap();
+        assert!(launcher_state(data.path()).is_err());
+        assert!(write_launcher_policy(data.path(), IsolationPolicy::All).is_err());
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
     }
 
     #[test]
-    fn selection_and_isolation_writes_do_not_materialize_absent_settings() {
-        for old_document in [false, true] {
-            let data = data_dir("m5-implicit-settings");
-            let file = launcher_file(data.path());
-            if old_document {
-                std::fs::write(
-                    &file,
-                    br#"{"schema_version":1,"future_field":{"kept":true}}"#,
-                )
-                .unwrap();
-            }
-            write_launcher_selection(data.path(), Some("demo-instance")).unwrap();
-            write_launcher_policy(data.path(), IsolationPolicy::All).unwrap();
-            let document: Value = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-            assert!(
-                document.get("settings").is_none(),
-                "unrelated writes must preserve settings absence"
-            );
-            assert_eq!(document["selected_instance_id"], "demo-instance");
-            assert_eq!(document["isolation_policy"], "all");
-            if old_document {
-                assert_eq!(document["future_field"]["kept"], true);
-            }
-            assert_eq!(
-                launcher_state(data.path()).unwrap().settings,
-                LauncherSettings::default()
-            );
-        }
-    }
-
-    #[test]
-    fn the_m5_settings_persist_without_losing_selection_policy_or_unknown_fields() {
+    fn settings_persist_without_losing_selection_or_isolation_policy() {
         use ylmcl_contract::{
-            ConcurrencyLimit, DisplaySettings, DownloadSettings, LauncherSettings, ModNameStyle,
-            SourcePreference, SourceSettings, SpeedLimit,
+            ConcurrencyLimit, DownloadSettings, LauncherSettings, SourcePreference, SourceSettings,
+            SpeedLimit,
         };
 
         let data = data_dir("m5-settings-round-trip");
@@ -2335,7 +2267,7 @@ mod tests {
                 "schema_version": 1,
                 "selected_instance_id": "inst-1",
                 "isolation_policy": "mod_capable",
-                "future_field": {"kept": true}
+                "settings": LauncherSettings::default()
             }))
             .unwrap(),
         )
@@ -2345,7 +2277,6 @@ mod tests {
             sources: SourceSettings {
                 file_downloads: SourcePreference::MirrorFirst,
                 version_list: SourcePreference::OfficialOnly,
-                community_resources: SourcePreference::OfficialFirst,
             },
             download: DownloadSettings {
                 concurrency: ConcurrencyLimit::Fixed { level: 64 },
@@ -2355,11 +2286,6 @@ mod tests {
                 target_dir: Some(PathBuf::from("<workspace>/downloads")),
                 cache_dir: None,
             },
-            display: DisplaySettings {
-                mod_name_style: ModNameStyle::TranslatedThenFile,
-                hide_quilt_mods: true,
-            },
-            auxiliary: Default::default(),
         };
         let state = set_launcher_settings(
             data.path(),
@@ -2380,10 +2306,6 @@ mod tests {
         let document: Value =
             serde_json::from_slice(&std::fs::read(launcher_file(data.path())).unwrap()).unwrap();
         assert_eq!(
-            document["future_field"]["kept"], true,
-            "an unknown top-level field must survive the settings write"
-        );
-        assert_eq!(
             document["settings"]["download"]["concurrency"]["fixed"]["level"],
             64
         );
@@ -2398,7 +2320,8 @@ mod tests {
             serde_json::to_vec_pretty(&json!({
                 "schema_version": 1,
                 "selected_instance_id": "inst-1",
-                "isolation_policy": "off"
+                "isolation_policy": "off",
+                "settings": LauncherSettings::default()
             }))
             .unwrap(),
         )

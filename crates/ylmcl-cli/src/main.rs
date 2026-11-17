@@ -6,6 +6,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
 use std::time::Duration;
+use ylmcl_app::install_events::{launch_report_to_json, InstallEvent};
 use ylmcl_app::{AppConfig, AppService, JobEvent, JobOutcome};
 use ylmcl_cli::instance::{
     instance_usage, parse_instance_args, parse_sessions_args, InstanceAction, InstanceArgs,
@@ -21,15 +22,15 @@ use ylmcl_cli::{
 };
 
 use ylmcl_contract::{
-    launch_report_to_json, AccountTargetRequest, AccountsResponse, AddVersionRootRequest,
-    AuthAttemptSnapshot, AuthAttemptTargetRequest, AuthState, CancelVersionScanRequest,
-    CatalogSnapshot, CheckModUpdatesRequest, CheckModUpdatesResponse, CommandError,
-    ComponentCatalogRequest, ConcurrencyLimit, CreateAndInstallRequest, CreateInstanceRequest,
-    DeleteLocalVersionRequest, DeleteLocalVersionResponse, ErrorCode, ExportVersionZipRequest,
-    ExportVersionZipResponse, GameCatalogRequest, GameCatalogSnapshot, GetVersionSettingsRequest,
-    ImportModpackRequest, InstallEvent, InstallLocalModRequest, InstanceSource, InstanceSummary,
-    LaunchReport, LaunchRequest, LaunchState, ListLocalModsRequest, ListLocalModsResponse,
-    ListSessionsResponse, ListVersionPoolsResponse, LocalModRow, LocalVersionDeletePreview,
+    AccountTargetRequest, AccountsResponse, AddVersionRootRequest, AuthAttemptSnapshot,
+    AuthAttemptTargetRequest, AuthState, CancelVersionScanRequest, CatalogSnapshot,
+    CheckModUpdatesRequest, CheckModUpdatesResponse, CommandError, ComponentCatalogRequest,
+    ConcurrencyLimit, CreateAndInstallRequest, CreateInstanceRequest, DeleteLocalVersionRequest,
+    DeleteLocalVersionResponse, ErrorCode, ExportVersionZipRequest, ExportVersionZipResponse,
+    GameCatalogRequest, GameCatalogSnapshot, GetVersionSettingsRequest, ImportModpackRequest,
+    InstallLocalModRequest, InstanceSource, InstanceSummary, LaunchReport, LaunchRequest,
+    LaunchState, ListLocalModsRequest, ListLocalModsResponse, ListSessionsResponse,
+    ListVersionPoolsResponse, LocalModRow, LocalVersionDeletePreview,
     LocalVersionDeletePreviewRequest, LocalVersionEntry, ModUpdateApplyRequest,
     ModUpdateApplyResponse, ModpackInstallRequest, PageRequest, RemoveLocalModRequest,
     RenameInstanceRequest, ResourceFilesRequest, ResourceHandleRequest, ResourceInstallRequest,
@@ -153,7 +154,7 @@ async fn run(raw: &[String]) -> i32 {
         return run_catalog(&raw[1..]).await;
     }
     if raw.first().map(String::as_str) == Some("create-install") {
-        return run_create_install(&raw[1..]);
+        return run_create_install(&raw[1..]).await;
     }
     if raw.first().map(String::as_str) == Some("resources") {
         return run_resources(&raw[1..]).await;
@@ -235,17 +236,12 @@ async fn run(raw: &[String]) -> i32 {
         return run_launch(&args, &service, &terminal).await;
     }
 
-    let request = StartInstallRequest {
-        version: args.version.clone(),
-        game_dir: game_dir.clone(),
-        cache: None,
-        concurrency: Some(concurrency_limit(resolved.request)),
-        source_mode: Some(source_mode(resolved_source.mode)),
-        instance_id: None,
-        installer_java: args.installer_java.clone(),
-        installer_sha1: args.installer_sha1.clone(),
-    };
-    run_install_job(&service, request, game_dir, args.json, terminal).await
+    let mut request = StartInstallRequest::new(&args.version, game_dir);
+    request.concurrency = Some(concurrency_limit(resolved.request));
+    request.source_mode = Some(source_mode(resolved_source.mode));
+    request.installer_java = args.installer_java.clone();
+    request.installer_sha1 = args.installer_sha1.clone();
+    run_install_job(&service, request, args.json, terminal).await
 }
 
 /// Subscribe before starting, render the job, and report one terminal result.
@@ -254,7 +250,6 @@ async fn run(raw: &[String]) -> i32 {
 async fn run_install_job(
     service: &AppService,
     request: StartInstallRequest,
-    game_dir: PathBuf,
     json: bool,
     terminal: JobTerminal,
 ) -> i32 {
@@ -276,8 +271,8 @@ async fn run_install_job(
 
     let job_id = started.job_id.clone();
     let filter_id = job_id.clone();
-    let writer_game_dir = game_dir.clone();
-    let writer_assets_dir = game_dir.join("assets");
+    let writer_game_dir = started.game_dir;
+    let writer_assets_dir = writer_game_dir.join("assets");
     let writer_terminal = terminal.clone();
     let writer = tokio::spawn(async move {
         let mut writer =
@@ -322,7 +317,7 @@ async fn run_install_job(
     match outcome {
         JobOutcome::Completed(result) => {
             if json {
-                write_json(&result);
+                write_json(result.as_ref());
             } else {
                 println!("{result}");
             }
@@ -633,32 +628,13 @@ async fn run_instance(raw: &[String]) -> i32 {
                 EXIT_OK
             }),
         InstanceAction::Install => {
-            match service
-                .instance_install_request(instance_id)
-                .map(|mut request| {
-                    request.cache = args.cache.clone();
-                    request.concurrency = args.concurrency.map(concurrency_limit);
-                    request.source_mode = args.download_source.map(source_mode);
-                    request.installer_java = args.installer_java.clone();
-                    request.installer_sha1 = args.installer_sha1.clone();
-                    request
-                }) {
-                Ok(request) => {
-                    let game_dir = match service.instance(instance_id) {
-                        Ok(summary) => summary.game_dir,
-                        Err(error) => {
-                            return report_failure(
-                                args.json,
-                                error.to_string(),
-                                command_error_exit_code(&error),
-                                &terminal,
-                            )
-                        }
-                    };
-                    return run_install_job(&service, request, game_dir, args.json, terminal).await;
-                }
-                Err(error) => Err(error),
-            }
+            let mut request = StartInstallRequest::for_instance(instance_id);
+            request.cache = args.cache.clone();
+            request.concurrency = args.concurrency.map(concurrency_limit);
+            request.source_mode = args.download_source.map(source_mode);
+            request.installer_java = args.installer_java.clone();
+            request.installer_sha1 = args.installer_sha1.clone();
+            return run_install_job(&service, request, args.json, terminal).await;
         }
         InstanceAction::Launch => {
             let mut request = LaunchRequest::for_instance(instance_id);
@@ -1424,7 +1400,7 @@ async fn run_resources(raw: &[String]) -> i32 {
 
 /// M1: the CLI sends the same one-confirmation DTO that a Tauri shell would.
 /// It never builds instance creation, retry state or a second job tracker.
-fn run_create_install(raw: &[String]) -> i32 {
+async fn run_create_install(raw: &[String]) -> i32 {
     let terminal = JobTerminal::default();
     let args = match parse_create_install_args(raw) {
         Ok(args) => args,
@@ -1455,15 +1431,26 @@ fn run_create_install(raw: &[String]) -> i32 {
     let request = CreateAndInstallRequest {
         dedupe_key: args.dedupe_key.clone(),
         instance,
-        game_dir: None,
         source_mode: args.source_mode,
     };
     match service.create_and_install(request) {
         Ok(response) => {
+            if let Some(token) = service.cancel_handle(&response.job_id) {
+                install_ctrl_c_handler(&token);
+            }
+            let task = match service.wait_download(&response.job_id).await {
+                Ok(task) => task,
+                Err(error) => {
+                    let code = command_error_exit_code(&error);
+                    return report_failure(args.json, error.message, code, &terminal);
+                }
+            };
             if args.json {
-                write_json(
-                    &serde_json::to_value(&response).expect("create/install response serializes"),
-                );
+                let mut output =
+                    serde_json::to_value(&response).expect("create/install response serializes");
+                output["state"] = serde_json::json!(task.state);
+                output["error"] = serde_json::json!(task.error);
+                write_json(&output);
             } else {
                 println!(
                     "dedupe_key: {} instance: {} job: {} created_now: {} resumed: {}",
@@ -1473,9 +1460,23 @@ fn run_create_install(raw: &[String]) -> i32 {
                     response.created_now,
                     response.resumed
                 );
-                println!("query the terminal state with `status {}`", response.job_id);
+                println!("state: {}", serde_json::to_value(task.state).unwrap());
+                if let Some(error) = &task.error {
+                    eprintln!("{}", error.message);
+                }
+                if let Some(data_dir) = &args.data_dir {
+                    println!(
+                        "view details with `tasks show --data-dir \"{}\" --id {}`",
+                        data_dir.display(),
+                        response.job_id
+                    );
+                }
             }
-            EXIT_OK
+            match task.state {
+                ylmcl_contract::DownloadTaskState::Succeeded => EXIT_OK,
+                ylmcl_contract::DownloadTaskState::Cancelled => EXIT_CANCELLED,
+                _ => EXIT_INSTALL,
+            }
         }
         Err(error) => {
             let code = command_error_exit_code(&error);
@@ -1546,21 +1547,8 @@ async fn run_versions(raw: &[String]) -> i32 {
             }),
         VersionsAction::Repair => {
             let instance_id = args.instance.clone().unwrap_or_default();
-            let request = match service.instance_install_request(&instance_id) {
-                Ok(request) => request,
-                Err(error) => {
-                    let code = command_error_exit_code(&error);
-                    return report_failure(args.json, error.message, code, &terminal);
-                }
-            };
-            let game_dir = match service.instance(&instance_id) {
-                Ok(summary) => summary.game_dir,
-                Err(error) => {
-                    let code = command_error_exit_code(&error);
-                    return report_failure(args.json, error.message, code, &terminal);
-                }
-            };
-            return run_install_job(&service, request, game_dir, args.json, terminal.clone()).await;
+            let request = StartInstallRequest::for_instance(instance_id);
+            return run_install_job(&service, request, args.json, terminal.clone()).await;
         }
         VersionsAction::Status => service
             .version_scan_status(args.scan_id.as_deref().unwrap_or_default())
@@ -2238,17 +2226,11 @@ impl EventWriter {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ylmcl_orchestrator::OrchestratorError;
 
     #[test]
     fn a_circuit_breaker_failure_maps_to_a_structured_install_error() {
-        let error = OrchestratorError::FilesFailed {
-            failures: Vec::new(),
-            circuit_breaker: Some("10 consecutive files failed".to_string()),
-        };
-        let mapped = CommandError::from(error);
-        assert_eq!(mapped.code, ErrorCode::InstallFailed);
-        assert_eq!(command_error_exit_code(&mapped), EXIT_INSTALL);
+        let error = CommandError::new(ErrorCode::InstallFailed, "10 consecutive files failed");
+        assert_eq!(command_error_exit_code(&error), EXIT_INSTALL);
     }
 
     #[test]

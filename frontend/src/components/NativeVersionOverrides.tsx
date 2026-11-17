@@ -116,7 +116,7 @@ export default function NativeVersionOverrides({
   }>();
   const [memoryError, setMemoryError] = useState("");
   const previewMode =
-    typeof draft.memory === "object" ? undefined : draft.memory;
+    typeof draft.memory === "object" ? undefined : (draft.memory ?? "follow_global");
   useEffect(() => {
     if (overview) return;
     let active = true;
@@ -140,7 +140,6 @@ export default function NativeVersionOverrides({
     key:
       | "window_title"
       | "custom_info"
-      | "java_path"
       | "auto_join_server"
       | "pre_launch_command",
     label: string,
@@ -209,28 +208,27 @@ export default function NativeVersionOverrides({
             <label className="version-field">
               <span>版本隔离</span>
               <select
-                value={
-                  draft.isolation === undefined ? "" : String(draft.isolation)
-                }
+                value={draft.isolation_policy ?? ""}
                 onChange={(event) =>
                   edit(
-                    "isolation",
-                    event.target.value
-                      ? event.target.value === "true"
-                      : undefined,
+                    "isolation_policy",
+                    (event.target.value || undefined) as VersionOverrides["isolation_policy"],
                   )
                 }
               >
                 <option value="">跟随默认设置</option>
-                <option value="true">开启</option>
-                <option value="false">关闭</option>
+                <option value="all">开启</option>
+                <option value="off">关闭</option>
+                <option value="mod_capable">安装加载器时开启</option>
+                <option value="non_release">非正式版本开启</option>
+                <option value="mod_capable_or_non_release">安装加载器或非正式版本时开启</option>
               </select>
             </label>
             {input("window_title", "游戏窗口标题", "使用游戏默认标题")}
             <JavaPathField
               label="游戏 Java"
-              value={draft.java_path ?? ""}
-              onChange={(value) => edit("java_path", value || undefined)}
+              value={draft.java?.kind === "path" ? draft.java.path : ""}
+              onChange={(value) => edit("java", value ? { kind: "path", path: value } : undefined)}
               choose={nativeVersions.chooseJava}
               placeholder="自动选择 Java"
               disabled={busy}

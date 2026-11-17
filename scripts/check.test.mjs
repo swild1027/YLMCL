@@ -7,7 +7,8 @@ import { checksFor } from './check.mjs';
 test('all checks cover both Rust workspaces, frontend and repository guards', () => {
   const tasks = checksFor('all');
   assert.ok(tasks.some(t => t.command === 'cargo' && t.args.includes('--workspace')));
-  assert.ok(tasks.some(t => t.args.includes('frontend/src-tauri/Cargo.toml') && t.args.includes('test')));
+  assert.ok(tasks.some(t => t.args.includes('frontend/src-tauri/Cargo.toml')
+    && t.args.includes('test') && !t.args.includes('--lib')));
   assert.ok(tasks.some(t => t.cwd === 'frontend' && t.args.includes('build:native')));
   assert.ok(tasks.some(t => t.args.includes('scripts/git-doctor.mjs')));
   if (process.platform === 'win32') {
@@ -22,6 +23,7 @@ test('scopes are explicit and cannot accept arbitrary commands', () => {
   assert.throws(() => checksFor('all; echo injected'), /Unknown scope/);
   assert.throws(() => checksFor('__proto__'), /Unknown scope/);
   assert.ok(checksFor('rust').every(t => t.command === 'cargo'));
+  assert.ok(checksFor('browser').some(t => t.args.includes('tests/browser.mjs')));
 });
 
 test('plan mode does not run builds; malformed arguments fail', () => {

@@ -265,21 +265,9 @@ impl AppService {
         request: &CreateAndInstallRequest,
         instance_id: &str,
     ) -> Result<StartInstallResponse, CommandError> {
-        let instance = self.instance(instance_id)?;
-        let game_dir = request
-            .game_dir
-            .clone()
-            .unwrap_or_else(|| instance.game_dir.clone());
-        self.start_install(StartInstallRequest {
-            version: request.instance.version.clone(),
-            game_dir,
-            cache: None,
-            concurrency: None,
-            source_mode: request.source_mode,
-            instance_id: Some(instance_id.to_string()),
-            installer_java: None,
-            installer_sha1: None,
-        })
+        let mut install = StartInstallRequest::for_instance(instance_id);
+        install.source_mode = request.source_mode;
+        self.start_install(install)
     }
 }
 
@@ -292,7 +280,6 @@ mod tests {
         CreateAndInstallRequest {
             dedupe_key: "dedupe:new-game-1-20-1".into(),
             instance: CreateInstanceRequest::new(name, "1.20.1"),
-            game_dir: None,
             source_mode: None,
         }
     }

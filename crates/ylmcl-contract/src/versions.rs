@@ -1,10 +1,7 @@
 //! Local version pools, on-disk discovery and per-version settings.
 //!
-//! Additive to `CONTRACT_VERSION=2`: the shapes below describe what a shell may
-//! ask for and render, never a second owner of scanning, persistence or launch.
-//! `app/version_pools.rs` owns discovery and registration; `app/version_settings.rs`
-//! owns the per-version override document. Effective values (instance override >
-//! launcher default > built-in default) are resolved by the launch chain, not here.
+//! App owns discovery, registration, and the settings stored with each instance.
+//! The launch chain resolves effective settings.
 
 use std::path::PathBuf;
 
@@ -356,6 +353,29 @@ pub enum MemorySetting {
     Fixed { megabytes: i32 },
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum JavaSelection {
+    #[default]
+    Auto,
+    Path {
+        path: PathBuf,
+    },
+}
+
+impl JavaSelection {
+    pub fn is_auto(&self) -> bool {
+        matches!(self, Self::Auto)
+    }
+
+    pub fn path(&self) -> Option<&std::path::Path> {
+        match self {
+            Self::Auto => None,
+            Self::Path { path } => Some(path),
+        }
+    }
+}
+
 /// Garbage collector choice for this round: inherit, the standard G1GC
 /// invocation, or leave the collector to the player's own JVM arguments.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -385,6 +405,7 @@ pub enum VersionLogin {
 /// launch chain resolves the effective value; this document only persists the
 /// player's explicit choice.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct VersionSettingsOverrides {
     /// Overview personalization. These override only the list/detail display;
     /// the real version identity and files never change.
@@ -397,15 +418,13 @@ pub struct VersionSettingsOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub category: Option<VersionCategory>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub isolation: Option<bool>,
+    pub isolation_policy: Option<crate::IsolationPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_title: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_info: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub java_path: Option<PathBuf>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub java_auto: Option<bool>,
+    #[serde(default, skip_serializing_if = "JavaSelection::is_auto")]
+    pub java: JavaSelection,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub memory: Option<MemorySetting>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -431,6 +450,7 @@ pub struct VersionSettingsOverrides {
 }
 
 pub const MEMORY_MIN_MB: i32 = 256;
+pub const MEMORY_MAX_MB: i32 = 65536;
 pub const WINDOW_TITLE_MAX: usize = 256;
 pub const DISPLAY_NAME_MAX: usize = 128;
 pub const DESCRIPTION_MAX: usize = 1024;
@@ -466,11 +486,16 @@ impl VersionSettingsOverrides {
             }
         }
         if let Some(MemorySetting::Fixed { megabytes }) = self.memory {
-            if megabytes < MEMORY_MIN_MB {
-                return Err(CommandError::invalid_argument(format!(
-                    "version memory must be at least {MEMORY_MIN_MB} MiB, got {megabytes}"
-                )));
-            }
+            validate_memory_mb(megabytes)?;
+        }
+        if self
+            .java
+            .path()
+            .is_some_and(|path| path.as_os_str().is_empty())
+        {
+            return Err(CommandError::invalid_argument(
+                "explicit Java path must not be empty",
+            ));
         }
         if let Some(title) = self.window_title.as_deref() {
             let title = title.trim();
@@ -534,6 +559,15 @@ impl VersionSettingsOverrides {
     }
 }
 
+pub fn validate_memory_mb(megabytes: i32) -> Result<(), CommandError> {
+    if !(MEMORY_MIN_MB..=MEMORY_MAX_MB).contains(&megabytes) {
+        return Err(CommandError::invalid_argument(format!(
+            "memory must be between {MEMORY_MIN_MB} and {MEMORY_MAX_MB} MiB, got {megabytes}"
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GetVersionSettingsRequest {
     pub instance_id: String,
@@ -545,7 +579,6 @@ pub struct GetVersionSettingsRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SetVersionSettingsRequest {
     pub instance_id: String,
-    #[serde(default)]
     pub settings: VersionSettingsOverrides,
 }
 
@@ -595,11 +628,12 @@ mod tests {
             description: Some("note".to_string()),
             favorite: Some(true),
             category: None,
-            isolation: Some(true),
+            isolation_policy: Some(crate::IsolationPolicy::All),
             window_title: Some("YLMCL test".to_string()),
             custom_info: Some("line".to_string()),
-            java_path: Some(PathBuf::from("C:/java/bin/java.exe")),
-            java_auto: None,
+            java: JavaSelection::Path {
+                path: PathBuf::from("C:/java/bin/java.exe"),
+            },
             memory: Some(MemorySetting::Fixed { megabytes: 2048 }),
             gc: Some(GcSetting::StandardG1),
             jvm_arguments: Some(vec!["-XX:+UseG1GC".to_string()]),
@@ -654,12 +688,14 @@ mod tests {
 
     #[test]
     fn invalid_memory_and_empty_text_are_rejected() {
-        let memory = VersionSettingsOverrides {
-            memory: Some(MemorySetting::Fixed { megabytes: 128 }),
-            ..Default::default()
-        };
-        let error = memory.validate().unwrap_err();
-        assert!(error.message.contains("at least 256"), "{error}");
+        for megabytes in [128, 65537] {
+            let memory = VersionSettingsOverrides {
+                memory: Some(MemorySetting::Fixed { megabytes }),
+                ..Default::default()
+            };
+            let error = memory.validate().unwrap_err();
+            assert!(error.message.contains("between 256 and 65536"), "{error}");
+        }
 
         let title = VersionSettingsOverrides {
             window_title: Some("   ".to_string()),

@@ -5,7 +5,6 @@ import { publishInstallJob } from "./nativeTransferActivity";
 export interface CreateAndInstallRequest {
   dedupe_key: string;
   instance: CreateInstanceRequest;
-  game_dir?: string;
   source_mode?: "auto" | "official" | "bmclapi";
 }
 export interface CreateAndInstallResponse {

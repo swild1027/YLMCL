@@ -29,8 +29,10 @@ impl AppService {
     ) -> Result<InstanceSummary, CommandError> {
         let data_dir = self.require_data_dir()?;
         let created = instances::create(data_dir, request)?;
-        let registry = instances::load_registry(data_dir)?;
-        Ok(created.summary(registry.selected_instance_id.as_deref() == Some(created.id())))
+        let selection = instances::launcher_state(data_dir)
+            .ok()
+            .and_then(|state| state.selected_instance_id);
+        Ok(created.summary(selection.as_deref() == Some(created.id())))
     }
 
     /// Register a discovered folder in place. Discovery supplies the observed
@@ -194,7 +196,17 @@ impl AppService {
         file.take(32768)
             .read_to_end(&mut bytes)
             .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
-        Ok(runtime::redact_log_for_display(&bytes))
+        // A partial leading line can start after a password flag. Start at
+        // the next complete line so the redactor has its preceding context.
+        let bytes = if len > 32768 {
+            bytes
+                .iter()
+                .position(|byte| *byte == b'\n')
+                .map_or(&[][..], |end| &bytes[end + 1..])
+        } else {
+            &bytes
+        };
+        Ok(crate::session_log::redact_for_display(bytes))
     }
 
     /// Persist which instance the launcher opens next.
@@ -220,9 +232,11 @@ impl AppService {
         request: SetInstanceIsolationRequest,
     ) -> Result<InstanceSummary, CommandError> {
         let data_dir = self.require_data_dir()?;
-        let _guard =
-            self.lock_local_metadata(data_dir, &request.instance_id, "version isolation")?;
-        instances::set_isolation(data_dir, request)
+        let instance = self.change_version_settings(&request.instance_id, |settings| {
+            settings.isolation_policy = request.policy;
+        })?;
+        let selected = instances::launcher_state(data_dir)?.selected_instance_id;
+        Ok(instance.summary(selected.as_deref() == Some(instance.id())))
     }
 
     fn lock_local_metadata(
@@ -252,48 +266,22 @@ impl AppService {
         instances::set_launcher_isolation_policy(self.require_data_dir()?, request)
     }
 
-    /// Freeze-side setter for the M5 grouped settings. It validates the values
-    /// and persists them in `launcher.json`; no download or instance behaviour
-    /// changes until M5-1 wires the consumers.
+    /// Save launcher preferences and apply the live shared transfer budget.
     pub fn set_launcher_settings(
         &self,
         request: SetLauncherSettingsRequest,
     ) -> Result<LauncherStateDto, CommandError> {
+        let _update = self.settings_update.lock().unwrap();
         let state = instances::set_launcher_settings(self.require_data_dir()?, request)?;
         self.download_runtime
-            .configure(&crate::install::file_download_config(&self.config)?)
+            .configure(&crate::install::download_policy(
+                &self.config,
+                Some(&state.settings),
+            ))
             .map_err(|error| {
                 CommandError::new(ylmcl_contract::ErrorCode::InstallFailed, error.to_string())
             })?;
         Ok(state)
-    }
-
-    /// The install request an instance's own document implies. A transport
-    /// that needs to subscribe before starting the job can build the request
-    /// here, subscribe, and then call `start_install`.
-    pub fn instance_install_request(
-        &self,
-        instance_id: &str,
-    ) -> Result<StartInstallRequest, CommandError> {
-        let registry = instances::find(self.require_data_dir()?, instance_id)?;
-        let instance = registry.find(instance_id).ok_or_else(|| {
-            CommandError::invalid_argument("instance disappeared; refresh and retry")
-        })?;
-        instance.ensure_supported_install()?;
-        Ok(StartInstallRequest {
-            version: if instance.is_local() {
-                instance.runtime_version()?
-            } else {
-                instance.game_version()?
-            },
-            game_dir: instance.game_dir(),
-            cache: None,
-            concurrency: None,
-            source_mode: None,
-            instance_id: Some(instance_id.to_string()),
-            installer_java: None,
-            installer_sha1: None,
-        })
     }
 
     /// Install the instance's own base version into the instance's own game
@@ -303,6 +291,6 @@ impl AppService {
         &self,
         instance_id: &str,
     ) -> Result<StartInstallResponse, CommandError> {
-        self.start_install(self.instance_install_request(instance_id)?)
+        self.start_install(StartInstallRequest::for_instance(instance_id))
     }
 }

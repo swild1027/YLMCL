@@ -498,6 +498,13 @@ impl LoaderRegistry {
         }
         &self.fallback
     }
+
+    fn by_kind(&self, kind: LoaderKind) -> &dyn LoaderAdapter {
+        self.adapters
+            .iter()
+            .find(|adapter| adapter.kind() == kind)
+            .map_or(&self.fallback, |adapter| adapter.as_ref())
+    }
 }
 
 impl LoaderAdapter for StandardLoaderAdapter {
@@ -676,11 +683,16 @@ pub fn resolve_instance_document(
     graph: &VersionGraph,
     request: &InstallRequest,
 ) -> Result<InstanceDocument, PlanError> {
-    let chain = graph.chain(&request.root_id)?;
-    // Resolve the plan first so the standalone document uses exactly the same
-    // jar/main-class decision as the installation plan.
-    let plan = resolve_install_plan(graph, request)?;
+    let resolved = resolve_install_version(graph, request.clone())?;
+    let plan = resolved.plan(None)?;
+    build_instance_document(&resolved.chain, &request.root_id, &plan.identity)
+}
 
+fn build_instance_document(
+    chain: &[&VersionDocument],
+    root_id: &str,
+    identity: &PlanIdentity,
+) -> Result<InstanceDocument, PlanError> {
     let mut merged = Value::Object(serde_json::Map::new());
     for document in chain.iter().rev() {
         merged = merge_instance_documents(&merged, &document.json);
@@ -688,35 +700,35 @@ pub fn resolve_instance_document(
     let object = merged
         .as_object_mut()
         .ok_or_else(|| PlanError::InvalidVersion {
-            id: request.root_id.clone(),
+            id: root_id.to_owned(),
             reason: "版本 JSON 不是对象".to_string(),
         })?;
     object.remove("inheritsFrom");
-    object.insert("id".to_string(), Value::String(request.root_id.clone()));
+    object.insert("id".to_string(), Value::String(root_id.to_owned()));
     object.insert(
         "jar".to_string(),
-        Value::String(safe_name(&plan.identity.jar_id)),
+        Value::String(safe_name(&identity.jar_id)),
     );
-    if !object.contains_key("mainClass") && !plan.identity.main_class.is_empty() {
+    if !object.contains_key("mainClass") && !identity.main_class.is_empty() {
         object.insert(
             "mainClass".to_string(),
-            Value::String(plan.identity.main_class.clone()),
+            Value::String(identity.main_class.clone()),
         );
     }
-    if !object.contains_key("assets") && !plan.identity.assets_index.is_empty() {
+    if !object.contains_key("assets") && !identity.assets_index.is_empty() {
         object.insert(
             "assets".to_string(),
-            Value::String(plan.identity.assets_index.clone()),
+            Value::String(identity.assets_index.clone()),
         );
     }
-    if !object.contains_key("type") && !plan.identity.version_type.is_empty() {
+    if !object.contains_key("type") && !identity.version_type.is_empty() {
         object.insert(
             "type".to_string(),
-            Value::String(plan.identity.version_type.clone()),
+            Value::String(identity.version_type.clone()),
         );
     }
 
-    let folder = safe_name(&request.root_id);
+    let folder = safe_name(root_id);
     let relative = SafeRelativePath::parse(format!("versions/{folder}/{folder}.json"))?;
     Ok(InstanceDocument {
         relative,
@@ -882,7 +894,7 @@ pub fn resolve_install_plan(
     graph: &VersionGraph,
     request: &InstallRequest,
 ) -> Result<InstallPlan, PlanError> {
-    resolve_plan(graph, request, None)
+    resolve_install_version(graph, request.clone())?.plan(None)
 }
 
 /// Plan transfers for the exact folders an existing version uses at launch.
@@ -892,14 +904,57 @@ pub fn resolve_local_repair_plan(
     client_folder: &str,
     writable_dir: &Path,
 ) -> Result<InstallPlan, PlanError> {
-    resolve_plan(graph, request, Some((client_folder, writable_dir)))
+    let mut resolved = resolve_install_version(graph, request.clone())?;
+    resolved.merged.jar_id = client_folder.to_string();
+    // Flattened external profiles may retain the client's download entry
+    // but only ship the referenced JAR, without its original JSON.
+    if let Some(client) = graph.get(client_folder) {
+        resolved.merged.client = parse_client(&client.json);
+    }
+    resolved.plan(Some(writable_dir))
 }
 
-fn resolve_plan(
+/// The merged version and adapter are shared by layout selection, transfer
+/// planning and the committed launch document.
+pub struct ResolvedInstallVersion<'graph> {
+    graph: &'graph VersionGraph,
+    chain: Vec<&'graph VersionDocument>,
+    request: InstallRequest,
+    registry: LoaderRegistry,
+    detected: LoaderKind,
+    selected: LoaderKind,
+    merged: MergedVersion,
+}
+
+impl ResolvedInstallVersion<'_> {
+    pub fn version_type(&self) -> &str {
+        &self.merged.version_type
+    }
+
+    pub fn finish(mut self, isolation: bool) -> Result<(InstallPlan, InstanceDocument), PlanError> {
+        self.request.instance.isolation = isolation;
+        let plan = self.plan(None)?;
+        let document = build_instance_document(&self.chain, &self.request.root_id, &plan.identity)?;
+        Ok((plan, document))
+    }
+
+    fn plan(&self, repair_dir: Option<&Path>) -> Result<InstallPlan, PlanError> {
+        let mut plan = build_plan(
+            &self.merged,
+            &self.request,
+            self.selected,
+            self.graph,
+            repair_dir,
+        )?;
+        self.registry.by_kind(self.detected).adapt_plan(&mut plan);
+        Ok(plan)
+    }
+}
+
+pub fn resolve_install_version(
     graph: &VersionGraph,
-    request: &InstallRequest,
-    repair: Option<(&str, &Path)>,
-) -> Result<InstallPlan, PlanError> {
+    request: InstallRequest,
+) -> Result<ResolvedInstallVersion<'_>, PlanError> {
     let chain = graph.chain(&request.root_id)?;
     let registry = LoaderRegistry::new();
     let adapter = registry.select(&chain);
@@ -921,24 +976,16 @@ fn resolve_plan(
     for document in chain.iter().rev() {
         merged = Some(adapter.merge(merged.as_ref(), document, &request.environment)?);
     }
-    let mut merged = merged.ok_or_else(|| PlanError::UnknownVersion(request.root_id.clone()))?;
-    if let Some((client_folder, _)) = repair {
-        merged.jar_id = client_folder.to_string();
-        // Flattened external profiles may retain the client's download entry
-        // but only ship the referenced JAR, without its original JSON.
-        if let Some(client) = graph.get(client_folder) {
-            merged.client = parse_client(&client.json);
-        }
-    }
-    let mut plan = build_plan(
-        &merged,
-        request,
-        selected,
+    let merged = merged.ok_or_else(|| PlanError::UnknownVersion(request.root_id.clone()))?;
+    Ok(ResolvedInstallVersion {
         graph,
-        repair.map(|(_, dir)| dir),
-    )?;
-    adapter.adapt_plan(&mut plan);
-    Ok(plan)
+        chain,
+        request,
+        detected: adapter.kind(),
+        registry,
+        selected,
+        merged,
+    })
 }
 
 pub fn merge_standard(

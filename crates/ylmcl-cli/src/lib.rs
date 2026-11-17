@@ -24,10 +24,10 @@ pub use versions::{
 };
 /// The source mode and the install state come through the contract, so the
 /// CLI never depends on the downloader or the orchestrator to render a line.
-pub use ylmcl_contract::InstallState;
+pub use ylmcl_app::install_events::InstallState;
 pub use ylmcl_contract::SourceMode as DownloadSourceMode;
 
-pub use ylmcl_contract::{
+pub use ylmcl_app::install_events::{
     cancelled_line, classify, concurrency_decision_to_json, concurrency_report_to_json, done_line,
     event_to_json, failure_line, outcome_to_json, role_name, state_name, JobTerminal, TerminalGate,
     TerminalKind, TerminalOutcome,

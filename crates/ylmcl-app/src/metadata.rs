@@ -42,21 +42,27 @@ pub(crate) async fn fetch_request(
     request: reqwest::RequestBuilder,
     description: &str,
 ) -> Result<FetchedDocument, CommandError> {
-    let token = crate::transfer::token();
+    read_request(request, description).await
+}
+
+pub(crate) async fn controlled<T, F>(
+    token: &ylmcl_download::CancelToken,
+    operation: impl Fn() -> F,
+) -> Result<T, CommandError>
+where
+    F: std::future::Future<Output = Result<T, CommandError>>,
+{
     loop {
         if !token.ready().await {
             return Err(crate::source::cancellation_error(
                 "before fetching metadata",
             ));
         }
-        let attempt = request
-            .try_clone()
-            .expect("metadata requests have buffered bodies");
         tokio::select! {
             biased;
             _ = token.wait() => return Err(crate::source::cancellation_error("while fetching metadata")),
             _ = token.paused() => continue,
-            result = read_request(attempt, description) => return result,
+            result = operation() => return result,
         }
     }
 }
@@ -458,7 +464,7 @@ mod tests {
                 .timeout(std::time::Duration::from_millis(200))
                 .build()
                 .unwrap();
-            crate::transfer::scope(copied, fetch_json(&client, &url)).await
+            controlled(&copied, || fetch_json(&client, &url)).await
         });
         received.await.unwrap();
         token.set_paused(true);

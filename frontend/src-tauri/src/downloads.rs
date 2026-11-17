@@ -1,13 +1,30 @@
 use std::sync::Arc;
 use tauri::State;
 use ylmcl_app::AppService;
-use ylmcl_contract::{CommandError, DownloadRecipe, DownloadTaskList, DownloadTaskSnapshot};
+use ylmcl_contract::{
+    ActiveDownloads, CommandError, DownloadOriginActivity, DownloadRecipe, DownloadTaskPage,
+    DownloadTaskSnapshot,
+};
 
 #[tauri::command]
-pub async fn list_downloads(
+pub fn active_downloads(service: State<'_, Arc<AppService>>) -> ActiveDownloads {
+    service.active_downloads()
+}
+
+#[tauri::command]
+pub async fn download_history(
     service: State<'_, Arc<AppService>>,
-) -> Result<DownloadTaskList, CommandError> {
-    Ok(service.list_downloads())
+    offset: usize,
+    limit: usize,
+) -> Result<DownloadTaskPage, CommandError> {
+    Ok(service.download_history(offset, limit))
+}
+
+#[tauri::command]
+pub async fn download_origin_activity(
+    service: State<'_, Arc<AppService>>,
+) -> Result<Vec<DownloadOriginActivity>, CommandError> {
+    Ok(service.download_origin_activity())
 }
 #[tauri::command]
 pub async fn status_download(

@@ -27,6 +27,8 @@
 //!   into "no release".
 
 use serde_json::Value;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
 use ylmcl_contract::{
     AcquisitionAvailability, AcquisitionCategory, AcquisitionError, AcquisitionFailureReason,
     CatalogSnapshot, CategoryAvailability, CategoryCapability, CommandError, ComponentCatalogEntry,
@@ -44,11 +46,72 @@ pub const GAME_MANIFEST_SOURCE_ID: &str = "mojang-version-manifest-v2";
 /// carry this id so a consumer can never mistake them for discovered releases.
 pub(crate) const REGISTRY_SOURCE_ID: &str = "launcher-loader-registry";
 
+type CachedManifest = (Instant, Result<Arc<Value>, CommandError>);
+
+/// The shell's manifest URL is fixed for one service. Each source preference
+/// keeps its own cached response and only one request in flight.
+#[derive(Default)]
+pub(crate) struct ManifestCache {
+    official_first: tokio::sync::Mutex<Option<CachedManifest>>,
+    mirror_first: tokio::sync::Mutex<Option<CachedManifest>>,
+    official_only: tokio::sync::Mutex<Option<CachedManifest>>,
+}
+
+impl ManifestCache {
+    pub(crate) async fn load(
+        &self,
+        client: &reqwest::Client,
+        config: &AppConfig,
+        preference: SourcePreference,
+    ) -> Result<Arc<Value>, CommandError> {
+        let entry = match preference {
+            SourcePreference::OfficialFirst => &self.official_first,
+            SourcePreference::MirrorFirst => &self.mirror_first,
+            SourcePreference::OfficialOnly => &self.official_only,
+        };
+        let mut entry = entry.lock().await;
+        if let Some((at, cached)) = entry.as_ref() {
+            let lifetime = if cached.is_ok() {
+                Duration::from_secs(120)
+            } else {
+                Duration::from_secs(2)
+            };
+            if at.elapsed() < lifetime {
+                return cached.clone();
+            }
+        }
+        let result = source::fetch_version_manifest(client, config, preference)
+            .await
+            .and_then(|manifest| {
+                if !manifest
+                    .get("versions")
+                    .and_then(Value::as_array)
+                    .is_some_and(|versions| {
+                        versions.iter().any(|version| {
+                            version
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .is_some_and(|id| !id.is_empty())
+                        })
+                    })
+                {
+                    return Err(bad_manifest(
+                        "catalog source failure: the version manifest has no usable version IDs",
+                    ));
+                }
+                Ok(Arc::new(manifest))
+            });
+        *entry = Some((Instant::now(), result.clone()));
+        result
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Official game version catalog
 // ---------------------------------------------------------------------------
 
 pub(crate) async fn game_catalog(
+    cache: &ManifestCache,
     client: &reqwest::Client,
     config: &AppConfig,
     preference: SourcePreference,
@@ -57,7 +120,7 @@ pub(crate) async fn game_catalog(
     request.validate()?;
     // A network/parse failure propagates unchanged. There is deliberately no
     // fallback that would turn it into "no game versions available".
-    let manifest = source::fetch_version_manifest(client, config, preference).await?;
+    let manifest = cache.load(client, config, preference).await?;
     let complete = project_game_catalog(&manifest)?;
     // One projection for every shell. An empty result here is a legitimate
     // request/filter outcome and carries `empty_reason`.
@@ -843,6 +906,7 @@ fn categories() -> Vec<CategoryCapability> {
 }
 
 pub(crate) async fn component_catalog(
+    cache: &ManifestCache,
     client: &reqwest::Client,
     config: &AppConfig,
     preference: SourcePreference,
@@ -853,7 +917,7 @@ pub(crate) async fn component_catalog(
 
     // The official manifest is the authority for "this exact version exists".
     // Its failure is a network error, not a catalog with no components.
-    let manifest = source::fetch_version_manifest(client, config, preference).await?;
+    let manifest = cache.load(client, config, preference).await?;
     metadata::manifest_version(&manifest, &request.game_version)?;
 
     let game_version = request.game_version.clone();
@@ -862,24 +926,15 @@ pub(crate) async fn component_catalog(
     let mut as_of = None;
     let queries_fabric = request.wants(source::FABRIC_COMPONENT);
     let mut fabric_error = None;
-    if queries_fabric {
-        match fabric_component(client, config, preference, &game_version).await {
-            Ok(outcome) => {
-                failures.extend(outcome.failures);
-                as_of = outcome.as_of;
-                components.push(outcome.entry);
+    // Independent components may make progress while another source is slow.
+    let (fabric, forge, neo) = tokio::join!(
+        async {
+            if queries_fabric {
+                Some(fabric_component(client, config, preference, &game_version).await)
+            } else {
+                None
             }
-            Err(error) => {
-                failures.push(AcquisitionError::new(
-                    AcquisitionFailureReason::CatalogUnavailable,
-                    error.message.clone(),
-                ));
-                fabric_error = Some(error);
-            }
-        }
-    }
-    // Independent component sources must not hide each other's usable releases.
-    let (forge, neo) = tokio::join!(
+        },
         async {
             if request.wants(source::FORGE_COMPONENT) {
                 Some(maven_component(client, config, preference, &game_version, false).await)
@@ -895,6 +950,22 @@ pub(crate) async fn component_catalog(
             }
         }
     );
+    if let Some(fabric) = fabric {
+        match fabric {
+            Ok(outcome) => {
+                failures.extend(outcome.failures);
+                as_of = outcome.as_of;
+                components.push(outcome.entry);
+            }
+            Err(error) => {
+                failures.push(AcquisitionError::new(
+                    AcquisitionFailureReason::CatalogUnavailable,
+                    error.message.clone(),
+                ));
+                fabric_error = Some(error);
+            }
+        }
+    }
     for result in [forge, neo].into_iter().flatten() {
         match result {
             Ok(entry) => components.push(entry),

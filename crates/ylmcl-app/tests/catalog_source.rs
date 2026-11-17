@@ -530,21 +530,10 @@ async fn the_service_projects_channel_limit_and_labels_a_legitimate_empty_set() 
     assert_eq!(releases.versions[0].id, "1.20.1");
     assert!(releases.empty_reason.is_none());
 
-    // A source that still has versions, but none matching the request, is a
-    // legitimate empty answer — not a network failure.
-    server.set(
-        "/manifest.json",
-        json!({
-            "versions": [
-                {"id": "1.20.1", "type": "release", "url": "https://example.test/1.20.1.json",
-                 "releaseTime": "2023-06-12T08:59:15+00:00"}
-            ]
-        })
-        .to_string(),
-    );
+    // The same manifest can have releases and snapshots but no historical versions.
     let empty = app
         .game_catalog(GameCatalogRequest {
-            channel: Some(GameReleaseChannel::Snapshot),
+            channel: Some(GameReleaseChannel::Historical),
             limit: None,
         })
         .await
@@ -552,6 +541,7 @@ async fn the_service_projects_channel_limit_and_labels_a_legitimate_empty_set() 
     empty.validate().unwrap();
     assert!(empty.versions.is_empty());
     assert!(empty.empty_reason.is_some());
+    assert_eq!(server.hits("/manifest.json"), 1);
 }
 
 fn no_op_entries() -> Vec<u8> {

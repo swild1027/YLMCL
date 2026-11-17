@@ -3,7 +3,7 @@ use crate::{java_probe, AppConfig, AppService};
 use serde::{Deserialize, Serialize};
 use std::{
     path::{Path, PathBuf},
-    time::UNIX_EPOCH,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use ylmcl_contract::{CommandError, ErrorCode, JavaCandidate, JavaInventory, JavaRuntime};
 use ylmcl_storage::FileLease;
@@ -59,20 +59,97 @@ fn stamp(path: &Path) -> Option<Stamp> {
             .collect(),
     ))
 }
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Entry {
     runtime: JavaRuntime,
     stamp: Option<Stamp>,
     probe: bool,
 }
-#[derive(Default, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Index {
+    schema_version: u32,
     entries: Vec<Entry>,
+    last_discovery: Option<Discovery>,
+}
+
+impl Default for Index {
+    fn default() -> Self {
+        Self {
+            schema_version: 1,
+            entries: Vec::new(),
+            last_discovery: None,
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Discovery {
+    at_unix_secs: u64,
+    roots: Vec<(PathBuf, Option<u128>)>,
+}
+
+impl Discovery {
+    fn now(data: &Path) -> Result<Self, CommandError> {
+        // Changes to search roots, the path configuration, or registered
+        // game roots invalidate a cached miss. Entries deeper inside a root
+        // are rediscovered at expiry or on an explicit scan.
+        let mut roots = Vec::new();
+        if let Some(paths) = std::env::var_os("PATH") {
+            roots.extend(std::env::split_paths(&paths));
+        }
+        if let Some(path) = std::env::var_os("JAVA_HOME") {
+            roots.push(PathBuf::from(path).join("bin"));
+        }
+        roots.extend(scan_roots().into_iter().map(|(root, _)| root));
+        roots.extend(
+            crate::version_pools::registered_paths(data)?
+                .into_iter()
+                .map(|root| root.join("runtime")),
+        );
+        Ok(Self {
+            at_unix_secs: unix_duration().as_secs(),
+            roots: roots
+                .into_iter()
+                .map(|root| {
+                    let modified = std::fs::metadata(&root)
+                        .ok()
+                        .and_then(|metadata| metadata.modified().ok())
+                        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                        .map(|age| age.as_nanos());
+                    (root, modified)
+                })
+                .collect(),
+        })
+    }
+
+    fn expired(&self, last: Option<&Self>) -> bool {
+        last.is_none_or(|last| {
+            self.at_unix_secs
+                .checked_sub(last.at_unix_secs)
+                .is_none_or(|age| age >= 60)
+                || self.roots != last.roots
+        })
+    }
+}
+
+fn unix_duration() -> Duration {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
 }
 
 fn read_index(data: &Path) -> Result<Index, CommandError> {
     match std::fs::read(root(data).join("inventory.json")) {
-        Ok(b) => serde_json::from_slice(&b).map_err(error),
+        Ok(b) => {
+            let index: Index = serde_json::from_slice(&b).map_err(error)?;
+            if index.schema_version != 1 {
+                return Err(error(format!(
+                    "unsupported inventory schema {}",
+                    index.schema_version
+                )));
+            }
+            Ok(index)
+        }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Index::default()),
         Err(e) => Err(error(e)),
     }
@@ -389,29 +466,53 @@ fn refresh(entries: &mut [Entry], force: bool) {
         entries[i] = e;
     }
 }
-fn known(data: &Path) -> Result<Index, CommandError> {
-    let mut index = read_index(data)?;
+fn sync_known(data: &Path, index: &mut Index) -> Result<(), CommandError> {
     // Reuse observations for managed runtimes whose executable identity is unchanged.
     let mut old: std::collections::HashMap<_, _> = index
         .entries
         .iter()
         .map(|entry| {
             (
-                (key(&entry.runtime.path), entry.runtime.managed_id.clone()),
+                (
+                    literal_key(&entry.runtime.path),
+                    entry.runtime.managed_id.clone(),
+                ),
                 entry.clone(),
             )
         })
         .collect();
-    sync_managed(data, &mut index)?;
+    sync_managed(data, index)?;
     for e in &mut index.entries {
         if e.probe {
-            if let Some(cached) = old.remove(&(key(&e.runtime.path), e.runtime.managed_id.clone()))
+            if let Some(cached) =
+                old.remove(&(literal_key(&e.runtime.path), e.runtime.managed_id.clone()))
             {
                 *e = cached;
             }
         }
     }
+    // Receipts are the authoritative identity when a scan also finds the executable.
+    index
+        .entries
+        .sort_by_key(|e| e.runtime.managed_id.is_none());
+    Ok(())
+}
+
+fn known(data: &Path) -> Result<Index, CommandError> {
+    let mut index = read_index(data)?;
+    sync_known(data, &mut index)?;
     Ok(index)
+}
+
+fn snapshot(index: Index) -> JavaInventory {
+    JavaInventory {
+        failures: index
+            .entries
+            .iter()
+            .filter(|e| !e.runtime.available && e.runtime.path.exists())
+            .count(),
+        runtimes: index.entries.into_iter().map(|e| e.runtime).collect(),
+    }
 }
 pub(crate) fn inventory(
     data: &Path,
@@ -419,16 +520,59 @@ pub(crate) fn inventory(
     add: Option<&Path>,
     forget: Option<&Path>,
 ) -> Result<JavaInventory, CommandError> {
-    let _lease = lock(data)?;
-    let mut index = known(data)?;
+    let discovery = if scan {
+        Some(Discovery::now(data)?)
+    } else {
+        None
+    };
+    update_inventory(data, discovery, scan, add, forget)
+}
+
+fn update_inventory(
+    data: &Path,
+    discovery: Option<Discovery>,
+    force: bool,
+    add: Option<&Path>,
+    forget: Option<&Path>,
+) -> Result<JavaInventory, CommandError> {
+    let mut lease = None;
+    if force || add.is_some() || forget.is_some() {
+        lease = Some(lock(data)?);
+    }
+    let mut persisted = read_index(data)?;
+    let mut index = persisted.clone();
+    sync_known(data, &mut index)?;
+    let scan_needed = |index: &Index| {
+        discovery
+            .as_ref()
+            .is_some_and(|next| force || next.expired(index.last_discovery.as_ref()))
+    };
+    if lease.is_none() {
+        if !scan_needed(&index)
+            && index == persisted
+            && !index
+                .entries
+                .iter()
+                .any(|e| e.probe && e.stamp != stamp(&e.runtime.path))
+        {
+            return Ok(snapshot(index));
+        }
+        lease = Some(lock(data)?);
+        // Another publisher may have refreshed between our read and lease.
+        persisted = read_index(data)?;
+        index = persisted.clone();
+        sync_known(data, &mut index)?;
+    }
+    let _lease = lease;
     if let Some(path) = forget {
         let k = key(path);
         index
             .entries
             .retain(|e| !(e.runtime.source == "manual" && key(&e.runtime.path) == k));
     }
-    if scan {
+    if scan_needed(&index) {
         discover(&mut index.entries, Some(data))?;
+        index.last_discovery = discovery;
     }
     if let Some(path) = add {
         if !path.is_absolute() {
@@ -460,22 +604,17 @@ pub(crate) fn inventory(
             }
         }
     }
-    refresh(&mut index.entries, scan);
+    refresh(&mut index.entries, force);
     let mut paths = std::collections::HashSet::new();
     // Receipts are the authoritative identity when a scan also finds the executable.
     index
         .entries
         .sort_by_key(|e| e.runtime.managed_id.is_none());
     index.entries.retain(|e| paths.insert(key(&e.runtime.path)));
-    save(data, &index)?;
-    Ok(JavaInventory {
-        failures: index
-            .entries
-            .iter()
-            .filter(|e| !e.runtime.available && e.runtime.path.exists())
-            .count(),
-        runtimes: index.entries.into_iter().map(|e| e.runtime).collect(),
-    })
+    if index != persisted {
+        save(data, &index)?;
+    }
+    Ok(snapshot(index))
 }
 
 #[cfg(test)]
@@ -497,16 +636,15 @@ pub(crate) fn select_for(
     let mut runtimes = if let Some(path) = explicit {
         vec![observe(path.to_path_buf(), "explicit --java".into(), None).runtime]
     } else if let Some(data) = config.data_dir.as_deref() {
-        let mut index = known(data)?;
-        refresh(&mut index.entries, false);
-        if index
-            .entries
+        let known = inventory(data, false, None, None)?;
+        if known
+            .runtimes
             .iter()
-            .any(|e| matches(&e.runtime, major, compatible, false))
+            .any(|runtime| matches(runtime, major, compatible, false))
         {
-            index.entries.into_iter().map(|e| e.runtime).collect()
+            known.runtimes
         } else {
-            inventory(data, true, None, None)?.runtimes
+            update_inventory(data, Some(Discovery::now(data)?), false, None, None)?.runtimes
         }
     } else {
         let mut entries = Vec::new();
@@ -625,16 +763,19 @@ pub(crate) fn known_runtime(data: &Path, path: &Path) -> Result<JavaRuntime, Com
 }
 
 pub(crate) fn current_runtimes(data: &Path) -> Result<Vec<JavaRuntime>, CommandError> {
-    let mut index = known(data)?;
-    refresh(&mut index.entries, false);
-    Ok(index
-        .entries
-        .into_iter()
-        .map(|entry| entry.runtime)
-        .collect())
+    Ok(inventory(data, false, None, None)?.runtimes)
 }
 
 impl AppService {
+    pub async fn discover_java(&self) -> Result<JavaInventory, CommandError> {
+        let data = self.require_data_dir()?.to_path_buf();
+        tokio::task::spawn_blocking(move || {
+            update_inventory(&data, Some(Discovery::now(&data)?), false, None, None)
+        })
+        .await
+        .map_err(error)?
+    }
+
     pub async fn java_inventory(&self, scan: bool) -> Result<JavaInventory, CommandError> {
         let data = self.require_data_dir()?.to_path_buf();
         tokio::task::spawn_blocking(move || inventory(&data, scan, None, None))

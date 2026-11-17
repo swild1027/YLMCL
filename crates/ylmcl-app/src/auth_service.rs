@@ -206,6 +206,15 @@ impl OnlineAccounts {
                     if attempt_state.cancel.load(Ordering::SeqCst)
                         || this.generation.load(Ordering::SeqCst) != generation
                     {
+                        Self::settle(
+                            &attempt_state,
+                            AuthState::Cancelled,
+                            None,
+                            Some(CommandError::new(
+                                ErrorCode::Cancelled,
+                                "account changes cancelled the authorization attempt",
+                            )),
+                        );
                         return;
                     }
                     let identity = outcome.identity;
@@ -474,8 +483,10 @@ impl OnlineAccounts {
         let result = self.accounts.remove_with(&request.account_id, || {
             self.credentials.remove(&request.account_id)
         });
-        self.cache.lock().unwrap().remove(&request.account_id);
-        self.generation.fetch_add(1, Ordering::SeqCst);
+        if !matches!(result, Ok(false)) {
+            self.cache.lock().unwrap().remove(&request.account_id);
+            self.generation.fetch_add(1, Ordering::SeqCst);
+        }
         match result {
             Ok(true) => Ok(self.accounts.list()?),
             Ok(false) => Err(CommandError::new(

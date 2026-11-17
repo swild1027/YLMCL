@@ -37,6 +37,7 @@ export default function NativeAcquireForm({
 }) {
   const [name, setName] = useState("");
   const [java, setJava] = useState("");
+  const [advancedOpen, setAdvancedOpen] = useState(false);
   const [savedDraft, setDraft] = useState(restoreDraft);
   const component = savedDraft?.instance.components?.[0];
   const draft =
@@ -128,17 +129,22 @@ export default function NativeAcquireForm({
               onChange={(e) => setName(e.target.value)}
             />
           </label>
-          <details className="acquisition-advanced">
+          <details
+            className="acquisition-advanced"
+            onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
+          >
             <summary>高级选项</summary>
-            <JavaPathField
-              purpose="installer"
-              label="安装器 Java（可选）"
-              value={java}
-              onChange={setJava}
-              choose={nativeVersions.chooseJava}
-              placeholder="按安装要求选择 Java"
-              disabled={busy}
-            />
+            {advancedOpen && (
+              <JavaPathField
+                purpose="installer"
+                label="安装器 Java（可选）"
+                value={java}
+                onChange={setJava}
+                choose={nativeVersions.chooseJava}
+                placeholder="按安装要求选择 Java"
+                disabled={busy}
+              />
+            )}
           </details>
           <p>
             {version || "请选择游戏版本"} ·{" "}

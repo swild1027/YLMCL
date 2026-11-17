@@ -12,7 +12,7 @@ use ylmcl_contract::{
     LocalVersionDeletePreviewRequest, MemorySetting, SetVersionSettingsRequest,
     StartVersionScanRequest, StartVersionScanResponse, VersionCover, VersionCoverKind,
     VersionMemoryPreview, VersionPoolSnapshot, VersionScanBootstrapResponse, VersionScanStatus,
-    VersionSettingsResponse,
+    VersionSettingsOverrides, VersionSettingsResponse,
 };
 
 use crate::{instances, runtime, version_pools, version_settings, AppService};
@@ -26,9 +26,7 @@ fn local_version_registrar(
     Arc::new(
         move |game_root: &Path, folder: &str, components: Vec<InstanceComponent>| {
             let (layout, id) = instances::local_layout(game_root, folder)?;
-            let scope = runtime::SessionScope::for_game_dir(
-                &instances::instances_root(&data_dir).join(&id),
-            );
+            let scope = runtime::SessionScope::for_local_metadata(&data_dir, &id);
             let owner = runtime::BusyOwner::Config("register local version".to_string());
             let _guard = runtime::ScopeGuard::acquire(&coordination, scope, owner)?;
             let instance = instances::register_local_version(&data_dir, layout, id, components)?;
@@ -175,8 +173,17 @@ impl AppService {
         &self,
         request: AddVersionRootRequest,
     ) -> Result<VersionPoolSnapshot, CommandError> {
-        let classified =
-            version_pools::add_root(self.require_data_dir()?, &request, &self.version_pool_lock)?;
+        let data_dir = self.require_data_dir()?;
+        let mut classified = version_pools::add_root(data_dir, &request, &self.version_pool_lock)?;
+        if classified.snapshot.pool.kind == ylmcl_contract::VersionPoolKind::Managed {
+            let id = &classified.snapshot.pool.pool_id;
+            let registry = instances::find(data_dir, id)?;
+            let instance = registry.find(id).ok_or_else(|| {
+                CommandError::invalid_argument("managed instance disappeared; refresh and retry")
+            })?;
+            version_pools::attach_managed_version(data_dir, instance, &mut classified.snapshot);
+            return Ok(classified.snapshot);
+        }
         let mut classified = version_pools::register_pool(classified, &|root: &Path,
                                                                         folder: &str,
                                                                         components: Vec<
@@ -186,7 +193,7 @@ impl AppService {
                 .map(|summary| summary.id)
         });
         for entry in &mut classified.snapshot.versions {
-            version_pools::personalize(self.require_data_dir()?, entry);
+            version_pools::personalize(data_dir, entry);
         }
         Ok(classified.snapshot)
     }
@@ -196,8 +203,8 @@ impl AppService {
         instance_id: &str,
         memory: Option<MemorySetting>,
     ) -> Result<VersionMemoryPreview, CommandError> {
-        let instance = self.instance(instance_id)?;
-        crate::launch_settings::memory_preview(memory, instance.memory_mb)
+        let instance = instances::load(self.require_data_dir()?, instance_id)?;
+        crate::launch_settings::memory_preview(memory.or(instance.document.settings.memory))
     }
 
     pub fn version_cover(&self, instance_id: &str) -> Result<VersionCover, CommandError> {
@@ -284,7 +291,8 @@ impl AppService {
         &self,
         request: &GetVersionSettingsRequest,
     ) -> Result<VersionSettingsResponse, CommandError> {
-        version_settings::get(self.require_data_dir()?, request)
+        let instance = instances::load(self.require_data_dir()?, &request.instance_id)?;
+        Ok(version_settings::response(&instance))
     }
 
     /// Preview the exact external version directory a delete removes. The
@@ -359,22 +367,60 @@ impl AppService {
         &self,
         request: SetVersionSettingsRequest,
     ) -> Result<VersionSettingsResponse, CommandError> {
+        let instance = self.change_version_settings(&request.instance_id, |settings| {
+            *settings = request.settings;
+        })?;
+        Ok(version_settings::response(&instance))
+    }
+
+    pub(crate) fn change_version_settings(
+        &self,
+        instance_id: &str,
+        update: impl FnOnce(&mut VersionSettingsOverrides),
+    ) -> Result<instances::LoadedInstance, CommandError> {
         let data_dir = self.require_data_dir()?;
-        let _settings = version_settings::lock(data_dir, &request.instance_id)?;
-        let current = version_settings::overrides(data_dir, &request.instance_id)?;
-        if current.isolation != request.settings.isolation {
-            let registry = instances::find(data_dir, &request.instance_id)?;
-            let instance = registry
-                .find(&request.instance_id)
-                .expect("instance found in registry");
-            let scope = runtime::SessionScope::for_instance(instance);
-            let owner = runtime::BusyOwner::Config("version isolation".into());
-            let _game = runtime::ScopeGuard::acquire(&self.coordination, scope.clone(), owner)?;
-            runtime::ensure_previous_session_is_settled(&self.coordination, &scope)?;
-            instance
-                .ensure_version_isolation_change(current.isolation, request.settings.isolation)?;
-            return version_settings::set(data_dir, &request);
+        let _document = version_settings::lock(data_dir, instance_id)?;
+        let mut instance = instances::load(data_dir, instance_id)?;
+        let mut settings = instance.document.settings.clone();
+        update(&mut settings);
+        settings.validate()?;
+        if let ylmcl_contract::JavaSelection::Path { path } = &mut settings.java {
+            *path = std::path::absolute(&*path).unwrap_or_else(|_| path.clone());
         }
-        version_settings::set(data_dir, &request)
+        let _layout_guard =
+            if instance.document.settings.isolation_policy != settings.isolation_policy {
+                let scope = runtime::SessionScope::for_instance(&instance);
+                let owner = runtime::BusyOwner::Config("version isolation".into());
+                let game = runtime::ScopeGuard::acquire(&self.coordination, scope.clone(), owner)?;
+                runtime::ensure_previous_session_is_settled(&self.coordination, &scope)?;
+                let decision = match settings.isolation_policy {
+                    Some(policy) => instance.resolve_isolation(policy)?,
+                    None if instance.preserves_existing_layout() => {
+                        instance.detected_version_isolation()?
+                    }
+                    None => instance
+                        .resolve_isolation(instances::launcher_isolation_policy(data_dir)?)?,
+                };
+                if instance.preserves_existing_layout() {
+                    instance.ensure_version_isolation_change(
+                        instance.effective_isolation(),
+                        Some(decision),
+                    )?;
+                } else {
+                    instances::ensure_isolation_change(&instance, decision)?;
+                }
+                if !instance.is_local() {
+                    instance.document.resolved_isolation =
+                        instance.is_installed().then_some(decision);
+                }
+                Some(game)
+            } else {
+                None
+            };
+        if instance.document.settings != settings {
+            instance.document.settings = settings;
+            instances::write_document(&mut instance)?;
+        }
+        Ok(instance)
     }
 }

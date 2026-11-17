@@ -18,7 +18,7 @@ pub struct AtomicFile {
     target: PathBuf,
     temp: PathBuf,
     file: Option<File>,
-    hasher: Sha1,
+    hasher: Option<Sha1>,
     written: u64,
     integrity: Integrity,
     committed: bool,
@@ -29,7 +29,23 @@ impl AtomicFile {
         target: impl AsRef<Path>,
         integrity: Integrity,
     ) -> Result<Self, StorageError> {
-        let target = absolute_path(target.as_ref())?;
+        Self::open(target.as_ref(), integrity, false).await
+    }
+
+    /// Keep a content identity even if the caller has no expected SHA-1.
+    pub async fn create_with_sha1(
+        target: impl AsRef<Path>,
+        integrity: Integrity,
+    ) -> Result<Self, StorageError> {
+        Self::open(target.as_ref(), integrity, true).await
+    }
+
+    async fn open(
+        target: &Path,
+        integrity: Integrity,
+        require_sha1: bool,
+    ) -> Result<Self, StorageError> {
+        let target = absolute_path(target)?;
         let parent = target.parent().ok_or_else(|| StorageError::InvalidPath {
             path: target.clone(),
             reason: "target has no parent directory",
@@ -58,7 +74,8 @@ impl AtomicFile {
                         target,
                         temp,
                         file: Some(file),
-                        hasher: Sha1::new(),
+                        hasher: (require_sha1 || integrity.expected_sha1().is_some())
+                            .then(Sha1::new),
                         written: 0,
                         integrity,
                         committed: false,
@@ -97,7 +114,9 @@ impl AtomicFile {
         file.write_all(bytes)
             .await
             .map_err(|source| io_error("write_temp", &self.temp, source))?;
-        self.hasher.update(bytes);
+        if let Some(hasher) = self.hasher.as_mut() {
+            hasher.update(bytes);
+        }
         self.written += bytes.len() as u64;
         if let Some(expected) = self.integrity.expected_size() {
             if self.written > expected {
@@ -131,11 +150,24 @@ impl AtomicFile {
     }
 
     pub async fn commit(self) -> Result<(), StorageError> {
-        self.commit_with_sha1().await.map(|_| ())
+        self.publish().await.map(|_| ())
     }
 
     /// Return the content identity already calculated while writing.
-    pub async fn commit_with_sha1(mut self) -> Result<String, StorageError> {
+    pub async fn commit_with_sha1(self) -> Result<String, StorageError> {
+        if self.hasher.is_none() {
+            return Err(StorageError::TransactionState {
+                id: self.temp.display().to_string(),
+                state: "SHA-1 disabled",
+                expected: "SHA-1 enabled",
+            });
+        }
+        self.publish()
+            .await
+            .map(|digest| digest.expect("hashing was enabled"))
+    }
+
+    async fn publish(mut self) -> Result<Option<String>, StorageError> {
         let mut file = self
             .file
             .take()
@@ -162,13 +194,17 @@ impl AtomicFile {
             }
         }
 
-        let actual = hex::encode(self.hasher.clone().finalize());
+        let actual = self
+            .hasher
+            .take()
+            .map(|hasher| hex::encode(hasher.finalize()));
         if let Some(expected) = self.integrity.expected_sha1() {
+            let actual = actual.as_deref().expect("verification requires SHA-1");
             if actual != expected.hex() {
                 return Err(StorageError::ChecksumMismatch {
                     target: self.target.clone(),
                     expected: expected.hex().to_string(),
-                    actual,
+                    actual: actual.to_string(),
                 });
             }
         }

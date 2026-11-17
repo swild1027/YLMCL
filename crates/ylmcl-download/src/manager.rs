@@ -319,7 +319,13 @@ pub struct DownloadReport {
     pub suggested_file_name: Option<String>,
 }
 
-type CacheMaintenance = tokio::task::JoinHandle<std::io::Result<crate::GcReport>>;
+#[derive(Default)]
+struct CacheMaintenance {
+    worker: Option<tokio::task::JoinHandle<std::io::Result<crate::GcReport>>>,
+    recent: std::collections::HashMap<PathBuf, (crate::CacheGcPolicy, Instant)>,
+}
+
+const CACHE_SWEEP_INTERVAL: Duration = Duration::from_secs(60);
 
 #[derive(Clone)]
 pub struct DownloadRuntime {
@@ -328,13 +334,16 @@ pub struct DownloadRuntime {
     health: Arc<SourceHealth>,
     limiter: watch::Sender<Option<Arc<RateLimiter>>>,
     next_task: Arc<AtomicU64>,
-    maintenance: Arc<Mutex<Option<CacheMaintenance>>>,
+    maintenance: Arc<Mutex<CacheMaintenance>>,
 }
 
 impl DownloadRuntime {
+    pub fn origin_activity(&self) -> Vec<crate::OriginActivity> {
+        self.admission.snapshots(&self.health)
+    }
     /// Settle maintenance after download users have stopped, for launcher exit.
     pub async fn finish_maintenance(&self) -> Option<crate::GcReport> {
-        let pending = self.maintenance.lock().unwrap().take();
+        let pending = self.maintenance.lock().unwrap().worker.take();
         match pending {
             Some(pending) => pending.await.ok().and_then(Result::ok),
             None => None,
@@ -366,7 +375,7 @@ impl DownloadRuntime {
             health: Arc::new(SourceHealth::new(health)),
             limiter: watch::Sender::new(None),
             next_task: Arc::new(AtomicU64::new(0)),
-            maintenance: Arc::new(Mutex::new(None)),
+            maintenance: Arc::new(Mutex::new(CacheMaintenance::default())),
         };
         runtime.configure(config)?;
         Ok(runtime)
@@ -455,14 +464,40 @@ impl DownloadManager {
         policy: crate::CacheGcPolicy,
         keep: std::collections::HashSet<String>,
     ) {
-        let mut pending = self.runtime.maintenance.lock().unwrap();
-        if pending.as_ref().is_some_and(|task| !task.is_finished()) {
+        let cache = std::fs::canonicalize(&cache).unwrap_or(cache);
+        let mut maintenance = self.runtime.maintenance.lock().unwrap();
+        if maintenance
+            .worker
+            .as_ref()
+            .is_some_and(|task| !task.is_finished())
+        {
             return;
         }
-        *pending = Some(tokio::task::spawn_blocking(move || {
+        maintenance
+            .recent
+            .retain(|_, (_, last)| last.elapsed() < CACHE_SWEEP_INTERVAL);
+        if maintenance
+            .recent
+            .get(&cache)
+            .is_some_and(|(previous, _)| *previous == policy)
+        {
+            return;
+        }
+        let owner = Arc::downgrade(&self.runtime.maintenance);
+        maintenance.worker = Some(tokio::task::spawn_blocking(move || {
             let result = crate::gc::collect_cache(&cache, &policy, &keep, SystemTime::now());
-            if let Err(error) = &result {
-                eprintln!("warning: download cache gc failed: {error}");
+            match &result {
+                Ok(report) if !report.skipped_in_use => {
+                    if let Some(owner) = owner.upgrade() {
+                        owner
+                            .lock()
+                            .unwrap()
+                            .recent
+                            .insert(cache, (policy, Instant::now()));
+                    }
+                }
+                Err(error) => eprintln!("warning: download cache gc failed: {error}"),
+                _ => {}
             }
             result
         }));
@@ -525,10 +560,6 @@ impl DownloadManager {
         self.runtime.admission.decisions()
     }
 
-    pub fn origin_activity(&self) -> Vec<crate::OriginActivity> {
-        self.runtime.admission.snapshots(&self.runtime.health)
-    }
-
     pub fn concurrency_report(&self) -> crate::ConcurrencyReport {
         let windows = self.concurrency_decisions();
         let initial = self.runtime.admission.ceiling();
@@ -567,7 +598,14 @@ impl DownloadManager {
                 _ => None,
             };
             if let Some(origin) = origin {
-                self.runtime.health.record_failure(origin, Instant::now());
+                if self
+                    .runtime
+                    .health
+                    .record_failure(origin, Instant::now())
+                    .is_some()
+                {
+                    self.runtime.admission.cooling(origin);
+                }
             }
         }
         result
@@ -1024,6 +1062,7 @@ impl DownloadManager {
                             })
                             .flatten()
                         {
+                            self.runtime.admission.cooling(responding_source);
                             eprintln!(
                                 "download source cooled down: {} for {}s after repeated failures",
                                 responding_source,
@@ -1693,7 +1732,7 @@ impl PartState {
             }
             Integrity::None
         };
-        let mut file = AtomicFile::create(&self.destination, integrity).await?;
+        let mut file = AtomicFile::create_with_sha1(&self.destination, integrity).await?;
         file.write_all(bytes).await?;
         let sha1 = file.commit_with_sha1().await?;
         self.cleanup_published().await;

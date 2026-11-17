@@ -203,10 +203,15 @@ impl AppService {
         &self,
         request: ResourceInstallRequest,
     ) -> Result<ResourceInstallResponse, CommandError> {
-        if crate::transfer::current_job().is_none() {
-            let task = self.start_download(ylmcl_contract::DownloadRecipe::Resource(request))?;
-            return self.download_result(&task.task_id).await;
-        }
+        let task = self.start_download(ylmcl_contract::DownloadRecipe::Resource(request))?;
+        self.download_result(&task.task_id).await
+    }
+
+    pub(crate) async fn run_resource_install(
+        &self,
+        job: &crate::job::Job,
+        request: ResourceInstallRequest,
+    ) -> Result<ResourceInstallResponse, CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?.to_path_buf();
         let instance = self.instance(&request.instance_id)?;
@@ -244,7 +249,7 @@ impl AppService {
         let scope = runtime::SessionScope::for_game_dir(&game_dir);
         let owner = runtime::BusyOwner::Config("resource-install".to_string());
         let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
-        self.install_resource_locked(&data_dir, &game_dir, request)
+        self.install_resource_locked(job, &data_dir, &game_dir, request)
             .await
     }
 
@@ -302,6 +307,7 @@ impl AppService {
 
     pub(crate) async fn download_resource_file(
         &self,
+        job: &crate::job::Job,
         resolved: &resource_source::ResolvedFile,
         destination: &Path,
     ) -> Result<(), CommandError> {
@@ -310,13 +316,14 @@ impl AppService {
             resolved.sha1.clone(),
             (resolved.size > 0).then_some(resolved.size),
         );
-        crate::transfer::checkpoint().await?;
+        job.checkpoint().await?;
         let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
         let transfer = self.transfer_sha1_file(
+            job,
             &spec,
             destination,
             DownloadOptions {
-                cancel: Some(crate::transfer::token()),
+                cancel: Some(job.cancel.clone()),
                 progress: Some(sender),
                 ..Default::default()
             },
@@ -333,24 +340,25 @@ impl AppService {
                 result = &mut transfer => { result?; break; }
                 Some(update) = progress.recv() => {
                     if last_report.elapsed().as_millis() >= 200 {
-                        modpack::report(ylmcl_contract::PackImportUpdate::DownloadingArchive { name: name.clone(), downloaded: update.downloaded, total: update.total });
+                        job.import_update(&ylmcl_contract::PackImportUpdate::DownloadingArchive { name: name.clone(), downloaded: update.downloaded, total: update.total });
                         last_report = std::time::Instant::now();
                     }
                 }
             }
         }
-        modpack::report(PackImportUpdate::InstallingResource);
+        job.import_update(&PackImportUpdate::InstallingResource);
         Ok(())
     }
 
     async fn transfer_sha1_file(
         &self,
+        job: &crate::job::Job,
         spec: &DownloadSpec,
         destination: &Path,
         options: DownloadOptions,
     ) -> Result<(), CommandError> {
-        let download = self.file_downloader()?;
-        let result = if let Some(cache) = self.configured_file_cache()? {
+        let download = self.file_downloader(Some(job))?;
+        let result = if let Some(cache) = self.configured_file_cache(Some(job))? {
             download
                 .copy_cached(
                     &cache,
@@ -372,6 +380,7 @@ impl AppService {
 
     async fn install_resource_locked(
         &self,
+        job: &crate::job::Job,
         data_dir: &Path,
         game_dir: &Path,
         mut request: ResourceInstallRequest,
@@ -382,8 +391,8 @@ impl AppService {
             .unwrap_or_else(|| ResourceInstallTarget::Mods {
                 instance_id: request.instance_id.clone(),
             });
-        let resolved = self
-            .resolve_resource_install_file(&request, target.category())
+        let resolved = job
+            .metadata(|| self.resolve_resource_install_file(&request, target.category()))
             .await?;
 
         let mut file_name = resource_source::safe_file_name(&resolved.file_name)?;
@@ -530,7 +539,8 @@ impl AppService {
             ));
         }
 
-        self.download_resource_file(&resolved, &destination).await?;
+        self.download_resource_file(job, &resolved, &destination)
+            .await?;
 
         let receipt = ResourceReceipt {
             receipt_id: receipts
@@ -896,13 +906,18 @@ impl AppService {
         &self,
         request: ModpackInstallRequest,
     ) -> Result<ImportModpackResponse, CommandError> {
-        if crate::transfer::current_job().is_none() {
-            let task =
-                self.start_download(ylmcl_contract::DownloadRecipe::PrepareOnlinePack(request))?;
-            return self.download_result(&task.task_id).await;
-        }
+        let task =
+            self.start_download(ylmcl_contract::DownloadRecipe::PrepareOnlinePack(request))?;
+        self.download_result(&task.task_id).await
+    }
+
+    pub(crate) async fn run_online_pack_import(
+        &self,
+        job: &crate::job::Job,
+        request: ModpackInstallRequest,
+    ) -> Result<ImportModpackResponse, CommandError> {
         request.validate()?;
-        modpack::report(PackImportUpdate::ResolvingSource);
+        job.import_update(&PackImportUpdate::ResolvingSource);
         let data_dir = self.require_data_dir()?.to_path_buf();
         let curseforge = match request.source {
             ResourceSource::Modrinth => None,
@@ -910,13 +925,15 @@ impl AppService {
         };
         let (resolved, extension) = match &curseforge {
             Some(api) => {
-                let file = api
-                    .resolve(
-                        ylmcl_contract::AcquisitionCategory::Modpack,
-                        &request.project_id,
-                        &request.file_id,
-                        None,
-                    )
+                let file = job
+                    .metadata(|| {
+                        api.resolve(
+                            ylmcl_contract::AcquisitionCategory::Modpack,
+                            &request.project_id,
+                            &request.file_id,
+                            None,
+                        )
+                    })
                     .await?;
                 if !file.file_name.to_ascii_lowercase().ends_with(".zip") {
                     return Err(CommandError::invalid_argument(
@@ -926,12 +943,14 @@ impl AppService {
                 (file, "zip")
             }
             None => (
-                resource_source::resolve_pack(
-                    &self.client,
-                    &self.config,
-                    &request.project_id,
-                    &request.file_id,
-                )
+                job.metadata(|| {
+                    resource_source::resolve_pack(
+                        &self.client,
+                        &self.config,
+                        &request.project_id,
+                        &request.file_id,
+                    )
+                })
                 .await?,
                 "mrpack",
             ),
@@ -959,7 +978,7 @@ impl AppService {
         let path = downloads.join(format!("{}.{extension}", resolved.sha1));
         // The cache lock protects the blob. This lock protects the staged
         // container through parsing and removal.
-        let token = crate::transfer::token();
+        let token = job.cancel.clone();
         let key = format!("transport-{}", resolved.sha1);
         let _container_lock = tokio::select! {
             biased;
@@ -972,7 +991,7 @@ impl AppService {
             && file_sha1(&path).is_some_and(|sha1| sha1.eq_ignore_ascii_case(&resolved.sha1));
         if !cached {
             let total = (resolved.size > 0).then_some(resolved.size);
-            modpack::report(PackImportUpdate::DownloadingArchive {
+            job.import_update(&PackImportUpdate::DownloadingArchive {
                 name: resolved.file_name.clone(),
                 downloaded: 0,
                 total,
@@ -980,11 +999,12 @@ impl AppService {
             let spec = DownloadSpec::new([resolved.url.as_str()], resolved.sha1.clone(), total);
             let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
             let transfer = self.transfer_sha1_file(
+                job,
                 &spec,
                 &path,
                 DownloadOptions {
                     progress: Some(sender),
-                    cancel: Some(crate::transfer::token()),
+                    cancel: Some(job.cancel.clone()),
                     ..Default::default()
                 },
             );
@@ -998,7 +1018,7 @@ impl AppService {
                     }
                     Some(update) = progress.recv() => {
                         if last_report.elapsed().as_millis() >= 200 {
-                            modpack::report(PackImportUpdate::DownloadingArchive {
+                            job.import_update(&PackImportUpdate::DownloadingArchive {
                                 name: resolved.file_name.clone(),
                                 downloaded: update.downloaded,
                                 total: update.total,
@@ -1021,8 +1041,8 @@ impl AppService {
             java: request.java,
         };
         let imported = match curseforge {
-            Some(api) => modpack::import_curseforge(self, &data_dir, request, api).await,
-            None => modpack::import(self, &data_dir, request).await,
+            Some(api) => modpack::import_curseforge(self, job, &data_dir, request, api).await,
+            None => modpack::import(self, job, &data_dir, request).await,
         };
         // The container is only a transport artifact once the import ran.
         let _ = std::fs::remove_file(&path);

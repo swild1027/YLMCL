@@ -31,7 +31,6 @@ fn request() -> CreateAndInstallRequest {
     CreateAndInstallRequest {
         dedupe_key: "dedupe:durability-probe".to_string(),
         instance: CreateInstanceRequest::new("Durability", "1.20.1"),
-        game_dir: None,
         source_mode: None,
     }
 }

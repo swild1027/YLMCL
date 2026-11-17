@@ -6,10 +6,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use std::path::{Path, PathBuf};
 use tokio::sync::watch;
 
+use crate::install_events::{event_to_json, outcome_to_json, role_name, state_name};
 use ylmcl_contract::{
-    event_to_json, outcome_to_json, role_name, state_name, CommandError, ErrorCode, FailedFile,
-    InstallActivity, InstallActivityFile, InstallFileGroup, JobEventDto, JobOutcomeDto,
-    JobProgress,
+    CommandError, ErrorCode, FailedFile, InstallActivity, InstallActivityFile, InstallFileGroup,
+    JobEventDto, JobOutcomeDto, JobProgress,
 };
 use ylmcl_download::CancelToken;
 use ylmcl_orchestrator::{InstallEvent, InstallOutcome, InstallState};
@@ -18,7 +18,7 @@ use ylmcl_orchestrator::{InstallEvent, InstallOutcome, InstallState};
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum JobOutcome {
     Succeeded(Box<InstallOutcome>),
-    Completed(serde_json::Value),
+    Completed(Arc<serde_json::Value>),
     Cancelled,
     Failed(CommandError),
 }
@@ -73,7 +73,7 @@ pub(crate) struct Job {
     pub(crate) cancel_requested: AtomicBool,
     pub(crate) persistence_error: Mutex<Option<String>>,
     pub(crate) saving: Mutex<()>,
-    pub(crate) downloads: Mutex<Vec<ylmcl_download::DownloadManager>>,
+    pub(crate) task_observers: Mutex<std::sync::Weak<crate::tasks::ActiveTasks>>,
     /// Where this job's asset objects land. The event DTO renders
     /// `assets_dir` from it, exactly as the CLI does.
     pub(crate) assets_dir: PathBuf,
@@ -125,7 +125,7 @@ impl Job {
             cancel_requested: AtomicBool::new(false),
             persistence_error: Mutex::new(None),
             saving: Mutex::new(()),
-            downloads: Mutex::new(Vec::new()),
+            task_observers: Mutex::new(std::sync::Weak::new()),
             assets_dir,
             progress: Mutex::new(None),
             activity: Mutex::new(Activity {
@@ -160,7 +160,10 @@ impl Job {
 
     pub(crate) fn track_download(&self, manager: &ylmcl_download::DownloadManager) {
         self.track_network(manager.network_counter());
-        self.downloads.lock().unwrap().push(manager.clone());
+    }
+
+    pub(crate) fn phase(&self) -> &'static str {
+        self.activity.lock().unwrap().phase
     }
 
     pub(crate) fn set_phase(&self, phase: &'static str) {
@@ -360,7 +363,7 @@ impl Job {
 
     pub(crate) async fn begin_file_commit(&self) -> Result<(), CommandError> {
         loop {
-            crate::transfer::checkpoint().await?;
+            self.checkpoint().await?;
             let _delivery = self.delivery.lock().unwrap();
             if self.cancel.is_paused() {
                 continue;
@@ -377,6 +380,21 @@ impl Job {
             self.set_phase("committing");
             return Ok(());
         }
+    }
+
+    pub(crate) async fn checkpoint(&self) -> Result<(), CommandError> {
+        if self.cancel.ready().await {
+            Ok(())
+        } else {
+            Err(crate::source::cancellation_error("transfer cancelled"))
+        }
+    }
+
+    pub(crate) async fn metadata<T, F>(&self, operation: impl Fn() -> F) -> Result<T, CommandError>
+    where
+        F: std::future::Future<Output = Result<T, CommandError>>,
+    {
+        crate::metadata::controlled(&self.cancel, operation).await
     }
 
     pub(crate) fn set_paused(&self, paused: bool) -> bool {
@@ -458,7 +476,7 @@ impl Job {
     }
 
     pub(crate) fn is_finished(&self) -> bool {
-        self.outcome().is_some()
+        self.terminal.borrow().is_some()
     }
 
     pub(crate) fn finish(&self, outcome: JobOutcome) {
@@ -490,6 +508,9 @@ impl Job {
         self.persist();
         self.task_lease.lock().unwrap().take();
         self.scope_guard.lock().unwrap().take();
+        if let Some(tasks) = self.task_observers.lock().unwrap().upgrade() {
+            tasks.settled(self);
+        }
     }
 
     /// A detached forwarder may outlive a panicking pipeline. Serialize its
@@ -524,9 +545,7 @@ impl Job {
 
 /// Map one job event to the message a shell's channel carries.
 ///
-/// This is the only place the app's in-process event becomes wire data, so the
-/// channel cannot drift from the CLI: both call the contract's classic
-/// `event_to_json` / `outcome_to_json`.
+/// The channel and CLI share the app's `event_to_json` and `outcome_to_json`.
 pub fn job_event_to_dto(event: &JobEvent, assets_dir: &Path) -> JobEventDto {
     match event {
         JobEvent::Progress { job_id, event } => JobEventDto::Progress {
@@ -553,7 +572,7 @@ pub(crate) fn outcome_to_dto(outcome: &JobOutcome) -> JobOutcomeDto {
             outcome: outcome_to_json(result),
         },
         JobOutcome::Completed(result) => JobOutcomeDto::Succeeded {
-            outcome: result.clone(),
+            outcome: result.as_ref().clone(),
         },
         JobOutcome::Cancelled => JobOutcomeDto::Cancelled,
         JobOutcome::Failed(error) => JobOutcomeDto::Failed {

@@ -298,7 +298,7 @@ async fn real_http_pressure_reduces_only_the_affected_origin() {
         .is_err());
     tokio::time::timeout(Duration::from_secs(2), async {
         loop {
-            let origins = download.origin_activity();
+            let origins = runtime.origin_activity();
             if origins
                 .iter()
                 .any(|origin| origin.origin == bad.url("") && origin.request_limit == 2)

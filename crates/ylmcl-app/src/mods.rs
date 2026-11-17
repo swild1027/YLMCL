@@ -9,7 +9,6 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use ylmcl_contract::{
@@ -22,6 +21,7 @@ use ylmcl_contract::{
     ResourceReceipt, ResourceSetEnabledRequest, ResourceSource, SetLocalModEnabledRequest,
     VersionPoolIssue,
 };
+use ylmcl_orchestrator::zip::PackArchive;
 use ylmcl_storage::sha1_hex;
 
 use crate::{resource_install, resource_source, runtime, AppService};
@@ -37,8 +37,6 @@ const METADATA_ENTRIES: &[&str] = &[
     "META-INF/neoforge.mods.toml",
     "META-INF/mcmod.info",
 ];
-
-static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
 fn storage_error(path: &Path, action: &str, error: impl std::fmt::Display) -> CommandError {
     CommandError::new(
@@ -93,16 +91,6 @@ fn truncate_description(text: &str) -> String {
 // JAR metadata
 // ---------------------------------------------------------------------------
 
-fn read_entry(jar: &[u8], name: &str) -> Result<Option<Vec<u8>>, String> {
-    match ylmcl_orchestrator::zip::read_zip_entry(jar, name, MAX_METADATA_BYTES) {
-        Ok(bytes) => Ok(Some(bytes)),
-        // The shared reader reports a missing entry with this exact prefix; a
-        // broken container has a different message and must stay an error.
-        Err(error) if error.starts_with("zip entry ") && error.ends_with(" not found") => Ok(None),
-        Err(error) => Err(error),
-    }
-}
-
 fn json_authors(value: Option<&Value>) -> Vec<String> {
     value
         .and_then(Value::as_array)
@@ -123,8 +111,8 @@ fn json_authors(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn png_icon(jar: &[u8], path: Option<&str>) -> Option<String> {
-    let bytes = ylmcl_orchestrator::zip::read_zip_entry(jar, path?, 24 * 1024).ok()?;
+fn png_icon(jar: &mut PackArchive, path: Option<&str>) -> Option<String> {
+    let bytes = jar.read(path?, 24 * 1024).ok()?;
     bytes
         .starts_with(b"\x89PNG\r\n\x1a\n")
         .then(|| crate::credentials::base64_encode(&bytes))
@@ -143,7 +131,10 @@ fn json_icon(value: &Value) -> Option<&str> {
     })
 }
 
-fn parse_fabric(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
+fn parse_fabric(
+    bytes: &[u8],
+    icon: impl FnOnce(Option<&str>) -> Option<String>,
+) -> Option<LocalModMetadata> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let id = value.get("id").and_then(Value::as_str).map(str::to_string);
     let name = value
@@ -172,14 +163,17 @@ fn parse_fabric(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
             .and_then(Value::as_str)
             .map(truncate_description),
         authors: json_authors(value.get("authors")),
-        icon_png_base64: png_icon(jar, json_icon(&value["icon"])),
+        icon_png_base64: icon(json_icon(&value["icon"])),
         mod_ids: id.into_iter().collect(),
         contained_mods: contained,
         source: ModMetadataSource::FabricModJson,
     })
 }
 
-fn parse_quilt(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
+fn parse_quilt(
+    bytes: &[u8],
+    icon: impl FnOnce(Option<&str>) -> Option<String>,
+) -> Option<LocalModMetadata> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let loader = value.get("quilt_loader")?;
     let id = loader.get("id").and_then(Value::as_str).map(str::to_string);
@@ -212,7 +206,7 @@ fn parse_quilt(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
             .and_then(Value::as_str)
             .map(truncate_description),
         authors: contributors,
-        icon_png_base64: png_icon(jar, json_icon(&metadata["icon"])),
+        icon_png_base64: icon(json_icon(&metadata["icon"])),
         mod_ids: id.clone().into_iter().collect(),
         contained_mods: id.into_iter().collect(),
         source: ModMetadataSource::QuiltModJson,
@@ -221,7 +215,10 @@ fn parse_quilt(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
 
 /// Best-effort Forge/NeoForge `mods.toml`. The first `[[mods]]` block is enough
 /// for the list row; a full TOML parser is deliberately not added for this.
-fn parse_mods_toml(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
+fn parse_mods_toml(
+    bytes: &[u8],
+    icon: impl FnOnce(Option<&str>) -> Option<String>,
+) -> Option<LocalModMetadata> {
     let text = String::from_utf8_lossy(bytes);
     let mut id = None;
     let mut contained: Vec<String> = Vec::new();
@@ -292,7 +289,7 @@ fn parse_mods_toml(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
         name,
         version,
         description,
-        icon_png_base64: png_icon(jar, logo),
+        icon_png_base64: icon(logo),
         authors,
         mod_ids: id.into_iter().collect(),
         contained_mods: contained,
@@ -300,7 +297,10 @@ fn parse_mods_toml(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
     })
 }
 
-fn parse_mcmod_info(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
+fn parse_mcmod_info(
+    bytes: &[u8],
+    icon: impl FnOnce(Option<&str>) -> Option<String>,
+) -> Option<LocalModMetadata> {
     let value: Value = serde_json::from_slice(bytes).ok()?;
     let entries = value.as_array()?;
     let first = entries.first()?;
@@ -328,7 +328,7 @@ fn parse_mcmod_info(bytes: &[u8], jar: &[u8]) -> Option<LocalModMetadata> {
             .get("description")
             .and_then(Value::as_str)
             .map(truncate_description),
-        icon_png_base64: png_icon(jar, first.get("logoFile").and_then(Value::as_str)),
+        icon_png_base64: icon(first.get("logoFile").and_then(Value::as_str)),
         authors: first
             .get("authorList")
             .and_then(Value::as_array)
@@ -361,7 +361,7 @@ fn read_jar_metadata(path: &Path, size: u64, file_name: &str) -> (LocalModMetada
             }],
         );
     }
-    let bytes = match fs::read(path) {
+    let mut jar = match PackArchive::open(path) {
         Ok(bytes) => bytes,
         Err(error) => {
             return (
@@ -375,15 +375,16 @@ fn read_jar_metadata(path: &Path, size: u64, file_name: &str) -> (LocalModMetada
     };
     let mut issues = Vec::new();
     for entry in METADATA_ENTRIES {
-        match read_entry(&bytes, entry) {
+        match jar.read_optional(entry, MAX_METADATA_BYTES) {
             Ok(Some(metadata_bytes)) => {
+                let icon = |path: Option<&str>| png_icon(&mut jar, path);
                 let parsed = match *entry {
-                    "fabric.mod.json" => parse_fabric(&metadata_bytes, &bytes),
-                    "quilt.mod.json" => parse_quilt(&metadata_bytes, &bytes),
+                    "fabric.mod.json" => parse_fabric(&metadata_bytes, icon),
+                    "quilt.mod.json" => parse_quilt(&metadata_bytes, icon),
                     "META-INF/mods.toml" | "META-INF/neoforge.mods.toml" => {
-                        parse_mods_toml(&metadata_bytes, &bytes)
+                        parse_mods_toml(&metadata_bytes, icon)
                     }
-                    "META-INF/mcmod.info" => parse_mcmod_info(&metadata_bytes, &bytes),
+                    "META-INF/mcmod.info" => parse_mcmod_info(&metadata_bytes, icon),
                     _ => None,
                 };
                 if let Some(metadata) = parsed {
@@ -504,13 +505,7 @@ pub(crate) fn collect_rows(
     let writable = dirs.writable;
     let mods_dir = writable.join("mods");
     let (disk, mut issues) = collect_disk_rows(&mods_dir)?;
-    let receipts: Vec<ResourceReceipt> =
-        resource_install::instance_receipts(data_dir, instance_id, &root)
-            .into_iter()
-            .filter(is_mod_receipt)
-            .collect();
-    let mut matched_receipts = std::collections::HashSet::new();
-
+    let mut receipts = mod_receipts(data_dir, instance_id, &root);
     let mut rows = Vec::new();
     for (base, files) in disk {
         let active = files.active.as_deref();
@@ -518,29 +513,28 @@ pub(crate) fn collect_rows(
             .or(files.disabled.as_deref())
             .expect("a row has a file");
         let relative_path = relative_path(&root, &writable, &base);
-        let receipt = receipts
-            .iter()
-            .find(|receipt| receipt.relative_path.eq_ignore_ascii_case(&relative_path));
-        if let Some(receipt) = receipt {
-            matched_receipts.insert(receipt.receipt_id.clone());
-        }
-        let row = describe_row(relative_path, base, path, active.is_some(), receipt);
+        let receipt = receipts.remove(&relative_path.to_ascii_lowercase());
+        let row = describe_row(
+            relative_path,
+            base,
+            path,
+            active.is_some(),
+            receipt.as_ref(),
+        );
         issues.extend(row.issues.iter().map(|issue| VersionPoolIssue {
             path: path.to_path_buf(),
             message: format!("{}: {}", issue.code.as_str(), issue.message),
         }));
         rows.push(row);
     }
-    for receipt in receipts {
-        if !matched_receipts.contains(&receipt.receipt_id) {
-            issues.push(VersionPoolIssue {
-                path: mods_dir.join(&receipt.file_name),
-                message: format!(
-                    "managed receipt {} has no matching file; it was not listed",
-                    receipt.receipt_id
-                ),
-            });
-        }
+    for receipt in receipts.into_values() {
+        issues.push(VersionPoolIssue {
+            path: mods_dir.join(&receipt.file_name),
+            message: format!(
+                "managed receipt {} has no matching file; it was not listed",
+                receipt.receipt_id
+            ),
+        });
     }
     rows.sort_by(|left, right| left.file_name.cmp(&right.file_name));
     Ok(ListLocalModsResponse {
@@ -576,19 +570,33 @@ fn current_row(
     instance_id: &str,
     relative_path: &str,
 ) -> Result<LocalModRow, CommandError> {
-    let listing = collect_rows(data_dir, instance_id)?;
-    let row = listing
-        .rows
-        .iter()
-        .find(|row| row.relative_path == relative_path)
-        .cloned()
-        .ok_or_else(|| {
-            CommandError::new(
-                ErrorCode::InstallFailed,
-                format!("row {relative_path} disappeared after the operation"),
-            )
-        })?;
-    Ok(row)
+    let dirs = resource_install::resource_root(data_dir, instance_id)?;
+    let found = resolve_row(&dirs.root, &dirs.writable, &row_id(relative_path))?;
+    let active = found.disk.active.as_deref();
+    let path = active
+        .or(found.disk.disabled.as_deref())
+        .expect("found row has a file");
+    let receipt =
+        mod_receipts(data_dir, instance_id, &dirs.root).remove(&relative_path.to_ascii_lowercase());
+    Ok(describe_row(
+        relative_path.to_owned(),
+        found.base,
+        path,
+        active.is_some(),
+        receipt.as_ref(),
+    ))
+}
+
+fn mod_receipts(
+    data_dir: &Path,
+    instance_id: &str,
+    root: &Path,
+) -> BTreeMap<String, ResourceReceipt> {
+    resource_install::instance_receipts(data_dir, instance_id, root)
+        .into_iter()
+        .filter(is_mod_receipt)
+        .map(|receipt| (receipt.relative_path.to_ascii_lowercase(), receipt))
+        .collect()
 }
 
 fn ensure_mod_updates_allowed(data_dir: &Path, instance_id: &str) -> Result<(), CommandError> {
@@ -773,36 +781,45 @@ impl AppService {
         let root = dirs.root;
         let writable = dirs.writable;
         let mods_dir = writable.join("mods");
-        let destination = mods_dir.join(&file_name);
+        let enabled_destination = mods_dir.join(&file_name);
         let disabled_destination = mods_dir.join(format!("{file_name}.disabled"));
-
-        if destination.exists() || disabled_destination.exists() {
-            if !request.overwrite {
-                return Err(invalid_argument(format!(
-                    "{} already exists in the Mod directory; choose a different file or allow replacing it",
-                    file_name
-                )));
-            }
-            if destination.exists() {
-                fs::remove_file(&destination)
-                    .map_err(|error| storage_error(&destination, "replace existing Mod", error))?;
-            }
-            if disabled_destination.exists() {
-                fs::remove_file(&disabled_destination).map_err(|error| {
-                    storage_error(&disabled_destination, "replace existing Mod", error)
-                })?;
-            }
+        let enabled = enabled_destination.exists();
+        let disabled = disabled_destination.exists();
+        if (enabled || disabled) && !request.overwrite {
+            return Err(invalid_argument(format!(
+                "{file_name} already exists in the Mod directory; choose a different file or allow replacing it"
+            )));
         }
+        if enabled && disabled {
+            return Err(invalid_argument(
+                "resolve the duplicate enabled and disabled Mod files first",
+            ));
+        }
+        let destination = if disabled {
+            disabled_destination
+        } else {
+            enabled_destination
+        };
         fs::create_dir_all(&mods_dir).map_err(|error| storage_error(&mods_dir, "create", error))?;
-        let temp = mods_dir.join(format!(
-            ".ylmcl-mod-{}-{}.tmp",
-            std::process::id(),
-            TEMP_COUNTER.fetch_add(1, Ordering::Relaxed)
-        ));
-        fs::copy(source, &temp).map_err(|error| storage_error(&temp, "copy", error))?;
-        if let Err(error) = fs::rename(&temp, &destination) {
-            let _ = fs::remove_file(&temp);
-            return Err(storage_error(&destination, "publish", error));
+        let mut staged = tempfile::NamedTempFile::new_in(&mods_dir)
+            .map_err(|error| storage_error(&mods_dir, "stage replacement", error))?;
+        let mut input =
+            fs::File::open(source).map_err(|error| storage_error(source, "open", error))?;
+        std::io::copy(&mut input, staged.as_file_mut())
+            .map_err(|error| storage_error(staged.path(), "copy", error))?;
+        staged
+            .as_file()
+            .sync_all()
+            .map_err(|error| storage_error(staged.path(), "sync", error))?;
+        drop(input);
+        let staged = staged.into_temp_path();
+        if request.overwrite {
+            ylmcl_storage::atomic::atomic_replace_blocking(&staged, &destination)
+                .map_err(|error| storage_error(&destination, "publish", error))?;
+        } else {
+            staged
+                .persist_noclobber(&destination)
+                .map_err(|error| storage_error(&destination, "publish", error))?;
         }
         let relative_path = relative_path(&root, &writable, &file_name);
         current_row(data_dir, &request.instance_id, &relative_path)
@@ -816,51 +833,76 @@ impl AppService {
     ) -> Result<CheckModUpdatesResponse, CommandError> {
         let data_dir = self.require_data_dir()?;
         ensure_mod_updates_allowed(data_dir, &request.instance_id)?;
-        let instance = self.instance(&request.instance_id)?;
-        let listing = collect_rows(data_dir, &request.instance_id)?;
-        let receipts: Vec<ResourceReceipt> =
-            resource_install::instance_receipts(data_dir, &request.instance_id, &instance.game_dir)
-                .into_iter()
-                .filter(is_mod_receipt)
-                .collect();
-        let mut rows = Vec::new();
-        let mut unverified_rows = 0usize;
-        for row in &listing.rows {
-            let Some(receipt) = receipts.iter().find(|receipt| {
-                receipt
-                    .relative_path
-                    .eq_ignore_ascii_case(&row.relative_path)
-            }) else {
+        let dirs = resource_install::resource_root(data_dir, &request.instance_id)?;
+        let (disk, _) = collect_disk_rows(&dirs.writable.join("mods"))?;
+        let receipts = mod_receipts(data_dir, &request.instance_id, &dirs.root);
+        let mut queries = BTreeMap::new();
+        let mut managed = Vec::new();
+        let mut unverified_rows = 0;
+        for (base, _) in disk {
+            let relative = relative_path(&dirs.root, &dirs.writable, &base);
+            let Some(receipt) = receipts.get(&relative.to_ascii_lowercase()) else {
                 unverified_rows += 1;
                 continue;
             };
+            let key = receipt_query_key(receipt);
             let source = match receipt.source_id.as_str() {
-                "modrinth-v2" => ResourceSource::Modrinth,
-                "curseforge-v1" => ResourceSource::CurseForge,
-                other => {
-                    rows.push(ModUpdateRow {
-                        row_id: row.row_id.clone(),
-                        source_id: Some(receipt.source_id.clone()),
-                        project_id: Some(receipt.project_id.clone()),
-                        current_file_id: Some(receipt.file_id.clone()),
-                        state: ModUpdateState::SourceUnknown,
-                        candidate: None,
-                        message: Some(format!("source {other} has no update query yet")),
-                    });
-                    continue;
-                }
+                "modrinth-v2" => Some(ResourceSource::Modrinth),
+                "curseforge-v1" => Some(ResourceSource::CurseForge),
+                _ => None,
             };
-            let files = self
-                .list_resource_files(ResourceFilesRequest {
-                    source,
-                    project_id: receipt.project_id.clone(),
-                    game_version: receipt.game_version.clone(),
-                    loader: receipt.loader.clone(),
-                    page: PageRequest::default(),
-                })
-                .await;
-            rows.push(update_row_from_files(receipt, row, files));
+            if let Some(source) = source {
+                queries
+                    .entry(key.clone())
+                    .or_insert_with(|| ResourceFilesRequest {
+                        source,
+                        project_id: receipt.project_id.clone(),
+                        game_version: receipt.game_version.clone(),
+                        loader: receipt.loader.clone(),
+                        page: PageRequest::default(),
+                    });
+            }
+            managed.push((row_id(&relative), receipt, key));
         }
+        // Fetch each source/project/filter combination once with a bounded set
+        // of in-flight catalog calls. The results are rejoined in disk order.
+        let mut pending = queries.into_iter();
+        let mut workers = tokio::task::JoinSet::new();
+        let mut results = BTreeMap::new();
+        loop {
+            for (key, request) in pending.by_ref().take(4 - workers.len()) {
+                let service = self.clone();
+                workers.spawn(async move { (key, service.list_resource_files(request).await) });
+            }
+            let Some(result) = workers.join_next().await else {
+                break;
+            };
+            let (key, result) = result.map_err(|error| {
+                CommandError::new(
+                    ErrorCode::InstallFailed,
+                    format!("mod update query ended unexpectedly: {error}"),
+                )
+            })?;
+            results.insert(key, result);
+        }
+        let rows = managed
+            .into_iter()
+            .map(|(id, receipt, key)| match results.get(&key) {
+                Some(files) => update_row_from_files(receipt, id, files),
+                None => ModUpdateRow {
+                    row_id: id,
+                    source_id: Some(receipt.source_id.clone()),
+                    project_id: Some(receipt.project_id.clone()),
+                    current_file_id: Some(receipt.file_id.clone()),
+                    state: ModUpdateState::SourceUnknown,
+                    candidate: None,
+                    message: Some(format!(
+                        "source {} has no update query yet",
+                        receipt.source_id
+                    )),
+                },
+            })
+            .collect();
         Ok(CheckModUpdatesResponse {
             instance_id: request.instance_id,
             rows,
@@ -874,10 +916,15 @@ impl AppService {
         &self,
         request: ModUpdateApplyRequest,
     ) -> Result<ModUpdateApplyResponse, CommandError> {
-        if crate::transfer::current_job().is_none() {
-            let task = self.start_download(ylmcl_contract::DownloadRecipe::ModUpdate(request))?;
-            return self.download_result(&task.task_id).await;
-        }
+        let task = self.start_download(ylmcl_contract::DownloadRecipe::ModUpdate(request))?;
+        self.download_result(&task.task_id).await
+    }
+
+    pub(crate) async fn run_mod_update(
+        &self,
+        job: &crate::job::Job,
+        request: ModUpdateApplyRequest,
+    ) -> Result<ModUpdateApplyResponse, CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?;
         let registry = crate::instances::find(data_dir, &request.instance_id)?;
@@ -949,8 +996,10 @@ impl AppService {
             expected_sha1: Some(expected_sha1.to_string()),
             target: None,
         };
-        let file = self
-            .resolve_resource_install_file(&candidate_request, AcquisitionCategory::Mod)
+        let file = job
+            .metadata(|| {
+                self.resolve_resource_install_file(&candidate_request, AcquisitionCategory::Mod)
+            })
             .await?;
         let file_name = resource_source::safe_file_name(&file.file_name)?;
         if file.version_id != request.version_id
@@ -1008,7 +1057,7 @@ impl AppService {
 
         let staged =
             installed.with_file_name(format!(".ylmcl-update-{}.staged", row_id(&relative)));
-        self.download_resource_file(&file, &staged).await?;
+        self.download_resource_file(job, &file, &staged).await?;
         let next = ResourceReceipt {
             version_id: file.version_id,
             file_id: candidate_request.file_id,
@@ -1039,13 +1088,22 @@ impl AppService {
     }
 }
 
+fn receipt_query_key(receipt: &ResourceReceipt) -> (String, String, String, Option<String>) {
+    (
+        receipt.source_id.clone(),
+        receipt.project_id.clone(),
+        receipt.game_version.clone(),
+        receipt.loader.clone(),
+    )
+}
+
 fn update_row_from_files(
     receipt: &ResourceReceipt,
-    row: &LocalModRow,
-    files: Result<ylmcl_contract::ResourceFilesResponse, CommandError>,
+    row_id: String,
+    files: &Result<ylmcl_contract::ResourceFilesResponse, CommandError>,
 ) -> ModUpdateRow {
     let base = ModUpdateRow {
-        row_id: row.row_id.clone(),
+        row_id,
         source_id: Some(receipt.source_id.clone()),
         project_id: Some(receipt.project_id.clone()),
         current_file_id: Some(receipt.file_id.clone()),
@@ -1056,14 +1114,14 @@ fn update_row_from_files(
     match files {
         Err(error) => ModUpdateRow {
             state: ModUpdateState::CheckFailed,
-            message: Some(error.message),
+            message: Some(error.message.clone()),
             ..base
         },
         Ok(response) => {
             let Some(latest) = response.files.first() else {
                 return ModUpdateRow {
                     state: ModUpdateState::NoCompatibleRelease,
-                    message: response.empty_reason,
+                    message: response.empty_reason.clone(),
                     ..base
                 };
             };
@@ -1193,7 +1251,7 @@ mod tests {
     #[test]
     fn forge_metadata_reads_the_first_mod_block() {
         let toml = b"modLoader=\"javafml\"\n[[mods]]\nmodId=\"example\"\ndisplayName=\"Example Forge\"\nversion=\"2.0\"\nauthors=\"A, B\"\ndescription='''line one\nline two'''\n";
-        let metadata = parse_mods_toml(toml, &[]).unwrap();
+        let metadata = parse_mods_toml(toml, |_| None).unwrap();
         assert_eq!(metadata.name, "Example Forge");
         assert_eq!(metadata.version.as_deref(), Some("2.0"));
         assert_eq!(metadata.authors, vec!["A".to_string(), "B".to_string()]);
@@ -1214,7 +1272,7 @@ mod tests {
     #[test]
     fn nested_fabric_jars_and_multiple_forge_blocks_are_listed_in_details() {
         let fabric = br#"{"id":"outer","name":"Outer","jars":[{"id":"inner"},{"id":"outer"}]}"#;
-        let metadata = parse_fabric(fabric, &[]).unwrap();
+        let metadata = parse_fabric(fabric, |_| None).unwrap();
         assert_eq!(metadata.mod_ids, vec!["outer".to_string()]);
         assert_eq!(
             metadata.contained_mods,
@@ -1222,7 +1280,7 @@ mod tests {
         );
 
         let toml = b"[[mods]]\nmodId=\"one\"\ndisplayName=\"First\"\n[[mods]]\nmodId=\"two\"\ndisplayName=\"Second\"\n";
-        let metadata = parse_mods_toml(toml, &[]).unwrap();
+        let metadata = parse_mods_toml(toml, |_| None).unwrap();
         assert_eq!(metadata.name, "First");
         assert_eq!(metadata.mod_ids, vec!["one".to_string()]);
         assert_eq!(
@@ -1233,7 +1291,7 @@ mod tests {
 
     #[test]
     fn mcmod_info_falls_back_to_file_name_when_empty() {
-        assert!(parse_mcmod_info(b"[]", &[]).is_none());
+        assert!(parse_mcmod_info(b"[]", |_| None).is_none());
         let fallback = LocalModMetadata::from_file_name("plain.jar");
         assert_eq!(fallback.name, "plain");
         assert_eq!(fallback.version, None);
@@ -1331,7 +1389,7 @@ mod tests {
             empty_reason: None,
             failures: Vec::new(),
         };
-        let update = update_row_from_files(&receipt, &row, Ok(response));
+        let update = update_row_from_files(&receipt, row.row_id.clone(), &Ok(response));
         assert_eq!(update.state, ModUpdateState::UpdateAvailable);
         let candidate = update.candidate.clone().unwrap();
         assert_eq!(candidate.version_number, "2.0");
@@ -1342,8 +1400,8 @@ mod tests {
 
         let same = update_row_from_files(
             &receipt,
-            &row,
-            Ok(ylmcl_contract::ResourceFilesResponse {
+            row.row_id.clone(),
+            &Ok(ylmcl_contract::ResourceFilesResponse {
                 source_id: "modrinth-v2".into(),
                 project_id: "p".into(),
                 game_version: "1.20.1".into(),
@@ -1359,8 +1417,8 @@ mod tests {
 
         let failed = update_row_from_files(
             &receipt,
-            &row,
-            Err(CommandError::new(ErrorCode::NetworkFailed, "offline")),
+            row.row_id,
+            &Err(CommandError::new(ErrorCode::NetworkFailed, "offline")),
         );
         assert_eq!(failed.state, ModUpdateState::CheckFailed);
     }

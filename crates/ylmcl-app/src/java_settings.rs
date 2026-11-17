@@ -1,9 +1,6 @@
-use crate::{instances, java, version_settings, AppService};
+use crate::{instances, java, AppService};
 use std::path::PathBuf;
-use ylmcl_contract::{
-    CommandError, InstanceJava, InstanceJavaStatus, JavaRuntime, SetVersionSettingsRequest,
-    VersionSettingsOverrides,
-};
+use ylmcl_contract::{CommandError, InstanceJavaStatus, JavaRuntime, JavaSelection};
 use ylmcl_core::{resolve_java_requirement, LaunchPaths};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -14,24 +11,16 @@ pub(crate) enum LaunchJavaMode {
     Force,
 }
 
-pub(crate) fn configured_path(
-    settings: &VersionSettingsOverrides,
-    instance: Option<&InstanceJava>,
-) -> Option<PathBuf> {
-    settings.java_path.clone().or_else(|| {
-        instance
-            .filter(|_| settings.java_auto != Some(true))
-            .map(|java| java.path.clone())
-    })
-}
-
 fn status(
-    data: &std::path::Path,
     instance: &instances::LoadedInstance,
     runtimes: &[JavaRuntime],
 ) -> Result<InstanceJavaStatus, CommandError> {
-    let settings = version_settings::overrides(data, instance.id())?;
-    let configured_path = configured_path(&settings, instance.document.java.as_ref());
+    let configured_path = instance
+        .document
+        .settings
+        .java
+        .path()
+        .map(std::path::Path::to_path_buf);
     let configured_key = configured_path.as_deref().map(java::key);
     let game_dir = instance.game_dir();
     let mut paths = LaunchPaths::new(&game_dir, &game_dir);
@@ -84,7 +73,7 @@ impl AppService {
                 .instances
                 .iter()
                 .filter(|instance| instance_id.as_deref().is_none_or(|id| id == instance.id()))
-                .map(|instance| status(&data, instance, &runtimes))
+                .map(|instance| status(instance, &runtimes))
                 .collect()
         })
         .await
@@ -97,8 +86,8 @@ impl AppService {
         path: Option<PathBuf>,
     ) -> Result<(), CommandError> {
         let data = self.require_data_dir()?.to_path_buf();
+        let service = self.clone();
         tokio::task::spawn_blocking(move || {
-            instances::find(&data, &instance_id)?;
             let path = path
                 .map(|path| {
                     let runtime = java::known_runtime(&data, &path)?;
@@ -110,17 +99,10 @@ impl AppService {
                     Ok(runtime.path)
                 })
                 .transpose()?;
-            let _lock = version_settings::lock(&data, &instance_id)?;
-            let mut settings = version_settings::overrides(&data, &instance_id)?;
-            settings.java_auto = path.is_none().then_some(true);
-            settings.java_path = path;
-            version_settings::set(
-                &data,
-                &SetVersionSettingsRequest {
-                    instance_id,
-                    settings,
-                },
-            )?;
+            service.change_version_settings(&instance_id, |settings| {
+                settings.java =
+                    path.map_or(JavaSelection::Auto, |path| JavaSelection::Path { path });
+            })?;
             Ok(())
         })
         .await
