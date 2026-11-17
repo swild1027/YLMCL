@@ -187,6 +187,12 @@
 
 这批记录引用的游戏目录全部存在。副本按当前字段复验为 18 条可读记录、0 条错误、原选中 ID；另有两个实际未安装或文件不完整的版本。故障证据见 `<workspace>-ui-polish-2026-11-17/record-recovery/candidate-readback.json`，真实数据恢复与坏记录窗口复测见同目录 `actual-readback.json` 和 `webview-acceptance.json`。此例涉及本机既有开发记录和其界面反馈。
 
+## F30 · Java 清单读取失败被显示为零个运行时
+
+`03f77ec` 使用本机默认数据时，`java/inventory.json` 缺少现行格式要求的 `schema_version`。同一清单内的三套 Microsoft Java 17、21、25 实际存在。`list_java` 和 `instance_java_statuses` 读取同一份清单失败。旧页面把失败显示成“本机 Java · 0 个”，并在两个位置重复展示与解析错误无关的通用提示。此前看到清单标题的验收没有确认运行时行或实例选择器。
+
+证据见 `<workspace>-ui-polish-2026-11-17/java-recovery/candidate-readback.json`。原文副本验证可以展开文件路径和解析原因，且保留原文件。真实目录验证重新扫描后识别三套 Java 和 18 个可用的实例下拉框。见同目录 `webview-fixtures.json`、`webview-actual.json` 和 `default-launch.json`。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

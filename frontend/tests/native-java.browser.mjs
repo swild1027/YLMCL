@@ -17,6 +17,7 @@ try {
     window.__calls = [];
     window.__queries = {};
     window.__tasks = [];
+    window.__inventoryUnreadable = sessionStorage.getItem("unreadable-java") === "yes";
     let revision = 0;
     let taskListener;
     const callbacks = new Map();
@@ -141,6 +142,11 @@ try {
           return { isolation_policy: "off", settings: {} };
         if (cmd === "active_downloads")
           return { tasks: [], latest_finished: window.__tasks.at(-1) ?? null, java_revision: revision, revision };
+        if (window.__inventoryUnreadable && ["list_java", "scan_java"].includes(cmd))
+          throw {
+            code: "install_failed",
+            message: "无法解析 Java 清单 test/java/inventory.json：missing field `schema_version`",
+          };
         if (cmd === "list_java" && window.__deferInventory) {
           const previous = structuredClone(window.__rows);
           return new Promise((resolve) => {
@@ -430,8 +436,44 @@ try {
       (call) => call.cmd === "launch_instance" && call.args.downloadJava,
     ),
   );
+
+  await page.evaluate(() => {
+    sessionStorage.setItem("unreadable-java", "yes");
+    location.hash = "#java";
+  });
+  await page.reload();
+  const inventory = page.getByRole("region", { name: "已知 Java 环境" });
+  const readFailure = inventory.getByRole("alert");
+  await readFailure.getByText("无法读取本机 Java 清单。", { exact: true }).waitFor();
+  assert.equal(await inventory.getByRole("heading", { name: /0 个/ }).count(), 0);
+  assert.equal(await inventory.getByText(/未找到可运行的 Java/).count(), 0);
+  assert.equal(await page.locator(".java-instance select").count(), 0);
+  assert.equal(
+    await page.evaluate(() =>
+      window.__calls.some((call) => call.cmd === "instance_java_statuses"),
+    ),
+    false,
+  );
+  await inventory.getByText("查看读取原因", { exact: true }).click();
+  await inventory.getByText(/inventory\.json.*missing field/).waitFor();
+  const scan = page.getByRole("button", { name: "重新扫描", exact: true });
+  await scan.click();
+  await scan.waitFor();
+  assert.equal(await page.getByRole("alert").count(), 1);
+  await page.evaluate(() => { window.__inventoryUnreadable = false; });
+  await scan.click();
+  await inventory.getByRole("heading", { name: /1 个/ }).waitFor();
+  const recoveredChoice = page.getByRole("combobox", { name: "GT New Horizons 的 Java" });
+  await recoveredChoice.waitFor();
+  assert(await recoveredChoice.isEnabled());
+  assert.equal(await readFailure.count(), 0);
+
+  await page.evaluate(() => { window.__rows = []; });
+  await scan.click();
+  await inventory.getByRole("heading", { name: /0 个/ }).waitFor();
+  await inventory.getByText(/未找到可运行的 Java/).waitFor();
   console.log(
-    "PASS Java UI: unified inventory, real-delete preview, protected removal, reveal folder, instance switching, stale catalog, pinned artifact, responsive layout, completion refresh, stale inventory isolation.",
+    "PASS Java UI: inventory, protected removal, switching, stale requests, technical read failure, scan recovery and a confirmed empty inventory.",
   );
 } finally {
   await browser.close();

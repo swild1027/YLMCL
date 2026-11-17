@@ -996,6 +996,9 @@
 .java-instance-name:hover { color: var(--accent); text-decoration: underline; }
 .java-empty, .java-feedback { margin: 0; color: var(--muted); }
 .java-empty { padding: 13px 0; border-block: 1px solid var(--border); }
+.java-read-error { display: grid; gap: 8px; padding-block: 12px; }
+.java-read-error summary { color: var(--muted); cursor: pointer; }
+.java-read-error details p { margin-top: 6px; overflow-wrap: anywhere; }
 .java-list { padding: 0; margin: 0; list-style: none; border-top: 1px solid var(--border); }
 .java-row {
   display: flex;

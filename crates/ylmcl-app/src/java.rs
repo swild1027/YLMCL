@@ -139,19 +139,23 @@ fn unix_duration() -> Duration {
 }
 
 fn read_index(data: &Path) -> Result<Index, CommandError> {
-    match std::fs::read(root(data).join("inventory.json")) {
+    let path = root(data).join("inventory.json");
+    match std::fs::read(&path) {
         Ok(b) => {
-            let index: Index = serde_json::from_slice(&b).map_err(error)?;
+            let index: Index = serde_json::from_slice(&b).map_err(|cause| {
+                error(format!("无法解析 Java 清单 {}：{cause}", path.display()))
+            })?;
             if index.schema_version != 1 {
                 return Err(error(format!(
-                    "unsupported inventory schema {}",
+                    "Java 清单 {} 的格式版本 {} 不受支持",
+                    path.display(),
                     index.schema_version
                 )));
             }
             Ok(index)
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Index::default()),
-        Err(e) => Err(error(e)),
+        Err(e) => Err(error(format!("无法读取 Java 清单 {}：{e}", path.display()))),
     }
 }
 fn save(data: &Path, index: &Index) -> Result<(), CommandError> {
@@ -793,5 +797,26 @@ impl AppService {
         tokio::task::spawn_blocking(move || inventory(&data, false, None, Some(&path)))
             .await
             .map_err(error)?
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn invalid_inventory_reports_its_path_and_preserves_the_file() {
+        let data = tempfile::tempdir().unwrap();
+        let directory = root(data.path());
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("inventory.json");
+        let bytes = br#"{"entries":[]}"#;
+        std::fs::write(&file, bytes).unwrap();
+
+        let cause = inventory(data.path(), false, None, None).unwrap_err();
+        assert_eq!(cause.code, ErrorCode::InstallFailed);
+        assert!(cause.message.contains(&file.display().to_string()));
+        assert!(cause.message.contains("missing field `schema_version`"));
+        assert_eq!(std::fs::read(&file).unwrap(), bytes);
     }
 }

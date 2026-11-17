@@ -69,6 +69,30 @@ function runtimeTitle(runtime: JavaRuntime) {
   }
 }
 
+function javaErrorDetail(cause: unknown) {
+  if (typeof cause === "string" && cause.trim()) return cause;
+  if (
+    cause &&
+    typeof cause === "object" &&
+    "message" in cause &&
+    typeof cause.message === "string" &&
+    cause.message.trim()
+  ) return cause.message;
+  return getErrorMessage(cause);
+}
+
+function JavaReadError({ label, detail }: { label: string; detail: string }) {
+  return (
+    <div className="java-read-error">
+      <p className="inline-error" role="alert">{label}</p>
+      <details>
+        <summary>查看读取原因</summary>
+        <p>{detail}</p>
+      </details>
+    </div>
+  );
+}
+
 export default function NativeJava({ onEdit }: { onEdit: (id: string) => void }) {
   const { instances } = useNativeInstances();
   const { java_revision: completedJava } = useDownloadTaskObservation();
@@ -79,6 +103,7 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
+  const [inventoryError, setInventoryError] = useState("");
   const [statusError, setStatusError] = useState("");
   const [notice, setNotice] = useState("");
   const [preview, setPreview] = useState<JavaDeletePreview | null>(null);
@@ -97,6 +122,7 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
   const [releases, setReleases] = useState<JavaRelease[] | null>(null);
   const [releaseId, setReleaseId] = useState("");
   const catalogPanel = useRef<HTMLDetailsElement>(null);
+  const inventoryKnown = !loading && !inventoryError;
 
   const majors =
     major !== null && !PLAYER_MAJORS.includes(major)
@@ -138,8 +164,9 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
             setNotice("有 " + inventory.failures + " 个候选未通过运行探测。");
         }
         setRuntimes(usable(inventory.runtimes));
+        setInventoryError("");
       } catch (cause) {
-        if (current()) setError(getErrorMessage(cause));
+        if (current()) setInventoryError(javaErrorDetail(cause));
       } finally {
         if (active) setLoading(false);
       }
@@ -150,7 +177,7 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
   }, [completedJava]);
 
   useEffect(() => {
-    if (loading || busy || instances.length === 0) return;
+    if (!inventoryKnown || busy || instances.length === 0) return;
     let active = true;
     setStatusError("");
     void nativeJava
@@ -159,12 +186,12 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
         if (active) setStatuses(next);
       })
       .catch((cause: unknown) => {
-        if (active) setStatusError(getErrorMessage(cause));
+        if (active) setStatusError(javaErrorDetail(cause));
       });
     return () => {
       active = false;
     };
-  }, [loading, busy, instances, runtimes, statusRevision]);
+  }, [inventoryKnown, busy, instances, runtimes, statusRevision]);
 
   useEffect(() => {
     if (instances.length === 0) return;
@@ -219,7 +246,10 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
     try {
       await action();
     } catch (cause) {
-      if (mounted.current) setError(getErrorMessage(cause));
+      if (mounted.current) {
+        if (label === "scan") setInventoryError(javaErrorDetail(cause));
+        else setError(getErrorMessage(cause));
+      }
     } finally {
       activeAction.current = false;
       if (mounted.current) setBusy("");
@@ -230,7 +260,10 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
     ++inventoryGeneration.current;
     const { runtimes: next, failures } = await request;
     const available = usable(next);
-    if (mounted.current) setRuntimes(available);
+    if (mounted.current) {
+      setRuntimes(available);
+      setInventoryError("");
+    }
     return { available, failures };
   }
 
@@ -304,13 +337,20 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
 
       <section aria-label="已知 Java 环境" className="java-section">
         <header className="java-section-heading">
-          <h2>本机 Java{!loading && <small> · {runtimes.length} 个</small>}</h2>
+          <h2>
+            本机 Java{inventoryKnown && <small> · {runtimes.length} 个</small>}
+          </h2>
           <button className="button" onClick={() => openJavaDownloads()}>
             <Download size={16} aria-hidden="true" /> 下载 Java
           </button>
         </header>
         {loading ? (
           <p role="status">正在查找 Java…</p>
+        ) : inventoryError ? (
+          <JavaReadError
+            label="无法读取本机 Java 清单。"
+            detail={inventoryError}
+          />
         ) : runtimes.length === 0 ? (
           <p className="java-empty">
             未找到可运行的 Java。你可以下载安装，或添加本机已有的 Java。
@@ -386,19 +426,21 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
         className="java-section java-instances-section"
       >
         <h2 id="java-instances-title">游戏实例</h2>
-        {statusError && (
-          <p className="inline-error" role="alert">
-            {statusError}
-          </p>
+        {inventoryKnown && statusError && (
+          <JavaReadError
+            label="无法读取实例的 Java 状态。"
+            detail={statusError}
+          />
         )}
         {instances.length === 0 ? (
           <p className="java-empty">还没有游戏实例。</p>
         ) : (
           <ul className="java-instance-grid">
             {instances.map((instance) => {
-              const row = statuses.find(
-                (status) => status.instance_id === instance.id,
-              );
+              const row =
+                inventoryKnown && !statusError
+                  ? statuses.find((status) => status.instance_id === instance.id)
+                  : undefined;
               const cover = covers.find(
                 (entry) => entry.instance_id === instance.id,
               );
@@ -427,57 +469,55 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
                     </button>
                     <span>{versionSubtitle(instance)}</span>
                   </div>
-                  <select
-                    aria-label={
-                      (cover?.display_name ?? instance.name) + " 的 Java"
-                    }
-                    disabled={!!busy || !row}
-                    value={row?.configured_path ? selectedPath : ""}
-                    onChange={(event) => {
-                      const path = event.target.value || null;
-                      void run("switch", async () => {
-                        await nativeJava.setForInstance(instance.id, path);
-                        refreshStatuses((value) => value + 1);
-                        setNotice("已更新实例的 Java。");
-                      });
-                    }}
-                  >
-                    <option value="">
-                      {row?.configured_path
-                        ? "自动选择"
-                        : row?.runtime
-                          ? "自动 · Java " + row.runtime.version
-                          : row?.recommended_major
-                            ? "自动 · 需要 Java " + row.recommended_major
-                            : "自动选择"}
-                    </option>
-                    {pinnedMissing && (
-                      <option value={selectedPath} disabled>
-                        已设路径不可用
+                  {row && (
+                    <select
+                      aria-label={(cover?.display_name ?? instance.name) + " 的 Java"}
+                      disabled={!!busy}
+                      value={row.configured_path ? selectedPath : ""}
+                      onChange={(event) => {
+                        const path = event.target.value || null;
+                        void run("switch", async () => {
+                          await nativeJava.setForInstance(instance.id, path);
+                          refreshStatuses((value) => value + 1);
+                          setNotice("已更新实例的 Java。");
+                        });
+                      }}
+                    >
+                      <option value="">
+                        {row.configured_path
+                          ? "自动选择"
+                          : row.runtime
+                            ? "自动 · Java " + row.runtime.version
+                            : row.recommended_major
+                              ? "自动 · 需要 Java " + row.recommended_major
+                              : "自动选择"}
                       </option>
-                    )}
-                    {row?.configured_path &&
-                      row.runtime &&
-                      !runtimes.some(
-                        (runtime) => runtime.path === selectedPath,
-                      ) && (
-                        <option value={selectedPath}>
-                          {runtimeTitle(row.runtime)} · {row.runtime.version}
+                      {pinnedMissing && (
+                        <option value={selectedPath} disabled>
+                          已设路径不可用
                         </option>
                       )}
-                    {runtimes.map((runtime) => (
-                      <option key={runtime.path} value={runtime.path}>
-                        {runtimeTitle(runtime) +
-                          " · " +
-                          runtime.version +
-                          (row?.compatible_majors.length &&
-                          runtime.major &&
-                          !row.compatible_majors.includes(runtime.major)
-                            ? " · 不匹配"
-                            : "")}
-                      </option>
-                    ))}
-                  </select>
+                      {row.configured_path &&
+                        row.runtime &&
+                        !runtimes.some((runtime) => runtime.path === selectedPath) && (
+                          <option value={selectedPath}>
+                            {runtimeTitle(row.runtime)} · {row.runtime.version}
+                          </option>
+                        )}
+                      {runtimes.map((runtime) => (
+                        <option key={runtime.path} value={runtime.path}>
+                          {runtimeTitle(runtime) +
+                            " · " +
+                            runtime.version +
+                            (row.compatible_majors.length &&
+                            runtime.major &&
+                            !row.compatible_majors.includes(runtime.major)
+                              ? " · 不匹配"
+                              : "")}
+                        </option>
+                      ))}
+                    </select>
+                  )}
                   {row && !row.runtime && row.recommended_major && (
                     <button
                       className="button button-quiet"
