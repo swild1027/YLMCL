@@ -4,6 +4,12 @@
 
 ## 当前任务
 
+启动器全界面精修已实施并集成本地 `main`。产品提交为 `985ebd3d0a2be5121442b394e320508e5432784e`，在主仓当前工作树实施。覆盖首页、实例库和版本详情、原版与资源下载、任务历史、Java、运行与诊断、设置和账号。视觉沿用群系、方块地形与玩家模型，操作侧新增原生快速前往、常驻任务入口、任务返回时恢复浏览上下文、资源目标显式选择和分组设置草稿。[设计与验收](../docs/FRONTEND-DESIGN.md#2026-11-17-启动器界面精修)记录入口、约束和证据。
+
+该提交通过前端测试 120 项、浏览器回归 8 条、独立 Tauri 测试 11 项、预览与原生构建。隔离 Windows 实测覆盖设置持久化、Java 清单、账号窗口、实例设置、诊断、浅色模式、退出及真实回环链接下载，35 B 进度与校验回执正常。工件 SHA-256 为 `e8c43483b6e665ce5872387c20681d1525bfaa4df8d084f6bb3a8a6d4c7723ca`。验收索引 `<workspace>-ui-polish-2026-11-17/native-window-acceptance.json`。在线账号授权、第三方资源真实安装和进入游戏世界仍在实机验收范围。
+
+## 上一轮全仓审查
+
 全仓审查的 A1–A10、B1–B20、C1–C14 共 44 项已修复并集成本地 `main`。[修复与验收](../docs/CODE-REVIEW-2026-11-16.md#修复与验收)逐项记录改动。初次版本扫描查已知游戏根，手动扫描包含固定卷。当前自有文档、Rust wire、CLI、Tauri 和前端同步使用 Greenfield 契约。
 
 审查基线为当时的 main `0e192e6b0401858b24ad7a593623051894dba343`、模块边界复核 main `f280469` 和完整产品候选 `0b5b0289a86686c73dd6c866278a80e32e21ac77`。[逐文件覆盖清单](../docs/CODE-REVIEW-COVERAGE-2026-11-16.md)记录 457 个在用路径与原始证据。修复树 `workspaces/ylmcl-audit-fixes` 的合并基线 `b9c1ad29cbb4ba346c43f1e7c887f9b5209089d3` 已核对保留原候选生产源码。主控负责实施、集成和验收，OMP DeepSeek V4.1 Flash（high）提供只读补丁意见。
@@ -19,7 +25,7 @@ Java 管理的玩家流程已在候选树实现和验证。下列口径供后续
 
 ## 代码与证据
 
-- 当前产品修复为 `ea0d529d025751451aea2b3bc163cf3a844902b5`，本地 main 集成为 `4522a17469bedbe72fc4c1a46df94a1d31c1196a`。原始候选仍以 `codex/leader-pack-auth` 指向 `0b5b0289a86686c73dd6c866278a80e32e21ac77`，树为 `workspaces/ylmcl-pack-auth`。
+- 全仓审查的产品修复为 `ea0d529d025751451aea2b3bc163cf3a844902b5`，本地 main 集成为 `4522a17469bedbe72fc4c1a46df94a1d31c1196a`。原始候选仍以 `codex/leader-pack-auth` 指向 `0b5b0289a86686c73dd6c866278a80e32e21ac77`，树为 `workspaces/ylmcl-pack-auth`。
 - 修复验证通过根 Rust 817 项、独立 Tauri 11 项、前端 120 项、preview/native 构建、8 条浏览器回归、仓库工具 13 项和工件暂存 3 项。格式及根 Clippy 通过。
 - 本轮内嵌工件 SHA256 为 `ce13ebd388af82033cb6bdecb84dd541aaf640a40bb5ed80ed9c330e34f44df1`。隔离原生 IPC 验收的 500 条历史记录配置在约 5.8 秒空闲期产生 0 次观察轮询，活跃摘要 66 字节。已通过任务持久历史查询、真实回环下载、Java 清单稳定性和设置契约，实际 RID 8192、退出 0。索引在 `<workspace>-audit-fixes-496cffc/native-ipc.json`。
 - 先前 main 产品基线为 `a885ce699d776822832a1e56418278d65acd888c`，主仓治理切换提交为 `f73eb8b5a0b06209fdfddfafa666472e7e13d716`。布局与控制台候选为 `2b0d1b4`、玩家流程候选为 `11f942a`、首次 Java 实装基线为 `a4e01d7`。
