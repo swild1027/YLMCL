@@ -2,6 +2,7 @@
 
 日期结论绑定当时SHA/环境；不自动等于当前缺陷，也不自动关闭后续发布门。
 
+- [2026-11-16 全仓审查、修复与验收](CODE-REVIEW-2026-11-16.md) · [逐文件覆盖](CODE-REVIEW-COVERAGE-2026-11-16.md)
 - [2026-11-05-main-ds-reviewer-M1-QA-2026-10-30-R23.md](2026-11-05-main-ds-reviewer-M1-QA-2026-10-30-R23.md)
 - [ACCEPTANCE-2026-10-30.md](ACCEPTANCE-2026-10-30.md)
 - [ACCEPTANCE-2026-11-01.md](ACCEPTANCE-2026-11-01.md)

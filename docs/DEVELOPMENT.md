@@ -1,45 +1,38 @@
 # 开发与验证
 
-接手读[AGENTS](../AGENTS.md)和主仓唯一[CURRENT](../agents/CURRENT.md)。历史环境、统计及验收记录在[档案](archive/2026-11-15-workspace/README.md)；已证实反例在[FAILURES](../agents/FAILURES.md)。
+## 选择检查
 
-## 构建
+从仓库根运行 `node scripts/check.mjs --scope <范围>`。追加 `--plan` 可查看实际命令和工作目录。
 
-依赖版本以锁文件为准。Windows原生需要Rust MSVC、C++ Build Tools/Windows SDK及WebView2；前端Node版本和包管理器见`frontend/package.json`。没有缓存时正常联网安装，有缓存时可加`--offline`，保留`--locked`/`--frozen-lockfile`。
+| 本次改动 | 范围或命令 | 覆盖 |
+| --- | --- | --- |
+| 规则、文档、仓库脚本 | `--scope repository` | Git、文档链接与档案、工具回归、Windows 工件暂存 |
+| 单个 Rust 包内部行为 | `--scope rust --package ylmcl-core`（换成实际包名） | 该包的 fmt、测试、Clippy |
+| 根 Rust 跨包改动 | `--scope rust` | 根 workspace 全部包 |
+| React 展示与选择 | `--scope frontend` | 前端测试及 preview 构建 |
+| 桌面壳或原生接线 | `--scope native` | native 前端构建、独立 Tauri 格式、单测及集成测试 |
+| 浏览器交互、IPC 调用流程 | `--scope browser` | 独立 Vite 端口上的 preview 与 native IPC 桩回归 |
+| 完整 CI 范围 | `--scope all` | repository、rust、frontend、native |
 
-仓库根：
+改 wire 时按[接口索引](INTERFACES.md)查实际消费者，补跑相应范围。迭代单个 Rust 用例可直接运行 `cargo test --locked -p <包名> <测试名>`。浏览器检查需要 Playwright，外部安装可设置 `PLAYWRIGHT_MODULE` 和 `BROWSER_EXECUTABLE`。
 
-```powershell
-cargo test --workspace --locked
-cargo clippy --workspace --all-targets --locked -- -D warnings
-cargo fmt --all --check
-```
+## 安装与运行
 
-前端：
+Windows 原生构建需要 Rust 1.89+（MSVC 工具链，以锁定依赖要求为准）、C++ Build Tools、Windows SDK 和 WebView2。Node 与 pnpm 版本见 [frontend/package.json](../frontend/package.json)。在 `frontend/` 执行一次 `pnpm install --frozen-lockfile` 后，依目标选择命令。
 
-```powershell
-cd frontend
-pnpm install --frozen-lockfile
-pnpm test
-pnpm run build:native
-pnpm native:build
-```
+| 目标 | 命令与位置 |
+| --- | --- |
+| 浏览器预览 | `pnpm dev`（frontend） |
+| 原生开发窗口，使用 Vite devUrl | `pnpm native:dev`（frontend） |
+| 内嵌前端的 Windows 可执行文件 | `pnpm native:build`（frontend，Tauri 自动构建 native 前端） |
+| CLI release | `cargo build --release -p ylmcl-cli --locked`（仓库根） |
 
-根工作区和独立 Tauri 工作区分别验证。`node scripts/check.mjs --scope native` 包含 Tauri 单测和 `tests/` 中的集成测试。验证 `custom-protocol` 时先构建 native 前端，再构建内嵌资产的壳并记录编译选项。普通 debug 壳使用 devUrl。
+## Windows 原生验收
 
-## Windows原生验收
+源工作区可能带 Low 标签。用 `pwsh -File scripts/stage-native.ps1 -SourceExe '<本次 exe 的绝对路径>'` 暂存同字节普通用户副本，核对 SHA、前端来源和实际进程令牌。完整性检查见 `scripts/windows-integrity.cs`，已知环境问题按需查[失败事实](../agents/FAILURES.md)。
 
-先读与任务有关的失败记录。源工作区可能带Low标签，必须检查确切exe和实际进程令牌；父PowerShell权限不是子进程证据。当前工具`scripts/stage-native.ps1`可创建同字节普通用户副本并核对SHA，`scripts/windows-integrity.cs`可读标签/进程RID。它们不提权、不改变源ACL，也不代替真实窗口业务验证。
+验收用隔离的数据与 WebView profile，记录实际窗口和业务结果。游戏窗口由用户手动操作。保留用户覆盖层与系统安全设置。
 
-```powershell
-pwsh -File scripts/stage-native.ps1 -SourceExe '本次构建的确切exe绝对路径'
-```
+## 工作树维护
 
-按输出路径验证实际进程与前端来源，验收数据/profile独立于真实实例。游戏窗口由用户手动操作的约定继续有效。不为了测试成功关闭用户覆盖层或更改系统安全设置。
-
-## 检查与清理
-
-`node scripts/check.mjs --scope repository|rust|frontend|native|browser|all` 是检查入口，`--plan` 只列命令。浏览器门使用独立 Vite 端口执行 preview 与 native IPC 桩脚本。使用外置 Playwright 时设置 `PLAYWRIGHT_MODULE`，使用已安装的 Chromium 兼容浏览器时设置 `BROWSER_EXECUTABLE`。按变更范围选择检查。
-
-`node scripts/workspace-hygiene.mjs`默认只读。实际清理遵循AGENTS的数据/路径边界；不能将target整体当缓存。Windows删除/移动先验证绝对路径和reparsepoint，保留未交成果、实例、世界和证据。自定义Cargo target只删除其中已识别debug/release等构建目录，不能连同邻接验收材料一起删除。
-
-Git操作见[GIT-WORKFLOW](GIT-WORKFLOW.md)，产品边界见[ARCHITECTURE](ARCHITECTURE.md)、[INTERFACES](INTERFACES.md)、[COMPATIBILITY](COMPATIBILITY.md)。
+`node scripts/workspace-hygiene.mjs` 默认输出只读清单。实际清理遵守[数据与 Git 边界](../AGENTS.md#数据与-git)。本地提交步骤见[参与开发](../CONTRIBUTING.md)。

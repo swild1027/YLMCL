@@ -14,7 +14,9 @@ test('linked-tree inspection reads the one primary handoff and reports its own d
  fs.mkdirSync(path.join(root,'agents'));fs.writeFileSync(path.join(root,'agents/CURRENT.md'),'primary facts');git(root,'add','--','agents/CURRENT.md');git(root,'commit','-m','fixture');
  const linked=path.join(root,'workspaces','linked');git(root,'worktree','add','-b','main',linked);
  fs.writeFileSync(path.join(linked,'agents/CURRENT.md'),'stale linked snapshot');
- const b=brief(linked);assert.equal(fs.realpathSync(b.primary),fs.realpathSync(root));assert.equal(b.handoff,'primary facts');assert.equal(b.branch,'main');assert.match(b.dirty,/CURRENT.md/);
+ const b=brief(linked);assert.equal(fs.realpathSync(b.primary),fs.realpathSync(root));assert.equal(b.handoff,'primary facts');assert.equal(b.branch,'main');assert.equal(b.dirty,' M agents/CURRENT.md');
+ assert.equal(b.primary_head,git(root,'rev-parse','HEAD').trim());
+ git(linked,'add','--','agents/CURRENT.md');assert.equal(brief(linked).dirty,'M  agents/CURRENT.md');
  const audit=inspectWorkspace(root);assert.equal(audit.worktrees[0].isPrimary,true);assert.equal(audit.worktrees.find(w=>fs.realpathSync(w.path)===fs.realpathSync(linked)).isPrimary,false);
  fs.unlinkSync(path.join(root,'agents/CURRENT.md'));assert.throws(()=>brief(linked),/Primary handoff missing/);
 });

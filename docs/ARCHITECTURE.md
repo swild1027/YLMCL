@@ -41,7 +41,7 @@ React → 固定 Gateway/DTO → Tauri → AppService。CLI → 同一 AppServic
 
 ## 验证入口
 
-docs/DEVELOPMENT.md 列命令；fixtures/README 解释 golden 来源，不能用 Rust 结果重生成并自证。独立 R22 报告是修复前快照；本轮 M1 集成记录说明其后变化与实机证据。自己的实施验证不自动升级成独立复核。
+检查命令见[开发与验证](DEVELOPMENT.md)，golden 的独立来源见[fixtures 说明](../fixtures/README.md)。
 
 ## AI 修改前速查
 
@@ -49,6 +49,4 @@ docs/DEVELOPMENT.md 列命令；fixtures/README 解释 golden 来源，不能用
 
 完整跨模块接口索引见 [INTERFACES](INTERFACES.md)。源码 ARCH-BOUNDARY 标记各层的入口不变量，ARCH(...) 标记待维护热点。必要功能继续内建，内部职责独立。
 
-一次改动必须回答：规则属于哪一层；谁持有状态/资源；是否复制规则或序列化；是否改变公开接口或持久schema。新增适配先走 VersionGraph/LoaderAdapter；IO走storage/download；顺序走orchestrator；业务用例走app；shell只适配。避免按页面建第二个业务服务或按功能重复注册中心。
-
-审查边界时依次读取 contract→app门面→实现模块→CLI/Tauri→TS消费者；核对必需/可选字段、枚举和错误、取消/失败/重连，以及迁移/保留用户文件。修改公开契约须列出受影响消费者和验证，不把格式化/移动文件当作已降低耦合。
+改动公开契约时，沿 contract → AppService → CLI/Tauri → TS 消费者核对字段、错误和失败恢复，验证实际受影响的入口。

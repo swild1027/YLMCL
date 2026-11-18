@@ -33,4 +33,19 @@ test('plan mode does not run builds; malformed arguments fail', () => {
   assert.match(plan.stdout, /build:native/);
   const bad = spawnSync(process.execPath, [script, '--scope', 'rust', '--unexpected'], { encoding: 'utf8' });
   assert.equal(bad.status, 2);
+  const duplicate = spawnSync(process.execPath, [script, '--scope', 'rust', '--scope', 'native', '--plan'], { encoding: 'utf8' });
+  assert.equal(duplicate.status, 2);
+});
+
+test('a package check narrows every Rust command and preserves the workspace checks', () => {
+  const script = fileURLToPath(new URL('./check.mjs', import.meta.url));
+  const plan = spawnSync(process.execPath, [script, '--scope', 'rust', '--package', 'ylmcl-core', '--plan'], { encoding: 'utf8' });
+  assert.equal(plan.status, 0, plan.stderr);
+  assert.deepEqual(plan.stdout.trim().split(/\r?\n/), [
+    '[.] cargo fmt -p ylmcl-core --check',
+    '[.] cargo test -p ylmcl-core --locked -- --test-threads=1',
+    '[.] cargo clippy -p ylmcl-core --all-targets --locked -- -D warnings',
+  ]);
+  assert.throws(() => checksFor('all', 'ylmcl-core'), /--scope rust/);
+  assert.throws(() => checksFor('rust', '--workspace'), /package name/);
 });

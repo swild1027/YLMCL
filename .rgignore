@@ -1,0 +1,2 @@
+# Exclude historical evidence from routine searches. Git tracking is unchanged.
+/docs/archive/

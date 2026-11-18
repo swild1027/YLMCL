@@ -1,7 +1,7 @@
 # 服务端套件设计边界
 
 状态：第 17 轮设计文档（只读产出，未改代码）。基线 HEAD `f7af8f4`（第 16 轮 `6f02969`）。
-依据：`docs/ROADMAP.md:14-58`、`docs/archive/REVIEW-2026-10-29.md`、`docs/DEVELOPMENT.md`、`docs/archive/ENGINEERING.md` 与各 crate 源码；行号以当前工作区为准。
+依据：`docs/ROADMAP.md:14-58`、`docs/archive/REVIEW-2026-10-29.md`、`docs/DEVELOPMENT.md`、`docs/archive/ENGINEERING.md` 与各 crate 源码。下文行号、依赖缺口及实施顺序均对应上述设计基线。现行优先级见[产品路线](ROADMAP.md)。
 
 一句话结论：服务端套件是**可选扩展**；主程序只做扩展宿主与受控桥接；服务端拥有独立安装计划、运行状态与备份策略；首版只做停服备份，在线备份后置；SHA-256 与真实验签必须在扩展通道先补齐。
 

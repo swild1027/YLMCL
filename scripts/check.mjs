@@ -3,8 +3,12 @@
 import { spawnSync } from 'node:child_process';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 
-export function checksFor(scope) {
+export function checksFor(scope, packageName) {
+  if (packageName !== undefined && (scope !== 'rust' || !/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(packageName))) {
+    throw new Error('--package requires --scope rust and a Cargo package name');
+  }
   const task = (command, args, cwd = '.') => ({ command, args, cwd });
   const windowsShell = process.platform === 'win32' && spawnSync('where.exe', ['pwsh.exe'], { windowsHide: true, stdio: 'ignore' }).status === 0 ? 'pwsh' : 'powershell';
   const repository = [
@@ -14,10 +18,11 @@ export function checksFor(scope) {
     ...(process.platform === 'win32'
       ? [task(windowsShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/stage-native.test.ps1'])] : []),
   ];
+  const packages = packageName ? ['-p', packageName] : ['--workspace'];
   const rust = [
-    task('cargo', ['fmt', '--all', '--check']),
-    task('cargo', ['test', '--workspace', '--locked', '--', '--test-threads=1']),
-    task('cargo', ['clippy', '--workspace', '--all-targets', '--locked', '--', '-D', 'warnings']),
+    task('cargo', ['fmt', ...(packageName ? packages : ['--all']), '--check']),
+    task('cargo', ['test', ...packages, '--locked', '--', '--test-threads=1']),
+    task('cargo', ['clippy', ...packages, '--all-targets', '--locked', '--', '-D', 'warnings']),
   ];
   const frontend = [task('pnpm', ['test'], 'frontend'), task('pnpm', ['build'], 'frontend')];
   const native = [
@@ -32,17 +37,23 @@ export function checksFor(scope) {
 }
 
 export function main(args) {
-  if (args.length < 2 || args[0] !== '--scope' || args.length > 3
-    || args.length === 3 && args[2] !== '--plan') {
-    console.error('Usage: node scripts/check.mjs --scope repository|rust|frontend|native|browser|all [--plan]');
+  let tasks, plan;
+  try {
+    const { values, tokens } = parseArgs({ args, tokens: true, options: {
+      scope: { type: 'string' }, package: { type: 'string' }, plan: { type: 'boolean' },
+    } });
+    if (tokens.length !== Object.keys(values).length) throw new Error('Specify each option only once');
+    tasks = checksFor(values.scope, values.package);
+    plan = values.plan;
+  } catch (error) {
+    console.error(error.message);
+    console.error('Usage: node scripts/check.mjs --scope repository|rust|frontend|native|browser|all [--package NAME (rust only)] [--plan]');
     return 2;
   }
-  let tasks;
-  try { tasks = checksFor(args[1]); } catch (error) { console.error(error.message); return 2; }
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
   for (const task of tasks) {
     console.log(`[${task.cwd}] ${task.command} ${task.args.join(' ')}`);
-    if (args.includes('--plan')) continue;
+    if (plan) continue;
     const result = spawnSync(task.command === 'node' ? process.execPath : task.command, task.args, {
       cwd: path.resolve(root, task.cwd), stdio: 'inherit', windowsHide: true,
       // pnpm.cmd requires cmd.exe. All arguments come from the fixed plan above.

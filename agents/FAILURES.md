@@ -149,31 +149,31 @@
 - 条件/事实：子目录在递归前进入 `visited_keys`，确认其为游戏根后再次插入才允许登记。隔离夹具从父目录遍历三个目录，发现零个，直接以相同游戏根进入时发现一个。
 - 已否定：访问到目标目录或扫描顺利结束，足以证明已发现该目录中的有效版本。
 - 边界：`43619ec` 和 `0b5b028` 的深度递归路径。已知根的独立检查仍可发现。
-- 证据：[全仓审查 A1](../docs/CODE-REVIEW-2026-11-16.md#a1--p1-深度扫描遍历子目录后丢弃新游戏根)；`%LOCALAPPDATA%/YLMCL/jx/review-ca42f49c/deep-scan.json`。
+- 证据：[全仓审查 A1](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#a1--p1-深度扫描遍历子目录后丢弃新游戏根)；`%LOCALAPPDATA%/YLMCL/jx/review-ca42f49c/deep-scan.json`。
 
 ## F22 · 本地 Mod 覆盖复制失败后原文件消失
 
-候选 `0b5b028` 的原生窗口使用合成 JAR。将实例自己的 Mod 文件选为覆盖来源，复制返回错误，原文件消失。两棵树的实现都先删除目标，再尝试暂存来源。工件和输入边界见[审查 B14](../docs/CODE-REVIEW-2026-11-16.md#b14--p1-本地-mod-覆盖失败会丢失原文件)及 `%LOCALAPPDATA%/YLMCL/jx/review-full-9876c28d/ownership-desktop.json`。
+候选 `0b5b028` 的原生窗口使用合成 JAR。将实例自己的 Mod 文件选为覆盖来源，复制返回错误，原文件消失。两棵树的实现都先删除目标，再尝试暂存来源。工件和输入边界见[审查 B14](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#b14--p1-本地-mod-覆盖失败会丢失原文件)及 `%LOCALAPPDATA%/YLMCL/jx/review-full-9876c28d/ownership-desktop.json`。
 
 ## F23 · 添加已托管的目录重复登记游戏根
 
-候选 `0b5b028` 的原生窗口使用隔离实例。添加已登记的托管游戏根时分类仍为 `managed`，实例数从 1 增至 2，两条记录指向同一个游戏根。两棵树的手动添加都使用同一登记分支。证据见[审查 B15](../docs/CODE-REVIEW-2026-11-16.md#b15--p1-添加托管目录会创建共享游戏根的本地实例)及 `%LOCALAPPDATA%/YLMCL/jx/review-full-9876c28d/ownership-desktop.json`。
+候选 `0b5b028` 的原生窗口使用隔离实例。添加已登记的托管游戏根时分类仍为 `managed`，实例数从 1 增至 2，两条记录指向同一个游戏根。两棵树的手动添加都使用同一登记分支。证据见[审查 B15](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#b15--p1-添加托管目录会创建共享游戏根的本地实例)及 `%LOCALAPPDATA%/YLMCL/jx/review-full-9876c28d/ownership-desktop.json`。
 
 ## F24 · 安装恢复清理仍可使用的旧文件备份
 
-用主仓 `0e192e6` 和候选 `0b5b028` 的实际 storage crate 分别运行隔离夹具。未提交事务的应用标记完整时回滚 1 个文件并恢复原内容。标记缺失或截断时回滚 0 个文件，保留新内容并清理旧备份。证据和重放范围见[审查 B17](../docs/CODE-REVIEW-2026-11-16.md#b17--p1-恢复遇到缺失或损坏的标记会销毁可用备份)。
+用主仓 `0e192e6` 和候选 `0b5b028` 的实际 storage crate 分别运行隔离夹具。未提交事务的应用标记完整时回滚 1 个文件并恢复原内容。标记缺失或截断时回滚 0 个文件，保留新内容并清理旧备份。证据和重放范围见[审查 B17](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#b17--p1-恢复遇到缺失或损坏的标记会销毁可用备份)。
 
 ## F25 · 设置写请求省略载荷会覆盖已有配置
 
-候选 `0b5b028` 原生隔离夹具先保存固定并发 3 和测试选项。给 `set_launcher_settings` 提交空请求后，固定并发回落为 `guarded`，选项复位。只带实例 ID 的 `set_version_settings` 同样清空覆盖。两树都有省略载荷的默认化。证据见[审查 C2](../docs/CODE-REVIEW-2026-11-16.md#c2--p2-兼容省略字段的写接口会清空已保存的配置)。
+候选 `0b5b028` 原生隔离夹具先保存固定并发 3 和测试选项。给 `set_launcher_settings` 提交空请求后，固定并发回落为 `guarded`，选项复位。只带实例 ID 的 `set_version_settings` 同样清空覆盖。两树都有省略载荷的默认化。证据见[审查 C2](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#c2--p2-兼容省略字段的写接口会清空已保存的配置)。
 
 ## F26 · 同一实例的两套设置接受并显示不同的内存值
 
-候选 `0b5b028` 原生隔离夹具对同一实例写入 3072 MiB 的实例配置和 6144 MiB 的版本设置。实例接口返回 3072 MiB，启动配置预览读取 6144 MiB。版本接口接受 65537 MiB，实例接口拒绝。这次夹具验证的是保存、读取和预览，涉及两个文档的读取优先级。证据见[审查 C6](../docs/CODE-REVIEW-2026-11-16.md#c6--p2-实例与版本设置各自写入-java内存和隔离)。
+候选 `0b5b028` 原生隔离夹具对同一实例写入 3072 MiB 的实例配置和 6144 MiB 的版本设置。实例接口返回 3072 MiB，启动配置预览读取 6144 MiB。版本接口接受 65537 MiB，实例接口拒绝。这次夹具验证的是保存、读取和预览，涉及两个文档的读取优先级。证据见[审查 C6](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#c6--p2-实例与版本设置各自写入-java内存和隔离)。
 
 ## F27 · 保存并发设置会改变在途任务的来源上限
 
-候选 `0b5b028` 原生隔离夹具维持两个回环来源的下载请求，固定并发从 3 保存为 1。两个任务保持原执行 ID 和运行状态，来源上限均变为 1。界面和安装快照曾承诺更改只影响之后的任务。证据见[审查 C10](../docs/CODE-REVIEW-2026-11-16.md#c10--p2-安装快照和全局设置都能改所有任务的下载预算)。
+候选 `0b5b028` 原生隔离夹具维持两个回环来源的下载请求，固定并发从 3 保存为 1。两个任务保持原执行 ID 和运行状态，来源上限均变为 1。界面和安装快照曾承诺更改只影响之后的任务。证据见[审查 C10](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#c10--p2-安装快照和全局设置都能改所有任务的下载预算)。
 
 ## F28 · 默认启动路径的配置错误导致静默退出
 
@@ -202,6 +202,10 @@
 ## F32 · 真实 NeoForge 整合包的可读 Mod 元数据被跳过或误报
 
 实例库修复版的实机复验读取本机 ATM10 的 479 个 JAR，出现 4 条告警。3 个 JAR 只因总大小超过 64 MiB 被跳过，归档读取器实际使用可寻址的文件与大小受限的元数据条目。另一个 JAR 同时有 0 B 的 `META-INF/mods.toml` 和 4,218 B 的 `META-INF/neoforge.mods.toml`。旧顺序先尝试 Forge 占位条目，使元数据可读的包仍留下告警。证据见 `<workspace>-ui-polish-2026-11-17/function-audit/window-before-mod-fix.json`。
+
+## F33 · 接手摘要丢失未暂存标记
+
+在 `64f710c`，首条 Git 状态为 ` M agents/CURRENT.md` 时，brief 对整段 stdout 调用 `trim()`，首列空格被删，无法按 Git 的两列格式读出归属。回归见 [brief.test.mjs](../scripts/brief.test.mjs)，同一 linked worktree 分别断言暂存前后的完整状态。
 
 ## 追加口径
 
