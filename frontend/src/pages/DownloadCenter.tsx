@@ -11,12 +11,12 @@ import ResourceItem from "../components/ResourceItem";
 import {
   downloadCategories,
   downloadHash,
+  type CatalogSource,
   type DownloadCategory,
 } from "../lib/downloadCenter";
 import NativeCreateDialog from "../components/NativeCreateDialog";
 import NativeGameCatalog from "./NativeGameCatalog";
 import NativeResourceSearch from "./NativeResourceSearch";
-import type { ResourceSource } from "../lib/acquisition";
 import "./secondary.css";
 import "./download-center.css";
 
@@ -44,7 +44,7 @@ export default function DownloadCenter({
   children,
 }: Props) {
   const [creating, setCreating] = useState(false);
-  const [source, setSource] = useState<ResourceSource>("modrinth-v2");
+  const [source, setSource] = useState<CatalogSource>("modrinth-v2");
   const pane = useRef<HTMLDivElement>(null);
   const lastBrowse = useRef<{ category: Exclude<DownloadCategory, "tasks">; instance: string } | null>(null);
   const scroll = useRef(new Map<string, number>());

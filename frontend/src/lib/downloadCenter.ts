@@ -1,3 +1,7 @@
+import type { ResourceSource } from "./acquisition";
+
+export type CatalogSource = "all" | ResourceSource;
+
 export const downloadCategories = [
   ["game", "游戏"],
   ["mod", "模组"],

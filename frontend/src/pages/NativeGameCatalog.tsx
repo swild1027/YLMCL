@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ArrowLeft, Box, Check, ChevronDown, ChevronRight, Layers, Search } from "lucide-react";
 import NativeAcquireForm from "../components/NativeAcquireForm";
+import ResourceItem from "../components/ResourceItem";
 import VersionFacts from "../components/VersionFacts";
 import { getErrorMessage } from "../lib/gateway";
 import { nativeCatalogGateway } from "../lib/nativeCatalogGateway";
@@ -21,11 +22,19 @@ const groups = [
 ] as const;
 type ChooseVersion = (id: string, trigger: HTMLButtonElement) => void;
 
-function ReleaseRow({ item, onChoose }: { item: GameVersion; onChoose: ChooseVersion }) {
+function ReleaseRow({ item, onChoose, featured = false }: {
+  item: GameVersion;
+  onChoose: ChooseVersion;
+  featured?: boolean;
+}) {
+  const block = featured ? "mycelium" : item.channel === "snapshot" ? "sand"
+    : item.channel === "historical" ? "dirt" : undefined;
   return (
     <li>
       <button className="game-release-row" onClick={(event) => onChoose(item.id, event.currentTarget)}>
-        <Box size={21} aria-hidden="true" />
+        {featured || item.channel !== "unknown"
+          ? <ResourceItem category="game" block={block} size={featured ? 40 : 32} />
+          : <Box size={24} aria-hidden="true" />}
         <span>
           <strong>{item.id}</strong>
           <VersionFacts published={item.released} channel={item.channel} />
@@ -252,7 +261,9 @@ export default function NativeGameCatalog({
             <section className="game-latest" aria-label="最新版本">
               <h3>最新版本</h3>
               <ul className="game-release-list">
-                {latest.map((item) => <ReleaseRow key={item.id} item={item} onChoose={choose} />)}
+                {latest.map((item) => (
+                  <ReleaseRow key={item.id} item={item} onChoose={choose} featured />
+                ))}
               </ul>
             </section>
           )}

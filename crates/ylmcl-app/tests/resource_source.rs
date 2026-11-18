@@ -160,7 +160,7 @@ async fn a_search_hit_keeps_its_cover_names_project_links_and_stats() {
                 "icon_url": "https://cdn.modrinth.com/data/AANobbMI/icon.png",
                 "date_modified": "2026-09-08T13:30:00Z", "downloads": 24888321,
                 "description": "A rendering engine",
-                "versions": ["1.20.1"], "categories": ["fabric"]
+                "versions": ["1.20.1"], "categories": ["fabric", "optimization"]
             }],
             "offset": 0, "limit": 20, "total_hits": 74
         })
@@ -172,6 +172,8 @@ async fn a_search_hit_keeps_its_cover_names_project_links_and_stats() {
     assert_eq!(result.items[0].source_id, "modrinth-v2");
     let project = &result.items[0];
     assert_eq!(project.title, "Sodium");
+    assert_eq!(project.categories, ["optimization"]);
+    assert_eq!(project.loaders, ["fabric"]);
     assert_eq!(project.localized_title.as_deref(), Some("钠"));
     assert_eq!(
         project.icon_url.as_deref(),

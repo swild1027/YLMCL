@@ -24,6 +24,7 @@ import {
 import {
   ProjectCover,
   ProjectMetrics,
+  ProjectTags,
   ProjectTitle,
 } from "./ResourceProjectSummary";
 import ResourceDownloadDialog from "./ResourceDownloadDialog";
@@ -169,6 +170,7 @@ export default function ResourceDetail({
             <ProjectTitle project={project} />
           </h2>
           {project.summary && <p>{project.summary}</p>}
+          <ProjectTags project={project} />
           <ProjectMetrics project={project} />
         </div>
         <div className="project-links">

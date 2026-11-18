@@ -305,6 +305,42 @@
   gap: 4px;
   min-width: 0;
 }
+.project-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.project-tag {
+  max-width: 100%;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--raised);
+  color: var(--text);
+  font-size: 11px;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.project-detail-main .project-tags {
+  margin-block: 0 8px;
+}
+.catalog-source-warning {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin-block: 0 10px;
+  border-inline-start: 2px solid var(--border);
+  padding: 6px 10px;
+  background: var(--surface);
+  color: var(--muted);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.catalog-source-warning .button {
+  min-height: 28px;
+  padding: 3px 8px;
+  font-size: inherit;
+}
 .project-title {
   display: flex;
   align-items: baseline;

@@ -37,6 +37,7 @@ async function setup(page, category, options = {}) {
         source_id: "modrinth-v2",
         project_id: "project",
         title: "Sodium",
+        categories: ["optimization"],
         localized_title: "钠",
         summary: "A rendering engine for Minecraft.",
         downloads: 125000,
@@ -144,6 +145,9 @@ async function setup(page, category, options = {}) {
           if (cmd === "launcher_state")
             return { isolation_policy: "off", settings: {} };
           if (cmd === "search_resources") {
+            if (options.failCurse && request.source === "curseforge-v1" && !window.curseRecovered) {
+              throw Error("模拟来源不可用");
+            }
             if (options.sample) return options.sample.search;
             if (options.longCatalog && !request.search && request.source === "modrinth-v2") {
               const { offset, limit } = request.page;
@@ -342,6 +346,35 @@ try {
       "PASS: dates/types across all five categories and confirmations; no pack component selector",
     );
   } else {
+    {
+      const page = await browser.newPage();
+      await setup(page, "mod", { failCurse: true });
+      await page.getByLabel("来源", { exact: true }).selectOption("all");
+      await page.getByRole("alert").filter({ hasText: "CurseForge" }).waitFor();
+      await page.getByRole("button", { name: /Other project/ }).waitFor();
+      const requests = await calls(page, "search_resources");
+      await page.evaluate(() => { window.curseRecovered = true; });
+      await page.getByRole("button", { name: "重试", exact: true }).click();
+      await page.locator(".catalog-row").filter({ hasText: "CurseForge" }).first().waitFor();
+      assert.deepEqual((await calls(page, "search_resources")).slice(requests.length)
+        .map(({request}) => [request.source, request.page.offset]), [["curseforge-v1", 0]]);
+      await page.close();
+    }
+    {
+      const page = await browser.newPage();
+      await setup(page, "mod");
+      await page.getByLabel("来源", { exact: true }).selectOption("all");
+      const rows = page.locator(".catalog-row").filter({ hasText: "Sodium" });
+      await rows.nth(1).waitFor();
+      assert.match(await rows.nth(0).innerText(), /Modrinth/);
+      assert.match(await rows.nth(1).innerText(), /CurseForge/);
+      await rows.nth(1).getByText("性能优化", { exact: true }).waitFor();
+      await rows.nth(1).click();
+      await page.getByRole("link", { name: "查看 CurseForge" }).waitFor();
+      await page.waitForFunction(() => window.calls.some(call =>
+        call.cmd === "list_resource_files" && call.args.request.source === "curseforge-v1"));
+      await page.close();
+    }
     for (const [width, height, holdLast] of [[1280, 820, true], [900, 620, false], [390, 740, false]]) {
       const page = await browser.newPage({ viewport: { width, height } });
       await setup(page, "mod", { longCatalog: true, retry: true, holdLast });

@@ -6,6 +6,7 @@ import {
   downloadsLabel,
   gameVersions,
   isReleaseGameVersion,
+  projectTags,
   sourceLabel,
 } from "../lib/resourcePresentation";
 
@@ -38,6 +39,17 @@ export function ProjectTitle({ project }: { project: ResourceProject }) {
       {translation && translation !== project.title && (
         <small>{project.title}</small>
       )}
+    </span>
+  );
+}
+
+export function ProjectTags({ project }: { project: ResourceProject }) {
+  const tags = projectTags(project.categories);
+  if (!tags.length) return null;
+  return (
+    <span className="project-tags">
+      <span className="sr-only">特点 </span>
+      {tags.map((tag) => <span className="project-tag" key={tag}>{tag}</span>)}
     </span>
   );
 }

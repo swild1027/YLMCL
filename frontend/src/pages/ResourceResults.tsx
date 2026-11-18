@@ -4,11 +4,38 @@ import {
   categoryToWire, type ResourceProject, type ResourceQueryResult, type ResourceSource,
 } from "../lib/acquisition";
 import { getErrorMessage } from "../lib/gateway";
+import type { CatalogSource } from "../lib/downloadCenter";
 import { nativeResourceGateway as gateway } from "../lib/nativeResourceGateway";
+import { sourceLabel } from "../lib/resourcePresentation";
 import type { ResourceCategory } from "./NativeResourceSearch";
-import { ProjectCover, ProjectMetrics, ProjectTitle } from "./ResourceProjectSummary";
+import { ProjectCover, ProjectMetrics, ProjectTags, ProjectTitle } from "./ResourceProjectSummary";
 
 type OpenProject = (project: ResourceProject, row: HTMLButtonElement) => void;
+type Cursor = { source: ResourceSource; offset: number };
+type SourceFailure = Cursor & { message: string };
+type Catalog = {
+  completed: Cursor[];
+  items: ResourceProject[];
+  next: Cursor[];
+  failures: SourceFailure[];
+};
+const sources: ResourceSource[] = ["modrinth-v2", "curseforge-v1"];
+const projectKey = (item: ResourceProject) => `${item.source_id}:${item.project_id}`;
+
+function appendBatch(previous: ResourceProject[], pages: ResourceQueryResult[]) {
+  const items = [...previous];
+  const seen = new Set(items.map(projectKey));
+  const length = Math.max(0, ...pages.map((page) => page.items.length));
+  for (let rank = 0; rank < length; rank++) {
+    for (const page of pages) {
+      const item = page.items[rank];
+      if (!item || seen.has(projectKey(item))) continue;
+      items.push(item);
+      seen.add(projectKey(item));
+    }
+  }
+  return items;
+}
 
 const ResourceRow = memo(function ResourceRow({
   item, onOpen,
@@ -19,6 +46,7 @@ const ResourceRow = memo(function ResourceRow({
         <ProjectCover project={item} />
         <span className="catalog-row-content">
           <ProjectTitle project={item} />
+          <ProjectTags project={item} />
           {item.summary && (
             <span className="catalog-row-summary" title={item.summary}>{item.summary}</span>
           )}
@@ -35,7 +63,7 @@ export default function ResourceResults({
 }: {
   category: ResourceCategory;
   label: string;
-  source: ResourceSource;
+  source: CatalogSource;
   query: string;
   game?: string;
   loader?: string;
@@ -44,11 +72,12 @@ export default function ResourceResults({
   onOpen: OpenProject;
   onClear: () => void;
 }) {
-  const [request, setRequest] = useState({ offset: 0 });
-  const [results, setResults] = useState<ResourceQueryResult | null>(null);
-  const [error, setError] = useState("");
+  const [request, setRequest] = useState<Cursor[]>(() =>
+    (source === "all" ? sources : [source]).map((source) => ({ source, offset: 0 })),
+  );
+  const [catalog, setCatalog] = useState<Catalog | null>(null);
   const end = useRef<HTMLDivElement>(null);
-  const pending = results?.page.offset !== request.offset;
+  const pending = catalog?.completed !== request;
 
   useLayoutEffect(() => {
     end.current?.closest(".center-pane")?.scrollTo(0, 0);
@@ -56,55 +85,74 @@ export default function ResourceResults({
 
   useEffect(() => {
     let active = true;
-    async function load() {
-      try {
-        const page = await gateway.search({
-          category: categoryToWire[category], source, search: query,
-          game_version: game, loader, page: { offset: request.offset, limit: 20 },
+    const limit = source === "all" ? 10 : 20;
+    void Promise.allSettled(request.map(async ({ source, offset }) => {
+      const result = await gateway.search({
+        category: categoryToWire[category], source, search: query,
+        game_version: game, loader, page: { offset, limit },
+      });
+      if (result.page.offset !== offset || !(result.page.limit > 0))
+        throw new Error("资源来源返回了无效的分页位置");
+      return result;
+    })).then((responses) => {
+      if (!active) return;
+      const requested = new Set(request.map((cursor) => cursor.source));
+      setCatalog((previous) => {
+        const next = previous?.next.filter((cursor) => !requested.has(cursor.source)) ?? [];
+        const failures = previous?.failures.filter((entry) => !requested.has(entry.source)) ?? [];
+        const pages: ResourceQueryResult[] = [];
+        responses.forEach((response, index) => {
+          const cursor = request[index];
+          if (response.status === "rejected") {
+            failures.push({ ...cursor, message: getErrorMessage(response.reason) });
+            return;
+          }
+          const { page } = response.value;
+          pages.push(response.value);
+          if (page.has_more) next.push({ source: cursor.source, offset: page.offset + page.limit });
         });
-        if (!active) return;
-        if (page.page.offset !== request.offset || !(page.page.limit > 0))
-          throw new Error("资源来源返回了无效的分页位置");
-        setResults((previous) => {
-          const items = previous?.items ?? [];
-          const seen = new Set(items.map((item) => item.project_id));
-          const additions = page.items.filter((item) => {
-            if (seen.has(item.project_id)) return false;
-            seen.add(item.project_id);
-            return true;
-          });
-          return { ...page, items: [...items, ...additions] };
-        });
-      } catch (cause) {
-        if (active) setError(getErrorMessage(cause));
-      }
-    }
-    void load();
+        return { completed: request, items: appendBatch(previous?.items ?? [], pages), next, failures };
+      });
+    });
     return () => { active = false; };
   }, [category, source, query, game, loader, request]);
 
-  const page = results?.page;
   useEffect(() => {
     const marker = end.current;
-    if (!marker || !browsing || pending || error || !page?.has_more) return;
+    if (!marker || !browsing || pending || !catalog?.next.length) return;
     const observer = new IntersectionObserver(([entry]) => {
       if (entry.isIntersecting)
-        setRequest((current) => current.offset === page.offset
-          ? { offset: page.offset + page.limit }
-          : current);
+        setRequest((current) => current === catalog.completed ? catalog.next : current);
     }, { root: marker.closest(".center-pane"), rootMargin: "0px 0px 600px 0px" });
     observer.observe(marker);
     return () => observer.disconnect();
-  }, [page, browsing, pending, error]);
+  }, [catalog, browsing, pending]);
+
+  const failures = catalog?.failures ?? [];
+
+  const renderFailure = (failure: SourceFailure) => (
+        <div className="catalog-source-warning" key={failure.source}>
+          <p role="alert">
+            {sourceLabel(failure.source)} {failure.offset ? "下一页加载失败" : "资源目录暂时无法读取"}：{failure.message}
+          </p>
+          <button className="button" disabled={pending} onClick={() => {
+            setRequest((current) => current === catalog?.completed ? [failure] : current);
+          }}>重试</button>
+          {failure.source === "curseforge-v1" && (
+            <a className="button" href="#settings?section=sources">CurseForge 设置</a>
+          )}
+        </div>
+      );
 
   return (
     <>
-      {results && results.items.length > 0 && (
+      {failures.filter((entry) => entry.offset === 0).map(renderFailure)}
+      {catalog && catalog.items.length > 0 && (
         <ul className="catalog-list" aria-label={query ? "搜索结果" : `热门${label}`}>
-          {results.items.map((item) => <ResourceRow key={item.project_id} item={item} onOpen={onOpen} />)}
+          {catalog.items.map((item) => <ResourceRow key={projectKey(item)} item={item} onOpen={onOpen} />)}
         </ul>
       )}
-      {!pending && !page?.has_more && !results?.items.length && (
+      {!pending && !catalog?.next.length && !catalog?.items.length && !failures.length && (
         <div className="catalog-state" role="status">
           <strong>没有找到{label}</strong>
           <p>{query || matching
@@ -114,20 +162,8 @@ export default function ResourceResults({
         </div>
       )}
       <div ref={end} className="catalog-page-end">
-        {error ? (
-          <div className="catalog-state">
-            <p role="alert">{request.offset ? "下一页加载失败" : "资源目录暂时无法读取"}：{error}</p>
-            <button className="button" onClick={() => {
-              setError("");
-              setRequest({ ...request });
-            }}>重试</button>
-            {source === "curseforge-v1" && (
-              <a className="button" href="#settings?section=sources">CurseForge 设置</a>
-            )}
-          </div>
-        ) : (
-          <p role="status">{pending && (request.offset ? `正在加载更多${label}…` : `正在加载${label}…`)}</p>
-        )}
+        {failures.filter((entry) => entry.offset > 0).map(renderFailure)}
+        <p role="status">{pending && (catalog?.items.length ? `正在加载更多${label}…` : `正在加载${label}…`)}</p>
       </div>
     </>
   );

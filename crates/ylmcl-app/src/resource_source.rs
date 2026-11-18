@@ -156,6 +156,26 @@ fn project_from_hit(hit: &Value, category: AcquisitionCategory) -> Option<Resour
         .and_then(|url| reqwest::Url::parse(url).ok())
         .filter(|url| url.scheme() == "https" && url.host_str() == Some("cdn.modrinth.com"))
         .map(|url| url.to_string());
+    let (loaders, categories) = strings(hit.get("categories")).into_iter().partition(|tag| {
+        matches!(
+            tag.as_str(),
+            "fabric"
+                | "forge"
+                | "neoforge"
+                | "quilt"
+                | "liteloader"
+                | "rift"
+                | "modloader"
+                | "ornithe"
+                | "babric"
+                | "legacy-fabric"
+                | "datapack"
+                | "iris"
+                | "optifine"
+                | "canvas"
+                | "vanilla"
+        )
+    });
     Some(ResourceProject {
         source_id: MODRINTH_SOURCE_ID.to_string(),
         project_id: project_id.to_string(),
@@ -175,7 +195,8 @@ fn project_from_hit(hit: &Value, category: AcquisitionCategory) -> Option<Resour
             .and_then(Value::as_str)
             .map(str::to_string),
         game_versions: strings(hit.get("versions")),
-        loaders: strings(hit.get("categories")),
+        loaders,
+        categories,
     })
 }
 

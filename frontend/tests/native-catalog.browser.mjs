@@ -198,7 +198,9 @@ try {
     );
   }
   await page.getByText("部分组件来源暂时不可用", { exact: true }).click();
+  await page.evaluate(() => { delete window.__resolveCatalog.B; });
   await page.getByRole("button", { name: "重新读取组件" }).click();
+  await page.waitForFunction(() => window.__resolveCatalog.B);
   assert.equal(
     await page
       .getByRole("button", { name: "下载并安装", exact: true })

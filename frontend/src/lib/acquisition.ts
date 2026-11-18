@@ -89,6 +89,7 @@ export interface ResourceProject {
   summary?: string;
   game_versions?: string[];
   loaders?: string[];
+  categories?: string[];
 }
 export interface ResourceFilesResponse {
   source_id: string;

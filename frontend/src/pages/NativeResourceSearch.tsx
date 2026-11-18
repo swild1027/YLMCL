@@ -3,10 +3,10 @@ import { Archive, FolderDown, Search, X } from "lucide-react";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import {
   type ResourceProject,
-  type ResourceSource,
 } from "../lib/acquisition";
 import {
   downloadCategories,
+  type CatalogSource,
   type DownloadCategory,
 } from "../lib/downloadCenter";
 import ResourceResults from "./ResourceResults";
@@ -27,8 +27,8 @@ export default function NativeResourceSearch({
   category: ResourceCategory;
   instanceId: string;
   visible: boolean;
-  source: ResourceSource;
-  onSourceChange: (source: ResourceSource) => void;
+  source: CatalogSource;
+  onSourceChange: (source: CatalogSource) => void;
   onOpenJob: (id: string) => void;
 }) {
   const store = useNativeInstances();
@@ -142,12 +142,13 @@ export default function NativeResourceSearch({
               aria-label="来源"
               value={source}
               onChange={(event) => {
-                const selected = event.target.value as ResourceSource;
+                const selected = event.target.value as CatalogSource;
                 if (selected === source) return;
                 onSourceChange(selected);
                 search(query);
               }}
             >
+              <option value="all">全部</option>
               <option value="modrinth-v2">Modrinth</option>
               <option value="curseforge-v1">CurseForge</option>
             </select>
@@ -170,7 +171,7 @@ export default function NativeResourceSearch({
               仅看适配「{target.name}」的资源
             </label>
           ) : (
-            !query && <span>按下载量排序</span>
+            !query && <span>{source === "all" ? "按各来源热度交错排列" : "按下载量排序"}</span>
           )}
         </div>
         {awaitingTarget ? (

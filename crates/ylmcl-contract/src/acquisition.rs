@@ -660,6 +660,8 @@ pub struct ResourceProject {
     pub game_versions: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub loaders: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub categories: Vec<String>,
 }
 
 /// An empty result must explain the active filters. A network/source failure

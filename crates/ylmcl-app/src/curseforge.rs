@@ -472,9 +472,19 @@ pub(crate) struct Project {
     logo: Option<Logo>,
     links: Links,
     #[serde(default)]
+    categories: Vec<ProjectCategory>,
+    #[serde(default)]
     latest_files_indexes: Vec<FileIndex>,
     #[serde(default)]
     latest_files: Vec<File>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ProjectCategory {
+    slug: String,
+    #[serde(default)]
+    is_class: bool,
 }
 
 #[derive(Deserialize)]
@@ -540,6 +550,12 @@ impl Project {
             summary: Some(self.summary),
             game_versions,
             loaders,
+            categories: self
+                .categories
+                .into_iter()
+                .filter(|category| !category.is_class)
+                .map(|category| category.slug)
+                .collect(),
         }
     }
 }
