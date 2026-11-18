@@ -6,15 +6,8 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import {
-  Box,
-  Download,
-  Images,
-  Layers,
-  Package,
-  Puzzle,
-  Sun,
-} from "lucide-react";
+import { ArrowDownToLine } from "lucide-react";
+import ResourceItem from "../components/ResourceItem";
 import {
   downloadCategories,
   downloadHash,
@@ -30,16 +23,6 @@ import "./download-center.css";
 const AcquisitionSample = __YLMCL_NATIVE__
   ? null
   : lazy(() => import("./AcquisitionSample"));
-
-const categoryIcons = {
-  game: Box,
-  mod: Puzzle,
-  modpack: Package,
-  shader: Sun,
-  resourcepack: Images,
-  datapack: Layers,
-  tasks: Download,
-};
 
 type Props = {
   category: DownloadCategory;
@@ -97,7 +80,6 @@ export default function DownloadCenter({
       <div className="center-layout">
         <nav className="center-nav" aria-label="下载分类">
           {downloadCategories.map(([id, name]) => {
-            const Icon = categoryIcons[id];
             return (
               <a
                 key={id}
@@ -105,7 +87,7 @@ export default function DownloadCenter({
                 className={id === "tasks" ? "center-nav-tasks" : undefined}
                 aria-current={id === category ? "page" : undefined}
               >
-                <Icon size={16} aria-hidden="true" />
+                {id === "tasks" ? <ArrowDownToLine size={17} /> : <ResourceItem category={id} />}
                 {id === "game" ? "原版游戏" : id === "tasks" ? "下载任务" : name}
               </a>
             );

@@ -59,7 +59,7 @@ export function NativeDownloadIndicator({
       onClick={onOpen}
     >
       <ArrowDownToLine size={17} aria-hidden="true" />
-      <span className="task-trigger-label">任务</span>
+      <span className="task-trigger-label">下载任务</span>
       {tasks.length > 0 ? (
         <span className="task-trigger-count" aria-hidden="true">{tasks.length}</span>
       ) : (busy || attention) && (

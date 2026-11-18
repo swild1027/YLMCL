@@ -418,6 +418,14 @@ try {
   await page.waitForFunction(() =>
     window.calls.some(({ command }) => command === "version_scan_status"),
   );
+  const choices = page.getByRole("region", { name: "我的实例" });
+  const resources = page.getByRole("region", { name: "探索资源" });
+  await choices.getByRole("button", { name: /^林间小屋/ }).click();
+  await page.getByRole("region", { name: "当前实例 林间小屋" }).waitFor();
+  assert.equal(await resources.getByRole("link", { name: /^模组/ }).getAttribute("href"), "#download?category=mod&instance=fabric");
+  assert.equal(await resources.getByRole("link", { name: /^整合包/ }).getAttribute("href"), "#download?category=modpack");
+  await choices.getByRole("button", { name: /^原版存档/ }).click();
+  await page.getByRole("region", { name: "当前实例 原版存档" }).waitFor();
   await page.getByRole("link", { name: "游戏实例" }).click();
   await page.getByRole("heading", { name: "游戏实例", exact: true }).waitFor();
   await page.getByRole("navigation", { name: "主导航" }).waitFor();
@@ -495,6 +503,7 @@ try {
   await search.fill("");
 
   await page.getByRole("button", { name: "取消扫描" }).click();
+  await library.getByText("查找本机版本", { exact: true }).click();
   await page.getByRole("status").filter({ hasText: "扫描已取消" }).waitFor();
   await library
     .getByRole("button", { name: "扫描已知目录", exact: true })
@@ -926,7 +935,7 @@ try {
   );
   await page.getByRole("link", { name: "设置", exact: true }).click();
   await page.getByRole("button", { name: "浅色", exact: true }).click();
-  await page.getByLabel("配色", { exact: true }).selectOption("cherry");
+  await page.getByRole("button", { name: "樱花林", exact: true }).click();
   assert.equal(await page.locator("html").getAttribute("data-theme"), "light");
   assert.equal(await page.locator("html").getAttribute("data-biome"), "cherry");
 
@@ -943,7 +952,7 @@ try {
   await settingSections
     .getByRole("link", { name: "外观", exact: true })
     .click();
-  await page.getByLabel("配色", { exact: true }).waitFor();
+  await page.getByRole("group", { name: "生物群系配色" }).waitFor();
   await settingSections
     .getByRole("link", { name: "下载", exact: true })
     .click();
@@ -1028,7 +1037,7 @@ try {
       });
     await page.getByRole("link", { name: "设置", exact: true }).click();
     await page.getByRole("button", { name: "深色", exact: true }).click();
-    await page.getByLabel("配色", { exact: true }).selectOption("forest");
+    await page.getByRole("button", { name: "森林", exact: true }).click();
     await screenshot("settings-dark");
     await page.keyboard.press("Control+k");
     await quickSearch.waitFor();

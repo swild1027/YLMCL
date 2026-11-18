@@ -16,6 +16,7 @@ import {
 import { DEFAULT_SETTINGS, getErrorMessage } from "../lib/gateway";
 import { useLauncher } from "../lib/store";
 import type { Settings as LauncherSettings } from "../lib/types";
+import BiomePicker from "../components/BiomePicker";
 import "./secondary.css";
 
 const tabs = [
@@ -25,15 +26,6 @@ const tabs = [
   ["about", "关于", Info],
 ] as const;
 type SettingsTab = (typeof tabs)[number][0];
-const biomes = [
-  { id: "forest", name: "森林", description: "树影之间，安静出发" },
-  { id: "cherry", name: "樱花", description: "把春日留在每次启动" },
-  { id: "desert", name: "沙丘", description: "暖沙与落日，一路向远方" },
-  { id: "snow", name: "雪原", description: "清冷天光，纯粹而轻盈" },
-  { id: "nether", name: "下界", description: "熔岩微光，冒险正当时" },
-  { id: "end", name: "末地", description: "穿过紫色静谧，抵达未知" },
-] as const;
-
 export default function Settings({
   notify,
 }: {
@@ -237,44 +229,7 @@ export default function Settings({
                 <p id="biome-theme-help">
                   让界面带上世界的颜色。选择后点击「保存设置」应用。
                 </p>
-                <div
-                  className="biome-options"
-                  role="group"
-                  aria-labelledby="biome-theme-label"
-                  aria-describedby="biome-theme-help"
-                >
-                  {biomes.map((biome) => {
-                    const selected = (draft.biome ?? "forest") === biome.id;
-                    return (
-                      <button
-                        type="button"
-                        key={biome.id}
-                        className={`biome-option ${selected ? "selected" : ""}`}
-                        aria-pressed={selected}
-                        onClick={() => patch("biome", biome.id)}
-                      >
-                        <span
-                          className={`biome-theme-preview biome-preview-${biome.id}`}
-                          aria-hidden="true"
-                        >
-                          <i className="biome-horizon" />
-                          <i className="biome-ground" />
-                          <i className="biome-landmark" />
-                          <i className="biome-light" />
-                        </span>
-                        <span className="biome-option-caption">
-                          <span className="biome-option-name">
-                            {biome.name}
-                            {selected && <Check size={14} aria-hidden="true" />}
-                          </span>
-                          <span className="biome-option-description">
-                            {biome.description}
-                          </span>
-                        </span>
-                      </button>
-                    );
-                  })}
-                </div>
+                <BiomePicker value={draft.biome ?? "forest"} onChange={(value) => patch("biome", value)} />
               </div>
               <div className="setting-row">
                 <div>

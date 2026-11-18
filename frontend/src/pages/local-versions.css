@@ -30,7 +30,7 @@
 
 .version-library-search {
   flex: 1 1 230px;
-  max-width: 400px;
+  background: var(--surface);
   min-height: 36px;
   padding: 0 10px;
   border: 1px solid var(--border);
@@ -74,13 +74,31 @@
   gap: 12px;
 }
 
-/* The pool selector sits beside the page title and opens over the version list. */
-.version-library .version-library-heading {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(235px, 310px);
-  align-items: center;
+.version-library .version-library-heading { flex-wrap: wrap; }
+.version-library-toolbar .version-pool-picker { flex: 0 1 240px; }
+.version-library-search:focus-within { outline: 2px solid var(--accent); }
+.version-library-search input:focus-visible { outline: none; }
+.version-directory-tools {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 6px 16px;
+  margin-top: 8px;
 }
-
+.version-directory-tools summary {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: fit-content;
+  min-height: 34px;
+  cursor: pointer;
+  color: var(--muted);
+  font-size: 13px;
+  list-style: none;
+}
+.version-directory-tools details[open] summary svg:last-child { transform: rotate(180deg); }
+.version-directory-tools details[open] .version-library-actions { padding-block: 6px; }
+.version-directory-tools summary:hover { color: var(--text); }
 .version-pool-picker {
   position: relative;
   z-index: 2;
@@ -98,7 +116,7 @@
 
 .version-pool-trigger {
   grid-template-columns: 20px minmax(0, 1fr) 16px;
-  min-height: 53px;
+  min-height: 42px;
   padding: 7px 12px;
   border: 1px solid var(--border);
   border-radius: 8px;
@@ -721,9 +739,7 @@ img.version-cover,
     font-size: 12px;
   }
 
-  .version-library .version-library-heading {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  .version-library-toolbar .version-pool-picker { flex-basis: 100%; }
 
   .version-library-actions {
     gap: 7px;

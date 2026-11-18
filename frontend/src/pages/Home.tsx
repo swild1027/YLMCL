@@ -1,14 +1,17 @@
 import {
-  ArrowRight,
-  Box,
   ChevronRight,
   Clock3,
-  Download,
-  FolderOpen,
+  PackagePlus,
   Play,
   Plus,
   Settings2,
+  UserRound,
 } from "lucide-react";
+import {
+  InstanceChoice,
+  LaunchScene,
+  ResourceLinks,
+} from "../components/LaunchWorkspace";
 import { useLauncher } from "../lib/store";
 import type { Instance } from "../lib/types";
 import Terrain from "../components/Terrain";
@@ -17,6 +20,7 @@ export interface HomeProps {
   selectedId: string;
   onSelect: (id: string) => void;
   onCreate: () => void;
+  onImport: () => void;
   onManage: (instance: Instance) => void;
   onLaunch: (instance: Instance) => void;
   onNavigate: (route: string) => void;
@@ -26,21 +30,29 @@ export default function Home({
   onSelect,
   onCreate,
   onManage,
+  onImport,
   onLaunch,
   onNavigate,
 }: HomeProps) {
-  const { instances, tasks, loading, account } = useLauncher();
+  const { instances, loading, account } = useLauncher();
   const selected = instances.find((i) => i.id === selectedId) ?? instances[0];
+  const shortlist = instances.slice(0, 3);
+  if (selected && !shortlist.includes(selected))
+    shortlist[shortlist.length - 1] = selected;
   return (
     <div className="home-page">
       <header className="page-header">
-        <div>
-          <h1>开始游戏</h1>
-        </div>
-        {selected && <button className="button" onClick={onCreate}>
-          <Plus size={16} />
-          下载游戏
-        </button>}
+        <h1>开始游戏</h1>
+        {selected && (
+          <div className="button-group">
+            <button className="button" onClick={onImport}>
+              <PackagePlus size={16} /> 导入整合包
+            </button>
+            <button className="button" onClick={onCreate}>
+              <Plus size={16} /> 下载游戏
+            </button>
+          </div>
+        )}
       </header>
       {loading ? (
         <div
@@ -48,151 +60,97 @@ export default function Home({
           aria-label="正在加载游戏实例"
         />
       ) : selected ? (
-        <section className="world-panel" aria-label="当前游戏实例">
-          <div className="world-art" aria-hidden="true">
-            <Terrain cover={selected.cover} />
-          </div>
-          <div className="world-content">
-            <h2>{selected.name}</h2>
-            {selected.description && <p>{selected.description}</p>}
-            <div className="world-tags">
-              <span>
-                <Box size={13} />
-                {selected.version}
-              </span>
-              <span>
-                {selected.loader === "Vanilla" ? "原版" : selected.loader}
-              </span>
-              <span>
-                <Clock3 size={13} />
-                {selected.playTimeMinutes
-                  ? `${(selected.playTimeMinutes / 60).toFixed(1)} 小时`
-                  : "尚未游玩"}
-              </span>
-            </div>
-          </div>
-          <div className="world-launch">
-            <button
-              className="button button-primary launch-button"
-              onClick={() => onLaunch(selected)}
-            >
-              <Play size={17} fill="currentColor" />
-              启动游戏
-              <ArrowRight size={16} />
-            </button>
-            <button
-              className="icon-button world-manage"
-              aria-label="管理当前实例"
-              onClick={() => onManage(selected)}
-            >
-              <Settings2 size={19} />
-            </button>
-            <p>当前玩家 <strong>{account.name}</strong></p>
-          </div>
-        </section>
-      ) : (
-        <section className="empty-state">
-          <Box size={32} />
-          <h2>从第一个世界开始</h2>
-          <p>下载游戏，将版本、模组和存档放在一起。</p>
-          <button className="button button-primary" onClick={onCreate}>
-            下载游戏
-          </button>
-        </section>
-      )}
-      <section className="recent-section">
-        <header className="section-heading">
-          <div>
-            <h2>
-              我的实例 <span className="subtle-count">{instances.length}</span>
-            </h2>
-          </div>
-          <button
-            className="text-button"
-            onClick={() => onNavigate("instances")}
-          >
-            管理全部
-            <ChevronRight size={14} />
-          </button>
-        </header>
-        <div className="instance-grid">
-          {loading
-            ? [0, 1, 2].map((i) => (
-                <div key={i} className="instance-card skeleton card-skeleton" />
-              ))
-            : instances.slice(0, 3).map((instance) => (
-                <button
-                  key={instance.id}
-                  className={`instance-card ${selected?.id === instance.id ? "is-selected" : ""}`}
-                  onClick={() => onSelect(instance.id)}
-                  onDoubleClick={() => onManage(instance)}
-                  aria-pressed={selected?.id === instance.id}
-                >
-                  <div className="instance-art">
-                    <Terrain cover={instance.cover} />
-                    <span className="loader-label">
-                      {instance.loader === "Vanilla" ? "原版" : instance.loader}
-                    </span>
-                  </div>
-                  <div className="instance-caption">
-                    <div>
-                      <strong>{instance.name}</strong>
-                      <span>Minecraft {instance.version}</span>
-                    </div>
-                    <span className="selection-mark">
-                      {selected?.id === instance.id ? (
-                        "已选择"
-                      ) : (
-                        <ChevronRight size={16} />
-                      )}
-                    </span>
-                  </div>
-                </button>
-              ))}
-        </div>
-      </section>
-      <section className="home-bottom">
-        <button
-          className="discovery-row"
-          onClick={() => onNavigate("resources")}
+        <LaunchScene
+          current
+          title={selected.name}
+          meta={
+            <>
+              Minecraft {selected.version} <span>·</span>{" "}
+              {selected.loader === "Vanilla" ? "原版" : selected.loader}
+            </>
+          }
+          footer={
+            <>
+              <dl className="scene-facts">
+                <div>
+                  <dt>
+                    <UserRound size={15} /> 当前玩家
+                  </dt>
+                  <dd>{account.name}</dd>
+                </div>
+                <div>
+                  <dt>
+                    <Clock3 size={15} /> 游玩时长
+                  </dt>
+                  <dd>
+                    {selected.playTimeMinutes
+                      ? (selected.playTimeMinutes / 60).toFixed(1) + " 小时"
+                      : "尚未游玩"}
+                  </dd>
+                </div>
+              </dl>
+              <button className="button" onClick={() => onManage(selected)}>
+                <Settings2 size={15} /> 管理当前实例
+              </button>
+            </>
+          }
         >
-          <span className="voxel-mark" aria-hidden="true">
-            <i />
-            <i />
-            <i />
-          </span>
-          <div>
-            <h2>发现资源</h2>
-            <p>整合包、模组、光影与资源包</p>
-          </div>
-          <ArrowRight size={22} />
-        </button>
-        <div className="quick-links">
-          <button onClick={() => onNavigate("downloads")}>
-            <Download size={17} />
-            <div>
-              <strong>下载任务</strong>
-              <span>
-                {
-                  tasks.filter((t) =>
-                    ["downloading", "queued", "paused"].includes(t.status),
-                  ).length
-                }{" "}
-                个模拟任务
-              </span>
-            </div>
-            <ChevronRight size={15} />
+          <button
+            className="button button-primary"
+            onClick={() => onLaunch(selected)}
+          >
+            <Play size={16} /> 启动游戏
           </button>
-          <button onClick={() => onNavigate("java")}>
-            <FolderOpen size={17} />
-            <div>
-              <strong>运行环境</strong>
-              <span>管理 Java 与版本兼容</span>
-            </div>
-            <ChevronRight size={15} />
+          {selected.description && (
+            <p className="launch-note">{selected.description}</p>
+          )}
+        </LaunchScene>
+      ) : (
+        <LaunchScene
+          title="从第一个世界开始"
+          meta="选择 Minecraft 版本，或导入已有整合包。"
+        >
+          <button className="button button-primary" onClick={onCreate}>
+            <Play size={16} /> 下载游戏
           </button>
+          <button className="button" onClick={onImport}>
+            导入本地整合包
+          </button>
+        </LaunchScene>
+      )}
+      {!loading && (
+        <div className={selected ? "home-columns" : "home-columns empty"}>
+          {selected && (
+            <section className="home-library" aria-label="我的实例">
+              <header className="home-section-title">
+                <h2>
+                  我的实例 <span>{instances.length}</span>
+                </h2>
+                <button
+                  className="text-button"
+                  onClick={() => onNavigate("instances")}
+                >
+                  打开实例库 <ChevronRight size={15} />
+                </button>
+              </header>
+              <div className="home-instance-list">
+                {shortlist.map((item) => (
+                  <InstanceChoice
+                    key={item.id}
+                    name={item.name}
+                    subtitle={`Minecraft ${item.version} · ${item.loader === "Vanilla" ? "原版" : item.loader}`}
+                    artwork={<Terrain cover={item.cover} />}
+                    selected={selected.id === item.id}
+                    onSelect={() => onSelect(item.id)}
+                    onManage={() => onManage(item)}
+                  />
+                ))}
+              </div>
+            </section>
+          )}
+          <ResourceLinks />
         </div>
-      </section>
+      )}
     </div>
   );
 }

@@ -429,6 +429,16 @@ export default function NativeVersionLibrary({
         <div>
           <h1 id="version-library-title">游戏实例</h1>
         </div>
+        <div className="version-library-actions">
+          <button className="button" onClick={onImport}>
+            <PackagePlus size={16} /> 导入整合包
+          </button>
+          <button className="button button-primary" onClick={onDownload}>
+            <Download size={16} /> 下载游戏
+          </button>
+        </div>
+      </header>
+      <div className="version-library-toolbar">
         <VersionPoolPicker
           pools={sources}
           current={current}
@@ -437,8 +447,6 @@ export default function NativeVersionLibrary({
             setPoolId(id);
           }}
         />
-      </header>
-      <div className="version-library-toolbar">
         <div className="version-search version-library-search">
           <Search size={17} aria-hidden="true" />
           <input
@@ -468,48 +476,50 @@ export default function NativeVersionLibrary({
         >
           <Heart size={16} aria-hidden="true" /> 仅收藏
         </button>
-        <div className="version-library-actions">
-          <button
-            className="button"
-            disabled={busy}
-            onClick={() => void perform(addFolder)}
-          >
-            <FolderPlus size={16} /> 添加已有文件夹
-          </button>
-          {scan.running ? (
+      </div>
+      <div className="version-directory-tools">
+        <details>
+          <summary>
+            <FolderPlus size={16} /> 查找本机版本 <ChevronDown size={14} />
+          </summary>
+          <div className="version-library-actions">
             <button
               className="button"
-              disabled={busy || scan.cancelling}
-              onClick={() => void perform(scan.cancel)}
+              disabled={busy}
+              onClick={() => void perform(addFolder)}
             >
-              <X size={18} /> {scan.cancelling ? "正在取消…" : "取消扫描"}
+              <FolderPlus size={16} /> 添加已有文件夹
             </button>
-          ) : (
-            <>
-              <button
-                className="button"
-                disabled={busy}
-                onClick={() => void perform(() => scan.start(false))}
-              >
-                <RefreshCw size={18} /> 扫描已知目录
-              </button>
-              <button
-                className="button"
-                title="扫描固定磁盘，查找其他 Minecraft 目录"
-                disabled={busy}
-                onClick={() => void perform(() => scan.start(true))}
-              >
-                深度扫描
-              </button>
-            </>
-          )}
-          <button className="button" onClick={onImport}>
-            <PackagePlus size={16} /> 导入整合包
+            {!scan.running && (
+              <>
+                <button
+                  className="button"
+                  disabled={busy}
+                  onClick={() => void perform(() => scan.start(false))}
+                >
+                  <RefreshCw size={18} /> 扫描已知目录
+                </button>
+                <button
+                  className="button"
+                  title="扫描固定磁盘，查找其他 Minecraft 目录"
+                  disabled={busy}
+                  onClick={() => void perform(() => scan.start(true))}
+                >
+                  深度扫描
+                </button>
+              </>
+            )}
+          </div>
+        </details>
+        {scan.running && (
+          <button
+            className="button"
+            disabled={busy || scan.cancelling}
+            onClick={() => void perform(scan.cancel)}
+          >
+            <X size={18} /> {scan.cancelling ? "正在取消…" : "取消扫描"}
           </button>
-          <button className="button button-primary" onClick={onDownload}>
-            <Download size={16} /> 下载游戏
-          </button>
-        </div>
+        )}
       </div>
       <div className="version-library-meta">
         <span>

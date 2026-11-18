@@ -990,13 +990,6 @@
 .biome-option-name > svg {
   color: var(--accent);
 }
-.biome-option-description {
-  display: block;
-  color: var(--faint);
-  font-size: 10px;
-  line-height: 1.7;
-  margin-top: 3px;
-}
 .setting-row {
   display: flex;
   justify-content: space-between;

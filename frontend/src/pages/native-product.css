@@ -13,8 +13,7 @@
   margin-top: 5px;
   font-size: 13px;
 }
-.native-page-actions,
-.native-first-run-actions {
+.native-page-actions {
   display: flex;
   gap: 10px;
   flex-wrap: wrap;
@@ -29,226 +28,6 @@
   color: var(--danger);
   border-radius: 8px;
   margin-bottom: 18px;
-}
-.native-current-instance {
-  display: grid;
-  grid-template-columns: minmax(128px, 23%) minmax(0, 1fr) minmax(176px, 220px);
-  gap: 20px;
-  align-items: center;
-  padding: 16px;
-  background: var(--surface);
-  border-radius: var(--radius);
-}
-.native-world-art,
-.native-first-run-art {
-  position: relative;
-  display: grid;
-  place-items: center;
-  min-height: 154px;
-  align-self: stretch;
-  min-width: 0;
-  overflow: hidden;
-  border-radius: 7px;
-}
-.native-world-art .terrain,
-.native-first-run-art .terrain {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-}
-.native-world-art .version-cover {
-  position: relative;
-  width: min(88px, 70%);
-  height: auto;
-  aspect-ratio: 1;
-}
-.native-current-copy h2 {
-  font-size: 25px;
-  line-height: 1.22;
-  letter-spacing: -0.6px;
-  overflow-wrap: anywhere;
-}
-.native-current-copy > p {
-  margin-top: 7px;
-}
-.native-instance-facts {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 12px;
-  margin-top: 12px;
-}
-.native-instance-facts dt {
-  color: var(--faint);
-  font-size: 12px;
-}
-.native-instance-facts dd {
-  margin: 2px 0 0;
-  font-size: 13px;
-  overflow-wrap: anywhere;
-}
-.native-current-actions {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: 10px;
-  min-width: 0;
-}
-.native-current-actions .native-runtime-compact .button-primary {
-  width: 100%;
-  min-height: 43px;
-  font-weight: 600;
-}
-.native-current-links {
-  display: flex;
-  gap: 6px;
-  flex-wrap: wrap;
-}
-.native-current-links .button {
-  min-height: 34px;
-  padding-inline: 8px;
-  flex: 1;
-  background: transparent;
-}
-.native-runtime-compact .secondary-intro {
-  margin-top: 7px;
-  font-size: 12px;
-}
-.native-first-run {
-  display: grid;
-  grid-template-columns: minmax(130px, 35%) minmax(0, 1fr);
-  gap: clamp(16px, 3vw, 32px);
-  padding: 16px;
-  background: var(--surface);
-  border-radius: var(--radius);
-}
-.native-first-run-art > svg:not(.terrain) {
-  position: relative;
-  color: #eef3e4;
-}
-.native-first-run-copy {
-  align-self: center;
-  min-width: 0;
-  padding-block: 8px;
-}
-.native-first-run h2 {
-  font-size: 24px;
-  line-height: 1.25;
-}
-.native-first-run p {
-  margin-top: 7px;
-  max-width: 580px;
-}
-.native-first-run-actions { margin: 16px 0 6px; }
-.native-library {
-  margin-top: 22px;
-}
-.native-section-heading {
-  display: flex;
-  justify-content: space-between;
-  gap: 20px;
-  align-items: center;
-  margin-bottom: 16px;
-}
-.native-section-heading h2 {
-  font-size: 17px;
-}
-.native-section-heading h2 span {
-  color: var(--faint);
-  font-weight: 400;
-  margin-left: 6px;
-}
-.native-section-heading p {
-  font-size: 12px;
-  margin-top: 4px;
-}
-.native-library-actions {
-  flex-wrap: nowrap;
-}
-.native-search {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  width: clamp(145px, 18vw, 245px);
-  padding: 0 11px;
-  border: 1px solid var(--border);
-  border-radius: 7px;
-  color: var(--muted);
-}
-.native-search:focus-within,
-.version-library-search:focus-within {
-  border-color: var(--accent);
-}
-.native-search input {
-  border: 0;
-  min-height: 35px;
-  padding-inline: 0;
-  width: 100%;
-  outline: none;
-}
-.native-instance-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 188px), 1fr));
-  gap: 12px;
-}
-.native-instance-card {
-  display: flex;
-  align-items: center;
-  min-width: 0;
-  min-height: 82px;
-  background: var(--surface);
-  border-radius: 8px;
-  border: 1px solid transparent;
-}
-.native-instance-card.selected {
-  border-color: var(--border);
-  background: var(--surface-hover);
-}
-.native-instance-select {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  flex: 1;
-  min-width: 0;
-  min-height: 80px;
-  text-align: left;
-  padding: 10px 8px 10px 12px;
-}
-.native-instance-select .version-cover {
-  flex: 0 0 36px;
-  width: 36px;
-  height: 36px;
-}
-.native-instance-choice-copy {
-  display: grid;
-  min-width: 0;
-  gap: 1px;
-}
-.native-instance-card:not(.selected):hover {
-  background: var(--surface-hover);
-}
-.native-instance-card.selected small {
-  color: var(--accent);
-}
-.native-instance-select > svg {
-  color: var(--muted);
-  margin-bottom: 3px;
-}
-.native-instance-select strong {
-  max-width: 100%;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-  font-size: 14px;
-}
-.native-instance-select span,
-.native-instance-select small {
-  color: var(--muted);
-  font-size: 12px;
-}
-.native-instance-card > .icon-button {
-  align-self: center;
-  margin-right: 7px;
 }
 .native-instance-row {
   display: flex;
@@ -600,53 +379,11 @@
 .native-job.native-job-paused .download-stage-spinner {
   animation-play-state: paused;
 }
-@media (max-width: 1030px) {
-  .native-current-instance {
-    grid-template-columns: 100px minmax(0, 1fr) 176px;
-    gap: 14px;
-  }
-  .native-world-art {
-    min-height: 112px;
-  }
-}
-@media (max-width: 835px) {
-  .native-current-instance {
-    grid-template-columns: 96px minmax(0, 1fr);
-    gap: 14px;
-  }
-  .native-current-actions {
-    grid-column: 1 / -1;
-    padding-top: 14px;
-    border-top: 1px solid var(--border);
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    align-items: start;
-  }
-}
 @media (max-width: 650px) {
-  .native-page-heading,
-  .native-section-heading {
+  .native-page-heading {
     align-items: flex-start;
     flex-direction: column;
     gap: 14px;
-  }
-  .native-current-instance {
-    padding: 14px;
-  }
-  .native-instance-grid {
-    grid-template-columns: 1fr;
-  }
-  .native-library-actions {
-    width: 100%;
-  }
-  .native-search {
-    flex: 1 1 130px;
-  }
-  .native-first-run {
-    grid-template-columns: minmax(0, 1fr);
-  }
-  .native-first-run-art {
-    min-height: 85px;
   }
   .native-settings-section {
     grid-template-columns: 1fr;
@@ -656,15 +393,6 @@
     gap: 18px;
     overflow-x: auto;
   }
-}
-
-@media (max-width: 540px) {
-  .native-current-instance {
-    grid-template-columns: 72px minmax(0, 1fr);
-  }
-  .native-world-art { min-height: 88px; }
-  .native-current-copy h2 { font-size: 21px; }
-  .native-current-actions { grid-template-columns: minmax(0, 1fr); }
 }
 
 .native-job {

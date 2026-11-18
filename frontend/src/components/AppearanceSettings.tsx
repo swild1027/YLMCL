@@ -1,8 +1,6 @@
 import { Moon, Sun, Monitor } from "lucide-react";
-import {
-  biomeOptions,
-  type LauncherAppearance,
-} from "../lib/launcherAppearance";
+import BiomePicker from "./BiomePicker";
+import type { LauncherAppearance } from "../lib/launcherAppearance";
 
 export default function AppearanceSettings({
   appearance,
@@ -18,7 +16,7 @@ export default function AppearanceSettings({
     >
       <div>
         <h2 id="launcher-appearance">外观与动效</h2>
-        <p>同一主题应用到启动器内的所有页面。</p>
+        <p>显示模式和生物群系配色会立即应用。</p>
       </div>
       <div className="form-stack">
         <div role="group" aria-label="主题" className="theme-options">
@@ -40,23 +38,13 @@ export default function AppearanceSettings({
             </button>
           ))}
         </div>
-        <label className="field">
-          配色
-          <select
-            aria-label="配色"
+        <div className="field">
+          <h3>生物群系配色</h3>
+          <BiomePicker
             value={appearance.biome}
-            onChange={(event) => {
-              const biome = event.target.value as LauncherAppearance["biome"];
-              onChange({ ...appearance, biome });
-            }}
-          >
-            {biomeOptions.map(([value, label]) => (
-              <option key={value} value={value}>
-                {label}
-              </option>
-            ))}
-          </select>
-        </label>
+            onChange={(biome) => onChange({ ...appearance, biome })}
+          />
+        </div>
         <label className="native-setting-check">
           <input
             type="checkbox"

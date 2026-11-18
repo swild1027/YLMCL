@@ -1,6 +1,7 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import {
-  Box,
+  Coffee,
+  Folder,
   ChevronRight,
   PackagePlus,
   Play,
@@ -9,7 +10,11 @@ import {
   Settings2,
 } from "lucide-react";
 import NativeRuntime from "../components/NativeRuntime";
-import Terrain from "../components/Terrain";
+import {
+  InstanceChoice,
+  LaunchScene,
+  ResourceLinks,
+} from "../components/LaunchWorkspace";
 import { VersionCover, versionSubtitle } from "./NativeVersionLibrary";
 import { getErrorMessage } from "../lib/gateway";
 import { scheduleStartupProbe } from "../lib/startupProbe";
@@ -132,92 +137,106 @@ export default function NativeInstances({
         </section>
       )}
       {selected && (
-        <section
-          className="native-current-instance"
-          aria-label={`当前实例 ${selected.name}`}
-        >
-          <div className="native-world-art" aria-hidden="true">
-            <Terrain cover="forest" />
-            <VersionCover instance={selected} />
-          </div>
-          <div className="native-current-copy">
-            <h2>{selected.name}</h2>
-            <p>
-              {versionSubtitle(selected)} ·{" "}
+        <LaunchScene
+          current
+          title={selected.name}
+          meta={
+            <>
+              {versionSubtitle(selected)} <span>·</span>{" "}
               {describeInstanceInstallState(selected)}
-            </p>
-            <dl className="native-instance-facts">
-              <div>
-                <dt>Java</dt>
-                <dd>{describeInstanceJava(selected.java)}</dd>
+            </>
+          }
+          footer={
+            <>
+              <dl className="scene-facts">
+                <div>
+                  <dt>
+                    <Coffee size={15} /> Java
+                  </dt>
+                  <dd title={describeInstanceJava(selected.java)}>
+                    {describeInstanceJava(selected.java)}
+                  </dd>
+                </div>
+                <div>
+                  <dt>
+                    <Folder size={15} /> 目录布局
+                  </dt>
+                  <dd>
+                    {describeEffectiveIsolation(selected.effective_isolation)}
+                  </dd>
+                </div>
+              </dl>
+              <div className="launch-tools">
+                <button className="button" onClick={() => onEdit(selected.id)}>
+                  <Settings2 size={15} /> 管理实例
+                </button>
+                <button
+                  className="button"
+                  onClick={() =>
+                    selected.source.id === "local-version"
+                      ? onEdit(selected.id, "mods")
+                      : onBrowseMods(selected.id)
+                  }
+                >
+                  {selected.source.id === "local-version"
+                    ? "管理 Mod"
+                    : "获取模组"}
+                </button>
               </div>
-              <div>
-                <dt>目录布局</dt>
-                <dd>
-                  {describeEffectiveIsolation(selected.effective_isolation)}
-                </dd>
-              </div>
-            </dl>
-          </div>
-          <div className="native-current-actions">
-            <NativeRuntime
-              key={selected.id}
-              instance={selected}
-              compact
-              onInstall={() => void install(selected.id)}
-              onViewDiagnostics={() => onViewDiagnostics(selected.id)}
-            />
-            <div className="native-current-links">
-              <button className="button" onClick={() => onEdit(selected.id)}>
-                <Settings2 size={16} /> 管理实例
-              </button>
-              <button
-                className="button"
-                onClick={() =>
-                  selected.source.id === "local-version"
-                    ? onEdit(selected.id, "mods")
-                    : onBrowseMods(selected.id)
-                }
-              >
-                {selected.source.id === "local-version" ? "管理 Mod" : "获取模组"}
-              </button>
-            </div>
-          </div>
-        </section>
+            </>
+          }
+        >
+          <NativeRuntime
+            key={selected.id}
+            instance={selected}
+            compact
+            onInstall={() => void install(selected.id)}
+            onViewDiagnostics={() => onViewDiagnostics(selected.id)}
+          />
+        </LaunchScene>
       )}
-      {!selected && !store.loading && !store.refreshing && !readError && recordCount === 0 && (
-        <section className="native-first-run">
-          <div className="native-first-run-art" aria-hidden="true">
-            <Terrain cover="forest" />
-            <Box size={38} strokeWidth={1.4} />
-          </div>
-          <div className="native-first-run-copy">
-            <h2>从第一个世界开始</h2>
-            <p>选择 Minecraft 版本，或导入已有整合包。</p>
-            <div className="native-first-run-actions">
-              <button className="button button-primary" onClick={onCreate}>
-                <Play size={16} /> 下载游戏
+      {!selected &&
+        !store.loading &&
+        !store.refreshing &&
+        !readError &&
+        recordCount === 0 && (
+          <LaunchScene
+            title="从第一个世界开始"
+            meta="选择 Minecraft 版本，或导入已有整合包。"
+            footer={
+              <button className="text-button" onClick={onChooseVersion}>
+                查看本机版本 <ChevronRight size={15} />
               </button>
-              <button className="button" onClick={onImport}>导入本地整合包</button>
-            </div>
-            <button className="text-button" onClick={onChooseVersion}>
-              查看本机版本 <ChevronRight size={14} />
+            }
+          >
+            <button className="button button-primary" onClick={onCreate}>
+              <Play size={16} /> 下载游戏
             </button>
-          </div>
-        </section>
+            <button className="button" onClick={onImport}>
+              导入本地整合包
+            </button>
+          </LaunchScene>
+        )}
+      {store.loading && (
+        <p className="native-list-loading" role="status">
+          正在读取实例…
+        </p>
       )}
-      {store.loading && <p className="native-list-loading" role="status">正在读取实例…</p>}
-      {!!store.instances.length && <section className="native-library" aria-label="我的实例">
-        <header className="native-section-heading">
-          <div>
-            <h2>
-              我的实例 <span>{store.instances.length}</span>
-            </h2>
-          </div>
-          <div className="native-page-actions native-library-actions">
-            <label className="native-search">
-              <Search size={15} />
+      <div className={selected ? "home-columns" : "home-columns empty"}>
+        {selected && (
+          <section className="home-library" aria-label="我的实例">
+            <header className="home-section-title">
+              <h2>
+                我的实例 <span>{store.instances.length}</span>
+              </h2>
+              <button className="text-button" onClick={onChooseVersion}>
+                打开实例库 <ChevronRight size={15} />
+              </button>
+            </header>
+            <label className="home-search">
+              <Search size={16} />
               <input
+                type="search"
                 data-page-search
                 aria-label="查找实例"
                 placeholder="查找名称或版本"
@@ -225,47 +244,40 @@ export default function NativeInstances({
                 onChange={(event) => setQuery(event.target.value)}
               />
             </label>
-            <button className="button" onClick={onChooseVersion}>
-              打开实例库 <ChevronRight size={16} />
-            </button>
-          </div>
-        </header>
-        {rows.length ? (
-          <div className="native-instance-grid">
-            {visibleRows.map((item) => (
-              <div
-                className={`native-instance-card ${selected?.id === item.id ? "selected" : ""}`}
-                key={item.id}
-              >
-                <button
-                  className="native-instance-select"
-                  aria-pressed={selected?.id === item.id}
-                  onClick={() => void select(item.id)}
-                >
-                  <VersionCover instance={item} />
-                  <span className="native-instance-choice-copy">
-                    <strong title={item.name}>{item.name}</strong>
-                    <span>{versionSubtitle(item)}</span>
-                    <small>{selected?.id === item.id ? "当前实例" : describeInstanceInstallState(item)}</small>
-                  </span>
-                </button>
-                <button
-                  className="icon-button"
-                  aria-label={`管理 ${item.name}`}
-                  onClick={() => onEdit(item.id)}
-                >
-                  <ChevronRight size={17} />
-                </button>
+            {rows.length ? (
+              <div className="home-instance-list">
+                {visibleRows.map((item) => (
+                  <InstanceChoice
+                    key={item.id}
+                    name={item.name}
+                    subtitle={
+                      versionSubtitle(item) +
+                      " · " +
+                      describeInstanceInstallState(item)
+                    }
+                    artwork={<VersionCover instance={item} />}
+                    selected={selected.id === item.id}
+                    onSelect={() => void select(item.id)}
+                    onManage={() => onEdit(item.id)}
+                  />
+                ))}
               </div>
-            ))}
-          </div>
-        ) : (
-          <p className="native-empty-row">
-            没有匹配的实例。{" "}
-            <button className="text-button" onClick={() => setQuery("")}>清除搜索</button>
-          </p>
+            ) : (
+              <p className="native-empty-row">
+                没有匹配的实例。{" "}
+                <button className="text-button" onClick={() => setQuery("")}>
+                  清除搜索
+                </button>
+              </p>
+            )}
+          </section>
         )}
-      </section>}
+        {!store.loading && (
+          <ResourceLinks
+            instance={selected?.installed ? selected.id : undefined}
+          />
+        )}
+      </div>
     </section>
   );
 }

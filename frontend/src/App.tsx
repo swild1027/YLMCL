@@ -22,7 +22,7 @@ import {
   Coffee,
   Download,
   Ellipsis,
-  Home as HomeIcon,
+  Gamepad2,
   Maximize2,
   Minus,
   PackagePlus,
@@ -73,7 +73,7 @@ const PlayerPreviewDialog = lazy(
 );
 
 const routes = [
-  { id: "home", label: "开始游戏", icon: HomeIcon },
+  { id: "home", label: "开始游戏", icon: Gamepad2 },
   { id: "instances", label: "游戏实例", icon: Box },
   { id: "download", label: "下载中心", icon: Download },
   { id: "java", label: "Java 环境", icon: Coffee },
@@ -304,6 +304,7 @@ export default function App() {
     onSelect: select,
     onCreate: () => navigate("download?category=game"),
     onManage: setManaged,
+    onImport: () => setDialog("import"),
     onLaunch: setLaunch,
     onNavigate: navigate,
   };
@@ -507,12 +508,23 @@ export default function App() {
               <span>快速前往</span>
               <kbd>Ctrl K</kbd>
             </button>
-            {mode === "native" && (
+            {mode === "native" ? (
               <NativeDownloadIndicator
                 busy={modpackDrop.busy}
                 current={route === "download" && centerLocation.category === "tasks"}
                 onOpen={() => navigate("downloads")}
               />
+            ) : (
+              <button
+                className="command-trigger task-trigger"
+                aria-label="查看下载任务"
+                aria-current={route === "download" && centerLocation.category === "tasks" ? "page" : undefined}
+                title="查看下载任务"
+                onClick={() => navigate("downloads")}
+              >
+                <ArrowDownToLine size={17} />
+                <span>下载任务</span>
+              </button>
             )}
             {isDesktop() ? (
               <div className="window-controls">
