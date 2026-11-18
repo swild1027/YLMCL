@@ -1,5 +1,12 @@
 # 主仓当前交接
 
+2026-11-18，主仓 `main` 代码 `94094bc31c69281e374cada27e96bc98cb3b8472`，基线 `7381b55`。五类社区资源支持「全部」来源、独立分页和分来源重试。条目与详情显示平台分类，原版目录按最新、正式、快照与历史版本使用四种方块。无在途派工或未提交产品改动。
+
+- Windows WebView2 实际显示 Modrinth、CurseForge 交错的模组与中文标签，核对四类版本图标。受影响的 Rust app 与 contract 共 432 项测试和 Clippy、前端 120 项、独立 Tauri 11 项、浏览器 8 组通过。实机覆盖浏览，安装路径本轮使用浏览器 IPC 桩回归。
+- 桌面工件位于 `%LOCALAPPDATA%/YLMCL/dev-builds/35549095293fd8aee873217c6089ef926260a7d50c132ace7c12a53d3beda2a1/ylmcl-desktop.exe`，目录名为 SHA-256。当前树 `target/mixed-window.json` 与 `target/screens/mixed-*.png` 保存本次窗口结果。
+
+## 上轮下载中心滚动修复
+
 2026-11-18，主仓 `main`，代码 `64b12523224245161157b89b4f4d04d9f3a44dcc`，基线 `aac251b`。本轮在主树修复下载中心滚动与社区资源续页，无在途派工或未提交产品改动。
 
 - Windows 普通用户 WebView2 窗口滚动真实 Modrinth 模组，列表从 20 项自动增至 80 项。窗口高 820 CSS 像素，标题栏、侧栏、分类位置稳定，进入详情及切换下载任务再返回均恢复滚动位置。旧版复现见 [F35](FAILURES.md#f35--下载中心滚到列表末尾时整个桌面窗口继续滚动)。
