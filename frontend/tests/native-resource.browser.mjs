@@ -145,11 +145,26 @@ async function setup(page, category, options = {}) {
             return { isolation_policy: "off", settings: {} };
           if (cmd === "search_resources") {
             if (options.sample) return options.sample.search;
+            if (options.longCatalog && !request.search && request.source === "modrinth-v2") {
+              const { offset, limit } = request.page;
+              if (offset === 20 && options.retry && !window.failedPage) {
+                window.failedPage = true;
+                throw Error("模拟网络中断");
+              }
+              if (offset === 40 && options.holdLast)
+                await new Promise((resolve) => { window.finishOldSearch = resolve; });
+              const items = Array.from({ length: limit }, (_, index) => ({
+                ...selected,
+                project_id: String(offset + index), title: "项目 " + (offset + index),
+                localized_title: undefined, icon_url: undefined,
+              }));
+              return { category: request.category, page: { offset, limit, has_more: offset < 40 }, items };
+            }
             return {
               category: request.category,
               page: {
                 ...request.page,
-                has_more: !request.search && request.page.offset === 0,
+                has_more: !request.search && request.source === "modrinth-v2" && request.page.offset === 0,
               },
               items: request.page.offset
                 ? [
@@ -327,6 +342,69 @@ try {
       "PASS: dates/types across all five categories and confirmations; no pack component selector",
     );
   } else {
+    for (const [width, height, holdLast] of [[1280, 820, true], [900, 620, false], [390, 740, false]]) {
+      const page = await browser.newPage({ viewport: { width, height } });
+      await setup(page, "mod", { longCatalog: true, retry: true, holdLast });
+      const rows = page.locator(".catalog-row");
+      await rows.nth(19).waitFor();
+      const pane = page.locator(".center-pane");
+      const readShell = () => page.evaluate(() => ({
+        documentHeight: document.scrollingElement.scrollHeight,
+        y: window.scrollY,
+        bar: document.querySelector(".titlebar").getBoundingClientRect().top,
+        sidebar: document.querySelector(".sidebar").getBoundingClientRect().top,
+        categories: document.querySelector(".center-nav").getBoundingClientRect().top,
+      }));
+      const start = await readShell();
+      assert.equal(start.documentHeight, height);
+      const wheel = async (delta) => {
+        const bounds = await pane.boundingBox();
+        await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + bounds.height * 0.8);
+        await page.mouse.wheel(0, delta);
+      };
+      const offsets = async () => (await calls(page, "search_resources"))
+        .map(({ request }) => request.page.offset).filter((offset) => offset > 0);
+      const extent = await pane.evaluate((el) => el.scrollHeight - el.clientHeight);
+      await wheel(extent - 380);
+      await page.getByRole("alert").filter({ hasText: "下一页加载失败" }).waitFor();
+      assert.ok(await pane.evaluate((el) => el.scrollTop + el.clientHeight < el.scrollHeight));
+      assert.equal(await rows.count(), 20);
+      await wheel(3000);
+      await page.getByRole("button", { name: "重试", exact: true }).click();
+      await rows.nth(39).waitFor();
+      assert.deepEqual(await offsets(), [20, 20]);
+      const current = rows.nth(30);
+      await current.scrollIntoViewIfNeeded();
+      const top = await pane.evaluate((el) => el.scrollTop);
+      await current.click();
+      await back(page).click();
+      assert.equal(await pane.evaluate((el) => el.scrollTop), top);
+      assert.equal(await current.evaluate((el) => el === document.activeElement), true);
+      await wheel(5000);
+      if (holdLast) {
+        await page.waitForFunction(() => !!window.finishOldSearch);
+        await page.getByLabel("来源", { exact: true }).selectOption("curseforge-v1");
+        await project(page).getByText("CurseForge", { exact: true }).waitFor();
+        await page.evaluate(() => window.finishOldSearch());
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        assert.equal(await rows.count(), 1);
+        assert.equal(await pane.evaluate((el) => el.scrollTop), 0);
+      } else {
+        await rows.nth(59).waitFor();
+        await wheel(6000);
+        await page.waitForFunction(() => {
+          const el = document.querySelector(".center-pane");
+          return el.scrollTop + el.clientHeight >= el.scrollHeight - 1;
+        });
+        await wheel(6000);
+        await page.evaluate(() => new Promise(requestAnimationFrame));
+        assert.equal(await rows.count(), 60);
+      }
+      assert.deepEqual(await offsets(), [20, 20, 40]);
+      assert.deepEqual(await readShell(), start);
+      await page.close();
+    }
+    console.log("resource scrolling passed: prefetch, single retry, stale source, detail return, fixed shell");
     {
       const page = await browser.newPage();
       await page.route("**/test-cover.png", (route) =>
@@ -353,7 +431,6 @@ try {
       await page.waitForFunction(
         () => document.querySelector(".project-cover img")?.naturalWidth > 0,
       );
-      await page.getByRole("button", { name: "查看更多模组" }).click();
       await page.getByRole("button", { name: /Other project/ }).waitFor();
       assert.equal(
         (await calls(page, "search_resources")).at(-1).request.page.offset,
@@ -540,7 +617,6 @@ try {
         viewport: { width: 900, height: 640 },
       });
       await setup(page, "mod", { curseforgeRestricted: true });
-      await page.getByRole("button", { name: "查看更多模组" }).click();
       await page.getByRole("button", { name: /Other project/ }).waitFor();
       await page
         .getByLabel("来源", { exact: true })

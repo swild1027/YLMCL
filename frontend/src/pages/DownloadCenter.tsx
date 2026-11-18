@@ -45,7 +45,7 @@ export default function DownloadCenter({
 }: Props) {
   const [creating, setCreating] = useState(false);
   const [source, setSource] = useState<ResourceSource>("modrinth-v2");
-  const center = useRef<HTMLElement>(null);
+  const pane = useRef<HTMLDivElement>(null);
   const lastBrowse = useRef<{ category: Exclude<DownloadCategory, "tasks">; instance: string } | null>(null);
   const scroll = useRef(new Map<string, number>());
   const viewingTasks = category === "tasks";
@@ -53,7 +53,7 @@ export default function DownloadCenter({
   useLayoutEffect(() => {
     if (category !== "tasks") lastBrowse.current = { category, instance };
     if (!visible) return;
-    const main = center.current?.closest(".main-content");
+    const main = pane.current;
     if (!main) return;
     const key = viewingTasks ? "tasks" : downloadHash(category, instance);
     main.scrollTo(0, scroll.current.get(key) ?? 0);
@@ -63,7 +63,6 @@ export default function DownloadCenter({
   }, [category, instance, viewingTasks, visible]);
   return (
     <section
-      ref={center}
       className="secondary-page download-center"
       aria-labelledby="download-center-title"
     >
@@ -93,7 +92,7 @@ export default function DownloadCenter({
             );
           })}
         </nav>
-        <div className="center-pane">
+        <div className="center-pane" ref={pane}>
           <div hidden={!viewingTasks}>
             {children}
           </div>

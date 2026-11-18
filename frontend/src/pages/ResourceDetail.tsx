@@ -70,7 +70,7 @@ export default function ResourceDetail({
   const back = useRef<HTMLButtonElement>(null);
   useLayoutEffect(() => {
     back.current?.focus({ preventScroll: true });
-    back.current?.closest(".main-content")?.scrollTo(0, 0);
+    back.current?.closest(".center-pane")?.scrollTo(0, 0);
   }, []);
   useEffect(() => {
     if (!visible) setChosen(null);

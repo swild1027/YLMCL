@@ -1,23 +1,15 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Archive, ChevronRight, FolderDown, Search, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { Archive, FolderDown, Search, X } from "lucide-react";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
-import { nativeResourceGateway as gateway } from "../lib/nativeResourceGateway";
 import {
-  categoryToWire,
   type ResourceProject,
-  type ResourceQueryResult,
   type ResourceSource,
 } from "../lib/acquisition";
 import {
   downloadCategories,
   type DownloadCategory,
 } from "../lib/downloadCenter";
-import { getErrorMessage } from "../lib/gateway";
-import {
-  ProjectCover,
-  ProjectMetrics,
-  ProjectTitle,
-} from "./ResourceProjectSummary";
+import ResourceResults from "./ResourceResults";
 import ResourceDetail from "./ResourceDetail";
 import { ImportLocalPack, InstalledResourceDialog } from "./ResourceTools";
 
@@ -57,60 +49,27 @@ export default function NativeResourceSearch({
   const [text, setText] = useState("");
   const [criteria, setCriteria] = useState({
     query: "",
-    offset: 0,
+    revision: 0,
     matching: Boolean(instanceId) && !pack,
   });
-  const [results, setResults] = useState<ResourceQueryResult | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState("");
   const [project, setProject] = useState<ResourceProject | null>(null);
   const [tool, setTool] = useState<"manage" | "import" | null>(null);
   const returnTo = useRef<{ row: HTMLButtonElement; scrollTop: number }>(null);
   const packDraft = useRef<PackDraft | null>(null);
-  const { query, offset, matching } = criteria;
+  const { query, matching } = criteria;
   const game = matching ? targetGame : undefined;
   const loader = matching && category === "mod" ? targetLoader : undefined;
   const awaitingTarget = matching && store.loading;
 
-  useEffect(() => {
-    if (awaitingTarget) return;
-    let active = true;
-    setLoading(true);
-    setError("");
-    void gateway
-      .search({
-        source,
-        category: categoryToWire[category],
-        search: query,
-        game_version: game,
-        loader,
-        page: { offset, limit: 20 },
-      })
-      .then((value) => {
-        if (active)
-          setResults((previous) => ({
-            ...value,
-            items:
-              offset && previous
-                ? [...previous.items, ...value.items]
-                : value.items,
-          }));
-      })
-      .catch((cause) => {
-        if (active) setError(getErrorMessage(cause));
-      })
-      .finally(() => {
-        if (active) setLoading(false);
-      });
-    return () => {
-      active = false;
-    };
-  }, [category, criteria, source, query, game, loader, offset, awaitingTarget]);
+  const openProject = useCallback((item: ResourceProject, row: HTMLButtonElement) => {
+    returnTo.current = { row, scrollTop: row.closest(".center-pane")?.scrollTop ?? 0 };
+    setProject(item);
+  }, []);
 
   useLayoutEffect(() => {
     if (!project && returnTo.current) {
       const { row, scrollTop } = returnTo.current;
-      row.closest(".main-content")?.scrollTo(0, scrollTop);
+      row.closest(".center-pane")?.scrollTo(0, scrollTop);
       row.focus({ preventScroll: true });
       returnTo.current = null;
     }
@@ -120,9 +79,7 @@ export default function NativeResourceSearch({
   }, [visible]);
 
   function search(query: string, compatible = matching) {
-    setLoading(true);
-    setResults(null);
-    setCriteria({ query, matching: compatible, offset: 0 });
+    setCriteria((old) => ({ query, matching: compatible, revision: old.revision + 1 }));
   }
 
   return (
@@ -216,100 +173,25 @@ export default function NativeResourceSearch({
             !query && <span>按下载量排序</span>
           )}
         </div>
-        {loading && !results && (
-          <p className="catalog-state" role="status">
-            正在加载{label}…
-          </p>
-        )}
-        {error && (
-          <div className="catalog-state">
-            <p role="alert">资源目录暂时无法读取：{error}</p>
-            <button
-              className="button"
-              onClick={() => setCriteria({ ...criteria })}
-            >
-              重试
-            </button>
-            {source === "curseforge-v1" && (
-              <a className="button" href="#settings?section=sources">CurseForge 设置</a>
-            )}
-          </div>
-        )}
-        {!error && !loading && !results?.items.length && (
-          <div className="catalog-state" role="status">
-            <strong>没有找到{label}</strong>
-            <p>
-              {query || matching
-                ? "换个名称，或清除筛选看看热门项目。"
-                : "来源暂未返回项目，请稍后再试。"}
-            </p>
-            {(query || matching) && (
-              <button
-                className="button"
-                onClick={() => {
-                  setText("");
-                  search("", false);
-                }}
-              >
-                查看全部热门
-              </button>
-            )}
-          </div>
-        )}
-        {Boolean(results?.items.length) && (
-          <ul
-            className="catalog-list"
-            aria-label={query ? "搜索结果" : `热门${label}`}
-          >
-            {results?.items.map((item) => (
-              <li key={item.project_id}>
-                <button
-                  className="catalog-row"
-                  onClick={(event) => {
-                    const row = event.currentTarget;
-                    returnTo.current = {
-                      row,
-                      scrollTop: row.closest(".main-content")?.scrollTop ?? 0,
-                    };
-                    setProject(item);
-                  }}
-                >
-                  <ProjectCover project={item} />
-                  <span className="catalog-row-content">
-                    <ProjectTitle project={item} />
-                    {item.summary && (
-                      <span
-                        className="catalog-row-summary"
-                        title={item.summary}
-                      >
-                        {item.summary}
-                      </span>
-                    )}
-                    <ProjectMetrics project={item} />
-                  </span>
-                  <ChevronRight
-                    className="catalog-row-arrow"
-                    size={17}
-                    aria-hidden="true"
-                  />
-                </button>
-              </li>
-            ))}
-          </ul>
-        )}
-        {results?.page.has_more && !error && (
-          <button
-            className="button catalog-more"
-            disabled={loading}
-            onClick={() =>
-              setCriteria({
-                ...criteria,
-                offset: results.page.offset + results.page.limit,
-              })
-            }
-          >
-            {loading ? "正在加载…" : `查看更多${label}`}
-          </button>
+        {awaitingTarget ? (
+          <p className="catalog-state" role="status">正在读取实例…</p>
+        ) : (
+          <ResourceResults
+            key={JSON.stringify([source, game, loader, criteria.revision])}
+            category={category}
+            label={label}
+            source={source}
+            query={query}
+            game={game}
+            loader={loader}
+            matching={matching}
+            browsing={visible && !project && !tool}
+            onOpen={openProject}
+            onClear={() => {
+              setText("");
+              search("", false);
+            }}
+          />
         )}
       </div>
       {project && (

@@ -554,6 +554,7 @@ export default function App() {
           </header>
           <main
             className="main-content"
+            data-route={route}
             ref={mainRef}
             tabIndex={-1}
             aria-label={pageName}
@@ -575,7 +576,7 @@ export default function App() {
             )}
             <Suspense fallback={<PageSkeleton />}>
               {centerVisited && (
-                <div className="page-enter" hidden={route !== "download"}>
+                <div className="download-page" hidden={route !== "download"}>
                   <DownloadCenter
                     category={centerLocation.category}
                     instance={centerLocation.instance}

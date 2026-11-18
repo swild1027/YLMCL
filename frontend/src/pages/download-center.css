@@ -1,8 +1,24 @@
+.main-content[data-route="download"] {
+  display: flex;
+  flex-direction: column;
+  overflow: clip;
+  scrollbar-gutter: auto;
+}
+.download-page,
+.download-center {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
 .download-center .secondary-header {
   margin-bottom: 12px;
 }
 .center-layout {
   display: grid;
+  flex: 1;
+  min-height: 0;
+  grid-template-rows: auto minmax(0, 1fr);
   grid-template-columns: minmax(0, 1fr);
   gap: 16px;
 }
@@ -46,6 +62,25 @@
 .community-catalog {
   min-width: 0;
   container-type: inline-size;
+}
+.center-pane {
+  position: relative;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+}
+@media (min-width: 800px) and (min-height: 580px) {
+  .center-pane:has(.community-catalog > div:not([hidden]) .catalog-list) {
+    scroll-padding-top: 56px;
+  }
+  .catalog-search {
+    position: sticky;
+    top: 0;
+    z-index: 1;
+    padding-block: 4px;
+    background: var(--bg);
+  }
 }
 .center-content,
 .game-acquisition,
@@ -337,6 +372,14 @@
   color: var(--text);
 }
 .catalog-more {
+  margin-top: 10px;
+}
+.catalog-page-end {
+  min-height: 1px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.catalog-page-end > :not(:empty) {
   margin-top: 10px;
 }
 .community-detail {

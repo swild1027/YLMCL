@@ -170,7 +170,7 @@ try {
     const fs = await import("node:fs/promises");
     await fs.mkdir(process.env.SCREENSHOT_DIR, { recursive: true });
     await page.evaluate(() =>
-      document.querySelector(".main-content").scrollTo(0, 0),
+      document.querySelector(".center-pane").scrollTo(0, 0),
     );
     if (await page.getByRole("button", {name:"关闭通知"}).count()) await page.getByRole("button", {name:"关闭通知"}).click();
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -181,7 +181,7 @@ try {
     await page.setViewportSize({ width: 900, height: 620 });
     await page.evaluate(() =>
       document
-        .querySelector(".main-content")
+        .querySelector(".center-pane")
         .scrollTo({ top: 250, behavior: "instant" }),
     );
     await page.screenshot({
@@ -233,7 +233,7 @@ try {
     }
     await page.evaluate(() =>
       document
-        .querySelector(".main-content")
+        .querySelector(".center-pane")
         .scrollTo({ top: 0, behavior: "instant" }),
     );
     await page.screenshot({
@@ -244,7 +244,7 @@ try {
         await group.locator("summary").click();
     }
     assert.equal(await page.locator(".game-catalog-group[open]").count(), 3);
-    await page.locator(".main-content").evaluate((main) => main.scrollTo(0, 0));
+    await page.locator(".center-pane").evaluate((main) => main.scrollTo(0, 0));
     await page.screenshot({
       path: process.env.SCREENSHOT_DIR + "/games-expanded.png",
     });

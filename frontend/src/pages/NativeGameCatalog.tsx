@@ -153,17 +153,17 @@ export default function NativeGameCatalog({
   function choose(id: string, trigger?: HTMLButtonElement) {
     if (trigger) opener.current = {
       element: trigger,
-      scrollTop: trigger.closest(".main-content")?.scrollTop ?? 0,
+      scrollTop: trigger.closest(".center-pane")?.scrollTop ?? 0,
     };
     setSelection((old) => selectGameVersion(old, id));
   }
   useLayoutEffect(() => {
     if (version) {
-      backButton.current?.closest(".main-content")?.scrollTo(0, 0);
+      backButton.current?.closest(".center-pane")?.scrollTo(0, 0);
       backButton.current?.focus({ preventScroll: true });
     } else if (opener.current) {
       const { element, scrollTop } = opener.current;
-      element.closest(".main-content")?.scrollTo(0, scrollTop);
+      element.closest(".center-pane")?.scrollTo(0, scrollTop);
       element.focus({ preventScroll: true });
       opener.current = null;
     }
