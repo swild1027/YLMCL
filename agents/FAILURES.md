@@ -207,6 +207,12 @@
 
 在 `64f710c`，首条 Git 状态为 ` M agents/CURRENT.md` 时，brief 对整段 stdout 调用 `trim()`，首列空格被删，无法按 Git 的两列格式读出归属。回归见 [brief.test.mjs](../scripts/brief.test.mjs)，同一 linked worktree 分别断言暂存前后的完整状态。
 
+## F34 · 未标记编码的 GBK 整合包路径与版本 JSON 的中文 ID 不一致
+
+2026-11-18，Windows 自带 tar 生成的隔离 ZIP 在中央目录以 GBK 字节写入版本目录「云杉溪谷」，通用标志为 0，且未写 Unicode 路径扩展。启动器接收到的目录名是「╘╞╔╝╧¬╣╚」，与 UTF-8 版本 JSON 内的 ID 不符，安装任务进入 failed。证据见 `<workspace>-design-20261118/validated/window-lifecycle.json` 及该报告 fixture 下的 `local-probe.zip`。整合包条目名称入口在 [PackArchive](../crates/ylmcl-orchestrator/src/zip/pack.rs)。
+
+同内容用标记 UTF-8 的 ZIP 文件名复测，`02f96b2` 的桌面窗口完成导入安装和 Java 样本启动，见 `<workspace>-design-20261118/02f96b2/window-lifecycle.json`。失败范围为上述未标记编码的样本，涉及整合包归档名称解码。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

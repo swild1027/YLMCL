@@ -1,10 +1,12 @@
 # 主仓当前交接
 
-2026-11-18，主仓 `main`，本轮基线 `64f710c`。主控完成规则与开发流程精简，无在途子任务。接手运行 `node scripts/brief.mjs` 即可读到主仓交接。
+2026-11-18，主仓 `main`，代码 `02f96b22b242566576681f73958184350b4ceaaf`，基线 `328fd2f`。本轮在主树完成启动器前端重构，无在途派工或未提交产品改动。
 
-本轮验证覆盖仓库工具、档案链接与工件暂存，以及 `ylmcl-core` 的单包格式、58 项测试和 Clippy。开发入口见[按改动选择检查](../docs/DEVELOPMENT.md#选择检查)。
+- 当前实例、安装或启动按钮和启动身份位于河谷主视觉中。首页切换实例时同时更新资源入口的适配目标。实例库将版本池、搜索、收藏与本机目录工具分组。下载分类共用物品图标，外观支持六种生物群系的可视选择。
+- 前端 120 项、preview 和 native 构建、8 组浏览器脚本及独立 Tauri 11 项通过。本轮没有修改或重跑根 Rust 工作区。Windows 普通用户 WebView2 窗口核对 1280×820 和 900×620，使用隔离数据验证本地文件传输校验、中文 UTF-8 ZIP 导入安装、收藏、Mod 启停、导出、Java 17 样本启动退出及日志。首页进入当前实例材质包分类，Modrinth 实际返回 20 项。游戏内验收仍见下方。
+- 当前桌面工件 SHA-256 为 `cd53056286104e9b27f4327cef8b32fd5e3afa7669234e1da330fcc48c425f01`，位于 `%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。检查日志、截图、原生工件信息和两次窗口业务报告在 `<workspace>-design-20261118/02f96b2/`。
 
-## 当前产品基线
+## 已集成基线与候选
 
 - 已集成 `055ddbea33f6b77595ce7214be1c7ebd39f4b686`。桌面实例库默认显示全部实例，普通扫描限已知目录。真实 Windows 窗口核对 18 条本机记录、ATM10 的 479 个 Mod 和 Java 17/21/25。隔离实例完成 ZIP 导入安装、Mod 启停、导出、样本 JVM 启动和真实 Modrinth 资源包安装。
 - 上述代码当轮通过受影响 Rust 包 526 项、独立 Tauri 11 项、前端 120 项及浏览器回归 8 条。工件 SHA-256 为 `6d5228e82a370055c7f68bdcfb204832c62b7ec58b96b9db28aebb17dc438ba9`，位置为 `%LOCALAPPDATA%/YLMCL/dev-builds/<SHA256>/ylmcl-desktop.exe`。实机证据在 `<workspace>-ui-polish-2026-11-17/function-audit/`。
@@ -15,3 +17,4 @@
 1. Java J3：Forge/NeoForge 安装器独立 JVM 需求与自动补齐。J5：Java 8/16/21/25 实装、下载中断恢复、设置切换和代表性加载器组合。Java 16 有 JDK 16.0.2+7 目录证据。具体边界见 [Java 管理](../docs/JAVA-MANAGEMENT.md)。
 2. 实机补验桌面「下载并启动」、Windows 注册安装的隔离卸载、原版与真实整合包启动（含 GTNH Java 25）。进入世界与保存退出由用户操作游戏窗口。
 3. 真人微软账号授权、CurseForge 凭据及其余在线资源类型的实装仍待分别验收。
+4. 未标记编码的 GBK ZIP 中文路径兼容问题见 [F34](FAILURES.md#f34--未标记编码的-gbk-整合包路径与版本-json-的中文-id-不一致)。
