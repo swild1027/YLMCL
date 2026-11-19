@@ -1,5 +1,13 @@
 # 主仓当前交接
 
+2026-11-19，主仓 `main` 代码 `0cafcbc1b7f8e9408ce01572691de0e096812d08`，基线 `8f0d2b7`。实例库与首页使用整合包原图或对应加载器的原图，原版目录使用库存方块图。原图出处见[素材清单](../frontend/src/assets/covers/SOURCES.md)。无在途派工或未提交产品改动。
+
+- 导入时读取包内封面、Prism/MultiMC 的 `iconKey` 以及已知覆盖目录。Modrinth 与 CurseForge 支持按原包文件身份查找项目封面。已有实例支持 PCL、KubeJS 等目录，玩家自选封面优先。无法确认资源来源时使用加载器封面。
+- 本机另外为六份旧实例补入了已核对的原图，只写入各自的启动器封面缓存。使用实际版本池和独立配置启动新版 Windows WebView2 后，16 个条目中 11 个整合包实例显示了可解码的整合包封面。四类原版方块均与来源 PNG 逐像素一致。报告在 `target/covers-window.json`，截图在 `target/screens/originals-*.png`。未在此次实机验证中重新安装或启动整合包进入世界。
+- 受影响 Rust app 375 项与 Clippy、前端 120 项、独立 Tauri 11 项和浏览器 8 组通过。桌面工件位于 `%LOCALAPPDATA%/YLMCL/dev-builds/d501e75cd5e0beefe9a68c6538dbb0e0cab7672027c1d99896a50b13ae26c1de/ylmcl-desktop.exe`，目录名为 SHA-256。
+
+## 上轮下载中心双来源与标签
+
 2026-11-18，主仓 `main` 代码 `94094bc31c69281e374cada27e96bc98cb3b8472`，基线 `7381b55`。五类社区资源支持「全部」来源、独立分页和分来源重试。条目与详情显示平台分类，原版目录按最新、正式、快照与历史版本使用四种方块。无在途派工或未提交产品改动。
 
 - Windows WebView2 实际显示 Modrinth、CurseForge 交错的模组与中文标签，核对四类版本图标。受影响的 Rust app 与 contract 共 432 项测试和 Clippy、前端 120 项、独立 Tauri 11 项、浏览器 8 组通过。实机覆盖浏览，安装路径本轮使用浏览器 IPC 桩回归。
