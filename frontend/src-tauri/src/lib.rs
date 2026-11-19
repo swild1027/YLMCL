@@ -6,6 +6,8 @@ mod appearance;
 mod instances;
 mod launch_entry;
 mod local_mods;
+#[cfg(windows)]
+mod window_memory;
 pub use launch_entry::launch_from_args;
 mod downloads;
 mod java;
@@ -85,8 +87,19 @@ pub fn run() -> tauri::Result<()> {
         )
         .into());
     }
+    // Desktop IPC is mostly asynchronous I/O. Blocking operations have their own pool.
+    let workers = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(4);
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(workers)
+        .enable_all()
+        .build()?;
+    tauri::async_runtime::set(runtime.handle().clone());
     let service = create_shell_service(&data_dir)?;
     let mut download_changes = service.subscribe_download_changes();
+    #[cfg(windows)]
+    let minimized = std::sync::atomic::AtomicBool::new(false);
     tauri::Builder::default()
         .manage(std::sync::Arc::new(service))
         .manage(ShellPaths { data_dir })
@@ -191,7 +204,11 @@ pub fn run() -> tauri::Result<()> {
         ])
         .manage(subscriptions::Subscriptions::default())
         .manage(Closing::default())
-        .on_window_event(|window, event| {
+        .on_window_event(move |window, event| {
+            #[cfg(windows)]
+            if matches!(event, tauri::WindowEvent::Resized(_)) {
+                window_memory::on_resize(window, &minimized);
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
                 use std::sync::atomic::Ordering;
                 let closing = window.state::<Closing>();

@@ -117,31 +117,81 @@ pub(crate) struct Tasks {
     issues: Vec<CommandError>,
 }
 
+#[derive(Clone)]
 enum TaskEntry {
     Live(Arc<Job>),
-    Stored(Box<TaskRecord>),
+    Stored(Arc<TaskRecord>),
+    Succeeded {
+        summary: DownloadTaskSummary,
+        path: PathBuf,
+        completed_here: bool,
+    },
 }
 
 impl TaskEntry {
-    fn job(&self) -> Arc<Job> {
-        match self {
-            Self::Live(job) => Arc::clone(job),
-            Self::Stored(record) => {
-                let job = Arc::new(Job::new(
-                    record.facts.task_id.clone(),
-                    PathBuf::new(),
-                    record.facts.title.clone(),
-                ));
-                *job.task_record.lock().unwrap() = Some((**record).clone());
-                job
+    fn restored(record: TaskRecord) -> Self {
+        if record.facts.state == State::Succeeded {
+            if let Some(path) = &record.path {
+                return Self::Succeeded {
+                    summary: record.facts.summary(),
+                    path: path.clone(),
+                    completed_here: false,
+                };
             }
         }
+        Self::Stored(Arc::new(record))
+    }
+
+    fn job(&self) -> Result<Arc<Job>, CommandError> {
+        let record = match self {
+            Self::Live(job) => return Ok(Arc::clone(job)),
+            Self::Stored(record) => (**record).clone(),
+            Self::Succeeded { summary, path, .. } => {
+                let bytes = std::fs::read(path).map_err(|e| {
+                    error(format!("cannot read task record {}: {e}", path.display()))
+                })?;
+                let mut record = decode_record(&bytes).map_err(|e| {
+                    error(format!("cannot read task record {}: {e}", path.display()))
+                })?;
+                record.path = Some(path.clone());
+                restore_record(&mut record);
+                if record.facts.task_id != summary.task_id
+                    || record.facts.execution_id != summary.execution_id
+                    || record.facts.state != State::Succeeded
+                {
+                    return Err(error("下载历史记录已更改，请重新打开启动器。"));
+                }
+                record
+            }
+        };
+        let job = Arc::new(Job::new(
+            record.facts.task_id.clone(),
+            PathBuf::new(),
+            record.facts.title.clone(),
+        ));
+        if matches!(
+            self,
+            Self::Succeeded {
+                completed_here: true,
+                ..
+            }
+        ) {
+            let result = record
+                .facts
+                .result
+                .as_ref()
+                .ok_or_else(|| error("下载任务缺少已保存的结果。"))?;
+            job.restore_completed_result(Arc::clone(result));
+        }
+        *job.task_record.lock().unwrap() = Some(record);
+        Ok(job)
     }
 
     fn summary(&self) -> DownloadTaskSummary {
         match self {
             Self::Live(job) => job.task_summary(),
             Self::Stored(record) => record.facts.summary(),
+            Self::Succeeded { summary, .. } => summary.clone(),
         }
     }
 }
@@ -223,7 +273,13 @@ fn completed(result: impl Serialize) -> Result<JobOutcome, CommandError> {
 
 fn acquire_record_lease(job: &Job) -> Result<Option<ylmcl_storage::FileLease>, CommandError> {
     let record = job.task_record.lock().unwrap();
-    let Some(path) = record.as_ref().and_then(|record| record.path.as_ref()) else {
+    acquire_path_lease(record.as_ref().and_then(|record| record.path.as_deref()))
+}
+
+fn acquire_path_lease(
+    path: Option<&Path>,
+) -> Result<Option<ylmcl_storage::FileLease>, CommandError> {
+    let Some(path) = path else {
         return Ok(None);
     };
     ylmcl_storage::FileLease::try_acquire(&path.with_extension("lease"), false)
@@ -380,24 +436,55 @@ impl Tasks {
             record.path = Some(entry.path());
             record.live = false;
             restore_record(&mut record);
-            tasks.jobs.lock().unwrap().insert(
-                record.facts.task_id.clone(),
-                TaskEntry::Stored(Box::new(record)),
-            );
+            tasks
+                .jobs
+                .lock()
+                .unwrap()
+                .insert(record.facts.task_id.clone(), TaskEntry::restored(record));
         }
         Ok(tasks)
     }
 
-    pub(crate) fn get(&self, id: &str) -> Option<Arc<Job>> {
-        self.jobs.lock().unwrap().get(id).map(TaskEntry::job)
+    pub(crate) fn live_job(&self, id: &str) -> Option<Arc<Job>> {
+        match self.jobs.lock().unwrap().get(id)? {
+            TaskEntry::Live(job) => Some(Arc::clone(job)),
+            _ => None,
+        }
     }
-    fn all(&self) -> Vec<Arc<Job>> {
-        self.jobs
+
+    pub(crate) fn get(&self, id: &str) -> Result<Arc<Job>, CommandError> {
+        let entry = self
+            .jobs
             .lock()
             .unwrap()
-            .values()
-            .map(TaskEntry::job)
-            .collect()
+            .get(id)
+            .cloned()
+            .ok_or_else(|| crate::unknown_job(id))?;
+        entry.job()
+    }
+    fn release_completed_result(&self, job: &Arc<Job>) {
+        let mut jobs = self.jobs.lock().unwrap();
+        let Some(entry) = jobs.get_mut(&job.id) else {
+            return;
+        };
+        if !matches!(entry, TaskEntry::Live(current) if Arc::ptr_eq(current, job))
+            || job.persistence_error.lock().unwrap().is_some()
+        {
+            return;
+        }
+        let record = job.task_record.lock().unwrap();
+        if let Some(record) = record
+            .as_ref()
+            .filter(|r| r.facts.state == State::Succeeded && r.facts.result.is_some())
+        {
+            if let Some(path) = &record.path {
+                *entry = TaskEntry::Succeeded {
+                    summary: record.facts.summary(),
+                    path: path.clone(),
+                    completed_here: true,
+                };
+            }
+        }
     }
     fn insert(&self, job: &Arc<Job>) {
         self.jobs
@@ -468,10 +555,13 @@ impl Tasks {
 
     fn retry(&self, id: &str) -> Result<(Arc<Job>, DownloadRecipe), CommandError> {
         let mut jobs = self.jobs.lock().unwrap();
-        let old = jobs
+        let entry = jobs
             .get(id)
-            .map(TaskEntry::job)
             .ok_or_else(|| CommandError::invalid_argument("unknown task"))?;
+        if matches!(entry, TaskEntry::Succeeded { .. }) {
+            return Err(CommandError::invalid_argument("当前任务不可重新执行。"));
+        }
+        let old = entry.job()?;
         let _settled = old.delivery.lock().unwrap();
         let snapshot = old.task_snapshot();
         if !snapshot.can_retry {
@@ -496,7 +586,7 @@ impl Tasks {
                     if is_active(fresh.facts.state) {
                         recover_abandoned_attempt(&mut fresh);
                     }
-                    jobs.insert(id.into(), TaskEntry::Stored(Box::new(fresh)));
+                    jobs.insert(id.into(), TaskEntry::restored(fresh));
                     return Err(CommandError::invalid_argument(
                         "任务状态已由其他窗口改变，请重新读取。",
                     ));
@@ -552,19 +642,29 @@ impl Tasks {
         coordination: &crate::runtime::SharedCoordination,
     ) -> Result<(), CommandError> {
         let mut jobs = self.jobs.lock().unwrap();
-        let job = jobs
+        let entry = jobs
             .get(id)
-            .map(TaskEntry::job)
             .ok_or_else(|| CommandError::invalid_argument("unknown task"))?;
-        if job.is_live() && !job.is_finished() {
-            return Err(CommandError::invalid_argument("任务仍在执行。"));
-        }
-        let _lease = acquire_record_lease(&job)?;
-        let (path, execution) = {
-            let record = job.task_record.lock().unwrap();
-            let record = record.as_ref().expect("registered task");
-            (record.path.clone(), record.facts.execution_id.clone())
+        let (job, path, execution) = match entry {
+            TaskEntry::Succeeded { summary, path, .. } => (
+                Arc::new(Job::new(id.into(), PathBuf::new(), summary.title.clone())),
+                Some(path.clone()),
+                summary.execution_id.clone(),
+            ),
+            _ => {
+                let job = entry.job()?;
+                if job.is_live() && !job.is_finished() {
+                    return Err(CommandError::invalid_argument("任务仍在执行。"));
+                }
+                let (path, execution) = {
+                    let record = job.task_record.lock().unwrap();
+                    let record = record.as_ref().expect("registered task");
+                    (record.path.clone(), record.facts.execution_id.clone())
+                };
+                (job, path, execution)
+            }
         };
+        let _lease = acquire_path_lease(path.as_deref())?;
         if let Some(path) = path {
             // The record lease excludes retries and dismissal while the filesystem
             // work runs. Other tasks can still publish or be queried.
@@ -580,7 +680,7 @@ impl Tasks {
                         self.jobs
                             .lock()
                             .unwrap()
-                            .insert(id.into(), TaskEntry::Stored(Box::new(fresh)));
+                            .insert(id.into(), TaskEntry::restored(fresh));
                         return Err(CommandError::invalid_argument(
                             "任务已由其他窗口重新执行，请核对最新结果后再清除。",
                         ));
@@ -1383,10 +1483,7 @@ impl AppService {
         &self,
         id: &str,
     ) -> Result<T, CommandError> {
-        let job = self
-            .tasks
-            .get(id)
-            .ok_or_else(|| CommandError::invalid_argument("unknown task"))?;
+        let job = self.tasks.get(id)?;
         match job.wait().await {
             JobOutcome::Completed(result) => {
                 T::deserialize(result.as_ref()).map_err(|e| error(e.to_string()))
@@ -1426,29 +1523,23 @@ impl AppService {
         }
     }
     pub fn list_downloads(&self) -> ylmcl_contract::DownloadTaskList {
-        let mut list: Vec<_> = self
-            .tasks
-            .all()
-            .iter()
-            .map(|job| job.task_snapshot())
-            .collect();
-        list.sort_by_key(|task| std::cmp::Reverse(task.created_unix_ms));
-        ylmcl_contract::DownloadTaskList {
-            tasks: list,
-            issues: self.tasks.issues.clone(),
+        let entries: Vec<_> = self.tasks.jobs.lock().unwrap().values().cloned().collect();
+        let mut tasks = Vec::with_capacity(entries.len());
+        let mut issues = self.tasks.issues.clone();
+        for entry in entries {
+            match entry.job() {
+                Ok(job) => tasks.push(job.task_snapshot()),
+                Err(error) => issues.push(error),
+            }
         }
+        tasks.sort_by_key(|task| std::cmp::Reverse(task.created_unix_ms));
+        ylmcl_contract::DownloadTaskList { tasks, issues }
     }
     pub fn download_status(&self, id: &str) -> Result<DownloadTaskSnapshot, CommandError> {
-        self.tasks
-            .get(id)
-            .map(|job| job.task_snapshot())
-            .ok_or_else(|| CommandError::invalid_argument("unknown task"))
+        self.tasks.get(id).map(|job| job.task_snapshot())
     }
     pub async fn wait_download(&self, id: &str) -> Result<DownloadTaskSnapshot, CommandError> {
-        let job = self
-            .tasks
-            .get(id)
-            .ok_or_else(|| CommandError::invalid_argument("unknown task"))?;
+        let job = self.tasks.get(id)?;
         if job.is_live() {
             job.wait().await;
         }
@@ -1506,6 +1597,7 @@ impl AppService {
         Ok(snapshot)
     }
     fn dispatch_download(&self, job: Arc<Job>, recipe: DownloadRecipe) {
+        let tasks = Arc::clone(&self.tasks);
         let service = self.clone();
         let cleanup_config = self.config.clone();
         let cleanup_coordination = Arc::clone(&self.coordination);
@@ -1594,7 +1686,11 @@ impl AppService {
                     outcome = JobOutcome::Failed(error);
                 }
             }
+            let completed = matches!(&outcome, JobOutcome::Completed(_));
             job.finish(outcome);
+            if completed {
+                tasks.release_completed_result(&job);
+            }
         });
     }
 }
@@ -1671,6 +1767,72 @@ mod tests {
         assert_eq!(current.attempt, 2);
         assert_eq!(current.state, State::Succeeded);
         first.dismiss_download(&job.id).unwrap();
+    }
+
+    #[tokio::test]
+    async fn completed_receipts_are_released_and_can_still_be_read_or_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::AppConfig {
+            data_dir: Some(dir.path().into()),
+            ..Default::default()
+        };
+        let service = AppService::new(config.clone()).unwrap();
+        let job = register(dir.path(), &service.tasks);
+        let id = job.id.clone();
+        let weak_job = Arc::downgrade(&job);
+        let receipt = json!({ "content": "abc".repeat(90_000) });
+        let outcome = completed(receipt.clone()).unwrap();
+        job.finish(outcome.clone());
+        let expected = serde_json::to_value(service.download_status(&id).unwrap()).unwrap();
+        let status = service.status(&id).unwrap();
+        service.tasks.release_completed_result(&job);
+        drop(job);
+        assert!(weak_job.upgrade().is_none());
+        assert_eq!(service.wait(&id).await.unwrap(), outcome);
+        assert_eq!(
+            service.download_result::<Value>(&id).await.unwrap(),
+            receipt
+        );
+        assert_eq!(
+            serde_json::to_value(service.wait_download(&id).await.unwrap()).unwrap(),
+            expected
+        );
+        assert_eq!(service.status(&id).unwrap(), status);
+        let reopened = AppService::new(config).unwrap();
+        assert_eq!(
+            serde_json::to_value(reopened.download_status(&id).unwrap()).unwrap(),
+            expected
+        );
+        assert!(reopened.wait(&id).await.is_err());
+        assert!(matches!(
+            reopened.tasks.jobs.lock().unwrap().get(&id),
+            Some(TaskEntry::Succeeded { .. })
+        ));
+        reopened.dismiss_download(&id).unwrap();
+        assert_eq!(service.download_history(0, 1).tasks[0].task_id, id);
+        assert!(service.download_status(&id).is_err());
+        assert_eq!(service.list_downloads().issues.len(), 1);
+        service.dismiss_download(&id).unwrap();
+        assert!(service.download_history(0, 1).tasks.is_empty());
+    }
+
+    #[tokio::test]
+    async fn a_failed_checkpoint_keeps_the_completed_result_available() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Tasks::default();
+        let job = register(dir.path(), &tasks);
+        let id = job.id.clone();
+        // A directory cannot be replaced by the atomic task file.
+        let occupied = dir.path().join("occupied");
+        std::fs::create_dir(&occupied).unwrap();
+        job.task_record.lock().unwrap().as_mut().unwrap().path = Some(occupied);
+        let outcome = completed(json!({ "content": "kept in memory" })).unwrap();
+        job.finish(outcome.clone());
+        tasks.release_completed_result(&job);
+        drop(job);
+        let retained = tasks.live_job(&id).unwrap();
+        assert!(retained.task_snapshot().persistence_error.is_some());
+        assert_eq!(retained.wait().await, outcome);
     }
 
     #[test]

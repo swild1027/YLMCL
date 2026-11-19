@@ -479,6 +479,12 @@ impl Job {
         self.terminal.borrow().is_some()
     }
 
+    pub(crate) fn restore_completed_result(&self, result: Arc<serde_json::Value>) {
+        self.finished.store(true, Ordering::Release);
+        self.terminal
+            .send_replace(Some(JobOutcome::Completed(result)));
+    }
+
     pub(crate) fn finish(&self, outcome: JobOutcome) {
         let _delivery = self.delivery.lock().unwrap();
         // One terminal write per job: the first caller wins, everyone after it

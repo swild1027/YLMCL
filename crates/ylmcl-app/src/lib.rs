@@ -510,7 +510,7 @@ impl AppService {
         action: ylmcl_contract::DownloadAction,
     ) -> Result<bool, CommandError> {
         use ylmcl_contract::DownloadAction;
-        let job = self.find(id).ok_or_else(|| unknown_job(id))?;
+        let job = self.tasks.get(id)?;
         if job.is_finished() || !job.is_live() {
             return Ok(false);
         }
@@ -777,7 +777,7 @@ impl AppService {
     /// already reached a terminal state; no terminal event is fabricated for
     /// that case, and the caller should read `status` for the real outcome.
     pub fn cancel(&self, job_id: &str) -> Result<CancelResponse, CommandError> {
-        let job = self.find(job_id).ok_or_else(|| unknown_job(job_id))?;
+        let job = self.tasks.get(job_id)?;
         let cancelled = job.is_live() && !job.is_finished() && job.request_cancel();
         Ok(CancelResponse {
             job_id: job.id.clone(),
@@ -794,7 +794,7 @@ impl AppService {
     /// stopped, so a shell that never subscribed, or missed events, can still
     /// answer what happened without replaying the stream.
     pub fn status(&self, job_id: &str) -> Result<JobStatusSnapshot, CommandError> {
-        let job = self.find(job_id).ok_or_else(|| unknown_job(job_id))?;
+        let job = self.tasks.get(job_id)?;
         Ok(if job.is_live() {
             job.status_snapshot()
         } else {
@@ -805,8 +805,8 @@ impl AppService {
     /// Wait for one job's terminal outcome. Returns immediately for a finished
     /// job, so a reconnecting shell can recover the result it missed.
     pub async fn wait(&self, job_id: &str) -> Result<JobOutcome, CommandError> {
-        let job = self.find(job_id).ok_or_else(|| unknown_job(job_id))?;
-        if !job.is_live() {
+        let job = self.tasks.get(job_id)?;
+        if !job.is_live() && !job.is_finished() {
             return Err(CommandError::invalid_argument(
                 "任务执行已中断，请从任务列表继续。",
             ));
@@ -837,9 +837,7 @@ impl AppService {
 
     /// The job's cancellation handle, sharing the pre-commit cancellation gate.
     pub fn cancel_handle(&self, job_id: &str) -> Option<CancelHandle> {
-        self.find(job_id)
-            .filter(|job| job.is_live())
-            .map(|job| CancelHandle { job })
+        self.tasks.live_job(job_id).map(|job| CancelHandle { job })
     }
 
     /// Subscribe to every job event. The receiver sees events for all jobs and
@@ -858,14 +856,11 @@ impl AppService {
             | JobEvent::Finished { job_id, .. } => job_id,
         };
         let assets_dir = self
-            .find(job_id)
+            .tasks
+            .live_job(job_id)
             .map(|job| job.assets_dir.clone())
             .unwrap_or_default();
         job::job_event_to_dto(event, &assets_dir)
-    }
-
-    fn find(&self, job_id: &str) -> Option<Arc<Job>> {
-        self.tasks.get(job_id)
     }
 }
 

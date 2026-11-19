@@ -5179,6 +5179,7 @@ dependencies = [
  "tauri-plugin-fs",
  "tauri-plugin-opener",
  "tokio",
+ "webview2-com",
  "windows",
  "ylmcl-app",
  "ylmcl-contract",
