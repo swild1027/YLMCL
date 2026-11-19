@@ -18,11 +18,11 @@ export function appearanceTarget(
 export default function NativePlayer({
   onAccounts,
   onPlayer,
-  reduceMotion,
+  trackingPaused,
 }: {
   onAccounts: () => void;
   onPlayer: (target: AppearanceTarget) => void;
-  reduceMotion: boolean;
+  trackingPaused: boolean;
 }) {
   const { selectedAccountId } = useNativeAccounts();
   const { selectedInstanceId } = useNativeInstances();
@@ -34,7 +34,7 @@ export default function NativePlayer({
         <PlayerModel
           account={account}
           onClick={() => onPlayer(target)}
-          reduceMotion={reduceMotion}
+          trackingPaused={trackingPaused}
         />
       )}
       {error && (

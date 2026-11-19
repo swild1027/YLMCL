@@ -8,7 +8,7 @@ import { shaderProgram, texture } from "./gl";
 import { multiply, perspective, orbit } from "./math";
 import { playerVertices } from "./geometry";
 import { VANILLA_26_2 as V } from "./profile";
-import { inventoryProjection } from "./inventory";
+import { inventoryPose, inventoryProjection } from "./inventory";
 
 export interface View {
   name: string;
@@ -31,6 +31,7 @@ export class VanillaScene {
   private skin?: WebGLTexture;
   private fontTexture?: WebGLTexture;
   private font?: VanillaFont;
+  private pointer: { x: number; y: number } | null = null;
   private frame = 0;
   private revision = 0;
   private disposed = false;
@@ -97,7 +98,9 @@ export class VanillaScene {
           this.fontTexture = texture(gl, font.image);
           this.schedule();
         })
-        .catch((error) => onError(String(error)));
+        .catch((error) => {
+          if (!this.disposed) onError(String(error));
+        });
     this.update(view);
   }
   update(view: View) {
@@ -118,6 +121,12 @@ export class VanillaScene {
             this.onError("账号皮肤未能读取，请重新导入 PNG。");
         });
     }
+    this.schedule();
+  }
+  inventoryPointer(pointer: { x: number; y: number } | null) {
+    if (this.pointer?.x === pointer?.x && this.pointer?.y === pointer?.y)
+      return;
+    this.pointer = pointer;
     this.schedule();
   }
   schedule() {
@@ -144,15 +153,26 @@ export class VanillaScene {
     gl.clear(gl.COLOR_BUFFER_BIT | gl.DEPTH_BUFFER_BIT);
     gl.useProgram(this.program);
     gl.bindBuffer(gl.ARRAY_BUFFER, this.buffer);
-    const view = this.view,
-      camera = orbit(view.yaw, view.pitch, view.distance),
-      matrix = view.inventory
-        ? inventoryProjection(rect.width, rect.height, view.pitch)
-        : multiply(perspective(V.fov, w / h), camera.view);
+    const view = this.view;
+    const pose =
+      this.pointer && view.inventory
+        ? inventoryPose(
+            rect.width,
+            rect.height,
+            this.pointer.x - rect.left,
+            this.pointer.y - rect.top,
+          )
+        : view;
+    const camera = view.inventory
+      ? null
+      : orbit(view.yaw, view.pitch, view.distance);
+    const matrix = camera
+      ? multiply(perspective(V.fov, w / h), camera.view)
+      : inventoryProjection(rect.width, rect.height, pose.pitch);
     gl.uniformMatrix4fv(this.uniforms.uViewProjection, false, matrix);
     gl.uniform1f(
       this.uniforms.uPitch,
-      view.inventory ? (-view.pitch * Math.PI) / 180 : 0,
+      view.inventory ? (-pose.pitch * Math.PI) / 180 : 0,
     );
     gl.uniform1f(this.uniforms.uInventory, view.inventory ? 1 : 0);
     gl.uniform1i(this.uniforms.uTexture, 0);
@@ -177,16 +197,16 @@ export class VanillaScene {
       playerVertices(
         view.slim,
         view.layers,
-        view.bodyYaw,
-        view.headYaw,
-        view.headPitch,
+        pose.bodyYaw,
+        pose.headYaw,
+        pose.headPitch,
       ),
       this.skin,
       [1, 1, 1, 1],
       1,
     );
     // InventoryScreen suppresses the world name tag, shadow and perspective.
-    if (view.inventory || !this.font || !this.fontTexture) return;
+    if (!camera || !this.font || !this.fontTexture) return;
     const text = labelVertices(
         view.name,
         this.font,

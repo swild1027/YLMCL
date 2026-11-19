@@ -3,13 +3,12 @@ import { getErrorMessage } from "../lib/gateway";
 import type { Account } from "../lib/types";
 import { resolveSkin } from "../lib/skins";
 import { VanillaScene, type View } from "../lib/vanilla26/scene";
-import { inventoryPose } from "../lib/vanilla26/inventory";
 import "./player-model.css";
 
 type Props = {
   account: Account;
   onClick?: () => void;
-  reduceMotion?: boolean;
+  trackingPaused?: boolean;
   interactive?: boolean;
   yaw?: number;
   pitch?: number;
@@ -18,7 +17,7 @@ type Props = {
 function PlayerModel({
   account,
   onClick,
-  reduceMotion = false,
+  trackingPaused = false,
   interactive = false,
   yaw = 0,
   pitch = -8,
@@ -34,7 +33,7 @@ function PlayerModel({
     slim: skin.model === "slim",
     layers: showLayers,
     yaw: 0,
-    pitch: 8,
+    pitch: interactive ? -pitch : 0,
     bodyYaw: 0,
     headYaw: 0,
     headPitch: 0,
@@ -42,19 +41,35 @@ function PlayerModel({
     inventory: !interactive,
   });
   useEffect(() => {
-    let scene: VanillaScene;
-    try {
-      scene = new VanillaScene(ref.current!, current.current, (message) => {
-        setError(message ? getErrorMessage(message) : "");
-      });
-      renderer.current = scene;
-    } catch {
-      setError("人物预览未能打开。请刷新预览，或检查设备是否支持图形加速。");
-      return;
-    }
-    return () => {
+    const canvas = ref.current!;
+    const dispose = () => {
+      renderer.current?.dispose();
       renderer.current = null;
-      scene.dispose();
+    };
+    const initialize = () => {
+      try {
+        renderer.current = new VanillaScene(
+          canvas,
+          current.current,
+          (message) => {
+            setError(message ? getErrorMessage(message) : "");
+          },
+        );
+      } catch {
+        setError("人物预览未能打开。请刷新预览，或检查设备是否支持图形加速。");
+      }
+    };
+    const lost = (event: Event) => {
+      event.preventDefault();
+      dispose();
+    };
+    canvas.addEventListener("webglcontextlost", lost);
+    canvas.addEventListener("webglcontextrestored", initialize);
+    initialize();
+    return () => {
+      canvas.removeEventListener("webglcontextlost", lost);
+      canvas.removeEventListener("webglcontextrestored", initialize);
+      dispose();
     };
   }, []);
   useEffect(() => {
@@ -65,7 +80,7 @@ function PlayerModel({
       slim: skin.model === "slim",
       layers: showLayers,
       yaw: interactive ? yaw : 0,
-      pitch: interactive ? -pitch : 8,
+      pitch: interactive ? -pitch : 0,
       bodyYaw: 0,
       headYaw: 0,
       headPitch: 0,
@@ -84,47 +99,15 @@ function PlayerModel({
   ]);
   useEffect(() => {
     if (interactive) return;
-    const element = ref.current!,
-      media = matchMedia("(prefers-reduced-motion: reduce)"),
-      mobile = matchMedia("(max-width:540px)");
-    let remove = () => {};
-    let pendingFrame: number | null = null;
-    let pointerX = 0;
-    let pointerY = 0;
-    const cancelPose = () => {
-      if (pendingFrame !== null) cancelAnimationFrame(pendingFrame);
-      pendingFrame = null;
-    };
-    const reset = () => {
-      cancelPose();
-      current.current = {
-        ...current.current,
-        bodyYaw: 0,
-        headYaw: 0,
-        headPitch: 0,
-        pitch: 0,
-      };
-      renderer.current?.update(current.current);
-    };
-    const updatePose = () => {
-      pendingFrame = null;
-      const rect = element.getBoundingClientRect();
-      current.current = {
-        ...current.current,
-        ...inventoryPose(
-          rect.width,
-          rect.height,
-          pointerX - rect.left,
-          pointerY - rect.top,
-        ),
-      };
-      renderer.current?.update(current.current);
-    };
+    const mobile = matchMedia("(max-width:540px)");
+    const reset = () => renderer.current?.inventoryPointer(null);
     const track = (event: PointerEvent) => {
       if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
-      pointerX = event.clientX;
-      pointerY = event.clientY;
-      pendingFrame ??= requestAnimationFrame(updatePose);
+      if (!mobile.matches && !document.hidden)
+        renderer.current?.inventoryPointer({
+          x: event.clientX,
+          y: event.clientY,
+        });
     };
     const leave = (event: PointerEvent) => {
       if (!event.relatedTarget) reset();
@@ -132,31 +115,24 @@ function PlayerModel({
     const visibility = () => {
       if (document.hidden) reset();
     };
-    const configure = () => {
-      remove();
-      reset();
-      if (reduceMotion || media.matches || mobile.matches) return;
-      window.addEventListener("pointermove", track, { passive: true });
-      window.addEventListener("pointerout", leave, { passive: true });
-      window.addEventListener("blur", reset);
-      document.addEventListener("visibilitychange", visibility);
-      remove = () => {
-        cancelPose();
-        window.removeEventListener("pointermove", track);
-        window.removeEventListener("pointerout", leave);
-        window.removeEventListener("blur", reset);
-        document.removeEventListener("visibilitychange", visibility);
-      };
-    };
-    configure();
-    media.addEventListener("change", configure);
-    mobile.addEventListener("change", configure);
+    if (trackingPaused) return;
+    window.addEventListener("pointermove", track, {
+      passive: true,
+      capture: true,
+    });
+    window.addEventListener("pointerout", leave, { passive: true });
+    window.addEventListener("blur", reset);
+    document.addEventListener("visibilitychange", visibility);
+    mobile.addEventListener("change", reset);
     return () => {
-      remove();
-      media.removeEventListener("change", configure);
-      mobile.removeEventListener("change", configure);
+      window.removeEventListener("pointermove", track, true);
+      window.removeEventListener("pointerout", leave);
+      window.removeEventListener("blur", reset);
+      document.removeEventListener("visibilitychange", visibility);
+      mobile.removeEventListener("change", reset);
+      reset();
     };
-  }, [interactive, reduceMotion]);
+  }, [interactive, trackingPaused]);
   return (
     <div
       className={"player-model" + (interactive ? " player-model--large" : "")}

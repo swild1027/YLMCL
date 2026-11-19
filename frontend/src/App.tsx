@@ -431,7 +431,7 @@ export default function App() {
                 <PlayerModel
                   account={account}
                   onClick={() => setDialog("player")}
-                  reduceMotion={appearance.reduceMotion || dialog !== null}
+                  trackingPaused={dialog !== null}
                 />
                 <button
                   className="account-manage"
@@ -458,7 +458,7 @@ export default function App() {
                   setPlayerTarget(target);
                   setDialog("player");
                 }}
-                reduceMotion={appearance.reduceMotion || dialog !== null}
+                trackingPaused={dialog !== null}
               />
             )}
           </div>
