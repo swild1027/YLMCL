@@ -100,7 +100,6 @@ impl AppService {
             data_dir,
             managed,
             request.include_fixed_volumes,
-            Arc::clone(&self.version_pool_lock),
             register,
         );
         Ok(StartVersionScanResponse {
@@ -174,7 +173,7 @@ impl AppService {
         request: AddVersionRootRequest,
     ) -> Result<VersionPoolSnapshot, CommandError> {
         let data_dir = self.require_data_dir()?;
-        let mut classified = version_pools::add_root(data_dir, &request, &self.version_pool_lock)?;
+        let mut classified = version_pools::add_root(data_dir, &request)?;
         if classified.snapshot.pool.kind == ylmcl_contract::VersionPoolKind::Managed {
             let id = &classified.snapshot.pool.pool_id;
             let registry = instances::find(data_dir, id)?;

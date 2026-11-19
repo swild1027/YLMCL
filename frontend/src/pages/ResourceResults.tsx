@@ -15,23 +15,22 @@ type Cursor = { source: ResourceSource; offset: number };
 type SourceFailure = Cursor & { message: string };
 type Catalog = {
   completed: Cursor[];
-  items: ResourceProject[];
+  batches: ResourceProject[][];
   next: Cursor[];
   failures: SourceFailure[];
 };
 const sources: ResourceSource[] = ["modrinth-v2", "curseforge-v1"];
 const projectKey = (item: ResourceProject) => `${item.source_id}:${item.project_id}`;
 
-function appendBatch(previous: ResourceProject[], pages: ResourceQueryResult[]) {
-  const items = [...previous];
-  const seen = new Set(items.map(projectKey));
+function newBatch(pages: ResourceQueryResult[], seen: Record<ResourceSource, Set<string>>) {
+  const items: ResourceProject[] = [];
   const length = Math.max(0, ...pages.map((page) => page.items.length));
   for (let rank = 0; rank < length; rank++) {
     for (const page of pages) {
       const item = page.items[rank];
-      if (!item || seen.has(projectKey(item))) continue;
+      if (!item || seen[item.source_id].has(item.project_id)) continue;
       items.push(item);
-      seen.add(projectKey(item));
+      seen[item.source_id].add(item.project_id);
     }
   }
   return items;
@@ -58,6 +57,12 @@ const ResourceRow = memo(function ResourceRow({
   );
 });
 
+const ResourceBatch = memo(function ResourceBatch({ items, onOpen }: {
+  items: ResourceProject[]; onOpen: OpenProject;
+}) {
+  return <>{items.map((item) => <ResourceRow key={projectKey(item)} item={item} onOpen={onOpen} />)}</>;
+});
+
 export default function ResourceResults({
   category, label, source, query, game, loader, matching, browsing, onOpen, onClear,
 }: {
@@ -76,6 +81,9 @@ export default function ResourceResults({
     (source === "all" ? sources : [source]).map((source) => ({ source, offset: 0 })),
   );
   const [catalog, setCatalog] = useState<Catalog | null>(null);
+  const [seen] = useState<Record<ResourceSource, Set<string>>>(() => ({
+    "modrinth-v2": new Set(), "curseforge-v1": new Set(),
+  }));
   const end = useRef<HTMLDivElement>(null);
   const pending = catalog?.completed !== request;
 
@@ -97,10 +105,11 @@ export default function ResourceResults({
     })).then((responses) => {
       if (!active) return;
       const requested = new Set(request.map((cursor) => cursor.source));
+      const additions = newBatch(responses.flatMap((response) =>
+        response.status === "fulfilled" ? [response.value] : []), seen);
       setCatalog((previous) => {
         const next = previous?.next.filter((cursor) => !requested.has(cursor.source)) ?? [];
         const failures = previous?.failures.filter((entry) => !requested.has(entry.source)) ?? [];
-        const pages: ResourceQueryResult[] = [];
         responses.forEach((response, index) => {
           const cursor = request[index];
           if (response.status === "rejected") {
@@ -108,14 +117,14 @@ export default function ResourceResults({
             return;
           }
           const { page } = response.value;
-          pages.push(response.value);
           if (page.has_more) next.push({ source: cursor.source, offset: page.offset + page.limit });
         });
-        return { completed: request, items: appendBatch(previous?.items ?? [], pages), next, failures };
+        const batches = previous?.batches ?? [];
+        return { completed: request, batches: additions.length ? [...batches, additions] : batches, next, failures };
       });
     });
     return () => { active = false; };
-  }, [category, source, query, game, loader, request]);
+  }, [category, source, query, game, loader, request, seen]);
 
   useEffect(() => {
     const marker = end.current;
@@ -147,12 +156,12 @@ export default function ResourceResults({
   return (
     <>
       {failures.filter((entry) => entry.offset === 0).map(renderFailure)}
-      {catalog && catalog.items.length > 0 && (
+      {catalog && catalog.batches.length > 0 && (
         <ul className="catalog-list" aria-label={query ? "搜索结果" : `热门${label}`}>
-          {catalog.items.map((item) => <ResourceRow key={projectKey(item)} item={item} onOpen={onOpen} />)}
+          {catalog.batches.map((items) => <ResourceBatch key={projectKey(items[0])} items={items} onOpen={onOpen} />)}
         </ul>
       )}
-      {!pending && !catalog?.next.length && !catalog?.items.length && !failures.length && (
+      {!pending && !catalog?.next.length && !catalog?.batches.length && !failures.length && (
         <div className="catalog-state" role="status">
           <strong>没有找到{label}</strong>
           <p>{query || matching
@@ -163,7 +172,7 @@ export default function ResourceResults({
       )}
       <div ref={end} className="catalog-page-end">
         {failures.filter((entry) => entry.offset > 0).map(renderFailure)}
-        <p role="status">{pending && (catalog?.items.length ? `正在加载更多${label}…` : `正在加载${label}…`)}</p>
+        <p role="status">{pending && (catalog?.batches.length ? `正在加载更多${label}…` : `正在加载${label}…`)}</p>
       </div>
     </>
   );

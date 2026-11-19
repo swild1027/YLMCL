@@ -17,7 +17,7 @@ impl FileLease {
             .map_err(io::Error::other)?
     }
 
-    pub fn try_acquire(path: &Path, shared: bool) -> io::Result<Option<Self>> {
+    fn open(path: &Path) -> io::Result<File> {
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -29,7 +29,18 @@ impl FileLease {
             // Cooperating users can open the persistent lock file, not unlink it.
             options.share_mode(3);
         }
-        let file = options.open(path)?;
+        options.open(path)
+    }
+
+    /// Serialize short read/modify/publish operations across processes.
+    pub fn acquire_exclusive(path: &Path) -> io::Result<Self> {
+        let file = Self::open(path)?;
+        file.lock()?;
+        Ok(Self { _file: file })
+    }
+
+    pub fn try_acquire(path: &Path, shared: bool) -> io::Result<Option<Self>> {
+        let file = Self::open(path)?;
         let result = if shared {
             file.try_lock_shared()
         } else {

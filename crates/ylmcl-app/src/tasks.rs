@@ -298,6 +298,10 @@ fn restore_record(record: &mut TaskRecord) {
     if record.foreign {
         return;
     }
+    recover_abandoned_attempt(record);
+}
+
+fn recover_abandoned_attempt(record: &mut TaskRecord) {
     if record.facts.result.is_some() {
         record.facts.state = State::Succeeded;
         if let Some(prepared) = record.prepared_result.take() {
@@ -481,16 +485,18 @@ impl Tasks {
             }
         };
         {
-            let mut current = old.task_record.lock().unwrap();
+            let current = old.task_record.lock().unwrap();
             if let Some(path) = current.as_ref().and_then(|record| record.path.clone()) {
                 let fresh =
                     decode_record(&std::fs::read(&path).map_err(|e| error(e.to_string()))?)?;
                 if fresh.facts.execution_id != snapshot.execution_id {
                     let mut fresh = fresh;
                     fresh.path = Some(path);
-                    fresh.foreign = true;
                     fresh.live = false;
-                    *current = Some(fresh);
+                    if is_active(fresh.facts.state) {
+                        recover_abandoned_attempt(&mut fresh);
+                    }
+                    jobs.insert(id.into(), TaskEntry::Stored(Box::new(fresh)));
                     return Err(CommandError::invalid_argument(
                         "任务状态已由其他窗口改变，请重新读取。",
                     ));
@@ -539,7 +545,12 @@ impl Tasks {
         }
     }
 
-    fn dismiss(&self, id: &str) -> Result<(), CommandError> {
+    fn dismiss(
+        &self,
+        id: &str,
+        config: &crate::AppConfig,
+        coordination: &crate::runtime::SharedCoordination,
+    ) -> Result<(), CommandError> {
         let mut jobs = self.jobs.lock().unwrap();
         let job = jobs
             .get(id)
@@ -548,18 +559,42 @@ impl Tasks {
         if job.is_live() && !job.is_finished() {
             return Err(CommandError::invalid_argument("任务仍在执行。"));
         }
-        if let Some(path) = job
-            .task_record
-            .lock()
-            .unwrap()
-            .as_ref()
-            .and_then(|record| record.path.as_ref())
-        {
-            match std::fs::remove_file(path) {
-                Ok(()) => {}
+        let _lease = acquire_record_lease(&job)?;
+        let (path, execution) = {
+            let record = job.task_record.lock().unwrap();
+            let record = record.as_ref().expect("registered task");
+            (record.path.clone(), record.facts.execution_id.clone())
+        };
+        if let Some(path) = path {
+            // The record lease excludes retries and dismissal while the filesystem
+            // work runs. Other tasks can still publish or be queried.
+            drop(jobs);
+            match std::fs::read(&path) {
+                Ok(bytes) => {
+                    let mut fresh = decode_record(&bytes)?;
+                    fresh.path = Some(path.clone());
+                    if is_active(fresh.facts.state) {
+                        recover_abandoned_attempt(&mut fresh);
+                    }
+                    if fresh.facts.execution_id != execution {
+                        self.jobs
+                            .lock()
+                            .unwrap()
+                            .insert(id.into(), TaskEntry::Stored(Box::new(fresh)));
+                        return Err(CommandError::invalid_argument(
+                            "任务已由其他窗口重新执行，请核对最新结果后再清除。",
+                        ));
+                    }
+                    *job.task_record.lock().unwrap() = Some(fresh);
+                    job.cleanup_owned_instance(config, coordination)?;
+                    std::fs::remove_file(path).map_err(|e| error(e.to_string()))?;
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                 Err(e) => return Err(error(e.to_string())),
             }
+            jobs = self.jobs.lock().unwrap();
+        } else {
+            job.cleanup_owned_instance(config, coordination)?;
         }
         jobs.remove(id);
         let mut active = self.active.state.lock().unwrap();
@@ -1420,16 +1455,7 @@ impl AppService {
         Ok(job.task_snapshot())
     }
     pub fn dismiss_download(&self, id: &str) -> Result<(), CommandError> {
-        let job = self
-            .tasks
-            .get(id)
-            .ok_or_else(|| CommandError::invalid_argument("unknown task"))?;
-        if job.is_live() && !job.is_finished() {
-            return Err(CommandError::invalid_argument("任务仍在执行。"));
-        }
-        let _lease = acquire_record_lease(&job)?;
-        job.cleanup_owned_instance(&self.config, &self.coordination)?;
-        self.tasks.dismiss(id)
+        self.tasks.dismiss(id, &self.config, &self.coordination)
     }
     pub fn start_download(
         &self,
@@ -1625,6 +1651,43 @@ mod tests {
             )
             .unwrap();
         job
+    }
+
+    #[test]
+    fn dismissing_a_stale_attempt_keeps_the_new_execution() {
+        let dir = tempfile::tempdir().unwrap();
+        let config = crate::AppConfig {
+            data_dir: Some(dir.path().to_path_buf()),
+            ..Default::default()
+        };
+        let first = AppService::new(config.clone()).unwrap();
+        let job = register(dir.path(), &first.tasks);
+        job.finish(JobOutcome::Failed(error("first attempt")));
+        let second = AppService::new(config).unwrap();
+        let (retried, _) = second.tasks.retry(&job.id).unwrap();
+        retried.finish(completed(json!({"fixture": "second result"})).unwrap());
+        assert!(first.dismiss_download(&job.id).is_err());
+        let current = first.download_status(&job.id).unwrap();
+        assert_eq!(current.attempt, 2);
+        assert_eq!(current.state, State::Succeeded);
+        first.dismiss_download(&job.id).unwrap();
+    }
+
+    #[test]
+    fn stale_retry_refreshes_the_stored_history_before_another_request() {
+        let dir = tempfile::tempdir().unwrap();
+        let owner = Tasks::default();
+        let job = register(dir.path(), &owner);
+        job.finish(JobOutcome::Failed(error("first")));
+        let observer = Tasks::load(Some(dir.path())).unwrap();
+        let (retry, _) = owner.retry(&job.id).unwrap();
+        retry.finish(JobOutcome::Failed(error("second")));
+        assert!(observer.retry(&job.id).is_err());
+        assert_eq!(observer.get(&job.id).unwrap().task_snapshot().attempt, 2);
+        assert_eq!(
+            observer.retry(&job.id).unwrap().0.task_snapshot().attempt,
+            3
+        );
     }
 
     #[test]

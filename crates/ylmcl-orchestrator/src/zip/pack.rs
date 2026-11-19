@@ -12,7 +12,7 @@ pub const MAX_UNPACKED_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 /// A seekable archive keeps only its central directory in memory.
 pub struct PackArchive {
     zip: ZipArchive<BufReader<File>>,
-    names: BTreeMap<String, String>,
+    names: BTreeMap<String, usize>,
 }
 
 impl PackArchive {
@@ -27,11 +27,18 @@ impl PackArchive {
         }
         let file = options.open(path).map_err(|error| error.to_string())?;
         let zip = ZipArchive::new(BufReader::new(file)).map_err(|error| error.to_string())?;
-        let names = zip
-            .file_names()
-            .map(|name| name.map(|name| (name.replace('\\', "/"), name.into_owned())))
-            .collect::<Result<_, _>>()
-            .map_err(|error| error.to_string())?;
+        let mut names = BTreeMap::new();
+        for (index, name) in zip.file_names().enumerate() {
+            let name = name.map_err(|error| error.to_string())?;
+            let name = if name.contains('\\') {
+                name.replace('\\', "/")
+            } else {
+                name.into_owned()
+            };
+            if names.insert(name, index).is_some() {
+                return Err("archive contains conflicting normalized entry names".into());
+            }
+        }
         Ok(Self { zip, names })
     }
 
@@ -40,12 +47,12 @@ impl PackArchive {
     }
 
     pub fn read_optional(&mut self, name: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
-        let Some(raw_name) = self.names.get(name) else {
+        let Some(&index) = self.names.get(name) else {
             return Ok(None);
         };
         let entry = self
             .zip
-            .by_name(raw_name)
+            .by_index(index)
             .map_err(|error| error.to_string())?;
         let size = entry.size();
         if size > limit as u64 {
@@ -99,7 +106,7 @@ impl PackArchive {
         remaining: &mut u64,
         checkpoint: &impl Fn() -> Result<(), String>,
     ) -> Result<(), String> {
-        for (name, raw_name) in &self.names {
+        for (name, &index) in &self.names {
             checkpoint()?;
             let path = Path::new(name);
             if !path.starts_with(prefix) || excludes.iter().any(|exclude| name == exclude) {
@@ -111,15 +118,22 @@ impl PackArchive {
                 fs::create_dir_all(&target).map_err(|error| error.to_string())?;
                 continue;
             }
-            copy_entry(&mut self.zip, raw_name, &target, remaining, checkpoint)?;
+            copy_entry(&mut self.zip, index, name, &target, remaining, checkpoint)?;
         }
         for (source, target) in mapped {
-            let raw_name = self
+            let index = self
                 .names
                 .get(source)
                 .ok_or_else(|| format!("zip entry {source} not found"))?;
             let target = staging.join(prefix).join(safe_entry_path(target)?);
-            copy_entry(&mut self.zip, raw_name, &target, remaining, checkpoint)?;
+            copy_entry(
+                &mut self.zip,
+                *index,
+                source,
+                &target,
+                remaining,
+                checkpoint,
+            )?;
         }
         Ok(())
     }
@@ -127,12 +141,13 @@ impl PackArchive {
 
 fn copy_entry(
     zip: &mut ZipArchive<BufReader<File>>,
+    index: usize,
     name: &str,
     target: &Path,
     remaining: &mut u64,
     checkpoint: &impl Fn() -> Result<(), String>,
 ) -> Result<(), String> {
-    let entry = zip.by_name(name).map_err(|error| error.to_string())?;
+    let entry = zip.by_index(index).map_err(|error| error.to_string())?;
     if entry.enclosed_name().is_none() || entry.is_symlink() || !entry.is_file() {
         return Err(format!("unsafe zip entry: {name}"));
     }

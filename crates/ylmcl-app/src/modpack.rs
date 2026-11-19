@@ -1214,6 +1214,27 @@ mod tests {
         zip(&entries)
     }
 
+    #[test]
+    fn pack_names_keep_the_original_entry_index_after_normalization() {
+        let data = tempfile::tempdir().unwrap();
+        let path = data.path().join("pack.zip");
+        std::fs::write(
+            &path,
+            zip(&[
+                ("z.xml", b"last"),
+                (r"overrides\config.txt", b"config"),
+                ("a.txt", b"first"),
+            ]),
+        )
+        .unwrap();
+        let mut pack = PackArchive::open(&path).unwrap();
+        assert_eq!(pack.read("overrides/config.txt", 64).unwrap(), b"config");
+        assert_eq!(pack.read("a.txt", 64).unwrap(), b"first");
+        drop(pack);
+        std::fs::write(&path, zip(&[(r"a\b", b"first"), ("a/b", b"second")])).unwrap();
+        assert!(PackArchive::open(&path).is_err());
+    }
+
     #[tokio::test]
     async fn a_complete_client_zip_preserves_its_inherited_profile_and_game_files() {
         let data = data_dir();

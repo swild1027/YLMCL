@@ -6,7 +6,7 @@
 //! stay owned by `instances`; a managed pool is projected from their `game_dir`
 //! instead of being registered a second time.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -179,14 +179,15 @@ pub(crate) fn registered_paths(data_dir: &Path) -> Result<Vec<PathBuf>, CommandE
         .collect())
 }
 
-/// Persist newly confirmed roots. The caller holds the pool lock, so a
-/// concurrent manual add cannot be overwritten by a scan that read an older
-/// document: the merge re-reads the current file.
+/// Hold the registry lease from the read through the atomic replacement.
 fn persist_roots(data_dir: &Path, roots: &[PathBuf]) -> Result<Vec<RegisteredRoot>, CommandError> {
-    let mut document = read_document(data_dir)?;
     if roots.is_empty() {
-        return Ok(document.roots);
+        return read_registry(data_dir);
     }
+    let file = pools_file(data_dir);
+    let _guard = ylmcl_storage::FileLease::acquire_exclusive(&file.with_extension("lease"))
+        .map_err(|error| storage_error(&file, "lock", error))?;
+    let mut document = read_document(data_dir)?;
     let mut keys: HashSet<String> = document
         .roots
         .iter()
@@ -211,7 +212,6 @@ fn persist_roots(data_dir: &Path, roots: &[PathBuf]) -> Result<Vec<RegisteredRoo
         }
     }
     fs::create_dir_all(data_dir).map_err(|error| storage_error(data_dir, "create", error))?;
-    let file = pools_file(data_dir);
     let bytes = serde_json::to_vec_pretty(&document).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -319,43 +319,35 @@ fn document_inherits(document: &Value) -> Option<&str> {
 /// Walk `inheritsFrom` inside this root. A parent that lives in another root
 /// is reported instead of guessed: shared-parent resolution belongs to the
 /// target-directory slice, not to classification.
-fn resolve_chain<'a>(
-    version_id: &'a str,
-    documents: &'a BTreeMap<String, Value>,
-) -> Result<Vec<(&'a str, &'a Value)>, VersionIssue> {
+fn resolve_chain<T: std::borrow::Borrow<VersionDocument>>(
+    version_id: &str,
+    mut lookup: impl FnMut(&str) -> Option<T>,
+) -> Result<Vec<T>, VersionIssue> {
     let mut chain = Vec::new();
-    let mut seen = BTreeSet::new();
-    let mut current = version_id;
+    let mut current = version_id.to_owned();
     loop {
-        if !seen.insert(current.to_string()) {
+        if chain.iter().any(|doc: &T| doc.borrow().id == current) {
             return Err(VersionIssue {
                 code: VersionIssueCode::MissingParent,
                 message: format!("version {current} inherits from itself or a cycle"),
             });
         }
-        let Some(document) = documents.get(current) else {
+        let Some(document) = lookup(&current) else {
             return Err(VersionIssue {
                 code: VersionIssueCode::MissingParent,
                 message: format!("parent version {current} is not in this game root"),
             });
         };
-        chain.push((current, document));
-        match document_inherits(document) {
-            Some(parent) => {
-                if chain.len() >= MAX_CHAIN {
-                    return Err(VersionIssue {
-                        code: VersionIssueCode::MissingParent,
-                        message: format!(
-                            "inherit chain exceeds {MAX_CHAIN} documents; refusing to guess the base version"
-                        ),
-                    });
-                }
-                current = parent;
-            }
-            None => break,
+        let parent = document_inherits(&document.borrow().json).map(str::to_owned);
+        chain.push(document);
+        let Some(parent) = parent else {
+            return Ok(chain);
+        };
+        if chain.len() >= MAX_CHAIN {
+            return Err(VersionIssue { code: VersionIssueCode::MissingParent, message: format!("inherit chain exceeds {MAX_CHAIN} documents; refusing to guess the base version") });
         }
+        current = parent;
     }
-    Ok(chain)
 }
 
 /// One classified pool. Read errors are reported, never converted into a
@@ -412,6 +404,59 @@ pub(crate) fn classify_pool(
         .map(|classified| classified.snapshot)
 }
 
+type VersionDirectories = BTreeMap<String, PathBuf>;
+
+fn version_directories(root: &Path) -> Result<VersionDirectories, VersionPoolIssue> {
+    let versions_root = root.join("versions");
+    let entries = fs::read_dir(&versions_root).map_err(|error| VersionPoolIssue {
+        path: versions_root.clone(),
+        message: format!("cannot read version directory: {error}"),
+    })?;
+
+    let mut dirs = BTreeMap::new();
+    for entry in entries {
+        let entry = entry.map_err(|error| VersionPoolIssue {
+            path: versions_root.clone(),
+            message: format!("cannot read directory entry: {error}"),
+        })?;
+        let file_type = entry.file_type().map_err(|error| VersionPoolIssue {
+            path: entry.path(),
+            message: format!("cannot read directory entry type: {error}"),
+        })?;
+        if !file_type.is_dir() || file_type.is_symlink() {
+            continue;
+        }
+        let name = entry.file_name().to_string_lossy().into_owned();
+        dirs.insert(name, entry.path());
+    }
+    Ok(dirs)
+}
+
+fn read_version_document(id: &str, dir: &Path) -> Result<VersionDocument, VersionIssue> {
+    let bytes = fs::read(dir.join(format!("{id}.json"))).map_err(|error| VersionIssue {
+        code: VersionIssueCode::UnreadableVersionJson,
+        message: if error.kind() == std::io::ErrorKind::NotFound {
+            format!("version directory has no {id}.json document")
+        } else {
+            format!("cannot read version document: {error}")
+        },
+    })?;
+    let json: Value = serde_json::from_slice(&bytes).map_err(|error| VersionIssue {
+        code: VersionIssueCode::InvalidVersionJson,
+        message: format!("version document is not valid JSON: {error}"),
+    })?;
+    if !json.is_object() {
+        return Err(VersionIssue {
+            code: VersionIssueCode::InvalidVersionJson,
+            message: "version document is valid JSON but not an object".into(),
+        });
+    }
+    Ok(VersionDocument {
+        id: id.into(),
+        json,
+    })
+}
+
 pub(crate) fn classify_pool_detailed(
     root: &Path,
     kind: VersionPoolKind,
@@ -419,90 +464,28 @@ pub(crate) fn classify_pool_detailed(
     name: String,
     last_scan_unix_ms: Option<u64>,
 ) -> Result<ClassifiedPool, VersionPoolIssue> {
-    let versions_root = root.join("versions");
-    let entries = fs::read_dir(&versions_root).map_err(|error| VersionPoolIssue {
-        path: versions_root.clone(),
-        message: format!("cannot read version directory: {error}"),
-    })?;
+    let dirs = version_directories(root)?;
 
-    let mut dirs: Vec<(String, PathBuf)> = Vec::new();
-    let mut issues: Vec<VersionPoolIssue> = Vec::new();
-    for entry in entries.flatten() {
-        let file_type = match entry.file_type() {
-            Ok(file_type) => file_type,
-            Err(error) => {
-                issues.push(VersionPoolIssue {
-                    path: entry.path(),
-                    message: format!("cannot read directory entry type: {error}"),
-                });
-                continue;
-            }
-        };
-        if !file_type.is_dir() || file_type.is_symlink() {
-            continue;
-        }
-        let name = entry.file_name().to_string_lossy().into_owned();
-        dirs.push((name, entry.path()));
-    }
-    dirs.sort_by(|left, right| left.0.cmp(&right.0));
-
-    let mut documents: BTreeMap<String, Value> = BTreeMap::new();
-    let mut dir_map: HashMap<String, PathBuf> = HashMap::new();
+    let mut documents = BTreeMap::new();
     let mut broken_rows: Vec<LocalVersionEntry> = Vec::new();
     for (dir_name, dir) in &dirs {
-        dir_map.insert(dir_name.clone(), dir.clone());
-        let document_path = dir.join(format!("{dir_name}.json"));
-        match fs::read(&document_path) {
-            Ok(bytes) => match serde_json::from_slice::<Value>(&bytes) {
-                Ok(value) if value.is_object() => {
-                    documents.insert(dir_name.clone(), value);
-                }
-                Ok(_) => broken_rows.push(entry_with_issues(
-                    dir_name,
-                    dir,
-                    vec![VersionIssue {
-                        code: VersionIssueCode::InvalidVersionJson,
-                        message: "version document is valid JSON but not an object".to_string(),
-                    }],
-                )),
-                Err(error) => broken_rows.push(entry_with_issues(
-                    dir_name,
-                    dir,
-                    vec![VersionIssue {
-                        code: VersionIssueCode::InvalidVersionJson,
-                        message: format!("version document is not valid JSON: {error}"),
-                    }],
-                )),
-            },
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                broken_rows.push(entry_with_issues(
-                    dir_name,
-                    dir,
-                    vec![VersionIssue {
-                        code: VersionIssueCode::UnreadableVersionJson,
-                        message: format!("version directory has no {dir_name}.json document"),
-                    }],
-                ))
+        match read_version_document(dir_name, dir) {
+            Ok(doc) => {
+                documents.insert(dir_name.as_str(), doc);
             }
-            Err(error) => broken_rows.push(entry_with_issues(
-                dir_name,
-                dir,
-                vec![VersionIssue {
-                    code: VersionIssueCode::UnreadableVersionJson,
-                    message: format!("cannot read version document: {error}"),
-                }],
-            )),
+            Err(issue) => broken_rows.push(entry_with_issues(dir_name, dir, vec![issue])),
         }
     }
 
-    let mut versions: Vec<LocalVersionEntry> = Vec::new();
+    let mut versions = Vec::with_capacity(dirs.len());
+    let registry = LoaderRegistry::new();
     let mut components: BTreeMap<String, Vec<InstanceComponent>> = BTreeMap::new();
     for (dir_name, dir) in &dirs {
-        components.insert(dir_name.clone(), Vec::new());
-        let Some(document) = documents.get(dir_name) else {
+        let Some(document) = documents.get(dir_name.as_str()) else {
             continue;
         };
-        let (entry, proved) = classify_version(dir_name, dir, &documents, &dir_map, document);
+        let (entry, proved) =
+            classify_version(dir_name, dir, &documents, &dirs, &document.json, &registry);
         components.insert(dir_name.clone(), proved);
         versions.push(entry);
     }
@@ -633,20 +616,24 @@ pub(crate) fn instance_cover(
     let dir = instance.version_dir(&instance.runtime_version()?);
     let root = instance.game_dir();
     let disk_cover = if dir.is_dir() {
-        classify_pool(
-            &root,
-            VersionPoolKind::Managed,
-            instance.id().to_string(),
-            String::new(),
-            None,
-        )
-        .ok()
-        .and_then(|pool| {
-            pool.versions
-                .into_iter()
-                .find(|entry| path_key(&entry.version_dir) == path_key(&dir))
+        version_directories(&root).ok().and_then(|dirs| {
+            let id = dir.file_name()?.to_str()?;
+            let (id, _) = dirs.get_key_value(id).or_else(|| {
+                dirs.iter()
+                    .find(|(_, path)| path_key(path) == path_key(&dir))
+            })?;
+            let chain = resolve_chain(id, |id| read_version_document(id, dirs.get(id)?).ok());
+            Some(match chain {
+                Ok(documents) => {
+                    let refs = documents.iter().collect::<Vec<_>>();
+                    cover_for(
+                        &dir,
+                        loader_category(LoaderRegistry::new().select(&refs).kind()),
+                    )
+                }
+                Err(_) => VersionCover::for_kind(VersionCoverKind::Broken),
+            })
         })
-        .map(|entry| entry.cover)
     } else {
         None
     };
@@ -685,12 +672,21 @@ fn entry_with_issues(version_id: &str, dir: &Path, issues: Vec<VersionIssue>) ->
     }
 }
 
+fn loader_category(kind: LoaderKind) -> VersionCategory {
+    if matches!(kind, LoaderKind::Standard) {
+        VersionCategory::Vanilla
+    } else {
+        VersionCategory::ModCapable
+    }
+}
+
 fn classify_version(
     version_id: &str,
     dir: &Path,
-    documents: &BTreeMap<String, Value>,
-    dir_map: &HashMap<String, PathBuf>,
+    documents: &BTreeMap<&str, VersionDocument>,
+    dir_map: &VersionDirectories,
     document: &Value,
+    registry: &LoaderRegistry,
 ) -> (LocalVersionEntry, Vec<InstanceComponent>) {
     let mut issues: Vec<VersionIssue> = Vec::new();
     if document_id(document) != Some(version_id) {
@@ -703,7 +699,7 @@ fn classify_version(
         });
     }
 
-    let chain = match resolve_chain(version_id, documents) {
+    let chain = match resolve_chain(version_id, |id| documents.get(id)) {
         Ok(chain) => chain,
         Err(issue) => {
             issues.push(issue);
@@ -734,16 +730,7 @@ fn classify_version(
         }
     };
 
-    let documents_view: Vec<VersionDocument> = chain
-        .iter()
-        .map(|(id, json)| VersionDocument {
-            id: id.to_string(),
-            json: (*json).clone(),
-        })
-        .collect();
-    let references: Vec<&VersionDocument> = documents_view.iter().collect();
-    let registry = LoaderRegistry::new();
-    let kind = registry.select(&references).kind();
+    let kind = registry.select(&chain).kind();
     let loader = kind.to_string();
 
     let supported = !matches!(kind, LoaderKind::Quilt);
@@ -760,13 +747,13 @@ fn classify_version(
     // PCL's flattened profiles keep their original client version separately
     // from the local profile name. Old Forge packs may instead declare a jar.
     let minecraft_version = base
-        .1
+        .json
         .get("clientVersion")
         .and_then(Value::as_str)
-        .or_else(|| game_argument(base.1, "--fml.mcVersion"))
-        .or_else(|| base.1.get("jar").and_then(Value::as_str))
-        .or_else(|| document_id(base.1))
-        .unwrap_or(base.0)
+        .or_else(|| game_argument(&base.json, "--fml.mcVersion"))
+        .or_else(|| base.json.get("jar").and_then(Value::as_str))
+        .or_else(|| document_id(&base.json))
+        .unwrap_or(&base.id)
         .to_string();
 
     let has_jar = |id: &str| {
@@ -776,10 +763,10 @@ fn classify_version(
     };
     let declared_jar = chain
         .iter()
-        .find_map(|(_, item)| item.get("jar").and_then(Value::as_str));
+        .find_map(|doc| doc.json.get("jar").and_then(Value::as_str));
     let client_jar_present = match declared_jar {
         Some(id) => has_jar(id),
-        None => chain.iter().any(|(id, _)| has_jar(id)),
+        None => chain.iter().any(|doc| has_jar(&doc.id)),
     };
     if !client_jar_present && document_inherits(document).is_none() {
         let jar_id = declared_jar.unwrap_or(version_id);
@@ -791,11 +778,7 @@ fn classify_version(
         });
     }
 
-    let category = if matches!(kind, LoaderKind::Standard) {
-        VersionCategory::Vanilla
-    } else {
-        VersionCategory::ModCapable
-    };
+    let category = loader_category(kind);
 
     // The registration components are only what the chain proves: the base
     // game always, one loader component when its version is readable. A
@@ -856,14 +839,14 @@ fn game_argument<'a>(document: &'a Value, key: &str) -> Option<&'a str> {
 
 /// Modern Forge and NeoForge explicitly name their release in launch arguments;
 /// older profiles record it in the Maven coordinate.
-fn loader_version(kind: LoaderKind, minecraft: &str, chain: &[(&str, &Value)]) -> Option<String> {
+fn loader_version(kind: LoaderKind, minecraft: &str, chain: &[&VersionDocument]) -> Option<String> {
     let argument = match kind {
         LoaderKind::Forge => Some("--fml.forgeVersion"),
         LoaderKind::NeoForge => Some("--fml.neoForgeVersion"),
         _ => None,
     };
     if let Some(version) =
-        argument.and_then(|key| chain.iter().find_map(|(_, doc)| game_argument(doc, key)))
+        argument.and_then(|key| chain.iter().find_map(|doc| game_argument(&doc.json, key)))
     {
         return Some(version.to_string());
     }
@@ -874,8 +857,8 @@ fn loader_version(kind: LoaderKind, minecraft: &str, chain: &[(&str, &Value)]) -
         LoaderKind::NeoForge => &["net.neoforged:neoforge:"],
         LoaderKind::Standard => return None,
     };
-    for (_, document) in chain {
-        let Some(libraries) = document.get("libraries").and_then(Value::as_array) else {
+    for document in chain {
+        let Some(libraries) = document.json.get("libraries").and_then(Value::as_array) else {
             continue;
         };
         for library in libraries {
@@ -1009,14 +992,13 @@ impl ScanTask {
 }
 
 /// Spawn the one enumerator. It owns no service reference: it reads roots,
-/// classifies them into the task, and persists confirmed roots under the pool
-/// lock passed in.
+/// classifies them into the task, and persists confirmed roots.
 pub(crate) fn spawn_scan(
     task: Arc<ScanTask>,
     data_dir: PathBuf,
     managed: Vec<(String, String, PathBuf)>,
     include_fixed_volumes: bool,
-    pool_lock: Arc<Mutex<()>>,
+
     register: RegisterFn,
 ) {
     let worker_task = Arc::clone(&task);
@@ -1028,7 +1010,6 @@ pub(crate) fn spawn_scan(
                 data_dir,
                 managed,
                 include_fixed_volumes,
-                pool_lock,
                 register,
             )
         }) {
@@ -1046,7 +1027,7 @@ fn run_scan(
     data_dir: PathBuf,
     managed: Vec<(String, String, PathBuf)>,
     include_fixed_volumes: bool,
-    pool_lock: Arc<Mutex<()>>,
+
     register: RegisterFn,
 ) {
     let registered = match read_registry(&data_dir) {
@@ -1127,14 +1108,11 @@ fn run_scan(
         }
     }
 
-    {
-        let _guard = pool_lock.lock().unwrap();
-        if let Err(error) = persist_roots(&data_dir, &found) {
-            task.push_issue(VersionPoolIssue {
-                path: pools_file(&data_dir),
-                message: format!("cannot persist discovered roots: {error}"),
-            });
-        }
+    if let Err(error) = persist_roots(&data_dir, &found) {
+        task.push_issue(VersionPoolIssue {
+            path: pools_file(&data_dir),
+            message: format!("cannot persist discovered roots: {error}"),
+        });
     }
 
     if task.cancelled() {
@@ -1419,7 +1397,6 @@ fn empty_pool(
 pub(crate) fn add_root(
     data_dir: &Path,
     request: &AddVersionRootRequest,
-    pool_lock: &Mutex<()>,
 ) -> Result<ClassifiedPool, CommandError> {
     let raw = &request.path;
     if raw.as_os_str().is_empty() {
@@ -1457,15 +1434,12 @@ pub(crate) fn add_root(
         .map_err(pool_issue_to_error);
     }
 
-    {
-        let _guard = pool_lock.lock().unwrap();
-        persist_roots(data_dir, std::slice::from_ref(&root)).map_err(|error| {
-            CommandError::new(
-                error.code,
-                format!("cannot register {}: {}", root.display(), error.message),
-            )
-        })?;
-    }
+    persist_roots(data_dir, std::slice::from_ref(&root)).map_err(|error| {
+        CommandError::new(
+            error.code,
+            format!("cannot register {}: {}", root.display(), error.message),
+        )
+    })?;
     classify_pool_detailed(
         &root,
         VersionPoolKind::Discovered,
@@ -1545,13 +1519,15 @@ fn read_scan_marker(data_dir: &Path) -> Result<ScanMarker, CommandError> {
 /// written before returning true, so a crash or a second window cannot trigger
 /// another automatic pass. A manual scan remains available at any time.
 pub(crate) fn consume_auto_scan_marker(data_dir: &Path) -> Result<bool, CommandError> {
+    let file = data_dir.join(SCAN_MARKER_FILE);
+    let _guard = ylmcl_storage::FileLease::acquire_exclusive(&file.with_extension("lease"))
+        .map_err(|error| storage_error(&file, "lock", error))?;
     let mut marker = read_scan_marker(data_dir)?;
     if marker.automatic_started_unix_ms.is_some() {
         return Ok(false);
     }
     marker.automatic_started_unix_ms = Some(now_unix_ms());
     fs::create_dir_all(data_dir).map_err(|error| storage_error(data_dir, "create", error))?;
-    let file = data_dir.join(SCAN_MARKER_FILE);
     let bytes = serde_json::to_vec_pretty(&marker).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -1845,16 +1821,39 @@ mod tests {
     }
 
     #[test]
+    fn independent_scanners_claim_once_and_keep_all_registered_roots() {
+        const WRITERS: usize = 12;
+        let data = TempDir::new().unwrap();
+        let barrier = std::sync::Barrier::new(WRITERS);
+        let claims: usize = std::thread::scope(|scope| {
+            let jobs: Vec<_> = (0..WRITERS)
+                .map(|index| {
+                    let path = data.path();
+                    let barrier = &barrier;
+                    scope.spawn(move || {
+                        barrier.wait();
+                        let claimed = consume_auto_scan_marker(path).unwrap();
+                        persist_roots(path, &[path.join(index.to_string())]).unwrap();
+                        usize::from(claimed)
+                    })
+                })
+                .collect();
+            jobs.into_iter().map(|job| job.join().unwrap()).sum()
+        });
+        assert_eq!(claims, 1);
+        assert_eq!(read_registry(data.path()).unwrap().len(), WRITERS);
+    }
+
+    #[test]
     fn adding_a_directory_requires_structural_evidence() {
         let data = TempDir::new().unwrap();
-        let lock = Mutex::new(());
+
         let candidate = TempDir::new().unwrap();
         let error = add_root(
             data.path(),
             &AddVersionRootRequest {
                 path: candidate.path().to_path_buf(),
             },
-            &lock,
         )
         .unwrap_err();
         assert_eq!(error.code, ErrorCode::InvalidArgument);
@@ -1866,7 +1865,6 @@ mod tests {
             &AddVersionRootRequest {
                 path: root.path().to_path_buf(),
             },
-            &lock,
         )
         .unwrap()
         .snapshot;
@@ -1881,14 +1879,13 @@ mod tests {
     fn registering_the_same_root_twice_keeps_one_entry() {
         let data = TempDir::new().unwrap();
         let root = vanilla_root();
-        let lock = Mutex::new(());
+
         for _ in 0..2 {
             add_root(
                 data.path(),
                 &AddVersionRootRequest {
                     path: root.path().to_path_buf(),
                 },
-                &lock,
             )
             .unwrap();
         }
@@ -1921,7 +1918,6 @@ mod tests {
             data.path().to_path_buf(),
             Vec::new(),
             false,
-            Arc::new(Mutex::new(())),
             test_register(),
         );
         let status = task.status();
@@ -1940,7 +1936,6 @@ mod tests {
             data.path().to_path_buf(),
             Vec::new(),
             false,
-            Arc::new(Mutex::new(())),
             test_register(),
         );
         let status = task.status();

@@ -247,9 +247,6 @@ pub struct AppService {
     /// One scan enumerator at a time; the last task stays queryable until a new
     /// scan replaces it.
     version_scan: Arc<Mutex<Option<Arc<version_pools::ScanTask>>>>,
-    /// Serializes version-pool registry writes between a background scan and a
-    /// manual "add folder". Reads stay lock-free and use the atomic file.
-    version_pool_lock: Arc<Mutex<()>>,
     tasks: Arc<tasks::Tasks>,
 }
 
@@ -301,7 +298,6 @@ impl AppService {
             settings_update: Arc::new(Mutex::new(())),
             catalog_manifest: Arc::new(catalog::ManifestCache::default()),
             version_scan: Arc::new(Mutex::new(None)),
-            version_pool_lock: Arc::new(Mutex::new(())),
             tasks: Arc::new(tasks),
         })
     }
