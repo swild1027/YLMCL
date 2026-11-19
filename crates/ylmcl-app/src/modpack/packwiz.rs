@@ -229,6 +229,7 @@ pub(super) async fn identify(
             files,
         },
         overrides: OverridesDir {
+            pack_icon: None,
             dir: String::new(),
             exclude: archive.names().map(str::to_owned).collect(),
             prism_patch: None,

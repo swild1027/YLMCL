@@ -76,6 +76,7 @@ pub(super) fn identify(archive: &mut PackArchive) -> Result<Option<LocalPack>, C
             files: Vec::new(),
         },
         overrides: OverridesDir {
+            pack_icon: None,
             dir: prefix.trim_end_matches('/').into(),
             exclude: Vec::new(),
             prism_patch: None,

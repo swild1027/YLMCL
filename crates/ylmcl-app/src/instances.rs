@@ -76,6 +76,12 @@ fn default_game_dir_name() -> PathBuf {
     PathBuf::from("game")
 }
 
+pub(crate) fn managed_game_dir(data_dir: &Path, id: &str) -> PathBuf {
+    instances_root(data_dir)
+        .join(id)
+        .join(default_game_dir_name())
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct LastInstall {
     transaction_id: String,

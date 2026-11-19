@@ -526,27 +526,53 @@ pub(crate) fn classify_pool_detailed(
     })
 }
 
-/// Cover priority: broken document first, then the player's own image, then the
-/// loader default or vanilla picture. A modpack cover is not stored by this
-/// launcher's importer, so it is not guessed here.
+pub(crate) fn is_cover_image(bytes: &[u8]) -> bool {
+    bytes.starts_with(b"\x89PNG\r\n\x1a\n")
+        || bytes.starts_with(b"\xff\xd8\xff")
+        || bytes.starts_with(b"GIF87a")
+        || bytes.starts_with(b"GIF89a")
+        || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP"))
+}
+
+pub(crate) const COVER_PATHS: &[&str] = &[
+    ".ylmcl/cover.png",
+    ".ylmcl/cover.jpg",
+    ".ylmcl/cover.jpeg",
+    ".ylmcl/cover.webp",
+    "PCL/Logo.png",
+    "cover.png",
+    "cover.jpg",
+    "cover.webp",
+    "icon.png",
+    "modpack-icon.png",
+    "modpack.png",
+    "pack.png",
+    "kubejs/config/packicon.png",
+    "game/kubejs/config/packicon.png",
+    ".minecraft/kubejs/config/packicon.png",
+];
+
+pub(crate) fn pack_cover(data_dir: &Path, id: &str) -> PathBuf {
+    instances::instances_root(data_dir)
+        .join(id)
+        .join("pack-cover.png")
+}
+
+fn local_cover_file(dir: &Path) -> Option<PathBuf> {
+    COVER_PATHS
+        .iter()
+        .map(|name| dir.join(name))
+        .find(|path| path.is_file())
+}
+
 pub(crate) fn cover_for(dir: &Path, category: VersionCategory) -> VersionCover {
     if category == VersionCategory::Broken {
         return VersionCover::for_kind(VersionCoverKind::Broken);
     }
-    for name in ["cover.png", "cover.jpg", "cover.jpeg", "cover.webp"] {
-        let path = dir.join(".ylmcl").join(name);
-        if path.is_file() {
-            return VersionCover {
-                kind: VersionCoverKind::PlayerImage,
-                image_path: Some(path),
-            };
-        }
-    }
-    let pcl = dir.join("PCL").join("Logo.png");
-    if pcl.is_file() {
+    if let Some(path) = local_cover_file(dir) {
         return VersionCover {
             kind: VersionCoverKind::PlayerImage,
-            image_path: Some(pcl),
+            image_path: Some(path),
         };
     }
     if category == VersionCategory::ModCapable {
@@ -557,6 +583,24 @@ pub(crate) fn cover_for(dir: &Path, category: VersionCategory) -> VersionCover {
 }
 
 pub(crate) fn customize_cover(data_dir: &Path, id: &str, cover: &mut VersionCover) {
+    if matches!(
+        cover.kind,
+        VersionCoverKind::Vanilla | VersionCoverKind::LoaderDefault
+    ) {
+        let pack = pack_cover(data_dir, id);
+        let original = if pack.is_file() {
+            Some(pack)
+        } else {
+            let game = instances::managed_game_dir(data_dir, id);
+            game.is_dir().then(|| local_cover_file(&game)).flatten()
+        };
+        if let Some(path) = original {
+            *cover = VersionCover {
+                kind: VersionCoverKind::PlayerImage,
+                image_path: Some(path),
+            };
+        }
+    }
     let custom = version_settings::cover_file(data_dir, id);
     if cover.kind != VersionCoverKind::Broken && custom.is_file() {
         *cover = VersionCover {

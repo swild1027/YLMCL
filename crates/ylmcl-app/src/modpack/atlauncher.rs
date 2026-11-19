@@ -204,6 +204,7 @@ pub(super) fn parse(bytes: &[u8]) -> Result<LocalPack, CommandError> {
             files,
         },
         overrides: OverridesDir {
+            pack_icon: None,
             dir: String::new(),
             exclude: Vec::new(),
             prism_patch: None,

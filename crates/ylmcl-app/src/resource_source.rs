@@ -488,6 +488,7 @@ pub(crate) fn safe_file_name(name: &str) -> Result<String, CommandError> {
 
 /// The exact bytes behind one `file_id`, resolved again at install time.
 pub(crate) struct ResolvedFile {
+    pub project_icon: Option<String>,
     pub version_id: String,
     pub url: String,
     pub file_name: String,
@@ -586,6 +587,7 @@ fn primary_artifact(version: &Value, url: &reqwest::Url) -> Result<ResolvedFile,
         ));
     }
     Ok(ResolvedFile {
+        project_icon: None,
         version_id: version
             .get("id")
             .and_then(Value::as_str)
@@ -688,6 +690,30 @@ pub(crate) async fn resolve_pack(
         )));
     }
     Ok(resolved)
+}
+
+/// A local mrpack has no project id or cover in its standard manifest.
+pub(crate) async fn pack_icon_by_hash(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    sha1: &str,
+) -> Option<String> {
+    let base = base_url(config).ok()?;
+    let version_url =
+        reqwest::Url::parse(&format!("{base}/version_file/{sha1}?algorithm=sha1")).ok()?;
+    let version = fetch_source(client, &version_url).await.ok()??;
+    let mut project_url = reqwest::Url::parse(&base).ok()?;
+    project_url
+        .path_segments_mut()
+        .ok()?
+        .pop_if_empty()
+        .push("project")
+        .push(version.get("project_id")?.as_str()?);
+    let project = fetch_source(client, &project_url).await.ok()??;
+    if project.get("project_type")?.as_str()? != "modpack" {
+        return None;
+    }
+    optional_text(&project, "icon_url")
 }
 
 /// What kind of project the source says this is. The navigation category and

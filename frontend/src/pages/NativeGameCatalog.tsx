@@ -22,19 +22,24 @@ const groups = [
 ] as const;
 type ChooseVersion = (id: string, trigger: HTMLButtonElement) => void;
 
+function VersionBlock({ channel, featured = false, size }: {
+  channel?: GameVersion["channel"]; featured?: boolean; size: number;
+}) {
+  if (!featured && (!channel || channel === "unknown")) return <Box size={size} aria-hidden="true" />;
+  const block = featured ? "mycelium" : channel === "snapshot" ? "sand"
+    : channel === "historical" ? "dirt" : undefined;
+  return <ResourceItem category="game" block={block} size={size} />;
+}
+
 function ReleaseRow({ item, onChoose, featured = false }: {
   item: GameVersion;
   onChoose: ChooseVersion;
   featured?: boolean;
 }) {
-  const block = featured ? "mycelium" : item.channel === "snapshot" ? "sand"
-    : item.channel === "historical" ? "dirt" : undefined;
   return (
     <li>
       <button className="game-release-row" onClick={(event) => onChoose(item.id, event.currentTarget)}>
-        {featured || item.channel !== "unknown"
-          ? <ResourceItem category="game" block={block} size={featured ? 40 : 32} />
-          : <Box size={24} aria-hidden="true" />}
+        <VersionBlock channel={item.channel} featured={featured} size={featured ? 40 : 32} />
         <span>
           <strong>{item.id}</strong>
           <VersionFacts published={item.released} channel={item.channel} />
@@ -292,7 +297,7 @@ export default function NativeGameCatalog({
               <ArrowLeft size={18} />
               返回
             </button>
-            <Box size={28} aria-hidden="true" />
+            <VersionBlock channel={chosenGame?.channel} size={32} />
             <div>
               <h3>Minecraft {version}</h3>
               <VersionFacts

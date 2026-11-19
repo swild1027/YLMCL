@@ -1,3 +1,4 @@
+import { coverImage } from "../lib/coverImages";
 import VersionPoolPicker from "../components/VersionPoolPicker";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -36,76 +37,20 @@ export function VersionCover({
 }) {
   const loader =
     loaderId ?? instance?.components.find((part) => part.id !== "game")?.id;
-  if (loader && !broken) {
-    return (
-      <svg className="version-cover" viewBox="0 0 40 40" aria-hidden="true">
-        {loader === "fabric" ? (
-          <>
-            <path fill="#6f493a" d="M5 9l18-5 12 9-3 18-17 5-10-8Z" />
-            <path fill="#e8d4ad" d="M7 8l17-4 12 9-4 7-15 5-10-8Z" />
-            <path fill="#a97958" d="M7 17l10 8 15-5v8l-16 6-9-8Z" />
-            <path
-              fill="none"
-              stroke="#f6e4be"
-              strokeWidth="2"
-              d="m11 20 6 5 10-3m-17 3 7 6 12-4"
-            />
-          </>
-        ) : loader === "quilt" ? (
-          <>
-            <rect x="4" y="4" width="32" height="32" rx="6" fill="#59438f" />
-            <path fill="#e2c4ff" d="M10 10h9v9h-9zm11 11h9v9h-9z" />
-            <path fill="#a985dc" d="M21 10h9v9h-9zm-11 11h9v9h-9z" />
-            <path d="m25 24 9 9" stroke="#e2c4ff" strokeWidth="3" />
-          </>
-        ) : loader === "neoforge" ? (
-          <>
-            <path fill="#ac552b" d="M5 7l13 8h4l13-8-2 18-13 11L7 25Z" />
-            <path fill="#f4a754" d="M6 7l14 13L34 7l-2 16-12 9-12-9Z" />
-            <path
-              fill="#50352c"
-              d="M10 18l8 6-6-2zm20 0-8 6 6-2zm-13 9h6l-3 4z"
-            />
-          </>
-        ) : (
-          <>
-            <path
-              fill="#313b49"
-              d="M4 9l11-3 20 5v6l-10 5-2 6 9 2v4l-17 4-9-4v-5l8-4-1-6-9-4Z"
-            />
-            <path
-              fill="#8191a3"
-              d="M4 9l11-3 20 5-12 6-19-3zm2 20 8-4 9 3 9 2-17 4z"
-            />
-            <path fill="#536170" d="M4 14l19 3 12-6v6l-10 5-2 6-9-3-1-6Z" />
-          </>
-        )}
-      </svg>
-    );
-  }
-  return (
-    <svg className="version-cover" viewBox="0 0 40 40" aria-hidden="true">
-      <path fill={broken ? "#f34031" : "#c28651"} d="M20 3 37 12 20 21 3 12Z" />
-      <path fill={broken ? "#af201c" : "#9d5e34"} d="M3 12l17 9v17L3 29Z" />
-      <path fill={broken ? "#801319" : "#6f452d"} d="M20 21l17-9v17l-17 9Z" />
-      <path
-        fill="none"
-        stroke={broken ? "#ff7350" : "#593921"}
-        strokeWidth="1.6"
-        d="m9 9 17 9M14 6l17 9M9 15l17-9m-12 12 17-9"
-      />
-      <path
-        fill="none"
-        stroke={broken ? "#d53525" : "#dcab71"}
-        strokeWidth="2.4"
-        d="m6 19 11 6m-9-5v9m6-6v10m9-8 11-6m-8 5v8m5-11v8"
-      />
-      <path
-        fill={broken ? "#780e15" : "#533624"}
-        d="m4 27 16 8 16-8v2l-16 9-16-9Z"
-      />
-    </svg>
-  );
+  const fallback = <img className="version-cover" src={coverImage(loader, broken)} alt="" />;
+  const [cover, setCover] = useState<VersionCoverSource>();
+  const id = instance?.id;
+  useEffect(() => {
+    let active = true;
+    setCover(undefined);
+    if (id) void nativeVersions.cover(id).then(value => {
+      if (active) setCover(value);
+    }).catch(() => {});
+    return () => { active = false; };
+  }, [id]);
+  return id && cover
+    ? <VersionArtwork cover={cover} instanceId={id} loaderId={loader} />
+    : fallback;
 }
 
 function PlayerVersionCover({

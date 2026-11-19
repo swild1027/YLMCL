@@ -1,0 +1,41 @@
+<svg xmlns="http://www.w3.org/2000/svg" fill="none">
+  <!-- Original block and inventory illustrations. Each symbol is drawn on a 32-unit grid. -->
+  <symbol id="modpack" viewBox="0 0 32 32">
+    <path fill="#392f28" d="m1 9 14-7 16 7v15l-14 7-16-8z"/>
+    <path fill="#d9a05c" d="m3 9 12-5 13 5-12 6z"/>
+    <path fill="#b9773c" d="m3 11 12 6v11L3 22z"/>
+    <path fill="#8e5835" d="m17 17 12-6v12l-12 5z"/>
+    <path fill="#4c3b2d" d="m3 15 12 6v2L3 17zm14 6 12-6v2l-12 6z"/>
+    <path fill="#f0d798" d="m7 16 4 2v6l-4-2z"/>
+    <path fill="#ecbc76" d="m5 9 10-4 3 1-10 5z"/>
+  </symbol>
+  <symbol id="mod" viewBox="0 0 32 32">
+    <path fill="#394a4c" d="M3 5h3V3h11v3h3v11h-3v3h-3v3h-3v3H8v3H3v-5h3v-3h3v-3h3v-4h3V9H6V7H3z" transform="translate(4 0)"/>
+    <path fill="#6c4531" d="m5 26 19-19 3 3L8 29H5z"/>
+    <path fill="#bd9365" d="m6 25 16-16 2 2L8 27H6z"/>
+    <path fill="#5aa59b" d="M3 6h3V4h13v2h4v3h3v5h2v9h-3v-7h-3v-4h-4V9H6V8H3z"/>
+    <path fill="#a8dfca" d="M6 4h13v2H6zm14 3h3v3h-3zm4 5h2v4h-2z"/>
+  </symbol>
+  <symbol id="resourcepack" viewBox="0 0 32 32">
+    <path fill="#64472f" d="M2 4h28v24H2z"/>
+    <path fill="#c8995e" d="M2 4h28v3H5v18H2z"/>
+    <path fill="#9ac6c8" d="M6 8h20v16H6z"/>
+    <path fill="#f5d88e" d="M19 10h4v4h-4z"/>
+    <path fill="#769763" d="M6 16h4v-3h4v3h4v4h8v4H6z"/>
+    <path fill="#477467" d="M6 21h8v-3h4v-3h4v2h4v7H6z"/>
+    <path fill="#e0b87f" d="M6 25h21v2H6z"/>
+  </symbol>
+  <symbol id="shader" viewBox="0 0 32 32">
+    <path fill="#bd8254" d="M12 3h8v4h4v4h3v11h-4v5h-5v3h-5v-3H8v-5H5V11h3V7h4z"/>
+    <path fill="#f3d88b" d="m16 3 8 9-8 15-8-15z"/>
+    <path fill="#ffedbd" d="m16 3-3 10-5-1z"/>
+    <path fill="#e6a65e" d="m24 12-8 15 3-14z"/>
+  </symbol>
+  <symbol id="datapack" viewBox="0 0 32 32">
+    <path fill="#674733" d="m2 10 17-7 11 5v15l-17 7-11-5z"/>
+    <path fill="#e0d1aa" d="m4 13 15-6 9 4v10l-15 6-9-4z"/>
+    <path fill="#5b9180" d="m2 9 17-7 12 5-18 8z"/>
+    <path fill="#366b60" d="m13 15 18-8v4l-18 8z"/>
+    <path fill="#e0ba70" d="m12 5 3-1 11 5-3 1z"/>
+  </symbol>
+</svg>

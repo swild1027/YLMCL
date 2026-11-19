@@ -535,7 +535,7 @@ try {
   await library.getByText("外部版本", { exact: true }).waitFor();
   await selectPool(/^手选根/);
   await page.waitForFunction(() =>
-    [...document.querySelectorAll("img.version-cover")].some(
+    [...document.querySelectorAll('img.version-cover[src^="blob:"]')].some(
       (image) => image.naturalWidth > 0,
     ),
   );

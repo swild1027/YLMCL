@@ -353,6 +353,44 @@ impl<'a> Api<'a> {
         Ok(response.data)
     }
 
+    pub(crate) async fn pack_icon_by_fingerprint(
+        &self,
+        fingerprint: u32,
+        sha1: &str,
+    ) -> Option<String> {
+        #[derive(Deserialize)]
+        struct Matches {
+            #[serde(rename = "exactMatches")]
+            exact: Vec<Match>,
+        }
+        #[derive(Deserialize)]
+        struct Match {
+            file: File,
+        }
+        let result: Envelope<Matches> = self
+            .request(
+                self.client
+                    .post(format!("{API}/fingerprints/{GAME_ID}"))
+                    .json(&serde_json::json!({ "fingerprints": [fingerprint] })),
+            )
+            .await
+            .ok()?;
+        let file = result
+            .data
+            .exact
+            .into_iter()
+            .map(|hit| hit.file)
+            .find(|file| {
+                file.sha1()
+                    .is_some_and(|hash| hash.eq_ignore_ascii_case(sha1))
+            })?;
+        let project = self.project(file.mod_id).await.ok()?;
+        if project.class_id != Some(4471) || project.id != file.mod_id {
+            return None;
+        }
+        Some(project.logo?.thumbnail_url)
+    }
+
     pub(crate) async fn batch_files(&self, ids: &[u32]) -> Result<Vec<File>, CommandError> {
         let response: Envelope<Vec<File>> = self
             .request(
@@ -721,6 +759,7 @@ impl File {
             )
         })?;
         Ok(ResolvedFile {
+            project_icon: project.logo.as_ref().map(|logo| logo.thumbnail_url.clone()),
             version_id: self.id.to_string(),
             url: url.into(),
             file_name: self.file_name.clone(),

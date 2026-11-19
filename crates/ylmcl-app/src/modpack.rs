@@ -119,7 +119,8 @@ pub(crate) async fn import_local(
                     .await?,
             )
         } else {
-            return import_curseforge_manifest(
+            let path = request.path.clone();
+            let imported = import_curseforge_manifest(
                 service,
                 job,
                 data_dir,
@@ -128,7 +129,28 @@ pub(crate) async fn import_local(
                 &manifest,
                 || service.curseforge(),
             )
-            .await;
+            .await?;
+            let cover = crate::version_pools::pack_cover(data_dir, &imported.instance.id);
+            if !cover.exists() {
+                if let Ok(api) = service.curseforge() {
+                    let lookup = async {
+                        let hashes =
+                            ylmcl_storage::hash_file(&path, ylmcl_storage::HashAlgorithm::Murmur2)
+                                .await
+                                .ok()?;
+                        let url = api
+                            .pack_icon_by_fingerprint(hashes.value.parse().ok()?, &hashes.sha1)
+                            .await?;
+                        crate::resource_install::download_project_cover(&url).await
+                    };
+                    if let Ok(Some(bytes)) =
+                        tokio::time::timeout(std::time::Duration::from_secs(8), lookup).await
+                    {
+                        let _ = ylmcl_storage::write_atomic_blocking(&cover, &bytes);
+                    }
+                }
+            }
+            return Ok(imported);
         }
     } else if let Some(manifest) = metadata(&mut archive, "modpack.json")? {
         (PackFormat::Hmcl, hmcl::hmcl(&mut archive, &manifest)?)
@@ -259,7 +281,7 @@ async fn import_plan(
     job: &crate::job::Job,
     data_dir: &Path,
     request: ImportModpackRequest,
-    archive: Option<PackArchive>,
+    mut archive: Option<PackArchive>,
     pack: LocalPack,
     source: PackFormat,
 ) -> Result<ImportModpackResponse, CommandError> {
@@ -410,6 +432,51 @@ async fn import_plan(
         if let Some(patch) = &overrides.prism_patch {
             prism::save_patch(&instance, patch)?;
         }
+        if let Some(container) = archive.as_mut() {
+            let mut candidates = Vec::new();
+            if let Some(icon) = overrides.pack_icon.as_ref() {
+                candidates.push(icon.clone());
+            }
+            let prefix = overrides.dir.replace('\\', "/");
+            for prefix in ["", prefix.trim_end_matches('/')] {
+                for name in crate::version_pools::COVER_PATHS {
+                    candidates.push(if prefix.is_empty() {
+                        name.to_string()
+                    } else {
+                        format!("{prefix}/{name}")
+                    });
+                }
+            }
+            for name in candidates {
+                if let Ok(Some(bytes)) = container.read_optional(&name, 8 * 1024 * 1024) {
+                    if crate::version_pools::is_cover_image(&bytes) {
+                        ylmcl_storage::write_atomic_blocking(
+                            instance.dir.join("pack-cover.png"),
+                            &bytes,
+                        )
+                        .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+                        break;
+                    }
+                }
+            }
+        }
+        let pack_cover = instance.dir.join("pack-cover.png");
+        if matches!(source, PackFormat::Modrinth) && !pack_cover.is_file() {
+            let lookup = async {
+                let url = crate::resource_source::pack_icon_by_hash(
+                    &service.client,
+                    &service.config,
+                    &pack_sha1,
+                )
+                .await?;
+                crate::resource_install::download_project_cover(&url).await
+            };
+            if let Ok(Some(bytes)) =
+                tokio::time::timeout(std::time::Duration::from_secs(5), lookup).await
+            {
+                let _ = ylmcl_storage::write_atomic_blocking(&pack_cover, &bytes);
+            }
+        }
         let stats = populate(service, job, &game_dir, archive, overrides, &plan).await?;
         job.checkpoint().await?;
         if matches!(source, PackFormat::Client) {
@@ -476,6 +543,7 @@ pub(crate) fn remove_import_under_guard(
 }
 
 struct OverridesDir {
+    pack_icon: Option<String>,
     dir: String,
     exclude: Vec<String>,
     prism_patch: Option<prism::LaunchPatch>,
@@ -971,6 +1039,7 @@ fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> 
         ));
     }
     Ok(OverridesDir {
+        pack_icon: None,
         dir: safe.to_string_lossy().into_owned(),
         exclude: Vec::new(),
         prism_patch: None,
@@ -1822,6 +1891,7 @@ mod tests {
     async fn a_prism_local_library_is_materialized_and_preserved_in_the_install_profile() {
         let data = data_dir();
         let path = data.path().join("prism.zip");
+        let icon = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
         let index = br#"{
             "formatVersion":1,
             "components":[{"uid":"net.minecraft","version":"1.20.1"},{"uid":"example.bootstrap"}]
@@ -1834,7 +1904,11 @@ mod tests {
             &path,
             zip(&[
                 ("Example/mmc-pack.json", index),
-                ("Example/instance.cfg", b"name=Prism Fixture"),
+                (
+                    "Example/instance.cfg",
+                    b"name=Prism Fixture\niconKey=pack-icon",
+                ),
+                ("Example/pack-icon.png", icon),
                 ("Example/patches/example.bootstrap.json", patch),
                 (
                     "Example/libraries/bootstrap-1-client.jar",
@@ -1857,6 +1931,25 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(imported.instance.name, "Prism Fixture");
+        let id = &imported.instance.id;
+        let cover = service.version_cover(id).unwrap();
+        assert_eq!(
+            service
+                .read_version_cover(id, &cover.image_path.unwrap())
+                .unwrap(),
+            icon
+        );
+        // Earlier imports may retain only the pack author's KubeJS artwork.
+        std::fs::remove_file(crate::version_pools::pack_cover(data.path(), id)).unwrap();
+        let config = imported.instance.game_dir.join("kubejs/config");
+        std::fs::create_dir_all(&config).unwrap();
+        let kube_icon = config.join("packicon.png");
+        std::fs::write(&kube_icon, icon).unwrap();
+        assert_eq!(
+            service.version_cover(id).unwrap().image_path.as_ref(),
+            Some(&kube_icon)
+        );
+        assert_eq!(service.read_version_cover(id, &kube_icon).unwrap(), icon);
         assert_eq!(
             std::fs::read(
                 imported

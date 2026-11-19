@@ -1046,6 +1046,36 @@ impl AppService {
         };
         // The container is only a transport artifact once the import ran.
         let _ = std::fs::remove_file(&path);
+        if let (Ok(pack), Some(icon)) = (&imported, resolved.project_icon.as_deref()) {
+            let cover = crate::version_pools::pack_cover(&data_dir, &pack.instance.id);
+            if !cover.exists() {
+                if let Some(bytes) = download_project_cover(icon).await {
+                    let _ = ylmcl_storage::write_atomic_blocking(&cover, &bytes);
+                }
+            }
+        }
         imported
     }
+}
+
+pub(crate) async fn download_project_cover(raw: &str) -> Option<Vec<u8>> {
+    let url = reqwest::Url::parse(raw).ok()?;
+    let host = url.host_str()?;
+    if url.scheme() != "https" || !(host == "cdn.modrinth.com" || host.ends_with(".forgecdn.net")) {
+        return None;
+    }
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .ok()?;
+    let mut response = client.get(url).send().await.ok()?.error_for_status().ok()?;
+    let mut bytes = Vec::new();
+    while let Some(chunk) = response.chunk().await.ok()? {
+        if bytes.len() + chunk.len() > 8 * 1024 * 1024 {
+            return None;
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    crate::version_pools::is_cover_image(&bytes).then_some(bytes)
 }

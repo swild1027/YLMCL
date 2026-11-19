@@ -441,6 +441,10 @@ pub(super) fn identify(archive: &mut PackArchive) -> Result<Option<LocalPack>, C
         format!("{root}.minecraft")
     };
     let mut overrides = checked_overrides_prefix(&game_directory)?;
+    overrides.pack_icon = settings
+        .get("iconKey")
+        .filter(|key| validate_segment(key, "Prism iconKey").is_ok())
+        .map(|key| format!("{root}{key}.png"));
     overrides.prism_patch = patch;
     overrides.mapped = mapped;
     Ok(Some(LocalPack {

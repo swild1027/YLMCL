@@ -243,26 +243,28 @@ impl AppService {
         } else {
             VersionCoverKind::PlayerImage
         };
-        let root = if kind == VersionCoverKind::CustomImage {
+        let stored_pack = image_path == version_pools::pack_cover(data_dir, instance_id);
+        let managed_game = instances::managed_game_dir(data_dir, instance_id);
+        let managed_art = image_path
+            .strip_prefix(&managed_game)
+            .ok()
+            .is_some_and(|relative| {
+                version_pools::COVER_PATHS
+                    .iter()
+                    .any(|name| relative == Path::new(name))
+            });
+        let root = if kind == VersionCoverKind::CustomImage || stored_pack || managed_art {
             data_dir
         } else {
             dirs.version_dir.as_path()
         };
         let relative = image_path.strip_prefix(root).map_err(|_| invalid())?;
         if kind == VersionCoverKind::PlayerImage
-            && !matches!(
-                relative
-                    .to_str()
-                    .map(|name| name.replace('\\', "/"))
-                    .as_deref(),
-                Some(
-                    "PCL/Logo.png"
-                        | ".ylmcl/cover.png"
-                        | ".ylmcl/cover.jpg"
-                        | ".ylmcl/cover.jpeg"
-                        | ".ylmcl/cover.webp"
-                )
-            )
+            && !stored_pack
+            && !managed_art
+            && !version_pools::COVER_PATHS
+                .iter()
+                .any(|name| relative == Path::new(name))
         {
             return Err(invalid());
         }
@@ -275,13 +277,7 @@ impl AppService {
         File::open(image)
             .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
             .map_err(|_| invalid())?;
-        if bytes.len() as u64 > MAX_BYTES
-            || !(bytes.starts_with(b"\x89PNG\r\n\x1a\n")
-                || bytes.starts_with(b"\xff\xd8\xff")
-                || bytes.starts_with(b"GIF87a")
-                || bytes.starts_with(b"GIF89a")
-                || (bytes.starts_with(b"RIFF") && bytes.get(8..12) == Some(b"WEBP")))
-        {
+        if bytes.len() as u64 > MAX_BYTES || !version_pools::is_cover_image(&bytes) {
             return Err(invalid());
         }
         Ok(bytes)

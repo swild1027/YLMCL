@@ -217,6 +217,12 @@
 
 在 `aac251b` 对应的 Windows WebView2 桌面工件中打开 Modrinth 热门模组。窗口高 820 CSS 像素，首批 20 项使文档高度达到 2031 像素。列表到底后继续滚轮，文档又滚了 1211 像素，标题栏与侧栏的顶部都移到视口外。旧窗口测量及截图在 `<workspace>-resource-scroll-20261118/before/`，对应的真实窗口复测在同目录的 `after/`。回归覆盖提前续页、失败重试、来源切换、详情返回及滚到末页后的窗口边界，见[资源浏览测试](../frontend/tests/native-resource.browser.mjs)。
 
+## F36 · 整合包封面被加载器图标替代
+
+在 `94094bc`，GTNH 的 Prism 导出包在实例根目录用 `instance.cfg` 的 `iconKey` 指向 PNG，导入器只保留了游戏目录与启动元数据，实例库显示 Forge 铁砧。另两份已导入实例（Construct Technological Innovation、龙之冒险）在 `kubejs/config/packicon.png` 有可解码原图，旧版封面发现逻辑跳过了该位置。GTNH 的包内原图和本机恢复文件 SHA-256 均为 `2767f0cd106b79417f6cb7910694ab3fe282093d43207fa94c390d8c02d66c2c`。
+
+同批实例还表明按任意 `logo.png` 或 `pack.png` 匹配会选错：落幕曲的 FancyMenu 资源中有赞助商标志，GregTech Leisure 的 PackMenu 资源里有工具自身标志。回归覆盖 Prism 元数据、个人实例游戏根目录和只读封面入口，见[导入测试](../crates/ylmcl-app/src/modpack.rs)。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。
