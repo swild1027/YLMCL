@@ -1,5 +1,12 @@
 # 主仓当前交接
 
+2026-11-19，主仓 `main` 审查与优化提交 `6fe6a3f72f9195f745e21821226c727bd8aafaef`，基线 `986f660`。已修复跨窗口任务代次、首次扫描及版本池登记竞争，优化封面查询、分类、归档索引与资源续页。服务端套件建议同仓独立产物先交付，待独立开服与备份恢复通过后再接入。详见[审查结果与测量口径](../docs/archive/verification/CODE-REVIEW-2026-11-19.md)。无未提交产品改动。服务端文本复核由主控完成，未采用外部审查会话的结论。
+
+- Windows WebView2 同机热缓存五轮中位数，16 个实例封面查询从 591.7 ms 降至 93.1 ms，返回值全部相同。GTNH 实例行及真实 Modrinth 资源行截图逐字节一致。GTNH 压缩包文件名索引的存活分配减少 1,651,225 字节。原始记录位于当前树 `target/audit-*` 及 `target/screens/audit-*.png`。
+- 根 Rust 工作区 826 项和 Clippy、前端 120 项、独立 Tauri 11 项、浏览器 8 组与仓库检查通过。本轮没有重做真实账号授权、全流程游戏安装与进世界验收。最终工件为 `%LOCALAPPDATA%/YLMCL/dev-builds/679bcb135353addf97c1cca05e52c949e7e15f974b5dc5f59e98fd579fe1baad/ylmcl-desktop.exe`。
+
+## 上轮实例与版本原图
+
 2026-11-19，主仓 `main` 代码 `0cafcbc1b7f8e9408ce01572691de0e096812d08`，基线 `8f0d2b7`。实例库与首页使用整合包原图或对应加载器的原图，原版目录使用库存方块图。原图出处见[素材清单](../frontend/src/assets/covers/SOURCES.md)。无在途派工或未提交产品改动。
 
 - 导入时读取包内封面、Prism/MultiMC 的 `iconKey` 以及已知覆盖目录。Modrinth 与 CurseForge 支持按原包文件身份查找项目封面。已有实例支持 PCL、KubeJS 等目录，玩家自选封面优先。无法确认资源来源时使用加载器封面。
