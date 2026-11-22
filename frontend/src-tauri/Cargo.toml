@@ -1,6 +1,6 @@
 [package]
 name = "ylmcl-desktop"
-version = "0.1.0"
+version = "0.2.0-beta.1"
 description = "YLMCL Rust desktop application shell"
 edition = "2021"
 publish = false

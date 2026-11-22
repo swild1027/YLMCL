@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { version as desktopVersion } from "../../package.json";
 import {
   Check,
   CircleAlert,
@@ -156,7 +157,7 @@ export default function Settings({
           <p className="secondary-intro">让每一次启动，都恰到好处。</p>
         </div>
         <span className="secondary-counter">
-          YLMCL <span className="version-number">0.1.0</span>
+          YLMCL <span className="version-number">{desktopVersion}</span>
         </span>
       </header>
       <div className="settings-layout">
@@ -660,7 +661,7 @@ export default function Settings({
               <dl className="about-details">
                 <div>
                   <dt>桌面前端版本</dt>
-                  <dd>0.1.0</dd>
+                  <dd>{desktopVersion}</dd>
                 </div>
                 <div>
                   <dt>运行模式</dt>
