@@ -1,0 +1,272 @@
+import { useEffect, useRef, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
+import { ArrowLeft, FolderOpen, Maximize2, Minus, X } from "lucide-react";
+import { windowAction } from "../window";
+import { nativeInstances } from "../lib/nativeInstancesGateway";
+import { nativeJava } from "../lib/nativeJavaGateway";
+import craftingTable from "../assets/covers/crafting_table.png";
+import "./server-console-host.css";
+
+type Props = { onBack(): void; native: boolean };
+type Message = {
+  channel: string;
+  serial: number;
+  request: Record<string, unknown>;
+};
+let consoleSession: unknown;
+const endpoint = "http://suiteasset.localhost/index.html";
+
+async function joinLocal(request: Record<string, unknown>) {
+  const { id, client } = request;
+  const call = <T,>(op: string) =>
+    invoke<T>("suite_request", { request: { id, op } });
+  const [status, facts, prefs] = await Promise.all([
+    call<{ state: string }>("status"),
+    call<{ port: number; version: string | null }>("details"),
+    call<{ clients: string[] }>("preferences"),
+  ]);
+  if (
+    status.state !== "running" ||
+    typeof client !== "string" ||
+    !prefs.clients.includes(client)
+  )
+    throw Error("请选择已关联客户端并确认服务端已就绪");
+  const instance = (await nativeInstances.list()).instances.find(
+    (i) => i.id === client && i.installed,
+  );
+  if (!instance) throw Error("此客户端已移除或尚未安装完成");
+  const version = instance.components.find(
+    (c) => c.id === "minecraft",
+  )?.version;
+  if (version && facts.version && facts.version !== version)
+    throw Error("服务端为 " + facts.version + "，请选择同版本的客户端");
+  return invoke("launch_instance", {
+    instanceId: client,
+    localServerPort: facts.port,
+  });
+}
+export default function ServerConsoleHost({ onBack, native }: Props) {
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [installed, setInstalled] = useState(false);
+  const [manage, setManage] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  useEffect(() => {
+    if (!native) return;
+    let mounted = true;
+    invoke<{ installed: boolean }>("suite_info")
+      .then((result) => {
+        if (mounted) setInstalled(result.installed);
+      })
+      .catch((e) => {
+        if (mounted) setError(String(e));
+      });
+    return () => {
+      mounted = false;
+    };
+  }, [native]);
+  useEffect(() => {
+    async function receive(event: MessageEvent<Message>) {
+      const source = frame.current?.contentWindow;
+      const message = event.data;
+      if (
+        !source ||
+        event.source !== source ||
+        message?.channel !== "ylmcl.suite" ||
+        !Number.isSafeInteger(message.serial) ||
+        !message.request
+      )
+        return;
+      const { serial, request } = message;
+      try {
+        if (request.op === "eula") {
+          await (
+            await import("@tauri-apps/plugin-opener")
+          ).openUrl("https://www.minecraft.net/eula");
+          source.postMessage({ serial, value: null }, "*");
+          return;
+        }
+        if (request.op === "rememberView") {
+          consoleSession = request.view;
+          return;
+        }
+        if (request.op === "readView") {
+          source.postMessage({ serial, value: consoleSession }, "*");
+          return;
+        }
+        const value =
+          request.op === "pick"
+            ? await invoke("suite_pick", { kind: request.kind })
+            : request.op === "javaInventory"
+              ? (await nativeJava.list()).runtimes
+                  .filter((item) => item.available)
+                  .map(({ path, version }) => ({ path, version }))
+              : request.op === "clients"
+                ? (await nativeInstances.list()).instances
+                    .filter((i) => i.installed)
+                    .map((i) => ({
+                      id: i.id,
+                      name: i.name,
+                      version:
+                        i.components.find((c) => c.id === "minecraft")
+                          ?.version || i.source.id,
+                    }))
+                : request.op === "join"
+                  ? await joinLocal(request)
+                  : await invoke("suite_request", { request });
+        if (source === frame.current?.contentWindow)
+          source.postMessage({ serial, value }, "*");
+      } catch (e) {
+        if (source === frame.current?.contentWindow)
+          source.postMessage({ serial, error: String(e) }, "*");
+      }
+    }
+    window.addEventListener("message", receive);
+    return () => window.removeEventListener("message", receive);
+  }, []);
+  async function install() {
+    setBusy(true);
+    setError("");
+    try {
+      const path = await invoke<string | null>("suite_pick", {
+        kind: "package",
+      });
+      if (path) {
+        await invoke("suite_install_local", { path });
+        setInstalled(true);
+        setManage(false);
+      }
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(false);
+    }
+  }
+  return (
+    <div className="suite-shell">
+      <header className="titlebar">
+        <button className="command-trigger" onClick={onBack}>
+          <ArrowLeft size={15} />
+          玩家启动器
+        </button>
+        <div
+          className="titlebar-drag"
+          onMouseDown={(e) => {
+            if (e.button === 0 && native) void windowAction("drag");
+          }}
+        >
+          YLMCL　/　服主控制台
+        </div>
+        {installed && (
+          <button
+            className="command-trigger"
+            onClick={() => {
+              setManage((v) => !v);
+              setError("");
+            }}
+          >
+            {manage ? "返回控制台" : "套件管理"}
+          </button>
+        )}
+        {native && (
+          <div className="window-controls">
+            <button
+              aria-label="最小化窗口"
+              onClick={() => void windowAction("minimize")}
+            >
+              <Minus size={14} />
+            </button>
+            <button
+              aria-label="最大化或还原窗口"
+              onClick={() => void windowAction("maximize")}
+            >
+              <Maximize2 size={13} />
+            </button>
+            <button
+              aria-label="关闭窗口"
+              onClick={() => void windowAction("close")}
+            >
+              <X size={15} />
+            </button>
+          </div>
+        )}
+      </header>
+      {manage ? (
+        <main className="suite-install">
+          <img className="suite-table" src={craftingTable} alt="" />
+          <h1>套件管理</h1>
+          <p>
+            停用后保留服务器、世界、备份和已安装的程序文件。重新选择签名包即可接回。
+          </p>
+          <div className="suite-actions">
+            <button
+              onClick={() =>
+                void invoke<string>("suite_shortcut")
+                  .then((p) => setError("快捷方式已创建于 " + p))
+                  .catch((e) => setError(String(e)))
+              }
+            >
+              创建桌面快捷方式
+            </button>
+            <button disabled={busy} onClick={() => void install()}>
+              安装其他版本
+            </button>
+            <button
+              disabled={busy}
+              onClick={() =>
+                void invoke("suite_deactivate")
+                  .then(() => {
+                    setInstalled(false);
+                    setManage(false);
+                  })
+                  .catch((e) => setError(String(e)))
+              }
+            >
+              停用套件
+            </button>
+          </div>
+        </main>
+      ) : installed ? (
+        <iframe
+          ref={frame}
+          sandbox="allow-scripts"
+          title="服主控制台"
+          src={
+            endpoint +
+            "?theme=" +
+            (document.documentElement.dataset.theme || "dark") +
+            "&accent=" +
+            encodeURIComponent(
+              getComputedStyle(document.documentElement)
+                .getPropertyValue("--accent")
+                .trim(),
+            )
+          }
+        />
+      ) : (
+        <main className="suite-install">
+          <img className="suite-table" src={craftingTable} alt="" />
+          <h1>服主控制台</h1>
+          <p>接入已有的 Minecraft 服务端，管理插件、维护改动与世界备份。</p>
+          {native ? (
+            <button
+              className="command-trigger"
+              onClick={() => void install()}
+              disabled={busy}
+            >
+              <FolderOpen size={16} />
+              {busy ? "正在安装…" : "选择官方套件并安装"}
+            </button>
+          ) : (
+            <p>请在 Windows 桌面启动器中安装套件。</p>
+          )}
+        </main>
+      )}
+      {error && (
+        <p role="alert" className="suite-error">
+          {error}
+        </p>
+      )}
+    </div>
+  );
+}

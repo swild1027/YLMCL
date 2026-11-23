@@ -1,0 +1,794 @@
+"use strict";
+const params = new URLSearchParams(location.search);
+document.documentElement.dataset.theme = params.get("theme");
+const accent = params.get("accent");
+if (/^#[a-f0-9]{6}$/i.test(accent || ""))
+  document.documentElement.style.setProperty("--accent", accent);
+const $ = (s) => document.querySelector(s);
+let serial = 0,
+  epoch = 0,
+  server = "",
+  page = "servers",
+  active = false,
+  logTimer;
+let servers = [];
+const responses = new Map(),
+  drafts = new Map();
+function rememberView() {
+  parent.postMessage(
+    {
+      channel: "ylmcl.suite",
+      serial: 0,
+      request: {
+        op: "rememberView",
+        view: { server, page, drafts: [...drafts] },
+      },
+    },
+    "*",
+  );
+}
+const pages = {
+  overview: "运行概览",
+  logs: "控制台",
+  plugins: "插件与维护",
+  backups: "世界备份",
+  history: "服务日志",
+  preferences: "工作台设置",
+};
+const states = {
+  stopped: "已停止",
+  starting: "启动中",
+  running: "已就绪",
+  stopping: "正在停服",
+  failed: "异常退出",
+};
+function rpc(op, args = {}) {
+  const n = ++serial;
+  return new Promise((ok, fail) => {
+    responses.set(n, { ok, fail });
+    parent.postMessage(
+      {
+        channel: "ylmcl.suite",
+        serial: n,
+        request: { op, id: server, ...args },
+      },
+      "*",
+    );
+  });
+}
+window.addEventListener("message", (e) => {
+  if (e.source !== parent) return;
+  const r = responses.get(e.data?.serial);
+  if (!r) return;
+  responses.delete(e.data.serial);
+  if (e.data.error) r.fail(Error(e.data.error));
+  else r.ok(e.data.value);
+});
+function el(tag, text, klass) {
+  const node = document.createElement(tag);
+  if (text != null) node.textContent = String(text);
+  if (klass) node.className = klass;
+  return node;
+}
+function note(text) {
+  $("#notice").textContent = text || "";
+}
+function button(text, fn, primary = false) {
+  const b = el("button", text, primary ? "primary" : "");
+  b.type = "button";
+  b.onclick = async () => {
+    if (active) return;
+    active = true;
+    b.disabled = true;
+    note("");
+    try {
+      await fn();
+    } catch (e) {
+      note(e.message || String(e));
+    } finally {
+      active = false;
+      b.disabled = false;
+    }
+  };
+  return b;
+}
+function group(parent, title) {
+  const a = el("article");
+  a.append(el("h2", title));
+  parent.append(a);
+  return a;
+}
+function row(parent, ...items) {
+  const r = el("div", null, "row");
+  r.append(...items);
+  parent.append(r);
+}
+function entry(parent, name, detail) {
+  const item = el("div", null, "entry");
+  item.append(el("strong", name), el("small", detail));
+  parent.append(item);
+  return item;
+}
+function field(parent, label, key, pick, initial = "") {
+  const box = el("label", null, "field"),
+    line = el("span"),
+    input = el("input");
+  const id = server + "|" + key;
+  input.value = drafts.get(id) ?? initial;
+  input.oninput = () => {
+    drafts.set(id, input.value);
+    rememberView();
+  };
+  line.append(input);
+  if (pick)
+    line.append(
+      button("浏览", async () => {
+        const path = await rpc("pick", { kind: pick });
+        if (path) {
+          input.value = path;
+          input.oninput();
+        }
+      }),
+    );
+  box.append(document.createTextNode(label), line);
+  parent.append(box);
+  return input;
+}
+async function listServers(select) {
+  servers = await rpc("list");
+  const sel = $("#server");
+  sel.replaceChildren();
+  for (const item of servers) {
+    const opt = el("option", item.name);
+    opt.value = item.id;
+    sel.append(opt);
+  }
+  server =
+    select ??
+    (servers.some((s) => s.id === server) ? server : servers[0]?.id || "");
+  sel.value = server;
+}
+function intent() {
+  return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
+    b.toString(16).padStart(2, "0"),
+  ).join("");
+}
+async function mutate(op, args = {}) {
+  const requestId = intent();
+  note("正在执行…");
+  const result = await rpc(op, { ...args, requestId });
+  await show(page);
+  note("操作已完成");
+  return result;
+}
+async function show(next) {
+  clearInterval(logTimer);
+  const turn = ++epoch;
+  page = next;
+  rememberView();
+  note("");
+  const current = servers.find((s) => s.id === server);
+  if (!current) page = "servers";
+  $("h1").textContent = page === "servers" ? "我的服务器" : pages[page];
+  const nav = $("nav");
+  nav.replaceChildren();
+  if (current)
+    for (const [key, label] of Object.entries(pages)) {
+      const b = button(label, () => show(key));
+      if (key === page) b.setAttribute("aria-current", "page");
+      nav.append(b);
+    }
+  const area = $("#content");
+  area.replaceChildren();
+  const view = el("div");
+  area.append(view);
+  if (page === "servers") {
+    for (const s of servers) {
+      const item = entry(view, s.name, s.kind + " · " + s.root);
+      item.append(
+        button("管理", async () => {
+          server = s.id;
+          $("#server").value = server;
+          await show("overview");
+        }),
+      );
+    }
+    const take = group(view, "接入已有服务端"),
+      root = field(take, "服务端所在目录", "import", "folder");
+    row(
+      take,
+      button(
+        "识别目录",
+        async () => {
+          const selected = root.value.trim();
+          const v = await rpc("inspect", { root: selected });
+          const preview = entry(
+            take,
+            v.kind + " · " + v.name,
+            "世界：" +
+              v.worlds.join("、") +
+              "　启动脚本：" +
+              v.scripts.join("、") +
+              "　JAR：" +
+              v.jars.join("、"),
+          );
+          preview.append(
+            button(
+              "接入这个目录",
+              async () => {
+                const added = await rpc("register", { root: selected });
+                await listServers(added.id);
+                await show("overview");
+              },
+              true,
+            ),
+          );
+        },
+        true,
+      ),
+    );
+    const make = group(view, "新建服务端"),
+      location = field(make, "新目录的完整路径", "newRoot"),
+      version = field(make, "Minecraft 版本", "newVersion", null, "1.21.1"),
+      kind = el("select");
+    for (const name of ["Vanilla", "Paper"]) kind.append(el("option", name));
+    const agree = el("input");
+    agree.type = "checkbox";
+    const label = el("label");
+    label.append(agree, document.createTextNode(" 我同意 Minecraft EULA"));
+    row(
+      make,
+      kind,
+      button("阅读 Minecraft EULA", () => rpc("eula")),
+      label,
+      button("下载并创建", async () => {
+        note("正在获取并校验服务端文件…");
+        const v = await rpc("create", {
+          root: location.value.trim(),
+          version: version.value.trim(),
+          kind: kind.value,
+          acceptEula: agree.checked,
+        });
+        await listServers(v.id);
+        await show("overview");
+      }),
+    );
+    return;
+  }
+  const [status, lineage] = await Promise.all([rpc("status"), rpc("lineage")]);
+  if (turn !== epoch) return;
+  view.append(
+    el(
+      "div",
+      current.name +
+        (lineage ? "（测试副本）" : "") +
+        "　·　" +
+        (states[status.state] || status.state),
+      "summary",
+    ),
+  );
+  let reviewed;
+  if (lineage && ["overview", "plugins"].includes(page)) {
+    const l = el("label", null, "toggle");
+    reviewed = el("input");
+    reviewed.type = "checkbox";
+    l.append(
+      reviewed,
+      document.createTextNode("已核对插件数据库、外部连接和路径与正式服隔离"),
+    );
+    view.append(l);
+  }
+  if (page === "overview") {
+    const [facts, prefs, backups, plan] = await Promise.all([
+      rpc("details"),
+      rpc("preferences"),
+      rpc("backups"),
+      rpc("pending"),
+    ]);
+    const metrics = el("div", null, "metrics");
+    view.append(metrics);
+    if (prefs.showWorlds)
+      entry(metrics, "世界", facts.worlds.join("、") || "尚未生成");
+    if (prefs.showBackups)
+      entry(
+        metrics,
+        "最近备份",
+        backups.length
+          ? new Date(backups[0].createdAt * 1000).toLocaleString()
+          : "尚未备份",
+      );
+    if (prefs.showMaintenance)
+      entry(metrics, "下次维护", plan.changes.length + " 项改动");
+    const a = group(view, "启动设置");
+    const java = field(a, "Java 可执行文件", "java", "java", prefs.java || ""),
+      jar = field(
+        a,
+        "服务端 JAR 文件名",
+        "launchJar",
+        null,
+        prefs.jar || (facts.jars.length === 1 ? facts.jars[0] : ""),
+      );
+    const mem = field(
+      a,
+      "最大堆内存（MiB）",
+      "memoryMiB",
+      null,
+      prefs.memoryMib,
+    );
+    mem.type = "number";
+    mem.min = "256";
+    mem.step = "128";
+    const choices = el("datalist");
+    choices.id = "known-java";
+    a.append(choices);
+    java.setAttribute("list", choices.id);
+    rpc("javaInventory")
+      .then((rows) => {
+        for (const r of rows) {
+          const o = el("option", r.version);
+          o.value = r.path;
+          choices.append(o);
+        }
+      })
+      .catch(() => {});
+    const save = () =>
+      rpc("savePreferences", {
+        preferences: {
+          ...prefs,
+          java: java.value || null,
+          jar: jar.value,
+          memoryMib: Number(mem.value),
+        },
+      });
+    const saveButton = button("保存启动设置", async () => {
+      await save();
+      note("启动设置已保存");
+    });
+    row(
+      a,
+      button(
+        "启动服务端",
+        async () => {
+          await save();
+          await mutate("start", {
+            java: java.value,
+            jar: jar.value,
+            reviewedExternal: !!reviewed?.checked,
+          });
+        },
+        true,
+      ),
+      button("保存并停服", () => mutate("stop")),
+      button("刷新状态", () => show("overview")),
+      saveButton,
+    );
+    if (prefs.clients.length) {
+      const panel = group(view, "用客户端测试");
+      for (const c of await rpc("clients"))
+        if (prefs.clients.includes(c.id))
+          panel.append(
+            button(c.name + " · 连接本机 " + facts.port, async () => {
+              await rpc("join", { client: c.id });
+              note("已启动客户端");
+            }),
+          );
+    }
+    entry(
+      view,
+      "核心",
+      [facts.kind === "Unknown" ? "待确认" : facts.kind, facts.version]
+        .filter(Boolean)
+        .join(" · "),
+    );
+    entry(view, "目录", current.root);
+    entry(view, "端口", facts.port);
+  } else if (page === "logs") {
+    const tools = group(view, "日志筛选");
+    const query = field(tools, "查找日志", "logSearch");
+    const follow = el("input");
+    follow.type = "checkbox";
+    follow.checked = true;
+    const label = el("label", null, "toggle");
+    label.append(follow, document.createTextNode("跟随最新输出"));
+    tools.append(label);
+    const out = el("pre");
+    out.setAttribute("aria-label", "服务端输出");
+    view.append(out);
+    let reading = false;
+    let cursor = null;
+    let cache = [];
+    const render = () => {
+      const word = query.value.trim().toLowerCase();
+      const txt =
+        cache
+          .filter((l) => !word || l.toLowerCase().includes(word))
+          .join("\n") || (word ? "无匹配日志" : "等待服务端输出");
+      if (out.textContent !== txt) {
+        out.textContent = txt;
+        if (follow.checked) out.scrollTop = out.scrollHeight;
+      }
+    };
+    query.addEventListener("input", render);
+    const refresh = async () => {
+      if (reading || document.hidden) return;
+      reading = true;
+      try {
+        const batch = await rpc("logTail", { cursor });
+        if (turn !== epoch) return;
+        cursor = batch.cursor;
+        cache = (batch.reset ? batch.lines : cache.concat(batch.lines)).slice(
+          -1000,
+        );
+        render();
+      } finally {
+        reading = false;
+      }
+    };
+    await refresh();
+    if (turn !== epoch) return;
+    logTimer = setInterval(() => refresh().catch((e) => note(e.message)), 3500);
+    const prefs = await rpc("preferences");
+    const cmd = field(view, "发送控制台命令", "cmd");
+    row(
+      view,
+      ...prefs.commands.map((c) =>
+        button(c, async () => {
+          cmd.value = c;
+          cmd.oninput();
+          cmd.focus();
+        }),
+      ),
+    );
+    row(
+      view,
+      button("发送", async () => {
+        await rpc("command", { line: cmd.value });
+        cmd.value = "";
+        cmd.oninput();
+        await refresh();
+      }),
+    );
+  } else if (page === "plugins") {
+    const [items, plan, prefs] = await Promise.all([
+      rpc("plugins"),
+      rpc("pending"),
+      rpc("preferences"),
+    ]);
+    const pending = plan.changes;
+    const a = group(view, "下次维护");
+    for (const p of pending) {
+      const item = entry(
+        a,
+        p.name,
+        {
+          config: "修改配置",
+          install: "安装或更新",
+          disable: "停用并保留数据",
+        }[p.kind] +
+          " · " +
+          p.target,
+      );
+      if (p.kind === "config") {
+        const diff = el("details");
+        diff.append(
+          el("summary", "对照原文与草稿"),
+          el("pre", p.before),
+          el("pre", p.after),
+        );
+        item.append(diff);
+      }
+      item.append(
+        button("移出草稿", async () => {
+          await rpc("discard", { target: p.target });
+          await show("plugins");
+        }),
+      );
+    }
+    const jar = field(a, "新版插件 JAR", "stage", "jar");
+    row(
+      a,
+      button(
+        "加入维护草稿",
+        async () => {
+          await rpc("stage", { jar: jar.value });
+          await show("plugins");
+        },
+        true,
+      ),
+    );
+    if (pending.length) {
+      const facts = await rpc("details"),
+        java = field(a, "重启使用的 Java", "java", "java", prefs.java || ""),
+        core = field(
+          a,
+          "服务端 JAR",
+          "launchJar",
+          null,
+          prefs.jar || facts.jars[0] || "",
+        );
+      a.append(el("p", "将正常停服、备份整个服务端、应用草稿并重新启动。"));
+      row(
+        a,
+        button("执行维护", () =>
+          mutate("maintain", {
+            java: java.value,
+            jar: core.value,
+            revision: plan.revision,
+            reviewedExternal: !!reviewed?.checked,
+          }),
+        ),
+      );
+    }
+    const timing = group(view, "定时维护");
+    const planTime = await rpc("scheduleInfo");
+    if (planTime) {
+      entry(
+        timing,
+        new Date(planTime.at * 1000).toLocaleString(),
+        planTime.error ||
+          { waiting: "等待执行", done: "已完成", failed: "失败" }[
+            planTime.state
+          ],
+      );
+      if (planTime.state === "waiting")
+        timing.append(
+          button("取消计划", async () => {
+            await rpc("cancelSchedule");
+            await show("plugins");
+          }),
+        );
+    }
+    if (pending.length) {
+      const when = field(timing, "执行时间（本机时间）", "due");
+      when.type = "datetime-local";
+      timing.append(
+        el(
+          "p",
+          "保持电脑开机。关闭窗口后管理器继续等待，错过五分钟会记录为未执行。",
+        ),
+        button("安排本次维护", async () => {
+          const java = drafts.get(server + "|java") || prefs.java,
+            jar = drafts.get(server + "|launchJar") || prefs.jar;
+          await mutate("schedule", {
+            at: Math.floor(new Date(when.value).valueOf() / 1000),
+            java,
+            jar,
+            revision: plan.revision,
+            reviewedExternal: !!reviewed?.checked,
+          });
+        }),
+      );
+    }
+    const b = group(view, "目录中的插件");
+    if (!items.length) b.append(el("p", "尚未识别到插件。"));
+    for (const item of items) {
+      const r = entry(
+        b,
+        item.name,
+        item.error ||
+          [
+            item.version,
+            item.file,
+            "运行时启用状态未知",
+            (item.commands || []).map((c) => "/" + c).join(" "),
+          ]
+            .filter(Boolean)
+            .join(" · "),
+      );
+      if (!item.error)
+        r.append(
+          button("下次维护停用", async () => {
+            await rpc("disable", { target: item.file });
+            await show("plugins");
+          }),
+        );
+    }
+    if (lineage) {
+      const panel = group(view, "提交到正式服维护");
+      const target = field(
+        panel,
+        "单个插件或插件配置路径",
+        "promoteTarget",
+        null,
+        "plugins/",
+      );
+      panel.append(
+        button("加入正式服维护草稿", async () => {
+          await rpc("promote", {
+            id: lineage.source,
+            cloneId: server,
+            target: target.value,
+            requestId: intent(),
+          });
+          note("已加入正式服的维护草稿");
+        }),
+      );
+    }
+    const edit = group(view, "编辑配置");
+    const file = field(
+      edit,
+      "配置相对路径",
+      "configFile",
+      null,
+      "server.properties",
+    );
+    row(
+      edit,
+      button("读取配置", async () => {
+        const target = file.value;
+        const cfg = await rpc("config", { target });
+        edit.querySelector(".editor")?.remove();
+        const editor = el("div", null, "editor"),
+          text = el("textarea");
+        text.rows = 10;
+        text.setAttribute("aria-label", target);
+        const draftKey = server + "|config|" + target + "|" + cfg.baseline;
+        text.value = drafts.get(draftKey) ?? cfg.text;
+        text.oninput = () => {
+          drafts.set(draftKey, text.value);
+          rememberView();
+        };
+        editor.append(
+          text,
+          button("保存到维护草稿", async () => {
+            await rpc("stageConfig", {
+              target,
+              baseline: cfg.baseline,
+              text: text.value,
+            });
+            await show("plugins");
+          }),
+        );
+        edit.append(editor);
+      }),
+    );
+  } else if (page === "backups") {
+    const a = group(view, "停服备份");
+    a.append(
+      el("p", "保存服务端目录、世界和插件本地数据。外部数据库需单独备份。"),
+    );
+    row(
+      a,
+      button("创建备份", () => mutate("backup"), true),
+    );
+    const list = await rpc("backups");
+    const b = group(view, "从备份恢复副本");
+    if (!list.length) {
+      b.append(el("p", "还没有备份。"));
+      return;
+    }
+    const dest = field(b, "副本的新目录", "restoreRoot");
+    const port = field(b, "测试服的独立端口", "clonePort", null, "25566");
+    for (const bk of list) {
+      const item = entry(
+        b,
+        new Date(bk.createdAt * 1000).toLocaleString(),
+        bk.count + " 个文件",
+      );
+      item.append(
+        button("恢复到新目录", () =>
+          mutate("restore", {
+            backupId: bk.id,
+            destination: dest.value.trim(),
+          }),
+        ),
+        button("创建本机测试服", async () => {
+          const copy = await mutate("clone", {
+            backupId: bk.id,
+            destination: dest.value.trim(),
+            port: Number(port.value),
+          });
+          await listServers(copy.id);
+          await show("overview");
+        }),
+      );
+    }
+  } else if (page === "preferences") {
+    const prefs = await rpc("preferences"),
+      card = group(view, "概览显示");
+    for (const [key, label] of [
+      ["showWorlds", "世界"],
+      ["showBackups", "最近备份"],
+      ["showMaintenance", "下次维护"],
+    ]) {
+      const l = el("label", null, "toggle"),
+        c = el("input");
+      c.type = "checkbox";
+      c.checked = prefs[key];
+      c.onchange = () => {
+        prefs[key] = c.checked;
+      };
+      l.append(c, document.createTextNode(label));
+      card.append(l);
+    }
+    const clients = await rpc("clients");
+    const links = group(view, "关联本机客户端");
+    for (const item of clients) {
+      const l = el("label", null, "toggle"),
+        c = el("input");
+      c.type = "checkbox";
+      c.checked = prefs.clients.includes(item.id);
+      c.onchange = () => {
+        prefs.clients = prefs.clients.filter((v) => v !== item.id);
+        if (c.checked) prefs.clients.push(item.id);
+      };
+      l.append(c, document.createTextNode(item.name + " · " + item.version));
+      links.append(l);
+    }
+    if (!clients.length)
+      links.append(el("p", "玩家实例库中还没有已安装的客户端。"));
+    const cmds = field(
+      card,
+      "快捷命令（每条用竖线分开）",
+      "shortcuts",
+      null,
+      prefs.commands.join(" | "),
+    );
+    row(
+      card,
+      button(
+        "保存工作台",
+        async () => {
+          prefs.commands = cmds.value
+            .split("|")
+            .map((v) => v.trim())
+            .filter(Boolean);
+          await rpc("savePreferences", { preferences: prefs });
+          note("已保存到这台服务器");
+        },
+        true,
+      ),
+    );
+  } else if (page === "history") {
+    const a = group(view, "维护记录");
+    const memo = field(a, "服主备注", "memo");
+    row(
+      a,
+      button("保存备注", async () => {
+        await rpc("note", { text: memo.value });
+        drafts.delete(server + "|memo");
+        await show("history");
+      }),
+    );
+    const labels = {
+      note: "服主备注",
+      backup: "创建备份",
+      start: "启动服务端",
+      stop: "保存并停服",
+      maintain: "执行维护",
+      restore: "恢复副本",
+    };
+    for (const h of await rpc("history"))
+      entry(
+        a,
+        labels[h.op] || h.op,
+        [
+          new Date(h.time * 1000).toLocaleString(),
+          h.text || h.error || h.id || (h.success ? "完成" : ""),
+        ].join(" · "),
+      );
+  }
+}
+$("#library").onclick = () => show("servers").catch((e) => note(e.message));
+$("#server").onchange = (e) => {
+  server = e.target.value;
+  show("overview").catch((e) => note(e.message));
+};
+(async () => {
+  await rpc("hello");
+  const view = await rpc("readView");
+  if (view) {
+    server = view.server;
+    for (const [k, v] of view.drafts) drafts.set(k, v);
+  }
+  await listServers();
+  await show(
+    server &&
+      view?.server === server &&
+      (pages[view.page] || view.page === "servers")
+      ? view.page
+      : server
+        ? "overview"
+        : "servers",
+  );
+})().catch((e) => note(e.message));

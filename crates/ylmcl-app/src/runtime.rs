@@ -771,7 +771,15 @@ fn resolve_target(
     };
     if let Some(instance) = instance {
         let instance_id = instance.id();
-        let settings = instance.document.settings.clone();
+        let mut settings = instance.document.settings.clone();
+        if let Some(port) = request.local_server_port {
+            if port == 0 {
+                return Err(CommandError::invalid_argument(
+                    "server port must be positive",
+                ));
+            }
+            settings.auto_join_server = Some(format!("127.0.0.1:{port}"));
+        }
         instance.ensure_supported_components()?;
         let version = instance.runtime_version()?;
         let requested_version = request.version.trim();

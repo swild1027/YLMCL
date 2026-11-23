@@ -1,0 +1,86 @@
+use super::{suite_install, ShellPaths};
+use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
+#[tauri::command]
+pub fn suite_info(paths: tauri::State<'_, ShellPaths>) -> Result<Value, String> {
+    let data = &paths.data_dir;
+    if !data.join("server-suite/program/current").exists() {
+        return Ok(json!({"installed":false}));
+    }
+    suite_install::current(data)?;
+    Ok(json!({"installed":true}))
+}
+#[tauri::command]
+pub async fn suite_install_local(
+    paths: tauri::State<'_, ShellPaths>,
+    path: PathBuf,
+) -> Result<String, String> {
+    let data = paths.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || suite_install::install(&data, &path))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub async fn suite_pick(kind: String) -> Result<Option<PathBuf>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let dialog = rfd::FileDialog::new();
+        match kind.as_str() {
+            "package" => Ok(dialog.add_filter("YLMCL 服务端套件", &["zip"]).pick_file()),
+            "folder" => Ok(dialog.pick_folder()),
+            "java" => Ok(dialog.add_filter("Java", &["exe"]).pick_file()),
+            "jar" => Ok(dialog.add_filter("JAR", &["jar"]).pick_file()),
+            _ => Err("未知选择类型".into()),
+        }
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+pub async fn suite_request(
+    paths: tauri::State<'_, ShellPaths>,
+    request: Value,
+) -> Result<Value, String> {
+    let data = paths.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || relay(&data, request))
+        .await
+        .map_err(|e| e.to_string())?
+}
+fn relay(data: &Path, mut request: Value) -> Result<Value, String> {
+    let dir = suite_install::current(data)?;
+    request["protocol"] = json!(1);
+    #[cfg(windows)]
+    let result = ylmcl_suite_ipc::request(
+        &data.join("server-suite/data"),
+        &dir.join("ylmcl-server-suite.exe"),
+        &request,
+        || suite_install::asset(&dir, "ylmcl-server-suite.exe").map(drop),
+    )?;
+    #[cfg(not(windows))]
+    let result: Value = return Err("当前套件支持 Windows x64".into());
+    match result.get("error") {
+        Some(e) => Err(e.as_str().unwrap_or("管理请求失败").to_owned()),
+        None => result.get("value").cloned().ok_or("无效管理回执".into()),
+    }
+}
+
+#[tauri::command]
+pub fn suite_deactivate(paths: tauri::State<'_, ShellPaths>) -> Result<(), String> {
+    suite_install::deactivate(&paths.data_dir)
+}
+#[cfg(windows)]
+#[tauri::command]
+pub async fn suite_shortcut(paths: tauri::State<'_, ShellPaths>) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let data = paths.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let script=r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $shell=New-Object -ComObject WScript.Shell; $file=Join-Path ($shell.SpecialFolders.Item('Desktop')) 'YLMCL 服主控制台.lnk'; if(Test-Path -LiteralPath $file){throw '桌面上已有同名快捷方式'}; $link=$shell.CreateShortcut($file); $link.TargetPath=$env:YLMCL_SHORTCUT_EXE; $link.Arguments='--server-console "--data-dir='+$env:YLMCL_SHORTCUT_DATA.TrimEnd('\')+'"'; $link.WorkingDirectory=[IO.Path]::GetDirectoryName($env:YLMCL_SHORTCUT_EXE); $link.Save(); Write-Output $file"#;
+        let out=std::process::Command::new("powershell.exe").creation_flags(0x08000000).args(["-NoProfile","-NonInteractive","-Command",script]).env("YLMCL_SHORTCUT_EXE",exe).env("YLMCL_SHORTCUT_DATA",data).output().map_err(|e|e.to_string())?;
+        if out.status.success(){Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())}else{Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())}
+    }).await.map_err(|e|e.to_string())?
+}
+#[cfg(not(windows))]
+#[tauri::command]
+pub fn suite_shortcut() -> Result<String, String> {
+    Err("当前套件支持 Windows".into())
+}

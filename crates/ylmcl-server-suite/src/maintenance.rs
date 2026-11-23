@@ -1,0 +1,308 @@
+use super::{
+    inspect::{filename, plain},
+    plugins,
+};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{fs, io, path::Path};
+fn hash(p: &Path) -> Result<String, String> {
+    plain(p)?;
+    let mut h = Sha256::new();
+    io::copy(&mut fs::File::open(p).map_err(|e| e.to_string())?, &mut h)
+        .map_err(|e| e.to_string())?;
+    Ok(hex::encode(h.finalize()))
+}
+pub fn optional_hash(p: &Path) -> Result<Option<String>, String> {
+    match fs::symlink_metadata(p) {
+        Ok(_) => hash(p).map(Some),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+fn write_pending(store: &Path, rows: &Value) -> Result<(), String> {
+    let mut tmp = tempfile::NamedTempFile::new_in(store).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut tmp, rows).map_err(|e| e.to_string())?;
+    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+    tmp.persist(store.join("pending.json"))
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+pub fn pending(store: &Path) -> Result<Value, String> {
+    match fs::read(store.join("pending.json")) {
+        Ok(b) => serde_json::from_slice::<Vec<Value>>(&b)
+            .map(Value::Array)
+            .map_err(|e| e.to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!([])),
+        Err(e) => Err(e.to_string()),
+    }
+}
+pub fn stage(root: &Path, store: &Path, jar: &Path) -> Result<Value, String> {
+    fs::create_dir_all(store).map_err(|e| e.to_string())?;
+    plain(jar)?;
+    let mut tmp = tempfile::NamedTempFile::new_in(store).map_err(|e| e.to_string())?;
+    io::copy(
+        &mut fs::File::open(jar).map_err(|e| e.to_string())?,
+        &mut tmp,
+    )
+    .map_err(|e| e.to_string())?;
+    let meta = plugins::describe(tmp.path())?;
+    let name = meta["name"].as_str().ok_or("缺少插件名称")?;
+    let all = plugins::list(root)?;
+    let existing: Vec<_> = all
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|p| {
+            p["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+        })
+        .collect();
+    if existing.len() > 1 {
+        return Err("已有多个同名插件，请先整理目录".into());
+    }
+    let target = existing
+        .first()
+        .and_then(|v| v["file"].as_str())
+        .or_else(|| jar.file_name()?.to_str())
+        .ok_or("无效文件名")?;
+    if !filename(target) || !target.to_lowercase().ends_with(".jar") {
+        return Err("期望 .jar 文件名".into());
+    }
+    let baseline = optional_hash(&root.join("plugins").join(target))?;
+    if existing.is_empty() && baseline.is_some() {
+        return Err("目标文件属于另一个插件".into());
+    }
+    let digest = hash(tmp.path())?;
+    let payload = store.join(&digest);
+    if !payload.exists() {
+        tmp.persist_noclobber(payload).map_err(|e| e.to_string())?;
+    }
+    let mut rows = pending(store)?;
+    let arr = rows.as_array_mut().unwrap();
+    if arr.iter().any(|r| {
+        r["kind"] != "config"
+            && r["target"]
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case(target))
+            && !r["name"]
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case(name))
+    }) {
+        return Err("另一个待维护插件已使用此文件名".into());
+    }
+    arr.retain(|r| {
+        r["kind"] == "config"
+            || !r["name"]
+                .as_str()
+                .is_some_and(|v| v.eq_ignore_ascii_case(name))
+    });
+    arr.push(json!({"kind":"install","name":name,"version":meta["version"],"depends":meta["depends"],"target":target,"sha256":digest,"baseline":baseline}));
+    write_pending(store, &rows)?;
+    Ok(rows)
+}
+
+fn config_file(root: &Path, rel: &str) -> Result<std::path::PathBuf, String> {
+    let parts: Vec<_> = rel.split('/').collect();
+    if rel != "server.properties"
+        && !(parts.len() >= 3
+            && parts[0] == "plugins"
+            && parts.iter().all(|s| filename(s))
+            && matches!(
+                rel.rsplit('.').next(),
+                Some("yml" | "yaml" | "json" | "toml" | "properties" | "conf")
+            ))
+    {
+        return Err("请选择 server.properties 或插件目录内的文本配置文件".into());
+    }
+    let mut p = root.to_owned();
+    for part in parts {
+        p.push(part);
+        plain(&p)?;
+    }
+    if !p.is_file() {
+        return Err("配置路径不是普通文件".into());
+    }
+    Ok(p)
+}
+pub fn config(root: &Path, rel: &str) -> Result<Value, String> {
+    let p = config_file(root, rel)?;
+    if plain(&p)?.len() > 32768 {
+        return Err("此编辑器支持 32 KiB 以内的 UTF-8 配置".into());
+    }
+    let text = fs::read_to_string(p).map_err(|e| e.to_string())?;
+    Ok(json!({"text":text,"baseline":hex::encode(Sha256::digest(text.as_bytes()))}))
+}
+fn upsert(store: &Path, row: Value) -> Result<Value, String> {
+    fs::create_dir_all(store).map_err(|e| e.to_string())?;
+    let mut rows = pending(store)?;
+    let arr = rows.as_array_mut().unwrap();
+    arr.retain(|r| r["target"] != row["target"]);
+    arr.push(row);
+    write_pending(store, &rows)?;
+    Ok(rows)
+}
+pub fn stage_config(
+    root: &Path,
+    store: &Path,
+    rel: &str,
+    text: &str,
+    baseline: &str,
+) -> Result<Value, String> {
+    if text.len() > 32768 {
+        return Err("配置超过编辑上限".into());
+    }
+    let original = config(root, rel)?;
+    if original["baseline"] != baseline {
+        return Err("配置已被其他人修改，请重新读取并对照差异".into());
+    }
+    upsert(
+        store,
+        json!({"kind":"config","name":rel,"target":rel,"before":original["text"],"after":text,"baseline":baseline,"sha256":hex::encode(Sha256::digest(text.as_bytes()))}),
+    )
+}
+pub fn disable(root: &Path, store: &Path, file: &str) -> Result<Value, String> {
+    if !filename(file) || !file.to_lowercase().ends_with(".jar") {
+        return Err("插件文件名无效".into());
+    }
+    let p = root.join("plugins").join(file);
+    plain(&root.join("plugins"))?;
+    let v = plugins::describe(&p)?;
+    upsert(
+        store,
+        json!({"kind":"disable","name":v["name"],"version":v["version"],"target":file,"baseline":hash(&p)?}),
+    )
+}
+pub fn discard(store: &Path, target: &str) -> Result<Value, String> {
+    let mut rows = pending(store)?;
+    rows.as_array_mut()
+        .unwrap()
+        .retain(|r| r["target"] != target);
+    write_pending(store, &rows)?;
+    Ok(rows)
+}
+pub fn revision(rows: &Value) -> String {
+    hex::encode(Sha256::digest(rows.to_string().as_bytes()))
+}
+fn preflight(root: &Path, store: &Path, rows: &Value) -> Result<(), String> {
+    let arr = rows.as_array().ok_or("无效维护草稿")?;
+    if arr.is_empty() {
+        return Err("维护草稿为空".into());
+    }
+    let dir = root.join("plugins");
+    if dir.exists() {
+        plain(&dir)?;
+    }
+    let installed = plugins::list(root)?;
+    let mut desired = std::collections::BTreeMap::new();
+    for p in installed.as_array().unwrap() {
+        if p.get("error").is_none() {
+            desired.insert(p["name"].as_str().unwrap_or("").to_lowercase(), p);
+        }
+    }
+    for row in arr {
+        let target = row["target"].as_str().ok_or("缺少目标")?;
+        if row["kind"] == "config" {
+            let c = config(root, target)?;
+            if c["baseline"] != row["baseline"] && c["baseline"] != row["sha256"] {
+                return Err(format!("{target} 在准备维护后已被修改"));
+            }
+            continue;
+        }
+        if !filename(target) {
+            return Err("无效插件名".into());
+        }
+        let p = dir.join(target);
+        let current = optional_hash(&p)?;
+        let name = row["name"].as_str().ok_or("缺少插件名")?.to_lowercase();
+        if row["kind"] == "disable" {
+            desired.remove(&name);
+            let disabled = optional_hash(&dir.join(format!("{target}.disabled")))?;
+            if !(disabled.is_none() && json!(current) == row["baseline"]
+                || current.is_none() && json!(disabled) == row["baseline"])
+            {
+                return Err(format!("{target} 停用前的文件状态已改变"));
+            }
+        } else if row["kind"] == "install" {
+            let digest = row["sha256"]
+                .as_str()
+                .filter(|v| v.len() == 64 && v.bytes().all(|c| c.is_ascii_hexdigit()))
+                .ok_or("校验值无效")?;
+            if hash(&store.join(digest))? != digest {
+                return Err("暂存插件文件已变化".into());
+            }
+            if current.as_deref() != Some(digest) && json!(current) != row["baseline"] {
+                return Err(format!("{target} 在准备维护后已被修改"));
+            }
+            desired.insert(name, row);
+        } else {
+            return Err("未知维护草稿条目".into());
+        }
+    }
+    for p in desired.values() {
+        for dep in p["depends"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if !desired.contains_key(&dep.to_lowercase()) {
+                return Err(format!("{} 缺少必需依赖 {dep}", p["name"]));
+            }
+        }
+    }
+    Ok(())
+}
+pub fn validate(root: &Path, store: &Path, expected: &str) -> Result<Value, String> {
+    let rows = pending(store)?;
+    if revision(&rows) != expected {
+        return Err("维护草稿已改变，请重新核对".into());
+    }
+    preflight(root, store, &rows)?;
+    Ok(rows)
+}
+pub fn apply(root: &Path, store: &Path, revision: &str) -> Result<Value, String> {
+    use std::io::Write;
+    let rows = validate(root, store, revision)?;
+    let dir = root.join("plugins");
+    for row in rows.as_array().unwrap() {
+        let target = row["target"].as_str().unwrap();
+        if row["kind"] == "disable" {
+            let p = dir.join(target);
+            if p.exists() {
+                fs::rename(p, dir.join(format!("{target}.disabled"))).map_err(|e| e.to_string())?;
+            }
+            continue;
+        }
+        let dest = if row["kind"] == "config" {
+            config_file(root, target)?
+        } else {
+            fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+            dir.join(target)
+        };
+        let digest = row["sha256"].as_str().unwrap();
+        let current = optional_hash(&dest)?;
+        if current.as_deref() == Some(digest) {
+            continue;
+        }
+        if json!(current) != row["baseline"] {
+            return Err(format!("{target} 已改变"));
+        }
+        let mut tmp =
+            tempfile::NamedTempFile::new_in(dest.parent().unwrap()).map_err(|e| e.to_string())?;
+        if row["kind"] == "config" {
+            tmp.write_all(row["after"].as_str().ok_or("缺少配置正文")?.as_bytes())
+                .map_err(|e| e.to_string())?;
+        } else {
+            io::copy(
+                &mut fs::File::open(store.join(digest)).map_err(|e| e.to_string())?,
+                &mut tmp,
+            )
+            .map_err(|e| e.to_string())?;
+        }
+        tmp.as_file().sync_all().map_err(|e| e.to_string())?;
+        tmp.persist(dest).map_err(|e| e.to_string())?;
+    }
+    write_pending(store, &json!([]))?;
+    Ok(rows)
+}

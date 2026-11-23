@@ -57,6 +57,7 @@ const Instances = lazy(() => import("./pages/Instances"));
 const Downloads = lazy(() => import("./pages/Downloads"));
 const DownloadCenter = lazy(() => import("./pages/DownloadCenter"));
 const Settings = lazy(() => import("./pages/Settings"));
+const ServerConsoleHost = lazy(() => import("./components/ServerConsoleHost"));
 const Runtime = lazy(() => import("./pages/Runtime"));
 const Tools = lazy(() => import("./pages/Tools"));
 const NativeConnection = lazy(() => import("./components/NativeConnection"));
@@ -186,7 +187,7 @@ export default function App() {
     return () => window.removeEventListener("native-download-error", failed);
   }, [notify]);
   const modpackDrop = useNativeModpackDrop(
-    mode === "native",
+    mode === "native" && hash !== "#server-console",
     () => {
       setDialog(null);
       setToast("");
@@ -251,7 +252,7 @@ export default function App() {
   }, [settings.closeBehavior, notify]);
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      if (event.isComposing || event.altKey) return;
+      if (location.hash === "#server-console" || event.isComposing || event.altKey) return;
       const modifier = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
       if (modifier && key === "k" && dialog === "command") {
@@ -354,6 +355,11 @@ export default function App() {
       run: () => setDialog("account"),
     },
   ];
+  if (hash === "#server-console") {
+    return <Suspense fallback={<PageSkeleton />}><ServerConsoleHost native={mode === "native"} onBack={() => {
+      location.hash = sessionStorage.getItem("ylmcl.playerRoute") || "#home";
+    }}/></Suspense>;
+  }
   return (
     <NativeInstallProvider>
       <div className="app-shell" data-mode={mode}>
@@ -370,6 +376,10 @@ export default function App() {
               <small>Minecraft Java Edition</small>
             </div>
           </a>
+          <button className="nav-item" onClick={() => {
+            sessionStorage.setItem("ylmcl.playerRoute", location.hash || "#home");
+            location.hash = "server-console";
+          }}><Terminal size={16} />服主控制台</button>
           <nav aria-label="主导航">
             <div className="nav-group-label">游玩</div>
             {routes.slice(0, 3).map(({ id, label, icon: Icon }) => (

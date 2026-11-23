@@ -1,0 +1,30 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <link rel="stylesheet" href="console.css" />
+    <script defer src="console.js"></script>
+    <title>服主控制台 · YLMCL</title>
+  </head>
+  <body>
+    <div class="shell">
+      <aside>
+        <header>
+          <img class="block" src="__WORKBENCH__" alt="" /><b>服主控制台</b>
+        </header>
+        <label for="server">当前服务器</label
+        ><select id="server">
+          <option value="">尚未接入</option>
+        </select>
+        <nav aria-label="服务器管理"></nav>
+        <button id="library">管理服务器</button>
+      </aside>
+      <main tabindex="-1">
+        <h1></h1>
+        <output id="notice" aria-live="polite"></output>
+        <section id="content"></section>
+      </main>
+    </div>
+  </body>
+</html>

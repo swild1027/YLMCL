@@ -14,6 +14,8 @@ mod java;
 mod service;
 mod startup;
 mod subscriptions;
+mod suite;
+mod suite_install;
 mod versions;
 
 /// Where the desktop shell keeps its own state (download cache, logs).
@@ -101,12 +103,28 @@ pub fn run() -> tauri::Result<()> {
     #[cfg(windows)]
     let minimized = std::sync::atomic::AtomicBool::new(false);
     tauri::Builder::default()
+        .register_uri_scheme_protocol("suiteasset", |ctx, request| {
+            let name=request.uri().path().trim_start_matches('/');
+            let mime=match name {"index.html"=>"text/html; charset=utf-8","console.js"=>"text/javascript; charset=utf-8","console.css"=>"text/css; charset=utf-8",_=>""};
+            let data=&ctx.app_handle().state::<ShellPaths>().data_dir;
+            let asset=if mime.is_empty(){None}else{suite_install::current(data).and_then(|dir|suite_install::asset(&dir,name)).ok()};
+            tauri::http::Response::builder().status(if asset.is_some(){200}else{404})
+                .header("Content-Type",mime).header("Cache-Control","no-store")
+                .header("Content-Security-Policy","default-src 'none'; script-src http://suiteasset.localhost; style-src http://suiteasset.localhost; img-src data:; base-uri 'none'; form-action 'none'")
+                .body(asset.unwrap_or_default()).unwrap()
+        })
         .manage(std::sync::Arc::new(service))
         .manage(ShellPaths { data_dir })
         .manage(service::CatalogQueries::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![
+            suite::suite_info,
+            suite::suite_deactivate,
+            suite::suite_shortcut,
+            suite::suite_pick,
+            suite::suite_install_local,
+            suite::suite_request,
             java::list_java,
             java::discover_java,
             java::scan_java,
@@ -250,6 +268,9 @@ pub fn run() -> tauri::Result<()> {
             });
             let config = &app.config().app.windows[0];
             let mut window = tauri::WebviewWindowBuilder::from_config(app, config)?;
+            if std::env::args_os().any(|arg|arg=="--server-console") {
+                window=window.initialization_script("if (window === window.top) location.hash = 'server-console';");
+            }
             if let Some(directory) = profile_dir {
                 window = window.data_directory(directory);
             }

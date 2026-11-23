@@ -1,0 +1,59 @@
+.suite-shell {
+  display: grid;
+  height: 100dvh;
+  grid-template-rows: auto minmax(0, 1fr);
+  background: var(--bg);
+  color: var(--text);
+}
+.suite-shell .titlebar {
+  display: flex;
+  padding-left: 12px;
+}
+.suite-shell iframe {
+  border: 0;
+  width: 100%;
+  height: 100%;
+}
+.suite-install {
+  align-self: center;
+  justify-self: center;
+  max-width: 32rem;
+  padding: 32px;
+}
+.suite-install > svg {
+  color: var(--accent);
+}
+.suite-install h1 {
+  margin: 0.8em 0 0.3em;
+}
+.suite-install p {
+  margin-bottom: 1.5em;
+}
+.suite-error {
+  padding: 12px;
+  margin: 0;
+}
+
+.suite-table {
+  width: 76px;
+  height: 76px;
+  image-rendering: pixelated;
+}
+.suite-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.6rem;
+}
+.suite-actions button {
+  padding: 8px 12px;
+}
+.suite-error {
+  position: absolute;
+  bottom: 16px;
+  left: 50%;
+  transform: translateX(-50%);
+  max-width: 88%;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}

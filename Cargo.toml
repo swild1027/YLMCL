@@ -7,5 +7,7 @@ members = [
     "crates/ylmcl-contract",
     "crates/ylmcl-cli",
     "crates/ylmcl-app",
+    "crates/ylmcl-server-suite",
+    "crates/ylmcl-suite-ipc",
 ]
 resolver = "2"

@@ -155,6 +155,9 @@ pub struct CancelResponse {
 /// identity; a conflicting request field is rejected, not silently replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchRequest {
+    /// One launch to a locally managed server, without editing instance preferences.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub local_server_port: Option<u16>,
     pub version: String,
     pub game_dir: PathBuf,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -189,6 +192,7 @@ impl LaunchRequest {
             timeout_ms: None,
             instance_id: None,
             account_id: None,
+            local_server_port: None,
         }
     }
 
@@ -205,6 +209,7 @@ impl LaunchRequest {
             timeout_ms: None,
             instance_id: Some(instance_id.into()),
             account_id: None,
+            local_server_port: None,
         }
     }
 }

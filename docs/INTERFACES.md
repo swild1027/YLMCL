@@ -18,3 +18,9 @@ Rust源码是当前契约。本文只作定位，不复制DTO或历次交付流�
 - `contract/settings.rs` 的启动器设置以完整对象替换。`contract/versions.rs` 的版本设置覆盖写入实例文档，Java、内存与布局使用同一 App 写入口。Java 清单快照由 `list_java` 读取，由发现、重扫、添加与安装用例更新。
 
 任何资源在任务/事务/进程之间只有一个权威所有者。UI退订不取消后台操作；文件存在不证明发布完成，发布完成不证明游戏内部启用。preview与native分别构建，IPC失败明确报错。
+
+## 可选服主控制台
+
+Windows 宿主与命令行通过 `ylmcl-suite-ipc` 连接同一个本机管理进程。宿主只在打开套件后发起请求。管理器持有 JVM、文件租约、插件草稿和备份。协议 1 的请求含 `protocol`、`op` 及实例 `id`，持久操作另带 `requestId`。回执为 `{"value":...}` 或 `{"error":"..."}`。维护以草稿修订号核对，日志游标按每次 JVM 启动分代。具体操作入口见[套件服务](../crates/ylmcl-server-suite/src/service.rs)。玩家的一次本机连接复用 `LaunchRequest.local_server_port`，实例原有自动进服设置继续保存在玩家侧。
+
+套件分开构建。宿主在编译时读取 `YLMCL_SUITE_PUBLIC_KEY`（32 字节 Ed25519 公钥，以十六进制表示）。测试和分发使用各自的签名密钥与宿主。未配置公钥的构建会拒绝安装。使用同一公钥环境变量运行 `node scripts/pack-server-suite.mjs <suite.exe> <私钥 PEM> <新包路径>` 生成离线包。管理进程的测试命令为 `node scripts/server-suite-smoke.mjs <套件 exe 绝对路径> <已有测试父目录> <JDK 根目录>`，每次在新的子目录中执行。
