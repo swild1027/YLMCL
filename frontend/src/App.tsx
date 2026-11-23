@@ -33,6 +33,7 @@ import {
   X,
 } from "lucide-react";
 import { useLauncher } from "./lib/store";
+import commandBlock from "./assets/covers/command_block.png";
 import type { Instance } from "./lib/types";
 import Home from "./pages/Home";
 import Dialog from "./components/Dialog";
@@ -376,10 +377,10 @@ export default function App() {
               <small>Minecraft Java Edition</small>
             </div>
           </a>
-          <button className="nav-item" onClick={() => {
+          <button className="nav-item" aria-label="服主控制台" title="服主控制台" onClick={() => {
             sessionStorage.setItem("ylmcl.playerRoute", location.hash || "#home");
             location.hash = "server-console";
-          }}><Terminal size={16} />服主控制台</button>
+          }}><img className="workspace-emblem" src={commandBlock} width="20" height="20" alt="" /><span>服主控制台</span></button>
           <nav aria-label="主导航">
             <div className="nav-group-label">游玩</div>
             {routes.slice(0, 3).map(({ id, label, icon: Icon }) => (

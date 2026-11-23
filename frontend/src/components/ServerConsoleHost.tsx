@@ -4,7 +4,7 @@ import { ArrowLeft, FolderOpen, Maximize2, Minus, X } from "lucide-react";
 import { windowAction } from "../window";
 import { nativeInstances } from "../lib/nativeInstancesGateway";
 import { nativeJava } from "../lib/nativeJavaGateway";
-import craftingTable from "../assets/covers/crafting_table.png";
+import commandBlock from "../assets/covers/command_block.png";
 import "./server-console-host.css";
 
 type Props = { onBack(): void; native: boolean };
@@ -15,6 +15,10 @@ type Message = {
 };
 let consoleSession: unknown;
 const endpoint = "http://suiteasset.localhost/index.html";
+function appearance() {
+  const { theme, biome, reduceMotion } = document.documentElement.dataset;
+  return { theme: theme || "dark", biome: biome || "forest", reduceMotion: reduceMotion || "false" };
+}
 
 async function joinLocal(request: Record<string, unknown>) {
   const { id, client } = request;
@@ -94,6 +98,10 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
           source.postMessage({ serial, value: consoleSession }, "*");
           return;
         }
+        if (request.op === "appearance") {
+          source.postMessage({ serial, value: appearance() }, "*");
+          return;
+        }
         const value =
           request.op === "pick"
             ? await invoke("suite_pick", { kind: request.kind })
@@ -122,7 +130,14 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
       }
     }
     window.addEventListener("message", receive);
-    return () => window.removeEventListener("message", receive);
+    const observer = new MutationObserver(() =>
+      frame.current?.contentWindow?.postMessage({ channel: "ylmcl.appearance", value: appearance() }, "*"),
+    );
+    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["data-biome", "data-theme", "data-reduce-motion"] });
+    return () => {
+      observer.disconnect();
+      window.removeEventListener("message", receive);
+    };
   }, []);
   async function install() {
     setBusy(true);
@@ -155,7 +170,7 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
             if (e.button === 0 && native) void windowAction("drag");
           }}
         >
-          YLMCL　/　服主控制台
+          <span className="breadcrumb">服主控制台</span>
         </div>
         {installed && (
           <button
@@ -193,7 +208,7 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
       </header>
       {manage ? (
         <main className="suite-install">
-          <img className="suite-table" src={craftingTable} alt="" />
+          <img className="suite-emblem" src={commandBlock} alt="" />
           <h1>套件管理</h1>
           <p>
             停用后保留服务器、世界、备份和已安装的程序文件。重新选择签名包即可接回。
@@ -231,21 +246,11 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
           ref={frame}
           sandbox="allow-scripts"
           title="服主控制台"
-          src={
-            endpoint +
-            "?theme=" +
-            (document.documentElement.dataset.theme || "dark") +
-            "&accent=" +
-            encodeURIComponent(
-              getComputedStyle(document.documentElement)
-                .getPropertyValue("--accent")
-                .trim(),
-            )
-          }
+          src={endpoint}
         />
       ) : (
         <main className="suite-install">
-          <img className="suite-table" src={craftingTable} alt="" />
+          <img className="suite-emblem" src={commandBlock} alt="" />
           <h1>服主控制台</h1>
           <p>接入已有的 Minecraft 服务端，管理插件、维护改动与世界备份。</p>
           {native ? (

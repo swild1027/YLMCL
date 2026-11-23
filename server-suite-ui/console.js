@@ -1,10 +1,13 @@
 "use strict";
-const params = new URLSearchParams(location.search);
-document.documentElement.dataset.theme = params.get("theme");
-const accent = params.get("accent");
-if (/^#[a-f0-9]{6}$/i.test(accent || ""))
-  document.documentElement.style.setProperty("--accent", accent);
 const $ = (s) => document.querySelector(s);
+function applyAppearance(value) {
+  const { theme, biome, reduceMotion } = value;
+  Object.assign(document.documentElement.dataset, {
+    theme,
+    biome,
+    reduceMotion,
+  });
+}
 let serial = 0,
   epoch = 0,
   server = "",
@@ -35,6 +38,14 @@ const pages = {
   history: "服务日志",
   preferences: "工作台设置",
 };
+const pageIcons = {
+  overview: "LayoutDashboard",
+  logs: "Terminal",
+  plugins: "Puzzle",
+  backups: "Archive",
+  history: "ScrollText",
+  preferences: "Settings",
+};
 const states = {
   stopped: "已停止",
   starting: "启动中",
@@ -58,6 +69,10 @@ function rpc(op, args = {}) {
 }
 window.addEventListener("message", (e) => {
   if (e.source !== parent) return;
+  if (e.data?.channel === "ylmcl.appearance") {
+    applyAppearance(e.data.value);
+    return;
+  }
   const r = responses.get(e.data?.serial);
   if (!r) return;
   responses.delete(e.data.serial);
@@ -138,6 +153,8 @@ async function listServers(select) {
   servers = await rpc("list");
   const sel = $("#server");
   sel.replaceChildren();
+  sel.disabled = !servers.length;
+  if (!servers.length) sel.append(new Option("尚未接入", ""));
   for (const item of servers) {
     const opt = el("option", item.name);
     opt.value = item.id;
@@ -169,12 +186,19 @@ async function show(next) {
   note("");
   const current = servers.find((s) => s.id === server);
   if (!current) page = "servers";
+  document.body.dataset.page = page;
   $("h1").textContent = page === "servers" ? "我的服务器" : pages[page];
   const nav = $("nav");
   nav.replaceChildren();
   if (current)
     for (const [key, label] of Object.entries(pages)) {
-      const b = button(label, () => show(key));
+      const b = button("", () => show(key));
+      b.append(
+        $("#icon-" + pageIcons[key]).content.cloneNode(true),
+        el("span", label),
+      );
+      b.title = label;
+      b.setAttribute("aria-label", label);
       if (key === page) b.setAttribute("aria-current", "page");
       nav.append(b);
     }
@@ -257,16 +281,20 @@ async function show(next) {
   }
   const [status, lineage] = await Promise.all([rpc("status"), rpc("lineage")]);
   if (turn !== epoch) return;
-  view.append(
-    el(
-      "div",
-      current.name +
-        (lineage ? "（测试副本）" : "") +
-        "　·　" +
-        (states[status.state] || status.state),
-      "summary",
-    ),
+  const summary = el("header", null, "summary");
+  const identity = el("div", null, "identity");
+  const state = el(
+    "span",
+    states[status.state] || status.state,
+    "runtime-state",
   );
+  state.dataset.state = status.state;
+  identity.append(
+    state,
+    el("strong", current.name + (lineage ? "（测试副本）" : "")),
+  );
+  summary.append(identity);
+  view.append(summary);
   let reviewed;
   if (lineage && ["overview", "plugins"].includes(page)) {
     const l = el("label", null, "toggle");
@@ -285,8 +313,21 @@ async function show(next) {
       rpc("backups"),
       rpc("pending"),
     ]);
+    const hero = el("section", null, "command-deck");
+    view.insertBefore(hero, summary);
+    hero.append(summary);
+    const block = $(".block").cloneNode();
+    block.className = "command-block";
+    summary.append(block);
+    const core = [
+      facts.kind === "Unknown" ? "核心待确认" : facts.kind,
+      facts.version,
+    ]
+      .filter(Boolean)
+      .join(" ");
+    identity.append(el("small", core + "　·　端口 " + facts.port));
     const metrics = el("div", null, "metrics");
-    view.append(metrics);
+    hero.append(metrics);
     const cards = {
       showWorlds: ["世界", facts.worlds.join("、") || "尚未生成"],
       showBackups: [
@@ -298,7 +339,9 @@ async function show(next) {
       showMaintenance: ["下次维护", plan.changes.length + " 项改动"],
     };
     for (const k of prefs.order) if (prefs[k]) entry(metrics, ...cards[k]);
-    const a = group(view, "启动设置");
+    const overview = el("div", null, "overview-grid");
+    view.append(overview);
+    const a = group(overview, "启动设置");
     const java = field(a, "Java 可执行文件", "java", "java", prefs.java || ""),
       jar = field(
         a,
@@ -343,24 +386,32 @@ async function show(next) {
       await save();
       note("启动设置已保存");
     });
-    row(
-      a,
-      button(
-        "启动服务端",
-        async () => {
+    const stopped = status.state === "stopped" || status.state === "failed";
+    const power = button(
+      stopped ? "启动服务端" : "保存并停服",
+      async () => {
+        if (stopped) {
           await save();
           await mutate("start", {
             java: java.value,
             jar: jar.value,
             reviewedExternal: !!reviewed?.checked,
           });
-        },
-        true,
-      ),
-      button("保存并停服", () => mutate("stop")),
-      button("刷新状态", () => show("overview")),
-      saveButton,
+        } else await mutate("stop");
+      },
+      true,
     );
+    power.disabled = status.state === "stopping";
+    row(
+      identity,
+      power,
+      button("刷新状态", () => show("overview")),
+    );
+    row(a, saveButton);
+    const info = group(overview, "服务端信息");
+    entry(info, "核心", core);
+    entry(info, "目录", current.root.replace(/^\\\\\?\\/, ""));
+    entry(info, "端口", facts.port);
     if (prefs.clients.length) {
       const panel = group(view, "用客户端测试");
       for (const c of await rpc("clients"))
@@ -372,15 +423,6 @@ async function show(next) {
             }),
           );
     }
-    entry(
-      view,
-      "核心",
-      [facts.kind === "Unknown" ? "待确认" : facts.kind, facts.version]
-        .filter(Boolean)
-        .join(" · "),
-    );
-    entry(view, "目录", current.root);
-    entry(view, "端口", facts.port);
   } else if (page === "logs") {
     const tools = group(view, "日志筛选");
     const query = field(tools, "查找日志", "logSearch");
@@ -885,6 +927,8 @@ $("#server").onchange = (e) => {
   show("overview").catch((e) => note(e.message));
 };
 (async () => {
+  applyAppearance(await rpc("appearance"));
+  $("#library").prepend($("#icon-Server").content.cloneNode(true));
   await rpc("hello");
   const view = await rpc("readView");
   if (view) {

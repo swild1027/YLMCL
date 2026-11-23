@@ -2,10 +2,15 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
+import { createRequire } from "node:module";
 import { spawnSync } from "node:child_process";
 import { createHash, createPublicKey, sign } from "node:crypto";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const frontend = createRequire(path.join(root, "frontend/package.json"));
+const { createElement } = frontend("react");
+const { renderToStaticMarkup } = frontend("react-dom/server");
+const icons = frontend("lucide-react");
 const [binary, privateKey, destination] = process.argv.slice(2);
 if (!binary || !privateKey || !destination) {
   throw Error(
@@ -35,16 +40,38 @@ try {
     let bytes = fs.readFileSync(source);
     if (name === "index.html") {
       const icon = fs.readFileSync(
-        path.join(root, "frontend/src/assets/covers/crafting_table.png"),
+        path.join(root, "frontend/src/assets/covers/command_block.png"),
       );
       bytes = Buffer.from(
         bytes
           .toString("utf8")
           .replace(
-            "__WORKBENCH__",
+            "__COMMAND_BLOCK__",
             "data:image/png;base64," + icon.toString("base64"),
+          )
+          .replace(
+            "__NAV_ICONS__",
+            [
+              "LayoutDashboard",
+              "Terminal",
+              "Puzzle",
+              "Archive",
+              "ScrollText",
+              "Settings",
+              "Server",
+            ]
+              .map(
+                (key) =>
+                  `<template id="icon-${key}">${renderToStaticMarkup(createElement(icons[key], { size: 18, strokeWidth: 1.65, "aria-hidden": true }))}</template>`,
+              )
+              .join(""),
           ),
       );
+    } else if (name === "console.css") {
+      bytes = Buffer.concat([
+        fs.readFileSync(path.join(root, "frontend/src/launcher-theme.css")),
+        bytes,
+      ]);
     }
     fs.writeFileSync(path.join(dir, name), bytes);
     files[name] = {

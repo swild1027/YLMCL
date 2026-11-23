@@ -210,6 +210,45 @@ try {
     await inFrame('document.querySelector(".block").naturalWidth>0'),
     true,
   );
+  const icon = await fs.readFile(
+    new URL("../frontend/src/assets/covers/command_block.png", import.meta.url),
+  );
+  assert.equal(
+    await inFrame('document.querySelector(".command-block").src'),
+    "data:image/png;base64," + icon.toString("base64"),
+  );
+  const palette = `["--bg","--surface","--border","--text","--muted","--accent","--accent-ink","--shell-rail"].map(k=>getComputedStyle(document.documentElement).getPropertyValue(k).trim()).join("|")`;
+  const originalAppearance = await run(
+    "({...document.documentElement.dataset})",
+  );
+  for (const theme of ["dark", "light"]) {
+    for (const biome of [
+      "forest",
+      "cherry",
+      "desert",
+      "snow",
+      "nether",
+      "end",
+    ]) {
+      await run(
+        `Object.assign(document.documentElement.dataset,${JSON.stringify({ theme, biome })});void 0`,
+      );
+      const hostPalette = await run(palette);
+      await poll(
+        async () => (await inFrame(palette)) === hostPalette,
+        `${theme} ${biome} palette`,
+      );
+      if (theme === "light" && biome === "snow") {
+        await fs.writeFile(
+          path.join(dir, "light-snow.png"),
+          Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
+        );
+      }
+    }
+  }
+  await run(
+    `Object.assign(document.documentElement.dataset,${JSON.stringify(originalAppearance)});void 0`,
+  );
   await send("Emulation.setDeviceMetricsOverride", {
     width: 900,
     height: 620,
@@ -233,6 +272,12 @@ try {
         '!!document.querySelector(".app-shell") && !document.querySelector("iframe")',
       ),
     "player return",
+  );
+  await poll(() => run('!!document.querySelector(".launch-landscape")'), "player home rendered");
+  await run("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  await fs.writeFile(
+    path.join(dir, "player.png"),
+    Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
   );
   await run(
     '[...document.querySelectorAll("button")].find(b=>b.innerText==="服主控制台").click();void 0',

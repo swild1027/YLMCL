@@ -8,17 +8,21 @@
     <title>服主控制台 · YLMCL</title>
   </head>
   <body>
+    __NAV_ICONS__
     <div class="shell">
       <aside>
         <header>
-          <img class="block" src="__WORKBENCH__" alt="" /><b>服主控制台</b>
+          <img class="block" src="__COMMAND_BLOCK__" alt="" />
+          <div><strong>YLMCL</strong><small>服主控制台</small></div>
         </header>
         <label for="server">当前服务器</label
         ><select id="server">
           <option value="">尚未接入</option>
         </select>
         <nav aria-label="服务器管理"></nav>
-        <button id="library">管理服务器</button>
+        <button id="library" aria-label="管理服务器" title="管理服务器">
+          <span>管理服务器</span>
+        </button>
       </aside>
       <main tabindex="-1">
         <h1></h1>
