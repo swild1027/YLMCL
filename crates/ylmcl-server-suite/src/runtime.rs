@@ -22,6 +22,7 @@ pub struct Runtime {
     output: Arc<Mutex<Output>>,
     failed: bool,
     stopping: bool,
+    recorded: bool,
 }
 fn consume(r: impl Read + Send + 'static, output: Arc<Mutex<Output>>) {
     thread::spawn(move || {
@@ -138,6 +139,7 @@ impl Runtime {
         self.child = Some(p);
         self.failed = false;
         self.stopping = false;
+        self.recorded = false;
         Ok(self.status())
     }
     pub fn command(&mut self, line: &str) -> Result<Value, String> {
@@ -204,6 +206,71 @@ impl Runtime {
             .collect();
         Ok(
             json!({"cursor":{"generation":generation,"offset":out.seq},"lines":lines,"reset":offset.is_none()}),
+        )
+    }
+    fn warnings(&self) -> Vec<String> {
+        self.output
+            .lock()
+            .map(|o| {
+                o.lines
+                    .iter()
+                    .filter(|s| {
+                        s.contains("WARN") || s.contains("ERROR") || s.contains("Exception")
+                    })
+                    .rev()
+                    .take(40)
+                    .map(|s| {
+                        s.split_once("]: ")
+                            .map_or(s.as_str(), |(_, v)| v)
+                            .to_owned()
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+    pub fn remember_run(&mut self, dir: &Path) -> Result<(), String> {
+        if self.recorded
+            || self.failed
+            || self.child.is_some()
+            || !self.output.lock().is_ok_and(|o| o.ready)
+        {
+            return Ok(());
+        }
+        super::service::store(&dir.join("last-ready.json"), &json!(self.warnings()))?;
+        self.recorded = true;
+        Ok(())
+    }
+    pub fn diagnose(&mut self, dir: &Path) -> Result<Value, String> {
+        let state = self.status();
+        let warnings = self.warnings();
+        let previous = match std::fs::read(dir.join("last-ready.json")) {
+            Ok(b) => Some(serde_json::from_slice::<Vec<String>>(&b).map_err(|e| e.to_string())?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.to_string()),
+        };
+        let changed: Vec<_> = warnings
+            .iter()
+            .filter(|s| previous.as_ref().is_none_or(|p| !p.contains(s)))
+            .collect();
+        #[cfg(windows)]
+        let working_set = if let Some(child) = &self.child {
+            use std::os::windows::io::AsRawHandle;
+            use windows_sys::Win32::System::ProcessStatus::{
+                K32GetProcessMemoryInfo, PROCESS_MEMORY_COUNTERS,
+            };
+            let mut mem: PROCESS_MEMORY_COUNTERS = unsafe { std::mem::zeroed() };
+            mem.cb = std::mem::size_of_val(&mem) as u32;
+            if unsafe { K32GetProcessMemoryInfo(child.as_raw_handle(), &mut mem, mem.cb) } == 0 {
+                return Err(std::io::Error::last_os_error().to_string());
+            }
+            Some(mem.WorkingSetSize)
+        } else {
+            None
+        };
+        #[cfg(not(windows))]
+        let working_set: Option<usize> = None;
+        Ok(
+            json!({"status":state,"workingSetBytes":working_set,"hasBaseline":previous.is_some(),"messages":changed}),
         )
     }
     pub fn logs(&self) -> Value {

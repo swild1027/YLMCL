@@ -12,6 +12,7 @@ pub struct Preferences {
     pub memory_mib: u32,
     pub commands: Vec<String>,
     pub clients: Vec<String>,
+    pub order: Vec<String>,
     pub show_worlds: bool,
     pub show_backups: bool,
     pub show_maintenance: bool,
@@ -24,6 +25,9 @@ impl Default for Preferences {
             memory_mib: 1024,
             clients: Vec::new(),
             commands: vec!["list".into(), "save-all".into()],
+            order: ["showWorlds", "showBackups", "showMaintenance"]
+                .map(String::from)
+                .to_vec(),
             show_worlds: true,
             show_backups: true,
             show_maintenance: true,
@@ -39,6 +43,13 @@ impl Preferences {
         }
     }
     pub fn save(&self, dir: &Path) -> Result<(), String> {
+        if self.order.len() != 3
+            || !["showWorlds", "showBackups", "showMaintenance"]
+                .iter()
+                .all(|k| self.order.iter().any(|v| v == k))
+        {
+            return Err("概览模块排序无效".into());
+        }
         if !(256..=131072).contains(&self.memory_mib) {
             return Err("堆内存应在 256 至 131072 MiB 之间".into());
         }

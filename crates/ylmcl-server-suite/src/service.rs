@@ -209,9 +209,11 @@ impl Service {
             .or_default()
             .clone();
         let mut server = server.lock().map_err(|e| e.to_string())?;
+        registry::resolve(&self.data, id)?;
         let status = server.runtime.status();
         let stopped = matches!(status["state"].as_str(), Some("stopped" | "failed"));
         if stopped {
+            server.runtime.remember_run(&dir)?;
             server.lease = None
         }
         match op {
@@ -249,6 +251,61 @@ impl Service {
                 return Ok(plan);
             }
             "lineage" => return read_optional(&dir.join("clone.json")),
+            "templates" => {
+                return Ok(json!(maintenance::templates(&draft)?
+                    .as_object()
+                    .ok_or("模板记录损坏")?
+                    .keys()
+                    .collect::<Vec<_>>()))
+            }
+            "saveTemplate" => return maintenance::save_template(&draft, field(&req, "name")?),
+            "loadTemplate" => {
+                return maintenance::load_template(&root, &draft, field(&req, "name")?)
+            }
+            "diagnose" => return server.runtime.diagnose(&dir),
+            "handoff" => {
+                let dest = registry::new_destination(&self.data, &path(&req, "destination")?)?;
+                if dest.extension().and_then(|s| s.to_str()) != Some("txt") {
+                    return Err("请使用新的 .txt 文件".into());
+                }
+                let facts = inspect::inspect(&root)?;
+                let rows = plugins::list(&root)?;
+                let notes = read_history(&dir)?;
+                let mut report = format!(
+                    "{} · 服主交接\n核心 {}\n端口 {}\n世界 {}\n\n安装的插件\n",
+                    facts["name"], facts["kind"], facts["port"], facts["worlds"]
+                );
+                for p in rows.as_array().unwrap() {
+                    report.push_str(&format!("{} {} ({})\n", p["name"], p["version"], p["file"]));
+                }
+                let backups = backup::list(&vault)?;
+                report.push_str(&format!(
+                    "\n备份 {} 份\n",
+                    backups.as_array().unwrap().len()
+                ));
+                for h in notes.as_array().unwrap() {
+                    report.push_str(&format!(
+                        "{}　{}　{}\n",
+                        h["time"],
+                        h["op"],
+                        h["text"].as_str().or(h["error"].as_str()).unwrap_or("")
+                    ));
+                }
+                let mut out = tempfile::NamedTempFile::new_in(dest.parent().unwrap())
+                    .map_err(|e| e.to_string())?;
+                out.write_all(report.as_bytes())
+                    .and_then(|_| out.as_file().sync_all())
+                    .map_err(|e| e.to_string())?;
+                out.persist_noclobber(&dest).map_err(|e| e.to_string())?;
+                return Ok(json!({"path":dest}));
+            }
+            "detach" => {
+                if !stopped || read_optional(&dir.join("schedule.json"))?["state"] == "waiting" {
+                    return Err("请先停服并取消待执行计划".into());
+                }
+                let _registry = self.registry.lock().map_err(|e| e.to_string())?;
+                return registry::detach(&self.data, id);
+            }
             "status" => return Ok(status),
             "preferences" => {
                 return serde_json::to_value(Preferences::load(&dir)?).map_err(|e| e.to_string())
@@ -433,6 +490,7 @@ impl Service {
                 if !stopped {
                     server.runtime.command("say 服务端即将停服维护。")?;
                     server.runtime.stop()?;
+                    server.runtime.remember_run(&dir)?;
                 }
                 let snapshot = {
                     let _guards = world_locks(&root)?;
@@ -454,6 +512,7 @@ impl Service {
             server.runtime.status()["state"].as_str(),
             Some("stopped" | "failed")
         ) {
+            server.runtime.remember_run(&dir)?;
             server.lease = None
         }
         let record = match &result {
@@ -469,7 +528,7 @@ impl Service {
     }
 }
 
-fn store(path: &Path, record: &Value) -> Result<(), String> {
+pub(crate) fn store(path: &Path, record: &Value) -> Result<(), String> {
     let mut tmp =
         tempfile::NamedTempFile::new_in(path.parent().unwrap()).map_err(|e| e.to_string())?;
     serde_json::to_writer(&mut tmp, record).map_err(|e| e.to_string())?;

@@ -45,12 +45,22 @@ pub fn register(data: &Path, root: &Path) -> Result<Value, String> {
     }
     let row = json!({"id":id,"name":facts["name"],"kind":facts["kind"],"root":root});
     all.as_array_mut().unwrap().push(row.clone());
-    let mut tmp = tempfile::NamedTempFile::new_in(&data).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut tmp, &all).map_err(|e| e.to_string())?;
+    persist(&data, &all)?;
+    Ok(row)
+}
+pub fn detach(data: &Path, id: &str) -> Result<Value, String> {
+    let mut all = instances(data)?;
+    all.as_array_mut().unwrap().retain(|r| r["id"] != id);
+    persist(data, &all)?;
+    Ok(Value::Null)
+}
+fn persist(data: &Path, all: &Value) -> Result<(), String> {
+    let mut tmp = tempfile::NamedTempFile::new_in(data).map_err(|e| e.to_string())?;
+    serde_json::to_writer(&mut tmp, all).map_err(|e| e.to_string())?;
     tmp.as_file().sync_all().map_err(|e| e.to_string())?;
     tmp.persist(data.join("instances.json"))
         .map_err(|e| e.to_string())?;
-    Ok(row)
+    Ok(())
 }
 pub fn resolve(data: &Path, id: &str) -> Result<PathBuf, String> {
     instances(data)?

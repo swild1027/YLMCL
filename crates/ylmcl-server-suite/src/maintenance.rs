@@ -306,3 +306,37 @@ pub fn apply(root: &Path, store: &Path, revision: &str) -> Result<Value, String>
     write_pending(store, &json!([]))?;
     Ok(rows)
 }
+
+pub fn templates(store: &Path) -> Result<Value, String> {
+    match fs::read(store.join("templates.json")) {
+        Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!({})),
+        Err(e) => Err(e.to_string()),
+    }
+}
+pub fn save_template(store: &Path, name: &str) -> Result<Value, String> {
+    if name.trim().is_empty() || name.chars().count() > 60 {
+        return Err("模板名称应在 1 至 60 字之间".into());
+    }
+    let rows = pending(store)?;
+    if rows.as_array().unwrap().is_empty() {
+        return Err("请先准备维护草稿".into());
+    }
+    let mut all = templates(store)?;
+    if all.get(name).is_none() && all.as_object().is_none_or(|m| m.len() >= 32) {
+        return Err("每台服最多保存 32 个维护模板".into());
+    }
+    all[name] = rows;
+    super::service::store(&store.join("templates.json"), &all)?;
+    Ok(Value::Null)
+}
+pub fn load_template(root: &Path, store: &Path, name: &str) -> Result<Value, String> {
+    if !pending(store)?.as_array().unwrap().is_empty() {
+        return Err("请先处理当前草稿，再载入模板".into());
+    }
+    let all = templates(store)?;
+    let rows = all.get(name).ok_or("模板不存在")?;
+    preflight(root, store, rows)?;
+    write_pending(store, rows)?;
+    Ok(Value::Null)
+}

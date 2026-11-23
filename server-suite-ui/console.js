@@ -287,18 +287,17 @@ async function show(next) {
     ]);
     const metrics = el("div", null, "metrics");
     view.append(metrics);
-    if (prefs.showWorlds)
-      entry(metrics, "世界", facts.worlds.join("、") || "尚未生成");
-    if (prefs.showBackups)
-      entry(
-        metrics,
+    const cards = {
+      showWorlds: ["世界", facts.worlds.join("、") || "尚未生成"],
+      showBackups: [
         "最近备份",
         backups.length
           ? new Date(backups[0].createdAt * 1000).toLocaleString()
           : "尚未备份",
-      );
-    if (prefs.showMaintenance)
-      entry(metrics, "下次维护", plan.changes.length + " 项改动");
+      ],
+      showMaintenance: ["下次维护", plan.changes.length + " 项改动"],
+    };
+    for (const k of prefs.order) if (prefs[k]) entry(metrics, ...cards[k]);
     const a = group(view, "启动设置");
     const java = field(a, "Java 可执行文件", "java", "java", prefs.java || ""),
       jar = field(
@@ -559,6 +558,23 @@ async function show(next) {
         }),
       );
     }
+    const tpl = group(view, "维护模板");
+    const name = field(tpl, "模板名称", "templateName");
+    const names = await rpc("templates");
+    if (pending.length)
+      tpl.append(
+        button("保存当前草稿为模板", async () => {
+          await rpc("saveTemplate", { name: name.value.trim() });
+          await show("plugins");
+        }),
+      );
+    for (const n of names)
+      tpl.append(
+        button("载入 " + n, async () => {
+          await rpc("loadTemplate", { name: n });
+          await show("plugins");
+        }),
+      );
     const b = group(view, "目录中的插件");
     if (!items.length) b.append(el("p", "尚未识别到插件。"));
     for (const item of items) {
@@ -604,6 +620,23 @@ async function show(next) {
         }),
       );
     }
+    const commands = group(view, "查询命令归属"),
+      query = field(commands, "命令名称", "lookup");
+    commands.append(
+      button("查询声明", () => {
+        const key = query.value.trim().replace(/^\//, "").toLowerCase();
+        const owners = items.filter((i) =>
+          i.commands?.some((c) => c.toLowerCase() === key),
+        );
+        note(
+          owners.length
+            ? owners.map((i) => i.name).join("、") +
+                " 在插件描述中声明此命令" +
+                (owners.length > 1 ? "，存在重名" : "")
+            : "未找到声明，运行时注册的命令需要在服务端核对",
+        );
+      }),
+    );
     const edit = group(view, "编辑配置");
     const file = field(
       edit,
@@ -701,6 +734,42 @@ async function show(next) {
       l.append(c, document.createTextNode(label));
       card.append(l);
     }
+    const orderNames = {
+      showWorlds: "世界",
+      showBackups: "最近备份",
+      showMaintenance: "下次维护",
+    };
+    const orderBox = group(view, "模块顺序");
+    function drawOrder() {
+      orderBox.querySelector(".row")?.remove();
+      row(
+        orderBox,
+        ...prefs.order.map((k, i) =>
+          button(orderNames[k] + " ↑", () => {
+            if (i > 0) {
+              [prefs.order[i - 1], prefs.order[i]] = [
+                prefs.order[i],
+                prefs.order[i - 1],
+              ];
+              drawOrder();
+            }
+          }),
+        ),
+      );
+    }
+    drawOrder();
+    card.append(
+      button("恢复默认显示", async () => {
+        Object.assign(prefs, {
+          order: Object.keys(orderNames),
+          showWorlds: true,
+          showBackups: true,
+          showMaintenance: true,
+        });
+        await rpc("savePreferences", { preferences: prefs });
+        await show("preferences");
+      }),
+    );
     const clients = await rpc("clients");
     const links = group(view, "关联本机客户端");
     for (const item of clients) {
@@ -739,8 +808,49 @@ async function show(next) {
         true,
       ),
     );
+    const detach = group(view, "解除管理");
+    detach.append(
+      el(
+        "p",
+        "移出服务器列表，保留世界、插件、备份及管理记录。可以重新接入同一目录。",
+      ),
+      button("从列表移出", async () => {
+        await rpc("detach");
+        await listServers();
+        await show("servers");
+      }),
+    );
   } else if (page === "history") {
     const a = group(view, "维护记录");
+    const report = group(view, "交接与诊断"),
+      dest = field(report, "交接说明的新文件路径（.txt）", "handoff");
+    row(
+      report,
+      button("导出交接说明", async () => {
+        const v = await rpc("handoff", { destination: dest.value });
+        note("已保存到 " + v.path);
+      }),
+      button("采样并对比上次正常运行", async () => {
+        const v = await rpc("diagnose");
+        report.querySelector("pre")?.remove();
+        report.append(
+          el(
+            "pre",
+            [
+              "进程：" + (v.status.pid || "已停止"),
+              "JVM 工作集：" +
+                (v.workingSetBytes == null
+                  ? "无运行中 JVM"
+                  : (v.workingSetBytes / 1048576).toFixed(1) + " MiB"),
+              v.hasBaseline
+                ? "与上次正常运行相比新增的警告和错误"
+                : "尚无正常停服记录，显示当前警告和错误",
+              ...v.messages,
+            ].join("\n"),
+          ),
+        );
+      }),
+    );
     const memo = field(a, "服主备注", "memo");
     row(
       a,

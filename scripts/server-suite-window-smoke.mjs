@@ -53,9 +53,19 @@ async function poll(fn, t) {
 }
 async function send(method, params = {}, sessionId) {
   const id = ++n;
+  if (ws.readyState !== WebSocket.OPEN) throw Error("WebView disconnected");
   const p = new Promise((r, j) => pending.set(id, { r, j }));
-  ws.send(JSON.stringify({ id, method, params, sessionId }));
-  return p;
+  const timer = setTimeout(
+    () => pending.get(id)?.j(Error(method + " timed out")),
+    5000,
+  );
+  try {
+    ws.send(JSON.stringify({ id, method, params, sessionId }));
+    return await p;
+  } finally {
+    clearTimeout(timer);
+    pending.delete(id);
+  }
 }
 async function run(expression, contextId, sessionId) {
   const v = await send(
@@ -84,16 +94,22 @@ try {
   );
   ws = new WebSocket(page.webSocketDebuggerUrl);
   await new Promise((r) => (ws.onopen = r));
+  ws.onclose = () => {
+    for (const op of pending.values()) op.j(Error("WebView disconnected"));
+  };
   ws.onmessage = ({ data }) => {
     const m = JSON.parse(data);
     if (m.id) {
       const p = pending.get(m.id);
-      pending.delete(m.id);
+      if (!p) return;
       if (m.error) p.j(Error(m.error.message));
       else p.r(m.result);
     } else if (m.method === "Runtime.executionContextCreated")
       ctx.push({ ...m.params.context, sessionId: m.sessionId });
-    else if (m.method === "Target.attachedToTarget")
+    else if (m.method === "Target.detachedFromTarget") {
+      for (let i = ctx.length - 1; i >= 0; i--)
+        if (ctx[i].sessionId === m.params.sessionId) ctx.splice(i, 1);
+    } else if (m.method === "Target.attachedToTarget")
       send("Runtime.enable", {}, m.params.sessionId).catch(() => {});
     else if (
       m.method === "Log.entryAdded" ||
@@ -222,8 +238,67 @@ try {
     '[...document.querySelectorAll("button")].find(b=>b.innerText==="服主控制台").click();void 0',
   );
   await poll(
-    () => inFrame('document.body.innerText.includes("测试工作台")'),
+    () => inFrame('document.body.innerText.includes("保存启动设置")'),
     "reopen",
+  );
+  async function navigate(label) {
+    const target = JSON.stringify(label);
+    await poll(
+      () =>
+        inFrame(`(() => {
+      if (document.querySelector("h1")?.innerText === ${target}) return true;
+      [...document.querySelectorAll("nav button")].find(b => b.innerText === ${target})?.click();
+      return false;
+    })()`),
+      "navigate to " + label,
+    );
+  }
+  await navigate("插件与维护");
+  await poll(
+    () => inFrame('document.body.innerText.includes("查询命令归属")'),
+    "plugin commands",
+  );
+  await navigate("服务日志");
+  await poll(
+    () =>
+      inFrame(`(() => {
+    if (document.body.innerText.includes("无运行中 JVM")) return true;
+    [...document.querySelectorAll("button")].find(b => b.innerText === "采样并对比上次正常运行")?.click();
+    return false;
+  })()`),
+    "stopped JVM diagnostics",
+  );
+  await navigate("控制台");
+  await poll(
+    () => inFrame('!!document.querySelector("pre[aria-label]")'),
+    "console",
+  );
+  await inFrame(`const search = document.querySelector(".field input");
+    search.value = "保留搜索"; search.dispatchEvent(new Event("input")); void 0`);
+  for (let i = 0; i < 10; i++) {
+    await run(
+      '[...document.querySelectorAll("button")].find(b=>b.innerText==="玩家启动器").click();void 0',
+    );
+    await poll(
+      () =>
+        run(
+          '!!document.querySelector(".app-shell") && !document.querySelector("iframe")',
+        ),
+      "player mode",
+    );
+    await run(
+      '[...document.querySelectorAll("button")].find(b=>b.innerText==="服主控制台").click();void 0',
+    );
+    await poll(
+      () =>
+        inFrame(
+          'document.querySelector(".field input")?.value==="保留搜索" && document.querySelector("h1")?.innerText==="控制台"',
+        ),
+      "console draft",
+    );
+  }
+  console.log(
+    "PASS plugin view, on-demand diagnostics and console draft across ten mode switches",
   );
   console.log(
     "PASS direct launch, signed install, opaque iframe handshake, directory inspection, registration, inventory, image, switch back and reopen",

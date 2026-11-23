@@ -140,6 +140,16 @@ try {
   );
   assert.equal((await rpc("status")).pid, pid);
   await fs.writeFile(path.join(root, target), cfg.text);
+  await rpc("saveTemplate", { name: "例行更新" });
+  assert.deepEqual(await rpc("templates"), ["例行更新"]);
+  await assert.rejects(rpc("loadTemplate", { name: "例行更新" }), /当前草稿/);
+  for (const item of plan.changes)
+    await rpc("discard", { target: item.target });
+  await rpc("loadTemplate", { name: "例行更新" });
+  assert.deepEqual(await rpc("pending"), plan);
+  const diag = await rpc("diagnose");
+  assert.ok(diag.workingSetBytes > 0);
+  assert.equal(diag.status.pid, pid);
   const apply = { ...intent(), java, jar, revision: plan.revision };
   const status = await rpc("maintain", apply);
   assert.equal(status.state, "running");
@@ -262,6 +272,25 @@ try {
       (e) => e.op === "maintain" && e.success === false,
     ),
   );
+  const prefs = await rpc("preferences");
+  prefs.order.reverse();
+  prefs.showWorlds = false;
+  await rpc("savePreferences", { preferences: prefs });
+  assert.deepEqual((await rpc("preferences")).order, prefs.order);
+  assert.notDeepEqual(
+    (await rpc("preferences", { id: originalId })).order,
+    prefs.order,
+  );
+  assert.equal((await rpc("diagnose")).hasBaseline, true);
+  const report = path.join(scratch, "handoff.txt");
+  await rpc("note", { text: "回归备注" });
+  await rpc("handoff", { destination: report });
+  assert.match(await fs.readFile(report, "utf8"), /回归备注/);
+  await assert.rejects(rpc("handoff", { destination: report }), /已存在/);
+  await rpc("detach");
+  assert.ok(!(await rpc("list")).some((s) => s.id === id));
+  assert.equal((await rpc("register", { root: restored })).id, id);
+  assert.deepEqual((await rpc("preferences")).order, prefs.order);
   console.log(
     JSON.stringify(
       {
