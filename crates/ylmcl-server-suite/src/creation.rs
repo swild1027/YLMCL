@@ -2,10 +2,10 @@ use serde_json::{json, Value};
 use std::{fs, path::Path, time::Duration};
 use ylmcl_download::{DownloadConfig, DownloadManager, DownloadSpec};
 use ylmcl_storage::FileHash;
-fn str_at<'a>(v: &'a Value, k: &str) -> Result<&'a str, String> {
+pub(crate) fn str_at<'a>(v: &'a Value, k: &str) -> Result<&'a str, String> {
     v[k].as_str().ok_or_else(|| format!("来源清单缺少 {k}"))
 }
-async fn metadata(c: &reqwest::Client, url: &str) -> Result<Value, String> {
+pub(crate) async fn metadata(c: &reqwest::Client, url: &str) -> Result<Value, String> {
     c.get(url)
         .send()
         .await
@@ -16,29 +16,42 @@ async fn metadata(c: &reqwest::Client, url: &str) -> Result<Value, String> {
         .await
         .map_err(|e| e.to_string())
 }
-pub async fn create(
-    root: &Path,
-    kind: &str,
-    version: &str,
-    accept_eula: bool,
-) -> Result<Value, String> {
-    // Preparing a distribution does not require accepting terms on anyone else's behalf.
-    if root.exists() || !root.is_absolute() {
-        return Err("目标必须是全新的绝对路径".into());
-    }
+pub(crate) fn segment(version: &str) -> Result<(), String> {
     if version.is_empty()
         || version.len() > 64
         || !version
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".-_".contains(&b))
     {
-        return Err("无效游戏版本".into());
+        return Err("无效的 Minecraft 或加载器版本".into());
     }
-    let client = reqwest::Client::builder()
+    if matches!(version, "." | "..") {
+        return Err("版本无效".into());
+    }
+    Ok(())
+}
+
+pub(crate) fn client() -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
         .user_agent("YLMCL-server-suite/0.1 (https://github.com/Swild1029/YLMCL)")
         .timeout(Duration::from_secs(300))
         .build()
-        .map_err(|e| e.to_string())?;
+        .map_err(|e| e.to_string())
+}
+
+pub async fn paper_versions() -> Result<Value, String> {
+    let value = metadata(&client()?, "https://fill.papermc.io/v3/projects/paper").await?;
+    let groups = value["versions"].as_object().ok_or("Paper 版本目录无效")?;
+    let mut versions = Vec::new();
+    for group in groups.values().filter_map(Value::as_array) {
+        versions.extend(group.iter().filter_map(Value::as_str));
+    }
+    Ok(json!(versions))
+}
+
+pub(crate) async fn core(root: &Path, kind: &str, version: &str) -> Result<&'static str, String> {
+    segment(version)?;
+    let client = client()?;
     let (url, digest, size, jar) = match kind {
         "Vanilla" => {
             let m = metadata(
@@ -84,10 +97,7 @@ pub async fn create(
         _ => return Err("未知服务端核心".into()),
     };
     let size = size.ok_or("来源缺少文件大小")?;
-    let tmp =
-        tempfile::tempdir_in(root.parent().ok_or("目标需要父目录")?).map_err(|e| e.to_string())?;
-    let download_dir = tempfile::tempdir_in(root.parent().unwrap()).map_err(|e| e.to_string())?;
-    let cached = download_dir.path().join(jar);
+    let cached = root.join(jar);
     let checksum = FileHash::new(if kind == "Paper" { "sha256" } else { "sha1" }, digest)
         .map_err(|e| e.to_string())?;
     let mut sources = vec![url.clone()];
@@ -103,7 +113,21 @@ pub async fn create(
     dl.download_bounded(&spec, &cached, Default::default(), size)
         .await
         .map_err(|e| format!("下载 {kind} {version} 失败：{e}"))?;
-    fs::rename(cached, tmp.path().join(jar)).map_err(|e| e.to_string())?;
+    Ok(jar)
+}
+
+pub async fn create(
+    root: &Path,
+    kind: &str,
+    version: &str,
+    accept_eula: bool,
+) -> Result<Value, String> {
+    if root.exists() || !root.is_absolute() {
+        return Err("目标必须是全新的绝对路径".into());
+    }
+    let tmp =
+        tempfile::tempdir_in(root.parent().ok_or("目标需要父目录")?).map_err(|e| e.to_string())?;
+    let jar = core(tmp.path(), kind, version).await?;
     if accept_eula {
         fs::write(tmp.path().join("eula.txt"), "eula=true\n").map_err(|e| e.to_string())?;
     }

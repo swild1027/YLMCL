@@ -243,6 +243,10 @@
 
 在本机用 Node 子进程捕获套件 CLI 的标准输出。首次握手已写出 JSON，CLI 正常退出，调用方的 `close` 却比 `exit` 晚约 60 秒，恰好等到空闲管理进程退出。后台管理器继承了调用方的句柄。限定不继承句柄后，独立 CLI 请求可以立即接续，JVM 在原管理器下保持同一 PID。复验见[套件真进程测试](../scripts/server-suite-smoke.mjs)。
 
+## F42 · Java 无法从部分 Windows 规范路径加载 Fabric 安装器主类
+
+2026-11-24，SmoothServer 1.21.1 在套件临时目录下载完 Fabric 安装器。Java 21 以 `-jar` 接收带 `\\?\` 前缀的安装器绝对路径时退出 1。把相同的安装器放在工作目录下并传入相对文件名，Fabric 可以生成服务端启动 JAR 与库。原始失败回执在 `<workspace>-suite-validation/catalog-first/install.json`，独立复验在 `<workspace>-suite-validation/fabric-debug/`。此问题涉及 Java 加载 JAR 的路径，Windows 文件读取与 SHA-1 校验在上述路径上正常。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

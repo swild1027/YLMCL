@@ -94,12 +94,7 @@ impl Runtime {
         if self.child.is_some() {
             return Err("实例已经运行".into());
         }
-        if !super::inspect::filename(jar)
-            || !jar.to_lowercase().ends_with(".jar")
-            || !super::inspect::plain(&root.join(jar))?.is_file()
-        {
-            return Err("请选择服务端目录内的 JAR".into());
-        }
+        let args = crate::modpacks::arguments(root, jar)?;
         if !java.is_absolute()
             || !java.is_file()
             || !matches!(
@@ -121,7 +116,7 @@ impl Runtime {
         let mut p = cmd
             .current_dir(root)
             .arg(format!("-Xmx{memory_mib}M"))
-            .args(["-jar", jar, "nogui"])
+            .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

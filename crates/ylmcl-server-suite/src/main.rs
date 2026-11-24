@@ -2,6 +2,7 @@ mod backup;
 mod creation;
 mod inspect;
 mod maintenance;
+mod modpacks;
 mod plugins;
 mod preferences;
 mod registry;

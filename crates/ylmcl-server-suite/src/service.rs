@@ -1,5 +1,7 @@
 use crate::preferences::Preferences;
-use crate::{backup, creation, inspect, maintenance, plugins, registry, runtime::Runtime};
+use crate::{
+    backup, creation, inspect, maintenance, modpacks, plugins, registry, runtime::Runtime,
+};
 use serde_json::{json, Value};
 use std::{
     collections::HashMap,
@@ -160,6 +162,56 @@ impl Service {
         if req["protocol"] != 1 {
             return Err("套件协议版本不匹配".into());
         }
+        if req["op"] == "paperVersions" {
+            return creation::paper_versions().await;
+        }
+        if req["op"] == "createManaged" || req["op"] == "createPack" {
+            let java = path(&req, "java")?;
+            let request_id = field(&req, "requestId")?;
+            if request_id.len() != 32 || !request_id.bytes().all(|c| c.is_ascii_hexdigit()) {
+                return Err("创建任务编号无效".into());
+            }
+            let parent = self
+                .data
+                .parent()
+                .ok_or("缺少服务端保存位置")?
+                .join("instances");
+            fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
+            inspect::plain(&parent)?;
+            let dest = parent.join(format!("server-{request_id}"));
+            let _lease =
+                FileLease::try_acquire(&parent.join(format!(".{request_id}.lease")), false)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("同一个服务端正在创建")?;
+            if !dest.exists() {
+                let dest = registry::new_destination(&self.data, &dest)?;
+                let accept = req["acceptEula"] == true;
+                if req["op"] == "createPack" {
+                    let pack =
+                        serde_json::from_value(req["pack"].clone()).map_err(|e| e.to_string())?;
+                    modpacks::install(&dest, pack, java, accept).await?;
+                } else {
+                    let kind = field(&req, "kind")?;
+                    let version = field(&req, "version")?;
+                    let stage = tempfile::tempdir_in(&parent).map_err(|e| e.to_string())?;
+                    let jar = creation::core(stage.path(), kind, version).await?;
+                    let name = format!(
+                        "{} {version}",
+                        if kind == "Vanilla" { "原版" } else { kind }
+                    );
+                    modpacks::finish(
+                        stage.path(),
+                        &dest,
+                        modpacks::plain_launch(name, version.into(), kind.into(), java, jar.into()),
+                        accept,
+                    )?;
+                }
+            } else if modpacks::launch(&dest)?.is_none() {
+                return Err("自动分配的目录已被占用".into());
+            }
+            let _lock = self.registry.lock().map_err(|e| e.to_string())?;
+            return registry::register(&self.data, &dest);
+        }
         if req["op"] == "create" {
             let dest = registry::new_destination(&self.data, &path(&req, "root")?)?;
             creation::create(
@@ -308,7 +360,12 @@ impl Service {
             }
             "status" => return Ok(status),
             "preferences" => {
-                return serde_json::to_value(Preferences::load(&dir)?).map_err(|e| e.to_string())
+                let mut prefs = Preferences::load(&dir)?;
+                if let Some(launch) = modpacks::launch(&root)? {
+                    prefs.java = prefs.java.or(Some(launch.java));
+                    prefs.jar = modpacks::MANAGED_TARGET.into();
+                }
+                return serde_json::to_value(prefs).map_err(|e| e.to_string());
             }
             "savePreferences" => {
                 let p: Preferences = serde_json::from_value(req["preferences"].clone())

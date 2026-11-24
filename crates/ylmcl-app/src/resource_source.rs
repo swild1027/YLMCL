@@ -63,7 +63,11 @@ async fn fetch_source(
     Ok(Some(value))
 }
 
-fn query_url(config: &AppConfig, query: &ResourceQuery) -> Result<reqwest::Url, CommandError> {
+fn query_url(
+    config: &AppConfig,
+    query: &ResourceQuery,
+    server: bool,
+) -> Result<reqwest::Url, CommandError> {
     let mut url = reqwest::Url::parse(&format!("{}/search", base_url(config)?))
         .map_err(|error| CommandError::invalid_argument(format!("bad source url: {error}")))?;
     let mut facets: Vec<Vec<String>> = Vec::new();
@@ -80,6 +84,12 @@ fn query_url(config: &AppConfig, query: &ResourceQuery) -> Result<reqwest::Url, 
         }
     };
     facets.push(vec![format!("project_type:{project_type}")]);
+    if server {
+        facets.push(vec![
+            "server_side:required".into(),
+            "server_side:optional".into(),
+        ]);
+    }
     if query.category == AcquisitionCategory::DataPack {
         facets.push(vec!["categories:datapack".into()]);
     }
@@ -319,8 +329,25 @@ pub(crate) async fn search_resources(
     config: &AppConfig,
     query: ResourceQuery,
 ) -> Result<ResourceQueryResult, CommandError> {
+    search(client, config, query, false).await
+}
+
+pub(crate) async fn search_server_packs(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    query: ResourceQuery,
+) -> Result<ResourceQueryResult, CommandError> {
+    search(client, config, query, true).await
+}
+
+async fn search(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    query: ResourceQuery,
+    server: bool,
+) -> Result<ResourceQueryResult, CommandError> {
     query.validate()?;
-    let url = query_url(config, &query)?;
+    let url = query_url(config, &query, server)?;
     let Some(value) = fetch_source(client, &url).await? else {
         return Ok(ResourceQueryResult {
             category: query.category,
@@ -799,7 +826,7 @@ mod tests {
                 limit: 10,
             },
         };
-        let url = query_url(&config(), &query).unwrap();
+        let url = query_url(&config(), &query, false).unwrap();
         let pairs: Vec<(String, String)> = url
             .query_pairs()
             .map(|(k, v)| (k.to_string(), v.to_string()))
@@ -822,7 +849,7 @@ mod tests {
             loader: None,
             page: PageRequest::default(),
         };
-        let url = query_url(&config(), &query).unwrap();
+        let url = query_url(&config(), &query, false).unwrap();
         assert!(url
             .query_pairs()
             .any(|(key, value)| key == "index" && value == "downloads"));
@@ -833,7 +860,7 @@ mod tests {
             ("自带中文名", "自带中文名"),
         ] {
             query.search = term.into();
-            let url = query_url(&config(), &query).unwrap();
+            let url = query_url(&config(), &query, false).unwrap();
             assert!(url
                 .query_pairs()
                 .any(|(key, value)| key == "query" && value == expected));
@@ -923,7 +950,7 @@ mod tests {
                 loader: None,
                 page: PageRequest::default(),
             };
-            let url = query_url(&config(), &query).unwrap();
+            let url = query_url(&config(), &query, false).unwrap();
             let facets = url
                 .query_pairs()
                 .find(|(key, _)| key == "facets")

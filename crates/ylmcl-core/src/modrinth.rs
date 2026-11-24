@@ -41,7 +41,7 @@ pub struct PackFile {
 pub struct ModpackPlan {
     pub minecraft: String,
     pub loader: Option<PackLoader>,
-    /// Files for the client. Server-only files are already excluded.
+    /// Managed files selected for the requested side.
     pub files: Vec<PackFile>,
 }
 
@@ -86,6 +86,14 @@ impl std::error::Error for ModpackError {}
 
 /// Parse one `modrinth.index.json` document.
 pub fn parse_index(json: &Value) -> Result<ModpackPlan, ModpackError> {
+    parse_for_side(json, "client")
+}
+
+pub fn parse_server_index(json: &Value) -> Result<ModpackPlan, ModpackError> {
+    parse_for_side(json, "server")
+}
+
+fn parse_for_side(json: &Value, side: &'static str) -> Result<ModpackPlan, ModpackError> {
     let format_version = json
         .get("formatVersion")
         .and_then(Value::as_u64)
@@ -121,7 +129,7 @@ pub fn parse_index(json: &Value) -> Result<ModpackPlan, ModpackError> {
         .ok_or(ModpackError::MissingField("dependencies.minecraft"))?;
     validate_segment(minecraft, "dependencies.minecraft")?;
     let loader = loader_dependency(dependencies)?;
-    let files = parse_files(json.get("files"))?;
+    let files = parse_files(json.get("files"), side)?;
     Ok(ModpackPlan {
         minecraft: minecraft.to_string(),
         loader,
@@ -160,7 +168,7 @@ fn loader_dependency(
     }))
 }
 
-fn parse_files(value: Option<&Value>) -> Result<Vec<PackFile>, ModpackError> {
+fn parse_files(value: Option<&Value>, side: &'static str) -> Result<Vec<PackFile>, ModpackError> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
@@ -175,19 +183,22 @@ fn parse_files(value: Option<&Value>) -> Result<Vec<PackFile>, ModpackError> {
             .filter(|path| !path.is_empty())
             .ok_or(ModpackError::MissingField("files.path"))?;
         validate_game_path(path)?;
-        let client_side = entry
+        let environment = entry
             .get("env")
-            .and_then(|env| env.get("client"))
+            .and_then(|env| env.get(side))
             .and_then(Value::as_str)
             .unwrap_or("required");
-        if client_side == "unsupported" {
+        if environment == "unsupported" {
             continue;
         }
-        if !matches!(client_side, "required" | "optional") {
+        if !matches!(environment, "required" | "optional") {
             return Err(ModpackError::InvalidField {
-                field: "files.env.client",
-                reason: format!("unknown value {client_side:?}"),
+                field: "files.env",
+                reason: format!("unknown {side} value {environment:?}"),
             });
+        }
+        if side == "server" && environment == "optional" {
+            continue;
         }
         let hashes = entry
             .get("hashes")
@@ -384,5 +395,22 @@ mod tests {
         index["files"][0]["env"] = serde_json::json!({ "client": "unsupported" });
         let plan = parse_index(&index).unwrap();
         assert_eq!(plan.files.len(), 50);
+    }
+
+    #[test]
+    fn server_index_excludes_client_only_and_optional_server_files() {
+        let mut index = sample_index();
+        index["files"][0]["env"] = serde_json::json!({"client":"required","server":"unsupported"});
+        index["files"][1]["env"] = serde_json::json!({"client":"unsupported","server":"required"});
+        index["files"][2]["env"] = serde_json::json!({"client":"required","server":"optional"});
+        let plan = parse_server_index(&index).unwrap();
+        let contains = |i: usize| {
+            plan.files
+                .iter()
+                .any(|f| index["files"][i]["path"] == f.path)
+        };
+        assert!(!contains(0));
+        assert!(contains(1));
+        assert!(!contains(2));
     }
 }

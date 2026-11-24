@@ -6,6 +6,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import assert from "node:assert/strict";
 import net from "node:net";
 const [exe, pkg, scratch] = process.argv.slice(2);
+const liveCatalog = process.argv.includes("--live-catalog");
 if (![exe, pkg, scratch].every((v) => v && path.isAbsolute(v)))
   throw Error(
     "Usage: node scripts/server-suite-window-smoke.mjs <desktop.exe> <signed suite.zip> <scratch parent>",
@@ -38,9 +39,9 @@ let ws,
 const pending = new Map(),
   ctx = [],
   errors = [];
-async function poll(fn, t) {
+async function poll(fn, t, attempts = 150) {
   let last;
-  for (let i = 0; i < 150; i++) {
+  for (let i = 0; i < attempts; i++) {
     try {
       const v = await fn();
       if (v) return v;
@@ -165,6 +166,138 @@ try {
     () => inFrame('document.querySelector("h1")?.innerText==="我的服务器"'),
     "signed iframe, contexts " + JSON.stringify(ctx),
   );
+  if (liveCatalog) {
+    const click = async (label) => {
+      await poll(
+        () =>
+          inFrame(`(() => {
+        const button = [...document.querySelectorAll("button")].find(b => !b.disabled && b.textContent.includes(${JSON.stringify(label)}));
+        if (!button || active) return false;
+        button.click();
+        return true;
+      })()`),
+        label,
+      );
+    };
+    await click("新建服务端");
+    await poll(
+      () =>
+        inFrame(
+          'Boolean(document.querySelector("#content label select")?.value)',
+        ),
+      "official version selector",
+    );
+    assert.equal(
+      await inFrame(
+        'document.querySelectorAll("#content input:not([type=checkbox])").length',
+      ),
+      0,
+    );
+    await click("Paper");
+    await poll(
+      () =>
+        inFrame(
+          'document.body.innerText.includes("选择 Paper 版本") && Boolean(document.querySelector("#content label select")?.value)',
+        ),
+      "Paper version selector",
+      450,
+    );
+    await click("社区整合包");
+    await poll(
+      () => inFrame('Boolean(document.querySelector(".catalog-row"))'),
+      "Modrinth home",
+    );
+    await inFrame(
+      'document.querySelector("#content input").value="SmoothServer";void 0',
+    );
+    await click("搜索");
+    await poll(
+      () =>
+        inFrame(
+          '/Smooth\\s*Server/i.test(document.querySelector(".catalog-row strong")?.textContent ?? "")',
+        ),
+      "Modrinth search",
+    );
+    await click("选择版本");
+    await poll(
+      () =>
+        inFrame(
+          'Boolean(document.querySelector(".pack-detail select")?.value)',
+        ),
+      "pack game list",
+    );
+    await inFrame(
+      'const gameSelect = document.querySelector(".pack-detail select"); gameSelect.value="1.21.1";gameSelect.dispatchEvent(new Event("change"));void 0',
+    );
+    await poll(
+      () =>
+        inFrame(
+          'document.querySelector(".pack-detail")?.textContent.includes("Fabric-SmoothS v1.2")',
+        ),
+      "real Modrinth releases",
+    );
+    await click("选用此发行版");
+    assert.equal(
+      await inFrame(
+        '[...document.querySelectorAll("button")].find(b=>b.textContent==="下载并创建").disabled',
+      ),
+      true,
+    );
+    await fs.writeFile(
+      path.join(dir, "server-pack-selection.png"),
+      Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
+    );
+    await inFrame(
+      'document.querySelector(".pack-search input").value="All the Mods 10"; const sourceChoice = document.querySelector(".pack-search select"); sourceChoice.value="curseforge-v1";sourceChoice.dispatchEvent(new Event("change"));void 0',
+    );
+    await poll(
+      () =>
+        inFrame(
+          'Boolean(document.querySelector(".catalog-row, .catalog-results > p") || document.querySelector("#notice").textContent.includes("CurseForge"))',
+        ),
+      "CurseForge source response",
+      450,
+    );
+    const curseforgeNotice = await inFrame(
+      'document.querySelector("#notice").textContent',
+    );
+    if (curseforgeNotice.includes("CurseForge")) {
+      console.log("CurseForge source response:", curseforgeNotice);
+    } else {
+      const project = (
+        await invoke("suite_pack_search", {
+          request: {
+            source: "curseforge-v1",
+            category: "modpack",
+            search: "All the Mods 10",
+            page: { offset: 0, limit: 18 },
+          },
+        })
+      ).items.find((row) => /^All the Mods 10\s*-/i.test(row.title));
+      assert.ok(project, "The actual ATM10 project is present");
+      const files = await invoke("suite_pack_files", {
+        request: {
+          source: "curseforge-v1",
+          project_id: project.project_id,
+          game_version: "1.21.1",
+          page: { offset: 0, limit: 18 },
+        },
+      });
+      assert.ok(
+        files.files.length,
+        "CurseForge linked server releases are present",
+      );
+      await fs.writeFile(
+        path.join(dir, "curseforge-releases.json"),
+        JSON.stringify({ project, files }, null, 2),
+      );
+      console.log("CurseForge live ATM10 server releases:", files.files.length);
+    }
+    await click("返回我的服务器");
+    console.log(
+      "PASS original and Paper version selection, real Modrinth search and release list, CurseForge source switch and EULA gate",
+    );
+  }
   const root = path.join(dir, "测试工作台");
   await fs.mkdir(root);
   await fs.writeFile(path.join(root, "server.properties"), "motd=test\n");
@@ -273,8 +406,13 @@ try {
       ),
     "player return",
   );
-  await poll(() => run('!!document.querySelector(".launch-landscape")'), "player home rendered");
-  await run("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
+  await poll(
+    () => run('!!document.querySelector(".launch-landscape")'),
+    "player home rendered",
+  );
+  await run(
+    "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+  );
   await fs.writeFile(
     path.join(dir, "player.png"),
     Buffer.from((await send("Page.captureScreenshot")).data, "base64"),

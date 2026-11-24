@@ -15,7 +15,9 @@ pub use java::{
     JavaInventory, JavaRelease, JavaRuntime,
 };
 mod mods;
+mod server_creation;
 mod settings;
+pub use server_creation::{ServerPackChoice, ServerPackDownload};
 mod tasks;
 mod versions;
 pub use tasks::{

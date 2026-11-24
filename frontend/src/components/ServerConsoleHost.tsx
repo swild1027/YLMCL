@@ -14,6 +14,7 @@ type Message = {
   request: Record<string, unknown>;
 };
 let consoleSession: unknown;
+let pendingCreation: Promise<unknown> | undefined;
 const endpoint = "http://suiteasset.localhost/index.html";
 function appearance() {
   const { theme, biome, reduceMotion } = document.documentElement.dataset;
@@ -100,6 +101,30 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
         }
         if (request.op === "appearance") {
           source.postMessage({ serial, value: appearance() }, "*");
+          return;
+        }
+        const acquisition = {
+          gameVersions: "list_versions",
+          packSearch: "suite_pack_search",
+          packReleases: "suite_pack_files",
+        } as const;
+        if (request.op === "creationPending" || request.op === "waitForCreation" || request.op === "createServer") {
+          if (request.op === "createServer" && !pendingCreation) {
+            pendingCreation = invoke("suite_create_server", { request: request.input })
+              .finally(() => { pendingCreation = undefined; });
+          }
+          const value = request.op === "creationPending"
+            ? !!pendingCreation
+            : await (pendingCreation ?? null);
+          if (source === frame.current?.contentWindow)
+            source.postMessage({ serial, value }, "*");
+          return;
+        }
+        if (typeof request.op === "string" && Object.hasOwn(acquisition, request.op)) {
+          const command = acquisition[request.op as keyof typeof acquisition];
+          const value = await invoke(command, { request: request.input });
+          if (source === frame.current?.contentWindow)
+            source.postMessage({ serial, value }, "*");
           return;
         }
         const value =

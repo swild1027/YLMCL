@@ -283,6 +283,108 @@ impl<'a> Api<'a> {
         Ok(result.data)
     }
 
+    pub(crate) async fn server_pack_files(
+        &self,
+        request: ResourceFilesRequest,
+    ) -> Result<ResourceFilesResponse, CommandError> {
+        let id = numeric_id(&request.project_id)?;
+        let params = [
+            ("gameVersion", request.game_version.clone()),
+            ("index", request.page.offset.to_string()),
+            ("pageSize", request.page.limit.to_string()),
+        ];
+        let path = format!("/mods/{id}/files");
+        let (project, page): (_, Page<File>) =
+            tokio::try_join!(self.project(id), self.get(&path, &params))?;
+        if project.class_id != Some(class_id(Category::Modpack)?) {
+            return Err(CommandError::invalid_argument("请选择整合包项目。"));
+        }
+        let info = page.info();
+        let mut ids = std::collections::HashSet::new();
+        let mut files = Vec::new();
+        for file in page.data {
+            if file.mod_id != id || !file.matches(&request.game_version, request.loader.as_deref())
+            {
+                continue;
+            }
+            let Some(server_id) = file.server_id() else {
+                continue;
+            };
+            if ids.insert(server_id) {
+                let direct = file.is_server_pack;
+                let permitted = !file.is_early_access_content
+                    && file.is_available != Some(false)
+                    && project.allow_mod_distribution != Some(false)
+                    && (!direct || file.artifact_url(&project).is_some());
+                let mut row = file.catalog_entry(&project, &request.game_version);
+                row.availability = if permitted {
+                    Availability::CompatibilityUnknown
+                } else {
+                    Availability::SourceRestricted
+                };
+                files.push(row);
+            }
+        }
+        Ok(ResourceFilesResponse {
+            source_id: SOURCE_ID.into(),
+            project_id: request.project_id,
+            game_version: request.game_version,
+            loader: request.loader,
+            available_loaders: Vec::new(),
+            page: info,
+            empty_reason: files
+                .is_empty()
+                .then(|| "此页没有作者发布的服务端包。".into()),
+            files,
+            failures: Vec::new(),
+        })
+    }
+
+    pub(crate) async fn server_pack(
+        &self,
+        request: &ylmcl_contract::ServerPackChoice,
+    ) -> Result<(String, ResolvedFile), CommandError> {
+        let id = numeric_id(&request.project_id)?;
+        let file_id = numeric_id(&request.file_id)?;
+        let path = format!("/mods/{id}/files/{file_id}");
+        let (project, file): (_, Envelope<File>) =
+            tokio::try_join!(self.project(id), self.get(&path, &[]))?;
+        let file = file.data;
+        if project.id != id
+            || project.class_id != Some(class_id(Category::Modpack)?)
+            || file.id != file_id
+            || file.mod_id != id
+            || !file.matches(&request.game_version, None)
+            || file.is_early_access_content
+            || file.is_available == Some(false)
+        {
+            return Err(CommandError::invalid_argument(
+                "CurseForge 发行版与所选项目或版本不匹配。",
+            ));
+        }
+        let server_id = file
+            .server_id()
+            .ok_or_else(|| CommandError::invalid_argument("作者没有发布此版本的服务端包。"))?;
+        let server = if file.is_server_pack {
+            file
+        } else {
+            let result: Envelope<File> = self
+                .get(&format!("/mods/{id}/files/{server_id}"), &[])
+                .await?;
+            result.data
+        };
+        if server.id != server_id
+            || server.mod_id != id
+            || !server.is_server_pack
+            || !server.file_name.to_ascii_lowercase().ends_with(".zip")
+        {
+            return Err(CommandError::invalid_argument(
+                "来源未返回此发行版的服务端 ZIP。",
+            ));
+        }
+        Ok((project.name.clone(), server.resolve_artifact(&project)?))
+    }
+
     pub(crate) async fn resolve(
         &self,
         category: Category,
@@ -619,6 +721,7 @@ pub(crate) struct File {
     is_available: Option<bool>,
     #[serde(default)]
     is_server_pack: bool,
+    server_pack_file_id: Option<u32>,
     #[serde(default)]
     is_early_access_content: bool,
 }
@@ -662,9 +765,23 @@ impl File {
     }
 
     fn url(&self, project: &Project) -> Option<&str> {
+        if self.is_server_pack {
+            return None;
+        }
+        self.artifact_url(project)
+    }
+
+    fn server_id(&self) -> Option<u32> {
+        if self.is_server_pack {
+            Some(self.id)
+        } else {
+            self.server_pack_file_id.filter(|id| *id != 0)
+        }
+    }
+
+    fn artifact_url(&self, project: &Project) -> Option<&str> {
         if project.allow_mod_distribution == Some(false)
             || self.is_available == Some(false)
-            || self.is_server_pack
             || self.is_early_access_content
         {
             return None;
@@ -743,7 +860,14 @@ impl File {
     }
 
     pub(crate) fn resolve(&self, project: &Project) -> Result<ResolvedFile, CommandError> {
-        let url = self.url(project).ok_or_else(|| {
+        if self.is_server_pack {
+            return Err(error(Failure::NotAdapted, "请选择客户端发行版。"));
+        }
+        self.resolve_artifact(project)
+    }
+
+    fn resolve_artifact(&self, project: &Project) -> Result<ResolvedFile, CommandError> {
+        let url = self.artifact_url(project).ok_or_else(|| {
             error(
                 Failure::SourceRestricted,
                 format!(
@@ -795,6 +919,20 @@ mod tests {
             "allowModDistribution": allow, "links": {}
         }))
         .unwrap()
+    }
+
+    #[test]
+    fn server_artifact_requires_an_explicit_association_and_honors_distribution() {
+        let mut file = release();
+        assert_eq!(file.server_id(), None);
+        file.server_pack_file_id = Some(300);
+        assert_eq!(file.server_id(), Some(300));
+        file.id = 300;
+        file.is_server_pack = true;
+        assert_eq!(file.server_id(), Some(300));
+        assert!(file.resolve_artifact(&project(true)).is_ok());
+        assert!(file.resolve_artifact(&project(false)).is_err());
+        assert!(file.resolve(&project(true)).is_err());
     }
 
     #[test]

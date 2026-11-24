@@ -1,0 +1,23 @@
+use serde::{Deserialize, Serialize};
+
+use crate::ResourceSource;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ServerPackChoice {
+    pub source: ResourceSource,
+    pub project_id: String,
+    pub file_id: String,
+    pub game_version: String,
+}
+
+/// Source-resolved artifact sent from AppService to the optional manager.
+/// The provider credential stays in AppService.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ServerPackDownload {
+    pub source: ResourceSource,
+    pub name: String,
+    pub version: String,
+    pub url: String,
+    pub sha1: String,
+    pub size: u64,
+}

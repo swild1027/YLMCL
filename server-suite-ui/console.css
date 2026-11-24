@@ -119,6 +119,48 @@ pre, .editor textarea {
 }
 pre { max-height: 52vh; overflow: auto; }
 .editor textarea { width: 100%; resize: vertical; }
+.server-actions { display: flex; justify-content: flex-end; margin-bottom: 16px; }
+.create-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin: 14px 0 18px;
+}
+.create-tabs button { text-align: left; padding: 12px 14px; }
+.create-tabs button small { display: block; margin-top: 4px; }
+.create-tabs button[aria-pressed="true"] {
+  border-color: var(--copper);
+  background: color-mix(in srgb, var(--copper) 10%, var(--surface));
+}
+.catalog-results { border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.catalog-results:empty, .pack-detail:empty { display: none; }
+.catalog-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 12px 16px;
+  border-bottom: 1px solid var(--border);
+}
+.catalog-row:last-child { border-bottom: 0; }
+.catalog-row > div { min-width: 0; overflow-wrap: anywhere; }
+.catalog-row small { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.catalog-row button { flex: none; }
+.catalog-more, .catalog-results > p { margin: 10px 16px; }
+.pack-search {
+  display: grid;
+  grid-template-columns: minmax(10rem, 1fr) minmax(8rem, auto) auto;
+  gap: 8px;
+  align-items: end;
+}
+.pack-search .field { margin: 0; max-width: none; }
+.pack-search select { width: 100%; }
+@media (max-width: 680px) {
+  .create-tabs button { padding: 8px; }
+  .create-tabs button small { display: none; }
+  .pack-search { grid-template-columns: minmax(0, 1fr) auto; }
+  .pack-search > :first-child { grid-column: 1 / -1; }
+}
 @media (max-width: 1100px) {
   aside { padding-inline: 10px; }
   aside header strong { font-size: 18px; }

@@ -1,6 +1,75 @@
 use super::{suite_install, ShellPaths};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use ylmcl_app::AppService;
+use ylmcl_contract::{
+    ResourceFilesRequest, ResourceFilesResponse, ResourceQuery, ResourceQueryResult,
+    ServerPackChoice,
+};
+
+#[tauri::command]
+pub async fn suite_pack_search(
+    service: tauri::State<'_, Arc<AppService>>,
+    request: ResourceQuery,
+) -> Result<ResourceQueryResult, String> {
+    service
+        .search_server_packs(request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn suite_pack_files(
+    service: tauri::State<'_, Arc<AppService>>,
+    request: ResourceFilesRequest,
+) -> Result<ResourceFilesResponse, String> {
+    service
+        .server_pack_files(request)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn suite_create_server(
+    paths: tauri::State<'_, ShellPaths>,
+    service: tauri::State<'_, Arc<AppService>>,
+    request: Value,
+) -> Result<Value, String> {
+    let data = paths.data_dir.clone();
+    suite_install::current(&data)?;
+    let accept = request["acceptEula"] == true;
+    let request_id = request["requestId"]
+        .as_str()
+        .filter(|id| id.len() == 32 && id.bytes().all(|b| b.is_ascii_hexdigit()))
+        .ok_or("创建任务编号无效")?;
+    let mut next = if let Some(pack) = request.get("pack") {
+        let choice: ServerPackChoice =
+            serde_json::from_value(pack.clone()).map_err(|e| e.to_string())?;
+        let pack = service
+            .server_pack_download(choice)
+            .await
+            .map_err(|e| e.to_string())?;
+        json!({"op":"createPack", "pack":pack, "version":pack.version})
+    } else {
+        let kind = request["kind"]
+            .as_str()
+            .filter(|v| matches!(*v, "Vanilla" | "Paper"))
+            .ok_or("请选择服务端核心")?;
+        json!({"op":"createManaged", "kind":kind, "version":request["version"]})
+    };
+    let version = next["version"].as_str().ok_or("请选择 Minecraft 版本")?;
+    let java = service
+        .server_java(version)
+        .await
+        .map_err(|e| e.to_string())?;
+    next["java"] = json!(java);
+    next["acceptEula"] = json!(accept);
+    next["requestId"] = json!(request_id);
+    tauri::async_runtime::spawn_blocking(move || relay(&data, next))
+        .await
+        .map_err(|e| e.to_string())?
+}
 #[tauri::command]
 pub fn suite_info(paths: tauri::State<'_, ShellPaths>) -> Result<Value, String> {
     let data = &paths.data_dir;

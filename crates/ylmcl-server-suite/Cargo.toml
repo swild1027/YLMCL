@@ -6,6 +6,9 @@ publish = false
 
 [dependencies]
 ylmcl-suite-ipc = { path = "../ylmcl-suite-ipc" }
+ylmcl-contract = { path = "../ylmcl-contract" }
+ylmcl-core = { path = "../ylmcl-core" }
+ylmcl-orchestrator = { path = "../ylmcl-orchestrator" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 ylmcl-download = { path = "../ylmcl-download" }
@@ -15,7 +18,7 @@ zip = { version = "9.5", default-features = false, features = ["deflate-flate2-z
 tempfile = "3"
 hex = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "time", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "time", "sync", "process"] }
 ylmcl-storage = { path = "../ylmcl-storage" }
 
 [target.'cfg(windows)'.dependencies]

@@ -16,9 +16,10 @@ pub fn instances(data: &Path) -> Result<Value, String> {
 }
 pub fn register(data: &Path, root: &Path) -> Result<Value, String> {
     let facts = super::inspect::inspect(root)?;
-    if ["jars", "scripts", "worlds"]
-        .iter()
-        .all(|k| facts[k].as_array().is_none_or(Vec::is_empty))
+    if facts["managed"] != true
+        && ["jars", "scripts", "worlds"]
+            .iter()
+            .all(|k| facts[k].as_array().is_none_or(Vec::is_empty))
     {
         return Err("目录中未识别到服务端、启动脚本或世界".into());
     }

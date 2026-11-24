@@ -46,6 +46,11 @@ const pageIcons = {
   history: "ScrollText",
   preferences: "Settings",
 };
+const createChoices = [
+  ["Vanilla", "原版", "从 Minecraft 官方版本目录选择"],
+  ["Paper", "Paper", "为 Bukkit 插件准备的服务端"],
+  ["packs", "社区整合包", "浏览 Modrinth 和 CurseForge 的整合包"],
+];
 const states = {
   stopped: "已停止",
   starting: "启动中",
@@ -117,6 +122,7 @@ function row(parent, ...items) {
   const r = el("div", null, "row");
   r.append(...items);
   parent.append(r);
+  return r;
 }
 function entry(parent, name, detail) {
   const item = el("div", null, "entry");
@@ -149,6 +155,285 @@ function field(parent, label, key, pick, initial = "") {
   parent.append(box);
   return input;
 }
+
+function selectField(parent, label, choices) {
+  const box = el("label", label, "field");
+  const select = el("select");
+  for (const [value, name] of choices) select.add(new Option(name, value));
+  box.append(select);
+  parent.append(box);
+  return select;
+}
+
+let gameVersions;
+let paperVersions;
+const pagesize = 18;
+async function createPage(view, mode) {
+  const tabs = el("div", null, "create-tabs");
+  for (const [key, label, hint] of createChoices) {
+    const tab = button("", () => show("create", key));
+    tab.append(el("strong", label), el("small", hint));
+    if (mode === key) tab.setAttribute("aria-pressed", "true");
+    tabs.append(tab);
+  }
+  row(
+    view,
+    button("返回我的服务器", () => show("servers")),
+  );
+  view.append(tabs);
+  if (mode === "packs") {
+    await browsePacks(view);
+    return;
+  }
+  const area = group(
+    view,
+    mode === "Paper" ? "选择 Paper 版本" : "选择 Minecraft 版本",
+  );
+  const loading = el("p", "正在加载版本…");
+  area.append(loading);
+  try {
+    gameVersions ??= (await rpc("gameVersions")).versions;
+    if (mode === "Paper") paperVersions ??= await rpc("paperVersions");
+    const versions = gameVersions.filter(({ id, kind }) =>
+      mode === "Paper"
+        ? paperVersions.includes(id) && kind === "release"
+        : kind === "release" || kind === "snapshot",
+    );
+    loading.remove();
+    if (!versions.length) throw Error("来源没有返回可选版本");
+    const groups = [
+      ["release", "正式版"],
+      ["snapshot", "快照 / 测试版"],
+    ].filter(([kind]) => versions.some((version) => version.kind === kind));
+    const channel =
+      groups.length > 1 ? selectField(area, "发行类型", groups) : null;
+    const version = selectField(area, "Minecraft 版本", []);
+    const pending = new Map();
+    const repaint = () =>
+      version.replaceChildren(
+        ...versions
+          .filter((v) => v.kind === (channel?.value || "release"))
+          .map((v) => new Option(v.id, v.id)),
+      );
+    repaint();
+    if (channel) channel.onchange = repaint;
+    createAction(area, () => {
+      if (!pending.has(version.value)) pending.set(version.value, intent());
+      return {
+        kind: mode,
+        version: version.value,
+        requestId: pending.get(version.value),
+      };
+    });
+  } catch (error) {
+    loading.remove();
+    area.append(
+      el("p", error.message),
+      button("重新加载", () => show("create", mode)),
+    );
+  }
+}
+
+function createAction(parent, selection) {
+  const agree = el("input");
+  agree.type = "checkbox";
+  const label = el("label", null, "toggle");
+  label.append(agree, document.createTextNode("我同意 Minecraft EULA"));
+  parent.append(el("p", "自动分配安装目录并准备所需 Java。"));
+  const actions = row(
+    parent,
+    label,
+    button("阅读 Minecraft EULA", () => rpc("eula")),
+  );
+  const install = button(
+    "下载并创建",
+    async () => {
+      const input = selection();
+      if (!input) return;
+      note("正在下载并校验文件、准备 Java 和服务端核心。整合包可能需要几分钟…");
+      const created = await rpc("createServer", {
+        input: { ...input, acceptEula: agree.checked },
+      });
+      await listServers(created.id);
+      await show("overview");
+      note("服务端已创建");
+    },
+    true,
+  );
+  install.disabled = true;
+  agree.onchange = () => {
+    install.disabled = !agree.checked;
+  };
+  actions.append(install);
+}
+
+async function browsePacks(view) {
+  const area = group(view, "搜索整合包");
+  const filters = el("div", null, "pack-search");
+  area.append(filters);
+  const find = field(filters, "整合包名称", "serverPackSearch");
+  find.placeholder = "例如 ATM10、Better MC";
+  const source = selectField(filters, "来源", [
+    ["modrinth-v2", "Modrinth"],
+    ["curseforge-v1", "CurseForge"],
+  ]);
+  const results = el("div", null, "catalog-results");
+  const detail = el("section", null, "pack-detail");
+  view.append(detail, results);
+  let offset = 0;
+  const search = async (more = false) => {
+    if (!more) {
+      offset = 0;
+      results.replaceChildren();
+      detail.replaceChildren();
+    }
+    results.querySelector(".catalog-more")?.remove();
+    const input = {
+      source: source.value,
+      category: "modpack",
+      search: find.value.trim(),
+      page: { offset, limit: pagesize },
+    };
+    try {
+      const response = await rpc("packSearch", { input });
+      if (!response.items.length && !more)
+        results.append(el("p", "没有找到匹配的整合包。"));
+      for (const project of response.items) {
+        const item = el("div", null, "catalog-row");
+        const heading = el("div");
+        heading.append(
+          el("strong", project.localized_title || project.title),
+          el("small", project.summary || ""),
+        );
+        item.append(
+          heading,
+          button("选择版本", () => packReleases(detail, project, input.source)),
+        );
+        results.append(item);
+      }
+      offset = response.page.offset + response.page.limit;
+      if (response.page.has_more) {
+        const moreButton = button("加载更多整合包", () => search(true));
+        moreButton.className = "catalog-more";
+        results.append(moreButton);
+      }
+    } catch (error) {
+      note(error.message);
+      if (more) {
+        const retry = button("重试加载", () => search(true));
+        retry.className = "catalog-more";
+        results.append(retry);
+      }
+    }
+  };
+  const submit = button("搜索", () => search(), true);
+  find.addEventListener("keydown", (event) => {
+    if (event.key === "Enter") submit.click();
+  });
+  source.onchange = () => submit.click();
+  filters.append(submit);
+  note("正在加载热门整合包…");
+  await search();
+  if ($("#notice").textContent === "正在加载热门整合包…") note("");
+}
+
+async function packReleases(area, project, source) {
+  area.replaceChildren();
+  const panel = group(area, project.localized_title || project.title);
+  const hint =
+    source === "curseforge-v1"
+      ? "只显示作者发布了服务端包的发行版。"
+      : "按整合包清单安装服务端所需文件。";
+  panel.append(el("p", hint));
+  gameVersions ??= (await rpc("gameVersions")).versions;
+  const supported = new Set(project.game_versions || []);
+  const known = gameVersions.filter((v) => supported.has(v.id));
+  const choices = known.length
+    ? known
+    : gameVersions.filter((v) => v.kind === "release");
+  const game = selectField(
+    panel,
+    "Minecraft 版本",
+    choices.map((v) => [v.id, v.id]),
+  );
+  const rows = el("div");
+  panel.append(rows);
+  let sequence = 0;
+  const list = async (offset = 0) => {
+    const turn = ++sequence;
+    if (!offset) rows.replaceChildren();
+    rows.querySelector(".catalog-more")?.remove();
+    const message = el("p", "正在加载发行版…");
+    rows.append(message);
+    const input = {
+      source,
+      project_id: project.project_id,
+      game_version: game.value,
+      page: { offset, limit: pagesize },
+    };
+    try {
+      const result = await rpc("packReleases", { input });
+      if (turn !== sequence) return;
+      message.remove();
+      if (!result.files.length)
+        rows.append(
+          el(
+            "p",
+            source === "curseforge-v1"
+              ? "此页没有作者发布的服务端包。"
+              : "此页没有匹配的整合包发行版。",
+          ),
+        );
+      for (const file of result.files) {
+        const item = entry(
+          rows,
+          file.version_name || file.file_name,
+          (file.loaders || []).join(" / "),
+        );
+        if (
+          file.availability === "source_restricted" ||
+          file.availability === "not_adapted"
+        ) {
+          item.append(el("small", "来源暂不提供可安装文件"));
+          continue;
+        }
+        const requestId = intent();
+        item.append(
+          button("选用此发行版", () => {
+            rows.replaceChildren();
+            entry(
+              rows,
+              file.version_name || file.file_name,
+              input.game_version,
+            );
+            createAction(rows, () => ({
+              pack: { ...input, file_id: file.file_id },
+              requestId,
+            }));
+          }),
+        );
+      }
+      if (result.page.has_more) {
+        const more = button("加载更多发行版", () =>
+          list(result.page.offset + result.page.limit),
+        );
+        more.className = "catalog-more";
+        rows.append(more);
+      }
+    } catch (error) {
+      if (turn === sequence)
+        message.replaceWith(
+          el("p", error.message),
+          button("重试加载", () => list(offset)),
+        );
+    }
+  };
+  game.onchange = () => {
+    void list();
+  };
+  area.scrollIntoView({ block: "start" });
+  await list();
+}
 async function listServers(select) {
   servers = await rpc("list");
   const sel = $("#server");
@@ -178,16 +463,17 @@ async function mutate(op, args = {}) {
   note("操作已完成");
   return result;
 }
-async function show(next) {
+async function show(next, mode = "Vanilla") {
   clearInterval(logTimer);
   const turn = ++epoch;
   page = next;
   rememberView();
   note("");
   const current = servers.find((s) => s.id === server);
-  if (!current) page = "servers";
+  if (!current && page !== "create") page = "servers";
   document.body.dataset.page = page;
-  $("h1").textContent = page === "servers" ? "我的服务器" : pages[page];
+  $("h1").textContent =
+    { servers: "我的服务器", create: "新建服务端" }[page] || pages[page];
   const nav = $("nav");
   nav.replaceChildren();
   if (current)
@@ -206,7 +492,14 @@ async function show(next) {
   area.replaceChildren();
   const view = el("div");
   area.append(view);
+  if (page === "create") {
+    await createPage(view, mode);
+    return;
+  }
   if (page === "servers") {
+    const actions = el("div", null, "server-actions");
+    actions.append(button("新建服务端", () => show("create"), true));
+    view.append(actions);
     for (const s of servers) {
       const item = entry(view, s.name, s.kind + " · " + s.root);
       item.append(
@@ -219,6 +512,8 @@ async function show(next) {
     }
     const take = group(view, "接入已有服务端"),
       root = field(take, "服务端所在目录", "import", "folder");
+    root.readOnly = true;
+    root.placeholder = "点击浏览选择目录";
     row(
       take,
       button(
@@ -250,32 +545,6 @@ async function show(next) {
         },
         true,
       ),
-    );
-    const make = group(view, "新建服务端"),
-      location = field(make, "新目录的完整路径", "newRoot"),
-      version = field(make, "Minecraft 版本", "newVersion", null, "1.21.1"),
-      kind = el("select");
-    for (const name of ["Vanilla", "Paper"]) kind.append(el("option", name));
-    const agree = el("input");
-    agree.type = "checkbox";
-    const label = el("label");
-    label.append(agree, document.createTextNode(" 我同意 Minecraft EULA"));
-    row(
-      make,
-      kind,
-      button("阅读 Minecraft EULA", () => rpc("eula")),
-      label,
-      button("下载并创建", async () => {
-        note("正在获取并校验服务端文件…");
-        const v = await rpc("create", {
-          root: location.value.trim(),
-          version: version.value.trim(),
-          kind: kind.value,
-          acceptEula: agree.checked,
-        });
-        await listServers(v.id);
-        await show("overview");
-      }),
     );
     return;
   }
@@ -357,6 +626,7 @@ async function show(next) {
       null,
       prefs.memoryMib,
     );
+    if (facts.managed) jar.closest(".field").hidden = true;
     mem.type = "number";
     mem.min = "256";
     mem.step = "128";
@@ -936,6 +1206,19 @@ $("#server").onchange = (e) => {
     for (const [k, v] of view.drafts) drafts.set(k, v);
   }
   await listServers();
+  if (await rpc("creationPending")) {
+    active = true;
+    try {
+      await show("servers");
+      note("正在完成服务端安装…");
+      const created = await rpc("waitForCreation");
+      await listServers(created?.id);
+      await show(created ? "overview" : "servers");
+    } finally {
+      active = false;
+    }
+    return;
+  }
   await show(
     server &&
       view?.server === server &&

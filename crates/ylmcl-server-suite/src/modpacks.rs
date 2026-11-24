@@ -1,0 +1,613 @@
+use std::{
+    collections::{BTreeMap, HashSet},
+    fs,
+    io::{Read, Seek, SeekFrom},
+    path::{Path, PathBuf},
+    process::Stdio,
+    time::Duration,
+};
+
+use serde::{Deserialize, Serialize};
+use ylmcl_contract::{ResourceSource, ServerPackDownload};
+use ylmcl_core::{modrinth, PackLoader};
+use ylmcl_download::{DownloadConfig, DownloadManager, DownloadSpec};
+use ylmcl_orchestrator::zip::PackArchive;
+use ylmcl_storage::FileHash;
+
+use crate::{creation, inspect};
+
+pub const MANAGED_TARGET: &str = "managed-server";
+const RECEIPT: &str = ".ylmcl-server.json";
+const MAX_ARTIFACT: u64 = 8 * 1024 * 1024 * 1024;
+
+#[derive(Serialize, Deserialize)]
+pub struct Launch {
+    pub name: String,
+    pub version: String,
+    pub kind: String,
+    pub java: PathBuf,
+    target: Target,
+}
+
+#[derive(Serialize, Deserialize)]
+enum Target {
+    Jar(String),
+    Arguments { loader: String, coordinate: String },
+}
+
+pub fn launch(root: &Path) -> Result<Option<Launch>, String> {
+    let file = root.join(RECEIPT);
+    match fs::symlink_metadata(&file) {
+        Ok(_) => {
+            if inspect::plain(&file)?.len() > 16384 {
+                return Err("服务端安装记录过大".into());
+            }
+            serde_json::from_slice(&fs::read(file).map_err(|e| e.to_string())?)
+                .map(Some)
+                .map_err(|e| format!("服务端安装记录无效：{e}"))
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+fn args_path(loader: &str, coordinate: &str) -> Result<String, String> {
+    creation::segment(coordinate)?;
+    let group = match loader {
+        "forge" => "net/minecraftforge/forge",
+        "neoforge" => "net/neoforged/neoforge",
+        _ => return Err("未知服务端启动类型".into()),
+    };
+    Ok(format!("libraries/{group}/{coordinate}/win_args.txt"))
+}
+
+pub fn arguments(root: &Path, jar: &str) -> Result<Vec<String>, String> {
+    if jar == MANAGED_TARGET {
+        let launch = launch(root)?.ok_or("找不到服务端启动记录")?;
+        return match launch.target {
+            Target::Jar(jar) => jar_arguments(root, &jar),
+            Target::Arguments { loader, coordinate } => {
+                let path = args_path(&loader, &coordinate)?;
+                if !inspect::plain(&root.join(&path))?.is_file() {
+                    return Err("找不到加载器的启动参数文件".into());
+                }
+                Ok(vec![format!("@{path}"), "nogui".into()])
+            }
+        };
+    }
+    jar_arguments(root, jar)
+}
+
+fn jar_arguments(root: &Path, jar: &str) -> Result<Vec<String>, String> {
+    if !inspect::filename(jar)
+        || !jar.to_ascii_lowercase().ends_with(".jar")
+        || !inspect::plain(&root.join(jar))?.is_file()
+    {
+        return Err("请选择服务端目录内的 JAR".into());
+    }
+    Ok(vec!["-jar".into(), jar.into(), "nogui".into()])
+}
+
+fn segments(path: &str) -> Result<(), String> {
+    if path
+        .trim_end_matches('/')
+        .split('/')
+        .any(|part| !inspect::filename(part))
+    {
+        return Err(format!("安装包路径无效：{path}"));
+    }
+    Ok(())
+}
+
+fn upstream(raw: &str, hosts: &[&str]) -> bool {
+    reqwest::Url::parse(raw).is_ok_and(|url| {
+        url.scheme() == "https"
+            && url.port().is_none()
+            && url.username().is_empty()
+            && url.password().is_none()
+            && url.host_str().is_some_and(|host| hosts.contains(&host))
+    })
+}
+
+fn validate_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<(), String> {
+    let mut seen = HashSet::new();
+    for name in names {
+        segments(name)?;
+        if !seen.insert(name.trim_end_matches('/').to_lowercase()) {
+            return Err(format!("安装包内路径重名：{name}"));
+        }
+    }
+    Ok(())
+}
+
+async fn download(
+    manager: &DownloadManager,
+    path: &Path,
+    urls: Vec<String>,
+    sha1: &str,
+    size: Option<u64>,
+) -> Result<(), String> {
+    if size.is_some_and(|n| n == 0 || n > MAX_ARTIFACT) {
+        return Err("下载文件大小超出限制".into());
+    }
+    let hash = FileHash::new("sha1", sha1).map_err(|e| e.to_string())?;
+    let spec = DownloadSpec::with_checksum(urls, hash, size);
+    manager
+        .download_bounded(
+            &spec,
+            path,
+            Default::default(),
+            size.unwrap_or(MAX_ARTIFACT),
+        )
+        .await
+        .map(drop)
+        .map_err(|e| e.to_string())
+}
+
+pub async fn install(
+    destination: &Path,
+    pack: ServerPackDownload,
+    java: PathBuf,
+    eula: bool,
+) -> Result<(), String> {
+    creation::segment(&pack.version)?;
+    let Some(parent) = destination.parent() else {
+        return Err("缺少安装位置".into());
+    };
+    let work = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let staging = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let manager = DownloadManager::new(DownloadConfig::default()).map_err(|e| e.to_string())?;
+    let archive = work.path().join("pack.zip");
+    let hosts: &[&str] = match pack.source {
+        ResourceSource::Modrinth => &["cdn.modrinth.com"],
+        ResourceSource::CurseForge => &[
+            "mediafilez.forgecdn.net",
+            "media.forgecdn.net",
+            "edge.forgecdn.net",
+            "mediafiles.forgecdn.net",
+        ],
+    };
+    if !upstream(&pack.url, hosts) {
+        return Err("服务端包下载地址不属于所选来源".into());
+    }
+    download(
+        &manager,
+        &archive,
+        vec![pack.url],
+        &pack.sha1,
+        Some(pack.size),
+    )
+    .await?;
+    let loader = match pack.source {
+        ResourceSource::Modrinth => {
+            modrinth(&manager, &archive, staging.path(), &pack.version).await?
+        }
+        ResourceSource::CurseForge => curseforge(&archive, staging.path(), &pack.version)?,
+    };
+    let (kind, target) = match loader {
+        Some(PackLoader { id, version }) => {
+            let kind = match id.as_str() {
+                "fabric" => "Fabric",
+                "forge" => "Forge",
+                "neoforge" => "NeoForge",
+                _ => return Err(format!("暂不支持 {id} 服务端加载器")),
+            };
+            let target = install_loader(
+                &manager,
+                work.path(),
+                staging.path(),
+                &java,
+                &pack.version,
+                &id,
+                &version,
+            )
+            .await?;
+            (kind, target)
+        }
+        None => (
+            "Vanilla",
+            Target::Jar(
+                creation::core(staging.path(), "Vanilla", &pack.version)
+                    .await?
+                    .into(),
+            ),
+        ),
+    };
+    finish(
+        staging.path(),
+        destination,
+        Launch {
+            name: pack.name,
+            version: pack.version,
+            kind: kind.into(),
+            java,
+            target,
+        },
+        eula,
+    )
+}
+
+pub fn finish(root: &Path, destination: &Path, launch: Launch, eula: bool) -> Result<(), String> {
+    let eula = if eula { "eula=true\n" } else { "eula=false\n" };
+    fs::write(root.join("eula.txt"), eula).map_err(|e| e.to_string())?;
+    crate::service::store(
+        &root.join(RECEIPT),
+        &serde_json::to_value(launch).map_err(|e| e.to_string())?,
+    )?;
+    fs::rename(root, destination).map_err(|e| e.to_string())
+}
+
+pub fn plain_launch(
+    name: String,
+    version: String,
+    kind: String,
+    java: PathBuf,
+    jar: String,
+) -> Launch {
+    Launch {
+        name,
+        version,
+        kind,
+        java,
+        target: Target::Jar(jar),
+    }
+}
+
+async fn modrinth(
+    manager: &DownloadManager,
+    archive: &Path,
+    root: &Path,
+    game: &str,
+) -> Result<Option<PackLoader>, String> {
+    let mut pack = PackArchive::open(archive)?;
+    let bytes = pack.read(modrinth::MODRINTH_INDEX_ENTRY, 8 * 1024 * 1024)?;
+    let index = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let plan = modrinth::parse_server_index(&index).map_err(|e| e.to_string())?;
+    if plan.minecraft != game {
+        return Err("整合包的 Minecraft 版本与所选版本不一致".into());
+    }
+    let mut overlays = BTreeMap::new();
+    for prefix in ["overrides/", "server-overrides/"] {
+        let items: Vec<_> = pack
+            .names()
+            .filter_map(|name| {
+                name.strip_prefix(prefix)
+                    .filter(|tail| !tail.is_empty())
+                    .map(|tail| (name, tail))
+            })
+            .collect();
+        validate_names(items.iter().map(|(_, tail)| *tail))?;
+        for (name, tail) in items.into_iter().filter(|(_, tail)| !tail.ends_with('/')) {
+            overlays.insert(tail.to_lowercase(), (name.to_owned(), tail.to_owned()));
+        }
+    }
+    validate_names(plan.files.iter().map(|file| file.path.as_str()))?;
+    let mut fetch = tokio::task::JoinSet::new();
+    for file in plan.files {
+        // Server overrides take precedence over common overrides and index files.
+        if overlays.contains_key(&file.path.to_lowercase()) {
+            continue;
+        }
+        let urls: Vec<_> = file
+            .downloads
+            .iter()
+            .filter(|url| {
+                upstream(
+                    url,
+                    &[
+                        "cdn.modrinth.com",
+                        "github.com",
+                        "raw.githubusercontent.com",
+                        "gitlab.com",
+                    ],
+                )
+            })
+            .cloned()
+            .collect();
+        if urls.is_empty() {
+            fetch.shutdown().await;
+            return Err(format!("模组缺少可用的下载来源：{}", file.path));
+        }
+        let manager = manager.clone();
+        let target = root.join(&file.path);
+        if fetch.len() == 6 {
+            next_transfer(&mut fetch).await?;
+        }
+        fetch.spawn(async move {
+            download(&manager, &target, urls, &file.hash, file.size)
+                .await
+                .map_err(|e| format!("{}：{e}", file.path))
+        });
+    }
+    while !fetch.is_empty() {
+        next_transfer(&mut fetch).await?;
+    }
+    pack.extract(
+        Path::new("."),
+        root,
+        &[],
+        &overlays.into_values().collect::<Vec<_>>(),
+    )?;
+    Ok(plan.loader)
+}
+
+async fn next_transfer(fetch: &mut tokio::task::JoinSet<Result<(), String>>) -> Result<(), String> {
+    let result = match fetch.join_next().await {
+        Some(Ok(result)) => result,
+        Some(Err(err)) => Err(err.to_string()),
+        None => Ok(()),
+    };
+    if result.is_err() {
+        fetch.shutdown().await;
+    }
+    result
+}
+
+fn curseforge(archive: &Path, root: &Path, game: &str) -> Result<Option<PackLoader>, String> {
+    let mut pack = PackArchive::open(archive)?;
+    validate_names(pack.names())?;
+    let variables: Vec<_> = pack
+        .names()
+        .filter(|n| n.rsplit('/').next() == Some("variables.txt"))
+        .map(str::to_owned)
+        .collect();
+    let (base, loader) = if let [variables] = variables.as_slice() {
+        let contents = pack.read(variables, 128 * 1024)?;
+        let contents = std::str::from_utf8(&contents)
+            .map_err(|_| "加载器配置不是 UTF-8")?
+            .trim_start_matches('\u{feff}');
+        (
+            variables.trim_end_matches("variables.txt").to_owned(),
+            curseforge_loader(contents, game)?,
+        )
+    } else {
+        let matches: Vec<_> = pack
+            .names()
+            .filter_map(|name| {
+                let pos = name.rfind('/').map_or(0, |index| index + 1);
+                let (base, file) = name.split_at(pos);
+                let (id, version) = bundled_loader(file, game)?;
+                Some((
+                    base.to_owned(),
+                    PackLoader {
+                        id: id.into(),
+                        version: version.into(),
+                    },
+                ))
+            })
+            .collect();
+        let [choice] = matches.as_slice() else {
+            return Err(
+                "无法从该 CurseForge 服务端 ZIP 确认具体加载器。可按作者说明安装，再选择目录接入。"
+                    .into(),
+            );
+        };
+        choice.clone()
+    };
+    let mapped: Vec<_> = pack
+        .names()
+        .filter_map(|name| {
+            let tail = name.strip_prefix(&base)?;
+            let top = tail.split('/').next()?.to_ascii_lowercase();
+            if tail.ends_with('/')
+                || matches!(top.as_str(), "libraries" | "versions" | ".fabric" | RECEIPT)
+                || (top.ends_with("-installer.jar") && !tail.contains('/'))
+            {
+                return None;
+            }
+            Some((name.to_owned(), tail.to_owned()))
+        })
+        .collect();
+    pack.extract(Path::new("."), root, &[], &mapped)?;
+    Ok(Some(loader))
+}
+
+fn bundled_loader<'a>(file: &'a str, game: &str) -> Option<(&'static str, &'a str)> {
+    let name = file.strip_suffix("-installer.jar")?;
+    let (id, version) = if let Some(forge) = name.strip_prefix("forge-") {
+        ("forge", forge.strip_prefix(game)?.strip_prefix('-')?)
+    } else {
+        ("neoforge", name.strip_prefix("neoforge-")?)
+    };
+    (creation::segment(version).is_ok() && version.as_bytes()[0].is_ascii_digit())
+        .then_some((id, version))
+}
+
+fn curseforge_loader(contents: &str, game: &str) -> Result<PackLoader, String> {
+    let values: BTreeMap<_, _> = contents
+        .lines()
+        .filter_map(|line| {
+            let (key, value) = line.split_once('=')?;
+            Some((key.trim(), value.trim().trim_matches(['"', '\''])))
+        })
+        .collect();
+    if values.get("MINECRAFT_VERSION") != Some(&game) {
+        return Err("服务端包所声明的 Minecraft 版本与所选版本不一致".into());
+    }
+    let id = values
+        .get("MODLOADER")
+        .ok_or("服务端包缺少 MODLOADER")?
+        .to_ascii_lowercase();
+    let version = values
+        .get("MODLOADER_VERSION")
+        .ok_or("服务端包缺少具体加载器版本")?;
+    creation::segment(version)?;
+    Ok(PackLoader {
+        id,
+        version: (*version).into(),
+    })
+}
+
+async fn install_loader(
+    manager: &DownloadManager,
+    work: &Path,
+    root: &Path,
+    java: &Path,
+    game: &str,
+    loader: &str,
+    version: &str,
+) -> Result<Target, String> {
+    creation::segment(version)?;
+    let client = creation::client()?;
+    let coordinate = version.strip_prefix(&format!("{game}-")).unwrap_or(version);
+    let (url, coordinate) = match loader {
+        "fabric" => {
+            let list = creation::metadata(&client, "https://meta.fabricmc.net/v2/versions/installer").await?;
+            let row = list.as_array().into_iter().flatten().find(|row| row["stable"] == true)
+                .ok_or("Fabric 没有发布稳定安装器")?;
+            let url = creation::str_at(row, "url")?;
+            if !upstream(url, &["maven.fabricmc.net"]) { return Err("Fabric 安装器地址无效".into()); }
+            (url.into(), coordinate.to_owned())
+        }
+        "forge" => {
+            let coordinate = format!("{game}-{coordinate}");
+            (format!("https://maven.minecraftforge.net/net/minecraftforge/forge/{coordinate}/forge-{coordinate}-installer.jar"), coordinate)
+        }
+        "neoforge" => (format!("https://maven.neoforged.net/releases/net/neoforged/neoforge/{coordinate}/neoforge-{coordinate}-installer.jar"), coordinate.into()),
+        _ => return Err("未知服务端加载器".into()),
+    };
+    let hash = client
+        .get(format!("{url}.sha1"))
+        .send()
+        .await
+        .and_then(reqwest::Response::error_for_status)
+        .map_err(|e| e.to_string())?
+        .text()
+        .await
+        .map_err(|e| e.to_string())?;
+    let stage = tempfile::tempdir_in(work).map_err(|e| e.to_string())?;
+    let installer = stage.path().join("loader-installer.jar");
+    download(manager, &installer, vec![url], hash.trim(), None).await?;
+    let logfile = work.join("installer.log");
+    let output = fs::File::create(&logfile).map_err(|e| e.to_string())?;
+    let stderr = output.try_clone().map_err(|e| e.to_string())?;
+    let mut command = tokio::process::Command::new(java);
+    #[cfg(windows)]
+    command.creation_flags(0x08000000);
+    command
+        .current_dir(stage.path())
+        .kill_on_drop(true)
+        // Java's jar class loader rejects verbatim Windows paths (\\?\).
+        .args(["-Dfile.encoding=UTF-8", "-jar", "loader-installer.jar"])
+        .stdin(Stdio::null())
+        .stdout(output)
+        .stderr(stderr);
+    if loader == "fabric" {
+        command.args([
+            "server",
+            "-mcversion",
+            game,
+            "-loader",
+            version,
+            "-noprofile",
+        ]);
+    } else {
+        command.arg("--installServer");
+    }
+    let result = tokio::time::timeout(Duration::from_secs(600), command.status())
+        .await
+        .map_err(|_| "加载器安装超过十分钟，请检查网络后重试")?
+        .map_err(|e| e.to_string())?;
+    if !result.success() {
+        let tail = installer_tail(&logfile).unwrap_or_default();
+        return Err(format!("{loader} 安装器退出，状态 {result}。\n{tail}"));
+    }
+    fs::remove_file(installer).map_err(|e| e.to_string())?;
+    let target = if loader == "fabric" {
+        creation::core(stage.path(), "Vanilla", game).await?;
+        Target::Jar("fabric-server-launch.jar".into())
+    } else if stage.path().join(args_path(loader, &coordinate)?).is_file() {
+        Target::Arguments {
+            loader: loader.into(),
+            coordinate: coordinate.clone(),
+        }
+    } else {
+        Target::Jar(format!("forge-{coordinate}.jar"))
+    };
+    match &target {
+        Target::Jar(jar) => {
+            jar_arguments(stage.path(), jar)?;
+        }
+        Target::Arguments { .. } => {}
+    }
+    for entry in fs::read_dir(stage.path()).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if !(name.ends_with(".jar")
+            || matches!(
+                name.as_ref(),
+                "libraries" | "versions" | "fabric-server-launcher.properties"
+            ))
+        {
+            continue;
+        }
+        let destination = root.join(name.as_ref());
+        if fs::symlink_metadata(&destination).is_ok() {
+            return Err(format!("加载器与整合包文件冲突：{name}"));
+        }
+        fs::rename(entry.path(), &destination)
+            .map_err(|e| format!("无法放置加载器文件 {name}：{e}"))?;
+    }
+    Ok(target)
+}
+
+fn installer_tail(path: &Path) -> std::io::Result<String> {
+    let mut file = fs::File::open(path)?;
+    let start = file.metadata()?.len().saturating_sub(4096);
+    file.seek(SeekFrom::Start(start))?;
+    let mut bytes = Vec::new();
+    file.take(4096).read_to_end(&mut bytes)?;
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write;
+
+    #[test]
+    fn curseforge_zip_unwraps_serverpackcreator_and_preserves_server_files() {
+        let work = tempfile::tempdir().unwrap();
+        let archive = work.path().join("pack.zip");
+        let mut zip = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for (path, contents) in [
+            ("Server/variables.txt", "MINECRAFT_VERSION=1.21.1\r\nMODLOADER=NeoForge\r\nMODLOADER_VERSION=\"21.1.220\"\r\n"),
+            ("Server/mods/hello.jar", "server mod"),
+            ("Server/libraries/generated.txt", "replaced by official installer"),
+        ] {
+            zip.start_file(path, zip::write::SimpleFileOptions::default()).unwrap();
+            zip.write_all(contents.as_bytes()).unwrap();
+        }
+        zip.finish().unwrap();
+        let result = work.path().join("server");
+        let loader = curseforge(&archive, &result, "1.21.1").unwrap().unwrap();
+        assert_eq!(
+            (loader.id.as_str(), loader.version.as_str()),
+            ("neoforge", "21.1.220")
+        );
+        assert_eq!(
+            fs::read_to_string(result.join("mods/hello.jar")).unwrap(),
+            "server mod"
+        );
+        assert!(!result.join("libraries").exists());
+        assert!(curseforge(&archive, &result, "1.20.1").is_err());
+    }
+
+    #[test]
+    fn only_exact_loader_installer_names_supply_fallback_metadata() {
+        assert_eq!(
+            bundled_loader("forge-1.20.1-47.4.10-installer.jar", "1.20.1"),
+            Some(("forge", "47.4.10"))
+        );
+        assert_eq!(
+            bundled_loader("forge-1.20.1-47.4.10-installer.jar", "1.20.4"),
+            None
+        );
+        assert_eq!(
+            bundled_loader("neoforge-21.1.220-installer.jar", "1.21.1"),
+            Some(("neoforge", "21.1.220"))
+        );
+        assert_eq!(bundled_loader("neoforge---installer.jar", "1.21.1"), None);
+    }
+}

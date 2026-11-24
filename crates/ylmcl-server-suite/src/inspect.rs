@@ -109,9 +109,14 @@ pub fn inspect(root: &Path) -> Result<Value, String> {
     } else {
         ("Unknown", None)
     };
-    Ok(
-        json!({"name":root.file_name().unwrap_or_default().to_string_lossy(),"root":root,"kind":kind,"version":version,"jars":jars,"scripts":scripts,"worlds":worlds,"levelName":level,"port":prop("server-port").and_then(|p|p.parse::<u16>().ok()).unwrap_or(25565)}),
-    )
+    let mut facts = json!({"name":root.file_name().unwrap_or_default().to_string_lossy(),"root":root,"kind":kind,"version":version,"jars":jars,"scripts":scripts,"worlds":worlds,"levelName":level,"port":prop("server-port").and_then(|p|p.parse::<u16>().ok()).unwrap_or(25565)});
+    if let Some(launch) = crate::modpacks::launch(root)? {
+        facts["name"] = json!(launch.name);
+        facts["kind"] = json!(launch.kind);
+        facts["version"] = json!(launch.version);
+        facts["managed"] = json!(true);
+    }
+    Ok(facts)
 }
 
 fn identify_jar(path: &Path) -> Option<(&'static str, Option<String>)> {
