@@ -518,14 +518,17 @@ try {
   assert.equal(retirement, "套件已停用。");
   const retireMs = Math.round(performance.now() - started);
   assert.equal((await invoke("suite_info")).installed, false);
-  await clickButton("玩家启动器");
-  await poll(
-    () => run('!!document.querySelector(".app-shell")'),
-    "player after retirement",
-  );
-  await run(
-    'document.querySelector(".app-shell button[aria-label=套件管理]").click();void 0',
-  );
+  async function openManagementFromPlayer() {
+    await clickButton("玩家启动器");
+    await poll(
+      () => run('!!document.querySelector(".app-shell")'),
+      "player after retirement",
+    );
+    await run(
+      'document.querySelector(".app-shell button[aria-label=套件管理]").click();void 0',
+    );
+  }
+  await openManagementFromPlayer();
   await poll(
     async () => (await host()).includes("选择官方套件"),
     "player-side suite management",
@@ -537,7 +540,7 @@ try {
     // leave its manager dormant and succeed immediately.
     await invoke("suite_install_local", { path: pkg });
   }
-  await run("location.reload();void 0");
+  await openManagementFromPlayer();
   await poll(
     async () => (await host()).includes("安装其他版本"),
     "installed on management page",

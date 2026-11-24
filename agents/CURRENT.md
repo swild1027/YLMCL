@@ -1,5 +1,12 @@
 # 主仓当前交接
 
+## 2026-11-24 套件停用与换版
+
+主仓 `main` 产品代码 `f9949609da9f88eb30a664ff6691e206c5a90dab`。玩家侧「服主控制台」旁的齿轮直接进入套件管理。已运行的新版管理器在空闲时响应退出，宿主确认进程退出后切换或移除安装指针。运行中的 JVM、待执行维护和正在执行的套件操作保留并提示原因。上一版管理器已经运行时，由新版宿主在当前页面等待其空闲退出。停用保留登记、世界、备份和已安装程序。当前无在途派工或未提交产品改动。
+
+- 本机交付目录 `<workspace>-suite-validation/suite-switch-final/`。启动器 `YLMCL.exe` SHA-256 `95e5cff2d3552631db5948c29e9be6d30c1fe2ce0c57b26c2f72a52e35ac3bfc`。配套签名包 `YLMCL-Server-Suite.zip` SHA-256 `ff79f87e0305e3deeaacaa927c337de39361b442a1cf442151627505876eaa3e`。GitHub 推送与 Release 仍暂停。
+- Windows 真窗完整回归 `window-BzSDXB` 覆盖签名、直接进入管理页、空闲停用、换版、服务器登记保留与往返切换。聚焦回归 `window-1Mhf34/suite-lifecycle.json` 复测使用中的上一版，点击停用新版至回执实测 134 毫秒，上一版自动退出并续装实测 60.139 秒，目录均位于上述验证根。套件原生 JVM 回归 `suite-test-K0aLjE` 核对运行中 JVM、待执行维护以及备份恢复。受影响 Rust 测试 3 项和 Clippy、前端 120 项、独立 Tauri 11 项、Windows 优化构建及仓库检查通过。
+
 ## 2026-11-24 服务端创建目录与社区整合包
 
 主仓 `main` 新建流程 `ee1363b07ff6a4545a1d3bfea56bacaed97d2035`，兼容预装服务端与配对清单 `c32562c70784e12817e32ad1924c4d1d23c0d3a8`。交付目录 `<workspace>-suite-validation/server-catalog-final/`。启动器 `YLMCL.exe` SHA-256 `60edc4ed85ddace59e0a5baf99700cd1f20be064cc5d36fde7b5b90ee2a5fb3b`，配对套件 `YLMCL-Server-Suite.zip` SHA-256 `a179f885971a102bc12a2c13a1c8194bf38895c7d926cbf63e3496a765e60233`。原版、Paper 与社区整合包由新建页选择，托管目录自动生成，Java 沿用本机检测与自动获取。已有服务端通过系统目录选择器接入。
