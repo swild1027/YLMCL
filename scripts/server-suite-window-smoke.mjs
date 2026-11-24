@@ -7,6 +7,9 @@ import assert from "node:assert/strict";
 import net from "node:net";
 const [exe, pkg, scratch] = process.argv.slice(2);
 const liveCatalog = process.argv.includes("--live-catalog");
+const legacyPackage = process.argv
+  .find((arg) => arg.startsWith("--legacy-package="))
+  ?.slice("--legacy-package=".length);
 if (![exe, pkg, scratch].every((v) => v && path.isAbsolute(v)))
   throw Error(
     "Usage: node scripts/server-suite-window-smoke.mjs <desktop.exe> <signed suite.zip> <scratch parent>",
@@ -493,6 +496,114 @@ try {
       "console draft",
     );
   }
+  const clickButton = (label) =>
+    run(
+      `[...document.querySelectorAll("button")].find(b => b.innerText === ${JSON.stringify(label)}).click();void 0`,
+    );
+  await clickButton("套件管理");
+  await poll(
+    () =>
+      run(
+        '!!document.querySelector(".suite-install") && !document.querySelector("iframe")',
+      ),
+    "management without iframe",
+  );
+  const started = performance.now();
+  await clickButton("停用套件");
+  const retirement = await poll(
+    () => run('document.querySelector(".suite-error")?.textContent'),
+    "immediate retirement",
+    40,
+  );
+  assert.equal(retirement, "套件已停用。");
+  const retireMs = Math.round(performance.now() - started);
+  assert.equal((await invoke("suite_info")).installed, false);
+  await clickButton("玩家启动器");
+  await poll(
+    () => run('!!document.querySelector(".app-shell")'),
+    "player after retirement",
+  );
+  await run(
+    'document.querySelector(".app-shell button[aria-label=套件管理]").click();void 0',
+  );
+  await poll(
+    async () => (await host()).includes("选择官方套件"),
+    "player-side suite management",
+  );
+  assert.equal(await run("!!document.querySelector('iframe')"), false);
+  await invoke("suite_install_local", { path: legacyPackage || pkg });
+  if (legacyPackage) {
+    // The old package hasn't been opened. Switching packs from here must
+    // leave its manager dormant and succeed immediately.
+    await invoke("suite_install_local", { path: pkg });
+  }
+  await run("location.reload();void 0");
+  await poll(
+    async () => (await host()).includes("安装其他版本"),
+    "installed on management page",
+  );
+  assert.equal(await run("!!document.querySelector('iframe')"), false);
+  await clickButton("返回控制台");
+  await poll(
+    () =>
+      inFrame(
+        'document.querySelector("#server").textContent.includes("测试工作台")',
+      ),
+    "servers retained after reactivation",
+  );
+  await clickButton("套件管理");
+  await poll(
+    () => run('!!document.querySelector(".suite-install")'),
+    "management again",
+  );
+  if (legacyPackage) {
+    // Retire the now-active new manager while replacing its package.
+    await invoke("suite_install_local", { path: legacyPackage });
+  }
+  let activeLegacyMs = null;
+  if (legacyPackage && process.argv.includes("--wait-legacy")) {
+    await clickButton("返回控制台");
+    await poll(
+      () =>
+        inFrame(
+          'document.querySelector("#server").textContent.includes("测试工作台")',
+        ),
+      "previous manager opened",
+    );
+    await clickButton("套件管理");
+    await poll(
+      () =>
+        run(
+          '!!document.querySelector(".suite-install") && !document.querySelector("iframe")',
+        ),
+      "previous manager unmounted",
+    );
+    const legacyStart = performance.now();
+    await run(`window.legacySwitch = null;
+      window.__TAURI_INTERNALS__.invoke("suite_install_local", {path: ${JSON.stringify(pkg)}})
+        .then(value => window.legacySwitch = { value }, error => window.legacySwitch = { error });
+      void 0`);
+    const result = await poll(
+      () => run("window.legacySwitch"),
+      "automatic wait for previous manager",
+      620,
+    );
+    assert.ok(result.value, JSON.stringify(result));
+    activeLegacyMs = Math.round(performance.now() - legacyStart);
+  }
+  await fs.writeFile(
+    path.join(dir, "suite-lifecycle.json"),
+    JSON.stringify({
+      retireMs,
+      previousPackage: !!legacyPackage,
+      activeLegacyMs,
+    }),
+  );
+  console.log(
+    "PASS immediate retirement in " +
+      retireMs +
+      " ms, player-side management, version switch and preserved servers",
+  );
   console.log(
     "PASS plugin view, on-demand diagnostics and console draft across ten mode switches",
   );

@@ -402,6 +402,13 @@
     stroke-width: 1.65;
   }
   .workspace-emblem { image-rendering: pixelated; flex: none; }
+  .server-workspace-actions {
+    display: flex;
+    align-items: center;
+    gap: 4px;
+  }
+  .server-workspace-actions .nav-item { flex: 1; min-width: 0; text-align: left; }
+  .server-workspace-actions > .icon-button { flex: none; }
   .nav-more {
     display: none;
   }
@@ -1525,6 +1532,7 @@
     }
   }
   @media (max-width: 800px) {
+    .server-workspace-actions { flex-wrap: wrap; justify-content: center; }
     .account-manage > span {
       display: none !important;
     }

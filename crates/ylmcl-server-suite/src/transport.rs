@@ -5,7 +5,7 @@ use std::{
     io,
     path::PathBuf,
     sync::{
-        atomic::{AtomicUsize, Ordering},
+        atomic::{AtomicBool, Ordering},
         Arc,
     },
     time::Duration,
@@ -13,6 +13,7 @@ use std::{
 
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::windows::named_pipe::{NamedPipeServer, ServerOptions};
+use tokio::sync::{Notify, RwLock};
 use windows_sys::Win32::{
     Foundation::{CloseHandle, LocalFree, HANDLE},
     Security::{
@@ -84,32 +85,58 @@ fn listen(name: &str, first: bool) -> io::Result<NamedPipeServer> {
     }
 }
 
+#[derive(Default)]
+struct Lifecycle {
+    work: RwLock<()>,
+    stopping: AtomicBool,
+    stopped: Notify,
+}
+
+impl Lifecycle {
+    async fn retire(&self, service: &Service) -> Result<(), String> {
+        let _exclusive = tokio::time::timeout(Duration::from_millis(250), self.work.write())
+            .await
+            .map_err(|_| "有套件操作正在执行，请完成后再试。")?;
+        if self.stopping.load(Ordering::SeqCst) {
+            return Err("管理器正在退出，请重试。".into());
+        }
+        service.can_retire()?;
+        self.stopping.store(true, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
 pub async fn serve(data: PathBuf) -> Result<(), String> {
     let name = ylmcl_suite_ipc::pipe_name(&data).map_err(|e| e.to_string())?;
     let mut pipe = listen(&name, true).map_err(|e| e.to_string())?;
     let _job = own_children().map_err(|e| e.to_string())?;
     let service = Arc::new(Service::new(data));
-    let active = Arc::new(AtomicUsize::new(0));
-    let scheduled = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let lifecycle = Arc::new(Lifecycle::default());
     let clock = service.clone();
-    let flag = scheduled.clone();
+    let plans = lifecycle.clone();
     tokio::spawn(async move {
         loop {
-            let svc = clock.clone();
-            let pending = tokio::task::spawn_blocking(move || svc.poll_plans()).await;
-            flag.store(!matches!(pending, Ok(Ok(false))), Ordering::SeqCst);
+            {
+                let _work = plans.work.read().await;
+                if plans.stopping.load(Ordering::SeqCst) {
+                    return;
+                }
+                let svc = clock.clone();
+                let _ = tokio::task::spawn_blocking(move || svc.poll_plans()).await;
+            }
             tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
     loop {
-        match tokio::time::timeout(Duration::from_secs(60), pipe.connect()).await {
+        let incoming = tokio::select! {
+            _ = lifecycle.stopped.notified() => return Ok(()),
+            incoming = tokio::time::timeout(Duration::from_secs(60), pipe.connect()) => incoming,
+        };
+        match incoming {
             Ok(Ok(())) => {}
             Ok(Err(e)) => return Err(e.to_string()),
             Err(_) => {
-                if active.load(Ordering::SeqCst) == 0
-                    && !scheduled.load(Ordering::SeqCst)
-                    && service.idle()
-                {
+                if lifecycle.retire(&service).await.is_ok() {
                     return Ok(());
                 }
                 continue;
@@ -118,8 +145,7 @@ pub async fn serve(data: PathBuf) -> Result<(), String> {
         let next = listen(&name, false).map_err(|e| e.to_string())?;
         let connected = std::mem::replace(&mut pipe, next);
         let svc = service.clone();
-        let count = active.clone();
-        count.fetch_add(1, Ordering::SeqCst);
+        let lifecycle = lifecycle.clone();
         tokio::spawn(async move {
             let (read, mut write) = tokio::io::split(connected);
             let mut bytes = Vec::new();
@@ -128,12 +154,26 @@ pub async fn serve(data: PathBuf) -> Result<(), String> {
                 BufReader::new(read.take(65537)).read_until(b'\n', &mut bytes),
             )
             .await;
-            if let Ok(Ok(_)) = msg {
+            let mut retired = false;
+            if let Ok(Ok(size)) = msg {
+                if size == 0 {
+                    return;
+                }
                 let result = async {
                     if bytes.len() > 65536 {
                         return Err("请求过长".to_owned());
                     }
-                    let req = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                    let req: serde_json::Value =
+                        serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                    if req["protocol"] == 1 && req["op"] == "retireManager" {
+                        lifecycle.retire(&svc).await?;
+                        retired = true;
+                        return Ok(json!({"retiring":true}));
+                    }
+                    let _work = lifecycle.work.read().await;
+                    if lifecycle.stopping.load(Ordering::SeqCst) {
+                        return Err("管理器正在退出，请重试。".into());
+                    }
                     svc.call(req).await
                 }
                 .await;
@@ -144,7 +184,10 @@ pub async fn serve(data: PathBuf) -> Result<(), String> {
                 let _ = write.write_all(response.to_string().as_bytes()).await;
             }
             let _ = write.shutdown().await;
-            count.fetch_sub(1, Ordering::SeqCst);
+            if retired {
+                drop(write);
+                lifecycle.stopped.notify_one();
+            }
         });
     }
 }

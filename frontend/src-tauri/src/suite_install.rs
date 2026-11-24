@@ -6,6 +6,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
 };
+use ylmcl_storage::FileLease;
 const FILES: [&str; 4] = [
     "ylmcl-server-suite.exe",
     "index.html",
@@ -14,6 +15,24 @@ const FILES: [&str; 4] = [
 ];
 fn base(data: &Path) -> PathBuf {
     data.join("server-suite/program")
+}
+pub fn lease_path(data: &Path) -> PathBuf {
+    base(data).join("operations.lease")
+}
+
+fn switch_lease(data: &Path) -> Result<FileLease, String> {
+    let path = lease_path(data);
+    // Allow an in-flight view refresh to finish after its iframe was unmounted.
+    let deadline = std::time::Instant::now() + std::time::Duration::from_millis(750);
+    loop {
+        if let Some(lease) = FileLease::try_acquire(&path, false).map_err(|e| e.to_string())? {
+            return Ok(lease);
+        }
+        if std::time::Instant::now() >= deadline {
+            return Err("有套件操作正在执行，请完成后再试。".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(25));
+    }
 }
 fn manifest(bytes: &[u8], sig: &[u8]) -> Result<Value, String> {
     let key = option_env!("YLMCL_SUITE_PUBLIC_KEY").ok_or("此构建未配置套件发布公钥")?;
@@ -100,9 +119,7 @@ pub fn install(data: &Path, package: &Path) -> Result<String, String> {
     }
     let bytes = fs::read(tmp.path().join("release.json")).map_err(|e| e.to_string())?;
     let id = hex::encode(Sha256::digest(&bytes));
-    if current(data).is_ok_and(|p| p.file_name().and_then(|s| s.to_str()) != Some(id.as_str())) {
-        ensure_offline(data)?;
-    }
+    let _lease = switch_lease(data)?;
     let target = dir.join(&id);
     if target.exists() {
         for name in FILES {
@@ -110,6 +127,12 @@ pub fn install(data: &Path, package: &Path) -> Result<String, String> {
         }
     } else {
         fs::rename(tmp.path(), target).map_err(|e| e.to_string())?;
+    }
+    if dir.join("current").exists() {
+        let installed = current(data)?;
+        if installed.file_name().and_then(|s| s.to_str()) != Some(id.as_str()) {
+            retire(data, &installed)?;
+        }
     }
     let mut ptr = tempfile::NamedTempFile::new_in(&dir).map_err(|e| e.to_string())?;
     ptr.write_all(id.as_bytes())
@@ -120,21 +143,21 @@ pub fn install(data: &Path, package: &Path) -> Result<String, String> {
     Ok(id)
 }
 
-pub fn ensure_offline(data: &Path) -> Result<(), String> {
+fn retire(_data: &Path, _installed: &Path) -> Result<(), String> {
     #[cfg(windows)]
     {
-        let pipe = ylmcl_suite_ipc::pipe_name(&data.join("server-suite/data"))
-            .map_err(|e| e.to_string())?;
-        match fs::OpenOptions::new().read(true).write(true).open(pipe) {
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            _ => {
-                return Err("请先停服、取消待执行计划，再退出控制台约一分钟后更换或停用套件".into())
-            }
-        }
+        ylmcl_suite_ipc::retire_manager(
+            &_data.join("server-suite/data"),
+            &_installed.join("ylmcl-server-suite.exe"),
+        )?;
     }
     Ok(())
 }
 pub fn deactivate(data: &Path) -> Result<(), String> {
-    ensure_offline(data)?;
+    let _lease = switch_lease(data)?;
+    if !base(data).join("current").exists() {
+        return Ok(());
+    }
+    retire(data, &current(data)?)?;
     fs::remove_file(base(data).join("current")).map_err(|e| e.to_string())
 }

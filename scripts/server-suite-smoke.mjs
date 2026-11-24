@@ -103,6 +103,8 @@ try {
     (await waitFor("status", (s) => s.state === "running")).pid,
     pid,
   );
+  await assert.rejects(rpc("retireManager"), /还有服务器在运行/);
+  assert.equal((await rpc("status")).pid, pid);
   await assert.rejects(rpc("backup", intent()), /当前运行状态冲突/);
   const other = path.join(scratch, "other");
   await rpc("register", { root }, other);
@@ -287,6 +289,22 @@ try {
   await rpc("handoff", { destination: report });
   assert.match(await fs.readFile(report, "utf8"), /回归备注/);
   await assert.rejects(rpc("handoff", { destination: report }), /已存在/);
+  const draft = await rpc("config", { target: "server.properties" });
+  await rpc("stageConfig", {
+    target: "server.properties",
+    baseline: draft.baseline,
+    text: "motd=retire check\n",
+  });
+  await rpc("schedule", {
+    ...intent(),
+    java,
+    jar,
+    revision: (await rpc("pending")).revision,
+    at: Math.floor(Date.now() / 1000) + 3600,
+  });
+  await assert.rejects(rpc("retireManager"), /待执行的维护计划/);
+  assert.equal((await rpc("scheduleInfo")).state, "waiting");
+  await rpc("cancelSchedule");
   await rpc("detach");
   assert.ok(!(await rpc("list")).some((s) => s.id === id));
   assert.equal((await rpc("register", { root: restored })).id, id);
@@ -300,7 +318,7 @@ try {
         sourceInstance: originalId,
         fileContents: "diamond:37",
         checks:
-          "process ownership, graceful restart, second manager, plugin manifests, preflight, replay, config conflicts, restore, corruption",
+          "process ownership, graceful restart, second manager, plugin manifests, preflight, replay, config conflicts, restore, corruption, retirement guards",
       },
       null,
       2,

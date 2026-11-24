@@ -30,6 +30,7 @@ tauri-plugin-fs = "=2.7.1"
 tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 ylmcl-app = { path = "../../crates/ylmcl-app" }
 ylmcl-contract = { path = "../../crates/ylmcl-contract" }
+ylmcl-storage = { path = "../../crates/ylmcl-storage" }
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "=0.39.1"

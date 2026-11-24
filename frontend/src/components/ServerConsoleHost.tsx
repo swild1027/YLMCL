@@ -7,7 +7,12 @@ import { nativeJava } from "../lib/nativeJavaGateway";
 import commandBlock from "../assets/covers/command_block.png";
 import "./server-console-host.css";
 
-type Props = { onBack(): void; native: boolean };
+type Props = {
+  onBack(): void;
+  onSwitch(target: "server-console" | "server-suite"): void;
+  managing: boolean;
+  native: boolean;
+};
 type Message = {
   channel: string;
   serial: number;
@@ -50,12 +55,12 @@ async function joinLocal(request: Record<string, unknown>) {
     localServerPort: facts.port,
   });
 }
-export default function ServerConsoleHost({ onBack, native }: Props) {
+export default function ServerConsoleHost({ onBack, onSwitch, managing, native }: Props) {
   const frame = useRef<HTMLIFrameElement>(null);
   const [installed, setInstalled] = useState(false);
-  const [manage, setManage] = useState(false);
-  const [busy, setBusy] = useState(false);
+  const [busy, setBusy] = useState<"install" | "deactivate" | null>(null);
   const [error, setError] = useState("");
+  const [notice, setNotice] = useState("");
   useEffect(() => {
     if (!native) return;
     let mounted = true;
@@ -165,8 +170,9 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
     };
   }, []);
   async function install() {
-    setBusy(true);
+    setBusy("install");
     setError("");
+    setNotice("");
     try {
       const path = await invoke<string | null>("suite_pick", {
         kind: "package",
@@ -174,12 +180,26 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
       if (path) {
         await invoke("suite_install_local", { path });
         setInstalled(true);
-        setManage(false);
+        setNotice("套件已安装。");
       }
     } catch (e) {
       setError(String(e));
     } finally {
-      setBusy(false);
+      setBusy(null);
+    }
+  }
+  async function deactivate() {
+    setBusy("deactivate");
+    setNotice("");
+    setError("");
+    try {
+      await invoke("suite_deactivate");
+      setInstalled(false);
+      setNotice("套件已停用。");
+    } catch (e) {
+      setError(String(e));
+    } finally {
+      setBusy(null);
     }
   }
   return (
@@ -195,17 +215,19 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
             if (e.button === 0 && native) void windowAction("drag");
           }}
         >
-          <span className="breadcrumb">服主控制台</span>
+          <span className="breadcrumb">{managing ? "套件管理" : "服主控制台"}</span>
         </div>
-        {installed && (
+        {(installed || managing) && (
           <button
             className="command-trigger"
+            disabled={!!busy}
             onClick={() => {
-              setManage((v) => !v);
               setError("");
+              setNotice("");
+              onSwitch(managing ? "server-console" : "server-suite");
             }}
           >
-            {manage ? "返回控制台" : "套件管理"}
+            {managing ? "返回控制台" : "套件管理"}
           </button>
         )}
         {native && (
@@ -231,7 +253,7 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
           </div>
         )}
       </header>
-      {manage ? (
+      {managing && installed ? (
         <main className="suite-install">
           <img className="suite-emblem" src={commandBlock} alt="" />
           <h1>套件管理</h1>
@@ -248,21 +270,14 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
             >
               创建桌面快捷方式
             </button>
-            <button disabled={busy} onClick={() => void install()}>
-              安装其他版本
+            <button disabled={!!busy} onClick={() => void install()}>
+              {busy === "install" ? "正在安装…" : "安装其他版本"}
             </button>
             <button
-              disabled={busy}
-              onClick={() =>
-                void invoke("suite_deactivate")
-                  .then(() => {
-                    setInstalled(false);
-                    setManage(false);
-                  })
-                  .catch((e) => setError(String(e)))
-              }
+              disabled={!!busy}
+              onClick={() => void deactivate()}
             >
-              停用套件
+              {busy === "deactivate" ? "正在停用…" : "停用套件"}
             </button>
           </div>
         </main>
@@ -276,13 +291,13 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
       ) : (
         <main className="suite-install">
           <img className="suite-emblem" src={commandBlock} alt="" />
-          <h1>服主控制台</h1>
+          <h1>{managing ? "套件管理" : "服主控制台"}</h1>
           <p>接入已有的 Minecraft 服务端，管理插件、维护改动与世界备份。</p>
           {native ? (
             <button
               className="command-trigger"
               onClick={() => void install()}
-              disabled={busy}
+              disabled={!!busy}
             >
               <FolderOpen size={16} />
               {busy ? "正在安装…" : "选择官方套件并安装"}
@@ -292,9 +307,9 @@ export default function ServerConsoleHost({ onBack, native }: Props) {
           )}
         </main>
       )}
-      {error && (
-        <p role="alert" className="suite-error">
-          {error}
+      {(error || notice) && (
+        <p role={error ? "alert" : "status"} className="suite-error">
+          {error || notice}
         </p>
       )}
     </div>

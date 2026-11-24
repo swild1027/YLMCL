@@ -188,7 +188,7 @@ export default function App() {
     return () => window.removeEventListener("native-download-error", failed);
   }, [notify]);
   const modpackDrop = useNativeModpackDrop(
-    mode === "native" && hash !== "#server-console",
+    mode === "native" && hash !== "#server-console" && hash !== "#server-suite",
     () => {
       setDialog(null);
       setToast("");
@@ -253,7 +253,7 @@ export default function App() {
   }, [settings.closeBehavior, notify]);
   useEffect(() => {
     const listener = (event: KeyboardEvent) => {
-      if (location.hash === "#server-console" || event.isComposing || event.altKey) return;
+      if (location.hash === "#server-console" || location.hash === "#server-suite" || event.isComposing || event.altKey) return;
       const modifier = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
       if (modifier && key === "k" && dialog === "command") {
@@ -317,6 +317,12 @@ export default function App() {
   const pageName = route === "download" && centerLocation.category === "tasks"
     ? "下载任务"
     : routes.find((item) => item.id === route)?.label;
+  const inServerWorkspace = hash === "#server-console" || hash === "#server-suite";
+  const openServerWorkspace = (target: "server-console" | "server-suite") => {
+    if (!inServerWorkspace)
+      sessionStorage.setItem("ylmcl.playerRoute", location.hash || "#home");
+    location.hash = target;
+  };
   const commands: LauncherCommand[] = [
     ...routes.map(({ id, label, icon }) => ({
       id,
@@ -356,10 +362,19 @@ export default function App() {
       run: () => setDialog("account"),
     },
   ];
-  if (hash === "#server-console") {
-    return <Suspense fallback={<PageSkeleton />}><ServerConsoleHost native={mode === "native"} onBack={() => {
-      location.hash = sessionStorage.getItem("ylmcl.playerRoute") || "#home";
-    }}/></Suspense>;
+  if (inServerWorkspace) {
+    return (
+      <Suspense fallback={<PageSkeleton />}>
+        <ServerConsoleHost
+          native={mode === "native"}
+          managing={hash === "#server-suite"}
+          onSwitch={openServerWorkspace}
+          onBack={() => {
+            location.hash = sessionStorage.getItem("ylmcl.playerRoute") || "#home";
+          }}
+        />
+      </Suspense>
+    );
   }
   return (
     <NativeInstallProvider>
@@ -377,10 +392,15 @@ export default function App() {
               <small>Minecraft Java Edition</small>
             </div>
           </a>
-          <button className="nav-item" aria-label="服主控制台" title="服主控制台" onClick={() => {
-            sessionStorage.setItem("ylmcl.playerRoute", location.hash || "#home");
-            location.hash = "server-console";
-          }}><img className="workspace-emblem" src={commandBlock} width="20" height="20" alt="" /><span>服主控制台</span></button>
+          <div className="server-workspace-actions">
+            <button className="nav-item" aria-label="服主控制台" title="服主控制台" onClick={() => openServerWorkspace("server-console")}>
+              <img className="workspace-emblem" src={commandBlock} width="20" height="20" alt="" />
+              <span>服主控制台</span>
+            </button>
+            <button className="icon-button" aria-label="套件管理" title="套件管理" onClick={() => openServerWorkspace("server-suite")}>
+              <SettingsIcon size={16} aria-hidden="true" />
+            </button>
+          </div>
           <nav aria-label="主导航">
             <div className="nav-group-label">游玩</div>
             {routes.slice(0, 3).map(({ id, label, icon: Icon }) => (

@@ -253,6 +253,10 @@
 
 同一隔离副本的 Forge 36.2.0 用 Temurin Java 8u512 启动时，在 `ManifestEntryVerifier` 构造调用报 `NoSuchMethodError`。主控用作者批处理列出的 JVM 和游戏参数独立复现，日志 `run.log` 与 `publisher-start-command.log` 均在上述验证目录。
 
+## F44 · 打开套件管理后停用又要求退出控制台
+
+在 `8d384ff` 的 Windows 桌面工件中安装上一版签名套件，打开服主控制台，进入套件管理并调用停用。此时没有运行的服务器，控制台此前的握手已拉起管理器。旧宿主将管道存在视为套件繁忙，拒绝停用并要求退出约一分钟，重新进入控制台又会拉起管理器。证据在 `<workspace>-suite-validation/window-EXJDqb/legacy-deactivate.json`。修复后玩家侧可直接进入套件管理，空闲的新版管理器收到切换请求后立即退出。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

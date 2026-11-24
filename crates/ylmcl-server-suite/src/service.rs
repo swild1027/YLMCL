@@ -109,8 +109,7 @@ impl Service {
             servers: Mutex::new(HashMap::new()),
         }
     }
-    pub fn poll_plans(&self) -> Result<bool, String> {
-        let mut pending = false;
+    pub fn poll_plans(&self) -> Result<(), String> {
         for row in registry::instances(&self.data)?.as_array().unwrap() {
             let id = field(row, "id")?;
             let dir = self.data.join("servers").join(id);
@@ -121,7 +120,6 @@ impl Service {
             }
             let due = plan["at"].as_u64().ok_or("无效维护日期")?;
             if due > now() {
-                pending = true;
                 continue;
             }
             let request = plan["request"].clone();
@@ -144,7 +142,7 @@ impl Service {
                 )?;
             }
         }
-        Ok(pending)
+        Ok(())
     }
     pub fn idle(&self) -> bool {
         self.servers.lock().is_ok_and(|map| {
@@ -157,6 +155,22 @@ impl Service {
                 })
             })
         })
+    }
+    pub fn can_retire(&self) -> Result<(), String> {
+        if !self.idle() {
+            return Err("还有服务器在运行。请保存并停服后再试。".into());
+        }
+        for row in registry::instances(&self.data)?.as_array().unwrap() {
+            let id = field(row, "id")?;
+            let file = self.data.join("servers").join(id).join("schedule.json");
+            if read_optional(&file)?["state"] == "waiting" {
+                return Err(format!(
+                    "「{}」有待执行的维护计划。请在插件与维护中取消计划后再试。",
+                    field(row, "name")?
+                ));
+            }
+        }
+        Ok(())
     }
     pub async fn call(self: &Arc<Self>, req: Value) -> Result<Value, String> {
         if req["protocol"] != 1 {

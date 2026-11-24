@@ -5406,6 +5406,7 @@ dependencies = [
  "windows",
  "ylmcl-app",
  "ylmcl-contract",
+ "ylmcl-storage",
  "ylmcl-suite-ipc",
  "zip",
 ]

@@ -17,46 +17,153 @@ pub fn pipe_name(data: &Path) -> io::Result<String> {
     ))
 }
 #[cfg(windows)]
-fn verify_peer(pipe: &std::fs::File, exe: &Path) -> io::Result<()> {
+fn verify_peer(
+    pipe: &std::fs::File,
+    exe: &Path,
+    extra_access: u32,
+) -> io::Result<std::os::windows::io::OwnedHandle> {
     use std::{
         ffi::OsString,
-        os::windows::{ffi::OsStringExt, io::AsRawHandle},
-    };
-    use windows_sys::Win32::{
-        Foundation::CloseHandle,
-        System::{
-            Pipes::GetNamedPipeServerProcessId,
-            Threading::{
-                OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
-            },
+        os::windows::{
+            ffi::OsStringExt,
+            io::{AsRawHandle, FromRawHandle, OwnedHandle},
         },
+    };
+    use windows_sys::Win32::System::{
+        Pipes::GetNamedPipeServerProcessId,
+        Threading::{OpenProcess, QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION},
     };
     let mut pid = 0;
     let mut name = vec![0u16; 32768];
     let mut len = name.len() as u32;
-    unsafe {
+    let process = unsafe {
         if GetNamedPipeServerProcessId(pipe.as_raw_handle(), &mut pid) == 0 {
             return Err(io::Error::last_os_error());
         }
-        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, 0, pid);
+        let handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | extra_access, 0, pid);
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
-        let success = QueryFullProcessImageNameW(handle, 0, name.as_mut_ptr(), &mut len);
-        let error = io::Error::last_os_error();
-        CloseHandle(handle);
-        if success == 0 {
-            return Err(error);
+        let process = OwnedHandle::from_raw_handle(handle);
+        if QueryFullProcessImageNameW(handle, 0, name.as_mut_ptr(), &mut len) == 0 {
+            return Err(io::Error::last_os_error());
         }
-    }
+        process
+    };
     let peer =
         std::path::PathBuf::from(OsString::from_wide(&name[..len as usize])).canonicalize()?;
     if peer != exe.canonicalize()? {
         return Err(io::Error::other(
-            "管理进程来自另一个套件版本，请先停止旧版本的服务器并等待管理器退出",
+            "当前管理进程属于另一个套件版本。请先在对应版本中停服。",
         ));
     }
-    Ok(())
+    Ok(process)
+}
+
+/// Connect to the installed manager only. Opening suite management must never start one.
+#[cfg(windows)]
+pub fn retire_manager(data: &Path, exe: &Path) -> Result<(), String> {
+    use std::{
+        fs::OpenOptions,
+        io::Write,
+        os::windows::io::AsRawHandle,
+        time::{Duration, Instant},
+    };
+    use windows_sys::Win32::{
+        Foundation::{
+            ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY, WAIT_OBJECT_0, WAIT_TIMEOUT,
+        },
+        Storage::FileSystem::ReadFile,
+        System::{
+            Pipes::{SetNamedPipeHandleState, PIPE_NOWAIT},
+            Threading::{WaitForSingleObject, PROCESS_SYNCHRONIZE},
+        },
+    };
+    let name = pipe_name(data).map_err(|e| e.to_string())?;
+    let deadline = Instant::now() + Duration::from_secs(4);
+    let mut pipe = loop {
+        match OpenOptions::new().read(true).write(true).open(&name) {
+            Ok(pipe) => break pipe,
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(e)
+                if e.raw_os_error() == Some(ERROR_PIPE_BUSY as i32)
+                    && Instant::now() < deadline =>
+            {
+                std::thread::sleep(Duration::from_millis(25))
+            }
+            Err(e) => return Err(format!("无法连接套件管理器：{e}")),
+        }
+    };
+    let process = verify_peer(&pipe, exe, PROCESS_SYNCHRONIZE).map_err(|e| e.to_string())?;
+    let mode = PIPE_NOWAIT;
+    if unsafe {
+        SetNamedPipeHandleState(
+            pipe.as_raw_handle(),
+            &mode,
+            std::ptr::null(),
+            std::ptr::null(),
+        )
+    } == 0
+    {
+        return Err(io::Error::last_os_error().to_string());
+    }
+    pipe.write_all(b"{\"protocol\":1,\"op\":\"retireManager\"}\n")
+        .map_err(|e| e.to_string())?;
+    let mut response = Vec::new();
+    let mut buffer = [0u8; 1024];
+    loop {
+        if Instant::now() >= deadline {
+            return Err("等待管理器退出回执超时。".into());
+        }
+        // std::fs::File maps both an empty pipe and a closed pipe to EOF on Windows.
+        let mut read = 0;
+        let ok = unsafe {
+            ReadFile(
+                pipe.as_raw_handle(),
+                buffer.as_mut_ptr(),
+                buffer.len() as u32,
+                &mut read,
+                std::ptr::null_mut(),
+            )
+        };
+        if ok != 0 && read != 0 {
+            let read = read as usize;
+            if response.len() + read > 8192 {
+                return Err("管理器退出回执过长".into());
+            }
+            response.extend_from_slice(&buffer[..read]);
+            continue;
+        }
+        if ok != 0 {
+            std::thread::sleep(Duration::from_millis(25));
+            continue;
+        }
+        let error = io::Error::last_os_error();
+        match error.raw_os_error().map(|code| code as u32) {
+            Some(ERROR_BROKEN_PIPE) => break,
+            Some(ERROR_NO_DATA) => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            _ => return Err(format!("管理器未完成退出请求：{error}")),
+        }
+    }
+    drop(pipe);
+    let response: serde_json::Value =
+        serde_json::from_slice(&response).map_err(|e| e.to_string())?;
+    let wait = match response["error"].as_str() {
+        // The previous manager requires an instance id for requests it does not recognize.
+        Some("缺少参数 id") => 65_000,
+        Some(reason) => return Err(reason.to_owned()),
+        None if response["value"]["retiring"] == true => 5_000,
+        None => return Err("管理器未确认退出".into()),
+    };
+    match unsafe { WaitForSingleObject(process.as_raw_handle(), wait) } {
+        WAIT_OBJECT_0 => Ok(()),
+        WAIT_TIMEOUT => {
+            Err("管理器仍在运行。请检查是否有服务器、维护计划或其他窗口仍在使用套件。".into())
+        }
+        _ => Err(io::Error::last_os_error().to_string()),
+    }
 }
 
 #[cfg(windows)]
@@ -129,7 +236,7 @@ pub fn request(
     for _ in 0..100 {
         match OpenOptions::new().read(true).write(true).open(&name) {
             Ok(mut pipe) => {
-                verify_peer(&pipe, exe).map_err(|e| e.to_string())?;
+                verify_peer(&pipe, exe, 0).map_err(|e| e.to_string())?;
                 pipe.write_all(&bytes).map_err(|e| e.to_string())?;
                 let mut response = Vec::new();
                 pipe.take(16 * 1024 * 1024 + 1)

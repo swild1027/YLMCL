@@ -7,6 +7,7 @@ use ylmcl_contract::{
     ResourceFilesRequest, ResourceFilesResponse, ResourceQuery, ResourceQueryResult,
     ServerPackChoice,
 };
+use ylmcl_storage::FileLease;
 
 #[tauri::command]
 pub async fn suite_pack_search(
@@ -37,6 +38,10 @@ pub async fn suite_create_server(
     request: Value,
 ) -> Result<Value, String> {
     let data = paths.data_dir.clone();
+    let lease = FileLease::try_acquire_async(&suite_install::lease_path(&data), true)
+        .await
+        .map_err(|e| e.to_string())?
+        .ok_or("正在切换套件，请稍后重试。")?;
     suite_install::current(&data)?;
     let accept = request["acceptEula"] == true;
     let request_id = request["requestId"]
@@ -66,9 +71,12 @@ pub async fn suite_create_server(
     next["java"] = json!(java);
     next["acceptEula"] = json!(accept);
     next["requestId"] = json!(request_id);
-    tauri::async_runtime::spawn_blocking(move || relay(&data, next))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lease = lease;
+        relay(&data, next)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 #[tauri::command]
 pub fn suite_info(paths: tauri::State<'_, ShellPaths>) -> Result<Value, String> {
@@ -110,9 +118,14 @@ pub async fn suite_request(
     request: Value,
 ) -> Result<Value, String> {
     let data = paths.data_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || relay(&data, request))
-        .await
-        .map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lease = FileLease::try_acquire(&suite_install::lease_path(&data), true)
+            .map_err(|e| e.to_string())?
+            .ok_or("正在切换套件，请稍后重试。")?;
+        relay(&data, request)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 fn relay(data: &Path, mut request: Value) -> Result<Value, String> {
     let dir = suite_install::current(data)?;
@@ -133,8 +146,11 @@ fn relay(data: &Path, mut request: Value) -> Result<Value, String> {
 }
 
 #[tauri::command]
-pub fn suite_deactivate(paths: tauri::State<'_, ShellPaths>) -> Result<(), String> {
-    suite_install::deactivate(&paths.data_dir)
+pub async fn suite_deactivate(paths: tauri::State<'_, ShellPaths>) -> Result<(), String> {
+    let data = paths.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || suite_install::deactivate(&data))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[cfg(windows)]
 #[tauri::command]
