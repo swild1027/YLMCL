@@ -343,7 +343,7 @@ impl<'a> Api<'a> {
     pub(crate) async fn server_pack(
         &self,
         request: &ylmcl_contract::ServerPackChoice,
-    ) -> Result<(String, ResolvedFile), CommandError> {
+    ) -> Result<(String, ResolvedFile, Option<ResolvedFile>), CommandError> {
         let id = numeric_id(&request.project_id)?;
         let file_id = numeric_id(&request.file_id)?;
         let path = format!("/mods/{id}/files/{file_id}");
@@ -365,13 +365,31 @@ impl<'a> Api<'a> {
         let server_id = file
             .server_id()
             .ok_or_else(|| CommandError::invalid_argument("作者没有发布此版本的服务端包。"))?;
-        let server = if file.is_server_pack {
-            file
+        let (server, companion) = if file.is_server_pack {
+            let companion = if let Some(parent) = file.parent_project_file_id.filter(|id| *id != 0)
+            {
+                let companion: Result<Envelope<File>, CommandError> =
+                    self.get(&format!("/mods/{id}/files/{parent}"), &[]).await;
+                companion
+                    .ok()
+                    .map(|row| row.data)
+                    .filter(|f| {
+                        f.id == parent
+                            && f.mod_id == id
+                            && !f.is_server_pack
+                            && f.server_id() == Some(server_id)
+                            && f.matches(&request.game_version, None)
+                    })
+                    .and_then(|f| f.resolve(&project).ok())
+            } else {
+                None
+            };
+            (file, companion)
         } else {
             let result: Envelope<File> = self
                 .get(&format!("/mods/{id}/files/{server_id}"), &[])
                 .await?;
-            result.data
+            (result.data, file.resolve(&project).ok())
         };
         if server.id != server_id
             || server.mod_id != id
@@ -382,7 +400,11 @@ impl<'a> Api<'a> {
                 "来源未返回此发行版的服务端 ZIP。",
             ));
         }
-        Ok((project.name.clone(), server.resolve_artifact(&project)?))
+        Ok((
+            project.name.clone(),
+            server.resolve_artifact(&project)?,
+            companion,
+        ))
     }
 
     pub(crate) async fn resolve(
@@ -722,6 +744,7 @@ pub(crate) struct File {
     #[serde(default)]
     is_server_pack: bool,
     server_pack_file_id: Option<u32>,
+    parent_project_file_id: Option<u32>,
     #[serde(default)]
     is_early_access_content: bool,
 }

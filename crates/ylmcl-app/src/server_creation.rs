@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use ylmcl_contract::{
     AcquisitionCategory, CommandError, ResourceFilesRequest, ResourceFilesResponse, ResourceQuery,
-    ResourceQueryResult, ResourceSource, ServerPackChoice, ServerPackDownload,
+    ResourceQueryResult, ResourceSource, ServerPackChoice, ServerPackCompanion, ServerPackDownload,
 };
 
 use crate::{metadata, resource_source, AppService};
@@ -35,7 +35,7 @@ impl AppService {
         &self,
         request: ServerPackChoice,
     ) -> Result<ServerPackDownload, CommandError> {
-        let (name, file) = match request.source {
+        let (name, file, companion) = match request.source {
             ResourceSource::CurseForge => self.curseforge()?.server_pack(&request).await?,
             ResourceSource::Modrinth => {
                 let file = resource_source::resolve_file(
@@ -60,7 +60,11 @@ impl AppService {
                         "请选择 Modrinth 的 .mrpack 发行版。",
                     ));
                 }
-                (file.file_name.trim_end_matches(".mrpack").to_owned(), file)
+                (
+                    file.file_name.trim_end_matches(".mrpack").to_owned(),
+                    file,
+                    None,
+                )
             }
         };
         Ok(ServerPackDownload {
@@ -70,6 +74,11 @@ impl AppService {
             url: file.url,
             sha1: file.sha1,
             size: file.size,
+            companion: companion.map(|file| ServerPackCompanion {
+                url: file.url,
+                sha1: file.sha1,
+                size: file.size,
+            }),
         })
     }
 

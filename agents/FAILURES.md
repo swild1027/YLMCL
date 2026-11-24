@@ -247,6 +247,10 @@
 
 2026-11-24，SmoothServer 1.21.1 在套件临时目录下载完 Fabric 安装器。Java 21 以 `-jar` 接收带 `\\?\` 前缀的安装器绝对路径时退出 1。把相同的安装器放在工作目录下并传入相对文件名，Fabric 可以生成服务端启动 JAR 与库。原始失败回执在 `<workspace>-suite-validation/catalog-first/install.json`，独立复验在 `<workspace>-suite-validation/fabric-debug/`。此问题涉及 Java 加载 JAR 的路径，Windows 文件读取与 SHA-1 校验在上述路径上正常。
 
+## F43 · CurseForge 的预装服务端 ZIP 不一定单独声明加载器版本
+
+2026-11-24，Create+ 的 Minecraft 1.16.5 发行版 `3413233` 关联一个可校验的服务端 ZIP。该包已附带 `server.jar`、Forge 库和原版服务端 JAR，归档根目录既没有 `variables.txt`，也没有按版本命名的加载器安装器。仅依赖这两类文件导致新建服务端在校验完成后失败，见 `<workspace>-suite-validation/window-mDoGAX/creation-result.json`。校验原包得到的 `server.jar` 清单主类为 `net.minecraftforge.server.ServerMain`，完整库与模组文件可以保留。复验登记结果在 `<workspace>-suite-validation/catalog-create-plus-live/creation.json`。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

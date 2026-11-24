@@ -8,7 +8,7 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use ylmcl_contract::{ResourceSource, ServerPackDownload};
+use ylmcl_contract::{ResourceSource, ServerPackCompanion, ServerPackDownload};
 use ylmcl_core::{modrinth, PackLoader};
 use ylmcl_download::{DownloadConfig, DownloadManager, DownloadSpec};
 use ylmcl_orchestrator::zip::PackArchive;
@@ -19,6 +19,12 @@ use crate::{creation, inspect};
 pub const MANAGED_TARGET: &str = "managed-server";
 const RECEIPT: &str = ".ylmcl-server.json";
 const MAX_ARTIFACT: u64 = 8 * 1024 * 1024 * 1024;
+const CURSEFORGE_HOSTS: &[&str] = &[
+    "mediafilez.forgecdn.net",
+    "media.forgecdn.net",
+    "edge.forgecdn.net",
+    "mediafiles.forgecdn.net",
+];
 
 #[derive(Serialize, Deserialize)]
 pub struct Launch {
@@ -160,12 +166,7 @@ pub async fn install(
     let archive = work.path().join("pack.zip");
     let hosts: &[&str] = match pack.source {
         ResourceSource::Modrinth => &["cdn.modrinth.com"],
-        ResourceSource::CurseForge => &[
-            "mediafilez.forgecdn.net",
-            "media.forgecdn.net",
-            "edge.forgecdn.net",
-            "mediafiles.forgecdn.net",
-        ],
+        ResourceSource::CurseForge => CURSEFORGE_HOSTS,
     };
     if !upstream(&pack.url, hosts) {
         return Err("服务端包下载地址不属于所选来源".into());
@@ -178,14 +179,48 @@ pub async fn install(
         Some(pack.size),
     )
     .await?;
+    let mut bundled = None;
     let loader = match pack.source {
         ResourceSource::Modrinth => {
             modrinth(&manager, &archive, staging.path(), &pack.version).await?
         }
-        ResourceSource::CurseForge => curseforge(&archive, staging.path(), &pack.version)?,
+        ResourceSource::CurseForge => {
+            let mut zip = PackArchive::open(&archive)?;
+            validate_names(zip.names())?;
+            let recipe = curseforge_recipe(&mut zip, &pack.version)?;
+            let base = match &recipe {
+                Some((base, _)) => base.clone(),
+                None => server_pack_root(zip.names())?,
+            };
+            bundled = prebuilt(&mut zip, &base);
+            extract_curseforge(
+                &mut zip,
+                staging.path(),
+                &base,
+                &pack.version,
+                bundled.is_some(),
+            )?;
+            if bundled.is_some() {
+                None
+            } else if let Some((_, loader)) = recipe {
+                Some(loader)
+            } else {
+                Some(
+                    companion_loader(
+                        &manager,
+                        work.path(),
+                        pack.companion
+                            .ok_or("作者未提供可读取的配套发行版清单，无法自动识别加载器")?,
+                        &pack.version,
+                    )
+                    .await?,
+                )
+            }
+        }
     };
-    let (kind, target) = match loader {
-        Some(PackLoader { id, version }) => {
+    let (kind, target) = match (bundled, loader) {
+        (Some(kind), _) => (kind, Target::Jar("server.jar".into())),
+        (_, Some(PackLoader { id, version })) => {
             let kind = match id.as_str() {
                 "fabric" => "Fabric",
                 "forge" => "Forge",
@@ -204,7 +239,7 @@ pub async fn install(
             .await?;
             (kind, target)
         }
-        None => (
+        (_, None) => (
             "Vanilla",
             Target::Jar(
                 creation::core(staging.path(), "Vanilla", &pack.version)
@@ -343,67 +378,112 @@ async fn next_transfer(fetch: &mut tokio::task::JoinSet<Result<(), String>>) -> 
     result
 }
 
-fn curseforge(archive: &Path, root: &Path, game: &str) -> Result<Option<PackLoader>, String> {
-    let mut pack = PackArchive::open(archive)?;
-    validate_names(pack.names())?;
-    let variables: Vec<_> = pack
+fn curseforge_recipe(
+    pack: &mut PackArchive,
+    game: &str,
+) -> Result<Option<(String, PackLoader)>, String> {
+    let markers: Vec<_> = pack
         .names()
         .filter(|n| n.rsplit('/').next() == Some("variables.txt"))
         .map(str::to_owned)
         .collect();
-    let (base, loader) = if let [variables] = variables.as_slice() {
-        let contents = pack.read(variables, 128 * 1024)?;
+    if let [marker] = markers.as_slice() {
+        let contents = pack.read(marker, 128 * 1024)?;
         let contents = std::str::from_utf8(&contents)
             .map_err(|_| "加载器配置不是 UTF-8")?
             .trim_start_matches('\u{feff}');
-        (
-            variables.trim_end_matches("variables.txt").to_owned(),
-            curseforge_loader(contents, game)?,
-        )
-    } else {
-        let matches: Vec<_> = pack
-            .names()
-            .filter_map(|name| {
-                let pos = name.rfind('/').map_or(0, |index| index + 1);
-                let (base, file) = name.split_at(pos);
-                let (id, version) = bundled_loader(file, game)?;
-                Some((
-                    base.to_owned(),
-                    PackLoader {
-                        id: id.into(),
-                        version: version.into(),
-                    },
-                ))
-            })
-            .collect();
-        let [choice] = matches.as_slice() else {
-            return Err(
-                "无法从该 CurseForge 服务端 ZIP 确认具体加载器。可按作者说明安装，再选择目录接入。"
-                    .into(),
-            );
-        };
-        choice.clone()
-    };
+        let base = marker.strip_suffix("variables.txt").unwrap().to_owned();
+        return Ok(Some((base, curseforge_loader(contents, game)?)));
+    }
+    let mut names = pack.names().filter_map(|name| {
+        let pos = name.rfind('/').map_or(0, |index| index + 1);
+        let (base, file) = name.split_at(pos);
+        if base
+            .split('/')
+            .any(|part| matches!(part, "libraries" | "mods"))
+        {
+            return None;
+        }
+        let (id, version) = bundled_loader(file, game)?;
+        Some((
+            base.to_owned(),
+            PackLoader {
+                id: id.into(),
+                version: version.into(),
+            },
+        ))
+    });
+    let first = names.next();
+    Ok(first.filter(|_| names.next().is_none()))
+}
+
+fn prebuilt(pack: &mut PackArchive, base: &str) -> Option<&'static str> {
+    if !pack.names().any(|name| {
+        name.strip_prefix(base)
+            .is_some_and(|tail| tail.starts_with("libraries/") && tail.ends_with(".jar"))
+    }) {
+        return None;
+    }
+    let data = pack
+        .read(&format!("{base}server.jar"), 16 * 1024 * 1024)
+        .ok()?;
+    let mut jar = zip::ZipArchive::new(std::io::Cursor::new(data)).ok()?;
+    let mut manifest = String::new();
+    jar.by_name("META-INF/MANIFEST.MF")
+        .ok()?
+        .take(16384)
+        .read_to_string(&mut manifest)
+        .ok()?;
+    match manifest
+        .lines()
+        .find_map(|line| line.strip_prefix("Main-Class: "))?
+        .trim()
+    {
+        "net.minecraftforge.server.ServerMain"
+        | "net.minecraftforge.fml.relauncher.ServerLaunchWrapper" => Some("Forge"),
+        "net.fabricmc.loader.impl.launch.server.FabricServerLauncher"
+        | "net.fabricmc.loader.launch.server.FabricServerLauncher" => Some("Fabric"),
+        _ => None,
+    }
+}
+
+fn extract_curseforge(
+    pack: &mut PackArchive,
+    root: &Path,
+    base: &str,
+    game: &str,
+    prebuilt: bool,
+) -> Result<(), String> {
+    let vanilla = format!("minecraft_server.{game}.jar");
     let mapped: Vec<_> = pack
         .names()
         .filter_map(|name| {
-            let tail = name.strip_prefix(&base)?;
+            let tail = name.strip_prefix(base)?;
             let top = tail.split('/').next()?.to_ascii_lowercase();
-            if tail.ends_with('/')
-                || matches!(top.as_str(), "libraries" | "versions" | ".fabric" | RECEIPT)
-                || (top.ends_with("-installer.jar") && !tail.contains('/'))
+            if tail.ends_with('/') || top == RECEIPT {
+                return None;
+            }
+            if !prebuilt && matches!(top.as_str(), "libraries" | "versions" | ".fabric") {
+                return None;
+            }
+            if !tail.contains('/')
+                && !prebuilt
+                && (top.ends_with("-installer.jar")
+                    || bundled_loader(&top, game).is_some()
+                    || top == vanilla
+                    || matches!(top.as_str(), "server.jar" | "fabric-server-launch.jar"))
             {
                 return None;
             }
             Some((name.to_owned(), tail.to_owned()))
         })
         .collect();
-    pack.extract(Path::new("."), root, &[], &mapped)?;
-    Ok(Some(loader))
+    pack.extract(Path::new("."), root, &[], &mapped)
 }
 
 fn bundled_loader<'a>(file: &'a str, game: &str) -> Option<(&'static str, &'a str)> {
-    let name = file.strip_suffix("-installer.jar")?;
+    let name = file.strip_suffix(".jar")?;
+    let name = name.strip_suffix("-installer").unwrap_or(name);
     let (id, version) = if let Some(forge) = name.strip_prefix("forge-") {
         ("forge", forge.strip_prefix(game)?.strip_prefix('-')?)
     } else {
@@ -411,6 +491,88 @@ fn bundled_loader<'a>(file: &'a str, game: &str) -> Option<(&'static str, &'a st
     };
     (creation::segment(version).is_ok() && version.as_bytes()[0].is_ascii_digit())
         .then_some((id, version))
+}
+
+fn server_pack_root<'a>(names: impl Iterator<Item = &'a str>) -> Result<String, String> {
+    let mut candidates: Vec<_> = names
+        .filter(|name| name.ends_with(".jar"))
+        .filter_map(|name| {
+            if name.starts_with("mods/") {
+                Some("")
+            } else {
+                name.split_once("/mods/").map(|(parent, _)| parent)
+            }
+        })
+        .collect::<HashSet<_>>()
+        .into_iter()
+        .collect();
+    let depth = |root: &str| {
+        if root.is_empty() {
+            0
+        } else {
+            root.split('/').count()
+        }
+    };
+    candidates.sort_unstable_by_key(|root| depth(root));
+    let Some(first) = candidates.first() else {
+        return Err("归档中没有发现服务端模组目录".into());
+    };
+    if candidates
+        .get(1)
+        .is_some_and(|second| depth(first) == depth(second))
+    {
+        return Err("归档中存在多个候选服务端目录".into());
+    }
+    Ok(if first.is_empty() {
+        String::new()
+    } else {
+        format!("{first}/")
+    })
+}
+
+async fn companion_loader(
+    manager: &DownloadManager,
+    work: &Path,
+    artifact: ServerPackCompanion,
+    game: &str,
+) -> Result<PackLoader, String> {
+    if !upstream(&artifact.url, CURSEFORGE_HOSTS) {
+        return Err("CurseForge 配套清单来源不受支持".into());
+    }
+    let manifest_archive = work.join("companion.zip");
+    download(
+        manager,
+        &manifest_archive,
+        vec![artifact.url],
+        &artifact.sha1,
+        Some(artifact.size),
+    )
+    .await?;
+    let mut archive = PackArchive::open(&manifest_archive)?;
+    let raw = archive.read("manifest.json", 2 * 1024 * 1024)?;
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&raw).map_err(|error| error.to_string())?;
+    if manifest["manifestType"] != "minecraftModpack"
+        || manifest["manifestVersion"] != 1
+        || manifest["minecraft"]["version"] != game
+    {
+        return Err("配套整合包清单或 Minecraft 版本与服务端发行版不匹配".into());
+    }
+    let loaders = manifest["minecraft"]["modLoaders"]
+        .as_array()
+        .ok_or("配套清单没有加载器")?;
+    let loader = loaders
+        .iter()
+        .find(|v| v["primary"] == true)
+        .or_else(|| loaders.first())
+        .and_then(|v| v["id"].as_str())
+        .ok_or("配套清单没有具体加载器")?;
+    let (id, version) = loader.split_once('-').ok_or("配套清单的加载器版本无效")?;
+    creation::segment(version)?;
+    Ok(PackLoader {
+        id: id.into(),
+        version: version.into(),
+    })
 }
 
 fn curseforge_loader(contents: &str, game: &str) -> Result<PackLoader, String> {
@@ -581,7 +743,9 @@ mod tests {
         }
         zip.finish().unwrap();
         let result = work.path().join("server");
-        let loader = curseforge(&archive, &result, "1.21.1").unwrap().unwrap();
+        let mut archive = PackArchive::open(&archive).unwrap();
+        let (base, loader) = curseforge_recipe(&mut archive, "1.21.1").unwrap().unwrap();
+        extract_curseforge(&mut archive, &result, &base, "1.21.1", false).unwrap();
         assert_eq!(
             (loader.id.as_str(), loader.version.as_str()),
             ("neoforge", "21.1.220")
@@ -591,7 +755,7 @@ mod tests {
             "server mod"
         );
         assert!(!result.join("libraries").exists());
-        assert!(curseforge(&archive, &result, "1.20.1").is_err());
+        assert!(curseforge_recipe(&mut archive, "1.20.1").is_err());
     }
 
     #[test]
@@ -609,5 +773,38 @@ mod tests {
             Some(("neoforge", "21.1.220"))
         );
         assert_eq!(bundled_loader("neoforge---installer.jar", "1.21.1"), None);
+    }
+
+    #[test]
+    fn prebuilt_legacy_forge_keeps_the_author_supplied_launcher_and_libraries() {
+        let work = tempfile::tempdir().unwrap();
+        let archive = work.path().join("prepared.zip");
+        let options = zip::write::SimpleFileOptions::default();
+        let mut nested = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        nested.start_file("META-INF/MANIFEST.MF", options).unwrap();
+        nested
+            .write_all(b"Manifest-Version: 1.0\nMain-Class: net.minecraftforge.server.ServerMain\n")
+            .unwrap();
+        let jar = nested.finish().unwrap().into_inner();
+        let mut pack = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        for (name, bytes) in [
+            ("server.jar", jar.as_slice()),
+            ("libraries/example.jar", b"library".as_slice()),
+            ("mods/example.jar", b"mod".as_slice()),
+        ] {
+            pack.start_file(name, options).unwrap();
+            pack.write_all(bytes).unwrap();
+        }
+        pack.finish().unwrap();
+        let mut archive = PackArchive::open(&archive).unwrap();
+        let base = server_pack_root(archive.names()).unwrap();
+        assert_eq!(prebuilt(&mut archive, &base), Some("Forge"));
+        let root = work.path().join("result");
+        extract_curseforge(&mut archive, &root, &base, "1.16.5", true).unwrap();
+        assert_eq!(fs::read(root.join("server.jar")).unwrap(), jar);
+        assert_eq!(
+            fs::read(root.join("libraries/example.jar")).unwrap(),
+            b"library"
+        );
     }
 }

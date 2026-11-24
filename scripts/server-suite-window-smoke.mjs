@@ -125,10 +125,10 @@ try {
     flatten: true,
     waitForDebuggerOnStart: false,
   });
-  const host = () => run("document.body.innerText");
+  const host = () => run('document.body?.innerText ?? ""');
   await poll(
     async () => (await host()).includes("选择官方套件"),
-    "direct launch " + (await host()),
+    "direct launch",
   );
   assert.equal((await invoke("suite_info")).installed, false);
   const bad = path.join(dir, "damaged.zip");
@@ -247,6 +247,19 @@ try {
       path.join(dir, "server-pack-selection.png"),
       Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
     );
+    await send("Emulation.setDeviceMetricsOverride", {
+      width: 900,
+      height: 620,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    assert.equal(
+      await inFrame(
+        'document.querySelector("main").scrollWidth <= document.querySelector("main").clientWidth',
+      ),
+      true,
+    );
+    await send("Emulation.clearDeviceMetricsOverride");
     await inFrame(
       'document.querySelector(".pack-search input").value="All the Mods 10"; const sourceChoice = document.querySelector(".pack-search select"); sourceChoice.value="curseforge-v1";sourceChoice.dispatchEvent(new Event("change"));void 0',
     );

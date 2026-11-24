@@ -20,4 +20,13 @@ pub struct ServerPackDownload {
     pub url: String,
     pub sha1: String,
     pub size: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub companion: Option<ServerPackCompanion>,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ServerPackCompanion {
+    pub url: String,
+    pub sha1: String,
+    pub size: u64,
 }
