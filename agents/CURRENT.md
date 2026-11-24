@@ -1,5 +1,14 @@
 # 主仓当前交接
 
+## 2026-11-24 服务端创建目录与社区整合包
+
+主仓 `main` 新建流程 `ee1363b07ff6a4545a1d3bfea56bacaed97d2035`，兼容预装服务端与配对清单 `c32562c70784e12817e32ad1924c4d1d23c0d3a8`。交付目录 `<workspace>-suite-validation/server-catalog-final/`。启动器 `YLMCL.exe` SHA-256 `60edc4ed85ddace59e0a5baf99700cd1f20be064cc5d36fde7b5b90ee2a5fb3b`，配对套件 `YLMCL-Server-Suite.zip` SHA-256 `a179f885971a102bc12a2c13a1c8194bf38895c7d926cbf63e3496a765e60233`。原版、Paper 与社区整合包由新建页选择，托管目录自动生成，Java 沿用本机检测与自动获取。已有服务端通过系统目录选择器接入。
+
+- Modrinth 浏览筛选声明支持服务端的项目。按 `.mrpack` 选取服务端所需依赖，应用通用和服务端覆盖。CurseForge 解析作者发行版关联的服务端 ZIP，内容受 API 凭据、授权下载状态和文件校验约束。支持可识别的预装 JAR、ServerPackCreator 变量配置和配套发行版中的加载器清单。需准备加载器时使用 Fabric、Forge、NeoForge 官方安装器，Windows JVM 采用其生成的启动文件。
+- 受影响 Rust 包 444 项、Clippy、Tauri 11 项、前端 120 项、Windows 优化构建、仓库检查、套件原生业务回归及签名包真窗回归通过。实际真窗选择原版、Paper 与 Smooth Server 的 Minecraft 1.21.1 版本。CurseForge 实际返回 All the Mods 10 的 17 条带服务端文件的发行版。最终截图和元数据在 `<workspace>-suite-validation/window-Av9ZO8/`，进程与备份回归在 `suite-test-XJrmHO/`。无并行派工或远端发布动作。
+- Modrinth 的 Smooth Server 1.21.1 实际下载 16 个服务端模组、安装 Fabric 0.19.5，启动到 EULA 提示。安装回执和运行日志在 `<workspace>-suite-validation/catalog-fabric-live/`。
+- CurseForge 的 Create+ 发行版通过最终桌面构建完整安装并登记，回执在 `<workspace>-suite-validation/window-nFrgg0/creation-result.json`。独立回归核对作者的 Forge 36.2.0、62 个库 JAR 与 14 个模组。Java 8u512 使用套件启动及作者原有参数均复现 `ManifestEntryVerifier` 兼容错误，见 [F43](FAILURES.md#f43--curseforge-的预装服务端-zip-不一定单独声明加载器版本)。实机游戏内进服仍待验证。
+
 ## 2026-11-23 命令方块服主控制台，本地试用
 
 主仓 `main` 已集成独立套件与桌面宿主 `99f6a6b12eacdbcb21ae428a1fd4d9c525e302f2`、每服维护模板与管理工具 `b52e77185699f202993f210c0886202db8aa8210`、命令方块与共用主题 `3d327ad54b7d45a43667d3e9cdc02fa560977d9b`。主控实施与集成。OMP 文本任务已终止，无待合并分支、在途派工或未提交产品改动。下方发布树、候选和玩家侧待办继续保留。按用户指示，GitHub 推送与 Release 保持暂停。

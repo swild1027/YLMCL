@@ -251,6 +251,8 @@
 
 2026-11-24，Create+ 的 Minecraft 1.16.5 发行版 `3413233` 关联一个可校验的服务端 ZIP。该包已附带 `server.jar`、Forge 库和原版服务端 JAR，归档根目录既没有 `variables.txt`，也没有按版本命名的加载器安装器。仅依赖这两类文件导致新建服务端在校验完成后失败，见 `<workspace>-suite-validation/window-mDoGAX/creation-result.json`。校验原包得到的 `server.jar` 清单主类为 `net.minecraftforge.server.ServerMain`，完整库与模组文件可以保留。复验登记结果在 `<workspace>-suite-validation/catalog-create-plus-live/creation.json`。
 
+同一隔离副本的 Forge 36.2.0 用 Temurin Java 8u512 启动时，在 `ManifestEntryVerifier` 构造调用报 `NoSuchMethodError`。主控用作者批处理列出的 JVM 和游戏参数独立复现，日志 `run.log` 与 `publisher-start-command.log` 均在上述验证目录。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。
