@@ -38,6 +38,9 @@ async function renderDashboard(
   const refresh = catalogButton("刷新状态", () => show("overview"));
   actions.append(power, refresh);
   control.append(actions);
+  const warning = el("p", "", "tps-warning cockpit-warning");
+  warning.setAttribute("role", "alert");
+  summary.append(warning);
   const telemetry = el("dl", null, "cockpit-telemetry");
   const gauges = [
     ["在线玩家数", "onlinePlayers", ""],
@@ -67,6 +70,7 @@ async function renderDashboard(
   let worldDetail;
   function repaint(pending) {
     const shown = pending || status.state;
+    updateTpsWarning(warning, shown === "running" ? status.telemetry : null);
     if (state.dataset.state !== shown) {
       state.dataset.state = shown;
       state.textContent = cockpitState(shown);
@@ -135,7 +139,7 @@ async function renderDashboard(
   power.onclick = async () => {
     if (active) return;
     const starting = offline();
-    if (starting && !prefs.java) {
+    if (starting && !prefs.java && !facts.version) {
       await show("startup");
       note("请选择 Java 可执行文件并保存启动参数。");
       return;
@@ -148,11 +152,14 @@ async function renderDashboard(
     try {
       const input = starting
         ? {
-            java: prefs.java,
+            java:
+              prefs.java ||
+              (await rpc("prepareJava", { version: facts.version })),
             jar: launchJar(facts, prefs),
             reviewedExternal: !!review?.checked,
           }
         : {};
+      if (!view.isConnected) return;
       status = await rpc(starting ? "start" : "stop", {
         ...input,
         requestId: intent(),
@@ -251,16 +258,23 @@ async function renderStartupSettings(view) {
     launchJar(facts, prefs),
   );
   if (facts.managed) jar.closest(".field").hidden = true;
-  const mem = field(
+  if (facts.version) {
+    row(
+      panel,
+      button("自动准备 Java", async () => {
+        note("正在按 " + facts.version + " 的官方要求查找或下载 Java…");
+        const path = await rpc("prepareJava", { version: facts.version });
+        if (!view.isConnected) return;
+        java.value = path;
+        java.oninput();
+        note("Java 已就绪。保存启动设置以使用此路径。");
+      }),
+    );
+  }
+  const argumentsSource = jvmEditor(
     panel,
-    "最大堆内存（MiB）",
-    "memoryMiB",
-    null,
-    prefs.memoryMib,
+    prefs.jvmArgs ?? `-Xmx${prefs.memoryMib ?? 1024}M`,
   );
-  mem.type = "number";
-  mem.min = "256";
-  mem.step = "128";
   const choices = el("datalist");
   choices.id = "known-java";
   panel.append(choices);
@@ -283,10 +297,10 @@ async function renderStartupSettings(view) {
           ...prefs,
           java: java.value || null,
           jar: jar.value,
-          memoryMib: Number(mem.value),
+          jvmArgs: argumentsSource.value,
         };
         await rpc("savePreferences", { preferences });
-        for (const key of ["java", "launchJar", "memoryMiB"])
+        for (const key of ["java", "launchJar", "jvmArgs"])
           drafts.delete(server + "|" + key);
         rememberView();
         note("启动设置已保存");

@@ -1,8 +1,10 @@
 mod backup;
 mod creation;
 mod inspect;
+mod jvm;
 mod maintenance;
 mod modpacks;
+mod performance;
 mod plugins;
 mod preferences;
 mod registry;

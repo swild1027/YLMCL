@@ -6,12 +6,18 @@ import { setTimeout as sleep } from "node:timers/promises";
 import assert from "node:assert/strict";
 import net from "node:net";
 import { checkCatalogNavigation } from "./server-catalog-navigation.mjs";
+import {
+  buildTerminalFixture,
+  checkJvmEditor,
+  checkTerminal,
+} from "./server-terminal-window.mjs";
 const [exe, pkg, scratch] = process.argv.slice(2);
 const liveCatalog = process.argv.includes("--live-catalog");
-const fixtureJar = process.env.YLMCL_TEST_FIXTURE_JAR;
+let fixtureJar = process.env.YLMCL_TEST_FIXTURE_JAR;
 const fixtureJava = process.env.YLMCL_TEST_FIXTURE_JAVA;
+const terminalRegression = process.argv.includes("--terminal-regression");
 assert.equal(
-  Boolean(fixtureJar),
+  Boolean(fixtureJar || terminalRegression),
   Boolean(fixtureJava),
   "configure both JVM test inputs",
 );
@@ -25,6 +31,8 @@ if (![exe, pkg, scratch].every((v) => v && path.isAbsolute(v)))
 const dir = await fs.mkdtemp(path.join(scratch, "window-")),
   data = path.join(dir, "data"),
   s = net.createServer();
+if (terminalRegression)
+  fixtureJar = await buildTerminalFixture(fixtureJava, dir);
 await new Promise((r) => s.listen(0, "127.0.0.1", r));
 const port = s.address().port;
 await new Promise((r) => s.close(r));
@@ -137,6 +145,11 @@ try {
     waitForDebuggerOnStart: false,
   });
   const host = () => run('document.body?.innerText ?? ""');
+  const capture = async (name) =>
+    fs.writeFile(
+      path.join(dir, name + ".png"),
+      Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
+    );
   await poll(
     async () => (await host()).includes("载入此模块"),
     "direct launch",
@@ -481,13 +494,15 @@ try {
       () => inFrame('!!document.querySelector("#content input")'),
       "startup settings",
     );
+    if (terminalRegression) await checkJvmEditor({ inFrame, capture });
     await inFrame(`document.querySelector("#content input").value = ${JSON.stringify(fixtureJava)};
       [...document.querySelectorAll("#content button")].find(b=>b.textContent==="保存启动设置").click();void 0`);
     await poll(
-      () =>
-        inFrame(
-          'document.querySelector("#notice").textContent==="启动设置已保存"',
-        ),
+      async () => {
+        const notice = await inFrame('document.querySelector("#notice").textContent');
+        if (notice && notice !== "启动设置已保存") throw Error(notice);
+        return notice === "启动设置已保存";
+      },
       "startup settings saved",
     );
     await inFrame(
@@ -517,6 +532,20 @@ try {
       path.join(dir, "cockpit-running.png"),
       Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
     );
+    let rawLogs;
+    if (terminalRegression) {
+      await checkTerminal({ inFrame, poll, capture });
+      rawLogs = await inFrame(
+        '[...document.querySelectorAll(".raw-transcript p")].map(node => node.textContent)',
+      );
+      await inFrame(
+        '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="控制面板").click();void 0',
+      );
+      await poll(
+        () => inFrame('!!document.querySelector(".cockpit-actions .danger")'),
+        "return to running cockpit",
+      );
+    }
     await inFrame(
       'document.querySelector(".cockpit-actions .danger").click();void 0',
     );
@@ -527,6 +556,27 @@ try {
         ),
       "test JVM stopped",
     );
+    if (terminalRegression) {
+      assert.equal(rawLogs.length, 2);
+      assert.match(
+        await fs.readFile(rawLogs[0], "utf8"),
+        /Property: Hello World/,
+      );
+      assert.match(
+        await fs.readFile(rawLogs[1], "utf8"),
+        /\x1b\[31m\[Server\/WARN\]/,
+      );
+      await poll(
+        async () =>
+          (await fs.readFile(rawLogs[1], "utf8")).endsWith(
+            "stderr on exit without newline",
+          ),
+        "raw EOF logged",
+      );
+      console.log(
+        "PASS JVM tokens reached Java and original stdout/stderr are complete",
+      );
+    }
     assert.equal(
       await inFrame(
         'document.querySelector(".cockpit-actions .primary").textContent',

@@ -9,7 +9,9 @@ use std::{
 pub struct Preferences {
     pub java: Option<PathBuf>,
     pub jar: String,
-    pub memory_mib: u32,
+    #[serde(rename = "memoryMib", skip_serializing)]
+    legacy_memory_mib: Option<u32>,
+    pub jvm_args: Option<String>,
     pub commands: Vec<String>,
     pub clients: Vec<String>,
     pub order: Vec<String>,
@@ -22,7 +24,8 @@ impl Default for Preferences {
         Self {
             java: None,
             jar: String::new(),
-            memory_mib: 1024,
+            legacy_memory_mib: None,
+            jvm_args: None,
             clients: Vec::new(),
             commands: vec!["list".into(), "save-all".into()],
             order: ["showWorlds", "showBackups", "showMaintenance"]
@@ -36,13 +39,16 @@ impl Default for Preferences {
 }
 impl Preferences {
     pub fn load(dir: &Path) -> Result<Self, String> {
-        match fs::read(dir.join("preferences.json")) {
+        let mut preferences: Self = match fs::read(dir.join("preferences.json")) {
             Ok(b) => serde_json::from_slice(&b).map_err(|e| e.to_string()),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
             Err(e) => Err(e.to_string()),
-        }
+        }?;
+        preferences.normalize();
+        Ok(preferences)
     }
-    pub fn save(&self, dir: &Path) -> Result<(), String> {
+    pub fn save(&mut self, dir: &Path) -> Result<(), String> {
+        self.normalize();
         if self.order.len() != 3
             || !["showWorlds", "showBackups", "showMaintenance"]
                 .iter()
@@ -50,9 +56,7 @@ impl Preferences {
         {
             return Err("概览模块排序无效".into());
         }
-        if !(256..=131072).contains(&self.memory_mib) {
-            return Err("堆内存应在 256 至 131072 MiB 之间".into());
-        }
+        self.jvm_options()?;
         if self.java.as_ref().is_some_and(|p| !p.is_absolute())
             || !self.jar.is_empty() && !super::inspect::filename(&self.jar)
         {
@@ -73,5 +77,31 @@ impl Preferences {
         temp.persist(dir.join("preferences.json"))
             .map_err(|e| e.to_string())?;
         Ok(())
+    }
+    fn normalize(&mut self) {
+        let legacy = self.legacy_memory_mib.take();
+        self.jvm_args
+            .get_or_insert_with(|| format!("-Xmx{}M", legacy.unwrap_or(1024)));
+    }
+    pub fn jvm_options(&self) -> Result<Vec<String>, String> {
+        super::jvm::options(self.jvm_args.as_deref().unwrap_or("-Xmx1024M"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reads_existing_heap_setting_and_writes_only_new_options() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("preferences.json");
+        fs::write(&file, r#"{"memoryMib":3072}"#).unwrap();
+        let mut preferences = Preferences::load(dir.path()).unwrap();
+        assert_eq!(preferences.jvm_options().unwrap(), ["-Xmx3072M"]);
+        preferences.save(dir.path()).unwrap();
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(file).unwrap()).unwrap();
+        assert_eq!(saved["jvmArgs"], "-Xmx3072M");
+        assert!(saved.get("memoryMib").is_none());
     }
 }

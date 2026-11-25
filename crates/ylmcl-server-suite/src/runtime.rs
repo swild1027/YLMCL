@@ -1,8 +1,10 @@
+use crate::performance::Performance;
 use serde_json::{json, Value};
 use std::{
     collections::VecDeque,
+    fs::{self, File},
     io::{BufRead, BufReader, Read, Write},
-    path::Path,
+    path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex},
     thread,
@@ -15,6 +17,9 @@ struct Output {
     seq: u64,
     bytes: usize,
     generation: u128,
+    log_paths: Option<[PathBuf; 2]>,
+    capture_error: Option<String>,
+    performance: Performance,
 }
 #[derive(Default)]
 pub struct Runtime {
@@ -24,10 +29,11 @@ pub struct Runtime {
     stopping: bool,
     recorded: bool,
 }
-fn consume(r: impl Read + Send + 'static, output: Arc<Mutex<Output>>) {
+fn consume(r: impl Read + Send + 'static, mut file: Option<File>, output: Arc<Mutex<Output>>) {
     thread::spawn(move || {
         let mut r = BufReader::new(r);
         let mut line = Vec::new();
+        let mut truncated = false;
         loop {
             let buf = match r.fill_buf() {
                 Ok(buf) if !buf.is_empty() => buf,
@@ -35,29 +41,49 @@ fn consume(r: impl Read + Send + 'static, output: Arc<Mutex<Output>>) {
             };
             let end = buf.iter().position(|b| *b == b'\n');
             let len = end.unwrap_or(buf.len());
-            line.extend_from_slice(&buf[..len.min(8192 - line.len())]);
-            r.consume(len + usize::from(end.is_some()));
-            if end.is_some() {
-                let text = String::from_utf8_lossy(&line).trim_end().to_owned();
-                line.clear();
+            let consumed = len + usize::from(end.is_some());
+            if let Some(Err(error)) = file.as_mut().map(|f| f.write_all(&buf[..consumed])) {
+                file = None;
                 if let Ok(mut out) = output.lock() {
-                    if text.contains("Done (") && text.contains("For help") {
-                        out.ready = true
-                    }
-                    while out.lines.len() >= 1000 || out.bytes + text.len() > 1024 * 1024 {
-                        if let Some(removed) = out.lines.pop_front() {
-                            out.bytes -= removed.len();
-                        } else {
-                            break;
-                        }
-                    }
-                    out.bytes += text.len();
-                    out.seq += 1;
-                    out.lines.push_back(text);
+                    out.capture_error = Some(format!("原始日志写入失败：{error}"));
                 }
             }
+            truncated |= line.len() + len > 8192;
+            line.extend_from_slice(&buf[..len.min(8192 - line.len())]);
+            r.consume(consumed);
+            if end.is_some() {
+                output_line(&output, &line, truncated);
+                line.clear();
+                truncated = false;
+            }
+        }
+        if !line.is_empty() {
+            output_line(&output, &line, truncated);
         }
     });
+}
+
+fn output_line(output: &Mutex<Output>, line: &[u8], truncated: bool) {
+    let mut text = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line)).into_owned();
+    if truncated {
+        text.push_str(" …［完整行见原始日志］");
+    }
+    if let Ok(mut out) = output.lock() {
+        if text.contains("Done (") && text.contains("For help") {
+            out.ready = true;
+        }
+        out.performance.observe(&text, Instant::now());
+        while out.lines.len() >= 1000 || out.bytes + text.len() > 1024 * 1024 {
+            if let Some(removed) = out.lines.pop_front() {
+                out.bytes -= removed.len();
+            } else {
+                break;
+            }
+        }
+        out.bytes += text.len();
+        out.seq += 1;
+        out.lines.push_back(text);
+    }
 }
 impl Runtime {
     pub fn status(&mut self) -> Value {
@@ -82,14 +108,21 @@ impl Runtime {
         } else {
             "starting"
         };
-        json!({"state":state,"pid":self.child.as_ref().map(Child::id)})
+        let mut result = json!({"state":state,"pid":self.child.as_ref().map(Child::id)});
+        if state == "running" {
+            if let Ok(out) = self.output.lock() {
+                result["telemetry"] = out.performance.snapshot(Instant::now());
+            }
+        }
+        result
     }
     pub fn start(
         &mut self,
         root: &Path,
         java: &Path,
         jar: &str,
-        memory_mib: u32,
+        jvm_options: &[String],
+        data: &Path,
     ) -> Result<Value, String> {
         if self.child.is_some() {
             return Err("实例已经运行".into());
@@ -107,6 +140,18 @@ impl Runtime {
         {
             return Err("请选择有效的 Java 可执行文件".into());
         }
+        let generation = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let dir = data.join("output");
+        fs::create_dir_all(&dir).map_err(|e| format!("无法创建原始日志目录：{e}"))?;
+        let paths =
+            ["stdout", "stderr"].map(|stream| dir.join(format!("{generation}-{stream}.log")));
+        let open_log =
+            |path: &Path| File::create_new(path).map_err(|e| format!("无法创建原始日志：{e}"));
+        let stdout = open_log(&paths[0])?;
+        let stderr = open_log(&paths[1])?;
         let mut cmd = Command::new(java);
         #[cfg(windows)]
         {
@@ -115,7 +160,7 @@ impl Runtime {
         }
         let mut p = cmd
             .current_dir(root)
-            .arg(format!("-Xmx{memory_mib}M"))
+            .args(jvm_options)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -123,14 +168,12 @@ impl Runtime {
             .spawn()
             .map_err(|e| e.to_string())?;
         self.output = Arc::new(Mutex::new(Output {
-            generation: std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_nanos(),
+            generation,
+            log_paths: Some(paths),
             ..Default::default()
         }));
-        consume(p.stdout.take().unwrap(), self.output.clone());
-        consume(p.stderr.take().unwrap(), self.output.clone());
+        consume(p.stdout.take().unwrap(), Some(stdout), self.output.clone());
+        consume(p.stderr.take().unwrap(), Some(stderr), self.output.clone());
         self.child = Some(p);
         self.failed = false;
         self.stopping = false;
@@ -199,8 +242,13 @@ impl Runtime {
             .iter()
             .skip((offset.unwrap_or(first) - first) as usize)
             .collect();
+        let telemetry = self
+            .child
+            .as_ref()
+            .and_then(|_| out.ready.then(|| out.performance.snapshot(Instant::now())));
         Ok(
-            json!({"cursor":{"generation":generation,"offset":out.seq},"lines":lines,"reset":offset.is_none()}),
+            json!({"cursor":{"generation":generation,"offset":out.seq},"lines":lines,"reset":offset.is_none(),
+            "rawLogs":out.log_paths,"captureError":out.capture_error,"telemetry":telemetry}),
         )
     }
     fn warnings(&self) -> Vec<String> {

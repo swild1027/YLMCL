@@ -382,7 +382,7 @@ impl Service {
                 return serde_json::to_value(prefs).map_err(|e| e.to_string());
             }
             "savePreferences" => {
-                let p: Preferences = serde_json::from_value(req["preferences"].clone())
+                let mut p: Preferences = serde_json::from_value(req["preferences"].clone())
                     .map_err(|e| e.to_string())?;
                 p.save(&dir)?;
                 return Ok(Value::Null);
@@ -460,7 +460,8 @@ impl Service {
                     &root,
                     &path(&req, "java")?,
                     field(&req, "jar")?,
-                    Preferences::load(&dir)?.memory_mib,
+                    &Preferences::load(&dir)?.jvm_options()?,
+                    &dir,
                 )
             }
             "stop" if !stopped => server.runtime.stop(),
@@ -572,9 +573,13 @@ impl Service {
                     &json!({"time":now(),"op":"backup","id":snapshot["id"]}),
                 )?;
                 maintenance::apply(&root, &draft, revision)?;
-                server
-                    .runtime
-                    .start(&root, &java, jar, Preferences::load(&dir)?.memory_mib)?;
+                server.runtime.start(
+                    &root,
+                    &java,
+                    jar,
+                    &Preferences::load(&dir)?.jvm_options()?,
+                    &dir,
+                )?;
                 server.runtime.await_ready()
             }
             _ => Err("此操作与当前运行状态冲突，请在服务器停止后创建备份".into()),

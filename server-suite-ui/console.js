@@ -754,71 +754,7 @@ async function show(next, mode = "Vanilla") {
       state,
     );
   } else if (page === "logs") {
-    const tools = group(view, "日志筛选");
-    const query = field(tools, "查找日志", "logSearch");
-    const follow = el("input");
-    follow.type = "checkbox";
-    follow.checked = true;
-    const label = el("label", null, "toggle");
-    label.append(follow, document.createTextNode("跟随最新输出"));
-    tools.append(label);
-    const out = el("pre");
-    out.setAttribute("aria-label", "服务端输出");
-    view.append(out);
-    let reading = false;
-    let cursor = null;
-    let cache = [];
-    const render = () => {
-      const word = query.value.trim().toLowerCase();
-      const txt =
-        cache
-          .filter((l) => !word || l.toLowerCase().includes(word))
-          .join("\n") || (word ? "无匹配日志" : "等待服务端输出");
-      if (out.textContent !== txt) {
-        out.textContent = txt;
-        if (follow.checked) out.scrollTop = out.scrollHeight;
-      }
-    };
-    query.addEventListener("input", render);
-    const refresh = async () => {
-      if (reading || document.hidden) return;
-      reading = true;
-      try {
-        const batch = await rpc("logTail", { cursor });
-        if (turn !== epoch) return;
-        cursor = batch.cursor;
-        cache = (batch.reset ? batch.lines : cache.concat(batch.lines)).slice(
-          -1000,
-        );
-        render();
-      } finally {
-        reading = false;
-      }
-    };
-    await refresh();
-    if (turn !== epoch) return;
-    logTimer = setInterval(() => refresh().catch((e) => note(e.message)), 3500);
-    const prefs = await rpc("preferences");
-    const cmd = field(view, "发送控制台命令", "cmd");
-    row(
-      view,
-      ...prefs.commands.map((c) =>
-        button(c, async () => {
-          cmd.value = c;
-          cmd.oninput();
-          cmd.focus();
-        }),
-      ),
-    );
-    row(
-      view,
-      button("发送", async () => {
-        await rpc("command", { line: cmd.value });
-        cmd.value = "";
-        cmd.oninput();
-        await refresh();
-      }),
-    );
+    await renderTerminal(view, turn, status);
   } else if (page === "players") {
     const a = group(view, "在线玩家");
     a.append(

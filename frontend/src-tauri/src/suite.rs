@@ -32,6 +32,17 @@ pub async fn suite_pack_files(
 }
 
 #[tauri::command]
+pub async fn suite_prepare_java(
+    service: tauri::State<'_, Arc<AppService>>,
+    version: String,
+) -> Result<PathBuf, String> {
+    service
+        .server_java(&version)
+        .await
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub async fn suite_create_server(
     paths: tauri::State<'_, ShellPaths>,
     service: tauri::State<'_, Arc<AppService>>,

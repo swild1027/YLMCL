@@ -128,6 +128,7 @@ pub fn run() -> tauri::Result<()> {
             suite::suite_pack_files,
             suite::suite_pack_search,
             suite::suite_create_server,
+            suite::suite_prepare_java,
             java::list_java,
             java::discover_java,
             java::scan_java,

@@ -94,6 +94,7 @@ export default function ServerConsoleHost({ onBack, onExtensions, suspended, nat
           gameVersions: "list_versions",
           packSearch: "suite_pack_search",
           packReleases: "suite_pack_files",
+          prepareJava: "suite_prepare_java",
         } as const;
         if (request.op === "creationPending" || request.op === "waitForCreation" || request.op === "createServer") {
           if (request.op === "createServer" && !pendingCreation) {
@@ -109,7 +110,9 @@ export default function ServerConsoleHost({ onBack, onExtensions, suspended, nat
         }
         if (typeof request.op === "string" && Object.hasOwn(acquisition, request.op)) {
           const command = acquisition[request.op as keyof typeof acquisition];
-          const value = await invoke(command, { request: request.input });
+          const value = await invoke(command, request.op === "prepareJava"
+            ? { version: request.version }
+            : { request: request.input });
           if (source === frame.current?.contentWindow)
             source.postMessage({ serial, value }, "*");
           return;

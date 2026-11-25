@@ -1,0 +1,132 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { promisify } from "node:util";
+
+export async function buildTerminalFixture(java, dir) {
+  const home = path.dirname(java);
+  const run = promisify(execFile);
+  const source = path.join(dir, "TerminalFixture.java");
+  await fs.writeFile(
+    source,
+    String.raw`
+import java.io.*;
+import java.lang.management.ManagementFactory;
+public class TerminalFixture {
+  public static void main(String[] args) throws Exception {
+    System.out.println("Done (0.1s)! For help, type help");
+    System.out.println("JVM Options: " + ManagementFactory.getRuntimeMXBean().getInputArguments());
+    System.out.println("Property: " + System.getProperty("fixture.label"));
+    System.out.println("[Server/INFO]: <Alex> Hello from test");
+    System.err.println("\u001b[31m[Server/WARN]: Colored stderr\u001b[0m");
+    var reader = new BufferedReader(new InputStreamReader(System.in));
+    for (String line; (line = reader.readLine()) != null;) {
+      if (line.equals("stop")) break;
+      if (line.equals("tps") || line.equals("tps-ok")) {
+        String first = line.equals("tps") ? "14.2" : "20.0";
+        System.out.println("[Server/INFO]: TPS from last 1m, 5m, 15m: " + first + ", 19.5, 20.0");
+      }
+    }
+    System.err.print("stderr on exit without newline");
+  }
+}`,
+  );
+  await run(path.join(home, "javac.exe"), ["-d", dir, source], {
+    windowsHide: true,
+  });
+  const jar = path.join(dir, "terminal-fixture.jar");
+  await run(
+    path.join(home, "jar.exe"),
+    ["cfe", jar, "TerminalFixture", "-C", dir, "TerminalFixture.class"],
+    { windowsHide: true },
+  );
+  return jar;
+}
+
+export async function checkJvmEditor({ inFrame, capture }) {
+  const toggle = 'document.querySelector(".jvm-toolbar button").click()';
+  await inFrame(`${toggle}; const flags = document.querySelector(".jvm-source textarea");
+    flags.value = '-Xms256M -Xmx640M "-Dfixture.label=Hello World"'; flags.dispatchEvent(new Event("input")); void 0`);
+  await capture("jvm-source");
+  await inFrame(`${toggle}; void 0`);
+  assert.equal(
+    await inFrame('document.querySelector("input[type=range]").value'),
+    "640",
+  );
+  await inFrame(`const slider = document.querySelector('input[type=range]');
+    slider.value = 768; slider.dispatchEvent(new Event("input")); void 0`);
+  const checkbox =
+    'document.querySelector(".jvm-visual input[type=checkbox]").click()';
+  await inFrame(`${checkbox}; ${toggle}; void 0`);
+  const getSource = () =>
+    inFrame('document.querySelector(".jvm-source textarea").value');
+  let source = await getSource();
+  assert.match(source, /-Xms768M -Xmx768M -XX:\+UseG1GC/);
+  assert.ok(source.includes('"-Dfixture.label=Hello World"'));
+  await inFrame(`${toggle}; ${checkbox}; void 0`);
+  source = await getSource();
+  assert.doesNotMatch(source, /UseG1GC/);
+  assert.match(source, /-Xms768M -Xmx768M/);
+  assert.ok(source.includes('"-Dfixture.label=Hello World"'));
+  await capture("jvm-controls");
+}
+
+export async function checkTerminal({ inFrame, poll, capture }) {
+  const click = (text) =>
+    inFrame(
+      `[...document.querySelectorAll("#content button")].find(b=>b.textContent===${JSON.stringify(text)}).click();void 0`,
+    );
+  const output = () =>
+    inFrame('document.querySelector(".raw-terminal")?.innerText ?? ""');
+  await click("控制台");
+  await poll(
+    async () => (await output()).includes("Property: Hello World"),
+    "quoted JVM argument reached Java",
+  );
+  assert.match(await output(), /-Xms768M, -Xmx768M/);
+  await click("玩家聊天");
+  assert.match(await output(), /<Alex> Hello from test/);
+  assert.doesNotMatch(await output(), /Colored stderr/);
+  await click("警告与报错");
+  await poll(
+    async () => (await output()).includes("Colored stderr"),
+    "colored stderr warning",
+  );
+  assert.doesNotMatch(await output(), /<Alex>/);
+  assert.equal(
+    await inFrame(
+      'document.querySelector(".terminal-line > span").style.color',
+    ),
+    "rgb(249, 117, 131)",
+  );
+  await click("全部日志");
+  const command = (value) =>
+    inFrame(`(() => { const commandField = document.querySelector(".terminal-panel input[autocomplete=off]");
+    commandField.value = ${JSON.stringify(value)};
+    commandField.dispatchEvent(new KeyboardEvent("keydown", {key:"Enter"})); })()`);
+  for (let index = 1; index <= 3; ++index) {
+    await command("tps");
+    await poll(
+      async () =>
+        (await output()).split("14.2, 19.5, 20.0").length - 1 === index,
+      "TPS report " + index,
+    );
+    assert.equal(
+      await inFrame('document.querySelector(".tps-warning").hidden'),
+      index < 3,
+    );
+  }
+  await capture("terminal-tps");
+  await command("tps-ok");
+  await poll(
+    () => inFrame('document.querySelector(".tps-warning").hidden'),
+    "TPS recovered",
+  );
+  const recall = await inFrame(`(() => {
+    const field = document.querySelector(".terminal-panel input[autocomplete=off]");
+    field.dispatchEvent(new KeyboardEvent("keydown", {key:"ArrowUp"}));
+    return field.value;
+  })()`);
+  assert.equal(recall, "tps-ok");
+}

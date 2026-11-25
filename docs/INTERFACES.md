@@ -25,6 +25,8 @@ Windows 宿主与命令行通过 `ylmcl-suite-ipc` 连接同一个本机管理�
 
 顶栏「扩展与模块」使用 `suite_info` 读取安装状态，载入通过 `suite_pick` 与 `suite_install_local` 完成。签名安装成功后，宿主显示并打开服主端。停用或换版先锁定安装指针，通过 `retireManager` 请求已运行的管理器退出。管理器排他核对正在执行的操作、运行中的服务器和待执行维护，接受退出后拒绝新操作。宿主确认进程退出后才变更安装指针。上一版管理器使用原有的空闲退出计时，宿主在同一页面等待其进程结束。
 
-驾驶舱使用 `status` 的进程状态及 `start`、`stop` 的回执。采集接入点在 `server-suite-ui/dashboard.js` 的状态渲染中，当前管理器提供状态和 PID，玩家数、TPS、堆内存占用率在取得观测值前显示空值。
+驾驶舱使用 `status` 的进程状态及 `start`、`stop` 的回执。套件从 Paper 控制台的 `tps` 输出读取最近一分钟 TPS。三条连续低于 15 的有效回执触发告警，恢复到 15 或样本超过 120 秒时清除。其他指标在取得观测值前显示空值。 `logTail` 提供同一观测与一次运行的原始 stdout/stderr 路径。管理器将字节流分别写入自身的数据目录，实时尾部使用分代游标与有界缓冲。
+
+启动设置的唯一参数来源为 `jvmArgs` 原文。管理器能从现有 `memoryMib` 记录还原 `-Xmx`，保存时写出原文参数。常规启动和维护后启动从同一 Rust 解析器取得参数，并直接传给 Java。原版及加载器的既有启动目标继续由套件解析。 `suite_prepare_java` 沿用 AppService 的 Minecraft 版本元数据和 Java 存储。
 
 套件分开构建。宿主在编译时读取 `YLMCL_SUITE_PUBLIC_KEY`（32 字节 Ed25519 公钥，以十六进制表示）。测试和分发使用各自的签名密钥与宿主。未配置公钥的构建会拒绝安装。使用同一公钥环境变量运行 `node scripts/pack-server-suite.mjs <suite.exe> <私钥 PEM> <新包路径>` 生成离线包。管理进程的测试命令为 `node scripts/server-suite-smoke.mjs <套件 exe 绝对路径> <已有测试父目录> <JDK 根目录>`，每次在新的子目录中执行。

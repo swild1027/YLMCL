@@ -74,8 +74,10 @@ try {
     } else if (name === "console.js") {
       bytes = Buffer.concat([
         bytes,
-        Buffer.from("\n"),
-        fs.readFileSync(path.join(root, "server-suite-ui/dashboard.js")),
+        ...["dashboard.js", "jvm-editor.js", "terminal.js"].flatMap((entry) => [
+          Buffer.from("\n"),
+          fs.readFileSync(path.join(root, "server-suite-ui", entry)),
+        ]),
       ]);
     } else if (name === "console.css") {
       bytes = Buffer.concat([
