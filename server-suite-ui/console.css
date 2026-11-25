@@ -1,5 +1,6 @@
 /* The signed build prepends the launcher's shared colors, font and shell dimensions. */
 :root {
+  --radius: 8px;
   --copper: #e4b28e;
   --copper-ink: #38291f;
   --rail-bg: color-mix(in srgb, var(--bg) 40%, var(--surface));
@@ -11,7 +12,8 @@ html, body, .shell { height: 100%; overflow: hidden; }
 .shell { display: grid; grid-template-columns: var(--shell-rail) minmax(0, 1fr); }
 aside, main, pre { scrollbar-width: thin; scrollbar-color: var(--border) transparent; overscroll-behavior: contain; }
 aside {
-  background: var(--rail-bg); border-right: 1px solid var(--border);
+  background: color-mix(in srgb, var(--rail-bg) 93%, transparent);
+  backdrop-filter: blur(10px); border-right: 1px solid var(--border);
   padding: 19px 13px 12px; display: flex; flex-direction: column; min-height: 0; overflow-y: auto;
 }
 aside header { display: flex; gap: 9px; align-items: center; padding: 5px 8px; margin-bottom: 30px; }
@@ -23,7 +25,7 @@ aside select { width: 100%; margin: 6px 0 18px; text-overflow: ellipsis; }
 nav { display: grid; gap: 3px; }
 button, input, select, textarea { font: inherit; color: inherit; }
 button {
-  min-height: 36px; padding: 6px 12px; border: 1px solid var(--border); border-radius: 6px;
+  min-height: 36px; padding: 6px 12px; border: 1px solid var(--border); border-radius: var(--radius);
   background: var(--surface); cursor: pointer;
 }
 button:hover { background: var(--surface-hover); }
@@ -32,7 +34,7 @@ button.primary { color: var(--accent-ink); background: var(--accent); border-col
 button.primary:hover { filter: brightness(.95); }
 nav button, #library {
   display: flex; gap: 10px; align-items: center; height: 40px; padding: 0 12px;
-  color: var(--muted); background: transparent; border: 0; border-radius: 7px; text-align: left;
+  color: var(--muted); background: transparent; border: 0; border-radius: var(--radius); text-align: left;
 }
 nav button:hover, #library:hover { color: var(--text); background: var(--surface); }
 nav button[aria-current="page"], body[data-page="servers"] #library {
@@ -56,7 +58,7 @@ p { margin: 8px 0 14px; color: var(--muted); }
 .row + .row { margin-top: 8px; }
 label, small { font-size: 13px; color: var(--muted); }
 input, select, textarea {
-  min-width: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: 6px; background: var(--bg);
+  min-width: 0; padding: 7px 10px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--bg);
 }
 input[type="checkbox"] { accent-color: var(--accent); }
 .field { display: grid; gap: 5px; margin: 10px 0; max-width: 55rem; }
@@ -84,7 +86,7 @@ output:not(:empty) {
 .runtime-state[data-state="failed"] { color: var(--danger); }
 .runtime-state:is([data-state="running"],[data-state="failed"])::before { background: currentColor; }
 .command-deck {
-  border: 1px solid var(--border); border-radius: calc(var(--radius) + 2px); overflow: hidden;
+  border: 1px solid var(--border); border-radius: var(--radius); overflow: hidden;
   margin-bottom: 18px; background: var(--surface);
 }
 .command-deck .summary {
@@ -101,7 +103,6 @@ output:not(:empty) {
 .command-deck .identity { display: grid; justify-items: start; gap: 4px; }
 .command-deck .identity > strong { font-size: clamp(22px, 2.4vw, 32px); line-height: 1.25; letter-spacing: -.035em; }
 .command-deck .identity .row { margin-top: 11px; }
-.command-deck .primary { background: var(--copper); color: var(--copper-ink); }
 .command-block {
   flex: none; width: clamp(72px, 10vw, 132px); height: auto; image-rendering: pixelated;
   margin-right: clamp(4px, 3vw, 40px);
@@ -115,11 +116,43 @@ output:not(:empty) {
 .overview-grid .field:first-of-type { margin-top: 0; }
 pre, .editor textarea {
   font: 13px/1.6 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
-  background: var(--bg); border: 1px solid var(--border); border-radius: 6px; padding: 12px;
+  background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px;
 }
 pre { max-height: 52vh; overflow: auto; }
 .editor textarea { width: 100%; resize: vertical; }
-.server-actions { display: flex; justify-content: flex-end; margin-bottom: 16px; }
+.server-tools { margin: 0 0 12px; }
+.library-choices {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; margin-bottom: 16px;
+}
+.library-card {
+  position: relative; display: grid; grid-template-columns: minmax(0, 1fr) auto;
+  align-content: end; text-align: start; padding: 22px; min-height: 168px;
+  border-radius: var(--radius); color: var(--text); background: var(--surface);
+}
+.library-card > svg:first-child { width: 27px; height: 27px; margin-bottom: 24px; }
+.library-card strong { grid-column: 1 / -1; font-size: 20px; line-height: 1.4; }
+.library-card span { grid-column: 1 / -1; margin-top: 4px; font-size: 13px; color: var(--muted); }
+.library-card.primary span { color: inherit; font-weight: 450; }
+.library-card > svg:nth-of-type(2) { position: absolute; right: 17px; top: 17px; width: 16px; }
+.library-block {
+  position: absolute; right: 25px; top: 39px; width: clamp(36px, 4vw, 64px);
+  height: auto; image-rendering: pixelated; pointer-events: none;
+}
+.library-card[aria-expanded="true"] { border-color: var(--muted); background: var(--surface-hover); }
+.import-directory .field { margin: 0 0 12px; }
+.import-directory .field input, .import-directory .field button { height: 36px; }
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion="true"]) .library-card {
+    transition: transform 120ms ease-out, background-color 120ms ease-out;
+  }
+  :root:not([data-reduce-motion="true"]) .library-card:hover { transform: translateY(-2px); }
+}
+@media (max-width: 620px) {
+  .library-choices { grid-template-columns: 1fr; gap: 10px; }
+  .library-card { padding: 16px; min-height: 120px; }
+  .library-card > svg:first-child { margin-bottom: 10px; width: 22px; height: 22px; }
+  .library-block { top: 18px; right: 42px; }
+}
 .create-tabs {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -171,6 +204,7 @@ pre { max-height: 52vh; overflow: auto; }
   aside header { justify-content: center; padding: 0; margin-bottom: 20px; }
   aside header div, aside > label, nav button span, #library span { display: none; }
   aside select { font-size: 12px; padding-inline: 2px; }
+  aside select:disabled { visibility: hidden; }
   nav button, #library { justify-content: center; padding: 0; height: 44px; }
   main { padding: 18px; }
 }

@@ -31,10 +31,11 @@ function rememberView() {
   );
 }
 const pages = {
-  overview: "运行概览",
+  overview: "仪表盘",
   logs: "控制台",
-  plugins: "插件与维护",
-  backups: "世界备份",
+  plugins: "模组插件",
+  players: "玩家管理",
+  backups: "备份恢复",
   history: "服务日志",
   preferences: "工作台设置",
 };
@@ -42,9 +43,8 @@ const pageIcons = {
   overview: "LayoutDashboard",
   logs: "Terminal",
   plugins: "Puzzle",
+  players: "Users",
   backups: "Archive",
-  history: "ScrollText",
-  preferences: "Settings",
 };
 const createChoices = [
   ["Vanilla", "原版", "从 Minecraft 官方版本目录选择"],
@@ -151,7 +151,7 @@ function field(parent, label, key, pick, initial = "") {
         const path = await rpc("pick", { kind: pick });
         if (path) {
           input.value = path;
-          input.oninput();
+          input.dispatchEvent(new Event("input"));
         }
       }),
     );
@@ -532,6 +532,99 @@ async function mutate(op, args = {}) {
   note("操作已完成");
   return result;
 }
+function libraryCard(title, description, icon, action, primary = false) {
+  const card = catalogButton("", action, primary);
+  card.classList.add("library-card");
+  card.append(
+    $("#icon-" + icon).content.cloneNode(true),
+    el("strong", title),
+    el("span", description),
+    $("#icon-ArrowUpRight").content.cloneNode(true),
+  );
+  return card;
+}
+
+function renderServerLibrary(view) {
+  const choices = el("div", null, "library-choices");
+  const create = libraryCard(
+    "新建服务端",
+    "从原版、Paper 或社区整合包开始",
+    "Plus",
+    () => show("create"),
+    true,
+  );
+  const block = $(".block").cloneNode();
+  block.className = "library-block";
+  create.append(block);
+  const take = el("article", null, "import-directory");
+  take.id = "import-directory";
+  take.hidden = true;
+  const load = libraryCard(
+    "导入已有服务端",
+    "选择本机目录，识别核心与世界",
+    "FolderOpen",
+    () => {
+      take.hidden = !take.hidden;
+      load.setAttribute("aria-expanded", String(!take.hidden));
+      if (!take.hidden) take.querySelector("button").focus();
+    },
+  );
+  load.setAttribute("aria-controls", take.id);
+  load.setAttribute("aria-expanded", "false");
+  choices.append(create, load);
+  view.append(choices, take);
+  const root = field(take, "服务器所在目录", "import", "folder");
+  root.readOnly = true;
+  root.placeholder = "点击浏览选择目录";
+  const result = el("div");
+  const identify = button(
+    "识别目录",
+    async () => {
+      result.replaceChildren();
+      const selected = root.value.trim();
+      if (!selected) throw Error("请先选择服务端所在目录");
+      const v = await rpc("inspect", { root: selected });
+      if (!take.isConnected || take.hidden || root.value.trim() !== selected)
+        return;
+      const preview = entry(
+        result,
+        v.kind + " · " + v.name,
+        "世界：" +
+          v.worlds.join("、") +
+          "　启动脚本：" +
+          v.scripts.join("、") +
+          "　JAR：" +
+          v.jars.join("、"),
+      );
+      preview.append(
+        button(
+          "接入这个目录",
+          async () => {
+            const added = await rpc("register", { root: selected });
+            await listServers(added.id);
+            await show("overview");
+          },
+          true,
+        ),
+      );
+    },
+    true,
+  );
+  root.addEventListener("input", () => result.replaceChildren());
+  row(take, identify);
+  take.append(result);
+  for (const s of servers) {
+    const item = entry(view, s.name, s.kind + " · " + s.root);
+    item.append(
+      button("管理", async () => {
+        server = s.id;
+        $("#server").value = server;
+        await show("overview");
+      }),
+    );
+  }
+}
+
 async function show(next, mode = "Vanilla") {
   clearInterval(logTimer);
   const turn = ++epoch;
@@ -546,7 +639,8 @@ async function show(next, mode = "Vanilla") {
   const nav = $("nav");
   nav.replaceChildren();
   if (current)
-    for (const [key, label] of Object.entries(pages)) {
+    for (const key of Object.keys(pageIcons)) {
+      const label = pages[key];
       const b = button("", () => show(key));
       b.append(
         $("#icon-" + pageIcons[key]).content.cloneNode(true),
@@ -566,55 +660,7 @@ async function show(next, mode = "Vanilla") {
     return;
   }
   if (page === "servers") {
-    const actions = el("div", null, "server-actions");
-    actions.append(catalogButton("新建服务端", () => show("create"), true));
-    view.append(actions);
-    for (const s of servers) {
-      const item = entry(view, s.name, s.kind + " · " + s.root);
-      item.append(
-        button("管理", async () => {
-          server = s.id;
-          $("#server").value = server;
-          await show("overview");
-        }),
-      );
-    }
-    const take = group(view, "接入已有服务端"),
-      root = field(take, "服务端所在目录", "import", "folder");
-    root.readOnly = true;
-    root.placeholder = "点击浏览选择目录";
-    row(
-      take,
-      button(
-        "识别目录",
-        async () => {
-          const selected = root.value.trim();
-          const v = await rpc("inspect", { root: selected });
-          const preview = entry(
-            take,
-            v.kind + " · " + v.name,
-            "世界：" +
-              v.worlds.join("、") +
-              "　启动脚本：" +
-              v.scripts.join("、") +
-              "　JAR：" +
-              v.jars.join("、"),
-          );
-          preview.append(
-            button(
-              "接入这个目录",
-              async () => {
-                const added = await rpc("register", { root: selected });
-                await listServers(added.id);
-                await show("overview");
-              },
-              true,
-            ),
-          );
-        },
-        true,
-      ),
-    );
+    renderServerLibrary(view);
     return;
   }
   const [status, lineage] = await Promise.all([rpc("status"), rpc("lineage")]);
@@ -645,6 +691,12 @@ async function show(next, mode = "Vanilla") {
     view.append(l);
   }
   if (page === "overview") {
+    const tools = row(
+      view,
+      button("工作台设置", () => show("preferences")),
+      button("服务日志", () => show("history")),
+    );
+    tools.classList.add("server-tools");
     const [facts, prefs, backups, plan] = await Promise.all([
       rpc("details"),
       rpc("preferences"),
@@ -828,6 +880,26 @@ async function show(next, mode = "Vanilla") {
         await refresh();
       }),
     );
+  } else if (page === "players") {
+    const a = group(view, "在线玩家");
+    a.append(
+      el(
+        "p",
+        status.state === "running"
+          ? "查询当前在线玩家，结果将显示在服务端控制台。"
+          : "服务器就绪后可查询在线玩家。",
+      ),
+    );
+    const query = button(
+      "查询在线玩家",
+      async () => {
+        await rpc("command", { line: "list" });
+        await show("logs");
+      },
+      true,
+    );
+    query.disabled = status.state !== "running";
+    a.append(query);
   } else if (page === "plugins") {
     const [items, plan, prefs] = await Promise.all([
       rpc("plugins"),

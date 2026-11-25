@@ -56,8 +56,10 @@ try {
               "Terminal",
               "Puzzle",
               "Archive",
-              "ScrollText",
-              "Settings",
+              "Plus",
+              "FolderOpen",
+              "ArrowUpRight",
+              "Users",
               "Server",
             ]
               .map(

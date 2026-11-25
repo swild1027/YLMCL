@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import { ArrowLeft, FolderOpen, Maximize2, Minus, X } from "lucide-react";
+import WorkspaceNav from "./WorkspaceNav";
+import { FolderOpen, Maximize2, Minus, X } from "lucide-react";
 import { windowAction } from "../window";
 import { nativeInstances } from "../lib/nativeInstancesGateway";
 import { nativeJava } from "../lib/nativeJavaGateway";
@@ -205,31 +206,17 @@ export default function ServerConsoleHost({ onBack, onSwitch, managing, native }
   return (
     <div className="suite-shell">
       <header className="titlebar">
-        <button className="command-trigger" onClick={onBack}>
-          <ArrowLeft size={15} />
-          玩家启动器
-        </button>
+        <WorkspaceNav mode="server" managing={managing} busy={!!busy}
+          onClient={onBack} onServer={() => onSwitch("server-console")}
+          onManage={() => { setError(""); setNotice(""); onSwitch(managing ? "server-console" : "server-suite"); }} />
         <div
           className="titlebar-drag"
           onMouseDown={(e) => {
             if (e.button === 0 && native) void windowAction("drag");
           }}
         >
-          <span className="breadcrumb">{managing ? "套件管理" : "服主控制台"}</span>
+          {managing && <span className="breadcrumb">套件管理</span>}
         </div>
-        {(installed || managing) && (
-          <button
-            className="command-trigger"
-            disabled={!!busy}
-            onClick={() => {
-              setError("");
-              setNotice("");
-              onSwitch(managing ? "server-console" : "server-suite");
-            }}
-          >
-            {managing ? "返回控制台" : "套件管理"}
-          </button>
-        )}
         {native && (
           <div className="window-controls">
             <button

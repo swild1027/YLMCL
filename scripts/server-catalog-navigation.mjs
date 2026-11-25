@@ -3,14 +3,22 @@ import assert from "node:assert/strict";
 // Hold replies at the host boundary so every click below happens in a known order.
 function holdSearches() {
   const requests = [];
+  let paperReads = 0;
   function receive(event) {
     const { channel, request, serial } = event.data ?? {};
     if (
       event.source !== document.querySelector("iframe")?.contentWindow ||
-      channel !== "ylmcl.suite" ||
-      request?.op !== "packSearch"
+      channel !== "ylmcl.suite"
     )
       return;
+    if (request?.op === "paperVersions") {
+      // An offline navigation test must not leave a live manager request in flight.
+      event.stopImmediatePropagation();
+      paperReads += 1;
+      event.source.postMessage({ serial, error: "测试中的离线 Paper 目录" }, "*");
+      return;
+    }
+    if (request?.op !== "packSearch") return;
     event.stopImmediatePropagation();
     requests.push({
       input: request.input,
@@ -20,6 +28,9 @@ function holdSearches() {
   window.addEventListener("message", receive, true);
   window.catalogProbe = {
     requests,
+    get paperReads() {
+      return paperReads;
+    },
     close() {
       window.removeEventListener("message", receive, true);
     },
@@ -63,6 +74,7 @@ export async function checkCatalogNavigation({ run, inFrame, poll }) {
     assert.ok(
       await inFrame("document.body.innerText.includes('选择 Paper 版本')"),
     );
+    assert.equal(await run("catalogProbe.paperReads"), 1);
     await expectClick("返回我的服务器");
     assert.equal(
       await inFrame("document.querySelector('h1').textContent"),

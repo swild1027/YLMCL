@@ -33,7 +33,7 @@ import {
   X,
 } from "lucide-react";
 import { useLauncher } from "./lib/store";
-import commandBlock from "./assets/covers/command_block.png";
+import WorkspaceNav from "./components/WorkspaceNav";
 import type { Instance } from "./lib/types";
 import Home from "./pages/Home";
 import Dialog from "./components/Dialog";
@@ -392,15 +392,6 @@ export default function App() {
               <small>Minecraft Java Edition</small>
             </div>
           </a>
-          <div className="server-workspace-actions">
-            <button className="nav-item" aria-label="服主控制台" title="服主控制台" onClick={() => openServerWorkspace("server-console")}>
-              <img className="workspace-emblem" src={commandBlock} width="20" height="20" alt="" />
-              <span>服主控制台</span>
-            </button>
-            <button className="icon-button" aria-label="套件管理" title="套件管理" onClick={() => openServerWorkspace("server-suite")}>
-              <SettingsIcon size={16} aria-hidden="true" />
-            </button>
-          </div>
           <nav aria-label="主导航">
             <div className="nav-group-label">游玩</div>
             {routes.slice(0, 3).map(({ id, label, icon: Icon }) => (
@@ -496,6 +487,9 @@ export default function App() {
         </aside>
         <div className="workspace">
           <header className="titlebar">
+            <WorkspaceNav mode="client"
+              onServer={() => openServerWorkspace("server-console")}
+              onManage={() => openServerWorkspace("server-suite")} />
             {!versionPage && (
               <div className="history-controls">
                 <button

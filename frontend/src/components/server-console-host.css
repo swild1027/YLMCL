@@ -6,7 +6,7 @@
   background: var(--bg);
   color: var(--text);
 }
-.suite-shell .titlebar { background: var(--bg); z-index: 1; }
+.suite-shell .titlebar { z-index: 1; }
 .suite-shell:has(iframe) .titlebar {
   position: absolute;
   inset: 0 0 auto var(--shell-rail);

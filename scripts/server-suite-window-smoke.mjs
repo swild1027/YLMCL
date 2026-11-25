@@ -170,6 +170,46 @@ try {
     () => inFrame('document.querySelector("h1")?.innerText==="我的服务器"'),
     "signed iframe, contexts " + JSON.stringify(ctx),
   );
+  const modeNav = 'nav[aria-label="工作区模式"]';
+  assert.equal(
+    await run(
+      `document.querySelector('${modeNav} [aria-current="page"]').textContent`,
+    ),
+    "服主端模式",
+  );
+  for (const [width, height] of [
+    [1280, 820],
+    [900, 620],
+    [390, 740],
+  ]) {
+    await send("Emulation.setDeviceMetricsOverride", {
+      width,
+      height,
+      deviceScaleFactor: 1,
+      mobile: false,
+    });
+    const layout = await inFrame(`(() => {
+      const [create, load] = [...document.querySelectorAll(".library-card")].map(b => b.getBoundingClientRect());
+      return { columns: create.top === load.top ? 2 : 1, importClosed: document.querySelector(".import-directory").hidden,
+        fits: document.querySelector("main").scrollWidth <= document.querySelector("main").clientWidth };
+    })()`);
+    assert.deepEqual(layout, {
+      columns: width > 620 ? 2 : 1,
+      importClosed: true,
+      fits: true,
+    });
+    assert.equal(
+      await run(
+        "document.querySelector('.titlebar').scrollWidth <= document.querySelector('.titlebar').clientWidth",
+      ),
+      true,
+    );
+    await fs.writeFile(
+      path.join(dir, "library-" + width + ".png"),
+      Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
+    );
+  }
+  await send("Emulation.clearDeviceMetricsOverride");
   await checkCatalogNavigation({ run, inFrame, poll });
   if (liveCatalog) {
     const click = async (label) => {
@@ -316,6 +356,33 @@ try {
       "PASS original and Paper version selection, real Modrinth search and release list, CurseForge source switch and EULA gate",
     );
   }
+  const cardPoint = await inFrame(`(() => {
+    const r = document.querySelector(".library-card[aria-controls]").getBoundingClientRect();
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+  })()`);
+  const frameOrigin = await run(`(() => {
+    const r = document.querySelector("iframe").getBoundingClientRect();
+    return { x: r.left, y: r.top };
+  })()`);
+  for (const type of ["mousePressed", "mouseReleased"])
+    await send("Input.dispatchMouseEvent", {
+      type,
+      x: frameOrigin.x + cardPoint.x,
+      y: frameOrigin.y + cardPoint.y,
+      button: "left",
+      clickCount: 1,
+    });
+  await poll(
+    () => inFrame('!document.querySelector(".import-directory").hidden'),
+    "open import card",
+  );
+  assert.equal(await inFrame("document.activeElement.textContent"), "浏览");
+  assert.equal(
+    await inFrame(
+      'document.querySelector(".import-directory input").getBoundingClientRect().height',
+    ),
+    36,
+  );
   const root = path.join(dir, "测试工作台");
   await fs.mkdir(root);
   await fs.writeFile(path.join(root, "server.properties"), "motd=test\n");
@@ -339,6 +406,29 @@ try {
     () => inFrame('document.body.innerText.includes("保存启动设置")'),
     "registered overview",
   );
+  assert.deepEqual(
+    await inFrame(
+      '[...document.querySelectorAll("nav button")].map(b => b.textContent)',
+    ),
+    ["仪表盘", "控制台", "模组插件", "玩家管理", "备份恢复"],
+  );
+  await inFrame(
+    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="玩家管理").click();void 0',
+  );
+  await poll(
+    () =>
+      inFrame(
+        '[...document.querySelectorAll("button")].some(b=>b.disabled && b.textContent==="查询在线玩家")',
+      ),
+    "stopped player management",
+  );
+  await inFrame(
+    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="仪表盘").click();void 0',
+  );
+  await poll(
+    () => inFrame('document.body.innerText.includes("保存启动设置")'),
+    "dashboard ready",
+  );
   await inFrame(
     '[...document.querySelectorAll("button")].find(b=>b.innerText==="工作台设置").click();void 0',
   );
@@ -347,7 +437,7 @@ try {
     "paired client management",
   );
   await inFrame(
-    '[...document.querySelectorAll("button")].find(b=>b.innerText==="运行概览").click();void 0',
+    '[...document.querySelectorAll("button")].find(b=>b.innerText==="仪表盘").click();void 0',
   );
   await poll(
     () => inFrame('document.body.innerText.includes("保存启动设置")'),
@@ -415,7 +505,7 @@ try {
     Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
   );
   await run(
-    '[...document.querySelectorAll("button")].find(b=>b.innerText==="玩家启动器").click();void 0',
+    '[...document.querySelectorAll("button")].find(b=>b.innerText==="客户端模式").click();void 0',
   );
   await poll(
     () =>
@@ -435,8 +525,10 @@ try {
     path.join(dir, "player.png"),
     Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
   );
+  await run('document.querySelector(".sidebar a[href=\'#settings\']").click();void 0');
+  await poll(() => run('location.hash === "#settings"'), "player settings");
   await run(
-    '[...document.querySelectorAll("button")].find(b=>b.innerText==="服主控制台").click();void 0',
+    '[...document.querySelectorAll("button")].find(b=>b.innerText==="服主端模式").click();void 0',
   );
   await poll(
     () => inFrame('document.body.innerText.includes("保存启动设置")'),
@@ -448,17 +540,18 @@ try {
       () =>
         inFrame(`(() => {
       if (document.querySelector("h1")?.innerText === ${target}) return true;
-      [...document.querySelectorAll("nav button")].find(b => b.innerText === ${target})?.click();
+      [...document.querySelectorAll("nav button, .server-tools button")].find(b => b.innerText === ${target})?.click();
       return false;
     })()`),
       "navigate to " + label,
     );
   }
-  await navigate("插件与维护");
+  await navigate("模组插件");
   await poll(
     () => inFrame('document.body.innerText.includes("查询命令归属")'),
     "plugin commands",
   );
+  await navigate("仪表盘");
   await navigate("服务日志");
   await poll(
     () =>
@@ -478,17 +571,17 @@ try {
     search.value = "保留搜索"; search.dispatchEvent(new Event("input")); void 0`);
   for (let i = 0; i < 10; i++) {
     await run(
-      '[...document.querySelectorAll("button")].find(b=>b.innerText==="玩家启动器").click();void 0',
+      '[...document.querySelectorAll("button")].find(b=>b.innerText==="客户端模式").click();void 0',
     );
     await poll(
       () =>
         run(
-          '!!document.querySelector(".app-shell") && !document.querySelector("iframe")',
+          'location.hash === "#settings" && !!document.querySelector(".app-shell") && !document.querySelector("iframe")',
         ),
       "player mode",
     );
     await run(
-      '[...document.querySelectorAll("button")].find(b=>b.innerText==="服主控制台").click();void 0',
+      '[...document.querySelectorAll("button")].find(b=>b.innerText==="服主端模式").click();void 0',
     );
     await poll(
       () =>
@@ -500,7 +593,7 @@ try {
   }
   const clickButton = (label) =>
     run(
-      `[...document.querySelectorAll("button")].find(b => b.innerText === ${JSON.stringify(label)}).click();void 0`,
+      `[...document.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === ${JSON.stringify(label)} || b.innerText === ${JSON.stringify(label)}).click();void 0`,
     );
   await clickButton("套件管理");
   await poll(
@@ -521,7 +614,7 @@ try {
   const retireMs = Math.round(performance.now() - started);
   assert.equal((await invoke("suite_info")).installed, false);
   async function openManagementFromPlayer() {
-    await clickButton("玩家启动器");
+    await clickButton("客户端模式");
     await poll(
       () => run('!!document.querySelector(".app-shell")'),
       "player after retirement",
@@ -548,7 +641,7 @@ try {
     "installed on management page",
   );
   assert.equal(await run("!!document.querySelector('iframe')"), false);
-  await clickButton("返回控制台");
+  await clickButton("服主端模式");
   await poll(
     () =>
       inFrame(
@@ -567,7 +660,7 @@ try {
   }
   let activeLegacyMs = null;
   if (legacyPackage && process.argv.includes("--wait-legacy")) {
-    await clickButton("返回控制台");
+    await clickButton("服主端模式");
     await poll(
       () =>
         inFrame(

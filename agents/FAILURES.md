@@ -265,6 +265,10 @@
 
 修复后，Windows 签名套件在目录请求未返回时可以返回、改搜及切换来源。受控乱序回执覆盖旧成功、旧错误、离页后回执、重复查询和续页重试；实源真窗另验 Modrinth 和 CurseForge。连续五次在真实热门查询等待期间点击返回，从触发点击至第二次动画帧回调分别为 7.2、10.1、10.7、10.9、10.5 毫秒。原始样本在 `<workspace>-suite-validation/catalog-navigation-final/window-ZyDigG/navigation-timing.json`。
 
+## F46 · Paper 在线目录响应慢时，套件无法立即停用
+
+2026-11-25，服主界面重构验收中，`<workspace>-suite-validation/server-workspace-ui/window-JYbaTC/` 的真实 Paper 版本选项未在真窗脚本的约 54 秒观察窗口内出现。同机直连 Paper 目录曾在 TLS 握手失败，随后独立探测获 HTTP 200，`window-RiXlkn` 的在线真窗重试通过。另一次未使用目录桩的界面验收留下在途 Paper 请求，离开新建页后立即停用曾返回「有套件操作正在执行」。Paper 目录使用管理器代理并占用共享套件租约，界面切换不终止该请求。对照目录桩验收 `window-LMPwWt` 通过空闲停用及旧包升级。此记录只覆盖在途目录查询与套件切换，无运行中 JVM。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

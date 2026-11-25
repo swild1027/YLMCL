@@ -1,0 +1,30 @@
+.workspace-nav { display: flex; align-items: center; gap: 2px; flex: none; }
+.workspace-nav button {
+  display: inline-flex; align-items: center; justify-content: center; gap: 6px;
+  height: 32px; padding: 0 9px; border: 1px solid transparent; border-radius: 6px;
+  background: transparent; color: var(--muted); font: inherit; font-size: 13px;
+  cursor: pointer; white-space: nowrap;
+}
+.workspace-nav button:is(:hover, :focus-visible) { color: var(--text); background: var(--surface-hover); }
+.workspace-nav button:is([aria-current="page"], [aria-pressed="true"]) {
+  border-color: var(--border); background: var(--surface); color: var(--text); font-weight: 650;
+}
+.workspace-nav button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.workspace-nav .workspace-settings { padding: 0; width: 30px; }
+.workspace-nav button:disabled { opacity: .6; cursor: default; }
+.titlebar:has(.workspace-nav) {
+  background: color-mix(in srgb, var(--bg) 92%, transparent);
+  backdrop-filter: blur(10px);
+}
+@media (max-width: 740px) {
+  .workspace-nav button { padding-inline: 6px; }
+  .workspace-nav button:not(.workspace-settings) svg { display: none; }
+}
+@media (max-width: 480px) {
+  .workspace-nav .mode-suffix { display: none; }
+}
+@media (max-width: 359px) {
+  .workspace-nav button:not(.workspace-settings) { width: 32px; }
+  .workspace-nav button:not(.workspace-settings) svg { display: block; }
+  .workspace-nav button > span { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden; }
+}
