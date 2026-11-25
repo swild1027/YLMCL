@@ -1,5 +1,12 @@
 # 主仓当前交接
 
+## 2026-11-25 服主目录响应修复
+
+主仓 `main` 产品提交 `52e7c5607593a1b53c8120e4e86ce959cf530762`。新建服务端的目录读取在页面内处理等待、错误、并发与续页。搜索和发行版仅合并正在执行的相同查询，版本清单在套件页面会话内复用。修复 [F45](FAILURES.md#f45--服主控制台等待热门整合包时吞掉点击切换来源后仍显示旧来源)。无在途派工或未提交产品改动，其他候选和待办见下。
+
+- 本地签名包 `<workspace>-suite-validation/catalog-navigation-final/YLMCL-Server-Suite.zip`，SHA-256 `79cd252e6a4c362480faadbf0f7ee14881877933bb63c413be2fc3e479330284`。沿用下方 `suite-switch-final/YLMCL.exe` 和配对管理器二进制。用户在「套件管理 → 安装其他版本」选择新包升级。
+- Windows 真窗 `window-XGcxgw` 通过签名安装、受控乱序目录回执、Modrinth 搜索与文件选择、CurseForge 的 ATM10 发行版、玩家与控制台往返。独立数据 `window-O7UjMZ` 通过上一签名包向新包切换及服务器登记保留。真实查询中五次返回的第二帧回调中位数 10.5 毫秒，样本在 `window-ZyDigG/navigation-timing.json`。三个目录均在本次签名包旁。仓库级检查通过。本次改动范围为套件页面及回归脚本，未重跑根 Rust、React、独立 Tauri 全套测试或游戏内验收。
+
 ## 2026-11-25 服主目录交互核查
 
 主仓 `main`，审查基线 `dded11c728fee4a04394b28c0f38cfa988f23f87`，产品提交 `f9949609da9f88eb30a664ff6691e206c5a90dab`。用下方「套件停用与换版」交付的 EXE 与签名 ZIP、独立 WebView2 窗口和真实 Modrinth 查询复现 [F45](FAILURES.md#f45--服主控制台等待热门整合包时吞掉点击切换来源后仍显示旧来源)。问题落在套件 JavaScript 的通用按钮处理器。玩家侧为 React/Tauri/Rust，套件页面为独立 HTML/CSS/JavaScript，整合包搜索复用宿主 AppService。待修复目录等待期间的导航、改搜、切源与过期响应处理，并补覆盖请求在途点击的回归。本轮为核查，只记录证据，未改产品代码，无在途派工。其余工作树与未完验收见下。
