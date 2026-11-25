@@ -273,6 +273,10 @@
 
 扩展抽屉原型把停用提示存在抽屉组件自身。从服主端停用成功时，应用回到客户端并重新挂载抽屉，用户看不到回执。初次浏览器回归在等候「套件已停用」时超时，日志见 `<workspace>-suite-validation/extensions-cockpit-final/browser.log`。回执改由 App 的扩展状态持有后，浏览器与 Windows 真窗均可见提示，且服主端标签已隐藏。
 
+## F48 · Node 直接启动带 Windows 扩展前缀的 Java 路径时可能使 HotSpot 退出
+
+2026-11-25，`suite_prepare_java` 为 Minecraft 1.20.5 返回本机 Microsoft Java 21.0.7 的 `\\?\` 规范路径。验收脚本用 Node `execFile` 直接以该字符串执行 `-version`，HotSpot 在 `classLoader.cpp:368` 报 `jimage file name is null`。错误报告见 `<workspace>-suite-validation/jvm-terminal/window-xgRrMO/hs_err_pid64324.log`。复验沿套件使用的 Rust `Command::new` 进程边界，完全相同的路径成功输出 Java 21，见 `window-pw2v84/java-preparation.json`。此反例针对 Node 验收工具的可执行文件参数，和 F42 的 JAR 参数有不同边界。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。
