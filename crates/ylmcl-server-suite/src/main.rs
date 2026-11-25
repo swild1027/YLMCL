@@ -8,6 +8,7 @@ mod performance;
 mod plugins;
 mod preferences;
 mod registry;
+mod rollback;
 mod runtime;
 mod service;
 #[cfg(windows)]

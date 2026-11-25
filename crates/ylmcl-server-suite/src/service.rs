@@ -392,6 +392,13 @@ impl Service {
             "logs" => return Ok(server.runtime.logs()),
             "plugins" => return plugins::list(&root),
             "backups" => return backup::list(&vault),
+            "previewRollback" => {
+                return crate::rollback::preview(
+                    &vault,
+                    field(&req, "backupId")?,
+                    serde_json::from_value(req["scope"].clone()).map_err(|e| e.to_string())?,
+                )
+            }
             "pending" => {
                 let rows = maintenance::pending(&draft)?;
                 return Ok(json!({"revision":maintenance::revision(&rows),"changes":rows}));
@@ -418,7 +425,8 @@ impl Service {
                 return Ok(Value::Null);
             }
             "stage" => return maintenance::stage(&root, &draft, &path(&req, "jar")?),
-            "start" | "stop" | "backup" | "restore" | "maintain" | "clone" | "promote" => (),
+            "start" | "stop" | "backup" | "restore" | "restoreScoped" | "maintain" | "clone"
+            | "promote" => (),
             _ => return Err("未知管理操作".into()),
         }
         let token = field(&req, "requestId")?;
@@ -447,7 +455,8 @@ impl Service {
             let lease = FileLease::try_acquire(&root.join(".ylmcl-server.lease"), false)
                 .map_err(|e| e.to_string())?
                 .ok_or("其他管理进程正在使用此服务端")?;
-            drop(world_locks(&root)?);
+            let _guards = world_locks(&root)?;
+            crate::rollback::recover(&root, &dir)?;
             server.lease = Some(lease)
         }
         store(&receipt, &json!({"request":req}))?;
@@ -475,6 +484,18 @@ impl Service {
                 &registry::new_destination(&self.data, &path(&req, "destination")?)?,
                 None,
             ),
+            "restoreScoped" if stopped => {
+                let _guards = world_locks(&root)?;
+                crate::rollback::apply(
+                    &root,
+                    &dir,
+                    &vault,
+                    field(&req, "backupId")?,
+                    serde_json::from_value(req["scope"].clone()).map_err(|e| e.to_string())?,
+                    field(&req, "planToken")?,
+                )
+            }
+            "restoreScoped" => Err("请保存并停止服务器后再恢复".into()),
             "clone" => {
                 let backup_id = field(&req, "backupId")?;
                 let registry_guard = self.registry.lock().map_err(|e| e.to_string())?;
@@ -566,7 +587,7 @@ impl Service {
                 }
                 let snapshot = {
                     let _guards = world_locks(&root)?;
-                    backup::backup(&root, &vault)?
+                    backup::snapshot(&root, &vault, "beforeMaintenance")?
                 };
                 journal(
                     &dir,

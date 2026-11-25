@@ -120,6 +120,54 @@ input[type="checkbox"] { accent-color: var(--accent); }
 .cockpit-context { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 0 12px; align-items: start; }
 .cockpit-context .entry strong { color: var(--muted); font-size: 12px; font-weight: 500; }
 .cockpit-context .entry small { color: var(--text); font-size: 14px; }
+.config-split {
+  display: grid; grid-template-columns: minmax(14rem, 2fr) minmax(0, 3fr);
+  gap: 12px; margin-top: 16px;
+}
+.config-panel { min-width: 0; display: flex; flex-direction: column; background: var(--bg); border: 1px solid var(--border); border-radius: 8px; }
+.config-panel h3 { margin: 0; padding: 9px 12px; border-bottom: 1px solid var(--border); font-size: 13px; }
+.config-fields { min-height: 18rem; height: min(50vh, 32rem); overflow: auto; }
+.config-fields > p { margin: 10px 12px; }
+.config-field { display: grid; grid-template-columns: minmax(0, 1fr) minmax(76px, 43%); gap: 10px; align-items: center;
+  padding: 7px 12px; min-height: 38px; border-bottom: 1px solid var(--border); overflow-wrap: anywhere; }
+.config-field input:not([type="checkbox"]), .config-field select { width: 100%; }
+.config-field input[role="switch"] {
+  appearance: none; position: relative; justify-self: end; padding: 0; cursor: pointer;
+  width: 32px; height: 18px; border: 1px solid var(--faint); border-radius: 9px; background: var(--raised);
+}
+.config-field input[role="switch"]::before {
+  content: ""; position: absolute; top: 3px; left: 3px; width: 10px; height: 10px;
+  border-radius: 50%; background: var(--muted);
+}
+.config-field input[role="switch"]:checked { background: var(--accent); border-color: var(--accent); }
+.config-field input[role="switch"]:checked::before { left: 17px; background: var(--accent-ink); }
+.config-panel textarea { flex: 1; width: 100%; min-height: 18rem; resize: vertical; padding: 10px 12px;
+  background: #101216; color: #dfebf2; border: 0; border-radius: 0 0 8px 8px;
+  font: 13px/1.65 Consolas, monospace; tab-size: 2; }
+.config-feedback:empty { display: none; }
+.config-document > .row { margin-top: 12px; }
+.backup-panes { display: grid; grid-template-columns: minmax(190px, 2fr) minmax(0, 3fr); gap: 18px; align-items: start; }
+.backup-timeline { margin: 0; padding: 0 0 0 16px; max-height: 52vh; overflow: auto; list-style: none; }
+.backup-timeline li { border-left: 1px solid var(--border); padding: 0 0 8px 12px; position: relative; }
+.backup-timeline li::before { content: ""; position: absolute; left: -3px; top: 18px; width: 5px; height: 5px; border-radius: 100%; background: var(--muted); }
+.backup-timeline button { width: 100%; text-align: start; border-color: transparent; }
+.backup-timeline button[aria-pressed="true"] { border-color: var(--border); background: var(--raised); }
+.backup-timeline small { display: block; }
+.backup-detail { background: var(--bg); border: 1px solid var(--border); border-radius: 8px; padding: 12px; }
+.backup-detail h3 { margin: 0; font-size: 15px; }
+.backup-detail details { margin-top: 10px; }
+.rollback-dialog { width: min(530px, calc(100vw - 24px)); max-height: 88vh; border: 1px solid var(--border); border-radius: 8px; padding: 16px; color: var(--text); background: var(--surface); }
+.rollback-dialog::backdrop { background: #06090ab8; }
+.rollback-options { display: grid; gap: 8px; }
+.rollback-options label { display: flex; align-items: flex-start; gap: 10px; padding: 8px; border: 1px solid var(--border); border-radius: 6px; }
+.rollback-options strong, .rollback-options small { display: block; }
+.rollback-options strong { color: var(--text); }
+.rollback-paths { max-height: 24vh; overflow: auto; overflow-wrap: anywhere; }
+.rollback-dialog .row { justify-content: flex-end; }
+@media (max-width: 750px) {
+  .config-split, .backup-panes { grid-template-columns: minmax(0, 1fr); }
+  .config-fields { min-height: 8rem; height: min(32vh, 14rem); }
+}
 pre, .editor textarea {
   font: 13px/1.6 Consolas, monospace; white-space: pre-wrap; overflow-wrap: anywhere;
   background: var(--bg); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px;

@@ -1,0 +1,416 @@
+use crate::{
+    backup,
+    inspect::{filename, plain},
+    service::store,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+const JOURNAL: &str = "rollback-pending.json";
+type Manifest = BTreeMap<String, String>;
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct Scope {
+    world: bool,
+    config: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Step {
+    path: PathBuf,
+    existed: bool,
+}
+
+#[derive(Deserialize, Serialize)]
+struct Rollback {
+    stage: PathBuf,
+    steps: Vec<Step>,
+    committed: bool,
+}
+
+fn components(relative: &Path) -> Result<Vec<&str>, String> {
+    let parts: Vec<_> = relative
+        .components()
+        .map(|c| c.as_os_str().to_str().unwrap_or(""))
+        .collect();
+    if parts.is_empty() || !parts.iter().all(|p| filename(p)) {
+        return Err("备份路径无效".into());
+    }
+    Ok(parts)
+}
+
+fn item(root: &Path, relative: &Path) -> Result<Option<fs::Metadata>, String> {
+    let mut path = root.to_owned();
+    let mut result = None;
+    for part in components(relative)? {
+        path.push(part);
+        match fs::symlink_metadata(&path) {
+            Ok(_) => result = Some(plain(&path)?),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Ok(result)
+}
+
+fn world_unit(parts: &[&str], worlds: &BTreeSet<&str>) -> Option<usize> {
+    let (root, tail) = parts.split_first()?;
+    let recognized = worlds.contains(root)
+        || ["_nether", "_the_end"].iter().any(|s| {
+            root.strip_suffix(s)
+                .is_some_and(|base| worlds.contains(base))
+        });
+    if !recognized {
+        return None;
+    }
+    let terrain = |part: &str| matches!(part, "region" | "entities" | "poi");
+    match tail {
+        [first, ..] if terrain(first) => Some(2),
+        ["DIM-1" | "DIM1", folder, ..] if terrain(folder) => Some(3),
+        ["dimensions", _, dimension @ ..] => dimension
+            .iter()
+            .position(|p| terrain(p))
+            .filter(|p| *p > 0)
+            .map(|p| 4 + p),
+        _ => None,
+    }
+}
+
+fn config_file(parts: &[&str]) -> bool {
+    let Some(file) = parts.last() else {
+        return false;
+    };
+    if matches!(
+        parts,
+        ["server.properties" | "bukkit.yml" | "spigot.yml" | "paper.yml" | "purpur.yml"]
+    ) {
+        return true;
+    }
+    let file = file.to_ascii_lowercase();
+    let config = ["yml", "yaml", "json", "toml", "properties", "conf"]
+        .iter()
+        .any(|ext| file.ends_with(&format!(".{ext}")));
+    match parts {
+        ["mods", _] => file.ends_with(".jar"),
+        ["config" | "defaultconfigs", _, ..] => {
+            config
+                && !parts.iter().any(|p| {
+                    matches!(
+                        p.to_ascii_lowercase().as_str(),
+                        "playerdata" | "players" | "userdata" | "stats" | "advancements" | "data"
+                    )
+                })
+        }
+        ["plugins", _, _] => matches!(
+            file.as_str(),
+            "config.yml" | "config.yaml" | "config.json" | "settings.yml" | "settings.yaml"
+        ),
+        _ => false,
+    }
+}
+
+struct Plan {
+    source: PathBuf,
+    files: Manifest,
+    units: Vec<PathBuf>,
+    token: String,
+}
+
+fn plan(vault: &Path, id: &str, scope: Scope) -> Result<Plan, String> {
+    if !filename(id) || !id.starts_with("backup-") || (!scope.world && !scope.config) {
+        return Err("请选择有效备份和恢复范围".into());
+    }
+    let directory = vault.join(id);
+    plain(vault)?;
+    plain(&directory)?;
+    let manifest = directory.join("manifest.json");
+    plain(&manifest)?;
+    let bytes = fs::read(manifest).map_err(|e| e.to_string())?;
+    let value: Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    let files: Manifest =
+        serde_json::from_value(value["files"].clone()).map_err(|e| e.to_string())?;
+    let source = directory.join("files");
+    plain(&source)?;
+    let worlds = files
+        .keys()
+        .filter_map(|key| {
+            let parts = components(Path::new(key)).ok()?;
+            match parts.as_slice() {
+                [root, "level.dat"] => Some(*root),
+                _ => None,
+            }
+        })
+        .collect();
+    let mut units = BTreeSet::new();
+    for (key, hash) in &files {
+        let parts = components(Path::new(key))?;
+        if scope.world {
+            if let Some(length) = world_unit(&parts, &worlds) {
+                units.insert(parts[..length].iter().collect::<PathBuf>());
+                continue;
+            }
+        }
+        if scope.config && hash != "directory" && config_file(&parts) {
+            units.insert(PathBuf::from(key));
+        }
+    }
+    let mut digest = Sha256::new();
+    digest.update(&bytes);
+    digest.update([u8::from(scope.world), u8::from(scope.config)]);
+    Ok(Plan {
+        source,
+        files,
+        units: units.into_iter().collect(),
+        token: hex::encode(digest.finalize()),
+    })
+}
+
+pub(crate) fn preview(vault: &Path, id: &str, scope: Scope) -> Result<Value, String> {
+    let plan = plan(vault, id, scope)?;
+    Ok(
+        json!({"token":plan.token,"targets":plan.units.iter().take(80).collect::<Vec<_>>(),"count":plan.units.len()}),
+    )
+}
+
+fn mkdir_parent(path: &Path) -> Result<(), String> {
+    fs::create_dir_all(path.parent().ok_or("路径缺少父目录")?).map_err(|e| e.to_string())
+}
+
+// Recovery works only on paths recorded before the first rename.
+pub(crate) fn recover(root: &Path, data: &Path) -> Result<(), String> {
+    let journal = data.join(JOURNAL);
+    let bytes = match fs::read(&journal) {
+        Ok(bytes) => bytes,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.to_string()),
+    };
+    let tx: Rollback = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    plain(&tx.stage)?;
+    if tx.stage.parent() != root.parent()
+        || !tx
+            .stage
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with(".ylmcl-rollback-"))
+    {
+        return Err("回滚恢复目录无效，请保留现场".into());
+    }
+    if !tx.committed {
+        for step in tx.steps.iter().rev() {
+            let live = root.join(&step.path);
+            let previous = Path::new("previous").join(&step.path);
+            let old = tx.stage.join(&previous);
+            let moved_old = item(&tx.stage, &previous)?.is_some();
+            let published_new = item(&tx.stage, &Path::new("next").join(&step.path))?.is_none();
+            if moved_old || (!step.existed && published_new) {
+                if item(root, &step.path)?.is_some() && !step.existed {
+                    let unpublished = tx.stage.join("next").join(&step.path);
+                    mkdir_parent(&unpublished)?;
+                    fs::rename(&live, unpublished).map_err(|e| e.to_string())?;
+                } else if item(root, &step.path)?.is_some() {
+                    let displaced = tempfile::Builder::new()
+                        .prefix("recovery-")
+                        .tempdir_in(&tx.stage)
+                        .map_err(|e| e.to_string())?
+                        .keep();
+                    fs::rename(&live, displaced.join("replacement")).map_err(|e| e.to_string())?;
+                }
+                if moved_old {
+                    mkdir_parent(&live)?;
+                    fs::rename(old, live).map_err(|e| e.to_string())?;
+                }
+            }
+        }
+    }
+    fs::remove_file(journal).map_err(|e| e.to_string())
+}
+
+pub(crate) fn apply(
+    root: &Path,
+    data: &Path,
+    vault: &Path,
+    id: &str,
+    scope: Scope,
+    token: &str,
+) -> Result<Value, String> {
+    let plan = plan(vault, id, scope)?;
+    if plan.token != token || plan.units.is_empty() {
+        return Err("恢复计划已变更或没有可恢复内容，请重新预览".into());
+    }
+    let parent = root.parent().ok_or("服务端目录缺少父目录")?;
+    let stage = tempfile::Builder::new()
+        .prefix(".ylmcl-rollback-")
+        .tempdir_in(parent)
+        .map_err(|e| e.to_string())?;
+    let next = stage.path().join("next");
+    let mut steps = Vec::new();
+    for path in &plan.units {
+        let existing = item(root, path)?;
+        if item(&plan.source, path)?.is_none() {
+            return Err("备份文件缺失，未修改服务端".into());
+        }
+        backup::stage_verified(&plan.source, &next, path, &plan.files)?;
+        steps.push(Step {
+            path: path.clone(),
+            existed: existing.is_some(),
+        });
+    }
+    let trigger = match (scope.world, scope.config) {
+        (true, false) => "beforeWorldRollback",
+        (false, true) => "beforeConfigRollback",
+        _ => "beforeRollback",
+    };
+    let safety = backup::snapshot(root, vault, trigger)?;
+    let journal = data.join(JOURNAL);
+    let mut tx = Rollback {
+        stage: stage.path().to_owned(),
+        steps,
+        committed: false,
+    };
+    store(&journal, &json!(tx))?;
+    let result = (|| {
+        for step in &tx.steps {
+            let live = root.join(&step.path);
+            let old = tx.stage.join("previous").join(&step.path);
+            if step.existed {
+                mkdir_parent(&old)?;
+                fs::rename(&live, old).map_err(|e| e.to_string())?;
+            }
+            mkdir_parent(&live)?;
+            fs::rename(next.join(&step.path), &live).map_err(|e| e.to_string())?;
+        }
+        tx.committed = true;
+        store(&journal, &json!(tx))?;
+        Ok::<(), String>(())
+    })();
+    if let Err(recovery) = recover(root, data) {
+        let location = stage.keep();
+        return Err(format!(
+            "需要恢复中断的回滚：{recovery}。恢复资料在 {}",
+            location.display()
+        ));
+    }
+    result?;
+    Ok(json!({"backupId":id,"safetyBackupId":safety["id"],"count":tx.steps.len()}))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn put(root: &Path, path: &str, value: &str) {
+        let file = root.join(path);
+        mkdir_parent(&file).unwrap();
+        fs::write(file, value).unwrap();
+    }
+
+    #[test]
+    fn scoped_restore_preserves_players_and_creates_safety_snapshot() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("server");
+        let data = base.join("data");
+        let vault = data.join("backups");
+        put(&root, "world/level.dat", "metadata");
+        put(&root, "world/region/r.0.0.mca", "old");
+        put(&root, "world_nether/DIM-1/region/r.0.0.mca", "nether old");
+        put(&root, "world/playerdata/alex.dat", "old inventory");
+        put(&root, "server.properties", "motd=old");
+        put(&root, "mods/core.jar", "old mod");
+        put(&root, "plugins/foo/playerdata.yml", "old plugin data");
+        let backup = backup::backup(&root, &vault).unwrap();
+        let id = backup["id"].as_str().unwrap();
+        put(&root, "world/region/r.0.0.mca", "new");
+        put(&root, "world/region/r.1.0.mca", "new region");
+        put(&root, "world_nether/DIM-1/region/r.0.0.mca", "nether new");
+        put(&root, "world/playerdata/alex.dat", "new inventory");
+        put(&root, "server.properties", "motd=new");
+        put(&root, "mods/core.jar", "new mod");
+        put(&root, "plugins/foo/playerdata.yml", "new plugin data");
+        let world = Scope {
+            world: true,
+            config: false,
+        };
+        let token = plan(&vault, id, world).unwrap().token;
+        let result = apply(&root, &data, &vault, id, world, &token).unwrap();
+        assert_eq!(result["count"], 2);
+        let safety = vault
+            .join(result["safetyBackupId"].as_str().unwrap())
+            .join("files");
+        let read = |file| fs::read_to_string(root.join(file)).unwrap();
+        assert_eq!(read("world/region/r.0.0.mca"), "old");
+        assert_eq!(read("world_nether/DIM-1/region/r.0.0.mca"), "nether old");
+        assert!(!root.join("world/region/r.1.0.mca").exists());
+        assert_eq!(read("world/playerdata/alex.dat"), "new inventory");
+        assert_eq!(read("server.properties"), "motd=new");
+        assert_eq!(
+            fs::read_to_string(safety.join("world/region/r.1.0.mca")).unwrap(),
+            "new region"
+        );
+        let config = Scope {
+            world: false,
+            config: true,
+        };
+        let token = plan(&vault, id, config).unwrap().token;
+        apply(&root, &data, &vault, id, config, &token).unwrap();
+        assert_eq!(read("server.properties"), "motd=old");
+        assert_eq!(read("mods/core.jar"), "old mod");
+        assert_eq!(read("plugins/foo/playerdata.yml"), "new plugin data");
+        assert!(!data.join(JOURNAL).exists());
+        put(
+            &vault.join(id).join("files"),
+            "server.properties",
+            "corrupted",
+        );
+        assert!(apply(&root, &data, &vault, id, config, &token)
+            .unwrap_err()
+            .contains("校验失败"));
+        assert_eq!(read("server.properties"), "motd=old");
+    }
+
+    #[test]
+    fn interrupted_publication_restores_original_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let base = dir.path().canonicalize().unwrap();
+        let root = base.join("server");
+        let data = base.join("data");
+        let stage = base.join(".ylmcl-rollback-test");
+        put(&root, "server.properties", "replacement");
+        put(&root, "config/new.yml", "new");
+        put(&stage, "previous/server.properties", "original");
+        fs::create_dir(&data).unwrap();
+        let tx = Rollback {
+            stage: stage.clone(),
+            steps: vec![
+                Step {
+                    path: "server.properties".into(),
+                    existed: true,
+                },
+                Step {
+                    path: "config/new.yml".into(),
+                    existed: false,
+                },
+            ],
+            committed: false,
+        };
+        store(&data.join(JOURNAL), &json!(tx)).unwrap();
+        recover(&root, &data).unwrap();
+        assert_eq!(
+            fs::read_to_string(root.join("server.properties")).unwrap(),
+            "original"
+        );
+        assert!(!root.join("config/new.yml").exists());
+        assert_eq!(
+            fs::read_to_string(stage.join("next/config/new.yml")).unwrap(),
+            "new"
+        );
+        assert!(!data.join(JOURNAL).exists());
+    }
+}

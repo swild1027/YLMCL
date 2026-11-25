@@ -3,6 +3,40 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{fs, io, path::Path};
 
+pub(crate) fn stage_verified(
+    source: &Path,
+    destination: &Path,
+    relative: &Path,
+    expected: &std::collections::BTreeMap<String, String>,
+) -> Result<(), String> {
+    let from = source.join(relative);
+    let to = destination.join(relative);
+    let mut actual = std::collections::BTreeMap::new();
+    let key = relative.to_string_lossy().into_owned();
+    if plain(&from)?.is_dir() {
+        fs::create_dir_all(&to).map_err(|e| e.to_string())?;
+        actual.insert(key, "directory".into());
+        copy_tree(source, destination, relative, &mut actual)?;
+    } else {
+        fs::create_dir_all(to.parent().ok_or("恢复路径无父目录")?).map_err(|e| e.to_string())?;
+        fs::copy(from, &to).map_err(|e| e.to_string())?;
+        let mut hash = Sha256::new();
+        io::copy(
+            &mut fs::File::open(to).map_err(|e| e.to_string())?,
+            &mut hash,
+        )
+        .map_err(|e| e.to_string())?;
+        actual.insert(key, hex::encode(hash.finalize()));
+    }
+    let matching = expected
+        .iter()
+        .filter(|(path, _)| Path::new(path).starts_with(relative));
+    if !actual.iter().eq(matching) {
+        return Err(format!("备份校验失败：{}", relative.display()));
+    }
+    Ok(())
+}
+
 fn copy_tree(
     src: &Path,
     dst: &Path,
@@ -53,6 +87,10 @@ fn copy_tree(
     Ok(())
 }
 pub fn backup(root: &Path, store: &Path) -> Result<Value, String> {
+    snapshot(root, store, "manual")
+}
+
+pub(crate) fn snapshot(root: &Path, store: &Path, trigger: &str) -> Result<Value, String> {
     fs::create_dir_all(store).map_err(|e| e.to_string())?;
     let root = root.canonicalize().map_err(|e| e.to_string())?;
     let store = store.canonicalize().map_err(|e| e.to_string())?;
@@ -71,7 +109,10 @@ pub fn backup(root: &Path, store: &Path) -> Result<Value, String> {
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?;
     let id = format!("backup-{}", now.as_nanos());
-    let info = json!({"id":id,"createdAt":now.as_secs(),"count":files.values().filter(|v|v.as_str()!="directory").count(),"scope":"服务端目录内的普通文件；外部数据库需单独备份"});
+    let info = json!({"id":id,"createdAt":now.as_secs(),"createdAtMs":now.as_millis(),
+        "trigger":trigger,"format":"full-v1",
+        "count":files.values().filter(|v|v.as_str()!="directory").count(),
+        "scope":"服务端目录内的普通文件；外部数据库需单独备份"});
     fs::write(
         temp.path().join("info.json"),
         serde_json::to_vec(&info).map_err(|e| e.to_string())?,

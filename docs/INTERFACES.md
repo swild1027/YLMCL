@@ -29,4 +29,8 @@ Windows 宿主与命令行通过 `ylmcl-suite-ipc` 连接同一个本机管理�
 
 启动设置的唯一参数来源为 `jvmArgs` 原文。管理器能从现有 `memoryMib` 记录还原 `-Xmx`，保存时写出原文参数。常规启动和维护后启动从同一 Rust 解析器取得参数，并直接传给 Java。原版及加载器的既有启动目标继续由套件解析。 `suite_prepare_java` 沿用 AppService 的 Minecraft 版本元数据和 Java 存储。
 
+配置分屏以 UTF-8 源码为唯一编辑数据，表单替换所选标量的字符范围。 `config` 返回源文本和基线哈希。 `stageConfig` 校验 YAML/JSON 语法与基线，修改通过已有维护草稿应用。复杂 YAML 节点仍可手工编辑。
+
+时光机记录完整停服快照及逐文件 SHA-256 清单。 `previewRollback` 返回范围、路径预览与计划令牌， `restoreScoped` 要求同一令牌、停服与世界锁。地图范围是识别到的世界及维度的 `region`、`entities`、`poi`，保留玩家背包、进度、统计与世界元数据文件。配置范围只覆写预览列出的常见配置和 Mod JAR。发布前独立保存安全快照，持久日志记录每个替换单元。中途中断后，下次通过套件启动或执行支持的停服写操作会先恢复现场。磁盘当前使用完整快照，文件哈希与清单格式字段为后续增量存储提供入口。
+
 套件分开构建。宿主在编译时读取 `YLMCL_SUITE_PUBLIC_KEY`（32 字节 Ed25519 公钥，以十六进制表示）。测试和分发使用各自的签名密钥与宿主。未配置公钥的构建会拒绝安装。使用同一公钥环境变量运行 `node scripts/pack-server-suite.mjs <suite.exe> <私钥 PEM> <新包路径>` 生成离线包。管理进程的测试命令为 `node scripts/server-suite-smoke.mjs <套件 exe 绝对路径> <已有测试父目录> <JDK 根目录>`，每次在新的子目录中执行。

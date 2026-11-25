@@ -152,6 +152,16 @@ pub fn stage_config(
     if text.len() > 32768 {
         return Err("配置超过编辑上限".into());
     }
+    match rel.rsplit('.').next() {
+        Some("yml" | "yaml") => {
+            serde_yaml_ng::from_str::<serde_yaml_ng::Value>(text)
+                .map_err(|e| format!("YAML 语法有误：{e}"))?;
+        }
+        Some("json") => {
+            serde_json::from_str::<Value>(text).map_err(|e| format!("JSON 语法有误：{e}"))?;
+        }
+        _ => {}
+    }
     let original = config(root, rel)?;
     if original["baseline"] != baseline {
         return Err("配置已被其他人修改，请重新读取并对照差异".into());

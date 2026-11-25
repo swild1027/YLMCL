@@ -1,0 +1,278 @@
+const propertyChoices = {
+  difficulty: ["peaceful", "easy", "normal", "hard"],
+  gamemode: ["survival", "creative", "adventure", "spectator"],
+};
+
+function propertyUnescape(source) {
+  return source.replace(/\\(?:u([0-9a-fA-F]{4})|(.))/g, (_, unicode, c) =>
+    unicode
+      ? String.fromCharCode(Number.parseInt(unicode, 16))
+      : ({ n: "\n", r: "\r", t: "\t", f: "\f" }[c] ?? c),
+  );
+}
+
+function propertiesFields(source) {
+  const fields = new Map();
+  let offset = 0;
+  let continued = false;
+  let skipped = false;
+  for (const line of source.split("\n")) {
+    const continuation = (line.match(/\\+$/)?.[0].length || 0) % 2 !== 0;
+    if (!continued && !continuation && !/^\s*(?:[#!]|$)/.test(line)) {
+      const match =
+        /^[ \t\f]*((?:\\.|[^\\:= \t\f])+)(?:[ \t\f]*[:=][ \t\f]*|[ \t\f]+)(.*)$/.exec(
+          line,
+        );
+      if (match) {
+        const label = propertyUnescape(match[1]);
+        const value = propertyUnescape(match[2]);
+        const type =
+          value === "true" || value === "false"
+            ? "boolean"
+            : /^-?\d+(\.\d+)?$/.test(value)
+              ? "number"
+              : "string";
+        fields.set(label, {
+          label,
+          value,
+          type,
+          choices: propertyChoices[label],
+          start: offset + line.length - match[2].length,
+          end: offset + line.length,
+        });
+      } else skipped = true;
+    }
+    skipped ||= continued || continuation;
+    continued = continuation;
+    offset += line.length + 1;
+  }
+  return { fields: [...fields.values()], skipped };
+}
+
+function configFields(source, format) {
+  if (format === "properties") return propertiesFields(source);
+  if (!["yml", "yaml", "json"].includes(format))
+    return { fields: [], skipped: true };
+  if (format === "json") JSON.parse(source);
+  const { parseDocument, isMap, isSeq, isScalar } = SuiteYaml;
+  const document = parseDocument(source, {
+    intAsBigInt: true,
+    version: format === "json" ? "1.2" : "1.1",
+  });
+  if (document.errors.length) throw document.errors[0];
+  let skipped = false;
+  const fields = [];
+  function visit(node, path) {
+    if (path.length > 48 || fields.length >= 500) {
+      skipped = true;
+      return;
+    }
+    if (isMap(node)) {
+      for (const { key, value } of node.items) {
+        if (isScalar(key) && key.value !== null && key.value !== undefined)
+          visit(value, [...path, key.source ?? String(key.value)]);
+        else skipped = true;
+      }
+    } else if (isSeq(node)) {
+      node.items.forEach((item, index) => visit(item, [...path, `[${index}]`]));
+    } else if (
+      isScalar(node) &&
+      node.range &&
+      /^PLAIN|QUOTE_/.test(node.type ?? "") &&
+      node.value !== null &&
+      !node.tag &&
+      !source.slice(...node.range.slice(0, 2)).includes("\n")
+    ) {
+      const [start, end] = node.range;
+      const type =
+        typeof node.value === "bigint" ? "number" : typeof node.value;
+      if (type === "object" || !path.length || start === end) {
+        skipped = true;
+        return;
+      }
+      fields.push({
+        label: path.join(" › "),
+        type,
+        value: String(node.value),
+        start,
+        end,
+      });
+    } else skipped = true;
+  }
+  visit(document.contents, []);
+  return { fields, skipped };
+}
+
+function encodedConfigValue(format, field, value) {
+  if (
+    field.type === "number" &&
+    !/^-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?$/.test(value)
+  )
+    throw Error("请输入有效数值");
+  if (format === "properties")
+    return field.type === "string"
+      ? value.replace(
+          /\\|^ +|[\n\r\t\f]/g,
+          (c) =>
+            ({
+              "\n": "\\n",
+              "\r": "\\r",
+              "\t": "\\t",
+              "\f": "\\f",
+              "\\": "\\\\",
+            })[c] ?? c.replace(/ /g, "\\ "),
+        )
+      : value;
+  return field.type === "string" ? JSON.stringify(value) : value;
+}
+
+function mountConfigEditor(box, { text, baseline }, target) {
+  const format = target.split(".").at(-1).toLowerCase();
+  const split = el("div", null, "config-split");
+  const form = el("section", null, "config-panel");
+  form.setAttribute("aria-label", "可视化表单");
+  const formBody = el("div", null, "config-fields");
+  const editor = el("section", null, "config-panel");
+  const source = el("textarea");
+  source.setAttribute("aria-label", target);
+  source.spellcheck = false;
+  source.wrap = "off";
+  const draftKey = server + "|config|" + target + "|" + baseline;
+  const eol = text.includes("\r\n") ? "\r\n" : "\n";
+  const draft = drafts.get(draftKey);
+  source.value = draft ?? text;
+  const initial = source.value;
+  const hint = el("p", "", "config-feedback");
+  hint.setAttribute("role", "status");
+  form.append(el("h3", "可视化表单"), formBody);
+  editor.append(el("h3", "源码 · " + target), source);
+  split.append(form, editor);
+  const changes = el("div", null, "config-document");
+  changes.append(split, hint);
+  box.append(changes);
+  let fields = [];
+  let pending;
+  const save = button(
+    "保存到维护草稿",
+    async () => {
+      await rpc("stageConfig", {
+        target,
+        baseline,
+        text:
+          source.value === initial
+            ? (draft ?? text)
+            : source.value.replace(/\n/g, eol),
+      });
+      note("配置已加入维护草稿，可在模组插件中查看并应用。");
+    },
+    true,
+  );
+  row(changes, save);
+
+  function reparse() {
+    try {
+      const parsed = configFields(source.value, format);
+      fields = parsed.fields;
+      hint.textContent = parsed.skipped
+        ? "复杂或不受支持的项保留在源码中。"
+        : "";
+      save.disabled = false;
+      return true;
+    } catch (error) {
+      fields = [];
+      hint.textContent = "请检查源码语法。 " + error.message.split("\n")[0];
+      save.disabled = true;
+      return false;
+    }
+  }
+  function persist() {
+    drafts.set(draftKey, source.value);
+    rememberView();
+  }
+  function draw() {
+    if (!reparse() || !fields.length) {
+      formBody.replaceChildren(el("p", "当前没有可显示的字段。"));
+      return;
+    }
+    const rows = document.createDocumentFragment();
+    fields.forEach((field, index) => {
+      const label = el("label", field.label, "config-field");
+      let input;
+      if (field.choices?.includes(field.value)) {
+        input = el("select");
+        for (const value of field.choices) input.add(new Option(value, value));
+      } else {
+        input = el("input");
+        input.type =
+          field.type === "boolean"
+            ? "checkbox"
+            : field.type === "number"
+              ? "number"
+              : "text";
+        if (field.type === "number") input.step = "any";
+        if (field.type === "boolean") input.setAttribute("role", "switch");
+      }
+      input.value = field.value;
+      input.checked = field.value === "true";
+      input.onchange = () => {
+        if (pending) return;
+        const current = fields[index];
+        if (!current) return;
+        const value =
+          input.type === "checkbox" ? String(input.checked) : input.value;
+        try {
+          source.setRangeText(
+            encodedConfigValue(format, current, value),
+            current.start,
+            current.end,
+            "preserve",
+          );
+          persist();
+          if (!reparse()) draw();
+        } catch (error) {
+          hint.textContent = error.message;
+        }
+      };
+      label.append(input);
+      rows.append(label);
+    });
+    formBody.replaceChildren(rows);
+  }
+  source.oninput = () => {
+    drafts.set(draftKey, source.value);
+    cancelAnimationFrame(pending);
+    save.disabled = true;
+    pending = requestAnimationFrame(() => {
+      pending = undefined;
+      if (!changes.isConnected) return;
+      rememberView();
+      draw();
+    });
+  };
+  draw();
+}
+
+function renderConfigEditor(view) {
+  const box = group(view, "打开配置");
+  const path = field(
+    box,
+    "配置相对路径",
+    "configFile",
+    null,
+    "server.properties",
+  );
+  row(
+    box,
+    button(
+      "读取配置",
+      async () => {
+        const target = path.value.trim();
+        const result = await rpc("config", { target });
+        if (!box.isConnected || path.value.trim() !== target) return;
+        box.querySelector(".config-document")?.remove();
+        mountConfigEditor(box, result, target);
+      },
+      true,
+    ),
+  );
+}

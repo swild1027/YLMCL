@@ -11,6 +11,7 @@ import {
   checkJvmEditor,
   checkTerminal,
 } from "./server-terminal-window.mjs";
+import { checkConfigBackup } from "./server-config-backup-window.mjs";
 const [exe, pkg, scratch] = process.argv.slice(2);
 const liveCatalog = process.argv.includes("--live-catalog");
 let fixtureJar = process.env.YLMCL_TEST_FIXTURE_JAR;
@@ -497,14 +498,13 @@ try {
     if (terminalRegression) await checkJvmEditor({ inFrame, capture });
     await inFrame(`document.querySelector("#content input").value = ${JSON.stringify(fixtureJava)};
       [...document.querySelectorAll("#content button")].find(b=>b.textContent==="保存启动设置").click();void 0`);
-    await poll(
-      async () => {
-        const notice = await inFrame('document.querySelector("#notice").textContent');
-        if (notice && notice !== "启动设置已保存") throw Error(notice);
-        return notice === "启动设置已保存";
-      },
-      "startup settings saved",
-    );
+    await poll(async () => {
+      const notice = await inFrame(
+        'document.querySelector("#notice").textContent',
+      );
+      if (notice && notice !== "启动设置已保存") throw Error(notice);
+      return notice === "启动设置已保存";
+    }, "startup settings saved");
     await inFrame(
       '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="控制面板").click();void 0',
     );
@@ -582,6 +582,16 @@ try {
         'document.querySelector(".cockpit-actions .primary").textContent',
       ),
       "启动服务器",
+    );
+  }
+  if (process.argv.includes("--config-backup-regression")) {
+    await checkConfigBackup({ inFrame, poll, capture, root });
+    await inFrame(
+      '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="控制面板").click();void 0',
+    );
+    await poll(
+      () => inFrame('!!document.querySelector(".server-tools")'),
+      "return from the timeline",
     );
   }
   await inFrame(

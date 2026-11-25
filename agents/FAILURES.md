@@ -277,6 +277,10 @@
 
 2026-11-25，`suite_prepare_java` 为 Minecraft 1.20.5 返回本机 Microsoft Java 21.0.7 的 `\\?\` 规范路径。验收脚本用 Node `execFile` 直接以该字符串执行 `-version`，HotSpot 在 `classLoader.cpp:368` 报 `jimage file name is null`。错误报告见 `<workspace>-suite-validation/jvm-terminal/window-xgRrMO/hs_err_pid64324.log`。复验沿套件使用的 Rust `Command::new` 进程边界，完全相同的路径成功输出 Java 21，见 `window-pw2v84/java-preparation.json`。此反例针对 Node 验收工具的可执行文件参数，和 F42 的 JAR 参数有不同边界。
 
+## F49 · 备份页读取历史时过早显示可点击的创建按钮
+
+2026-11-25，时光机初版 Windows 回归在进入页面后立即点击「创建备份」。当时备份列表请求仍持有通用按钮的操作锁，点击未发出备份命令，隔离目录 `<workspace>-suite-validation/config-time-machine/window-3FNeXx/` 的服务日志只有启动与停服。修复后等历史回执到达再绘制创建按钮，最终真窗 `window-oJvOdI` 验过首次备份和两次局部恢复。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

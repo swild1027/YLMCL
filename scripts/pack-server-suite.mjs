@@ -11,6 +11,7 @@ const frontend = createRequire(path.join(root, "frontend/package.json"));
 const { createElement } = frontend("react");
 const { renderToStaticMarkup } = frontend("react-dom/server");
 const icons = frontend("lucide-react");
+const { buildSync } = frontend("esbuild");
 const [binary, privateKey, destination] = process.argv.slice(2);
 if (!binary || !privateKey || !destination) {
   throw Error(
@@ -72,9 +73,42 @@ try {
           ),
       );
     } else if (name === "console.js") {
+      const yaml = buildSync({
+        stdin: {
+          contents:
+            'export {parseDocument, isMap, isSeq, isScalar} from "yaml";',
+          resolveDir: path.join(root, "frontend"),
+        },
+        platform: "browser",
+        bundle: true,
+        write: false,
+        format: "iife",
+        globalName: "SuiteYaml",
+        minify: true,
+        banner: {
+          js:
+            "/*\n" +
+            fs.readFileSync(
+              path.join(
+                path.dirname(frontend.resolve("yaml/package.json")),
+                "LICENSE",
+              ),
+              "utf8",
+            ) +
+            "\n*/",
+        },
+      }).outputFiles[0].contents;
       bytes = Buffer.concat([
         bytes,
-        ...["dashboard.js", "jvm-editor.js", "terminal.js"].flatMap((entry) => [
+        Buffer.from("\n"),
+        yaml,
+        ...[
+          "dashboard.js",
+          "jvm-editor.js",
+          "terminal.js",
+          "config-editor.js",
+          "backup-timeline.js",
+        ].flatMap((entry) => [
           Buffer.from("\n"),
           fs.readFileSync(path.join(root, "server-suite-ui", entry)),
         ]),

@@ -628,47 +628,6 @@ function renderServerLibrary(view) {
   }
 }
 
-function renderConfigEditor(view) {
-  const edit = group(view, "编辑配置");
-  const file = field(
-    edit,
-    "配置相对路径",
-    "configFile",
-    null,
-    "server.properties",
-  );
-  row(
-    edit,
-    button("读取配置", async () => {
-      const target = file.value;
-      const cfg = await rpc("config", { target });
-      edit.querySelector(".editor")?.remove();
-      const editor = el("div", null, "editor"),
-        text = el("textarea");
-      text.rows = 10;
-      text.setAttribute("aria-label", target);
-      const draftKey = server + "|config|" + target + "|" + cfg.baseline;
-      text.value = drafts.get(draftKey) ?? cfg.text;
-      text.oninput = () => {
-        drafts.set(draftKey, text.value);
-        rememberView();
-      };
-      editor.append(
-        text,
-        button("保存到维护草稿", async () => {
-          await rpc("stageConfig", {
-            target,
-            baseline: cfg.baseline,
-            text: text.value,
-          });
-          note("配置已加入维护草稿，可在模组插件中查看并应用。");
-        }),
-      );
-      edit.append(editor);
-    }),
-  );
-}
-
 async function show(next, mode = "Vanilla") {
   clearInterval(logTimer);
   clearTimeout(dashboardTimer);
@@ -966,46 +925,7 @@ async function show(next, mode = "Vanilla") {
       }),
     );
   } else if (page === "backups") {
-    const a = group(view, "停服备份");
-    a.append(
-      el("p", "保存服务端目录、世界和插件本地数据。外部数据库需单独备份。"),
-    );
-    row(
-      a,
-      button("创建备份", () => mutate("backup"), true),
-    );
-    const list = await rpc("backups");
-    const b = group(view, "从备份恢复副本");
-    if (!list.length) {
-      b.append(el("p", "还没有备份。"));
-      return;
-    }
-    const dest = field(b, "副本的新目录", "restoreRoot");
-    const port = field(b, "测试服的独立端口", "clonePort", null, "25566");
-    for (const bk of list) {
-      const item = entry(
-        b,
-        new Date(bk.createdAt * 1000).toLocaleString(),
-        bk.count + " 个文件",
-      );
-      item.append(
-        button("恢复到新目录", () =>
-          mutate("restore", {
-            backupId: bk.id,
-            destination: dest.value.trim(),
-          }),
-        ),
-        button("创建本机测试服", async () => {
-          const copy = await mutate("clone", {
-            backupId: bk.id,
-            destination: dest.value.trim(),
-            port: Number(port.value),
-          });
-          await listServers(copy.id);
-          await show("overview");
-        }),
-      );
-    }
+    await renderBackupTimeline(view, status);
   } else if (page === "preferences") {
     const prefs = await rpc("preferences"),
       card = group(view, "概览显示");
