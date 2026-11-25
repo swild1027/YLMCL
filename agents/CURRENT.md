@@ -1,5 +1,12 @@
 # 主仓当前交接
 
+## 2026-11-25 配置分屏与时光机收尾
+
+主仓 `main` 产品提交 `6b9105a616843850d921c16200cf304c76019038`。配置页面以原文为唯一编辑数据，`server.properties` 与插件 YAML/JSON 的受支持标量有双向表单和语法反馈。保存走已有维护草稿及原始文件基线校验。时光机支持停服完整快照、旧快照读取、独立副本，以及带计划预览与安全备份的地图和配置/Mod 局部恢复。地图范围为已有清单内区块、实体与 POI，原有玩家数据文件保留。恢复日志支持中断后在后续套件停服写操作前撤销未提交发布。当前使用完整快照，保留文件哈希与清单格式入口。无在途派工或未提交产品改动。
+
+- 本机最终配对目录 `<workspace>-suite-validation/config-time-machine/`。沿用 `YLMCL.exe` SHA-256 `eaaada969fc21af05f5fafb4d252304fa070e4509b4fa62c1735ba7a076f9ea0`，新增签名包 `YLMCL-Server-Suite-final.zip` SHA-256 `bed54952cd0e1d7d6dd4bed9bee50e9d6fa113ba244336efba9c99533c49b0dc`。GitHub 推送与 Release 按既有边界保持暂停。
+- 最终 Windows 真窗 `window-oJvOdI` 通过 Properties/YAML 双向编辑、注释保留、非法 YAML 提示、地图与配置/Mod 分别恢复、原玩家文件字节保留、恢复前快照、签名旧包升级、模块显隐、启动参数和 ANSI/TPS 回归。Rust 8 项与 Clippy、套件独立 JVM 回归 `suite-test-7ge8H2`、前端 120 项、浏览器 10 组、锁定安装、前端 native 构建和仓库检查通过。套件优化 EXE 重建，Tauri 宿主复用上轮工件。真实世界内进服、玩家数据观察与断电场景未在本轮验收。
+
 ## 2026-11-25 JVM 双轨编辑器与智能控制台
 
 主仓 `main` 产品提交 `e98ecb7f5b23459db6ed8908f65a562dea3413cc`。启动参数以 `jvmArgs` 原文为唯一来源，滑块、Aikar 与语法高亮源码联动。Rust 旧记录读取 `memoryMib`，保存写出 `jvmArgs`，常规与维护启动共用解析器。自动准备 Java 复用 Mojang 元数据及隔离运行时，不改服务端原有脚本。控制台支持 ANSI SGR、聊天和警告频道、搜索、跟随与上下方向键历史。原始 stdout/stderr 按运行分文件写入管理数据目录。三条连续有效 Paper TPS 回执低于 15 时驾驶舱和控制台显示告警，恢复到阈值或样本过期时清除。未采样的玩家数和堆占用率保持空值。模块五及六的扩展仍待开展。无在途派工或未提交产品改动。
