@@ -1,12 +1,11 @@
-import { Gamepad2, Server, Settings } from "lucide-react";
+import { Gamepad2, Server, Puzzle } from "lucide-react";
 import "./workspace-nav.css";
 
 type Props = {
   mode: "client" | "server";
   onClient?(): void;
-  onServer(): void;
-  onManage(): void;
-  managing?: boolean;
+  onServer?(): void;
+  serverInstalled: boolean;
   busy?: boolean;
 };
 
@@ -14,8 +13,7 @@ export default function WorkspaceNav({
   mode,
   onClient,
   onServer,
-  onManage,
-  managing,
+  serverInstalled,
   busy,
 }: Props) {
   return (
@@ -28,29 +26,41 @@ export default function WorkspaceNav({
         title="客户端模式"
       >
         <Gamepad2 size={16} aria-hidden="true" />
-        <span>客户端<span className="mode-suffix">模式</span></span>
+        <span>
+          客户端<span className="mode-suffix">模式</span>
+        </span>
       </button>
-      <button
-        type="button"
-        aria-current={mode === "server" ? "page" : undefined}
-        onClick={onServer}
-        disabled={busy}
-        title="服主端模式"
-      >
-        <Server size={16} aria-hidden="true" />
-        <span>服主端<span className="mode-suffix">模式</span></span>
-      </button>
-      <button
-        className="workspace-settings"
-        type="button"
-        aria-label="套件管理"
-        title="套件管理"
-        aria-pressed={!!managing}
-        disabled={busy}
-        onClick={onManage}
-      >
-        <Settings size={15} aria-hidden="true" />
-      </button>
+      {serverInstalled && (
+        <button
+          className="server-tab"
+          type="button"
+          aria-current={mode === "server" ? "page" : undefined}
+          onClick={onServer}
+          disabled={busy}
+          title="服主端模式"
+        >
+          <Server size={16} aria-hidden="true" />
+          <span>
+            服主端<span className="mode-suffix">模式</span>
+          </span>
+        </button>
+      )}
     </nav>
+  );
+}
+
+export function ExtensionsButton({ onClick }: { onClick(): void }) {
+  return (
+    <button
+      className="command-trigger extension-trigger"
+      type="button"
+      aria-label="扩展与模块"
+      title="扩展与模块"
+      aria-haspopup="dialog"
+      onClick={onClick}
+    >
+      <Puzzle size={16} aria-hidden="true" />
+      <span>扩展与模块</span>
+    </button>
   );
 }

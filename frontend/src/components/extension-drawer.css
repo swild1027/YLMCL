@@ -1,0 +1,29 @@
+.dialog.extension-drawer {
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(420px, 100vw);
+  height: 100dvh;
+  max-height: none;
+  border-radius: 8px 0 0 8px;
+  background: color-mix(in srgb, var(--surface) 94%, transparent);
+  backdrop-filter: blur(12px);
+}
+.dialog.extension-drawer[open] { animation-name: extension-drawer-enter; }
+.dialog.extension-drawer::backdrop { background: #070a0770; }
+@keyframes extension-drawer-enter { from { transform: translateX(100%); opacity: .65; } }
+.extension-module {
+  margin: 16px; padding: 16px; display: grid; grid-template-columns: 40px minmax(0, 1fr);
+  align-items: start; gap: 12px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg);
+}
+.extension-module > img { image-rendering: pixelated; }
+.extension-module h3 { font-size: 16px; margin: 0 0 4px; }
+.extension-module p { color: var(--muted); margin: 0; font-size: 13px; }
+.extension-actions { grid-column: 1 / -1; display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+.extension-actions button { min-height: 34px; border-radius: 6px; }
+.extension-progress, .extension-feedback { margin: 16px; overflow-wrap: anywhere; color: var(--muted); }
+.extension-feedback[role="alert"] { color: var(--danger); }
+@media (prefers-reduced-motion: reduce) {
+  .dialog.extension-drawer[open] { animation: none; }
+}
+:root[data-reduce-motion="true"] .dialog.extension-drawer[open] { animation: none; }

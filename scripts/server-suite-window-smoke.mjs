@@ -8,6 +8,13 @@ import net from "node:net";
 import { checkCatalogNavigation } from "./server-catalog-navigation.mjs";
 const [exe, pkg, scratch] = process.argv.slice(2);
 const liveCatalog = process.argv.includes("--live-catalog");
+const fixtureJar = process.env.YLMCL_TEST_FIXTURE_JAR;
+const fixtureJava = process.env.YLMCL_TEST_FIXTURE_JAVA;
+assert.equal(
+  Boolean(fixtureJar),
+  Boolean(fixtureJava),
+  "configure both JVM test inputs",
+);
 const legacyPackage = process.argv
   .find((arg) => arg.startsWith("--legacy-package="))
   ?.slice("--legacy-package=".length);
@@ -131,10 +138,29 @@ try {
   });
   const host = () => run('document.body?.innerText ?? ""');
   await poll(
-    async () => (await host()).includes("选择官方套件"),
+    async () => (await host()).includes("载入此模块"),
     "direct launch",
   );
   assert.equal((await invoke("suite_info")).installed, false);
+  assert.equal(
+    await run('document.querySelector(".workspace-nav").textContent'),
+    "客户端模式",
+  );
+  assert.equal(await run('!!document.querySelector("iframe")'), false);
+  await send("Emulation.setDeviceMetricsOverride", {
+    width: 1280,
+    height: 820,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await run(
+    "new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))",
+  );
+  await fs.writeFile(
+    path.join(dir, "extensions.png"),
+    Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
+  );
+  await send("Emulation.clearDeviceMetricsOverride");
   const bad = path.join(dir, "damaged.zip");
   const bytes = await fs.readFile(pkg);
   await fs.writeFile(bad, bytes.subarray(0, Math.floor(bytes.length / 2)));
@@ -387,6 +413,7 @@ try {
   await fs.mkdir(root);
   await fs.writeFile(path.join(root, "server.properties"), "motd=test\n");
   await fs.writeFile(path.join(root, "start.bat"), "rem test fixture");
+  if (fixtureJar) await fs.copyFile(fixtureJar, path.join(root, "server.jar"));
   await inFrame(
     'document.querySelector("input").value=' +
       JSON.stringify(root) +
@@ -403,17 +430,112 @@ try {
     '[...document.querySelectorAll("button")].find(b=>b.innerText==="接入这个目录").click();void 0',
   );
   await poll(
-    () => inFrame('document.body.innerText.includes("保存启动设置")'),
+    () =>
+      inFrame('Boolean(document.querySelector(".cockpit-actions .primary"))'),
     "registered overview",
   );
   assert.deepEqual(
     await inFrame(
       '[...document.querySelectorAll("nav button")].map(b => b.textContent)',
     ),
-    ["仪表盘", "控制台", "模组插件", "玩家管理", "备份恢复"],
+    ["控制面板", "启动参数", "配置文件", "模组插件", "时光机备份"],
+  );
+  assert.deepEqual(
+    await inFrame(
+      '[...document.querySelectorAll(".cockpit-telemetry dd")].map(node => node.textContent)',
+    ),
+    ["—", "—", "—"],
   );
   await inFrame(
-    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="玩家管理").click();void 0',
+    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="配置文件").click();void 0',
+  );
+  await inFrame(
+    '[...document.querySelectorAll("#content button")].find(b=>b.textContent==="读取配置").click();void 0',
+  );
+  await poll(
+    () =>
+      inFrame(
+        'document.querySelector("#content textarea")?.value.trim() === "motd=test"',
+      ),
+    "original configuration read",
+  );
+  await inFrame(
+    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="时光机备份").click();void 0',
+  );
+  await poll(
+    () => inFrame('document.body.innerText.includes("还没有备份。")'),
+    "backup context",
+  );
+  await inFrame(
+    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="控制面板").click();void 0',
+  );
+  await poll(
+    () => inFrame('!!document.querySelector(".cockpit-actions .primary")'),
+    "back to cockpit",
+  );
+  if (fixtureJava) {
+    await inFrame(
+      '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="启动参数").click();void 0',
+    );
+    await poll(
+      () => inFrame('!!document.querySelector("#content input")'),
+      "startup settings",
+    );
+    await inFrame(`document.querySelector("#content input").value = ${JSON.stringify(fixtureJava)};
+      [...document.querySelectorAll("#content button")].find(b=>b.textContent==="保存启动设置").click();void 0`);
+    await poll(
+      () =>
+        inFrame(
+          'document.querySelector("#notice").textContent==="启动设置已保存"',
+        ),
+      "startup settings saved",
+    );
+    await inFrame(
+      '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="控制面板").click();void 0',
+    );
+    await poll(
+      () => inFrame('!!document.querySelector(".cockpit-actions .primary")'),
+      "cockpit ready",
+    );
+    await inFrame(
+      'document.querySelector(".cockpit-actions .primary").click();void 0',
+    );
+    await poll(
+      () =>
+        inFrame(
+          'document.querySelector(".runtime-state").dataset.state==="running"',
+        ),
+      "test JVM ready",
+    );
+    assert.equal(
+      await inFrame(
+        'document.querySelector(".cockpit-actions .danger").textContent',
+      ),
+      "保存并关闭",
+    );
+    await fs.writeFile(
+      path.join(dir, "cockpit-running.png"),
+      Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
+    );
+    await inFrame(
+      'document.querySelector(".cockpit-actions .danger").click();void 0',
+    );
+    await poll(
+      () =>
+        inFrame(
+          'document.querySelector(".runtime-state").dataset.state==="stopped"',
+        ),
+      "test JVM stopped",
+    );
+    assert.equal(
+      await inFrame(
+        'document.querySelector(".cockpit-actions .primary").textContent',
+      ),
+      "启动服务器",
+    );
+  }
+  await inFrame(
+    '[...document.querySelectorAll(".server-tools button")].find(b=>b.textContent==="玩家管理").click();void 0',
   );
   await poll(
     () =>
@@ -423,10 +545,11 @@ try {
     "stopped player management",
   );
   await inFrame(
-    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="仪表盘").click();void 0',
+    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="控制面板").click();void 0',
   );
   await poll(
-    () => inFrame('document.body.innerText.includes("保存启动设置")'),
+    () =>
+      inFrame('Boolean(document.querySelector(".cockpit-actions .primary"))'),
     "dashboard ready",
   );
   await inFrame(
@@ -437,10 +560,11 @@ try {
     "paired client management",
   );
   await inFrame(
-    '[...document.querySelectorAll("button")].find(b=>b.innerText==="仪表盘").click();void 0',
+    '[...document.querySelectorAll("button")].find(b=>b.innerText==="控制面板").click();void 0',
   );
   await poll(
-    () => inFrame('document.body.innerText.includes("保存启动设置")'),
+    () =>
+      inFrame('Boolean(document.querySelector(".cockpit-actions .primary"))'),
     "overview",
   );
   await fs.writeFile(
@@ -525,13 +649,16 @@ try {
     path.join(dir, "player.png"),
     Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
   );
-  await run('document.querySelector(".sidebar a[href=\'#settings\']").click();void 0');
+  await run(
+    "document.querySelector(\".sidebar a[href='#settings']\").click();void 0",
+  );
   await poll(() => run('location.hash === "#settings"'), "player settings");
   await run(
     '[...document.querySelectorAll("button")].find(b=>b.innerText==="服主端模式").click();void 0',
   );
   await poll(
-    () => inFrame('document.body.innerText.includes("保存启动设置")'),
+    () =>
+      inFrame('Boolean(document.querySelector(".cockpit-actions .primary"))'),
     "reopen",
   );
   async function navigate(label) {
@@ -551,7 +678,7 @@ try {
     () => inFrame('document.body.innerText.includes("查询命令归属")'),
     "plugin commands",
   );
-  await navigate("仪表盘");
+  await navigate("控制面板");
   await navigate("服务日志");
   await poll(
     () =>
@@ -562,6 +689,7 @@ try {
   })()`),
     "stopped JVM diagnostics",
   );
+  await navigate("控制面板");
   await navigate("控制台");
   await poll(
     () => inFrame('!!document.querySelector("pre[aria-label]")'),
@@ -595,52 +723,44 @@ try {
     run(
       `[...document.querySelectorAll("button")].find(b => b.getAttribute("aria-label") === ${JSON.stringify(label)} || b.innerText === ${JSON.stringify(label)}).click();void 0`,
     );
-  await clickButton("套件管理");
+  await clickButton("扩展与模块");
   await poll(
-    () =>
-      run(
-        '!!document.querySelector(".suite-install") && !document.querySelector("iframe")',
-      ),
-    "management without iframe",
+    () => run('!!document.querySelector(".extension-drawer[open]")'),
+    "extensions drawer",
   );
   const started = performance.now();
   await clickButton("停用套件");
   const retirement = await poll(
-    () => run('document.querySelector(".suite-error")?.textContent'),
+    () => run('document.querySelector(".extension-feedback")?.textContent'),
     "immediate retirement",
     40,
   );
-  assert.equal(retirement, "套件已停用。");
+  assert.match(retirement, /套件已停用/);
   const retireMs = Math.round(performance.now() - started);
   assert.equal((await invoke("suite_info")).installed, false);
-  async function openManagementFromPlayer() {
-    await clickButton("客户端模式");
+  assert.equal(
+    await run('document.querySelector(".workspace-nav").textContent'),
+    "客户端模式",
+  );
+
+  const activateAndReload = async (bundle) => {
+    await invoke("suite_install_local", { path: bundle });
+    await run("location.reload();void 0");
     await poll(
-      () => run('!!document.querySelector(".app-shell")'),
-      "player after retirement",
+      () => run('!!document.querySelector(".server-tab")'),
+      "installed server tab",
     );
-    await run(
-      'document.querySelector(".app-shell button[aria-label=套件管理]").click();void 0',
+    await run('location.hash = "#home";void 0');
+    await poll(
+      () =>
+        run(
+          '!!document.querySelector(".app-shell") && !document.querySelector(".extension-drawer")',
+        ),
+      "client mode",
     );
-  }
-  await openManagementFromPlayer();
-  await poll(
-    async () => (await host()).includes("选择官方套件"),
-    "player-side suite management",
-  );
-  assert.equal(await run("!!document.querySelector('iframe')"), false);
-  await invoke("suite_install_local", { path: legacyPackage || pkg });
-  if (legacyPackage) {
-    // The old package hasn't been opened. Switching packs from here must
-    // leave its manager dormant and succeed immediately.
-    await invoke("suite_install_local", { path: pkg });
-  }
-  await openManagementFromPlayer();
-  await poll(
-    async () => (await host()).includes("安装其他版本"),
-    "installed on management page",
-  );
-  assert.equal(await run("!!document.querySelector('iframe')"), false);
+  };
+  await activateAndReload(legacyPackage || pkg);
+  if (legacyPackage) await activateAndReload(pkg);
   await clickButton("服主端模式");
   await poll(
     () =>
@@ -649,17 +769,14 @@ try {
       ),
     "servers retained after reactivation",
   );
-  await clickButton("套件管理");
-  await poll(
-    () => run('!!document.querySelector(".suite-install")'),
-    "management again",
-  );
-  if (legacyPackage) {
-    // Retire the now-active new manager while replacing its package.
-    await invoke("suite_install_local", { path: legacyPackage });
-  }
   let activeLegacyMs = null;
   if (legacyPackage && process.argv.includes("--wait-legacy")) {
+    await clickButton("客户端模式");
+    await poll(
+      () => run('!document.querySelector("iframe")'),
+      "unmounted before replacing",
+    );
+    await activateAndReload(legacyPackage);
     await clickButton("服主端模式");
     await poll(
       () =>
@@ -668,12 +785,9 @@ try {
         ),
       "previous manager opened",
     );
-    await clickButton("套件管理");
+    await clickButton("客户端模式");
     await poll(
-      () =>
-        run(
-          '!!document.querySelector(".suite-install") && !document.querySelector("iframe")',
-        ),
+      () => run('!document.querySelector("iframe")'),
       "previous manager unmounted",
     );
     const legacyStart = performance.now();

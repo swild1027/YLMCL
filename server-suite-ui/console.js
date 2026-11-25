@@ -13,7 +13,8 @@ let serial = 0,
   server = "",
   page = "servers",
   active = false,
-  logTimer;
+  logTimer,
+  dashboardTimer;
 let servers = [];
 const responses = new Map(),
   drafts = new Map();
@@ -31,19 +32,21 @@ function rememberView() {
   );
 }
 const pages = {
-  overview: "仪表盘",
+  overview: "控制面板",
+  startup: "启动参数",
+  config: "配置文件",
   logs: "控制台",
   plugins: "模组插件",
   players: "玩家管理",
-  backups: "备份恢复",
+  backups: "时光机备份",
   history: "服务日志",
   preferences: "工作台设置",
 };
 const pageIcons = {
   overview: "LayoutDashboard",
-  logs: "Terminal",
+  startup: "SlidersHorizontal",
+  config: "FileCog",
   plugins: "Puzzle",
-  players: "Users",
   backups: "Archive",
 };
 const createChoices = [
@@ -625,8 +628,50 @@ function renderServerLibrary(view) {
   }
 }
 
+function renderConfigEditor(view) {
+  const edit = group(view, "编辑配置");
+  const file = field(
+    edit,
+    "配置相对路径",
+    "configFile",
+    null,
+    "server.properties",
+  );
+  row(
+    edit,
+    button("读取配置", async () => {
+      const target = file.value;
+      const cfg = await rpc("config", { target });
+      edit.querySelector(".editor")?.remove();
+      const editor = el("div", null, "editor"),
+        text = el("textarea");
+      text.rows = 10;
+      text.setAttribute("aria-label", target);
+      const draftKey = server + "|config|" + target + "|" + cfg.baseline;
+      text.value = drafts.get(draftKey) ?? cfg.text;
+      text.oninput = () => {
+        drafts.set(draftKey, text.value);
+        rememberView();
+      };
+      editor.append(
+        text,
+        button("保存到维护草稿", async () => {
+          await rpc("stageConfig", {
+            target,
+            baseline: cfg.baseline,
+            text: text.value,
+          });
+          note("配置已加入维护草稿，可在模组插件中查看并应用。");
+        }),
+      );
+      edit.append(editor);
+    }),
+  );
+}
+
 async function show(next, mode = "Vanilla") {
   clearInterval(logTimer);
+  clearTimeout(dashboardTimer);
   const turn = ++epoch;
   page = next;
   rememberView();
@@ -663,6 +708,14 @@ async function show(next, mode = "Vanilla") {
     renderServerLibrary(view);
     return;
   }
+  if (page === "startup") {
+    await renderStartupSettings(view);
+    return;
+  }
+  if (page === "config") {
+    renderConfigEditor(view);
+    return;
+  }
   const [status, lineage] = await Promise.all([rpc("status"), rpc("lineage")]);
   if (turn !== epoch) return;
   const summary = el("header", null, "summary");
@@ -680,7 +733,7 @@ async function show(next, mode = "Vanilla") {
   summary.append(identity);
   view.append(summary);
   let reviewed;
-  if (lineage && ["overview", "plugins"].includes(page)) {
+  if (lineage && page === "plugins") {
     const l = el("label", null, "toggle");
     reviewed = el("input");
     reviewed.type = "checkbox";
@@ -691,129 +744,15 @@ async function show(next, mode = "Vanilla") {
     view.append(l);
   }
   if (page === "overview") {
-    const tools = row(
+    await renderDashboard(
       view,
-      button("工作台设置", () => show("preferences")),
-      button("服务日志", () => show("history")),
-    );
-    tools.classList.add("server-tools");
-    const [facts, prefs, backups, plan] = await Promise.all([
-      rpc("details"),
-      rpc("preferences"),
-      rpc("backups"),
-      rpc("pending"),
-    ]);
-    const hero = el("section", null, "command-deck");
-    view.insertBefore(hero, summary);
-    hero.append(summary);
-    const block = $(".block").cloneNode();
-    block.className = "command-block";
-    summary.append(block);
-    const core = [
-      facts.kind === "Unknown" ? "核心待确认" : facts.kind,
-      facts.version,
-    ]
-      .filter(Boolean)
-      .join(" ");
-    identity.append(el("small", core + "　·　端口 " + facts.port));
-    const metrics = el("div", null, "metrics");
-    hero.append(metrics);
-    const cards = {
-      showWorlds: ["世界", facts.worlds.join("、") || "尚未生成"],
-      showBackups: [
-        "最近备份",
-        backups.length
-          ? new Date(backups[0].createdAt * 1000).toLocaleString()
-          : "尚未备份",
-      ],
-      showMaintenance: ["下次维护", plan.changes.length + " 项改动"],
-    };
-    for (const k of prefs.order) if (prefs[k]) entry(metrics, ...cards[k]);
-    const overview = el("div", null, "overview-grid");
-    view.append(overview);
-    const a = group(overview, "启动设置");
-    const java = field(a, "Java 可执行文件", "java", "java", prefs.java || ""),
-      jar = field(
-        a,
-        "服务端 JAR 文件名",
-        "launchJar",
-        null,
-        prefs.jar || (facts.jars.length === 1 ? facts.jars[0] : ""),
-      );
-    const mem = field(
-      a,
-      "最大堆内存（MiB）",
-      "memoryMiB",
-      null,
-      prefs.memoryMib,
-    );
-    if (facts.managed) jar.closest(".field").hidden = true;
-    mem.type = "number";
-    mem.min = "256";
-    mem.step = "128";
-    const choices = el("datalist");
-    choices.id = "known-java";
-    a.append(choices);
-    java.setAttribute("list", choices.id);
-    rpc("javaInventory")
-      .then((rows) => {
-        for (const r of rows) {
-          const o = el("option", r.version);
-          o.value = r.path;
-          choices.append(o);
-        }
-      })
-      .catch(() => {});
-    const save = () =>
-      rpc("savePreferences", {
-        preferences: {
-          ...prefs,
-          java: java.value || null,
-          jar: jar.value,
-          memoryMib: Number(mem.value),
-        },
-      });
-    const saveButton = button("保存启动设置", async () => {
-      await save();
-      note("启动设置已保存");
-    });
-    const stopped = status.state === "stopped" || status.state === "failed";
-    const power = button(
-      stopped ? "启动服务端" : "保存并停服",
-      async () => {
-        if (stopped) {
-          await save();
-          await mutate("start", {
-            java: java.value,
-            jar: jar.value,
-            reviewedExternal: !!reviewed?.checked,
-          });
-        } else await mutate("stop");
-      },
-      true,
-    );
-    power.disabled = status.state === "stopping";
-    row(
+      current,
+      status,
+      lineage,
+      summary,
       identity,
-      power,
-      button("刷新状态", () => show("overview")),
+      state,
     );
-    row(a, saveButton);
-    const info = group(overview, "服务端信息");
-    entry(info, "核心", core);
-    entry(info, "目录", current.root.replace(/^\\\\\?\\/, ""));
-    entry(info, "端口", facts.port);
-    if (prefs.clients.length) {
-      const panel = group(view, "用客户端测试");
-      for (const c of await rpc("clients"))
-        if (prefs.clients.includes(c.id))
-          panel.append(
-            button(c.name + " · 连接本机 " + facts.port, async () => {
-              await rpc("join", { client: c.id });
-              note("已启动客户端");
-            }),
-          );
-    }
   } else if (page === "logs") {
     const tools = group(view, "日志筛选");
     const query = field(tools, "查找日志", "logSearch");
@@ -1088,44 +1027,6 @@ async function show(next, mode = "Vanilla") {
                 (owners.length > 1 ? "，存在重名" : "")
             : "未找到声明，运行时注册的命令需要在服务端核对",
         );
-      }),
-    );
-    const edit = group(view, "编辑配置");
-    const file = field(
-      edit,
-      "配置相对路径",
-      "configFile",
-      null,
-      "server.properties",
-    );
-    row(
-      edit,
-      button("读取配置", async () => {
-        const target = file.value;
-        const cfg = await rpc("config", { target });
-        edit.querySelector(".editor")?.remove();
-        const editor = el("div", null, "editor"),
-          text = el("textarea");
-        text.rows = 10;
-        text.setAttribute("aria-label", target);
-        const draftKey = server + "|config|" + target + "|" + cfg.baseline;
-        text.value = drafts.get(draftKey) ?? cfg.text;
-        text.oninput = () => {
-          drafts.set(draftKey, text.value);
-          rememberView();
-        };
-        editor.append(
-          text,
-          button("保存到维护草稿", async () => {
-            await rpc("stageConfig", {
-              target,
-              baseline: cfg.baseline,
-              text: text.value,
-            });
-            await show("plugins");
-          }),
-        );
-        edit.append(editor);
       }),
     );
   } else if (page === "backups") {

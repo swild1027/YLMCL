@@ -33,7 +33,8 @@ import {
   X,
 } from "lucide-react";
 import { useLauncher } from "./lib/store";
-import WorkspaceNav from "./components/WorkspaceNav";
+import WorkspaceNav, { ExtensionsButton } from "./components/WorkspaceNav";
+import { useExtensions } from "./lib/useExtensions";
 import type { Instance } from "./lib/types";
 import Home from "./pages/Home";
 import Dialog from "./components/Dialog";
@@ -59,6 +60,7 @@ const Downloads = lazy(() => import("./pages/Downloads"));
 const DownloadCenter = lazy(() => import("./pages/DownloadCenter"));
 const Settings = lazy(() => import("./pages/Settings"));
 const ServerConsoleHost = lazy(() => import("./components/ServerConsoleHost"));
+const ExtensionDrawer = lazy(() => import("./components/ExtensionDrawer"));
 const Runtime = lazy(() => import("./pages/Runtime"));
 const Tools = lazy(() => import("./pages/Tools"));
 const NativeConnection = lazy(() => import("./components/NativeConnection"));
@@ -117,6 +119,10 @@ export default function App() {
     setNativeAppearance(value);
   }
   const [hash, setHash] = useState(() => location.hash);
+  const nativeMode = mode === "native";
+  const extensions = useExtensions(nativeMode);
+  const [extensionOpen, setExtensionOpen] = useState(false);
+  const suiteInstalled = extensions.installedExtensions.includes("server-suite");
   const route = getRoute(hash);
   const versionPage = mode === "native" && route === "instances";
   const versionParams = new URLSearchParams(hash.split("?")[1]);
@@ -317,12 +323,35 @@ export default function App() {
   const pageName = route === "download" && centerLocation.category === "tasks"
     ? "下载任务"
     : routes.find((item) => item.id === route)?.label;
-  const inServerWorkspace = hash === "#server-console" || hash === "#server-suite";
-  const openServerWorkspace = (target: "server-console" | "server-suite") => {
-    if (!inServerWorkspace)
-      sessionStorage.setItem("ylmcl.playerRoute", location.hash || "#home");
-    location.hash = target;
+  const inServerWorkspace = hash === "#server-console" && suiteInstalled;
+  const backToClient = () => {
+    location.hash = sessionStorage.getItem("ylmcl.playerRoute") || "#home";
   };
+  const openServerWorkspace = () => {
+    if (hash !== "#server-console" && hash !== "#server-suite")
+      sessionStorage.setItem("ylmcl.playerRoute", location.hash || "#home");
+    setExtensionOpen(false);
+    location.hash = "server-console";
+  };
+  const drawerOpen = extensionOpen || hash === "#server-suite" ||
+    (hash === "#server-console" && extensions.ready && !suiteInstalled);
+  const drawer = drawerOpen && (
+    <Suspense fallback={null}>
+      <ExtensionDrawer
+        extensions={extensions}
+        native={nativeMode}
+        onClose={() => {
+          setExtensionOpen(false);
+          if (!inServerWorkspace && hash.startsWith("#server-")) backToClient();
+        }}
+        onOpenSuite={openServerWorkspace}
+        onDeactivated={() => {
+          setExtensionOpen(true);
+          if (hash.startsWith("#server-")) backToClient();
+        }}
+      />
+    </Suspense>
+  );
   const commands: LauncherCommand[] = [
     ...routes.map(({ id, label, icon }) => ({
       id,
@@ -366,13 +395,12 @@ export default function App() {
     return (
       <Suspense fallback={<PageSkeleton />}>
         <ServerConsoleHost
-          native={mode === "native"}
-          managing={hash === "#server-suite"}
-          onSwitch={openServerWorkspace}
-          onBack={() => {
-            location.hash = sessionStorage.getItem("ylmcl.playerRoute") || "#home";
-          }}
+          native={nativeMode}
+          suspended={extensions.busy === "load" || extensions.busy === "remove"}
+          onExtensions={() => setExtensionOpen(true)}
+          onBack={backToClient}
         />
+        {drawer}
       </Suspense>
     );
   }
@@ -487,9 +515,7 @@ export default function App() {
         </aside>
         <div className="workspace">
           <header className="titlebar">
-            <WorkspaceNav mode="client"
-              onServer={() => openServerWorkspace("server-console")}
-              onManage={() => openServerWorkspace("server-suite")} />
+            <WorkspaceNav mode="client" serverInstalled={suiteInstalled} onServer={openServerWorkspace} />
             {!versionPage && (
               <div className="history-controls">
                 <button
@@ -523,6 +549,7 @@ export default function App() {
                 {versionId && <span> / 版本详情</span>}
               </span>
             </div>
+            <ExtensionsButton onClick={() => setExtensionOpen(true)} />
             <button
               className="command-trigger"
               aria-label="快速前往"
@@ -758,6 +785,7 @@ export default function App() {
         {dialog === "command" && (
           <QuickNavigate commands={commands} onClose={() => setDialog(null)} />
         )}
+        {drawer}
         {modpackDrop.dragging && (
           <div className="native-drop-overlay" role="status" aria-live="polite">
             <strong>松开以导入整合包</strong>

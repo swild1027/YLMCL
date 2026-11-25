@@ -53,13 +53,15 @@ try {
             "__NAV_ICONS__",
             [
               "LayoutDashboard",
-              "Terminal",
+              "SlidersHorizontal",
+              "FileCog",
+              "Play",
+              "Square",
               "Puzzle",
               "Archive",
               "Plus",
               "FolderOpen",
               "ArrowUpRight",
-              "Users",
               "Server",
             ]
               .map(
@@ -69,6 +71,12 @@ try {
               .join(""),
           ),
       );
+    } else if (name === "console.js") {
+      bytes = Buffer.concat([
+        bytes,
+        Buffer.from("\n"),
+        fs.readFileSync(path.join(root, "server-suite-ui/dashboard.js")),
+      ]);
     } else if (name === "console.css") {
       bytes = Buffer.concat([
         fs.readFileSync(path.join(root, "frontend/src/launcher-theme.css")),

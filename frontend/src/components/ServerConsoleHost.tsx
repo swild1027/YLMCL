@@ -1,17 +1,16 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import WorkspaceNav from "./WorkspaceNav";
-import { FolderOpen, Maximize2, Minus, X } from "lucide-react";
+import WorkspaceNav, { ExtensionsButton } from "./WorkspaceNav";
+import { Maximize2, Minus, X } from "lucide-react";
 import { windowAction } from "../window";
 import { nativeInstances } from "../lib/nativeInstancesGateway";
 import { nativeJava } from "../lib/nativeJavaGateway";
-import commandBlock from "../assets/covers/command_block.png";
 import "./server-console-host.css";
 
 type Props = {
   onBack(): void;
-  onSwitch(target: "server-console" | "server-suite"): void;
-  managing: boolean;
+  onExtensions(): void;
+  suspended: boolean;
   native: boolean;
 };
 type Message = {
@@ -56,26 +55,8 @@ async function joinLocal(request: Record<string, unknown>) {
     localServerPort: facts.port,
   });
 }
-export default function ServerConsoleHost({ onBack, onSwitch, managing, native }: Props) {
+export default function ServerConsoleHost({ onBack, onExtensions, suspended, native }: Props) {
   const frame = useRef<HTMLIFrameElement>(null);
-  const [installed, setInstalled] = useState(false);
-  const [busy, setBusy] = useState<"install" | "deactivate" | null>(null);
-  const [error, setError] = useState("");
-  const [notice, setNotice] = useState("");
-  useEffect(() => {
-    if (!native) return;
-    let mounted = true;
-    invoke<{ installed: boolean }>("suite_info")
-      .then((result) => {
-        if (mounted) setInstalled(result.installed);
-      })
-      .catch((e) => {
-        if (mounted) setError(String(e));
-      });
-    return () => {
-      mounted = false;
-    };
-  }, [native]);
   useEffect(() => {
     async function receive(event: MessageEvent<Message>) {
       const source = frame.current?.contentWindow;
@@ -170,53 +151,19 @@ export default function ServerConsoleHost({ onBack, onSwitch, managing, native }
       window.removeEventListener("message", receive);
     };
   }, []);
-  async function install() {
-    setBusy("install");
-    setError("");
-    setNotice("");
-    try {
-      const path = await invoke<string | null>("suite_pick", {
-        kind: "package",
-      });
-      if (path) {
-        await invoke("suite_install_local", { path });
-        setInstalled(true);
-        setNotice("套件已安装。");
-      }
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(null);
-    }
-  }
-  async function deactivate() {
-    setBusy("deactivate");
-    setNotice("");
-    setError("");
-    try {
-      await invoke("suite_deactivate");
-      setInstalled(false);
-      setNotice("套件已停用。");
-    } catch (e) {
-      setError(String(e));
-    } finally {
-      setBusy(null);
-    }
-  }
   return (
     <div className="suite-shell">
       <header className="titlebar">
-        <WorkspaceNav mode="server" managing={managing} busy={!!busy}
-          onClient={onBack} onServer={() => onSwitch("server-console")}
-          onManage={() => { setError(""); setNotice(""); onSwitch(managing ? "server-console" : "server-suite"); }} />
+        <WorkspaceNav mode="server" serverInstalled onClient={onBack} />
         <div
           className="titlebar-drag"
           onMouseDown={(e) => {
             if (e.button === 0 && native) void windowAction("drag");
           }}
         >
-          {managing && <span className="breadcrumb">套件管理</span>}
+
         </div>
+        <ExtensionsButton onClick={onExtensions} />
         {native && (
           <div className="window-controls">
             <button
@@ -240,64 +187,8 @@ export default function ServerConsoleHost({ onBack, onSwitch, managing, native }
           </div>
         )}
       </header>
-      {managing && installed ? (
-        <main className="suite-install">
-          <img className="suite-emblem" src={commandBlock} alt="" />
-          <h1>套件管理</h1>
-          <p>
-            停用后保留服务器、世界、备份和已安装的程序文件。重新选择签名包即可接回。
-          </p>
-          <div className="suite-actions">
-            <button
-              onClick={() =>
-                void invoke<string>("suite_shortcut")
-                  .then((p) => setError("快捷方式已创建于 " + p))
-                  .catch((e) => setError(String(e)))
-              }
-            >
-              创建桌面快捷方式
-            </button>
-            <button disabled={!!busy} onClick={() => void install()}>
-              {busy === "install" ? "正在安装…" : "安装其他版本"}
-            </button>
-            <button
-              disabled={!!busy}
-              onClick={() => void deactivate()}
-            >
-              {busy === "deactivate" ? "正在停用…" : "停用套件"}
-            </button>
-          </div>
-        </main>
-      ) : installed ? (
-        <iframe
-          ref={frame}
-          sandbox="allow-scripts"
-          title="服主控制台"
-          src={endpoint}
-        />
-      ) : (
-        <main className="suite-install">
-          <img className="suite-emblem" src={commandBlock} alt="" />
-          <h1>{managing ? "套件管理" : "服主控制台"}</h1>
-          <p>接入已有的 Minecraft 服务端，管理插件、维护改动与世界备份。</p>
-          {native ? (
-            <button
-              className="command-trigger"
-              onClick={() => void install()}
-              disabled={!!busy}
-            >
-              <FolderOpen size={16} />
-              {busy ? "正在安装…" : "选择官方套件并安装"}
-            </button>
-          ) : (
-            <p>请在 Windows 桌面启动器中安装套件。</p>
-          )}
-        </main>
-      )}
-      {(error || notice) && (
-        <p role={error ? "alert" : "status"} className="suite-error">
-          {error || notice}
-        </p>
+      {!suspended && (
+        <iframe ref={frame} sandbox="allow-scripts" title="服主控制台" src={endpoint} />
       )}
     </div>
   );

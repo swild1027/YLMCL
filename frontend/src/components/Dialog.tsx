@@ -7,12 +7,16 @@ export default function Dialog({
   children,
   wide = false,
   initialFocus,
+  drawer = false,
+  busy = false,
 }: {
   title: string;
   onClose: () => void;
   children: ReactNode;
   wide?: boolean;
   initialFocus?: string;
+  drawer?: boolean;
+  busy?: boolean;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -20,7 +24,7 @@ export default function Dialog({
   const backdropPressed = useRef(false);
 
   function dismiss() {
-    if (closing.current) return;
+    if (busy || closing.current) return;
     const dialog = ref.current!;
     if (getComputedStyle(dialog).animationName === "none") {
       onClose();
@@ -31,7 +35,7 @@ export default function Dialog({
     const animation = dialog.animate(
       [
         { opacity: current.opacity, transform: current.transform },
-        { opacity: 0, transform: "translateY(5px) scale(0.99)" },
+        { opacity: 0, transform: drawer ? "translateX(100%)" : "translateY(5px) scale(0.99)" },
       ],
       { duration: 120, easing: "ease-in", fill: "forwards" },
     );
@@ -62,7 +66,7 @@ export default function Dialog({
   return (
     <dialog
       ref={ref}
-      className={`dialog ${wide ? "dialog-wide" : ""}`}
+      className={`dialog ${drawer ? "extension-drawer" : wide ? "dialog-wide" : ""}`}
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();
@@ -82,6 +86,7 @@ export default function Dialog({
           className="icon-button"
           onClick={dismiss}
           aria-label="关闭对话框"
+          disabled={busy}
         >
           <X size={18} />
         </button>
