@@ -263,6 +263,8 @@
 
 另一独立窗口在请求期间切换来源，选框已显示 CurseForge，列表首项仍为 Modrinth 回执中的同一项目。再次打开热门目录，在套件仍忙时点击外层「玩家启动器」，9 毫秒后观测到已退出套件。见 `<workspace>-suite-validation/window-Uxhexa/source-and-shell.json`。套件通用按钮持有全局 `active` 直到异步操作结束，来源变更也经该按钮提交。现有真窗目录脚本主动等待该标志清除才点击。上述时间为本机单次观测。
 
+修复后，Windows 签名套件在目录请求未返回时可以返回、改搜及切换来源。受控乱序回执覆盖旧成功、旧错误、离页后回执、重复查询和续页重试；实源真窗另验 Modrinth 和 CurseForge。连续五次在真实热门查询等待期间点击返回，从触发点击至第二次动画帧回调分别为 7.2、10.1、10.7、10.9、10.5 毫秒。原始样本在 `<workspace>-suite-validation/catalog-navigation-final/window-ZyDigG/navigation-timing.json`。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

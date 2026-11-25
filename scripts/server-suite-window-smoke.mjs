@@ -5,6 +5,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import assert from "node:assert/strict";
 import net from "node:net";
+import { checkCatalogNavigation } from "./server-catalog-navigation.mjs";
 const [exe, pkg, scratch] = process.argv.slice(2);
 const liveCatalog = process.argv.includes("--live-catalog");
 const legacyPackage = process.argv
@@ -169,13 +170,14 @@ try {
     () => inFrame('document.querySelector("h1")?.innerText==="我的服务器"'),
     "signed iframe, contexts " + JSON.stringify(ctx),
   );
+  await checkCatalogNavigation({ run, inFrame, poll });
   if (liveCatalog) {
     const click = async (label) => {
       await poll(
         () =>
           inFrame(`(() => {
         const button = [...document.querySelectorAll("button")].find(b => !b.disabled && b.textContent.includes(${JSON.stringify(label)}));
-        if (!button || active) return false;
+        if (!button) return false;
         button.click();
         return true;
       })()`),
@@ -269,13 +271,13 @@ try {
     await poll(
       () =>
         inFrame(
-          'Boolean(document.querySelector(".catalog-row, .catalog-results > p") || document.querySelector("#notice").textContent.includes("CurseForge"))',
+          'document.querySelector(".catalog-results")?.getAttribute("aria-busy") === "false"',
         ),
       "CurseForge source response",
       450,
     );
     const curseforgeNotice = await inFrame(
-      'document.querySelector("#notice").textContent',
+      'document.querySelector("[role=status]").textContent',
     );
     if (curseforgeNotice.includes("CurseForge")) {
       console.log("CurseForge source response:", curseforgeNotice);

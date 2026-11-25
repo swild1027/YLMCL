@@ -93,9 +93,13 @@ function el(tag, text, klass) {
 function note(text) {
   $("#notice").textContent = text || "";
 }
-function button(text, fn, primary = false) {
+function buttonElement(text, primary) {
   const b = el("button", text, primary ? "primary" : "");
   b.type = "button";
+  return b;
+}
+function button(text, fn, primary = false) {
+  const b = buttonElement(text, primary);
   b.onclick = async () => {
     if (active) return;
     active = true;
@@ -165,20 +169,51 @@ function selectField(parent, label, choices) {
   return select;
 }
 
-let gameVersions;
-let paperVersions;
+// Browsing can overlap other reads. Exclusive actions still own their controls.
+function catalogButton(text, browse, primary = false) {
+  const b = buttonElement(text, primary);
+  b.onclick = async () => {
+    if (active) return;
+    try {
+      await browse();
+    } catch (error) {
+      if (b.isConnected) note(error.message);
+    }
+  };
+  return b;
+}
+
+// Version lists last for this iframe session. Paged reads share only in-flight work.
+const catalogReads = new Map();
+function catalogRead(op, input) {
+  const key = input ? JSON.stringify([op, input]) : op;
+  if (!catalogReads.has(key)) {
+    const request = rpc(op, input ? { input } : {}).then(
+      (value) => {
+        if (input) catalogReads.delete(key);
+        return value;
+      },
+      (error) => {
+        catalogReads.delete(key);
+        throw error;
+      },
+    );
+    catalogReads.set(key, request);
+  }
+  return catalogReads.get(key);
+}
 const pagesize = 18;
 async function createPage(view, mode) {
   const tabs = el("div", null, "create-tabs");
   for (const [key, label, hint] of createChoices) {
-    const tab = button("", () => show("create", key));
+    const tab = catalogButton("", () => mode !== key && show("create", key));
     tab.append(el("strong", label), el("small", hint));
     if (mode === key) tab.setAttribute("aria-pressed", "true");
     tabs.append(tab);
   }
   row(
     view,
-    button("返回我的服务器", () => show("servers")),
+    catalogButton("返回我的服务器", () => show("servers")),
   );
   view.append(tabs);
   if (mode === "packs") {
@@ -192,11 +227,15 @@ async function createPage(view, mode) {
   const loading = el("p", "正在加载版本…");
   area.append(loading);
   try {
-    gameVersions ??= (await rpc("gameVersions")).versions;
-    if (mode === "Paper") paperVersions ??= await rpc("paperVersions");
-    const versions = gameVersions.filter(({ id, kind }) =>
+    const [gameList, paperList] = await Promise.all([
+      catalogRead("gameVersions"),
+      mode === "Paper" ? catalogRead("paperVersions") : null,
+    ]);
+    if (!view.isConnected) return;
+    const paperVersions = paperList && new Set(paperList);
+    const versions = gameList.versions.filter(({ id, kind }) =>
       mode === "Paper"
-        ? paperVersions.includes(id) && kind === "release"
+        ? paperVersions.has(id) && kind === "release"
         : kind === "release" || kind === "snapshot",
     );
     loading.remove();
@@ -226,10 +265,11 @@ async function createPage(view, mode) {
       };
     });
   } catch (error) {
+    if (!view.isConnected) return;
     loading.remove();
     area.append(
       el("p", error.message),
-      button("重新加载", () => show("create", mode)),
+      catalogButton("重新加载", () => show("create", mode)),
     );
   }
 }
@@ -280,24 +320,29 @@ async function browsePacks(view) {
   const results = el("div", null, "catalog-results");
   const detail = el("section", null, "pack-detail");
   view.append(detail, results);
-  let offset = 0;
-  const search = async (more = false) => {
-    if (!more) {
-      offset = 0;
+  const status = el("p");
+  status.setAttribute("role", "status");
+  area.append(status);
+  let sequence = 0;
+  const search = async (query, offset = 0) => {
+    const turn = ++sequence;
+    if (!offset) {
       results.replaceChildren();
       detail.replaceChildren();
     }
     results.querySelector(".catalog-more")?.remove();
-    const input = {
-      source: source.value,
-      category: "modpack",
-      search: find.value.trim(),
-      page: { offset, limit: pagesize },
-    };
+    const input = { ...query, page: { offset, limit: pagesize } };
+    results.setAttribute("aria-busy", "true");
+    status.textContent = offset
+      ? "正在加载更多整合包…"
+      : query.search
+        ? "正在搜索整合包…"
+        : "正在加载热门整合包…";
     try {
-      const response = await rpc("packSearch", { input });
-      if (!response.items.length && !more)
-        results.append(el("p", "没有找到匹配的整合包。"));
+      const response = await catalogRead("packSearch", input);
+      if (turn !== sequence || !view.isConnected) return;
+      status.textContent =
+        !response.items.length && !offset ? "没有找到匹配的整合包。" : "";
       for (const project of response.items) {
         const item = el("div", null, "catalog-row");
         const heading = el("div");
@@ -307,34 +352,43 @@ async function browsePacks(view) {
         );
         item.append(
           heading,
-          button("选择版本", () => packReleases(detail, project, input.source)),
+          catalogButton("选择版本", () =>
+            packReleases(detail, project, input.source),
+          ),
         );
         results.append(item);
       }
-      offset = response.page.offset + response.page.limit;
       if (response.page.has_more) {
-        const moreButton = button("加载更多整合包", () => search(true));
+        const moreButton = catalogButton("加载更多整合包", () =>
+          search(query, response.page.offset + response.page.limit),
+        );
         moreButton.className = "catalog-more";
         results.append(moreButton);
       }
     } catch (error) {
-      note(error.message);
-      if (more) {
-        const retry = button("重试加载", () => search(true));
-        retry.className = "catalog-more";
-        results.append(retry);
-      }
+      if (turn !== sequence || !view.isConnected) return;
+      status.textContent = error.message;
+      const retry = catalogButton("重试加载", () => search(query, offset));
+      retry.className = "catalog-more";
+      results.append(retry);
+    } finally {
+      if (turn === sequence && view.isConnected)
+        results.setAttribute("aria-busy", "false");
     }
   };
-  const submit = button("搜索", () => search(), true);
+  const submitQuery = () =>
+    search({
+      source: source.value,
+      category: "modpack",
+      search: find.value.trim(),
+    });
+  const submit = catalogButton("搜索", submitQuery, true);
   find.addEventListener("keydown", (event) => {
     if (event.key === "Enter") submit.click();
   });
   source.onchange = () => submit.click();
   filters.append(submit);
-  note("正在加载热门整合包…");
-  await search();
-  if ($("#notice").textContent === "正在加载热门整合包…") note("");
+  await submitQuery();
 }
 
 async function packReleases(area, project, source) {
@@ -345,7 +399,18 @@ async function packReleases(area, project, source) {
       ? "只显示作者发布了服务端包的发行版。"
       : "按整合包清单安装服务端所需文件。";
   panel.append(el("p", hint));
-  gameVersions ??= (await rpc("gameVersions")).versions;
+  let gameVersions;
+  try {
+    gameVersions = (await catalogRead("gameVersions")).versions;
+  } catch (error) {
+    if (panel.isConnected)
+      panel.append(
+        el("p", error.message),
+        catalogButton("重新加载", () => packReleases(area, project, source)),
+      );
+    return;
+  }
+  if (!panel.isConnected) return;
   const supported = new Set(project.game_versions || []);
   const known = gameVersions.filter((v) => supported.has(v.id));
   const choices = known.length
@@ -372,8 +437,8 @@ async function packReleases(area, project, source) {
       page: { offset, limit: pagesize },
     };
     try {
-      const result = await rpc("packReleases", { input });
-      if (turn !== sequence) return;
+      const result = await catalogRead("packReleases", input);
+      if (turn !== sequence || !panel.isConnected) return;
       message.remove();
       if (!result.files.length)
         rows.append(
@@ -399,7 +464,8 @@ async function packReleases(area, project, source) {
         }
         const requestId = intent();
         item.append(
-          button("选用此发行版", () => {
+          catalogButton("选用此发行版", () => {
+            ++sequence;
             rows.replaceChildren();
             entry(
               rows,
@@ -414,18 +480,21 @@ async function packReleases(area, project, source) {
         );
       }
       if (result.page.has_more) {
-        const more = button("加载更多发行版", () =>
+        const more = catalogButton("加载更多发行版", () =>
           list(result.page.offset + result.page.limit),
         );
         more.className = "catalog-more";
         rows.append(more);
       }
     } catch (error) {
-      if (turn === sequence)
-        message.replaceWith(
+      if (turn === sequence && panel.isConnected) {
+        const failure = el("div", null, "catalog-more");
+        failure.append(
           el("p", error.message),
-          button("重试加载", () => list(offset)),
+          catalogButton("重试加载", () => list(offset)),
         );
+        message.replaceWith(failure);
+      }
     }
   };
   game.onchange = () => {
@@ -498,7 +567,7 @@ async function show(next, mode = "Vanilla") {
   }
   if (page === "servers") {
     const actions = el("div", null, "server-actions");
-    actions.append(button("新建服务端", () => show("create"), true));
+    actions.append(catalogButton("新建服务端", () => show("create"), true));
     view.append(actions);
     for (const s of servers) {
       const item = entry(view, s.name, s.kind + " · " + s.root);
