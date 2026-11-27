@@ -19,9 +19,9 @@ interface NativeAppearanceSnapshot {
 }
 
 export function appearanceAccount(snapshot: AppearanceSnapshot): Account {
-  const skin: PlayerSkin = snapshot.png
+  const skin: PlayerSkin = snapshot.image_digest
     ? {
-        source: `data:image/png;base64,${encodePng(snapshot.png)}`,
+        source: `http://raster.localhost/${snapshot.image_digest}`,
         model: snapshot.model,
         origin: "local",
         label: "此身份的本地皮肤",
@@ -37,21 +37,6 @@ export function appearanceAccount(snapshot: AppearanceSnapshot): Account {
     type: snapshot.target.kind === "account" ? "microsoft" : "offline",
     skin,
   };
-}
-
-export function encodePng(bytes: number[]): string {
-  let binary = "";
-  for (let index = 0; index < bytes.length; index += 8192) {
-    binary += String.fromCharCode(...bytes.slice(index, index + 8192));
-  }
-  return btoa(binary);
-}
-
-export function decodePng(source: string): number[] {
-  const prefix = "data:image/png;base64,";
-  if (!source.startsWith(prefix)) throw new Error("皮肤必须是本地 PNG 文件。");
-  const binary = atob(source.slice(prefix.length));
-  return Array.from(binary, (character) => character.charCodeAt(0));
 }
 
 export function createNativeAppearanceStore(adapter: NativeAppearanceGateway) {
@@ -107,18 +92,12 @@ export function createNativeAppearanceStore(adapter: NativeAppearanceGateway) {
       return Promise.resolve();
     return load(target);
   }
-  async function update(target: AppearanceTarget, skin: PlayerSkin | null) {
-    if (
-      skin &&
-      !skin.source.startsWith("data:image/png;base64,") &&
-      ![DEFAULT_SKIN, ALEX_SKIN].includes(skin.source)
-    )
-      throw new Error("皮肤来源不受支持；请选择本地 PNG 或内置默认皮肤。");
+  async function update(target: AppearanceTarget, skin: PlayerSkin | { model: PlayerSkin["model"]; png: Uint8Array } | null) {
+    if (skin && "source" in skin && ![DEFAULT_SKIN, ALEX_SKIN].includes(skin.source))
+      throw new Error("请选择本地 PNG 或内置默认皮肤。");
     const key = appearanceTargetKey(target);
     const same = key === appearanceTargetKey(snapshot.target);
-    const png = skin?.source.startsWith("data:image/png;base64,")
-      ? decodePng(skin.source)
-      : undefined;
+    const png = skin && "png" in skin ? skin.png : undefined;
     const pending = writeQueue.then(() =>
       adapter.update({
         target,
@@ -183,7 +162,7 @@ export function useNativeAppearance(target: AppearanceTarget) {
     ...(appearanceTargetKey(state.target) === key
       ? {}
       : { target, account: null, loading: true, error: "" }),
-    update: (skin: PlayerSkin | null) =>
+    update: (skin: PlayerSkin | { model: PlayerSkin["model"]; png: Uint8Array } | null) =>
       nativeAppearanceStore.update(target, skin),
     reload: () => nativeAppearanceStore.load(target),
   };

@@ -323,7 +323,9 @@ try {
             return {
               instance_id: request.instance_id,
               mods_dir: "test/fabric/mods",
-              rows: mods,
+              rows: window.largeModFixture
+                ? Array.from({ length: 10000 }, (_, i) => mod("m"+i, "mod-"+i+".jar", true))
+                : mods,
             };
           case "set_local_mod_enabled": {
             const row = mods.find(({ row_id }) => row_id === request.row_id);
@@ -1090,6 +1092,17 @@ try {
   console.log(
     "Version discovery, overrides, local Mod operations, compatible updates, ZIP and download target passed.",
   );
+  await page.evaluate(() => {
+    window.largeModFixture = true;
+    location.hash = "instances?version=fabric&tab=mods";
+  });
+  const list = page.locator(".version-mods");
+  await list.locator("li").first().waitFor();
+  const count = await list.locator("li").count();
+  assert.ok(count > 0 && count < 100, "10,000 mods must use a bounded viewport");
+  await list.evaluate(node => { node.parentElement.scrollTop = node.parentElement.scrollHeight; });
+  await list.getByText("mod-9999.jar", {exact:true}).first().waitFor();
+  console.log("10,000 mods mounted", count, "initial rows; last mod reachable");
 } finally {
   await browser.close();
 }

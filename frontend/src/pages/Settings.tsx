@@ -32,7 +32,7 @@ export default function Settings({
 }: {
   notify: (message: string) => void;
 }) {
-  const { settings, saveSettings, mode } = useLauncher();
+  const { settings, saveSettings, mode } = useLauncher("settings", "saveSettings", "mode");
   const [tab, setTab] = useState<SettingsTab>("general");
   const [draft, setDraft] = useState<LauncherSettings>(settings);
   const [saving, setSaving] = useState(false);

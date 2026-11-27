@@ -76,10 +76,10 @@ export function skinManagementTarget(
 }
 
 /** Local file decode only; never uploads or contacts an account provider. */
-export async function readSkinFile(
+async function normalizedCanvas(
   file: File,
   model: "classic" | "slim",
-): Promise<PlayerSkin> {
+): Promise<HTMLCanvasElement> {
   if (file.size > MAX_SKIN_FILE_BYTES)
     throw new Error("皮肤文件不能超过 256 KB。");
   const signature = new Uint8Array(await file.slice(0, 24).arrayBuffer());
@@ -159,13 +159,20 @@ export async function readSkinFile(
       for (let i = 3; i < pixels.data.length; i += 4) pixels.data[i] = 255;
       ctx.putImageData(pixels, x, y);
     }
-    return {
-      source: canvas.toDataURL("image/png"),
-      model,
-      origin: "local",
-      label: file.name.slice(0, 100),
-    };
+    return canvas;
   } finally {
     bitmap.close();
   }
+}
+
+export async function readSkinFile(file: File, model: PlayerSkin["model"]): Promise<PlayerSkin> {
+  const canvas = await normalizedCanvas(file, model);
+  return {source: canvas.toDataURL("image/png"), model, origin: "local", label: file.name.slice(0, 100)};
+}
+
+export async function readNativeSkin(file: File, model: PlayerSkin["model"]) {
+  const canvas = await normalizedCanvas(file, model);
+  const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
+    (value) => value ? resolve(value) : reject(new Error("无法编码 PNG")), "image/png"));
+  return {model, png: new Uint8Array(await blob.arrayBuffer())};
 }

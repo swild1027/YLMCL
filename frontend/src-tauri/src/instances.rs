@@ -147,10 +147,23 @@ pub async fn launch_instance(
         let mut request = ylmcl_contract::LaunchRequest::for_instance(instance_id);
         request.account_id = account_id;
         request.local_server_port = local_server_port;
-        service_app
+        let (settled, finished) = tokio::sync::oneshot::channel();
+        let report = service_app
             .state::<std::sync::Arc<AppService>>()
-            .launch_desktop(request, download_java.unwrap_or(false), force_java)
-            .await
+            .launch_desktop_observed(
+                request,
+                download_java.unwrap_or(false),
+                force_java,
+                Some(settled),
+            )
+            .await?;
+        #[cfg(windows)]
+        if report.state == ylmcl_contract::LaunchState::ProcessStarted {
+            crate::window_memory::watch_game(service_app, finished);
+        }
+        #[cfg(not(windows))]
+        drop(finished);
+        Ok(report)
     })
     .await
     .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?

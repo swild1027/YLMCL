@@ -6,7 +6,7 @@ import type {
   AppearanceTarget,
   SkinModel,
 } from "../lib/nativeAppearanceGateway";
-import { readSkinFile } from "../lib/skins";
+import { readNativeSkin } from "../lib/skins";
 import { openSkinWebsite } from "../lib/skinNavigation";
 import { getErrorMessage } from "../lib/gateway";
 
@@ -73,7 +73,7 @@ export default function NativePlayerPreview({
               const file = event.target.files?.[0];
               event.target.value = "";
               if (file)
-                void readSkinFile(file, model)
+                void readNativeSkin(file, model)
                   .then((skin) => save(skin, "皮肤已保存到本地应用服务。"))
                   .catch((cause) => setError(getErrorMessage(cause)));
             }}

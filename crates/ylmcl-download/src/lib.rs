@@ -9,6 +9,7 @@
 
 mod adaptive;
 mod admission;
+mod asset_writer;
 pub use admission::OriginActivity;
 mod cache;
 pub mod error;

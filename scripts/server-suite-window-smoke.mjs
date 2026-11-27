@@ -146,6 +146,24 @@ try {
     waitForDebuggerOnStart: false,
   });
   const host = () => run('document.body?.innerText ?? ""');
+  const skin = await run(`(async () => {
+    const png = new Uint8Array(await (await fetch("/minecraft/steve.png")).arrayBuffer());
+    const target = {kind:"offline"};
+    const headers = {"x-appearance":encodeURIComponent(JSON.stringify({target,model:"classic"}))};
+    const result = await window.__TAURI_INTERNALS__.invoke("update_appearance", png, {headers});
+    const image = new Image();
+    image.crossOrigin = "anonymous";
+    image.src = "http://raster.localhost/" + result.image_digest;
+    await image.decode();
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    ctx.drawImage(image,0,0);
+    ctx.getImageData(0,0,1,1);
+    const restored = await window.__TAURI_INTERNALS__.invoke("get_appearance", {target});
+    await window.__TAURI_INTERNALS__.invoke("update_appearance", new Uint8Array(), {headers});
+    return {width:image.naturalWidth, same:restored.image_digest===result.image_digest, embedded:Object.hasOwn(restored,"png")};
+  })()`);
+  assert.deepEqual(skin, {width:64, same:true, embedded:false});
   const capture = async (name) =>
     fs.writeFile(
       path.join(dir, name + ".png"),
@@ -635,13 +653,7 @@ try {
     await inFrame('document.querySelector(".block").naturalWidth>0'),
     true,
   );
-  const icon = await fs.readFile(
-    new URL("../frontend/src/assets/covers/command_block.png", import.meta.url),
-  );
-  assert.equal(
-    await inFrame('document.querySelector(".command-block").src'),
-    "data:image/png;base64," + icon.toString("base64"),
-  );
+  assert.equal(await inFrame('document.querySelector(".command-block").src'), "http://suiteasset.localhost/command_block.png");
   const palette = `["--bg","--surface","--border","--text","--muted","--accent","--accent-ink","--shell-rail"].map(k=>getComputedStyle(document.documentElement).getPropertyValue(k).trim()).join("|")`;
   const originalAppearance = await run(
     "({...document.documentElement.dataset})",

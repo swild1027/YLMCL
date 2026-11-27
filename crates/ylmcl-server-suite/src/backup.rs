@@ -19,7 +19,7 @@ pub(crate) fn stage_verified(
         copy_tree(source, destination, relative, &mut actual)?;
     } else {
         fs::create_dir_all(to.parent().ok_or("恢复路径无父目录")?).map_err(|e| e.to_string())?;
-        fs::copy(from, &to).map_err(|e| e.to_string())?;
+        reflink_copy::reflink_or_copy(from, &to).map_err(|e| e.to_string())?;
         let mut hash = Sha256::new();
         io::copy(
             &mut fs::File::open(to).map_err(|e| e.to_string())?,
@@ -69,7 +69,8 @@ fn copy_tree(
             fs::create_dir(&to).map_err(|e| e.to_string())?;
             copy_tree(src, dst, &child, manifest)?;
         } else if meta.is_file() {
-            fs::copy(&from, &to).map_err(|e| format!("{}：{e}", from.display()))?;
+            reflink_copy::reflink_or_copy(&from, &to)
+                .map_err(|e| format!("{}：{e}", from.display()))?;
             let mut hash = Sha256::new();
             io::copy(
                 &mut fs::File::open(&to).map_err(|e| e.to_string())?,
@@ -103,14 +104,13 @@ pub(crate) fn snapshot(root: &Path, store: &Path, trigger: &str) -> Result<Value
         .map_err(|e| e.to_string())?;
     let payload = temp.path().join("files");
     fs::create_dir(&payload).map_err(|e| e.to_string())?;
-    let mut files = Default::default();
-    copy_tree(&root, &payload, Path::new(""), &mut files)?;
+    let (files, reused, cloned) = super::snapshot_files::capture(&root, &payload, &store)?;
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?;
     let id = format!("backup-{}", now.as_nanos());
     let info = json!({"id":id,"createdAt":now.as_secs(),"createdAtMs":now.as_millis(),
-        "trigger":trigger,"format":"full-v1",
+        "trigger":trigger,"format":"full-v1","hardlinkedFiles":reused,"clonedFiles":cloned,
         "count":files.values().filter(|v|v.as_str()!="directory").count(),
         "scope":"服务端目录内的普通文件；外部数据库需单独备份"});
     fs::write(

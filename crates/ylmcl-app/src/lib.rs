@@ -51,6 +51,7 @@ mod littleskin;
 mod metadata;
 mod modpack;
 mod mods;
+mod raster;
 mod resource_install;
 mod resource_names;
 mod resource_source;
@@ -528,15 +529,26 @@ impl AppService {
     /// owned runtime session, whether it names an instance or an ad-hoc game
     /// directory.
     pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchReport, CommandError> {
-        self.launch_with_java(request, java_settings::LaunchJavaMode::Download)
+        self.launch_with_java(request, java_settings::LaunchJavaMode::Download, None)
             .await
     }
 
     pub async fn launch_desktop(
         &self,
+        request: LaunchRequest,
+        download_java: bool,
+        force_java: Option<PathBuf>,
+    ) -> Result<LaunchReport, CommandError> {
+        self.launch_desktop_observed(request, download_java, force_java, None)
+            .await
+    }
+
+    pub async fn launch_desktop_observed(
+        &self,
         mut request: LaunchRequest,
         download_java: bool,
         force_java: Option<PathBuf>,
+        settled: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<LaunchReport, CommandError> {
         let mode = if let Some(path) = force_java {
             request.java = Some(self.java_executable(path).await?);
@@ -546,13 +558,14 @@ impl AppService {
         } else {
             java_settings::LaunchJavaMode::Check
         };
-        self.launch_with_java(request, mode).await
+        self.launch_with_java(request, mode, settled).await
     }
 
     async fn launch_with_java(
         &self,
         request: LaunchRequest,
         java_mode: java_settings::LaunchJavaMode,
+        settled: Option<tokio::sync::oneshot::Sender<()>>,
     ) -> Result<LaunchReport, CommandError> {
         if self.inner.lock().unwrap().shutting_down {
             return Err(CommandError::invalid_argument("launcher is shutting down"));
@@ -587,6 +600,7 @@ impl AppService {
             identity.as_ref(),
             instance,
             java_mode,
+            settled,
         )
         .await
     }

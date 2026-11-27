@@ -992,6 +992,82 @@ fn assert_no_parent_transactions(parent: &Path) {
 // ---------------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread")]
+#[ignore = "local 1024-asset filesystem and network measurement"]
+async fn cold_small_asset_inventory() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("game");
+    let home = dir.path().join("home");
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&home).unwrap();
+    let server = MockServer::start().await;
+    let client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/client"),
+        b"client",
+    );
+    let mut plan = base_plan(&root, &home, client);
+    let mut objects = serde_json::Map::new();
+    let mut routes = Vec::new();
+    for index in 0u32..1024 {
+        let mut body = vec![0u8; 4096];
+        body[..4].copy_from_slice(&index.to_le_bytes());
+        let digest = sha1_hex(&body);
+        let route = format!("/{}/{}", &digest[..2], digest);
+        objects.insert(
+            format!("fixture/{index}"),
+            serde_json::json!({"hash":digest, "size":body.len()}),
+        );
+        server.set_body(&route, body);
+        routes.push(route);
+    }
+    let index = serde_json::to_vec(&serde_json::json!({"objects":objects})).unwrap();
+    plan.identity.assets_index = "fixture".into();
+    plan.asset_index = Some(AssetIndexPlan {
+        id: "fixture".into(),
+        file: planned(
+            FileRole::AssetIndex,
+            TargetRoot::AssetsDir,
+            "indexes/fixture.json",
+            &server.url("/index"),
+            &index,
+        ),
+    });
+    server.set_body("/index", index);
+    let engine = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig {
+            asset_base_url: Some(server.url("")),
+            ..Default::default()
+        },
+    );
+    let start = Instant::now();
+    let outcome = engine
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            InstallOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert!(outcome.marker.is_file());
+    assert_eq!(outcome.asset_objects, 1024);
+    assert_eq!(outcome.files_installed, 1026);
+    for route in routes {
+        assert_eq!(server.hits(&route), 1);
+    }
+    assert_no_transaction_leftovers(&root);
+    eprintln!(
+        "1024 distinct 4 KiB local assets plus client, cold verified install: {:?}",
+        start.elapsed()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn virtual_path_escape_is_rejected_before_any_download() {
     let (_dir, root, home) = temp_root();
     let server = MockServer::start().await;

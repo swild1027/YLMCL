@@ -8,12 +8,12 @@ export interface AppearanceSnapshot {
   display_name: string;
   model: SkinModel;
   source: "default" | "local";
-  png?: number[];
+  image_digest?: string;
 }
 export interface UpdateAppearanceRequest {
   target: AppearanceTarget;
   model: SkinModel;
-  png?: number[];
+  png?: Uint8Array;
 }
 export interface NativeAppearanceGateway {
   get(target: AppearanceTarget): Promise<AppearanceSnapshot>;
@@ -27,7 +27,10 @@ export const nativeAppearance: NativeAppearanceGateway = {
   },
   async update(request) {
     const { invoke } = await import("@tauri-apps/api/core");
-    return invoke("update_appearance", { request });
+    const { png, ...metadata } = request;
+    return invoke("update_appearance", png ?? new Uint8Array(), {
+      headers: { "x-appearance": encodeURIComponent(JSON.stringify(metadata)) },
+    });
   },
 };
 

@@ -10,7 +10,7 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
-  transition: border-color 150ms, background 150ms;
+  transition: none;
 }
 .native-account-control:hover { background: var(--surface-hover); border-color: var(--provider-color); }
 .native-account-control.provider-microsoft, .provider-badge.provider-microsoft { --provider-color: var(--gold, #e3b65b); }
@@ -87,7 +87,7 @@
   padding: 8px;
   border-radius: 5px;
   text-align: left;
-  transition: background 150ms;
+  transition: none;
 }
 .native-account-select:only-child { grid-column: 1 / -1; }
 .native-account-select:hover:not(:disabled) { background: var(--surface-hover); }

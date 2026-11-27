@@ -23,6 +23,9 @@ public class TerminalFixture {
     var reader = new BufferedReader(new InputStreamReader(System.in));
     for (String line; (line = reader.readLine()) != null;) {
       if (line.equals("stop")) break;
+      if (line.equals("flood")) {
+        for (int i = 0; i < 10000; ++i) System.out.println("bulk-row-" + i);
+      }
       if (line.equals("tps") || line.equals("tps-ok")) {
         String first = line.equals("tps") ? "14.2" : "20.0";
         System.out.println("[Server/INFO]: TPS from last 1m, 5m, 15m: " + first + ", 19.5, 20.0");
@@ -129,4 +132,20 @@ export async function checkTerminal({ inFrame, poll, capture }) {
     return field.value;
   })()`);
   assert.equal(recall, "tps-ok");
+  await command("flood");
+  await poll(async () => (await output()).includes("bulk-row-9999"), "latest line after 10,000 records");
+  const count = await inFrame('document.querySelectorAll(".terminal-line").length');
+  assert.ok(count > 0 && count < 100, "terminal only mounts its viewport");
+  const selection = await inFrame(`(() => {
+    const out = document.querySelector(".raw-terminal");
+    out.dispatchEvent(new Event("pointerdown"));
+    const range = document.createRange();
+    range.selectNodeContents(document.querySelector(".terminal-rows"));
+    const selection = getSelection(); selection.removeAllRanges(); selection.addRange(range);
+    const text = selection.toString(); selection.removeAllRanges();
+    document.dispatchEvent(new Event("pointerup"));
+    return text;
+  })()`);
+  assert.ok(selection.includes("bulk-row-9000") && selection.includes("bulk-row-9999"), "native multi-row selection includes retained history");
+  console.log("10,000 console messages:", count, "mounted rows; native selection spans the retained 1,000");
 }

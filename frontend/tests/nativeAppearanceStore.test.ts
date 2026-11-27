@@ -3,8 +3,6 @@ import assert from "node:assert/strict";
 import {
   appearanceAccount,
   createNativeAppearanceStore,
-  decodePng,
-  encodePng,
 } from "../src/lib/nativeAppearanceStore";
 import type {
   AppearanceSnapshot,
@@ -90,21 +88,15 @@ test("a native skin is serialized to the service and default Alex stays a built-
         ...offline,
         model: request.model,
         source: request.png ? "local" : "default",
-        png: request.png,
+        image_digest: request.png ? "a".repeat(40) : undefined,
       };
     },
   };
   const store = createNativeAppearanceStore(adapter);
-  const source = `data:image/png;base64,${encodePng([137, 80, 78, 71])}`;
-  await store.update(
-    { kind: "offline" },
-    { source, model: "classic", origin: "local", label: "fixture.png" },
-  );
-  assert.deepEqual(requests[0].png, [137, 80, 78, 71]);
-  assert.deepEqual(
-    decodePng(store.getSnapshot().account?.skin?.source ?? ""),
-    [137, 80, 78, 71],
-  );
+  const png = Uint8Array.of(137, 80, 78, 71);
+  await store.update({ kind: "offline" }, { png, model: "classic" });
+  assert.deepEqual(requests[0].png, png);
+  assert.equal(store.getSnapshot().account?.skin?.source, "http://raster.localhost/" + "a".repeat(40));
   await store.update(
     { kind: "offline" },
     {
@@ -123,5 +115,5 @@ test("a native skin is serialized to the service and default Alex stays a built-
     appearanceAccount(microsoft).skin?.source,
     "/minecraft/alex.png",
   );
-  assert.throws(() => decodePng("https://example.invalid/skin.png"));
+  await assert.rejects(store.update(offline.target, { source:"https://example.invalid/skin.png", model:"classic",origin:"local",label:"test" }));
 });

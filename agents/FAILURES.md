@@ -281,6 +281,10 @@
 
 2026-11-25，时光机初版 Windows 回归在进入页面后立即点击「创建备份」。当时备份列表请求仍持有通用按钮的操作锁，点击未发出备份命令，隔离目录 `<workspace>-suite-validation/config-time-machine/window-3FNeXx/` 的服务日志只有启动与停服。修复后等历史回执到达再绘制创建按钮，最终真窗 `window-oJvOdI` 验过首次备份和两次局部恢复。
 
+## F50 · 并发下载流需要在事务落盘期间继续推进
+
+2026-11-26，用单一循环交替等待并发下载流和事务写入，串行取消用例出现取消后仍开始第二个文件。熔断测试另一次计入了两个十秒超时的请求。失败见 `<workspace>-suite-validation/performance-delivery/rust.log`。修复后网络准备与串行发布由两个并行推进的 future 和容量为一的通道连接，串行测试模式用逐项回执控制准入。复测见 `<workspace>-suite-validation/performance-release/workspace-tests.log`。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

@@ -34,7 +34,7 @@ export default function AccountDialog({
   onClose: () => void;
   notify: (message: string) => void;
 }) {
-  const { account, accounts = [], saveAccount, removeAccount } = useLauncher();
+  const { account, accounts = [], saveAccount, removeAccount } = useLauncher("account", "accounts", "saveAccount", "removeAccount");
   const [adding, setAdding] = useState(false);
   const [type, setType] = useState<Account["type"]>("offline");
   const [name, setName] = useState("");

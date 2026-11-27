@@ -201,7 +201,9 @@ pre { max-height: 52vh; overflow: auto; }
   background: #101216; color: #d9e0e7; height: clamp(10rem, 36vh, 34rem);
   white-space: pre; overflow-wrap: normal; margin: 10px 0; tab-size: 4;
 }
-.terminal-line { display: block; min-height: 1.6em; }
+.terminal-rows, .terminal-line { display: block; }
+.terminal-line { height: 21px; line-height: 21px; }
+.backup-timeline li { height: 64px; box-sizing: border-box; }
 .terminal-bold { font-weight: 700; }
 .terminal-dim { opacity: .7; }
 .terminal-italic { font-style: italic; }
@@ -238,7 +240,7 @@ pre { max-height: 52vh; overflow: auto; }
 .import-directory .field input, .import-directory .field button { height: 36px; }
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-reduce-motion="true"]) .library-card {
-    transition: transform 120ms ease-out, background-color 120ms ease-out;
+    transition: transform 120ms ease-out;
   }
   :root:not([data-reduce-motion="true"]) .library-card:hover { transform: translateY(-2px); }
 }

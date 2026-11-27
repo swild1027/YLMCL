@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
+futures-util = "0.3"
+rayon = "1.12"
 ylmcl-core = { path = "../ylmcl-core" }
 ylmcl-storage = { path = "../ylmcl-storage" }
 ylmcl-download = { path = "../ylmcl-download" }

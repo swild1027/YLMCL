@@ -35,7 +35,7 @@ export default function Downloads({
 }: {
   notify: (message: string) => void;
 }) {
-  const { tasks, pauseTask, resumeTask, cancelTask, mode } = useLauncher();
+  const { tasks, pauseTask, resumeTask, cancelTask, mode } = useLauncher("tasks", "pauseTask", "resumeTask", "cancelTask", "mode");
   const [filter, setFilter] = useState<Filter>("all");
   const [busy, setBusy] = useState<string[]>([]);
   const [error, setError] = useState("");

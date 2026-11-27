@@ -31,7 +31,7 @@ function terminalColor(index) {
   return `rgb(${channel(Math.floor(cube / 36))} ${channel(Math.floor(cube / 6) % 6)} ${channel(cube % 6)})`;
 }
 
-function terminalLine(raw, state) {
+function terminalLine(raw, state, channel) {
   const spans = [];
   let start = 0;
   for (const match of raw.matchAll(controlSequences)) {
@@ -82,14 +82,7 @@ function terminalLine(raw, state) {
   }
   if (start < raw.length) spans.push({ text: raw.slice(start), ...state });
   const plain = spans.map(({ text }) => text).join("");
-  const message = /^.*?\]:\s*(.*)$/.exec(plain)?.[1] ?? plain;
-  const chat = /^<[A-Za-z0-9_]{1,16}>\s/.test(message);
-  const warning =
-    !chat &&
-    /\[(?:(?:[^\]\r\n]+)\/)?(?:WARN|ERROR|FATAL)\]|^(?:WARN|ERROR|FATAL)\b|Exception in thread/.test(
-      plain,
-    );
-  return { plain, spans, chat, warning, node: null };
+  return { plain, spans, chat: channel === "chat", warning: channel === "warning" };
 }
 
 function terminalRow(line) {
@@ -192,26 +185,18 @@ async function renderTerminal(view, turn, status) {
   let ansiState = {};
   let search = query.value.trim().toLowerCase();
   let lastPaths;
-  function append(fragment, line) {
-    if (
-      (channel !== "all" && !line[channel]) ||
-      (search && !line.plain.toLowerCase().includes(search))
-    )
-      return;
-    line.node ??= terminalRow(line);
-    fragment.append(line.node);
-  }
+  const lines = el("span", null, "terminal-rows");
+  out.append(lines);
+  const rows = viewportRows(out, lines, 21, terminalRow, true);
   function followTail() {
-    empty.hidden = out.children.length > 1;
-    const placeholder =
-      search || channel !== "all" ? "没有匹配的日志" : "等待服务端输出";
-    if (empty.textContent !== placeholder) empty.textContent = placeholder;
-    if (follow.checked) out.scrollTop = out.scrollHeight;
+    if (follow.checked && !rows.pinned) out.scrollTop = out.scrollHeight;
   }
   function render() {
-    const fragment = document.createDocumentFragment();
-    for (const line of cache) append(fragment, line);
-    out.replaceChildren(empty, fragment);
+    const visible = cache.filter(line => (channel === "all" || line[channel]) &&
+      (!search || line.plain.toLowerCase().includes(search)));
+    empty.hidden = visible.length > 0;
+    empty.textContent = search || channel !== "all" ? "没有匹配的日志" : "等待服务端输出";
+    rows.update(visible);
     followTail();
   }
   query.addEventListener("input", () => {
@@ -219,6 +204,7 @@ async function renderTerminal(view, turn, status) {
     render();
   });
   follow.onchange = followTail;
+  let intervalMs = 250;
   const refresh = async () => {
     if (reading || document.hidden) return;
     reading = true;
@@ -226,6 +212,7 @@ async function renderTerminal(view, turn, status) {
       const batch = await rpc("logTail", { id, cursor });
       if (turn !== epoch) return;
       cursor = batch.cursor;
+      intervalMs = batch.lines.length ? 33 : Math.min(intervalMs * 2, 2500);
       updateTpsWarning(warning, batch.telemetry);
       const pathKey = JSON.stringify(batch.rawLogs);
       if (pathKey !== lastPaths) {
@@ -239,19 +226,14 @@ async function renderTerminal(view, turn, status) {
       if (batch.reset) {
         cache = [];
         ansiState = {};
-        out.replaceChildren(empty);
+
       }
       if (!batch.reset && !batch.lines.length) return;
-      const fragment = document.createDocumentFragment();
-      for (const raw of batch.lines) {
-        const line = terminalLine(raw, ansiState);
-        cache.push(line);
-        append(fragment, line);
-      }
-      for (const line of cache.splice(0, Math.max(cache.length - 1000, 0)))
-        line.node?.remove();
-      out.append(fragment);
-      followTail();
+      batch.lines.forEach((raw, index) => {
+        cache.push(terminalLine(raw, ansiState, batch.channels[index]));
+      });
+      if (cache.length > 1000) cache.splice(0, cache.length - 1000);
+      render();
     } finally {
       reading = false;
     }
@@ -265,7 +247,14 @@ async function renderTerminal(view, turn, status) {
     refreshSafely(),
   ]);
   if (turn !== epoch) return;
-  logTimer = setInterval(refreshSafely, 2500);
+  function schedule() {
+    if (turn !== epoch) return;
+    logTimer = setTimeout(async () => {
+      await refreshSafely();
+      schedule();
+    }, document.hidden ? 2500 : intervalMs);
+  }
+  schedule();
   const cmd = field(panel, "发送控制台命令", "cmd");
   cmd.autocomplete = "off";
   const history = terminalHistory.get(id) ?? [];

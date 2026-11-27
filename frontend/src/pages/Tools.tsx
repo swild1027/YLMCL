@@ -37,7 +37,7 @@ export default function Tools({
 }: {
   notify: (message: string) => void;
 }) {
-  const { instances } = useLauncher();
+  const { instances } = useLauncher("instances");
   const [tab, setTab] = useState<"backups" | "logs">("backups");
   const [target, setTarget] = useState(instances[0]?.id ?? "");
   const [backupPath, setBackupPath] = useState("");

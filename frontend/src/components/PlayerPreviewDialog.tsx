@@ -28,7 +28,7 @@ export default function PlayerPreviewDialog({
   onClose: () => void;
   onAccounts: () => void;
 }) {
-  const { accounts: previewAccounts } = useLauncher();
+  const { accounts: previewAccounts } = useLauncher("accounts");
   const accounts = profiles ?? previewAccounts;
   const account =
     accounts.find(

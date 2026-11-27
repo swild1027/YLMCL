@@ -109,11 +109,12 @@ fn json_authors(value: Option<&Value>) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn png_icon(jar: &mut PackArchive, path: Option<&str>) -> Option<String> {
+fn png_icon(data_dir: &Path, jar: &mut PackArchive, path: Option<&str>) -> Option<String> {
     let bytes = jar.read(path?, 24 * 1024).ok()?;
-    bytes
-        .starts_with(b"\x89PNG\r\n\x1a\n")
-        .then(|| crate::credentials::base64_encode(&bytes))
+    if !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+        return None;
+    }
+    crate::raster::cache(data_dir, &bytes).ok()
 }
 
 fn json_icon(value: &Value) -> Option<&str> {
@@ -161,7 +162,7 @@ fn parse_fabric(
             .and_then(Value::as_str)
             .map(truncate_description),
         authors: json_authors(value.get("authors")),
-        icon_png_base64: icon(json_icon(&value["icon"])),
+        icon_digest: icon(json_icon(&value["icon"])),
         mod_ids: id.into_iter().collect(),
         contained_mods: contained,
         source: ModMetadataSource::FabricModJson,
@@ -204,7 +205,7 @@ fn parse_quilt(
             .and_then(Value::as_str)
             .map(truncate_description),
         authors: contributors,
-        icon_png_base64: icon(json_icon(&metadata["icon"])),
+        icon_digest: icon(json_icon(&metadata["icon"])),
         mod_ids: id.clone().into_iter().collect(),
         contained_mods: id.into_iter().collect(),
         source: ModMetadataSource::QuiltModJson,
@@ -287,7 +288,7 @@ fn parse_mods_toml(
         name,
         version,
         description,
-        icon_png_base64: icon(logo),
+        icon_digest: icon(logo),
         authors,
         mod_ids: id.into_iter().collect(),
         contained_mods: contained,
@@ -326,7 +327,7 @@ fn parse_mcmod_info(
             .get("description")
             .and_then(Value::as_str)
             .map(truncate_description),
-        icon_png_base64: icon(first.get("logoFile").and_then(Value::as_str)),
+        icon_digest: icon(first.get("logoFile").and_then(Value::as_str)),
         authors: first
             .get("authorList")
             .and_then(Value::as_array)
@@ -346,7 +347,11 @@ fn parse_mcmod_info(
 
 /// Read metadata from one JAR. Errors are reported on the row instead of
 /// hiding the file from the list.
-fn read_jar_metadata(path: &Path, file_name: &str) -> (LocalModMetadata, Vec<ModIssue>) {
+fn read_jar_metadata(
+    data_dir: &Path,
+    path: &Path,
+    file_name: &str,
+) -> (LocalModMetadata, Vec<ModIssue>) {
     // The archive is seekable. Only its directory and bounded metadata entries
     // are read, regardless of the size of the mod's assets and classes.
     let mut jar = match PackArchive::open(path) {
@@ -365,7 +370,7 @@ fn read_jar_metadata(path: &Path, file_name: &str) -> (LocalModMetadata, Vec<Mod
     for entry in METADATA_ENTRIES {
         match jar.read_optional(entry, MAX_METADATA_BYTES) {
             Ok(Some(metadata_bytes)) => {
-                let icon = |path: Option<&str>| png_icon(&mut jar, path);
+                let icon = |path: Option<&str>| png_icon(data_dir, &mut jar, path);
                 let parsed = match *entry {
                     "fabric.mod.json" => parse_fabric(&metadata_bytes, icon),
                     "quilt.mod.json" => parse_quilt(&metadata_bytes, icon),
@@ -455,6 +460,7 @@ fn collect_disk_rows(mods_dir: &Path) -> Result<DiskRows, CommandError> {
 }
 
 fn describe_row(
+    data_dir: &Path,
     relative_path: String,
     file_name: String,
     path: &Path,
@@ -462,7 +468,7 @@ fn describe_row(
     receipt: Option<&ResourceReceipt>,
 ) -> LocalModRow {
     let size_bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-    let (metadata, issues) = read_jar_metadata(path, &file_name);
+    let (metadata, issues) = read_jar_metadata(data_dir, path, &file_name);
     LocalModRow {
         row_id: row_id(&relative_path),
         file_name,
@@ -492,7 +498,7 @@ pub(crate) fn collect_rows(
     let mods_dir = writable.join("mods");
     let (disk, mut issues) = collect_disk_rows(&mods_dir)?;
     let mut receipts = mod_receipts(data_dir, instance_id, &root);
-    let mut rows = Vec::new();
+    let mut rows = Vec::with_capacity(disk.len());
     for (base, files) in disk {
         let active = files.active.as_deref();
         let path = active
@@ -501,6 +507,7 @@ pub(crate) fn collect_rows(
         let relative_path = relative_path(&root, &writable, &base);
         let receipt = receipts.remove(&relative_path.to_ascii_lowercase());
         let row = describe_row(
+            data_dir,
             relative_path,
             base,
             path,
@@ -522,7 +529,7 @@ pub(crate) fn collect_rows(
             ),
         });
     }
-    rows.sort_by(|left, right| left.file_name.cmp(&right.file_name));
+    // collect_disk_rows emits the BTreeMap in file-name order.
     Ok(ListLocalModsResponse {
         instance_id: instance_id.to_string(),
         mods_dir,
@@ -565,6 +572,7 @@ fn current_row(
     let receipt =
         mod_receipts(data_dir, instance_id, &dirs.root).remove(&relative_path.to_ascii_lowercase());
     Ok(describe_row(
+        data_dir,
         relative_path.to_owned(),
         found.base,
         path,
@@ -959,7 +967,7 @@ impl AppService {
             }
             ensure_managed_bytes(&installed, old).await?;
             return Ok(ModUpdateApplyResponse {
-                row: describe_row(relative, row.base, &installed, enabled, Some(old)),
+                row: describe_row(data_dir, relative, row.base, &installed, enabled, Some(old)),
                 instance_id: request.instance_id,
                 previous_sha1: None,
                 previous_file_id: None,
@@ -1066,7 +1074,14 @@ impl AppService {
             return Err(error);
         }
         Ok(ModUpdateApplyResponse {
-            row: describe_row(relative, row.base, &installed, enabled, Some(&next)),
+            row: describe_row(
+                data_dir,
+                relative,
+                row.base,
+                &installed,
+                enabled,
+                Some(&next),
+            ),
             instance_id: request.instance_id,
             previous_sha1: Some(old.sha1.clone()),
             previous_file_id: Some(old.file_id.clone()),
@@ -1226,7 +1241,7 @@ mod tests {
             )]),
         )
         .unwrap();
-        let (metadata, issues) = read_jar_metadata(&jar, "example.jar");
+        let (metadata, issues) = read_jar_metadata(jar.parent().unwrap(), &jar, "example.jar");
         assert!(issues.is_empty(), "{issues:?}");
         assert_eq!(metadata.name, "Example Mod");
         assert_eq!(metadata.version.as_deref(), Some("1.2.3"));
@@ -1259,7 +1274,7 @@ mod tests {
             ]),
         )
         .unwrap();
-        let (metadata, issues) = read_jar_metadata(&jar, "example.jar");
+        let (metadata, issues) = read_jar_metadata(jar.parent().unwrap(), &jar, "example.jar");
         assert_eq!(metadata.name, "Example NeoForge");
         assert!(issues.is_empty(), "{issues:?}");
     }
@@ -1282,7 +1297,7 @@ mod tests {
         let temp = TempDir::new().unwrap();
         let jar = temp.path().join("broken.jar");
         fs::write(&jar, b"not a zip").unwrap();
-        let (metadata, issues) = read_jar_metadata(&jar, "broken.jar");
+        let (metadata, issues) = read_jar_metadata(jar.parent().unwrap(), &jar, "broken.jar");
         assert_eq!(metadata.name, "broken");
         assert_eq!(metadata.source, ModMetadataSource::FileName);
         assert!(!issues.is_empty());

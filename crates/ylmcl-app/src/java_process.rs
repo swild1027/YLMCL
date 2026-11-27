@@ -24,6 +24,7 @@ extern "system" {
     fn Process32FirstW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
     fn Process32NextW(snapshot: Handle, entry: *mut ProcessEntry) -> i32;
     fn OpenProcess(access: u32, inherit: i32, pid: u32) -> Handle;
+    fn GetExitCodeProcess(process: Handle, code: *mut u32) -> i32;
     fn QueryFullProcessImageNameW(
         process: Handle,
         flags: u32,
@@ -81,11 +82,17 @@ pub(crate) fn runtime_in_use(executable: &Path) -> Result<bool, String> {
                     QueryFullProcessImageNameW(process.0, 0, buffer.as_mut_ptr(), &mut len)
                 } == 0
                 {
-                    return Err(std::io::Error::last_os_error().to_string());
-                }
-                let image = PathBuf::from(String::from_utf16_lossy(&buffer[..len as usize]));
-                if crate::java::key(&image).starts_with(&target) {
-                    return Ok(true);
+                    let error = std::io::Error::last_os_error();
+                    let mut code = 0;
+                    // The opened process can exit between enumeration and querying its image.
+                    if unsafe { GetExitCodeProcess(process.0, &mut code) } == 0 || code == 259 {
+                        return Err(error.to_string());
+                    }
+                } else {
+                    let image = PathBuf::from(String::from_utf16_lossy(&buffer[..len as usize]));
+                    if crate::java::key(&image).starts_with(&target) {
+                        return Ok(true);
+                    }
                 }
             }
         }

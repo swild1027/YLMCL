@@ -476,14 +476,12 @@
 }
 .download-stage-mark > .download-stage-check {
   transform: scale(0.8);
-  transition:
-    opacity 140ms ease-out,
-    transform 180ms ease-out;
+  transition: opacity 140ms ease-out, transform 180ms ease-out;
 }
 .download-stage-check path {
   stroke-dasharray: 26;
   stroke-dashoffset: 26;
-  transition: stroke-dashoffset 180ms ease-out 50ms;
+  transition: none;
 }
 .download-stage[data-state="done"] .download-stage-check {
   transform: scale(1);

@@ -2,7 +2,7 @@
 //! publish SHA-2, MD5 and CurseForge's whitespace-normalized Murmur2.
 use std::path::Path;
 
-use md5::Md5;
+use md5_simd::Md5;
 use serde::{Deserialize, Serialize};
 use sha1::{Digest, Sha1};
 use sha2::{Sha256, Sha512};
@@ -151,6 +151,12 @@ pub fn hash_bytes(bytes: &[u8], algorithm: HashAlgorithm) -> String {
     let mut hasher = Hasher::new(algorithm, normalized_len);
     hasher.update(bytes);
     hasher.finish()
+}
+
+/// Independent small-file messages, preserving input order. The engine selects SIMD
+/// only for compatible message lengths and CPUs.
+pub fn md5_batch(inputs: &[&[u8]], outputs: &mut [[u8; 16]]) {
+    md5_simd::Md5Engine::new().hash_many(inputs, outputs);
 }
 
 /// SHA-1 for cache/report identity and the source-declared hash share one pass.

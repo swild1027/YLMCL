@@ -1,5 +1,5 @@
 import JavaPathField from "./JavaPathField";
-import { useEffect, useState } from "react";
+import { lazy, Suspense, useEffect, useState } from "react";
 import {
   ChevronLeft,
   Box,
@@ -12,7 +12,7 @@ import {
 import Dialog from "./Dialog";
 import NativeVersionOverrides from "./NativeVersionOverrides";
 import NativeVersionExport from "./NativeVersionExport";
-import NativeVersionMods from "./NativeVersionMods";
+const NativeVersionMods = lazy(() => import("./NativeVersionMods"));
 import NativeRuntime from "./NativeRuntime";
 import {
   VersionCover,
@@ -477,11 +477,11 @@ export default function NativeInstanceEditor({
             <ManagedInstallation instance={instance} onOpenJob={onOpenJob} />
           )}
           {tab === "mods" && (
-            <NativeVersionMods
+            <Suspense fallback={<p role="status">正在读取本地 Mod…</p>}><NativeVersionMods
               instanceId={instance.id}
               onBrowseMods={onBrowseMods}
               external={external}
-            />
+            /></Suspense>
           )}
           {tab === "export" && <NativeVersionExport instanceId={instance.id} />}
           {(tab === "overview" || tab === "settings") && !draft && !error && (

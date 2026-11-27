@@ -24,7 +24,7 @@ export default function Instances({
   onLaunch,
   onImport,
 }: HomeProps & { onImport: () => void }) {
-  const { instances, loading } = useLauncher();
+  const { instances, loading } = useLauncher("instances", "loading");
   const [query, setQuery] = useState("");
   const search = useDeferredValue(query);
   const [filter, setFilter] = useState("all");

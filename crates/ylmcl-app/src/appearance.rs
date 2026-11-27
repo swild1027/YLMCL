@@ -22,6 +22,10 @@ struct StoredAppearance {
 }
 
 impl AppService {
+    pub fn appearance_image_key(&self, png: &[u8]) -> Result<String, CommandError> {
+        let dir = self.require_data_dir()?;
+        crate::raster::cache(dir, png).map_err(|error| storage_error(dir, "cache skin", error))
+    }
     pub fn appearance(&self, target: AppearanceTarget) -> Result<AppearanceSnapshot, CommandError> {
         let data_dir = self.require_data_dir()?;
         let display_name = self.appearance_display_name(&target)?;

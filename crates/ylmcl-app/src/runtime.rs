@@ -914,6 +914,7 @@ pub(crate) async fn launch(
     identity: Option<&LaunchIdentity>,
     instance: Option<LoadedInstance>,
     java_mode: crate::java_settings::LaunchJavaMode,
+    settled: Option<oneshot::Sender<()>>,
 ) -> Result<LaunchReport, CommandError> {
     if let Some(timeout) = request.timeout_ms {
         if Instant::now()
@@ -939,6 +940,7 @@ pub(crate) async fn launch(
         request.wait,
         request.timeout_ms,
         java_mode,
+        settled,
     )
     .await
     {
@@ -961,6 +963,7 @@ async fn launch_owned(
     wait: bool,
     timeout_ms: Option<u64>,
     java_mode: crate::java_settings::LaunchJavaMode,
+    settled: Option<oneshot::Sender<()>>,
 ) -> Result<LaunchReport, CommandError> {
     use crate::java_settings::LaunchJavaMode;
     let config = &service.config;
@@ -1139,6 +1142,9 @@ async fn launch_owned(
             sender,
         )
         .await;
+        if let Some(settled) = settled {
+            let _ = settled.send(());
+        }
     });
 
     let awaiting = match receiver {

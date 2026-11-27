@@ -34,7 +34,7 @@ export default function Home({
   onLaunch,
   onNavigate,
 }: HomeProps) {
-  const { instances, loading, account } = useLauncher();
+  const { instances, loading, account } = useLauncher("instances", "loading", "account");
   const selected = instances.find((i) => i.id === selectedId) ?? instances[0];
   const shortlist = instances.slice(0, 3);
   if (selected && !shortlist.includes(selected))

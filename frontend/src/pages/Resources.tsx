@@ -34,7 +34,7 @@ export default function Resources({
 }: {
   notify: (message: string) => void;
 }) {
-  const { refresh } = useLauncher();
+  const { refresh } = useLauncher("refresh");
   const [resources, setResources] = useState<Resource[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");

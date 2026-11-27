@@ -30,7 +30,7 @@ export async function checkConfigBackup({ inFrame, poll, capture, root }) {
   };
   await put(
     "server.properties",
-    "# original\r\nallow-flight=false\r\ndifficulty=normal\r\n",
+    "# original\r\nallow-flight=false\ndifficulty=normal\r\n",
   );
   await put(
     "plugins/Fixture/config.yml",
@@ -73,8 +73,10 @@ export async function checkConfigBackup({ inFrame, poll, capture, root }) {
   );
   assert.equal(
     await get("server.properties"),
-    "# original\r\nallow-flight=false\r\ndifficulty=normal\r\n",
+    "# original\r\nallow-flight=false\ndifficulty=normal\r\n",
   );
+  assert.equal(await inFrame('(async () => (await rpc("pending")).changes.find(p => p.target === "server.properties").after)()'),
+    "# original\r\nallow-flight=true\ndifficulty=normal\r\nmax-players=35\r\n");
 
   await readConfig("plugins/Fixture/config.yml", "enabled");
   await inFrame(`${flight}.click();void 0`);
@@ -192,6 +194,25 @@ export async function checkConfigBackup({ inFrame, poll, capture, root }) {
   assert.equal(await get("world/playerdata/alex.dat"), "new inventory");
   assert.equal(await get("plugins/Fixture/playerdata.yml"), "experience: 5\n");
   await capture("backup-timeline");
+  const sample = await inFrame(`(async () => {
+    const savedRpc = rpc;
+    const entries = Array.from({length:10000}, (_,i)=>({id:"test-"+i,createdAt:10000-i,count:i}));
+    const original = document.querySelector("#content > div");
+    const view = el("div");
+    original.replaceWith(view);
+    releaseList?.();
+    try {
+      rpc = (op,...args) => op === "backups" ? Promise.resolve(entries) : savedRpc(op,...args);
+      await renderBackupTimeline(view,{state:"stopped"});
+      const list = view.querySelector(".backup-timeline");
+      list.scrollTop = list.scrollHeight;
+      await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));
+      return {count:list.querySelectorAll("li").length,last:list.querySelector("li:last-of-type button").dataset.id};
+    } finally { rpc = savedRpc; }
+  })()`);
+  assert.ok(sample.count > 0 && sample.count < 100);
+  assert.equal(sample.last, "test-9999");
+  console.log("10,000 backup records mounted", sample.count, "rows; last backup reachable");
   console.log(
     "PASS config source round-trip and scoped world/config rollback with player state and safety backups",
   );

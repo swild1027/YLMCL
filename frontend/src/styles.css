@@ -47,9 +47,7 @@
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
-  transition:
-    grid-template-rows var(--ui-enter) ease,
-    opacity var(--ui-fast) ease;
+  transition: opacity var(--ui-fast) ease;
 }
 
 .ui-reveal[data-open="true"] {
@@ -69,10 +67,7 @@
     block-size: 0;
     opacity: 0;
     overflow: clip;
-    transition:
-      block-size var(--ui-enter) ease,
-      opacity var(--ui-fast) ease,
-      content-visibility var(--ui-enter) allow-discrete;
+    transition: opacity var(--ui-fast) ease;
   }
 
   details[open]::details-content {
@@ -385,9 +380,7 @@
     border-radius: 7px;
     margin-bottom: 3px;
     font-size: 14px;
-    transition:
-      background 130ms,
-      color 130ms;
+    transition: none;
   }
   .nav-item:hover {
     background: var(--surface);
@@ -620,10 +613,7 @@
     justify-content: center;
     align-items: center;
     gap: 8px;
-    transition:
-      background 120ms,
-      color 120ms,
-      opacity 120ms;
+    transition: opacity 120ms;
   }
   .button {
     background: var(--surface);
@@ -1468,10 +1458,7 @@
     transform: translate(-50%, 12px);
     opacity: 0;
     visibility: hidden;
-    transition:
-      opacity 140ms,
-      transform 140ms,
-      visibility 140ms;
+    transition: opacity 140ms, transform 140ms;
     background: var(--raised);
     border: 1px solid var(--border);
     border-radius: 8px;

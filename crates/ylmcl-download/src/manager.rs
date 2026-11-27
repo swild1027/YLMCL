@@ -119,14 +119,14 @@ impl CancelToken {
     }
 }
 
-async fn wait_optional_cancel(token: Option<CancelToken>) {
+async fn wait_optional_cancel(token: Option<&CancelToken>) {
     match token {
         Some(token) => token.wait().await,
         None => std::future::pending::<()>().await,
     }
 }
 
-async fn wait_optional_pause(token: Option<CancelToken>) {
+async fn wait_optional_pause(token: Option<&CancelToken>) {
     match token {
         Some(token) => token.paused().await,
         None => std::future::pending::<()>().await,
@@ -949,7 +949,7 @@ impl DownloadManager {
             }
             tokio::select! {
                 biased;
-                _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                _ = wait_optional_cancel(state.options.cancel.as_ref()) => {
                     return Err(DownloadError::Cancelled {
                         url: diagnostics[0].clone(),
                     });
@@ -1089,7 +1089,7 @@ impl DownloadManager {
                             checksum_retried = true;
                             tokio::select! {
                                                 biased;
-                                                _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                                                _ = wait_optional_cancel(state.options.cancel.as_ref()) => {
                                                     return Err(DownloadError::Cancelled {
                                                         url: diagnostic.clone(),
                                                     });
@@ -1106,7 +1106,7 @@ impl DownloadManager {
                         if retryable && attempt < self.config.max_attempts {
                             tokio::select! {
                                                 biased;
-                                                _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                                                _ = wait_optional_cancel(state.options.cancel.as_ref()) => {
                                                     return Err(DownloadError::Cancelled {
                                                         url: diagnostic.clone(),
                                                     });
@@ -1173,13 +1173,13 @@ impl DownloadManager {
             // the destination competes for the next pair of slots.
             let permit = tokio::select! {
                 biased;
-                _ = wait_optional_cancel(cancel.clone()) => {
+                _ = wait_optional_cancel(cancel.as_ref()) => {
                     return Err(DownloadError::Cancelled { url: diagnostic_url });
                 }
                 _ = self.abort.wait() => {
                     return Err(DownloadError::CircuitOpen { url: diagnostic_url });
                 }
-                _ = wait_optional_pause(cancel.clone()) => return Ok(None),
+                _ = wait_optional_pause(cancel.as_ref()) => return Ok(None),
                 permit = self.runtime.admission.acquire(&url, &self.runtime.health, self.task, class) => permit,
             }
             .map_err(|delay| DownloadError::AllSourcesCooling {
@@ -1201,13 +1201,13 @@ impl DownloadManager {
             let started = Instant::now();
             let response = tokio::select! {
                 biased;
-                _ = wait_optional_cancel(cancel.clone()) => {
+                _ = wait_optional_cancel(cancel.as_ref()) => {
                     return Err(DownloadError::Cancelled { url: diagnostic_url });
                 }
                 _ = self.abort.wait() => {
                     return Err(DownloadError::CircuitOpen { url: diagnostic_url });
                 }
-                _ = wait_optional_pause(cancel.clone()) => return Ok(None),
+                _ = wait_optional_pause(cancel.as_ref()) => return Ok(None),
                 result = timeout(self.config.first_byte_timeout, request.send()) => match result {
                     Ok(Ok(response)) => response,
                     Ok(Err(source)) => return Err(DownloadError::Http { url: diagnostic_url, source: source.without_url() }),
@@ -1368,7 +1368,10 @@ impl DownloadManager {
                     && state.expected.as_ref().is_some_and(|hash| {
                         matches!(
                             hash.algorithm,
-                            HashAlgorithm::Sha1 | HashAlgorithm::Sha256 | HashAlgorithm::Sha512
+                            HashAlgorithm::Sha1
+                                | HashAlgorithm::Sha256
+                                | HashAlgorithm::Sha512
+                                | HashAlgorithm::Md5
                         )
                     })
             })
@@ -1396,8 +1399,8 @@ impl DownloadManager {
                 let wait_started = Instant::now();
                 let next = tokio::select! {
                     biased;
-                    _ = wait_optional_pause(state.options.cancel.clone()) => return Ok(BodyEnd::Paused),
-                    _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                    _ = wait_optional_pause(state.options.cancel.as_ref()) => return Ok(BodyEnd::Paused),
+                    _ = wait_optional_cancel(state.options.cancel.as_ref()) => {
                         return Err(DownloadError::Cancelled { url: source.to_string() });
                     }
                     _ = self.abort.wait() => {
@@ -1442,19 +1445,19 @@ impl DownloadManager {
                 }
                 tokio::select! {
                     biased;
-                    _ = wait_optional_cancel(state.options.cancel.clone()) => {
+                    _ = wait_optional_cancel(state.options.cancel.as_ref()) => {
                         return Err(DownloadError::Cancelled { url: source.to_string() });
                     }
                     _ = self.abort.wait() => {
                         return Err(DownloadError::CircuitOpen { url: source.to_string() });
                     }
-                    _ = wait_optional_pause(state.options.cancel.clone()) => return Ok(BodyEnd::Paused),
+                    _ = wait_optional_pause(state.options.cancel.as_ref()) => return Ok(BodyEnd::Paused),
                     _ = self.limit_network_bytes(chunk.len() as u64) => {}
                 }
                 if state.options.cancel.as_ref().is_some_and(CancelToken::is_paused) {
                     return Ok(BodyEnd::Paused);
                 }
-                sink.write(state, &chunk, end).await?;
+                sink.write(state, chunk, end).await?;
                 downloaded = end;
                 state.emit_progress(downloaded, total);
             }
@@ -1480,8 +1483,8 @@ impl DownloadManager {
             }
         }
         let mut report = match sink {
-            BodySink::Buffered { bytes, _slot } => {
-                let sha1 = state.publish_buffered(&bytes).await?;
+            BodySink::Buffered { bytes, _slot, .. } => {
+                let sha1 = state.publish_buffered(bytes.into_bytes(), _slot).await?;
                 state.published(source_index, attempt, 0, &source, downloaded, sha1)
             }
             BodySink::Streaming { file, .. } => {
@@ -1527,9 +1530,43 @@ enum BodyEnd {
     Paused,
 }
 
+enum AssetBody {
+    Single(bytes::Bytes),
+    Joined(Vec<u8>),
+}
+
+impl AssetBody {
+    fn push(&mut self, chunk: bytes::Bytes, capacity: usize) {
+        match self {
+            Self::Single(first) if first.is_empty() => *first = chunk,
+            Self::Single(first) => {
+                let mut joined = Vec::with_capacity(capacity);
+                joined.extend_from_slice(first);
+                joined.extend_from_slice(&chunk);
+                *self = Self::Joined(joined);
+            }
+            Self::Joined(joined) => joined.extend_from_slice(&chunk),
+        }
+    }
+
+    fn as_slice(&self) -> &[u8] {
+        match self {
+            Self::Single(bytes) => bytes,
+            Self::Joined(bytes) => bytes,
+        }
+    }
+    fn into_bytes(self) -> bytes::Bytes {
+        match self {
+            Self::Single(bytes) => bytes,
+            Self::Joined(bytes) => bytes.into(),
+        }
+    }
+}
+
 enum BodySink {
     Buffered {
-        bytes: Vec<u8>,
+        bytes: AssetBody,
+        size: usize,
         _slot: SemaphorePermit<'static>,
     },
     Streaming {
@@ -1542,7 +1579,8 @@ impl BodySink {
     fn buffered(size: u64) -> Option<Self> {
         let slot = SMALL_FILE_SLOTS.try_acquire().ok()?;
         Some(Self::Buffered {
-            bytes: Vec::with_capacity(size as usize),
+            bytes: AssetBody::Single(bytes::Bytes::new()),
+            size: size as usize,
             _slot: slot,
         })
     }
@@ -1550,13 +1588,13 @@ impl BodySink {
     async fn write(
         &mut self,
         state: &PartState,
-        chunk: &[u8],
+        chunk: bytes::Bytes,
         end: u64,
     ) -> Result<(), StorageError> {
         match self {
-            Self::Buffered { bytes, .. } => bytes.extend_from_slice(chunk),
+            Self::Buffered { bytes, size, .. } => bytes.push(chunk, *size),
             Self::Streaming { file, last_sync } => {
-                file.write_all(chunk)
+                file.write_all(&chunk)
                     .await
                     .map_err(|source| state.part_error("write_part", source))?;
                 // Keep a durable prefix from the first chunk, then at most
@@ -1581,13 +1619,13 @@ impl BodySink {
     ) -> Result<(), StorageError> {
         match self {
             Self::Streaming { file, .. } => file.flush().await,
-            Self::Buffered { bytes, .. } if bytes.is_empty() => Ok(()),
+            Self::Buffered { bytes, .. } if bytes.as_slice().is_empty() => Ok(()),
             Self::Buffered { bytes, .. } => {
                 state
                     .save_meta(meta.expect("buffered transfers have a checksum"))
                     .await?;
                 let mut file = state.open_part(false).await?;
-                file.write_all(bytes)
+                file.write_all(bytes.as_slice())
                     .await
                     .map_err(|source| state.part_error("write_part", source))?;
                 return file
@@ -1704,7 +1742,11 @@ impl PartState {
         meta.etag.or(meta.last_modified)
     }
 
-    async fn publish_buffered(&self, bytes: &[u8]) -> Result<String, DownloadError> {
+    async fn publish_buffered(
+        &self,
+        bytes: bytes::Bytes,
+        slot: SemaphorePermit<'static>,
+    ) -> Result<String, DownloadError> {
         let expected = self
             .expected
             .as_ref()
@@ -1718,10 +1760,36 @@ impl PartState {
             }
             .into());
         }
-        let integrity = if expected.algorithm == HashAlgorithm::Sha1 {
-            Integrity::sha1(&expected.value, self.size)?
+        let md5 = expected.algorithm == HashAlgorithm::Md5;
+        let sha1 = ylmcl_storage::sha1_hex(&bytes);
+        let other;
+        let actual = if md5 || expected.algorithm == HashAlgorithm::Sha1 {
+            &sha1
         } else {
-            let actual = hash_bytes(bytes, expected.algorithm);
+            other = hash_bytes(&bytes, expected.algorithm);
+            &other
+        };
+        if !md5 && actual != &expected.value {
+            return Err(StorageError::ChecksumMismatch {
+                target: self.destination.clone(),
+                expected: expected.value.clone(),
+                actual: actual.to_owned(),
+            }
+            .into());
+        }
+        let parent = self
+            .destination
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(std::path::Path::new("."));
+        tokio::fs::create_dir_all(parent)
+            .await
+            .map_err(|e| self.part_error("create_parent", e))?;
+        let (temp, md5_result) = crate::asset_writer::write(parent.to_owned(), bytes, slot, md5)
+            .await
+            .map_err(|e| self.part_error("stage_asset", e))?;
+        if let Some(hash) = md5_result {
+            let actual = hex::encode(hash);
             if actual != expected.value {
                 return Err(StorageError::ChecksumMismatch {
                     target: self.destination.clone(),
@@ -1730,11 +1798,8 @@ impl PartState {
                 }
                 .into());
             }
-            Integrity::None
-        };
-        let mut file = AtomicFile::create_with_sha1(&self.destination, integrity).await?;
-        file.write_all(bytes).await?;
-        let sha1 = file.commit_with_sha1().await?;
+        }
+        ylmcl_storage::atomic::atomic_replace(&temp, &self.destination).await?;
         self.cleanup_published().await;
         Ok(sha1)
     }

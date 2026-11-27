@@ -31,6 +31,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ylmcl-suite-pack-"));
 try {
   const inputs = new Map([
     ["ylmcl-server-suite.exe", binary],
+    ["command_block.png", path.join(root, "frontend/src/assets/covers/command_block.png")],
     ...["index.html", "console.css", "console.js"].map((name) => [
       name,
       path.join(root, "server-suite-ui", name),
@@ -40,16 +41,9 @@ try {
   for (const [name, source] of inputs) {
     let bytes = fs.readFileSync(source);
     if (name === "index.html") {
-      const icon = fs.readFileSync(
-        path.join(root, "frontend/src/assets/covers/command_block.png"),
-      );
       bytes = Buffer.from(
         bytes
           .toString("utf8")
-          .replace(
-            "__COMMAND_BLOCK__",
-            "data:image/png;base64," + icon.toString("base64"),
-          )
           .replace(
             "__NAV_ICONS__",
             [
@@ -101,9 +95,15 @@ try {
       bytes = Buffer.concat([
         bytes,
         Buffer.from("\n"),
+        buildSync({
+          stdin: {contents: 'export {Virtualizer, observeElementRect, observeElementOffset, elementScroll} from "@tanstack/virtual-core";', resolveDir: path.join(root,"frontend")},
+          platform: "browser", bundle: true, write: false, format: "iife", globalName: "SuiteVirtual", minify: true,
+          banner: {js: "/*\n" + fs.readFileSync(path.join(root, "frontend/node_modules/@tanstack/virtual-core/LICENSE"), "utf8") + "\n*/"},
+        }).outputFiles[0].contents,
         yaml,
         ...[
           "dashboard.js",
+          "virtual-list.js",
           "jvm-editor.js",
           "terminal.js",
           "config-editor.js",
@@ -161,6 +161,7 @@ try {
   if (result.status !== 0) throw Error("Could not create package");
 } finally {
   for (const file of [
+    "command_block.png",
     "ylmcl-server-suite.exe",
     "index.html",
     "console.css",

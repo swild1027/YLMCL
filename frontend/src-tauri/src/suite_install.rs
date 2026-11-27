@@ -67,13 +67,16 @@ pub fn current(data: &Path) -> Result<PathBuf, String> {
     Ok(dir.join(id))
 }
 pub fn asset(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
-    if !FILES.contains(&name) {
+    if !FILES.contains(&name) && name != "command_block.png" {
         return Err("未知套件文件".into());
     }
     let bytes = fs::read(dir.join("release.json")).map_err(|e| e.to_string())?;
     let sig = fs::read(dir.join("release.sig")).map_err(|e| e.to_string())?;
     let v = manifest(&bytes, &sig)?;
-    let size = v["files"][name]["size"].as_u64().unwrap();
+    let size = v["files"][name]["size"]
+        .as_u64()
+        .filter(|s| *s <= 100 * 1024 * 1024)
+        .ok_or("缺少套件文件清单")?;
     let mut content = Vec::new();
     fs::File::open(dir.join(name))
         .map_err(|e| e.to_string())?
@@ -93,13 +96,15 @@ pub fn install(data: &Path, package: &Path) -> Result<String, String> {
     let mut archive = zip::ZipArchive::new(fs::File::open(package).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let tmp = tempfile::tempdir_in(&dir).map_err(|e| e.to_string())?;
-    if archive.len() != 6 {
+    if !matches!(archive.len(), 6 | 7) {
         return Err("套件文件数量错误".into());
     }
     for index in 0..archive.len() {
         let entry = archive.by_index(index).map_err(|e| e.to_string())?;
         let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-        let limit = if FILES.contains(&name.as_str()) {
+        let limit = if name == "command_block.png" {
+            64 * 1024
+        } else if FILES.contains(&name.as_str()) {
             100 * 1024 * 1024
         } else if matches!(name.as_str(), "release.json" | "release.sig") {
             16384
@@ -114,15 +119,24 @@ pub fn install(data: &Path, package: &Path) -> Result<String, String> {
             return Err("展开数据超过上限".into());
         }
     }
-    for name in FILES {
+    let bytes = fs::read(tmp.path().join("release.json")).map_err(|e| e.to_string())?;
+    let sig = fs::read(tmp.path().join("release.sig")).map_err(|e| e.to_string())?;
+    let signed = manifest(&bytes, &sig)?;
+    let has_png = signed["files"].get("command_block.png").is_some();
+    if has_png != tmp.path().join("command_block.png").exists() {
+        return Err("套件图片与签名清单不一致".into());
+    }
+    let files = FILES
+        .into_iter()
+        .chain(has_png.then_some("command_block.png"));
+    for name in files.clone() {
         asset(tmp.path(), name)?;
     }
-    let bytes = fs::read(tmp.path().join("release.json")).map_err(|e| e.to_string())?;
     let id = hex::encode(Sha256::digest(&bytes));
     let _lease = switch_lease(data)?;
     let target = dir.join(&id);
     if target.exists() {
-        for name in FILES {
+        for name in files {
             asset(&target, name)?;
         }
     } else {

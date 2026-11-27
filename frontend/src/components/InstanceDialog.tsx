@@ -29,7 +29,7 @@ export default function InstanceDialog({
   notify: (message: string) => void;
   onLaunch: (i: Instance) => void;
 }) {
-  const { updateInstance, deleteInstance, refresh } = useLauncher();
+  const { updateInstance, deleteInstance, refresh } = useLauncher("updateInstance", "deleteInstance", "refresh");
   const [tab, setTab] = useState("general");
   const [name, setName] = useState(instance.name);
   const [memory, setMemory] = useState(instance.memoryMb);

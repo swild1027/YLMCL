@@ -62,6 +62,20 @@ struct Entry {
     is_marker: bool,
 }
 
+impl Entry {
+    fn independent_asset(&self) -> bool {
+        let hash = &self.sha1;
+        !self.is_marker
+            && hash.len() == 40
+            && hash
+                .bytes()
+                .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+            && self.relative.file_name() == Some(hash.as_ref())
+            && self.relative.parent().and_then(Path::file_name) == Some(hash[..2].as_ref())
+            && self.relative.parent().and_then(Path::parent) == Some(Path::new("assets/objects"))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Manifest {
     version: u32,
@@ -479,18 +493,46 @@ impl InstallTransaction {
         self.state = TxnState::Applying;
         self.write_manifest().await?;
 
-        let mut ordered = Vec::with_capacity(self.entries.len());
-        ordered.extend(
-            self.entries
-                .iter()
-                .filter(|entry| !entry.is_marker)
-                .cloned(),
-        );
-        ordered.extend(self.entries.iter().filter(|entry| entry.is_marker).cloned());
-
-        let mut applied: Vec<Entry> = Vec::new();
-        for entry in ordered {
-            if let Err(error) = self.apply_entry(&entry).await {
+        let (mut ordered, markers): (Vec<_>, Vec<_>) =
+            (0..self.entries.len()).partition(|&i| !self.entries[i].is_marker);
+        ordered.extend(markers);
+        let mut ordered = ordered.into_iter().peekable();
+        let mut applied = Vec::with_capacity(self.entries.len());
+        while let Some(entry) = ordered.next() {
+            let result = if self.entries[entry].independent_asset() {
+                // Only distinct, canonical hash paths may commit together. Drain every
+                // submitted rename before rollback or publishing the instance marker.
+                let mut batch = vec![entry];
+                while batch.len() < 8
+                    && ordered
+                        .peek()
+                        .is_some_and(|&next| self.entries[next].independent_asset())
+                {
+                    batch.push(ordered.next().unwrap());
+                }
+                let mut pending: Vec<
+                    futures_util::future::BoxFuture<'_, Result<(), StorageError>>,
+                > = Vec::with_capacity(batch.len());
+                for &item in &batch {
+                    pending.push(Box::pin(self.apply_entry(&self.entries[item])));
+                }
+                let mut first_error = None;
+                let results = futures_util::future::join_all(pending).await;
+                for (item, result) in batch.into_iter().zip(results) {
+                    match result {
+                        Ok(()) => applied.push(item),
+                        Err(error) => {
+                            first_error.get_or_insert(error);
+                        }
+                    }
+                }
+                first_error.map_or(Ok(()), Err)
+            } else {
+                self.apply_entry(&self.entries[entry])
+                    .await
+                    .map(|()| applied.push(entry))
+            };
+            if let Err(error) = result {
                 if let Err(rollback_error) = self.rollback_entries(&applied).await {
                     self.state = TxnState::RollbackFailed;
                     let _ = self.write_manifest().await;
@@ -504,7 +546,6 @@ impl InstallTransaction {
                 // that outlives this call impossible to answer.
                 return Err(error);
             }
-            applied.push(entry);
         }
 
         // This write is the commit point. If it fails, leave the staging
@@ -618,9 +659,9 @@ impl InstallTransaction {
         atomic_replace(&staged, &target).await
     }
 
-    async fn rollback_entries(&self, entries: &[Entry]) -> Result<(), StorageError> {
-        for entry in entries.iter().rev() {
-            rollback_entry(&self.target_root, &self.staging_root, entry).await?;
+    async fn rollback_entries(&self, entries: &[usize]) -> Result<(), StorageError> {
+        for &index in entries.iter().rev() {
+            rollback_entry(&self.target_root, &self.staging_root, &self.entries[index]).await?;
         }
         Ok(())
     }
@@ -1133,6 +1174,31 @@ mod tests {
         let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/test-tmp");
         fs::create_dir_all(&base).unwrap();
         tempdir_in(base).unwrap()
+    }
+
+    #[tokio::test]
+    async fn failed_asset_batch_restores_replacements_and_never_publishes_marker() {
+        let dir = test_dir();
+        let root = dir.path().join("game");
+        let mut tx = InstallTransaction::begin(&root).await.unwrap();
+        let mut paths = Vec::new();
+        for bytes in [b"one", b"two", b"tri", b"end"] {
+            let hash = sha1_hex(bytes);
+            let path = PathBuf::from(format!("assets/objects/{}/{hash}", &hash[..2]));
+            tx.stage_bytes(&path, bytes, false).await.unwrap();
+            paths.push(path);
+        }
+        fs::create_dir_all(root.join(&paths[0]).parent().unwrap()).unwrap();
+        fs::write(root.join(&paths[0]), b"prior").unwrap();
+        fs::create_dir_all(root.join(&paths[1])).unwrap();
+        tx.stage_json("version.json", &json!({"id":"fixture"}))
+            .await
+            .unwrap();
+        assert!(tx.commit_retained().await.is_err());
+        assert_eq!(fs::read(root.join(&paths[0])).unwrap(), b"prior");
+        assert!(root.join(&paths[1]).is_dir());
+        assert!(!root.join(&paths[2]).exists() && !root.join(&paths[3]).exists());
+        assert!(!root.join("version.json").exists());
     }
 
     #[tokio::test]

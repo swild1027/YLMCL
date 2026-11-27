@@ -1329,7 +1329,7 @@ impl InstallOrchestrator {
         let mut circuit = FailureCircuit::with_abort(self.download.abort_handle());
         let (physical_installed, physical_bytes, concurrency, physical_failures) = self
             .stage_entries_concurrently(
-                &physical_entries,
+                physical_entries,
                 transaction_slot,
                 &cache,
                 options,
@@ -1748,7 +1748,7 @@ impl InstallOrchestrator {
                 }
             }
 
-            let mut seen: HashMap<String, Sha1Hex> = HashMap::new();
+            let mut seen: HashMap<String, Sha1Hex> = HashMap::with_capacity(candidates.len());
             let mut items = Vec::with_capacity(candidates.len());
             for (mut entry, virtual_copy) in candidates {
                 if cancel.is_cancelled() {
@@ -1766,11 +1766,7 @@ impl InstallOrchestrator {
                     Some(_) => Disposition::Skip(SkipReason::DuplicateTarget),
                     None => {
                         seen.insert(key, entry.sha.clone());
-                        if verify_existing && entry.target.is_file() && matches!(sha1_file_blocking(&entry.target), Ok(actual) if actual == entry.sha.as_str()) {
-                            Disposition::Skip(SkipReason::AlreadyValid)
-                        } else {
-                            Disposition::Stage
-                        }
+                        Disposition::Stage
                     }
                 };
                 entry.id = items.len() + 1;
@@ -1779,6 +1775,22 @@ impl InstallOrchestrator {
                     disposition,
                     virtual_copy,
                 });
+            }
+            if verify_existing {
+                let check = |item: &mut InventoryItem| {
+                    if cancel.is_cancelled() { return Err(OrchestratorError::Cancelled); }
+                    if matches!(item.disposition, Disposition::Stage) && item.entry.target.is_file()
+                        && matches!(sha1_file_blocking(&item.entry.target), Ok(hash) if hash == item.entry.sha.as_str()) {
+                        item.disposition = Disposition::Skip(SkipReason::AlreadyValid);
+                    }
+                    Ok(())
+                };
+                if items.len() >= 128 {
+                    use rayon::prelude::*;
+                    let workers = std::thread::available_parallelism().map_or(1, usize::from).min(4);
+                    let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build().map_err(|e| OrchestratorError::TaskPanicked(e.to_string()))?;
+                    pool.install(|| items.par_iter_mut().try_for_each(check))?;
+                } else { items.iter_mut().try_for_each(check)?; }
             }
             Ok((plan, sidecars, items))
         })
@@ -1866,7 +1878,7 @@ impl InstallOrchestrator {
 
     async fn stage_entries_concurrently(
         &self,
-        entries: &[Entry],
+        entries: Vec<Entry>,
         transaction_slot: &mut Option<ylmcl_storage::InstallTransaction>,
         cache: &Path,
         options: &InstallOptions,
@@ -1881,151 +1893,139 @@ impl InstallOrchestrator {
         } else {
             self.config.max_concurrency.max(1)
         };
-        let mut set: JoinSet<(Entry, Result<Fetched, OrchestratorError>)> = JoinSet::new();
-        let mut iter = entries.iter();
-        let mut in_flight = 0usize;
-        let mut pending_stage: Option<(Entry, Fetched)> = None;
-        let mut installed = 0usize;
-        let mut bytes_downloaded = 0u64;
-        let mut failures: Vec<FailedFile> = Vec::new();
-        loop {
-            while in_flight < level && (!serial_hook || pending_stage.is_none()) {
-                if control.circuit.reason().is_some() {
-                    break;
-                }
-                let Some(entry) = iter.next() else {
-                    break;
-                };
+        use futures_util::{stream, StreamExt};
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let admission_closed = AtomicBool::new(false);
+        let timing = control.timing;
+        let entries = entries
+            .into_iter()
+            .take_while(|_| !admission_closed.load(Ordering::Relaxed));
+        let requests = stream::iter(entries.map(|entry| {
+            let prepared = control
+                .preparation
+                .as_mut()
+                .and_then(|p| p.take(&entry.sha));
+            async move {
                 if options.cancel.is_cancelled() {
-                    set.abort_all();
-                    while set.join_next().await.is_some() {}
-                    return Err(OrchestratorError::Cancelled);
+                    return (entry, Err(OrchestratorError::Cancelled));
                 }
-                let this = self.clone();
-                let entry = entry.clone();
-                let cache = cache.to_path_buf();
-                let options = options.clone();
-                let flights = Arc::clone(flights);
-                let timing = control.timing.clone();
-                let prepared = control
-                    .preparation
-                    .as_mut()
-                    .and_then(|preparation| preparation.take(&entry.sha));
-                set.spawn(async move {
-                    let fetched = if let Some(prepared) = prepared {
-                        this.emit(
-                            &options,
-                            InstallEvent::FileStarted {
-                                id: entry.id,
-                                role: entry.role,
-                                target: entry.target.clone(),
-                                total: entry.size,
-                            },
-                        );
-                        match prepared.await {
-                            Ok(result) => {
-                                if let Ok(fetched) = &result {
-                                    if let Some(report) = &fetched.source {
-                                        if report.source_index > 0 {
-                                            this.emit(
-                                                &options,
-                                                InstallEvent::FileSource {
-                                                    target: entry.target.clone(),
-                                                    source_index: report.source_index,
-                                                    url: report.source_url.clone(),
-                                                    attempts: report.attempts,
-                                                },
-                                            );
-                                        }
+                let fetched = if let Some(prepared) = prepared {
+                    self.emit(
+                        options,
+                        InstallEvent::FileStarted {
+                            id: entry.id,
+                            role: entry.role,
+                            target: entry.target.clone(),
+                            total: entry.size,
+                        },
+                    );
+                    match prepared.await {
+                        Ok(result) => {
+                            if let Ok(fetched) = &result {
+                                if let Some(report) = &fetched.source {
+                                    if report.source_index > 0 {
+                                        self.emit(
+                                            options,
+                                            InstallEvent::FileSource {
+                                                target: entry.target.clone(),
+                                                source_index: report.source_index,
+                                                url: report.source_url.clone(),
+                                                attempts: report.attempts,
+                                            },
+                                        );
                                     }
                                 }
-                                result
                             }
-                            Err(error) => Err(OrchestratorError::TaskPanicked(error.to_string())),
+                            result
                         }
-                    } else {
-                        this.fetch_into_cache(&cache, &entry, &options, &flights, &timing)
-                            .await
-                    };
-                    (entry, fetched)
-                });
-                in_flight += 1;
-            }
-            if let Some((entry, fetched)) = pending_stage.take() {
-                let transaction = transaction_slot.as_mut().expect("transaction open");
-                let stage_started = if control.timing.is_some() {
-                    Some(Instant::now())
+                        Err(error) => Err(OrchestratorError::TaskPanicked(error.to_string())),
+                    }
                 } else {
-                    None
+                    self.fetch_into_cache(cache, &entry, options, flights, timing)
+                        .await
                 };
-                if let Err(error) = self
-                    .stage_from_cache(transaction, cache, &fetched, &entry, options)
-                    .await
-                {
-                    set.abort_all();
-                    while set.join_next().await.is_some() {}
-                    return Err(error);
+
+                (entry, fetched)
+            }
+        }))
+        .buffer_unordered(level);
+        tokio::pin!(requests);
+        let mut installed = 0usize;
+        let mut bytes_downloaded = 0u64;
+        let mut failures = Vec::new();
+        // Drive pending network futures independently of filesystem staging.
+        // One acknowledged item preserves serial admission for the ordered hook.
+        let (tx, mut rx) = tokio::sync::mpsc::channel(1);
+        let produce = async move {
+            while let Some(item) = requests.next().await {
+                let (ack, wait) = if serial_hook {
+                    let (s, r) = tokio::sync::oneshot::channel();
+                    (Some(s), Some(r))
+                } else {
+                    (None, None)
+                };
+                if tx.send((item, ack)).await.is_err() {
+                    break;
                 }
-                if let Some(started) = stage_started {
-                    let nanos = started.elapsed().as_nanos() as u64;
-                    if let Some(timing) = control.timing {
-                        InstallTiming::add_nanos(&timing.stage_nanos, nanos);
+                if let Some(wait) = wait {
+                    let _ = wait.await;
+                }
+                check_cancelled(options)?;
+            }
+            Ok::<(), OrchestratorError>(())
+        };
+        let stage = async {
+            while let Some(((entry, fetched), ack)) = rx.recv().await {
+                check_cancelled(options)?;
+                match fetched {
+                    Ok(fetched) => {
+                        let start = timing.as_ref().map(|_| Instant::now());
+                        self.stage_from_cache(
+                            transaction_slot.as_mut().expect("transaction open"),
+                            cache,
+                            &fetched,
+                            &entry,
+                            options,
+                        )
+                        .await?;
+                        if let (Some(start), Some(timing)) = (start, timing) {
+                            InstallTiming::add_nanos(
+                                &timing.stage_nanos,
+                                start.elapsed().as_nanos() as u64,
+                            );
+                        }
+                        control.circuit.record_success();
+                        installed += 1;
+                        bytes_downloaded += fetched.downloaded_bytes;
+                    }
+                    Err(OrchestratorError::Cancelled) => return Err(OrchestratorError::Cancelled),
+                    Err(OrchestratorError::Download(DownloadError::CircuitOpen { .. }))
+                        if control.circuit.reason().is_some() =>
+                    {
+                        continue
+                    }
+                    Err(error) => {
+                        let failure = FailedFile::from_error(entry.target.clone(), &error);
+                        if !failure.cooling {
+                            control.circuit.record_failure();
+                        }
+                        if control.circuit.reason().is_some() {
+                            admission_closed.store(true, Ordering::Relaxed);
+                        }
+                        self.emit_file_failed(options, &failure);
+                        failures.push(failure);
                     }
                 }
-                control.circuit.record_success();
-                installed += 1;
-                bytes_downloaded += fetched.downloaded_bytes;
                 if let Some(delay) = self.config.between_files_delay {
                     tokio::time::sleep(delay).await;
                 }
-                continue;
-            }
-            if in_flight == 0 {
-                break;
-            }
-            let joined = set.join_next().await;
-            match joined {
-                Some(Ok((entry, Ok(fetched)))) => {
-                    in_flight -= 1;
-                    pending_stage = Some((entry, fetched));
+                if let Some(ack) = ack {
+                    let _ = ack.send(());
                 }
-                Some(Ok((entry, Err(error)))) => {
-                    in_flight -= 1;
-                    if matches!(error, OrchestratorError::Cancelled)
-                        || options.cancel.is_cancelled()
-                    {
-                        set.abort_all();
-                        while set.join_next().await.is_some() {}
-                        return Err(OrchestratorError::Cancelled);
-                    }
-                    if control.circuit.reason().is_some()
-                        && matches!(
-                            &error,
-                            OrchestratorError::Download(DownloadError::CircuitOpen { .. })
-                        )
-                    {
-                        // The circuit already stopped these requests; they are
-                        // not additional failed files.
-                        continue;
-                    }
-                    let failure = FailedFile::from_error(entry.target, &error);
-                    if !failure.cooling {
-                        control.circuit.record_failure();
-                    }
-                    self.emit_file_failed(options, &failure);
-                    failures.push(failure);
-                    if let Some(delay) = self.config.between_files_delay {
-                        tokio::time::sleep(delay).await;
-                    }
-                }
-                Some(Err(error)) => {
-                    set.abort_all();
-                    while set.join_next().await.is_some() {}
-                    return Err(OrchestratorError::TaskPanicked(error.to_string()));
-                }
-                None => break,
             }
-        }
+            Ok::<(), OrchestratorError>(())
+        };
+        tokio::try_join!(produce, stage)?;
         let report = if serial_hook {
             ConcurrencyReport::fixed(1, "between_files_delay keeps the ordered test hook serial")
         } else {

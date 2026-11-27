@@ -41,6 +41,7 @@ try {
   const drawer = page.getByRole("dialog", { name: "扩展与模块" });
   assert.equal(await serverTab.count(), 0);
   await trigger.click();
+  await drawer.waitFor({ state: "visible" });
   await page.keyboard.press("Escape");
   await drawer.waitFor({ state: "hidden" });
   assert.equal(

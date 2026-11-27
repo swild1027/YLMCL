@@ -12,7 +12,7 @@ export default function LaunchDialog({
   instance: Instance;
   onClose: () => void;
 }) {
-  const { launchInstance, account } = useLauncher();
+  const { launchInstance, account } = useLauncher("launchInstance", "account");
   const [status, setStatus] = useState<"ready" | "running" | "done" | "error">(
     "ready",
   );

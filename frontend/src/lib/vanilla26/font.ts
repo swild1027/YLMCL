@@ -15,6 +15,7 @@ let pending: Promise<VanillaFont> | undefined;
 export function imageAsset(source: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
+    if (source.startsWith("http://raster.localhost/")) image.crossOrigin = "anonymous";
     image.onload = () => resolve(image);
     image.onerror = () => reject(new Error("皮肤或原版字体资源未能加载。"));
     image.src = source;

@@ -1,4 +1,6 @@
 mod java;
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 mod tasks;
 use std::io::{IsTerminal, Write};
 use std::path::PathBuf;

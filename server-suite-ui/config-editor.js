@@ -139,9 +139,32 @@ function mountConfigEditor(box, { text, baseline }, target) {
   source.wrap = "off";
   const draftKey = server + "|config|" + target + "|" + baseline;
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
-  const draft = drafts.get(draftKey);
-  source.value = draft ?? text;
-  const initial = source.value;
+  let original = drafts.get(draftKey) ?? text;
+  source.value = original;
+  let displayed = source.value;
+  function recordEdit() {
+    const next = source.value;
+    if (next === displayed) return;
+    let start = 0;
+    while (start < next.length && start < displayed.length && next[start] === displayed[start]) start++;
+    let tail = 0;
+    while (tail < next.length - start && tail < displayed.length - start &&
+      next[next.length - 1 - tail] === displayed[displayed.length - 1 - tail]) tail++;
+    // Textareas fold CRLF/CR to LF. Map only the changed interval back to source offsets.
+    let raw = 0;
+    const advance = (from, to) => {
+      for (let i = from; i < to; ++i) {
+        if (original[raw] === "\r" && original[raw + 1] === "\n") raw++;
+        raw++;
+      }
+      return raw;
+    };
+    const left = advance(0, start);
+    const right = advance(start, displayed.length - tail);
+    original = original.slice(0, left) + next.slice(start, next.length - tail).replace(/\n/g, eol) + original.slice(right);
+    displayed = next;
+    drafts.set(draftKey, original);
+  }
   const hint = el("p", "", "config-feedback");
   hint.setAttribute("role", "status");
   form.append(el("h3", "可视化表单"), formBody);
@@ -158,10 +181,7 @@ function mountConfigEditor(box, { text, baseline }, target) {
       await rpc("stageConfig", {
         target,
         baseline,
-        text:
-          source.value === initial
-            ? (draft ?? text)
-            : source.value.replace(/\n/g, eol),
+        text: original,
       });
       note("配置已加入维护草稿，可在模组插件中查看并应用。");
     },
@@ -186,7 +206,7 @@ function mountConfigEditor(box, { text, baseline }, target) {
     }
   }
   function persist() {
-    drafts.set(draftKey, source.value);
+    recordEdit();
     rememberView();
   }
   function draw() {
@@ -239,7 +259,7 @@ function mountConfigEditor(box, { text, baseline }, target) {
     formBody.replaceChildren(rows);
   }
   source.oninput = () => {
-    drafts.set(draftKey, source.value);
+    recordEdit();
     cancelAnimationFrame(pending);
     save.disabled = true;
     pending = requestAnimationFrame(() => {

@@ -1,4 +1,6 @@
-import { useEffect, useSyncExternalStore } from "react";
+import { useEffect } from "react";
+import { createStore, useStore } from "zustand";
+import { useShallow } from "zustand/react/shallow";
 import { INITIAL_ACCOUNT } from "./data";
 import { DEFAULT_SETTINGS, getErrorMessage } from "./gateway";
 import { gateway } from "./runtimeGateway";
@@ -54,7 +56,7 @@ function reconcileRows<T extends { id: string }>(
  * The mock gateway owns preview persistence; pages consume snapshots and explicit async actions.
  */
 export function createLauncherStore(adapter: LauncherGateway) {
-  let snapshot: LauncherSnapshot = {
+  const initial: LauncherSnapshot = {
     instances: [],
     tasks: [],
     settings: structuredClone(DEFAULT_SETTINGS),
@@ -65,14 +67,13 @@ export function createLauncherStore(adapter: LauncherGateway) {
     refreshing: false,
     error: null,
   };
-  const subscribers = new Set<() => void>();
+  const store = createStore<LauncherSnapshot>(() => initial);
   let initialized = false;
   let bootstrap: Promise<void> | undefined;
   let revision = 0;
 
   function publish(patch: Partial<LauncherSnapshot>) {
-    snapshot = { ...snapshot, ...patch };
-    subscribers.forEach((subscriber) => subscriber());
+    store.setState(patch);
   }
 
   async function refresh() {
@@ -89,6 +90,7 @@ export function createLauncherStore(adapter: LauncherGateway) {
         ],
       );
       if (current === revision) {
+        const snapshot = store.getState();
         initialized = true;
         publish({
           instances: reconcileRows(snapshot.instances, instances),
@@ -151,13 +153,9 @@ export function createLauncherStore(adapter: LauncherGateway) {
 
   return {
     ...actions,
-    getSnapshot: () => snapshot,
-    subscribe(listener: () => void) {
-      subscribers.add(listener);
-      return () => {
-        subscribers.delete(listener);
-      };
-    },
+    store,
+    getSnapshot: store.getState,
+    subscribe: store.subscribe,
     ensureLoaded() {
       if (initialized) return Promise.resolve();
       if (!bootstrap)
@@ -172,16 +170,27 @@ export function createLauncherStore(adapter: LauncherGateway) {
 
 export const launcherStore = createLauncherStore(gateway);
 
-export function useLauncher() {
-  const state = useSyncExternalStore(
-    launcherStore.subscribe,
-    launcherStore.getSnapshot,
-    launcherStore.getSnapshot,
+type LauncherView = LauncherSnapshot & typeof launcherStore.actions;
+export function useLauncher<K extends keyof LauncherView>(
+  ...keys: K[]
+): Pick<LauncherView, K> {
+  const view = useStore(
+    launcherStore.store,
+    useShallow((state) => {
+      const result = {} as Pick<LauncherView, K>;
+      for (const key of keys) {
+        Object.assign(result, {
+          [key]:
+            key in launcherStore.actions
+              ? launcherStore.actions[key as keyof typeof launcherStore.actions]
+              : state[key as keyof LauncherSnapshot],
+        });
+      }
+      return result;
+    }),
   );
   useEffect(() => {
-    void launcherStore.ensureLoaded().catch(() => {
-      /* Error is available in the snapshot. */
-    });
-  }, [launcherStore]);
-  return { ...state, ...launcherStore.actions };
+    void launcherStore.ensureLoaded().catch(() => {});
+  }, []);
+  return view;
 }

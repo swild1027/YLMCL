@@ -102,15 +102,39 @@ pub fn run() -> tauri::Result<()> {
     let mut download_changes = service.subscribe_download_changes();
     #[cfg(windows)]
     let minimized = std::sync::atomic::AtomicBool::new(false);
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(windows)]
+    let builder = builder.manage(window_memory::GameWindows::new(profile_dir.clone()));
+    let app = builder
+        .register_asynchronous_uri_scheme_protocol("raster", |ctx, request, responder| {
+            let digest = request.uri().path().trim_start_matches('/').to_owned();
+            let origin = request.headers().get("origin").and_then(|v| v.to_str().ok())
+                .filter(|v| matches!(*v, "http://tauri.localhost" | "tauri://localhost" | "http://127.0.0.1:1420"))
+                .unwrap_or("http://tauri.localhost").to_owned();
+            let data = ctx.app_handle().state::<ShellPaths>().data_dir.clone();
+            tauri::async_runtime::spawn_blocking(move || {
+                use std::io::Read;
+                let icon = (|| {
+                    if digest.len() != 40 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {return None}
+                    let mut bytes = Vec::new();
+                    std::fs::File::open(data.join("cache/rasters").join(digest)).ok()?.take(262145).read_to_end(&mut bytes).ok()?;
+                    (bytes.len() <= 262144 && bytes.starts_with(b"\x89PNG\r\n\x1a\n")).then_some(bytes)
+                })();
+                let status = if icon.is_some(){200}else{404};
+                responder.respond(tauri::http::Response::builder().status(status).header("Content-Type","image/png")
+                    .header("Access-Control-Allow-Origin", origin).header("Vary","Origin")
+                    .header("Cache-Control", if status == 200 {"public,max-age=31536000,immutable"} else {"no-store"})
+                    .body(icon.unwrap_or_default()).unwrap());
+            });
+        })
         .register_uri_scheme_protocol("suiteasset", |ctx, request| {
             let name=request.uri().path().trim_start_matches('/');
-            let mime=match name {"index.html"=>"text/html; charset=utf-8","console.js"=>"text/javascript; charset=utf-8","console.css"=>"text/css; charset=utf-8",_=>""};
+            let mime=match name {"index.html"=>"text/html; charset=utf-8","console.js"=>"text/javascript; charset=utf-8","console.css"=>"text/css; charset=utf-8","command_block.png"=>"image/png",_=>""};
             let data=&ctx.app_handle().state::<ShellPaths>().data_dir;
             let asset=if mime.is_empty(){None}else{suite_install::current(data).and_then(|dir|suite_install::asset(&dir,name)).ok()};
             tauri::http::Response::builder().status(if asset.is_some(){200}else{404})
                 .header("Content-Type",mime).header("Cache-Control","no-store")
-                .header("Content-Security-Policy","default-src 'none'; script-src http://suiteasset.localhost; style-src http://suiteasset.localhost; img-src data:; base-uri 'none'; form-action 'none'")
+                .header("Content-Security-Policy","default-src 'none'; script-src http://suiteasset.localhost; style-src http://suiteasset.localhost; img-src http://suiteasset.localhost data:; base-uri 'none'; form-action 'none'")
                 .body(asset.unwrap_or_default()).unwrap()
         })
         .manage(std::sync::Arc::new(service))
@@ -254,6 +278,10 @@ pub fn run() -> tauri::Result<()> {
                 }
             }
             if matches!(event, tauri::WindowEvent::Destroyed) {
+                #[cfg(windows)]
+                if window.state::<window_memory::GameWindows>().parked() {
+                    window_memory::reclaim();
+                }
                 window
                     .state::<service::CatalogQueries>()
                     .close(window.label());
@@ -266,6 +294,7 @@ pub fn run() -> tauri::Result<()> {
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move {
                 while download_changes.changed().await.is_ok() {
+                    tokio::time::sleep(std::time::Duration::from_millis(33)).await;
                     let revision = *download_changes.borrow_and_update();
                     let _ = handle.emit("download-tasks-changed", revision);
                 }
@@ -289,5 +318,17 @@ pub fn run() -> tauri::Result<()> {
             window.build()?;
             Ok(())
         })
-        .run(tauri::generate_context!())
+        .build(tauri::generate_context!())?;
+    app.run(|_handle, _event| {
+        #[cfg(windows)]
+        if let tauri::RunEvent::ExitRequested {
+            code: None, api, ..
+        } = _event
+        {
+            if _handle.state::<window_memory::GameWindows>().parked() {
+                api.prevent_exit();
+            }
+        }
+    });
+    Ok(())
 }

@@ -629,6 +629,8 @@ function renderServerLibrary(view) {
 }
 
 async function show(next, mode = "Vanilla") {
+  releaseList?.();
+  releaseList = undefined;
   clearInterval(logTimer);
   clearTimeout(dashboardTimer);
   const turn = ++epoch;

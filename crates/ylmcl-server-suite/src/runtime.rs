@@ -12,7 +12,7 @@ use std::{
 };
 #[derive(Default)]
 struct Output {
-    lines: VecDeque<String>,
+    lines: VecDeque<(String, &'static str)>,
     ready: bool,
     seq: u64,
     bytes: usize,
@@ -29,7 +29,13 @@ pub struct Runtime {
     stopping: bool,
     recorded: bool,
 }
-fn consume(r: impl Read + Send + 'static, mut file: Option<File>, output: Arc<Mutex<Output>>) {
+type LogRecord = (String, &'static str);
+fn consume(
+    r: impl Read + Send + 'static,
+    mut file: Option<File>,
+    output: Arc<Mutex<Output>>,
+    records: crossbeam_channel::Sender<LogRecord>,
+) {
     thread::spawn(move || {
         let mut r = BufReader::new(r);
         let mut line = Vec::new();
@@ -52,37 +58,83 @@ fn consume(r: impl Read + Send + 'static, mut file: Option<File>, output: Arc<Mu
             line.extend_from_slice(&buf[..len.min(8192 - line.len())]);
             r.consume(consumed);
             if end.is_some() {
-                output_line(&output, &line, truncated);
+                if records.send(output_line(&line, truncated)).is_err() {
+                    return;
+                }
                 line.clear();
                 truncated = false;
             }
         }
         if !line.is_empty() {
-            output_line(&output, &line, truncated);
+            let _ = records.send(output_line(&line, truncated));
         }
     });
 }
 
-fn output_line(output: &Mutex<Output>, line: &[u8], truncated: bool) {
+fn output_line(line: &[u8], truncated: bool) -> LogRecord {
     let mut text = String::from_utf8_lossy(line.strip_suffix(b"\r").unwrap_or(line)).into_owned();
     if truncated {
         text.push_str(" …［完整行见原始日志］");
     }
-    if let Ok(mut out) = output.lock() {
-        if text.contains("Done (") && text.contains("For help") {
-            out.ready = true;
-        }
-        out.performance.observe(&text, Instant::now());
-        while out.lines.len() >= 1000 || out.bytes + text.len() > 1024 * 1024 {
-            if let Some(removed) = out.lines.pop_front() {
-                out.bytes -= removed.len();
-            } else {
-                break;
+    let channel = classify(&text);
+    (text, channel)
+}
+
+fn aggregate(output: Arc<Mutex<Output>>) -> crossbeam_channel::Sender<LogRecord> {
+    let (send, recv) = crossbeam_channel::bounded(256);
+    thread::spawn(move || {
+        let mut batch = Vec::<LogRecord>::with_capacity(128);
+        while let Ok(first) = recv.recv() {
+            batch.push(first);
+            let deadline = Instant::now() + Duration::from_millis(33);
+            while batch.len() < 128 {
+                match recv.recv_deadline(deadline) {
+                    Ok(record) => batch.push(record),
+                    Err(_) => break,
+                }
+            }
+            let Ok(mut out) = output.lock() else { break };
+            for (text, channel) in batch.drain(..) {
+                if text.contains("Done (") && text.contains("For help") {
+                    out.ready = true;
+                }
+                out.performance.observe(&text, Instant::now());
+                while out.lines.len() >= 1000 || out.bytes + text.len() > 1024 * 1024 {
+                    if let Some(removed) = out.lines.pop_front() {
+                        out.bytes -= removed.0.len();
+                    } else {
+                        break;
+                    }
+                }
+                out.bytes += text.len();
+                out.seq += 1;
+                out.lines.push_back((text, channel));
             }
         }
-        out.bytes += text.len();
-        out.seq += 1;
-        out.lines.push_back(text);
+    });
+    send
+}
+fn classify(text: &str) -> &'static str {
+    use regex::Regex;
+    use std::sync::LazyLock;
+    static ANSI: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"\x1b\[[0-?]*[ -/]*[@-~]").unwrap());
+    static CHAT: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"^<[A-Za-z0-9_]{1,16}>\s").unwrap());
+    static WARNING: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r"\[(?:[^\]\r\n]+/)?(?:WARN|ERROR|FATAL)\]|^(?:WARN|ERROR|FATAL)\b|Exception in thread",
+        )
+        .unwrap()
+    });
+    let line = ANSI.replace_all(text, "");
+    let message = line.split_once("]: ").map_or(line.as_ref(), |(_, m)| m);
+    if CHAT.is_match(message) {
+        "chat"
+    } else if WARNING.is_match(&line) {
+        "warning"
+    } else {
+        "log"
     }
 }
 impl Runtime {
@@ -172,8 +224,19 @@ impl Runtime {
             log_paths: Some(paths),
             ..Default::default()
         }));
-        consume(p.stdout.take().unwrap(), Some(stdout), self.output.clone());
-        consume(p.stderr.take().unwrap(), Some(stderr), self.output.clone());
+        let records = aggregate(self.output.clone());
+        consume(
+            p.stdout.take().unwrap(),
+            Some(stdout),
+            self.output.clone(),
+            records.clone(),
+        );
+        consume(
+            p.stderr.take().unwrap(),
+            Some(stderr),
+            self.output.clone(),
+            records,
+        );
         self.child = Some(p);
         self.failed = false;
         self.stopping = false;
@@ -237,18 +300,19 @@ impl Runtime {
         let offset = cursor["offset"]
             .as_u64()
             .filter(|&n| cursor["generation"] == generation && n >= first && n <= out.seq);
-        let lines: Vec<_> = out
+        let (lines, channels): (Vec<&str>, Vec<&str>) = out
             .lines
             .iter()
             .skip((offset.unwrap_or(first) - first) as usize)
-            .collect();
+            .map(|(text, channel)| (text.as_str(), *channel))
+            .unzip();
         let telemetry = self
             .child
             .as_ref()
             .and_then(|_| out.ready.then(|| out.performance.snapshot(Instant::now())));
         Ok(
             json!({"cursor":{"generation":generation,"offset":out.seq},"lines":lines,"reset":offset.is_none(),
-            "rawLogs":out.log_paths,"captureError":out.capture_error,"telemetry":telemetry}),
+            "channels":channels,"rawLogs":out.log_paths,"captureError":out.capture_error,"telemetry":telemetry}),
         )
     }
     fn warnings(&self) -> Vec<String> {
@@ -257,6 +321,7 @@ impl Runtime {
             .map(|o| {
                 o.lines
                     .iter()
+                    .map(|(text, _)| text)
                     .filter(|s| {
                         s.contains("WARN") || s.contains("ERROR") || s.contains("Exception")
                     })
@@ -319,7 +384,7 @@ impl Runtime {
     pub fn logs(&self) -> Value {
         self.output
             .lock()
-            .map(|o| json!(o.lines))
+            .map(|o| json!(o.lines.iter().map(|(text, _)| text).collect::<Vec<_>>()))
             .unwrap_or(json!([]))
     }
 }

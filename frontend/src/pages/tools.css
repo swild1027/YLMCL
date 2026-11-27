@@ -177,9 +177,7 @@
   border: 1px solid var(--border);
   border-radius: 7px;
   cursor: pointer;
-  transition:
-    background 140ms,
-    border-color 140ms;
+  transition: none;
 }
 .java-version-option:hover {
   background: var(--surface-hover);

@@ -121,9 +121,7 @@
   border: 1px solid var(--border);
   border-radius: 8px;
   background: var(--surface);
-  transition:
-    background-color var(--ui-fast) ease,
-    border-color var(--ui-fast) ease;
+  transition: none;
 }
 
 .version-pool-trigger:hover,
@@ -246,9 +244,7 @@
   border: 0;
   border-bottom: 2px solid transparent;
   color: var(--muted);
-  transition:
-    background-color var(--ui-fast) ease,
-    color var(--ui-fast) ease;
+  transition: none;
 }
 
 .version-editor-tabs button svg {
@@ -446,9 +442,7 @@ img.version-cover,
   flex: none;
   border-radius: 5px;
   color: var(--muted);
-  transition:
-    background-color var(--ui-fast) ease,
-    color var(--ui-fast) ease;
+  transition: none;
 }
 
 .version-icon-button:hover {

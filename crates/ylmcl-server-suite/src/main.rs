@@ -11,6 +11,9 @@ mod registry;
 mod rollback;
 mod runtime;
 mod service;
+mod snapshot_files;
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(windows)]
 mod transport;
 

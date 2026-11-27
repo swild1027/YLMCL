@@ -57,7 +57,7 @@ export default function Runtime({
 }: {
   notify: (message: string) => void;
 }) {
-  const { settings, saveSettings, instances } = useLauncher();
+  const { settings, saveSettings, instances } = useLauncher("settings", "saveSettings", "instances");
   const [path, setPath] = useState(settings.javaPath);
   const [major, setMajor] = useState<number>(21);
   const [target, setTarget] = useState(instances[0]?.id ?? "");

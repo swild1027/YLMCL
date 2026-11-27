@@ -36,7 +36,7 @@ import { useLauncher } from "./lib/store";
 import WorkspaceNav, { ExtensionsButton } from "./components/WorkspaceNav";
 import { useExtensions } from "./lib/useExtensions";
 import type { Instance } from "./lib/types";
-import Home from "./pages/Home";
+const Home = lazy(() => import("./pages/Home"));
 import Dialog from "./components/Dialog";
 import {
   NativeDownloadIndicator,
@@ -44,7 +44,8 @@ import {
 } from "./components/NativeDownloadActivity";
 import PlayerModel from "./components/PlayerModel";
 import NativePlayer from "./components/NativePlayer";
-import QuickNavigate, { type LauncherCommand } from "./components/QuickNavigate";
+import type { LauncherCommand } from "./components/QuickNavigate";
+const QuickNavigate = lazy(() => import("./components/QuickNavigate"));
 const NativePlayerPreview = lazy(
   () => import("./components/NativePlayerPreview"),
 );
@@ -109,7 +110,7 @@ function PageSkeleton() {
 
 export default function App() {
   const { account, settings, tasks, instances, error, refresh, mode } =
-    useLauncher();
+    useLauncher("account", "settings", "tasks", "instances", "error", "refresh", "mode");
   const [nativeAppearance, setNativeAppearance] = useState(
     readLauncherAppearance,
   );
@@ -783,7 +784,7 @@ export default function App() {
           )}
         </Suspense>
         {dialog === "command" && (
-          <QuickNavigate commands={commands} onClose={() => setDialog(null)} />
+          <Suspense fallback={null}><QuickNavigate commands={commands} onClose={() => setDialog(null)} /></Suspense>
         )}
         {drawer}
         {modpackDrop.dragging && (

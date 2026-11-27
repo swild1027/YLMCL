@@ -57,8 +57,8 @@ test("pre-aborted and import-racing subscriptions allocate no Channel callbacks 
 
 test("actual native adapter allows cancel during a pending Channel and suppresses aborted messages", async () => {
   const commands: string[] = [];
-  let resolveSubscribed!: (channel: Channel<JobEventDto>) => void;
-  const subscribed = new Promise<Channel<JobEventDto>>((done) => {
+  let resolveSubscribed!: (channel: Channel<JobEventDto[]>) => void;
+  const subscribed = new Promise<Channel<JobEventDto[]>>((done) => {
     resolveSubscribed = done;
   });
   let finish!: () => void;
@@ -71,7 +71,7 @@ test("actual native adapter allows cancel during a pending Channel and suppresse
       commands.push(command);
       if (command === "subscribe_job") {
         activeId = args?.subscriptionId;
-        resolveSubscribed(args?.onEvent as Channel<JobEventDto>);
+        resolveSubscribed(args?.onEvent as Channel<JobEventDto[]>);
         return pending;
       }
       if (command === "cancel") return { job_id: args?.jobId, cancelled: true };
@@ -96,13 +96,14 @@ test("actual native adapter allows cancel during a pending Channel and suppresse
         job_id: "job",
         dropped: 5,
       };
-      internals.runCallback(channel.id, { index: 0, message: event });
+      const next = { ...event, dropped: 7 };
+      internals.runCallback(channel.id, { index: 0, message: [event, next] });
       assert.equal((await nativeTransport.cancel("job")).cancelled, true);
       abort.abort();
-      internals.runCallback(channel.id, { index: 1, message: event });
+      internals.runCallback(channel.id, { index: 1, message: [event] });
       await stream;
       internals.runCallback(channel.id, { index: 2, end: true });
-      assert.deepEqual(seen, [event]);
+      assert.deepEqual(seen, [event, next]);
       assert.deepEqual(commands, [
         "subscribe_job",
         "cancel",

@@ -32,10 +32,11 @@ async function renderBackupTimeline(view, status) {
   const panes = el("div", null, "backup-panes");
   panes.append(list, detail);
   timeline.append(panes);
-  const nodes = [];
+  let selectedId;
   function choose(backup) {
-    for (const [id, button] of nodes)
-      button.setAttribute("aria-pressed", String(id === backup.id));
+    selectedId = backup.id;
+    for (const button of list.querySelectorAll("button"))
+      button.setAttribute("aria-pressed", String(button.dataset.id === selectedId));
     detail.replaceChildren(
       el("h3", new Date(backup.createdAt * 1000).toLocaleString()),
     );
@@ -74,7 +75,7 @@ async function renderBackupTimeline(view, status) {
     );
     detail.append(copy);
   }
-  for (const backup of backups) {
+  const rows = viewportRows(list, list, 64, (backup) => {
     const item = el("li");
     const selected = buttonElement("");
     const time = el("time", new Date(backup.createdAt * 1000).toLocaleString());
@@ -89,10 +90,12 @@ async function renderBackupTimeline(view, status) {
       ),
     );
     selected.onclick = () => choose(backup);
-    nodes.push([backup.id, selected]);
+    selected.dataset.id = backup.id;
+    selected.setAttribute("aria-pressed", String(selectedId === backup.id));
     item.append(selected);
-    list.append(item);
-  }
+    return item;
+  });
+  rows.update(backups);
   choose(backups[0]);
 }
 

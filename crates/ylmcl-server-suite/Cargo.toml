@@ -20,6 +20,11 @@ hex = "0.4"
 reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "json", "stream"] }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "io-util", "net", "time", "sync", "process"] }
 ylmcl-storage = { path = "../ylmcl-storage" }
+mimalloc = "0.1.52"
+rayon = "1.12.0"
+reflink-copy = "0.1.33"
+regex = "1.13.2"
+crossbeam-channel = "0.5.17"
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Security_Authorization", "Win32_System_ProcessStatus","Win32_System_Memory","Win32_System_JobObjects","Win32_System_Threading"] }

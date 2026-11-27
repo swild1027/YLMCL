@@ -7,7 +7,7 @@ import { readSkinFile, resolveSkin, skinManagementTarget } from "../lib/skins";
 import { openOfflineSkinFolder, openSkinWebsite } from "../lib/skinNavigation";
 
 export default function SkinChangePanel({ account }: { account: Account }) {
-  const { updateAccountSkin } = useLauncher();
+  const { updateAccountSkin } = useLauncher("updateAccountSkin");
   const input = useRef<HTMLInputElement>(null);
   const [model, setModel] = useState<PlayerSkin["model"]>(
     resolveSkin(account).model,

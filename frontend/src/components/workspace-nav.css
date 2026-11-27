@@ -18,8 +18,8 @@
   }
 }
 @keyframes workspace-tab-enter {
-  from { max-width: 0; padding-inline: 0; opacity: 0; transform: translateX(-5px); }
-  to { max-width: 116px; opacity: 1; transform: translateX(0); }
+  from { opacity: 0; transform: translateX(-5px); }
+  to { opacity: 1; transform: translateX(0); }
 }
 .titlebar:has(.workspace-nav) {
   background: color-mix(in srgb, var(--bg) 92%, transparent);

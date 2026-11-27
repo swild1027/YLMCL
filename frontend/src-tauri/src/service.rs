@@ -154,7 +154,7 @@ pub fn status(
 pub async fn subscribe_job(
     service: State<'_, std::sync::Arc<AppService>>,
     job_id: String,
-    on_event: Channel<JobEventDto>,
+    on_event: Channel<Vec<JobEventDto>>,
     window: tauri::WebviewWindow,
     subscriptions: State<'_, crate::subscriptions::Subscriptions>,
     subscription_id: u64,
@@ -164,16 +164,28 @@ pub async fn subscribe_job(
     let (mut cancelled, _guard) = subscriptions.open(window.label(), subscription_id)?;
     let terminal = service.wait(&job_id);
     tokio::pin!(terminal);
+    let mut pending = std::collections::VecDeque::with_capacity(64);
+    let mut dropped = 0u64;
+    let delay = std::time::Duration::from_millis(33);
+    let mut deadline = tokio::time::Instant::now() + delay;
     loop {
         if *cancelled.borrow() {
             return Ok(());
         }
         let received = tokio::select! {
+            biased;
             _ = cancelled.changed() => return Ok(()),
             result = &mut terminal => {
                 let event = JobEvent::Finished { job_id: job_id.clone(), outcome: result? };
-                let _ = on_event.send(service.job_event_dto(&event));
+                let mut batch = drain_events(&mut pending, &mut dropped, &job_id);
+                batch.push(service.job_event_dto(&event));
+                let _ = on_event.send(batch);
                 return Ok(());
+            },
+            _ = tokio::time::sleep_until(deadline), if !pending.is_empty() || dropped != 0 => {
+                if on_event.send(drain_events(&mut pending, &mut dropped, &job_id)).is_err() { return Ok(()); }
+                deadline = tokio::time::Instant::now() + delay;
+                continue;
             },
             event = receiver.recv() => event,
         };
@@ -189,30 +201,42 @@ pub async fn subscribe_job(
                 }
                 let dto = service.job_event_dto(&event);
                 let terminal = matches!(dto, JobEventDto::Finished { .. });
-                if on_event.send(dto).is_err() {
-                    // The page stopped listening; stop producing for it.
-                    return Ok(());
-                }
                 if terminal {
+                    let mut batch = drain_events(&mut pending, &mut dropped, &job_id);
+                    batch.push(dto);
+                    let _ = on_event.send(batch);
                     return Ok(());
                 }
+                if pending.len() == 64 {
+                    pending.pop_front();
+                    dropped += 1;
+                }
+                pending.push_back(dto);
             }
             // The channel lagged behind the broadcast queue: tell the shell how
             // many events it missed instead of silently skipping them.
             Err(tokio::sync::broadcast::error::RecvError::Lagged(missed)) => {
-                if on_event
-                    .send(JobEventDto::ProgressDropped {
-                        job_id: job_id.clone(),
-                        dropped: missed,
-                    })
-                    .is_err()
-                {
-                    return Ok(());
-                }
+                dropped = dropped.saturating_add(missed);
             }
             Err(tokio::sync::broadcast::error::RecvError::Closed) => return Ok(()),
         }
     }
+}
+
+fn drain_events(
+    pending: &mut std::collections::VecDeque<JobEventDto>,
+    dropped: &mut u64,
+    job: &str,
+) -> Vec<JobEventDto> {
+    let mut batch = Vec::with_capacity(pending.len() + 1);
+    if *dropped != 0 {
+        batch.push(JobEventDto::ProgressDropped {
+            job_id: job.to_owned(),
+            dropped: std::mem::take(dropped),
+        });
+    }
+    batch.extend(pending.drain(..));
+    batch
 }
 
 /// The shell's resolved data directory, so the UI can show where it writes

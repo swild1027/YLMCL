@@ -31,6 +31,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "sync"] }
 ylmcl-app = { path = "../../crates/ylmcl-app" }
 ylmcl-contract = { path = "../../crates/ylmcl-contract" }
 ylmcl-storage = { path = "../../crates/ylmcl-storage" }
+mimalloc = "0.1.52"
+libmimalloc-sys = { version = "0.1.49", features = ["extended"] }
+percent-encoding = "2.3.2"
 
 [target.'cfg(windows)'.dependencies]
 webview2-com = "=0.39.1"

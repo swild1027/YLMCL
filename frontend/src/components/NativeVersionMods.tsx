@@ -1,5 +1,6 @@
 import Reveal from "./Reveal";
-import { useDeferredValue, useEffect, useState } from "react";
+import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
+import { useVirtualizer } from "@tanstack/react-virtual";
 import Dialog from "./Dialog";
 import {
   ArrowUp,
@@ -111,15 +112,24 @@ export default function NativeVersionMods({
   }
 
   const search = useDeferredValue(query.trim().toLowerCase());
-  const matching = (listing?.rows ?? []).filter((row) =>
-    [
-      row.metadata.name,
-      row.file_name,
-      row.metadata.description,
-      ...(row.metadata.contained_mods ?? row.metadata.mod_ids ?? []),
-    ].some((value) => value?.toLowerCase().includes(search)),
+  const matching = useMemo(
+    () =>
+      !search
+        ? (listing?.rows ?? [])
+        : (listing?.rows ?? []).filter((row) =>
+            [
+              row.metadata.name,
+              row.file_name,
+              row.metadata.description,
+              ...(row.metadata.contained_mods ?? row.metadata.mod_ids ?? []),
+            ].some((value) => value?.toLowerCase().includes(search)),
+          ),
+    [search, listing],
   );
-  const byId = new Map(updates?.map((item) => [item.row_id, item]));
+  const byId = useMemo(
+    () => new Map(updates?.map((item) => [item.row_id, item])),
+    [updates],
+  );
   const reviewRow = listing?.rows.find((row) => row.row_id === reviewId);
   const review = reviewId ? byId.get(reviewId) : undefined;
   const candidate = review?.candidate;
@@ -167,16 +177,16 @@ export default function NativeVersionMods({
     }
   }
   const visible = matching.filter((row) => includes(row, filter));
-  const selectedVisible = visible.filter((row) =>
-    selected.includes(row.row_id),
-  );
+  const selectedIds = useMemo(() => new Set(selected), [selected]);
+  const selectedVisible = visible.filter((row) => selectedIds.has(row.row_id));
   const allSelected =
-    visible.length > 0 && visible.every((row) => selected.includes(row.row_id));
+    visible.length > 0 && visible.every((row) => selectedIds.has(row.row_id));
   function toggleVisible() {
     const ids = visible.map((row) => row.row_id);
+    const visibleIds = new Set(ids);
     setSelected((current) =>
       allSelected
-        ? current.filter((id) => !ids.includes(id))
+        ? current.filter((id) => !visibleIds.has(id))
         : [...new Set([...current, ...ids])],
     );
   }
@@ -196,6 +206,16 @@ export default function NativeVersionMods({
         },
     );
   }
+  const viewport = useRef<HTMLDivElement>(null);
+  const virtual = visible.length > 100;
+  const virtualizer = useVirtualizer({
+    count: visible.length,
+    enabled: virtual,
+    getScrollElement: () => viewport.current,
+    getItemKey: (index) => visible[index].row_id,
+    estimateSize: () => 74,
+    overscan: 6,
+  });
   const removal = listing?.rows.find((row) => row.row_id === removeId);
   return (
     <section className="version-mod-workspace" aria-label="Mod 管理">
@@ -350,161 +370,197 @@ export default function NativeVersionMods({
               : "这个版本还没有安装 Mod。"}
           </p>
         ) : (
-          <ul className="version-mods">
-            {visible.map((row) => {
-              const id = row.row_id;
-              const update = byId.get(id);
-              const contained =
-                row.metadata.contained_mods ?? row.metadata.mod_ids ?? [];
-              return (
-                <li key={id}>
-                  <div
-                    className={`version-mod-row${row.enabled ? "" : " disabled"}`}
-                  >
-                    <input
-                      type="checkbox"
-                      aria-label={`选择 ${row.metadata.name}`}
-                      checked={selected.includes(id)}
-                      onChange={(event) => {
-                        const checked = event.target.checked;
-                        setSelected((ids) =>
-                          checked
-                            ? [...ids, id]
-                            : ids.filter((item) => item !== id),
-                        );
-                      }}
-                    />
-                    <span className="version-mod-art">
-                      {row.metadata.icon_png_base64 ? (
-                        <img
-                          alt=""
-                          loading="lazy"
-                          src={
-                            "data:image/png;base64," +
-                            row.metadata.icon_png_base64
+          <div
+            ref={viewport}
+            style={
+              virtual ? { maxHeight: "64vh", overflow: "auto" } : undefined
+            }
+          >
+            <ul
+              className="version-mods"
+              style={
+                virtual
+                  ? { position: "relative", height: virtualizer.getTotalSize() }
+                  : undefined
+              }
+            >
+              {(virtual
+                ? virtualizer.getVirtualItems().map((item) => item.index)
+                : visible.map((_, i) => i)
+              ).map((index, slot) => {
+                const row = visible[index];
+                const id = row.row_id;
+                const update = byId.get(id);
+                const contained =
+                  row.metadata.contained_mods ?? row.metadata.mod_ids ?? [];
+                return (
+                  <li
+                    key={id}
+                    data-index={index}
+                    ref={virtual ? virtualizer.measureElement : undefined}
+                    style={
+                      virtual
+                        ? {
+                            position: "absolute",
+                            top: 0,
+                            left: 0,
+                            width: "100%",
+                            transform:
+                              "translateY(" +
+                              virtualizer.getVirtualItems()[slot].start +
+                              "px)",
                           }
-                        />
-                      ) : (
-                        <Box size={26} strokeWidth={1.6} aria-hidden="true" />
-                      )}
-                    </span>
-                    <div className="version-mod-copy">
-                      <div className="version-mod-title">
-                        <strong>{row.metadata.name}</strong>
-                        <small>{row.metadata.version ?? "—"}</small>
-                        {update?.state === "update_available" && (
-                          <button
-                            type="button"
-                            className="version-update-link"
-                            aria-label="有兼容更新"
-                            title="查看兼容更新"
-                            disabled={!update.candidate || busy}
-                            onClick={() => {
-                              setError("");
-                              setReviewId(id);
-                            }}
-                          >
-                            <ArrowUp size={14} aria-hidden="true" />
-                          </button>
-                        )}
-                      </div>
-                      <small title={row.metadata.description}>
-                        {[
-                          row.metadata.mod_ids?.join(" · "),
-                          row.metadata.description ?? row.file_name,
-                        ]
-                          .filter(Boolean)
-                          .join(" · ")}
-                      </small>
-                    </div>
-                    <div className="version-row-actions">
-                      <button
-                        className="version-icon-button"
-                        aria-label={`详情 ${row.metadata.name}`}
-                        aria-expanded={expanded === id}
-                        title="详情"
-                        onClick={() =>
-                          setExpanded(expanded === id ? undefined : id)
-                        }
-                      >
-                        <Info size={18} />
-                      </button>
-                      <button
-                        className="version-icon-button"
-                        aria-label={`打开文件位置 ${row.metadata.name}`}
-                        title="打开文件位置"
-                        disabled={busy}
-                        onClick={() =>
-                          void perform(() =>
-                            nativeLocalMods.reveal(instanceId, id),
-                          )
-                        }
-                      >
-                        <FolderOpen size={18} />
-                      </button>
-                      <button
-                        className="version-icon-button"
-                        aria-label={`${row.enabled ? "禁用" : "启用"} ${row.metadata.name}`}
-                        title={row.enabled ? "禁用" : "启用"}
-                        disabled={busy || !writable}
-                        onClick={() => void perform(() => toggleRow(row))}
-                      >
-                        {row.enabled ? (
-                          <CircleMinus size={18} />
-                        ) : (
-                          <CircleCheck size={18} />
-                        )}
-                      </button>
-                      <button
-                        className="version-icon-button version-danger"
-                        aria-label={`删除 ${row.metadata.name}`}
-                        title="删除"
-                        disabled={busy || !writable}
-                        onClick={() => {
-                          setError("");
-                          setRemoveId(id);
+                        : undefined
+                    }
+                  >
+                    <div
+                      className={`version-mod-row${row.enabled ? "" : " disabled"}`}
+                    >
+                      <input
+                        type="checkbox"
+                        aria-label={`选择 ${row.metadata.name}`}
+                        checked={selectedIds.has(id)}
+                        onChange={(event) => {
+                          const checked = event.target.checked;
+                          setSelected((ids) =>
+                            checked
+                              ? [...ids, id]
+                              : ids.filter((item) => item !== id),
+                          );
                         }}
-                      >
-                        <Trash2 size={17} />
-                      </button>
+                      />
+                      <span className="version-mod-art">
+                        {row.metadata.icon_digest ? (
+                          <img
+                            alt=""
+                            loading="lazy"
+                            src={
+                              "http://raster.localhost/" +
+                              row.metadata.icon_digest
+                            }
+                          />
+                        ) : (
+                          <Box size={26} strokeWidth={1.6} aria-hidden="true" />
+                        )}
+                      </span>
+                      <div className="version-mod-copy">
+                        <div className="version-mod-title">
+                          <strong>{row.metadata.name}</strong>
+                          <small>{row.metadata.version ?? "—"}</small>
+                          {update?.state === "update_available" && (
+                            <button
+                              type="button"
+                              className="version-update-link"
+                              aria-label="有兼容更新"
+                              title="查看兼容更新"
+                              disabled={!update.candidate || busy}
+                              onClick={() => {
+                                setError("");
+                                setReviewId(id);
+                              }}
+                            >
+                              <ArrowUp size={14} aria-hidden="true" />
+                            </button>
+                          )}
+                        </div>
+                        <small title={row.metadata.description}>
+                          {[
+                            row.metadata.mod_ids?.join(" · "),
+                            row.metadata.description ?? row.file_name,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </small>
+                      </div>
+                      <div className="version-row-actions">
+                        <button
+                          className="version-icon-button"
+                          aria-label={`详情 ${row.metadata.name}`}
+                          aria-expanded={expanded === id}
+                          title="详情"
+                          onClick={() =>
+                            setExpanded(expanded === id ? undefined : id)
+                          }
+                        >
+                          <Info size={18} />
+                        </button>
+                        <button
+                          className="version-icon-button"
+                          aria-label={`打开文件位置 ${row.metadata.name}`}
+                          title="打开文件位置"
+                          disabled={busy}
+                          onClick={() =>
+                            void perform(() =>
+                              nativeLocalMods.reveal(instanceId, id),
+                            )
+                          }
+                        >
+                          <FolderOpen size={18} />
+                        </button>
+                        <button
+                          className="version-icon-button"
+                          aria-label={`${row.enabled ? "禁用" : "启用"} ${row.metadata.name}`}
+                          title={row.enabled ? "禁用" : "启用"}
+                          disabled={busy || !writable}
+                          onClick={() => void perform(() => toggleRow(row))}
+                        >
+                          {row.enabled ? (
+                            <CircleMinus size={18} />
+                          ) : (
+                            <CircleCheck size={18} />
+                          )}
+                        </button>
+                        <button
+                          className="version-icon-button version-danger"
+                          aria-label={`删除 ${row.metadata.name}`}
+                          title="删除"
+                          disabled={busy || !writable}
+                          onClick={() => {
+                            setError("");
+                            setRemoveId(id);
+                          }}
+                        >
+                          <Trash2 size={17} />
+                        </button>
+                      </div>
                     </div>
-                  </div>
-                  <Reveal open={expanded === id}>
-                    <div className="version-mod-detail">
-                      <p>
-                        {row.file_name}
-                        {row.metadata.description &&
-                          ` · ${row.metadata.description}`}
-                      </p>
-                      {!!contained.length && (
-                        <p>包含的 Mod：{contained.join("、")}</p>
-                      )}
-                      {!!row.metadata.authors?.length && (
-                        <p>作者：{row.metadata.authors.join("、")}</p>
-                      )}
-                      {update && (
+                    <Reveal open={expanded === id}>
+                      <div className="version-mod-detail">
                         <p>
-                          {updateLabels[update.state]}
-                          {update.message &&
-                            ` · ${update.state === "check_failed" ? getErrorMessage(update.message) : update.message}`}
+                          {row.file_name}
+                          {row.metadata.description &&
+                            ` · ${row.metadata.description}`}
                         </p>
-                      )}
-                      {update?.state === "update_available" &&
-                        update.candidate && (
+                        {!!contained.length && (
+                          <p>包含的 Mod：{contained.join("、")}</p>
+                        )}
+                        {!!row.metadata.authors?.length && (
+                          <p>作者：{row.metadata.authors.join("、")}</p>
+                        )}
+                        {update && (
                           <p>
-                            兼容候选 {update.candidate.version_number} ·{" "}
-                            {update.candidate.file_name}
+                            {updateLabels[update.state]}
+                            {update.message &&
+                              ` · ${update.state === "check_failed" ? getErrorMessage(update.message) : update.message}`}
                           </p>
                         )}
-                      {row.issues?.map((issue) => (
-                        <p key={issue.code}>{getErrorMessage(issue)}</p>
-                      ))}
-                    </div>
-                  </Reveal>
-                </li>
-              );
-            })}
-          </ul>
+                        {update?.state === "update_available" &&
+                          update.candidate && (
+                            <p>
+                              兼容候选 {update.candidate.version_number} ·{" "}
+                              {update.candidate.file_name}
+                            </p>
+                          )}
+                        {row.issues?.map((issue) => (
+                          <p key={issue.code}>{getErrorMessage(issue)}</p>
+                        ))}
+                      </div>
+                    </Reveal>
+                  </li>
+                );
+              })}
+            </ul>
+          </div>
         )}
       </div>
       {removal && (

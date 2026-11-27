@@ -5,6 +5,8 @@
 )]
 
 mod host_compatibility;
+#[global_allocator]
+static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 fn main() {
     match ylmcl_desktop::launch_from_args(std::env::args().collect()) {

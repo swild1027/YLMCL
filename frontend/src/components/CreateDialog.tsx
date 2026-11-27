@@ -18,7 +18,7 @@ export default function CreateDialog({
   notify: (message: string) => void;
   importing?: boolean;
 }) {
-  const { createInstance } = useLauncher();
+  const { createInstance } = useLauncher("createInstance");
   const [name, setName] = useState("");
   const [version, setVersion] = useState("1.21.1");
   const [loader, setLoader] = useState<Loader>("Fabric");
