@@ -163,6 +163,13 @@ try {
     evaluate(
       `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)})`,
     );
+  await until(
+    () =>
+      evaluate(
+        'location.hostname === "tauri.localhost" && typeof window.__TAURI_INTERNALS__?.invoke === "function"',
+      ),
+    "launcher IPC initialization",
+  );
   const java = path.join(jdk, "bin/java.exe");
   const job = await invoke("start_download", {
     recipe: {

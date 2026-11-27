@@ -285,6 +285,10 @@
 
 2026-11-26，用单一循环交替等待并发下载流和事务写入，串行取消用例出现取消后仍开始第二个文件。熔断测试另一次计入了两个十秒超时的请求。失败见 `<workspace>-suite-validation/performance-delivery/rust.log`。修复后网络准备与串行发布由两个并行推进的 future 和容量为一的通道连接，串行测试模式用逐项回执控制准入。复测见 `<workspace>-suite-validation/performance-release/workspace-tests.log`。
 
+## F51 · WebView 调试端口先于页面和 IPC 初始化就绪
+
+2026-11-27，`4dc96f4` 的 Windows 最终工件真窗脚本连接 CDP 后立即访问相对图片 URL 或调用 Tauri IPC，分别遇到 URL 解析失败和 `__TAURI_INTERNALS__` 未定义。当时调试目标已出现，页面仍未完成导航。两个脚本分别增加实际页面与 IPC 就绪条件。相同工件复验通过，记录见 `<workspace>-suite-validation/performance-verified/suite-window.log` 和 `game-window.log`。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

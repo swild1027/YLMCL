@@ -146,6 +146,7 @@ try {
     waitForDebuggerOnStart: false,
   });
   const host = () => run('document.body?.innerText ?? ""');
+  await poll(async () => (await host()).includes("载入此模块"), "direct launch");
   const skin = await run(`(async () => {
     const png = new Uint8Array(await (await fetch("/minecraft/steve.png")).arrayBuffer());
     const target = {kind:"offline"};
@@ -169,10 +170,6 @@ try {
       path.join(dir, name + ".png"),
       Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
     );
-  await poll(
-    async () => (await host()).includes("载入此模块"),
-    "direct launch",
-  );
   assert.equal((await invoke("suite_info")).installed, false);
   assert.equal(
     await run('document.querySelector(".workspace-nav").textContent'),
