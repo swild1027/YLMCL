@@ -51,12 +51,13 @@ pub(crate) struct InstallerJob<'a> {
 
 /// Execute the installer for `material` and publish its generated files.
 pub(crate) async fn run(
-    config: &AppConfig,
+    service: &crate::AppService,
     download: &DownloadManager,
     job: InstallerJob<'_>,
     cancel: &CancelToken,
     observe: &mut (dyn FnMut(&StepProgress) + Send),
 ) -> Result<InstallerOutcome, CommandError> {
+    let config = &service.config;
     let InstallerJob {
         game_dir,
         download_cache,
@@ -155,14 +156,46 @@ pub(crate) async fn run(
             steps: 0,
         });
     }
-    let java = InstallerJava::resolve(&InstallerJavaRequest {
+    let selected = InstallerJava::resolve(&InstallerJavaRequest {
         explicit: installer_java.map(Path::to_path_buf),
         candidates: config.installer_java_candidates.clone(),
-    })
-    .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+    });
+    let java = match selected {
+        Ok(java) => java.path().to_path_buf(),
+        Err(ylmcl_orchestrator::installer_java::InstallerJavaError::Missing) => {
+            let major = material.installer_java_major.ok_or_else(|| {
+                CommandError::new(
+                    ErrorCode::JavaNotFound,
+                    "此加载器版本的安装器 Java 要求未知，请指定安装器 Java。",
+                )
+            })?;
+            let config = config.clone();
+            let selected = tokio::task::spawn_blocking(move || {
+                crate::java::select_for(&config, None, major, &[], false)
+            })
+            .await
+            .map_err(crate::java::error)?;
+            match selected {
+                Ok((path, ..)) => path,
+                Err(error)
+                    if error.code == ErrorCode::JavaNotFound
+                        && service.config.data_dir.is_some()
+                        && cfg!(all(windows, target_arch = "x86_64")) =>
+                {
+                    service.ensure_java(major, Some(cancel)).await?.path
+                }
+                Err(error) if error.code == ErrorCode::JavaNotFound => {
+                    return Err(CommandError::new(ErrorCode::JavaNotFound, format!("加载器安装需要 Java {major}。请安装对应版本，或指定安装器 Java 后重试。")));
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(error) => return Err(CommandError::invalid_argument(error.to_string())),
+    };
+    let _runtime_lease = crate::java::runtime_lease(config.data_dir.as_deref(), &java)?;
 
     // Validate the installer JVM independently of the game's runtime requirement.
-    let probe_path = java.path().to_path_buf();
+    let probe_path = java.clone();
     let observed = tokio::task::spawn_blocking(move || crate::java_probe::probe(&probe_path))
         .await
         .map_err(crate::java::error)?
@@ -172,7 +205,6 @@ pub(crate) async fn run(
             "安装器 Java 的架构与当前平台不符。",
         ));
     }
-    let _runtime_lease = crate::java::runtime_lease(config.data_dir.as_deref(), java.path())?;
 
     // The installer reads the base client jar; it is also the client the
     // later install plan expects, so a verified copy is not downloaded twice.
@@ -268,7 +300,7 @@ pub(crate) async fn run(
         .join(format!("installer-{}", safe_name(job_id)));
     let run_config = InstallerRunConfig {
         side: InstallerSide::Client,
-        java: java.path().to_path_buf(),
+        java,
         root: staging.clone(),
         installer_jar: cache,
         minecraft_jar: base_jar,
@@ -561,12 +593,14 @@ mod tests {
             sha1: ylmcl_storage::sha1_hex(&bytes),
             bytes,
             install_profile: profile,
+            installer_java_major: Some(8),
             base_version: "1.12.2".into(),
             base_document: serde_json::json!({}),
         };
         let downloader = DownloadManager::new(Default::default()).unwrap();
+        let service = crate::AppService::new(AppConfig::default()).unwrap();
         let outcome = run(
-            &AppConfig::default(),
+            &service,
             &downloader,
             InstallerJob {
                 game_dir: &root,

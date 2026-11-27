@@ -40,6 +40,42 @@ pub(crate) fn lease_path(data: &Path, id: &str) -> PathBuf {
 
 impl AppService {
     pub(crate) async fn ensure_launch_java(&self, major: i32) -> Result<JavaRuntime, CommandError> {
+        self.ensure_java(major, None).await
+    }
+
+    pub(crate) async fn ensure_java(
+        &self,
+        major: i32,
+        cancel: Option<&ylmcl_download::CancelToken>,
+    ) -> Result<JavaRuntime, CommandError> {
+        let cancellation = async {
+            match cancel {
+                Some(token) => token.wait().await,
+                None => std::future::pending().await,
+            }
+        };
+        tokio::pin!(cancellation);
+        let release = tokio::select! {
+            biased;
+            _ = &mut cancellation => return Err(crate::source::cancellation_error("before downloading Java")),
+            release = self.launch_java_release(major) => release?,
+        };
+        let task =
+            self.start_download(ylmcl_contract::DownloadRecipe::Java(JavaInstallRequest {
+                release,
+            }))?;
+        tokio::select! {
+            biased;
+            _ = &mut cancellation => {
+                self.control_download(&task.task_id, ylmcl_contract::DownloadAction::Cancel)?;
+                let _ = self.download_result::<JavaRuntime>(&task.task_id).await;
+                Err(crate::source::cancellation_error("while preparing Java"))
+            }
+            runtime = self.download_result(&task.task_id) => runtime,
+        }
+    }
+
+    async fn launch_java_release(&self, major: i32) -> Result<JavaRelease, CommandError> {
         let mut catalog = JavaCatalogRequest {
             major,
             image_type: JavaImageType::Jre,
@@ -50,17 +86,12 @@ impl AppService {
             catalog.image_type = JavaImageType::Jdk;
             releases = self.java_catalog(catalog.clone()).await?;
         }
-        let release = releases.into_iter().next().ok_or_else(|| {
+        releases.into_iter().next().ok_or_else(|| {
             CommandError::new(
                 ErrorCode::JavaNotFound,
                 format!("当前来源没有 Windows x64 Java {major} 正式版，请添加本机 Java。"),
             )
-        })?;
-        let task =
-            self.start_download(ylmcl_contract::DownloadRecipe::Java(JavaInstallRequest {
-                release,
-            }))?;
-        self.download_result(&task.task_id).await
+        })
     }
     pub async fn java_catalog(
         &self,

@@ -729,9 +729,8 @@ impl AppService {
             job
         };
 
-        let config = self.config.clone();
+        let service = self.clone();
         let events = self.events.clone();
-        let download_runtime = self.download_runtime.clone();
         let coordination = Arc::clone(&self.coordination);
         let job_for_task = Arc::clone(&job);
         let job_id = job.id.clone();
@@ -746,14 +745,7 @@ impl AppService {
             let pipeline_job = Arc::clone(&job_for_task);
             let pipeline_events = events.clone();
             let pipeline = tokio::spawn(async move {
-                install::run(
-                    pipeline_job,
-                    download_runtime,
-                    config,
-                    settings,
-                    pipeline_events,
-                )
-                .await
+                install::run(pipeline_job, service, settings, pipeline_events).await
             });
             let mut outcome = match pipeline.await {
                 Ok(outcome) => outcome,

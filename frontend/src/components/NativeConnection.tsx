@@ -93,15 +93,15 @@ const StageRow = memo(function StageRow({
   unit,
 }: DownloadStage) {
   const status = stageStatus[state];
-  const known = total !== undefined && total > 0;
   const count = Math.min(completed ?? 0, total ?? Infinity);
+  const known = total !== undefined && total > 0 && (state !== "done" || count === total);
   const detail = known
     ? unit === "bytes"
       ? `${formatTransferSize(count)} / ${formatTransferSize(total)}`
       : `${count} / ${total} ${unit === "steps" ? "步" : unit === "components" ? "个组件" : "个文件"}`
     : null;
   return (
-    <li className="download-stage" data-state={state}>
+    <li className="download-stage" data-state={state} data-counted={known}>
       <span className="download-stage-mark" aria-hidden="true">
         <Circle className="download-stage-waiting" size={16} />
         <LoaderCircle className="download-stage-spinner" size={16} />
@@ -382,6 +382,7 @@ function TaskCard({
       className={
         "native-job" + (task.state === "paused" ? " native-job-paused" : "")
       }
+      data-state={task.state}
     >
       <header className="native-job-heading">
         <div>
@@ -618,7 +619,7 @@ function OriginPanel({ running }: { running: boolean }) {
     return () => { disposed = true; clearTimeout(timer); };
   }, [open, running]);
   return (
-    <details className="native-job-files" onToggle={(event) => setOpen(event.currentTarget.open)}>
+    <details className="native-job-files download-origins" onToggle={(event) => setOpen(event.currentTarget.open)}>
       <summary>下载来源与共享预算</summary>
       {error && <p role="alert">{error}</p>}
       {!error && !sources.length && <p>当前没有来源活动。</p>}

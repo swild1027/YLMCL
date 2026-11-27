@@ -306,6 +306,17 @@ pub fn resolve_java_requirement(paths: &LaunchPaths, folder: &str) -> PlanResult
     Ok((resolved.java_major, resolved.compatible_java_majors))
 }
 
+fn flattened_gtnh_java(json: &Value, resolved: &Resolved) -> Option<(i32, Vec<i32>)> {
+    // The flattened GTNH 2.8.4 profile can lose Prism's compatibleJavaMajors.
+    // The upstream bootstrap and exact patch coordinate identify this profile.
+    (resolved.main_class == "com.gtnewhorizons.retrofuturabootstrap.Main"
+        && json.get("jar").and_then(Value::as_str) == Some("1.7.10")
+        && resolved.libraries.iter().any(|library| {
+            library.name == "com.github.GTNewHorizons:lwjgl3ify:2.1.16:forgePatches"
+        }))
+    .then(|| (25, vec![17, 21, 23, 24, 25]))
+}
+
 /// Resolve a version folder into a fully-formed launch plan without touching
 /// the JDK, network, or filesystem outside the supplied game/home roots.
 pub fn resolve_legacy_launch_plan(
@@ -624,10 +635,12 @@ fn resolve_internal(paths: &LaunchPaths, folder: &str, depth: usize) -> PlanResu
         resolved.libraries = parse_libraries(json.get("libraries"), &RuleEnvironment::default());
     }
     if resolved.java_major <= 0 {
-        resolved.java_major = get_java_major(&json);
-    }
-    if resolved.java_major <= 0 {
-        resolved.java_major = legacy_java_major(&resolved.id);
+        if let Some((major, compatible)) = flattened_gtnh_java(&json, &resolved) {
+            resolved.java_major = major;
+            resolved.compatible_java_majors = compatible;
+        } else {
+            resolved.java_major = legacy_java_major(&resolved.id);
+        }
     }
 
     if inherits_from.is_empty() {
@@ -779,6 +792,25 @@ mod parity_tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::path::PathBuf;
+
+    #[test]
+    fn flattened_gtnh_uses_its_prism_java_range_and_a_matching_patch() {
+        let document = serde_json::json!({
+            "jar": "1.7.10",
+            "libraries": [{ "name": "com.github.GTNewHorizons:lwjgl3ify:2.1.16:forgePatches" }]
+        });
+        let mut profile = resolved_with(parse_libraries(
+            document.get("libraries"),
+            &RuleEnvironment::default(),
+        ));
+        profile.main_class = "com.gtnewhorizons.retrofuturabootstrap.Main".into();
+        assert_eq!(
+            flattened_gtnh_java(&document, &profile),
+            Some((25, vec![17, 21, 23, 24, 25]))
+        );
+        profile.libraries.clear();
+        assert_eq!(flattened_gtnh_java(&document, &profile), None);
+    }
 
     fn summaries_install(libraries: Option<&Value>) -> BTreeSet<(String, Option<String>, bool)> {
         let (parsed, _) =

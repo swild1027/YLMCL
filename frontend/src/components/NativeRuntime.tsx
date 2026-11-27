@@ -8,6 +8,7 @@ import {
 import { getErrorMessage } from "../lib/gateway";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
 import {
+  displayJavaPath,
   nativeJava,
   type InstanceJavaStatus,
   type JavaRuntime,
@@ -93,7 +94,7 @@ export default function NativeRuntime({
     setError("");
     setLog(null);
     setLogMessage("");
-    setMissingJava(null);
+    if (!java) setMissingJava(null);
     try {
       if (accountUnavailable) throw new Error("账号状态尚未确认，请稍后重试。");
       await nativeInstances.launch(
@@ -101,6 +102,7 @@ export default function NativeRuntime({
         accounts.selectedAccountId || undefined,
         java,
       );
+      if (active.current) setMissingJava(null);
     } catch (cause) {
       if (!active.current) return;
       if (
@@ -246,12 +248,12 @@ export default function NativeRuntime({
           正在检查启动身份、Java 和版本文件，准备打开游戏。
         </p>
       )}
-      {error && (
+      {error && !pendingJava && (
         <p className="inline-error" role="alert">
           {error}
         </p>
       )}
-      {compact && onViewDiagnostics && (error || lastExitFailed) && (
+      {compact && onViewDiagnostics && ((!pendingJava && error) || lastExitFailed) && (
         <button className="text-button" type="button" onClick={onViewDiagnostics}>
           <Terminal size={15} aria-hidden="true" /> 查看运行与诊断
         </button>
@@ -302,35 +304,37 @@ export default function NativeRuntime({
         <Dialog
           title="缺少适合此游戏的 Java"
           onClose={() => setMissingJava(null)}
+          busy={launching}
         >
-          <div className="dialog-body">
-            <p>
-              <strong>{instance.name}</strong>
-              {pendingJava.status?.compatible_majors.length
-                ? " 需要 Java " +
-                  pendingJava.status.compatible_majors.join(" / ") +
-                  "。"
-                : " 缺少适用的 Java。"}
-            </p>
-            {pendingJava.status?.configured_path && (
-              <p className="java-runtime-path">
-                当前设置：{pendingJava.status.configured_path}
+          <div className="dialog-body java-launch-dialog">
+            <div className="java-launch-requirement">
+              <p className="java-launch-instance">{instance.name}</p>
+              <p>
+                {pendingJava.status?.compatible_majors.length === 1 && pendingJava.status.recommended_major
+                  ? `当前缺少 Java ${pendingJava.status.recommended_major}。下载完成后会继续启动。`
+                  : pendingJava.status?.compatible_majors.length
+                    ? `支持 Java ${pendingJava.status.compatible_majors.join(" / ")}。将下载 Java ${pendingJava.status.recommended_major}，安装后继续启动。`
+                    : pendingJava.message}
               </p>
-            )}
-            {!pendingJava.status?.recommended_major && (
-              <p>{pendingJava.message}</p>
+            </div>
+            {pendingJava.status?.configured_path && (
+              <dl className="java-launch-path">
+                <dt>实例固定路径</dt>
+                <dd>{displayJavaPath(pendingJava.status.configured_path)}</dd>
+              </dl>
             )}
             {pendingJava.runtimes.length > 0 ? (
-              <label className="java-force-select">
-                尝试用本机 Java 启动
+              <label className="java-force-select field">
+                本次使用其他本机 Java
                 <select
                   value={forcePath}
+                  disabled={launching}
                   onChange={(event) => setForcePath(event.target.value)}
                 >
                   <option value="">选择 Java</option>
                   {pendingJava.runtimes.map((runtime) => (
                     <option key={runtime.path} value={runtime.path}>
-                      Java {runtime.version} · {runtime.path}
+                      Java {runtime.version} · {displayJavaPath(runtime.path)}
                     </option>
                   ))}
                 </select>
@@ -338,21 +342,23 @@ export default function NativeRuntime({
             ) : (
               <p>本机没有可供尝试的 Java。</p>
             )}
+            {launching && <p role="status">正在准备 Java 并启动游戏…</p>}
+            {error && <p className="inline-error" role="alert">{error}</p>}
           </div>
-          <footer className="dialog-actions">
-            <button className="button" onClick={() => setMissingJava(null)}>
+          <footer className="dialog-footer">
+            <button className="button" disabled={launching} onClick={() => setMissingJava(null)}>
               取消
             </button>
             <button
               className="button"
-              disabled={!forcePath}
+              disabled={launching || !forcePath}
               onClick={() => void launch({ forceJava: forcePath })}
             >
               仍然启动
             </button>
             <button
               className="button button-primary"
-              disabled={!pendingJava.status?.recommended_major}
+              disabled={launching || !pendingJava.status?.recommended_major}
               onClick={() => void launch({ downloadJava: true })}
             >
               下载并启动

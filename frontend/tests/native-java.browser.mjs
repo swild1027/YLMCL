@@ -111,6 +111,9 @@ try {
         if (cmd === "list_accounts") return { accounts: [] };
         if (cmd === "list_instance_sessions") return { sessions: [] };
         if (cmd === "launch_instance") {
+          if (args.downloadJava && window.__javaDownloadFails) {
+            throw { code: "network_failed", message: "Java 下载失败，请稍后重试。" };
+          }
           if (args.downloadJava || args.forceJava) return {};
           throw { code: "java_not_found", message: "需要 Java 21。" };
         }
@@ -430,7 +433,13 @@ try {
     ),
   );
   await launch.click();
-  await dialog.getByRole("button", { name: "下载并启动" }).click();
+  await page.evaluate(() => { window.__javaDownloadFails = true; });
+  const downloadAndLaunch = dialog.getByRole("button", { name: "下载并启动" });
+  await downloadAndLaunch.click();
+  await dialog.getByRole("alert").getByText(/Java 下载失败/).waitFor();
+  await page.evaluate(() => { window.__javaDownloadFails = false; });
+  await downloadAndLaunch.click();
+  await dialog.waitFor({ state: "hidden" });
   await page.waitForFunction(() =>
     window.__calls.some(
       (call) => call.cmd === "launch_instance" && call.args.downloadJava,

@@ -1156,6 +1156,9 @@ impl Job {
             .find(|stage| stage.id == id)
         {
             stage.state = StageState::Done;
+            if stage.unit.as_deref() == Some("steps") && stage.total == Some(1) {
+                stage.completed = stage.total;
+            }
         }
     }
     pub(crate) fn link_progress(&self, completed: u64, total: Option<u64>) {
@@ -1365,7 +1368,6 @@ impl Job {
                 }
             }
             PackImportUpdate::ProcessingFiles { completed, total } => {
-                self.finish_stage("extracting_overrides");
                 self.set_phase("processing_files");
                 self.stage_count(
                     "processing_files",

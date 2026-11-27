@@ -702,7 +702,7 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
               </p>
             )}
           </div>
-          <footer className="dialog-actions">
+          <footer className="dialog-footer">
             <button
               className="button"
               disabled={!!busy}

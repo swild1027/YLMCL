@@ -996,8 +996,10 @@ async fn launch_owned(
                 &compatible,
                 java_mode == LaunchJavaMode::Force,
             );
-            if java_mode == LaunchJavaMode::ReplaceMissing
-                && explicit.is_some()
+            if matches!(
+                java_mode,
+                LaunchJavaMode::Check | LaunchJavaMode::ReplaceMissing
+            ) && explicit.is_some()
                 && selected
                     .as_ref()
                     .is_err_and(|err| err.code == ErrorCode::InvalidArgument)

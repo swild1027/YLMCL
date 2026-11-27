@@ -70,14 +70,14 @@ export default function DownloadCenter({
         <div>
           <h1 id="download-center-title">{viewingTasks ? "下载任务" : "下载中心"}</h1>
         </div>
-        {viewingTasks && browse && (
-          <a className="button" href={"#" + downloadHash(browse.category, browse.instance)}>
+        {viewingTasks && (
+          <a className="button" href={"#" + downloadHash(browse?.category ?? "game", browse?.instance)}>
             返回浏览
           </a>
         )}
       </header>
-      <div className="center-layout">
-        <nav className="center-nav" aria-label="下载分类">
+      <div className="center-layout" data-task-view={viewingTasks}>
+        {!viewingTasks && <nav className="center-nav" aria-label="下载分类">
           {downloadCategories.map(([id, name]) => {
             return (
               <a
@@ -86,12 +86,12 @@ export default function DownloadCenter({
                 className={id === "tasks" ? "center-nav-tasks" : undefined}
                 aria-current={id === category ? "page" : undefined}
               >
-                {id === "tasks" ? <ArrowDownToLine size={17} /> : <ResourceItem category={id} />}
+                {id === "tasks" ? <ArrowDownToLine size={17} /> : <ResourceItem category={id} size={22} />}
                 {id === "game" ? "原版游戏" : id === "tasks" ? "下载任务" : name}
               </a>
             );
           })}
-        </nav>
+        </nav>}
         <div className="center-pane" ref={pane}>
           <div hidden={!viewingTasks}>
             {children}

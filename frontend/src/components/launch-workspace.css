@@ -35,11 +35,11 @@
   font-weight: 550;
 }
 .launch-copy > h2 {
-  font-size: clamp(28px, 3.1vw, 48px);
-  line-height: 1.16;
+  font-size: clamp(24px, 2.8vw, 40px);
+  line-height: 1.19;
   letter-spacing: -0.035em;
   font-weight: 690;
-  text-wrap: balance;
+  overflow-wrap: anywhere;
 }
 .launch-meta {
   display: block;

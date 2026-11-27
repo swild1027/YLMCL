@@ -77,6 +77,7 @@ pub(crate) struct InstallerMaterial {
     pub(crate) sha1: String,
     pub(crate) bytes: Vec<u8>,
     pub(crate) install_profile: Value,
+    pub(crate) installer_java_major: Option<i32>,
     pub(crate) base_version: String,
     /// The base game's own version document; the installer needs its client
     /// jar as `{MINECRAFT_JAR}`.
@@ -554,6 +555,7 @@ async fn resolve_installer(
             sha1,
             bytes,
             install_profile: package.install_profile,
+            installer_java_major: loader.installer_java_major(loader_version),
             base_version: game_version.to_string(),
             base_document,
         }),

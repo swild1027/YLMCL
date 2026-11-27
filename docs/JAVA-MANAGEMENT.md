@@ -4,7 +4,7 @@
 
 ## 玩家目标
 
-没有合适 Java 时按真实需求补齐，已有环境可离线选用。显式设置的路径失效时显示缺失。统一清单展示通过探测、可在本机运行的 Java，每条显示完整版本与路径，支持打开所在文件夹和删除。删除操作移除实际安装，确认时告知具体路径及已知的实例引用。
+没有合适 Java 时按真实需求补齐，已有环境可离线选用。桌面启动优先使用有效且兼容的实例固定路径，路径失效或版本不符时自动选用兼容的本机环境。确实缺少合适版本时可下载并继续启动。统一清单展示通过探测、可在本机运行的 Java，每条显示完整版本与路径，支持打开所在文件夹和删除。删除操作移除实际安装，确认时告知具体路径及已知的实例引用。
 
 ## 设计边界
 
@@ -16,7 +16,7 @@ Rust contract定义DTO；AppService统一探测、清单和生命周期。下载
 
 ## 安装器与组合验收要求
 
-- J3安装器：为Forge/NeoForge代表组合补有来源的独立JVM需求、自动选择与缺失补齐。游戏Java、Build-Jdk和classfile下界不能替代完整兼容声明。
+- J3安装器：有客户端处理器的已知 Forge/NeoForge 发布线按加载器的 Java 要求选用已探测的运行时。Windows x64 配置数据目录时支持补齐缺失版本。显式安装器 Java 优先，未知发布线可指定安装器路径。依据为 [Forge 官方支持指引](https://forums.minecraftforge.net/topic/125488-rules-and-frequently-asked-questions-faq/)、[NeoForge 安装指引](https://docs.neoforged.net/user/docs/)及 [NeoForge 26.1 发布说明](https://neoforged.net/news/26.1release/)。实际运行组合见 CURRENT。
 - J5组合：Java8/16/21/25实装、实际下载中断恢复、设置切换、原版/旧Forge/现代加载器组合；游戏内进入世界与保存退出由用户手动验证。
 
 受控HTTP/进程夹具不代替厂商JVM或游戏。按CURRENT的实际证据选择受影响验证，不按旧计划重派已完成工作。

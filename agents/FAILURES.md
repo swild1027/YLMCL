@@ -289,6 +289,14 @@
 
 2026-11-27，`4dc96f4` 的 Windows 最终工件真窗脚本连接 CDP 后立即访问相对图片 URL 或调用 Tauri IPC，分别遇到 URL 解析失败和 `__TAURI_INTERNALS__` 未定义。当时调试目标已出现，页面仍未完成导航。两个脚本分别增加实际页面与 IPC 就绪条件。相同工件复验通过，记录见 `<workspace>-suite-validation/performance-verified/suite-window.log` 和 `game-window.log`。
 
+## F52 · Forge 整合包下载后因安装器 Java 未配置失败
+
+2026-11-27，`4dc96f4` 上的 Modrinth BattleArmory TACZ 26.0.5 完成压缩包和 90 个文件校验，Forge 47.4.22 处理器阶段返回 `no installer java is configured`，本机已有已探测的 Java 17。历史任务同时把完成的覆盖文件解压显示为 `0 / 1`。新版按加载器选择 Java，经真实整合包与缓存校验复验六个处理器和提交，证据见 `<workspace>-suite-validation/client-java-ui-20261127/battlearmory-window.log`。
+
+## F53 · GTNH 旧式整合包版本文件丢失 Java 兼容性声明
+
+2026-11-27，本地 GTNH 2.8.4 的旧式扁平版本 JSON 保留了 RetroFuturaBootstrap 主类和 lwjgl3ify 2.1.16 补丁，缺少 `javaVersion` 和继承声明。通用回退得到 Java 21，本机固定的 Java 25 被拒绝。原发行包 `patches/net.minecraft.json` 给出 `17, 21, 23, 24, 25`。新版真窗用同一版本 JSON 和实际 Java 清单确认固定的 Java 25 可选。证据见 `<workspace>-suite-validation/client-java-ui-20261127/dialog-window.log`。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

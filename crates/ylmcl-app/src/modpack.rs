@@ -582,7 +582,7 @@ async fn populate(
     let overrides_count = if let Some(mut archive) = archive {
         job.import_update(&PackImportUpdate::ExtractingOverrides);
         let token = token.clone();
-        tokio::task::spawn_blocking(move || {
+        let count = tokio::task::spawn_blocking(move || {
             let staging = destination.join(format!(".import-{}", std::process::id()));
             let mut remaining = ylmcl_orchestrator::zip::MAX_UNPACKED_BYTES;
             archive
@@ -618,7 +618,9 @@ async fn populate(
                 ErrorCode::InstallFailed,
                 format!("modpack extraction task failed: {error}"),
             )
-        })??
+        })??;
+        job.finish_stage("extracting_overrides");
+        count
     } else {
         0
     };
@@ -874,6 +876,9 @@ async fn populate_components(
             }
         }
         reserved -= admitted.remove(&next).expect("next archive had a budget");
+    }
+    if count > 0 {
+        job.finish_stage("extracting_components");
     }
     Ok(count)
 }

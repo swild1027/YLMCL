@@ -32,7 +32,7 @@ use crate::install_events::{install_error, EventCoalescer, PushOutcome};
 use crate::source::InstallerMaterial;
 
 use crate::job::Job;
-use crate::{AppConfig, JobEvent, JobOutcome};
+use crate::{AppConfig, AppService, JobEvent, JobOutcome};
 
 /// The per-request values, with service defaults applied and invalid values
 /// rejected once, at the boundary.
@@ -559,7 +559,7 @@ async fn read_local_document(root: &Path, id: String) -> Result<VersionDocument,
 async fn run_installer_phase(
     job: &Arc<Job>,
     events: &broadcast::Sender<JobEvent>,
-    config: &AppConfig,
+    service: &AppService,
     settings: &Settings,
     phase: InstallerPhase,
 ) -> Result<(), CommandError> {
@@ -581,7 +581,7 @@ async fn run_installer_phase(
         });
     };
     crate::installer::run(
-        config,
+        service,
         &phase.download,
         crate::installer::InstallerJob {
             game_dir: &settings.root,
@@ -730,11 +730,11 @@ fn flush_batch(
 /// metadata errors, orchestrator errors and cancellation all become outcomes.
 pub(crate) async fn run(
     job: Arc<Job>,
-    runtime: ylmcl_download::DownloadRuntime,
-    config: AppConfig,
+    service: AppService,
     settings: Settings,
     events: broadcast::Sender<JobEvent>,
 ) -> JobOutcome {
+    let config = &service.config;
     if let Some(message) = config.test_panic.as_deref() {
         panic!("{message}");
     }
@@ -745,7 +745,7 @@ pub(crate) async fn run(
         orchestrator,
         input,
         installer,
-    } = match prepare(&runtime, &config, &settings, &job).await {
+    } = match prepare(&service.download_runtime, config, &settings, &job).await {
         Ok(prepared) => prepared,
         // A cancelled job reports Cancelled even when the request that lost the
         // race failed first: the user asked to stop, not to fail.
@@ -764,7 +764,7 @@ pub(crate) async fn run(
     // leaves the previous revision usable.
     if let Some(phase) = installer {
         job.set_phase("installing_loader");
-        let result = run_installer_phase(&job, &events, &config, &settings, phase).await;
+        let result = run_installer_phase(&job, &events, &service, &settings, phase).await;
         if let Err(error) = result {
             return if job.cancel.is_cancelled() {
                 JobOutcome::Cancelled

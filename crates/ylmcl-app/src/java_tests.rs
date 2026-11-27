@@ -66,10 +66,15 @@ async fn acquire(
     service.acquire_java(&job, r, data).await
 }
 fn fixture_executable(data: &Path) -> PathBuf {
+    fixture_executable_for(data, "17.0.1")
+}
+
+fn fixture_executable_for(data: &Path, version: &str) -> PathBuf {
     let executable = data.join("fixture.exe");
     let source =
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/m5/java-probe-fixture.rs");
     assert!(std::process::Command::new("rustc")
+        .env("YLMCL_FIXTURE_JAVA_VERSION", version)
         .arg(source)
         .args(["--edition=2021", "-o"])
         .arg(&executable)
@@ -118,6 +123,34 @@ async fn desktop_requires_a_choice_before_starting_an_incompatible_java() {
         .await
         .unwrap();
     assert_eq!(report.java_major, 17);
+    assert_eq!(report.exit_code, Some(0));
+}
+
+#[tokio::test]
+async fn desktop_uses_a_compatible_local_java_when_the_saved_path_is_gone() {
+    let temp = tempfile::tempdir().unwrap();
+    let game = temp.path().join("game");
+    let version = game.join("versions/fixture");
+    std::fs::create_dir_all(&version).unwrap();
+    std::fs::write(
+        version.join("fixture.json"),
+        r#"{"id":"fixture","mainClass":"Example","javaVersion":{"majorVersion":17},"libraries":[]}"#,
+    ).unwrap();
+    std::fs::write(version.join("fixture.jar"), b"fixture").unwrap();
+    let service = AppService::new(crate::AppConfig {
+        data_dir: Some(temp.path().join("data")),
+        ..Default::default()
+    })
+    .unwrap();
+    let inventory = service
+        .add_java(fixture_executable(temp.path()))
+        .await
+        .unwrap();
+    let mut request = ylmcl_contract::LaunchRequest::new("fixture", game);
+    request.java = Some(temp.path().join("removed-java.exe"));
+    request.wait = true;
+    let report = service.launch_desktop(request, false, None).await.unwrap();
+    assert_eq!(report.java, inventory.runtimes[0].path);
     assert_eq!(report.exit_code, Some(0));
 }
 
@@ -277,10 +310,10 @@ async fn java_acquisition_publishes_reuses_and_protects_lifecycle() {
 }
 
 #[tokio::test]
-async fn java_ensure_uses_a_verified_cache_then_selects_offline_after_restart() {
+async fn desktop_downloads_missing_java_then_launches_and_selects_offline_after_restart() {
     let tmp = tempfile::tempdir().unwrap();
     let data = tmp.path();
-    let executable = fixture_executable(data);
+    let executable = fixture_executable_for(data, "99.0.1");
     let bytes = archive(&[("fixture/bin/java.exe", &std::fs::read(executable).unwrap())]);
     let cache = data.join("cache");
     let fixture = release(&bytes, serve(bytes.clone()).await);
@@ -302,7 +335,7 @@ async fn java_ensure_uses_a_verified_cache_then_selects_offline_after_restart() 
         )
         .await
         .unwrap();
-    let metadata = serde_json::json!([{"release_type":"ga","timestamp":"2026-01-01T00:00:00Z","version_data":{"major":17,"openjdk_version":"17.0.1"},"binaries":[{"architecture":"x64","os":"windows","image_type":"jre","jvm_impl":"hotspot","package":{"name":"fixture.zip","checksum":fixture.sha256,"size":fixture.size,"link":"https://github.com/adoptium/fixture-not-an-online-package.zip"}}]}]);
+    let metadata = serde_json::json!([{"release_type":"ga","timestamp":"2026-01-01T00:00:00Z","version_data":{"major":99,"openjdk_version":"99.0.1"},"binaries":[{"architecture":"x64","os":"windows","image_type":"jre","jvm_impl":"hotspot","package":{"name":"fixture.zip","checksum":fixture.sha256,"size":fixture.size,"link":"https://github.com/adoptium/fixture-not-an-online-package.zip"}}]}]);
     let api = serve(serde_json::to_vec(&metadata).unwrap()).await;
     let api = api.rsplit_once('/').unwrap().0.to_string();
     let config = crate::AppConfig {
@@ -318,9 +351,27 @@ async fn java_ensure_uses_a_verified_cache_then_selects_offline_after_restart() 
         .unwrap()
         .runtimes
         .is_empty());
-    let runtime = service.ensure_launch_java(17).await.unwrap();
-    assert!(runtime.available);
-    assert_eq!(runtime.major, Some(17));
+    let game = data.join("game");
+    let version = game.join("versions/fixture");
+    std::fs::create_dir_all(&version).unwrap();
+    std::fs::write(
+        version.join("fixture.json"),
+        r#"{"id":"fixture","mainClass":"Example","javaVersion":{"majorVersion":99},"libraries":[]}"#,
+    ).unwrap();
+    std::fs::write(version.join("fixture.jar"), b"fixture").unwrap();
+    let mut request = ylmcl_contract::LaunchRequest::new("fixture", game);
+    request.wait = true;
+    assert_eq!(
+        service
+            .launch_desktop(request.clone(), false, None)
+            .await
+            .unwrap_err()
+            .code,
+        ErrorCode::JavaNotFound,
+    );
+    let report = service.launch_desktop(request, true, None).await.unwrap();
+    assert_eq!(report.java_major, 99);
+    assert_eq!(report.exit_code, Some(0));
     assert_eq!(
         service.list_downloads().tasks[0].state,
         ylmcl_contract::DownloadTaskState::Succeeded
@@ -330,8 +381,8 @@ async fn java_ensure_uses_a_verified_cache_then_selects_offline_after_restart() 
     drop(service);
     // Both one-shot HTTP sources are gone. Selection must use the persisted JVM.
     let reopened = AppService::new(config).unwrap();
-    let selected = java::select(&reopened.config, None, 17).unwrap();
-    assert_eq!(selected.0, runtime.path);
+    let selected = java::select(&reopened.config, None, 99).unwrap();
+    assert_eq!(selected.0, report.java);
     reopened.shutdown().await;
 }
 #[tokio::test]

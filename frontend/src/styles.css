@@ -1551,6 +1551,12 @@
       left: calc(50% + 95px);
     }
   }
+  @media (max-width: 1000px) {
+    .titlebar-drag .breadcrumb,
+    .command-trigger kbd {
+      display: none;
+    }
+  }
   @media (max-width: 800px) {
     .sidebar {
       padding: 20px 10px 10px;

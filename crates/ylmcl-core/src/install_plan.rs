@@ -23,6 +23,34 @@ pub enum LoaderKind {
     Quilt,
 }
 
+impl LoaderKind {
+    /// JVM for running this loader line's client installer processors.
+    /// Keep unlisted lines available through an explicit installer Java path.
+    pub fn installer_java_major(self, version: &str) -> Option<i32> {
+        let mut parts = version.split('.');
+        let major = parts.next()?.parse::<u32>().ok()?;
+        // Forge support FAQ (topic 125488) and the NeoForge 20.5 release notes
+        // and installation guide identify the Java for these installer lines.
+        match self {
+            Self::Forge => match major {
+                1..=36 => Some(8),
+                37 => Some(16),
+                38..=49 => Some(17),
+                50..=61 => Some(21),
+                62 => Some(25),
+                _ => None,
+            },
+            Self::NeoForge => match (major, parts.next()?.parse::<u32>().ok()?) {
+                (20, 2..=4) => Some(17),
+                (20, 5..=6) | (21, 0..=11) => Some(21),
+                (26, 1) => Some(25),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+}
+
 impl fmt::Display for LoaderKind {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let text = match self {
