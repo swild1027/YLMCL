@@ -142,7 +142,7 @@ export default function NativeWorkspace({
             selectedId={store.selectedInstanceId}
             revision={libraryRevision}
             scan={versionScan}
-            onRootAdded={refreshInstances}
+            onReload={refreshVersions}
             onSelect={async (id) => {
               await store.select(id);
               onPlaySelected();

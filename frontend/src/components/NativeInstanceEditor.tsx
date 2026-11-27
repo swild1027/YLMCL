@@ -73,6 +73,7 @@ export default function NativeInstanceEditor({
   const [editedValue, setEditedValue] = useState("");
   const [coverRevision, setCoverRevision] = useState(0);
   const [settingsRevision, retrySettings] = useState(0);
+  const [settingsError, setSettingsError] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -81,10 +82,13 @@ export default function NativeInstanceEditor({
     let active = true;
     void nativeVersions.getSettings(instance.id).then(
       (result) => {
-        if (active) setSaved(result.settings);
+        if (active) {
+          setSaved(result.settings);
+          setSettingsError("");
+        }
       },
       (cause) => {
-        if (active) setError(getErrorMessage(cause));
+        if (active) setSettingsError(getErrorMessage(cause));
       },
     );
     return () => {
@@ -261,11 +265,14 @@ export default function NativeInstanceEditor({
             </p>
           )}
           {!draft && (tab === "overview" || tab === "settings") && (
-            error ? (
-              <button className="button version-read-retry" onClick={() => {
-                setError("");
-                retrySettings((value) => value + 1);
-              }}>重新读取版本设置</button>
+            settingsError ? (
+              <div className="inline-error version-panel" role="alert">
+                <p>{settingsError}</p>
+                <button className="button version-read-retry" onClick={() => {
+                  setSettingsError("");
+                  retrySettings((value) => value + 1);
+                }}>重新读取版本设置</button>
+              </div>
             ) : <p role="status">正在读取版本设置…</p>
           )}
           {tab === "overview" && (

@@ -210,7 +210,7 @@ export default function NativeVersionLibrary({
   selectedId,
   revision,
   scan,
-  onRootAdded,
+  onReload,
   onSelect,
   onEdit,
   onInstall,
@@ -224,7 +224,7 @@ export default function NativeVersionLibrary({
   selectedId: string;
   revision: number;
   scan: NativeVersionScan;
-  onRootAdded: () => Promise<void>;
+  onReload: () => Promise<void>;
   onSelect: (id: string) => Promise<void>;
   onEdit: (id: string) => void;
   onInstall: (id: string) => Promise<void>;
@@ -289,7 +289,7 @@ export default function NativeVersionLibrary({
       result.pool.kind === "managed" ? MANAGED_INSTANCES : result.pool.pool_id,
     );
     // A newly registered folder is also used by Home, Java and launch.
-    await onRootAdded().catch(() => {});
+    await onReload();
   }
 
   const pools = useMemo(() => {
@@ -500,9 +500,14 @@ export default function NativeVersionLibrary({
       </div>
       <div className="version-groups page-enter" key={current.id}>
         {message && (
-          <p className="inline-error version-panel" role="alert">
-            {message}
-          </p>
+          <div className="inline-error version-panel" role="alert">
+            <p>{message}</p>
+            {(instancesError || poolError) && (
+              <button className="button" disabled={busy} onClick={() => void perform(onReload)}>
+                重新读取版本库
+              </button>
+            )}
+          </div>
         )}
         {loading && <p role="status">正在读取版本库…</p>}
         {!loading && !visibleRows.length && !instancesError && (

@@ -18,6 +18,22 @@ try {
         if (cmd === "list_instances") return { instances: [] };
         if (cmd === "launcher_state")
           return { isolation_policy: "off", settings: {} };
+        const other = {
+          task_id: "other-job", execution_id: "other-execution",
+          kind: "install", title: "另一个下载任务", instance_id: "other-instance",
+          created_unix_ms: 0, state: "running", phase: "preparing",
+        };
+        if (cmd === "active_downloads") return { tasks: [other], revision: 1 };
+        if (cmd === "download_history") return { tasks: [], next_offset: null, issues: [] };
+        if (cmd === "status_download") return {
+          ...other,
+          ...(args.id === "real-job" ? {
+            task_id: "real-job", execution_id: "real-execution", title: "Survival",
+            state: "failed", error: { message: "受控任务失败" },
+          } : {}),
+          execution: { activity: null, failed_files: [], failed_files_dropped: 0 },
+          stages: [], previous_attempts: [], network_bytes: 0,
+        };
         if (cmd === "list_game_catalog")
           return {
             source_id: "official",
@@ -143,6 +159,7 @@ try {
   await page.getByText("已提交「Survival」的安装任务。", { exact: true }).waitFor();
   await page.getByRole("link", { name: "查看下载任务", exact: true }).click();
   await page.getByRole("heading", { name: "下载任务", exact: true }).waitFor();
+  await page.getByRole("heading", { name: "Survival", exact: true }).waitFor({ timeout: 2500 });
   console.log(
     "PASS: native empty-user catalog confirmation, persisted retry identity and existing task observer navigation",
   );

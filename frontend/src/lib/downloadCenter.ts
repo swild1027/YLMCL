@@ -15,6 +15,7 @@ export type DownloadCategory = (typeof downloadCategories)[number][0];
 export function parseDownloadHash(hash: string): {
   category: DownloadCategory;
   instance: string;
+  task?: string;
 } {
   const [path, query = ""] = hash.replace(/^#/, "").split("?", 2);
   const params = new URLSearchParams(query);
@@ -26,7 +27,14 @@ export function parseDownloadHash(hash: string): {
       : path === "resources"
         ? "mod"
         : "game";
-  return { category, instance: params.get("instance") ?? "" };
+  const task = category === "tasks" ? params.get("task") : null;
+  return { category, instance: params.get("instance") ?? "", ...(task ? { task } : {}) };
+}
+
+export function downloadTaskHash(task: string) {
+  const params = new URLSearchParams({ category: "tasks" });
+  if (task) params.set("task", task);
+  return "download?" + params.toString();
 }
 export function downloadHash(
   category: DownloadCategory,

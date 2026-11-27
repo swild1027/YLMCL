@@ -166,6 +166,7 @@ try {
           case "version_scan_bootstrap":
             return { should_auto_scan: scanNumber === 0 };
           case "list_version_pools":
+            if (window.poolReadBlocked) throw { message: "受控版本池读取失败" };
             return {
               pools: [
                 root("根目录 A"),
@@ -277,6 +278,9 @@ try {
               allocated_mb: args.memory === "auto" ? 8192 : 4096,
             };
           case "get_version_settings":
+            if (window.failVersionSettings) {
+              throw { message: "受控版本设置读取失败" };
+            }
             return {
               instance_id: request.instance_id,
               settings: settingsByInstance.get(request.instance_id) ?? {},
@@ -428,11 +432,16 @@ try {
   assert.equal(await resources.getByRole("link", { name: /^整合包/ }).getAttribute("href"), "#download?category=modpack");
   await choices.getByRole("button", { name: /^原版存档/ }).click();
   await page.getByRole("region", { name: "当前实例 原版存档" }).waitFor();
+  await page.evaluate(() => { window.poolReadBlocked = true; });
   await page.getByRole("link", { name: "游戏实例" }).click();
   await page.getByRole("heading", { name: "游戏实例", exact: true }).waitFor();
   await page.getByRole("navigation", { name: "主导航" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "后退" }).count(), 0);
   const library = page.getByRole("region", { name: "游戏实例", exact: true });
+  await library.getByText(/受控版本池读取失败/).waitFor();
+  await page.evaluate(() => { window.poolReadBlocked = false; });
+  await library.getByRole("button", { name: "重新读取版本库" }).click();
+  await library.getByText(/受控版本池读取失败/).waitFor({ state: "hidden" });
   const picker = library.getByRole("button", { name: /^版本池：/ });
   const options = library.getByRole("group", { name: "切换版本池" });
   const selectPool = async (name) => {
@@ -640,11 +649,15 @@ try {
       path: process.env.VERSION_SCREENSHOT_DIR + "/version-library.png",
     });
 
+  await page.evaluate(() => { window.failVersionSettings = true; });
   await page.getByRole("button", { name: "设置 林间小屋" }).click();
   const dialog = page.getByRole("region", { name: "版本设置", exact: true });
   await dialog.getByRole("tab", { name: "概览", selected: true }).waitFor();
   assert.equal(await dialog.getByRole("tab").count(), 4);
+  await dialog.getByText("受控版本设置读取失败", { exact: true }).waitFor();
   await dialog.getByRole("tab", { name: "设置", exact: true }).click();
+  await page.evaluate(() => { window.failVersionSettings = false; });
+  await dialog.getByRole("button", { name: "重新读取版本设置" }).click({ timeout: 2500 });
   await dialog.getByLabel("游戏窗口标题").fill("林间小屋游戏窗口");
   await dialog.getByRole("button", { name: "浏览：游戏 Java" }).click();
   assert.equal(

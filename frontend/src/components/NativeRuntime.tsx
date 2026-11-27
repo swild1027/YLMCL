@@ -30,6 +30,7 @@ export default function NativeRuntime({
   const active = useRef(true);
   const [sessions, setSessions] = useState<SessionReport[]>([]);
   const [launching, setLaunching] = useState(false);
+  const [preparingJava, setPreparingJava] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   const [sessionNotice, setSessionNotice] = useState("");
@@ -90,7 +91,9 @@ export default function NativeRuntime({
   const launch = async (
     java?: { downloadJava: true } | { forceJava: string },
   ) => {
+    const downloadingJava = Boolean(java && "downloadJava" in java);
     setLaunching(true);
+    setPreparingJava(downloadingJava);
     setError("");
     setLog(null);
     setLogMessage("");
@@ -104,7 +107,14 @@ export default function NativeRuntime({
       );
       if (active.current) setMissingJava(null);
     } catch (cause) {
-      if (!active.current) return;
+      if (!active.current) {
+        if (downloadingJava) {
+          window.dispatchEvent(new CustomEvent("native-download-error", {
+            detail: getErrorMessage(cause),
+          }));
+        }
+        return;
+      }
       if (
         !java &&
         typeof cause === "object" &&
@@ -139,9 +149,11 @@ export default function NativeRuntime({
         setError(getErrorMessage(cause));
       }
     } finally {
-      if (!active.current) return;
-      setLaunching(false);
-      setRefresh((value) => value + 1);
+      if (active.current) {
+        setLaunching(false);
+        setPreparingJava(false);
+        setRefresh((value) => value + 1);
+      }
     }
   };
   const labels: Record<SessionReport["state"], string> = {
@@ -243,9 +255,11 @@ export default function NativeRuntime({
       >
         {identity}
       </p>
-      {launching && (
+      {launching && !pendingJava && (
         <p className="secondary-intro" role="status">
-          正在检查启动身份、Java 和版本文件，准备打开游戏。
+          {preparingJava
+            ? "正在准备 Java，完成后会自动打开游戏。可在下载任务中查看进度。"
+            : "正在检查启动身份、Java 和版本文件，准备打开游戏。"}
         </p>
       )}
       {error && !pendingJava && (
@@ -304,7 +318,7 @@ export default function NativeRuntime({
         <Dialog
           title="缺少适合此游戏的 Java"
           onClose={() => setMissingJava(null)}
-          busy={launching}
+          busy={launching && !preparingJava}
         >
           <div className="dialog-body java-launch-dialog">
             <div className="java-launch-requirement">
@@ -346,8 +360,8 @@ export default function NativeRuntime({
             {error && <p className="inline-error" role="alert">{error}</p>}
           </div>
           <footer className="dialog-footer">
-            <button className="button" disabled={launching} onClick={() => setMissingJava(null)}>
-              取消
+            <button className="button" disabled={launching && !preparingJava} onClick={() => setMissingJava(null)}>
+              {preparingJava ? "后台继续" : "取消"}
             </button>
             <button
               className="button"

@@ -7,6 +7,7 @@ import {
 } from "../lib/nativeAcquisitionGateway";
 import { nativeInstanceStore } from "../lib/nativeInstanceStore";
 import { getErrorMessage } from "../lib/gateway";
+import { downloadTaskHash } from "../lib/downloadCenter";
 
 const draftKey = "ylmcl:acquisition-draft";
 function restoreDraft(): CreateAndInstallRequest | null {
@@ -51,11 +52,11 @@ export default function NativeAcquireForm({
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [error, setError] = useState("");
-  const [submitted, setSubmitted] = useState("");
+  const [submitted, setSubmitted] = useState<{ name: string; id: string } | null>(null);
   const confirmation = submitted && (
     <div className="button-group acquire-confirmation">
-      <p className="inline-success" role="status">已提交「{submitted}」的安装任务。</p>
-      <a className="button" href="#download?category=tasks">查看下载任务</a>
+      <p className="inline-success" role="status">已提交「{submitted.name}」的安装任务。</p>
+      <a className="button" href={"#" + downloadTaskHash(submitted.id)}>查看下载任务</a>
     </div>
   );
   if (!version && !draft) return confirmation || null;
@@ -68,7 +69,7 @@ export default function NativeAcquireForm({
         lock.current = true;
         setBusy(true);
         setError("");
-        setSubmitted("");
+        setSubmitted(null);
         try {
           const request = draft ?? {
             dedupe_key: crypto.randomUUID(),
@@ -93,7 +94,7 @@ export default function NativeAcquireForm({
           setDraft(null);
           setName("");
           setJava("");
-          setSubmitted(request.instance.name);
+          setSubmitted({ name: request.instance.name, id: result.job_id });
           void nativeInstanceStore.refresh().catch(() => {});
           onOpenJob(result.job_id);
         } catch (cause) {

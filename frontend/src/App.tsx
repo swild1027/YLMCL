@@ -52,7 +52,7 @@ const NativePlayerPreview = lazy(
 import type { AppearanceTarget } from "./lib/nativeAppearanceGateway";
 import { useNativeModpackDrop } from "./lib/nativeModpackDrop";
 import type { VersionTab } from "./components/NativeInstanceEditor";
-import { parseDownloadHash } from "./lib/downloadCenter";
+import { downloadTaskHash, parseDownloadHash } from "./lib/downloadCenter";
 import "./components/account-native.css";
 import { interceptClose, isDesktop, windowAction } from "./window";
 
@@ -151,15 +151,15 @@ export default function App() {
   >(null);
   const [managed, setManaged] = useState<Instance | null>(null);
   const [launch, setLaunch] = useState<Instance | null>(null);
-  const [toast, setToast] = useState("");
+  const [toast, setToast] = useState<{ message: string; taskId?: string } | null>(null);
   const mainRef = useRef<HTMLElement>(null);
   const libraryScroll = useRef(0);
   const showLibrary = versionPage && !versionId;
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const notify = useCallback((message: string) => {
-    setToast(message);
+  const notify = useCallback((message: string, taskId?: string) => {
+    setToast({ message, taskId });
     if (toastTimer.current) clearTimeout(toastTimer.current);
-    toastTimer.current = setTimeout(() => setToast(""), 4200);
+    toastTimer.current = setTimeout(() => setToast(null), 4200);
   }, []);
   useEffect(
     () => () => {
@@ -198,11 +198,12 @@ export default function App() {
     mode === "native" && hash !== "#server-console" && hash !== "#server-suite",
     () => {
       setDialog(null);
-      setToast("");
+      setToast(null);
       navigate("downloads");
     },
-    () => {
+    (id) => {
       refreshTaskObservation();
+      notify("整合包安装任务已提交。", id);
     },
     notify,
   );
@@ -636,13 +637,19 @@ export default function App() {
                     visible={route === "download"}
                     mode={mode}
                     onNavigate={navigate}
-                    onOpenJob={() => {
+                    onOpenJob={(id) => {
                       refreshTaskObservation();
+                      if (centerLocation.category !== "game") notify("安装任务已提交。", id);
                     }}
                   >
                     {mode === "native" ? (
                       <NativeConnection
                         onImportLocal={() => setDialog("import")}
+                        taskId={centerLocation.task}
+                        onFocusTask={(id) => navigate(downloadTaskHash(id))}
+                        onClearTask={(id) => {
+                          if (parseDownloadHash(location.hash).task === id) navigate(downloadTaskHash(""));
+                        }}
                         visible={
                           route === "download" &&
                           centerLocation.category === "tasks"
@@ -688,9 +695,9 @@ export default function App() {
                         encodeURIComponent(id),
                     )
                   }
-                  onOpenJob={() => {
+                  onOpenJob={(id) => {
                     refreshTaskObservation();
-                    notify("安装任务已提交，可在标题栏查看进度。");
+                    notify("安装任务已提交。", id);
                   }}
                 />
               ) : (
@@ -800,14 +807,18 @@ export default function App() {
           role="status"
           aria-live="polite"
         >
-          {toast}
-          <button
-            className="icon-button"
-            aria-label="关闭通知"
-            onClick={() => setToast("")}
-          >
-            <X size={14} />
-          </button>
+          {toast && <>
+            <span>{toast.message}</span>
+            {toast.taskId && (
+              <a className="text-button toast-task" href={"#" + downloadTaskHash(toast.taskId)}
+                onClick={() => setToast(null)}>
+                打开本次任务
+              </a>
+            )}
+            <button className="icon-button" aria-label="关闭通知" onClick={() => setToast(null)}>
+              <X size={14} />
+            </button>
+          </>}
         </div>
       </div>
     </NativeInstallProvider>

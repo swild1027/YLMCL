@@ -297,6 +297,22 @@
 
 2026-11-27，本地 GTNH 2.8.4 的旧式扁平版本 JSON 保留了 RetroFuturaBootstrap 主类和 lwjgl3ify 2.1.16 补丁，缺少 `javaVersion` 和继承声明。通用回退得到 Java 21，本机固定的 Java 25 被拒绝。原发行包 `patches/net.minecraft.json` 给出 `17, 21, 23, 24, 25`。新版真窗用同一版本 JSON 和实际 Java 清单确认固定的 Java 25 可选。证据见 `<workspace>-suite-validation/client-java-ui-20261127/dialog-window.log`。
 
+## F54 · 安装回执打开了另一条下载任务
+
+在 `ce90306` 提交游戏版本安装，同时另有下载任务进行中。点回执里的「查看下载任务」只打开任务总页，详情按默认优先级显示其他任务。浏览器以另一条活跃任务和不在首屏的目标任务复现。修复后回执携带任务 ID，Windows 真窗复核了本地整合包回执、历史选择与返回。证据见 `<workspace>-suite-validation/client-ux-audit-20261127/` 的 `before.log`、`browser-final.log` 和 `desktop-window.log`。
+
+## F55 · 切换版本设置标签后丢失读取失败与重试
+
+在 `ce90306` 打开实例概览，版本设置读取失败后切到「设置」。标签切换清掉通用错误，页面显示持续加载，实际没有在途读取。受控失败时用原组件复现重试入口消失。新版独立保留读取状态，切换后可重试并编辑。证据见 `<workspace>-suite-validation/client-ux-audit-20261127/before-switch-settings.log` 和 `browser-final.log`。
+
+## F56 · Java 下载期间弹窗挡住下载任务页
+
+在 `ce90306` 缺少 Java 时选择「下载并启动」。下载未结束时，弹窗的关闭路径和操作按钮全被禁用，用户无法进入任务页查看或取消。受控挂起的下载已复现。新版 Windows 真窗验证了后台继续、进入任务页及取消实际 Java 下载。证据见 `<workspace>-suite-validation/client-ux-audit-20261127/desktop-window.log`。
+
+## F57 · 版本库读取失败后没有就地重试
+
+在 `ce90306` 打开游戏实例时版本池读取失败，页面显示报错，文件夹工具只提供新增或扫描动作。新版在原列表提供重新读取。浏览器复验首次请求失败后原地恢复列表。证据见 `<workspace>-suite-validation/client-ux-audit-20261127/browser-final.log`。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

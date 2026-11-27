@@ -310,10 +310,12 @@ function TaskCard({
   task,
   visible,
   onImportLocal,
+  onDismissed,
 }: {
   task: TransferActivity;
   visible: boolean;
   onImportLocal: () => void;
+  onDismissed: () => void;
 }) {
   const [notice, setNotice] = useState("");
   const [pending, setPending] = useState(false);
@@ -458,7 +460,10 @@ function TaskCard({
             <button
               className="button"
               disabled={pending}
-              onClick={() => void action(() => dismissTransfer(task.task_id))}
+              onClick={() => void action(async () => {
+                await dismissTransfer(task.task_id);
+                onDismissed();
+              })}
               aria-label="移除任务记录"
             >
               <X size={16} />
@@ -637,15 +642,19 @@ function OriginPanel({ running }: { running: boolean }) {
   );
 }
 
-function TaskDetail({ summary, onImportLocal }: {
-  summary: DownloadTaskSummary;
+function TaskDetail({ id, summary, onImportLocal, onDismissed }: {
+  id: string;
+  summary?: DownloadTaskSummary;
   onImportLocal: () => void;
+  onDismissed: () => void;
 }) {
   const [task, setTask] = useState<TransferActivity>();
   const [error, setError] = useState("");
   const [revision, retry] = useState(0);
-  const { task_id: id, execution_id, state } = summary;
-  const active = isActiveTask(summary);
+  const observation = summary ?? task;
+  const state = observation?.state;
+  const execution = observation?.execution_id;
+  const active = observation ? isActiveTask(observation) : false;
   useEffect(() => {
     let disposed = false;
     let timer: ReturnType<typeof setTimeout>;
@@ -663,7 +672,7 @@ function TaskDetail({ summary, onImportLocal }: {
     }
     void read();
     return () => { disposed = true; clearTimeout(timer); };
-  }, [id, execution_id, state, active, revision]);
+  }, [id, execution, state, active, revision]);
   return (
     <>
       {error && (
@@ -672,8 +681,8 @@ function TaskDetail({ summary, onImportLocal }: {
           <button className="button" onClick={() => retry((value) => value + 1)}>重新读取</button>
         </div>
       )}
-      {task?.execution_id === execution_id
-        ? <TaskCard task={task} visible onImportLocal={onImportLocal} />
+      {task && task.execution_id === execution
+        ? <TaskCard task={task} visible onImportLocal={onImportLocal} onDismissed={onDismissed} />
         : !error && <p role="status">正在读取任务详情…</p>}
     </>
   );
@@ -682,15 +691,20 @@ function TaskDetail({ summary, onImportLocal }: {
 export default function NativeConnection({
   visible,
   onImportLocal,
+  taskId,
+  onFocusTask,
+  onClearTask,
 }: {
   visible: boolean;
   onImportLocal: () => void;
+  taskId?: string;
+  onFocusTask: (id: string) => void;
+  onClearTask: (id: string) => void;
 }) {
   const { tasks, error, loading, revision, latest_finished } = useDownloadTaskObservation();
   const [history, setHistory] = useState<DownloadTaskPage | null>(null);
   const [historyError, setHistoryError] = useState("");
   const [offset, setOffset] = useState(0);
-  const [selectedId, setSelectedId] = useState<string | null>(null);
   const [historyRequest, retryHistory] = useState(0);
   useEffect(() => {
     if (!visible) return;
@@ -710,20 +724,21 @@ export default function NativeConnection({
   for (const task of history?.tasks ?? []) if (!rows.has(task.task_id)) rows.set(task.task_id, task);
   if (latest_finished && offset === 0 && !rows.has(latest_finished.task_id))
     rows.set(latest_finished.task_id, latest_finished);
-  const focused = (selectedId ? rows.get(selectedId) : undefined) ??
+  const defaultTask =
     (offset > 0 ? history?.tasks[0] : tasks[0] ?? latest_finished) ??
     rows.values().next().value;
+  const focusedId = taskId || defaultTask?.task_id;
   const [linkForm, setLinkForm] = useState<{ id: number } | null>(null);
   const nextLinkForm = useRef(0);
   function pageTo(next: number) {
     setHistory(null);
-    setSelectedId(null);
     setOffset(next);
+    if (taskId) onClearTask(taskId);
   }
   return (
     <section className="native-downloads" aria-label="下载任务">
       <header className="download-workspace-toolbar">
-        <p>{tasks.length ? `${tasks.length} 个任务进行中` : "当前没有进行中的任务"}</p>
+        <p>{tasks.length ? `${tasks.length} 个任务进行中` : loading ? "正在读取任务状态…" : error ? "任务状态暂不可用" : "当前没有进行中的任务"}</p>
         <button
           type="button"
           className="button"
@@ -748,8 +763,8 @@ export default function NativeConnection({
           </button>
         </div>
       )}
-      {visible && !rows.size && (loading || (!history && !historyError)) && <p role="status">正在读取下载任务…</p>}
-      {visible && !rows.size && history && !error && !historyError && (
+      {visible && !focusedId && (loading || (!history && !historyError)) && <p role="status">正在读取下载任务…</p>}
+      {visible && !focusedId && history && !error && !historyError && (
         <div className="download-empty">
           <Download size={26} strokeWidth={1.4} aria-hidden="true" />
           <div>
@@ -761,10 +776,10 @@ export default function NativeConnection({
           </a>
         </div>
       )}
-      {visible && rows.size > 0 && (
+      {visible && focusedId && (
         <>
-          <div className="download-task-workspace" data-has-list={rows.size > 1}>
-            {rows.size > 1 && (
+          <div className="download-task-workspace" data-has-list={rows.size > 1 || (rows.size > 0 && !rows.has(focusedId))}>
+            {(rows.size > 1 || (rows.size > 0 && !rows.has(focusedId))) && (
               <div className="download-task-queue">
                 <h2>任务列表</h2>
                 <ul aria-label="下载任务列表">
@@ -772,8 +787,8 @@ export default function NativeConnection({
                     <li key={task.task_id}>
                       <button type="button"
                         data-state={task.state}
-                        aria-pressed={task.task_id === focused?.task_id}
-                        onClick={() => setSelectedId(task.task_id)}>
+                        aria-pressed={task.task_id === focusedId}
+                        onClick={() => onFocusTask(task.task_id)}>
                         <span>
                           <strong title={task.title}>{task.title}</strong>
                           <small>{taskPhase(task)}</small>
@@ -785,11 +800,10 @@ export default function NativeConnection({
                 </ul>
               </div>
             )}
-            {focused && (
-              <div className="download-task-detail">
-                <TaskDetail key={focused.task_id} summary={focused} onImportLocal={onImportLocal} />
-              </div>
-            )}
+            <div className="download-task-detail">
+              <TaskDetail key={focusedId} id={focusedId} summary={rows.get(focusedId)} onImportLocal={onImportLocal}
+                onDismissed={() => onClearTask(focusedId)} />
+            </div>
           </div>
           <OriginPanel running={tasks.length > 0} />
         </>

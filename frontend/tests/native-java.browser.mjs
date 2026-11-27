@@ -111,6 +111,9 @@ try {
         if (cmd === "list_accounts") return { accounts: [] };
         if (cmd === "list_instance_sessions") return { sessions: [] };
         if (cmd === "launch_instance") {
+          if (args.downloadJava && window.__holdJavaDownload) {
+            await new Promise((resolve) => { window.__finishJavaDownload = resolve; });
+          }
           if (args.downloadJava && window.__javaDownloadFails) {
             throw { code: "network_failed", message: "Java 下载失败，请稍后重试。" };
           }
@@ -445,6 +448,15 @@ try {
       (call) => call.cmd === "launch_instance" && call.args.downloadJava,
     ),
   );
+
+  await launch.click();
+  await page.evaluate(() => { window.__holdJavaDownload = true; });
+  await downloadAndLaunch.click();
+  await page.waitForFunction(() => typeof window.__finishJavaDownload === "function");
+  await dialog.getByRole("button", { name: "后台继续" }).click({ timeout: 2500 });
+  await dialog.waitFor({ state: "hidden" });
+  assert.ok(await page.getByRole("button", { name: "正在准备启动…" }).isDisabled());
+  await page.evaluate(() => window.__finishJavaDownload());
 
   await page.evaluate(() => {
     sessionStorage.setItem("unreadable-java", "yes");

@@ -1476,6 +1476,7 @@
     transform: translate(-50%, 0);
     visibility: visible;
   }
+  .toast-task { flex: none; white-space: nowrap; }
   .error-banner {
     display: flex;
     gap: 15px;
