@@ -1,5 +1,13 @@
 # 主仓当前交接
 
+## 2026-11-27 客户端操作路径排查
+
+主仓 `main` 产品提交 `377f6a5a19d1c728522781b4ae06c6a3328e1e21`，基线 `ce903063908d27dfa2d0ec4a3b5b1481e955b149`。无新增候选树或在途派工。交付目录 `<workspace>-suite-validation/client-ux-audit-20261127/final/`。`YLMCL.exe` SHA-256 `8130dc1b4ca19d9cd52fb19c488e2c81ddfeef2f0f8653edbe63e3ce5ab6b9ae`，配对签名套件 SHA-256 `816c8651e6f5daf3354f8cc09c60a9128eb58f8da628cb06fb5a3bf6b6c0e004`。推送和 Release 暂停。
+
+- 按点击路径记录 [F54–F57](FAILURES.md#f54--安装回执打开了另一条下载任务)。提交回执按任务 ID 定位，即使另有活跃任务或目标不在当前历史页。任务切换支持返回。版本设置读失败跨标签保留重试，版本库首次读取失败可原地重读。Java 下载可转到后台，当前启动动作仍有进行中反馈。
+- 最终 Windows WebView2 在 900×620 视口和隔离数据中用实际 IPC 完成本地整合包导入、打开本次任务、切换历史任务和浏览器返回。复测实际缺 Java 8 的下载活动，关闭弹窗后从任务页取消并收到取消终态。版本设置和版本池读失败使用浏览器受控 IPC。签名服主套件安装、切换及重开在 `window-jbmd2j` 通过。
+- 前端 120 项、浏览器 10 组、仓库检查和 Windows 优化构建通过。没有 Rust 源码改动，本轮验证了原生编译及真窗入口。证据见交付目录上一级的 `desktop-window.log`、`browser-final.log`、`suite-window.log` 和截图。
+
 ## 2026-11-27 客户端 Java 与下载任务回归
 
 主仓 `main` 产品提交 `acbb0cde9ef74b29c9e8b695b139c7ad257bfb5c`，基线 `c5488b67a881ca353dbe61fc8c9a7f7a31ffbd24`。无新增候选树或在途派工。交付目录 `<workspace>-suite-validation/client-java-ui-20261127/final/`。`YLMCL.exe` SHA-256 `bbbbfe46cdf55c2fefec99b1745a966f1057742f231b1ad346fbdd8779972059`，沿用签名套件 SHA-256 `816c8651e6f5daf3354f8cc09c60a9128eb58f8da628cb06fb5a3bf6b6c0e004`。推送和 Release 暂停。
