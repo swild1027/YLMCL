@@ -1,5 +1,13 @@
 # 主仓当前交接
 
+## 2026-11-27 客户端 Java 与下载任务回归
+
+主仓 `main` 产品提交 `acbb0cde9ef74b29c9e8b695b139c7ad257bfb5c`，基线 `c5488b67a881ca353dbe61fc8c9a7f7a31ffbd24`。无新增候选树或在途派工。交付目录 `<workspace>-suite-validation/client-java-ui-20261127/final/`。`YLMCL.exe` SHA-256 `bbbbfe46cdf55c2fefec99b1745a966f1057742f231b1ad346fbdd8779972059`，沿用签名套件 SHA-256 `816c8651e6f5daf3354f8cc09c60a9128eb58f8da628cb06fb5a3bf6b6c0e004`。推送和 Release 暂停。
+
+- Windows 真窗中，真实 Modrinth BattleArmory TACZ 26.0.5 在隔离数据目录完成 90 个整合包文件、Forge 47.4.22 的 6 个客户端处理器和安装提交。复验使用经哈希校验的既有缓存及实际缺失文件下载。中断后的原测试任务续装成功，第二个新任务完整保留 `1/1` 覆盖文件解压进度。玩家原失败任务所指的实例目录已不存在，需重新选择同版本。证据见 `battlearmory-window.log` 和 `battlearmory-result.json`。
+- 同一最终工件识别实际旧式 GTNH 2.8.4 版本 JSON 的 Java 兼容列表，并选出它已固定的本机 Java 25.0.1。Temurin 17.0.21+9 由真窗用已验证发行包缓存安装，一次点击自动选中它、启动测试 JVM，退出码 0，并重建启动器窗口。受控测试覆盖在启动时缺少 Java、下载后继续启动及重新打开离线选用。Windows 在线 Java 8 冷下载进入实际传输，官方归档在本机测试时限内仅收到部分字节。游戏内进入世界和保存退出待手动验证。
+- 900×620 与 1280×820 CSS 视口分别确认 Java 弹窗操作条、宽窄下载任务布局和无横向溢出。原生套件签名安装、重开与模式切换通过。根 Rust 842 项和 Clippy、前端 120 项及构建、独立 Tauri 11 项、浏览器 10 组、仓库检查和 Windows 优化构建通过。截图与日志位于交付目录的上一级。
+
 ## 2026-11-27 性能重构交付与回归
 
 主仓 `main` 产品提交 `4dc96f43f55b54431a1c7d20ac3b90f6dbf32dac`，性能对照基线 `471388c620f9bdd77bd4d48dcf0496c231e7e87d`。交付目录 `<workspace>-suite-validation/performance-verified/`。`YLMCL.exe` SHA-256 `91788d23369b55381e258bb6cd74500b21450f3be8f62daad6e0782739bf5127`，签名套件 SHA-256 `816c8651e6f5daf3354f8cc09c60a9128eb58f8da628cb06fb5a3bf6b6c0e004`。无在途派工。推送与 Release 暂停。
@@ -135,7 +143,7 @@
 
 ## 剩余产品工作
 
-1. Java J3：Forge/NeoForge 安装器独立 JVM 需求与自动补齐。J5：Java 8/16/21/25 实装、下载中断恢复、设置切换和代表性加载器组合。Java 16 有 JDK 16.0.2+7 目录证据。具体边界见 [Java 管理](../docs/JAVA-MANAGEMENT.md)。
-2. 实机补验桌面「下载并启动」、Windows 注册安装的隔离卸载、原版与真实整合包启动（含 GTNH Java 25）。进入世界与保存退出由用户操作游戏窗口。
+1. Java J3 余项是 NeoForge 代表发布线和安装器 Java 缺失时的在线补齐实机验证。J5 继续覆盖 Java 8/16/21/25 实装、下载中断恢复、设置切换和代表性加载器组合。Java 16 有 JDK 16.0.2+7 目录证据。具体边界见 [Java 管理](../docs/JAVA-MANAGEMENT.md)。
+2. 实机补验桌面「下载并启动」的冷在线下载、Windows 注册安装的隔离卸载、原版与真实整合包启动（含 GTNH Java 25）。进入世界与保存退出由用户操作游戏窗口。
 3. 真人微软账号授权、CurseForge 凭据及其余在线资源类型的实装仍待分别验收。
 4. 未标记编码的 GBK ZIP 中文路径兼容问题见 [F34](FAILURES.md#f34--未标记编码的-gbk-整合包路径与版本-json-的中文-id-不一致)。
