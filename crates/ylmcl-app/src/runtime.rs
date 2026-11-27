@@ -907,6 +907,7 @@ fn resolve_target(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn launch(
     service: &crate::AppService,
     coordination: &SharedCoordination,
@@ -915,6 +916,7 @@ pub(crate) async fn launch(
     instance: Option<LoadedInstance>,
     java_mode: crate::java_settings::LaunchJavaMode,
     settled: Option<oneshot::Sender<()>>,
+    observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
 ) -> Result<LaunchReport, CommandError> {
     if let Some(timeout) = request.timeout_ms {
         if Instant::now()
@@ -941,6 +943,7 @@ pub(crate) async fn launch(
         request.timeout_ms,
         java_mode,
         settled,
+        observe,
     )
     .await
     {
@@ -964,8 +967,11 @@ async fn launch_owned(
     timeout_ms: Option<u64>,
     java_mode: crate::java_settings::LaunchJavaMode,
     settled: Option<oneshot::Sender<()>>,
+    observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
 ) -> Result<LaunchReport, CommandError> {
     use crate::java_settings::LaunchJavaMode;
+    use ylmcl_contract::LaunchStage;
+    observe(LaunchStage::ResolvingVersion);
     let config = &service.config;
     ensure_previous_session_is_settled(coordination, &target.scope)?;
     prune_terminal_sessions(&target.scope);
@@ -981,6 +987,7 @@ async fn launch_owned(
     let plan = tokio::task::spawn_blocking(move || launch::plan(&prepared_config, &prepared_spec))
         .await
         .map_err(crate::java::error)??;
+    observe(LaunchStage::SelectingJava);
     let selected = if config.launch_test_hook.is_some() {
         None
     } else {
@@ -1020,6 +1027,7 @@ async fn launch_owned(
                         LaunchJavaMode::Download | LaunchJavaMode::ReplaceMissing
                     ) =>
             {
+                observe(LaunchStage::DownloadingJava);
                 let runtime = service.ensure_launch_java(major).await?;
                 (runtime.path, major, "managed".into(), Vec::new())
             }
@@ -1032,6 +1040,7 @@ async fn launch_owned(
             Err(e) => return Err(e),
         })
     };
+    observe(LaunchStage::PreparingFiles);
     let java_lease = if let Some((path, ..)) = &selected {
         crate::java::runtime_lease(config.data_dir.as_deref(), path)?
     } else {
@@ -1066,9 +1075,11 @@ async fn launch_owned(
         .try_clone()
         .map_err(|error| io_error("clone the session log", &log_path, error.to_string()))?;
     if let Some(script) = &target.spec.settings.pre_launch_command {
+        observe(LaunchStage::RunningPreLaunchCommand);
         launch::run_pre_launch_command(script, &prepared.game_dir, &log_path, &stdout, &stderr)
             .await?;
     }
+    observe(LaunchStage::StartingProcess);
     let mut command = launch::game_command(&prepared.program);
     command.args(&prepared.args);
     command.current_dir(&prepared.game_dir);

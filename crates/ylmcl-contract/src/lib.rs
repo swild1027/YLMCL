@@ -54,10 +54,10 @@ pub use commands::{
     AccountSummary, AccountTargetRequest, AccountsResponse, AuthAttemptSnapshot,
     AuthAttemptTargetRequest, AuthState, CancelResponse, ConcurrencyLimit, FailedFile,
     InstallActivity, InstallActivityFile, InstallDestination, JavaCandidate, JobEventDto,
-    JobOutcomeDto, JobProgress, JobStatusSnapshot, LaunchReport, LaunchRequest, LaunchState,
-    ListVersionsResponse, LittleSkinLogin, LittleSkinProfile, SelectLittleSkinProfileRequest,
-    SourceMode, StartAuthRequest, StartInstallRequest, StartInstallResponse,
-    StartLittleSkinRequest,
+    JobOutcomeDto, JobProgress, JobStatusSnapshot, LaunchReport, LaunchRequest, LaunchStage,
+    LaunchState, ListVersionsResponse, LittleSkinLogin, LittleSkinProfile,
+    SelectLittleSkinProfileRequest, SourceMode, StartAuthRequest, StartInstallRequest,
+    StartInstallResponse, StartLittleSkinRequest,
 };
 pub use instances::{
     CreateInstanceRequest, DownloadAction, ImportModpackRequest, ImportModpackResponse,

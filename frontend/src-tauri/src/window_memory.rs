@@ -1,7 +1,17 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use std::{path::PathBuf, sync::atomic::AtomicUsize};
+use std::{path::PathBuf, sync::atomic::AtomicUsize, time::Duration};
 use tauri::Manager;
+use windows::core::BOOL;
+use windows::Win32::{
+    Foundation::{HWND, LPARAM, RECT},
+    Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED},
+    UI::WindowsAndMessaging::{
+        EnumWindows, GetClassNameW, GetClientRect, GetWindow, GetWindowTextLengthW,
+        GetWindowThreadProcessId, IsIconic, IsWindowVisible, GW_OWNER,
+    },
+};
+use ylmcl_contract::LaunchStage;
 
 pub(crate) struct GameWindows {
     active: AtomicUsize,
@@ -22,55 +32,147 @@ impl GameWindows {
     }
 }
 
-pub(crate) fn watch_game(app: tauri::AppHandle, mut settled: tokio::sync::oneshot::Receiver<()>) {
-    if settled.try_recv().is_ok() {
-        return;
+fn game_window_visible(pid: u32) -> bool {
+    struct Search {
+        pid: u32,
+        found: bool,
     }
-    let handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
-        let state = handle.state::<GameWindows>();
-        if handle.state::<super::Closing>().0.load(Ordering::Acquire) != 0 {
-            return;
-        }
-        state.active.fetch_add(1, Ordering::AcqRel);
-        if let Some(window) = handle
-            .get_webview_window("main")
-            .filter(|_| !state.parked())
-        {
-            state.parked.store(true, Ordering::Release);
-            if let Err(error) = window.destroy() {
-                state.parked.store(false, Ordering::Release);
-                eprintln!("destroy game launcher window: {error}");
+    unsafe extern "system" fn visit(window: HWND, context: LPARAM) -> BOOL {
+        // EnumWindows calls this synchronously with our live search state.
+        let search = unsafe { &mut *(context.0 as *mut Search) };
+        let mut owner_pid = 0;
+        let mut class = [0; 32];
+        let mut rect = RECT::default();
+        let mut cloaked = 0u32;
+        unsafe {
+            GetWindowThreadProcessId(window, Some(&mut owner_pid));
+            if owner_pid != search.pid
+                || !IsWindowVisible(window).as_bool()
+                || IsIconic(window).as_bool()
+                || GetWindow(window, GW_OWNER).is_ok()
+            {
+                return BOOL(1);
+            }
+            let length = GetClassNameW(window, &mut class).max(0) as usize;
+            if !["GLFW30", "LWJGL", "SDL_app", "SunAwtFrame"]
+                .iter()
+                .any(|name| class[..length].iter().copied().eq(name.encode_utf16()))
+                || GetWindowTextLengthW(window) == 0
+                || GetClientRect(window, &mut rect).is_err()
+                || rect.right - rect.left < 160
+                || rect.bottom - rect.top < 120
+                || DwmGetWindowAttribute(
+                    window,
+                    DWMWA_CLOAKED,
+                    (&mut cloaked as *mut u32).cast(),
+                    4,
+                )
+                .is_err()
+                || cloaked != 0
+            {
+                return BOOL(1);
             }
         }
-        let app = handle;
-        tauri::async_runtime::spawn(async move {
-            let _ = settled.await;
-            let state = app.state::<GameWindows>();
-            if state.active.fetch_sub(1, Ordering::AcqRel) != 1 || !state.parked() {
-                return;
-            }
-            // WM_DESTROY removes the old main label before it can be used again.
-            while app.get_webview_window("main").is_some() {
-                tokio::time::sleep(std::time::Duration::from_millis(25)).await;
-                if !state.parked() || state.active.load(Ordering::Acquire) != 0 {
-                    return;
+        search.found = true;
+        BOOL(0)
+    }
+    let mut search = Search { pid, found: false };
+    let _ = unsafe { EnumWindows(Some(visit), LPARAM((&mut search as *mut Search) as isize)) };
+    search.found
+}
+
+pub(crate) fn watch_game(
+    app: tauri::AppHandle,
+    pid: u32,
+    close_after_window: bool,
+    mut settled: tokio::sync::oneshot::Receiver<()>,
+    observe: impl Fn(LaunchStage) + Send + 'static,
+) {
+    app.state::<GameWindows>()
+        .active
+        .fetch_add(1, Ordering::AcqRel);
+    tauri::async_runtime::spawn(async move {
+        let started = tokio::time::Instant::now();
+        let mut slow = false;
+        let mut previously_visible = false;
+        let ready = loop {
+            let interval = if slow {
+                Duration::from_secs(1)
+            } else {
+                Duration::from_millis(250)
+            };
+            tokio::select! {
+                biased;
+                _ = &mut settled => break false,
+                _ = tokio::time::sleep(interval) => {
+                    let visible = game_window_visible(pid);
+                    if visible && previously_visible { break true; }
+                    previously_visible = visible;
+                    if !slow && started.elapsed() >= Duration::from_secs(20) {
+                        slow = true;
+                        observe(LaunchStage::WindowSlow);
+                    }
                 }
             }
-            let config = &app.config().app.windows[0];
-            let result =
-                tauri::WebviewWindowBuilder::from_config(&app, config).and_then(|mut builder| {
-                    if let Some(dir) = state.profile.clone() {
-                        builder = builder.data_directory(dir);
-                    }
-                    builder.build()
-                });
-            state.parked.store(false, Ordering::Release);
-            if let Err(error) = result {
-                eprintln!("restore launcher window: {error}");
-                app.exit(1);
-            }
+        };
+        observe(if ready {
+            LaunchStage::WindowReady
+        } else {
+            LaunchStage::ExitedBeforeWindow
         });
+        drop(observe);
+        if ready {
+            if close_after_window {
+                let (done, parked) = tokio::sync::oneshot::channel();
+                let handle = app.clone();
+                if app
+                    .run_on_main_thread(move || {
+                        let state = handle.state::<GameWindows>();
+                        if state.active.load(Ordering::Acquire) == 1
+                            && !state.parked()
+                            && handle.state::<super::Closing>().0.load(Ordering::Acquire) == 0
+                            && game_window_visible(pid)
+                        {
+                            if let Some(window) = handle.get_webview_window("main") {
+                                state.parked.store(true, Ordering::Release);
+                                if let Err(error) = window.destroy() {
+                                    state.parked.store(false, Ordering::Release);
+                                    eprintln!("destroy game launcher window: {error}");
+                                }
+                            }
+                        }
+                        let _ = done.send(());
+                    })
+                    .is_ok()
+                {
+                    let _ = parked.await;
+                }
+            }
+            let _ = settled.await;
+        }
+        let state = app.state::<GameWindows>();
+        if state.active.fetch_sub(1, Ordering::AcqRel) != 1 || !state.parked() {
+            return;
+        }
+        while app.get_webview_window("main").is_some() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+            if !state.parked() || state.active.load(Ordering::Acquire) != 0 {
+                return;
+            }
+        }
+        let config = &app.config().app.windows[0];
+        let result =
+            tauri::WebviewWindowBuilder::from_config(&app, config).and_then(|mut builder| {
+                if let Some(dir) = state.profile.clone() {
+                    builder = builder.data_directory(dir);
+                }
+                builder.build()
+            });
+        state.parked.store(false, Ordering::Release);
+        if let Err(error) = result {
+            eprintln!("restore launcher window: {error}");
+            app.exit(1);
+        }
     });
 }
 

@@ -14,6 +14,9 @@ import {
   type JavaRuntime,
 } from "../lib/nativeJavaGateway";
 import Dialog from "./Dialog";
+import LaunchProgressPanel from "./LaunchProgressPanel";
+import { clearLaunchProgress, launchStagePending, updateLaunchProgress, useLaunchProgress } from "../lib/launchProgress";
+import { readLaunchWindowPreference } from "../lib/launchWindowPreference";
 
 export default function NativeRuntime({
   instance,
@@ -31,6 +34,8 @@ export default function NativeRuntime({
   const [sessions, setSessions] = useState<SessionReport[]>([]);
   const [launching, setLaunching] = useState(false);
   const [preparingJava, setPreparingJava] = useState(false);
+  const stage = useLaunchProgress((state) => state[instance.id]?.stage);
+  const launchPending = launchStagePending(stage);
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   const [sessionNotice, setSessionNotice] = useState("");
@@ -91,8 +96,10 @@ export default function NativeRuntime({
   const launch = async (
     java?: { downloadJava: true } | { forceJava: string },
   ) => {
+    if (launchStagePending(useLaunchProgress.getState()[instance.id]?.stage)) return;
     const downloadingJava = Boolean(java && "downloadJava" in java);
     setLaunching(true);
+    updateLaunchProgress(instance.id, "checking_identity");
     setPreparingJava(downloadingJava);
     setError("");
     setLog(null);
@@ -100,13 +107,21 @@ export default function NativeRuntime({
     if (!java) setMissingJava(null);
     try {
       if (accountUnavailable) throw new Error("账号状态尚未确认，请稍后重试。");
-      await nativeInstances.launch(
+      const report = await nativeInstances.launch(
         instance.id,
         accounts.selectedAccountId || undefined,
         java,
+        {
+          closeAfterWindow: readLaunchWindowPreference() === "close_when_ready",
+          onProgress: (next) => updateLaunchProgress(instance.id, next),
+        },
       );
+      if (report?.state !== "process_started" && launchStagePending(useLaunchProgress.getState()[instance.id]?.stage)) {
+        clearLaunchProgress(instance.id);
+      }
       if (active.current) setMissingJava(null);
     } catch (cause) {
+      clearLaunchProgress(instance.id);
       if (!active.current) {
         if (downloadingJava) {
           window.dispatchEvent(new CustomEvent("native-download-error", {
@@ -208,11 +223,11 @@ export default function NativeRuntime({
           <button
             data-action="launch"
             className="button button-primary"
-            disabled={launching || running || accountUnavailable}
+            disabled={launching || launchPending || running || accountUnavailable}
             onClick={() => void launch()}
           >
             <Play size={16} />{" "}
-            {launching
+            {launching || launchPending
               ? "正在准备启动…"
               : running
                 ? "游戏正在运行"
@@ -255,19 +270,13 @@ export default function NativeRuntime({
       >
         {identity}
       </p>
-      {launching && !pendingJava && (
-        <p className="secondary-intro" role="status">
-          {preparingJava
-            ? "正在准备 Java，完成后会自动打开游戏。可在下载任务中查看进度。"
-            : "正在检查启动身份、Java 和版本文件，准备打开游戏。"}
-        </p>
-      )}
+      {!pendingJava && <LaunchProgressPanel instanceId={instance.id} running={running} />}
       {error && !pendingJava && (
         <p className="inline-error" role="alert">
           {error}
         </p>
       )}
-      {compact && onViewDiagnostics && ((!pendingJava && error) || lastExitFailed) && (
+      {compact && onViewDiagnostics && ((!pendingJava && error) || lastExitFailed || stage === "exited_before_window") && (
         <button className="text-button" type="button" onClick={onViewDiagnostics}>
           <Terminal size={15} aria-hidden="true" /> 查看运行与诊断
         </button>

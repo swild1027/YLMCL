@@ -134,20 +134,30 @@ pub async fn update_instance_config(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn launch_instance(
     app: AppHandle,
+    webview: tauri::Webview,
     instance_id: String,
     account_id: Option<String>,
     local_server_port: Option<u16>,
     download_java: Option<bool>,
     force_java: Option<std::path::PathBuf>,
+    close_after_window: Option<bool>,
+    on_progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<ylmcl_contract::LaunchReport, CommandError> {
+    let progress = on_progress.map(|id| id.channel_on(webview));
     let service_app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut request = ylmcl_contract::LaunchRequest::for_instance(instance_id);
         request.account_id = account_id;
         request.local_server_port = local_server_port;
         let (settled, finished) = tokio::sync::oneshot::channel();
+        let observe = move |stage| {
+            if let Some(channel) = &progress {
+                let _ = channel.send(stage);
+            }
+        };
         let report = service_app
             .state::<std::sync::Arc<AppService>>()
             .launch_desktop_observed(
@@ -155,14 +165,26 @@ pub async fn launch_instance(
                 download_java.unwrap_or(false),
                 force_java,
                 Some(settled),
+                &observe,
             )
             .await?;
         #[cfg(windows)]
         if report.state == ylmcl_contract::LaunchState::ProcessStarted {
-            crate::window_memory::watch_game(service_app, finished);
+            observe(ylmcl_contract::LaunchStage::WaitingForWindow);
+            crate::window_memory::watch_game(
+                service_app,
+                report.pid,
+                close_after_window.unwrap_or(true),
+                finished,
+                observe,
+            );
         }
         #[cfg(not(windows))]
-        drop(finished);
+        {
+            let _ = close_after_window;
+            drop(finished);
+            observe(ylmcl_contract::LaunchStage::WindowDetectionUnavailable);
+        }
         Ok(report)
     })
     .await

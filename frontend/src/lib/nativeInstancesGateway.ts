@@ -144,6 +144,16 @@ export interface LaunchReport {
   instance_id?: string;
   log_path?: string;
 }
+export type LaunchStage =
+  | "checking_identity" | "resolving_version" | "selecting_java"
+  | "downloading_java" | "preparing_files" | "running_pre_launch_command"
+  | "starting_process" | "waiting_for_window" | "window_slow" | "window_ready"
+  | "exited_before_window" | "window_detection_unavailable";
+
+interface LaunchDisplayOptions {
+  closeAfterWindow: boolean;
+  onProgress: (stage: LaunchStage) => void;
+}
 export interface InstancesGateway {
   update(request: {
     instance_id: string;
@@ -153,6 +163,7 @@ export interface InstancesGateway {
     instanceId: string,
     accountId?: string,
     java?: { downloadJava: true } | { forceJava: string },
+    display?: LaunchDisplayOptions,
   ): Promise<LaunchReport>;
   sessions(instanceId: string): Promise<{
     sessions: SessionReport[];
@@ -190,12 +201,16 @@ export const nativeInstances: InstancesGateway = {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("update_instance_config", { request });
   },
-  async launch(instanceId, accountId, java) {
-    const { invoke } = await import("@tauri-apps/api/core");
+  async launch(instanceId, accountId, java, display) {
+    const { Channel, invoke } = await import("@tauri-apps/api/core");
     return invoke("launch_instance", {
       instanceId,
       ...(accountId === undefined ? {} : { accountId }),
       ...java,
+      ...(display ? {
+        closeAfterWindow: display.closeAfterWindow,
+        onProgress: new Channel(display.onProgress),
+      } : {}),
     });
   },
   async sessions(instanceId) {

@@ -7,9 +7,10 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
-const [exe, jdk, scratch] = process.argv.slice(2);
+const [exe, jdk, scratch, mode = "close"] = process.argv.slice(2);
 if (![exe, jdk, scratch].every((v) => v && path.isAbsolute(v)))
   throw Error("Expected absolute launcher, JDK and scratch paths");
+assert.ok(["close", "keep", "early-exit", "slow"].includes(mode));
 const exec = promisify(execFile);
 const dir = await fs.mkdtemp(path.join(scratch, "game-window-"));
 const source = path.join(dir, "pack");
@@ -18,7 +19,23 @@ await fs.mkdir(base, { recursive: true });
 const probe = path.join(dir, "WindowProbe.java");
 await fs.writeFile(
   probe,
-  "public class WindowProbe { public static void main(String[] a) throws Exception { Thread.sleep(16000); } }",
+  `public class WindowProbe {
+    public static void main(String[] a) throws Exception {
+      System.out.println("WINDOW_PROBE_LOADING");
+      Thread.sleep(${mode === "slow" ? 23500 : 6000});
+      ${mode === "early-exit" ? 'System.err.println("WINDOW_PROBE_FAILED"); System.exit(7);' : `
+      javax.swing.SwingUtilities.invokeAndWait(() -> {
+        var window = new javax.swing.JFrame("Minecraft - delayed window fixture");
+        window.setSize(400, 260);
+        window.setLocationRelativeTo(null);
+        window.setVisible(true);
+      });
+      System.out.println("WINDOW_PROBE_VISIBLE " + System.currentTimeMillis());
+      Thread.sleep(5000);
+      System.exit(0);
+      `}
+    }
+  }`,
 );
 await exec(path.join(jdk, "bin/javac.exe"), ["--release", "17", probe], {
   windowsHide: true,
@@ -132,7 +149,7 @@ try {
     ws.onerror = reject;
   });
   let sequence = 0;
-  const evaluate = (expression) =>
+  const send = (method, params) =>
     new Promise((resolve, reject) => {
       const id = ++sequence;
       const receive = ({ data }) => {
@@ -144,21 +161,28 @@ try {
           reject(
             Error(JSON.stringify(msg.error || msg.result.exceptionDetails)),
           );
-        else resolve(msg.result.result.value);
+        else resolve(msg.result);
       };
       const timeout = setTimeout(() => {
         ws.removeEventListener("message", receive);
-        reject(Error("Runtime.evaluate timeout"));
+        reject(Error(`${method} timeout`));
       }, 30000);
       ws.addEventListener("message", receive);
       ws.send(
         JSON.stringify({
           id,
-          method: "Runtime.evaluate",
-          params: { expression, returnByValue: true, awaitPromise: true },
+          method,
+          params,
         }),
       );
     });
+  const evaluate = (expression) => send("Runtime.evaluate", {
+    expression, returnByValue: true, awaitPromise: true,
+  }).then((reply) => reply.result.value);
+  async function screenshot(name) {
+    const { data } = await send("Page.captureScreenshot", { format: "png" });
+    await fs.writeFile(path.join(dir, name), Buffer.from(data, "base64"));
+  }
   const invoke = (cmd, args = {}) =>
     evaluate(
       `window.__TAURI_INTERNALS__.invoke(${JSON.stringify(cmd)},${JSON.stringify(args)})`,
@@ -188,28 +212,74 @@ try {
     (i) => i.name === "窗口回收测试",
   );
   assert.ok(instance?.installed);
+  if (mode === "keep") {
+    await evaluate('location.hash = "settings?section=launch"; void 0');
+    await until(() => evaluate('document.querySelector(".native-settings select option[value=keep_open]") !== null'), "launch window setting");
+    await evaluate(`{
+      const select = document.querySelector(".native-settings option[value=keep_open]").parentElement;
+      select.value = "keep_open";
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+      void 0;
+    }`);
+    assert.equal(await evaluate('localStorage.getItem("ylmcl:launch-window")'), "keep_open");
+  }
+  await evaluate(`location.hash = ${JSON.stringify("tools?instance=" + encodeURIComponent(instance.id))}; void 0`);
+  await until(() => evaluate('Boolean(document.querySelector(\'[data-action="launch"]:not(:disabled)\'))'), "launch action");
   const before = await sample();
   let closed;
+  let closedAt;
   ws.onclose = () => {
     closed = performance.now();
+    closedAt = Date.now();
   };
   const started = performance.now();
-  await evaluate(
-    `window.__TAURI_INTERNALS__.invoke("launch_instance",{instanceId:${JSON.stringify(instance.id)}});void 0`,
-  );
-  await until(async () => closed, "destroyed WebView");
-  await sleep(1500);
-  const during = await sample();
-  assert.equal(during.managers, 0);
-  const restored = await until(
-    async () => (await targets()).find((t) => t.id !== original.id),
-    "restored window",
-  );
+  await evaluate('document.querySelector(\'[data-action="launch"]\').click(); void 0');
+  await until(() => {
+    assert.ok(!closed, "launcher closed before a game window");
+    return evaluate('document.querySelector(".runtime-launch-progress")?.textContent.includes("正在等待游戏窗口")');
+  }, "waiting-for-window progress");
+  await until(() => evaluate('document.querySelector(".runtime-launch-progress pre")?.textContent.includes("WINDOW_PROBE_LOADING")'), "visible startup log");
+  assert.equal((await targets())[0]?.id, original.id);
+  const game = await until(async () => (await invoke("list_instance_sessions", { instanceId: instance.id })).sessions[0], "game session");
+  let during;
+  let restored = original;
+  if (mode === "slow") {
+    await until(() => evaluate('document.querySelector(".runtime-launch-progress")?.textContent.includes("游戏窗口尚未出现")'), "slow-window progress");
+    assert.equal((await targets())[0]?.id, original.id);
+    await screenshot("waiting-for-window.png");
+  }
+  if (mode === "close" || mode === "slow") {
+    await until(async () => closed, "destroyed WebView after game window");
+    const output = await fs.readFile(game.log_path, "utf8");
+    const visibleAt = Number(output.match(/WINDOW_PROBE_VISIBLE (\d+)/)?.[1]);
+    assert.ok(visibleAt && closedAt >= visibleAt, "launcher closed before the JVM showed its window");
+    assert.ok(closedAt - visibleAt < 2500, "launcher stayed open after the window was detected");
+    await sleep(1000);
+    during = await sample();
+    assert.equal(during.managers, 0);
+    restored = await until(async () => (await targets()).find((t) => t.id !== original.id), "restored window");
+  } else {
+    const text = mode === "keep" ? "已检测到游戏窗口" : "游戏进程在窗口出现前已退出";
+    await until(() => evaluate(`document.querySelector(".runtime-launch-progress")?.textContent.includes(${JSON.stringify(text)})`), text);
+    assert.ok(!closed);
+    assert.equal((await targets())[0]?.id, original.id);
+    if (mode === "early-exit") {
+      const terminal = (await invoke("list_instance_sessions", { instanceId: instance.id })).sessions[0];
+      assert.equal(terminal.exit_code, 7);
+      await until(() => evaluate('document.querySelector(".runtime-launch-progress pre")?.textContent.includes("WINDOW_PROBE_FAILED")'), "early exit log");
+      await screenshot("early-exit.png");
+    } else {
+      await until(async () => (await invoke("list_instance_sessions", { instanceId: instance.id })).sessions[0]?.exit_code === 0, "normal game exit");
+      assert.equal((await targets())[0]?.id, original.id);
+    }
+    during = await sample();
+  }
   const report = {
+    mode,
     hostPid: child.pid,
     before,
     during,
-    closedMs: Math.round(closed - started),
+    closedMs: closed ? Math.round(closed - started) : null,
     restoredMs: Math.round(performance.now() - started),
     oldPage: original.id,
     newPage: restored.id,

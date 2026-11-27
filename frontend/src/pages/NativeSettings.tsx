@@ -18,10 +18,12 @@ import {
 } from "../lib/nativeInstancesGateway";
 import { getErrorMessage } from "../lib/gateway";
 import { nativeResourceGateway } from "../lib/nativeResourceGateway";
+import { readLaunchWindowPreference, saveLaunchWindowPreference, type LaunchWindowPreference } from "../lib/launchWindowPreference";
 import "./native-product.css";
 
 const sections = [
   ["appearance", "外观"],
+  ["launch", "游戏启动"],
   ["isolation", "游戏隔离"],
   ["download", "下载"],
   ["sources", "资源来源"],
@@ -74,6 +76,7 @@ export default function NativeSettings({
       <div hidden={current !== "appearance"}>
         <AppearanceSettings appearance={appearance} onChange={onAppearanceChange} />
       </div>
+      {current === "launch" && <LaunchWindowSettings />}
       <form
         className="native-settings-section"
         hidden={current !== "isolation"}
@@ -144,6 +147,38 @@ export default function NativeSettings({
         <div hidden={current !== "download"}><DownloadSettings /></div>
       )}
       <div hidden={current !== "sources"}><CurseForgeSettings /></div>
+    </section>
+  );
+}
+
+function LaunchWindowSettings() {
+  const [value, setValue] = useState(readLaunchWindowPreference);
+  const [error, setError] = useState("");
+  return (
+    <section className="native-settings-section">
+      <div>
+        <h2>游戏窗口出现后</h2>
+        <p>启动期间会保留启动器和启动进度。此选项从下次启动游戏生效。</p>
+      </div>
+      <div className="form-stack">
+        <label className="field">
+          启动器窗口
+          <select value={value} onChange={(event) => {
+            const choice = event.target.value as LaunchWindowPreference;
+            try {
+              saveLaunchWindowPreference(choice);
+              setValue(choice);
+              setError("");
+            } catch {
+              setError("无法保存启动器窗口设置，请重试。");
+            }
+          }}>
+            <option value="close_when_ready">关闭启动器窗口，游戏退出后恢复</option>
+            <option value="keep_open">保留启动器窗口</option>
+          </select>
+        </label>
+        {error && <p className="inline-error" role="alert">{error}</p>}
+      </div>
     </section>
   );
 }

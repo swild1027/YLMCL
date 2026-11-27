@@ -270,6 +270,25 @@ pub struct LaunchReport {
     pub log_path: Option<PathBuf>,
 }
 
+/// Observed desktop startup milestones. A child process and a visible window
+/// are distinct observations.
+#[derive(Debug, Clone, Copy, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LaunchStage {
+    CheckingIdentity,
+    ResolvingVersion,
+    SelectingJava,
+    DownloadingJava,
+    PreparingFiles,
+    RunningPreLaunchCommand,
+    StartingProcess,
+    WaitingForWindow,
+    WindowSlow,
+    WindowReady,
+    ExitedBeforeWindow,
+    WindowDetectionUnavailable,
+}
+
 /// Coarse progress for a status snapshot; detailed progress stays on the event
 /// stream. Both counters are optional-safe: a total of `None` means unknown.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

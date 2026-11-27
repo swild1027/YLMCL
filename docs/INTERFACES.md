@@ -14,6 +14,7 @@ Rust源码是当前契约。本文只作定位，不复制DTO或历次交付流�
 | UI | `frontend/src/lib/`、`frontend/src/pages/` | Gateway、展示、选择草稿；与Rust DTO一致 |
 
 - `contract/tasks.rs` 定义 `DownloadRecipe` 和任务视图。`start_download` 接收配方，`active_downloads` 提供活跃摘要，`download_history` 分页，`status_download` 读取单条详情。`download_origin_activity` 读取共享调度器。`app/tasks.rs` 持有任务记录和恢复逻辑。
+- `launch_instance` 返回实际进程回执。可选 `onProgress` 通道发送 `contract::LaunchStage`，覆盖启动准备、等待 Windows 游戏窗口、窗口出现和窗口出现前退出。`closeAfterWindow` 决定窗口出现后的桌面壳行为，由桌面界面在每次启动时提交。进程日志继续通过 `instance_log_tail` 读取。
 - `contract/commands.rs` 的安装目标有实例 ID 与指定目录两种。托管实例的路径和版本由 AppService 解析，CLI 的目录入口提供目录和版本。
 - `contract/settings.rs` 的启动器设置以完整对象替换。`contract/versions.rs` 的版本设置覆盖写入实例文档，Java、内存与布局使用同一 App 写入口。Java 清单快照由 `list_java` 读取，由发现、重扫、添加与安装用例更新。
 

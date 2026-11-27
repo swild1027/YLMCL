@@ -841,3 +841,18 @@
   .java-row-actions { flex-basis: 100%; }
   .java-catalog-fields, .java-advanced .java-catalog-fields { grid-template-columns: minmax(0, 1fr); }
 }
+.runtime-launch-progress {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+  margin-block: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--surface);
+  color: var(--text);
+  font-size: 13px;
+}
+.runtime-launch-stage { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
+.runtime-launch-stage span, .runtime-launch-progress p { color: var(--muted); }
+.runtime-launch-progress pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }

@@ -882,7 +882,7 @@ try {
   );
   assert.deepEqual(
     calls.find(({ command }) => command === "launch_instance").args,
-    { instanceId: "external" },
+    { instanceId: "external", closeAfterWindow: true, onProgress: "__CHANNEL__:1" },
   );
   assert.deepEqual(
     calls

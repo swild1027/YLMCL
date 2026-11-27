@@ -111,6 +111,15 @@ try {
         if (cmd === "list_accounts") return { accounts: [] };
         if (cmd === "list_instance_sessions") return { sessions: [] };
         if (cmd === "launch_instance") {
+          if (window.__windowFixture) {
+            const send = callbacks.get(args.onProgress.id);
+            send({ index: 0, message: "waiting_for_window" });
+            window.__exitBeforeWindow = () => {
+              window.__windowFixtureExited = true;
+              send({ index: 1, message: "exited_before_window" });
+            };
+            return { state: "process_started" };
+          }
           if (args.downloadJava && window.__holdJavaDownload) {
             await new Promise((resolve) => { window.__finishJavaDownload = resolve; });
           }
@@ -119,6 +128,11 @@ try {
           }
           if (args.downloadJava || args.forceJava) return {};
           throw { code: "java_not_found", message: "需要 Java 21。" };
+        }
+        if (cmd === "instance_log_tail" && window.__windowFixture) {
+          return "started_unix_ms: 1000\n游戏正在加载\n" + (window.__windowFixtureExited
+            ? "受控启动报错\nended_unix_ms: 2000\nstate: exited\nexit_code: 7\nreason: natural_exit\nprocess_alive: false\n"
+            : "");
         }
         if (cmd === "instance_java_statuses")
           return [
@@ -457,6 +471,13 @@ try {
   await dialog.waitFor({ state: "hidden" });
   assert.ok(await page.getByRole("button", { name: "正在准备启动…" }).isDisabled());
   await page.evaluate(() => window.__finishJavaDownload());
+  await page.evaluate(() => { window.__windowFixture = true; });
+  await launch.click();
+  await page.getByText("游戏进程已启动，正在等待游戏窗口", { exact: true }).waitFor();
+  await page.getByLabel("最近启动日志", { exact: true }).getByText("游戏正在加载").waitFor();
+  await page.evaluate(() => window.__exitBeforeWindow());
+  await page.getByRole("alert").getByText("游戏进程在窗口出现前已退出").waitFor();
+  await page.getByLabel("最近启动日志", { exact: true }).getByText(/受控启动报错/).waitFor();
 
   await page.evaluate(() => {
     sessionStorage.setItem("unreadable-java", "yes");

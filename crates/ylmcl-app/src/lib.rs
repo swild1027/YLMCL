@@ -529,8 +529,13 @@ impl AppService {
     /// owned runtime session, whether it names an instance or an ad-hoc game
     /// directory.
     pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchReport, CommandError> {
-        self.launch_with_java(request, java_settings::LaunchJavaMode::Download, None)
-            .await
+        self.launch_with_java(
+            request,
+            java_settings::LaunchJavaMode::Download,
+            None,
+            &|_| {},
+        )
+        .await
     }
 
     pub async fn launch_desktop(
@@ -539,7 +544,7 @@ impl AppService {
         download_java: bool,
         force_java: Option<PathBuf>,
     ) -> Result<LaunchReport, CommandError> {
-        self.launch_desktop_observed(request, download_java, force_java, None)
+        self.launch_desktop_observed(request, download_java, force_java, None, &|_| {})
             .await
     }
 
@@ -549,6 +554,7 @@ impl AppService {
         download_java: bool,
         force_java: Option<PathBuf>,
         settled: Option<tokio::sync::oneshot::Sender<()>>,
+        observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
     ) -> Result<LaunchReport, CommandError> {
         let mode = if let Some(path) = force_java {
             request.java = Some(self.java_executable(path).await?);
@@ -558,7 +564,7 @@ impl AppService {
         } else {
             java_settings::LaunchJavaMode::Check
         };
-        self.launch_with_java(request, mode, settled).await
+        self.launch_with_java(request, mode, settled, observe).await
     }
 
     async fn launch_with_java(
@@ -566,7 +572,9 @@ impl AppService {
         request: LaunchRequest,
         java_mode: java_settings::LaunchJavaMode,
         settled: Option<tokio::sync::oneshot::Sender<()>>,
+        observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
     ) -> Result<LaunchReport, CommandError> {
+        observe(ylmcl_contract::LaunchStage::CheckingIdentity);
         if self.inner.lock().unwrap().shutting_down {
             return Err(CommandError::invalid_argument("launcher is shutting down"));
         }
@@ -601,6 +609,7 @@ impl AppService {
             instance,
             java_mode,
             settled,
+            observe,
         )
         .await
     }
