@@ -267,6 +267,7 @@ try {
       const terminal = (await invoke("list_instance_sessions", { instanceId: instance.id })).sessions[0];
       assert.equal(terminal.exit_code, 7);
       await until(() => evaluate('document.querySelector(".runtime-launch-progress pre")?.textContent.includes("WINDOW_PROBE_FAILED")'), "early exit log");
+      await until(() => evaluate('document.querySelector(".runtime-sessions")?.textContent.includes("退出码 7") && !document.querySelector(\'[data-action="launch"]\')?.disabled'), "consistent exit and launch controls");
       await screenshot("early-exit.png");
     } else {
       await until(async () => (await invoke("list_instance_sessions", { instanceId: instance.id })).sessions[0]?.exit_code === 0, "normal game exit");

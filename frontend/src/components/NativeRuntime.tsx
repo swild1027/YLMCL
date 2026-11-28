@@ -36,6 +36,7 @@ export default function NativeRuntime({
   const [preparingJava, setPreparingJava] = useState(false);
   const stage = useLaunchProgress((state) => state[instance.id]?.stage);
   const launchPending = launchStagePending(stage);
+  const exitedBeforeWindow = stage === "exited_before_window";
   const [refresh, setRefresh] = useState(0);
   const [error, setError] = useState("");
   const [sessionNotice, setSessionNotice] = useState("");
@@ -87,8 +88,11 @@ export default function NativeRuntime({
       current = false;
       clearTimeout(timer);
     };
-  }, [instance.id, refresh]);
-  const running = sessions.some(
+  }, [instance.id, refresh, exitedBeforeWindow]);
+  const visibleSessions = exitedBeforeWindow
+    ? sessions.filter((session) => session.state !== "started" && session.process_alive !== true)
+    : sessions;
+  const running = visibleSessions.some(
     (session) => session.state === "started" || session.process_alive === true,
   );
   const accountUnavailable =
@@ -284,9 +288,9 @@ export default function NativeRuntime({
       {!compact && (
         <div className="runtime-sessions">
           {sessionNotice && <p className="inline-error" role="alert">{sessionNotice}</p>}
-          {sessions.length > 0 ? (
+          {visibleSessions.length > 0 ? (
             <ul aria-label="最近的游戏会话">
-              {sessions.slice(0, 4).map((session) => (
+              {visibleSessions.slice(0, 4).map((session) => (
                 <li key={session.session_id}>
                   <strong>{labels[session.state]}</strong>
                   <span>
