@@ -1,5 +1,13 @@
 # 主仓当前交接
 
+## 2026-11-28 底层自检续做
+
+主仓 `main` 产品提交 `bea879b3cb632f49df8033e5f4693660f80d081a`，基线 `00cacf763b4863fe518d13f323c6cf7d3d495f75`。无新增候选树或在途派工。交付目录 `<workspace>-suite-validation/architecture-followup-20261128/delivery/`。启动器 SHA-256 `e05f38c6843b5d4c93d1e0245b519502a563fea40b50ce615e271df4e874756b`。签名套件 SHA-256 `6927e142917fe6509e1e2734ab5daa36fea804bde5e15c9c9c5bf620306c7f07`。推送和 Release 暂停。
+
+- 修复 [F59](FAILURES.md#f59--回收-webview-后丢失原页面路由) 和 [F60](FAILURES.md#f60--properties-表单显示已被续行属性覆盖的旧值)。实际窗口确认回收后回到原诊断页和实例。选择保留时 WebView 不重建。真实签名套件核对裸键、转义键、续行覆盖、混合换行的原文保存，以及局部备份恢复。长续行编辑仍用源码表单。证据见 `route-final.log`、`client-loading.log`、`suite-config-final.log` 和 `properties-oracle.log`。
+- 桌面进度 IPC 根据积压切换 33、66、132 毫秒间隔，在提交批次时才转换事件，优先采样中间进度，并立即提交结束事件。原生小文件写入器初始化失败时，使用普通文件写入维持暂存与校验合同。Windows 注入回退测试通过。现有 SHA-1 依赖默认支持硬件分派，本机符合 x86 分派的四项 CPU 特征。此项未单独测速。本机 WSL 无发行版，Linux io_uring 仍待实机确认。
+- 最终工件通过 Windows 签名套件、配置和原生窗口测试。原生客户端页服主 UI 资源请求和管理器进程均为 0。根 Rust 843 项及 Clippy、独立 Tauri 13 项、浏览器 10 组、仓库检查与 Windows 优化构建通过。Mojang 客户端公网样本一次下载 41,483,720 字节，独立 SHA-1 校验通过，见 `mojang.log` 和 `mojang-verification.log`。无公网速度对照或游戏世界内数据。
+
 ## 2026-11-28 游戏启动可见进度与窗口交接
 
 主仓 `main` 产品提交 `184eaf21372a94377bcd98c07af56b0ec61aa72c`，基线 `53c6ded68620f70ea264101076e2df9198c9081f`。无新增候选树或在途派工。交付目录 `<workspace>-suite-validation/launch-window-20261127/delivery/`。启动器 SHA-256 `6b014ce241659069689b5be062495f03c73e6930775feaa9ea74a661d2b03d4c`。配对签名套件 SHA-256 `816c8651e6f5daf3354f8cc09c60a9128eb58f8da628cb06fb5a3bf6b6c0e004`。推送和 Release 暂停。
