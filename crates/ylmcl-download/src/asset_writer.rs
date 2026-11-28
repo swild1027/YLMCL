@@ -2,7 +2,7 @@
 use bytes::Bytes;
 use compio::io::AsyncWriteAtExt;
 use std::{
-    io,
+    io::{self, Write},
     path::PathBuf,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -111,8 +111,13 @@ pub(crate) async fn write(
     slot: SemaphorePermit<'static>,
     md5: bool,
 ) -> io::Result<(TempPath, Option<[u8; 16]>)> {
+    let Ok(worker) = worker() else {
+        // A host can reject the completion driver at startup, for example
+        // when io_uring is disabled. Keep the same staged-file contract.
+        return write_fallback(parent, body, slot, md5).await;
+    };
     let (reply, result) = oneshot::channel();
-    worker()?
+    worker
         .send(Request {
             parent,
             body,
@@ -123,4 +128,55 @@ pub(crate) async fn write(
         .await
         .map_err(io::Error::other)?;
     result.await.map_err(io::Error::other)?
+}
+
+async fn write_fallback(
+    parent: PathBuf,
+    body: Bytes,
+    slot: SemaphorePermit<'static>,
+    md5: bool,
+) -> io::Result<(TempPath, Option<[u8; 16]>)> {
+    tokio::task::spawn_blocking(move || {
+        let _slot = slot;
+        let mut file = tempfile::NamedTempFile::new_in(parent)?;
+        file.write_all(&body)?;
+        file.as_file().sync_all()?;
+        let digest = md5.then(|| {
+            let mut out = [[0; 16]; 1];
+            ylmcl_storage::file_hash::md5_batch(&[body.as_ref()], &mut out);
+            out[0]
+        });
+        Ok((file.into_temp_path(), digest))
+    })
+    .await
+    .map_err(io::Error::other)?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn fallback_preserves_the_bytes_and_leaves_publication_to_the_caller() {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let directory = tempfile::tempdir().unwrap();
+        let bytes = Bytes::from_static(b"hello");
+        let (staged, digest) = write_fallback(
+            directory.path().to_owned(),
+            bytes.clone(),
+            SLOTS.acquire().await.unwrap(),
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(std::fs::read(&staged).unwrap().as_slice(), bytes.as_ref());
+        assert_eq!(
+            hex::encode(digest.unwrap()),
+            "5d41402abc4b2a76b9719d911017c592"
+        );
+        assert_eq!(SLOTS.available_permits(), 1);
+        let path = staged.to_path_buf();
+        drop(staged);
+        assert!(!path.exists());
+    }
 }

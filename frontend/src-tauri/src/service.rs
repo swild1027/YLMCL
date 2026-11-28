@@ -2,8 +2,10 @@
 //! camelCase outer invoke arguments are Tauri adaptation; DTO payloads stay snake_case.
 //! Channel loss/unsubscribe ends observation, never the business job.
 //! Transport-only adapters. All job state and installation live in AppService.
+use std::{collections::VecDeque, time::Duration};
 use tauri::ipc::Channel;
 use tauri::State;
+use ylmcl_app::install_events::{event_class, EventClass};
 
 use crate::ShellPaths;
 use ylmcl_app::{AppService, JobEvent};
@@ -164,10 +166,9 @@ pub async fn subscribe_job(
     let (mut cancelled, _guard) = subscriptions.open(window.label(), subscription_id)?;
     let terminal = service.wait(&job_id);
     tokio::pin!(terminal);
-    let mut pending = std::collections::VecDeque::with_capacity(64);
+    let mut pending = VecDeque::with_capacity(JOB_BATCH_LIMIT);
     let mut dropped = 0u64;
-    let delay = std::time::Duration::from_millis(33);
-    let mut deadline = tokio::time::Instant::now() + delay;
+    let mut deadline = tokio::time::Instant::now() + job_batch_delay(0, 0);
     loop {
         if *cancelled.borrow() {
             return Ok(());
@@ -177,13 +178,14 @@ pub async fn subscribe_job(
             _ = cancelled.changed() => return Ok(()),
             result = &mut terminal => {
                 let event = JobEvent::Finished { job_id: job_id.clone(), outcome: result? };
-                let mut batch = drain_events(&mut pending, &mut dropped, &job_id);
+                let mut batch = drain_events(&service, &mut pending, &mut dropped, &job_id);
                 batch.push(service.job_event_dto(&event));
                 let _ = on_event.send(batch);
                 return Ok(());
             },
             _ = tokio::time::sleep_until(deadline), if !pending.is_empty() || dropped != 0 => {
-                if on_event.send(drain_events(&mut pending, &mut dropped, &job_id)).is_err() { return Ok(()); }
+                let delay = job_batch_delay(pending.len(), dropped);
+                if on_event.send(drain_events(&service, &mut pending, &mut dropped, &job_id)).is_err() { return Ok(()); }
                 deadline = tokio::time::Instant::now() + delay;
                 continue;
             },
@@ -199,19 +201,36 @@ pub async fn subscribe_job(
                 if event_job != &job_id {
                     continue;
                 }
-                let dto = service.job_event_dto(&event);
-                let terminal = matches!(dto, JobEventDto::Finished { .. });
-                if terminal {
-                    let mut batch = drain_events(&mut pending, &mut dropped, &job_id);
-                    batch.push(dto);
-                    let _ = on_event.send(batch);
-                    return Ok(());
+                match event {
+                    JobEvent::Finished { .. } => {
+                        let mut batch = drain_events(&service, &mut pending, &mut dropped, &job_id);
+                        batch.push(service.job_event_dto(&event));
+                        let _ = on_event.send(batch);
+                        return Ok(());
+                    }
+                    JobEvent::ProgressDropped { dropped: lost, .. } => {
+                        dropped = dropped.saturating_add(lost);
+                    }
+                    JobEvent::Progress { .. } => {
+                        if pending.len() == JOB_BATCH_LIMIT {
+                            if let Some(index) = pending.iter().position(sampled_progress) {
+                                pending.remove(index);
+                                dropped = dropped.saturating_add(1);
+                            } else if sampled_progress(&event) {
+                                dropped = dropped.saturating_add(1);
+                                continue;
+                            } else {
+                                let batch =
+                                    drain_events(&service, &mut pending, &mut dropped, &job_id);
+                                if on_event.send(batch).is_err() {
+                                    return Ok(());
+                                }
+                                deadline = tokio::time::Instant::now() + job_batch_delay(0, 0);
+                            }
+                        }
+                        pending.push_back(event);
+                    }
                 }
-                if pending.len() == 64 {
-                    pending.pop_front();
-                    dropped += 1;
-                }
-                pending.push_back(dto);
             }
             // The channel lagged behind the broadcast queue: tell the shell how
             // many events it missed instead of silently skipping them.
@@ -223,8 +242,27 @@ pub async fn subscribe_job(
     }
 }
 
+const JOB_BATCH_LIMIT: usize = 64;
+
+fn sampled_progress(event: &JobEvent) -> bool {
+    matches!(event, JobEvent::Progress { event, .. } if event_class(event) == EventClass::Progress)
+}
+
+fn job_batch_delay(queued: usize, dropped: u64) -> Duration {
+    // Keep sparse updates responsive. Under sustained backlog, reduce the
+    // number of WebView callbacks rather than shipping every intermediate step.
+    Duration::from_millis(if dropped > 0 || queued == JOB_BATCH_LIMIT {
+        132
+    } else if queued >= JOB_BATCH_LIMIT / 2 {
+        66
+    } else {
+        33
+    })
+}
+
 fn drain_events(
-    pending: &mut std::collections::VecDeque<JobEventDto>,
+    service: &AppService,
+    pending: &mut VecDeque<JobEvent>,
     dropped: &mut u64,
     job: &str,
 ) -> Vec<JobEventDto> {
@@ -235,7 +273,7 @@ fn drain_events(
             dropped: std::mem::take(dropped),
         });
     }
-    batch.extend(pending.drain(..));
+    batch.extend(pending.drain(..).map(|event| service.job_event_dto(&event)));
     batch
 }
 
@@ -257,6 +295,27 @@ pub fn unsubscribe_job(
 
 #[cfg(test)]
 mod catalog_tests {
+    #[test]
+    fn job_batch_cadence_slows_under_pressure_and_recovers() {
+        use super::{job_batch_delay, JOB_BATCH_LIMIT};
+        assert_eq!(job_batch_delay(1, 0).as_millis(), 33);
+        assert_eq!(job_batch_delay(JOB_BATCH_LIMIT / 2, 0).as_millis(), 66);
+        assert_eq!(job_batch_delay(JOB_BATCH_LIMIT, 0).as_millis(), 132);
+        assert_eq!(job_batch_delay(0, 3).as_millis(), 132);
+        assert_eq!(job_batch_delay(2, 0).as_millis(), 33);
+    }
+
+    #[test]
+    fn job_phase_changes_are_not_sampled_as_file_progress() {
+        use super::{sampled_progress, JobEvent};
+        use ylmcl_app::install_events::{InstallEvent, InstallState};
+        let phase = JobEvent::Progress {
+            job_id: "install".into(),
+            event: InstallEvent::StateChanged(InstallState::Planning),
+        };
+        assert!(!sampled_progress(&phase));
+    }
+
     #[test]
     fn catalog_command_names_match_contract() {
         assert_eq!(

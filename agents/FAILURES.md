@@ -317,6 +317,14 @@
 
 在 `53c6ded`，Windows 桌面壳收到 JVM 创建成功回执就销毁 WebView。隔离测试 JVM 先输出启动日志，六秒后才显示桌面窗口。基线在这段时间内已销毁启动器，界面无法显示等待进度或无窗口退出。见 `<workspace>-suite-validation/launch-window-20261127/before.log`。复验入口是 `scripts/game-window-reclaim.mjs`，覆盖延迟显示、继续等待、保留启动器和窗口出现前退出。
 
+## F59 · 回收 WebView 后丢失原页面路由
+
+在 `00cacf7` 的交付版中，从带实例参数的诊断页启动游戏，游戏退出后启动器重建成功，页面却回到默认入口。新增的 Windows 路由断言在旧产物上超时。新版在回收前保留 hash 路由，属于同一个宿主进程内的窗口交接。对照见 `<workspace>-suite-validation/architecture-followup-20261128/route-baseline.log` 和 `route-candidate.log`。
+
+## F60 · Properties 表单显示已被续行属性覆盖的旧值
+
+在 `00cacf7`，同一属性先写单行值再写多行续值时，可视化表单跳过续行，仍显示旧值。源码中的无分隔符属性也不显示。新版表单隐藏被续行覆盖的旧值，可编辑裸键和转义键，源码模式保持续行。对照见 `<workspace>-suite-validation/architecture-followup-20261128/properties-baseline.log` 和 `suite-config-focused.log`。
+
 ## 追加口径
 
 只追加新的负面事实或有证据的纠正，写条件、错误做法、结果、证据与适用边界；发生修复只更新状态，不在这里发展成功方案教程。未量化瓶颈、Rust/PCL2/Steam推测比较、未确定的安装器兼容范围不进入“已证明失败”。

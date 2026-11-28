@@ -28,10 +28,10 @@ export async function checkConfigBackup({ inFrame, poll, capture, root }) {
     await click("读取配置");
     await wantSource(expected);
   };
-  await put(
-    "server.properties",
-    "# original\r\nallow-flight=false\ndifficulty=normal\r\n",
-  );
+  const properties = "# original\r\nallow-flight=false\ndifficulty=normal\r\n"
+    + "bare-key\r\nlabel=previous\nlabel=two\\\r\n  lines\r\n"
+    + "escaped\\ key : previous\nconstructor=known\r\n";
+  await put("server.properties", properties);
   await put(
     "plugins/Fixture/config.yml",
     "# keep this comment\nlimits:\n  enabled: false # keep inline\n  capacity: 20\n",
@@ -48,12 +48,25 @@ export async function checkConfigBackup({ inFrame, poll, capture, root }) {
   await inFrame(`${flight}.click();void 0`);
   assert.equal(
     await source(),
-    "# original\nallow-flight=true\ndifficulty=normal\n",
+    properties.replace("allow-flight=false", "allow-flight=true").replace(/\r\n/g, "\n"),
   );
   assert.equal(
     await inFrame('document.querySelector(".config-fields select").value'),
     "normal",
   );
+  assert.equal(await inFrame(`(() => {
+    const fields = [...document.querySelectorAll(".config-field")];
+    const input = name => fields.find(row => row.firstChild.textContent === name)?.querySelector("input");
+    if (input("label") || input("constructor")?.value !== "known") return false;
+    const bare = input("bare-key");
+    const escaped = input("escaped key");
+    if (bare?.value !== "" || escaped?.value !== "previous") return false;
+    bare.value = "enabled";
+    bare.dispatchEvent(new Event("change"));
+    escaped.value = "changed";
+    escaped.dispatchEvent(new Event("change"));
+    return true;
+  })()`), true);
   await setSource((await source()) + "max-players=35\n");
   await poll(
     () =>
@@ -73,12 +86,15 @@ export async function checkConfigBackup({ inFrame, poll, capture, root }) {
   );
   assert.equal(
     await get("server.properties"),
-    "# original\r\nallow-flight=false\ndifficulty=normal\r\n",
+    properties,
   );
   assert.equal(await inFrame('(async () => (await rpc("pending")).changes.find(p => p.target === "server.properties").after)()'),
-    "# original\r\nallow-flight=true\ndifficulty=normal\r\nmax-players=35\r\n");
+    properties.replace("allow-flight=false", "allow-flight=true")
+      .replace("bare-key\r\n", "bare-key=enabled\r\n")
+      .replace("escaped\\ key : previous", "escaped\\ key : changed")
+      + "max-players=35\r\n");
 
-  await readConfig("plugins/Fixture/config.yml", "enabled");
+  await readConfig("plugins/Fixture/config.yml", "enabled: false");
   await inFrame(`${flight}.click();void 0`);
   assert.equal(
     await source(),

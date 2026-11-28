@@ -1,6 +1,10 @@
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use std::{path::PathBuf, sync::atomic::AtomicUsize, time::Duration};
+use std::{
+    path::PathBuf,
+    sync::{atomic::AtomicUsize, Mutex},
+    time::Duration,
+};
 use tauri::Manager;
 use windows::core::BOOL;
 use windows::Win32::{
@@ -17,6 +21,7 @@ pub(crate) struct GameWindows {
     active: AtomicUsize,
     parked: AtomicBool,
     profile: Option<PathBuf>,
+    restore_route: Mutex<Option<String>>,
 }
 
 impl GameWindows {
@@ -25,6 +30,7 @@ impl GameWindows {
             active: AtomicUsize::new(0),
             parked: AtomicBool::new(false),
             profile,
+            restore_route: Mutex::new(None),
         }
     }
     pub fn parked(&self) -> bool {
@@ -134,9 +140,15 @@ pub(crate) fn watch_game(
                             && game_window_visible(pid)
                         {
                             if let Some(window) = handle.get_webview_window("main") {
+                                let route = window
+                                    .url()
+                                    .ok()
+                                    .and_then(|url| url.fragment().map(str::to_owned));
+                                *state.restore_route.lock().unwrap() = route;
                                 state.parked.store(true, Ordering::Release);
                                 if let Err(error) = window.destroy() {
                                     state.parked.store(false, Ordering::Release);
+                                    state.restore_route.lock().unwrap().take();
                                     eprintln!("destroy game launcher window: {error}");
                                 }
                             }
@@ -161,10 +173,17 @@ pub(crate) fn watch_game(
             }
         }
         let config = &app.config().app.windows[0];
+        let route = state.restore_route.lock().unwrap().take();
         let result =
             tauri::WebviewWindowBuilder::from_config(&app, config).and_then(|mut builder| {
                 if let Some(dir) = state.profile.clone() {
                     builder = builder.data_directory(dir);
+                }
+                if let Some(route) = route {
+                    let route = serde_json::Value::String(route);
+                    builder = builder.initialization_script(format!(
+                        "if (window === window.top) location.hash = {route};"
+                    ));
                 }
                 builder.build()
             });

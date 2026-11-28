@@ -17,6 +17,7 @@ Rust源码是当前契约。本文只作定位，不复制DTO或历次交付流�
 - `launch_instance` 返回实际进程回执。可选 `onProgress` 通道发送 `contract::LaunchStage`，覆盖启动准备、等待 Windows 游戏窗口、窗口出现和窗口出现前退出。`closeAfterWindow` 决定窗口出现后的桌面壳行为，由桌面界面在每次启动时提交。进程日志继续通过 `instance_log_tail` 读取。
 - `contract/commands.rs` 的安装目标有实例 ID 与指定目录两种。托管实例的路径和版本由 AppService 解析，CLI 的目录入口提供目录和版本。
 - `contract/settings.rs` 的启动器设置以完整对象替换。`contract/versions.rs` 的版本设置覆盖写入实例文档，Java、内存与布局使用同一 App 写入口。Java 清单快照由 `list_java` 读取，由发现、重扫、添加与安装用例更新。
+- `subscribe_job` 保留原事件数组格式。桌面壳根据积压在 33、66 和 132 毫秒之间切换批次间隔，优先采样中间进度。阶段变化不因桌面批次满而被移除，结束事件立即提交。丢失的广播消息和采样进度以计数报告，准确进度仍可读取任务快照。
 
 任何资源在任务/事务/进程之间只有一个权威所有者。UI退订不取消后台操作；文件存在不证明发布完成，发布完成不证明游戏内部启用。preview与native分别构建，IPC失败明确报错。
 

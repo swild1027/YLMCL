@@ -9,6 +9,12 @@ const browser = await chromium.launch({
 });
 try {
   const page = await browser.newPage();
+  let consoleHostRequested = false;
+  page.on("request", (request) => {
+    if (new URL(request.url()).pathname.includes("/ServerConsoleHost")) {
+      consoleHostRequested = true;
+    }
+  });
   await page.addInitScript(() => {
     if (window !== top) return;
     let installed = false;
@@ -63,6 +69,7 @@ try {
     .getByText(/签名验证失败/)
     .waitFor();
   assert.equal(await serverTab.count(), 0);
+  assert.equal(consoleHostRequested, false, "client mode and extension preview must not load the console host");
   await page.evaluate(() => {
     window.pickedPackage = "signed.zip";
   });
@@ -72,6 +79,7 @@ try {
   await drawer.waitFor({ state: "hidden" });
   await page.locator('.server-tab[aria-current="page"]').waitFor();
   assert.ok(page.url().endsWith("#server-console"));
+  assert.equal(consoleHostRequested, true, "entering server mode loads the console host on demand");
   await trigger.click();
   await drawer.getByRole("button", { name: "停用套件" }).click();
   await drawer.getByText(/套件已停用/).waitFor();

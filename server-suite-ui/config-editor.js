@@ -13,38 +13,49 @@ function propertyUnescape(source) {
 
 function propertiesFields(source) {
   const fields = new Map();
+  const lines = source.split("\n");
   let offset = 0;
-  let continued = false;
   let skipped = false;
-  for (const line of source.split("\n")) {
-    const continuation = (line.match(/\\+$/)?.[0].length || 0) % 2 !== 0;
-    if (!continued && !continuation && !/^\s*(?:[#!]|$)/.test(line)) {
-      const match =
-        /^[ \t\f]*((?:\\.|[^\\:= \t\f])+)(?:[ \t\f]*[:=][ \t\f]*|[ \t\f]+)(.*)$/.exec(
-          line,
-        );
-      if (match) {
-        const label = propertyUnescape(match[1]);
-        const value = propertyUnescape(match[2]);
-        const type =
-          value === "true" || value === "false"
-            ? "boolean"
-            : /^-?\d+(\.\d+)?$/.test(value)
-              ? "number"
-              : "string";
-        fields.set(label, {
-          label,
-          value,
-          type,
-          choices: propertyChoices[label],
-          start: offset + line.length - match[2].length,
-          end: offset + line.length,
-        });
-      } else skipped = true;
-    }
-    skipped ||= continued || continuation;
-    continued = continuation;
+  for (let index = 0; index < lines.length; index++) {
+    const start = offset;
+    let line = lines[index];
     offset += line.length + 1;
+    if (/^[ \t\f]*(?:[#!]|$)/.test(line)) continue;
+    let continued = false;
+    let physical = line;
+    while ((physical.match(/\\+$/)?.[0].length ?? 0) % 2 !== 0) {
+      continued = true;
+      index++;
+      physical = lines[index] ?? "";
+      if (index < lines.length) offset += physical.length + 1;
+      line = line.slice(0, -1) + physical.replace(/^[ \t\f]+/, "");
+    }
+    const begin = line.match(/^[ \t\f]*/)[0].length;
+    let keyEnd = begin;
+    while (keyEnd < line.length && !/[ \t\f:=]/.test(line[keyEnd])) {
+      keyEnd += line[keyEnd] === "\\" && keyEnd + 1 < line.length ? 2 : 1;
+    }
+    const label = propertyUnescape(line.slice(begin, keyEnd));
+    if (continued || !label) {
+      // Java uses the last occurrence. Hide any earlier editable occurrence
+      // when the effective value spans source lines.
+      fields.delete(label);
+      skipped = true;
+      continue;
+    }
+    const delimiter = line.slice(keyEnd).match(/^[ \t\f]*(?:[:=][ \t\f]*)?/)[0];
+    const valueStart = keyEnd + delimiter.length;
+    const value = propertyUnescape(line.slice(valueStart));
+    const type = value === "true" || value === "false"
+      ? "boolean"
+      : /^-?\d+(\.\d+)?$/.test(value) ? "number" : "string";
+    fields.set(label, {
+      label, value, type,
+      choices: Object.hasOwn(propertyChoices, label) ? propertyChoices[label] : undefined,
+      start: start + valueStart,
+      end: start + line.length,
+      prefix: delimiter ? "" : "=",
+    });
   }
   return { fields: [...fields.values()], skipped };
 }
@@ -242,7 +253,7 @@ function mountConfigEditor(box, { text, baseline }, target) {
           input.type === "checkbox" ? String(input.checked) : input.value;
         try {
           source.setRangeText(
-            encodedConfigValue(format, current, value),
+            (current.prefix ?? "") + encodedConfigValue(format, current, value),
             current.start,
             current.end,
             "preserve",

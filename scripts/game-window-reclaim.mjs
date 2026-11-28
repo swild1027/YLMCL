@@ -223,7 +223,8 @@ try {
     }`);
     assert.equal(await evaluate('localStorage.getItem("ylmcl:launch-window")'), "keep_open");
   }
-  await evaluate(`location.hash = ${JSON.stringify("tools?instance=" + encodeURIComponent(instance.id))}; void 0`);
+  const route = "#tools?instance=" + encodeURIComponent(instance.id);
+  await evaluate(`location.hash = ${JSON.stringify(route)}; void 0`);
   await until(() => evaluate('Boolean(document.querySelector(\'[data-action="launch"]:not(:disabled)\'))'), "launch action");
   const before = await sample();
   let closed;
@@ -258,6 +259,7 @@ try {
     during = await sample();
     assert.equal(during.managers, 0);
     restored = await until(async () => (await targets()).find((t) => t.id !== original.id), "restored window");
+    restored = await until(async () => (await targets()).find((t) => t.id === restored.id && new URL(t.url).hash === route), "restored diagnostics route");
   } else {
     const text = mode === "keep" ? "已检测到游戏窗口" : "游戏进程在窗口出现前已退出";
     await until(() => evaluate(`document.querySelector(".runtime-launch-progress")?.textContent.includes(${JSON.stringify(text)})`), text);
@@ -284,6 +286,7 @@ try {
     restoredMs: Math.round(performance.now() - started),
     oldPage: original.id,
     newPage: restored.id,
+    restoredRoute: new URL(restored.url).hash,
   };
   await fs.writeFile(
     path.join(dir, "game-window.json"),
