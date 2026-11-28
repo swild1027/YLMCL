@@ -1,5 +1,13 @@
 # 主仓当前交接
 
+## 2026-11-28 游戏启动可见进度与窗口交接
+
+主仓 `main` 产品提交 `184eaf21372a94377bcd98c07af56b0ec61aa72c`，基线 `53c6ded68620f70ea264101076e2df9198c9081f`。无新增候选树或在途派工。交付目录 `<workspace>-suite-validation/launch-window-20261127/delivery/`。启动器 SHA-256 `6b014ce241659069689b5be062495f03c73e6930775feaa9ea74a661d2b03d4c`。配对签名套件 SHA-256 `816c8651e6f5daf3354f8cc09c60a9128eb58f8da628cb06fb5a3bf6b6c0e004`。推送和 Release 暂停。
+
+- 修复 [F58](FAILURES.md#f58--点击启动游戏后启动器先于游戏窗口消失)。Windows 桌面壳观察游戏 PID 的可见窗口，确认后才按用户设置关闭或保留启动器。默认关闭后在游戏退出时恢复。启动器显示当前阶段、阶段耗时和最近启动日志。窗口出现前 JVM 退出时刷新失败日志、退出码和启动按钮。
+- 最终构建使用隔离 Windows WebView2 和实际 JVM 窗口验证 6 秒及 23.5 秒延迟、窗口出现后关闭、保留窗口、提前退出后可重试。保留与提前退出沿用原 WebView。默认关闭的场景观察到 WebView 子进程从 6 到 0，JVM 退出后重建。证据为 `delivery-close.log`、`delivery-slow.log`、`delivery-keep.log`、`delivery-early-exit.log` 和各日志所列目录。测试夹具验证到操作系统窗口与退出，游戏世界内验收不在本阶段。
+- Rust 842 项及 Clippy、独立 Tauri 11 项、前端 120 项与构建、浏览器 10 组、仓库检查和 Windows 优化构建通过。配对套件最终真窗回归 `window-VSR8sL` 通过签名安装和模式切换。此前同机复跑在 CDP 回执处出现过超时，记录见同级 `delivery-suite*.log`。
+
 ## 2026-11-27 客户端操作路径排查
 
 主仓 `main` 产品提交 `377f6a5a19d1c728522781b4ae06c6a3328e1e21`，基线 `ce903063908d27dfa2d0ec4a3b5b1481e955b149`。无新增候选树或在途派工。交付目录 `<workspace>-suite-validation/client-ux-audit-20261127/final/`。`YLMCL.exe` SHA-256 `8130dc1b4ca19d9cd52fb19c488e2c81ddfeef2f0f8653edbe63e3ce5ab6b9ae`，配对签名套件 SHA-256 `816c8651e6f5daf3354f8cc09c60a9128eb58f8da628cb06fb5a3bf6b6c0e004`。推送和 Release 暂停。
