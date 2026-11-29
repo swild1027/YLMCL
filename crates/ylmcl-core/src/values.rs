@@ -7,10 +7,6 @@ pub(crate) fn get_str(value: &Value, key: &str) -> String {
     get_str_opt(value, key).unwrap_or_default()
 }
 
-pub(crate) fn get_str_or(value: &Value, key: &str, default: &str) -> String {
-    get_str_opt(value, key).unwrap_or_else(|| default.to_string())
-}
-
 pub(crate) fn get_str_opt(value: &Value, key: &str) -> Option<String> {
     value
         .get(key)

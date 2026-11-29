@@ -657,6 +657,7 @@ pub struct MergedVersion {
     pub jar_id: String,
     pub minecraft_arguments: String,
     pub java_major: i32,
+    pub compatible_java_majors: Vec<i32>,
     pub libraries: Vec<ParsedLibrary>,
     pub game_arguments: Vec<Value>,
     pub jvm_arguments: Vec<Value>,
@@ -1000,11 +1001,10 @@ pub fn resolve_install_version(
         }
     }
 
-    let mut merged: Option<MergedVersion> = None;
-    for document in chain.iter().rev() {
-        merged = Some(adapter.merge(merged.as_ref(), document, &request.environment)?);
+    let merged = merge_version_chain(&chain, adapter, &request.environment, false)?;
+    if merged.main_class.is_empty() {
+        return Err(PlanError::MissingMainClass(merged.id));
     }
-    let merged = merged.ok_or_else(|| PlanError::UnknownVersion(request.root_id.clone()))?;
     Ok(ResolvedInstallVersion {
         graph,
         chain,
@@ -1014,6 +1014,26 @@ pub fn resolve_install_version(
         selected,
         merged,
     })
+}
+
+pub(crate) fn merge_version_chain(
+    chain: &[&VersionDocument],
+    adapter: &dyn LoaderAdapter,
+    environment: &RuleEnvironment,
+    external_folder_names: bool,
+) -> Result<MergedVersion, PlanError> {
+    let mut merged = None;
+    for doc in chain.iter().rev() {
+        let mut next = adapter.merge(merged.as_ref(), doc, environment)?;
+        if external_folder_names
+            && get_str(&doc.json, "jar").is_empty()
+            && has_own_client(&doc.json)
+        {
+            next.jar_id.clone_from(&doc.id);
+        }
+        merged = Some(next);
+    }
+    merged.ok_or_else(|| PlanError::UnknownVersion(String::new()))
 }
 
 pub fn merge_standard(
@@ -1036,6 +1056,14 @@ pub fn merge_standard(
         jar_id: child.id.clone(),
         minecraft_arguments: get_str(json, "minecraftArguments"),
         java_major: child_java_major,
+        compatible_java_majors: json
+            .pointer("/javaVersion/compatibleMajors")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|v| i32::try_from(v.as_i64()?).ok())
+            .filter(|v| *v > 0)
+            .collect(),
         libraries: child_libraries.clone(),
         game_arguments: child_game_arguments.clone(),
         jvm_arguments: child_jvm_arguments.clone(),
@@ -1081,6 +1109,9 @@ pub fn merge_standard(
         merged.java_major = if child_java_major > 0 {
             child_java_major
         } else {
+            merged
+                .compatible_java_majors
+                .clone_from(&parent.compatible_java_majors);
             parent.java_major
         };
 
@@ -1099,6 +1130,7 @@ pub fn merge_standard(
             merged.logging = parent.logging.clone();
         }
     } else {
+        merged.libraries = merge_libraries(&[], &merged.libraries);
         let jar = get_str(json, "jar");
         merged.jar_id = if !jar.is_empty() {
             jar
@@ -1110,13 +1142,21 @@ pub fn merge_standard(
     }
 
     if merged.java_major <= 0 {
-        merged.java_major = legacy_java_major(&merged.id);
+        if merged.main_class == "com.gtnewhorizons.retrofuturabootstrap.Main"
+            && json.get("jar").and_then(Value::as_str) == Some("1.7.10")
+            && merged
+                .libraries
+                .iter()
+                .any(|lib| lib.name == "com.github.GTNewHorizons:lwjgl3ify:2.1.16:forgePatches")
+        {
+            merged.java_major = 25;
+            merged.compatible_java_majors = vec![17, 21, 23, 24, 25];
+        } else {
+            merged.java_major = legacy_java_major(&merged.id);
+        }
     }
     if merged.version_type.is_empty() {
         merged.version_type = "release".to_string();
-    }
-    if merged.main_class.is_empty() {
-        return Err(PlanError::MissingMainClass(merged.id));
     }
     Ok(merged)
 }
@@ -1191,13 +1231,11 @@ fn build_plan(
                     reason: "目标路径不安全".to_string(),
                 }
             })?;
-        let url = library
-            .url
-            .clone()
-            .ok_or_else(|| PlanError::InvalidLibrary {
-                name: library.name.clone(),
-                reason: "缺少下载地址".to_string(),
-            })?;
+        // A name-only coordinate may be supplied by a processor or player.
+        // It belongs to the ordered classpath without authorizing a transfer.
+        let Some(url) = library.url.clone() else {
+            continue;
+        };
         let checksum = checksum_for_library(library, request.checksum_policy)?;
         let planned = PlannedFile {
             role: if library.is_native {
@@ -1627,7 +1665,12 @@ pub(crate) fn parse_libraries(
             continue;
         };
         if !resolved.relative_path.is_empty() {
-            if resolved.has_base_download {
+            if resolved.url.is_none() {
+                warnings.push(PlanWarning::MissingLibraryUrl {
+                    name: resolved.name.clone(),
+                });
+            }
+            if resolved.has_base_download || resolved.native_key.is_none() {
                 result.push(ParsedLibrary {
                     name: resolved.name.clone(),
                     relative_path: resolved.relative_path.clone(),
@@ -1638,10 +1681,6 @@ pub(crate) fn parse_libraries(
                     is_native: resolved.is_native,
                     native_key: resolved.native_key.clone(),
                     extract_exclude: resolved.extract_exclude.clone(),
-                });
-            } else if resolved.url.is_none() {
-                warnings.push(PlanWarning::MissingLibraryUrl {
-                    name: resolved.name.clone(),
                 });
             }
         }

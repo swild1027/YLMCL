@@ -512,6 +512,10 @@ fn name_only_library_is_installed_by_neither_side_but_launched() {
         { "name": "org.scala-lang:scala-library:2.11.1" }
     ]);
     let install_plan = synthetic_plan(libraries.clone());
+    assert!(install_plan
+        .classpath
+        .iter()
+        .any(|path| path.ends_with("scala-library-2.11.1.jar")));
     assert!(
         !install_plan.libraries.iter().any(|file| file
             .target
