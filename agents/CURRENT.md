@@ -1,5 +1,14 @@
 # 主仓当前交接
 
+## 2026-11-29 全栈技术精进研究
+
+主仓 `main` 研究提交 `62709bcec0f6d06b8f11a2ba137f13364862597b`，接手 HEAD 为 `de23eb63705b7e4c1c48a30acfc2117be2f5134e`，最近产品提交仍为 `bea879b3cb632f49df8033e5f4693660f80d081a`。本轮交付[技术路线图](../docs/ENGINEERING-REFINEMENT.md)、[两批原始计时](../docs/research/cli-read-baseline-2026-11-29.json)和[隔离复现脚本](../docs/research/measure-cli-reads.mjs)。下一阶段从真实大型包的启动、Mod 列表和 Java 选择依据入手，事务顺序变动前做跨提交点恢复实验。
+
+- 根与独立 Tauri 的离线 Cargo metadata 已核对。Windows 上锁定离线构建研究用 release CLI，SHA-256 为 `b6f5e889b6ec08b677a069847ab674c31f3029012a8577f5223945a05fc62359`。同机两批、6 种条件共 144 次计时查询，逐次检查结果。样本为热文件缓存的合成历史与 Mod。历史组分别控制记录数与正文大小。桌面首屏、真实安装、真人账号与进入世界的证据沿用各自原交接。
+- 本次未建候选工作树。接手时主树已有 32 个已跟踪文件改动和 2 个新文件，涉及 Mod/JAR、下载调度、文件哈希、快照、版本封面和界面订阅等，均属原有工作，未随研究提交。历史候选及产品待验项目保留在下方。研究已由主控完成。OMP 曾受理一条只读文本评议，工具未返回可核实的评议或关闭状态，无产品写入任务。
+
+- 仓库范围检查通过，含 247 个本地文档链接、14 项工具测试和 3 项 Windows 暂存检查。逐轮 JSON 与报告中位数复核通过。根 Rust、React、独立 Tauri 及浏览器全套测试本轮未重跑。
+
 ## 2026-11-28 底层自检续做
 
 主仓 `main` 产品提交 `bea879b3cb632f49df8033e5f4693660f80d081a`，基线 `00cacf763b4863fe518d13f323c6cf7d3d495f75`。无新增候选树或在途派工。交付目录 `<workspace>-suite-validation/architecture-followup-20261128/delivery/`。启动器 SHA-256 `e05f38c6843b5d4c93d1e0245b519502a563fea40b50ce615e271df4e874756b`。签名套件 SHA-256 `6927e142917fe6509e1e2734ab5daa36fea804bde5e15c9c9c5bf620306c7f07`。推送和 Release 暂停。
