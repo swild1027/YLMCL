@@ -319,10 +319,7 @@ main.wrap {
   height: 16px;
   vertical-align: middle;
 }
-.columns {
-  display: grid;
-  grid-template-columns: 1.16fr 1fr;
-  gap: 32px;
+.home-saved {
   margin-top: 27px;
 }
 .section-head {
@@ -437,6 +434,7 @@ main.wrap {
   gap: 26px;
 }
 .record-index {
+  min-width: 0;
   padding-top: 4px;
 }
 .record-index h2 {
@@ -702,7 +700,6 @@ textarea {
     padding-block: 18px 24px;
   }
   .hero,
-  .columns,
   .resources,
   .record-grid {
     grid-template-columns: 1fr;
@@ -771,7 +768,7 @@ textarea {
   .cover {
     min-height: 225px;
   }
-  .columns {
+  .home-saved {
     margin-top: 19px;
   }
   .sim-inner {

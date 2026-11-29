@@ -37,7 +37,6 @@ const originalRun = {
   time: "昨天 21:14",
   state: "finished",
   java: "21",
-  marker: true,
   materials: ["林地小地图"],
 };
 const previousFailure = {
@@ -45,7 +44,13 @@ const previousFailure = {
   time: "今天 20:36",
   state: "early",
   java: "21",
-  marker: false,
+  materials: ["林地小地图", "竹林音景"],
+};
+const latestRun = {
+  id: "forest-latest",
+  time: "今天 20:39",
+  state: "finished",
+  java: "21",
   materials: ["林地小地图", "竹林音景"],
 };
 const games = [
@@ -56,8 +61,7 @@ const games = [
     note: "下次把河上的木桥接到村庄。",
     saved: new Set(["trail"]),
     materials: ["林地小地图", "竹林音景"],
-    runs: [previousFailure, originalRun],
-    marked: originalRun.id,
+    runs: [latestRun, previousFailure, originalRun],
   },
   {
     id: "valley",
@@ -67,7 +71,6 @@ const games = [
     saved: new Set(),
     materials: [],
     runs: [],
-    marked: null,
   },
 ];
 let serial = 0;
@@ -163,6 +166,7 @@ const names = {
   finished: "正常退出",
 };
 const waitingStates = ["installing", "slow", "running"];
+const interruptedStates = ["missing", "disk", "early"];
 function copyFor(game, attempt) {
   const javaMajor = requiredJava(game);
   const texts = {
@@ -178,10 +182,7 @@ function copyFor(game, attempt) {
       "准备文件时，磁盘满了",
       "游戏还没打开。腾出一些空间后可以重试，本次没有游戏日志。",
     ],
-    early: [
-      "游戏窗口出现前就退出了",
-      "这次留下的信息还看不出原因。可以先看看，上次能玩以后添了什么或改了什么。",
-    ],
+    early: ["游戏窗口出现前就退出了", "这次记录里没有足够的信息说明原因。"],
     installing: [
       "正在准备 Java " + javaMajor,
       "完成后会接着打开这份游戏。你可以先去别处看看。",
@@ -190,16 +191,8 @@ function copyFor(game, attempt) {
       "正在等游戏窗口",
       "游戏程序已经启动，窗口还没出现。大整合包可能要多等一会儿。",
     ],
-    running: [
-      "游戏窗口已出现",
-      "启动器已经看到了这份游戏的窗口。是否进到世界，只有玩过才知道。",
-    ],
-    finished: [
-      "游戏已经正常退出",
-      game.marked === attempt.id
-        ? "你把这次记为了能玩。以后遇到问题，可以拿它做对照。"
-        : "如果你确实进过世界，可以把它记为以后比较用的那一次。",
-    ],
+    running: ["游戏窗口已打开", ""],
+    finished: ["游戏已正常退出", ""],
   };
   return texts[attempt.state];
 }
@@ -224,27 +217,18 @@ function factText(game, attempt) {
       "最近一次输出：正在准备客户端资源。",
     ],
     running: ["游戏窗口出现", "已收到系统窗口可见回执。", "游戏程序仍在运行。"],
-    finished: [
-      "游戏退出",
-      "游戏进程已结束，退出码 0。",
-      game.marked === attempt.id
-        ? "玩家标记：这次能玩。"
-        : "玩家尚未标记游玩结果。",
-    ],
+    finished: ["游戏退出", "游戏进程已结束，退出码 0。"],
   }[attempt.state];
 }
 function tone(attempt) {
-  return ["missing", "disk", "early"].includes(attempt.state)
+  return interruptedStates.includes(attempt.state)
     ? "attention"
     : attempt.state === "finished" || attempt.state === "running"
       ? "good"
       : "";
 }
 function actions(game, attempt) {
-  if (
-    game.runs[0] !== attempt &&
-    ["missing", "disk", "early"].includes(attempt.state)
-  )
+  if (game.runs[0] !== attempt && interruptedStates.includes(attempt.state))
     return actionButton(
       "record",
       "查看最近一次启动",
@@ -262,20 +246,12 @@ function actions(game, attempt) {
     case "disk":
       return actionButton("launch", "腾出空间后重新启动", "primary");
     case "early":
-      return (
-        actionButton(
-          game.marked ? "compare" : "help",
-          game.marked ? "和上次能玩时比一比" : "准备求助摘要",
-          "primary",
-          attempt.id,
-        ) + actionButton("launch", "重新启动", "secondary")
-      );
-    case "finished":
-      return game.marked === attempt.id
-        ? '<span class="outcome good">已记为一次能玩的记录</span>'
-        : actionButton("mark", "我确认这次能玩", "primary", attempt.id);
-    default:
+      return actionButton("launch", "重新启动", "primary");
+    case "installing":
+    case "slow":
       return actionButton("browse", "先去逛资源", "text-action");
+    default:
+      return "";
   }
 }
 function rowFor(attempt, selected = false) {
@@ -290,7 +266,6 @@ function rowFor(attempt, selected = false) {
     tone(attempt) +
     '">' +
     escape(names[attempt.state]) +
-    (attempt.marker ? " · 我玩过" : "") +
     "</span></button></li>"
   );
 }
@@ -305,15 +280,18 @@ function note(game) {
 }
 function home(game) {
   const attempt = currentHomeRun(game);
+  const [title, desc] = attempt ? copyFor(game, attempt) : [];
   const side = attempt
     ? "<h2>" +
-      escape(copyFor(game, attempt)[0]) +
-      '</h2><p class="panel-copy">' +
-      escape(copyFor(game, attempt)[1]) +
-      '</p><div class="actions">' +
-      actions(game, attempt) +
-      "</div>" +
-      actionButton("record", "查看这次启动", "text-action", attempt.id)
+      escape(title) +
+      "</h2>" +
+      (desc ? '<p class="panel-copy">' + escape(desc) + "</p>" : "") +
+      (attempt.state === "running"
+        ? ""
+        : '<div class="actions">' +
+          actions(game, attempt) +
+          actionButton("record", "查看这次启动", "text-action", attempt.id) +
+          "</div>")
     : note(game) +
       '<div class="actions">' +
       actionButton("launch", "启动游戏", "primary", "", "play") +
@@ -335,19 +313,7 @@ function home(game) {
     (attempt
       ? '<section class="saved-note">' + note(game) + "</section>"
       : "") +
-    '<div class="columns"><section><div class="section-head"><h2>最近启动</h2>' +
-    actionButton("all-records", "全部记录", "link") +
-    "</div>" +
-    (game.runs.length
-      ? '<ul class="list">' +
-        game.runs
-          .slice(0, 3)
-          .map((x) => rowFor(x))
-          .join("") +
-        "</ul>"
-      : '<p class="empty">这份游戏还没启动过。</p>') +
-    "</section>" +
-    '<section><div class="section-head"><h2>想试试</h2>' +
+    '<section class="home-saved"><div class="section-head"><h2>想试试</h2>' +
     actionButton("browse", "去找资源", "link") +
     "</div>" +
     (saved.length
@@ -368,7 +334,7 @@ function home(game) {
           .join("") +
         "</ul>"
       : '<p class="empty">逛资源时可以先记下喜欢的东西。</p>') +
-    "</section></div>"
+    "</section>"
   );
 }
 function resourceReason(game, x) {
@@ -452,6 +418,7 @@ function records(game, namedRun) {
     );
   const [title, desc] = copyFor(game, attempt),
     facts = factText(game, attempt);
+  const routine = attempt.state === "running" || attempt.state === "finished";
   const sampleLog = {
     early: "[launcher] ProcessExitedBeforeWindow\nexit_code: 1",
     slow: "[client] Preparing client resources",
@@ -473,18 +440,21 @@ function records(game, namedRun) {
     escape(game.version) +
     "</span></div><h2>" +
     escape(title) +
-    '</h2><p class="panel-copy">' +
-    escape(desc) +
-    '</p><div class="actions">' +
-    actions(game, attempt) +
-    "</div>" +
-    '<details id="facts"><summary>查看这次的依据</summary><dl><dt>最近到达的阶段</dt><dd>' +
-    escape(facts[0]) +
-    "</dd><dt>启动器收到的结果</dt><dd>" +
-    escape(facts[1]) +
-    "</dd><dt>关于这次游戏</dt><dd>" +
-    escape(facts[2]) +
-    "</dd></dl></details>" +
+    "</h2>" +
+    (routine
+      ? ""
+      : '<p class="panel-copy">' +
+        escape(desc) +
+        '</p><div class="actions">' +
+        actions(game, attempt) +
+        "</div>" +
+        '<details id="facts"><summary>查看这次的依据</summary><dl><dt>最近到达的阶段</dt><dd>' +
+        escape(facts[0]) +
+        "</dd><dt>启动器收到的结果</dt><dd>" +
+        escape(facts[1]) +
+        "</dd><dt>关于这次游戏</dt><dd>" +
+        escape(facts[2]) +
+        "</dd></dl></details>") +
     '<details id="technical"><summary>技术细节与日志</summary><dl><dt>启动记录编号</dt><dd>' +
     escape(attempt.id) +
     "</dd><dt>游戏进程</dt><dd>" +
@@ -495,15 +465,14 @@ function records(game, namedRun) {
     (pid
       ? '<pre tabindex="0">' + escape(sampleLog[attempt.state]) + "</pre>"
       : '<p class="panel-copy">本次没有游戏进程日志。</p>') +
-    "</details>" +
-    '<div class="actions">' +
-    actionButton("help", "预览求助摘要", "text-action", attempt.id) +
-    (game.marked &&
-    game.marked !== attempt.id &&
-    (attempt.state !== "early" || game.runs[0] !== attempt)
-      ? actionButton("compare", "和上次能玩时比一比", "text-action", attempt.id)
+    (game.runs.length > 1
+      ? actionButton("compare", "比较两次记录", "text-action", attempt.id)
       : "") +
-    "</div></section></div>"
+    "</details>" +
+    (interruptedStates.includes(attempt.state)
+      ? actionButton("help", "预览求助摘要", "text-action", attempt.id)
+      : "") +
+    "</section></div>"
   );
 }
 function paint(focusPage = false) {
@@ -583,7 +552,6 @@ function newRun(game) {
     state,
     java: ["missing", "disk"].includes(state) ? null : requiredJava(game),
     materials: [...game.materials],
-    marker: false,
   };
   game.runs.unshift(attempt);
   homeRun.set(game.id, attempt.id);
@@ -621,39 +589,73 @@ function help(game, attempt) {
   );
 }
 function compare(game, attempt) {
-  const prev = getRun(game, game.marked);
-  if (!prev) return;
-  const actual = (v) => (v.java ? "Java " + v.java : "未选定或未记录");
-  const added = attempt.materials.filter((x) => !prev.materials.includes(x));
-  const removed = prev.materials.filter((x) => !attempt.materials.includes(x));
-  const difference =
-    [
-      ...added.map((x) => "新添「" + x + "」"),
-      ...removed.map((x) => "移走「" + x + "」"),
-    ].join("、") || "两份记录中的资源相同";
+  const choices = game.runs.filter((other) => other.id !== attempt.id);
+  if (!choices.length) return;
   popup(
-    "和上次能玩时比一比",
+    "比较两次记录",
     "<p>" +
       escape(game.name) +
-      ' · 由你标记的参照记录</p><table class="compare"><thead><tr><th>项目</th><th>' +
-      escape(prev.time) +
-      "</th><th>" +
+      " · " +
       escape(attempt.time) +
-      "</th></tr></thead><tbody>" +
-      "<tr><th>运行环境</th><td>" +
-      actual(prev) +
-      "</td><td>" +
-      actual(attempt) +
-      "</td></tr><tr><th>结果</th><td>" +
-      names[prev.state] +
-      "</td><td>" +
-      names[attempt.state] +
-      "</td></tr></tbody></table><p>" +
-      escape(difference) +
-      '</p><p class="meta">这些变化可以帮助排查。引起退出的原因仍需核实。</p><div class="actions">' +
-      actionButton("close", "回到这次记录", "primary") +
+      "</p>" +
+      '<label class="dialog-field">另一条记录<select id="compare-with"><option value="">选择同一游戏的一次启动</option>' +
+      choices
+        .map(
+          (other) =>
+            '<option value="' +
+            escape(other.id) +
+            '">' +
+            escape(other.time) +
+            " · " +
+            escape(names[other.state]) +
+            "</option>",
+        )
+        .join("") +
+      '</select></label><div id="compare-result" aria-live="polite"></div><div class="actions">' +
+      actionButton("close", "回到这次记录", "secondary") +
       "</div>",
   );
+  const picker = sheetBody.querySelector("#compare-with");
+  const result = sheetBody.querySelector("#compare-result");
+  picker.addEventListener("change", () => {
+    const other = choices.find((candidate) => candidate.id === picker.value);
+    if (!other) {
+      result.replaceChildren();
+      return;
+    }
+    const java = (run) => (run.java ? "Java " + run.java : "未记录");
+    const exclusive = (run, reference) => {
+      const referenceNames = new Set(reference.materials);
+      return (
+        run.materials.filter((name) => !referenceNames.has(name)).join("、") ||
+        "无"
+      );
+    };
+    const rows = [
+      ["运行环境", java(attempt), java(other)],
+      ["启动结果", names[attempt.state], names[other.state]],
+      ["这次独有的资源", exclusive(attempt, other), exclusive(other, attempt)],
+    ];
+    result.innerHTML =
+      '<table class="compare"><thead><tr><th scope="col">项目</th><th scope="col">' +
+      escape(attempt.time) +
+      '</th><th scope="col">' +
+      escape(other.time) +
+      "</th></tr></thead><tbody>" +
+      rows
+        .map(
+          ([label, left, right]) =>
+            '<tr><th scope="row">' +
+            label +
+            "</th><td>" +
+            escape(left) +
+            "</td><td>" +
+            escape(right) +
+            "</td></tr>",
+        )
+        .join("") +
+      "</tbody></table>";
+  });
 }
 function trial(game) {
   const saved = resources.filter((x) => game.saved.has(x.id));
@@ -739,14 +741,6 @@ document.addEventListener("click", async (event) => {
     case "compare":
       if (attempt) compare(game, attempt);
       break;
-    case "mark":
-      if (attempt?.state !== "finished") return;
-      game.runs.forEach((x) => (x.marker = false));
-      attempt.marker = true;
-      game.marked = attempt.id;
-      paint();
-      say("已记下这次能玩。");
-      break;
     case "note":
       popup(
         "留给下次的自己",
@@ -784,7 +778,6 @@ document.addEventListener("click", async (event) => {
         saved: new Set(),
         materials: [...new Set([...game.materials, ...picks])],
         runs: [],
-        marked: null,
       };
       games.push(child);
       closeSheet();
