@@ -1,0 +1,371 @@
+{
+  "date": "2026-11-29",
+  "scope": "Windows x64, local synthetic fixtures, one fresh CLI process per observation, warmed filesystem cache, end-to-end wall time",
+  "git_head": "de23eb63705b7e4c1c48a30acfc2117be2f5134e",
+  "tree": "Includes pre-existing uncommitted product changes; the Mod enumeration and ZIP lookup candidates are present.",
+  "candidate_fingerprint": "ed6f86b63850bb88ec50699402ac755f5cab6dea0dd9fa3ee11eb3d396ed600d",
+  "release_cli": {
+    "sha256": "b6f5e889b6ec08b677a069847ab674c31f3029012a8577f5223945a05fc62359",
+    "bytes": 19186176,
+    "build": "cargo build --locked --offline --release -p ylmcl-cli --jobs 4",
+    "rustc": "1.99.1 (58cf8f9c3 2026-10-13), x86_64-pc-windows-msvc, LLVM 23.1.1"
+  },
+  "environment": {
+    "os": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9955HX3D 16-Core Processor",
+    "node": "v26.13.0",
+    "completed_utc": "2026-11-29T05:51:42.438Z"
+  },
+  "workloads": {
+    "history": {
+      "command": "ylmcl-cli instance list --data-dir <isolated> --json",
+      "cases": [
+        "h0",
+        "h192-small",
+        "h192-large"
+      ],
+      "fixture": "Empty instance registry in each. A success record is schema 1, recipe.kind=url, empty stages and attempts, a distinct task_id and execution_id. facts.result.content contains 0 or 262144 ASCII x characters. The two 192-record populations differ only in the content strings. Checked task count, issues, state and all content lengths using tasks list before timing."
+    },
+    "mods": {
+      "command": "ylmcl-cli mods list --data-dir <isolated> --instance <created-id> --json",
+      "cases": [
+        "m0",
+        "m64",
+        "m512"
+      ],
+      "fixture": "One managed 1.20.1 instance per case. Made distinct regular files by copying the same synthetic ZIP (fabric.mod.json with schemaVersion=1, id=research_fixture, name=Research fixture, version=1.0.0; 128 short assets containing sample). No icon, network, real mod code or game. Every run checked issue-free rows, unique row IDs and the parsed mod ID.",
+      "bytes_per_jar": 23746
+    }
+  },
+  "timing": "Node hrtime.bigint brackets spawnSync, exit and stdout pipe read. Output JSON is parsed and verified after the timer. One untimed warmup per case after fixture creation/validation. Within each family 12 rounds use the six orders below twice. History and Mod families run in sequence. No other profiling and no cache flush.",
+  "order_indices": [
+    [
+      0,
+      1,
+      2
+    ],
+    [
+      2,
+      1,
+      0
+    ],
+    [
+      1,
+      2,
+      0
+    ],
+    [
+      0,
+      2,
+      1
+    ],
+    [
+      2,
+      0,
+      1
+    ],
+    [
+      1,
+      0,
+      2
+    ]
+  ],
+  "units": "milliseconds (rounds in execution order for each case); input bytes are file sizes, not measured physical I/O",
+  "cases": {
+    "h0": {
+      "count": 0,
+      "inputBytes": 0,
+      "stdoutBytes": 17,
+      "runsMs": [
+        37.771,
+        33.689,
+        41.237,
+        37.133,
+        33.746,
+        39.73,
+        37.654,
+        32.206,
+        37.294,
+        36.7,
+        34.801,
+        35.577
+      ],
+      "medianMs": 36.916,
+      "rangeMs": [
+        32.206,
+        41.237
+      ]
+    },
+    "h192-small": {
+      "count": 192,
+      "inputBytes": 126280,
+      "stdoutBytes": 17,
+      "runsMs": [
+        62.55,
+        65.574,
+        66.748,
+        54.558,
+        52.333,
+        60.723,
+        59.834,
+        57.192,
+        54.303,
+        54.811,
+        52.476,
+        58.902
+      ],
+      "medianMs": 58.047,
+      "rangeMs": [
+        52.333,
+        66.748
+      ]
+    },
+    "h192-large": {
+      "count": 192,
+      "inputBytes": 50457928,
+      "stdoutBytes": 17,
+      "runsMs": [
+        67.81,
+        68.576,
+        60.129,
+        67.063,
+        66.065,
+        71.732,
+        66.228,
+        65.284,
+        69.916,
+        65.761,
+        64.249,
+        63.865
+      ],
+      "medianMs": 66.147,
+      "rangeMs": [
+        60.129,
+        71.732
+      ]
+    },
+    "m0": {
+      "count": 0,
+      "inputBytes": 0,
+      "stdoutBytes": 239,
+      "runsMs": [
+        37.668,
+        38.391,
+        36.067,
+        34.179,
+        40.887,
+        34.692,
+        35.112,
+        42.146,
+        38.616,
+        35.642,
+        38.046,
+        40.176
+      ],
+      "medianMs": 37.857,
+      "rangeMs": [
+        34.179,
+        42.146
+      ]
+    },
+    "m64": {
+      "count": 64,
+      "inputBytes": 1519744,
+      "stdoutBytes": 32977,
+      "runsMs": [
+        49.941,
+        56.782,
+        46.46,
+        46.224,
+        46.915,
+        46.023,
+        47.447,
+        56.499,
+        50.349,
+        53.486,
+        45.756,
+        51.557
+      ],
+      "medianMs": 48.694,
+      "rangeMs": [
+        45.756,
+        56.782
+      ]
+    },
+    "m512": {
+      "count": 512,
+      "inputBytes": 12157952,
+      "stdoutBytes": 264102,
+      "runsMs": [
+        120.097,
+        118.833,
+        116.492,
+        117.122,
+        116.876,
+        113.928,
+        135.822,
+        162.249,
+        143.444,
+        140.918,
+        124.54,
+        156.766
+      ],
+      "medianMs": 122.319,
+      "rangeMs": [
+        113.928,
+        162.249
+      ]
+    }
+  },
+  "reproducer": "measure-cli-reads.mjs",
+  "validation_rerun": {
+    "completed_utc": "2026-11-29T05:56:09.708Z",
+    "description": "Fresh isolated data, same binary, host, order and timing method.",
+    "cases": {
+      "h0": {
+        "count": 0,
+        "inputBytes": 0,
+        "stdoutBytes": 17,
+        "runsMs": [
+          37.417,
+          33.964,
+          36.386,
+          35.54,
+          37.454,
+          34.443,
+          33.741,
+          32.738,
+          36.509,
+          31.976,
+          37.734,
+          35.844
+        ],
+        "medianMs": 35.692,
+        "rangeMs": [
+          31.976,
+          37.734
+        ]
+      },
+      "h192-small": {
+        "count": 192,
+        "inputBytes": 126280,
+        "stdoutBytes": 17,
+        "runsMs": [
+          56.142,
+          60.308,
+          57.048,
+          54.73,
+          57.022,
+          59.469,
+          61.613,
+          57.773,
+          54.508,
+          54.912,
+          61.778,
+          62.245
+        ],
+        "medianMs": 57.41,
+        "rangeMs": [
+          54.508,
+          62.245
+        ]
+      },
+      "h192-large": {
+        "count": 192,
+        "inputBytes": 50457928,
+        "stdoutBytes": 17,
+        "runsMs": [
+          63.258,
+          69.394,
+          70.24,
+          65.752,
+          69.219,
+          69.697,
+          61.213,
+          67.044,
+          65.249,
+          63.585,
+          67,
+          65.664
+        ],
+        "medianMs": 66.376,
+        "rangeMs": [
+          61.213,
+          70.24
+        ]
+      },
+      "m0": {
+        "count": 0,
+        "inputBytes": 0,
+        "stdoutBytes": 239,
+        "runsMs": [
+          39.381,
+          37.059,
+          34.61,
+          34.329,
+          40.702,
+          34.511,
+          35.106,
+          38.266,
+          36.317,
+          38.533,
+          34.551,
+          35.142
+        ],
+        "medianMs": 35.73,
+        "rangeMs": [
+          34.329,
+          40.702
+        ]
+      },
+      "m64": {
+        "count": 64,
+        "inputBytes": 1519744,
+        "stdoutBytes": 32977,
+        "runsMs": [
+          44.881,
+          55.769,
+          49.386,
+          48.023,
+          53.304,
+          46.816,
+          48.837,
+          46.189,
+          45.915,
+          46.972,
+          49.301,
+          44.643
+        ],
+        "medianMs": 47.498,
+        "rangeMs": [
+          44.643,
+          55.769
+        ]
+      },
+      "m512": {
+        "count": 512,
+        "inputBytes": 12157952,
+        "stdoutBytes": 264102,
+        "runsMs": [
+          120.517,
+          134.962,
+          118.169,
+          114.904,
+          121.188,
+          116.741,
+          126.793,
+          144.065,
+          120.65,
+          127.653,
+          122.036,
+          126.053
+        ],
+        "medianMs": 121.612,
+        "rangeMs": [
+          114.904,
+          144.065
+        ]
+      }
+    }
+  }
+}
