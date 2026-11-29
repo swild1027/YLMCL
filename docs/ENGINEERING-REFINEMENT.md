@@ -151,6 +151,12 @@ Nix 的 derivation 给出了区分“如何生成”和“已经生成的内容�
 
 质量保障以三种独立证据串起全栈。第一，真实上游输入和既有 C# golden 对照各个逻辑输出。第二，在隔离子进程执行同一个计划，在暂存、发布和恢复边界打断，用预先冻结的磁盘树校验结果。对小型取消/提交竞争可以用 Loom 枚举交错，真实文件系统和 JVM 单独验证。第三，按需在本地关联“用户命令 → 执行 ID → 文件事务 ID → 游戏会话”，只记录实际产生的关联与阶段。用 WPR/ETW 或 Perfetto 将磁盘等待、CPU 占用和 WebView 帧放回关键路径。文件正文、私有 URL 和凭据留在追踪之外。这样能决定换调度器或渲染器是否有价值，也能发现优化把成本转移到了启动或首次打开页面。[现有独立 fixtures](../fixtures/README.md) · [Loom 的建模范围](https://docs.rs/loom/latest/loom/) · [SQLite 的故障测试](https://www.sqlite.org/testing.html) · [Windows Performance Recorder](https://learn.microsoft.com/en-us/windows-hardware/test/wpt/windows-performance-recorder) · [Perfetto 的追踪输入](https://perfetto.dev/docs/getting-started/other-formats)
 
+## 让玩家能看懂机器做了什么
+
+玩家点开受管文件，应该能查到哪个组件需要它、采用了哪条规则、实际是缓存命中还是从源取得、最后由哪次事务发布。解释结果来自计划与收据，CLI 和桌面共用同一查询。CPU、I/O 与渲染的细粒度追踪在用户主动录制时开启，可观察的技术细节有自己的开销边界。
+
+这也规定了底层机制应保护的行为。实时采集可以继续，服主正在复制的日志应有独立且有上限的阅读快照。可视化编辑保留目标区间外的配置原文，历史快照与活服数据字节独立。按零后台业务、实际传输与发布、用户数据和选区的连续性验收。计数器合并、SIMD、共享缓冲、CoW 和 GPU 合成分别由命中条件与负载决定。[参考方案取舍、缓存行实验与原生选区复现](research/SYSTEMS-ENGINEERING-2026-11-29.md)
+
 ## 用一个整合包检验整套设计
 
 假设两个受管实例采用同一 Forge 整合包，其中一个多了玩家自行安装的 Mod。下面是设计应产生的行为，可以在隔离副本上逐条推翻。
