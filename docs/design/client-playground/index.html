@@ -4,35 +4,48 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
     <meta name="color-scheme" content="dark" />
-    <title>YLMCL · 客户端体验样稿</title>
+    <title>YLMCL · 客户端界面对照</title>
     <link rel="stylesheet" href="style.css" />
     <script defer src="playground.js"></script>
   </head>
   <body>
-    <header class="appbar">
+    <main id="reference" class="wrap reference" tabindex="-1">
+      <header class="page-head">
+        <div>
+          <h1>客户端界面对照</h1>
+          <p>选择页名查看现有界面。截图使用示例数据。</p>
+        </div>
+      </header>
+      <nav id="reference-nav" aria-label="查看现有页面截图"></nav>
+      <div class="reference-info">
+        <p id="reference-description"></p>
+        <a id="try-scene" class="primary" hidden></a>
+      </div>
+      <figure>
+        <img id="reference-image" width="1180" height="760" alt="" />
+        <figcaption>
+          <span id="reference-caption"></span
+          ><a id="original-image">查看原图</a>
+        </figcaption>
+      </figure>
+    </main>
+    <header class="appbar" id="scene-toolbar" aria-label="局部交互样稿" hidden>
       <div class="bar-inner">
-        <button class="brand" data-nav="home" aria-label="回到我的游戏">
-          <svg viewBox="0 0 30 32" width="23" height="25" aria-hidden="true">
-            <path
-              d="M2 4h7v8h5v6h3v-6h5V4h7v12h-6v6h-5v9h-8v-9H5v-6H2Z"
-              fill="currentColor"
-            />
-          </svg>
-          <strong>YLMCL</strong>
-        </button>
-        <nav aria-label="样稿页面">
-          <button data-nav="home">我的游戏</button>
-          <button data-nav="discover">找资源</button>
-          <button data-nav="records">启动记录</button>
-        </nav>
+        <a id="back-reference" href="#client" class="return-link"
+          >返回现有界面</a
+        >
+        <label class="scene-choice"
+          >局部交互样稿
+          <select id="scene" aria-label="试用场景"></select>
+        </label>
         <label class="switcher"
           >当前游戏
           <select id="game" aria-label="当前游戏"></select
         ></label>
       </div>
     </header>
-    <main id="page" class="wrap" tabindex="-1"></main>
-    <aside class="sim" aria-label="交互样稿的演示控制">
+    <main id="page" class="wrap" tabindex="-1" hidden></main>
+    <aside class="sim" aria-label="交互样稿的演示控制" hidden>
       <div class="sim-inner">
         <p><strong>交互样稿</strong><span>示例游戏，刷新后重置。</span></p>
         <div>

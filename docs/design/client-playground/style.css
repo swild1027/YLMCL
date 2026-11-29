@@ -107,47 +107,81 @@ h3 {
   align-items: center;
   gap: 32px;
 }
-.brand {
+.reference .page-head p {
+  margin-top: 7px;
+}
+#reference-nav {
   display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 7px 0;
+  flex-wrap: wrap;
+  gap: 4px 20px;
+  border-bottom: 1px solid var(--line);
 }
-.brand svg {
-  color: var(--leaf);
-}
-.brand strong {
-  font-size: 1.15rem;
-  letter-spacing: 0.02em;
-}
-nav {
-  display: flex;
-  align-self: stretch;
-  gap: 10px;
-}
-nav button {
-  padding: 0 12px;
+#reference-nav a {
+  padding: 7px 2px;
   font-size: 0.91rem;
-  color: var(--muted);
-  border-radius: 0;
+  color: var(--soft);
+  text-decoration: none;
   border-bottom: 2px solid transparent;
 }
-nav button[aria-current="page"] {
+#reference-nav a[aria-current="page"] {
   color: var(--ink);
   border-color: var(--leaf);
 }
-nav button:hover,
+#reference-nav a:hover,
 .text-action:hover,
 .link:hover {
   color: var(--leaf);
 }
+.reference-info,
+.reference figcaption {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+}
+.reference-info {
+  margin: 15px 0;
+}
+.reference-info p {
+  flex: 1 1 28em;
+  color: var(--soft);
+  font-size: 0.93rem;
+}
+.reference-info .primary {
+  border-radius: 7px;
+  text-decoration: none;
+}
+.reference figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.reference figcaption {
+  padding: 9px 0;
+  color: var(--muted);
+  font-size: 0.84rem;
+}
+.reference figcaption a,
+.return-link {
+  color: var(--leaf);
+  text-underline-offset: 3px;
+}
+.return-link {
+  font-size: 0.9rem;
+}
+.scene-choice,
 .switcher {
-  margin-left: auto;
   display: flex;
   align-items: center;
   gap: 8px;
   color: var(--muted);
   font-size: 0.8rem;
+}
+.switcher {
+  margin-left: auto;
 }
 select {
   color: var(--ink);
@@ -673,8 +707,8 @@ textarea {
 @media (max-width: 640px) {
   .bar-inner {
     flex-wrap: wrap;
-    gap: 0 12px;
-    padding-top: 9px;
+    gap: 6px 12px;
+    padding-block: 9px;
   }
   .switcher {
     margin-left: auto;
@@ -682,14 +716,9 @@ textarea {
   .switcher select {
     max-width: 175px;
   }
-  nav {
+  .scene-choice {
     order: 3;
     width: 100%;
-    min-height: 44px;
-    margin-top: 2px;
-  }
-  nav button {
-    padding-inline: 8px;
   }
   .wrap,
   .bar-inner,
@@ -754,8 +783,7 @@ textarea {
 }
 @media (prefers-reduced-motion: no-preference) {
   .primary,
-  .secondary,
-  nav button {
+  .secondary {
     transition:
       background-color 0.14s,
       color 0.14s;

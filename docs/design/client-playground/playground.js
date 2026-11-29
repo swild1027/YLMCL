@@ -74,6 +74,64 @@ const games = [
   },
 ];
 let serial = 0;
+const clientPages = [
+  {
+    id: "home",
+    title: "开始游戏",
+    scene: "home",
+    sceneLabel: "首页启动",
+    description:
+      "从当前游戏开始玩、打开实例管理或导入整合包。便签和本次启动反馈的提案放在当前游戏旁。",
+  },
+  {
+    id: "instances",
+    title: "游戏实例",
+    description:
+      "在这里找回本机游戏、导入整合包、选择实例和管理每份游戏的设置与 Mod。",
+  },
+  {
+    id: "download",
+    title: "下载中心",
+    scene: "discover",
+    sceneLabel: "收藏与试玩",
+    description:
+      "原版游戏、模组、整合包、光影包、材质包、数据包和任务都在这里。「想试试」是资源列表里新增收藏动作的提案。",
+  },
+  {
+    id: "java",
+    title: "Java 环境",
+    description:
+      "在这里扫描、添加、下载 Java，也可以给每份游戏选版本。启动时缺 Java 的提示是一个就近处理的入口。",
+  },
+  {
+    id: "tools",
+    title: "运行与诊断",
+    scene: "records",
+    sceneLabel: "启动记录",
+    description:
+      "这里集中查看游戏的运行情况和日志。提案让玩家从刚才那次启动直接看到发生了什么。",
+  },
+  {
+    id: "settings",
+    title: "设置",
+    description:
+      "从侧栏底部进入设置，调整外观、版本隔离、游戏窗口出现后的行为和下载偏好。",
+  },
+];
+const reference = document.querySelector("#reference");
+const referenceNav = document.querySelector("#reference-nav");
+const scenePicker = document.querySelector("#scene");
+for (const page of clientPages) {
+  const link = document.createElement("a");
+  link.dataset.screen = page.id;
+  link.textContent = page.title;
+  referenceNav.append(link);
+  if (page.scene) {
+    scenePicker.add(
+      new Option(page.title + " · " + page.sceneLabel, page.scene),
+    );
+  }
+}
 const show = document.querySelector("#page");
 const gamePicker = document.querySelector("#game");
 const scenario = document.querySelector("#scenario");
@@ -128,11 +186,46 @@ function actionButton(
 function route() {
   const [view, query = ""] = location.hash.slice(1).split("?");
   const params = new URLSearchParams(query);
+  const owner = clientPages.find((page) => page.scene === view);
   return {
-    view: ["home", "discover", "records"].includes(view) ? view : "home",
+    view: owner?.scene ?? "client",
+    page:
+      owner ??
+      clientPages.find((page) => page.id === params.get("screen")) ??
+      clientPages[0],
     id: params.get("game") ?? "forest",
     run: params.get("run"),
   };
+}
+function referenceHash(screen, game, run) {
+  const params = new URLSearchParams({ screen, game });
+  if (screen === "tools" && run) params.set("run", run);
+  return "#client?" + params;
+}
+function renderReference(page, game, run) {
+  for (const link of referenceNav.children) {
+    link.href = referenceHash(link.dataset.screen, game, run);
+    if (link.dataset.screen === page.id)
+      link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  const src = "current/" + page.id + ".png";
+  const image = document.querySelector("#reference-image");
+  image.alt = "当前客户端的「" + page.title + "」页面，左侧为完整侧栏。";
+  image.src = src;
+  document.querySelector("#reference-caption").textContent =
+    page.title + " · 现有界面截图";
+  document.querySelector("#original-image").href = src;
+  document.querySelector("#reference-description").textContent =
+    page.description;
+  const tryScene = document.querySelector("#try-scene");
+  tryScene.hidden = !page.scene;
+  if (page.scene) {
+    const params = new URLSearchParams({ game });
+    if (page.id === "tools" && run) params.set("run", run);
+    tryScene.href = "#" + page.scene + "?" + params;
+    tryScene.textContent = "试用提案 · " + page.sceneLabel;
+  }
 }
 function navigate(view, id, run) {
   const q = new URLSearchParams({ game: id });
@@ -301,7 +394,7 @@ function home(game) {
       "</div>";
   const saved = resources.filter((x) => game.saved.has(x.id));
   return (
-    '<div class="page-head"><h1>我的游戏</h1></div><section class="hero"><figure class="cover"><img alt="" src="' +
+    '<div class="page-head"><h1>开始游戏</h1></div><section class="hero"><figure class="cover"><img alt="" src="' +
     asset +
     'taiga-valley.webp"><figcaption><h2>' +
     escape(game.name) +
@@ -370,7 +463,7 @@ function discover(game) {
     .join("");
   const saved = resources.filter((x) => game.saved.has(x.id));
   return (
-    '<div class="page-head"><h1>找资源</h1><p>给「' +
+    '<div class="page-head"><h1>资源收藏与试玩</h1><p>给「' +
     escape(game.name) +
     '」挑点新东西</p></div><div class="resources"><ul class="list">' +
     list +
@@ -477,8 +570,24 @@ function records(game, namedRun) {
 }
 function paint(focusPage = false) {
   paintedHash = location.hash;
-  const { view, id, run } = route(),
-    game = getGame(id);
+  const { view, page, id, run } = route();
+  const wasReference = !reference.hidden;
+  const inReference = view === "client";
+  reference.hidden = !inReference;
+  show.hidden = inReference;
+  document.querySelector("#scene-toolbar").hidden = inReference;
+  document.querySelector(".sim").hidden = inReference;
+  if (inReference) {
+    renderReference(page, id, run);
+    if (focusPage && !wasReference)
+      referenceNav.querySelector('[aria-current="page"]').focus();
+    return;
+  }
+  scenePicker.value = view;
+  const back = document.querySelector("#back-reference");
+  back.href = referenceHash(page.id, id, run);
+  back.textContent = "返回「" + page.title + "」现有界面";
+  const game = getGame(id);
   const previous = document.activeElement?.closest("[data-act]");
   const prevAction = previous?.dataset.act,
     prevKey = previous?.dataset.key;
@@ -494,10 +603,6 @@ function paint(focusPage = false) {
       )
       .join("");
   gamePicker.value = game ? id : "";
-  for (const b of document.querySelectorAll("nav button")) {
-    if (b.dataset.nav === view) b.setAttribute("aria-current", "page");
-    else b.removeAttribute("aria-current");
-  }
   const selected = game && (run ? getRun(game, run) : game.runs[0]);
   const key =
     view === "records" && game && selected ? game.id + "/" + selected.id : "";
@@ -686,10 +791,6 @@ document.addEventListener("click", async (event) => {
   const { id } = route(),
     game = getGame(id),
     key = node.dataset.key;
-  if (node.dataset.nav) {
-    navigate(node.dataset.nav, id);
-    return;
-  }
   const attempt = getRun(game, key);
   switch (node.dataset.act) {
     case "close":
@@ -803,6 +904,9 @@ document.addEventListener("click", async (event) => {
     }
   }
 });
+scenePicker.addEventListener("change", () =>
+  navigate(scenePicker.value, route().id),
+);
 gamePicker.addEventListener("change", () =>
   navigate(route().view, gamePicker.value),
 );
