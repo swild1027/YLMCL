@@ -12,6 +12,7 @@ The **v0.1.0 early preview** shipped a portable Windows x64 desktop executable, 
 
 - [Build, run and test](docs/DEVELOPMENT.md) — prerequisites, commands by change type and Windows desktop verification.
 - [Architecture](docs/ARCHITECTURE.md) and [interfaces](docs/INTERFACES.md) — module ownership, shared contracts and entry points.
+- [Architecture research report](docs/ARCHITECTURE-REPORT.md) — proposed deployment engine, trade-offs, publication model and phased validation (Chinese).
 - [Compatibility](docs/COMPATIBILITY.md) and [sample support matrix](fixtures/m3/support-matrix.json) — design boundaries and evidence for specific combinations.
 - [Contributing](CONTRIBUTING.md) — local commits and pull requests. Issues and pull requests are welcome.
 
