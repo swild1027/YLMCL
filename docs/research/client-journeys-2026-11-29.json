@@ -1,0 +1,195 @@
+{
+  "date": "2026-11-29",
+  "baseline": "4282a4c150dffdc74a1aa43a6f974b97af92ce8a",
+  "productionFingerprint": "ed6f86b63850bb88ec50699402ac755f5cab6dea0dd9fa3ee11eb3d396ed600d",
+  "coverage": "Current working tree, Vite native-mode production frontend in a new local headless Edge context. IPC is a controlled fixture. No JVM, live account, real resource provider, user files or actual Tauri runtime in this probe.",
+  "replications": 2,
+  "identicalObservations": true,
+  "browser": "158.0.4370.45",
+  "playwrightCore": "1.65.1",
+  "sourceHashes": {
+    "frontend/src/components/NativeRuntime.tsx": "e1730ef0e5f9346559d525e8f67bfa5c76e0634f005b9af6f77c8aaf900afcec",
+    "frontend/src/pages/NativeMaintenance.tsx": "983cbadc32750760f4fac8081cc2b28714f3486ef6c5f022c67b42b7bbdf4c3a",
+    "frontend/src/pages/ResourceResults.tsx": "932557618140d32a8678b513286ebf8810787212ee37818f0d2bd055443ce004",
+    "docs/research/probe-client-journeys.mjs": "d907e438737d08b9d1c35df8ef4d6479b347ae0f290fd0175df66b391fb52661"
+  },
+  "observations": [
+    {
+      "case": "pre-process-error",
+      "width": 1280,
+      "height": 820,
+      "history": false,
+      "target": "forest",
+      "homeError": "磁盘空间不足。请释放一些空间后重试。",
+      "diagnosticsRetainsError": false,
+      "sessions": "还没有运行记录。",
+      "logText": "最近会话日志\n\n没有可显示的运行日志。",
+      "launchCalls": 1
+    },
+    {
+      "case": "pre-process-error",
+      "width": 1280,
+      "height": 820,
+      "history": true,
+      "target": "forest",
+      "homeError": "磁盘空间不足。请释放一些空间后重试。",
+      "diagnosticsRetainsError": false,
+      "sessions": "已退出\nPID 1024 · 退出码 0",
+      "logText": "最近会话日志\n复制日志\n仅供对照：上一次游戏已正常退出。",
+      "launchCalls": 1
+    },
+    {
+      "case": "diagnostic-target",
+      "width": 1280,
+      "height": 820,
+      "requested": "valley",
+      "target": "valley",
+      "launchEnabled": true,
+      "paneText": "运行与诊断\n选择实例\n林间生存\n河谷手记\n版本设置\n会话与日志\n启动游戏\n刷新运行状态\n读取最近日志\n\n启动器默认身份：Miner · 单版本登录优先\n\n还没有运行记录。",
+      "launchCalls": 0
+    },
+    {
+      "case": "diagnostic-target",
+      "width": 1280,
+      "height": 820,
+      "requested": "deleted-game",
+      "target": "forest",
+      "launchEnabled": true,
+      "paneText": "运行与诊断\n选择实例\n林间生存\n河谷手记\n版本设置\n会话与日志\n启动游戏\n刷新运行状态\n读取最近日志\n\n启动器默认身份：Miner · 单版本登录优先\n\n还没有运行记录。",
+      "launchCalls": 0
+    },
+    {
+      "case": "mixed-catalog",
+      "width": 1280,
+      "height": 820,
+      "duringSlow": 20,
+      "afterBoth": 40,
+      "pages": [
+        [
+          "modrinth-v2",
+          0
+        ],
+        [
+          "modrinth-v2",
+          0
+        ],
+        [
+          "curseforge-v1",
+          0
+        ],
+        [
+          "modrinth-v2",
+          10
+        ],
+        [
+          "curseforge-v1",
+          10
+        ]
+      ]
+    },
+    {
+      "case": "pre-process-error",
+      "width": 900,
+      "height": 620,
+      "history": false,
+      "target": "forest",
+      "homeError": "磁盘空间不足。请释放一些空间后重试。",
+      "diagnosticsRetainsError": false,
+      "sessions": "还没有运行记录。",
+      "logText": "最近会话日志\n\n没有可显示的运行日志。",
+      "launchCalls": 1
+    },
+    {
+      "case": "pre-process-error",
+      "width": 900,
+      "height": 620,
+      "history": true,
+      "target": "forest",
+      "homeError": "磁盘空间不足。请释放一些空间后重试。",
+      "diagnosticsRetainsError": false,
+      "sessions": "已退出\nPID 1024 · 退出码 0",
+      "logText": "最近会话日志\n复制日志\n仅供对照：上一次游戏已正常退出。",
+      "launchCalls": 1
+    },
+    {
+      "case": "diagnostic-target",
+      "width": 900,
+      "height": 620,
+      "requested": "valley",
+      "target": "valley",
+      "launchEnabled": true,
+      "paneText": "运行与诊断\n选择实例\n林间生存\n河谷手记\n版本设置\n会话与日志\n启动游戏\n刷新运行状态\n读取最近日志\n\n启动器默认身份：Miner · 单版本登录优先\n\n还没有运行记录。",
+      "launchCalls": 0
+    },
+    {
+      "case": "diagnostic-target",
+      "width": 900,
+      "height": 620,
+      "requested": "deleted-game",
+      "target": "forest",
+      "launchEnabled": true,
+      "paneText": "运行与诊断\n选择实例\n林间生存\n河谷手记\n版本设置\n会话与日志\n启动游戏\n刷新运行状态\n读取最近日志\n\n启动器默认身份：Miner · 单版本登录优先\n\n还没有运行记录。",
+      "launchCalls": 0
+    },
+    {
+      "case": "mixed-catalog",
+      "width": 900,
+      "height": 620,
+      "duringSlow": 20,
+      "afterBoth": 40,
+      "pages": [
+        [
+          "modrinth-v2",
+          0
+        ],
+        [
+          "modrinth-v2",
+          0
+        ],
+        [
+          "curseforge-v1",
+          0
+        ],
+        [
+          "modrinth-v2",
+          10
+        ],
+        [
+          "curseforge-v1",
+          10
+        ]
+      ]
+    }
+  ],
+  "conceptCheck": {
+    "scope": "file URL, in-memory game and resource examples; clipboard success and denial controlled in final check.",
+    "viewports": [
+      {
+        "width": 1280,
+        "height": 820,
+        "externalRequests": 0,
+        "ok": true
+      },
+      {
+        "width": 900,
+        "height": 620,
+        "externalRequests": 0,
+        "ok": true
+      },
+      {
+        "width": 390,
+        "height": 740,
+        "externalRequests": 0,
+        "ok": true
+      }
+    ],
+    "pageErrors": [],
+    "paths": [
+      "home note edit and restore after trial",
+      "per-attempt history, missing Java to window and exit, explicit player marker",
+      "known and unknown failures, compare, preview/editable help text, clipboard handling",
+      "per-game wishlist, ineligible shader held, create trial and return to original",
+      "valid empty and invalid target, missing attempt, two simulated games with independent stages"
+    ]
+  }
+}

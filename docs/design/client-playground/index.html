@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <meta name="color-scheme" content="dark" />
+    <title>YLMCL · 客户端体验样稿</title>
+    <link rel="stylesheet" href="style.css" />
+    <script defer src="playground.js"></script>
+  </head>
+  <body>
+    <header class="appbar">
+      <div class="bar-inner">
+        <button class="brand" data-nav="home" aria-label="回到我的游戏">
+          <svg viewBox="0 0 30 32" width="23" height="25" aria-hidden="true">
+            <path
+              d="M2 4h7v8h5v6h3v-6h5V4h7v12h-6v6h-5v9h-8v-9H5v-6H2Z"
+              fill="currentColor"
+            />
+          </svg>
+          <strong>YLMCL</strong>
+        </button>
+        <nav aria-label="样稿页面">
+          <button data-nav="home">我的游戏</button>
+          <button data-nav="discover">找资源</button>
+          <button data-nav="records">启动记录</button>
+        </nav>
+        <label class="switcher"
+          >当前游戏
+          <select id="game" aria-label="当前游戏"></select
+        ></label>
+      </div>
+    </header>
+    <main id="page" class="wrap" tabindex="-1"></main>
+    <aside class="sim" aria-label="交互样稿的演示控制">
+      <div class="sim-inner">
+        <p><strong>交互样稿</strong><span>示例游戏，刷新后重置。</span></p>
+        <div>
+          <label
+            >下次启动
+            <select id="scenario">
+              <option value="missing">缺少 Java 21</option>
+              <option value="slow">迟迟没有窗口</option>
+              <option value="early">窗口出现前退出</option>
+              <option value="disk">磁盘空间不足</option>
+              <option value="normal">正常打开</option>
+            </select></label
+          ><button id="advance" class="small" hidden></button>
+        </div>
+      </div>
+    </aside>
+    <p
+      class="sr"
+      id="announce"
+      role="status"
+      aria-live="polite"
+      aria-atomic="true"
+    ></p>
+    <dialog id="sheet" aria-labelledby="sheet-title">
+      <div id="sheet-body"></div>
+    </dialog>
+  </body>
+</html>
