@@ -98,6 +98,8 @@ const server = net.createServer();
 await new Promise((r) => server.listen(0, "127.0.0.1", r));
 const port = server.address().port;
 await new Promise((r) => server.close(r));
+await fs.mkdir(path.join(dir,"data"));
+await fs.writeFile(path.join(dir,"data/version-scan.json"),JSON.stringify({schema_version:1,automatic_started_unix_ms:1}));
 const child = spawn(
   exe,
   [
@@ -304,7 +306,14 @@ try {
     during = await sample();
     assert.equal(during.managers, 0);
     restored = await until(async () => (await targets()).find((t) => t.id !== original.id), "restored window");
-    restored = await until(async () => (await targets()).find((t) => t.id === restored.id && new URL(t.url).hash === route), "restored diagnostics route");
+    // The target inventory may omit a same-document fragment. Inspect the actual recreated page
+    // and its visible instance selector rather than inferring navigation from debugger metadata.
+    ws = new WebSocket(restored.webSocketDebuggerUrl);
+    await new Promise((resolve,reject)=>{ws.onopen=resolve;ws.onerror=reject;});
+    await until(async () => {
+      const seen=await evaluate('({route:location.hash,instance:document.querySelector(".native-diagnostics-toolbar select")?.value})');
+      return seen.route===route && seen.instance===instance.id;
+    }, "restored diagnostics route and selected instance");
   } else {
     const text = mode === "keep" ? "已检测到游戏窗口" : "游戏进程在窗口出现前已退出";
     await until(() => evaluate(`document.querySelector(".runtime-launch-progress")?.textContent.includes(${JSON.stringify(text)})`), text);
@@ -322,6 +331,7 @@ try {
     }
     during = await sample();
   }
+  const shownRoute=await evaluate("location.hash");
   if (clientJourney && mode === "keep") {
     const attemptId="native-preparation-failure";
     await assert.rejects(invoke("launch_instance",{instanceId:instance.id,attemptId,forceJava:path.join(dir,"absent","java.exe")}));
@@ -341,7 +351,7 @@ try {
     restoredMs: Math.round(performance.now() - started),
     oldPage: original.id,
     newPage: restored.id,
-    restoredRoute: new URL(restored.url).hash,
+    restoredRoute: shownRoute,
   };
   await fs.writeFile(
     path.join(dir, "game-window.json"),
