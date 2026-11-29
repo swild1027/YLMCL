@@ -121,6 +121,9 @@ pub struct RecoveryReport {
 /// instance remains the committed state. Overwritten files get a hard-link
 /// backup (copy fallback) and are restored in reverse order on failure.
 pub struct InstallTransaction {
+    /// Preconditions apply only during a live commit. Recovery undoes applied entries.
+    expected: std::collections::HashMap<PathBuf, Option<String>>,
+    absent_witnesses: Vec<PathBuf>,
     id: String,
     target_root: PathBuf,
     staging_root: PathBuf,
@@ -276,6 +279,8 @@ impl InstallTransaction {
             .map_err(|source| io_error("create_staging", &staging_root, source))?;
 
         let transaction = Self {
+            expected: Default::default(),
+            absent_witnesses: Vec::new(),
             id,
             target_root,
             staging_root,
@@ -420,6 +425,40 @@ impl InstallTransaction {
         self.stage_part(relative, part, integrity).await
     }
 
+    pub fn require_current(
+        &mut self,
+        relative: &Path,
+        sha1: Option<String>,
+    ) -> Result<(), StorageError> {
+        self.ensure_staging()?;
+        validate_relative(relative, &self.target_root)?;
+        self.expected.insert(relative.to_path_buf(), sha1);
+        Ok(())
+    }
+
+    pub fn require_absent(&mut self, relative: &Path) -> Result<(), StorageError> {
+        self.ensure_staging()?;
+        validate_relative(relative, &self.target_root)?;
+        self.absent_witnesses.push(relative.to_owned());
+        Ok(())
+    }
+
+    /// Stage local bookkeeping in the same commit, before the one game marker.
+    pub async fn stage_metadata<T: Serialize>(
+        &mut self,
+        relative: &Path,
+        value: &T,
+    ) -> Result<(), StorageError> {
+        self.ensure_staging()?;
+        validate_relative(relative, &self.target_root)?;
+        self.ensure_unique(relative)?;
+        let bytes = serde_json::to_vec(value).map_err(|source| StorageError::Json {
+            path: self.target_root.join(relative),
+            source,
+        })?;
+        self.stage_bytes(relative, &bytes, false).await
+    }
+
     pub async fn stage_json<T: Serialize>(
         &mut self,
         relative: impl AsRef<Path>,
@@ -490,6 +529,14 @@ impl InstallTransaction {
             });
         }
 
+        for relative in &self.absent_witnesses {
+            let path = self.target_root.join(relative);
+            match fs::symlink_metadata(&path).await {
+                Ok(_) => return Err(StorageError::PathConflict { path }),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(source) => return Err(io_error("inspect_witness", &path, source)),
+            }
+        }
         self.state = TxnState::Applying;
         self.write_manifest().await?;
 
@@ -621,6 +668,19 @@ impl InstallTransaction {
             Err(source) if source.kind() == std::io::ErrorKind::NotFound => false,
             Err(source) => return Err(io_error("stat_target", &target, source)),
         };
+        if let Some(expected) = self.expected.get(&entry.relative) {
+            let live = if existed {
+                Some(hash_file(&target).await?)
+            } else {
+                None
+            };
+            if &live != expected {
+                return Err(StorageError::PathConflict { path: target });
+            }
+            if live.as_deref() == Some(&entry.sha1) {
+                return Ok(());
+            }
+        }
         if existed {
             let backup = self
                 .staging_root
@@ -656,7 +716,14 @@ impl InstallTransaction {
         })?;
         write_atomic(&applied, &bytes).await?;
 
-        atomic_replace(&staged, &target).await
+        atomic_replace(&staged, &target).await?;
+        #[cfg(test)]
+        crash_tests::interrupt(if entry.is_marker {
+            "marker"
+        } else {
+            "material"
+        });
+        Ok(())
     }
 
     async fn rollback_entries(&self, entries: &[usize]) -> Result<(), StorageError> {
@@ -964,6 +1031,8 @@ async fn rollback_manifest(manifest: &Manifest, staging: &Path) -> Result<usize,
     for entry in manifest.entries.iter().rev() {
         if rollback_entry(&manifest.target_root, staging, entry).await? {
             restored += 1;
+            #[cfg(test)]
+            crash_tests::interrupt("recovery");
         }
     }
     Ok(restored)
@@ -1161,6 +1230,10 @@ async fn hash_file(path: &Path) -> Result<String, StorageError> {
     }
     Ok(hex::encode(hasher.finalize()))
 }
+
+#[cfg(test)]
+#[path = "install_crash_tests.rs"]
+mod crash_tests;
 
 #[cfg(test)]
 mod tests {

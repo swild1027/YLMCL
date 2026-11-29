@@ -91,6 +91,8 @@ async fn running_pack(
 ) {
     let started = app
         .start_download(DownloadRecipe::PreparePack(ImportModpackRequest {
+            update_from: None,
+            keep_repair_materials: None,
             path,
             name: None,
             java: None,

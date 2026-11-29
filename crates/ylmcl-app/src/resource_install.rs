@@ -1030,7 +1030,16 @@ impl AppService {
             }
         }
 
+        let origin = ylmcl_contract::PlatformPackOrigin {
+            source: request.source,
+            project_id: request.project_id.clone(),
+            version_id: resolved.version_id.clone(),
+            file_id: request.file_id.clone(),
+            archive_sha1: resolved.sha1.clone(),
+        };
         let request = ImportModpackRequest {
+            update_from: None,
+            keep_repair_materials: None,
             path: path.clone(),
             name: request.name.or_else(|| {
                 Path::new(&resolved.file_name)
@@ -1046,6 +1055,19 @@ impl AppService {
         };
         // The container is only a transport artifact once the import ran.
         let _ = std::fs::remove_file(&path);
+        if let Ok(pack) = &imported {
+            let instance = crate::instances::load(&data_dir, &pack.instance.id)?;
+            let bytes = serde_json::to_vec(&origin)
+                .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+            ylmcl_storage::write_atomic(instance.dir.join("platform-pack.json"), &bytes)
+                .await
+                .map_err(|e| {
+                    CommandError::new(
+                        ErrorCode::InstallFailed,
+                        format!("整合包已导入，但来源记录未写入：{e}"),
+                    )
+                })?;
+        }
         if let (Ok(pack), Some(icon)) = (&imported, resolved.project_icon.as_deref()) {
             let cover = crate::version_pools::pack_cover(&data_dir, &pack.instance.id);
             if !cover.exists() {

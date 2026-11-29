@@ -7,7 +7,7 @@ import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
 
-const [exe, jdk, scratch, mode = "close"] = process.argv.slice(2);
+const [exe, jdk, scratch, mode = "close", journey] = process.argv.slice(2);
 if (![exe, jdk, scratch].every((v) => v && path.isAbsolute(v)))
   throw Error("Expected absolute launcher, JDK and scratch paths");
 assert.ok(["close", "keep", "early-exit", "slow"].includes(mode));
@@ -74,6 +74,13 @@ await fs.writeFile(
     mainClass: "WindowProbe",
   }),
 );
+const clientJourney = journey === "client-engineering";
+const mod = path.join(source,"Client/.minecraft/mods/probe-hud.jar");
+if (clientJourney) {
+  await fs.mkdir(path.dirname(mod),{ recursive:true });
+  await fs.writeFile(path.join(dir,"fabric.mod.json"), JSON.stringify({schemaVersion:1,id:"probe-hud",version:"1.0.0",name:"Probe HUD",environment:"client"}));
+  await exec(path.join(jdk,"bin/jar.exe"),["cf",mod,"-C",dir,"fabric.mod.json"],{windowsHide:true});
+}
 const zip = path.join(dir, "game.zip");
 await exec(
   "pwsh",
@@ -199,7 +206,7 @@ try {
     recipe: {
       kind: "import_pack",
       request: {
-        pack: { path: zip, name: "窗口回收测试", java },
+        pack: { path: zip, name: "窗口回收测试", java, ...(clientJourney ? {keep_repair_materials:true} : {}) },
         installer_java: null,
       },
     },
@@ -212,6 +219,44 @@ try {
     (i) => i.name === "窗口回收测试",
   );
   assert.ok(instance?.installed);
+  if (clientJourney) {
+    const game = await fs.realpath(instance.game_dir);
+    const within = path.relative(await fs.realpath(dir), game);
+    assert.ok(within && !within.startsWith("..") && !path.isAbsolute(within));
+    const resource = path.join(game,"mods/probe-hud.jar");
+    const before = await fs.readFile(resource);
+    const local = await invoke("play_checklist",{instanceId:instance.id});
+    const hud = local.mods.find((m)=>m.id==="probe-hud");
+    assert.equal(hud?.sha1,createHash("sha1").update(before).digest("hex"));
+    assert.equal(hud.client_only,true);
+    const snapshot=JSON.stringify(local);
+    for(const privateValue of [game, instance.id, instance.identity.uuid]) assert.ok(!snapshot.includes(privateValue));
+    const other={...local,mods:[]};
+    const comparison = await invoke("compare_play_checklists",{local:snapshot,other:JSON.stringify(other)});
+    assert.equal(comparison.client_only.length,1);
+    assert.deepEqual(await fs.readFile(resource),before);
+    await evaluate("location.hash = " + JSON.stringify("instances?version="+encodeURIComponent(instance.id)+"&tab=overview")+"; void 0");
+    await until(()=>evaluate('Array.from(document.querySelectorAll("button")).some(b=>b.textContent==="开黑前对个单")'),"instance checklist entry");
+    await evaluate('Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="开黑前对个单").click(); void 0');
+    await until(()=>evaluate('!!document.querySelector("dialog[open] input[type=file]")'),"checklist preview");
+    const friend=path.join(dir,"friends-checklist.json");
+    await fs.writeFile(friend,JSON.stringify(other));
+    const dom=await send("DOM.getDocument",{});
+    const picker=await send("DOM.querySelector",{nodeId:dom.root.nodeId,selector:"dialog[open] input[type=file]"});
+    await send("DOM.setFileInputFiles",{nodeId:picker.nodeId,files:[friend]});
+    await until(()=>evaluate('document.querySelector("dialog[open]")?.textContent.includes("只有你的清单列出 probe-hud")'),"native read-only comparison");
+    await screenshot("friends-checklist.png");
+    await evaluate('document.querySelector(\'dialog[open] button[aria-label="关闭对话框"]\').click(); void 0');
+    await fs.rename(resource,path.join(dir,"removed-probe-hud.jar"));
+    await fs.rename(zip,path.join(dir,"original-moved.zip"));
+    const preview=await invoke("pack_repair_preview",{instanceId:instance.id});
+    assert.deepEqual(preview.missing,["mods/probe-hud.jar"]);
+    const confirmation={instanceId:instance.id,token:preview.plan_token,requestId:"windows-pack-repair"};
+    assert.equal(await invoke("repair_pack_members",confirmation),1);
+    assert.equal(await invoke("repair_pack_members",confirmation),1);
+    assert.deepEqual(await fs.readFile(resource),before);
+    await fs.writeFile(path.join(dir,"client-journey.json"),JSON.stringify({local,comparison,preview,restored:true},null,2));
+  }
   if (mode === "keep") {
     await evaluate('location.hash = "settings?section=launch"; void 0');
     await until(() => evaluate('document.querySelector(".native-settings select option[value=keep_open]") !== null'), "launch window setting");
@@ -269,13 +314,23 @@ try {
       const terminal = (await invoke("list_instance_sessions", { instanceId: instance.id })).sessions[0];
       assert.equal(terminal.exit_code, 7);
       await until(() => evaluate('document.querySelector(".runtime-launch-progress pre")?.textContent.includes("WINDOW_PROBE_FAILED")'), "early exit log");
-      await until(() => evaluate('document.querySelector(".runtime-sessions")?.textContent.includes("退出码 7") && !document.querySelector(\'[data-action="launch"]\')?.disabled'), "consistent exit and launch controls");
+      await until(() => evaluate('document.querySelector(".native-runtime")?.textContent.includes("退出码 7") && !document.querySelector(\'[data-action="launch"]\')?.disabled'), "consistent exit and launch controls");
       await screenshot("early-exit.png");
     } else {
       await until(async () => (await invoke("list_instance_sessions", { instanceId: instance.id })).sessions[0]?.exit_code === 0, "normal game exit");
       assert.equal((await targets())[0]?.id, original.id);
     }
     during = await sample();
+  }
+  if (clientJourney && mode === "keep") {
+    const attemptId="native-preparation-failure";
+    await assert.rejects(invoke("launch_instance",{instanceId:instance.id,attemptId,forceJava:path.join(dir,"absent","java.exe")}));
+    const history=await invoke("launch_attempts",{instanceId:instance.id});
+    assert.ok(history.some((a)=>a.session_id===game.session_id));
+    assert.ok(history.some((a)=>a.id===attemptId && a.error && !a.session_id));
+    await evaluate("location.hash = "+JSON.stringify("tools?"+new URLSearchParams({instance:instance.id,attempt:attemptId}))+"; void 0");
+    await until(()=>evaluate('document.querySelector(".runtime-record")?.textContent.includes("本次没有游戏日志")'),"retained native pre-process failure");
+    await screenshot("this-attempt.png");
   }
   const report = {
     mode,

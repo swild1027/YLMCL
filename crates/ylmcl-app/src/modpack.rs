@@ -36,6 +36,7 @@ mod ftb;
 mod hmcl;
 mod packwiz;
 pub(crate) mod prism;
+mod reserve;
 mod solder;
 
 enum PackFormat {
@@ -307,6 +308,16 @@ async fn import_plan(
         .map_err(|error| {
             CommandError::invalid_argument(format!("无法读取整合包校验值：{error}"))
         })?;
+    if let Some(binding) = &request.update_from {
+        let prior = instances::load(data_dir, &binding.instance_id)?;
+        if prior.document.source.id != binding.previous_source
+            || pack_sha1 != binding.candidate_sha1
+        {
+            return Err(CommandError::invalid_argument(
+                "原实例或候选包已改变，请重新查看两份包。",
+            ));
+        }
+    }
     let name = request
         .name
         .as_deref()
@@ -477,7 +488,21 @@ async fn import_plan(
                 let _ = ylmcl_storage::write_atomic_blocking(&pack_cover, &bytes);
             }
         }
+        let materials = request
+            .keep_repair_materials
+            .map(|keep| reserve::ImportMaterials {
+                source: &request.path,
+                sha: &pack_sha1,
+                keep,
+                archive_members: reserve::archive_members(archive.as_ref(), &overrides),
+                plan: &plan,
+                components: overrides.archives.len(),
+                update_from: request.update_from.clone(),
+            });
         let stats = populate(service, job, &game_dir, archive, overrides, &plan).await?;
+        if let Some(materials) = materials {
+            reserve::retain(&instance, materials, job).await?;
+        }
         job.checkpoint().await?;
         if matches!(source, PackFormat::Client) {
             instances::pin_imported_client(&mut instance, &plan.minecraft)?;
@@ -1259,6 +1284,8 @@ mod tests {
         .unwrap();
         let result = service
             .import_modpack(ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: None,
                 path,
                 name: None,
                 java: None,
@@ -1325,6 +1352,8 @@ mod tests {
         .unwrap();
         let result = service
             .import_modpack(ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: None,
                 path,
                 name: None,
                 java: None,
@@ -1420,6 +1449,8 @@ mod tests {
             .unwrap();
             let imported = service
                 .import_modpack(ImportModpackRequest {
+                    update_from: None,
+                    keep_repair_materials: None,
                     path,
                     name: None,
                     java: None,
@@ -1447,6 +1478,129 @@ mod tests {
                 assert!(instances::list(data.path()).unwrap().instances.is_empty());
             }
             server.await.unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn private_archive_repairs_only_confirmed_missing_materials_after_reopening() {
+        for keep in [true, false] {
+            let data = data_dir();
+            let path = data.path().join("from-a-friend.mrpack");
+            let index = serde_json::json!({"formatVersion":1,"game":"minecraft","versionId":"private-1","name":"Private",
+                "dependencies":{"minecraft":"1.20.1","fabric-loader":"0.16.9"},"files":[]});
+            std::fs::write(
+                &path,
+                zip(&[
+                    (MODRINTH_INDEX_ENTRY, index.to_string().as_bytes()),
+                    ("overrides/mods/shared.jar", b"from archive"),
+                    ("overrides/mods/optional.jar", b"optional"),
+                    ("overrides/config/custom.txt", b"default"),
+                ]),
+            )
+            .unwrap();
+            let config = AppConfig {
+                data_dir: Some(data.path().to_path_buf()),
+                ..Default::default()
+            };
+            let service = AppService::new(config.clone()).unwrap();
+            let imported = service
+                .import_modpack(ImportModpackRequest {
+                    path: path.clone(),
+                    name: None,
+                    java: None,
+                    keep_repair_materials: Some(keep),
+                    update_from: None,
+                })
+                .await
+                .unwrap();
+            let game = &imported.instance.game_dir;
+            let id = &imported.instance.id;
+            drop(service);
+            let update_service = AppService::new(config.clone()).unwrap();
+            assert!(
+                update_service
+                    .pack_update_preview(id, path.clone())
+                    .await
+                    .unwrap()
+                    .same_archive
+            );
+            if keep {
+                let new_path = data.path().join("same-name-new-pack.mrpack");
+                let new_bytes = zip(&[
+                    (MODRINTH_INDEX_ENTRY, index.to_string().as_bytes()),
+                    ("overrides/mods/new.jar", b"new"),
+                ]);
+                std::fs::write(&new_path, &new_bytes).unwrap();
+                let comparison = update_service
+                    .pack_update_preview(id, new_path.clone())
+                    .await
+                    .unwrap();
+                assert_eq!(comparison.added, ["mods/new.jar"]);
+                assert_eq!(comparison.absent, ["mods/optional.jar", "mods/shared.jar"]);
+                let update = ImportModpackRequest {
+                    path: new_path.clone(),
+                    name: Some("Private".into()),
+                    java: None,
+                    keep_repair_materials: Some(false),
+                    update_from: Some(comparison.binding),
+                };
+                std::fs::copy(&path, &new_path).unwrap();
+                assert!(update_service.import_modpack(update.clone()).await.is_err());
+                std::fs::write(&new_path, new_bytes).unwrap();
+                let next = update_service.import_modpack(update).await.unwrap();
+                assert_ne!(next.instance.id, *id);
+                assert!(next.instance.game_dir.join("mods/new.jar").is_file());
+                assert!(game.join("mods/shared.jar").is_file());
+            }
+            drop(update_service);
+            std::fs::remove_file(path).unwrap();
+            std::fs::write(game.join("config/custom.txt"), b"my changes").unwrap();
+            std::fs::rename(
+                game.join("mods/optional.jar"),
+                game.join("mods/optional.jar.disabled"),
+            )
+            .unwrap();
+            std::fs::remove_file(game.join("mods/shared.jar")).unwrap();
+            let reopened = AppService::new(config).unwrap();
+            let plan = reopened.pack_repair_preview(id).await.unwrap().unwrap();
+            assert_eq!(plan.retained, keep);
+            assert_eq!(plan.changed, ["mods/optional.jar"]);
+            if keep {
+                assert_eq!(plan.missing, ["mods/shared.jar"]);
+                std::fs::write(game.join("mods/shared.jar"), b"late external edit").unwrap();
+                assert!(reopened
+                    .repair_pack_members(id, &plan.plan_token, "repair-A")
+                    .await
+                    .is_err());
+                assert_eq!(
+                    std::fs::read(game.join("mods/shared.jar")).unwrap(),
+                    b"late external edit"
+                );
+                std::fs::remove_file(game.join("mods/shared.jar")).unwrap();
+                let plan = reopened.pack_repair_preview(id).await.unwrap().unwrap();
+                for _ in 0..2 {
+                    assert_eq!(
+                        reopened
+                            .repair_pack_members(id, &plan.plan_token, "repair-B")
+                            .await
+                            .unwrap(),
+                        1
+                    );
+                }
+                assert_eq!(
+                    std::fs::read(game.join("mods/shared.jar")).unwrap(),
+                    b"from archive"
+                );
+            } else {
+                assert_eq!(plan.unavailable, ["mods/shared.jar"]);
+                assert_eq!(plan.retained_bytes, 0);
+            }
+            assert_eq!(
+                std::fs::read(game.join("config/custom.txt")).unwrap(),
+                b"my changes"
+            );
+            assert!(game.join("mods/optional.jar.disabled").is_file());
+            assert!(!game.join("mods/optional.jar").exists());
         }
     }
 
@@ -1500,6 +1654,8 @@ mod tests {
 
         let first = service
             .import_modpack(ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: None,
                 path: path.clone(),
                 name: Some("First".into()),
                 java: None,
@@ -1511,6 +1667,8 @@ mod tests {
         std::fs::write(&first_file, b"local edit").unwrap();
         let second = service
             .import_modpack(ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: None,
                 path,
                 name: Some("Second".into()),
                 java: None,
@@ -1566,6 +1724,8 @@ mod tests {
         .unwrap();
         let imported = service
             .import_modpack(ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: None,
                 path,
                 name: None,
                 java: None,
@@ -1651,6 +1811,8 @@ mod tests {
         .unwrap();
         let imported = service
             .import_modpack(ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: None,
                 path,
                 name: None,
                 java: None,
@@ -1697,6 +1859,8 @@ mod tests {
         .unwrap();
         let error = service
             .import_modpack(ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: None,
                 path,
                 name: None,
                 java: None,
@@ -1739,6 +1903,8 @@ mod tests {
             .unwrap();
             let result = service
                 .import_modpack(ImportModpackRequest {
+                    update_from: None,
+                    keep_repair_materials: None,
                     path,
                     name: None,
                     java: None,
@@ -1804,6 +1970,8 @@ mod tests {
             .unwrap();
             let imported = service
                 .import_modpack(ImportModpackRequest {
+                    update_from: None,
+                    keep_repair_materials: None,
                     path,
                     name: None,
                     java: None,
@@ -1851,6 +2019,8 @@ mod tests {
         .unwrap();
         let imported = service
             .import_modpack(ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: None,
                 path,
                 name: None,
                 java: None,
@@ -1903,6 +2073,8 @@ mod tests {
         .unwrap();
         let error = service
             .import_modpack(ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: None,
                 path,
                 name: None,
                 java: None,
@@ -1950,6 +2122,8 @@ mod tests {
         .unwrap();
         let imported = service
             .import_modpack(ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: None,
                 path,
                 name: None,
                 java: None,
@@ -2025,6 +2199,8 @@ mod tests {
         })
         .unwrap()
         .import_modpack(ImportModpackRequest {
+            update_from: None,
+            keep_repair_materials: None,
             path,
             name: Some("Imported pack".to_string()),
             java: None,
@@ -2076,6 +2252,8 @@ mod tests {
         .unwrap();
         let response = service
             .import_modpack(ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: None,
                 path,
                 name: Some("My CurseForge pack".into()),
                 java: None,
@@ -2109,6 +2287,8 @@ mod tests {
         })
         .unwrap()
         .import_modpack(ImportModpackRequest {
+            update_from: None,
+            keep_repair_materials: None,
             path,
             name: None,
             java: None,

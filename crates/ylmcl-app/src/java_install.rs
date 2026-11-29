@@ -48,6 +48,15 @@ impl AppService {
         major: i32,
         cancel: Option<&ylmcl_download::CancelToken>,
     ) -> Result<JavaRuntime, CommandError> {
+        self.ensure_java_for(major, cancel, None).await
+    }
+
+    pub(crate) async fn ensure_java_for(
+        &self,
+        major: i32,
+        cancel: Option<&ylmcl_download::CancelToken>,
+        attempt: Option<&mut crate::launch_attempt::Attempt>,
+    ) -> Result<JavaRuntime, CommandError> {
         let cancellation = async {
             match cancel {
                 Some(token) => token.wait().await,
@@ -64,6 +73,9 @@ impl AppService {
             self.start_download(ylmcl_contract::DownloadRecipe::Java(JavaInstallRequest {
                 release,
             }))?;
+        if let Some(attempt) = attempt {
+            attempt.java_task(&task.task_id).await;
+        }
         tokio::select! {
             biased;
             _ = &mut cancellation => {

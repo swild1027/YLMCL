@@ -115,6 +115,47 @@ impl AppService {
         instances::list(self.require_data_dir()?)
     }
 
+    /// Fold a committed game-root receipt back into a stale registry document on reopening.
+    pub async fn open_instances(&self) -> Result<ListInstancesResponse, CommandError> {
+        let base = self.require_data_dir()?.to_owned();
+        let worker_error =
+            |e: tokio::task::JoinError| CommandError::new(ErrorCode::InstallFailed, e.to_string());
+        let (mut registry, pending) = tokio::task::spawn_blocking(move || {
+            let mut registry = instances::load_registry(&base)?;
+            let mut pending = Vec::new();
+            for (index, game) in registry.instances.iter().enumerate() {
+                if game.preserves_existing_layout() {
+                    continue;
+                }
+                match ylmcl_storage::revision::read_head(&game.game_dir(), game.id()) {
+                    Ok(Some(head)) if game.last_publication() != Some(&head.publication) => {
+                        pending.push(index)
+                    }
+                    Err(e) => registry.issues.push(ylmcl_contract::InstanceIssue {
+                        path: game.instance_file(),
+                        message: e.to_string(),
+                    }),
+                    _ => {}
+                }
+            }
+            Ok::<_, CommandError>((registry, pending))
+        })
+        .await
+        .map_err(worker_error)??;
+        for i in pending {
+            let instance = &mut registry.instances[i];
+            if let Err(e) = instances::reconcile_install(instance).await {
+                registry.issues.push(ylmcl_contract::InstanceIssue {
+                    path: instance.instance_file(),
+                    message: e.message,
+                });
+            }
+        }
+        tokio::task::spawn_blocking(move || registry.into_response())
+            .await
+            .map_err(worker_error)
+    }
+
     /// One instance as persisted, with disk facts (installed) and selection.
     pub fn instance(&self, instance_id: &str) -> Result<InstanceSummary, CommandError> {
         let registry = instances::find(self.require_data_dir()?, instance_id)?;
@@ -162,10 +203,75 @@ impl AppService {
         result
     }
 
+    pub async fn explain_material(
+        &self,
+        id: &str,
+        relative: Option<&str>,
+    ) -> Result<Option<ylmcl_contract::MaterialExplanation>, CommandError> {
+        let mut game = instances::load(self.require_data_dir()?, id)?;
+        let root = game.game_dir();
+        if game.preserves_existing_layout() || !root.join(".ylmcl/revisions").is_dir() {
+            return Ok(None);
+        }
+        instances::reconcile_install(&mut game).await?;
+        let lease = ylmcl_orchestrator::lock_client_root(&root)
+            .await
+            .map_err(crate::install_events::install_error)?;
+        let Some(manifest) = lease
+            .manifest(id)
+            .await
+            .map_err(crate::install_events::install_error)?
+        else {
+            return Ok(None);
+        };
+        let key = relative
+            .map(|r| ylmcl_core::SafeRelativePath::parse(r).map(|p| p.as_str().to_lowercase()))
+            .transpose()
+            .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+        let material = key.as_ref().and_then(|k| manifest.materials.get(k));
+        Ok(Some(ylmcl_contract::MaterialExplanation {
+            publication: manifest.head.publication,
+            number: manifest.head.number,
+            isolated: manifest.head.isolated,
+            documents: manifest.documents,
+            total: manifest.materials.len(),
+            examples: std::iter::once(manifest.head.marker.to_string_lossy().replace('\\', "/"))
+                .chain(
+                    manifest
+                        .materials
+                        .keys()
+                        .filter(|k| k.starts_with("libraries/"))
+                        .take(3)
+                        .cloned(),
+                )
+                .collect(),
+            path: key,
+            sha1: material.map(|m| m.sha1.clone()),
+            owned: material.map(|m| m.owned),
+        }))
+    }
+
     pub fn instance_log_tail(&self, instance_id: &str) -> Result<String, CommandError> {
+        self.session_log_tail(instance_id, None)
+    }
+
+    pub fn session_log_tail(
+        &self,
+        instance_id: &str,
+        session_id: Option<&str>,
+    ) -> Result<String, CommandError> {
         use std::io::{Read, Seek, SeekFrom};
         let reports = self.list_instance_sessions(instance_id)?;
-        let Some(latest) = reports.sessions.iter().max_by_key(|s| s.started_unix_ms) else {
+        let logs = reports
+            .sessions
+            .iter()
+            .filter(|session| session_id.is_none_or(|id| session.session_id == id));
+        let Some(latest) = logs.max_by_key(|s| s.started_unix_ms) else {
+            if session_id.is_some() {
+                return Err(CommandError::invalid_argument(
+                    "这份游戏中找不到指定运行记录。",
+                ));
+            }
             return Ok(String::new());
         };
         let instance = self.instance(instance_id)?;

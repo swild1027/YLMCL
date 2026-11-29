@@ -149,16 +149,18 @@ impl AppService {
     ) -> Result<CreateAndInstallResponse, CommandError> {
         request.validate()?;
         let data_dir = self.require_data_dir()?.to_path_buf();
-        // One confirmation at a time. The install job has its own single-job
-        // gate; this lock protects the create + persist window.
-        let _guard = self.install_request_lock.lock().map_err(|_| {
-            CommandError::new(
-                ErrorCode::InstallFailed,
-                "create/install coordination lock was poisoned",
-            )
-        })?;
+        // The request file lease serializes equal keys across desktop and CLI processes.
         let request_fingerprint = fingerprint(&request)?;
         let path = record_path(&data_dir, &request.dedupe_key);
+        let _request_lease = ylmcl_storage::FileLease::acquire_exclusive(
+            &path.with_extension("lock"),
+        )
+        .map_err(|e| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("cannot persist create/install request without its record lock: {e}"),
+            )
+        })?;
         let existing = read_record(&path)?;
         let job_state = existing
             .as_ref()

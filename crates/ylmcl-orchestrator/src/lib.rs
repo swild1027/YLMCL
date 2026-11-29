@@ -14,9 +14,11 @@ pub mod installer_run;
 mod lock;
 mod natives;
 mod prefetch;
+mod revision;
 use prefetch::CachePreparation;
 pub mod zip;
 pub use natives::materialize_launch_natives;
+pub use revision::{lock_client_root, LockedClientRoot};
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
@@ -384,6 +386,11 @@ pub const RETRY_COOLDOWN_WAIT_LIMIT: Duration = Duration::from_secs(240);
 
 #[derive(Debug, Clone)]
 pub struct OrchestratorConfig {
+    /// Only app-registered managed roots publish a client revision.
+    pub managed_instance: Option<String>,
+    pub registry_baseline: Option<String>,
+    pub registry_revision: u64,
+    pub document_digests: Vec<(String, String)>,
     /// Cache-only workers overlapping index/loader preparation. Zero disables.
     pub prefetch_concurrency: usize,
     pub download: DownloadConfig,
@@ -417,6 +424,10 @@ pub struct OrchestratorConfig {
 impl Default for OrchestratorConfig {
     fn default() -> Self {
         Self {
+            managed_instance: None,
+            registry_baseline: None,
+            registry_revision: 0,
+            document_digests: Vec::new(),
             prefetch_concurrency: 8,
             download: DownloadConfig::default(),
             verify_existing: false,
@@ -674,6 +685,8 @@ pub struct InstallOrchestrator {
     download: DownloadManager,
     sidecars: Arc<dyn SidecarResolver>,
     config: OrchestratorConfig,
+    installer_artifacts: Arc<std::collections::BTreeMap<String, installer_run::InstallerArtifact>>,
+    processor_products: Option<Arc<installer_run::VerifiedProducts>>,
 }
 
 impl InstallOrchestrator {
@@ -686,7 +699,57 @@ impl InstallOrchestrator {
             download,
             sidecars,
             config,
+            installer_artifacts: Arc::default(),
+            processor_products: None,
         }
+    }
+
+    /// These files live in the private processor workspace through both install attempts.
+    pub fn use_installer_artifacts(
+        &mut self,
+        files: Vec<installer_run::InstallerArtifact>,
+        marker: &SafeRelativePath,
+        products: Option<installer_run::VerifiedProducts>,
+    ) -> Result<(), OrchestratorError> {
+        let mut prepared = std::collections::BTreeMap::new();
+        let marker = path_key(Path::new(marker.as_str()));
+        for file in files {
+            ensure_relative_safe(&file.relative)?;
+            if !file.relative.starts_with("libraries") && !file.relative.starts_with("versions") {
+                return Err(OrchestratorError::PathEscape {
+                    path: file.relative,
+                    root: PathBuf::new(),
+                });
+            }
+            let key = path_key(&file.relative);
+            // The flattened version document owns the final game marker.
+            if key == marker {
+                continue;
+            }
+            if prepared.contains_key(&key) {
+                return Err(StorageError::PathConflict {
+                    path: file.relative,
+                }
+                .into());
+            }
+            prepared.insert(key, file);
+        }
+        if let Some(cache) = products {
+            if cache.fingerprint.len() != 64
+                || !cache.fingerprint.bytes().all(|b| b.is_ascii_hexdigit())
+            {
+                return Err(StorageError::InvalidChecksum {
+                    value: cache.fingerprint,
+                }
+                .into());
+            }
+            self.config
+                .document_digests
+                .push(("processor-input.sha256".into(), cache.fingerprint.clone()));
+            self.processor_products = Some(Arc::new(cache));
+        }
+        self.installer_artifacts = Arc::new(prepared);
+        Ok(())
     }
 
     pub async fn install(
@@ -1314,18 +1377,49 @@ impl InstallOrchestrator {
         let flights = Arc::new(FlightTracker::new());
         let retry_skip = &options.retry_skip;
         let mut retry_blocked: Vec<Entry> = Vec::new();
-        let physical_entries: Vec<Entry> = inventory
+        let mut physical_entries = Vec::new();
+        for item in inventory
             .iter()
             .filter(|item| item.disposition == Disposition::Stage && !item.virtual_copy)
-            .filter_map(|item| {
-                if retry_skip.contains(&item.entry.target) {
-                    retry_blocked.push(item.entry.clone());
-                    None
-                } else {
-                    Some(item.entry.clone())
-                }
-            })
-            .collect();
+        {
+            let entry = &item.entry;
+            let prepared_file = if self.installer_artifacts.is_empty() {
+                None
+            } else {
+                self.installer_artifacts.get(&entry.key())
+            };
+            if let Some(local) = prepared_file {
+                check_cancelled(options)?;
+                let mut file = tokio::fs::File::open(&local.path).await.map_err(|source| {
+                    StorageError::Io {
+                        op: "open_processor_output",
+                        path: local.path.clone(),
+                        source,
+                    }
+                })?;
+                transaction_slot
+                    .as_mut()
+                    .expect("transaction open")
+                    .stage_file(
+                        &entry.relative,
+                        &mut file,
+                        Integrity::sha1(entry.sha.as_str(), entry.size)?,
+                    )
+                    .await?;
+                installed += 1;
+                self.emit(
+                    options,
+                    InstallEvent::FileStaged {
+                        id: entry.id,
+                        target: entry.target.clone(),
+                    },
+                );
+            } else if retry_skip.contains(&entry.target) {
+                retry_blocked.push(entry.clone());
+            } else {
+                physical_entries.push(entry.clone());
+            }
+        }
         let mut circuit = FailureCircuit::with_abort(self.download.abort_handle());
         let (physical_installed, physical_bytes, concurrency, physical_failures) = self
             .stage_entries_concurrently(
@@ -1577,6 +1671,28 @@ impl InstallOrchestrator {
             InstallEvent::StateChanged(InstallState::StagingMarker),
         );
         let transaction = transaction_slot.as_mut().expect("transaction open");
+        if let Some(cache) = &self.processor_products {
+            let rel = PathBuf::from(".ylmcl/installers")
+                .join(format!("{}.products.json", cache.fingerprint));
+            transaction
+                .stage_metadata(&rel, &serde_json::json!({"products":cache.products}))
+                .await?;
+        }
+        if let Some(owner) = self.config.managed_instance.as_deref() {
+            revision::stage(
+                transaction,
+                owner,
+                input,
+                &inventory,
+                &self.config,
+                revision::Counts {
+                    written: installed,
+                    reused: skipped,
+                    network_bytes: bytes_downloaded,
+                },
+            )
+            .await?;
+        }
         transaction
             .stage_json(input.instance.relative.as_str(), &input.instance.json)
             .await?;
@@ -1714,7 +1830,9 @@ impl InstallOrchestrator {
     {
         // One blocking batch owns path/metadata checks and hashing. Await it on
         // token cancellation too, before releasing the install lock.
-        let verify_existing = self.config.verify_existing;
+        let managed = self.config.managed_instance.is_some();
+        let verify_existing = self.config.verify_existing || managed;
+        let prepared = self.installer_artifacts.clone();
         tokio::task::spawn_blocking(move || {
             let (root, original_root, all_planned) =
                 (&root, &original_root, all_planned.as_slice());
@@ -1748,6 +1866,24 @@ impl InstallOrchestrator {
                 }
             }
 
+            if !prepared.is_empty() {
+                let mut present=HashSet::new();
+                for (entry,_) in &candidates {
+                    let key=entry.key();
+                    if let Some(local)=prepared.get(&key) {
+                        if local.sha1!=entry.sha.as_str() {return Err(OrchestratorError::TargetConflict {target:entry.target.clone(),first:entry.sha.clone(),second:Sha1Hex::parse(&local.sha1)?});}
+                        present.insert(key);
+                    }
+                }
+                for (key,local) in prepared.iter().filter(|(key,_)|!present.contains(*key)) {
+                    let target=root.join(&local.relative);
+                    ensure_within(root,&target)?;
+                    let size=std::fs::metadata(&local.path).map_err(|source|StorageError::Io{op:"stat_processor_output",path:local.path.clone(),source})?.len();
+                    let entry=Entry{id:0,role:FileRole::Library,relative:local.relative.clone(),target,sha:Sha1Hex::parse(&local.sha1)?,size:Some(size),sources:Vec::new(),mirror_allowed:false};
+                    debug_assert_eq!(&entry.key(),key);
+                    candidates.push((entry,false));
+                }
+            }
             let mut seen: HashMap<String, Sha1Hex> = HashMap::with_capacity(candidates.len());
             let mut items = Vec::with_capacity(candidates.len());
             for (mut entry, virtual_copy) in candidates {
@@ -1771,6 +1907,7 @@ impl InstallOrchestrator {
                 };
                 entry.id = items.len() + 1;
                 items.push(InventoryItem {
+                    observed_sha1: None,
                     entry,
                     disposition,
                     virtual_copy,
@@ -1779,8 +1916,17 @@ impl InstallOrchestrator {
             if verify_existing {
                 let check = |item: &mut InventoryItem| {
                     if cancel.is_cancelled() { return Err(OrchestratorError::Cancelled); }
-                    if matches!(item.disposition, Disposition::Stage) && item.entry.target.is_file()
-                        && matches!(sha1_file_blocking(&item.entry.target), Ok(hash) if hash == item.entry.sha.as_str()) {
+                    if item.disposition != Disposition::Stage { return Ok(()); }
+                    if managed {
+                        let target = &item.entry.target;
+                        item.observed_sha1 = match std::fs::symlink_metadata(target) {
+                            Ok(info) if info.is_file() => Some(sha1_file_blocking(target)?),
+                            Ok(_) => return Err(OrchestratorError::LayoutNotTransactable {path:target.clone(), reason:"目标不是普通文件。".into()}),
+                            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                            Err(source) => return Err(StorageError::Io {op:"stat_material",path:target.clone(),source}.into()),
+                        };
+                        if item.observed_sha1.as_deref() == Some(item.entry.sha.as_str()) { item.disposition = Disposition::Skip(SkipReason::AlreadyValid); }
+                    } else if item.entry.target.is_file() && matches!(sha1_file_blocking(&item.entry.target), Ok(hash) if hash == item.entry.sha.as_str()) {
                         item.disposition = Disposition::Skip(SkipReason::AlreadyValid);
                     }
                     Ok(())
@@ -2272,6 +2418,7 @@ enum Disposition {
 }
 
 struct InventoryItem {
+    observed_sha1: Option<String>,
     entry: Entry,
     disposition: Disposition,
     virtual_copy: bool,

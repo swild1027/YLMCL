@@ -418,6 +418,120 @@ fn base_plan(root: &Path, home: &Path, client: PlannedFile) -> InstallPlan {
     }
 }
 
+#[tokio::test]
+async fn managed_revision_keeps_an_observed_library_unowned_and_warm_bytes_untouched() {
+    let temp = TempDir::new().unwrap();
+    let root = temp.path().join("game");
+    let home = temp.path().join("home");
+    let server = MockServer::start().await;
+    server.set_body("/client", b"client".to_vec());
+    server.set_body("/lib", b"player".to_vec());
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &server.url("/client"),
+            b"client",
+        ),
+    );
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::LibrariesDir,
+        "local.jar",
+        &server.url("/lib"),
+        b"player",
+    ));
+    std::fs::create_dir_all(root.join("libraries")).unwrap();
+    let file = root.join("libraries/local.jar");
+    std::fs::write(&file, b"player").unwrap();
+    let original_time = std::fs::metadata(&file).unwrap().modified().unwrap();
+    let input = InstallInput {
+        plan,
+        instance: instance(),
+    };
+    let engine = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig {
+            managed_instance: Some("first".into()),
+            ..Default::default()
+        },
+    );
+    let first = engine
+        .install(input.clone(), InstallOptions::default())
+        .await
+        .unwrap();
+    let second = engine
+        .install(input.clone(), InstallOptions::default())
+        .await
+        .unwrap();
+    assert_ne!(first.transaction_id, second.transaction_id);
+    assert_eq!(second.files_installed, 0);
+    assert_eq!(
+        std::fs::metadata(&file).unwrap().modified().unwrap(),
+        original_time
+    );
+    let record = ylmcl_storage::revision::read_head(&root, "first")
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        record.previous.as_deref(),
+        Some(first.transaction_id.as_str())
+    );
+    let manifest: ylmcl_storage::revision::Revision =
+        serde_json::from_slice(
+            &std::fs::read(root.join(
+                ylmcl_storage::revision::manifest_path("first", &record.publication).unwrap(),
+            ))
+            .unwrap(),
+        )
+        .unwrap();
+    assert!(!manifest.materials["libraries/local.jar"].owned);
+    assert!(manifest.materials["client.jar"].owned);
+    let peer = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig {
+            managed_instance: Some("second".into()),
+            ..Default::default()
+        },
+    );
+    let mut peer_input = input.clone();
+    peer_input.instance.relative = SafeRelativePath::parse("versions/second/second.json").unwrap();
+    peer.install(peer_input, InstallOptions::default())
+        .await
+        .unwrap();
+    let mut change = input.clone();
+    server.set_body("/new", b"next client".to_vec());
+    change.plan.client = planned(
+        FileRole::ClientJar,
+        TargetRoot::GameDir,
+        "client.jar",
+        &server.url("/new"),
+        b"next client",
+    );
+    assert!(engine
+        .install(change, InstallOptions::default())
+        .await
+        .is_err());
+    assert_eq!(std::fs::read(root.join("client.jar")).unwrap(), b"client");
+    std::fs::write(&file, b"edited").unwrap();
+    assert!(engine
+        .install(input, InstallOptions::default())
+        .await
+        .is_err());
+    assert_eq!(std::fs::read(&file).unwrap(), b"edited");
+    assert_eq!(
+        ylmcl_storage::revision::read_head(&root, "first")
+            .unwrap()
+            .unwrap(),
+        record
+    );
+}
+
 fn manager() -> DownloadManager {
     DownloadManager::new(DownloadConfig {
         max_attempts: 1,

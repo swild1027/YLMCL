@@ -1,4 +1,6 @@
 import { coverImage } from "../lib/coverImages";
+import Dialog from "../components/Dialog";
+import NativeRuntime from "../components/NativeRuntime";
 import VersionPoolPicker from "../components/VersionPoolPicker";
 import { useEffect, useMemo, useState } from "react";
 import {
@@ -6,6 +8,8 @@ import {
   Download,
   FolderPlus,
   Heart,
+  Play,
+  House,
   PackagePlus,
   RefreshCw,
   Search,
@@ -212,6 +216,7 @@ export default function NativeVersionLibrary({
   scan,
   onReload,
   onSelect,
+  onViewDiagnostics,
   onEdit,
   onInstall,
   onDelete,
@@ -226,6 +231,7 @@ export default function NativeVersionLibrary({
   scan: NativeVersionScan;
   onReload: () => Promise<void>;
   onSelect: (id: string) => Promise<void>;
+  onViewDiagnostics: (id: string, attempt?: string) => void;
   onEdit: (id: string) => void;
   onInstall: (id: string) => Promise<void>;
   onDelete: (id: string) => void;
@@ -239,6 +245,7 @@ export default function NativeVersionLibrary({
   const [error, setError] = useState("");
   const [poolError, setPoolError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [launchTarget, setLaunchTarget] = useState<InstanceSummary>();
   const { status } = scan;
 
   useEffect(() => {
@@ -370,6 +377,10 @@ export default function NativeVersionLibrary({
       className="version-library"
       aria-labelledby="version-library-title"
     >
+      {launchTarget && <Dialog title={`启动 ${launchTarget.name}`} onClose={() => setLaunchTarget(undefined)}>
+        <div className="dialog-body"><NativeRuntime key={launchTarget.id} instance={launchTarget} compact autoStart
+          onViewDiagnostics={(attempt) => { setLaunchTarget(undefined); onViewDiagnostics(launchTarget.id, attempt); }} /></div>
+      </Dialog>}
       <header className="native-page-heading version-library-heading">
         <div>
           <h1 id="version-library-title">游戏实例</h1>
@@ -565,12 +576,11 @@ export default function NativeVersionLibrary({
                       className="version-row-select"
                       title={
                         id && category !== "broken"
-                          ? "设为当前实例并返回开始游戏"
+                          ? "打开实例详情"
                           : undefined
                       }
-                      aria-pressed={!!id && selectedId === id}
                       disabled={!id || busy || category === "broken"}
-                      onClick={() => id && void perform(() => onSelect(id))}
+                      onClick={() => id && onEdit(id)}
                     >
                       {entry ? (
                         <DiskVersionCover
@@ -611,6 +621,13 @@ export default function NativeVersionLibrary({
                     </button>
                     {id && (
                       <div className="version-row-actions">
+                        {category !== "broken" && <>
+                          {instance?.installed && <button className="version-icon-button" aria-label={`启动 ${name}`}
+                            title="启动这份游戏" onClick={() => setLaunchTarget(instance)}><Play size={17} /></button>}
+                          <button className="version-icon-button" title="设为首页游戏" aria-label={`设为首页游戏 ${name}`}
+                            aria-pressed={selectedId === id} disabled={busy}
+                            onClick={() => void perform(() => onSelect(id))}><House size={17} /></button>
+                        </>}
                         {pending && (
                           <button
                             className="button"

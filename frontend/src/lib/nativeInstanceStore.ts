@@ -103,9 +103,9 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
     await refresh().catch(() => {});
     return result;
   }
-  async function importAndInstall(path: string, name?: string) {
+  async function importAndInstall(path: string, name?: string, keepRepairMaterials?: boolean) {
     publish({ error: "" });
-    const result = await mutate(() => adapter.importModpack({ path, name }));
+    const result = await mutate(() => adapter.importModpack({ path, name, ...(keepRepairMaterials === undefined ? {} : { keep_repair_materials: keepRepairMaterials }) }));
     return { jobId: result.task_id };
   }
   const actions = {

@@ -24,6 +24,9 @@ pub enum InstanceAction {
     Launch,
     Loader,
     Sessions,
+    Attempts,
+    Checklist,
+    RepairPreview,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -39,6 +42,7 @@ pub struct InstanceArgs {
     pub loader: Option<InstanceComponent>,
     /// Loader action only: return the instance to vanilla.
     pub clear_loader: bool,
+    pub keep_repair_materials: bool,
     pub java: Option<PathBuf>,
     /// Launch only: the explicit stored account ID; None keeps the offline default.
     pub account: Option<String>,
@@ -72,7 +76,7 @@ pub struct SessionsArgs {
 }
 
 pub fn instance_usage() -> &'static str {
-    "ylmcl-cli instance create --data-dir <DIR> --name <NAME> --version <VERSION> [--loader <KIND:VERSION>] [--source <official|local|third_party>] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--json]\n       ylmcl-cli instance list --data-dir <DIR> [--json]\n       ylmcl-cli instance show --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance rename --data-dir <DIR> --id <ID> --name <NAME> [--json]\n       ylmcl-cli instance select --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance import --data-dir <DIR> --file <PACK.mrpack|PACK.zip|MANIFEST.json> [--name <NAME>] [--java <EXE>] [--json]\n       ylmcl-cli instance loader --data-dir <DIR> --id <ID> --loader <KIND:VERSION> | --clear-loader [--json]\n       ylmcl-cli instance install --data-dir <DIR> --id <ID> [--json] [--cache <DIR>] [--concurrency <N|auto|low|balanced|fast|max>] [--download-source <auto|official|bmclapi>] [--installer-java <EXE>] [--installer-sha1 <HEX>]\n       ylmcl-cli instance launch --data-dir <DIR> --id <ID> [--json] [--account <ID>] [--wait] [--timeout <MS>]\n       ylmcl-cli instance sessions --data-dir <DIR> --id <ID> [--session <ID>] [--json]\n       ylmcl-cli sessions --game-dir <DIR> [--session <ID>] [--json]\n       ylmcl-cli sessions --data-dir <DIR> --instance <ID> [--session <ID>] [--json]"
+    "ylmcl-cli instance create --data-dir <DIR> --name <NAME> --version <VERSION> [--loader <KIND:VERSION>] [--source <official|local|third_party>] [--java <EXE>] [--player-name <NAME>] [--memory-mb <MB>] [--json]\n       ylmcl-cli instance list --data-dir <DIR> [--json]\n       ylmcl-cli instance show --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance rename --data-dir <DIR> --id <ID> --name <NAME> [--json]\n       ylmcl-cli instance select --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance import --data-dir <DIR> --file <PACK.mrpack|PACK.zip|MANIFEST.json> [--name <NAME>] [--java <EXE>] [--keep-repair-materials] [--json]\n       ylmcl-cli instance loader --data-dir <DIR> --id <ID> --loader <KIND:VERSION> | --clear-loader [--json]\n       ylmcl-cli instance install --data-dir <DIR> --id <ID> [--json] [--cache <DIR>] [--concurrency <N|auto|low|balanced|fast|max>] [--download-source <auto|official|bmclapi>] [--installer-java <EXE>] [--installer-sha1 <HEX>]\n       ylmcl-cli instance launch --data-dir <DIR> --id <ID> [--json] [--account <ID>] [--wait] [--timeout <MS>]\n       ylmcl-cli instance attempts|checklist|repair-preview --data-dir <DIR> --id <ID> [--json]\n       ylmcl-cli instance sessions --data-dir <DIR> --id <ID> [--session <ID>] [--json]\n       ylmcl-cli sessions --game-dir <DIR> [--session <ID>] [--json]\n       ylmcl-cli sessions --data-dir <DIR> --instance <ID> [--session <ID>] [--json]"
 }
 
 fn take_value(args: &[String], index: usize, flag: &str) -> Result<String, CliError> {
@@ -95,6 +99,7 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
     let mut source = None;
     let mut loader = None;
     let mut clear_loader = false;
+    let mut keep_repair_materials = false;
     let mut java = None;
     let mut account = None;
     let mut installer_java = None;
@@ -118,7 +123,7 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
         let arg = args[index].as_str();
         match arg {
             "create" | "list" | "show" | "rename" | "select" | "import" | "install" | "launch"
-            | "loader" | "sessions" => {
+            | "loader" | "sessions" | "attempts" | "checklist" | "repair-preview" => {
                 if action.is_some() {
                     return Err(CliError::Args(
                         "expected exactly one instance action".to_string(),
@@ -134,6 +139,9 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
                     "install" => InstanceAction::Install,
                     "launch" => InstanceAction::Launch,
                     "loader" => InstanceAction::Loader,
+                    "attempts" => InstanceAction::Attempts,
+                    "checklist" => InstanceAction::Checklist,
+                    "repair-preview" => InstanceAction::RepairPreview,
                     _ => InstanceAction::Sessions,
                 });
                 index += 1;
@@ -205,6 +213,10 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
             "--installer-sha1" => {
                 installer_sha1 = Some(take_value(args, index, "--installer-sha1")?);
                 index += 2;
+            }
+            "--keep-repair-materials" => {
+                keep_repair_materials = true;
+                index += 1;
             }
             "--clear-loader" => {
                 clear_loader = true;
@@ -290,6 +302,7 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
             source,
             loader,
             clear_loader,
+            keep_repair_materials,
             java,
             account,
             installer_java,
@@ -328,6 +341,9 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
             | InstanceAction::Launch
             | InstanceAction::Loader
             | InstanceAction::Sessions
+            | InstanceAction::Attempts
+            | InstanceAction::Checklist
+            | InstanceAction::RepairPreview
     );
     if needs_id && id.as_deref().map(str::trim).unwrap_or_default().is_empty() {
         return Err(CliError::Args(
@@ -401,6 +417,11 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
             "loader needs --loader <kind:version> or --clear-loader".to_string(),
         ));
     }
+    if keep_repair_materials && action != InstanceAction::Import {
+        return Err(CliError::Args(
+            "--keep-repair-materials applies to instance import".into(),
+        ));
+    }
     if action != InstanceAction::Loader && clear_loader {
         return Err(CliError::Args(
             "--clear-loader is only supported by the loader action".to_string(),
@@ -461,6 +482,7 @@ pub fn parse_instance_args(args: &[String]) -> Result<InstanceArgs, CliError> {
         source,
         loader,
         clear_loader,
+        keep_repair_materials,
         java,
         account,
         installer_java,

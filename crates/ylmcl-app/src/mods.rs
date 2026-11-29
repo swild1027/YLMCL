@@ -166,6 +166,7 @@ fn parse_fabric(
         mod_ids: id.into_iter().collect(),
         contained_mods: contained,
         source: ModMetadataSource::FabricModJson,
+        client_only: value.get("environment").and_then(Value::as_str) == Some("client"),
     })
 }
 
@@ -209,6 +210,7 @@ fn parse_quilt(
         mod_ids: id.clone().into_iter().collect(),
         contained_mods: id.into_iter().collect(),
         source: ModMetadataSource::QuiltModJson,
+        client_only: false,
     })
 }
 
@@ -226,6 +228,7 @@ fn parse_mods_toml(
     let mut authors = Vec::new();
     let mut description = None;
     let mut logo = None;
+    let mut mod_block = false;
     let mut in_triple = false;
     let mut triple = String::new();
     for line in text.lines() {
@@ -239,6 +242,16 @@ fn parse_mods_toml(
                 triple.push_str(trimmed);
                 triple.push('\n');
             }
+            continue;
+        }
+        if trimmed.starts_with('[') {
+            mod_block = trimmed
+                .split('#')
+                .next()
+                .is_some_and(|s| s.trim() == "[[mods]]");
+            continue;
+        }
+        if !mod_block {
             continue;
         }
         let Some((key, raw)) = trimmed.split_once('=') else {
@@ -293,6 +306,7 @@ fn parse_mods_toml(
         mod_ids: id.into_iter().collect(),
         contained_mods: contained,
         source: ModMetadataSource::ModsToml,
+        client_only: false,
     })
 }
 
@@ -342,6 +356,7 @@ fn parse_mcmod_info(
         mod_ids: id.into_iter().collect(),
         contained_mods: contained,
         source: ModMetadataSource::McmodInfo,
+        client_only: false,
     })
 }
 

@@ -1,9 +1,5 @@
 import type { LauncherAppearance } from "../lib/launcherAppearance";
-import PathField from "./PathField";
-import { nativeVersions } from "../lib/nativeVersionsGateway";
-import { useCallback, useEffect, useState } from "react";
-import { PackagePlus } from "lucide-react";
-import Dialog from "./Dialog";
+import { lazy, useCallback, useEffect, useState } from "react";
 import NativeLocalDeleteDialog from "./NativeLocalDeleteDialog";
 import NativeInstanceEditor, { type VersionTab } from "./NativeInstanceEditor";
 import NativeInstances from "../pages/NativeInstances";
@@ -11,12 +7,13 @@ import NativeVersionLibrary from "../pages/NativeVersionLibrary";
 import NativeMaintenance from "../pages/NativeMaintenance";
 import NativeSettings from "../pages/NativeSettings";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
-import { getErrorMessage } from "../lib/gateway";
 import { useNativeVersionScan } from "../lib/useNativeVersionScan";
+
+const ImportLocalPack = lazy(() => import("../pages/ResourceTools").then(({ImportLocalPack}) => ({ default: ImportLocalPack })));
 
 export default function NativeWorkspace({
   route,
-  importOpen,
+  importOpen, importPath, onImportBusy,
   onImport,
   onCloseImport,
   appearance,
@@ -25,6 +22,7 @@ export default function NativeWorkspace({
   versionId,
   versionTab,
   diagnosticsInstance,
+  diagnosticsAttempt,
   settingsSection,
   onEditVersion,
   onVersionTab,
@@ -40,6 +38,8 @@ export default function NativeWorkspace({
 }: {
   route: string;
   importOpen: boolean;
+  importPath: string;
+  onImportBusy: (busy: boolean) => void;
   onImport: () => void;
   onCloseImport: () => void;
   appearance: LauncherAppearance;
@@ -48,6 +48,7 @@ export default function NativeWorkspace({
   versionId: string;
   versionTab: VersionTab;
   diagnosticsInstance: string;
+  diagnosticsAttempt: string;
   settingsSection: string;
   onEditVersion: (id: string, tab?: VersionTab) => void;
   onVersionTab: (tab: VersionTab) => void;
@@ -58,16 +59,13 @@ export default function NativeWorkspace({
   onGlobalSettings: () => void;
   onOpenJob: (id: string) => void;
   onDownloadGame: () => void;
-  onViewDiagnostics: (id: string) => void;
+  onViewDiagnostics: (id: string, attempt?: string) => void;
   onBrowseMods: (id: string) => void;
 }) {
   const store = useNativeInstances();
   const [libraryVisited, setLibraryVisited] = useState(route === "instances");
   const [deleting, setDeleting] = useState("");
   const [libraryRevision, setLibraryRevision] = useState(0);
-  const [path, setPath] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState("");
   const refreshInstances = store.refresh;
   const refreshVersions = useCallback(async () => {
     setLibraryRevision((value) => value + 1);
@@ -84,21 +82,6 @@ export default function NativeWorkspace({
     }
     onEditVersion(id, tab);
   };
-  async function importPack() {
-    if (busy || !path.trim()) return;
-    setBusy(true);
-    setError("");
-    try {
-      const { jobId } = await store.importAndInstall(path.trim());
-      onOpenJob(jobId);
-      onCloseImport();
-      setPath("");
-    } catch (cause) {
-      setError(getErrorMessage(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
   return (
     <>
       {route !== "instances" && route !== "download" && (
@@ -121,9 +104,11 @@ export default function NativeWorkspace({
             />
           ) : route === "java" || route === "tools" ? (
             <NativeMaintenance
-              key={route + diagnosticsInstance}
+              key={JSON.stringify([route, diagnosticsInstance, diagnosticsAttempt])}
               mode={route}
               initialInstance={diagnosticsInstance}
+              initialAttempt={diagnosticsAttempt}
+              onSelectInstance={onViewDiagnostics}
               onEdit={openVersion}
               onChooseVersion={onChooseVersion}
             />
@@ -143,6 +128,7 @@ export default function NativeWorkspace({
             revision={libraryRevision}
             scan={versionScan}
             onReload={refreshVersions}
+            onViewDiagnostics={onViewDiagnostics}
             onSelect={async (id) => {
               await store.select(id);
               onPlaySelected();
@@ -157,45 +143,8 @@ export default function NativeWorkspace({
           />
         </div>
       )}
-      {importOpen && (
-        <Dialog title="导入本地整合包" onClose={onCloseImport}>
-          <div className="dialog-body form-stack">
-            <div className="native-import-instruction">
-              <PackagePlus size={28} />
-              <p>从 .mrpack、整合包 .zip 或分发清单 .json 创建独立的游戏实例。</p>
-            </div>
-            <form
-              className="form-stack"
-              onSubmit={(event) => {
-                event.preventDefault();
-                void importPack();
-              }}
-            >
-              <PathField
-                label="整合包文件"
-                choose={nativeVersions.chooseModpack}
-                value={path}
-                disabled={busy}
-                onChange={(value) => {
-                  setPath(value);
-                  setError("");
-                }}
-                placeholder="选择或粘贴 .mrpack、.zip 或 .json 文件路径"
-                required
-              />
-              {error && <p className="inline-error" role="alert">{error}</p>}
-              <div className="button-group">
-                <button className="button" type="button" onClick={onCloseImport}>
-                  {busy ? "后台继续" : "取消"}
-                </button>
-                <button className="button button-primary" disabled={busy || !path.trim()}>
-                  {busy ? "正在提交…" : "导入并安装"}
-                </button>
-              </div>
-            </form>
-          </div>
-        </Dialog>
-      )}
+      {importOpen && <ImportLocalPack key={importPath} initialPath={importPath} onBusy={onImportBusy}
+        onClose={onCloseImport} onOpenJob={onOpenJob} />}
       {versionId &&
         (instance ? (
           <NativeInstanceEditor
@@ -208,7 +157,7 @@ export default function NativeWorkspace({
             onDelete={() => setDeleting(instance.id)}
             onBrowseMods={onBrowseMods}
             onGlobalSettings={onGlobalSettings}
-            onViewDiagnostics={() => onViewDiagnostics(instance.id)}
+            onViewDiagnostics={(attempt) => onViewDiagnostics(instance.id, attempt)}
             onChanged={refreshVersions}
           />
         ) : (

@@ -430,6 +430,7 @@ pub fn merge_version_settings(
     VersionSettingsOverrides {
         display_name: patch.display_name.or(base.display_name),
         description: patch.description.or(base.description),
+        play_note: patch.play_note.or(base.play_note),
         favorite: patch.favorite.or(base.favorite),
         category: patch.category.or(base.category),
         isolation_policy: patch.isolation_policy.or(base.isolation_policy),

@@ -368,16 +368,44 @@ impl AppService {
         Ok(version_settings::response(&instance))
     }
 
+    pub fn set_play_note(
+        &self,
+        id: &str,
+        previous: Option<String>,
+        next: Option<String>,
+    ) -> Result<VersionSettingsResponse, CommandError> {
+        let game = self.try_change_version_settings(id, move |settings| {
+            if settings.play_note != previous {
+                return Err(CommandError::invalid_argument(
+                    "这张便签已在别处修改，请重新打开核对。",
+                ));
+            }
+            settings.play_note = next.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
+            Ok(())
+        })?;
+        Ok(version_settings::response(&game))
+    }
+
     pub(crate) fn change_version_settings(
         &self,
         instance_id: &str,
         update: impl FnOnce(&mut VersionSettingsOverrides),
     ) -> Result<instances::LoadedInstance, CommandError> {
+        self.try_change_version_settings(instance_id, |s| {
+            update(s);
+            Ok(())
+        })
+    }
+    fn try_change_version_settings(
+        &self,
+        instance_id: &str,
+        update: impl FnOnce(&mut VersionSettingsOverrides) -> Result<(), CommandError>,
+    ) -> Result<instances::LoadedInstance, CommandError> {
         let data_dir = self.require_data_dir()?;
         let _document = version_settings::lock(data_dir, instance_id)?;
         let mut instance = instances::load(data_dir, instance_id)?;
         let mut settings = instance.document.settings.clone();
-        update(&mut settings);
+        update(&mut settings)?;
         settings.validate()?;
         if let ylmcl_contract::JavaSelection::Path { path } = &mut settings.java {
             *path = std::path::absolute(&*path).unwrap_or_else(|_| path.clone());

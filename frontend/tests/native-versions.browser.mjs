@@ -157,6 +157,7 @@ try {
             return {
               instances: instances.map((instance) => ({
                 ...instance,
+                play_note: settingsByInstance.get(instance.id)?.play_note,
                 name:
                   settingsByInstance.get(instance.id)?.display_name ??
                   instance.name,
@@ -286,6 +287,13 @@ try {
               settings: settingsByInstance.get(request.instance_id) ?? {},
               updated_unix_ms: 1,
             };
+          case "set_play_note": {
+            const old=settingsByInstance.get(args.instanceId) ?? {};
+            if ((old.play_note??null) !== (args.previous??null)) throw Error("便签已修改");
+            const settings={...old,play_note:args.note||undefined};
+            settingsByInstance.set(args.instanceId,settings);
+            return {settings,instance_id:args.instanceId,updated_unix_ms:3};
+          }
           case "set_version_settings":
             settingsByInstance.set(request.instance_id, request.settings);
             return {
@@ -312,8 +320,19 @@ try {
                 },
               ],
             };
+          case "launch_attempts":
+            return (window.attempts || []).filter((r) => r.instance_id === args.instanceId);
+          case "launch_instance":
+            if (window.diskFull) {
+              const error = { code: "install_failed", message: "disk full" };
+              (window.attempts ||= []).push({ id: args.attemptId, instance_id: args.instanceId,
+                started_unix_ms: Date.now(), finished: true, session_id: null, java_task_id: null, error });
+              throw error;
+            }
+            return { state: "exited" };
           case "list_instance_sessions":
-            return { sessions: [] };
+            return { sessions: [{ session_id: "previous-run", instance_id: args.instanceId, state: "exited",
+              pid: 1245, exit_code: 0, process_alive: false, started_unix_ms: 100 }] };
           case "instance_log_tail":
             return "[fixture] Minecraft session finished\n";
           case "get_appearance":
@@ -510,6 +529,7 @@ try {
   assert.equal(await library.locator(".version-row").count(), 2);
   await selectPool(/^全部实例/);
   await search.fill("已登记但暂无目录池");
+  await library.getByText("已登记但暂无目录池", {exact:true}).waitFor();
   assert.equal(await library.locator(".version-row").count(), 1);
   await search.fill("");
 
@@ -550,7 +570,12 @@ try {
       (image) => image.naturalWidth > 0,
     ),
   );
+  const beforeRow = await page.evaluate(() => window.calls.filter((c) => c.command === "select_instance").length);
   await page.getByRole("button", { name: "外部版本", exact: true }).click();
+  await page.getByRole("region", { name: "版本设置", exact: true }).waitFor();
+  assert.equal(await page.evaluate(() => window.calls.filter((c) => c.command === "select_instance").length), beforeRow);
+  await page.getByRole("button", { name: "游戏实例", exact: true }).click();
+  await page.getByRole("button", { name: "设为首页游戏 外部版本", exact: true }).click();
   await page.getByRole("heading", { name: "开始游戏", exact: true }).waitFor();
   const currentExternal = page.getByRole("region", {
     name: "当前实例 外部版本",
@@ -619,7 +644,7 @@ try {
     .click();
   await page.getByRole("button", { name: "版本池：手选根" }).waitFor();
   await page
-    .getByRole("button", { name: "外部版本", exact: true, pressed: true })
+    .getByRole("button", { name: "设为首页游戏 外部版本", exact: true, pressed: true })
     .waitFor();
   await page
     .getByRole("button", { name: "删除 外部版本", exact: true })
@@ -704,6 +729,15 @@ try {
   await dialog.getByLabel("自定义信息").fill("玩家实测版本");
   await dialog.getByRole("button", { name: "保存启动选项" }).click();
   await dialog.getByText("已保存。", { exact: true }).waitFor();
+  await dialog.getByRole("button", { name: "写张便签" }).click();
+  const note = page.getByRole("dialog", {name:"游戏便签"});
+  await note.getByRole("textbox").fill("下次接着修车站");
+  await note.getByRole("button",{name:"保存",exact:true}).click();
+  await dialog.getByText("下次接着修车站",{exact:true}).waitFor();
+  await dialog.getByRole("button",{name:"编辑便签"}).click();
+  await note.getByRole("textbox").fill("");
+  await note.getByRole("button",{name:"保存",exact:true}).click();
+  await dialog.getByRole("button",{name:"写张便签"}).waitFor();
   await dialog.getByRole("button", { name: "修改版本名" }).click();
   const rename = page.getByRole("dialog", { name: "修改版本名" });
   await rename.getByLabel("显示名称").fill("收藏显示名");
@@ -880,10 +914,9 @@ try {
     calls.filter(({ command }) => command === "version_scan_bootstrap").length,
     1,
   );
-  assert.deepEqual(
-    calls.find(({ command }) => command === "launch_instance").args,
-    { instanceId: "external", closeAfterWindow: true, onProgress: "__CHANNEL__:1" },
-  );
+  const { attemptId, ...launchArgs } = calls.find(({ command }) => command === "launch_instance").args;
+  assert.match(attemptId, /^[a-f0-9-]{36}$/);
+  assert.deepEqual(launchArgs, { instanceId: "external", closeAfterWindow: true, onProgress: "__CHANNEL__:1" });
   assert.deepEqual(
     calls
       .filter(({ command }) => command === "start_version_scan")
@@ -1033,6 +1066,25 @@ try {
     .waitFor();
   await page.getByRole("button", { name: "读取最近日志" }).click();
   await page.getByLabel("最近会话日志尾部（最多 32 KiB）").waitFor();
+  const originalGame = await page.locator(".native-diagnostics-toolbar select").inputValue();
+  const oldLogCalls = await page.evaluate(() => window.calls.filter((c) => c.command === "instance_log_tail").length);
+  await page.getByRole("link", { name: "开始游戏", exact: true }).click();
+  await page.evaluate(() => { window.diskFull = true; });
+  await page.locator(".native-runtime-compact [data-action=launch]").click();
+  await page.getByRole("button", { name: "查看运行与诊断" }).click();
+  const record = page.locator(".runtime-record");
+  await record.getByText("磁盘空间不足。请释放一些空间后重试。").waitFor();
+  await record.getByText(/本次没有游戏日志/).waitFor();
+  assert.equal(await page.evaluate(() => window.calls.filter((c) => c.command === "instance_log_tail").length), oldLogCalls);
+  assert.ok(new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("attempt"));
+  await record.getByRole("button", { name: "准备求助摘要" }).click();
+  await page.getByRole("textbox", { name: /可以删改/ }).fill("自选求助内容");
+  await page.getByRole("button", { name: "关闭", exact: true }).last().click();
+  await page.evaluate(() => { location.hash = "tools?instance=missing-game"; });
+  await page.getByText(/原来选择的游戏实例已不在库中/).waitFor();
+  assert.equal(await page.locator(".native-diagnostics [data-action=launch]").count(), 0);
+  await page.locator(".native-diagnostics select").selectOption(originalGame);
+  await page.locator(".native-diagnostics-toolbar select").waitFor();
   if (process.env.VERSION_SCREENSHOT_DIR) {
     await page.screenshot({
       path: process.env.VERSION_SCREENSHOT_DIR + "/diagnostics-dark.png",

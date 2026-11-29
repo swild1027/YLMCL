@@ -466,7 +466,16 @@ impl VersionGraph {
 pub trait LoaderAdapter {
     fn kind(&self) -> LoaderKind;
 
-    fn detect(&self, documents: &[&VersionDocument]) -> bool;
+    /// A built-in detector can share the already collected class/library names.
+    /// Other adapters inspect the original documents through detect.
+    fn detects_metadata(&self, _metadata: &str) -> Option<bool> {
+        None
+    }
+
+    fn detect(&self, documents: &[&VersionDocument]) -> bool {
+        self.detects_metadata(&loader_metadata(documents))
+            .unwrap_or(false)
+    }
 
     fn merge(
         &self,
@@ -487,7 +496,7 @@ pub struct FabricAdapter;
 pub struct QuiltAdapter;
 
 pub struct LoaderRegistry {
-    adapters: Vec<Box<dyn LoaderAdapter>>,
+    adapters: Vec<Box<dyn LoaderAdapter + Send + Sync>>,
     fallback: StandardLoaderAdapter,
 }
 
@@ -519,8 +528,12 @@ impl LoaderRegistry {
     }
 
     pub fn select(&self, documents: &[&VersionDocument]) -> &dyn LoaderAdapter {
+        let metadata = loader_metadata(documents);
         for adapter in &self.adapters {
-            if adapter.detect(documents) {
+            if adapter
+                .detects_metadata(&metadata)
+                .unwrap_or_else(|| adapter.detect(documents))
+            {
                 return adapter.as_ref();
             }
         }
@@ -540,20 +553,23 @@ impl LoaderAdapter for StandardLoaderAdapter {
         LoaderKind::Standard
     }
 
-    fn detect(&self, _documents: &[&VersionDocument]) -> bool {
-        false
+    fn detects_metadata(&self, _metadata: &str) -> Option<bool> {
+        Some(false)
     }
 }
 
-fn document_text(document: &VersionDocument) -> String {
+fn loader_metadata(documents: &[&VersionDocument]) -> String {
     let mut text = String::new();
-    if let Some(main) = document.json.get("mainClass").and_then(Value::as_str) {
-        text.push_str(main);
-        text.push('\n');
-    }
-    if let Some(libs) = document.json.get("libraries").and_then(Value::as_array) {
-        for lib in libs {
-            if let Some(name) = lib.get("name").and_then(Value::as_str) {
+    for document in documents {
+        if let Some(main) = document.json.get("mainClass").and_then(Value::as_str) {
+            text.push_str(main);
+            text.push('\n');
+        }
+        if let Some(libs) = document.json.get("libraries").and_then(Value::as_array) {
+            for name in libs
+                .iter()
+                .filter_map(|lib| lib.get("name").and_then(Value::as_str))
+            {
                 text.push_str(name);
                 text.push('\n');
             }
@@ -567,18 +583,13 @@ impl LoaderAdapter for ForgeAdapter {
         LoaderKind::Forge
     }
 
-    fn detect(&self, documents: &[&VersionDocument]) -> bool {
-        let text = documents
-            .iter()
-            .map(|d| document_text(d))
-            .collect::<Vec<_>>()
-            .join("\n");
-        if text.contains("net.neoforged") {
-            return false;
-        }
-        text.contains("net.minecraftforge:forge")
-            || text.contains("forgeclient")
-            || text.contains("cpw.mods.bootstraplauncher")
+    fn detects_metadata(&self, text: &str) -> Option<bool> {
+        Some(
+            !text.contains("net.neoforged")
+                && (text.contains("net.minecraftforge:forge")
+                    || text.contains("forgeclient")
+                    || text.contains("cpw.mods.bootstraplauncher")),
+        )
     }
 
     fn adapt_plan(&self, plan: &mut InstallPlan) {
@@ -592,13 +603,8 @@ impl LoaderAdapter for NeoForgeAdapter {
         LoaderKind::NeoForge
     }
 
-    fn detect(&self, documents: &[&VersionDocument]) -> bool {
-        let text = documents
-            .iter()
-            .map(|d| document_text(d))
-            .collect::<Vec<_>>()
-            .join("\n");
-        text.contains("net.neoforged")
+    fn detects_metadata(&self, text: &str) -> Option<bool> {
+        Some(text.contains("net.neoforged"))
     }
 
     fn adapt_plan(&self, plan: &mut InstallPlan) {
@@ -612,13 +618,8 @@ impl LoaderAdapter for FabricAdapter {
         LoaderKind::Fabric
     }
 
-    fn detect(&self, documents: &[&VersionDocument]) -> bool {
-        let text = documents
-            .iter()
-            .map(|d| document_text(d))
-            .collect::<Vec<_>>()
-            .join("\n");
-        text.contains("net.fabricmc")
+    fn detects_metadata(&self, text: &str) -> Option<bool> {
+        Some(text.contains("net.fabricmc"))
     }
 
     fn adapt_plan(&self, plan: &mut InstallPlan) {
@@ -632,13 +633,8 @@ impl LoaderAdapter for QuiltAdapter {
         LoaderKind::Quilt
     }
 
-    fn detect(&self, documents: &[&VersionDocument]) -> bool {
-        let text = documents
-            .iter()
-            .map(|d| document_text(d))
-            .collect::<Vec<_>>()
-            .join("\n");
-        text.contains("org.quiltmc")
+    fn detects_metadata(&self, text: &str) -> Option<bool> {
+        Some(text.contains("org.quiltmc"))
     }
 
     fn adapt_plan(&self, plan: &mut InstallPlan) {
@@ -933,14 +929,11 @@ pub fn resolve_local_repair_plan(
     client_folder: &str,
     writable_dir: &Path,
 ) -> Result<InstallPlan, PlanError> {
-    let mut resolved = resolve_install_version(graph, request.clone())?;
+    let mut resolved = resolve_local_repair_version(graph, request.clone())?;
     resolved.merged.jar_id = client_folder.to_string();
     // Flattened external profiles may retain the client's download entry
     // but only ship the referenced JAR, without its original JSON.
-    if let Some(client) = graph.get(client_folder) {
-        resolved.merged.client = parse_client(&client.json);
-    }
-    resolved.plan(Some(writable_dir))
+    resolved.finish_repair(writable_dir, graph.get(client_folder))
 }
 
 /// The merged version and adapter are shared by layout selection, transfer
@@ -956,6 +949,21 @@ pub struct ResolvedInstallVersion<'graph> {
 }
 
 impl ResolvedInstallVersion<'_> {
+    pub fn client_folder(&self) -> &str {
+        &self.merged.jar_id
+    }
+
+    pub fn finish_repair(
+        mut self,
+        writable_dir: &Path,
+        client: Option<&VersionDocument>,
+    ) -> PlanResult<InstallPlan> {
+        if let Some(document) = client {
+            self.merged.client = parse_client(&document.json);
+        }
+        self.plan(Some(writable_dir))
+    }
+
     pub fn version_type(&self) -> &str {
         &self.merged.version_type
     }
@@ -984,6 +992,21 @@ pub fn resolve_install_version(
     graph: &VersionGraph,
     request: InstallRequest,
 ) -> Result<ResolvedInstallVersion<'_>, PlanError> {
+    resolve_version_at_layout(graph, request, false)
+}
+
+pub fn resolve_local_repair_version(
+    graph: &VersionGraph,
+    request: InstallRequest,
+) -> PlanResult<ResolvedInstallVersion<'_>> {
+    resolve_version_at_layout(graph, request, true)
+}
+
+fn resolve_version_at_layout(
+    graph: &VersionGraph,
+    request: InstallRequest,
+    local: bool,
+) -> PlanResult<ResolvedInstallVersion<'_>> {
     let chain = graph.chain(&request.root_id)?;
     let registry = LoaderRegistry::new();
     let adapter = registry.select(&chain);
@@ -1001,7 +1024,7 @@ pub fn resolve_install_version(
         }
     }
 
-    let merged = merge_version_chain(&chain, adapter, &request.environment, false)?;
+    let merged = merge_version_chain(&chain, adapter, &request.environment, local)?;
     if merged.main_class.is_empty() {
         return Err(PlanError::MissingMainClass(merged.id));
     }

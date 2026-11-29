@@ -19,7 +19,7 @@ for (const mode of ["development", "native"]) {
   const vite = await createServer({
     root,
     mode,
-    server: { host: "127.0.0.1", port: 0, strictPort: true, watch: null },
+    server: { host: "127.0.0.1", port: 0, strictPort: true },
     clearScreen: false,
   });
   try {

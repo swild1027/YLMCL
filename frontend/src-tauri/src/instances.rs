@@ -48,7 +48,9 @@ pub async fn create_instance(
 
 #[tauri::command]
 pub async fn list_instances(app: AppHandle) -> Result<ListInstancesResponse, CommandError> {
-    with_service(app, |service| service.list_instances()).await
+    app.state::<std::sync::Arc<AppService>>()
+        .open_instances()
+        .await
 }
 
 #[tauri::command]
@@ -139,6 +141,8 @@ pub async fn launch_instance(
     app: AppHandle,
     webview: tauri::Webview,
     instance_id: String,
+    attempt_id: Option<String>,
+    resume_missing_java: Option<bool>,
     account_id: Option<String>,
     local_server_port: Option<u16>,
     download_java: Option<bool>,
@@ -150,6 +154,8 @@ pub async fn launch_instance(
     let service_app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut request = ylmcl_contract::LaunchRequest::for_instance(instance_id);
+        request.attempt_id = attempt_id;
+        request.resume_missing_java = resume_missing_java.unwrap_or(false);
         request.account_id = account_id;
         request.local_server_port = local_server_port;
         let (settled, finished) = tokio::sync::oneshot::channel();
@@ -206,8 +212,56 @@ pub async fn list_instance_sessions(
 pub async fn instance_log_tail(
     app: AppHandle,
     instance_id: String,
+    session_id: Option<String>,
 ) -> Result<String, CommandError> {
-    with_service(app, move |service| service.instance_log_tail(&instance_id)).await
+    with_service(app, move |service| {
+        service.session_log_tail(&instance_id, session_id.as_deref())
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn launch_attempts(
+    app: AppHandle,
+    instance_id: String,
+) -> Result<Vec<ylmcl_contract::LaunchAttempt>, CommandError> {
+    with_service(app, move |service| service.launch_attempts(&instance_id)).await
+}
+
+#[tauri::command]
+pub async fn set_play_note(
+    app: AppHandle,
+    instance_id: String,
+    previous: Option<String>,
+    note: Option<String>,
+) -> Result<ylmcl_contract::VersionSettingsResponse, CommandError> {
+    with_service(app, move |s| s.set_play_note(&instance_id, previous, note)).await
+}
+
+#[tauri::command]
+pub async fn resource_bookmarks(
+    app: AppHandle,
+    instance_id: Option<String>,
+    category: ylmcl_contract::AcquisitionCategory,
+) -> Result<Vec<ylmcl_contract::ResourceProject>, CommandError> {
+    with_service(app, move |service| {
+        service.resource_bookmarks(instance_id.as_deref(), category)
+    })
+    .await
+}
+
+#[tauri::command]
+pub async fn set_resource_bookmark(
+    app: AppHandle,
+    instance_id: Option<String>,
+    category: ylmcl_contract::AcquisitionCategory,
+    project: ylmcl_contract::ResourceProject,
+    saved: bool,
+) -> Result<(), CommandError> {
+    with_service(app, move |service| {
+        service.set_resource_bookmark(instance_id.as_deref(), category, project, saved)
+    })
+    .await
 }
 
 #[cfg(test)]

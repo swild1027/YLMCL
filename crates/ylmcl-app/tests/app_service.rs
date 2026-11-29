@@ -416,6 +416,8 @@ async fn a_full_pack_task_imports_and_installs_under_one_visible_identity() {
     let task = service
         .start_download(DownloadRecipe::ImportPack(LocalPackDownloadRequest {
             pack: ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: None,
                 path,
                 name: None,
                 java: None,
@@ -1385,6 +1387,12 @@ async fn an_instance_install_records_its_revision_and_the_second_run_skips() {
     let after_first = service.instance(&instance.id).unwrap();
     assert!(after_first.installed);
     assert_eq!(after_first.install_revision, 1);
+    let registry_file = dir
+        .path()
+        .join("instances")
+        .join(&instance.id)
+        .join("instance.json");
+    let first_projection = std::fs::read(&registry_file).unwrap();
 
     let second = service
         .start_instance_install(&instance.id)
@@ -1400,6 +1408,25 @@ async fn an_instance_install_records_its_revision_and_the_second_run_skips() {
     let after_second = service.instance(&instance.id).unwrap();
     assert_eq!(after_second.install_revision, 2);
     assert_eq!(after_second.game_version(), Some(VERSION));
+    // Simulate a registry volume that returned with only the previous projection.
+    std::fs::write(&registry_file, first_projection).unwrap();
+    let marker = after_second
+        .game_dir
+        .join("versions")
+        .join(VERSION)
+        .join(format!("{VERSION}.json"));
+    let marker_time = std::fs::metadata(&marker).unwrap().modified().unwrap();
+    let reopened = AppService::new(instance_config(&server, dir.path(), false, true)).unwrap();
+    for _ in 0..2 {
+        let list = reopened.open_instances().await.unwrap();
+        assert!(list.issues.is_empty(), "{:?}", list.issues);
+        assert_eq!(list.instances[0].install_revision, 2);
+        assert_eq!(reopened.instance(&instance.id).unwrap().install_revision, 2);
+        assert_eq!(
+            std::fs::metadata(&marker).unwrap().modified().unwrap(),
+            marker_time
+        );
+    }
 }
 
 #[tokio::test]

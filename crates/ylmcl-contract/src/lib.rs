@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 
 mod acquisition;
 mod appearance;
+mod checklist;
 mod commands;
+pub use checklist::{ChecklistComparison, ChecklistMod, PlayChecklist};
 mod instances;
 mod java;
 pub use java::{
@@ -62,11 +64,12 @@ pub use commands::{
 pub use instances::{
     CreateInstanceRequest, DownloadAction, ImportModpackRequest, ImportModpackResponse,
     InstanceComponent, InstanceIssue, InstanceJava, InstanceSource, InstanceSourceKind,
-    InstanceSummary, LauncherStateDto, ListInstancesResponse, ListSessionsResponse,
-    OfflineIdentity, PackImportUpdate, RenameInstanceRequest, SelectInstanceRequest,
-    SessionEndReason, SessionReport, SessionState, SetInstanceIsolationRequest,
-    SetInstanceLoaderRequest, SetLauncherIsolationRequest, UpdateInstanceConfigRequest,
-    INSTANCE_SCHEMA_VERSION,
+    InstanceSummary, LaunchAttempt, LauncherStateDto, ListInstancesResponse, ListSessionsResponse,
+    MaterialExplanation, OfflineIdentity, PackImportUpdate, PackRepairPreview, PackReserveEstimate,
+    PackUpdateBinding, PackUpdatePreview, PlatformPackOrigin, RenameInstanceRequest,
+    SelectInstanceRequest, SessionEndReason, SessionReport, SessionState,
+    SetInstanceIsolationRequest, SetInstanceLoaderRequest, SetLauncherIsolationRequest,
+    UpdateInstanceConfigRequest, INSTANCE_SCHEMA_VERSION,
 };
 pub use mods::{
     CheckModUpdatesRequest, CheckModUpdatesResponse, ExportVersionLaunchScriptRequest,

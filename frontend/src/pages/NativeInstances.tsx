@@ -16,6 +16,7 @@ import {
   ResourceLinks,
 } from "../components/LaunchWorkspace";
 import { VersionCover, versionSubtitle } from "./NativeVersionLibrary";
+import PlayerNote from "../components/PlayerNote";
 import { getErrorMessage } from "../lib/gateway";
 import { scheduleStartupProbe } from "../lib/startupProbe";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
@@ -42,10 +43,11 @@ export default function NativeInstances({
   onEdit: (id: string, tab?: "overview" | "mods") => void;
   onInstall: (id: string) => void;
   onBrowseMods: (id: string) => void;
-  onViewDiagnostics: (id: string) => void;
+  onViewDiagnostics: (id: string, attempt?: string) => void;
 }) {
   const store = useNativeInstances();
   const [query, setQuery] = useState("");
+  const [editingNote, setEditingNote] = useState(false);
   const [installError, setInstallError] = useState("");
   const search = useDeferredValue(query);
   const readError = store.error || store.launcherError;
@@ -191,7 +193,7 @@ export default function NativeInstances({
             instance={selected}
             compact
             onInstall={() => void install(selected.id)}
-            onViewDiagnostics={() => onViewDiagnostics(selected.id)}
+            onViewDiagnostics={(attempt) => onViewDiagnostics(selected.id, attempt)}
           />
         </LaunchScene>
       )}
@@ -222,6 +224,12 @@ export default function NativeInstances({
           正在读取实例…
         </p>
       )}
+      {selected?.play_note && <section className="home-note" aria-label={selected.name + " 的便签"}>
+        <h2>我的便签</h2><p className="player-note">{selected.play_note}</p>
+        <button className="text-button" onClick={() => setEditingNote(true)}>编辑便签</button>
+      </section>}
+      {editingNote && selected && <PlayerNote key={selected.id} id={selected.id} previous={selected.play_note}
+        onClose={() => setEditingNote(false)} onSave={() => { void store.refresh().catch(() => {}); }} />}
       <div className={selected ? "home-columns" : "home-columns empty"}>
         {selected && (
           <section className="home-library" aria-label="我的实例">

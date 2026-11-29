@@ -28,6 +28,7 @@ use crate::AppConfig;
 pub(crate) struct InstallerOutcome {
     pub published: usize,
     pub steps: usize,
+    pub verified_products: Option<ylmcl_orchestrator::installer_run::VerifiedProducts>,
 }
 
 /// One library the installer profile declares; its downloaded copy is also the
@@ -43,6 +44,8 @@ struct ToolLibrary {
 /// One installer execution's fixed inputs.
 pub(crate) struct InstallerJob<'a> {
     pub(crate) game_dir: &'a Path,
+    /// Live root for durable logs and reuse of independently verified products.
+    pub(crate) live_root: &'a Path,
     pub(crate) download_cache: &'a Path,
     pub(crate) job_id: &'a str,
     pub(crate) material: &'a InstallerMaterial,
@@ -60,6 +63,7 @@ pub(crate) async fn run(
     let config = &service.config;
     let InstallerJob {
         game_dir,
+        live_root,
         download_cache,
         job_id,
         material,
@@ -154,6 +158,7 @@ pub(crate) async fn run(
                 .filter(|tool| tool.url.as_deref().is_none_or(|url| url.is_empty()))
                 .count(),
             steps: 0,
+            verified_products: None,
         });
     }
     let selected = InstallerJava::resolve(&InstallerJavaRequest {
@@ -218,11 +223,16 @@ pub(crate) async fn run(
         .ensure_downloaded(&client_url, &client_sha1, client_size, &base_jar, cancel)
         .await?;
 
-    let cache = game_dir
+    let cache = live_root
         .join(".ylmcl")
         .join("installers")
         .join(format!("{}.jar", material.sha1));
-    if !cache.is_file() {
+    if !cache.is_file()
+        || ylmcl_storage::sha1_file(&cache)
+            .await
+            .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?
+            != material.sha1
+    {
         if let Some(parent) = cache.parent() {
             std::fs::create_dir_all(parent).map_err(|error| {
                 CommandError::new(
@@ -244,11 +254,19 @@ pub(crate) async fn run(
     // Products of the previous successful run for this exact installer jar.
     // A corrupt or missing cache only means the steps run again; it never
     // weakens verification.
-    let product_manifest = game_dir
-        .join(".ylmcl")
-        .join("installers")
-        .join(format!("{}.products.json", material.sha1));
-    let recorded_products = read_product_manifest(&product_manifest);
+    let mut key = processor_key(&java, material, &profile, cancel).await?;
+    let recorded_products = if let Some(digest) = &key {
+        let _lease = ylmcl_orchestrator::lock_client_root(live_root)
+            .await
+            .map_err(crate::install_events::install_error)?;
+        read_product_manifest(
+            &live_root
+                .join(".ylmcl/installers")
+                .join(format!("{digest}.products.json")),
+        )
+    } else {
+        BTreeMap::new()
+    };
 
     let staging = game_dir
         .join(".ylmcl")
@@ -294,13 +312,13 @@ pub(crate) async fn run(
         .await
         .map_err(map_scan_join_error)?
         .map_err(map_run_error)?;
-    let log_dir = game_dir
+    let log_dir = live_root
         .join(".ylmcl")
         .join("logs")
         .join(format!("installer-{}", safe_name(job_id)));
     let run_config = InstallerRunConfig {
         side: InstallerSide::Client,
-        java,
+        java: java.clone(),
         root: staging.clone(),
         installer_jar: cache,
         minecraft_jar: base_jar,
@@ -308,7 +326,7 @@ pub(crate) async fn run(
         log_dir,
         timeout: config.installer_timeout,
         output_limit_bytes: config.installer_output_limit,
-        previous_root: Some(game_dir.to_path_buf()),
+        previous_root: Some(live_root.to_path_buf()),
         recorded_products,
     };
     let report = run_profile_observed(&profile, &run_config, cancel, observe)
@@ -323,16 +341,44 @@ pub(crate) async fn run(
     let published = publish_artifacts(game_dir, &artifacts)
         .await
         .map_err(map_run_error)?;
-    // A cache write failure is not an install failure: the published files are
-    // already verified, and a missing manifest only means a later repair reruns
-    // the processor steps instead of reusing them.
-    write_product_manifest(&product_manifest, &report.products).await;
+    if key.is_some()
+        && report.steps.iter().any(|step| step.ran)
+        && processor_key(&java, material, &profile, cancel).await? != key
+    {
+        key = None;
+    }
+    let verified_products =
+        key.map(
+            |fingerprint| ylmcl_orchestrator::installer_run::VerifiedProducts {
+                fingerprint,
+                products: report.products,
+            },
+        );
     // A leftover staging tree is recoverable garbage, not an install result.
     let _ = std::fs::remove_dir_all(&staging);
     Ok(InstallerOutcome {
         published,
         steps: report.steps.len(),
+        verified_products,
     })
+}
+
+async fn processor_key(
+    java: &Path,
+    material: &InstallerMaterial,
+    profile: &InstallerProfile,
+    cancel: &CancelToken,
+) -> Result<Option<String>, CommandError> {
+    let java = java.to_owned();
+    let installer = material.sha1.clone();
+    let base = material.base_document.clone();
+    let profile = profile.clone();
+    let token = cancel.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::installer_fingerprint::key(&java, &installer, &base, &profile, &token)
+    })
+    .await
+    .map_err(map_scan_join_error)
 }
 
 fn profile_libraries(profile: &Value) -> Result<Vec<ToolLibrary>, CommandError> {
@@ -516,21 +562,6 @@ fn read_product_manifest(path: &Path) -> BTreeMap<PathBuf, String> {
         .collect()
 }
 
-/// Persist the products of a successful run. The write is best-effort: it is a
-/// cache, and its absence only means the next repair reruns the processors.
-async fn write_product_manifest(path: &Path, products: &BTreeMap<PathBuf, String>) {
-    if products.is_empty() {
-        return;
-    }
-    if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let Ok(bytes) = serde_json::to_vec(&serde_json::json!({ "products": products })) else {
-        return;
-    };
-    let _ = ylmcl_storage::write_atomic(path, &bytes).await;
-}
-
 fn library_relative(value: &str) -> Option<PathBuf> {
     let mut safe = PathBuf::new();
     for component in Path::new(value).components() {
@@ -604,6 +635,7 @@ mod tests {
             &downloader,
             InstallerJob {
                 game_dir: &root,
+                live_root: &root,
                 download_cache: &root.join("cache"),
                 job_id: "fixture",
                 material: &material,

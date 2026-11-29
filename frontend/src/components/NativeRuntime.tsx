@@ -4,6 +4,7 @@ import {
   nativeInstances,
   type InstanceSummary,
   type SessionReport,
+  type LaunchAttempt,
 } from "../lib/nativeInstancesGateway";
 import { getErrorMessage } from "../lib/gateway";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
@@ -14,24 +15,36 @@ import {
   type JavaRuntime,
 } from "../lib/nativeJavaGateway";
 import Dialog from "./Dialog";
+import LaunchRecord from "./LaunchRecord";
 import LaunchProgressPanel from "./LaunchProgressPanel";
-import { clearLaunchProgress, launchStagePending, updateLaunchProgress, useLaunchProgress } from "../lib/launchProgress";
+import { beginLaunchProgress, clearLaunchProgress, launchStagePending, updateLaunchProgress, useLaunchProgress } from "../lib/launchProgress";
 import { readLaunchWindowPreference } from "../lib/launchWindowPreference";
 
 export default function NativeRuntime({
   instance,
   compact = false,
+  initialAttempt = "",
+  autoStart = false,
   onInstall,
   onViewDiagnostics,
 }: {
   instance: InstanceSummary;
   compact?: boolean;
+  initialAttempt?: string;
+  autoStart?: boolean;
   onInstall?: () => void;
-  onViewDiagnostics?: () => void;
+  onViewDiagnostics?: (attempt?: string) => void;
 }) {
   const accounts = useNativeAccounts();
   const active = useRef(true);
   const [sessions, setSessions] = useState<SessionReport[]>([]);
+  const [records, setRecords] = useState<LaunchAttempt[]>([]);
+  const [recordError, setRecordError] = useState("");
+  const [viewId, setViewId] = useState(initialAttempt);
+  const clickId = useRef("");
+  const autoStarted = useRef(false);
+  const logRead = useRef(0);
+  const record = viewId ? records.find((r) => r.id === viewId) : records[0];
   const [launching, setLaunching] = useState(false);
   const [preparingJava, setPreparingJava] = useState(false);
   const stage = useLaunchProgress((state) => state[instance.id]?.stage);
@@ -47,6 +60,7 @@ export default function NativeRuntime({
   const logView = useRef<HTMLPreElement>(null);
   const [missingJava, setMissingJava] = useState<{
     instanceId: string;
+    attemptId?: string;
     status: InstanceJavaStatus | undefined;
     runtimes: JavaRuntime[];
     message: string;
@@ -89,6 +103,14 @@ export default function NativeRuntime({
       clearTimeout(timer);
     };
   }, [instance.id, refresh, exitedBeforeWindow]);
+  useEffect(() => {
+    if (compact) return;
+    let current = true;
+    void nativeInstances.attempts(instance.id).then((rows) => {
+      if (current) { setRecords(rows); setRecordError(""); }
+    }, (cause) => { if (current) setRecordError(getErrorMessage(cause)); });
+    return () => { current = false; };
+  }, [compact, instance.id, refresh, exitedBeforeWindow]);
   const visibleSessions = exitedBeforeWindow
     ? sessions.filter((session) => session.state !== "started" && session.process_alive !== true)
     : sessions;
@@ -102,8 +124,13 @@ export default function NativeRuntime({
   ) => {
     if (launchStagePending(useLaunchProgress.getState()[instance.id]?.stage)) return;
     const downloadingJava = Boolean(java && "downloadJava" in java);
+    const continuation = java ? pendingJava?.attemptId : undefined;
+    const attemptId = continuation ?? crypto.randomUUID();
+    clickId.current = attemptId;
+    logRead.current++;
+    if (!compact) setViewId(attemptId);
     setLaunching(true);
-    updateLaunchProgress(instance.id, "checking_identity");
+    beginLaunchProgress(instance.id, attemptId);
     setPreparingJava(downloadingJava);
     setError("");
     setLog(null);
@@ -116,16 +143,19 @@ export default function NativeRuntime({
         accounts.selectedAccountId || undefined,
         java,
         {
+          attemptId,
+          resumeMissingJava: Boolean(continuation),
           closeAfterWindow: readLaunchWindowPreference() === "close_when_ready",
-          onProgress: (next) => updateLaunchProgress(instance.id, next),
+          onProgress: (next) => updateLaunchProgress(instance.id, attemptId, next),
         },
       );
+      if (report?.session_id) updateLaunchProgress(instance.id, attemptId, undefined, report.session_id);
       if (report?.state !== "process_started" && launchStagePending(useLaunchProgress.getState()[instance.id]?.stage)) {
-        clearLaunchProgress(instance.id);
+        clearLaunchProgress(instance.id, attemptId);
       }
       if (active.current) setMissingJava(null);
     } catch (cause) {
-      clearLaunchProgress(instance.id);
+      clearLaunchProgress(instance.id, attemptId);
       if (!active.current) {
         if (downloadingJava) {
           window.dispatchEvent(new CustomEvent("native-download-error", {
@@ -156,6 +186,7 @@ export default function NativeRuntime({
             setForcePath("");
             setMissingJava({
               instanceId: instance.id,
+              attemptId,
               runtimes: available,
               status: statuses[0],
               message: getErrorMessage(cause),
@@ -165,6 +196,7 @@ export default function NativeRuntime({
           if (active.current) setError(getErrorMessage(loadError));
         }
       } else {
+        if (java) setMissingJava((old) => old && { ...old, attemptId: undefined });
         setError(getErrorMessage(cause));
       }
     } finally {
@@ -175,6 +207,12 @@ export default function NativeRuntime({
       }
     }
   };
+  useEffect(() => {
+    if (autoStart && !autoStarted.current && !checkingSessions && !accountUnavailable && !sessionNotice && instance.installed && !running && !launchPending) {
+      autoStarted.current = true;
+      void launch();
+    }
+  }, [autoStart, checkingSessions, accountUnavailable, sessionNotice, instance.installed, running, launchPending]);
   const labels: Record<SessionReport["state"], string> = {
     started: "进程已启动",
     exited: "已退出",
@@ -192,13 +230,16 @@ export default function NativeRuntime({
   const lastExitFailed = !running && sessions[0]?.exit_code != null &&
     sessions[0].exit_code !== 0;
   async function readLog() {
+    const pendingRead = ++logRead.current;
     setReadingLog(true);
     setLogMessage("");
     try {
-      const value = await nativeInstances.log(instance.id);
-      if (active.current) setLog(value);
+      const sessionId = record?.session_id ?? (!viewId && !record ? sessions[0]?.session_id : undefined);
+      if (!sessionId) { setLog(""); return; }
+      const value = await nativeInstances.log(instance.id, sessionId);
+      if (active.current && pendingRead === logRead.current) setLog(value);
     } catch (cause) {
-      if (active.current) setLogMessage(getErrorMessage(cause));
+      if (active.current && pendingRead === logRead.current) setLogMessage(getErrorMessage(cause));
     } finally {
       if (active.current) setReadingLog(false);
     }
@@ -221,7 +262,10 @@ export default function NativeRuntime({
       className={compact ? "native-runtime-compact" : "native-runtime"}
       aria-label={`运行 ${instance.name}`}
     >
-      {!compact && <h2>会话与日志</h2>}
+      {!compact && record && <LaunchRecord key={record.id} instance={instance} records={records} selected={record}
+        sessions={sessions} onSelect={(id) => { logRead.current++; setViewId(id); setLog(null); setLogMessage(""); }} />}
+      {!compact && recordError && <p className="inline-error" role="alert">启动记录暂时无法读取。{recordError}</p>}
+      {!compact && viewId && !record && !recordError && !checkingSessions && !launching && <p role="status">暂未找到指定的启动记录。</p>}
       <div className="button-group">
         {instance.installed ? (
           <button
@@ -259,11 +303,11 @@ export default function NativeRuntime({
             </button>
             <button
               className="button"
-              disabled={readingLog}
+              disabled={readingLog || Boolean((record || viewId) && !record?.session_id)}
               onClick={() => void readLog()}
             >
               <Terminal size={15} aria-hidden="true" />
-              {readingLog ? "正在读取…" : log === null ? "读取最近日志" : "刷新日志"}
+              {readingLog ? "正在读取…" : log === null ? (record ? "读取本次日志" : "读取最近日志") : "刷新日志"}
             </button>
           </>
         )}
@@ -275,20 +319,20 @@ export default function NativeRuntime({
         {identity}
       </p>
       {!pendingJava && <LaunchProgressPanel instanceId={instance.id} running={running} />}
-      {error && !pendingJava && (
+      {error && !pendingJava && (compact || !record?.error) && (
         <p className="inline-error" role="alert">
           {error}
         </p>
       )}
       {compact && onViewDiagnostics && ((!pendingJava && error) || lastExitFailed || stage === "exited_before_window") && (
-        <button className="text-button" type="button" onClick={onViewDiagnostics}>
+        <button className="text-button" type="button" onClick={() => onViewDiagnostics(clickId.current || undefined)}>
           <Terminal size={15} aria-hidden="true" /> 查看运行与诊断
         </button>
       )}
       {!compact && (
         <div className="runtime-sessions">
           {sessionNotice && <p className="inline-error" role="alert">{sessionNotice}</p>}
-          {visibleSessions.length > 0 ? (
+          {!viewId && !record && (visibleSessions.length > 0 ? (
             <ul aria-label="最近的游戏会话">
               {visibleSessions.slice(0, 4).map((session) => (
                 <li key={session.session_id}>
@@ -305,14 +349,14 @@ export default function NativeRuntime({
             </ul>
           ) : !sessionNotice && (
             <p role="status">{checkingSessions ? "正在读取会话…" : "还没有运行记录。"}</p>
-          )}
+          ))}
         </div>
       )}
       {logMessage && <p role="status">{logMessage}</p>}
       {log !== null && (
         <div className="runtime-log-section">
           <header>
-            <h3>最近会话日志</h3>
+            <h3>{record ? '本次启动日志' : '最近会话日志'}</h3>
             {log && (
               <button className="button" onClick={() => void copyLog()}>
                 <Clipboard size={15} aria-hidden="true" /> 复制日志

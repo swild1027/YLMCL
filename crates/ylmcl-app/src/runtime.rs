@@ -917,6 +917,7 @@ pub(crate) async fn launch(
     java_mode: crate::java_settings::LaunchJavaMode,
     settled: Option<oneshot::Sender<()>>,
     observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
+    attempt: Option<&mut crate::launch_attempt::Attempt>,
 ) -> Result<LaunchReport, CommandError> {
     if let Some(timeout) = request.timeout_ms {
         if Instant::now()
@@ -944,6 +945,7 @@ pub(crate) async fn launch(
         java_mode,
         settled,
         observe,
+        attempt,
     )
     .await
     {
@@ -968,9 +970,13 @@ async fn launch_owned(
     java_mode: crate::java_settings::LaunchJavaMode,
     settled: Option<oneshot::Sender<()>>,
     observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
+    mut attempt: Option<&mut crate::launch_attempt::Attempt>,
 ) -> Result<LaunchReport, CommandError> {
     use crate::java_settings::LaunchJavaMode;
     use ylmcl_contract::LaunchStage;
+    if let Some(attempt) = attempt.as_deref_mut() {
+        attempt.identity(&target.spec.player_name);
+    }
     observe(LaunchStage::ResolvingVersion);
     let config = &service.config;
     ensure_previous_session_is_settled(coordination, &target.scope)?;
@@ -1028,7 +1034,9 @@ async fn launch_owned(
                     ) =>
             {
                 observe(LaunchStage::DownloadingJava);
-                let runtime = service.ensure_launch_java(major).await?;
+                let runtime = service
+                    .ensure_java_for(major, None, attempt.as_deref_mut())
+                    .await?;
                 (runtime.path, major, "managed".into(), Vec::new())
             }
             Err(e)
@@ -1117,6 +1125,9 @@ async fn launch_owned(
         let _ = child.kill();
         let _ = child.wait();
         return Err(error);
+    }
+    if let Some(attempt) = attempt {
+        attempt.session(&session_id).await;
     }
     drop(log_file);
 

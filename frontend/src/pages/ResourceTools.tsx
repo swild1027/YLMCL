@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import Dialog from "../components/Dialog";
-import { backgroundDownload } from "../lib/nativeTransferActivity";
 import PathField from "../components/PathField";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { getErrorMessage } from "../lib/gateway";
@@ -24,10 +24,9 @@ export function InstalledResourceDialog({
     useNativeInstances();
   const [target, setTarget] = useState("");
   const choices = instances.filter((entry) => entry.installed);
-  const id =
-    [target, instanceId, selectedInstanceId].find((candidate) =>
-      choices.some((entry) => entry.id === candidate),
-    ) ?? choices[0]?.id;
+  const requested = target || instanceId;
+  const id = requested ? choices.find((entry) => entry.id === requested)?.id
+    : choices.find((entry) => entry.id === selectedInstanceId)?.id ?? choices[0]?.id;
   const [busy, setBusy] = useState(false);
   return (
     <Dialog title="已安装资源" onClose={onClose} wide>
@@ -57,6 +56,11 @@ export function InstalledResourceDialog({
           </>
         ) : error ? (
           <p role="alert">无法读取实例：{error}</p>
+        ) : requested && !loading && choices.length ? (
+          <label className="field">原实例当前不可用，请重新选择
+            <select value="" onChange={(event) => setTarget(event.target.value)}><option value="" disabled>选择实例</option>
+              {choices.map((entry) => <option value={entry.id} key={entry.id}>{entry.name}</option>)}
+            </select></label>
         ) : (
           <p className="resource-note" role="status">
             {loading ? "正在读取实例…" : "还没有已安装的游戏实例。"}
@@ -212,37 +216,58 @@ function ManagedResources({
 }
 
 export function ImportLocalPack({
-  onClose,
-  onOpenJob,
+  onClose, onOpenJob, initialPath = "", onBusy,
 }: {
   onClose: () => void;
   onOpenJob: (id: string) => void;
+  initialPath?: string;
+  onBusy?: (busy: boolean) => void;
 }) {
-  const [path, setPath] = useState("");
+  const [path, setPath] = useState(initialPath);
+  const [keep, setKeep] = useState(false);
+  const [estimate, setEstimate] = useState("");
+  useEffect(() => {
+    setKeep(false); setEstimate("");
+    if (!path.trim()) return;
+    let active = true;
+    const timer = setTimeout(() => {
+      void invoke<{archive_bytes:number;declared_bytes:number|null}>("pack_reserve_estimate",{path:path.trim()})
+        .then((size) => {
+          if (!active) return;
+          const mib = (bytes:number) => (bytes / 1048576).toLocaleString("zh-CN",{maximumFractionDigits:1});
+          setEstimate(size.declared_bytes === null ? `原包 ${mib(size.archive_bytes)} MiB，另需保存的外链资源大小暂未知。`
+            : `预计额外占用 ${mib(size.archive_bytes + size.declared_bytes)} MiB，实际大小按保存结果计算。`);
+        }, () => { if (active) setEstimate("暂时无法估算额外空间。"); });
+    }, 200);
+    return () => { active = false; clearTimeout(timer); };
+  }, [path]);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
   async function install() {
+    if (busy) return;
     setError("");
-    setBusy(true);
+    setBusy(true); onBusy?.(true);
     try {
       const result = await nativeInstanceStore.importAndInstall(
         path.trim(),
         name.trim() || undefined,
+        keep,
       );
-      onOpenJob(result.jobId);
+      onOpenJob(result.jobId); onClose();
+    } catch (cause) {
+      setError(getErrorMessage(cause));
     } finally {
-      setBusy(false);
+      setBusy(false); onBusy?.(false);
     }
   }
   return (
-    <Dialog title="导入本地整合包" onClose={onClose}>
+    <Dialog title="导入本地整合包" onClose={onClose} busy={busy}>
       <form
         className="form-stack resource-confirm"
         onSubmit={(event) => {
           event.preventDefault();
-          backgroundDownload(install);
-          onClose();
+          void install();
         }}
       >
         <PathField
@@ -262,6 +287,10 @@ export function ImportLocalPack({
             onChange={(event) => setName(event.target.value)}
           />
         </label>
+        {path.trim() && <div className="form-stack">
+          <label><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> 在本机保留原包和可核对的修复材料</label>
+          <small>{estimate || "正在估算额外空间…"} 以后即使原链接失效，也能补回留有副本的 Mod 和资源包。</small>
+        </div>}
         {error && (
           <p role="alert" className="inline-error">
             {error}

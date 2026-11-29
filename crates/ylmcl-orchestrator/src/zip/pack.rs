@@ -74,6 +74,26 @@ impl PackArchive {
             .ok_or_else(|| format!("zip entry {name} not found"))
     }
 
+    /// Stream a single verified archive member into caller-owned private staging.
+    pub fn copy_member(&mut self, name: &str, target: &Path, limit: u64) -> Result<(), String> {
+        let index = self
+            .zip
+            .index_for_name_raw(name.as_bytes())
+            .or_else(|| {
+                self.zip.file_names_raw().position(|raw| {
+                    raw.iter()
+                        .copied()
+                        .map(|byte| if byte == b'\\' { b'/' } else { byte })
+                        .eq(name.bytes())
+                })
+            })
+            .ok_or_else(|| format!("zip entry {name} not found"))?;
+        let mut remaining = limit.min(MAX_UNPACKED_BYTES);
+        copy_entry(&mut self.zip, index, name, target, &mut remaining, &|| {
+            Ok(())
+        })
+    }
+
     /// Extract only the selected game tree to its staging directory.
     pub fn extract(
         &mut self,

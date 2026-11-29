@@ -65,6 +65,7 @@ export type VersionLogin =
   "inherit" | "offline" | { online: { account_id?: string } };
 
 export interface VersionOverrides {
+  play_note?: string;
   login?: VersionLogin;
   display_name?: string;
   description?: string;

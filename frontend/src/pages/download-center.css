@@ -253,6 +253,13 @@
   border-radius: 9px;
   background: var(--surface);
 }
+.catalog-save-row { display: flex; align-items: center; }
+.catalog-save-row .catalog-row { flex: 1; min-width: 0; }
+.catalog-save { background: transparent; border: 0; color: var(--muted); padding: .6rem; cursor: pointer; }
+.catalog-save:hover, .catalog-save:focus-visible { color: var(--accent); }
+.saved-projects { list-style: none; padding-inline-start: 0; }
+.saved-projects li { display: flex; justify-content: space-between; align-items: center; gap: 1rem; }
+.catalog-save-notice { position: fixed; inset-inline-end: 1.5rem; bottom: 1rem; max-width: min(80vw, 32rem); padding: .5rem .85rem; z-index: 5; color: var(--text); background: var(--surface); border: 1px solid var(--border); border-radius: .5rem; pointer-events: none; }
 .catalog-list > li + li,
 .release-list > li + li,
 .managed-resource-list > li + li {

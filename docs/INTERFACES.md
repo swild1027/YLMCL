@@ -21,6 +21,14 @@ Rust源码是当前契约。本文只作定位，不复制DTO或历次交付流�
 
 任何资源在任务/事务/进程之间只有一个权威所有者。UI退订不取消后台操作；文件存在不证明发布完成，发布完成不证明游戏内部启用。preview与native分别构建，IPC失败明确报错。
 
+## 客户端安装与玩家记录
+
+- 实例启动在选择身份与 Java 之前登记。桌面传 `attemptId`，补齐缺少的 Java 沿用本次编号，主动重试产生新编号。`launch_attempts` 返回指定实例最近的记录，包含实际选到的玩家名、Java 子任务号、进程会话号及错误。记录写入失败时会标记仅本次进程可读。读取指定进程日志时向 `instance_log_tail` 传 `sessionId`。CLI 的 `instance attempts` 读取同一份记录。
+- 受管游戏把材料清单、当前发布编号和版本文档纳入游戏根目录的同一次事务。记录保存在 `.ylmcl/revisions` 下。安装与本机启动沿同一个版本图和加载器合并规则构造环境。`explain_material` 按相对路径说明已发布或仅观察到的文件。安装器在私有工作目录执行，其库和产物校验后纳入同一事务。已核对的 Forge 工具组合把原版文档、安装器和完整 Java 镜像纳入复用指纹；每项产物仍须逐个匹配上次提交的摘要。已有外部目录按原有布局维修。
+- 本地导入的 `keep_repair_materials` 记录额外保留选择。`pack_reserve_estimate` 给出原包大小及可判断的外链体积。`pack_repair_preview` 按实例核对，`repair_pack_members` 用预览令牌和请求编号补回已确认的缺件。CLI 的 `instance repair-preview` 调用相同逻辑。`pack_update_preview` 将玩家所选候选包绑定到原实例及文件摘要，并排导入时重新核对。平台安装保留平台、项目、发行文件和原包摘要，`platform_pack_origin` 提供查看入口。
+- `play_checklist` 与 CLI 的 `instance checklist` 按需读取这次实际观察到的组件与已启用 Mod，`compare_play_checklists` 只比较两份有限大小的小清单，`save_play_checklist` 保存玩家预览过的内容。游戏配置、存档和登录身份不进入分享格式。已明确登记的原版、可信的客户端专用声明与资料不足分别呈现。
+- 实例便签是版本设置里的 `play_note`，由实例摘要带回首页。下载中心的“想试试”由 `resource_bookmarks` 与 `set_resource_bookmark` 按全局或明确的实例、资源类别、平台、项目管理。`FileLease` 和原子替换保护跨进程的收藏更新。[客户端计划](CLIENT-ROADMAP.md)
+
 ## 可选服主控制台
 
 桌面 `subscribe_job` 通过 Tauri Channel 发送有序 DTO 数组。普通进度按约 33 毫秒合批，超出环形队列容量的事件计入丢弃计数。终态触发立即发送。原生外观上传用二进制请求体及单独的目标元数据头；本地外观与 Mod 图标通过 `raster` 协议按摘要读取 PNG。封面仍由校验过路径的二进制响应返回。

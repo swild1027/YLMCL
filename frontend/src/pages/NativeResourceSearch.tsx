@@ -1,9 +1,16 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { Archive, FolderDown, Search, X } from "lucide-react";
-import { useNativeInstances } from "../lib/nativeInstanceStore";
 import {
-  type ResourceProject,
-} from "../lib/acquisition";
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import { invoke } from "@tauri-apps/api/core";
+import Dialog from "../components/Dialog";
+import { getErrorMessage } from "../lib/gateway";
+import { Archive, Bookmark, FolderDown, Search, X } from "lucide-react";
+import { useNativeInstances } from "../lib/nativeInstanceStore";
+import { categoryToWire, type ResourceProject } from "../lib/acquisition";
 import {
   downloadCategories,
   type CatalogSource,
@@ -37,7 +44,9 @@ export default function NativeResourceSearch({
   );
   const activeInstance = instanceId
     ? target
-    : store.selectedInstance?.installed ? store.selectedInstance : null;
+    : store.selectedInstance?.installed
+      ? store.selectedInstance
+      : null;
   const targetGame = target?.components.find(
     (entry) => entry.id === "game",
   )?.version;
@@ -53,18 +62,79 @@ export default function NativeResourceSearch({
     matching: Boolean(instanceId) && !pack,
   });
   const [project, setProject] = useState<ResourceProject | null>(null);
-  const [tool, setTool] = useState<"manage" | "import" | null>(null);
+  const [tool, setTool] = useState<"manage" | "import" | "bookmarks" | null>(
+    null,
+  );
   const returnTo = useRef<{ row: HTMLButtonElement; scrollTop: number }>(null);
+  const [bookmarks, setBookmarks] = useState<ResourceProject[]>([]);
+  const [savedNotice, setSavedNotice] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const [readingSaved, setReadingSaved] = useState(false);
+  const [reloadSaved, setReloadSaved] = useState(0);
+  useEffect(() => {
+    if (!savedNotice) return;
+    const timer = setTimeout(() => setSavedNotice(""), 2800);
+    return () => clearTimeout(timer);
+  }, [savedNotice]);
+  const scope = instanceId || undefined;
+  const saveProject = useCallback(
+    (item: ResourceProject) => {
+      setSaveError("");
+      void invoke("set_resource_bookmark", {
+        category: categoryToWire[category],
+        instanceId: scope,
+        project: item,
+        saved: true,
+      }).then(
+        () =>
+          setSavedNotice(
+            `已将「${item.localized_title ?? item.title}」加入${scope ? "这份游戏的" : ""}“想试试”。`,
+          ),
+        (cause) => setSaveError(getErrorMessage(cause)),
+      );
+    },
+    [category, scope],
+  );
+  useEffect(() => {
+    if (tool !== "bookmarks") return;
+    let live = true;
+    setReadingSaved(true);
+    setSaveError("");
+    void invoke<ResourceProject[]>("resource_bookmarks", {
+      category: categoryToWire[category],
+      instanceId: scope,
+    })
+      .then(
+        (items) => {
+          if (live) setBookmarks(items);
+        },
+        (cause) => {
+          if (live) setSaveError(getErrorMessage(cause));
+        },
+      )
+      .finally(() => {
+        if (live) setReadingSaved(false);
+      });
+    return () => {
+      live = false;
+    };
+  }, [tool, category, scope, reloadSaved]);
   const packDraft = useRef<PackDraft | null>(null);
   const { query, matching } = criteria;
   const game = matching ? targetGame : undefined;
   const loader = matching && category === "mod" ? targetLoader : undefined;
   const awaitingTarget = matching && store.loading;
 
-  const openProject = useCallback((item: ResourceProject, row: HTMLButtonElement) => {
-    returnTo.current = { row, scrollTop: row.closest(".center-pane")?.scrollTop ?? 0 };
-    setProject(item);
-  }, []);
+  const openProject = useCallback(
+    (item: ResourceProject, row: HTMLButtonElement) => {
+      returnTo.current = {
+        row,
+        scrollTop: row.closest(".center-pane")?.scrollTop ?? 0,
+      };
+      setProject(item);
+    },
+    [],
+  );
 
   useLayoutEffect(() => {
     if (!project && returnTo.current) {
@@ -79,7 +149,11 @@ export default function NativeResourceSearch({
   }, [visible]);
 
   function search(query: string, compatible = matching) {
-    setCriteria((old) => ({ query, matching: compatible, revision: old.revision + 1 }));
+    setCriteria((old) => ({
+      query,
+      matching: compatible,
+      revision: old.revision + 1,
+    }));
   }
 
   return (
@@ -92,6 +166,12 @@ export default function NativeResourceSearch({
           </div>
           <button
             className="button catalog-tool"
+            onClick={() => setTool("bookmarks")}
+          >
+            <Bookmark size={16} /> 想试试
+          </button>
+          <button
+            className="button catalog-tool"
             onClick={() => setTool(pack ? "import" : "manage")}
           >
             {pack ? (
@@ -102,6 +182,16 @@ export default function NativeResourceSearch({
             {pack ? "导入本地整合包" : "已安装资源"}
           </button>
         </header>
+        {savedNotice && (
+          <p className="catalog-save-notice" role="status">
+            {savedNotice}
+          </p>
+        )}
+        {saveError && tool !== "bookmarks" && (
+          <p className="inline-error" role="alert">
+            {saveError}
+          </p>
+        )}
         <form
           className="catalog-search"
           role="search"
@@ -171,11 +261,17 @@ export default function NativeResourceSearch({
               仅看适配「{target.name}」的资源
             </label>
           ) : (
-            !query && <span>{source === "all" ? "按各来源热度交错排列" : "按下载量排序"}</span>
+            !query && (
+              <span>
+                {source === "all" ? "按各站热度加载" : "按下载量排序"}
+              </span>
+            )
           )}
         </div>
         {awaitingTarget ? (
-          <p className="catalog-state" role="status">正在读取实例…</p>
+          <p className="catalog-state" role="status">
+            正在读取实例…
+          </p>
         ) : (
           <ResourceResults
             key={JSON.stringify([source, game, loader, criteria.revision])}
@@ -187,6 +283,7 @@ export default function NativeResourceSearch({
             loader={loader}
             matching={matching}
             browsing={visible && !project && !tool}
+            onSave={saveProject}
             onOpen={openProject}
             onClear={() => {
               setText("");
@@ -215,6 +312,67 @@ export default function NativeResourceSearch({
           onBack={() => setProject(null)}
           onOpenJob={onOpenJob}
         />
+      )}
+      {visible && tool === "bookmarks" && (
+        <Dialog
+          title={
+            target ? target.name + " 想试试的" + label : "想试试的" + label
+          }
+          onClose={() => setTool(null)}
+        >
+          <div className="dialog-body form-stack">
+            {readingSaved ? (
+              <p role="status">正在读取收藏…</p>
+            ) : saveError ? (
+              <>
+                <p role="alert">{saveError}</p>
+                <button
+                  className="button"
+                  onClick={() => setReloadSaved((n) => n + 1)}
+                >
+                  重新读取
+                </button>
+              </>
+            ) : bookmarks.length ? (
+              <ul className="saved-projects">
+                {bookmarks.map((item) => (
+                  <li key={item.source_id + ":" + item.project_id}>
+                    <button
+                      className="text-button"
+                      onClick={() => {
+                        setTool(null);
+                        setProject(item);
+                      }}
+                    >
+                      {item.localized_title ?? item.title}
+                    </button>
+                    <button
+                      className="text-button"
+                      aria-label={`移除收藏 ${item.localized_title ?? item.title}`}
+                      onClick={async () => {
+                        try {
+                          await invoke("set_resource_bookmark", {
+                            category: categoryToWire[category],
+                            instanceId: scope,
+                            project: item,
+                            saved: false,
+                          });
+                          setReloadSaved((n) => n + 1);
+                        } catch (e) {
+                          setSaveError(getErrorMessage(e));
+                        }
+                      }}
+                    >
+                      移除
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            ) : (
+              <p>看到喜欢的{label}时，点条目右侧的书签就能存到这里。</p>
+            )}
+          </div>
+        </Dialog>
       )}
       {visible && tool === "manage" && (
         <InstalledResourceDialog

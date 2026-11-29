@@ -519,7 +519,7 @@ async fn run_instance(raw: &[String]) -> i32 {
                     EXIT_OK
                 })
         }
-        InstanceAction::List => service.list_instances().map(|response| {
+        InstanceAction::List => service.open_instances().await.map(|response| {
             if args.json {
                 write_json(&serde_json::to_value(&response).expect("instances serialize"));
             } else {
@@ -572,6 +572,8 @@ async fn run_instance(raw: &[String]) -> i32 {
             }),
         InstanceAction::Import => service
             .import_modpack(ImportModpackRequest {
+                update_from: None,
+                keep_repair_materials: Some(args.keep_repair_materials),
                 path: args.file.clone().unwrap_or_default(),
                 name: args.name.clone(),
                 java: args.java.clone(),
@@ -651,6 +653,23 @@ async fn run_instance(raw: &[String]) -> i32 {
                 }
                 launch_exit_code(&report)
             })
+        }
+        InstanceAction::Attempts => service.launch_attempts(instance_id).map(|items| {
+            write_json(&serde_json::to_value(items).expect("serialize attempts"));
+            EXIT_OK
+        }),
+        InstanceAction::Checklist => service.play_checklist(instance_id).map(|list| {
+            write_json(&serde_json::to_value(list).expect("serialize checklist"));
+            EXIT_OK
+        }),
+        InstanceAction::RepairPreview => {
+            service
+                .pack_repair_preview(instance_id)
+                .await
+                .map(|preview| {
+                    write_json(&serde_json::to_value(preview).expect("serialize repair preview"));
+                    EXIT_OK
+                })
         }
         InstanceAction::Sessions => service
             .list_instance_sessions(instance_id)

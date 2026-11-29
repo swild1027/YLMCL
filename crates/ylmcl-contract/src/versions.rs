@@ -412,6 +412,8 @@ pub struct VersionSettingsOverrides {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub display_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub favorite: Option<bool>,
@@ -477,6 +479,15 @@ impl VersionSettingsOverrides {
                     "display name must be at most {DISPLAY_NAME_MAX} characters"
                 )));
             }
+        }
+        if self
+            .play_note
+            .as_deref()
+            .is_some_and(|note| note.trim().is_empty() || note.chars().count() > DESCRIPTION_MAX)
+        {
+            return Err(CommandError::invalid_argument(
+                "便签应为 1 到 1024 个字符。清空时请移除便签。",
+            ));
         }
         if let Some(description) = self.description.as_deref() {
             if description.chars().count() > DESCRIPTION_MAX {
@@ -626,6 +637,7 @@ mod tests {
         let settings = VersionSettingsOverrides {
             display_name: Some("Shown name".to_string()),
             description: Some("note".to_string()),
+            play_note: Some("继续造车站".into()),
             favorite: Some(true),
             category: None,
             isolation_policy: Some(crate::IsolationPolicy::All),

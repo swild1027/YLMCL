@@ -129,6 +129,13 @@ impl LoadedInstance {
         &self.document.id
     }
 
+    pub(crate) fn last_publication(&self) -> Option<&str> {
+        self.document
+            .last_install
+            .as_ref()
+            .map(|last| last.transaction_id.as_str())
+    }
+
     pub(crate) fn instance_file(&self) -> PathBuf {
         self.dir.join(INSTANCE_FILE)
     }
@@ -441,6 +448,7 @@ impl LoadedInstance {
 
     pub(crate) fn summary(&self, selected: bool) -> InstanceSummary {
         InstanceSummary {
+            play_note: self.document.settings.play_note.clone(),
             schema_version: self.document.schema_version,
             id: self.document.id.clone(),
             name: self
@@ -1613,6 +1621,64 @@ pub(crate) fn pin_imported_client(
     write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))
 }
 
+pub(crate) async fn reconcile_install(instance: &mut LoadedInstance) -> Result<(), CommandError> {
+    if instance.preserves_existing_layout() {
+        return Ok(());
+    }
+    let root = instance.game_dir();
+    if !root
+        .join(".ylmcl")
+        .try_exists()
+        .map_err(|e| storage_error(&root, "inspect", e))?
+    {
+        return Ok(());
+    }
+    let publication = ylmcl_orchestrator::lock_client_root(&root)
+        .await
+        .map_err(crate::install_events::install_error)?;
+    let Some(head) = publication
+        .head(instance.id())
+        .map_err(crate::install_events::install_error)?
+    else {
+        return Ok(());
+    };
+    if instance
+        .document
+        .last_install
+        .as_ref()
+        .is_some_and(|last| last.transaction_id == head.publication)
+    {
+        return Ok(());
+    }
+    let _lease = crate::version_settings::lock(instance.data_dir(), instance.id())?;
+    let mut fresh = load(instance.data_dir(), instance.id())?;
+    if fresh.last_publication() == Some(&head.publication) {
+        *instance = fresh;
+        return Ok(());
+    }
+    if fresh.last_publication() != head.registry_baseline.as_deref()
+        && fresh.last_publication() != head.previous.as_deref()
+    {
+        return Err(invalid_argument(
+            "实例登记与游戏目录记录的发布编号不一致，请核对文件。",
+        ));
+    }
+    fresh.document.install_revision = head.number;
+    fresh.document.resolved_isolation = Some(head.isolated);
+    fresh.document.updated_unix_ms = now_unix_ms();
+    fresh.document.last_install = Some(LastInstall {
+        transaction_id: head.publication.clone(),
+        marker: root.join(&head.marker).to_string_lossy().into_owned(),
+        files_installed: head.written,
+        files_skipped: head.reused,
+        bytes_downloaded: head.network_bytes,
+        installed_unix_ms: head.unix_ms,
+    });
+    write_document(&mut fresh)?;
+    *instance = fresh;
+    Ok(())
+}
+
 pub(crate) async fn record_install(
     instance: &LoadedInstance,
     outcome: &InstallOutcome,
@@ -1654,6 +1720,13 @@ pub(crate) async fn record_install(
                 instance.id()
             ),
         ));
+    }
+    if document
+        .last_install
+        .as_ref()
+        .is_some_and(|last| last.transaction_id == outcome.transaction_id)
+    {
+        return Ok(());
     }
     document.install_revision = document.install_revision.saturating_add(1);
     document.updated_unix_ms = now_unix_ms();

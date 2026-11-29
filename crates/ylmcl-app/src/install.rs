@@ -14,12 +14,12 @@ use ylmcl_contract::{
     CommandError, ConcurrencyLimit, ErrorCode, InstanceComponent, SourceMode, SourcePreference,
     SpeedLimit, StartInstallRequest,
 };
-use ylmcl_core::install_plan::{resolve_install_version, resolve_local_repair_plan};
+use ylmcl_core::install_plan::{resolve_install_version, resolve_local_repair_version};
 use ylmcl_core::launch::local_version_dir;
 use ylmcl_core::{
-    resolve_legacy_launch_plan, ChecksumPolicy, InstallRequest, InstanceDocument,
-    InstanceOverrides, IsolationFacts, IsolationPolicy, LaunchOptions, LaunchPaths, LaunchProfile,
-    LoaderSelection, PlanPaths, RuleEnvironment, SafeRelativePath, VersionDocument, VersionGraph,
+    ChecksumPolicy, InstallRequest, InstanceDocument, InstanceOverrides, IsolationFacts,
+    IsolationPolicy, LaunchProfile, LoaderSelection, PlanPaths, RuleEnvironment, SafeRelativePath,
+    VersionDocument, VersionGraph,
 };
 use ylmcl_download::{DownloadManager, DownloadSourceMode};
 use ylmcl_orchestrator::installer_run::StepProgress;
@@ -393,11 +393,28 @@ async fn prepare(
         patch.apply(&mut resolved)?;
     }
     let installer_material = resolved.installer;
+    if let Some(instance) = &settings.instance {
+        orchestrator_config.managed_instance = Some(instance.id().to_owned());
+        orchestrator_config.registry_baseline = instance.last_publication().map(str::to_owned);
+        orchestrator_config.registry_revision = instance.document.install_revision;
+    }
+    if let Some(material) = installer_material.as_ref() {
+        orchestrator_config
+            .document_digests
+            .push(("loader-installer.jar".into(), material.sha1.clone()));
+    }
     let mut graph = VersionGraph::new();
     let mut seen = std::collections::HashSet::new();
-    for (loaded, (id, json)) in resolved.documents.iter().enumerate() {
-        crate::metadata::accept_chain_document(id, json, &mut seen, loaded)?;
-        graph.insert(id.clone(), json.clone()).map_err(|error| {
+    for (loaded, (id, json)) in resolved.documents.into_iter().enumerate() {
+        crate::metadata::accept_chain_document(&id, &json, &mut seen, loaded)?;
+        if orchestrator_config.managed_instance.is_some() {
+            let bytes = serde_json::to_vec(&json)
+                .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+            orchestrator_config
+                .document_digests
+                .push((id.clone(), ylmcl_storage::sha1_hex(&bytes)));
+        }
+        graph.insert(id.clone(), json).map_err(|error| {
             CommandError::new(
                 ErrorCode::InstallFailed,
                 format!("invalid version {id}: {error}"),
@@ -467,15 +484,12 @@ async fn prepare_local_repair(
     let root = &settings.root;
     let folder = &settings.version;
     let writable = instance.writable_game_dir(folder, instance.isolation_override()?);
-    let paths = LaunchPaths::new(root, root).with_local_writable_dir(&writable);
     let error = |error: ylmcl_core::PlanError| {
         CommandError::new(
             ErrorCode::InstallFailed,
             format!("cannot plan local repair: {error}"),
         )
     };
-    let launch =
-        resolve_legacy_launch_plan(&paths, folder, &LaunchOptions::default()).map_err(error)?;
     let mut graph = VersionGraph::new();
     let mut seen = HashSet::new();
     let mut current = Some(folder.clone());
@@ -490,12 +504,6 @@ async fn prepare_local_repair(
         )?;
         graph.insert_document(document);
     }
-    let jar_document = local_version_dir(root, &launch.jar_id)
-        .map_err(error)?
-        .join(format!("{}.json", launch.jar_id));
-    if graph.get(&launch.jar_id).is_none() && jar_document.is_file() {
-        graph.insert_document(read_local_document(root, launch.jar_id.clone()).await?);
-    }
     let request = InstallRequest {
         root_id: folder.clone(),
         environment: RuleEnvironment::default(),
@@ -505,8 +513,19 @@ async fn prepare_local_repair(
         loader: LoaderSelection::Auto,
         launch: LaunchProfile::default(),
     };
-    let plan =
-        resolve_local_repair_plan(&graph, &request, &launch.jar_id, &writable).map_err(error)?;
+    let resolved = resolve_local_repair_version(&graph, request).map_err(error)?;
+    let jar_id = resolved.client_folder().to_owned();
+    let jar_document = local_version_dir(root, &jar_id)
+        .map_err(error)?
+        .join(format!("{jar_id}.json"));
+    let extra = if graph.get(&jar_id).is_none() && jar_document.is_file() {
+        Some(read_local_document(root, jar_id.clone()).await?)
+    } else {
+        None
+    };
+    let plan = resolved
+        .finish_repair(&writable, graph.get(&jar_id).or(extra.as_ref()))
+        .map_err(error)?;
     let marker = if instance.document.source.adapter.as_deref()
         == Some(crate::source::CLIENT_PACK_ADAPTER)
     {
@@ -515,7 +534,7 @@ async fn prepare_local_repair(
             .expect("root document was loaded")
             .json
             .clone();
-        json["jar"] = serde_json::Value::String(launch.jar_id.clone());
+        json["jar"] = serde_json::Value::String(jar_id);
         InstanceDocument {
             relative: SafeRelativePath::parse(format!("versions/{folder}/{folder}.json"))
                 .map_err(error)?,
@@ -562,7 +581,21 @@ async fn run_installer_phase(
     service: &AppService,
     settings: &Settings,
     phase: InstallerPhase,
-) -> Result<(), CommandError> {
+) -> Result<
+    (
+        tempfile::TempDir,
+        Vec<ylmcl_orchestrator::installer_run::InstallerArtifact>,
+        Option<ylmcl_orchestrator::installer_run::VerifiedProducts>,
+    ),
+    CommandError,
+> {
+    let parent = settings.root.join(".ylmcl/installer-work");
+    std::fs::create_dir_all(&parent)
+        .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
+    let scratch = tempfile::Builder::new()
+        .prefix("prepared-")
+        .tempdir_in(parent)
+        .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
     let job_for_step = Arc::clone(job);
     let events_for_step = events.clone();
     let mut observe = move |step: &StepProgress| {
@@ -580,11 +613,12 @@ async fn run_installer_phase(
             event,
         });
     };
-    crate::installer::run(
+    let run = crate::installer::run(
         service,
         &phase.download,
         crate::installer::InstallerJob {
-            game_dir: &settings.root,
+            game_dir: scratch.path(),
+            live_root: &settings.root,
             download_cache: &settings
                 .cache
                 .clone()
@@ -597,7 +631,14 @@ async fn run_installer_phase(
         &mut observe,
     )
     .await?;
-    Ok(())
+    let from = scratch.path().to_owned();
+    let artifacts = tokio::task::spawn_blocking(move || {
+        ylmcl_orchestrator::installer_run::changed_artifacts(&from, &Default::default())
+    })
+    .await
+    .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?
+    .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
+    Ok((scratch, artifacts, run.verified_products))
 }
 
 /// Delivery cadence for buffered progress. Long enough that a file storm is
@@ -742,7 +783,7 @@ pub(crate) async fn run(
         return JobOutcome::Cancelled;
     }
     let PreparedInstall {
-        orchestrator,
+        mut orchestrator,
         input,
         installer,
     } = match prepare(&service.download_runtime, config, &settings, &job).await {
@@ -758,21 +799,25 @@ pub(crate) async fn run(
         }
     };
 
-    // Forge/NeoForge processors run before the file transaction. They stage
-    // their outputs and publish only files under libraries/ and versions/;
-    // the normal install below still owns the marker, so a failure here
-    // leaves the previous revision usable.
-    if let Some(phase) = installer {
+    // Keep the private workspace alive across transfer retries. The game tree receives
+    // processor products in the same transaction as every other material and the version marker.
+    let processor_workspace = if let Some(phase) = installer {
         job.set_phase("installing_loader");
-        let result = run_installer_phase(&job, &events, &service, &settings, phase).await;
-        if let Err(error) = result {
-            return if job.cancel.is_cancelled() {
-                JobOutcome::Cancelled
-            } else {
-                JobOutcome::Failed(error)
-            };
+        match run_installer_phase(&job, &events, &service, &settings, phase).await {
+            Ok((scratch, files, products)) => {
+                if let Err(error) =
+                    orchestrator.use_installer_artifacts(files, &input.instance.relative, products)
+                {
+                    return JobOutcome::Failed(install_error(error));
+                }
+                Some(scratch)
+            }
+            Err(_) if job.cancel.is_cancelled() => return JobOutcome::Cancelled,
+            Err(error) => return JobOutcome::Failed(error),
         }
-    }
+    } else {
+        None
+    };
 
     // A bounded queue: the orchestrator drops (and counts) events instead of
     // blocking, so a consumer that stalls cannot grow this install's memory
@@ -799,6 +844,9 @@ pub(crate) async fn run(
     };
     let isolated = input.plan.layout.game_dir != input.plan.layout.root_game_dir;
     let result = orchestrator.install_with_retry(input, options).await;
+    if let Some(scratch) = processor_workspace {
+        let _ = tokio::task::spawn_blocking(move || drop(scratch)).await;
+    }
     // Drain the event channel before reporting the outcome, so a subscriber
     // that sees `Finished` has already seen every progress event.
     let _ = forwarder.await;

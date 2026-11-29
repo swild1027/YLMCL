@@ -522,7 +522,11 @@ async fn seed_products(
         return Ok(false);
     }
     for product in products {
-        let Some(expected) = config.recorded_products.get(&product.relative) else {
+        let Some(expected) = product
+            .declared_sha1
+            .as_ref()
+            .or_else(|| config.recorded_products.get(&product.relative))
+        else {
             return Ok(false);
         };
         let source = previous_root.join(&product.relative);
@@ -623,6 +627,12 @@ async fn output_reports(
 
 /// One file an installer produced inside the staging root, relative to that
 /// root and already hashed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedProducts {
+    pub fingerprint: String,
+    pub products: BTreeMap<PathBuf, String>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct InstallerArtifact {
     pub relative: PathBuf,

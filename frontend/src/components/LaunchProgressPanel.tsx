@@ -35,7 +35,8 @@ export default function LaunchProgressPanel({ instanceId, running }: {
     return () => clearInterval(timer);
   }, [pending, progress?.since]);
   useEffect(() => {
-    if (!waiting && !exited) {
+    const sessionId = progress?.sessionId;
+    if ((!waiting && !exited) || !sessionId) {
       setOutput("");
       return;
     }
@@ -43,7 +44,7 @@ export default function LaunchProgressPanel({ instanceId, running }: {
     let timer: ReturnType<typeof setTimeout>;
     async function read() {
       try {
-        const log = await nativeInstances.log(instanceId);
+        const log = await nativeInstances.log(instanceId, sessionId);
         const lines = log.trim().split(/\r?\n/).filter((line) => line.trim());
         const start = lines.findIndex((line) => line.startsWith("started_unix_ms: "));
         const end = lines.findIndex((line, index) => index > start && /^ended_unix_ms: \d+$/.test(line));
@@ -56,7 +57,7 @@ export default function LaunchProgressPanel({ instanceId, running }: {
     }
     void read();
     return () => { active = false; clearTimeout(timer); };
-  }, [instanceId, waiting, exited]);
+  }, [instanceId, waiting, exited, progress?.sessionId]);
   if (!progress || (!pending && !exited && !running)) return null;
   const seconds = Math.max(0, Math.floor((now - progress.since) / 1000));
   return (

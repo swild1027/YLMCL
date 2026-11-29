@@ -3,9 +3,11 @@ use std::path::{Path, PathBuf};
 use tauri::{Emitter, Listener, Manager};
 pub mod accounts;
 mod appearance;
+mod checklist;
 mod instances;
 mod launch_entry;
 mod local_mods;
+mod pack_repair;
 #[cfg(windows)]
 mod window_memory;
 pub use launch_entry::launch_from_args;
@@ -213,6 +215,19 @@ pub fn run() -> tauri::Result<()> {
             instances::update_instance_config,
             instances::launch_instance,
             instances::list_instance_sessions,
+            instances::launch_attempts,
+            instances::set_play_note,
+            instances::resource_bookmarks,
+            instances::set_resource_bookmark,
+            pack_repair::pack_reserve_estimate,
+            pack_repair::pack_update_preview,
+            pack_repair::explain_material,
+            pack_repair::platform_pack_origin,
+            pack_repair::pack_repair_preview,
+            pack_repair::repair_pack_members,
+            checklist::play_checklist,
+            checklist::compare_play_checklists,
+            checklist::save_play_checklist,
             instances::instance_log_tail,
             appearance::get_appearance,
             versions::list_version_pools,

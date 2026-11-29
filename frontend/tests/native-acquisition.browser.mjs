@@ -64,7 +64,7 @@ try {
               "firstRequest",
               JSON.stringify(args.request),
             );
-            await new Promise((r) => setTimeout(r, 100));
+            await new Promise((resolve) => { window.releaseFirstInstall = resolve; });
             throw { message: "受控安装失败" };
           }
           return {
@@ -119,6 +119,8 @@ try {
   await page
     .locator('section[aria-label="游戏版本目录"] form')
     .evaluate((form) => form.requestSubmit());
+  await page.waitForFunction(() => typeof window.releaseFirstInstall === "function");
+  await page.evaluate(() => window.releaseFirstInstall());
   await page.getByText("受控安装失败", { exact: true }).waitFor();
   assert.equal(
     await page.evaluate(

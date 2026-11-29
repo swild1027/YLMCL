@@ -1,4 +1,3 @@
-import { useState } from "react";
 import { ChevronRight, FolderCog, Terminal } from "lucide-react";
 import type { VersionTab } from "../components/NativeInstanceEditor";
 import NativeRuntime from "../components/NativeRuntime";
@@ -9,11 +8,15 @@ import "./native-product.css";
 export default function NativeMaintenance({
   mode,
   initialInstance,
+  initialAttempt,
+  onSelectInstance,
   onEdit,
   onChooseVersion,
 }: {
   mode: "java" | "tools";
   initialInstance: string;
+  initialAttempt: string;
+  onSelectInstance: (id: string) => void;
   onEdit: (id: string, tab: VersionTab) => void;
   onChooseVersion: () => void;
 }) {
@@ -22,6 +25,8 @@ export default function NativeMaintenance({
   ) : (
     <Diagnostics
       initialInstance={initialInstance}
+      initialAttempt={initialAttempt}
+      onSelectInstance={onSelectInstance}
       onEdit={onEdit}
       onChooseVersion={onChooseVersion}
     />
@@ -30,23 +35,26 @@ export default function NativeMaintenance({
 
 function Diagnostics({
   initialInstance,
+  initialAttempt,
+  onSelectInstance,
   onEdit,
   onChooseVersion,
 }: {
   initialInstance: string;
+  initialAttempt: string;
+  onSelectInstance: (id: string) => void;
   onEdit: (id: string, tab: VersionTab) => void;
   onChooseVersion: () => void;
 }) {
   const store = useNativeInstances();
-  const [focused, setFocused] = useState(initialInstance);
+  const focused = initialInstance;
   const readError = store.error || store.launcherError;
   const retry = () => void store.refresh().catch(() => {});
-  const instance =
-    store.instances.find(
-      (item) => item.id === (focused || store.selectedInstanceId),
-    ) ??
-    store.instances[0] ??
-    null;
+  const target = focused || store.selectedInstanceId;
+  const instance = target
+    ? store.instances.find((item) => item.id === target)
+    : store.instances[0];
+  const missingTarget = Boolean(target && !instance && !store.loading && !readError);
   return (
     <section className="native-diagnostics" aria-labelledby="diagnostics-title">
       <header className="native-page-heading">
@@ -100,7 +108,7 @@ function Diagnostics({
               选择实例
               <select
                 value={instance.id}
-                onChange={(event) => setFocused(event.target.value)}
+                onChange={(event) => onSelectInstance(event.target.value)}
               >
                 {store.instances.map((item) => (
                   <option value={item.id} key={item.id}>{item.name}</option>
@@ -111,10 +119,21 @@ function Diagnostics({
               <FolderCog size={16} aria-hidden="true" /> 版本设置
             </button>
           </div>
-          <NativeRuntime key={instance.id} instance={instance} />
+          <NativeRuntime key={instance.id} instance={instance} initialAttempt={instance.id === initialInstance ? initialAttempt : ""} />
         </>
       ) : store.loading ? (
         <p className="native-empty-row" role="status">正在读取游戏实例…</p>
+      ) : missingTarget ? (
+        <div className="native-empty-row diagnostics-empty">
+          <p role="status">原来选择的游戏实例已不在库中。请重新选择要查看的游戏。</p>
+          <label className="field">选择实例
+            <select value="" onChange={(event) => onSelectInstance(event.target.value)}>
+              <option value="" disabled>请选择游戏实例</option>
+              {store.instances.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+            </select>
+          </label>
+          <button className="button" onClick={onChooseVersion}>前往游戏实例</button>
+        </div>
       ) : !readError && !store.issues.length && (
         <div className="native-empty-row diagnostics-empty">
           <Terminal size={20} aria-hidden="true" />

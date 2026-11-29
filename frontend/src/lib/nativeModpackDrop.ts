@@ -1,5 +1,4 @@
 import { useEffect, useRef, useState } from "react";
-import { nativeInstanceStore } from "./nativeInstanceStore";
 import { getErrorMessage } from "./gateway";
 
 export function droppedModpack(paths: string[]): string {
@@ -14,18 +13,13 @@ export function droppedModpack(paths: string[]): string {
 
 export function useNativeModpackDrop(
   enabled: boolean,
-  onStart: () => void,
-  onJob: (id: string) => void,
+  onDrop: (path: string) => void,
   notify: (message: string) => void,
 ) {
   const [dragging, setDragging] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const running = useRef(false);
-  const currentStart = useRef(onStart);
-  const currentJob = useRef(onJob);
+  const currentDrop = useRef(onDrop);
   const currentNotify = useRef(notify);
-  currentJob.current = onJob;
-  currentStart.current = onStart;
+  currentDrop.current = onDrop;
   currentNotify.current = notify;
   useEffect(() => {
     if (!enabled || !("__TAURI_INTERNALS__" in window)) return;
@@ -42,28 +36,11 @@ export function useNativeModpackDrop(
           if (event.payload.type === "leave") setDragging(false);
           if (event.payload.type !== "drop") return;
           setDragging(false);
-          const paths = event.payload.paths;
-          if (running.current) {
-            currentNotify.current("已有整合包正在导入，请等当前导入请求完成。");
-            return;
+          try {
+            currentDrop.current(droppedModpack(event.payload.paths));
+          } catch (cause) {
+            currentNotify.current(getErrorMessage(cause));
           }
-          running.current = true;
-          setBusy(true);
-          void (async () => {
-            try {
-              const path = droppedModpack(paths);
-              currentStart.current();
-              const { jobId } = await nativeInstanceStore.importAndInstall(path);
-              currentJob.current(jobId);
-            } catch (cause) {
-              currentNotify.current(
-                `整合包未能进入安装：${getErrorMessage(cause)}`,
-              );
-            } finally {
-              if (!disposed) setBusy(false);
-              running.current = false;
-            }
-          })();
         }),
       )
       .then((cleanup) => {
@@ -81,5 +58,5 @@ export function useNativeModpackDrop(
       window.removeEventListener("drop", preventNavigation);
     };
   }, [enabled]);
-  return { dragging, busy };
+  return { dragging };
 }

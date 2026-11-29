@@ -44,6 +44,12 @@ React → 固定 Gateway/DTO → Tauri → AppService。CLI → 同一 AppServic
 
 微软认证、加载器实际安装、Java 自动下载、全流程导入及服务端套件继续沿 ROADMAP；服务端依赖不加入客户端默认图。没有证据的全版本/多平台支持不对外宣称。
 
+## 客户端工程的新增边界
+
+版本目录读取保留本地文件夹身份，固定的文档链沿 `VersionGraph` 与 `LoaderRegistry` 合并成一份环境解释。安装从中筛选有取得依据的材料。启动保留有序 classpath，在最后一步绑定本机目录和身份。仅声明 Maven 坐标的库可以出现在 classpath，安装不会为它构造一个虚假的下载请求。[解析入口](../crates/ylmcl-core/src/install_plan.rs)
+
+启动记录属于 app，进程和日志仍由 runtime 管理。目录翻页分别拥有各来源的请求与游标。窗口接收的进度按尝试编号更新，页面重建后可以按实例和记录编号查回。私包修复只对有依据的文件执行玩家确认过的补回，另一个压缩包可以作为独立实例试装。材料发布详情与边界见[当前接口](INTERFACES.md#客户端安装与玩家记录)。
+
 ## 验证入口
 
 检查命令见[开发与验证](DEVELOPMENT.md)，golden 的独立来源见[fixtures 说明](../fixtures/README.md)。

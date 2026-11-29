@@ -12,7 +12,12 @@ import {
 import Dialog from "./Dialog";
 import NativeVersionOverrides from "./NativeVersionOverrides";
 import NativeVersionExport from "./NativeVersionExport";
+const MaterialOrigin = lazy(() => import("./MaterialOrigin"));
+const PackUpdate = lazy(() => import("./PackUpdate"));
+const PackRepair = lazy(() => import("./PackRepair"));
+const PlayChecklist = lazy(() => import("./PlayChecklist"));
 const NativeVersionMods = lazy(() => import("./NativeVersionMods"));
+import PlayerNote from "./PlayerNote";
 import NativeRuntime from "./NativeRuntime";
 import {
   VersionCover,
@@ -60,7 +65,7 @@ export default function NativeInstanceEditor({
   onBrowseMods: (id: string) => void;
   onDelete: () => void;
   onGlobalSettings: () => void;
-  onViewDiagnostics: () => void;
+  onViewDiagnostics: (attempt?: string) => void;
   onChanged: () => Promise<void>;
 }) {
   const external = instance.source.id === "local-version";
@@ -69,7 +74,12 @@ export default function NativeInstanceEditor({
   const [changes, setChanges] = useState<VersionOverrides>({});
   const draft = saved && { ...saved, ...changes };
   const [cover, setCover] = useState<VersionCoverSource>();
+  const [checklist, setChecklist] = useState(false);
+  const [repair, setRepair] = useState(false);
+  const [update, setUpdate] = useState(false);
+  const [origin, setOrigin] = useState(false);
   const [editing, setEditing] = useState<"display_name" | "description">();
+  const [editingNote, setEditingNote] = useState(false);
   const [editedValue, setEditedValue] = useState("");
   const [coverRevision, setCoverRevision] = useState(0);
   const [settingsRevision, retrySettings] = useState(0);
@@ -182,6 +192,7 @@ export default function NativeInstanceEditor({
           </div>
           {tab === "overview" && instance.installed && (
             <div className="version-summary-actions">
+              <button className="button" onClick={() => setChecklist(true)}>开黑前对个单</button>
               <NativeRuntime
                 instance={instance}
                 compact
@@ -191,6 +202,15 @@ export default function NativeInstanceEditor({
           )}
         </header>
       </div>
+      {origin && <Suspense fallback={<p role="status">正在读取安装记录…</p>}>
+        <MaterialOrigin id={instance.id} onClose={() => setOrigin(false)} /></Suspense>}
+      {update && <Suspense fallback={<p role="status">正在打开版本来源…</p>}>
+        <PackUpdate instance={instance} onJob={onOpenJob} onClose={() => setUpdate(false)} /></Suspense>}
+      {repair && <Suspense fallback={<p role="status">正在读取修复材料…</p>}>
+        <PackRepair id={instance.id} name={instance.name} onClose={() => setRepair(false)} /></Suspense>}
+      {checklist && <Suspense fallback={<p role="status">正在打开清单…</p>}>
+        <PlayChecklist id={instance.id} name={instance.name} onClose={() => setChecklist(false)} />
+      </Suspense>}
       <div className="version-editor-layout">
         <nav
           className="version-editor-tabs"
@@ -340,7 +360,11 @@ export default function NativeInstanceEditor({
                       <option value="vanilla">原版</option>
                     </select>
                   </label>
+                  {draft.play_note && <p className="player-note">{draft.play_note}</p>}
                   <div className="version-actions">
+                    <button className="button" disabled={busy} onClick={() => {
+                      setEditingNote(true);
+                    }}>{draft.play_note ? "编辑便签" : "写张便签"}</button>
                     <button
                       className="button"
                       disabled={busy}
@@ -407,6 +431,11 @@ export default function NativeInstanceEditor({
               <section className="version-panel version-fields">
                 <h2>高级管理</h2>
                 <div className="version-actions">
+                  <button className="button" onClick={() => setOrigin(true)}>查看文件来历</button>
+                  {instance.source.kind === "local" && <>
+                    <button className="button" onClick={() => setRepair(true)}>核对修复材料</button>
+                    <button className="button" onClick={() => setUpdate(true)}>版本来源与更新</button>
+                  </>}
                   <button
                     className="button"
                     disabled={busy || !instance.installed}
@@ -496,6 +525,8 @@ export default function NativeInstanceEditor({
           )}
         </div>
       </div>
+      {editingNote && draft && <PlayerNote id={instance.id} previous={draft.play_note} onClose={() => setEditingNote(false)}
+        onSave={(settings) => { setSaved(settings); void onChanged(); }} />}
       {editing && draft && (
         <Dialog
           title={label}

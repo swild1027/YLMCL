@@ -118,7 +118,7 @@ try {
               window.__windowFixtureExited = true;
               send({ index: 1, message: "exited_before_window" });
             };
-            return { state: "process_started" };
+            return { state: "process_started", session_id: "window-fixture" };
           }
           if (args.downloadJava && window.__holdJavaDownload) {
             await new Promise((resolve) => { window.__finishJavaDownload = resolve; });
@@ -129,7 +129,7 @@ try {
           if (args.downloadJava || args.forceJava) return {};
           throw { code: "java_not_found", message: "需要 Java 21。" };
         }
-        if (cmd === "instance_log_tail" && window.__windowFixture) {
+        if (cmd === "instance_log_tail" && window.__windowFixture && args.sessionId === "window-fixture") {
           return "started_unix_ms: 1000\n游戏正在加载\n" + (window.__windowFixtureExited
             ? "受控启动报错\nended_unix_ms: 2000\nstate: exited\nexit_code: 7\nreason: natural_exit\nprocess_alive: false\n"
             : "");

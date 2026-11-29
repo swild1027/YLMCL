@@ -155,6 +155,11 @@ pub struct CancelResponse {
 /// identity; a conflicting request field is rejected, not silently replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchRequest {
+    /// Identity of the player's click. A missing-Java continuation reuses it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempt_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub resume_missing_java: bool,
     /// One launch to a locally managed server, without editing instance preferences.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub local_server_port: Option<u16>,
@@ -183,6 +188,8 @@ pub struct LaunchRequest {
 impl LaunchRequest {
     pub fn new(version: impl Into<String>, game_dir: impl Into<PathBuf>) -> Self {
         Self {
+            attempt_id: None,
+            resume_missing_java: false,
             version: version.into(),
             game_dir: game_dir.into(),
             java: None,
@@ -200,6 +207,8 @@ impl LaunchRequest {
     /// caller-supplied game directory.
     pub fn for_instance(instance_id: impl Into<String>) -> Self {
         Self {
+            attempt_id: None,
+            resume_missing_java: false,
             version: String::new(),
             game_dir: PathBuf::new(),
             java: None,

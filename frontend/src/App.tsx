@@ -149,6 +149,9 @@ export default function App() {
   const [dialog, setDialog] = useState<
     "create" | "import" | "account" | "command" | "player" | null
   >(null);
+  const [droppedPack, setDroppedPack] = useState("");
+  const [submittingPack, setSubmittingPack] = useState(false);
+  function openImport() { setDroppedPack(""); setDialog("import"); }
   const [managed, setManaged] = useState<Instance | null>(null);
   const [launch, setLaunch] = useState<Instance | null>(null);
   const [toast, setToast] = useState<{ message: string; taskId?: string } | null>(null);
@@ -196,15 +199,7 @@ export default function App() {
   }, [notify]);
   const modpackDrop = useNativeModpackDrop(
     mode === "native" && hash !== "#server-console" && hash !== "#server-suite",
-    () => {
-      setDialog(null);
-      setToast(null);
-      navigate("downloads");
-    },
-    (id) => {
-      refreshTaskObservation();
-      notify("整合包安装任务已提交。", id);
-    },
+    (path) => { setDroppedPack(path); setDialog("import"); },
     notify,
   );
   useEffect(() => {
@@ -314,7 +309,7 @@ export default function App() {
     onSelect: select,
     onCreate: () => navigate("download?category=game"),
     onManage: setManaged,
-    onImport: () => setDialog("import"),
+    onImport: openImport,
     onLaunch: setLaunch,
     onNavigate: navigate,
   };
@@ -376,7 +371,7 @@ export default function App() {
       label: "导入整合包",
       icon: PackagePlus,
       keywords: "本地 mrpack zip",
-      run: () => setDialog("import"),
+      run: openImport,
     },
     {
       id: "tasks",
@@ -564,7 +559,7 @@ export default function App() {
             </button>
             {mode === "native" ? (
               <NativeDownloadIndicator
-                busy={modpackDrop.busy}
+                busy={submittingPack}
                 current={route === "download" && centerLocation.category === "tasks"}
                 onOpen={() => navigate("downloads")}
               />
@@ -644,7 +639,7 @@ export default function App() {
                   >
                     {mode === "native" ? (
                       <NativeConnection
-                        onImportLocal={() => setDialog("import")}
+                        onImportLocal={openImport}
                         taskId={centerLocation.task}
                         onFocusTask={(id) => navigate(downloadTaskHash(id))}
                         onClearTask={(id) => {
@@ -665,15 +660,19 @@ export default function App() {
                 <NativeWorkspace
                   route={route}
                   importOpen={dialog === "import"}
-                  onImport={() => setDialog("import")}
-                  onCloseImport={() =>
-                    setDialog((current) => current === "import" ? null : current)
-                  }
+                  importPath={droppedPack}
+                  onImportBusy={setSubmittingPack}
+                  onImport={openImport}
+                  onCloseImport={() => {
+                    setDroppedPack("");
+                    setDialog((current) => current === "import" ? null : current);
+                  }}
                   appearance={nativeAppearance}
                   onAppearanceChange={applyAppearance}
                   notify={notify}
                   versionId={versionId}
                   versionTab={versionTab}
+                  diagnosticsAttempt={route === "tools" ? versionParams.get("attempt") ?? "" : ""}
                   diagnosticsInstance={route === "tools" ? versionParams.get("instance") ?? "" : ""}
                   settingsSection={route === "settings" ? versionParams.get("section") ?? "" : ""}
                   onEditVersion={editVersion}
@@ -684,9 +683,9 @@ export default function App() {
                   onVersionDeleted={leaveVersionPage}
                   onGlobalSettings={() => navigate("settings")}
                   onDownloadGame={() => navigate("download?category=game")}
-                  onViewDiagnostics={(id) =>
+                  onViewDiagnostics={(id, attempt) =>
                     navigate(
-                      id ? `tools?${new URLSearchParams({ instance: id })}` : "tools",
+                      id ? `tools?${new URLSearchParams({ instance: id, ...(attempt ? { attempt } : {}) })}` : "tools",
                     )
                   }
                   onBrowseMods={(id) =>
@@ -708,7 +707,7 @@ export default function App() {
                     ) : route === "instances" ? (
                       <Instances
                         {...homeProps}
-                        onImport={() => setDialog("import")}
+                        onImport={openImport}
                       />
                     ) : route === "java" ? (
                       <Runtime notify={notify} />
@@ -798,7 +797,7 @@ export default function App() {
           <div className="native-drop-overlay" role="status" aria-live="polite">
             <strong>松开以导入整合包</strong>
             <span>
-              支持 .mrpack、整合包 .zip 和分发清单 .json；松开后直接安装。
+              可拖入 .mrpack、整合包 .zip 或分发清单 .json，松开后选择导入方式。
             </span>
           </div>
         )}

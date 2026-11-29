@@ -150,6 +150,8 @@ impl CreateInstanceRequest {
 /// directory is derived from `id`, so renaming does not move files.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstanceSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub play_note: Option<String>,
     pub schema_version: u32,
     pub id: String,
     pub name: String,
@@ -249,10 +251,76 @@ pub struct SetInstanceLoaderRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportModpackRequest {
     pub path: PathBuf,
+    /// Local import choice. A platform install can leave this unspecified.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub keep_repair_materials: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub update_from: Option<PackUpdateBinding>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub java: Option<PathBuf>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackRepairPreview {
+    pub retained: bool,
+    pub source_sha1: String,
+    pub retained_bytes: u64,
+    pub plan_token: String,
+    pub missing: Vec<String>,
+    pub unavailable: Vec<String>,
+    pub changed: Vec<String>,
+    pub same: usize,
+    pub external_components: usize,
+    pub reference_files: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MaterialExplanation {
+    pub publication: String,
+    pub number: u64,
+    pub isolated: bool,
+    pub documents: Vec<(String, String)>,
+    pub total: usize,
+    pub examples: Vec<String>,
+    pub path: Option<String>,
+    pub sha1: Option<String>,
+    pub owned: Option<bool>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackUpdateBinding {
+    pub instance_id: String,
+    pub previous_source: String,
+    pub candidate_sha1: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackUpdatePreview {
+    pub binding: PackUpdateBinding,
+    pub previous_sha1: Option<String>,
+    pub same_archive: bool,
+    pub game: Option<String>,
+    pub added: Vec<String>,
+    pub absent: Vec<String>,
+    pub same_path: usize,
+    pub compared_paths: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PlatformPackOrigin {
+    pub source: crate::ResourceSource,
+    pub project_id: String,
+    pub version_id: String,
+    pub file_id: String,
+    pub archive_sha1: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PackReserveEstimate {
+    pub archive_bytes: u64,
+    pub declared_bytes: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -410,6 +478,22 @@ pub struct ListSessionsResponse {
     pub issues: Vec<InstanceIssue>,
 }
 
+/// One launch intent. Its process, if created, keeps its own session report.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchAttempt {
+    pub id: String,
+    pub instance_id: String,
+    pub started_unix_ms: u64,
+    pub finished: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub player_name: Option<String>,
+    pub java_task_id: Option<String>,
+    pub session_id: Option<String>,
+    pub error: Option<crate::CommandError>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub memory_only: bool,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -417,6 +501,7 @@ mod tests {
     #[test]
     fn an_instance_summary_round_trips_and_keeps_the_game_component() {
         let summary = InstanceSummary {
+            play_note: None,
             schema_version: INSTANCE_SCHEMA_VERSION,
             id: "i-0123456789abcdef".to_string(),
             name: "My Build".to_string(),

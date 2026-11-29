@@ -1,0 +1,168 @@
+import { useState } from "react";
+import type {
+  InstanceSummary,
+  LaunchAttempt,
+  SessionReport,
+} from "../lib/nativeInstancesGateway";
+import { getErrorMessage } from "../lib/gateway";
+import { downloadTaskHash } from "../lib/downloadCenter";
+import Dialog from "./Dialog";
+
+function time(at: number) {
+  return new Date(at).toLocaleString("zh-CN", { hour12: false });
+}
+function outcome(record: LaunchAttempt, sessions: SessionReport[]) {
+  if (record.error) return getErrorMessage(record.error);
+  const run = sessions.find(
+    (session) => session.session_id === record.session_id,
+  );
+  if (run?.exit_code != null)
+    return run.exit_code === 0
+      ? "游戏进程已正常退出。"
+      : `游戏进程退出，退出码 ${run.exit_code}。`;
+  if (run?.state === "started") return "游戏进程已启动。";
+  if (run?.state === "lost") return "启动器已失去这次运行的监督连接。";
+  if (record.session_id) return "已创建游戏进程，暂无退出结果。";
+  return "已收到启动请求，还没有记录到游戏进程。";
+}
+
+export default function LaunchRecord({
+  instance,
+  records,
+  selected,
+  onSelect,
+  sessions,
+}: {
+  instance: InstanceSummary;
+  records: LaunchAttempt[];
+  selected: LaunchAttempt;
+  onSelect: (id: string) => void;
+  sessions: SessionReport[];
+}) {
+  const [help, setHelp] = useState<string | null>(null);
+  const [notice, setNotice] = useState("");
+  const [other, setOther] = useState("");
+  const comparison = records.find(
+    (attempt) => attempt.id === other && attempt.id !== selected.id,
+  );
+  function preview() {
+    // Arbitrary native errors may contain user paths or private URLs. Add only known translations.
+    let detail = outcome(selected, sessions);
+    if (selected.error && detail.includes(selected.error.message))
+      detail = "启动时出现错误。";
+    setHelp(
+      [
+        instance.name,
+        ...instance.components.map((c) => `${c.id} ${c.version}`),
+        time(selected.started_unix_ms),
+        detail,
+        selected.error?.code,
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    );
+    setNotice("");
+  }
+  return (
+    <div className="runtime-record">
+      <h3>{instance.name} 的启动记录</h3>
+      <label className="field">
+        查看哪一次启动
+        <select value={selected.id} onChange={(e) => onSelect(e.target.value)}>
+          {records.map((r) => (
+            <option value={r.id} key={r.id}>
+              {time(r.started_unix_ms)} ·{" "}
+              {r.error
+                ? "启动受阻"
+                : r.session_id
+                  ? "已创建进程"
+                  : "已收到请求"}
+            </option>
+          ))}
+        </select>
+      </label>
+      <p role="status">{outcome(selected, sessions)}</p>
+      {selected.error && !selected.session_id && (
+        <p>本次没有游戏日志。处理上面的原因后，可以重新启动。</p>
+      )}
+      {selected.memory_only && (
+        <p role="status">记录未能写入磁盘，本次打开启动器期间仍可查看。</p>
+      )}
+      {selected.java_task_id && (
+        <a
+          className="text-button"
+          href={"#" + downloadTaskHash(selected.java_task_id)}
+        >
+          查看这次启动的 Java 下载
+        </a>
+      )}
+      <button className="text-button" onClick={preview}>
+        准备求助摘要
+      </button>
+      <details>
+        <summary>技术细节</summary>
+        <p>
+          启动编号 <code>{selected.id}</code>
+        </p>
+        {selected.player_name && (
+          <p>本次使用的玩家身份：{selected.player_name}</p>
+        )}
+        {selected.session_id && (
+          <p>
+            进程会话 <code>{selected.session_id}</code>
+          </p>
+        )}
+        {records.length > 1 && (
+          <label className="field">
+            和这份游戏的另一次记录比较
+            <select value={other} onChange={(e) => setOther(e.target.value)}>
+              <option value="">选择参照记录</option>
+              {records
+                .filter((r) => r.id !== selected.id)
+                .map((r) => (
+                  <option key={r.id} value={r.id}>
+                    {time(r.started_unix_ms)}
+                  </option>
+                ))}
+            </select>
+          </label>
+        )}
+        {comparison && <p>参照记录 · {outcome(comparison, sessions)}</p>}
+      </details>
+      {help !== null && (
+        <Dialog title="准备求助摘要" onClose={() => setHelp(null)}>
+          <div className="dialog-body form-stack">
+            <label className="field">
+              可以删改后再复制
+              <textarea
+                rows={7}
+                value={help}
+                onChange={(e) => setHelp(e.target.value)}
+              />
+            </label>
+            {notice && <p role="status">{notice}</p>}
+          </div>
+          <footer className="dialog-footer">
+            <button className="button" onClick={() => setHelp(null)}>
+              关闭
+            </button>
+            <button
+              className="button button-primary"
+              disabled={!help.trim()}
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(help);
+                  setNotice("摘要已复制。");
+                } catch {
+                  setNotice("无法访问剪贴板，请选中上方文字手动复制。");
+                }
+              }}
+            >
+              复制摘要
+            </button>
+          </footer>
+        </Dialog>
+      )}
+    </div>
+  );
+}

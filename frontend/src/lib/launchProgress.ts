@@ -2,23 +2,30 @@ import { create } from "zustand";
 import type { LaunchStage } from "./nativeInstancesGateway";
 
 interface LaunchProgress {
+  attemptId: string;
+  sessionId?: string;
   stage: LaunchStage;
   since: number;
 }
 
 export const useLaunchProgress = create<Partial<Record<string, LaunchProgress>>>(() => ({}));
 
-export function updateLaunchProgress(id: string, stage: LaunchStage) {
-  useLaunchProgress.setState((state) => ({
-    [id]: {
-      stage,
-      since: stage === "window_slow" ? state[id]?.since ?? Date.now() : Date.now(),
-    },
-  }));
+export function beginLaunchProgress(id: string, attemptId: string) {
+  useLaunchProgress.setState({ [id]: { attemptId, stage: "checking_identity", since: Date.now() } });
 }
 
-export function clearLaunchProgress(id: string) {
+export function updateLaunchProgress(id: string, attemptId: string, stage?: LaunchStage, sessionId?: string) {
   useLaunchProgress.setState((state) => {
+    const current = state[id];
+    if (current?.attemptId !== attemptId) return state;
+    return { [id]: { ...current, stage: stage ?? current.stage, sessionId: sessionId ?? current.sessionId,
+      since: !stage || stage === "window_slow" || stage === current.stage ? current.since : Date.now() } };
+  });
+}
+
+export function clearLaunchProgress(id: string, attemptId: string) {
+  useLaunchProgress.setState((state) => {
+    if (state[id]?.attemptId !== attemptId) return state;
     const remaining = { ...state };
     delete remaining[id];
     return remaining;

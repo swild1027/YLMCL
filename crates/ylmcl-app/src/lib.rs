@@ -24,7 +24,9 @@ mod accounts;
 mod appearance;
 mod auth;
 mod auth_service;
+mod bookmarks;
 mod catalog;
+mod checklist;
 mod credentials;
 mod curseforge;
 mod export;
@@ -32,6 +34,7 @@ mod install;
 pub mod install_events;
 mod install_request;
 mod installer;
+mod installer_fingerprint;
 mod instance_service;
 mod instances;
 mod java;
@@ -46,6 +49,7 @@ mod java_settings;
 mod java_windows;
 mod job;
 mod launch;
+mod launch_attempt;
 mod launch_settings;
 mod littleskin;
 mod metadata;
@@ -236,14 +240,11 @@ pub struct AppService {
     events: broadcast::Sender<JobEvent>,
     inner: Arc<Mutex<ServiceState>>,
     coordination: runtime::SharedCoordination,
+    volatile_attempts: Arc<Mutex<Vec<ylmcl_contract::LaunchAttempt>>>,
     /// Microsoft accounts are optional: a service configured without a data
     /// directory keeps working for installs and offline launches, and answers
     /// account commands with an explicit error instead of a fake account.
     auth: Option<Arc<auth_service::OnlineAccounts>>,
-    /// Serializes confirmations within this service; persisted request records
-    /// keep retry identity across restarts. This mutex is not an interprocess
-    /// create lock. Install jobs and game-directory locks retain their owners.
-    install_request_lock: Arc<Mutex<()>>,
     settings_update: Arc<Mutex<()>>,
     catalog_manifest: Arc<catalog::ManifestCache>,
     /// One scan enumerator at a time; the last task stays queryable until a new
@@ -295,8 +296,8 @@ impl AppService {
                 current: None,
             })),
             coordination: runtime::new_coordination(),
+            volatile_attempts: Default::default(),
             auth,
-            install_request_lock: Arc::new(Mutex::new(())),
             settings_update: Arc::new(Mutex::new(())),
             catalog_manifest: Arc::new(catalog::ManifestCache::default()),
             version_scan: Arc::new(Mutex::new(None)),
@@ -529,9 +530,10 @@ impl AppService {
     /// owned runtime session, whether it names an instance or an ad-hoc game
     /// directory.
     pub async fn launch(&self, request: LaunchRequest) -> Result<LaunchReport, CommandError> {
-        self.launch_with_java(
+        self.launch_recorded(
             request,
             java_settings::LaunchJavaMode::Download,
+            None,
             None,
             &|_| {},
         )
@@ -550,21 +552,57 @@ impl AppService {
 
     pub async fn launch_desktop_observed(
         &self,
-        mut request: LaunchRequest,
+        request: LaunchRequest,
         download_java: bool,
         force_java: Option<PathBuf>,
         settled: Option<tokio::sync::oneshot::Sender<()>>,
         observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
     ) -> Result<LaunchReport, CommandError> {
-        let mode = if let Some(path) = force_java {
-            request.java = Some(self.java_executable(path).await?);
+        let mode = if force_java.is_some() {
             java_settings::LaunchJavaMode::Force
         } else if download_java {
             java_settings::LaunchJavaMode::ReplaceMissing
         } else {
             java_settings::LaunchJavaMode::Check
         };
-        self.launch_with_java(request, mode, settled, observe).await
+        self.launch_recorded(request, mode, force_java, settled, observe)
+            .await
+    }
+
+    async fn launch_recorded(
+        &self,
+        mut request: LaunchRequest,
+        mode: java_settings::LaunchJavaMode,
+        force_java: Option<PathBuf>,
+        settled: Option<tokio::sync::oneshot::Sender<()>>,
+        observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
+    ) -> Result<LaunchReport, CommandError> {
+        let resume = request.resume_missing_java;
+        if resume
+            && (request.attempt_id.is_none()
+                || !matches!(
+                    mode,
+                    java_settings::LaunchJavaMode::Force
+                        | java_settings::LaunchJavaMode::ReplaceMissing
+                ))
+        {
+            return Err(CommandError::invalid_argument(
+                "续接启动需要原启动编号和本次 Java 选择。",
+            ));
+        }
+        let mut attempt = launch_attempt::Attempt::begin(self, &request, resume).await?;
+        let result = async {
+            if let Some(path) = force_java {
+                request.java = Some(self.java_executable(path).await?);
+            }
+            self.launch_with_java(request, mode, settled, observe, attempt.as_mut())
+                .await
+        }
+        .await;
+        if let Some(attempt) = attempt {
+            attempt.finish(&result).await;
+        }
+        result
     }
 
     async fn launch_with_java(
@@ -573,16 +611,20 @@ impl AppService {
         java_mode: java_settings::LaunchJavaMode,
         settled: Option<tokio::sync::oneshot::Sender<()>>,
         observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
+        attempt: Option<&mut launch_attempt::Attempt>,
     ) -> Result<LaunchReport, CommandError> {
         observe(ylmcl_contract::LaunchStage::CheckingIdentity);
         if self.inner.lock().unwrap().shutting_down {
             return Err(CommandError::invalid_argument("launcher is shutting down"));
         }
-        let instance = request
+        let mut instance = request
             .instance_id
             .as_deref()
             .map(|id| instances::load(self.require_data_dir()?, id))
             .transpose()?;
+        if let Some(instance) = instance.as_mut() {
+            instances::reconcile_install(instance).await?;
+        }
         let saved_login = instance
             .as_ref()
             .and_then(|instance| instance.document.settings.login.as_ref());
@@ -610,6 +652,7 @@ impl AppService {
             java_mode,
             settled,
             observe,
+            attempt,
         )
         .await
     }

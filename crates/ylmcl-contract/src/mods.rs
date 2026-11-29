@@ -89,6 +89,9 @@ pub struct LocalModMetadata {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contained_mods: Vec<String>,
     pub source: ModMetadataSource,
+    /// The primary Fabric manifest explicitly declares environment = client.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub client_only: bool,
 }
 
 impl LocalModMetadata {
@@ -106,6 +109,7 @@ impl LocalModMetadata {
             mod_ids: Vec::new(),
             contained_mods: Vec::new(),
             source: ModMetadataSource::FileName,
+            client_only: false,
         }
     }
 }

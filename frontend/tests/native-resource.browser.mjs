@@ -87,6 +87,7 @@ async function setup(page, category, options = {}) {
       }));
       window.calls = [];
       const tasks = new Map();
+      const savedProjects = new Map();
       let latest = null;
       let revision = 0;
       const visibleTask = (kind, result, error = null) => {
@@ -144,11 +145,27 @@ async function setup(page, category, options = {}) {
             };
           if (cmd === "launcher_state")
             return { isolation_policy: "off", settings: {} };
+          if (cmd === "set_resource_bookmark" || cmd === "resource_bookmarks") {
+            const scope = JSON.stringify([args.instanceId || null,args.category]);
+            const items = savedProjects.get(scope) || new Map();
+            if (cmd === "resource_bookmarks") return Array.from(items.values());
+            const id = args.project.source_id+":"+args.project.project_id;
+            if (args.saved) items.set(id,args.project); else items.delete(id);
+            savedProjects.set(scope,items); return;
+          }
           if (cmd === "search_resources") {
             if (options.failCurse && request.source === "curseforge-v1" && !window.curseRecovered) {
               throw Error("模拟来源不可用");
             }
             if (options.sample) return options.sample.search;
+            if (options.mixedSlow) {
+              const { offset, limit } = request.page;
+              if (offset === 10 && request.source === "curseforge-v1")
+                await new Promise((resolve) => { window.releaseSlowPage = resolve; });
+              return { category, page: { offset, limit, has_more: offset + limit < 50 },
+                items: Array.from({ length: limit }, (_, i) => ({ ...selected,
+                  project_id: String(offset + i), title: request.source + "-" + (offset + i), localized_title: undefined })) };
+            }
             if (options.longCatalog && !request.search && request.source === "modrinth-v2") {
               const { offset, limit } = request.page;
               if (offset === 20 && options.retry && !window.failedPage) {
@@ -351,7 +368,7 @@ try {
       await setup(page, "mod", { failCurse: true });
       await page.getByLabel("来源", { exact: true }).selectOption("all");
       await page.getByRole("alert").filter({ hasText: "CurseForge" }).waitFor();
-      await page.getByRole("button", { name: /Other project/ }).waitFor();
+      await page.locator(".catalog-row").filter({ hasText: "Other project" }).waitFor();
       const requests = await calls(page, "search_resources");
       await page.evaluate(() => { window.curseRecovered = true; });
       await page.getByRole("button", { name: "重试", exact: true }).click();
@@ -437,6 +454,45 @@ try {
       assert.deepEqual(await readShell(), start);
       await page.close();
     }
+    {
+      const page = await browser.newPage({ viewport: { width: 900, height: 620 } });
+      await setup(page, "mod", { mixedSlow: true });
+      await page.getByLabel("来源", { exact: true }).selectOption("all");
+      const rows = page.locator(".catalog-row");
+      await rows.nth(19).waitFor();
+      const first = await rows.first().innerText();
+      const pane = page.locator(".center-pane");
+      await pane.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+      await page.waitForFunction(() => typeof window.releaseSlowPage === "function");
+      await rows.filter({ hasText: "modrinth-v2-19" }).waitFor();
+      assert.equal(await rows.filter({ hasText: "curseforge-v1-19" }).count(), 0);
+      assert.equal(await rows.first().innerText(), first);
+      await page.evaluate(() => window.releaseSlowPage());
+      await rows.nth(39).waitFor();
+      while ((await rows.count()) < 100) {
+        const previous = await rows.count();
+        await pane.evaluate((el) => el.scrollTo(0, el.scrollHeight));
+        await page.waitForFunction((n) => document.querySelectorAll(".catalog-row").length > n, previous);
+      }
+      const keys = (await calls(page, "search_resources")).map(({request:r}) => [r.source,r.page.offset,r.page.limit].join("/"));
+      assert.equal(new Set(keys).size, keys.length);
+      await page.close();
+    }
+    for (const context of [true,false]) {
+      const page = await browser.newPage();
+      await setup(page, "mod", {context});
+      await page.getByRole("button", {name:"想试试 钠",exact:true}).first().click();
+      await page.getByRole("status").filter({hasText:"加入"}).waitFor();
+      const [saved] = await calls(page,"set_resource_bookmark");
+      assert.equal(saved.instanceId,context ? "instance-a" : undefined);
+      assert.equal((await calls(page,"start_download")).length,0);
+      await page.getByRole("button",{name:"想试试",exact:true}).click();
+      const shelf=page.getByRole("dialog");
+      await shelf.getByRole("button",{name:"钠",exact:true}).waitFor();
+      await shelf.getByRole("button",{name:"移除收藏 钠",exact:true}).click();
+      await shelf.getByText(/点条目右侧的书签/).waitFor();
+      await page.close();
+    }
     console.log("resource scrolling passed: prefetch, single retry, stale source, detail return, fixed shell");
     {
       const page = await browser.newPage();
@@ -464,7 +520,7 @@ try {
       await page.waitForFunction(
         () => document.querySelector(".project-cover img")?.naturalWidth > 0,
       );
-      await page.getByRole("button", { name: /Other project/ }).waitFor();
+      await page.locator(".catalog-row").filter({ hasText: "Other project" }).waitFor();
       assert.equal(
         (await calls(page, "search_resources")).at(-1).request.page.offset,
         20,
@@ -650,13 +706,13 @@ try {
         viewport: { width: 900, height: 640 },
       });
       await setup(page, "mod", { curseforgeRestricted: true });
-      await page.getByRole("button", { name: /Other project/ }).waitFor();
+      await page.locator(".catalog-row").filter({ hasText: "Other project" }).waitFor();
       await page
         .getByLabel("来源", { exact: true })
         .selectOption("curseforge-v1");
       await project(page).getByText("CurseForge", { exact: true }).waitFor();
       assert.equal(
-        await page.getByRole("button", { name: /Other project/ }).count(),
+        await page.locator(".catalog-row").filter({ hasText: "Other project" }).count(),
         0,
       );
       const searches = await calls(page, "search_resources");

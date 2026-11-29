@@ -28,6 +28,7 @@ export interface CreateInstanceRequest {
   components?: InstanceComponent[];
 }
 export interface InstanceSummary {
+  play_note?: string;
   schema_version: number;
   id: string;
   name: string;
@@ -54,6 +55,8 @@ export interface SetInstanceLoaderRequest {
   loader?: InstanceComponent | null;
 }
 export interface ImportModpackRequest {
+  keep_repair_materials?: boolean;
+  update_from?: { instance_id: string; previous_source: string; candidate_sha1: string };
   path: string;
   name?: string;
   java?: string;
@@ -150,7 +153,21 @@ export type LaunchStage =
   | "starting_process" | "waiting_for_window" | "window_slow" | "window_ready"
   | "exited_before_window" | "window_detection_unavailable";
 
+export interface LaunchAttempt {
+  id: string;
+  instance_id: string;
+  started_unix_ms: number;
+  finished: boolean;
+  player_name?: string;
+  java_task_id: string | null;
+  session_id: string | null;
+  error: { code: string; message: string } | null;
+  memory_only?: boolean;
+}
+
 interface LaunchDisplayOptions {
+  attemptId?: string;
+  resumeMissingJava?: boolean;
   closeAfterWindow: boolean;
   onProgress: (stage: LaunchStage) => void;
 }
@@ -169,7 +186,8 @@ export interface InstancesGateway {
     sessions: SessionReport[];
     issues?: { path: string; message: string }[];
   }>;
-  log(instanceId: string): Promise<string>;
+  attempts(instanceId: string): Promise<LaunchAttempt[]>;
+  log(instanceId: string, sessionId?: string): Promise<string>;
   list(): Promise<ListInstancesResponse>;
   create(request: CreateInstanceRequest): Promise<InstanceSummary>;
   rename(request: {
@@ -208,6 +226,8 @@ export const nativeInstances: InstancesGateway = {
       ...(accountId === undefined ? {} : { accountId }),
       ...java,
       ...(display ? {
+        attemptId: display.attemptId,
+        ...(display.resumeMissingJava ? { resumeMissingJava: true } : {}),
         closeAfterWindow: display.closeAfterWindow,
         onProgress: new Channel(display.onProgress),
       } : {}),
@@ -217,9 +237,13 @@ export const nativeInstances: InstancesGateway = {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("list_instance_sessions", { instanceId });
   },
-  async log(instanceId) {
+  async attempts(instanceId) {
     const { invoke } = await import("@tauri-apps/api/core");
-    return invoke("instance_log_tail", { instanceId });
+    return invoke("launch_attempts", { instanceId });
+  },
+  async log(instanceId, sessionId) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke("instance_log_tail", { instanceId, sessionId });
   },
   async list() {
     const { invoke } = await import("@tauri-apps/api/core");
