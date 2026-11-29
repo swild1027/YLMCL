@@ -27,3 +27,5 @@ YLMCL is an independent community project. It is not affiliated with, endorsed b
 ## 中文简介
 
 YLMCL 是面向 Windows 的 Minecraft Java 版启动器，提供游戏实例、账号、下载、整合包与 Java 管理。开发从[构建与验证](docs/DEVELOPMENT.md)开始，已验收的组合及待办见[当前交接](agents/CURRENT.md)。
+
+开工前的功能范围、架构和阶段验收见[客户端总工程计划书](docs/CLIENT-ROADMAP.md)与[服务端套件总工程计划书](docs/SERVER-ROADMAP.md)。
