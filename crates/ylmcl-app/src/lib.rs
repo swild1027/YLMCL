@@ -617,14 +617,11 @@ impl AppService {
         if self.inner.lock().unwrap().shutting_down {
             return Err(CommandError::invalid_argument("launcher is shutting down"));
         }
-        let mut instance = request
+        let instance = request
             .instance_id
             .as_deref()
             .map(|id| instances::load(self.require_data_dir()?, id))
             .transpose()?;
-        if let Some(instance) = instance.as_mut() {
-            instances::reconcile_install(instance).await?;
-        }
         let saved_login = instance
             .as_ref()
             .and_then(|instance| instance.document.settings.login.as_ref());

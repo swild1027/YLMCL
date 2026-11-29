@@ -927,28 +927,44 @@ pub(crate) async fn launch(
             return Err(CommandError::invalid_argument("timeout is too large"));
         }
     }
-    let target = resolve_target(&request, identity, instance)?;
-    let scope = target.scope.clone();
+    // An ad-hoc directory must pass validation before creating its lock. Registered
+    // instances acquire the existing scope before reconciling a late install receipt.
+    let (scope, directory_target) = match instance.as_ref() {
+        Some(game) => (SessionScope::for_instance(game), None),
+        None => {
+            let target = resolve_target(&request, identity, None)?;
+            (target.scope.clone(), Some(target))
+        }
+    };
     let started = Instant::now();
     let session_id = new_session_id(&scope);
     let owner = BusyOwner::Session(session_id.clone());
     acquire_scope(coordination, &scope, owner.clone())?;
-    match launch_owned(
-        service,
-        coordination,
-        target,
-        session_id,
-        owner.clone(),
-        started,
-        request.wait,
-        request.timeout_ms,
-        java_mode,
-        settled,
-        observe,
-        attempt,
-    )
-    .await
-    {
+    let result = async {
+        let target = if let Some(mut game) = instance {
+            crate::instances::reconcile_install(&mut game).await?;
+            resolve_target(&request, identity, Some(game))?
+        } else {
+            directory_target.expect("validated ad-hoc directory")
+        };
+        launch_owned(
+            service,
+            coordination,
+            target,
+            session_id,
+            owner.clone(),
+            started,
+            request.wait,
+            request.timeout_ms,
+            java_mode,
+            settled,
+            observe,
+            attempt,
+        )
+        .await
+    }
+    .await;
+    match result {
         Ok(report) => Ok(report),
         Err(error) => {
             release_scope(coordination, &scope, &owner);
