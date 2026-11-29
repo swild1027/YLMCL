@@ -116,13 +116,17 @@ const child = spawn(
   },
 );
 async function until(read, label) {
-  for (let i = 0; i < 250; i++) {
+  const deadline=performance.now()+45000;
+  let lastError;
+  while(performance.now()<deadline) {
     if (child.exitCode !== null) throw Error("Launcher exited during " + label);
-    const value = await read().catch(() => null);
-    if (value) return value;
+    try {
+      const value=await read();
+      if(value) return value;
+    } catch(cause) { lastError=cause; }
     await sleep(150);
   }
-  throw Error("Timeout waiting for " + label);
+  throw Error("Timeout waiting for " + label + (lastError ? ": " + lastError.message : ""));
 }
 const targets = async () =>
   (
@@ -160,6 +164,7 @@ try {
   let sequence = 0;
   const send = (method, params) =>
     new Promise((resolve, reject) => {
+      if (ws.readyState !== WebSocket.OPEN) { reject(Error("debugger socket is closed")); return; }
       const id = ++sequence;
       const receive = ({ data }) => {
         const msg = JSON.parse(data);
