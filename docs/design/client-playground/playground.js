@@ -363,11 +363,12 @@ function rowFor(attempt, selected = false) {
   );
 }
 function note(game) {
+  if (!game.note) return actionButton("note", "写便签", "link");
   return (
     '<div class="note"><div class="note-head"><span>留给下次的自己</span>' +
     actionButton("note", "改便签", "link") +
     "</div><p>" +
-    escape(game.note || "写下你下次想做的事。") +
+    escape(game.note) +
     "</p></div>"
   );
 }

@@ -1,0 +1,437 @@
+// Run from any directory with a Playwright Core module and an Edge executable.
+// Exercises the suite's actual UI sources with a read-only, in-memory host.
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+if (process.argv.length !== 4)
+  throw Error(
+    "Usage: node probe-server-experience.mjs <playwright-core> <Edge>",
+  );
+const root = fileURLToPath(new URL("../../", import.meta.url));
+const src = (name) => readFileSync(path.join(root, name));
+const require = createRequire(path.join(root, "frontend/package.json"));
+const { chromium } = require(path.resolve(process.argv[2]));
+const { createElement } = require("react");
+const { renderToStaticMarkup } = require("react-dom/server");
+const icons = require("lucide-react");
+const { buildSync } = require("esbuild");
+const folder = path.join(root, "target/server-experience-study");
+mkdirSync(folder, { recursive: true });
+const out = mkdtempSync(path.join(folder, "observations-"));
+const ui = "server-suite-ui/";
+const modules = [
+  "console",
+  "dashboard",
+  "virtual-list",
+  "jvm-editor",
+  "terminal",
+  "config-editor",
+  "backup-timeline",
+];
+const sources = [
+  "index.html",
+  "console.css",
+  ...modules.map((k) => k + ".js"),
+].map((file) => ui + file);
+sources.push("frontend/src/launcher-theme.css");
+const signatures = Object.fromEntries(
+  sources.map((file) => [
+    file,
+    createHash("sha256").update(src(file)).digest("hex"),
+  ]),
+);
+const iconNames = [
+  "LayoutDashboard",
+  "SlidersHorizontal",
+  "FileCog",
+  "Play",
+  "Square",
+  "Puzzle",
+  "Archive",
+  "Plus",
+  "FolderOpen",
+  "ArrowUpRight",
+  "Server",
+];
+const iconMarkup = iconNames
+  .map(
+    (name) =>
+      '<template id="icon-' +
+      name +
+      '">' +
+      renderToStaticMarkup(
+        createElement(icons[name], {
+          size: 18,
+          strokeWidth: 1.65,
+          "aria-hidden": true,
+        }),
+      ) +
+      "</template>",
+  )
+  .join("");
+const vendor = buildSync({
+  stdin: {
+    contents:
+      'import * as v from "@tanstack/virtual-core"; import * as y from "yaml"; window.SuiteVirtual=v; window.SuiteYaml=y;',
+    resolveDir: path.join(root, "frontend"),
+  },
+  bundle: true,
+  format: "iife",
+  write: false,
+  minify: true,
+}).outputFiles[0].text;
+const assets = new Map([
+  [
+    "/suite/index.html",
+    [
+      "text/html",
+      src(ui + "index.html")
+        .toString()
+        .replace("__NAV_ICONS__", iconMarkup),
+    ],
+  ],
+  [
+    "/suite/console.js",
+    [
+      "text/javascript",
+      [
+        vendor,
+        ...modules.map((name) => src(ui + name + ".js").toString()),
+      ].join("\n"),
+    ],
+  ],
+  [
+    "/suite/console.css",
+    [
+      "text/css",
+      Buffer.concat([
+        src("frontend/src/launcher-theme.css"),
+        src(ui + "console.css"),
+      ]),
+    ],
+  ],
+  [
+    "/suite/command_block.png",
+    ["image/png", src("frontend/src/assets/covers/command_block.png")],
+  ],
+]);
+
+function installHost({ remember, hold, stopped }) {
+  const records = [
+    {
+      id: "live",
+      name: "河谷生存",
+      kind: "Paper",
+      root: "D:\\Minecraft\\River",
+    },
+    {
+      id: "lab",
+      name: "插件试验服",
+      kind: "Paper",
+      root: "D:\\Minecraft\\Lab",
+    },
+  ];
+  const snapshot = {
+    id: "backup-example",
+    createdAt: 1795888800,
+    count: 46,
+    trigger: "beforeMaintenance",
+  };
+  const calls = [];
+  window.study = { calls, release: null };
+  addEventListener("message", async (event) => {
+    const { channel, serial, request } = event.data ?? {};
+    if (
+      channel !== "ylmcl.suite" ||
+      !serial ||
+      event.source !== document.querySelector("iframe").contentWindow
+    )
+      return;
+    calls.push({
+      op: request.op,
+      id: request.id || "",
+      ...(request.line ? { line: request.line } : {}),
+    });
+    let value;
+    switch (request.op) {
+      case "appearance":
+        value = { theme: "dark", biome: "forest", reduceMotion: "true" };
+        break;
+      case "hello":
+        value = { protocol: 1 };
+        break;
+      case "readView":
+        value = { server: remember, page: "overview", drafts: [] };
+        break;
+      case "list":
+        value = records;
+        break;
+      case "creationPending":
+        value = false;
+        break;
+      case "status":
+        value = {
+          state: stopped ? "stopped" : "running",
+          telemetry: stopped ? null : { tps: 19.9, lowTps: false },
+        };
+        break;
+      case "lineage":
+        value = null;
+        break;
+      case "details":
+        value = {
+          kind: "Paper",
+          version: "1.21.1",
+          port: 25565,
+          worlds: ["河谷", "河谷_下界"],
+          jars: ["paper.jar"],
+          scripts: [],
+        };
+        break;
+      case "preferences":
+        value = {
+          showWorlds: true,
+          showBackups: !hold,
+          showMaintenance: true,
+          order: ["showWorlds", "showBackups", "showMaintenance"],
+          clients: [],
+          commands: [],
+          jvmArgs: "-Xmx2G",
+        };
+        break;
+      case "pending":
+        value = {
+          revision: "fixture-r2",
+          changes: [
+            {
+              kind: "config",
+              target: "server.properties",
+              name: "服务器说明",
+              before: "motd=河谷",
+              after: "motd=周末开荒",
+            },
+          ],
+        };
+        break;
+      case "backups":
+        if (hold) {
+          hold = false;
+          await new Promise((resolve) => {
+            window.study.release = resolve;
+          });
+        }
+        value = [snapshot];
+        break;
+      case "logTail":
+        value = request.cursor
+          ? { cursor: 11, reset: false, lines: [], channels: [] }
+          : {
+              cursor: 11,
+              reset: true,
+              lines: [
+                "There are 2 of a max of 20 players online: River, Birch",
+              ],
+              channels: ["info"],
+            };
+        break;
+      case "command":
+        if (request.line !== "list") throw Error("Unexpected command");
+        value = null;
+        break;
+      case "plugins":
+        value = [];
+        break;
+      case "scheduleInfo":
+        value = null;
+        break;
+      case "templates":
+      case "javaInventory":
+        value = [];
+        break;
+      default:
+        window.study.unexpected = request.op;
+        event.source.postMessage(
+          { serial, error: "Unexpected operation: " + request.op },
+          "*",
+        );
+        return;
+    }
+    event.source.postMessage({ serial, value }, "*");
+  });
+}
+
+const browser = await chromium.launch({
+  executablePath: path.resolve(process.argv[3]),
+  headless: true,
+});
+const observations = [],
+  errors = [];
+try {
+  for (const [width, height] of [
+    [1280, 820],
+    [900, 620],
+  ]) {
+    for (const sample of [
+      "slow-history",
+      "missing-target",
+      "valid-target",
+      "backup-actions",
+    ]) {
+      const p = await browser.newPage({
+        viewport: { width, height },
+        reducedMotion: "reduce",
+        colorScheme: "dark",
+        locale: "zh-CN",
+        timezoneId: "Asia/Shanghai",
+      });
+      p.setDefaultTimeout(5500);
+      p.on("pageerror", (error) => errors.push(error.message));
+      const config = {
+        remember:
+          sample === "missing-target"
+            ? "removed"
+            : sample === "valid-target"
+              ? "lab"
+              : "live",
+        hold: sample === "slow-history",
+        stopped: sample === "backup-actions",
+      };
+      await p.route("**/*", async (route) => {
+        const url = new URL(route.request().url());
+        assert.equal(url.origin, "https://suite-study.invalid");
+        if (url.pathname === "/")
+          return route.fulfill({
+            contentType: "text/html",
+            body:
+              '<!doctype html><meta charset="utf-8"><style>*{margin:0}iframe{width:100vw;height:100vh;display:block;border:0}</style><script>(' +
+              installHost.toString() +
+              ")(" +
+              JSON.stringify(config) +
+              ')</script><iframe title="服主控制台" src="/suite/index.html"></iframe>',
+          });
+        const asset = assets.get(url.pathname);
+        assert(asset, "Unexpected resource " + url.pathname);
+        await route.fulfill({
+          contentType: asset[0] + "; charset=utf-8",
+          body: asset[1],
+        });
+      });
+      await p.goto("https://suite-study.invalid/");
+      const f = p.frameLocator("iframe"),
+        btn = (name) => f.getByRole("button", { name, exact: true });
+      const record = { width, height, sample, requested: config.remember };
+      if (config.hold) {
+        await p.waitForFunction(
+          () => typeof window.study.release === "function",
+        );
+        await p.evaluate(
+          () =>
+            new Promise((done) =>
+              requestAnimationFrame(() => requestAnimationFrame(done)),
+            ),
+        );
+        record.stateBefore = await f
+          .locator(".summary .runtime-state")
+          .innerText();
+        record.powerBefore = await btn("保存并关闭").count();
+        assert.equal(record.powerBefore, 0);
+        await p.evaluate(() => window.study.release());
+        await btn("保存并关闭").waitFor();
+        record.powerAfter = await btn("保存并关闭").isEnabled();
+        record.hiddenHistory =
+          (await f.getByText("最近备份", { exact: true }).count()) === 0;
+        assert(record.hiddenHistory && record.powerAfter);
+      } else if (sample === "backup-actions") {
+        await btn("时光机备份").click();
+        await btn("局部恢复…").waitFor();
+        const copy = f.locator(".backup-detail details");
+        record.scopeVisible = await btn("局部恢复…").isVisible();
+        record.copyExpanded = await copy.evaluate((node) => node.open);
+        await copy.locator("summary").click();
+        record.cloneVisible = await btn("创建本机测试服").isVisible();
+        assert(
+          record.scopeVisible && !record.copyExpanded && record.cloneVisible,
+        );
+        if (width === 1280)
+          await p.screenshot({ path: path.join(out, "backups.png") });
+      } else {
+        await btn("保存并关闭").waitFor();
+        record.selected = await f.locator("#server").inputValue();
+        assert.equal(
+          record.selected,
+          sample === "valid-target" ? "lab" : "live",
+        );
+        record.powerEnabled = await btn("保存并关闭").isEnabled();
+        assert(record.powerEnabled);
+        record.rail = await f.locator("nav button").allTextContents();
+        assert.deepEqual(record.rail, [
+          "控制面板",
+          "启动参数",
+          "配置文件",
+          "模组插件",
+          "时光机备份",
+        ]);
+        if (sample === "valid-target") {
+          await f.locator("#server").selectOption("live");
+          await btn("保存并关闭").waitFor();
+          if (width === 1280)
+            await p.screenshot({ path: path.join(out, "dashboard.png") });
+          await btn("玩家管理").click();
+          await btn("查询在线玩家").click();
+          await f
+            .getByRole("heading", { name: "控制台", exact: true })
+            .waitFor();
+          await f.getByText(/There are 2 of a max of 20/).waitFor();
+          record.playerQuery = await p.evaluate(() =>
+            window.study.calls.filter((c) => c.op === "command"),
+          );
+          assert.deepEqual(record.playerQuery, [
+            { op: "command", id: "live", line: "list" },
+          ]);
+        }
+      }
+      record.powerWrites = await p.evaluate(
+        () =>
+          window.study.calls.filter((c) =>
+            [
+              "stop",
+              "start",
+              "maintain",
+              "restore",
+              "restoreScoped",
+              "clone",
+            ].includes(c.op),
+          ).length,
+      );
+      assert.equal(record.powerWrites, 0);
+      assert.equal(await p.evaluate(() => window.study.unexpected), undefined);
+      observations.push(record);
+      await p.close();
+    }
+  }
+  assert.deepEqual(errors, []);
+  const baseline = execFileSync("git", ["rev-parse", "HEAD"], {
+    cwd: root,
+    encoding: "utf8",
+  }).trim();
+  const report = {
+    baseline,
+    scope:
+      "Isolated Edge, current suite UI sources, synthetic host data. No JVM, server directory, real player, destructive operation or remote service.",
+    browser: browser.version(),
+    signatures,
+    observations,
+  };
+  writeFileSync(
+    path.join(out, "observations.json"),
+    JSON.stringify(report, null, 2) + "\n",
+  );
+  console.log(out);
+} finally {
+  await browser.close();
+}

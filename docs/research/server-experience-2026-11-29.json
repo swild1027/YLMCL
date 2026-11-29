@@ -1,0 +1,139 @@
+{
+  "baseline": "b86ddf12fcdbf8bb499feaa190ad5d6abcf390c6",
+  "scope": "Isolated Edge, current suite UI sources, synthetic host data. No JVM, server directory, real player, destructive operation or remote service.",
+  "browser": "158.0.4370.45",
+  "signatures": {
+    "server-suite-ui/index.html": "e6532abc992c5886f47a97b3b1e4dfe4bd8ac9abcfe9109c1d53c4c528e5b9ce",
+    "server-suite-ui/console.css": "f425c30fa75cfdfb9fd4611b4577b1eb119064cfe4bc194e70f101839b4ccbe4",
+    "server-suite-ui/console.js": "fe025899baca82af2f2584e41c507bce1e0b25a1d3d5fcb57c4bf8ab2996d8d3",
+    "server-suite-ui/dashboard.js": "5acfb7a2408b5153542a9839643f6b090d96af2e1bd5671d4c81d520fac4b946",
+    "server-suite-ui/virtual-list.js": "cb2374f0085778ba644b83c1ddb6bca0d88cfdfa8a797c108249529c32bfea78",
+    "server-suite-ui/jvm-editor.js": "a0f8912bd31c081274d614d675b91a765ff1cd0651fd686fc9a2cd857fd6433f",
+    "server-suite-ui/terminal.js": "40d16d4572478a376ee642406ced10b2512dc3a9d5cc73099f8cb683c30072b7",
+    "server-suite-ui/config-editor.js": "7518aa54a18a4ba7669fd181a9d73b93865dfeb0b5340865fa4e396409eea1e1",
+    "server-suite-ui/backup-timeline.js": "d88dd12f5eef8a3ea6e228c3ef0947dd7db4f9b03c02f5d37fe0c2fd8b14711a",
+    "frontend/src/launcher-theme.css": "129132a1cfe6c2a306d68692a91802dfeef60aba0f0a8e2cc2e76489189f210c"
+  },
+  "observations": [
+    {
+      "width": 1280,
+      "height": 820,
+      "sample": "slow-history",
+      "requested": "live",
+      "stateBefore": "已就绪",
+      "powerBefore": 0,
+      "powerAfter": true,
+      "hiddenHistory": true,
+      "powerWrites": 0
+    },
+    {
+      "width": 1280,
+      "height": 820,
+      "sample": "missing-target",
+      "requested": "removed",
+      "selected": "live",
+      "powerEnabled": true,
+      "rail": [
+        "控制面板",
+        "启动参数",
+        "配置文件",
+        "模组插件",
+        "时光机备份"
+      ],
+      "powerWrites": 0
+    },
+    {
+      "width": 1280,
+      "height": 820,
+      "sample": "valid-target",
+      "requested": "lab",
+      "selected": "lab",
+      "powerEnabled": true,
+      "rail": [
+        "控制面板",
+        "启动参数",
+        "配置文件",
+        "模组插件",
+        "时光机备份"
+      ],
+      "playerQuery": [
+        {
+          "op": "command",
+          "id": "live",
+          "line": "list"
+        }
+      ],
+      "powerWrites": 0
+    },
+    {
+      "width": 1280,
+      "height": 820,
+      "sample": "backup-actions",
+      "requested": "live",
+      "scopeVisible": true,
+      "copyExpanded": false,
+      "cloneVisible": true,
+      "powerWrites": 0
+    },
+    {
+      "width": 900,
+      "height": 620,
+      "sample": "slow-history",
+      "requested": "live",
+      "stateBefore": "已就绪",
+      "powerBefore": 0,
+      "powerAfter": true,
+      "hiddenHistory": true,
+      "powerWrites": 0
+    },
+    {
+      "width": 900,
+      "height": 620,
+      "sample": "missing-target",
+      "requested": "removed",
+      "selected": "live",
+      "powerEnabled": true,
+      "rail": [
+        "控制面板",
+        "启动参数",
+        "配置文件",
+        "模组插件",
+        "时光机备份"
+      ],
+      "powerWrites": 0
+    },
+    {
+      "width": 900,
+      "height": 620,
+      "sample": "valid-target",
+      "requested": "lab",
+      "selected": "lab",
+      "powerEnabled": true,
+      "rail": [
+        "控制面板",
+        "启动参数",
+        "配置文件",
+        "模组插件",
+        "时光机备份"
+      ],
+      "playerQuery": [
+        {
+          "op": "command",
+          "id": "live",
+          "line": "list"
+        }
+      ],
+      "powerWrites": 0
+    },
+    {
+      "width": 900,
+      "height": 620,
+      "sample": "backup-actions",
+      "requested": "live",
+      "scopeVisible": true,
+      "copyExpanded": false,
+      "cloneVisible": true,
+      "powerWrites": 0
+    }
+  ]
+}
