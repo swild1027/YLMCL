@@ -199,9 +199,14 @@ async fn handle(mut socket: TcpStream, state: Arc<State>) -> std::io::Result<()>
             tokio::time::sleep(Duration::from_secs(30)).await;
             return Ok(());
         }
-        "/fail-slow" => {
-            // Give the stalled requests time to reach the server first.
-            tokio::time::sleep(Duration::from_millis(150)).await;
+        _ if path.starts_with("/gated-error/") => {
+            let gate = state
+                .gates
+                .lock()
+                .unwrap()
+                .remove(&path)
+                .expect("controlled error has a header gate");
+            gate.notified().await;
             status = 500;
             body = b"server error".to_vec();
         }
@@ -3728,6 +3733,8 @@ async fn a_cooling_source_does_not_trip_the_failure_circuit() {
 async fn the_circuit_breaker_aborts_in_flight_requests() {
     let (_dir, root, home) = temp_root();
     let server = MockServer::start().await;
+    let failing = MockServer::start().await;
+    let mut gates = Vec::new();
     let mut plan = base_plan(
         &root,
         &home,
@@ -3763,37 +3770,73 @@ async fn the_circuit_breaker_aborts_in_flight_requests() {
         ));
     }
     for index in 0..10 {
+        let route = format!("/gated-error/{index}");
+        gates.push(failing.gate(&route));
         plan.libraries.push(planned(
             FileRole::Library,
             TargetRoot::LibrariesDir,
             &format!("bad-{index}.jar"),
-            &server.url("/fail-slow"),
+            &failing.url(&route),
             format!("bad-{index}").as_bytes(),
         ));
     }
 
-    let (events_tx, _events_rx) = tokio::sync::mpsc::channel(65_536);
+    let (events_tx, mut events_rx) = tokio::sync::mpsc::channel(65_536);
     let mut config = OrchestratorConfig::default();
     config.download.max_attempts = 1;
     config.download.base_backoff = Duration::from_millis(10);
     config.download.max_backoff = Duration::from_millis(10);
     config.lock_timeout = Duration::from_millis(800);
-    config.max_concurrency = 64;
-    let started = Instant::now();
-    let error = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
-        .install(
-            InstallInput {
-                plan,
-                instance: instance(),
-            },
-            InstallOptions {
-                progress: Some(events_tx),
-                ..InstallOptions::default()
-            },
-        )
+    config.max_concurrency = 96;
+    config.prefetch_concurrency = 0;
+    config.download.concurrency = 96;
+    config.download.origin_concurrency = 64;
+    config.download.adaptive = None;
+    let manager = DownloadManager::new(config.download.clone()).unwrap();
+    let engine = InstallOrchestrator::new(manager, FakeSidecars::failing(), config);
+    let install = engine.install(
+        InstallInput {
+            plan,
+            instance: instance(),
+        },
+        InstallOptions {
+            progress: Some(events_tx),
+            ..InstallOptions::default()
+        },
+    );
+    // Request order does not determine completion order. Release errors only once all
+    // successes settled and both origins actually have their test requests in flight.
+    let release = async {
+        tokio::time::timeout(Duration::from_secs(8), async {
+            let mut successes = 0;
+            while successes < 26 {
+                if matches!(
+                    events_rx
+                        .recv()
+                        .await
+                        .expect("install ended before the controlled errors"),
+                    InstallEvent::FileStaged { .. }
+                ) {
+                    successes += 1;
+                }
+            }
+            wait_until(|| {
+                server.hits("/stall") >= 10
+                    && (0..10).all(|i| failing.hits(&format!("/gated-error/{i}")) == 1)
+            })
+            .await;
+        })
         .await
-        .unwrap_err();
-    let elapsed = started.elapsed();
+        .expect("preconditions for circuit abort");
+        let opened = Instant::now();
+        for gate in gates {
+            gate.notify_one();
+        }
+        opened
+    };
+    let (result, opened) = tokio::join!(install, release);
+    let error = result.unwrap_err();
+    let elapsed = opened.elapsed();
 
     let OrchestratorError::FilesFailed {
         failures,
