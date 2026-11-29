@@ -1039,7 +1039,7 @@ impl AppService {
         };
         let request = ImportModpackRequest {
             update_from: None,
-            keep_repair_materials: None,
+            keep_repair_materials: Some(false),
             path: path.clone(),
             name: request.name.or_else(|| {
                 Path::new(&resolved.file_name)

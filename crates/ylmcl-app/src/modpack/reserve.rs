@@ -222,7 +222,13 @@ fn read_index(instance: &instances::LoadedInstance) -> Result<Option<Reserve>, C
 async fn preview(
     instance: &instances::LoadedInstance,
     index: &Reserve,
+    supplied: Option<&Path>,
 ) -> Result<PackRepairPreview, CommandError> {
+    if let Some(source) = supplied {
+        if sha1_file(source).await.map_err(error)? != index.source_sha1 {
+            return Err(error("这份文件与导入时的原包指纹不同。请重新选原包，或到版本来源里把它作为候选新版比较。"));
+        }
+    }
     let mut result = PackRepairPreview {
         retained: index.retained,
         source_sha1: index.source_sha1.clone(),
@@ -259,7 +265,9 @@ async fn preview(
             } else {
                 format!("pack-materials/blobs/{}", member.sha1)
             };
-            if index.retained && checked(&instance.dir, &material)?.is_file() {
+            if (supplied.is_some() && member.archive_entry.is_some())
+                || (index.retained && checked(&instance.dir, &material)?.is_file())
+            {
                 result.missing.push(relative.clone());
             } else {
                 result.unavailable.push(relative.clone());
@@ -275,8 +283,15 @@ async fn preview(
     let publication = ylmcl_storage::revision::read_head(&root, instance.id())
         .map_err(error)?
         .map(|h| h.publication);
-    let intent =
-        serde_json::to_vec(&(instance.id(), index, stamp, publication, &result)).map_err(error)?;
+    let intent = serde_json::to_vec(&(
+        instance.id(),
+        index,
+        stamp,
+        publication,
+        supplied.is_some(),
+        &result,
+    ))
+    .map_err(error)?;
     result.plan_token = sha1_hex(&intent);
     Ok(result)
 }
@@ -404,11 +419,19 @@ impl AppService {
         &self,
         id: &str,
     ) -> Result<Option<PackRepairPreview>, CommandError> {
+        self.pack_repair_from_preview(id, None).await
+    }
+
+    pub async fn pack_repair_from_preview(
+        &self,
+        id: &str,
+        source: Option<&Path>,
+    ) -> Result<Option<PackRepairPreview>, CommandError> {
         let instance = instances::load(self.require_data_dir()?, id)?;
         let Some(index) = read_index(&instance)? else {
             return Ok(None);
         };
-        preview(&instance, &index).await.map(Some)
+        preview(&instance, &index, source).await.map(Some)
     }
 
     pub async fn repair_pack_members(
@@ -416,6 +439,16 @@ impl AppService {
         id: &str,
         token: &str,
         request_id: &str,
+    ) -> Result<usize, CommandError> {
+        self.repair_pack_from(id, token, request_id, None).await
+    }
+
+    pub async fn repair_pack_from(
+        &self,
+        id: &str,
+        token: &str,
+        request_id: &str,
+        supplied: Option<&Path>,
     ) -> Result<usize, CommandError> {
         if request_id.is_empty()
             || request_id.len() > 80
@@ -454,7 +487,7 @@ impl AppService {
             };
         }
         let index = read_index(&instance)?.ok_or_else(|| error("找不到这份游戏的材料清单。"))?;
-        let plan = preview(&instance, &index).await?;
+        let plan = preview(&instance, &index, supplied).await?;
         if plan.plan_token != token {
             return Err(error("文件已发生变化，请重新核对后再补回。"));
         }
@@ -464,7 +497,10 @@ impl AppService {
         let mut tx = ylmcl_storage::InstallTransaction::begin(&root)
             .await
             .map_err(error)?;
-        let source = checked(&instance.dir, "pack-materials/source.pack")?;
+        let source = match supplied {
+            Some(path) => path.to_owned(),
+            None => checked(&instance.dir, "pack-materials/source.pack")?,
+        };
         let mut archive = None;
         let result = async {
             for (i, relative) in plan.missing.iter().enumerate() {

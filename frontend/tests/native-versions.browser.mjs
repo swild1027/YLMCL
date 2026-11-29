@@ -391,7 +391,13 @@ try {
               ],
               unverified_rows: 1,
             };
+          case "platform_pack_origin":
+            return args.instanceId === "orphan" ? {source:"modrinth-v2",project_id:"known-project",version_id:"installed-version",file_id:"original-file",archive_sha1:"a".repeat(40)} : null;
           case "start_download": {
+            if (args.recipe.kind === "online_pack") {
+              window.originalPackSubmission=args.recipe.request.pack;
+              return {task_id:"exact-rebuild",state:"running"};
+            }
             if (args.recipe.kind !== "mod_update")
               throw Error("unexpected recipe " + args.recipe.kind);
             const request = args.recipe.request;
@@ -1168,6 +1174,16 @@ try {
   await list.evaluate(node => { node.parentElement.scrollTop = node.parentElement.scrollHeight; });
   await list.getByText("mod-9999.jar", {exact:true}).first().waitFor();
   console.log("10,000 mods mounted", count, "initial rows; last mod reachable");
+  await page.evaluate(()=>{location.hash="instances?version=orphan&tab=overview";});
+  await page.getByRole("button",{name:"版本来源与更新",exact:true}).click();
+  const origin=page.getByRole("dialog",{name:/的版本来源/});
+  await origin.getByText(/已装发行文件 original-file/).waitFor();
+  await origin.getByRole("button",{name:"从这个原发行文件重建独立副本"}).click();
+  await page.waitForFunction(()=>Boolean(window.originalPackSubmission));
+  const submitted=await page.evaluate(()=>window.originalPackSubmission);
+  assert.deepEqual([submitted.source,submitted.project_id,submitted.file_id,submitted.expected_sha1],
+    ["modrinth-v2","known-project","original-file","a".repeat(40)]);
+
 } finally {
   await browser.close();
 }

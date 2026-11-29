@@ -257,7 +257,22 @@ try {
     assert.equal(await invoke("repair_pack_members",confirmation),1);
     assert.equal(await invoke("repair_pack_members",confirmation),1);
     assert.deepEqual(await fs.readFile(resource),before);
-    await fs.writeFile(path.join(dir,"client-journey.json"),JSON.stringify({local,comparison,preview,restored:true},null,2));
+    const returnedArchive=path.join(dir,"original-moved.zip");
+    const copyJob=await invoke("start_download",{recipe:{kind:"import_pack",request:{pack:{path:returnedArchive,name:"当时没留原包",java,keep_repair_materials:false},installer_java:null}}});
+    assert.equal((await invoke("wait_download",{id:copyJob.task_id})).state,"succeeded");
+    const noReserve=(await invoke("list_instances")).instances.find((i)=>i.name==="当时没留原包");
+    const noReserveRoot=await fs.realpath(noReserve.game_dir);
+    const relative=path.relative(await fs.realpath(dir),noReserveRoot);
+    assert.ok(relative && !relative.startsWith("..") && !path.isAbsolute(relative));
+    const absent=path.join(noReserveRoot,"mods/probe-hud.jar");
+    await fs.rename(absent,path.join(dir,"second-hud.jar"));
+    assert.deepEqual((await invoke("pack_repair_preview",{instanceId:noReserve.id})).unavailable,["mods/probe-hud.jar"]);
+    await assert.rejects(invoke("pack_repair_preview",{instanceId:noReserve.id,source:path.join(dir,"second-hud.jar")}));
+    const supplied=await invoke("pack_repair_preview",{instanceId:noReserve.id,source:returnedArchive});
+    assert.deepEqual(supplied.missing,["mods/probe-hud.jar"]);
+    assert.equal(await invoke("repair_pack_members",{instanceId:noReserve.id,source:returnedArchive,token:supplied.plan_token,requestId:"supplied-check"}),1);
+    assert.deepEqual(await fs.readFile(absent),before);
+    await fs.writeFile(path.join(dir,"client-journey.json"),JSON.stringify({local,comparison,preview,restored:true,resupplied:true},null,2));
   }
   if (mode === "keep") {
     await evaluate('location.hash = "settings?section=launch"; void 0');

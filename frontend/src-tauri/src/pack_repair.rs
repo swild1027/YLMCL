@@ -42,8 +42,11 @@ pub async fn platform_pack_origin(
 pub async fn pack_repair_preview(
     service: State<'_, Arc<AppService>>,
     instance_id: String,
+    source: Option<PathBuf>,
 ) -> Result<Option<PackRepairPreview>, CommandError> {
-    service.pack_repair_preview(&instance_id).await
+    service
+        .pack_repair_from_preview(&instance_id, source.as_deref())
+        .await
 }
 #[tauri::command]
 pub async fn repair_pack_members(
@@ -51,8 +54,9 @@ pub async fn repair_pack_members(
     instance_id: String,
     token: String,
     request_id: String,
+    source: Option<PathBuf>,
 ) -> Result<usize, CommandError> {
     service
-        .repair_pack_members(&instance_id, &token, &request_id)
+        .repair_pack_from(&instance_id, &token, &request_id, source.as_deref())
         .await
 }

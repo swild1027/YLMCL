@@ -1553,7 +1553,8 @@ mod tests {
                 assert!(game.join("mods/shared.jar").is_file());
             }
             drop(update_service);
-            std::fs::remove_file(path).unwrap();
+            let original_bytes = std::fs::read(&path).unwrap();
+            std::fs::remove_file(&path).unwrap();
             std::fs::write(game.join("config/custom.txt"), b"my changes").unwrap();
             std::fs::rename(
                 game.join("mods/optional.jar"),
@@ -1594,6 +1595,36 @@ mod tests {
             } else {
                 assert_eq!(plan.unavailable, ["mods/shared.jar"]);
                 assert_eq!(plan.retained_bytes, 0);
+                std::fs::write(&path, b"different archive").unwrap();
+                assert!(reopened
+                    .pack_repair_from_preview(id, Some(&path))
+                    .await
+                    .is_err());
+                std::fs::write(&path, &original_bytes).unwrap();
+                let supplied = reopened
+                    .pack_repair_from_preview(id, Some(&path))
+                    .await
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(supplied.missing, ["mods/shared.jar"]);
+                std::fs::write(&path, b"changed after preview").unwrap();
+                assert!(reopened
+                    .repair_pack_from(id, &supplied.plan_token, "provided-A", Some(&path))
+                    .await
+                    .is_err());
+                assert!(!game.join("mods/shared.jar").exists());
+                std::fs::write(&path, &original_bytes).unwrap();
+                assert_eq!(
+                    reopened
+                        .repair_pack_from(id, &supplied.plan_token, "provided-A", Some(&path))
+                        .await
+                        .unwrap(),
+                    1
+                );
+                assert_eq!(
+                    std::fs::read(game.join("mods/shared.jar")).unwrap(),
+                    b"from archive"
+                );
             }
             assert_eq!(
                 std::fs::read(game.join("config/custom.txt")).unwrap(),

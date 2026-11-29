@@ -2,6 +2,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { getErrorMessage } from "../lib/gateway";
 import Dialog from "./Dialog";
+import { nativeVersions } from "../lib/nativeVersionsGateway";
 
 interface Preview {
   retained: boolean;
@@ -42,11 +43,15 @@ export default function PackRepair({
   const [busy, setBusy] = useState(false);
   const [generation, setGeneration] = useState(0);
   const [request, setRequest] = useState("");
+  const [source, setSource] = useState<string>();
   useEffect(() => {
     let active = true;
     setPreview(undefined);
     setError("");
-    void invoke<Preview | null>("pack_repair_preview", { instanceId: id }).then(
+    void invoke<Preview | null>("pack_repair_preview", {
+      instanceId: id,
+      source,
+    }).then(
       (p) => {
         if (active) {
           setPreview(p);
@@ -60,7 +65,7 @@ export default function PackRepair({
     return () => {
       active = false;
     };
-  }, [id, generation]);
+  }, [id, generation, source]);
   async function repair() {
     if (!preview || busy) return;
     setBusy(true);
@@ -70,6 +75,7 @@ export default function PackRepair({
         instanceId: id,
         token: preview.plan_token,
         requestId: request,
+        source,
       });
       setNotice(`已补回 ${count} 个文件。`);
       setGeneration((v) => v + 1);
@@ -82,6 +88,36 @@ export default function PackRepair({
   return (
     <Dialog title={name + " 的修复材料"} onClose={onClose} busy={busy}>
       <div className="dialog-body form-stack">
+        {(source || (preview && preview.unavailable.length > 0)) && (
+          <div className="form-stack">
+            {source && <small>本次选用 {source}</small>}
+            <div className="button-group">
+              <button
+                className="button"
+                disabled={busy}
+                onClick={async () => {
+                  try {
+                    const file = await nativeVersions.chooseModpack();
+                    if (file) setSource(file);
+                  } catch (e) {
+                    setError(getErrorMessage(e));
+                  }
+                }}
+              >
+                {source ? "重新选择原包" : "我找回了当时的原包"}
+              </button>
+              {source && (
+                <button
+                  className="text-button"
+                  disabled={busy}
+                  onClick={() => setSource(undefined)}
+                >
+                  仅查看本机保留材料
+                </button>
+              )}
+            </div>
+          </div>
+        )}
         {preview === undefined && !error && (
           <p role="status">正在逐项核对这份游戏的文件…</p>
         )}
@@ -95,11 +131,11 @@ export default function PackRepair({
             <p>
               {preview.retained
                 ? `导入时保留了原包与材料，共 ${(preview.retained_bytes / 1048576).toLocaleString("zh-CN", { maximumFractionDigits: 1 })} MiB 文件内容。`
-                : "导入时选择了跳过额外保留。"}
+                : "已记录原包指纹和文件清单，本机没有额外的原包副本。"}
             </p>
             <p>
               {preview.same} 个文件与导入时一致，{preview.missing.length}{" "}
-              个缺失文件有本机副本可以补回。
+              个缺失文件已有可核对的材料可以补回。
             </p>
             <Files label="将补回" paths={preview.missing} />
             <Files label="已修改或停用，保留现状" paths={preview.changed} />

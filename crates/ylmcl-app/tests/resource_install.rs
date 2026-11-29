@@ -1298,7 +1298,24 @@ async fn concurrent_online_imports_share_one_verified_container_download() {
         app.install_modpack(pack_request(Some(sha1.clone()))),
         app.install_modpack(second)
     );
-    assert_ne!(first.unwrap().instance.id, second.unwrap().instance.id);
+    let first = first.unwrap();
+    assert_ne!(first.instance.id, second.unwrap().instance.id);
+    let expected = pack_request(None);
+    let origin = app
+        .platform_pack_origin(&first.instance.id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(origin.source, expected.source);
+    assert_eq!(origin.project_id, expected.project_id);
+    assert_eq!(origin.file_id, expected.file_id);
+    assert_eq!(origin.archive_sha1, sha1);
+    assert!(
+        !app.pack_repair_preview(&first.instance.id)
+            .await
+            .unwrap()
+            .unwrap()
+            .retained
+    );
     assert_eq!(source.hits(route), 1);
     assert_eq!(
         std::fs::read(cache.join(format!("{sha1}.blob"))).unwrap(),

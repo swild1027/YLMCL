@@ -166,6 +166,25 @@ export default function PackUpdate({
               {sourceLabel(origin.source)} · 项目 {origin.project_id} ·
               已装发行文件 {origin.file_id}
             </p>
+            <button
+              className="button"
+              disabled={busy}
+              onClick={() =>
+                void withBusy(async () => {
+                  const task = await nativeResourceGateway.pack({
+                    source: origin.source,
+                    project_id: origin.project_id,
+                    file_id: origin.file_id,
+                    expected_sha1: origin.archive_sha1,
+                    name: instance.name + "（原发行副本）",
+                  });
+                  onJob(task.task_id);
+                  onClose();
+                })
+              }
+            >
+              从这个原发行文件重建独立副本
+            </button>
             {game && (
               <button
                 className="button"
