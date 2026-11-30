@@ -148,7 +148,7 @@ async function drawTodos(parent) {
           ? "已完成 · " + todo.result
           : "待处理 · " + when(todo.createdAt),
       );
-      item.append(taskButton("回到原处", () => openDutyTarget(todo, item)));
+      item.append(taskButton(({backup:"查看这份备份",maintenance:"查看这次维护",draft:"查看这份草稿",plugin:"查看这个插件",server:"打开控制面板"})[todo.target.kind], () => openDutyTarget(todo, item)));
       if (!todo.completedAt) {
         const done = fold(item, "记下结果"),
           result = inputText(done, "具体做完了什么");

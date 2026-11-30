@@ -82,7 +82,7 @@ export async function checkDuty({ inFrame, poll, capture, dir }) {
     "scoped todo",
   );
   await capture("duty-handoff");
-  await click("回到原处");
+  await click("查看这份备份");
   await ready(
     'document.querySelector(".backup-timeline button[aria-pressed=true]")?.dataset.id===' +
       JSON.stringify(backup),

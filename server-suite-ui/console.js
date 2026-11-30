@@ -1100,10 +1100,11 @@ async function show(next, mode = "Vanilla") {
       start: "启动服务端",
       stop: "保存并停服",
       maintain: "执行维护",
-      restore: "恢复副本",
+      restore: "提取服务端文件",
+      clone:"准备试恢复副本", restoreScoped:"局部恢复", promote:"提交副本改动", saveBookmark:"保存世界书签",saveTodo:"更新交班待办",saveMaterial:"登记备份材料",exportMaterials:"导出移交副本",schedule:"定时维护",
     };
-    for (const h of await rpc("history"))
-      entry(
+    for (const h of await rpc("history")) {
+      const item=entry(
         a,
         labels[h.op] || h.op,
         [
@@ -1111,6 +1112,8 @@ async function show(next, mode = "Vanilla") {
           h.text || h.error || h.id || (h.success ? "完成" : ""),
         ].join(" · "),
       );
+      if(h.op==="maintain" && h.requestId){const inspect=taskButton("查看这次维护",async()=>{await drawMaintenanceRecord(item,h.requestId);if(item.querySelector("details"))inspect.remove();else note("这次请求没有已执行的步骤，请查看当时的原因。");}); item.append(inspect);}
+    }
   }
 }
 $("#library").onclick = () => show("servers").catch((e) => note(e.message));

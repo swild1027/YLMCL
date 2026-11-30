@@ -9,7 +9,7 @@ const backupTrigger = {
 async function renderBackupTimeline(view, status) {
   const backups = await rpc("backups");
   if (!view.isConnected) return;
-  const controls = group(view, "停服备份");
+  const controls = group(view, "备份与书签");
   const stopped = status.state === "stopped" || status.state === "failed";
   const create = button("创建备份", () => mutate("backup"), true);
   create.disabled = !stopped;
@@ -18,7 +18,7 @@ async function renderBackupTimeline(view, status) {
       "p",
       stopped
         ? "完整保存服务端目录。外部数据库需单独备份。"
-        : "保存并停止服务器后可创建备份或局部回滚。",
+        : "开服时可以先记下世界书签。保存并停服后可创建完整备份。",
     ),
   );
   controls.append(create);
@@ -45,13 +45,11 @@ async function renderBackupTimeline(view, status) {
     const restore = button(
       "局部恢复…",
       () => confirmRollback(view, backup),
-      true,
     );
     restore.disabled = !stopped;
     const reason = backupTrigger[backup.trigger] || "历史备份";
     detail.append(
       el("p", `${reason} · ${backup.count} 个文件 · 完整快照`),
-      restore,
     );
     renderTrials(detail,backup);
     renderInventory(detail,backup);
@@ -70,7 +68,7 @@ async function renderBackupTimeline(view, status) {
       ),
 
     );
-    detail.append(copy);
+    detail.append(copy,restore);
   }
   const rows = viewportRows(list, list, 64, (backup) => {
     const item = el("li");
