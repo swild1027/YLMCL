@@ -50,6 +50,9 @@ fn parse(text: &str) -> Result<PlayChecklist, CommandError> {
                 || m.sha1
                     .as_deref()
                     .is_some_and(|s| s.len() != 40 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+                || m.provided_ids
+                    .as_ref()
+                    .is_some_and(|ids| ids.len() > 1024 || ids.iter().any(|id| !token(id)))
                 || m.source == ModMetadataSource::FileName
                 || (m.client_only && m.source != ModMetadataSource::FabricModJson)
         })
@@ -60,6 +63,176 @@ fn parse(text: &str) -> Result<PlayChecklist, CommandError> {
     }
     Ok(list)
 }
+pub(crate) fn server_comparison(
+    local: &str,
+    friend: &str,
+    requirements: &[ylmcl_contract::player::ServerRule],
+) -> Result<ylmcl_contract::player::MultiplayerReport, CommandError> {
+    use ylmcl_contract::player::MultiplayerReport;
+    ylmcl_contract::player::ServerRule::validate_all(requirements)?;
+    let local = parse(local)?;
+    let mut peer_view = local.clone();
+    let mut friend = parse(friend)?;
+    let declared: BTreeSet<&str> = requirements.iter().map(|r| r.mod_id.as_str()).collect();
+    peer_view.mods.retain(|m| !declared.contains(m.id.as_str()));
+    friend.mods.retain(|m| !declared.contains(m.id.as_str()));
+    let compared = AppService::compare_snapshots(peer_view, friend)?;
+    let mods = index(&local.mods);
+    let secondary: BTreeSet<&str> = local
+        .mods
+        .iter()
+        .flat_map(|m| m.provided_ids.iter().flatten().map(String::as_str))
+        .collect();
+    let complete = local.unknown_files == 0 && local.mods.iter().all(|m| m.provided_ids.is_some());
+    let mut result = MultiplayerReport {
+        evidence: vec![],
+        required_changes: vec![],
+        retained_client_only: compared.client_only,
+        unknown: compared.unknown,
+        declarations_satisfied: vec![],
+    };
+    result.unknown.extend(
+        compared
+            .differences
+            .into_iter()
+            .map(|s| format!("{s} 玩家之间的差异本身不是服务器要求。")),
+    );
+    for rule in requirements {
+        let id = &rule.mod_id;
+        let prior = (
+            result.required_changes.len(),
+            result.declarations_satisfied.len(),
+        );
+        match mods.get(id.as_str()) {
+            None if secondary.contains(id.as_str()) => {
+                if rule.version.is_none() && rule.sha1.is_none() {
+                    result.declarations_satisfied.push(id.clone());
+                } else {
+                    result.unknown.push(format!(
+                        "{id} 由其他 JAR 提供，没有它自己的版本或文件摘要。"
+                    ));
+                }
+            }
+            None if complete => result
+                .required_changes
+                .push(format!("按服主声明需要 {id}；本机清单中未识别到。")),
+            None | Some(None) => result
+                .unknown
+                .push(format!("{id} 的身份或本机清单不完整。")),
+            Some(Some(m)) => {
+                let checks = [
+                    rule.version
+                        .as_ref()
+                        .map(|v| m.version.as_ref().map(|found| found == v)),
+                    rule.sha1
+                        .as_ref()
+                        .map(|v| m.sha1.as_ref().map(|found| found.eq_ignore_ascii_case(v))),
+                ];
+                if checks.contains(&Some(Some(false))) {
+                    result
+                        .required_changes
+                        .push(format!("{id} 不符合服主声明的版本或摘要。"));
+                } else if checks.contains(&Some(None)) {
+                    result.unknown.push(format!("{id} 缺少核对依据。"));
+                } else {
+                    result.declarations_satisfied.push(id.clone());
+                }
+            }
+        }
+        let status = if result.required_changes.len() != prior.0 {
+            "change_required"
+        } else if result.declarations_satisfied.len() != prior.1 {
+            "satisfied"
+        } else {
+            "unknown"
+        };
+        result
+            .evidence
+            .push(ylmcl_contract::player::ServerDecision {
+                mod_id: id.clone(),
+                status: status.into(),
+                expected_version: rule.version.clone(),
+                expected_sha1: rule.sha1.clone(),
+            });
+    }
+    Ok(result)
+}
+
+/// A nested JAR with no independently readable manifest is not evidence of absence.
+fn provided_ids(row: &ylmcl_contract::LocalModRow) -> Option<Vec<String>> {
+    let mut ids: BTreeSet<String> = row
+        .metadata
+        .contained_mods
+        .iter()
+        .filter(|id| token(id))
+        .cloned()
+        .collect();
+    let mut jar = ylmcl_orchestrator::zip::PackArchive::open(&row.disk_path).ok()?;
+    match row.metadata.source {
+        ModMetadataSource::FabricModJson => {
+            let json: serde_json::Value =
+                serde_json::from_slice(&jar.read("fabric.mod.json", 1 << 20).ok()?).ok()?;
+            let add = |v: &serde_json::Value, ids: &mut BTreeSet<String>| {
+                if let Some(items) = v["provides"].as_array() {
+                    for id in items.iter().filter_map(|s| s.as_str()).filter(|s| token(s)) {
+                        ids.insert(id.into());
+                    }
+                }
+            };
+            add(&json, &mut ids);
+            let mut budget = 16 << 20;
+            for nested in json["jars"].as_array().into_iter().flatten() {
+                let Some(path) = nested["file"].as_str() else {
+                    continue;
+                };
+                let bytes = jar.read(path, budget).ok()?;
+                budget -= bytes.len();
+                let meta =
+                    ylmcl_orchestrator::zip::read_zip_entry(&bytes, "fabric.mod.json", 1 << 20)
+                        .ok()?;
+                let v: serde_json::Value = serde_json::from_slice(&meta).ok()?;
+                if v["jars"].as_array().is_some_and(|j| !j.is_empty()) {
+                    return None;
+                }
+                let id = v["id"].as_str().filter(|s| token(s))?;
+                ids.insert(id.into());
+                add(&v, &mut ids);
+            }
+        }
+        ModMetadataSource::ModsToml
+            if jar
+                .names()
+                .any(|name| name == "META-INF/jarjar/metadata.json") =>
+        {
+            return None
+        }
+        ModMetadataSource::QuiltModJson => {
+            let v: serde_json::Value =
+                serde_json::from_slice(&jar.read("quilt.mod.json", 1 << 20).ok()?).ok()?;
+            if v["quilt_loader"]["jars"]
+                .as_array()
+                .is_some_and(|j| !j.is_empty())
+            {
+                return None;
+            }
+            for entry in v["quilt_loader"]["provides"]
+                .as_array()
+                .into_iter()
+                .flatten()
+            {
+                let id = entry
+                    .as_str()
+                    .or_else(|| entry["id"].as_str())
+                    .filter(|s| token(s))?;
+                ids.insert(id.into());
+            }
+        }
+        _ => {}
+    }
+    ids.retain(|id| !row.metadata.mod_ids.contains(id));
+    Some(ids.into_iter().collect())
+}
+
 fn index(rows: &[ChecklistMod]) -> BTreeMap<&str, Option<&ChecklistMod>> {
     let mut map = BTreeMap::new();
     for row in rows {
@@ -115,6 +288,7 @@ impl AppService {
             .saturating_sub(row_issues)
             .min(u32::MAX as usize) as u32;
         for row in contents.rows.into_iter().filter(|row| row.enabled) {
+            let provided_ids = provided_ids(&row);
             let meta = row.metadata;
             if meta.source == ModMetadataSource::FileName || !row.issues.is_empty() {
                 list.unknown_files = list.unknown_files.saturating_add(1);
@@ -135,6 +309,7 @@ impl AppService {
                 sha1,
                 source: meta.source,
                 client_only: meta.client_only,
+                provided_ids,
             });
         }
         list.mods
@@ -154,7 +329,12 @@ impl AppService {
         left: &str,
         right: &str,
     ) -> Result<ChecklistComparison, CommandError> {
-        let (a, b) = (parse(left)?, parse(right)?);
+        Self::compare_snapshots(parse(left)?, parse(right)?)
+    }
+    fn compare_snapshots(
+        a: PlayChecklist,
+        b: PlayChecklist,
+    ) -> Result<ChecklistComparison, CommandError> {
         let mut result = ChecklistComparison::default();
         match (&a.game, &b.game) {
             (Some(l), Some(r)) if l != r => result

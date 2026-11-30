@@ -650,8 +650,25 @@ impl AppService {
         &self,
         request: SetLocalModEnabledRequest,
     ) -> Result<LocalModRow, CommandError> {
+        let instance = self.instance(&request.instance_id)?;
+        let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
+        let guard = runtime::ScopeGuard::acquire(
+            &self.coordination,
+            scope,
+            runtime::BusyOwner::Config("mod-toggle".into()),
+        )?;
+        self.set_local_mod_enabled_locked(request, &guard)
+    }
+    pub(crate) fn set_local_mod_enabled_locked(
+        &self,
+        request: SetLocalModEnabledRequest,
+        guard: &runtime::ScopeGuard,
+    ) -> Result<LocalModRow, CommandError> {
         let data_dir = self.require_data_dir()?;
         let instance = self.instance(&request.instance_id)?;
+        if !guard.owns(&runtime::SessionScope::for_game_dir(&instance.game_dir)) {
+            return Err(invalid_argument("目标实例的写入租约不匹配。"));
+        }
         let dirs = resource_install::resource_root(data_dir, &request.instance_id)?;
         resource_install::ensure_writable(&dirs)?;
         let root = dirs.root;
@@ -664,11 +681,14 @@ impl AppService {
             .find(|receipt| receipt.relative_path.eq_ignore_ascii_case(&relative));
 
         if let Some(receipt) = receipt {
-            self.set_resource_enabled(ResourceSetEnabledRequest {
-                instance_id: request.instance_id.clone(),
-                receipt_id: receipt.receipt_id,
-                enabled: request.enabled,
-            })?;
+            self.set_resource_enabled_locked(
+                ResourceSetEnabledRequest {
+                    instance_id: request.instance_id.clone(),
+                    receipt_id: receipt.receipt_id,
+                    enabled: request.enabled,
+                },
+                guard,
+            )?;
             let relative_path = relative_path(&root, &writable, &resolved.base);
             return current_row(data_dir, &request.instance_id, &relative_path);
         }
@@ -681,9 +701,6 @@ impl AppService {
             let relative_path = relative_path(&root, &writable, &resolved.base);
             return current_row(data_dir, &request.instance_id, &relative_path);
         }
-        let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
-        let owner = runtime::BusyOwner::Config("mod-toggle".to_string());
-        let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
         let (from, to) = if request.enabled {
             (&disabled, &active)
         } else {

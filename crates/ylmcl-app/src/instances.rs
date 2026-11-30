@@ -76,6 +76,62 @@ fn default_game_dir_name() -> PathBuf {
     PathBuf::from("game")
 }
 
+/// Independent trial directory: never carry the source's external root,
+/// user identity, publication pointer, cover, note, or auto-join instructions.
+pub(crate) fn trial_document(
+    source: &LoadedInstance,
+    dir: &Path,
+    id: &str,
+    folder: &str,
+) -> Result<(), CommandError> {
+    let mut document = source.document.clone();
+    let settings = &mut document.settings;
+    if settings
+        .pre_launch_command
+        .as_ref()
+        .is_some_and(|s| !s.trim().is_empty())
+        || settings
+            .game_arguments
+            .as_ref()
+            .is_some_and(|v| !v.is_empty())
+        || settings.jvm_arguments.as_ref().is_some_and(|v| {
+            v.iter().any(|s| {
+                s.strip_prefix("-XX:").is_none_or(|value| {
+                    !value
+                        .bytes()
+                        .all(|b| b.is_ascii_alphanumeric() || b"=._+-".contains(&b))
+                })
+            })
+        })
+    {
+        return Err(invalid_argument(
+            "自定义启动指令可能访问副本外的文件，请先选择没有外部指令的测试环境。",
+        ));
+    }
+    settings.isolation_policy = Some(IsolationPolicy::Off);
+    settings.play_note = None;
+    settings.display_name = None;
+    settings.auto_join_server = None;
+    settings.login = None;
+    document.id = id.into();
+    document.name = format!("试验 · {}", source.document.name);
+    document.identity = default_identity("TrialPlayer");
+    document.layout = StoredLayout {
+        imported_version: Some(folder.into()),
+        ..Default::default()
+    };
+    document.source.adapter = Some(crate::source::CLIENT_PACK_ADAPTER.into());
+    document.last_install = None;
+    document.install_revision = 0;
+    document.resolved_isolation = Some(false);
+    document.created_unix_ms = now_unix_ms();
+    document.updated_unix_ms = document.created_unix_ms;
+    let bytes =
+        serde_json::to_vec_pretty(&document).map_err(|e| invalid_argument(e.to_string()))?;
+    write_atomic_blocking(dir.join(INSTANCE_FILE), &bytes)
+        .map_err(|e| storage_error(dir, "publish trial", e))
+}
+
 pub(crate) fn managed_game_dir(data_dir: &Path, id: &str) -> PathBuf {
     instances_root(data_dir)
         .join(id)

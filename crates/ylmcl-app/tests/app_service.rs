@@ -227,6 +227,37 @@ fn version_document(server: &MockServer, client_path: &str, index: &[u8]) -> Vec
     .unwrap()
 }
 
+#[tokio::test]
+async fn game_quote_uses_the_real_asset_index_without_creating_a_game_or_installing_anything() {
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let temp = scratch_game_dir();
+    let data = temp.path().join("data");
+    let game = temp.path().join("not-created");
+    let service = AppService::new(AppConfig {
+        data_dir: Some(data),
+        ..config(&server)
+    })
+    .unwrap();
+    let result = service
+        .player_tool(ylmcl_contract::player::PlayerRequest::GameCost {
+            version: VERSION.into(),
+            game_dir: game.clone(),
+            components: vec![],
+        })
+        .await
+        .unwrap();
+    let ylmcl_contract::player::PlayerResult::Cost(quote) = result else {
+        panic!("wrong result")
+    };
+    assert_eq!(
+        quote.estimated_network_bytes,
+        (CLIENT.len() + OBJECT.len() + LIBRARY.len() + index_document().len()) as u64
+    );
+    assert!(quote.unresolved.is_empty());
+    assert!(!game.exists());
+}
+
 fn manifest_document(server: &MockServer, id: &str) -> Vec<u8> {
     serde_json::to_vec(&json!({
         "latest": { "release": id, "snapshot": id },

@@ -120,6 +120,9 @@ async fn run_tasks(raw: &[String]) -> i32 {
 }
 
 async fn run(raw: &[String]) -> i32 {
+    if raw.first().is_some_and(|arg| arg == "player") {
+        return run_player(&raw[1..]).await;
+    }
     // One terminal gate is shared by the event writer, the final result
     // branch, the cancellation branch, and the panic hook, so a process
     // records exactly one terminal outcome and writes at most one line for it.
@@ -738,6 +741,45 @@ async fn run_sessions(raw: &[String]) -> i32 {
 
 fn auth_usage() -> &'static str {
     "ylmcl-cli auth login [--client-id <ID>] [--data-dir <DIR>] [--json]\n       ylmcl-cli auth status <ATTEMPT-ID> [--data-dir <DIR>] [--json]\n       ylmcl-cli auth list [--data-dir <DIR>] [--json]\n       ylmcl-cli auth select <ACCOUNT-ID> [--data-dir <DIR>] [--json]\n       ylmcl-cli auth remove <ACCOUNT-ID> [--data-dir <DIR>] [--json]"
+}
+
+async fn run_player(args: &[String]) -> i32 {
+    const USAGE: &str = "ylmcl-cli player --data-dir <DIR> --request <request.json>";
+    if args.len() == 1 && matches!(args[0].as_str(), "-h" | "--help") {
+        println!("{USAGE}");
+        return EXIT_OK;
+    }
+    if args.len() != 4 || args[0] != "--data-dir" || args[2] != "--request" {
+        eprintln!("{USAGE}");
+        return EXIT_ARGS;
+    }
+    let result = async {
+        let data_dir = std::path::absolute(&args[1]).map_err(|e| e.to_string())?;
+        let reader = std::fs::File::open(&args[3]).map_err(|e| e.to_string())?;
+        let request =
+            serde_json::from_reader(std::io::BufReader::new(reader)).map_err(|e| e.to_string())?;
+        let loaded = load_cli_config(None).map_err(|e| e.to_string())?;
+        let service = AppService::new(AppConfig {
+            data_dir: Some(data_dir),
+            user_agent: Some(version::user_agent()),
+            default_concurrency: concurrency_limit(config::resolve(None, &loaded).request),
+            default_source_mode: source_mode(config::resolve_source(None, &loaded).mode),
+            ..Default::default()
+        })
+        .map_err(|e| e.message)?;
+        service.player_tool(request).await.map_err(|e| e.message)
+    }
+    .await;
+    match result {
+        Ok(result) => {
+            println!("{}", serde_json::to_string(&result).expect("wire result"));
+            EXIT_OK
+        }
+        Err(message) => {
+            eprintln!("{message}");
+            3
+        }
+    }
 }
 
 fn default_auth_data_dir() -> Result<PathBuf, String> {

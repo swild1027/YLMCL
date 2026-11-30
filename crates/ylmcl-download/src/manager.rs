@@ -335,9 +335,16 @@ pub struct DownloadRuntime {
     limiter: watch::Sender<Option<Arc<RateLimiter>>>,
     next_task: Arc<AtomicU64>,
     maintenance: Arc<Mutex<CacheMaintenance>>,
+    library: Option<Arc<crate::materials::MaterialLibrary>>,
 }
 
 impl DownloadRuntime {
+    pub fn with_material_library(mut self, library: Option<PathBuf>) -> Self {
+        self.library = library
+            .map(crate::materials::MaterialLibrary::new)
+            .map(Arc::new);
+        self
+    }
     pub fn origin_activity(&self) -> Vec<crate::OriginActivity> {
         self.admission.snapshots(&self.health)
     }
@@ -376,6 +383,7 @@ impl DownloadRuntime {
             limiter: watch::Sender::new(None),
             next_task: Arc::new(AtomicU64::new(0)),
             maintenance: Arc::new(Mutex::new(CacheMaintenance::default())),
+            library: None,
         };
         runtime.configure(config)?;
         Ok(runtime)
@@ -406,7 +414,16 @@ impl DownloadRuntime {
                 reason: "speed_limit must be greater than zero",
             });
         }
+        let materials = match &self.library {
+            Some(library) => library.snapshot().map_err(|source| StorageError::Io {
+                op: "read_material_library",
+                path: library.path.clone(),
+                source,
+            })?,
+            None => Arc::default(),
+        };
         Ok(DownloadManager {
+            materials,
             request_class: RequestClass::Artifact,
             runtime: self.clone(),
             task: self.next_task.fetch_add(1, Ordering::Relaxed),
@@ -447,6 +464,7 @@ impl DownloadRuntime {
 
 #[derive(Clone)]
 pub struct DownloadManager {
+    pub(crate) materials: Arc<crate::materials::MaterialLookup>,
     request_class: RequestClass,
     runtime: DownloadRuntime,
     task: u64,
@@ -585,7 +603,9 @@ impl DownloadManager {
         max_bytes: usize,
         token: &CancelToken,
     ) -> Result<Vec<u8>, DownloadError> {
-        let result = self.fetch_bytes_inner(source, max_bytes, token).await;
+        let result = self
+            .fetch_bytes_inner(source, max_bytes, token, None, &mut 0)
+            .await;
         if let Err(error) = &result {
             let origin = match error {
                 DownloadError::Http { url, .. } | DownloadError::NetworkTimeout { url, .. } => {
@@ -611,11 +631,13 @@ impl DownloadManager {
         result
     }
 
-    async fn fetch_bytes_inner(
+    pub(crate) async fn fetch_bytes_inner(
         &self,
         source: &str,
         max_bytes: usize,
         token: &CancelToken,
+        range: Option<(u64, u64, u64)>,
+        received_bytes: &mut u64,
     ) -> Result<Vec<u8>, DownloadError> {
         let url = Url::parse(source).map_err(|error| DownloadError::InvalidSource {
             url: source.to_string(),
@@ -635,10 +657,15 @@ impl DownloadManager {
             let Some((mut response, _permit, _)) = self
                 .send_file_request(
                     url.clone(),
-                    0,
+                    range.map_or(0, |r| r.0),
+                    range.map(|r| r.1),
                     None,
                     &Some(token.clone()),
-                    RequestClass::Metadata,
+                    if range.is_some() {
+                        RequestClass::Artifact
+                    } else {
+                        RequestClass::Metadata
+                    },
                 )
                 .await?
             else {
@@ -646,6 +673,21 @@ impl DownloadManager {
             };
             if !response.status().is_success() {
                 return Err(self.response_error(&response, 1));
+            }
+            if let Some((lo, hi, len)) = range {
+                let expected = format!("bytes {lo}-{hi}/{len}");
+                if response.status() != StatusCode::PARTIAL_CONTENT
+                    || response
+                        .headers()
+                        .get(CONTENT_RANGE)
+                        .and_then(|v| v.to_str().ok())
+                        != Some(expected.as_str())
+                {
+                    return Err(DownloadError::InvalidSource {
+                        url: diagnostic,
+                        reason: "source did not serve the requested range".into(),
+                    });
+                }
             }
             let responding_source = diagnostic_url(response.url());
             let read = async {
@@ -666,6 +708,7 @@ impl DownloadManager {
                         self.runtime.health.record_success(&responding_source);
                         return Ok(bytes);
                     };
+                    *received_bytes += chunk.len() as u64;
                     self.network_bytes
                         .fetch_add(chunk.len() as u64, Ordering::Relaxed);
                     self.runtime
@@ -747,6 +790,7 @@ impl DownloadManager {
     ) -> Result<DownloadReport, DownloadError> {
         self.transfer(
             TransferSpec {
+                allow_donors: spec.mirror_allowed,
                 sources: expand_sources(
                     &spec.sources,
                     self.config.source_mode,
@@ -778,6 +822,7 @@ impl DownloadManager {
         let result = self
             .transfer(
                 TransferSpec {
+                    allow_donors: false,
                     sources: vec![source.to_owned()],
                     checksum: checksum.map(|hash| hash.normalized()).transpose()?,
                     size,
@@ -852,6 +897,32 @@ impl DownloadManager {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
+        let mut donor_traffic = 0;
+        if spec.allow_donors && !spec.link {
+            if let Some(hash) = spec
+                .checksum
+                .as_ref()
+                .filter(|h| h.algorithm == HashAlgorithm::Sha1)
+            {
+                let query = crate::materials::Assembly {
+                    sha: &hash.value,
+                    size: spec.size,
+                    maximum: max_bytes,
+                    source: &sources[0],
+                    destination: &destination,
+                };
+                if let Some(report) = self
+                    .assemble_material(
+                        query,
+                        options.cancel.clone().unwrap_or_default(),
+                        &mut donor_traffic,
+                    )
+                    .await?
+                {
+                    return Ok(report);
+                }
+            }
+        }
         let cooldown_wait_limit = options
             .cooldown_wait_limit
             .unwrap_or(self.config.cooldown_wait_limit);
@@ -864,7 +935,7 @@ impl DownloadManager {
             link: spec.link,
             options,
             max_bytes,
-            network_bytes: 0,
+            network_bytes: donor_traffic,
         };
 
         if state.is_cancelled() {
@@ -1162,6 +1233,7 @@ impl DownloadManager {
         &self,
         mut url: Url,
         part_len: u64,
+        end: Option<u64>,
         validator: Option<&str>,
         cancel: &Option<CancelToken>,
         class: RequestClass,
@@ -1192,8 +1264,9 @@ impl DownloadManager {
                 .client
                 .get(url.clone())
                 .header(ACCEPT_ENCODING, "identity");
-            if part_len > 0 {
-                request = request.header(RANGE, format!("bytes={part_len}-"));
+            if part_len > 0 || end.is_some() {
+                let end = end.map(|v| v.to_string()).unwrap_or_default();
+                request = request.header(RANGE, format!("bytes={part_len}-{end}"));
                 if let Some(validator) = validator {
                     request = request.header(IF_RANGE, validator);
                 }
@@ -1273,6 +1346,7 @@ impl DownloadManager {
             .send_file_request(
                 url,
                 initial_part_len,
+                None,
                 validator.as_deref(),
                 &state.options.cancel,
                 self.request_class,
@@ -1519,6 +1593,7 @@ impl DownloadManager {
 }
 
 struct TransferSpec {
+    allow_donors: bool,
     sources: Vec<String>,
     checksum: Option<FileHash>,
     size: Option<u64>,

@@ -589,6 +589,68 @@ fn indexed_plan(root: &Path, home: &Path, server: &MockServer, index: &[u8]) -> 
     plan
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn loader_window_fetches_independent_assets_before_commit_and_hands_off_the_same_results() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let object = b"sound while loader works";
+    let hash = sha1_hex(object);
+    let object_path = format!("/{}/{hash}", &hash[..2]);
+    let index = serde_json::to_vec(
+        &serde_json::json!({"objects":{"sample/sound":{"hash":hash,"size":object.len()}}}),
+    )
+    .unwrap();
+    server.set_body("/index", index.clone());
+    server.set_body("/client", b"client".to_vec());
+    server.set_body("/lib", b"lib".to_vec());
+    server.set_body(&object_path, object.to_vec());
+    let plan = indexed_plan(&root, &home, &server, &index);
+    let orch = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig {
+            asset_base_url: Some(server.base.clone()),
+            ..Default::default()
+        },
+    );
+    let early = orch
+        .prepare_during_loader(&plan, &Default::default())
+        .await
+        .unwrap();
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while server.hits(&object_path) == 0 {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(
+        !root.join("assets/indexes/prefetch.json").exists(),
+        "no game file is published in the loader window"
+    );
+    let outcome = orch
+        .install_prepared(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            Default::default(),
+            early,
+        )
+        .await
+        .unwrap();
+    assert_eq!(server.hits("/index"), 1);
+    assert_eq!(server.hits(&object_path), 1);
+    assert_eq!(
+        outcome.bytes_downloaded,
+        (index.len() + object.len() + b"client".len() + b"lib".len()) as u64
+    );
+    assert_eq!(
+        std::fs::read(root.join(format!("assets/objects/{}/{hash}", &hash[..2]))).unwrap(),
+        object
+    );
+}
+
 /// Opt-in timing comparison with an isolated per-origin limit.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 #[ignore]

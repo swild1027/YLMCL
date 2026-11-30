@@ -22,6 +22,9 @@ pub struct ChecklistMod {
     pub sha1: Option<String>,
     pub source: ModMetadataSource,
     pub client_only: bool,
+    /// Secondary identities belong to their enclosing archive; its version/hash is not theirs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provided_ids: Option<Vec<String>>,
 }
 
 #[derive(Debug, Default, Serialize)]

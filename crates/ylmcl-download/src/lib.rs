@@ -18,6 +18,7 @@ pub mod health;
 mod link;
 pub mod lock;
 pub mod manager;
+pub mod materials;
 pub mod mirror;
 mod rate;
 

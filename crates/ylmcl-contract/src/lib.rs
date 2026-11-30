@@ -9,6 +9,7 @@ mod acquisition;
 mod appearance;
 mod checklist;
 mod commands;
+pub mod player;
 pub use checklist::{ChecklistComparison, ChecklistMod, PlayChecklist};
 mod instances;
 mod java;

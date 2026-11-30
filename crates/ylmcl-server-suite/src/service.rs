@@ -329,6 +329,8 @@ impl Service {
         let _disk = if matches!(
             op,
             "verifyBackup"
+                | "saveWorldCard"
+                | "checkWorldCard"
                 | "restore"
                 | "clone"
                 | "exportMaterials"
@@ -371,6 +373,8 @@ impl Service {
             "maintenanceRecord" => return crate::duty::read_record(&dir, req["recordId"].as_str()),
             "backupInventory" => return crate::inventory::page(&dir, &req),
             "verifyBackup" => return crate::inventory::verify(&dir, &req),
+            "worldCards" => return crate::player_checks::list(&dir),
+            "serverRequirements" => return crate::player_checks::requirements(&dir),
             "notebook" => return crate::notebook::list(&dir, &req),
             "bookmarkPhoto" => return crate::notebook::photo(&dir, &req),
             _ => (),
@@ -413,6 +417,17 @@ impl Service {
             server.lease = None
         }
         match op {
+            "checkWorldCard" => {
+                if !stopped {
+                    return Err("请先正常停下试恢复副本。".into());
+                }
+                let _directory = registry::guard(&self.data, id, &root)?;
+                let _lease = FileLease::try_acquire(&root.join(".ylmcl-server.lease"), false)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("副本仍在运行")?;
+                let _worlds = world_locks(&root)?;
+                return crate::player_checks::compare(&self.data, &dir, &root, &req);
+            }
             "previewMaintenance" => return crate::duty::preview(&root, &dir, &req),
             "permissions" => {
                 let probe = server.runtime.permission_query(&root, &req, &status)?;
@@ -640,8 +655,16 @@ impl Service {
                 return Ok(Value::Null);
             }
             "stage" => return maintenance::stage(&root, &draft, &path(&req, "jar")?),
-            "start" | "stop" | "backup" | "restoreScoped" | "maintain" | "promote"
-            | "saveBookmark" | "saveTodo" => (),
+            "start"
+            | "stop"
+            | "backup"
+            | "restoreScoped"
+            | "maintain"
+            | "promote"
+            | "saveBookmark"
+            | "saveTodo"
+            | "saveWorldCard"
+            | "saveServerRequirements" => (),
             _ => return Err("未知管理操作".into()),
         }
         let token = crate::duty::key(field(&req, "requestId")?)?;
@@ -660,6 +683,8 @@ impl Service {
                 server.lease = Some(lease)
             }
             let result = (|| match op {
+                "saveWorldCard" => crate::player_checks::save_card(id, &dir, &req),
+                "saveServerRequirements" => crate::player_checks::save_requirements(id, &dir, &req),
                 "saveBookmark" | "saveTodo" => crate::notebook::save(&dir, &root, &req),
                 "start" if stopped => {
                     if dir.join("clone.json").is_file() && req["reviewedExternal"] != true {

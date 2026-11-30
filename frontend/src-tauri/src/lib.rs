@@ -8,6 +8,7 @@ mod instances;
 mod launch_entry;
 mod local_mods;
 mod pack_repair;
+mod player;
 #[cfg(windows)]
 mod window_memory;
 pub use launch_entry::launch_from_args;
@@ -225,6 +226,7 @@ pub fn run() -> tauri::Result<()> {
             pack_repair::platform_pack_origin,
             pack_repair::pack_repair_preview,
             pack_repair::repair_pack_members,
+            player::player_tool,
             checklist::play_checklist,
             checklist::compare_play_checklists,
             checklist::save_play_checklist,

@@ -55,6 +55,7 @@ mod littleskin;
 mod metadata;
 mod modpack;
 mod mods;
+mod player;
 mod raster;
 mod resource_install;
 mod resource_names;
@@ -275,7 +276,13 @@ impl AppService {
         let strict_client = curseforge::client(&config)?;
         let download_runtime =
             ylmcl_download::DownloadRuntime::new(&install::file_download_config(&config)?)
-                .map_err(|error| CommandError::new(ErrorCode::NetworkFailed, error.to_string()))?;
+                .map_err(|error| CommandError::new(ErrorCode::NetworkFailed, error.to_string()))?
+                .with_material_library(
+                    config
+                        .data_dir
+                        .as_ref()
+                        .map(|p| p.join("material-library.json")),
+                );
         let auth = auth_dir.map(|dir| {
             Arc::new(auth_service::OnlineAccounts::new(
                 client.clone(),

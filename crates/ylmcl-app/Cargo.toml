@@ -4,7 +4,10 @@ version = "0.1.0"
 edition = "2021"
 
 [dependencies]
-ylmcl-core = { path = "../ylmcl-core" }
+png = "0.17"
+csv = "1"
+reflink-copy = "0.1.33"
+ylmcl-core = { path = "../ylmcl-core", features = ["world-read"] }
 ylmcl-contract = { path = "../ylmcl-contract" }
 ylmcl-download = { path = "../ylmcl-download" }
 ylmcl-orchestrator = { path = "../ylmcl-orchestrator" }

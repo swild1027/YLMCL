@@ -321,6 +321,7 @@ async fn prepare(
     config: &AppConfig,
     settings: &Settings,
     job: &Job,
+    preview_scratch: Option<&Path>,
 ) -> Result<PreparedInstall, CommandError> {
     let mut orchestrator_config = config.orchestrator_config(settings);
     let download = runtime
@@ -355,11 +356,17 @@ async fn prepare(
             installer: None,
         });
     }
-    let game_dir = prepare_game_dir(&settings.root)?;
+    let game_dir = if preview_scratch.is_some() {
+        std::path::absolute(&settings.root)
+            .map_err(|e| CommandError::invalid_argument(e.to_string()))?
+    } else {
+        prepare_game_dir(&settings.root)?
+    };
+    let work = preview_scratch.unwrap_or(&game_dir);
     let blob_cache = settings
         .cache
         .clone()
-        .unwrap_or_else(|| settings.root.join(".ylmcl-download-cache"));
+        .unwrap_or_else(|| work.join(".ylmcl-download-cache"));
     // The source owns which documents a combination needs: the official
     // manifest chain for vanilla, or a Fabric profile plus its inherited game
     // version. The planner stays offline and only sees the finished graph.
@@ -383,7 +390,7 @@ async fn prepare(
         crate::source::SourceChoices {
             download: &download,
             cache: &blob_cache,
-            installer_dir: &game_dir.join(".ylmcl").join("installers"),
+            installer_dir: &work.join(".ylmcl").join("installers"),
             version: settings.version_source,
         },
         cancel,
@@ -570,6 +577,42 @@ async fn read_local_document(root: &Path, id: String) -> Result<VersionDocument,
         )
     })?;
     Ok(VersionDocument { id, json })
+}
+
+pub(crate) async fn quote_plan(
+    service: &AppService,
+    request: StartInstallRequest,
+    components: Vec<InstanceComponent>,
+) -> Result<(ylmcl_core::InstallPlan, PathBuf, bool), CommandError> {
+    let instance = match &request.target {
+        ylmcl_contract::InstallDestination::Instance { instance_id } => Some(
+            crate::instances::load(service.require_data_dir()?, instance_id)?,
+        ),
+        _ => None,
+    };
+    let mut settings = Settings::resolve(&service.config, &request, instance)?;
+    if !components.is_empty() {
+        crate::source::loader_component(&components)?;
+        settings.components = components;
+    }
+    let scratch = tempfile::tempdir().map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+    let job = Job::new(
+        "cost-preview".into(),
+        settings.root.clone(),
+        "安装估算".into(),
+    );
+    let ready = prepare(
+        &service.download_runtime,
+        &service.config,
+        &settings,
+        &job,
+        Some(scratch.path()),
+    )
+    .await?;
+    let cache = settings
+        .cache
+        .unwrap_or_else(|| settings.root.join(".ylmcl-download-cache"));
+    Ok((ready.input.plan, cache, ready.installer.is_some()))
 }
 
 /// Resolve the installer Java and run one verified installer to its staging
@@ -786,7 +829,7 @@ pub(crate) async fn run(
         mut orchestrator,
         input,
         installer,
-    } = match prepare(&service.download_runtime, config, &settings, &job).await {
+    } = match prepare(&service.download_runtime, config, &settings, &job, None).await {
         Ok(prepared) => prepared,
         // A cancelled job reports Cancelled even when the request that lost the
         // race failed first: the user asked to stop, not to fail.
@@ -801,19 +844,39 @@ pub(crate) async fn run(
 
     // Keep the private workspace alive across transfer retries. The game tree receives
     // processor products in the same transaction as every other material and the version marker.
+    let mut early = None;
     let processor_workspace = if let Some(phase) = installer {
+        early = match orchestrator
+            .prepare_during_loader(&input.plan, &job.cancel)
+            .await
+        {
+            Ok(early) => early,
+            Err(_) if job.cancel.is_cancelled() => return JobOutcome::Cancelled,
+            Err(error) => return JobOutcome::Failed(install_error(error)),
+        };
         job.set_phase("installing_loader");
         match run_installer_phase(&job, &events, &service, &settings, phase).await {
             Ok((scratch, files, products)) => {
                 if let Err(error) =
                     orchestrator.use_installer_artifacts(files, &input.instance.relative, products)
                 {
+                    if let Some(work) = early.take() {
+                        work.settle().await;
+                    }
                     return JobOutcome::Failed(install_error(error));
                 }
                 Some(scratch)
             }
-            Err(_) if job.cancel.is_cancelled() => return JobOutcome::Cancelled,
-            Err(error) => return JobOutcome::Failed(error),
+            Err(error) => {
+                if let Some(work) = early.take() {
+                    work.settle().await;
+                }
+                return if job.cancel.is_cancelled() {
+                    JobOutcome::Cancelled
+                } else {
+                    JobOutcome::Failed(error)
+                };
+            }
         }
     } else {
         None
@@ -843,7 +906,7 @@ pub(crate) async fn run(
         retry_skip: Default::default(),
     };
     let isolated = input.plan.layout.game_dir != input.plan.layout.root_game_dir;
-    let result = orchestrator.install_with_retry(input, options).await;
+    let result = orchestrator.install_prepared(input, options, early).await;
     if let Some(scratch) = processor_workspace {
         let _ = tokio::task::spawn_blocking(move || drop(scratch)).await;
     }

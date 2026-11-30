@@ -396,7 +396,7 @@ impl AppService {
             Ok(())
         })
     }
-    fn try_change_version_settings(
+    pub(crate) fn try_change_version_settings(
         &self,
         instance_id: &str,
         update: impl FnOnce(&mut VersionSettingsOverrides) -> Result<(), CommandError>,

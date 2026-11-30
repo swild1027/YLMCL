@@ -51,6 +51,8 @@ React → 固定 Gateway/DTO → Tauri → AppService。CLI → 同一 AppServic
 
 启动记录属于 app，进程和日志仍由 runtime 管理。目录翻页分别拥有各来源的请求与游标。窗口接收的进度按尝试编号更新，页面重建后可以按实例和记录编号查回。私包修复只对有依据的文件执行玩家确认过的补回，另一个压缩包可以作为独立实例试装。材料发布详情与边界见[当前接口](INTERFACES.md#客户端安装与玩家记录)。
 
+玩家工具以同一个 [Rust 契约](../crates/ylmcl-contract/src/player.rs) 供 CLI 与桌面宿主消费。download 拥有可重建的只读材料索引、块地图与核验传输；app 持有玩家记录、独立运行副本及观测归属；可选服主进程仍持有服务器与备份。两端只共享 core 中的只读世界格式解释，不共享世界写权限。[操作及成本边界](PLAYER-BACKEND.md)
+
 ## 验证入口
 
 检查命令见[开发与验证](DEVELOPMENT.md)，golden 的独立来源见[fixtures 说明](../fixtures/README.md)。

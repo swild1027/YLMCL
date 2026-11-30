@@ -327,6 +327,46 @@ fn receipts(data_dir: &Path) -> Vec<std::path::PathBuf> {
 }
 
 #[tokio::test]
+async fn resource_quote_counts_only_verified_enabled_material_without_installing() {
+    use ylmcl_contract::player::{PlayerRequest, PlayerResult};
+    let source = MockSource::start().await;
+    let directory = tempfile::tempdir().unwrap();
+    let data = directory.path().join("data");
+    let app = service(&source, &data);
+    let instance = installed_instance(&app, mod_instance("报价", "1.20.1"));
+    let bytes = b"a verified member";
+    let sha = sha1_of(bytes);
+    source.json(
+        "/v2/version/ver-001",
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url("/files/example-mod.jar"),
+            &sha,
+            bytes.len(),
+        ),
+    );
+    source.bytes("/files/example-mod.jar", bytes.to_vec());
+    let ask = || PlayerRequest::ResourceCost {
+        request: request(&instance.id, Some(sha.clone())),
+    };
+    let PlayerResult::Resource(before) = app.player_tool(ask()).await.unwrap() else {
+        panic!("wrong response")
+    };
+    assert_eq!(before.cost.estimated_network_bytes, bytes.len() as u64);
+    assert!(receipts(&data).is_empty());
+    app.install_resource(request(&instance.id, Some(sha.clone())))
+        .await
+        .unwrap();
+    let PlayerResult::Resource(after) = app.player_tool(ask()).await.unwrap() else {
+        panic!("wrong response")
+    };
+    assert_eq!(after.cost.installed_bytes, bytes.len() as u64);
+    assert_eq!(after.cost.estimated_network_bytes, 0);
+}
+
+#[tokio::test]
 async fn a_declared_file_is_downloaded_verified_and_receipted() {
     let source = MockSource::start().await;
     let directory = tempfile::tempdir().unwrap();

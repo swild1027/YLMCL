@@ -7,7 +7,7 @@ publish = false
 [dependencies]
 ylmcl-suite-ipc = { path = "../ylmcl-suite-ipc" }
 ylmcl-contract = { path = "../ylmcl-contract" }
-ylmcl-core = { path = "../ylmcl-core" }
+ylmcl-core = { path = "../ylmcl-core", features = ["world-read"] }
 ylmcl-orchestrator = { path = "../ylmcl-orchestrator" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

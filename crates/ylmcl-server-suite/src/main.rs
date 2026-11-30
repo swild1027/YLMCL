@@ -8,6 +8,7 @@ mod maintenance;
 mod modpacks;
 mod notebook;
 mod performance;
+mod player_checks;
 mod plugins;
 mod preferences;
 mod properties;

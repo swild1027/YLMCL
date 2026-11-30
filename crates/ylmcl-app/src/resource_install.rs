@@ -786,11 +786,24 @@ impl AppService {
         request: ResourceSetEnabledRequest,
     ) -> Result<ResourceReceipt, CommandError> {
         request.validate()?;
-        let data_dir = self.require_data_dir()?.to_path_buf();
         let instance = self.instance(&request.instance_id)?;
         let scope = runtime::SessionScope::for_game_dir(&instance.game_dir);
         let owner = runtime::BusyOwner::Config("resource-toggle".to_string());
         let _guard = runtime::ScopeGuard::acquire(&self.coordination, scope, owner)?;
+        self.set_resource_enabled_locked(request, &_guard)
+    }
+    pub(crate) fn set_resource_enabled_locked(
+        &self,
+        request: ResourceSetEnabledRequest,
+        guard: &runtime::ScopeGuard,
+    ) -> Result<ResourceReceipt, CommandError> {
+        request.validate()?;
+        let data_dir = self.require_data_dir()?.to_path_buf();
+        let instance = self.instance(&request.instance_id)?;
+        if !guard.owns(&runtime::SessionScope::for_game_dir(&instance.game_dir)) {
+            return Err(CommandError::invalid_argument("资源写入租约不匹配。"));
+        }
+
         ensure_writable(&resource_root(&data_dir, &request.instance_id)?)?;
         let result = (|| -> Result<ResourceReceipt, CommandError> {
             let path = receipt_path(&data_dir, &request.receipt_id);
@@ -911,14 +924,19 @@ impl AppService {
         self.download_result(&task.task_id).await
     }
 
-    pub(crate) async fn run_online_pack_import(
+    pub(crate) async fn resolve_pack_release(
         &self,
         job: &crate::job::Job,
-        request: ModpackInstallRequest,
-    ) -> Result<ImportModpackResponse, CommandError> {
+        request: &ModpackInstallRequest,
+    ) -> Result<
+        (
+            resource_source::ResolvedFile,
+            &'static str,
+            Option<crate::curseforge::Api<'_>>,
+        ),
+        CommandError,
+    > {
         request.validate()?;
-        job.import_update(&PackImportUpdate::ResolvingSource);
-        let data_dir = self.require_data_dir()?.to_path_buf();
         let curseforge = match request.source {
             ResourceSource::Modrinth => None,
             ResourceSource::CurseForge => Some(self.curseforge()?),
@@ -968,6 +986,17 @@ impl AppService {
             }
         }
 
+        Ok((resolved, extension, curseforge))
+    }
+
+    /// Preview and install hold the same file lock and consume the same verified archive.
+    pub(crate) async fn stage_pack_archive(
+        &self,
+        job: &crate::job::Job,
+        resolved: &resource_source::ResolvedFile,
+        extension: &str,
+    ) -> Result<(PathBuf, ylmcl_download::lock::BlobLock), CommandError> {
+        let data_dir = self.require_data_dir()?;
         let downloads = data_dir.join("acquisition").join("downloads");
         std::fs::create_dir_all(&downloads).map_err(|error| {
             CommandError::new(
@@ -980,7 +1009,7 @@ impl AppService {
         // container through parsing and removal.
         let token = job.cancel.clone();
         let key = format!("transport-{}", resolved.sha1);
-        let _container_lock = tokio::select! {
+        let container_lock = tokio::select! {
             biased;
             _ = token.wait() => return Err(crate::source::cancellation_error("while waiting for the pack container")),
             result = ylmcl_download::lock::BlobLock::acquire_async(
@@ -1030,6 +1059,19 @@ impl AppService {
             }
         }
 
+        Ok((path, container_lock))
+    }
+
+    pub(crate) async fn run_online_pack_import(
+        &self,
+        job: &crate::job::Job,
+        request: ModpackInstallRequest,
+    ) -> Result<ImportModpackResponse, CommandError> {
+        request.validate()?;
+        job.import_update(&PackImportUpdate::ResolvingSource);
+        let data_dir = self.require_data_dir()?.to_path_buf();
+        let (resolved, extension, curseforge) = self.resolve_pack_release(job, &request).await?;
+        let (path, _container_lock) = self.stage_pack_archive(job, &resolved, extension).await?;
         let origin = ylmcl_contract::PlatformPackOrigin {
             source: request.source,
             project_id: request.project_id.clone(),

@@ -8,8 +8,10 @@ pub mod install_plan;
 pub mod isolation;
 pub mod launch;
 pub mod libraries;
+pub mod material_map;
 pub mod modrinth;
 mod values;
+pub mod world;
 
 pub use error::{PlanError, PlanResult};
 pub use isolation::{IsolationFacts, IsolationPolicy, IsolationUnknown};

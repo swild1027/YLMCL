@@ -15,7 +15,7 @@ mod lock;
 mod natives;
 mod prefetch;
 mod revision;
-use prefetch::CachePreparation;
+pub use prefetch::CachePreparation;
 pub mod zip;
 pub use natives::materialize_launch_natives;
 pub use revision::{lock_client_root, LockedClientRoot};
@@ -757,7 +757,7 @@ impl InstallOrchestrator {
         input: InstallInput,
         options: InstallOptions,
     ) -> Result<InstallOutcome, OrchestratorError> {
-        self.install_internal(input, options, true).await
+        self.install_internal(input, options, true, None).await
     }
 
     /// Install once, and if the first round ends with failed files, replay the
@@ -769,8 +769,17 @@ impl InstallOrchestrator {
         input: InstallInput,
         options: InstallOptions,
     ) -> Result<InstallOutcome, OrchestratorError> {
+        self.install_prepared(input, options, None).await
+    }
+
+    pub async fn install_prepared(
+        &self,
+        input: InstallInput,
+        options: InstallOptions,
+        early: Option<CachePreparation>,
+    ) -> Result<InstallOutcome, OrchestratorError> {
         let first = self
-            .install_internal(input.clone(), options.clone(), false)
+            .install_internal(input.clone(), options.clone(), false, early)
             .await;
         let failures = match &first {
             Err(OrchestratorError::FilesFailed { failures, .. }) if !failures.is_empty() => {
@@ -852,7 +861,9 @@ impl InstallOrchestrator {
                 files: retryable.len(),
             },
         );
-        let second = self.install_internal(input, second_options, false).await;
+        let second = self
+            .install_internal(input, second_options, false, None)
+            .await;
         let error = match second {
             Ok(outcome) => return Ok(outcome),
             Err(OrchestratorError::FilesFailed {
@@ -875,6 +886,7 @@ impl InstallOrchestrator {
         input: InstallInput,
         options: InstallOptions,
         announce_failure: bool,
+        mut preparation: Option<CachePreparation>,
     ) -> Result<InstallOutcome, OrchestratorError> {
         let timing =
             std::env::var_os("YLMCL_INSTALL_TIMING").map(|_| Arc::new(InstallTiming::new()));
@@ -883,7 +895,6 @@ impl InstallOrchestrator {
         // start the next install already aborted.
         self.download.abort_handle().reset();
         let mut transaction: Option<ylmcl_storage::InstallTransaction> = None;
-        let mut preparation: Option<CachePreparation> = None;
         let mut lock: Option<InstallLock> = None;
         let mut natives_slot: Option<natives::NativesJournal> = None;
         let result = self
@@ -899,11 +910,13 @@ impl InstallOrchestrator {
                 &timing,
             )
             .await;
-        if let Some(preparation) = preparation {
-            preparation.settle().await;
-        }
+        let unclaimed_bytes = match preparation {
+            Some(p) => p.settle().await,
+            None => 0,
+        };
         match result {
-            Ok((outcome, keep_sha1, cache)) => {
+            Ok((mut outcome, keep_sha1, cache)) => {
+                outcome.bytes_downloaded += unclaimed_bytes;
                 self.emit(
                     &options,
                     InstallEvent::StateChanged(InstallState::Committing),
@@ -1192,7 +1205,12 @@ impl InstallOrchestrator {
                 DownloadError::Storage(error) => error.into(),
                 other => other.into(),
             })?;
-        *preparation = self.start_cache_preparation(&input.plan, &cache, options);
+        if let Some(window) = preparation {
+            window.handoff();
+        }
+        if preparation.is_none() {
+            *preparation = self.start_cache_preparation(&input.plan, &cache, options);
+        }
         self.emit(
             options,
             InstallEvent::StateChanged(InstallState::ResolvingSidecars),
@@ -1226,8 +1244,12 @@ impl InstallOrchestrator {
                 &sidecars,
                 0,
             )?;
-            let (blob, _) = self
-                .ensure_blob(
+            let blob = if let Some(early) = preparation.as_mut().and_then(|p| p.take(&entry.sha)) {
+                let fetched = early.await.map_err(|_| OrchestratorError::Cancelled)??;
+                bytes_downloaded += fetched.downloaded_bytes;
+                fetched.blob
+            } else {
+                self.ensure_blob(
                     &cache,
                     BlobRequest {
                         critical_metadata: true,
@@ -1240,7 +1262,9 @@ impl InstallOrchestrator {
                     options,
                     &mut bytes_downloaded,
                 )
-                .await?;
+                .await?
+                .0
+            };
             if timing.is_some() {
                 hydrate_started = Some(Instant::now());
             }
@@ -1271,27 +1295,7 @@ impl InstallOrchestrator {
                 options,
                 InstallEvent::StateChanged(InstallState::HydratingAssets),
             );
-            apply_asset_index(&mut plan, &value)?;
-            if let Some(base) = &self.config.asset_base_url {
-                let base = base.trim_end_matches('/');
-                for object in &mut plan.assets.objects {
-                    if let ChecksumRef::Sha1 { hex } = &object.file.checksum {
-                        let hash = hex.to_ascii_lowercase();
-                        if hash.len() >= 2 {
-                            let prefix = &hash[..2];
-                            object.file.sources = vec![DownloadSource {
-                                url: format!("{base}/{prefix}/{hash}"),
-                            }];
-                        }
-                    }
-                }
-            }
-            if let AssetLayout::Objects = plan.assets.layout {
-            } else {
-                for object in &plan.assets.objects {
-                    validate_virtual_path(&object.virtual_path)?;
-                }
-            }
+            self.hydrate_assets(&mut plan, &value)?;
             index_entry = Some(entry);
         }
         if let (Some(timing), Some(started)) = (&timing, hydrate_started) {
@@ -1742,6 +1746,35 @@ impl InstallOrchestrator {
             keep_sha1,
             cache,
         ))
+    }
+
+    fn hydrate_assets(
+        &self,
+        plan: &mut InstallPlan,
+        value: &serde_json::Value,
+    ) -> Result<(), OrchestratorError> {
+        apply_asset_index(plan, value)?;
+        if let Some(base) = &self.config.asset_base_url {
+            let base = base.trim_end_matches('/');
+            for object in &mut plan.assets.objects {
+                if let ChecksumRef::Sha1 { hex } = &object.file.checksum {
+                    let hash = hex.to_ascii_lowercase();
+                    if hash.len() >= 2 {
+                        let prefix = &hash[..2];
+                        object.file.sources = vec![DownloadSource {
+                            url: format!("{base}/{prefix}/{hash}"),
+                        }];
+                    }
+                }
+            }
+        }
+        if let AssetLayout::Objects = plan.assets.layout {
+        } else {
+            for object in &plan.assets.objects {
+                validate_virtual_path(&object.virtual_path)?;
+            }
+        }
+        Ok(())
     }
 
     async fn resolve_sidecars(
