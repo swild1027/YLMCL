@@ -319,9 +319,12 @@ async function renderPermissions(view) {
         });
         if (!output.isConnected || turn !== version) return;
         const decision =
-          { true: "允许", false: "明确拒绝", undefined: "未定义" }[
-            r.decision
-          ] || "未知";
+          (!r.reason &&
+            typeof r.decision === "string" &&
+            { true: "允许", false: "明确拒绝", undefined: "未定义" }[
+              r.decision
+            ]) ||
+          "未知";
         output.replaceChildren(
           el("h3", decision + " · " + r.permission),
           el(

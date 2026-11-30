@@ -119,8 +119,16 @@ export async function checkDuty({ inFrame, poll, capture, dir }) {
   await fill("权限项", "test.fly");
   await click("查询这项权限");
   await ready(
-    'document.body.innerText.includes("未知 · test.fly")',
-    "offline is unknown",
+    '!!document.querySelector(".duty-review h3")',
+    "permission result",
+  );
+  const observed = await inFrame(
+    'document.querySelector(".duty-review h3").textContent',
+  );
+  assert.equal(
+    observed,
+    "未知 · test.fly",
+    "Stopped server cannot report an undefined permission",
   );
   await click("准备只读查询插件");
   await click("加入插件草稿");
