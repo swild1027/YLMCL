@@ -1,6 +1,6 @@
 # 历史规范、决定与通知
 
-当前规范只看 agents/PROTOCOL.md 和 agents/GIT.md；这里用于查原决定和规则来源。
+这里用于查原决定和规则来源。当时的角色协议已停用，现行规则见[工程协议](../../../AGENTS.md)。
 
 - [2026-11-05-main-AGENTS.md](2026-11-05-main-AGENTS.md)
 - [2026-11-05-main-WORKSPACE-NOTICE.md](2026-11-05-main-WORKSPACE-NOTICE.md)

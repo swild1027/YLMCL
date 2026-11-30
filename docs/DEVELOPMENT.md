@@ -31,7 +31,7 @@ Windows 原生构建需要 Rust 1.89+（MSVC 工具链，以锁定依赖要求�
 
 源工作区可能带 Low 标签。用 `pwsh -File scripts/stage-native.ps1 -SourceExe '<本次 exe 的绝对路径>'` 暂存同字节普通用户副本，核对 SHA、前端来源和实际进程令牌。完整性检查见 `scripts/windows-integrity.cs`，已知环境问题按需查[失败事实](../agents/FAILURES.md)。
 
-验收用隔离的数据与 WebView profile，记录实际窗口和业务结果。游戏窗口由用户手动操作。保留用户覆盖层与系统安全设置。
+Vite 开发壳与内嵌前端的可执行文件分开验证。用隔离的数据与 WebView profile 记录真实窗口和业务结果；浏览器 IPC 桩不替代原生验收。游戏窗口由用户手动操作。保留用户覆盖层与系统安全设置。
 
 ## 构建服主套件的权限查询插件
 

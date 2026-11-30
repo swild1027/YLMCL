@@ -1,6 +1,6 @@
 # 参与开发
 
-从[开发与验证](docs/DEVELOPMENT.md)找到本次改动对应的命令。跨入口修改先用[接口索引](docs/INTERFACES.md)定位 Rust 所有者与消费者。主控和子任务的工作方式见[工程协议](AGENTS.md)。
+从[开发与验证](docs/DEVELOPMENT.md)找到本次改动对应的命令。跨入口修改先用[接口索引](docs/INTERFACES.md)定位 Rust 所有者与消费者。仓库维护与审查分工见[工程协议](AGENTS.md)。
 
 ## 本地提交
 
