@@ -33,6 +33,12 @@ Windows 原生构建需要 Rust 1.89+（MSVC 工具链，以锁定依赖要求�
 
 验收用隔离的数据与 WebView profile，记录实际窗口和业务结果。游戏窗口由用户手动操作。保留用户覆盖层与系统安全设置。
 
+## 构建服主套件的权限查询插件
+
+`node scripts/build-permission-bridge.mjs <JDK21目录> <Spigot-shaded-api.jar> <LuckPerms-api.jar> <输出.jar>` 只编译仓内的查询插件。脚本会核对两份编译 API 的 SHA-256。实际运行的 Paper 与 LuckPerms 提供依赖。编译输入为 [Spigot 1.21.1 build 54](https://hub.spigotmc.org/nexus/content/repositories/snapshots/org/spigotmc/spigot-api/1.21.1-R0.1-SNAPSHOT/spigot-api-1.21.1-R0.1-20241022.152140-54-shaded.jar) 和 [LuckPerms API 5.4](https://repo.maven.apache.org/maven2/net/luckperms/api/5.4/api-5.4.jar)。
+
+用同一信任公钥构建 Windows 宿主，然后运行 `cargo build --release --locked -p ylmcl-server-suite`。签名包的四个输入及安装协议见[套件接口](INTERFACES.md#可选服主控制台)。真窗回归可组合 `--terminal-regression --config-backup-regression --duty-regression`，并通过 `YLMCL_TEST_FIXTURE_JAVA` 指向含 javac 的 Java。上述自动用例只在新建的测试目录写入。
+
 ## 工作树维护
 
 `node scripts/workspace-hygiene.mjs` 默认输出只读清单。实际清理遵守[数据与 Git 边界](../AGENTS.md#数据与-git)。本地提交步骤见[参与开发](../CONTRIBUTING.md)。

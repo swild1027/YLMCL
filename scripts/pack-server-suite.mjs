@@ -12,10 +12,10 @@ const { createElement } = frontend("react");
 const { renderToStaticMarkup } = frontend("react-dom/server");
 const icons = frontend("lucide-react");
 const { buildSync } = frontend("esbuild");
-const [binary, privateKey, destination] = process.argv.slice(2);
-if (!binary || !privateKey || !destination) {
+const [binary, privateKey, destination, permissionBridge] = process.argv.slice(2);
+if (!binary || !privateKey || !destination || !permissionBridge) {
   throw Error(
-    "Usage: node scripts/pack-server-suite.mjs <release exe> <Ed25519 PEM> <new package.zip>",
+    "Usage: node scripts/pack-server-suite.mjs <release exe> <Ed25519 PEM> <new package.zip> <built YlmclPermissions.jar>",
   );
 }
 const key = fs.readFileSync(privateKey);
@@ -31,6 +31,7 @@ const dir = fs.mkdtempSync(path.join(os.tmpdir(), "ylmcl-suite-pack-"));
 try {
   const inputs = new Map([
     ["ylmcl-server-suite.exe", binary],
+    ["YlmclPermissions.jar", permissionBridge],
     ["command_block.png", path.join(root, "frontend/src/assets/covers/command_block.png")],
     ...["index.html", "console.css", "console.js"].map((name) => [
       name,
@@ -108,6 +109,7 @@ try {
           "terminal.js",
           "config-editor.js",
           "backup-timeline.js",
+          "duty.js",
         ].flatMap((entry) => [
           Buffer.from("\n"),
           fs.readFileSync(path.join(root, "server-suite-ui", entry)),
@@ -117,6 +119,7 @@ try {
       bytes = Buffer.concat([
         fs.readFileSync(path.join(root, "frontend/src/launcher-theme.css")),
         bytes,
+        fs.readFileSync(path.join(root,"server-suite-ui/duty.css")),
       ]);
     }
     fs.writeFileSync(path.join(dir, name), bytes);
@@ -168,6 +171,7 @@ try {
     "console.js",
     "release.json",
     "release.sig",
+    "YlmclPermissions.jar",
   ])
     fs.rmSync(path.join(dir, file), { force: true });
   fs.rmdirSync(dir);

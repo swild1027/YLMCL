@@ -7,11 +7,9 @@ async function renderDashboard(
   identity,
   state,
 ) {
-  const [facts, prefs, backups, plan] = await Promise.all([
+  const [facts, prefs] = await Promise.all([
     rpc("details"),
     rpc("preferences"),
-    rpc("backups"),
-    rpc("pending"),
   ]);
   if (!view.isConnected) return;
   const deck = el("section", null, "command-deck");
@@ -139,6 +137,11 @@ async function renderDashboard(
   power.onclick = async () => {
     if (active) return;
     const starting = offline();
+    if (starting && !launchJar(facts, prefs)) {
+      await show("startup");
+      note("请选择实际开服的核心 JAR。目录中的代理、插件和启动脚本可在资料中查看。");
+      return;
+    }
     if (starting && !prefs.java && !facts.version) {
       await show("startup");
       note("请选择 Java 可执行文件并保存启动参数。");
@@ -186,18 +189,20 @@ async function renderDashboard(
   const information = group(context, "服务端信息");
   const cards = {
     showWorlds: ["世界", facts.worlds.join("、") || "尚未生成"],
-    showBackups: [
-      "最近备份",
-      backups.length
-        ? new Date(backups[0].createdAt * 1000).toLocaleString()
-        : "尚未备份",
-    ],
-    showMaintenance: ["下次维护", plan.changes.length + " 项改动"],
+    showBackups: ["最近备份", "读取中…"],
+    showMaintenance: ["下次维护", "读取中…"],
   };
   for (const key of prefs.order) {
     if (!prefs[key]) continue;
     const item = entry(information, ...cards[key]);
-    if (key === "showWorlds") worldDetail = item.querySelector("small");
+    const detail = item.querySelector("small");
+    if (key === "showWorlds") { worldDetail = detail; continue; }
+    const source = key === "showBackups" ? rpc("latestBackup") : rpc("pendingSummary");
+    source.then((result) => {
+      if (detail.isConnected) detail.textContent = key === "showBackups"
+        ? (result ? new Date(result.createdAt * 1000).toLocaleString() : "尚未备份")
+        : result.count + " 项改动";
+    }).catch((e) => { if (detail.isConnected) detail.textContent = e.message; });
   }
   entry(information, "目录", current.root.replace(/^\\\\\?\\/, ""));
   const tools = group(context, "管理入口");
@@ -211,6 +216,11 @@ async function renderDashboard(
     ].map(([label, page]) => button(label, () => show(page))),
   );
   toolRow.classList.add("server-tools");
+  toolRow.append(taskButton("交班待办",()=>show("history")));
+  if(lineage){const evidence=group(context,"这份副本从哪里来"); entry(evidence,"来源备份",lineage.backupId);
+    const run=await rpc("runEvidence",{id:current.id});
+    if(run?.readyAt && view.isConnected){entry(evidence,"最近一次就绪",when(run.readyAt));if(run.checkedInGame)entry(evidence,"服主核对",run.checkedInGame.note);
+    else {const memo=inputText(evidence,"在游戏里实际核对了什么");evidence.append(taskButton("记录人工核对",async()=>{await rpc("confirmWorldCheck",{id:current.id,generation:run.generation,note:memo.value});if(view.isConnected)await show("overview");}));}}}
   if (prefs.clients.length) {
     const panel = group(context, "用客户端测试");
     for (const client of await rpc("clients"))
@@ -233,7 +243,7 @@ function cockpitState(state) {
 }
 
 function launchJar(facts, prefs) {
-  return prefs.jar || (facts.jars.length === 1 ? facts.jars[0] : "");
+  return prefs.jar || facts.launchJar || "";
 }
 
 async function renderStartupSettings(view) {
@@ -250,6 +260,8 @@ async function renderStartupSettings(view) {
     "java",
     prefs.java || "",
   );
+  panel.append(el("p","这里保存下次启动时使用的设置。"));
+  void showLaunchEvidence(panel).catch(e=>{if(panel.isConnected)note(e.message);});
   const jar = field(
     panel,
     "服务端 JAR 文件名",

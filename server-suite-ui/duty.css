@@ -1,0 +1,60 @@
+.duty-fold {
+  margin-block: 0.65rem;
+}
+.duty-fold > summary {
+  cursor: pointer;
+  color: var(--text, inherit);
+  width: fit-content;
+  padding: 0.38rem 0.1rem;
+  font-weight: 600;
+}
+.duty-fold[open] > summary {
+  margin-bottom: 0.4rem;
+}
+.duty-fold .entry,
+.duty-review,
+.duty-steps {
+  overflow-wrap: anywhere;
+}
+.duty-review:not(:empty) {
+  margin-block: 0.65rem;
+  padding-block: 0.25rem;
+  border-block: 1px solid var(--border, #79797577);
+}
+.duty-review h3 {
+  margin-block: 0.5rem;
+}
+.duty-fold .field,
+.handoff-preview .field {
+  display: grid;
+  gap: 0.4rem;
+  margin-block: 0.7rem;
+}
+.duty-fold .field[hidden] {
+  display: none;
+}
+.duty-fold input,
+.duty-fold select,
+.handoff-preview textarea {
+  max-width: 100%;
+  min-width: 0;
+}
+.bookmark-image {
+  max-width: min(100%, 24rem);
+  height: auto;
+  display: block;
+  border-radius: 0.4rem;
+}
+.duty-steps {
+  padding-inline-start: 1.5rem;
+  font-variant-numeric: tabular-nums;
+}
+.duty-steps li {
+  margin-block: 0.4rem;
+}
+.handoff-preview textarea {
+  width: 100%;
+  resize: vertical;
+  color: inherit;
+  background: var(--surface, transparent);
+}

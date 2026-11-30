@@ -19,6 +19,7 @@ struct Output {
     generation: u128,
     log_paths: Option<[PathBuf; 2]>,
     capture_error: Option<String>,
+    permission: Option<(String, crossbeam_channel::Sender<Value>)>,
     performance: Performance,
 }
 #[derive(Default)]
@@ -95,8 +96,27 @@ fn aggregate(output: Arc<Mutex<Output>>) -> crossbeam_channel::Sender<LogRecord>
             }
             let Ok(mut out) = output.lock() else { break };
             for (text, channel) in batch.drain(..) {
-                if text.contains("Done (") && text.contains("For help") {
+                let message = text.split_once("]: ").map_or(text.as_str(), |(_, msg)| msg);
+                if !out.ready && message.starts_with("Done (") && message.contains(")! For help") {
                     out.ready = true;
+                    if let Some(paths) = &out.log_paths {
+                        let file =
+                            paths[0].with_file_name(format!("{}-ready.json", out.generation));
+                        if let Err(e) = crate::service::store(&file, &json!(crate::service::now()))
+                        {
+                            out.capture_error = Some(e);
+                        }
+                    }
+                }
+                if let Some((nonce, reply)) = &out.permission {
+                    if let Some(value) = message
+                        .strip_prefix("[YlmclPermissions] YLMCL_PERMISSION ")
+                        .and_then(|s| serde_json::from_str::<Value>(s).ok())
+                        .filter(|v| v["nonce"] == nonce.as_str())
+                    {
+                        let _ = reply.try_send(value);
+                        out.permission = None;
+                    }
                 }
                 out.performance.observe(&text, Instant::now());
                 while out.lines.len() >= 1000 || out.bytes + text.len() > 1024 * 1024 {
@@ -161,6 +181,11 @@ impl Runtime {
             "starting"
         };
         let mut result = json!({"state":state,"pid":self.child.as_ref().map(Child::id)});
+        if let Ok(out) = self.output.lock() {
+            if out.generation != 0 {
+                result["generation"] = json!(out.generation.to_string());
+            }
+        }
         if state == "running" {
             if let Ok(out) = self.output.lock() {
                 result["telemetry"] = out.performance.snapshot(Instant::now());
@@ -179,7 +204,32 @@ impl Runtime {
         if self.child.is_some() {
             return Err("实例已经运行".into());
         }
+        let lineage = crate::service::read_optional(&data.join("clone.json"))?;
+        if !lineage.is_null() {
+            let values = crate::properties::select(
+                &crate::inspect::properties(root)?,
+                &["server-ip", "server-port", "enable-rcon", "enable-query"],
+            )?;
+            let port = values
+                .get("server-port")
+                .and_then(|s| s.parse::<u16>().ok())
+                .filter(|n| *n > 0);
+            if values.get("server-ip").map(String::as_str) != Some("127.0.0.1")
+                || port.is_none()
+                || lineage["port"]
+                    .as_u64()
+                    .is_some_and(|p| Some(p) != port.map(u64::from))
+                || ["enable-rcon", "enable-query"].iter().any(|key| {
+                    values
+                        .get(*key)
+                        .is_none_or(|v| !v.eq_ignore_ascii_case("false"))
+                })
+            {
+                return Err("副本本机端口或绑定配置已改变，请先恢复独立端口与回环地址，并关闭 RCON 和 Query".into());
+            }
+        }
         let args = crate::modpacks::arguments(root, jar)?;
+        let config = crate::maintenance::optional_hash(&root.join("server.properties"))?;
         if !java.is_absolute()
             || !java.is_file()
             || !matches!(
@@ -241,7 +291,86 @@ impl Runtime {
         self.failed = false;
         self.stopping = false;
         self.recorded = false;
+        crate::service::store(
+            &data.join("launch-evidence.json"),
+            &json!({"generation":generation.to_string(),"startedAt":crate::service::now(), "pid":self.child.as_ref().map(Child::id),"jar":jar,"java":java,"heap":crate::duty::heap(jvm_options),"propertiesSha256":config}),
+        )?;
         Ok(self.status())
+    }
+    pub(crate) fn permission_query(
+        &mut self,
+        root: &Path,
+        req: &Value,
+        status: &Value,
+    ) -> Result<PermissionProbe, String> {
+        let player = crate::service::field(req, "player")?;
+        let world = crate::service::field(req, "world")?;
+        let permission = crate::service::field(req, "permission")?;
+        if !(player.len() <= 16
+            && player
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+            || player.len() == 36
+                && player.bytes().enumerate().all(|(i, b)| {
+                    if [8, 13, 18, 23].contains(&i) {
+                        b == b'-'
+                    } else {
+                        b.is_ascii_hexdigit()
+                    }
+                }))
+            || !crate::inspect::filename(world)
+            || world.len() > 240
+            || permission.len() > 160
+            || !permission
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"_.*:-".contains(&b))
+        {
+            return Err("请填写玩家名或完整 UUID、世界名和单项权限".into());
+        }
+        let mut evidence = json!({"player":player,"world":world,"permission":permission,"generation":status["generation"],"observedAt":crate::service::now()});
+        let mut receiver = None;
+        if status["state"] != "running" {
+            evidence["reason"] = json!("not_running");
+        } else {
+            let plugins = crate::plugins::list(root)?;
+            let present = |name: &str| {
+                plugins.as_array().unwrap().iter().any(|p| {
+                    p["name"]
+                        .as_str()
+                        .is_some_and(|s| s.eq_ignore_ascii_case(name))
+                })
+            };
+            if !present("LuckPerms") {
+                evidence["reason"] = json!("missing_plugin");
+            } else if !present("YlmclPermissions") {
+                evidence["reason"] = json!("missing_bridge");
+            } else {
+                let nonce = format!(
+                    "{:032x}",
+                    std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_nanos()
+                );
+                let (tx, rx) = crossbeam_channel::bounded(1);
+                {
+                    let mut out = self.output.lock().map_err(|e| e.to_string())?;
+                    if out.permission.is_some() {
+                        return Err("已有权限查询在等待回执".into());
+                    }
+                    out.permission = Some((nonce.clone(), tx));
+                }
+                if let Err(e) = self.command(&format!(
+                    "ylmclpermissions:ylmclpermission {nonce} {player} {} {permission}",
+                    hex::encode(world)
+                )) {
+                    self.output.lock().map_err(|e| e.to_string())?.permission = None;
+                    return Err(e);
+                }
+                receiver = Some((rx, self.output.clone(), nonce));
+            }
+        }
+        Ok(PermissionProbe { evidence, receiver })
     }
     pub fn command(&mut self, line: &str) -> Result<Value, String> {
         if line.contains(['\n', '\r', '\0']) || line.trim().is_empty() || line.len() > 4096 {
@@ -386,5 +515,40 @@ impl Runtime {
             .lock()
             .map(|o| json!(o.lines.iter().map(|(text, _)| text).collect::<Vec<_>>()))
             .unwrap_or(json!([]))
+    }
+}
+
+type PendingPermission = (
+    crossbeam_channel::Receiver<Value>,
+    Arc<Mutex<Output>>,
+    String,
+);
+pub(crate) struct PermissionProbe {
+    evidence: Value,
+    receiver: Option<PendingPermission>,
+}
+impl PermissionProbe {
+    pub(crate) fn finish(mut self, id: &str) -> Value {
+        if let Some((rx, output, nonce)) = self.receiver {
+            match rx.recv_timeout(Duration::from_secs(8)) {
+                Ok(reply)
+                    if ["player", "world", "permission"]
+                        .iter()
+                        .all(|k| reply[k] == self.evidence[k]) =>
+                {
+                    let generation = self.evidence["generation"].clone();
+                    self.evidence = reply;
+                    self.evidence["generation"] = generation;
+                }
+                _ => self.evidence["reason"] = json!("timeout"),
+            }
+            if let Ok(mut out) = output.lock() {
+                if out.permission.as_ref().is_some_and(|(n, _)| n == &nonce) {
+                    out.permission = None;
+                }
+            }
+        }
+        self.evidence["serverId"] = json!(id);
+        self.evidence
     }
 }

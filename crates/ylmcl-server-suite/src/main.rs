@@ -1,12 +1,16 @@
 mod backup;
 mod creation;
+mod duty;
 mod inspect;
+mod inventory;
 mod jvm;
 mod maintenance;
 mod modpacks;
+mod notebook;
 mod performance;
 mod plugins;
 mod preferences;
+mod properties;
 mod registry;
 mod rollback;
 mod runtime;

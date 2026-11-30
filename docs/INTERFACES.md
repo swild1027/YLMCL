@@ -45,4 +45,14 @@ Windows 宿主与命令行通过 `ylmcl-suite-ipc` 连接同一个本机管理�
 
 时光机记录完整停服快照及逐文件 SHA-256 清单。 `previewRollback` 返回范围、路径预览与计划令牌， `restoreScoped` 要求同一令牌、停服与世界锁。地图范围是识别到的世界及维度的 `region`、`entities`、`poi`，保留玩家背包、进度、统计与世界元数据文件。配置范围只覆写预览列出的常见配置和 Mod JAR。发布前独立保存安全快照，持久日志记录每个替换单元。中途中断后，下次通过套件启动或执行支持的停服写操作会先恢复现场。快照保留独立目录与完整清单。相同内容在相邻已发布快照间使用硬链接，首次和变动文件尝试文件系统 CoW，无法克隆时在有界线程池复制。恢复目标始终具有独立可写内容。
 
-套件分开构建。宿主在编译时读取 `YLMCL_SUITE_PUBLIC_KEY`（32 字节 Ed25519 公钥，以十六进制表示）。测试和分发使用各自的签名密钥与宿主。未配置公钥的构建会拒绝安装。使用同一公钥环境变量运行 `node scripts/pack-server-suite.mjs <suite.exe> <私钥 PEM> <新包路径>` 生成离线包。管理进程的测试命令为 `node scripts/server-suite-smoke.mjs <套件 exe 绝对路径> <已有测试父目录> <JDK 根目录>`，每次在新的子目录中执行。
+套件 0.2 的管理请求继续使用协议 1。控制面板只在相应模块可见时取 `latestBackup` 或 `pendingSummary`。新登记将卷和目录编号留在管理器数据内，已有登记首次使用时建立关联。替换目录后的写操作需重新接入。停服、查看归档和准备独立副本各有自己的前提。
+
+| 服主操作 | 请求与事实出处 |
+| --- | --- |
+| 预览并执行维护 | `previewMaintenance` 绑定服务器、带代次的草稿修订、启动材料和 JVM 选项。`maintain` 复核 `settingsToken`，`maintenanceRecord` 按原请求编号给出每一步与逐文件回执。`runEvidence` 记录实际启动代次、传入的堆上限、启动前配置指纹和就绪时间。进程中断时保留最后确认过的步骤。 |
+| 书签及试恢复 | `saveBookmark`、`bookmarkPhoto`、`notebook` 管事件、可选缩略图和备份关联。更新带原记录修订。`clone` 可自动分配新目录和回环端口，完成时副本停止。`trialCopies` 返回原备份对应的副本，`confirmWorldCheck` 只把服主本人的观察记到指定运行代次。 |
+| 核对和移交 | `backupInventory` 分类并每页返回至多 64 条。显式 `verifyBackup` 逐文件读回 SHA-256，`saveMaterial` 单独登记留存、来源、缺件或未知，`exportMaterials` 发布到新目录。导出附可写服务端、清单、已保留的外部文件和中文说明。数据库事务时间由服主核对。 |
+| 交班待办 | `saveTodo` 绑定这台服的草稿修订、插件指纹、维护回执、备份或服本身。`linkedTarget` 区分原对象、换版和移除。`previewHandoff` 先生成可删减的交接正文，`handoff` 保存确认的文本。 |
+| 权限查询 | 桌面宿主校验签名包内的 `YlmclPermissions.jar` 后才能加入维护草稿。运行中的 Paper 通过可选插件调用 LuckPerms 公开 API。`permissions` 绑定服、运行代次、请求标识、玩家、世界及权限，返回命中规则或未知。离线及跨世界查询注明所用固定条件。 |
+
+套件分开构建。宿主在编译时读取 `YLMCL_SUITE_PUBLIC_KEY`（32 字节 Ed25519 公钥，以十六进制表示）。测试和分发使用各自的签名密钥与宿主。未配置公钥的构建会拒绝安装。使用同一公钥环境变量运行 `node scripts/pack-server-suite.mjs <suite.exe> <私钥 PEM> <新包路径> <YlmclPermissions.jar>` 生成离线包。编译权限插件使用[开发指南](DEVELOPMENT.md#构建服主套件的权限查询插件)。管理进程的测试命令为 `node scripts/server-suite-smoke.mjs <套件 exe 绝对路径> <已有测试父目录> <JDK 根目录>`，每次在新的子目录中执行。

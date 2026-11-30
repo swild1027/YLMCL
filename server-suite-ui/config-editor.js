@@ -180,9 +180,22 @@ function mountConfigEditor(box, { text, baseline }, target) {
   hint.setAttribute("role", "status");
   form.append(el("h3", "可视化表单"), formBody);
   editor.append(el("h3", "源码 · " + target), source);
+  const secretKey = /password|passwd|secret|token|private[-_. ]?key|credential|api[-_. ]?key/i;
+  if (secretKey.test(original)) {
+    source.hidden=true;
+    const reveal=taskButton("显示含私密字段的原文",()=>{
+      source.hidden=!source.hidden;
+      reveal.textContent=source.hidden?"显示含私密字段的原文":"收起原文";
+    });
+    editor.insertBefore(reveal,source);
+  }
   split.append(form, editor);
   const changes = el("div", null, "config-document");
   changes.append(split, hint);
+  const evidence=el("p","这里编辑的是维护草稿。服务端文件在执行维护时写入。");changes.append(evidence);
+  if(target==="server.properties") rpc("runEvidence").then(r=>{
+    if (evidence.isConnected && r?.propertiesSha256) evidence.textContent+=" 上次启动前读到的文件指纹"+(r.propertiesSha256===baseline?"与当前相同。":"与当前不同。");
+  }).catch(e=>{if(evidence.isConnected)note(e.message);});
   box.append(changes);
   let fields = [];
   let pending;
@@ -240,6 +253,7 @@ function mountConfigEditor(box, { text, baseline }, target) {
             : field.type === "number"
               ? "number"
               : "text";
+        if (secretKey.test(field.label)) {input.type="password";input.autocomplete="off";}
         if (field.type === "number") input.step = "any";
         if (field.type === "boolean") input.setAttribute("role", "switch");
       }
@@ -306,4 +320,12 @@ function renderConfigEditor(view) {
       true,
     ),
   );
+}
+
+function safeConfigPreview(text) {
+  // Only show unambiguous single-line settings. Plugin documents may contain nested secrets.
+  return text.split(/\r?\n/).map(line=>{
+    const match=/^\s*(max-players|view-distance|simulation-distance|spawn-protection|online-mode|white-list|difficulty|gamemode)\s*=\s*([a-z0-9_-]{1,24})\s*$/i.exec(line);
+    return match ? match[1]+"="+match[2] : null;
+  }).filter(Boolean).join("\n") || "其他字段保留在本机原文中，可在配置文件页查看。";
 }

@@ -109,7 +109,8 @@ pub(crate) fn snapshot(root: &Path, store: &Path, trigger: &str) -> Result<Value
         .duration_since(std::time::UNIX_EPOCH)
         .map_err(|e| e.to_string())?;
     let id = format!("backup-{}", now.as_nanos());
-    let info = json!({"id":id,"createdAt":now.as_secs(),"createdAtMs":now.as_millis(),
+    let facts = crate::inspect::inspect(&root)?;
+    let info = json!({"coreFile":facts["launchJar"],"id":id,"createdAt":now.as_secs(),"createdAtMs":now.as_millis(),
         "trigger":trigger,"format":"full-v1","hardlinkedFiles":reused,"clonedFiles":cloned,
         "count":files.values().filter(|v|v.as_str()!="directory").count(),
         "scope":"服务端目录内的普通文件；外部数据库需单独备份"});
@@ -125,6 +126,29 @@ pub(crate) fn snapshot(root: &Path, store: &Path, trigger: &str) -> Result<Value
     .map_err(|e| e.to_string())?;
     fs::rename(temp.path(), store.join(id)).map_err(|e| e.to_string())?;
     Ok(info)
+}
+pub fn latest(store: &Path) -> Result<Value, String> {
+    if !store.exists() {
+        return Ok(Value::Null);
+    }
+    let mut latest = None;
+    for entry in fs::read_dir(store).map_err(|e| e.to_string())? {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let name = entry.file_name();
+        if let Some(stamp) = name
+            .to_str()
+            .and_then(|s| s.strip_prefix("backup-"))
+            .and_then(|s| s.parse::<u128>().ok())
+        {
+            if latest.as_ref().is_none_or(|(old, _)| stamp > *old) {
+                latest = Some((stamp, entry.path()));
+            }
+        }
+    }
+    match latest {
+        Some((_, dir)) => super::service::read_optional(&dir.join("info.json")),
+        None => Ok(Value::Null),
+    }
 }
 pub fn list(store: &Path) -> Result<Value, String> {
     if !store.exists() {
@@ -168,22 +192,20 @@ pub fn restore(
     if parent.starts_with(store.canonicalize().map_err(|e| e.to_string())?) {
         return Err("恢复目标不可位于备份目录内".into());
     }
-    let m: Value =
-        serde_json::from_slice(&fs::read(src.join("manifest.json")).map_err(|e| e.to_string())?)
-            .map_err(|e| e.to_string())?;
+    let m = crate::inventory::manifest_at(&src, id)?;
     let tmp = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
     let mut files = Default::default();
     let source = src.join("files");
     plain(&source)?;
     copy_tree(&source, tmp.path(), Path::new(""), &mut files)?;
-    if json!(files) != m["files"] {
+    if files != m.files {
         return Err("备份校验失败，未发布恢复副本".into());
     }
     if let Some(port) = clone_port {
         let p = tmp.path().join("server.properties");
         let mut props = super::inspect::properties(tmp.path())?;
         props.push_str(&format!(
-            "\nserver-ip=127.0.0.1\nserver-port={port}\nenable-rcon=false\nenable-query=false\n"
+            "\n\nserver-ip=127.0.0.1\nserver-port={port}\nenable-rcon=false\nenable-query=false\n"
         ));
         fs::write(p, props).map_err(|e| e.to_string())?;
     }

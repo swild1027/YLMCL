@@ -10,6 +10,8 @@ function viewportRows(
 ) {
   let rows = [];
   let pinned = false;
+  let latest;
+  let dragging = false;
   let mounted = new Map();
   const before = el("div"),
     after = el("div");
@@ -60,32 +62,43 @@ function viewportRows(
   }
   const detach = virtualizer._didMount();
   const pin = () => {
-    if (rows.length > 100) {
+    dragging = true;
+    if (rows.length) {
       pinned = true;
       paint();
     }
   };
   const unpin = () => {
-    if (!pinned) return;
+    if (!pinned || dragging) return;
     const selection = document.getSelection();
     if (!selection?.isCollapsed && container.contains(selection?.anchorNode))
       return;
     pinned = false;
-    paint();
+    if (latest) update(latest);
+    else paint();
+    latest = undefined;
+  };
+  const releasePointer = () => { dragging = false; unpin(); };
+  const selectionChange = () => {
+    const selection = document.getSelection();
+    if (!pinned && !selection?.isCollapsed && container.contains(selection?.anchorNode)) pinned = true;
+    unpin();
   };
   if (selectable) {
     viewport.addEventListener("pointerdown", pin);
-    document.addEventListener("pointerup", unpin);
-    document.addEventListener("selectionchange", unpin);
+    document.addEventListener("pointerup", releasePointer);
+    document.addEventListener("pointercancel", releasePointer);
+    document.addEventListener("selectionchange", selectionChange);
   }
   releaseList = () => {
     detach();
     viewport.removeEventListener("pointerdown", pin);
-    document.removeEventListener("pointerup", unpin);
-    document.removeEventListener("selectionchange", unpin);
+    document.removeEventListener("pointerup", releasePointer);
+    document.removeEventListener("pointercancel", releasePointer);
+    document.removeEventListener("selectionchange", selectionChange);
   };
-  return {
-    update(items) {
+  function update(items) {
+      if (pinned) { latest = items; return; }
       rows = items;
       virtualizer.setOptions({
         ...options,
@@ -94,7 +107,9 @@ function viewportRows(
       });
       virtualizer._willUpdate();
       paint();
-    },
+  }
+  return {
+    update,
     get pinned() {
       return pinned;
     },

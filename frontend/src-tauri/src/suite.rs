@@ -115,6 +115,7 @@ pub async fn suite_pick(kind: String) -> Result<Option<PathBuf>, String> {
         match kind.as_str() {
             "package" => Ok(dialog.add_filter("YLMCL 服务端套件", &["zip"]).pick_file()),
             "folder" => Ok(dialog.pick_folder()),
+            "file" => Ok(dialog.pick_file()),
             "java" => Ok(dialog.add_filter("Java", &["exe"]).pick_file()),
             "jar" => Ok(dialog.add_filter("JAR", &["jar"]).pick_file()),
             _ => Err("未知选择类型".into()),
@@ -140,6 +141,15 @@ pub async fn suite_request(
 }
 fn relay(data: &Path, mut request: Value) -> Result<Value, String> {
     let dir = suite_install::current(data)?;
+    let mut bridge_stage = None;
+    if request["op"] == "stagePermissionBridge" {
+        let bytes = suite_install::asset(&dir, "YlmclPermissions.jar")?;
+        let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+        let jar = temp.path().join("YlmclPermissions.jar");
+        std::fs::write(&jar, bytes).map_err(|e| e.to_string())?;
+        request = json!({"id":request["id"],"op":"stage","jar":jar});
+        bridge_stage = Some(temp);
+    }
     request["protocol"] = json!(1);
     #[cfg(windows)]
     let result = ylmcl_suite_ipc::request(
@@ -150,6 +160,7 @@ fn relay(data: &Path, mut request: Value) -> Result<Value, String> {
     )?;
     #[cfg(not(windows))]
     let result: Value = return Err("当前套件支持 Windows x64".into());
+    drop(bridge_stage);
     match result.get("error") {
         Some(e) => Err(e.as_str().unwrap_or("管理请求失败").to_owned()),
         None => result.get("value").cloned().ok_or("无效管理回执".into()),

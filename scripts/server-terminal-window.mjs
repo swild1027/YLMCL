@@ -147,5 +147,20 @@ export async function checkTerminal({ inFrame, poll, capture }) {
     return text;
   })()`);
   assert.ok(selection.includes("bulk-row-9000") && selection.includes("bulk-row-9999"), "native multi-row selection includes retained history");
+  const old = await inFrame(`(() => {
+    const out=document.querySelector(".raw-terminal"); out.dispatchEvent(new Event("pointerdown"));
+    const line=[...out.querySelectorAll(".terminal-line")].find(n=>n.textContent.includes("bulk-row-9000"));
+    const range=document.createRange();range.selectNodeContents(line);
+    const sel=getSelection();sel.removeAllRanges();sel.addRange(range);
+    document.dispatchEvent(new Event("pointerup"));window.selectedReceiptNode=line;
+    return sel.toString();
+  })()`);
+  assert.match(old,/bulk-row-9000/);
+  const previous=await inFrame('rpc("logTail",{cursor:null}).then(v=>v.cursor.offset)');
+  await inFrame('rpc("command",{line:"flood"})');
+  await poll(async()=>await inFrame('rpc("logTail",{cursor:null}).then(v=>v.cursor.offset)')>=previous+10000,"second JVM flood finished");
+  await poll(()=>inFrame('getSelection().toString().includes("bulk-row-9000") && window.selectedReceiptNode.isConnected'),"native selection survived eviction");
+  await inFrame('getSelection().removeAllRanges();void 0');
+  await poll(()=>inFrame('!window.selectedReceiptNode.isConnected'),"release reading snapshot");
   console.log("10,000 console messages:", count, "mounted rows; native selection spans the retained 1,000");
 }

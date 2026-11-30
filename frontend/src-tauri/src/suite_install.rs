@@ -67,7 +67,7 @@ pub fn current(data: &Path) -> Result<PathBuf, String> {
     Ok(dir.join(id))
 }
 pub fn asset(dir: &Path, name: &str) -> Result<Vec<u8>, String> {
-    if !FILES.contains(&name) && name != "command_block.png" {
+    if !FILES.contains(&name) && !matches!(name, "command_block.png" | "YlmclPermissions.jar") {
         return Err("未知套件文件".into());
     }
     let bytes = fs::read(dir.join("release.json")).map_err(|e| e.to_string())?;
@@ -96,13 +96,13 @@ pub fn install(data: &Path, package: &Path) -> Result<String, String> {
     let mut archive = zip::ZipArchive::new(fs::File::open(package).map_err(|e| e.to_string())?)
         .map_err(|e| e.to_string())?;
     let tmp = tempfile::tempdir_in(&dir).map_err(|e| e.to_string())?;
-    if !matches!(archive.len(), 6 | 7) {
+    if !matches!(archive.len(), 6..=8) {
         return Err("套件文件数量错误".into());
     }
     for index in 0..archive.len() {
         let entry = archive.by_index(index).map_err(|e| e.to_string())?;
         let name = entry.name().map_err(|e| e.to_string())?.into_owned();
-        let limit = if name == "command_block.png" {
+        let limit = if matches!(name.as_str(), "command_block.png" | "YlmclPermissions.jar") {
             64 * 1024
         } else if FILES.contains(&name.as_str()) {
             100 * 1024 * 1024
@@ -126,9 +126,14 @@ pub fn install(data: &Path, package: &Path) -> Result<String, String> {
     if has_png != tmp.path().join("command_block.png").exists() {
         return Err("套件图片与签名清单不一致".into());
     }
+    let has_bridge = signed["files"].get("YlmclPermissions.jar").is_some();
+    if has_bridge != tmp.path().join("YlmclPermissions.jar").exists() {
+        return Err("权限查询插件与签名清单不一致".into());
+    }
     let files = FILES
         .into_iter()
-        .chain(has_png.then_some("command_block.png"));
+        .chain(has_png.then_some("command_block.png"))
+        .chain(has_bridge.then_some("YlmclPermissions.jar"));
     for name in files.clone() {
         asset(tmp.path(), name)?;
     }

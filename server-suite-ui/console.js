@@ -12,6 +12,7 @@ let serial = 0,
   epoch = 0,
   server = "",
   page = "servers",
+  needsSelection = false,
   active = false,
   logTimer,
   dashboardTimer;
@@ -25,7 +26,7 @@ function rememberView() {
       serial: 0,
       request: {
         op: "rememberView",
-        view: { server, page, drafts: [...drafts] },
+        view: { server, page, needsSelection, drafts: [...drafts] },
       },
     },
     "*",
@@ -111,7 +112,7 @@ function button(text, fn, primary = false) {
     try {
       await fn();
     } catch (e) {
-      note(e.message || String(e));
+      if (b.isConnected) note(e.message || String(e));
     } finally {
       active = false;
       b.disabled = false;
@@ -511,15 +512,17 @@ async function listServers(select) {
   const sel = $("#server");
   sel.replaceChildren();
   sel.disabled = !servers.length;
-  if (!servers.length) sel.append(new Option("尚未接入", ""));
+  const wanted = select ?? server;
+  if (select || wanted) needsSelection = !servers.some(s => s.id === wanted);
+  const missing = needsSelection;
+  if (!servers.length || missing) sel.append(new Option(missing ? "重新选择服务器" : "尚未接入", ""));
   for (const item of servers) {
-    const opt = el("option", item.name);
+    const duplicate = servers.some((s) => s !== item && s.name === item.name);
+    const opt = el("option", duplicate ? item.name + " · " + item.root : item.name);
     opt.value = item.id;
     sel.append(opt);
   }
-  server =
-    select ??
-    (servers.some((s) => s.id === server) ? server : servers[0]?.id || "");
+  server = missing ? "" : wanted || (select === "" ? "" : servers[0]?.id || "");
   sel.value = server;
 }
 function intent() {
@@ -529,10 +532,13 @@ function intent() {
 }
 async function mutate(op, args = {}) {
   const requestId = intent();
+  const origin = epoch;
   note("正在执行…");
   const result = await rpc(op, { ...args, requestId });
-  await show(page);
-  note("操作已完成");
+  if (origin === epoch) {
+    await show(page);
+    note("操作已完成");
+  }
   return result;
 }
 function libraryCard(title, description, icon, action, primary = false) {
@@ -591,13 +597,13 @@ function renderServerLibrary(view) {
         return;
       const preview = entry(
         result,
-        v.kind + " · " + v.name,
+        (v.kind === "Unknown" ? "核心待确认" : v.kind) + " · " + v.name,
         "世界：" +
           v.worlds.join("、") +
           "　启动脚本：" +
           v.scripts.join("、") +
           "　JAR：" +
-          v.jars.join("、"),
+          v.jars.join("、") + (v.managed || v.launchJar ? "" : "　可先查看资料，再指定启动入口"),
       );
       preview.append(
         button(
@@ -620,6 +626,7 @@ function renderServerLibrary(view) {
     const item = entry(view, s.name, s.kind + " · " + s.root);
     item.append(
       button("管理", async () => {
+        needsSelection = false;
         server = s.id;
         $("#server").value = server;
         await show("overview");
@@ -634,6 +641,7 @@ async function show(next, mode = "Vanilla") {
   clearInterval(logTimer);
   clearTimeout(dashboardTimer);
   const turn = ++epoch;
+  if(openedTarget && openedTarget.server!==server) openedTarget=undefined;
   page = next;
   rememberView();
   note("");
@@ -647,7 +655,7 @@ async function show(next, mode = "Vanilla") {
   if (current)
     for (const key of Object.keys(pageIcons)) {
       const label = pages[key];
-      const b = button("", () => show(key));
+      const b = taskButton("", () => show(key));
       b.append(
         $("#icon-" + pageIcons[key]).content.cloneNode(true),
         el("span", label),
@@ -676,6 +684,13 @@ async function show(next, mode = "Vanilla") {
   if (page === "config") {
     renderConfigEditor(view);
     return;
+  }
+  if (page === "history" || page === "plugins") {
+    const receipt=el("div");view.append(receipt);
+    const recordId=openedTarget?.kind==="maintenance"?openedTarget.id:undefined;
+    await drawMaintenanceRecord(receipt,recordId);
+    if(turn!==epoch)return;
+    if(recordId)openedTarget=undefined;
   }
   const [status, lineage] = await Promise.all([rpc("status"), rpc("lineage")]);
   if (turn !== epoch) return;
@@ -736,6 +751,7 @@ async function show(next, mode = "Vanilla") {
     );
     query.disabled = status.state !== "running";
     a.append(query);
+    await renderPermissions(view);
   } else if (page === "plugins") {
     const [items, plan, prefs] = await Promise.all([
       rpc("plugins"),
@@ -744,6 +760,7 @@ async function show(next, mode = "Vanilla") {
     ]);
     const pending = plan.changes;
     const a = group(view, "下次维护");
+    if(pending.length) addTodoAction(a,{kind:"draft",id:plan.revision,version:plan.revision});
     for (const p of pending) {
       const item = entry(
         a,
@@ -760,9 +777,11 @@ async function show(next, mode = "Vanilla") {
         const diff = el("details");
         diff.append(
           el("summary", "对照原文与草稿"),
-          el("pre", p.before),
-          el("pre", p.after),
+          el("pre", safeConfigPreview(p.before)),
+          el("pre", safeConfigPreview(p.after)),
         );
+        const reveal=fold(diff,"在本机展开完整原文");
+        reveal.addEventListener("toggle",()=>{if(reveal.open&&!reveal.querySelector("pre"))reveal.append(el("pre",p.before),el("pre",p.after));});
         item.append(diff);
       }
       item.append(
@@ -792,19 +811,12 @@ async function show(next, mode = "Vanilla") {
           "服务端 JAR",
           "launchJar",
           null,
-          prefs.jar || facts.jars[0] || "",
+          launchJar(facts, prefs),
         );
       a.append(el("p", "将正常停服、备份整个服务端、应用草稿并重新启动。"));
       row(
         a,
-        button("执行维护", () =>
-          mutate("maintain", {
-            java: java.value,
-            jar: core.value,
-            revision: plan.revision,
-            reviewedExternal: !!reviewed?.checked,
-          }),
-        ),
+        maintenancePreview(a,()=>({java:java.value,jar:core.value,revision:plan.revision,reviewedExternal:!!reviewed?.checked})),
       );
     }
     const timing = group(view, "定时维护");
@@ -821,7 +833,7 @@ async function show(next, mode = "Vanilla") {
       if (planTime.state === "waiting")
         timing.append(
           button("取消计划", async () => {
-            await rpc("cancelSchedule");
+            await rpc("cancelSchedule",{scheduledRequest:planTime.request.requestId});
             await show("plugins");
           }),
         );
@@ -880,6 +892,8 @@ async function show(next, mode = "Vanilla") {
             .filter(Boolean)
             .join(" · "),
       );
+      if (!item.error) addTodoAction(r,{kind:"plugin",id:item.file});
+      if (openedTarget?.kind==="plugin" && openedTarget.id===item.file) { r.tabIndex=-1;r.focus();openedTarget=undefined; }
       if (!item.error)
         r.append(
           button("下次维护停用", async () => {
@@ -1033,14 +1047,22 @@ async function show(next, mode = "Vanilla") {
       }),
     );
   } else if (page === "history") {
+    const handover=group(view,"交班待办");
+    addTodoAction(handover,{kind:"server",id:server});
+    await drawTodos(handover);
     const a = group(view, "维护记录");
+    openedTarget=undefined;
     const report = group(view, "交接与诊断"),
       dest = field(report, "交接说明的新文件路径（.txt）", "handoff");
     row(
       report,
-      button("导出交接说明", async () => {
-        const v = await rpc("handoff", { destination: dest.value });
-        note("已保存到 " + v.path);
+      taskButton("预览交接说明",async()=>{
+        const id=server, text=await rpc("previewHandoff",{id});
+        if(!report.isConnected)return;
+        report.querySelector(".handoff-preview")?.remove();
+        const box=el("div",null,"handoff-preview"), label=el("label","可删减交接正文","field"), editor=el("textarea");
+        editor.value=text;editor.rows=10;label.append(editor);box.append(label);report.append(box);
+        box.append(taskButton("导出交接说明",async()=>{const v=await rpc("handoff",{id,destination:dest.value,text:editor.value});if(box.isConnected)note("已保存到 "+v.path);}));
       }),
       button("采样并对比上次正常运行", async () => {
         const v = await rpc("diagnose");
@@ -1093,6 +1115,7 @@ async function show(next, mode = "Vanilla") {
 }
 $("#library").onclick = () => show("servers").catch((e) => note(e.message));
 $("#server").onchange = (e) => {
+  needsSelection = false;
   server = e.target.value;
   show("overview").catch((e) => note(e.message));
 };
@@ -1103,6 +1126,7 @@ $("#server").onchange = (e) => {
   const view = await rpc("readView");
   if (view) {
     server = view.server;
+    needsSelection = !!view.needsSelection;
     for (const [k, v] of view.drafts) drafts.set(k, v);
   }
   await listServers();
@@ -1117,6 +1141,11 @@ $("#server").onchange = (e) => {
     } finally {
       active = false;
     }
+    return;
+  }
+  if (view?.server && !server) {
+    await show("servers");
+    note("上次管理的服务器已移出，请重新选择。");
     return;
   }
   await show(

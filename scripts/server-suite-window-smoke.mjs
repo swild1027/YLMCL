@@ -11,6 +11,7 @@ import {
   checkJvmEditor,
   checkTerminal,
 } from "./server-terminal-window.mjs";
+import { checkDuty } from "./server-duty-window.mjs";
 import { checkConfigBackup } from "./server-config-backup-window.mjs";
 const [exe, pkg, scratch] = process.argv.slice(2);
 const liveCatalog = process.argv.includes("--live-catalog");
@@ -512,6 +513,8 @@ try {
     );
     if (terminalRegression) await checkJvmEditor({ inFrame, capture });
     await inFrame(`document.querySelector("#content input").value = ${JSON.stringify(fixtureJava)};
+      const targetField=[...document.querySelectorAll("label.field")].find(n=>n.textContent.includes("服务端 JAR 文件名")).querySelector("input");
+      targetField.value="server.jar";targetField.dispatchEvent(new Event("input"));
       [...document.querySelectorAll("#content button")].find(b=>b.textContent==="保存启动设置").click();void 0`);
     await poll(async () => {
       const notice = await inFrame(
@@ -609,6 +612,7 @@ try {
       "return from the timeline",
     );
   }
+  if(process.argv.includes("--duty-regression")) await checkDuty({inFrame,poll,capture,dir});
   await inFrame(
     '[...document.querySelectorAll(".server-tools button")].find(b=>b.textContent==="玩家管理").click();void 0',
   );

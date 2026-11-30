@@ -8,7 +8,8 @@ import { createRequire } from "node:module";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-if (process.argv.length !== 4)
+const product=process.argv[4]==="--accepted";
+if (process.argv.length !== (product?5:4))
   throw Error(
     "Usage: node probe-server-experience.mjs <playwright-core> <Edge>",
   );
@@ -32,6 +33,7 @@ const modules = [
   "terminal",
   "config-editor",
   "backup-timeline",
+  ...(product?["duty"]:[]),
 ];
 const sources = [
   "index.html",
@@ -112,6 +114,7 @@ const assets = new Map([
       Buffer.concat([
         src("frontend/src/launcher-theme.css"),
         src(ui + "console.css"),
+        ...(product?[src(ui+"duty.css")]:[]),
       ]),
     ],
   ],
@@ -121,7 +124,7 @@ const assets = new Map([
   ],
 ]);
 
-function installHost({ remember, hold, stopped }) {
+function installHost({ remember, hold, stopped, product, hidden }) {
   const records = [
     {
       id: "live",
@@ -196,7 +199,7 @@ function installHost({ remember, hold, stopped }) {
       case "preferences":
         value = {
           showWorlds: true,
-          showBackups: !hold,
+          showBackups: product ? !hidden : !hold,
           showMaintenance: true,
           order: ["showWorlds", "showBackups", "showMaintenance"],
           clients: [],
@@ -204,6 +207,11 @@ function installHost({ remember, hold, stopped }) {
           jvmArgs: "-Xmx2G",
         };
         break;
+      case "pendingSummary": value={count:1};break;
+      case "trialCopies": value=[];break;
+      case "latestBackup":
+        if(hold){await new Promise(resolve=>{window.study.release=resolve;});}
+        value=snapshot;break;
       case "pending":
         value = {
           revision: "fixture-r2",
@@ -278,6 +286,7 @@ try {
   ]) {
     for (const sample of [
       "slow-history",
+      ...(product?["hidden-history"]:[]),
       "missing-target",
       "valid-target",
       "backup-actions",
@@ -298,7 +307,7 @@ try {
             : sample === "valid-target"
               ? "lab"
               : "live",
-        hold: sample === "slow-history",
+        product,hidden:sample==="hidden-history",hold:sample==="slow-history" || sample==="hidden-history",
         stopped: sample === "backup-actions",
       };
       await p.route("**/*", async (route) => {
@@ -325,7 +334,22 @@ try {
       const f = p.frameLocator("iframe"),
         btn = (name) => f.getByRole("button", { name, exact: true });
       const record = { width, height, sample, requested: config.remember };
-      if (config.hold) {
+      if(product && sample==="missing-target"){
+        await f.getByRole("heading",{name:"我的服务器",exact:true}).waitFor();
+        assert.equal(await f.locator("#server").inputValue(),"");
+        assert.equal(await btn("保存并关闭").count(),0);
+        assert.equal(await f.locator("nav button").count(),0);
+        record.selected="";
+      } else if(product && config.hold){
+        await btn("保存并关闭").waitFor();
+        assert(await btn("保存并关闭").isEnabled());
+        const waiting=await p.evaluate(()=>typeof window.study.release==="function");
+        if(config.hidden){
+          assert.equal(waiting,false);
+          assert.equal(await p.evaluate(()=>window.study.calls.filter(c=>["latestBackup","backups"].includes(c.op)).length),0);
+        }else{await p.waitForFunction(()=>typeof window.study.release==="function");await p.evaluate(()=>window.study.release());}
+        record.hidden=config.hidden;record.powerBefore=true;
+      } else if (config.hold) {
         await p.waitForFunction(
           () => typeof window.study.release === "function",
         );
@@ -349,11 +373,11 @@ try {
       } else if (sample === "backup-actions") {
         await btn("时光机备份").click();
         await btn("局部恢复…").waitFor();
-        const copy = f.locator(".backup-detail details");
+        const copy = product?f.locator(".backup-detail details").filter({has:f.locator("summary",{hasText:"试恢复到独立副本"})}):f.locator(".backup-detail details");
         record.scopeVisible = await btn("局部恢复…").isVisible();
         record.copyExpanded = await copy.evaluate((node) => node.open);
-        await copy.locator("summary").click();
-        record.cloneVisible = await btn("创建本机测试服").isVisible();
+        await copy.locator(":scope > summary").click();
+        record.cloneVisible = await btn(product?"准备停止的副本":"创建本机测试服").isVisible();
         assert(
           record.scopeVisible && !record.copyExpanded && record.cloneVisible,
         );

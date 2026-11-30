@@ -22,6 +22,8 @@ async function renderBackupTimeline(view, status) {
     ),
   );
   controls.append(create);
+  let selectedId=backups[0]?.id;
+  renderBookmarks(controls,backups,()=>selectedId);
   const timeline = group(view, "备份时间轴");
   if (!backups.length) {
     timeline.append(el("p", "还没有备份。"));
@@ -32,9 +34,9 @@ async function renderBackupTimeline(view, status) {
   const panes = el("div", null, "backup-panes");
   panes.append(list, detail);
   timeline.append(panes);
-  let selectedId;
   function choose(backup) {
     selectedId = backup.id;
+    controls.dispatchEvent(new CustomEvent("backupselected",{detail:backup}));
     for (const button of list.querySelectorAll("button"))
       button.setAttribute("aria-pressed", String(button.dataset.id === selectedId));
     detail.replaceChildren(
@@ -51,10 +53,13 @@ async function renderBackupTimeline(view, status) {
       el("p", `${reason} · ${backup.count} 个文件 · 完整快照`),
       restore,
     );
+    renderTrials(detail,backup);
+    renderInventory(detail,backup);
+    addTodoAction(detail,{kind:"backup",id:backup.id});
     const copy = el("details");
-    copy.append(el("summary", "恢复为独立副本"));
+    copy.append(el("summary", "仅提取文件到新目录"));
     const dest = field(copy, "副本的新目录", "restoreRoot");
-    const port = field(copy, "测试服的独立端口", "clonePort", null, "25566");
+
     row(
       copy,
       button("恢复到新目录", () =>
@@ -63,15 +68,7 @@ async function renderBackupTimeline(view, status) {
           destination: dest.value.trim(),
         }),
       ),
-      button("创建本机测试服", async () => {
-        const created = await mutate("clone", {
-          backupId: backup.id,
-          destination: dest.value.trim(),
-          port: Number(port.value),
-        });
-        await listServers(created.id);
-        await show("overview");
-      }),
+
     );
     detail.append(copy);
   }
@@ -96,7 +93,8 @@ async function renderBackupTimeline(view, status) {
     return item;
   });
   rows.update(backups);
-  choose(backups[0]);
+  choose((openedTarget?.kind==="backup" && backups.find(b=>b.id===openedTarget.id))||backups[0]);
+  openedTarget=undefined;
 }
 
 function confirmRollback(view, backup) {
@@ -111,7 +109,7 @@ function confirmRollback(view, backup) {
     [
       world,
       "仅恢复地图",
-      "恢复备份中的区块、实体和 POI 目录。保留玩家背包、进度与统计。",
+      "恢复区块、实体和 POI，保留背包和进度。从箱子拿走的物品可能同时出现在旧箱子与当前背包。",
     ],
     [
       config,

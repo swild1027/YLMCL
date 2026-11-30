@@ -35,7 +35,7 @@ struct Rollback {
     committed: bool,
 }
 
-fn components(relative: &Path) -> Result<Vec<&str>, String> {
+pub(crate) fn components(relative: &Path) -> Result<Vec<&str>, String> {
     let parts: Vec<_> = relative
         .components()
         .map(|c| c.as_os_str().to_str().unwrap_or(""))
@@ -46,7 +46,7 @@ fn components(relative: &Path) -> Result<Vec<&str>, String> {
     Ok(parts)
 }
 
-fn item(root: &Path, relative: &Path) -> Result<Option<fs::Metadata>, String> {
+pub(crate) fn item(root: &Path, relative: &Path) -> Result<Option<fs::Metadata>, String> {
     let mut path = root.to_owned();
     let mut result = None;
     for part in components(relative)? {

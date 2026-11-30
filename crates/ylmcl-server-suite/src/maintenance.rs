@@ -20,21 +20,37 @@ pub fn optional_hash(p: &Path) -> Result<Option<String>, String> {
     }
 }
 fn write_pending(store: &Path, rows: &Value) -> Result<(), String> {
-    let mut tmp = tempfile::NamedTempFile::new_in(store).map_err(|e| e.to_string())?;
-    serde_json::to_writer(&mut tmp, rows).map_err(|e| e.to_string())?;
-    tmp.as_file().sync_all().map_err(|e| e.to_string())?;
-    tmp.persist(store.join("pending.json"))
-        .map_err(|e| e.to_string())?;
-    Ok(())
+    let previous = pending_plan(store)?;
+    if &previous["changes"] == rows {
+        return Ok(());
+    }
+    let revision = revision(&json!([previous["revision"], rows]));
+    crate::service::store(
+        &store.join("pending.json"),
+        &json!({"changes":rows,"revision":revision}),
+    )
+}
+pub fn pending_plan(store: &Path) -> Result<Value, String> {
+    let contents = crate::service::read_optional(&store.join("pending.json"))?;
+    if contents["changes"].is_array()
+        && contents["revision"]
+            .as_str()
+            .is_some_and(|r| r.len() == 64 && r.bytes().all(|c| c.is_ascii_hexdigit()))
+    {
+        return Ok(contents);
+    }
+    // Existing installed suites stored the array itself and used its content digest as revision.
+    let rows = if contents.is_null() {
+        json!([])
+    } else if contents.is_array() {
+        contents
+    } else {
+        return Err("维护草稿记录损坏".into());
+    };
+    Ok(json!({"revision":revision(&rows),"changes":rows}))
 }
 pub fn pending(store: &Path) -> Result<Value, String> {
-    match fs::read(store.join("pending.json")) {
-        Ok(b) => serde_json::from_slice::<Vec<Value>>(&b)
-            .map(Value::Array)
-            .map_err(|e| e.to_string()),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(json!([])),
-        Err(e) => Err(e.to_string()),
-    }
+    Ok(pending_plan(store)?["changes"].take())
 }
 pub fn stage(root: &Path, store: &Path, jar: &Path) -> Result<Value, String> {
     fs::create_dir_all(store).map_err(|e| e.to_string())?;
@@ -264,14 +280,20 @@ fn preflight(root: &Path, store: &Path, rows: &Value) -> Result<(), String> {
     Ok(())
 }
 pub fn validate(root: &Path, store: &Path, expected: &str) -> Result<Value, String> {
-    let rows = pending(store)?;
-    if revision(&rows) != expected {
+    let mut plan = pending_plan(store)?;
+    let rows = plan["changes"].take();
+    if plan["revision"] != expected {
         return Err("维护草稿已改变，请重新核对".into());
     }
     preflight(root, store, &rows)?;
     Ok(rows)
 }
-pub fn apply(root: &Path, store: &Path, revision: &str) -> Result<Value, String> {
+pub fn apply(
+    root: &Path,
+    store: &Path,
+    revision: &str,
+    mut written: impl FnMut(&Value) -> Result<(), String>,
+) -> Result<Value, String> {
     use std::io::Write;
     let rows = validate(root, store, revision)?;
     let dir = root.join("plugins");
@@ -282,6 +304,7 @@ pub fn apply(root: &Path, store: &Path, revision: &str) -> Result<Value, String>
             if p.exists() {
                 fs::rename(p, dir.join(format!("{target}.disabled"))).map_err(|e| e.to_string())?;
             }
+            written(row)?;
             continue;
         }
         let dest = if row["kind"] == "config" {
@@ -293,6 +316,7 @@ pub fn apply(root: &Path, store: &Path, revision: &str) -> Result<Value, String>
         let digest = row["sha256"].as_str().unwrap();
         let current = optional_hash(&dest)?;
         if current.as_deref() == Some(digest) {
+            written(row)?;
             continue;
         }
         if json!(current) != row["baseline"] {
@@ -312,6 +336,7 @@ pub fn apply(root: &Path, store: &Path, revision: &str) -> Result<Value, String>
         }
         tmp.as_file().sync_all().map_err(|e| e.to_string())?;
         tmp.persist(dest).map_err(|e| e.to_string())?;
+        written(row)?;
     }
     write_pending(store, &json!([]))?;
     Ok(rows)

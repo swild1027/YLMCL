@@ -60,13 +60,8 @@ pub fn inspect(root: &Path) -> Result<Value, String> {
         return Err("请选择服务端目录".into());
     }
     let props = properties(root)?;
-    let prop = |k: &str| {
-        props
-            .lines()
-            .filter_map(|l| l.trim().split_once('='))
-            .rfind(|(key, _)| key.trim() == k)
-            .map(|(_, v)| v.trim())
-    };
+    let settings = crate::properties::select(&props, &["level-name", "server-port"])?;
+    let prop = |k: &str| settings.get(k).map(String::as_str);
     let level = prop("level-name").unwrap_or("world");
     if !filename(level) {
         return Err("世界路径需要人工确认".into());
@@ -100,16 +95,17 @@ pub fn inspect(root: &Path) -> Result<Value, String> {
     worlds.sort();
     let identified: Vec<_> = jars
         .iter()
-        .filter_map(|j| identify_jar(&root.join(j)))
+        .filter_map(|j| identify_jar(&root.join(j)).map(|role| (j, role)))
         .collect();
     let (kind, version) = if identified.len() == 1 {
-        identified[0].clone()
+        identified[0].1.clone()
     } else if root.join("config/paper-global.yml").is_file() {
         ("Paper", None)
     } else {
         ("Unknown", None)
     };
-    let mut facts = json!({"name":root.file_name().unwrap_or_default().to_string_lossy(),"root":root,"kind":kind,"version":version,"jars":jars,"scripts":scripts,"worlds":worlds,"levelName":level,"port":prop("server-port").and_then(|p|p.parse::<u16>().ok()).unwrap_or(25565)});
+    let launch_jar = (identified.len() == 1).then(|| identified[0].0);
+    let mut facts = json!({"name":root.file_name().unwrap_or_default().to_string_lossy(),"root":root,"kind":kind,"version":version,"jars":jars,"launchJar":launch_jar,"hasProperties":root.join("server.properties").is_file(),"scripts":scripts,"worlds":worlds,"levelName":level,"port":prop("server-port").and_then(|p|p.parse::<u16>().ok()).unwrap_or(25565)});
     if let Some(launch) = crate::modpacks::launch(root)? {
         facts["name"] = json!(launch.name);
         facts["kind"] = json!(launch.kind);

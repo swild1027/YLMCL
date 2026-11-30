@@ -148,7 +148,11 @@ try {
   for (const item of plan.changes)
     await rpc("discard", { target: item.target });
   await rpc("loadTemplate", { name: "例行更新" });
-  assert.deepEqual(await rpc("pending"), plan);
+  const restoredPlan=await rpc("pending");
+  assert.deepEqual(restoredPlan.changes,plan.changes);
+  assert.notEqual(restoredPlan.revision,plan.revision);
+  await assert.rejects(rpc("maintain",{...intent(),java,jar,revision:plan.revision}),/草稿已改变/);
+  plan=restoredPlan;
   const diag = await rpc("diagnose");
   assert.ok(diag.workingSetBytes > 0);
   assert.equal(diag.status.pid, pid);
@@ -258,6 +262,8 @@ try {
     "level.dat",
   );
   await fs.writeFile(payload, "corrupted fixture");
+  const verified=await rpc("verifyBackup",{backupId:backup.id});
+  assert.ok(verified.issues.some(i=>i.reason==="changed" && i.path.endsWith("level.dat")));
   const bad = path.join(scratch, "rejected");
   await assert.rejects(
     rpc("restore", { ...intent(), backupId: backup.id, destination: bad }),
@@ -305,6 +311,19 @@ try {
   await assert.rejects(rpc("retireManager"), /待执行的维护计划/);
   assert.equal((await rpc("scheduleInfo")).state, "waiting");
   await rpc("cancelSchedule");
+  // This is a fresh registration of a restored fixture, with no vault yet.
+  const unusable=path.join(data,"servers",id,"backups");
+  await fs.writeFile(unusable,"fixture simulating an unavailable backup destination",{flag:"wx"});
+  await launch();
+  await waitFor("status",s=>s.state==="running");
+  const failed={...intent(),java,jar,revision:(await rpc("pending")).revision};
+  await assert.rejects(rpc("maintain",failed));
+  const partial=await rpc("maintenanceRecord",{recordId:failed.requestId});
+  assert.deepEqual(partial.steps.map(s=>s.step),["validated","notified","stopped"]);
+  assert.equal(partial.state,"failed");assert.equal((await rpc("status")).state,"stopped");
+  assert.equal((await rpc("pending")).changes.length,1);assert.equal(await fs.readFile(path.join(restored,"server.properties"),"utf8"),draft.text);
+  await assert.rejects(rpc("maintain",failed));
+  await fs.unlink(unusable);
   await rpc("detach");
   assert.ok(!(await rpc("list")).some((s) => s.id === id));
   assert.equal((await rpc("register", { root: restored })).id, id);
