@@ -819,3 +819,11 @@
   align-items: center;
   justify-content: space-between;
 }
+
+.catalog-save[aria-pressed=true] { color: var(--accent); background: var(--surface-hover); border-radius: 6px; }
+.saved-project-open { display: flex; gap: 12px; align-items: center; min-width: 0; padding: 9px; text-align: start; }
+.saved-project-open small { display: block; color: var(--muted); margin-top: 4px; }
+.saved-project-open:hover { background: var(--surface-hover); }
+
+.pack-network-estimate { padding-block: 7px; border-block: 1px solid var(--border); }
+.pack-network-estimate p, .pack-network-estimate small { color: var(--muted); font-size: 13px; }

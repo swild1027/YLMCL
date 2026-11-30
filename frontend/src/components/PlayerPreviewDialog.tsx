@@ -86,7 +86,7 @@ export default function PlayerPreviewDialog({
                 · {skin.model === "slim" ? "纤细模型" : "经典模型"}
               </p>
             </div>
-            <span className="skin-standing">站立姿态</span>
+
           </div>
           <div
             className="skin-orbit"
@@ -201,7 +201,7 @@ export default function PlayerPreviewDialog({
           </label>
         </div>
         <aside className="skin-preview-info">
-          <h3>当前皮肤</h3>
+          <h3>{skinPanel ? "我的衣柜" : "当前皮肤"}</h3>
           <p className="skin-label">{skin.label}</p>
           <p>
             {account.skin
@@ -212,14 +212,15 @@ export default function PlayerPreviewDialog({
                 ? "尚未设置本地皮肤，使用默认 Steve。"
                 : "在线皮肤尚未同步，目前显示默认 Steve。"}
           </p>
-          <button
+          {!skinPanel && <button
             className="button button-primary"
             onClick={() => setChange((v) => !v)}
             aria-expanded={change}
           >
             <Shirt size={16} />
             更换皮肤
-          </button>
+          </button>}
+          {skinPanel}
           <button
             className="button"
             onClick={() => {
@@ -230,14 +231,12 @@ export default function PlayerPreviewDialog({
             <Users size={16} />
             账号管理
           </button>
-          <Reveal open={change}>
-            {skinPanel ?? (
+          {!skinPanel && <Reveal open={change}>
               <SkinChangePanel
                 key={accountIdentity(account)}
                 account={account}
               />
-            )}
-          </Reveal>
+          </Reveal>}
         </aside>
       </div>
     </Dialog>

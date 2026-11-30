@@ -1,6 +1,8 @@
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import "./download-center.css";
 import Dialog from "../components/Dialog";
+import PackDownloadEstimate from "../components/PackDownloadEstimate";
 import PathField from "../components/PathField";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { getErrorMessage } from "../lib/gateway";
@@ -288,6 +290,7 @@ export function ImportLocalPack({
           />
         </label>
         {path.trim() && <div className="form-stack">
+          {/\.(?:mrpack|zip)$/i.test(path.trim()) && <PackDownloadEstimate key={path.trim()} archive={path.trim()} />}
           <label><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> 在本机保留原包和可核对的修复材料</label>
           <small>{estimate || "正在估算额外空间…"} 以后即使原链接失效，也能补回留有副本的 Mod 和资源包。</small>
         </div>}
@@ -297,7 +300,7 @@ export function ImportLocalPack({
           </p>
         )}
         <div className="resource-confirm-actions">
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button" type="button" onClick={event => event.currentTarget.closest("dialog")?.requestClose()}>
             取消
           </button>
           <button

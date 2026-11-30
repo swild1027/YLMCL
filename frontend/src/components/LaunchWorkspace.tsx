@@ -7,12 +7,14 @@ import "./launch-workspace.css";
 export function LaunchScene({
   title,
   current,
+  artwork,
   meta,
   children,
   footer,
 }: {
   title: string;
   current?: boolean;
+  artwork?: ReactNode;
   meta: ReactNode;
   children: ReactNode;
   footer?: ReactNode;
@@ -29,7 +31,7 @@ export function LaunchScene({
               <Box size={15} /> 当前实例
             </span>
           )}
-          <h2>{title}</h2>
+          <h2>{artwork}{title}</h2>
           <div className="launch-meta">{meta}</div>
           <div className="launch-controls">{children}</div>
         </div>

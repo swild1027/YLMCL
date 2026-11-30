@@ -483,6 +483,7 @@ try {
       await setup(page, "mod", {context});
       await page.getByRole("button", {name:"想试试 钠",exact:true}).first().click();
       await page.getByRole("status").filter({hasText:"加入"}).waitFor();
+      assert.equal(await page.getByRole("button",{name:"想试试 钠",exact:true}).first().getAttribute("aria-pressed"), "true");
       const [saved] = await calls(page,"set_resource_bookmark");
       assert.equal(saved.instanceId,context ? "instance-a" : undefined);
       assert.equal((await calls(page,"start_download")).length,0);
@@ -491,6 +492,8 @@ try {
       await shelf.getByRole("button",{name:"钠",exact:true}).waitFor();
       await shelf.getByRole("button",{name:"移除收藏 钠",exact:true}).click();
       await shelf.getByText(/点条目右侧的书签/).waitFor();
+      await page.keyboard.press("Escape");
+      await page.getByRole("button",{name:"想试试 钠",exact:true,pressed:false}).first().waitFor();
       await page.close();
     }
     console.log("resource scrolling passed: prefetch, single retry, stale source, detail return, fixed shell");

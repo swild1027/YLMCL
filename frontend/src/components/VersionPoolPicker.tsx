@@ -20,23 +20,16 @@ export default function VersionPoolPicker({
 }) {
   const id = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  const [hovered, setHovered] = useState(false);
-  const [pinned, setPinned] = useState(false);
-  const open = hovered || pinned;
+  const [open, setOpen] = useState(false);
   const Icon = current.root ? Folder : Box;
 
   function close() {
-    setHovered(false);
-    setPinned(false);
+    setOpen(false);
   }
 
   return (
     <div
       className="version-pool-picker"
-      onPointerEnter={(event) => {
-        if (event.pointerType === "mouse") setHovered(true);
-      }}
-      onPointerLeave={() => setHovered(false)}
       onBlur={(event) => {
         if (!event.currentTarget.contains(event.relatedTarget)) close();
       }}
@@ -57,8 +50,7 @@ export default function VersionPoolPicker({
         aria-label={"版本池：" + current.name}
         title={current.root}
         onClick={() => {
-          if (pinned) close();
-          else setPinned(true);
+          setOpen(!open);
         }}
       >
         <Icon size={20} aria-hidden="true" />

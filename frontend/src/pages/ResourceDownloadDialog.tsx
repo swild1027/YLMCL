@@ -343,6 +343,9 @@ export default function ResourceDownloadDialog({
             )}
           </>
         )}
+        {dependencies.some(d => d.kind === "required" || d.kind === "incompatible") && (
+          <p className="resource-note">作者声明了{[dependencies.some(d => d.kind === "required") && "必需前置", dependencies.some(d => d.kind === "incompatible") && "不兼容项目"].filter(Boolean).join("和")}，请在安装前核对。</p>
+        )}
         {dependencies.length > 0 && (
           <details className="resource-dependencies">
             <summary>查看项目依赖（{dependencies.length}）</summary>

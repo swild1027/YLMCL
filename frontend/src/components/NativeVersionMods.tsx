@@ -5,14 +5,13 @@ import Dialog from "./Dialog";
 import {
   ArrowUp,
   Box,
-  CircleCheck,
-  CircleMinus,
   Download,
   FolderOpen,
   Info,
   Search,
   Trash2,
 } from "lucide-react";
+import RowActions from "./RowActions";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { getErrorMessage } from "../lib/gateway";
 import { backgroundDownload } from "../lib/nativeTransferActivity";
@@ -54,6 +53,7 @@ export default function NativeVersionMods({
   const [updates, setUpdates] = useState<LocalModUpdate[]>();
   const [error, setError] = useState("");
   const [query, setQuery] = useState("");
+  const filterButton = useRef<HTMLButtonElement>(null);
   const [filter, setFilter] = useState<Filter>("all");
   const [selected, setSelected] = useState<string[]>([]);
   const [expanded, setExpanded] = useState<string>();
@@ -289,6 +289,7 @@ export default function NativeVersionMods({
           {filters.map(([id, label]) => (
             <button
               key={id}
+              ref={filter === id ? filterButton : undefined}
               aria-pressed={filter === id}
               onClick={() => setFilter(id)}
             >
@@ -416,6 +417,7 @@ export default function NativeVersionMods({
                     <div
                       className={`version-mod-row${row.enabled ? "" : " disabled"}`}
                     >
+                      <label className="mod-check-target">
                       <input
                         type="checkbox"
                         aria-label={`选择 ${row.metadata.name}`}
@@ -429,6 +431,7 @@ export default function NativeVersionMods({
                           );
                         }}
                       />
+                      </label>
                       <span className="version-mod-art">
                         {row.metadata.icon_digest ? (
                           <img
@@ -473,6 +476,16 @@ export default function NativeVersionMods({
                         </small>
                       </div>
                       <div className="version-row-actions">
+                        <button className="mod-power" aria-pressed={row.enabled}
+                          aria-label={`${row.enabled ? "禁用" : "启用"} ${row.metadata.name}`} disabled={busy || !writable}
+                          onClick={() => void perform(async () => {
+                            await toggleRow(row);
+                            if (filter === "enabled" || filter === "disabled") filterButton.current?.focus();
+                          })}>
+                          <span className="mod-switch-track" aria-hidden="true"><i /></span>
+                          {row.enabled ? "已启用" : "已停用"}
+                        </button>
+                        <RowActions name={row.metadata.name}>
                         <button
                           className="version-icon-button"
                           aria-label={`详情 ${row.metadata.name}`}
@@ -482,7 +495,7 @@ export default function NativeVersionMods({
                             setExpanded(expanded === id ? undefined : id)
                           }
                         >
-                          <Info size={18} />
+                          <Info size={16} /> 详情
                         </button>
                         <button
                           className="version-icon-button"
@@ -495,20 +508,7 @@ export default function NativeVersionMods({
                             )
                           }
                         >
-                          <FolderOpen size={18} />
-                        </button>
-                        <button
-                          className="version-icon-button"
-                          aria-label={`${row.enabled ? "禁用" : "启用"} ${row.metadata.name}`}
-                          title={row.enabled ? "禁用" : "启用"}
-                          disabled={busy || !writable}
-                          onClick={() => void perform(() => toggleRow(row))}
-                        >
-                          {row.enabled ? (
-                            <CircleMinus size={18} />
-                          ) : (
-                            <CircleCheck size={18} />
-                          )}
+                          <FolderOpen size={16} /> 打开文件位置
                         </button>
                         <button
                           className="version-icon-button version-danger"
@@ -520,8 +520,9 @@ export default function NativeVersionMods({
                             setRemoveId(id);
                           }}
                         >
-                          <Trash2 size={17} />
+                          <Trash2 size={16} /> 删除 Mod
                         </button>
+                        </RowActions>
                       </div>
                     </div>
                     <Reveal open={expanded === id}>

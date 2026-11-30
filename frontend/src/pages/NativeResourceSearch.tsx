@@ -3,6 +3,7 @@ import {
   useEffect,
   useLayoutEffect,
   useRef,
+  useMemo,
   useState,
 } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -16,7 +17,8 @@ import {
   type CatalogSource,
   type DownloadCategory,
 } from "../lib/downloadCenter";
-import ResourceResults from "./ResourceResults";
+import { ProjectCover } from "./ResourceProjectSummary";
+import ResourceResults, { projectKey } from "./ResourceResults";
 import ResourceDetail from "./ResourceDetail";
 import { ImportLocalPack, InstalledResourceDialog } from "./ResourceTools";
 
@@ -77,26 +79,35 @@ export default function NativeResourceSearch({
     return () => clearTimeout(timer);
   }, [savedNotice]);
   const scope = instanceId || undefined;
+  const savedKeys = useMemo(() => new Set(bookmarks.map(projectKey)), [bookmarks]);
+  const pendingWrites = useRef(new Set<string>());
   const saveProject = useCallback(
     (item: ResourceProject) => {
+      const key = projectKey(item);
+      if (pendingWrites.current.has(key)) return;
+      pendingWrites.current.add(key);
+      const saved = !savedKeys.has(key);
       setSaveError("");
       void invoke("set_resource_bookmark", {
         category: categoryToWire[category],
         instanceId: scope,
         project: item,
-        saved: true,
+        saved,
       }).then(
-        () =>
-          setSavedNotice(
+        () => {
+          setBookmarks(old => saved ? [...old.filter(entry => projectKey(entry) !== key), item] : old.filter(entry => projectKey(entry) !== key));
+          setReloadSaved(n => n + 1);
+          setSavedNotice(!saved ? "已移出想试试。" :
             `已将「${item.localized_title ?? item.title}」加入${scope ? "这份游戏的" : ""}“想试试”。`,
-          ),
+          );
+        },
         (cause) => setSaveError(getErrorMessage(cause)),
-      );
+      ).finally(() => pendingWrites.current.delete(key));
     },
-    [category, scope],
+    [category, scope, savedKeys],
   );
   useEffect(() => {
-    if (tool !== "bookmarks") return;
+    if (!visible) return;
     let live = true;
     setReadingSaved(true);
     setSaveError("");
@@ -118,7 +129,7 @@ export default function NativeResourceSearch({
     return () => {
       live = false;
     };
-  }, [tool, category, scope, reloadSaved]);
+  }, [visible, category, scope, reloadSaved]);
   const packDraft = useRef<PackDraft | null>(null);
   const { query, matching } = criteria;
   const game = matching ? targetGame : undefined;
@@ -162,7 +173,7 @@ export default function NativeResourceSearch({
         <header className="catalog-heading">
           <div>
             <h2>{label}</h2>
-            {pack && <p>安装到独立的游戏实例。</p>}
+            {pack ? <p>安装到独立的游戏实例。</p> : target && <p>正在为「{target.name}」挑选 · Minecraft {targetGame}{targetLoader ? " · " + targetLoader : ""}</p>}
           </div>
           <button
             className="button catalog-tool"
@@ -283,6 +294,7 @@ export default function NativeResourceSearch({
             loader={loader}
             matching={matching}
             browsing={visible && !project && !tool}
+            savedKeys={savedKeys}
             onSave={saveProject}
             onOpen={openProject}
             onClear={() => {
@@ -338,30 +350,19 @@ export default function NativeResourceSearch({
                 {bookmarks.map((item) => (
                   <li key={item.source_id + ":" + item.project_id}>
                     <button
-                      className="text-button"
+                      className="saved-project-open"
+                      aria-label={item.localized_title ?? item.title}
                       onClick={() => {
                         setTool(null);
                         setProject(item);
                       }}
                     >
-                      {item.localized_title ?? item.title}
+                      <ProjectCover project={item} /><span><strong>{item.localized_title ?? item.title}</strong><small>{item.summary}</small></span>
                     </button>
                     <button
                       className="text-button"
                       aria-label={`移除收藏 ${item.localized_title ?? item.title}`}
-                      onClick={async () => {
-                        try {
-                          await invoke("set_resource_bookmark", {
-                            category: categoryToWire[category],
-                            instanceId: scope,
-                            project: item,
-                            saved: false,
-                          });
-                          setReloadSaved((n) => n + 1);
-                        } catch (e) {
-                          setSaveError(getErrorMessage(e));
-                        }
-                      }}
+                      onClick={() => saveProject(item)}
                     >
                       移除
                     </button>

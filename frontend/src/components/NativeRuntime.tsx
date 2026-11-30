@@ -14,6 +14,7 @@ import {
   type InstanceJavaStatus,
   type JavaRuntime,
 } from "../lib/nativeJavaGateway";
+import { nativeVersions, type VersionLogin } from "../lib/nativeVersionsGateway";
 import Dialog from "./Dialog";
 import LaunchRecord from "./LaunchRecord";
 import LaunchProgressPanel from "./LaunchProgressPanel";
@@ -24,6 +25,7 @@ export default function NativeRuntime({
   instance,
   compact = false,
   initialAttempt = "",
+  instanceLogin,
   autoStart = false,
   onInstall,
   onViewDiagnostics,
@@ -31,11 +33,24 @@ export default function NativeRuntime({
   instance: InstanceSummary;
   compact?: boolean;
   initialAttempt?: string;
+  instanceLogin?: VersionLogin | "loading" | "unknown";
   autoStart?: boolean;
   onInstall?: () => void;
   onViewDiagnostics?: (attempt?: string) => void;
 }) {
   const accounts = useNativeAccounts();
+  const [readLogin, setLogin] = useState<VersionLogin | "unknown" | "loading">("loading");
+  useEffect(() => {
+    if (instanceLogin !== undefined) return;
+    let live = true;
+    setLogin("loading");
+    void nativeVersions.getSettings(instance.id).then(
+      value => { if (live) setLogin(value.settings.login ?? "inherit"); },
+      () => { if (live) setLogin("unknown"); },
+    );
+    return () => { live = false; };
+  }, [instance.id, instance.updated_unix_ms, instanceLogin]);
+  const login = instanceLogin ?? readLogin;
   const active = useRef(true);
   const [sessions, setSessions] = useState<SessionReport[]>([]);
   const [records, setRecords] = useState<LaunchAttempt[]>([]);
@@ -219,14 +234,20 @@ export default function NativeRuntime({
     terminated: "已终止",
     lost: "已失去监督连接",
   };
-  const defaultIdentity = accounts.selectedAccount?.player_name ?? instance.identity.name;
-  const identity = accounts.error
-    ? "账号状态不可用，请刷新账号状态后再启动"
-    : accounts.loading || accounts.refreshing
-      ? "正在读取启动器账号…"
-      : compact
-        ? `默认启动身份：${defaultIdentity}`
-        : `启动器默认${accounts.selectedAccount ? "账号" : "身份"}：${defaultIdentity} · 单版本登录优先`;
+  const online = typeof login === "object" && login.online.account_id
+    ? accounts.accounts.find(account => account.account_id === login.online.account_id)
+    : accounts.selectedAccount;
+  function launchIdentityLabel() {
+    if (accounts.error) return "账号状态不可用，请刷新账号状态后再启动";
+    if (accounts.loading || accounts.refreshing) return "正在读取启动器账号…";
+    if (login === "loading") return compact ? "正在确认启动身份…" : `启动器默认${accounts.selectedAccount ? "账号" : "身份"}：${accounts.selectedAccount?.player_name ?? instance.identity.name} · 单版本登录优先`;
+    if (login === "unknown") return "暂未确认此实例的启动身份";
+    if (login === "offline") return "本次使用：" + instance.identity.name + " · 实例离线身份";
+    if (online) return "本次使用：" + online.player_name + (online.needs_reauth ? " · 需重新登录" : "");
+    if (typeof login === "object") return "此实例需要在线账号，请检查账号设置";
+    return "本次使用：" + instance.identity.name + " · 离线";
+  }
+  const identity = launchIdentityLabel();
   const lastExitFailed = !running && sessions[0]?.exit_code != null &&
     sessions[0].exit_code !== 0;
   async function readLog() {
@@ -336,7 +357,7 @@ export default function NativeRuntime({
             <ul aria-label="最近的游戏会话">
               {visibleSessions.slice(0, 4).map((session) => (
                 <li key={session.session_id}>
-                  <strong>{labels[session.state]}</strong>
+                  <strong>{session.state === "exited" && session.exit_code === 0 ? "游戏进程已退出，未报告错误" : labels[session.state]}</strong>
                   <span>
                     PID {session.pid}
                     {session.exit_code != null ? ` · 退出码 ${session.exit_code}` : ""}

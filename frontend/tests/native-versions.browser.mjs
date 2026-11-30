@@ -124,6 +124,7 @@ try {
     ]);
     window.calls = [];
     const tasks = new Map();
+    const moments = new Map();
     window.__TAURI_INTERNALS__ = {
       metadata: {
         currentWindow: { label: "main" },
@@ -136,6 +137,16 @@ try {
         window.calls.push({ command, args });
         const request = args?.request;
         switch (command) {
+          case "player_tool": {
+            const rows = moments.get(request.instance_id) ?? [];
+            if (request.op === "list_moments") return {kind: "moments", value: rows};
+            if (request.op === "pin_moment") {
+              const moment = {id: request.id, note: request.note, created_ms: 1000};
+              moments.set(request.instance_id, [...rows, moment]);
+              return {kind: "moment", value: moment};
+            }
+            throw Error("unexpected player operation");
+          }
           case "active_downloads":
             return {
               tasks: [],
@@ -469,8 +480,10 @@ try {
   await library.getByText(/受控版本池读取失败/).waitFor({ state: "hidden" });
   const picker = library.getByRole("button", { name: /^版本池：/ });
   const options = library.getByRole("group", { name: "切换版本池" });
+  const more = name => page.getByRole("button", {name: "更多操作：" + name, exact: true}).click();
+  const fold = name => page.locator("summary").filter({ hasText: new RegExp("^" + name + "$") }).click();
   const selectPool = async (name) => {
-    await picker.hover();
+    await picker.click();
     await options.getByRole("button", { name }).click();
     assert.equal(await picker.getAttribute("aria-expanded"), "false");
   };
@@ -480,11 +493,11 @@ try {
   await library.getByText("已登记但暂无目录池", { exact: true }).waitFor();
   assert.equal(await library.locator(".version-row").count(), 3);
   assert.equal(await picker.getAttribute("aria-expanded"), "false");
-  await picker.hover();
+  await picker.click();
   await options.getByRole("button", { name: /^根目录 A/ }).waitFor();
   const menu = library.locator(".version-pool-menu");
   assert.equal(await picker.getAttribute("aria-expanded"), "true");
-  await library.getByRole("heading", { name: "游戏实例", exact: true }).hover();
+  await picker.press("Escape");
   assert.equal(await picker.getAttribute("aria-expanded"), "false");
   assert.ok(
     await menu.evaluate(
@@ -581,6 +594,7 @@ try {
   await page.getByRole("region", { name: "版本设置", exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.calls.filter((c) => c.command === "select_instance").length), beforeRow);
   await page.getByRole("button", { name: "游戏实例", exact: true }).click();
+  await more("外部版本");
   await page.getByRole("button", { name: "设为首页游戏 外部版本", exact: true }).click();
   await page.getByRole("heading", { name: "开始游戏", exact: true }).waitFor();
   const currentExternal = page.getByRole("region", {
@@ -594,10 +608,12 @@ try {
   });
   await page.getByRole("heading", { name: "外部版本", exact: true }).waitFor();
   assert.equal(await page.getByRole("dialog").count(), 0);
+  await fold("修复与高级管理");
   await externalDialog.getByRole("button", { name: "导出启动脚本" }).click();
   await externalDialog
     .getByText("已导出启动脚本 test/generated.cmd", { exact: true })
     .waitFor();
+  await fold("游戏文件夹");
   await externalDialog.getByRole("button", { name: "版本文件夹" }).click();
   await externalDialog.getByRole("button", { name: "存档文件夹" }).click();
   await externalDialog
@@ -621,12 +637,14 @@ try {
       .isDisabled(),
   );
   await externalDialog.getByRole("button", { name: "打开文件夹" }).click();
+  await more("sodium.jar");
   await externalDialog.getByRole("button", { name: "详情 sodium.jar" }).click();
   assert.ok(
     await externalDialog
       .getByRole("button", { name: "禁用 sodium.jar", exact: true })
       .isDisabled(),
   );
+  await more("sodium.jar");
   assert.ok(
     await externalDialog
       .getByRole("button", { name: "删除 sodium.jar", exact: true })
@@ -635,9 +653,11 @@ try {
   await page.getByRole("link", { name: "开始游戏" }).click();
   await page.getByRole("link", { name: "游戏实例" }).click();
   await page.getByRole("button", { name: "版本池：手选根" }).waitFor();
+  await more("外部版本");
   await page
     .getByRole("button", { name: "设置 外部版本", exact: true })
     .click();
+  await fold("修复与高级管理");
   await externalDialog
     .getByRole("button", { name: "补全文件", exact: true })
     .click();
@@ -649,6 +669,7 @@ try {
     .getByRole("button", { name: "游戏实例", exact: true })
     .click();
   await page.getByRole("button", { name: "版本池：手选根" }).waitFor();
+  await more("外部版本");
   await page
     .getByRole("button", { name: "设为首页游戏 外部版本", exact: true, pressed: true })
     .waitFor();
@@ -681,6 +702,7 @@ try {
     });
 
   await page.evaluate(() => { window.failVersionSettings = true; });
+  await more("林间小屋");
   await page.getByRole("button", { name: "设置 林间小屋" }).click();
   const dialog = page.getByRole("region", { name: "版本设置", exact: true });
   await dialog.getByRole("tab", { name: "概览", selected: true }).waitFor();
@@ -735,6 +757,16 @@ try {
   await dialog.getByLabel("自定义信息").fill("玩家实测版本");
   await dialog.getByRole("button", { name: "保存启动选项" }).click();
   await dialog.getByText("已保存。", { exact: true }).waitFor();
+  const openMoments = dialog.getByRole("button", { name: /^游戏时刻/ });
+  await openMoments.click();
+  const album = page.getByRole("dialog", { name: /游戏时刻/ });
+  await album.getByRole("textbox").fill("第一条铁路通车");
+  await album.getByRole("button", { name: "保存时刻" }).click();
+  await album.getByText("第一条铁路通车", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
+  await openMoments.click();
+  await album.getByText("第一条铁路通车", { exact: true }).waitFor();
+  await page.keyboard.press("Escape");
   await dialog.getByRole("button", { name: "写张便签" }).click();
   const note = page.getByRole("dialog", {name:"游戏便签"});
   await note.getByRole("textbox").fill("下次接着修车站");
@@ -744,6 +776,7 @@ try {
   await note.getByRole("textbox").fill("");
   await note.getByRole("button",{name:"保存",exact:true}).click();
   await dialog.getByRole("button",{name:"写张便签"}).waitFor();
+  await fold("个性化");
   await dialog.getByRole("button", { name: "修改版本名" }).click();
   const rename = page.getByRole("dialog", { name: "修改版本名" });
   await rename.getByLabel("显示名称").fill("收藏显示名");
@@ -766,7 +799,7 @@ try {
     await disabledName.evaluate(
       (el) => getComputedStyle(el).textDecorationLine,
     ),
-    "line-through",
+    "none",
   );
   assert.equal(await dialog.getByText("cloud.zip", { exact: true }).count(), 0);
   await dialog.getByRole("button", { name: "全选" }).click();
@@ -782,8 +815,10 @@ try {
       path: process.env.VERSION_SCREENSHOT_DIR + "/version-mods.png",
     });
 
+  await more("lithium.jar");
   await dialog.getByRole("button", { name: "详情 lithium.jar" }).click();
   await dialog.getByText("包含的 Mod：inactive、inactive-nested").waitFor();
+  await more("lithium.jar");
   await dialog
     .getByRole("button", { name: "打开文件位置 lithium.jar" })
     .click();
@@ -791,6 +826,7 @@ try {
     .getByRole("button", { name: "启用 lithium.jar", exact: true })
     .click();
   await dialog.getByRole("button", { name: "启用 (2)", exact: true }).click();
+  await more("lithium.jar");
   await dialog
     .getByRole("button", { name: "删除 lithium.jar", exact: true })
     .click();
@@ -827,6 +863,7 @@ try {
     await updateReview.getByRole("button", { name: "确认更新" }).isDisabled(),
   );
   await updateReview.getByRole("button", { name: "返回 Mod 列表" }).click();
+  await more("sodium.jar");
   await dialog.getByRole("button", { name: "详情 sodium.jar" }).click();
   await dialog.getByText("兼容候选 1.1 · sodium-next.jar").waitFor();
   await dialog.getByRole("button", { name: "检查兼容更新" }).click();
@@ -1151,7 +1188,7 @@ try {
       );
       await screenshot("library-dark-" + width);
       if (width === 1440) {
-        await picker.hover();
+        await picker.click();
         await options.waitFor();
         await screenshot("pool-picker-dark");
         await library
@@ -1175,6 +1212,7 @@ try {
   await list.getByText("mod-9999.jar", {exact:true}).first().waitFor();
   console.log("10,000 mods mounted", count, "initial rows; last mod reachable");
   await page.evaluate(()=>{location.hash="instances?version=orphan&tab=overview";});
+  await fold("修复与高级管理");
   await page.getByRole("button",{name:"版本来源与更新",exact:true}).click();
   const origin=page.getByRole("dialog",{name:/的版本来源/});
   await origin.getByText(/已装发行文件 original-file/).waitFor();

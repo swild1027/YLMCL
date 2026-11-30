@@ -97,6 +97,8 @@ export default function NativeVersionOverrides({
   onSave,
   onGlobalSettings,
   overview,
+  dirty,
+  onDiscard,
   busy,
 }: {
   instanceId: string;
@@ -107,6 +109,8 @@ export default function NativeVersionOverrides({
   onSave: () => void;
   onGlobalSettings: () => void;
   overview: boolean;
+  dirty: boolean;
+  onDiscard: () => void;
   busy: boolean;
 }) {
   const [memory, setMemory] = useState<{
@@ -402,14 +406,15 @@ export default function NativeVersionOverrides({
               </label>
             </fieldset>
           </details>
-          <div className="version-form-footer">
+          <div className="version-form-footer" data-dirty={dirty}>
+            {dirty && <><strong role="status">有未保存的更改</strong><button type="button" className="text-button" onClick={onDiscard} disabled={busy}>还原</button></>}
             <button className="button" type="button" onClick={onGlobalSettings}>
               全局设置
             </button>
             <button
               className="button button-primary"
               type="submit"
-              disabled={busy}
+              disabled={busy || !dirty}
             >
               {busy ? "正在保存…" : "保存设置"}
             </button>

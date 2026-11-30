@@ -8,10 +8,12 @@ import {
 
 export default function NativeLocalDeleteDialog({
   instanceId,
+  name,
   onClose,
   onDeleted,
 }: {
   instanceId: string;
+  name?: string;
   onClose: () => void;
   onDeleted: () => void;
 }) {
@@ -62,6 +64,7 @@ export default function NativeLocalDeleteDialog({
                   : "将删除此版本目录及其中的文件，并移除登记。"
                 : "版本目录已不存在，将移除登记。"}
             </p>
+            <strong>{name || preview.version_id}</strong>
             <code className="version-path">{preview.version_dir}</code>
             {!preview.managed && (
               <p>
@@ -74,7 +77,7 @@ export default function NativeLocalDeleteDialog({
                 {busy ? "关闭（删除继续进行）" : "取消"}
               </button>
               <button
-                className="button button-danger"
+                className="button danger-button"
                 disabled={busy}
                 onClick={() => void remove(preview)}
               >

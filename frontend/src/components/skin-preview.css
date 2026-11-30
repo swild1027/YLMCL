@@ -193,3 +193,14 @@
     margin-top: 19px;
   }
 }
+
+.skin-preview-main { background: color-mix(in srgb, var(--surface) 88%, var(--accent)); }
+.skin-preview-heading h3 { font-size: 22px; }
+.skin-preview-main .player-model--large { height: clamp(200px, 36vh, 350px); }
+.skin-preview-info > .skin-label { font-size: 16px; margin: 4px 0; }
+.skin-preview-info > p { margin: 4px 0 12px; }
+.native-appearance-panel h4 { margin-block: 12px 7px; font-weight: 600; }
+.native-appearance-panel .wardrobe-defaults { display: flex; gap: 8px; }
+.wardrobe-defaults .button { flex: 1; padding: 5px; }
+.wardrobe-defaults .skin-avatar { transform: scale(.75); margin: -4px; }
+@media (max-height: 680px) { .skin-preview-main, .skin-preview-info { padding: 16px; } }

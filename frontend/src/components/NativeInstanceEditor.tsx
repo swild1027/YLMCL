@@ -5,6 +5,11 @@ import {
   Box,
   ChevronDown,
   Heart,
+  Users,
+  Camera,
+  PencilLine,
+  SlidersHorizontal,
+  FolderOpen,
   Package,
   Puzzle,
   Wrench,
@@ -17,6 +22,7 @@ const PackUpdate = lazy(() => import("./PackUpdate"));
 const PackRepair = lazy(() => import("./PackRepair"));
 const PlayChecklist = lazy(() => import("./PlayChecklist"));
 const NativeVersionMods = lazy(() => import("./NativeVersionMods"));
+const InstanceMoments = lazy(() => import("./InstanceMoments"));
 import PlayerNote from "./PlayerNote";
 import NativeRuntime from "./NativeRuntime";
 import {
@@ -45,6 +51,9 @@ const tabs = [
 ] as const;
 export type VersionTab = (typeof tabs)[number]["id"];
 
+// Keep unsaved edits scoped to this game while navigating inside the launcher.
+const pendingEdits = new Map<string, VersionOverrides>();
+
 export default function NativeInstanceEditor({
   instance,
   tab,
@@ -71,9 +80,14 @@ export default function NativeInstanceEditor({
   const external = instance.source.id === "local-version";
   const loader = instance.components.find((part) => part.id !== "game");
   const [saved, setSaved] = useState<VersionOverrides>();
-  const [changes, setChanges] = useState<VersionOverrides>({});
+  const [changes, setChanges] = useState<VersionOverrides>(() => pendingEdits.get(instance.id) ?? {});
+  useEffect(() => {
+    if (Object.keys(changes).length) pendingEdits.set(instance.id, changes);
+    else pendingEdits.delete(instance.id);
+  }, [changes, instance.id]);
   const draft = saved && { ...saved, ...changes };
   const [cover, setCover] = useState<VersionCoverSource>();
+  const [moments, setMoments] = useState(false);
   const [checklist, setChecklist] = useState(false);
   const [repair, setRepair] = useState(false);
   const [update, setUpdate] = useState(false);
@@ -192,16 +206,18 @@ export default function NativeInstanceEditor({
           </div>
           {tab === "overview" && instance.installed && (
             <div className="version-summary-actions">
-              <button className="button" onClick={() => setChecklist(true)}>开黑前对个单</button>
+
               <NativeRuntime
                 instance={instance}
                 compact
+                instanceLogin={saved ? saved.login ?? "inherit" : settingsError ? "unknown" : "loading"}
                 onViewDiagnostics={onViewDiagnostics}
               />
             </div>
           )}
         </header>
       </div>
+      {moments && <Suspense fallback={null}><InstanceMoments instance={instance} onClose={() => setMoments(false)} /></Suspense>}
       {origin && <Suspense fallback={<p role="status">正在读取安装记录…</p>}>
         <MaterialOrigin id={instance.id} onClose={() => setOrigin(false)} /></Suspense>}
       {update && <Suspense fallback={<p role="status">正在打开版本来源…</p>}>
@@ -297,9 +313,21 @@ export default function NativeInstanceEditor({
           )}
           {tab === "overview" && (
             <>
+              <section className="instance-workbench" aria-label="这份游戏">
+                <button onClick={() => onTabChange("mods")}><Puzzle /><span><strong>管理模组</strong><small>启停、添加与兼容更新</small></span></button>
+                {instance.installed && <button onClick={() => setChecklist(true)}><Users /><span><strong>开黑前对个单</strong><small>和朋友核对游戏与模组</small></span></button>}
+                <button onClick={() => setMoments(true)}><Camera /><span><strong>游戏时刻</strong><small>记下这份游戏里的故事</small></span></button>
+              </section>
+              {draft && <div className="instance-note">
+                {draft.play_note && <p className="player-note">{draft.play_note}</p>}
+                <button className="text-button" onClick={() => setEditingNote(true)} disabled={busy}>
+                  <PencilLine size={15} />{draft.play_note ? "编辑便签" : "写张便签"}
+                </button>
+              </div>}
               {draft && (
-                <section className="version-panel version-fields">
-                  <h2>个性化</h2>
+                <details className="instance-fold">
+                  <summary><SlidersHorizontal size={16} />个性化</summary>
+                  <div className="version-fields">
                   <label className="version-field">
                     <span>图标</span>
                     <select
@@ -360,11 +388,7 @@ export default function NativeInstanceEditor({
                       <option value="vanilla">原版</option>
                     </select>
                   </label>
-                  {draft.play_note && <p className="player-note">{draft.play_note}</p>}
                   <div className="version-actions">
-                    <button className="button" disabled={busy} onClick={() => {
-                      setEditingNote(true);
-                    }}>{draft.play_note ? "编辑便签" : "写张便签"}</button>
                     <button
                       className="button"
                       disabled={busy}
@@ -401,10 +425,11 @@ export default function NativeInstanceEditor({
                       {draft.favorite ? "取消收藏" : "加入收藏"}
                     </button>
                   </div>
-                </section>
+                  </div>
+                </details>
               )}
-              <section className="version-panel version-fields">
-                <h2>快捷方式</h2>
+              <details className="instance-fold">
+                <summary><FolderOpen size={16} />游戏文件夹</summary>
                 <div className="version-actions">
                   {(
                     [
@@ -427,9 +452,9 @@ export default function NativeInstanceEditor({
                     </button>
                   ))}
                 </div>
-              </section>
-              <section className="version-panel version-fields">
-                <h2>高级管理</h2>
+              </details>
+              <details className="instance-fold">
+                <summary><Wrench size={16} />修复与高级管理</summary>
                 <div className="version-actions">
                   <button className="button" onClick={() => setOrigin(true)}>查看文件来历</button>
                   {instance.source.kind === "local" && <>
@@ -477,7 +502,7 @@ export default function NativeInstanceEditor({
                     删除版本
                   </button>
                 </div>
-              </section>
+              </details>
             </>
           )}
           {(tab === "overview" || tab === "settings") && draft && (
@@ -491,6 +516,8 @@ export default function NativeInstanceEditor({
               edit={edit}
               busy={busy}
               onGlobalSettings={onGlobalSettings}
+              dirty={Object.keys(changes).some(key => tab === "overview" ? key === "custom_info" : key !== "custom_info")}
+              onDiscard={() => setChanges(current => Object.fromEntries(Object.entries(current).filter(([key]) => tab === "overview" ? key !== "custom_info" : key === "custom_info")))}
               overview={tab === "overview"}
               onSave={() =>
                 void perform(

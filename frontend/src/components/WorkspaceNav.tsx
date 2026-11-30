@@ -16,6 +16,7 @@ export default function WorkspaceNav({
   serverInstalled,
   busy,
 }: Props) {
+  if (mode === "client" && !serverInstalled) return null;
   return (
     <nav className="workspace-nav" aria-label="工作区模式">
       <button

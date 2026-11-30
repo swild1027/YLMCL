@@ -6,7 +6,7 @@ import {
   useRef,
   useState,
 } from "react";
-import { BookmarkPlus, ChevronRight } from "lucide-react";
+import { BookmarkCheck, BookmarkPlus, ChevronRight } from "lucide-react";
 import {
   categoryToWire,
   type ResourceProject,
@@ -36,7 +36,7 @@ type SourcePage = Cursor & {
 };
 type Catalog = { batches: ResourceProject[][]; pages: SourcePage[] };
 const sources: ResourceSource[] = ["modrinth-v2", "curseforge-v1"];
-const projectKey = (item: ResourceProject) =>
+export const projectKey = (item: ResourceProject) =>
   `${item.source_id}:${item.project_id}`;
 
 function newBatch(
@@ -60,10 +60,12 @@ const ResourceRow = memo(function ResourceRow({
   item,
   onOpen,
   onSave,
+  saved,
 }: {
   item: ResourceProject;
   onOpen: OpenProject;
   onSave: SaveProject;
+  saved: boolean;
 }) {
   return (
     <li className="catalog-save-row">
@@ -91,11 +93,12 @@ const ResourceRow = memo(function ResourceRow({
       <button
         className="catalog-save"
         type="button"
-        title="想试试"
+        title={saved ? "取消收藏" : "想试试"}
+        aria-pressed={saved}
         aria-label={`想试试 ${item.localized_title ?? item.title}`}
         onClick={() => onSave(item)}
       >
-        <BookmarkPlus size={16} aria-hidden="true" />
+        {saved ? <BookmarkCheck size={17} aria-hidden="true" /> : <BookmarkPlus size={17} aria-hidden="true" />}
       </button>
     </li>
   );
@@ -103,10 +106,12 @@ const ResourceRow = memo(function ResourceRow({
 
 const ResourceBatch = memo(function ResourceBatch({
   items,
+  savedKeys,
   onOpen,
   onSave,
 }: {
   items: ResourceProject[];
+  savedKeys: ReadonlySet<string>;
   onOpen: OpenProject;
   onSave: SaveProject;
 }) {
@@ -116,6 +121,7 @@ const ResourceBatch = memo(function ResourceBatch({
         <ResourceRow
           key={projectKey(item)}
           item={item}
+          saved={savedKeys.has(projectKey(item))}
           onOpen={onOpen}
           onSave={onSave}
         />
@@ -133,6 +139,7 @@ export default function ResourceResults({
   loader,
   matching,
   browsing,
+  savedKeys,
   onOpen,
   onSave,
   onClear,
@@ -145,6 +152,7 @@ export default function ResourceResults({
   loader?: string;
   matching: boolean;
   browsing: boolean;
+  savedKeys: ReadonlySet<string>;
   onOpen: OpenProject;
   onSave: SaveProject;
   onClear: () => void;
@@ -360,6 +368,7 @@ export default function ResourceResults({
             <ResourceBatch
               key={projectKey(items[0])}
               items={items}
+              savedKeys={savedKeys}
               onOpen={onOpen}
               onSave={onSave}
             />

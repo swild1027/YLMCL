@@ -1,7 +1,5 @@
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import {
-  Coffee,
-  Folder,
   ChevronRight,
   PackagePlus,
   Play,
@@ -21,9 +19,7 @@ import { getErrorMessage } from "../lib/gateway";
 import { scheduleStartupProbe } from "../lib/startupProbe";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import {
-  describeEffectiveIsolation,
   describeInstanceInstallState,
-  describeInstanceJava,
 } from "../lib/instanceDisplay";
 import "./secondary.css";
 import "./native-product.css";
@@ -141,6 +137,7 @@ export default function NativeInstances({
       {selected && (
         <LaunchScene
           current
+          artwork={<VersionCover instance={selected} />}
           title={selected.name}
           meta={
             <>
@@ -150,24 +147,7 @@ export default function NativeInstances({
           }
           footer={
             <>
-              <dl className="scene-facts">
-                <div>
-                  <dt>
-                    <Coffee size={15} /> Java
-                  </dt>
-                  <dd title={describeInstanceJava(selected.java)}>
-                    {describeInstanceJava(selected.java)}
-                  </dd>
-                </div>
-                <div>
-                  <dt>
-                    <Folder size={15} /> 目录布局
-                  </dt>
-                  <dd>
-                    {describeEffectiveIsolation(selected.effective_isolation)}
-                  </dd>
-                </div>
-              </dl>
+              {selected.play_note && <button className="home-inline-note" onClick={() => setEditingNote(true)} title="编辑便签">{selected.play_note}</button>}
               <div className="launch-tools">
                 <button className="button" onClick={() => onEdit(selected.id)}>
                   <Settings2 size={15} /> 管理实例
@@ -224,10 +204,7 @@ export default function NativeInstances({
           正在读取实例…
         </p>
       )}
-      {selected?.play_note && <section className="home-note" aria-label={selected.name + " 的便签"}>
-        <h2>我的便签</h2><p className="player-note">{selected.play_note}</p>
-        <button className="text-button" onClick={() => setEditingNote(true)}>编辑便签</button>
-      </section>}
+
       {editingNote && selected && <PlayerNote key={selected.id} id={selected.id} previous={selected.play_note}
         onClose={() => setEditingNote(false)} onSave={() => { void store.refresh().catch(() => {}); }} />}
       <div className={selected ? "home-columns" : "home-columns empty"}>

@@ -1,9 +1,11 @@
 import { coverImage } from "../lib/coverImages";
+import RowActions from "../components/RowActions";
 import Dialog from "../components/Dialog";
 import NativeRuntime from "../components/NativeRuntime";
 import VersionPoolPicker from "../components/VersionPoolPicker";
 import { useEffect, useMemo, useState } from "react";
 import {
+  Check,
   ChevronDown,
   Download,
   FolderPlus,
@@ -595,7 +597,8 @@ export default function NativeVersionLibrary({
                         <strong
                           title={entry?.version_dir ?? instance?.game_dir}
                         >
-                          {name}
+                          <span>{name}</span>
+                          {id && selectedId === id && <span className="version-home-mark"><Check size={13} />首页游戏</span>}
                           {entry?.favorite && (
                             <Heart
                               className="version-favorite"
@@ -621,13 +624,8 @@ export default function NativeVersionLibrary({
                     </button>
                     {id && (
                       <div className="version-row-actions">
-                        {category !== "broken" && <>
-                          {instance?.installed && <button className="version-icon-button" aria-label={`启动 ${name}`}
-                            title="启动这份游戏" onClick={() => setLaunchTarget(instance)}><Play size={17} /></button>}
-                          <button className="version-icon-button" title="设为首页游戏" aria-label={`设为首页游戏 ${name}`}
-                            aria-pressed={selectedId === id} disabled={busy}
-                            onClick={() => void perform(() => onSelect(id))}><House size={17} /></button>
-                        </>}
+                        {category !== "broken" && instance?.installed && <button className="button row-play" aria-label={`启动 ${name}`}
+                            title="启动这份游戏" onClick={() => setLaunchTarget(instance)}><Play size={15} />启动</button>}
                         {pending && (
                           <button
                             className="button"
@@ -637,22 +635,26 @@ export default function NativeVersionLibrary({
                             继续安装
                           </button>
                         )}
+                        <RowActions name={name}>
+                          {category !== "broken" && <button title="设为首页并前往" aria-label={`设为首页游戏 ${name}`}
+                            aria-pressed={selectedId === id} disabled={busy}
+                            onClick={() => void perform(() => onSelect(id))}><House size={16} />设为首页并前往</button>}
                         <button
-                          className="version-icon-button version-danger"
+                          className="version-danger"
                           aria-label={`删除 ${name}`}
                           title="删除版本"
                           onClick={() => onDelete(id)}
                         >
-                          <Trash2 size={17} />
+                          <Trash2 size={16} /> 删除游戏
                         </button>
                         <button
-                          className="version-icon-button"
                           aria-label={`设置 ${name}`}
                           title="版本设置"
                           onClick={() => onEdit(id)}
                         >
-                          <Settings size={19} />
+                          <Settings size={16} /> 实例设置
                         </button>
+                        </RowActions>
                       </div>
                     )}
                   </div>

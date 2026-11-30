@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
-import { ImagePlus, RotateCcw } from "lucide-react";
+import { ImagePlus } from "lucide-react";
+import SkinAvatar from "./SkinAvatar";
 import PlayerPreviewDialog from "./PlayerPreviewDialog";
 import { useNativeAppearance } from "../lib/nativeAppearanceStore";
 import type {
@@ -60,9 +61,8 @@ export default function NativePlayerPreview({
       onClose={onClose}
       onAccounts={onAccounts}
       skinPanel={
-        <section className="native-appearance-panel" aria-label="真实皮肤管理">
-          <h3>更换皮肤</h3>
-          <p>保存到当前账号或实例；启动器重启后仍然保留。</p>
+        <section className="native-appearance-panel" aria-label="本地皮肤管理">
+          <h4>导入本地皮肤</h4>
           <input
             ref={input}
             hidden
@@ -74,7 +74,7 @@ export default function NativePlayerPreview({
               event.target.value = "";
               if (file)
                 void readNativeSkin(file, model)
-                  .then((skin) => save(skin, "皮肤已保存到本地应用服务。"))
+                  .then((skin) => save(skin, "皮肤已保存到这位玩家的本地衣柜。"))
                   .catch((cause) => setError(getErrorMessage(cause)));
             }}
           />
@@ -90,19 +90,21 @@ export default function NativePlayerPreview({
             </select>
           </label>
           <button
-            className="button"
+            className="button button-primary"
             disabled={appearance.busy}
             onClick={() => input.current?.click()}
           >
             <ImagePlus size={16} /> 选择 PNG 皮肤
           </button>
-          <div className="button-group">
+          <small>只改变启动器里的外观，不会上传或修改游戏内皮肤。</small>
+          <h4>默认造型</h4>
+          <div className="wardrobe-defaults">
             <button
               className="button"
               disabled={appearance.busy}
               onClick={() => void save(null, "已恢复默认 Steve。")}
             >
-              <RotateCcw size={14} /> Steve
+              <SkinAvatar account={{ name: "Steve", type: "offline" }} /> Steve
             </button>
             <button
               className="button"
@@ -119,10 +121,10 @@ export default function NativePlayerPreview({
                 )
               }
             >
-              <RotateCcw size={14} /> Alex
+              <SkinAvatar account={{ name: "Alex", type: "offline", skin: { source: "/minecraft/alex.png", model: "slim", origin: "local", label: "Alex" } }} /> Alex
             </button>
           </div>
-          <small>本地外观不会自动上传或修改游戏内皮肤。</small>
+
           {target.kind === "account" && (
             <button
               className="text-button"

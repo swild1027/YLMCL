@@ -1,5 +1,5 @@
 import type { LauncherAppearance } from "../lib/launcherAppearance";
-import { lazy, useCallback, useEffect, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useState } from "react";
 import NativeLocalDeleteDialog from "./NativeLocalDeleteDialog";
 import NativeInstanceEditor, { type VersionTab } from "./NativeInstanceEditor";
 import NativeInstances from "../pages/NativeInstances";
@@ -143,8 +143,8 @@ export default function NativeWorkspace({
           />
         </div>
       )}
-      {importOpen && <ImportLocalPack key={importPath} initialPath={importPath} onBusy={onImportBusy}
-        onClose={onCloseImport} onOpenJob={onOpenJob} />}
+      {importOpen && <Suspense fallback={<p role="status">正在打开整合包…</p>}><ImportLocalPack key={importPath} initialPath={importPath} onBusy={onImportBusy}
+        onClose={onCloseImport} onOpenJob={onOpenJob} /></Suspense>}
       {versionId &&
         (instance ? (
           <NativeInstanceEditor
@@ -172,9 +172,11 @@ export default function NativeWorkspace({
             </div>
         ))}
       {deleting && (
+        <Suspense fallback={<p role="status">正在读取删除范围…</p>}>
         <NativeLocalDeleteDialog
           key={deleting}
           instanceId={deleting}
+          name={store.instances.find((item) => item.id === deleting)?.name}
           onClose={() => setDeleting("")}
           onDeleted={() => {
             if (versionId === deleting) onVersionDeleted();
@@ -182,6 +184,7 @@ export default function NativeWorkspace({
             void refreshVersions().catch(() => {});
           }}
         />
+        </Suspense>
       )}
     </>
   );

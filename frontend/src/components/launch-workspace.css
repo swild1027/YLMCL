@@ -63,11 +63,11 @@
   min-width: 142px;
   font-size: 15px;
   font-weight: 650;
-  background: #c9ed97;
-  color: #18290e;
+  background: var(--accent);
+  color: var(--accent-ink);
 }
 .launch-controls .button-primary:not(:where(dialog *)):hover:not(:disabled) {
-  background: #dbf6b6;
+  background: color-mix(in srgb, var(--accent) 86%, white);
 }
 .launch-controls .button-primary:not(:where(dialog *)):disabled {
   opacity: 1;
@@ -340,4 +340,26 @@
     max-width: none;
     justify-content: flex-start;
   }
+}
+
+.launch-copy > h2 { display: flex; align-items: center; gap: 12px; }
+.launch-copy > h2 img { width: 38px; height: 38px; object-fit: contain; flex: none; }
+.home-inline-note { text-align: start; color: var(--muted); max-width: 48ch; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.launch-tools { margin-left: auto; }
+.launch-controls .button-primary:active:not(:disabled) { opacity: 1; filter: brightness(.91); }
+@media (max-height: 680px) {
+  .launch-landscape { min-height: 172px; padding-block: 17px; }
+  .launch-context { margin-bottom: 6px; }
+  .launch-controls { margin-top: 12px; }
+  .launch-details { min-height: 48px; padding-block: 5px; }
+  .home-columns { margin-top: 16px; }
+}
+
+@media (min-width: 850px) {
+  .native-home .launch-scene:has(.launch-tools):not(:has(.home-inline-note)) { position: relative; }
+  .native-home .launch-scene:has(.launch-tools):not(:has(.home-inline-note)) .launch-details {
+    position: absolute; bottom: 16px; right: 14px; padding: 0; min-height: 0;
+  }
+  .native-home .launch-scene:has(.launch-tools):not(:has(.home-inline-note)) .launch-tools .button { background: var(--surface); }
+  .native-home .launch-scene:has(.runtime-launch-progress) .launch-details { position: static !important; padding: 8px 14px !important; }
 }
