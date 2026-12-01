@@ -1,6 +1,6 @@
 # 主仓当前交接 · 2026-12-01
 
-主仓即本次工作树，分支 `main`。本轮产品 `d29613993f6075f8f34dfcf5be69adf162aa003b`：修正 Mod 长行横向拉伸；安装结果、失败修复和单文件收据就地操作；服主台有独立主题、仪表与窄窗目标选择。保留接手的 33 个已跟踪改动和 2 个未跟踪文件（下载、版本封面、运行时等），预览含这些已有工作，只提交本轮差异。无候选树、无在途审查、无推送或发布。
+主仓即本次工作树，分支 `main`。最新产品 `23acd1d3dd9859221c8841384be47a3dac90a72f`：按服务器与对象重组服主工作台，提供备份单文件核对与另存，接入 MCSManager 和翼龙 1.x Client API。未提交现场仍为接手的 33 个跟踪修改和 2 个未跟踪文件（客户端、下载、运行时等）；Windows 候选含原现场，仅提交本次归属。没有新候选树、在途审查、推送或产品发布。
 
 ## 已集成的本地交付
 
@@ -8,14 +8,15 @@
 
 | 工程 / 候选树 | 产品代码 → 候选 HEAD | 已验与取证入口 |
 | --- | --- | --- |
-| 客户端与服主视觉 · 主仓 `main` | `d296139` | 普通用户 Windows 隔离候选见 `operator-desk-eaea56a/本轮实机对照.html` 和同目录两个快捷方式（同一份测试数据、可两端切换）。真实安装 Fabric 1.20.1 + Sodium，读回收据摘要；最终桌面复查安装目标、Mod 右侧操作、按收据返回与双端切换。测试 JVM 核过实例与全局命令失败、保存返回、同实例新尝试；签名套件实窗核过双主题、服务器注册、启停、配置、备份和终端。125 项前端测试、preview/native 构建、10 组浏览器、独立 Tauri 13 项；本轮未改根 Rust、未重跑根 Rust。证据 `player.json`、`operator.json`、`repair-final.log`、`repair-global.log`、`window-verified.log`、`browser-final.log`。 |
+| 服主工作台 · 主仓 `main` | `23acd1d` | `operator-workspace-0106d82/服主工作台 · 北岸生存服.lnk`、同目录 `界面实拍.html`、`preview.json`。普通用户实窗，独立 Paper 1.21.1 样例备份配置为 12、当前为 20；没有启动这台 Paper。受控 JVM 查名单留在玩家页、告警上下文、备份预览与单文件另存不动原服、局部恢复、交班与配置草稿、万行终端、模块换版通过。两个面板经本地 HTTP 契约对端和实窗验过目标、认证、权限、配置/输出、断线不重发；翼龙短 ID 换绑拒绝。详见 `workspace-acceptance.log`、`sample-ready.log` 与[现行工作台](../docs/SERVER-WORKSPACE.md)。根 Rust 878 过、7 忽略及 Clippy；最后绑定身份收紧后独立复跑套件 17 项和 Clippy。独立 Tauri 13、前端 125、preview/native 构建及 10 组浏览器回归通过。 |
+| 玩家界面 · 主仓 `main` | `d296139` | 安装结果、失败修复、文件收据与 Mod 长行、服主主题的上一版候选及实机证据在 `operator-desk-eaea56a/`。这次没有改玩家业务。 |
 | 玩家后端 · `player-backend` | `2502665`（同一提交） | 正常 CLI 安装复用已有原版材料，跨版 Range 重建、故障实验、真实区域文件试恢复。接入原改动后的主仓：根 Rust 868 项、独立 Tauri 13 项、前端 121 项及 Clippy 通过。见 `player-backend-4d4660a/acceptance-2502665.json` 和[接线说明](../docs/PLAYER-BACKEND.md)。 |
 | 服主套件 · `server-engineering` | `d6b57e2` → `2ab45ca` | Paper、Java 21、LuckPerms 实测维护、备份、权限和可写试恢复，独立测试服与副本的箱子内容分别读回。见 `server-engineering-4897571/acceptance-d6b57e2.json`；可打开同目录 `Windows-0.2.0-d6b57e2/` 的工作台快捷方式。 |
 | 客户端 · `client-engineering-candidate` | `8110114` → `7391165` | 普通用户 Windows 真窗验证启动窗口交接、日志、资源补回、朋友对单与 Modrinth 续页。见 `client-engineering-44747161/acceptance-8110114.json`；同目录 `Windows-8110114/` 有桌面、CLI 和原版手动验收快捷方式。 |
 
 ## 下一步与未验边界
 
-- 延续第三版[玩家流程](../docs/PLAYER-JOURNEYS.md)与第二版[玩家工作台](../docs/PLAYER-WORKBENCH.md)。本轮签名套件为隔离开发预览，未绑定正式更新源。北岸值守服为新目录中的 Paper 1.21.1，已接入、真实创建备份，交付时停服；未对日常服务器操作，未验证该服玩家入服、整套插件或世界恢复。玩家收据匹配不等于已在游戏内加载。
+- 首版远程只连接公开面板 API 的指定游戏实例，不做 SSH、裸机接管、私有商家网页兼容、远程回滚或 ECS 电源操作。真实公网 MCSManager、翼龙面板及各家反代、权限定制尚待用授权部署验收；受控接口不是线上联调。试玩包只使用本地测试签名。此前玩家能力见[玩家流程](../docs/PLAYER-JOURNEYS.md)和[玩家工作台](../docs/PLAYER-WORKBENCH.md)。
 
 - 客户端日常视觉重构已落地，游戏时刻与本地包成员估算已接线。故障试验副本、个人性能对照、世界验收卡、环境撤销等尚未完成玩家图形入口；不做边下边玩。已测的是材料流量与指定步骤，不是整包加速或真实帧时间收益。
 - 游戏内进入世界、背包与玩法、保存退出留给用户验收。桌面冷下载到就绪已实测一组 Fabric；真实 Minecraft 进程进入世界与保存退出未验。仍缺隔离卸载、真人微软账号和 CurseForge 凭据流程、GTNH／NeoForge 及多 Java 组合的完整实机覆盖；详见[Java 管理](../docs/JAVA-MANAGEMENT.md)与[失败反例](FAILURES.md)。
