@@ -118,6 +118,11 @@ async function boot(name, restored, authEndpoint) {
     assert.notEqual(s.state, "failed");
     return s.state === "running";
   }, "server ready");
+  if (!restored)
+    await until(
+      async () => (await rpc("onlinePointMode")).active,
+      "game-thread capability",
+    );
 }
 async function commands(...lines) {
   const { cursor } = await rpc("logTail");
@@ -128,7 +133,7 @@ async function commands(...lines) {
     return lines.some((l) => l.includes(mark)) && lines.join("\n");
   }, mark);
 }
-async function join() {
+async function join(attempt = 0) {
   const meta = JSON.parse(
     await fs.readFile(path.join(game, "versions/26.3/26.3.json"), "utf8"),
   );
@@ -182,7 +187,11 @@ async function join() {
       .map((s) => '"' + s.replaceAll("\\", "/").replaceAll('"', '\\"') + '"')
       .join("\n"),
   );
-  const log = await fs.open(path.join(live, "client.log"), "wx");
+  const { cursor } = await rpc("logTail");
+  const log = await fs.open(
+    path.join(live, attempt ? "client-retry.log" : "client.log"),
+    "wx",
+  );
   try {
     client = spawn(java, ["@" + file], {
       cwd: game,
@@ -199,16 +208,25 @@ async function join() {
     });
     client.once("error", j);
   });
-  await until(
-    async () => {
-      assert.equal(client.exitCode, null, "client exited; see " + file);
-      return (await rpc("logTail")).lines.some((l) =>
-        l.includes("BackupProbe joined the game"),
-      );
-    },
-    "real client join",
-    150000,
-  );
+  try {
+    await until(
+      async () => {
+        assert.equal(client.exitCode, null, "client exited; see " + file);
+        return (await rpc("logTail", { cursor })).lines.some((l) =>
+          l.includes("BackupProbe joined the game"),
+        );
+      },
+      "real client join",
+      150000,
+    );
+  } catch (e) {
+    if (attempt || client.exitCode !== 3221225477) throw e;
+    await closed;
+    console.log(
+      "Windows client exited with 0xC0000005 before join; retry the same running world once",
+    );
+    return join(1);
+  }
 }
 async function leave() {
   if (!client) return;

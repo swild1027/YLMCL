@@ -47,15 +47,21 @@ function pointModeHint(mode, stopped) {
   if (!mode.supported)
     return "当前启动入口已改变，不会向其他版本加载取点组件。";
   if (mode.active) return "无需停服；固定存档时游戏可能短暂停顿。";
+  if (mode.problem)
+    return "本次运行未确认安全保存能力，仍可停服取点：" + mode.problem;
+  if (mode.slowProbe)
+    return "服务器已启动，但还未确认安全取点边界。仍保留停服路线；收到有效回执后会自动更新。";
+  if (mode.probing)
+    return "正在与游戏线程核对保存接口和世界范围。收到回执前不会在线读取存档。";
   if (!mode.enabled)
     return stopped
-      ? mode.platform + "，可在玩家在线时手动留点。"
+      ? mode.platform + " · 可在下次开服时验证在线保存能力。"
       : "正常停服后可启用，不会替你重启。";
   if (!mode.installed)
     return "组件缺失或与内置版本不同。停服后可补装；不会覆盖已有的不同文件。";
   if (mode.state === "starting") return "正在等待服务器就绪，无需重复启动。";
   return stopped
-    ? "下次从工作台启动 " + mode.platform + " 后生效。"
+    ? "下次从工作台启动 " + mode.platform + " 时自动验证，无需安装玩家端组件。"
     : "本次运行未启用组件，请停服核对启动入口。";
 }
 async function renderWorldPoints(view, status, stateBadge) {
@@ -128,13 +134,17 @@ async function renderWorldPoints(view, status, stateBadge) {
     const rollback = view.querySelector("[data-world-rollback]");
     if (rollback) rollback.disabled = !stopped;
     if (
+      mode.probing ||
       ["starting", "stopping"].includes(mode.state) ||
       (mode.pending && !busy)
     ) {
       clearTimeout(dashboardTimer);
-      dashboardTimer = setTimeout(() => {
-        if (view.isConnected) refreshMode().catch((e) => note(e.message));
-      }, 2000);
+      dashboardTimer = setTimeout(
+        () => {
+          if (view.isConnected) refreshMode().catch((e) => note(e.message));
+        },
+        mode.slowProbe ? 7000 : 2000,
+      );
     }
     modeBar.replaceChildren();
     create.textContent = mode.pending
@@ -212,7 +222,7 @@ async function renderWorldPoints(view, status, stateBadge) {
             view,
             enable ? "启用在线取点？" : "关闭在线取点？",
             enable
-              ? "将内置组件放入服务端 mods，下次用工作台开服时生效。每次取点临时需要约一份世界的空间；不会修改整合包原有备份计划。"
+              ? "下次从工作台开服时加载通用协作组件。只有游戏确认能完整保存世界才开放在线取点。不会改写 mods、plugins 或原备份计划；每个在途点临时需要一份存档空间。"
               : "下次启动不再连接取点组件。已保存的点和原有模组文件都会保留。",
             {
               label: enable ? "启用" : "关闭",

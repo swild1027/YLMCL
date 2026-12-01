@@ -115,9 +115,7 @@ pub fn inspect(root: &Path) -> Result<Value, String> {
         ("Unknown", None)
     };
     let launch_jar = match identified.as_slice() {
-        [(file, p)] if p.kind != "Fabric" || p.version.is_some() && p.loader.is_some() => {
-            Some(*file)
-        }
+        [(file, p)] if p.kind != "Fabric" || p.loader.is_some() => Some(*file),
         _ => None,
     };
     let mut facts = json!({"name":root.file_name().unwrap_or_default().to_string_lossy(),"root":root,"kind":kind,"version":version,"jars":jars,"launchJar":launch_jar,"hasProperties":root.join("server.properties").is_file(),"scripts":scripts,"worlds":worlds,"levelName":level,"port":prop("server-port").and_then(|p|p.parse::<u16>().ok()).unwrap_or(25565)});
@@ -131,10 +129,12 @@ pub fn inspect(root: &Path) -> Result<Value, String> {
         facts["kind"] = json!(launch.kind);
         facts["version"] = json!(launch.version);
         facts["managed"] = json!(true);
-    } else if identified.is_empty() && crate::modpacks::stock_forge(root) {
-        facts["kind"] = json!("Forge");
-        facts["version"] = json!("1.20.1");
-        facts["launchJar"] = json!(crate::modpacks::STOCK_FORGE);
+    } else if identified.is_empty() {
+        if let Some(loader) = crate::modpacks::stock_loader(root) {
+            facts["kind"] = json!(loader.family);
+            facts["version"] = json!(loader.game);
+            facts["launchJar"] = json!(loader.entry);
+        }
     }
     Ok(facts)
 }
@@ -192,7 +192,11 @@ fn identify_jar(path: &Path) -> Option<Core> {
             backing: None,
         });
     }
-    if main == "net.fabricmc.loader.impl.launch.server.FabricServerLauncher" {
+    if matches!(
+        main,
+        "net.fabricmc.loader.impl.launch.server.FabricServerLauncher"
+            | "net.fabricmc.loader.launch.server.FabricServerLauncher"
+    ) {
         return Some(installed_fabric(root, &manifest, &mut jar).unwrap_or(Core {
             kind: "Fabric",
             version: None,
@@ -204,6 +208,9 @@ fn identify_jar(path: &Path) -> Option<Core> {
         "io.papermc.paperclip.Main"
         | "io.papermc.paperclip.Paperclip"
         | "com.destroystokyo.paperclip.Paperclip" => "Paper",
+        "org.bukkit.craftbukkit.Main" => "Bukkit",
+        "net.minecraftforge.server.ServerMain"
+        | "net.minecraftforge.fml.relauncher.ServerLaunchWrapper" => "Forge",
         "net.minecraft.bundler.Main"
         | "net.minecraft.server.Main"
         | "net.minecraft.server.MinecraftServer" => "Vanilla",
@@ -215,6 +222,15 @@ fn identify_jar(path: &Path) -> Option<Core> {
         loader: None,
         backing: None,
     })
+}
+
+pub(crate) fn modded_jar_kind(root: &Path, jar: &str) -> Option<&'static str> {
+    if !filename(jar) {
+        return None;
+    }
+    identify_jar(&root.join(jar))
+        .map(|c| c.kind)
+        .filter(|k| *k != "Vanilla")
 }
 
 fn installed_fabric(
@@ -262,7 +278,14 @@ fn installed_fabric(
     let mut game = archive(&root.join(&backing))?;
     let official = jar_text(&mut game, "META-INF/MANIFEST.MF")?
         .lines()
-        .any(|s| s.trim_end() == "Main-Class: net.minecraft.bundler.Main");
+        .any(|s| {
+            matches!(
+                s.trim_end(),
+                "Main-Class: net.minecraft.bundler.Main"
+                    | "Main-Class: net.minecraft.server.Main"
+                    | "Main-Class: net.minecraft.server.MinecraftServer"
+            )
+        });
     official.then(|| Core {
         kind: "Fabric",
         version: game_version(&mut game),
@@ -270,15 +293,6 @@ fn installed_fabric(
         backing: Some(backing),
     })
 }
-pub(crate) fn fabric26_jar(root: &Path, name: &str) -> bool {
-    filename(name)
-        && identify_jar(&root.join(name)).is_some_and(|p| {
-            p.kind == "Fabric"
-                && p.version.as_deref() == Some("26.3")
-                && p.loader.as_deref() == Some("0.20.1")
-        })
-}
-
 #[cfg(test)]
 mod fabric_tests {
     use super::*;
@@ -329,14 +343,18 @@ mod fabric_tests {
         let f = inspect(root).unwrap();
         assert_eq!(f["launchJar"], "boot.jar");
         assert_eq!(f["fabricLoader"], "0.20.1");
-        assert!(crate::modpacks::capture_target(root).unwrap().is_some());
+        assert!(crate::modpacks::capture_target(root, None)
+            .unwrap()
+            .is_some());
         jar(
             &root.join("engine.jar"),
             "net.minecraft.bundler.Main",
             "",
             &[("version.json", r#"{"id":"26.2"}"#)],
         );
-        assert!(crate::modpacks::capture_target(root).unwrap().is_none());
+        assert!(crate::modpacks::capture_target(root, None)
+            .unwrap()
+            .is_some());
         fs::write(
             root.join("fabric-server-launcher.properties"),
             "serverJar=../engine.jar",
@@ -349,7 +367,7 @@ mod fabric_tests {
         let temp = tempfile::tempdir().unwrap();
         let root = temp.path();
         let file = root.join("renamed.jar");
-        for (version, eligible) in [("0.20.1", true), ("0.19.0", false)] {
+        for version in ["0.20.1", "0.19.0"] {
             jar(
                 &file,
                 "net.fabricmc.installer.ServerLauncher",
@@ -359,10 +377,9 @@ mod fabric_tests {
                     &format!("game-version=26.3\nfabric-loader-version={version}"),
                 )],
             );
-            assert_eq!(
-                crate::modpacks::capture_target(root).unwrap().is_some(),
-                eligible
-            );
+            assert!(crate::modpacks::capture_target(root, None)
+                .unwrap()
+                .is_some());
         }
         fs::copy(&file, root.join("second.jar")).unwrap();
         assert!(inspect(root).unwrap()["launchJar"].is_null());

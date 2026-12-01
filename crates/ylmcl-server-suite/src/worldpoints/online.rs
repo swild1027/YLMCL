@@ -6,31 +6,7 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
-struct Adapter {
-    filename: &'static str,
-    bytes: &'static [u8],
-    label: &'static str,
-}
-
-const FORGE: Adapter = Adapter {
-    filename: "YLMCL-Forge-1.20.1.jar",
-    bytes: include_bytes!("../../../../server-adapters/forge-1.20.1/YLMCL-Forge-1.20.1.jar"),
-    label: "Forge 1.20.1 · 47.4.0",
-};
-const FABRIC: Adapter = Adapter {
-    filename: "YLMCL-Fabric-26.3.jar",
-    bytes: include_bytes!("../../../../server-adapters/fabric-26.3/YLMCL-Fabric-26.3.jar"),
-    label: "Fabric 26.3 · Loader 0.20.1",
-};
-
-impl modpacks::CapturePlatform {
-    fn adapter(self) -> &'static Adapter {
-        match self {
-            Self::Forge1201 => &FORGE,
-            Self::Fabric263 => &FABRIC,
-        }
-    }
-}
+const AGENT: &[u8] = include_bytes!("../../../../server-adapters/jvm/YLMCL-Capture.jar");
 fn setting(dir: &Path) -> PathBuf {
     dir.join("online-point-mode.json")
 }
@@ -38,55 +14,53 @@ fn pending(dir: &Path) -> PathBuf {
     dir.join("online-point-pending.json")
 }
 
-fn matches_adapter(path: &Path, bytes: &[u8]) -> Result<bool> {
-    let m = inspect::plain(path)?;
-    Ok(m.is_file() && m.len() == bytes.len() as u64 && fs::read(path).map_err(err)? == bytes)
+fn agent_path(dir: &Path) -> PathBuf {
+    use sha2::{Digest, Sha256};
+    use std::sync::LazyLock;
+    static NAME: LazyLock<String> =
+        LazyLock::new(|| format!("capture-{:x}.jar", Sha256::digest(AGENT)));
+    dir.join(&*NAME)
 }
-
+fn installed(dir: &Path) -> bool {
+    let path = agent_path(dir);
+    inspect::plain(&path).is_ok_and(|m| m.is_file() && m.len() == AGENT.len() as u64)
+        && fs::read(path).is_ok_and(|bytes| bytes == AGENT)
+}
+fn candidate(root: &Path, dir: &Path) -> Result<Option<(String, String)>> {
+    if modpacks::launch(root)?.is_some() {
+        return modpacks::capture_target(root, Some(modpacks::MANAGED_TARGET));
+    }
+    let prefs = crate::preferences::Preferences::load(dir)?;
+    modpacks::capture_target(root, Some(&prefs.jar))
+}
 pub fn configure(dir: &Path, root: &Path, enabled: bool) -> Result<Value> {
-    if !enabled {
-        store(&setting(dir), &Value::Null)?;
-        return Ok(Value::Null);
-    }
-    let (_, platform) =
-        modpacks::capture_target(root)?.ok_or("当前服务端启动入口不在已验证的在线取点范围内")?;
-    let adapter = platform.adapter();
-    let mods = root.join("mods");
-    fs::create_dir_all(&mods).map_err(err)?;
-    inspect::plain(&mods)?;
-    let mut installed = None;
-    for entry in fs::read_dir(&mods).map_err(err)? {
-        let entry = entry.map_err(err)?;
-        let file = entry.file_name().to_string_lossy().into_owned();
-        if !file.to_ascii_lowercase().ends_with(".jar") {
-            continue;
+    if enabled {
+        candidate(root, dir)?.ok_or("请选择可识别的本地模组服或插件服启动入口")?;
+        let path = agent_path(dir);
+        if path.to_string_lossy().contains('=') {
+            return Err("Java 的组件路径不能含等号，请使用其他管理目录".into());
         }
-        if matches_adapter(&entry.path(), adapter.bytes)? {
-            if !inspect::filename(&file) || installed.replace(file).is_some() {
-                return Err("发现多个取点组件或文件名无效，请先核对 mods".into());
-            }
-        } else if file.eq_ignore_ascii_case(adapter.filename)
-            || file.eq_ignore_ascii_case("ylmcl-capture.jar")
-        {
-            return Err(format!("mods/{file} 与内置组件不同，未覆盖。"));
+        if !path.try_exists().map_err(err)? {
+            let mut file = tempfile::NamedTempFile::new_in(dir).map_err(err)?;
+            file.write_all(AGENT)
+                .and_then(|_| file.as_file().sync_all())
+                .map_err(err)?;
+            file.persist_noclobber(path).map_err(err)?;
+        }
+        if !installed(dir) {
+            return Err("管理目录中的组件与内置文件不同，未覆盖".into());
         }
     }
-    let name = match installed {
-        Some(name) => name,
-        None => {
-            let mut tmp = tempfile::NamedTempFile::new_in(&mods).map_err(err)?;
-            tmp.write_all(adapter.bytes)
-                .and_then(|_| tmp.as_file().sync_all())
-                .map_err(err)?;
-            tmp.persist_noclobber(mods.join(adapter.filename))
-                .map_err(err)?;
-            adapter.filename.into()
-        }
-    };
-    store(&setting(dir), &json!({"jar":name}))?;
+    store(
+        &setting(dir),
+        &if enabled {
+            json!({"enabled":true})
+        } else {
+            Value::Null
+        },
+    )?;
     Ok(Value::Null)
 }
-
 fn session_path(dir: &Path, generation: &str) -> Result<PathBuf> {
     generation.parse::<u128>().map_err(err)?;
     let parent = dir.join("online-point-sessions");
@@ -95,46 +69,59 @@ fn session_path(dir: &Path, generation: &str) -> Result<PathBuf> {
     Ok(parent.join(generation))
 }
 
-fn installed(root: &Path, config: &Value, platform: modpacks::CapturePlatform) -> bool {
-    let mods = root.join("mods");
-    config["jar"].as_str().is_some_and(|name| {
-        inspect::filename(name)
-            && inspect::plain(&mods).is_ok()
-            && matches_adapter(&mods.join(name), platform.adapter().bytes).unwrap_or(false)
-    })
-}
-
 pub fn for_launch(
     dir: &Path,
     root: &Path,
     target: &str,
     generation: u128,
-) -> Result<Option<PathBuf>> {
-    let config = read_optional(&setting(dir))?;
-    if config.is_null() {
+) -> Result<Option<String>> {
+    if read_optional(&setting(dir))?.is_null() {
         return Ok(None);
     }
-    let Some((expected, platform)) = modpacks::capture_target(root)? else {
+    let Some((expected, _)) = modpacks::capture_target(root, Some(target))? else {
         return Ok(None);
     };
-    if target != expected || !installed(root, &config, platform) {
+    if target != expected || !installed(dir) {
         return Ok(None);
     }
-    let path = session_path(dir, &generation.to_string())?;
-    fs::create_dir(&path).map_err(err)?;
-    Ok(Some(path))
+    let session = session_path(dir, &generation.to_string())?;
+    fs::create_dir(&session).map_err(err)?;
+    let agent = agent_path(dir);
+    let display = agent.to_str().ok_or("Java 组件路径编码无效")?;
+    let normal = if let Some(unc) = display.strip_prefix(r"\\?\UNC\") {
+        format!(r"\\{unc}")
+    } else {
+        display.strip_prefix(r"\\?\").unwrap_or(display).to_owned()
+    };
+    Ok(Some(format!("-javaagent:{normal}={}", session.display())))
 }
-
+fn receipt(session: &Path, name: &str) -> Option<String> {
+    super::forge_preview::marker(session, name)
+        .ok()
+        .filter(|s| !s.is_empty())
+}
 pub fn mode(dir: &Path, root: &Path, active: Option<u128>, state: &Value) -> Result<Value> {
-    let config = read_optional(&setting(dir))?;
-    let platform = modpacks::capture_target(root)?.map(|(_, p)| p);
+    let candidate = candidate(root, dir)?.map(|(_, p)| p);
+    let enabled = !read_optional(&setting(dir))?.is_null();
+    let session = active
+        .map(|g| session_path(dir, &g.to_string()))
+        .transpose()?;
+    let confirmed = session.as_ref().and_then(|p| receipt(p, "capable"));
+    let unsupported = session.as_ref().and_then(|p| receipt(p, "unavailable"));
+    let ready_at = if let Some(g) = active {
+        read_optional(&dir.join("output").join(format!("{g}-ready.json")))?.as_u64()
+    } else {
+        None
+    };
+    let slow = ready_at.is_some_and(|ts| crate::service::now().saturating_sub(ts) >= 30);
     Ok(
-        json!({"supported":platform.is_some(),"platform":platform.map(|p|p.adapter().label),
-        "enabled":!config.is_null(),"installed":platform.is_some_and(|p|installed(root,&config,p)),"active":active.is_some() && state=="running","state":state,
-        "pending":read_optional(&pending(dir))?}),
+        json!({"supported":candidate.is_some(),"platform":confirmed.as_ref().or(candidate.as_ref()),
+        "enabled":enabled,"installed":enabled && installed(dir),
+        "active":state=="running" && confirmed.is_some() && unsupported.is_none(),
+        "probing":session.is_some() && confirmed.is_none() && unsupported.is_none(),"slowProbe":slow && confirmed.is_none(),"problem":unsupported,
+        "state":state,"pending":read_optional(&pending(dir))?}),
     )
 }
-
 pub fn take(
     dir: &Path,
     root: &Path,
@@ -168,12 +155,14 @@ pub fn take(
             .as_deref()
             .filter(|_| running)
             .ok_or("当前运行没有加载在线回退点组件")?;
-        let facts = inspect::inspect(root)?;
-        if facts["worlds"] != json!([facts["levelName"]]) {
-            return Err(
-                "检测到多个独立世界或无法确认活动世界，请停服后使用完整世界回退点。".into(),
-            );
+        let session = session_path(dir, run)?;
+        if receipt(&session, "capable").is_none()
+            || session.join("unavailable").try_exists().map_err(err)?
+        {
+            return Err("本次 JVM 尚未确认在线保存能力；未提交取点请求。".into());
         }
+        // The component enumerates active worlds again at capture; the startup
+        // diagnostic must not freeze a plugin-managed world's lifetime.
         run
     } else {
         if saved["requestId"] != id || saved["name"] != name {
@@ -281,26 +270,22 @@ mod tests {
         standard(&root);
         let mods = root.join("mods");
         fs::create_dir(&mods).unwrap();
-        fs::write(mods.join(FORGE.filename), b"not our component").unwrap();
-        assert!(configure(&dir, &root, true).is_err());
-        assert_eq!(
-            fs::read(mods.join(FORGE.filename)).unwrap(),
-            b"not our component"
-        );
-        fs::remove_file(mods.join(FORGE.filename)).unwrap();
-        fs::write(mods.join("existing.jar"), FORGE.bytes).unwrap();
+        fs::write(mods.join("existing.jar"), b"unchanged").unwrap();
         configure(&dir, &root, true).unwrap();
-        assert!(!mods.join(FORGE.filename).exists());
         assert!(for_launch(&dir, &root, "other.jar", 1).unwrap().is_none());
-        assert!(for_launch(&dir, &root, modpacks::STOCK_FORGE, 1)
+        assert!(for_launch(&dir, &root, "forge-1.20.1-47.4.0", 1)
             .unwrap()
             .unwrap()
-            .is_dir());
+            .starts_with("-javaagent:"));
+        assert_eq!(
+            mode(&dir, &root, Some(1), &json!("running")).unwrap()["active"],
+            false
+        );
         configure(&dir, &root, false).unwrap();
-        assert!(for_launch(&dir, &root, modpacks::STOCK_FORGE, 2)
+        assert!(for_launch(&dir, &root, "forge-1.20.1-47.4.0", 2)
             .unwrap()
             .is_none());
-        assert_eq!(fs::read(mods.join("existing.jar")).unwrap(), FORGE.bytes);
+        assert_eq!(fs::read(mods.join("existing.jar")).unwrap(), b"unchanged");
         fs::write(root.join("run.bat"), "java -jar other.jar").unwrap();
         assert!(configure(&dir, &root, true).is_err());
     }

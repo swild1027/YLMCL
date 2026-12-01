@@ -17,8 +17,6 @@ use ylmcl_storage::FileHash;
 use crate::{creation, inspect};
 
 pub const MANAGED_TARGET: &str = "managed-server";
-pub const STOCK_FORGE: &str = "forge-1.20.1-47.4.0";
-const FORGE_ARGS: &str = "libraries/net/minecraftforge/forge/1.20.1-47.4.0/win_args.txt";
 const RECEIPT: &str = ".ylmcl-server.json";
 const MAX_ARTIFACT: u64 = 8 * 1024 * 1024 * 1024;
 const CURSEFORGE_HOSTS: &[&str] = &[
@@ -70,11 +68,11 @@ fn args_path(loader: &str, coordinate: &str) -> Result<String, String> {
 }
 
 pub fn arguments(root: &Path, jar: &str) -> Result<Vec<String>, String> {
-    if jar == STOCK_FORGE {
-        if !stock_forge(root) {
-            return Err("Forge 的标准启动入口已更改，请重新核对。".into());
-        }
-        return Ok(vec![format!("@{FORGE_ARGS}"), "nogui".into()]);
+    if jar != MANAGED_TARGET && !jar.to_ascii_lowercase().ends_with(".jar") {
+        let loader = stock_loader(root)
+            .filter(|l| l.entry == jar)
+            .ok_or("加载器的标准启动入口已改变，请重新核对。")?;
+        return Ok(vec![format!("@{}", loader.args), "nogui".into()]);
     }
     if jar == MANAGED_TARGET {
         let launch = launch(root)?.ok_or("找不到服务端启动记录")?;
@@ -92,83 +90,116 @@ pub fn arguments(root: &Path, jar: &str) -> Result<Vec<String>, String> {
     jar_arguments(root, jar)
 }
 
-// Recognize the installer template, not a stray copy of a Forge library.
-// Never execute the batch file or silently discard custom batch commands.
-pub fn stock_forge(root: &Path) -> bool {
+pub struct StockLoader {
+    pub family: &'static str,
+    pub entry: String,
+    pub game: Option<String>,
+    args: String,
+}
+
+// Interpret only a stock installer invocation; never execute batch commands.
+pub fn stock_loader(root: &Path) -> Option<StockLoader> {
     let script = root.join("run.bat");
-    if !inspect::plain(&script).is_ok_and(|s| s.is_file() && s.len() <= 16384)
-        || ![FORGE_ARGS, "user_jvm_args.txt"]
-            .iter()
-            .all(|p| inspect::plain(&root.join(p)).is_ok_and(|s| s.is_file()))
-    {
-        return false;
-    }
     let options = root.join("user_jvm_args.txt");
-    if !inspect::plain(&options).is_ok_and(|s| s.len() <= 8192)
-        || !fs::read_to_string(options).is_ok_and(|s| {
-            let lines = s
-                .lines()
-                .map(str::trim)
-                .filter(|l| !l.starts_with('#'))
-                .collect::<Vec<_>>()
-                .join("\n");
-            crate::jvm::options(&lines).is_ok()
-        })
+    if !inspect::plain(&script).ok()?.is_file()
+        || fs::metadata(&script).ok()?.len() > 16384
+        || !inspect::plain(&options).ok()?.is_file()
+        || fs::metadata(&options).ok()?.len() > 8192
     {
-        return false;
+        return None;
     }
-    let expected = format!("java @user_jvm_args.txt @{FORGE_ARGS} %*");
-    fs::read_to_string(script).is_ok_and(|s| {
-        s.lines()
+    let opts = fs::read_to_string(options).ok()?;
+    crate::jvm::options(
+        &opts
+            .lines()
             .map(str::trim)
-            .filter(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with("rem "))
-            .map(str::to_ascii_lowercase)
-            .eq(["@echo off", &expected, "pause"].map(str::to_owned))
+            .filter(|l| !l.starts_with('#'))
+            .collect::<Vec<_>>()
+            .join("\n"),
+    )
+    .ok()?;
+    let text = fs::read_to_string(script).ok()?;
+    let lines: Vec<_> = text
+        .lines()
+        .map(str::trim)
+        .filter(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with("rem "))
+        .collect();
+    let [off, cmd, pause] = lines.as_slice() else {
+        return None;
+    };
+    if !off.eq_ignore_ascii_case("@echo off") || !pause.eq_ignore_ascii_case("pause") {
+        return None;
+    }
+    let parts: Vec<_> = cmd.split_whitespace().collect();
+    let [java, jvm, args, "%*"] = parts.as_slice() else {
+        return None;
+    };
+    if !java.eq_ignore_ascii_case("java") || !jvm.eq_ignore_ascii_case("@user_jvm_args.txt") {
+        return None;
+    }
+    let args = args.strip_prefix('@')?.replace('\\', "/");
+    let (family, coord) = if let Some(c) = args.strip_prefix("libraries/net/minecraftforge/forge/")
+    {
+        ("Forge", c)
+    } else {
+        (
+            "NeoForge",
+            args.strip_prefix("libraries/net/neoforged/neoforge/")?,
+        )
+    };
+    let coord = coord.strip_suffix("/win_args.txt")?;
+    creation::segment(coord).ok()?;
+    let file = root.join(&args);
+    let meta = inspect::plain(&file).ok()?;
+    if !meta.is_file() || meta.len() > 1024 * 1024 {
+        return None;
+    }
+    let text = fs::read_to_string(file).ok()?;
+    let game = text
+        .split_whitespace()
+        .skip_while(|w| *w != "--fml.mcVersion")
+        .nth(1)
+        .map(str::to_owned)
+        .or_else(|| {
+            (family == "Forge")
+                .then(|| coord.split_once('-').map(|(game, _)| game.to_owned()))
+                .flatten()
+        });
+    Some(StockLoader {
+        family,
+        entry: format!("{}-{coord}", family.to_ascii_lowercase()),
+        game,
+        args,
     })
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub enum CapturePlatform {
-    Forge1201,
-    Fabric263,
-}
-
-pub fn capture_target(root: &Path) -> Result<Option<(String, CapturePlatform)>, String> {
-    use CapturePlatform::*;
-    if let Some(launch) = launch(root)? {
-        let platform = match launch.target {
-            Target::Arguments { loader, coordinate }
-                if loader == "forge"
-                    && coordinate == "1.20.1-47.4.0"
-                    && root.join(FORGE_ARGS).is_file() =>
-            {
-                Forge1201
-            }
-            Target::Jar(jar)
-                if launch.kind == "Fabric"
-                    && launch.version == "26.3"
-                    && inspect::fabric26_jar(root, &jar) =>
-            {
-                Fabric263
-            }
-            _ => return Ok(None),
-        };
-        return Ok(Some((MANAGED_TARGET.into(), platform)));
+// This is permission to try the local capability handshake, not proof of hot-backup support.
+pub fn capture_target(
+    root: &Path,
+    selected: Option<&str>,
+) -> Result<Option<(String, String)>, String> {
+    if let Some(jar) = selected.filter(|s| s.to_ascii_lowercase().ends_with(".jar")) {
+        return Ok(
+            inspect::modded_jar_kind(root, jar).map(|kind| (jar.to_owned(), kind.to_owned()))
+        );
     }
     let facts = inspect::inspect(root)?;
-    Ok(
-        match (facts["kind"].as_str(), facts["launchJar"].as_str()) {
-            (Some("Forge"), Some(STOCK_FORGE)) => Some((STOCK_FORGE.into(), Forge1201)),
-            (Some("Fabric"), Some(jar))
-                if facts["version"] == "26.3" && facts["fabricLoader"] == "0.20.1" =>
-            {
-                Some((jar.into(), Fabric263))
-            }
-            _ => None,
-        },
-    )
+    let kind = facts["kind"].as_str().unwrap_or("");
+    if !matches!(kind, "Forge" | "NeoForge" | "Fabric" | "Paper" | "Bukkit") {
+        return Ok(None);
+    }
+    let entry = if facts["managed"] == true {
+        MANAGED_TARGET
+    } else if let Some(jar) = facts["launchJar"].as_str() {
+        jar
+    } else {
+        return Ok(None);
+    };
+    Ok(selected
+        .filter(|s| !s.is_empty())
+        .is_none_or(|s| s == entry)
+        .then(|| (entry.into(), kind.into())))
 }
-
 fn jar_arguments(root: &Path, jar: &str) -> Result<Vec<String>, String> {
     if !inspect::filename(jar)
         || !jar.to_ascii_lowercase().ends_with(".jar")

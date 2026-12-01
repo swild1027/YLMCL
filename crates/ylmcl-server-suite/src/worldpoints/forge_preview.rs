@@ -17,6 +17,31 @@ pub(super) fn marker(job: &Path, name: &str) -> Result<String> {
     fs::read_to_string(path).map_err(err)
 }
 
+pub(super) fn verified_worlds(root: &Path, reported: &str) -> Result<BTreeSet<String>> {
+    let worlds: BTreeSet<String> =
+        serde_json::from_value(inspect::inspect(root)?["worlds"].clone()).map_err(err)?;
+    let mut found = BTreeSet::new();
+    for origin in reported.lines() {
+        let path = Path::new(origin);
+        let name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .filter(|s| inspect::filename(s))
+            .ok_or("世界名称无效")?;
+        if !path.is_absolute()
+            || !worlds.contains(name)
+            || !found.insert(name.to_owned())
+            || fs::canonicalize(path).map_err(err)?
+                != fs::canonicalize(root.join(name)).map_err(err)?
+        {
+            return Err("固定视图不属于本次登记世界".into());
+        }
+    }
+    if worlds.is_empty() || worlds != found {
+        return Err("活动世界与登记范围不同，请核对目录或停服取点。".into());
+    }
+    Ok(worlds)
+}
 /// Only the per-registration, matching, atomically published view is consumable.
 /// Never fall back to the running server's files.
 #[cfg(any(test, feature = "forge-capture-preview"))]
@@ -36,16 +61,12 @@ pub(super) fn ingest_from(dir: &Path, root: &Path, req: &Value, session: &Path) 
     if marker(&job, "claimed")? != id || job.join("failed").try_exists().map_err(err)? {
         return Err("游戏侧取点未成功".into());
     }
-    let facts = inspect::inspect(root)?;
-    let world = field(&facts, "levelName")?;
-    let origin = PathBuf::from(marker(&job, "origin")?);
-    if !origin.is_absolute()
-        || facts["worlds"] != json!([world])
-        || fs::canonicalize(origin).map_err(err)?
-            != fs::canonicalize(root.join(world)).map_err(err)?
-    {
-        return Err("快照与登记的世界范围不一致".into());
-    }
+    let source = if job.join("origins").try_exists().map_err(err)? {
+        "origins"
+    } else {
+        "origin"
+    };
+    let worlds = verified_worlds(root, &marker(&job, source)?)?;
     let at: u64 = marker(&job, "captured-ms")?.parse().map_err(err)?;
     let ready = job.join("ready");
     let record = point_file(&vault(dir), id)?;
@@ -53,24 +74,24 @@ pub(super) fn ingest_from(dir: &Path, root: &Path, req: &Value, session: &Path) 
         let point = read_point(&vault(dir), id)?;
         if point.created_at_ms != at
             || point.name != req["name"].as_str().unwrap_or("").trim()
-            || point.worlds.len() != 1
-            || !point.worlds.contains_key(world)
+            || !point.worlds.keys().eq(worlds.iter())
         {
             return Err("回退点编号冲突".into());
         }
         serde_json::to_value(point).map_err(err)?
     } else {
         inspect::plain(&ready)?;
-        inspect::plain(&ready.join(world))?;
-        if fs::read_dir(&ready).map_err(err)?.count() != 1
-            || !inspect::plain(&ready.join(world).join("level.dat"))?.is_file()
-            || ready
-                .join(world)
-                .join("session.lock")
-                .try_exists()
-                .map_err(err)?
-        {
-            return Err("固定视图缺少完整世界".into());
+        if fs::read_dir(&ready).map_err(err)?.count() != worlds.len() {
+            return Err("固定视图世界数不一致".into());
+        }
+        for world in &worlds {
+            let dir = ready.join(world);
+            if !inspect::plain(&dir)?.is_dir()
+                || !inspect::plain(&dir.join("level.dat"))?.is_file()
+                || dir.join("session.lock").try_exists().map_err(err)?
+            {
+                return Err("固定视图缺少完整世界".into());
+            }
         }
         capture_locked(dir, &ready, req, Some(at))?
     };
@@ -89,6 +110,26 @@ pub(super) fn ingest_from(dir: &Path, root: &Path, req: &Value, session: &Path) 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn split_worlds_must_match_exactly_before_any_point_is_published() {
+        let temp = tempfile::tempdir().unwrap();
+        let mut roots = Vec::new();
+        for name in ["world", "world_nether", "world_the_end"] {
+            let dir = temp.path().join(name);
+            fs::create_dir(&dir).unwrap();
+            fs::write(dir.join("level.dat"), b"test").unwrap();
+            roots.push(dir.to_str().unwrap().to_owned());
+        }
+        assert_eq!(
+            verified_worlds(temp.path(), &roots.join("\n"))
+                .unwrap()
+                .len(),
+            3
+        );
+        assert!(verified_worlds(temp.path(), &roots[..2].join("\n")).is_err());
+        roots.push(roots[0].clone());
+        assert!(verified_worlds(temp.path(), &roots.join("\n")).is_err());
+    }
 
     #[test]
     fn never_falls_back_to_live_or_partially_captured_worlds() {

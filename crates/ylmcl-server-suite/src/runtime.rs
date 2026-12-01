@@ -264,11 +264,11 @@ impl Runtime {
             cmd.creation_flags(0x08000000);
         }
         cmd.args(jvm_options);
-        if jar == crate::modpacks::STOCK_FORGE {
+        if jar != crate::modpacks::MANAGED_TARGET && !jar.to_ascii_lowercase().ends_with(".jar") {
             cmd.arg("@user_jvm_args.txt");
         }
         if let Some(session) = &capture {
-            cmd.arg(format!("-Dylmcl.capture.session={}", session.display()));
+            cmd.arg(session);
         }
         let mut p = cmd
             .current_dir(root)

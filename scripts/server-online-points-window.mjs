@@ -95,7 +95,7 @@ export async function checkOnlinePoints({
     await click("备份");
     if (fabric)
       await poll(
-        async () => (await text())?.includes("Fabric 26.3 · Loader 0.20.1"),
+        async () => (await text())?.includes("Fabric ·"),
         "correct Fabric platform",
       );
     await click("启用在线取点…");

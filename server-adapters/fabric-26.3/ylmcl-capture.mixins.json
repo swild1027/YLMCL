@@ -1,8 +1,0 @@
-{
-  "required": true,
-  "minVersion": "0.8",
-  "package": "org.ylmcl.capture.mixin",
-  "plugin": "org.ylmcl.capture.CaptureGate",
-  "mixins": ["DedicatedTick"],
-  "injectors": { "defaultRequire": 1 }
-}
