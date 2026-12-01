@@ -1,0 +1,432 @@
+// Local world checkpoints and panel-owned backups are deliberately separate stores.
+function backupSize(n) {
+  if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return "未知";
+  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
+  let unit = 0;
+  while (n >= 1024 && unit < units.length - 1) {
+    n /= 1024;
+    unit++;
+  }
+  return (
+    (unit ? n.toLocaleString("zh-CN", { maximumFractionDigits: 2 }) : n) +
+    " " +
+    units[unit]
+  );
+}
+function confirmPointAction(view, title, description, action) {
+  const dialog = el("dialog", null, "rollback-dialog"),
+    heading = el("h2", title);
+  dialog.setAttribute("aria-label", title);
+  const cancel = buttonElement("取消"),
+    ok = taskButton("确认" + action.label, async () => {
+      cancel.disabled = true;
+      try {
+        await action.run();
+        if (dialog.open) dialog.close();
+      } catch (e) {
+        message.textContent = e.message;
+      } finally {
+        cancel.disabled = false;
+      }
+    });
+  cancel.onclick = () => dialog.close();
+  dialog.addEventListener("cancel", (e) => {
+    if (cancel.disabled) e.preventDefault();
+  });
+  const message = el("p", description);
+  message.setAttribute("role", "status");
+  dialog.append(heading, message);
+  row(dialog, cancel, ok);
+  view.append(dialog);
+  dialog.addEventListener("close", () => dialog.remove(), { once: true });
+  dialog.showModal();
+  cancel.focus();
+}
+async function renderWorldPoints(view, status) {
+  const id = server,
+    stopped = ["stopped", "failed"].includes(status.state);
+  const intro = group(view, "给当前世界留一个回退点");
+  intro.classList.add("worldpoint-create");
+  intro.append(
+    el(
+      "p",
+      "只保护识别到的世界目录，包含其中的维度和玩家数据。相同的数据块只存一次；插件、核心和外部数据库不在范围内。",
+    ),
+  );
+  const name = inputText(intro, "回退点名称（可选）");
+  name.placeholder = "例如：开荒第一周";
+  name.maxLength = 80;
+  const progress = el("p");
+  progress.setAttribute("role", "status");
+  const create = button(
+    "创建世界回退点",
+    async () => {
+      progress.textContent = "正在读取世界并保存新增数据块…";
+      try {
+        const result = await rpc("createWorldPoint", {
+          id,
+          name: name.value,
+          requestId: intent(),
+        });
+        if (!view.isConnected) return;
+        selected = result.id;
+        name.value = "";
+        await load();
+        progress.textContent =
+          "回退点已保存 · 新增块数据 " + backupSize(result.addedPackedBytes);
+      } catch (e) {
+        if (view.isConnected) progress.textContent = e.message;
+      }
+    },
+    true,
+  );
+  create.disabled = !stopped;
+  intro.append(create, progress);
+  if (!stopped)
+    progress.textContent = "世界运行中。请保存并停服后创建；不会自动停服。";
+  const panel = group(view, "已保存的回退点"),
+    summary = el("p"),
+    body = el("div");
+  panel.append(summary, body);
+  let selected = "";
+  async function load() {
+    const list = await rpc("worldPoints", { id });
+    if (!view.isConnected) return;
+    summary.textContent =
+      list.points.length +
+      " 个回退点 · 仓库文件合计 " +
+      backupSize(list.repositoryBytes);
+    body.replaceChildren();
+    if (!list.points.length) {
+      body.append(
+        el("p", "还没有世界回退点。整服备份仍在旁边的「整服备份」中。"),
+      );
+      return;
+    }
+    const panes = el("div", null, "backup-panes"),
+      choices = el("div", null, "point-choices"),
+      detail = el("section", null, "backup-detail");
+    body.append(panes);
+    panes.append(choices, detail);
+    function select(p) {
+      selected = p.id;
+      for (const b of choices.children)
+        b.setAttribute("aria-pressed", String(b.dataset.id === selected));
+      detail.replaceChildren(
+        el("h3", p.name || when(p.createdAt)),
+        el(
+          "p",
+          Object.keys(p.worlds).join("、") + " · " + p.fileCount + " 个文件",
+        ),
+      );
+      const facts = el("dl", null, "point-sizes");
+      for (const [label, value] of [
+        ["存档原始大小", p.logicalBytes],
+        ["本次新增入库块（含元数据）", p.addedPackedBytes],
+      ]) {
+        const pair = el("div");
+        pair.append(el("dt", label), el("dd", backupSize(value)));
+        facts.append(pair);
+      }
+      detail.append(
+        facts,
+        el(
+          "p",
+          "恢复副本不会更改原服。要替换正在使用的存档，须先停服，再确认回退。",
+        ),
+      );
+      const rollback = taskButton("回到这个时间点…", () =>
+        confirmPointAction(
+          view,
+          "回退「" + serverCaption() + "」的世界？",
+          "将替换 " +
+            Object.keys(p.worlds).join("、") +
+            " 的地图和其中的玩家数据（含背包）。只替换这些世界，不改其他世界、插件或外部数据库。操作前自动留一个当前回退点。",
+          {
+            label: "回退世界",
+            run: async () => {
+              const result = await rpc("applyWorldPoint", {
+                id,
+                point: p.id,
+                requestId: intent(),
+              });
+              if (view.isConnected) {
+                await load();
+                note("已回退世界。刚才的状态保存在「回退前 · 自动留底」。");
+              }
+            },
+          },
+        ),
+      );
+      rollback.disabled = !stopped;
+      row(
+        detail,
+        button(
+          "恢复世界副本…",
+          async () => {
+            const folder = await rpc("pick", { kind: "folder" });
+            if (!folder || !detail.isConnected) return;
+            const out = await rpc("restoreWorldPoint", {
+              id,
+              point: p.id,
+              destination:
+                folder.replace(/[\\/]+$/, "") +
+                "/世界副本-" +
+                p.id.slice(0, 12),
+              requestId: intent(),
+            });
+            if (view.isConnected) note("世界副本已恢复到 " + out.destination);
+          },
+          true,
+        ),
+        rollback,
+        taskButton("移除这个回退点…", () =>
+          confirmPointAction(
+            view,
+            "移除「" + (p.name || when(p.createdAt)) + "」？",
+            "它将从时间轴消失。其他回退点不受影响；整理仓库后才会释放不再使用的块。",
+            {
+              label: "移除",
+              run: async () => {
+                await rpc("forgetWorldPoint", {
+                  id,
+                  point: p.id,
+                  requestId: intent(),
+                });
+                if (view.isConnected) await load();
+              },
+            },
+          ),
+        ),
+      );
+    }
+    for (const p of list.points) {
+      const b = buttonElement("");
+      b.dataset.id = p.id;
+      b.append(
+        el("strong", p.name || "世界回退点"),
+        el("small", when(p.createdAt)),
+      );
+      b.onclick = () => select(p);
+      choices.append(b);
+    }
+    select(list.points.find((p) => p.id === selected) || list.points[0]);
+  }
+  const maintain = inlineAction(panel, "仓库空间");
+  maintain.append(
+    el(
+      "p",
+      "总量按仓库文件长度计算，不含文件系统分配开销。整理只回收没有回退点引用的数据，不会按年龄删除回退点。",
+    ),
+  );
+  maintain.append(
+    button("整理未引用数据", async () => {
+      const v = await rpc("compactWorldPoints", { id, requestId: intent() });
+      if (!view.isConnected) return;
+      await load();
+      note("整理完成，本次释放 " + backupSize(v.releasedBytes));
+    }),
+  );
+  await load();
+}
+
+async function renderPanelBackups(view, current) {
+  const id = current.id,
+    native = current.provider === "pterodactyl";
+  const panel = group(view, native ? "翼龙原生备份" : "MCSManager 存档归档");
+  panel.append(
+    el(
+      "p",
+      native
+        ? "任务由面板执行并占用面板配额。本机不下载整服，也不对远端备份做分块去重。"
+        : "远端将所选目录压缩为 ZIP，不是分块回退点。只在面板报告停服时提交；归档期间请保持停服。ZIP 可见不代表内容已验证。",
+    ),
+  );
+  const statusLine = el("p");
+  statusLine.setAttribute("role", "status");
+  const chooser = el("div"),
+    actions = el("div", null, "row"),
+    body = el("div");
+  panel.append(chooser, actions, statusLine, body);
+  let page = 1,
+    seq = 0,
+    working = false,
+    optionsPage = 1;
+  const chosen = new Set();
+  async function folders() {
+    const result = await rpc("panelBackupList", {
+      id,
+      folders: true,
+      page: optionsPage,
+    });
+    if (!view.isConnected) return;
+    if (optionsPage === 1) {
+      chooser.replaceChildren(el("h3", "选择存档目录"));
+      chosen.clear();
+    }
+    for (const item of result.rows) {
+      const label = el("label", null, "toggle"),
+        check = el("input");
+      check.type = "checkbox";
+      check.value = item.name;
+      check.onchange = () =>
+        check.checked ? chosen.add(item.name) : chosen.delete(item.name);
+      label.append(check, document.createTextNode(item.name));
+      chooser.append(label);
+    }
+    if (result.hasNext) {
+      const b = taskButton("更多目录", async () => {
+        optionsPage++;
+        try {
+          await folders();
+          b.remove();
+        } catch (e) {
+          optionsPage--;
+          throw e;
+        }
+      });
+      chooser.append(b);
+    }
+  }
+  let formLoaded = false,
+    requested = "";
+  async function load() {
+    const turn = ++seq;
+    clearTimeout(dashboardTimer);
+    const v = await rpc("panelBackupList", { id, page });
+    const included = v.rows.find((r) => r.id === requested);
+    if (native && requested && !included) {
+      const receipt = await rpc("panelBackupReceipt", {
+        id,
+        backupId: requested,
+      });
+      v.rows.unshift(receipt);
+    }
+    if (turn !== seq || !view.isConnected) return;
+    actions.replaceChildren();
+    body.replaceChildren();
+    if (!native && v.canCreate && !formLoaded) {
+      await folders();
+      if (turn !== seq || !view.isConnected) return;
+      formLoaded = true;
+    }
+    chooser.hidden = native || !v.canCreate;
+    const refresh = taskButton("刷新清单", load);
+    actions.append(refresh);
+    if (v.canCreate) {
+      actions.prepend(
+        button(
+          native ? "创建面板备份" : "提交停服 ZIP 归档",
+          async () => {
+            if (working) return;
+            if (!native && !chosen.size)
+              throw Error("请先选择要归档的世界目录。");
+            working = true;
+            try {
+              const result = await rpc("panelCreateBackup", {
+                id,
+                ...(native
+                  ? {
+                      name:
+                        current.name +
+                        " · " +
+                        new Date().toLocaleString("zh-CN", { hour12: false }),
+                    }
+                  : {}),
+                folders: [...chosen],
+                requestId: intent(),
+              });
+              if (!view.isConnected) return;
+              requested = result.id;
+              statusLine.textContent =
+                (native ? "面板已接受 · " : "归档请求已接受 · ") +
+                result.name +
+                "。完成情况以面板清单为准。";
+              page = 1;
+              await load();
+            } finally {
+              working = false;
+            }
+          },
+          true,
+        ),
+      );
+    } else {
+      body.append(
+        el(
+          "p",
+          !current.backupWrite
+            ? "这条连接只查看备份。需要创建时，在运行页的管理连接中单独授权。"
+            : native
+              ? "当前权限或剩余备份配额不足，不能创建新备份。"
+              : "面板尚未确认实例已停服，不能提交 ZIP。",
+        ),
+      );
+    }
+    if (native && v.limit != null)
+      body.append(
+        el("p", "面板配额：" + (v.total ?? "未知") + " / " + v.limit),
+      );
+    if (!v.rows.length)
+      body.append(
+        el(
+          "p",
+          native
+            ? "这一页没有面板备份。"
+            : "未在实例根目录看到 YLMCL 提交的归档。",
+        ),
+      );
+    for (const item of v.rows) {
+      const state = {
+        pending: "进行中",
+        complete: "面板报告已完成",
+        failed: "面板报告失败",
+        visible: "ZIP 文件可见 · 内容未校验",
+      }[item.state];
+      const whenSeen = item.time && new Date(item.time);
+      const displayed =
+        whenSeen && !Number.isNaN(whenSeen.valueOf())
+          ? whenSeen.toLocaleString("zh-CN", { hour12: false })
+          : item.time;
+      const line = entry(
+        body,
+        item.name || item.id,
+        [state, displayed, backupSize(item.bytes)].filter(Boolean).join(" · "),
+      );
+      if ((item.id || item.name) === requested) {
+        line.dataset.receipt = "true";
+        if (native && item.state !== "pending")
+          statusLine.textContent = "本次备份 · " + state + "。";
+      }
+    }
+    if (page > 1)
+      actions.append(
+        taskButton("上一页", async () => {
+          page--;
+          await load();
+        }),
+      );
+    if (v.hasNext)
+      actions.append(
+        taskButton("下一页", async () => {
+          page++;
+          await load();
+        }),
+      );
+    if (native && v.rows.some((r) => r.state === "pending"))
+      dashboardTimer = setTimeout(() => {
+        if (view.isConnected && !working)
+          load().catch((e) => {
+            if (view.isConnected) statusLine.textContent = e.message;
+          });
+      }, 3500);
+  }
+  try {
+    await load();
+  } catch (e) {
+    if (view.isConnected) {
+      statusLine.textContent = e.message;
+      actions.replaceChildren(taskButton("重试读取", load));
+    }
+  }
+}

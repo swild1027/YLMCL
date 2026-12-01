@@ -18,6 +18,7 @@ mod rollback;
 mod runtime;
 mod service;
 mod snapshot_files;
+mod worldpoints;
 #[global_allocator]
 static ALLOCATOR: mimalloc::MiMalloc = mimalloc::MiMalloc;
 #[cfg(windows)]

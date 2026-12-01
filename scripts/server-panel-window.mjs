@@ -17,6 +17,10 @@ export async function checkPanelWorkspace({
     instance = "test-instance",
     daemon = "test-node";
   const writes = [];
+  const archives = [],
+    panelsnaps = [];
+  let backupPerm = true,
+    forceDone = false;
   let state = 0,
     rejectPower = false,
     disappear = false;
@@ -63,12 +67,68 @@ export async function checkPanelWorkspace({
             uuid: pteroIdentity,
             identifier: "test1234",
             name: "翼龙测试",
+            feature_limits: { backups: 3 },
           },
           meta: {
             is_server_owner: false,
-            user_permissions: ["control.start", "file.read-content"],
+            user_permissions: [
+              "control.start",
+              "file.read-content",
+              "backup.read",
+              ...(backupPerm ? ["backup.create"] : []),
+            ],
           },
         });
+      const backupRow = (x) => ({
+        attributes: {
+          ...x,
+          ...(forceDone
+            ? {
+                completed_at: "2026-01-01T00:01:00Z",
+                is_successful: true,
+                bytes: 12345,
+              }
+            : {}),
+        },
+      });
+      if (u.pathname.startsWith("/desk/api/client/servers/test1234/backups/")) {
+        const item = panelsnaps.find(
+          (s) => s.uuid === u.pathname.split("/").at(-1),
+        );
+        assert.ok(item);
+        return out(backupRow(item));
+      }
+      if (u.pathname === "/desk/api/client/servers/test1234/backups") {
+        if (request.method === "GET")
+          return out({
+            // Exercise pinning by the creation receipt when the selected page doesn't contain it.
+            data: [],
+            meta: {
+              pagination: {
+                total: panelsnaps.length,
+                total_pages: panelsnaps.length ? 2 : 1,
+                current_page: 1,
+              },
+            },
+          });
+        assert.equal(request.method, "POST");
+        assert.ok(backupPerm);
+        let body = "";
+        request.on("data", (c) => (body += c));
+        request.on("end", () => {
+          const a = {
+            name: JSON.parse(body).name,
+            uuid: randomUUID(),
+            is_successful: false,
+            completed_at: null,
+            created_at: "2026-01-01T00:00:00Z",
+            bytes: 0,
+          };
+          panelsnaps.push(a);
+          out({ attributes: a });
+        });
+        return;
+      }
       if (u.pathname.endsWith("/resources"))
         return out({
           attributes: { current_state: pteroSignal ? "running" : "offline" },
@@ -123,6 +183,26 @@ export async function checkPanelWorkspace({
       return send(null, 403);
     if (disappear) {
       response.destroy();
+      return;
+    }
+    if (u.pathname === "/desk/api/files/list") {
+      const all = [
+        { name: "world", type: 0 },
+        ...archives.map((name) => ({ name, type: 1, size: 16384 })),
+      ].filter((i) => i.name.includes(u.searchParams.get("file_name") || ""));
+      return send({ items: all, total: all.length });
+    }
+    if (u.pathname === "/desk/api/files/compress") {
+      assert.equal(request.method, "POST");
+      let body = "";
+      request.on("data", (c) => (body += c));
+      request.on("end", () => {
+        const args = JSON.parse(body);
+        assert.equal(args.type, 1);
+        assert.deepEqual(args.targets, ["/world"]);
+        archives.push(args.source.slice(1));
+        send(true);
+      });
       return;
     }
     if (u.pathname === "/desk/api/instance")
@@ -211,6 +291,14 @@ export async function checkPanelWorkspace({
     );
     const target = (await rpc("list")).find((x) => x.provider === "mcsm");
     assert.equal(target.name, "北岸测试服");
+    await assert.rejects(
+      rpc("panelCreateBackup", {
+        id: target.id,
+        folders: ["world"],
+        requestId: "c".repeat(32),
+      }),
+      /没有开启/,
+    );
     const envelope = await fs.readFile(
       path.join(data, "server-suite/data/panels", target.id + ".panel"),
     );
@@ -267,12 +355,38 @@ export async function checkPanelWorkspace({
       config,
     );
     assert.deepEqual(writes, []);
-    await rpc("panelConnect", { base, key, daemon, instance, power: true });
+    await rpc("panelConnect", {
+      base,
+      key,
+      daemon,
+      instance,
+      power: true,
+      backupWrite: true,
+    });
     await inFrame(
       "(async()=>{await listServers(" +
         JSON.stringify(target.id) +
         ');await show("overview")})()',
     );
+    await click("备份");
+    await poll(
+      () =>
+        inFrame(
+          '!![...document.querySelectorAll("#content label")].find(n=>n.textContent==="world")',
+        ),
+      "archive folder choices",
+    );
+    await inFrame(
+      '[...document.querySelectorAll("#content label")].find(n=>n.textContent==="world").querySelector("input").click();void 0',
+    );
+    await click("提交停服 ZIP 归档");
+    await poll(
+      () => inFrame('document.body.innerText.includes("ZIP 文件可见")'),
+      "archive is visible, not verified hot backup",
+    );
+    assert.equal(archives.length, 1);
+    await capture("mcsm-archive");
+    await click("运行");
     await click("启动这台游戏服");
     await poll(
       () =>
@@ -281,6 +395,22 @@ export async function checkPanelWorkspace({
         ),
       "power acknowledged and observed",
     );
+    await assert.rejects(
+      rpc("panelCreateBackup", {
+        id: target.id,
+        folders: ["world"],
+        requestId: "d".repeat(32),
+      }),
+      /停服/,
+    );
+    assert.equal(archives.length, 1);
+    const replay = await rpc("panelCreateBackup", {
+      id: target.id,
+      folders: ["world"],
+      requestId: archives[0].slice("ylmcl-archive-".length, -4),
+    });
+    assert.equal(replay.name, archives[0]);
+    assert.equal(archives.length, 1);
     const token = "b".repeat(32);
     await rpc("panelPower", {
       id: target.id,
@@ -340,7 +470,13 @@ export async function checkPanelWorkspace({
       (await rpc("list")).some((x) => x.provider === "mcsm"),
       false,
     );
-    const ptero = { provider: "pterodactyl", base, key, power: true };
+    const ptero = {
+      provider: "pterodactyl",
+      base,
+      key,
+      power: true,
+      backupWrite: true,
+    };
     const page1 = await rpc("panelDiscover", { ...ptero, page: 1 });
     assert.equal(page1.next, 2);
     assert.equal(page1.instances[0].instance, "primary");
@@ -355,6 +491,32 @@ export async function checkPanelWorkspace({
         JSON.stringify(linked.id) +
         ');await show("overview")})()',
     );
+    await click("备份");
+    await click("创建面板备份");
+    await poll(
+      () =>
+        inFrame(
+          'document.querySelector("#content").innerText.includes("进行中")',
+        ),
+      "Pterodactyl accepted is not complete",
+    );
+    assert.equal(panelsnaps.length, 1);
+    forceDone = true;
+    await poll(
+      () =>
+        inFrame(
+          'document.querySelector("#content").innerText.includes("面板报告已完成")',
+        ),
+      "native asynchronous completion",
+    );
+    await capture("ptero-backups");
+    backupPerm = false;
+    await assert.rejects(
+      rpc("panelCreateBackup", { id: linked.id, requestId: "f".repeat(32) }),
+      /配额|权限/,
+    );
+    assert.equal(panelsnaps.length, 1);
+    await click("运行");
     await click("启动这台游戏服");
     await poll(
       () =>

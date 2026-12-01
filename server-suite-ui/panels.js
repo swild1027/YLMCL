@@ -38,6 +38,7 @@ function renderPanelConnection(view, choices) {
       "允许对这台游戏服发送启停请求（仍受面板账号权限限制）",
     ),
   );
+  const backupGrant = panelBackupGrant();
   const connect = taskButton("验证并接入", async () => {
     const target = selection();
     if (!target?.instance || (provider.value === "mcsm" && !target.daemon)) {
@@ -50,6 +51,7 @@ function renderPanelConnection(view, choices) {
       key: key.value,
       ...target,
       power: control.checked,
+      backupWrite:backupGrant.input.checked,
     });
     if (!box.isConnected) return;
     key.value = "";
@@ -145,7 +147,7 @@ function renderPanelConnection(view, choices) {
   box.insertBefore(discover, manual.previousElementSibling);
   box.insertBefore(selector, manual.previousElementSibling);
   selector.after(more);
-  box.append(label, message, connect);
+  box.append(label, backupGrant.label, message, connect);
   view.append(box);
 }
 
@@ -158,6 +160,7 @@ async function renderPanelWorkspace(view, current, section) {
     $("h1").textContent = current.name;
     $("#page-target").textContent = current.kind;
   } else $("#page-target").textContent = current.name;
+  if (section === "panelBackups") {await renderPanelBackups(view,current);return;}
   if (section === "config") {
     await renderPanelConfig(view, current);
     return;
@@ -329,10 +332,11 @@ async function renderPanelWorkspace(view, current, section) {
       const power = el("input");
       power.type = "checkbox";
       power.checked = current.power;
+      const backupGrant=panelBackupGrant(current.backupWrite);
       const label = el("label", null, "toggle");
       label.append(power, document.createTextNode("允许启停这台实例"));
       renew.append(
-        label,
+        label, backupGrant.label,
         taskButton("验证并保存", async () => {
           if (!secret.value.trim()) throw Error("请输入用于这台面板的密钥。");
           const result = await rpc("panelConnect", {
@@ -342,6 +346,7 @@ async function renderPanelWorkspace(view, current, section) {
             instance: current.instance,
             key: secret.value,
             power: power.checked,
+            backupWrite:backupGrant.input.checked,
           });
           secret.value = "";
           if (!view.isConnected) return;
@@ -445,4 +450,10 @@ async function renderPanelConfig(view, current) {
     }
   }
   await readConfig();
+}
+
+function panelBackupGrant(allowed=false){
+  const input=el("input");input.type="checkbox";input.checked=!!allowed;
+  const label=el("label",null,"toggle");label.append(input,document.createTextNode("允许在此实例创建面板备份或 ZIP 归档"));
+  return {input,label};
 }

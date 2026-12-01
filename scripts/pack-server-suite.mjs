@@ -112,6 +112,7 @@ try {
           "terminal.js",
           "config-editor.js",
           "backup-timeline.js",
+          "worldpoints.js",
           "duty.js",
         ].flatMap((entry) => [
           Buffer.from("\n"),

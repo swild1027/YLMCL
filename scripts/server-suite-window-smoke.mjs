@@ -489,6 +489,8 @@ try {
   await inFrame(
     '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="备份").click();void 0',
   );
+  await poll(()=>inFrame('document.querySelector("h1").textContent==="世界回退点"'),"checkpoint context");
+  await inFrame('[...document.querySelectorAll("#section-nav button")].find(b=>b.textContent==="整服备份").click();void 0');
   await poll(
     () => inFrame('document.body.innerText.includes("还没有备份。")'),
     "backup context",

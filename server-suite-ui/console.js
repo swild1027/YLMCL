@@ -38,7 +38,9 @@ const pages = {
   logs: "终端",
   plugins: "模组插件",
   players: "玩家管理",
-  backups: "备份",
+  backups: "整服备份",
+  points: "世界回退点",
+  panelBackups: "面板备份",
   history: "维护与交班",
   preferences: "工作台设置",
 };
@@ -47,7 +49,7 @@ const areas = [
   {label:"运行", icon:"LayoutDashboard", pages:["overview","logs","history","preferences"]},
   {label:"玩家", icon:"Users", pages:["players"]},
   {label:"配置与扩展", icon:"SlidersHorizontal", pages:["config","plugins","startup"]},
-  {label:"备份", icon:"Archive", pages:["backups"]},
+  {label:"备份", icon:"Archive", pages:["points","backups"]},
 ];
 let returnContext;
 function openFromOverview(next, context) {
@@ -665,7 +667,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
   note("");
   const current = servers.find((s) => s.id === server);
   if (!current && page !== "create") page = "servers";
-  if (Boolean(current?.provider) && !["overview","logs","config","servers","create"].includes(page)) page = "overview";
+  if (Boolean(current?.provider) && !["overview","logs","config","panelBackups","servers","create"].includes(page)) page = "overview";
   rememberView();
   $("main").scrollTop = 0;
   document.body.dataset.page = page;
@@ -676,7 +678,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
   nav.replaceChildren();
   const remote = Boolean(current?.provider);
   if (remote && page === "logs") $("h1").textContent = current.provider === "pterodactyl" ? "日志文件" : "运行输出";
-  const availableAreas = remote ? [{label:"运行", icon:"LayoutDashboard", pages:["overview","logs"]},{label:"配置文件", icon:"FileCog", pages:["config"]}] : areas;
+  const availableAreas = remote ? [{label:"运行", icon:"LayoutDashboard", pages:["overview","logs"]},{label:"配置文件", icon:"FileCog", pages:["config"]},{label:"备份",icon:"Archive",pages:["panelBackups"]}] : areas;
   const activeArea = availableAreas.find(area => area.pages.includes(page));
   if (current) for (const area of availableAreas) {
     const b = taskButton("", () => show(area.pages[0]));
@@ -966,6 +968,8 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
         );
       }),
     );
+  } else if (page === "points") {
+    await renderWorldPoints(view,status);
   } else if (page === "backups") {
     await renderBackupTimeline(view, status);
   } else if (page === "preferences") {

@@ -27,6 +27,7 @@ export async function checkDuty({ inFrame, poll, capture, dir }) {
     );
   };
   await click("备份");
+  await click("整服备份");
   await ready(
     '!!document.querySelector(".backup-timeline button")',
     "selected snapshot",

@@ -2,7 +2,7 @@
 use super::{base_url, client, identifier, send, Binding};
 use serde_json::{json, Value};
 
-fn request(
+pub(super) fn request(
     b: &Binding,
     method: reqwest::Method,
     path: &str,
@@ -13,10 +13,10 @@ fn request(
         .bearer_auth(&b.key)
         .header("Accept", "application/json"))
 }
-fn instance_path(b: &Binding, suffix: &str) -> String {
+pub(super) fn instance_path(b: &Binding, suffix: &str) -> String {
     format!("api/client/servers/{}{}", b.instance, suffix)
 }
-async fn json_body(req: reqwest::RequestBuilder) -> Result<Value, String> {
+pub(super) async fn json_body(req: reqwest::RequestBuilder) -> Result<Value, String> {
     serde_json::from_slice(&send(req).await?).map_err(|_| "回应不是翼龙 Client API 数据".into())
 }
 pub(super) async fn discover(b: &Binding, page: u64) -> Result<Value, String> {
@@ -41,7 +41,7 @@ pub(super) async fn discover(b: &Binding, page: u64) -> Result<Value, String> {
     .then_some(page + 1);
     Ok(json!({"instances":instances,"next":next}))
 }
-async fn detail(b: &Binding) -> Result<Value, String> {
+pub(super) async fn detail(b: &Binding) -> Result<Value, String> {
     let v = json_body(request(b, reqwest::Method::GET, &instance_path(b, ""))?).await?;
     let attrs = &v["attributes"];
     let identity = attrs["uuid"]
@@ -53,7 +53,7 @@ async fn detail(b: &Binding) -> Result<Value, String> {
     }
     Ok(v)
 }
-fn permission(detail: &Value, action: &str) -> bool {
+pub(super) fn permission(detail: &Value, action: &str) -> bool {
     detail["meta"]["is_server_owner"] == true
         || detail["meta"]["user_permissions"]
             .as_array()

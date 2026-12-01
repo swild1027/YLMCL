@@ -268,6 +268,18 @@ pub(crate) fn apply(
         _ => "beforeRollback",
     };
     let safety = backup::snapshot(root, vault, trigger)?;
+    let count = publish(root, data, stage, steps, &BTreeSet::new())?;
+    Ok(json!({"backupId":id,"safetyBackupId":safety["id"],"count":count}))
+}
+
+fn publish(
+    root: &Path,
+    data: &Path,
+    stage: tempfile::TempDir,
+    steps: Vec<Step>,
+    removals: &BTreeSet<PathBuf>,
+) -> Result<usize, String> {
+    let next = stage.path().join("next");
     let journal = data.join(JOURNAL);
     let mut tx = Rollback {
         stage: stage.path().to_owned(),
@@ -283,8 +295,10 @@ pub(crate) fn apply(
                 mkdir_parent(&old)?;
                 fs::rename(&live, old).map_err(|e| e.to_string())?;
             }
-            mkdir_parent(&live)?;
-            fs::rename(next.join(&step.path), &live).map_err(|e| e.to_string())?;
+            if !removals.contains(&step.path) {
+                mkdir_parent(&live)?;
+                fs::rename(next.join(&step.path), &live).map_err(|e| e.to_string())?;
+            }
         }
         tx.committed = true;
         store(&journal, &json!(tx))?;
@@ -298,7 +312,60 @@ pub(crate) fn apply(
         ));
     }
     result?;
-    Ok(json!({"backupId":id,"safetyBackupId":safety["id"],"count":tx.steps.len()}))
+    Ok(tx.steps.len())
+}
+
+/// Replace the direct members of the chosen worlds. Keep session.lock itself in place
+/// so the running-process exclusion stays valid for the entire transaction.
+pub(crate) fn publish_worlds(
+    root: &Path,
+    data: &Path,
+    stage: tempfile::TempDir,
+    worlds: &[String],
+) -> Result<usize, String> {
+    let mut removals = BTreeSet::new();
+    let mut steps = Vec::new();
+    for world in worlds {
+        let rel = Path::new(world);
+        let live = root.join(rel);
+        let next = stage.path().join("next").join(rel);
+        if item(root, rel)?.is_none() {
+            steps.push(Step {
+                path: rel.into(),
+                existed: false,
+            });
+            continue;
+        }
+        if !plain(&live)?.is_dir() {
+            return Err("目标世界路径不是文件夹".into());
+        }
+        let mut members = BTreeSet::new();
+        for folder in [&live, &next] {
+            for entry in fs::read_dir(folder).map_err(|e| e.to_string())? {
+                let name = entry
+                    .map_err(|e| e.to_string())?
+                    .file_name()
+                    .into_string()
+                    .map_err(|_| "世界文件名编码无效")?;
+                if name == "session.lock" {
+                    continue;
+                }
+                if !filename(&name) {
+                    return Err("世界成员路径无效".into());
+                }
+                members.insert(name);
+            }
+        }
+        for name in members {
+            let p = rel.join(name);
+            let existed = item(root, &p)?.is_some();
+            if item(&stage.path().join("next"), &p)?.is_none() {
+                removals.insert(p.clone());
+            }
+            steps.push(Step { path: p, existed });
+        }
+    }
+    publish(root, data, stage, steps, &removals)
 }
 
 #[cfg(test)]

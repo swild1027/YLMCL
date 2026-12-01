@@ -27,7 +27,7 @@ const out = mkdtempSync(path.join(folder, "observations-"));
 const ui = "server-suite-ui/";
 const modules = [
   "console",
-  ...(product?["workspace","panels"]:[]),
+  ...(product?["workspace","panels","worldpoints"]:[]),
   "dashboard",
   "virtual-list",
   "jvm-editor",
@@ -208,6 +208,7 @@ function installHost({ remember, hold, stopped, product, hidden }) {
           jvmArgs: "-Xmx2G",
         };
         break;
+      case "worldPoints":value={points:[],repositoryBytes:0};break;
       case "backupInventory":value={counts:{config:1},rows:[{path:"server.properties",category:"config",sha256:"1".repeat(64)}],total:1,next:null,external:[],checked:null};break;
       case "pendingSummary": value={count:1};break;
       case "trialCopies": value=[];break;
@@ -374,6 +375,7 @@ try {
         assert(record.hiddenHistory && record.powerAfter);
       } else if (sample === "backup-actions") {
         await btn(product?"备份":"时光机备份").click();
+        if(product)await btn("整服备份").click();
         const restore=product?f.getByRole("button",{name:/^恢复到「/}):btn("局部恢复…");
         await restore.waitFor();
         record.scopeVisible = await restore.isVisible();

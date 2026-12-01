@@ -12,6 +12,7 @@ use std::{
     time::Duration,
 };
 
+mod backups;
 mod pterodactyl;
 
 #[derive(Clone, Copy, Deserialize, Serialize, PartialEq)]
@@ -45,6 +46,8 @@ struct Binding {
     name: String,
     power: bool,
     can_read_file: bool,
+    #[serde(default)]
+    backup_write: bool,
 }
 fn base_url(input: &str) -> Result<Url, String> {
     let mut url = Url::parse(input.trim()).map_err(|_| "请输入完整的面板 HTTPS 地址")?;
@@ -91,7 +94,7 @@ fn binding_id(b: &Binding) -> String {
     )
 }
 fn public(b: &Binding) -> Value {
-    json!({"id":binding_id(b),"provider":b.provider,"kind":b.provider.label(),"name":b.name,"root":b.base,"daemon":b.daemon,"instance":b.instance,"power":b.power,"canReadFile":b.can_read_file})
+    json!({"id":binding_id(b),"provider":b.provider,"kind":b.provider.label(),"name":b.name,"root":b.base,"daemon":b.daemon,"instance":b.instance,"power":b.power,"canReadFile":b.can_read_file,"backupWrite":b.backup_write})
 }
 fn file(dir: &Path, id: &str) -> Result<PathBuf, String> {
     if !id
@@ -178,6 +181,16 @@ async fn send(req: reqwest::RequestBuilder) -> Result<Vec<u8>, String> {
     }
     Ok(bytes)
 }
+fn mcsm_auth(b: &Binding, req: reqwest::RequestBuilder, instance: bool) -> reqwest::RequestBuilder {
+    let req = req
+        .header("X-Requested-With", "XMLHttpRequest")
+        .query(&[("apikey", &b.key)]);
+    if instance {
+        req.query(&[("daemonId", &b.daemon), ("uuid", &b.instance)])
+    } else {
+        req
+    }
+}
 async fn request(b: &Binding, route: &str, instance: bool, write: bool) -> Result<Value, String> {
     let url = base_url(&b.base)?.join(route).map_err(|_| "面板路径无效")?;
     let client = client()?;
@@ -191,18 +204,16 @@ async fn request(b: &Binding, route: &str, instance: bool, write: bool) -> Resul
     } else {
         client.get(url)
     };
-    req = req
-        .header("X-Requested-With", "XMLHttpRequest")
-        .query(&[("apikey", &b.key)]);
-    if instance {
-        req = req.query(&[("daemonId", &b.daemon), ("uuid", &b.instance)]);
-    }
+    req = mcsm_auth(b, req, instance);
     if route == "api/auth" {
         req = req.query(&[("advanced", "true")]);
     }
     if route.ends_with("/outputlog") {
         req = req.query(&[("size", "8192")]);
     }
+    mcsm_response(req).await
+}
+async fn mcsm_response(req: reqwest::RequestBuilder) -> Result<Value, String> {
     let bytes = send(req).await?;
     let v: Value = serde_json::from_slice(&bytes).map_err(|_| "回应不是 MCSManager API 数据")?;
     if v["status"] != 200 {
@@ -254,6 +265,7 @@ pub async fn dispatch(data: &Path, req: &Value) -> Result<Value, String> {
             provider,
             identity: String::new(),
             can_read_file: true,
+            backup_write: req["backupWrite"] == true,
             base: base_url(field(req, "base")?)?.to_string(),
             key: key.into(),
             daemon: String::new(),
@@ -311,12 +323,17 @@ pub async fn dispatch(data: &Path, req: &Value) -> Result<Value, String> {
         fs::remove_file(file(&dir, id)?).map_err(|e| e.to_string())?;
         return Ok(Value::Null);
     }
+    if op == "panelCreateBackup" {
+        return backups::create(&dir, id, req).await;
+    }
     if op == "panelPower" {
         return change_power(&dir, id, req).await;
     }
     let b = load(&dir, id)?;
     match op {
         "panelStatus" => status(&b).await,
+        "panelBackupReceipt"=>backups::receipt(&b,req).await,
+        "panelBackupList" => backups::list(&b, req).await,
         "panelConfig" | "panelSaveConfig" => {
             let text = if b.provider == Provider::Pterodactyl {
                 pterodactyl::text_file(&b, "/server.properties").await?

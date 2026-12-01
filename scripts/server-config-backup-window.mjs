@@ -125,6 +125,21 @@ export async function checkConfigBackup({ inFrame, poll, capture, root }) {
   );
 
   await click("备份");
+  await poll(()=>inFrame('document.querySelector("h1").textContent==="世界回退点"'),"world checkpoints area");
+  await poll(()=>inFrame('[...document.querySelectorAll("button")].some(b=>b.textContent==="创建世界回退点" && !b.disabled)'),"checkpoint controls loaded");
+  await click("创建世界回退点");
+  await poll(()=>inFrame('!!document.querySelector(".point-choices button")'),"native world checkpoint created");
+  await capture("local-worldpoint");
+  await put("world/newer.dat","post-checkpoint");
+  await click("回到这个时间点…");
+  await poll(()=>inFrame('!!document.querySelector("dialog[open]")'),"live world rollback confirmation");
+  await click("确认回退世界");
+  await poll(()=>inFrame('document.querySelector("#notice").textContent.includes("已回退世界")'),"world rollback published");
+  assert.equal(await get("world/playerdata/alex.dat"),"old inventory");
+  await assert.rejects(get("world/newer.dat"),{code:"ENOENT"});
+  assert.ok(await inFrame('document.querySelector(".point-choices").textContent.includes("回退前 · 自动留底")'));
+  assert.equal(await get("server.properties"),properties);
+  await click("整服备份");
   await poll(
     () =>
       inFrame(

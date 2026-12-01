@@ -198,6 +198,9 @@ impl Service {
                     | "panelStatus"
                     | "panelLog"
                     | "panelPower"
+                    | "panelBackupReceipt"
+                    | "panelBackupList"
+                    | "panelCreateBackup"
                     | "panelForget"
                     | "panelConfig"
                     | "panelSaveConfig"
@@ -350,6 +353,10 @@ impl Service {
         let _disk = if matches!(
             op,
             "verifyBackup"
+                | "applyWorldPoint"
+                | "createWorldPoint"
+                | "restoreWorldPoint"
+                | "compactWorldPoints"
                 | "saveBackupFile"
                 | "saveWorldCard"
                 | "checkWorldCard"
@@ -367,13 +374,26 @@ impl Service {
         };
         if matches!(
             op,
-            "restore" | "clone" | "exportMaterials" | "saveMaterial" | "saveBackupFile"
+            "restore"
+                | "clone"
+                | "exportMaterials"
+                | "saveMaterial"
+                | "saveBackupFile"
+                | "restoreWorldPoint"
+                | "forgetWorldPoint"
+                | "compactWorldPoints"
         ) {
             let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
                 .map_err(|e| e.to_string())?
                 .ok_or("这台服正在解除管理")?;
             registry::resolve(&self.data, id)?;
             return with_receipt(&dir, &req, || {
+                if op == "forgetWorldPoint" {
+                    return crate::worldpoints::forget(&dir, &req);
+                }
+                if op == "compactWorldPoints" {
+                    return crate::worldpoints::compact(&dir);
+                }
                 if op == "saveMaterial" {
                     return crate::inventory::add_material(&dir, &req);
                 }
@@ -382,6 +402,9 @@ impl Service {
                     return self.trial(&dir, &req);
                 }
                 let dest = registry::new_destination(&self.data, &path(&req, "destination")?)?;
+                if op == "restoreWorldPoint" {
+                    return crate::worldpoints::restore(&dir, &req, &dest);
+                }
                 if op == "saveBackupFile" {
                     return crate::inventory::save_file(&dir, &req, &dest);
                 }
@@ -393,6 +416,7 @@ impl Service {
             });
         }
         match op {
+            "worldPoints" => return crate::worldpoints::list(&dir),
             "backups" => return backup::list(&vault),
             "latestBackup" => return backup::latest(&vault),
             "pendingSummary" => {
@@ -420,6 +444,8 @@ impl Service {
         let _directory = if matches!(
             op,
             "start"
+                | "applyWorldPoint"
+                | "createWorldPoint"
                 | "maintain"
                 | "schedule"
                 | "backup"
@@ -687,6 +713,8 @@ impl Service {
             "start"
             | "stop"
             | "backup"
+            | "applyWorldPoint"
+            | "createWorldPoint"
             | "restoreScoped"
             | "maintain"
             | "promote"
@@ -701,7 +729,13 @@ impl Service {
             if stopped
                 && matches!(
                     op,
-                    "start" | "stop" | "maintain" | "backup" | "restoreScoped"
+                    "start"
+                        | "stop"
+                        | "maintain"
+                        | "backup"
+                        | "restoreScoped"
+                        | "applyWorldPoint"
+                        | "createWorldPoint"
                 )
             {
                 let lease = FileLease::try_acquire(&root.join(".ylmcl-server.lease"), false)
@@ -728,6 +762,16 @@ impl Service {
                     )
                 }
                 "stop" if !stopped => server.runtime.stop(),
+                "applyWorldPoint" if stopped => {
+                    let _guards = world_locks(&root)?;
+                    crate::worldpoints::apply(&dir, &root, &req)
+                }
+                "applyWorldPoint" => Err("请保存并停服后再回退世界。".into()),
+                "createWorldPoint" if stopped => {
+                    let _guards = world_locks(&root)?;
+                    crate::worldpoints::capture(&dir, &root, &req)
+                }
+                "createWorldPoint" => Err("请先保存并停服，再创建世界回退点。".into()),
                 "backup" if stopped => {
                     let _guards = world_locks(&root)?;
                     backup::backup(&root, &vault)

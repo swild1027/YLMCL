@@ -310,3 +310,19 @@ body[data-page="overview"] .cockpit-warning:not([hidden]) {
 .server-fleet ~ .library-choices .library-card strong,.server-fleet ~ .library-choices .library-card span {grid-column:2; padding-right:10px;}
 .server-fleet ~ .library-choices .library-card strong {font-size:16px}
 .server-fleet ~ .library-choices .library-block {display:none}
+
+.point-choices {display:grid; align-content:start; gap:5px; max-height:48vh; overflow:auto}
+.point-choices button {text-align:start;overflow-wrap:anywhere}
+.point-choices small {display:block;color:var(--muted)}
+.point-choices [aria-pressed=true] {border-color:var(--accent);background:var(--surface-hover)}
+.point-sizes {display:flex;flex-wrap:wrap;gap:12px 28px}
+.point-sizes dt {color:var(--muted);font-size:12px}
+.point-sizes dd {margin:0;font-variant-numeric:tabular-nums;font-size:18px}
+.entry[data-receipt=true] {color:var(--accent)}
+
+@media (min-width: 850px) {
+  #content .worldpoint-create { display:grid; grid-template-columns:minmax(0,1fr) auto; gap:6px 12px; align-items:end; }
+  .worldpoint-create h2,.worldpoint-create > p {grid-column:1/-1; margin:0}
+  .worldpoint-create > label.field {margin:4px 0 0}
+  .worldpoint-create > button {margin:0;min-height:36px}
+}
