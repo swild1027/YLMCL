@@ -23,6 +23,8 @@
 - 玩家退出后同一世界连续再取四次，游戏线程观测 **248 / 233 / 238 / 231 ms**。六个点的逻辑文件长度合计 21,541,253 B；仓库文件长度合计 **5,142,305 B**。最后三点各新增约 248 KiB 的打包块。这是单组短间隔样本；仓库长度不等于实际磁盘簇分配、临时峰值，也不能把压缩和去重的贡献拆开。世界静止程度会显著影响结果。
 - 当前方法仍需一份世界大小的临时空间，而且全世界复制和逐字节复读都占用游戏线程。单次阻塞 I/O 可能超过检查间隔；超过预算就放弃，不发布半个世界。不能仅因为样例恢复正确，就据此开放大服或未知整合包。
 
+**下一步优化依据。** 用服务端 ready 日志时间减去游戏侧保存后记录的 `captured-ms`，可粗分前后两段（墙钟与单调时钟的近似对照，不是方法级 profiler）。跨维度后的 1,577 ms 中，约 1,407 ms 发生在标记之前，复制、校验到发布约 170 ms；从干净代码重建的另一次同服取点是约 1,048 + 166 ms。空服增加 1 GiB 数据那次则约为 62 + 748 ms。两种负载的瓶颈不同：前者值得测提前分批落盘、最后再完整确认；后者才主要受固定视图的数据量影响。不能为缩短时间而删掉最后的一致性边界。
+
 **边界：** 上述物品转移由服务端指令驱动，不是手点背包的 UX 测试。样本验证了具体玩家、维度和机器的读回，不证明任意异步模组或外部数据库具有相同的事务边界。没有自动停用原备份、自动注入、多加载器兼容声明，也未测试掉电。
 
 ### 单独放大文件读取量
@@ -41,5 +43,7 @@
 ## 复核
 
 本机证据根 `<workspace>-suite-validation/forge-capture-20261201-220752/`：`pack-xog2ya/results.json`、`series.json`、`live/lab-console.log`、`boot-0/lab-console.log`、`boot-1/lab-console.log`。独立两组为 `player-VjZXPM`、`pack-PCI7nI`。配置专用每轮回归：`<workspace>-suite-validation/reference-kits/fabric-external-auth-75481baf/run-mgIQm1/result.json`，未执行包内 JAR 或联系真实服。
+
+**最终本地工件复验：** 从 `586d15a` 干净源归档构建预览 exe 和 9,192 B JAR，JAR 独立重建 SHA-256 相同；操作工具为 `b2fad23`。该组重新创建六个点、两个关键点逐文件哈希比对后完整开服和同一模组客户端登录，结论同上，证据为 `pack-bhAq7S/results.json` 与同目录日志。干净源码常规/预览套件分别 17/18 项通过，各 1 个旧实验入口默认忽略；预览 Clippy 通过。主工作树上相应为 19/20 项（含现场既有测试）。未跑全仓 Rust、玩家前端或独立 Tauri。最终工件另测配置样本 `reference-kits/fabric-external-auth-75481baf/run-hJ8bNm`。本地压缩包是开发试用品，不是签名产品发布。
 
 用安装好的 Forge 测试环境调用 `node scripts/hot-backup-lab/forge.mjs <scratch> <Forge的libraries> <Java17> <适配器jar> <已有测试服eula.txt> <预览套件exe> <含minecraft-protocol@1.68.0的目录> [已校验的整合包mods目录]`，全部传绝对路径。脚本在 scratch 中创建新目录，不启动源服。设置 `YLMCL_FORGE_QA_CLIENT` 可指定 JSON（`cli`、`version`、`original` 版本 JSON 路径、scratch 内专用 `game`）；只用可丢弃的客户端副本，脚本会为其写入回环快进服务器参数。无该变量时，裸 Forge 使用协议客户端，整合包仅做机器与世界验证。
