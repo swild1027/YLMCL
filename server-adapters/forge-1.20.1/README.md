@@ -9,7 +9,7 @@
 2. 在仓库根目录构建专用套件：`cargo build --locked -p ylmcl-server-suite --features forge-capture-preview`。使用独立管理数据目录（不能位于服务端目录中）。
 3. `node preview.mjs prepare <预览exe> <管理目录> <测试服根目录>`，后三项均为绝对路径。将输出的整个 `-Dylmcl.capture.session=...` 当作**一个 JVM 参数**加到测试服启动命令中，正常开服。没有参数，组件不参与取点。
 4. 玩家在线时运行 `node preview.mjs take <预览exe> <管理目录> <测试服根目录>`。它只提交一次取点，返回回退点 ID、逻辑大小和新增打包字节。取得固定视图后如果入库失败，按输出任务号运行 `node preview.mjs finish <预览exe> <管理目录> <测试服根目录> <任务号>`，不重新取点。
-5. 使用同一管理目录下已有的「世界回退点」列表与完整恢复副本功能。不会在线覆盖世界。原备份计划仍由其原组件控制；此预览**不代表完成接管**。
+5. `node preview.mjs list <预览exe> <管理目录> <测试服根目录>` 查看取点时间、ID、文件数和新增打包字节。`node preview.mjs restore-copy <预览exe> <管理目录> <测试服根目录> <回退点ID> <新目录绝对路径>` 完整读回到新目录。不会覆盖原服。始终用同一个预览 exe 和管理目录；原备份计划仍由其原组件控制，此预览**不代表完成接管**。
 
 ## 捕获协议 v1
 

@@ -29,6 +29,12 @@ export async function requestView(session) {
   try {
     // Atomically publish only if the mailbox is empty. rename can replace another caller's request.
     await fs.link(tmp, path.join(session, "request"));
+  } catch (error) {
+    if (error.code === "EEXIST")
+      throw Error(
+        "已有取点请求等待游戏侧领取；未覆盖它，也没有提交第二份。请确认测试服正在使用此会话。",
+      );
+    throw error;
   } finally {
     await fs.unlink(tmp);
   }
@@ -49,16 +55,46 @@ export async function requestView(session) {
 }
 
 async function main() {
-  const [action, exe, manager, root, existing] = process.argv.slice(2);
+  const [action, exe, manager, root, existing, destination] =
+    process.argv.slice(2);
   if (
-    !["prepare", "take", "finish"].includes(action) ||
+    !["prepare", "take", "finish", "list", "restore-copy"].includes(action) ||
     ![exe, manager, root].every((p) => p && path.isAbsolute(p))
   )
     throw Error(
-      "用法：node preview.mjs <prepare|take|finish> <预览套件exe> <管理目录> <测试服目录> [finish的任务号]",
+      "用法：node preview.mjs <prepare|take|finish|list|restore-copy> <预览套件exe> <管理目录> <测试服目录> [任务号或回退点ID] [恢复到的新目录]",
     );
   const rpc = managerRpc(exe, manager);
   const { id } = await rpc("register", { root });
+  if (action === "list") {
+    const list = await rpc("worldPoints", { id });
+    console.table(
+      list.points.map((p) => ({
+        回退点: p.id,
+        取点时间: new Date(p.createdAtMs).toLocaleString(),
+        文件数: p.fileCount,
+        新增打包字节: p.addedPackedBytes,
+      })),
+    );
+    console.log("仓库文件长度合计：" + list.repositoryBytes + " B");
+    return;
+  }
+  if (action === "restore-copy") {
+    if (
+      !/^[a-f0-9]{32}$/.test(existing ?? "") ||
+      !destination ||
+      !path.isAbsolute(destination)
+    )
+      throw Error("请提供回退点 ID 和尚不存在的新目录绝对路径。");
+    const restored = await rpc("restoreWorldPoint", {
+      id,
+      point: existing,
+      destination,
+      requestId: randomUUID().replaceAll("-", ""),
+    });
+    console.log("世界副本已恢复，未修改原服：" + restored.destination);
+    return;
+  }
   const { session } = await rpc("forgeCaptureSession", { id });
   if (action === "prepare") {
     console.log(
