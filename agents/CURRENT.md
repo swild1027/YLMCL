@@ -1,6 +1,6 @@
 # 主仓当前交接 · 2026-12-01
 
-主仓即本次工作树，分支 `main`。最新产品提交 `5fd3d5f0c6c1fa6d6c5db5790c61f44ea60b2fee`：重排玩家实例、Mod 和外观交互，接入游戏时刻与本地整合包成员下载量估算。接手的 33 个已跟踪改动与 2 个新文件仍属原工作（包括版本封面、下载与运行时等），只提交本次差异。没有新候选树、在途 OMP、推送或发布。当前树与 HEAD 用 `node scripts/brief.mjs` 核对。
+主仓即本次工作树，分支 `main`。最新产品提交 `44d8afaa6b6b9a0678bbf9005ca1d653e0a6f3fd`：首页直达当前实例的 Mod 列表，停用后按来源返回并保留首页搜索和滚动位置。接手的 33 个已跟踪改动与 2 个新文件仍属原工作（包括版本封面、下载与运行时等），只提交本次差异。没有新候选树、在途 OMP、推送或发布。当前树与 HEAD 用 `node scripts/brief.mjs` 核对。
 
 ## 已集成的本地交付
 
@@ -8,7 +8,7 @@
 
 | 工程 / 候选树 | 产品代码 → 候选 HEAD | 已验与取证入口 |
 | --- | --- | --- |
-| 玩家界面 · 主仓 `main` | `5fd3d5f` | 121 项前端测试、预览和原生前端构建、10 组浏览器 IPC 回归、独立 Tauri 13 项通过；桌面工件与前后截图在 `player-visual-20261201-87d1/`。生成工件包含上述原工作。普通用户 Windows 真窗以隔离实例实测时刻写入、刷新读回、保留 PNG 解码及本地 mrpack 成员估算；未启动游戏。 |
+| 玩家界面 · 主仓 `main` | `44d8afa` | 含接手改动的工作树：121 项前端测试、preview/native 前端构建、10 组浏览器回归通过。Edge + IPC 桩验证停用失败不误报、停用成功后返回并向同一实例发起启动，另验浅色小窗与减少动态效果。动图、截图和日志在 `mod-journey-a2e3278/`。本次未构建桌面 exe、未跑 Rust/Tauri、未实改 Mod 文件或启动 Minecraft。上轮游戏时刻和本地包估算的桌面验收仍见 `player-visual-20261201-87d1/`（代码 `5fd3d5f`）。 |
 | 玩家后端 · `player-backend` | `2502665`（同一提交） | 正常 CLI 安装复用已有原版材料，跨版 Range 重建、故障实验、真实区域文件试恢复。接入原改动后的主仓：根 Rust 868 项、独立 Tauri 13 项、前端 121 项及 Clippy 通过。见 `player-backend-4d4660a/acceptance-2502665.json` 和[接线说明](../docs/PLAYER-BACKEND.md)。 |
 | 服主套件 · `server-engineering` | `d6b57e2` → `2ab45ca` | Paper、Java 21、LuckPerms 实测维护、备份、权限和可写试恢复，独立测试服与副本的箱子内容分别读回。见 `server-engineering-4897571/acceptance-d6b57e2.json`；可打开同目录 `Windows-0.2.0-d6b57e2/` 的工作台快捷方式。 |
 | 客户端 · `client-engineering-candidate` | `8110114` → `7391165` | 普通用户 Windows 真窗验证启动窗口交接、日志、资源补回、朋友对单与 Modrinth 续页。见 `client-engineering-44747161/acceptance-8110114.json`；同目录 `Windows-8110114/` 有桌面、CLI 和原版手动验收快捷方式。 |
