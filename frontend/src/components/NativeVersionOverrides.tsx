@@ -7,7 +7,11 @@ import {
   type LaunchDefaults,
 } from "../lib/launchDefaults";
 import Reveal from "./Reveal";
-import NumericSlider from "./NumericSlider";
+import FixedMemoryField, {
+  memoryInRange,
+  MemoryCapacityNote,
+} from "./FixedMemoryField";
+import type { MemoryCapacity } from "../lib/nativeVersionsGateway";
 import { useEffect, useState } from "react";
 import { ChevronDown } from "lucide-react";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
@@ -137,11 +141,10 @@ export default function NativeVersionOverrides({
       active = false;
     };
   }, [overview]);
-  const [memory, setMemory] = useState<{
-    total_mb: number;
-    available_mb: number;
-    allocated_mb: number;
-  }>();
+  const [memory, setMemory] = useState<
+    MemoryCapacity & { allocated_mb: number }
+  >();
+  const [memoryRevision, retryMemory] = useState(0);
   const [memoryError, setMemoryError] = useState("");
   const previewMode =
     typeof draft.memory === "object"
@@ -158,13 +161,16 @@ export default function NativeVersionOverrides({
         }
       },
       (cause) => {
-        if (active) setMemoryError(getErrorMessage(cause));
+        if (active) {
+          setMemory(undefined);
+          setMemoryError(getErrorMessage(cause));
+        }
       },
     );
     return () => {
       active = false;
     };
-  }, [instanceId, overview, previewMode]);
+  }, [instanceId, overview, previewMode, memoryRevision]);
 
   const input = (
     key:
@@ -193,7 +199,10 @@ export default function NativeVersionOverrides({
   const fixed =
     typeof draft.memory === "object"
       ? draft.memory.fixed.megabytes
-      : (instanceMemory ?? 4096);
+      : Math.min(
+          instanceMemory ?? memory?.allocated_mb ?? 4096,
+          memory?.max_fixed_mb ?? 4096,
+        );
   const gigabytes = (value: number) =>
     (value / 1024).toLocaleString("zh-CN", { maximumFractionDigits: 1 }) +
     " GiB";
@@ -205,7 +214,8 @@ export default function NativeVersionOverrides({
       className="version-form"
       onSubmit={(event) => {
         event.preventDefault();
-        onSave();
+        if (overview || mode !== "fixed" || memoryInRange(fixed, memory))
+          onSave();
       }}
     >
       {overview ? (
@@ -376,6 +386,7 @@ export default function NativeVersionOverrides({
                       type="radio"
                       name="version-memory-mode"
                       checked={mode === value}
+                      disabled={value === "fixed" && !memory}
                       onChange={() =>
                         edit(
                           "memory",
@@ -393,26 +404,21 @@ export default function NativeVersionOverrides({
               ))}
             </div>
             <Reveal open={mode === "fixed"}>
-              <NumericSlider
-                label="自定义内存（MiB）"
-                min={256}
-                max={Math.max(
-                  fixed,
-                  Math.floor((memory?.total_mb ?? 16384) / 256) * 256,
-                )}
-                step={256}
-                unit="MiB"
-                value={fixed ? String(fixed) : ""}
-                disabled={mode !== "fixed" || busy}
-                onChange={(value) =>
-                  edit("memory", {
-                    fixed: { megabytes: Number(value) },
-                  })
-                }
-              />
+              {memory && mode === "fixed" && (
+                <FixedMemoryField
+                  label="自定义内存（MiB）"
+                  value={fixed}
+                  capacity={memory}
+                  disabled={busy}
+                  onChange={(megabytes) =>
+                    edit("memory", { fixed: { megabytes } })
+                  }
+                />
+              )}
             </Reveal>
             {memory && !memoryError && (
               <div className="version-memory">
+                <MemoryCapacityNote capacity={memory} />
                 <div className="version-memory-track" aria-hidden="true">
                   <span
                     style={{
@@ -439,7 +445,16 @@ export default function NativeVersionOverrides({
               </div>
             )}
             {memoryError && (
-              <p className="version-help">暂时无法读取系统内存。</p>
+              <p className="version-help">
+                暂时无法读取系统内存。
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={() => retryMemory((v) => v + 1)}
+                >
+                  重新读取
+                </button>
+              </p>
             )}
           </fieldset>
           <fieldset className="version-panel version-fields" disabled={busy}>
@@ -563,7 +578,11 @@ export default function NativeVersionOverrides({
             <button
               className="button button-primary"
               type="submit"
-              disabled={busy || !dirty}
+              disabled={
+                busy ||
+                !dirty ||
+                (mode === "fixed" && !memoryInRange(fixed, memory))
+              }
             >
               {busy ? "正在保存…" : "保存设置"}
             </button>

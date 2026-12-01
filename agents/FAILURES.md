@@ -400,3 +400,7 @@
 ## F76 · 隔离桌面窗口验收：进程主窗口探针没观察到一次最小化
 
 2026-12-01，在 Windows 普通用户候选 `6727b3475e3b` 上，用生成的延迟 AWT 测试窗口启动已登记实例，要求游戏最大化、启动器最小化后恢复。逐次启动 PowerShell 并用进程 `MainWindowHandle` 读取 `IsIconic` 的验收在 45 秒超时；测试 JVM 同期已打印最大化状态并正常退出。同一工件与隔离实例再试，直接查询启动器主窗口自身的原生状态，先为 false，游戏窗口出现后连续多次为 true，进程退出后回到 false。首轮未观察到转换的具体原因未定，不据此断言 Win32 查询错误或所有最小化行为正确。见本机验收目录 `<workspace>-suite-validation/startup-defaults-eb467eb/` 下的 `window-verified.log`、`min-observe.log` 和[窗口断言](../scripts/startup-defaults-window.mjs)。
+
+## F77 · 格式上限被当成本机内存
+
+产品提交 `c924cd1` 的「游戏默认值」给固定额度滑杆和数字框直接传 65536 MiB。用户在安装 32 GiB 的 Windows 机器上拖到末端，摘要为 64 GiB、状态为「尚未保存」；该截图不证明已启动或占用 64 GiB。修正版真窗与独立系统查询均读到系统可见 31925 MiB，两个设置入口都采用该上限。隔离数据验证旧的 65536 可读取并提示修正，未被静默覆盖；调整为 6144 后重启读回。证据位于 `<workspace>-suite-validation/memory-cap-6feedcd/verification.json`。此上限不代表推荐把全部物理内存给游戏。

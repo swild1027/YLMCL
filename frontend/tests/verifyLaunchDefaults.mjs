@@ -8,7 +8,19 @@ export async function verifyLaunchDefaults(page) {
   await page.goto(url.href);
   const form = page.locator(".launch-defaults");
   const save = form.getByRole("button", { name: "保存默认值" });
-  await form.getByLabel("默认内存（MiB）", { exact: true }).fill("6144");
+  const field = form.getByLabel("默认内存（MiB）", { exact: true });
+  const slider = form.getByRole("slider", { name: "调节默认内存（MiB）" });
+  assert.equal(await field.getAttribute("max"), "16384");
+  await slider.press("End");
+  assert.equal(await field.inputValue(), "16384");
+  await field.fill("65536");
+  assert.ok(await save.isDisabled());
+  await form
+    .getByRole("alert")
+    .filter({ hasText: "超过本机可设上限" })
+    .waitFor();
+  await field.fill("6144");
+  assert.ok(await save.isEnabled()); // Current free memory is not the hard limit.
   await form.locator("summary").filter({ hasText: "游戏窗口" }).click();
   await form.getByLabel("游戏窗口模式").selectOption("sized");
   await form.getByLabel("宽度（像素）").fill("1440");
@@ -27,7 +39,13 @@ export async function verifyLaunchDefaults(page) {
   await summary.getByText("6 GiB", { exact: true }).waitFor();
   await summary.getByText("1440 × 720").waitFor();
   await editor.getByRole("radio", { name: "自定义" }).check();
-  await editor.getByLabel("自定义内存（MiB）", { exact: true }).fill("8192");
+  const localField = editor.getByLabel("自定义内存（MiB）", { exact: true });
+  assert.equal(await localField.getAttribute("max"), "16384");
+  await localField.fill("65536");
+  assert.ok(
+    await editor.getByRole("button", { name: "保存设置" }).isDisabled(),
+  );
+  await localField.fill("8192");
   await editor.getByRole("button", { name: "保存设置" }).click();
   await editor.getByText("已保存。", { exact: true }).waitFor();
   await route("instances?version=vanilla&tab=settings");
@@ -57,6 +75,15 @@ export async function verifyLaunchDefaults(page) {
   await route("instances?version=fabric&tab=settings");
   await summary.getByText("5 GiB", { exact: true }).waitFor();
   if (dir) await page.screenshot({ path: dir + "/instance-defaults.png" });
+  url.search = "?memory-read-error";
+  url.hash = "settings?section=defaults";
+  await page.goto(url.href);
+  const retry = form.getByRole("button",{name:"重新读取"});
+  await retry.waitFor();
+  assert.equal(await form.getByRole("slider").count(),0);
+  await page.evaluate(()=>{window.memoryReadRecovered=true});
+  await retry.click();
+  assert.equal(await field.getAttribute("max"),"16384");
   console.log(
     "Startup defaults: explicit override, second instance, restore inheritance and edited global value passed.",
   );

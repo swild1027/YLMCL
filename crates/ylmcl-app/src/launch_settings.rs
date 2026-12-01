@@ -1,4 +1,6 @@
-use ylmcl_contract::{CommandError, ErrorCode, MemorySetting, VersionMemoryPreview};
+use ylmcl_contract::{
+    CommandError, ErrorCode, HostMemoryCapacity, MemorySetting, VersionMemoryPreview,
+};
 
 use crate::instances::LoadedInstance;
 
@@ -46,8 +48,48 @@ fn allocation(
             }
             Ok(auto_allocation(total, available, mods))
         }
-        Some(MemorySetting::FollowGlobal) | None => Ok(4096),
+        Some(MemorySetting::FollowGlobal) | None => {
+            Ok(machine.map_or(4096, |(total, _)| total.min(4096) as i32))
+        }
     }
+}
+
+fn capacity(total_mb: u64, available_mb: u64) -> HostMemoryCapacity {
+    HostMemoryCapacity {
+        total_mb,
+        available_mb,
+        max_fixed_mb: total_mb.min(ylmcl_contract::MEMORY_MAX_MB as u64) as i32,
+    }
+}
+
+pub(crate) fn host_capacity() -> Result<HostMemoryCapacity, CommandError> {
+    system_memory()
+        .filter(|(total, _)| *total > 0)
+        .map(|(total, available)| capacity(total, available))
+        .ok_or_else(|| {
+            CommandError::new(ErrorCode::InstallFailed, "无法读取系统物理内存，请重试。")
+        })
+}
+
+fn check_fixed(megabytes: i32, cap: &HostMemoryCapacity) -> Result<(), CommandError> {
+    ylmcl_contract::validate_memory_mb(megabytes)?;
+    if megabytes > cap.max_fixed_mb {
+        return Err(CommandError::invalid_argument(format!(
+            "固定额度 {megabytes} MiB 超过本机上限 {} MiB。请降低额度或改用自动估算。",
+            cap.max_fixed_mb
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_fixed_setting(setting: Option<MemorySetting>) -> Result<(), CommandError> {
+    if let Some(MemorySetting::Fixed { megabytes }) = setting {
+        #[cfg(any(windows, target_os = "linux"))]
+        check_fixed(megabytes, &host_capacity()?)?;
+        #[cfg(not(any(windows, target_os = "linux")))]
+        ylmcl_contract::validate_memory_mb(megabytes)?;
+    }
+    Ok(())
 }
 
 pub(crate) fn memory_mb(
@@ -55,31 +97,30 @@ pub(crate) fn memory_mb(
     saved: Option<MemorySetting>,
     instance: Option<&LoadedInstance>,
 ) -> Result<i32, CommandError> {
-    if let Some(value) = requested {
-        ylmcl_contract::validate_memory_mb(value)?;
-        return Ok(value);
+    let setting = requested
+        .map(|megabytes| MemorySetting::Fixed { megabytes })
+        .or(saved);
+    if let Some(MemorySetting::Fixed { megabytes }) = setting {
+        validate_fixed_setting(setting)?;
+        return Ok(megabytes);
     }
-    allocation(
-        saved,
-        if saved == Some(MemorySetting::Auto) {
-            system_memory()
-        } else {
-            None
-        },
-        instance,
-    )
+    allocation(setting, system_memory(), instance)
 }
 
 pub(crate) fn memory_preview(
     saved: Option<MemorySetting>,
     instance: &LoadedInstance,
 ) -> Result<VersionMemoryPreview, CommandError> {
-    let machine = system_memory()
-        .ok_or_else(|| CommandError::new(ErrorCode::InstallFailed, "cannot read system memory"))?;
+    // Preserve an oversized stored value in the editor so the player can correct it.
+    let capacity = host_capacity()?;
+    let allocated_mb = allocation(
+        saved,
+        Some((capacity.total_mb, capacity.available_mb)),
+        Some(instance),
+    )?;
     Ok(VersionMemoryPreview {
-        total_mb: machine.0,
-        available_mb: machine.1,
-        allocated_mb: allocation(saved, Some(machine), Some(instance))?,
+        capacity,
+        allocated_mb,
     })
 }
 
@@ -136,6 +177,23 @@ fn system_memory() -> Option<(u64, u64)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn physical_not_free_memory_limits_fixed_allocations() {
+        let cap = capacity(31925, 2048);
+        assert_eq!(cap.max_fixed_mb, 31925);
+        assert!(check_fixed(31925, &cap).is_ok());
+        assert!(check_fixed(31926, &cap).is_err());
+        assert!(check_fixed(65536, &cap).is_err());
+        assert_eq!(capacity(131072, 65536).max_fixed_mb, 65536);
+    }
+    #[cfg(any(windows, target_os = "linux"))]
+    #[test]
+    fn launch_rejects_oversize_saved_or_one_time_heap() {
+        let over = host_capacity().unwrap().max_fixed_mb + 1;
+        assert!(memory_mb(Some(over), None, None).is_err());
+        assert!(memory_mb(None, Some(MemorySetting::Fixed { megabytes: over }), None).is_err());
+    }
+
     #[test]
     fn auto_budget_tracks_both_load_and_available_memory() {
         assert_eq!(auto_allocation(16384, 12000, 0), 2048);

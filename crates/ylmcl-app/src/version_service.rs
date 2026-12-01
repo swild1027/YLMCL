@@ -197,6 +197,10 @@ impl AppService {
         Ok(classified.snapshot)
     }
 
+    pub fn host_memory_capacity(&self) -> Result<ylmcl_contract::HostMemoryCapacity, CommandError> {
+        crate::launch_settings::host_capacity()
+    }
+
     pub fn version_memory_preview(
         &self,
         instance_id: &str,
@@ -412,6 +416,9 @@ impl AppService {
         let mut settings = instance.document.settings.clone();
         update(&mut settings)?;
         settings.validate()?;
+        if settings.memory != instance.document.settings.memory {
+            crate::launch_settings::validate_fixed_setting(settings.memory)?;
+        }
         if let ylmcl_contract::JavaSelection::Path { path } = &mut settings.java {
             *path = std::path::absolute(&*path).unwrap_or_else(|_| path.clone());
         }

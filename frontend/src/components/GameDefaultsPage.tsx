@@ -16,7 +16,14 @@ import {
 } from "../lib/launchDefaults";
 import { getErrorMessage } from "../lib/gateway";
 import { JavaPolicyField, WindowPolicyField } from "./LaunchPreferenceFields";
-import NumericSlider from "./NumericSlider";
+import FixedMemoryField, {
+  memoryInRange,
+  MemoryCapacityNote,
+} from "./FixedMemoryField";
+import {
+  nativeVersions,
+  type MemoryCapacity,
+} from "../lib/nativeVersionsGateway";
 
 function PolicyGroup({
   title,
@@ -45,6 +52,29 @@ function PolicyGroup({
 }
 
 export default function GameDefaultsPage() {
+  const [capacity, setCapacity] = useState<MemoryCapacity>();
+  const [capacityError, setCapacityError] = useState("");
+  const [capacityRevision, retryCapacity] = useState(0);
+  useEffect(() => {
+    let active = true;
+    nativeVersions.hostMemory().then(
+      (value) => {
+        if (active) {
+          setCapacity(value);
+          setCapacityError("");
+        }
+      },
+      (cause) => {
+        if (active) {
+          setCapacity(undefined);
+          setCapacityError(getErrorMessage(cause));
+        }
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [capacityRevision]);
   const [lastFixed, setLastFixed] = useState(4096);
   const [saved, setSaved] = useState<LaunchDefaults>();
   const [draft, setDraft] = useState<LaunchDefaults>();
@@ -87,8 +117,17 @@ export default function GameDefaultsPage() {
     setNotice("");
     setError("");
   }
+  const fixed = draft.memory !== "auto";
+  const fixedMb =
+    typeof draft.memory === "object" && draft.memory
+      ? draft.memory.fixed.megabytes
+      : Math.min(4096, capacity?.max_fixed_mb ?? 4096);
+  const invalidMemory = fixed && !memoryInRange(fixedMb, capacity);
+  const memorySummary = fixed
+    ? describeMemory({ fixed: { megabytes: fixedMb } })
+    : describeMemory("auto");
   async function save() {
-    if (!draft || !saved || !dirty || busy) return;
+    if (!draft || !saved || !dirty || busy || invalidMemory) return;
     if (draft.java.kind === "path" && !draft.java.path.trim()) {
       setError("请指定 Java 可执行文件，或切换到自动匹配。");
       return;
@@ -109,7 +148,6 @@ export default function GameDefaultsPage() {
       setBusy(false);
     }
   }
-  const fixed = draft.memory !== "auto";
   return (
     <form
       className="launch-defaults"
@@ -141,7 +179,7 @@ export default function GameDefaultsPage() {
         </PolicyGroup>
         <PolicyGroup
           title="内存分配"
-          summary={describeMemory(draft.memory)}
+          summary={memorySummary}
           icon={MemoryStick}
           open
         >
@@ -165,32 +203,52 @@ export default function GameDefaultsPage() {
               <button
                 type="button"
                 aria-pressed={fixed}
+                disabled={!capacity}
                 onClick={() => {
                   if (!fixed)
-                    patch({ memory: { fixed: { megabytes: lastFixed } } });
+                    patch({
+                      memory: {
+                        fixed: {
+                          megabytes: Math.min(
+                            lastFixed,
+                            capacity!.max_fixed_mb,
+                          ),
+                        },
+                      },
+                    });
                 }}
               >
                 固定额度
               </button>
             </div>
           </div>
-          {fixed ? (
-            <NumericSlider
+          {capacity ? (
+            <MemoryCapacityNote capacity={capacity} />
+          ) : capacityError ? (
+            <p role="alert">
+              无法读取本机内存。
+              <button
+                type="button"
+                className="text-button"
+                onClick={() => retryCapacity((v) => v + 1)}
+              >
+                重新读取
+              </button>
+            </p>
+          ) : (
+            <p role="status">正在读取本机内存…</p>
+          )}
+          {fixed && capacity && (
+            <FixedMemoryField
               label="默认内存（MiB）"
-              min={256}
-              max={65536}
-              step={256}
-              unit="MiB"
-              value={String(
-                typeof draft.memory === "object" && draft.memory
-                  ? draft.memory.fixed.megabytes
-                  : "4096",
-              )}
-              onChange={(v) =>
-                patch({ memory: { fixed: { megabytes: Number(v) } } })
+              value={fixedMb}
+              capacity={capacity}
+              onChange={(megabytes) =>
+                patch({ memory: { fixed: { megabytes } } })
               }
             />
-          ) : (
+          )}
+          {!fixed && (
             <p className="launch-help">
               启动时按可用物理内存和实例的 Mod 数量估算，同时给系统预留空间。
             </p>
@@ -280,7 +338,7 @@ export default function GameDefaultsPage() {
         <div>
           <strong>{dirty ? "尚未保存" : "当前默认配置"}</strong>
           <small>
-            {describeJava(draft.java)} · {describeMemory(draft.memory)} ·{" "}
+            {describeJava(draft.java)} · {memorySummary} ·{" "}
             {describeWindow(draft.window)}
           </small>
         </div>
@@ -299,7 +357,10 @@ export default function GameDefaultsPage() {
             撤销修改
           </button>
         )}
-        <button className="button button-primary" disabled={!dirty || busy}>
+        <button
+          className="button button-primary"
+          disabled={!dirty || busy || invalidMemory}
+        >
           {busy ? "保存中…" : "保存默认值"}
         </button>
       </footer>

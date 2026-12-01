@@ -66,6 +66,12 @@ export type VersionLogin =
 
 export type LaunchJava = { kind: "auto" | "game_default" | "bundled" } | { kind: "path"; path: string } | { kind: "range"; min: number; max: number };
 export type GameWindow = { mode: "default" | "fullscreen" | "maximized" | "launcher_size" } | { mode: "sized"; width: number; height: number };
+export interface MemoryCapacity {
+  total_mb: number;
+  available_mb: number;
+  max_fixed_mb: number;
+}
+
 export interface VersionOverrides {
   play_note?: string;
   login?: VersionLogin;
@@ -112,8 +118,9 @@ export const nativeVersions = {
   chooseCover: () => invoke<string | null>("choose_version_cover"),
   setCover: (instanceId: string, path: string | null) =>
     invoke<void>("set_version_cover", { instanceId, path }),
+  hostMemory: () => invoke<MemoryCapacity>("host_memory_capacity"),
   memoryPreview: (instanceId: string, memory?: VersionOverrides["memory"]) =>
-    invoke<{ total_mb: number; available_mb: number; allocated_mb: number }>(
+    invoke<MemoryCapacity & { allocated_mb: number }>(
       "version_memory_preview",
       { instanceId, memory: memory ?? null },
     ),

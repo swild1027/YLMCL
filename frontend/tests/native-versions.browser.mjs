@@ -297,6 +297,9 @@ try {
                   kind:
                     args.instanceId === "fabric" ? "loader_default" : "vanilla",
                 };
+          case "host_memory_capacity":
+            if (location.search === "?memory-read-error" && !window.memoryReadRecovered) throw new Error("受控内存读取失败");
+            return {total_mb:16384,available_mb:4096,max_fixed_mb:16384};
           case "get_launch_defaults":return structuredClone(launchDefaults);
           case "save_launch_defaults":
             if (JSON.stringify(args.expected)!==JSON.stringify(launchDefaults)) throw new Error("偏好已更改");
@@ -304,8 +307,9 @@ try {
             return null;
           case "version_memory_preview":
             return {
-              total_mb: 32000,
-              available_mb: 16000,
+              total_mb: 16384,
+              available_mb: 4096,
+              max_fixed_mb: 16384,
               allocated_mb: args.memory === "auto" ? 8192 : (launchDefaults.memory?.fixed?.megabytes ?? 4096),
             };
           case "get_version_settings":

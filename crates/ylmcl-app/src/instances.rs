@@ -1257,13 +1257,11 @@ pub(crate) fn create(
     if version.is_empty() {
         return Err(invalid_argument("instance version must not be empty"));
     }
-    if let Some(memory) = request.memory_mb {
-        if memory < 256 {
-            return Err(invalid_argument(format!(
-                "instance memory must be at least 256 MiB, got {memory}"
-            )));
-        }
-    }
+    crate::launch_settings::validate_fixed_setting(
+        request
+            .memory_mb
+            .map(|megabytes| MemorySetting::Fixed { megabytes }),
+    )?;
     if let Some(component) = request
         .components
         .iter()
@@ -1509,6 +1507,7 @@ pub(crate) fn save_launch_defaults(
     expected: ylmcl_contract::LaunchDefaults,
 ) -> Result<(), CommandError> {
     defaults.validate()?;
+    crate::launch_settings::validate_fixed_setting(defaults.memory)?;
     try_update_launcher_document(data, |d| {
         if d.launch_defaults != expected {
             return Err(invalid_argument(

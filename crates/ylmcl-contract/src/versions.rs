@@ -699,9 +699,16 @@ pub struct VersionSettingsResponse {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct VersionMemoryPreview {
+pub struct HostMemoryCapacity {
     pub total_mb: u64,
     pub available_mb: u64,
+    pub max_fixed_mb: i32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VersionMemoryPreview {
+    #[serde(flatten)]
+    pub capacity: HostMemoryCapacity,
     pub allocated_mb: i32,
 }
 
