@@ -122,7 +122,7 @@ export default function ResourceDownloadDialog({
   instanceId: string;
   packDraft: RefObject<PackDraft | null>;
   onClose: () => void;
-  onInstalled: (message: string) => void;
+  onInstalled: (message: string, receipt: import("../lib/nativeResourceGateway").ResourceReceipt) => void;
   onOpenJob: (id: string) => void;
 }) {
   const {
@@ -230,10 +230,12 @@ export default function ResourceDownloadDialog({
         expected_sha1,
         target: destination,
       });
+      if(response.receipt.instance_id!==target.id) throw new Error("安装收据与所选实例不一致，请在下载任务中核对结果。");
       onInstalled(
         response.reused
           ? `已安装，已复用「${response.receipt.file_name}」。`
           : `已将「${response.receipt.file_name}」安装到「${isData ? world : target.name}」。`,
+        response.receipt,
       );
     } catch (cause) {
       if (isPack) void nativeInstanceStore.refresh().catch(() => {});

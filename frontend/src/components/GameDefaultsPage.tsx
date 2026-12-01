@@ -51,7 +51,7 @@ function PolicyGroup({
   );
 }
 
-export default function GameDefaultsPage() {
+export default function GameDefaultsPage({onRepairReturn}:{onRepairReturn?:()=>void}) {
   const [capacity, setCapacity] = useState<MemoryCapacity>();
   const [capacityError, setCapacityError] = useState("");
   const [capacityRevision, retryCapacity] = useState(0);
@@ -140,6 +140,7 @@ export default function GameDefaultsPage() {
     try {
       await launchDefaults.save(next, saved);
       setSaved(next);
+      if(onRepairReturn)onRepairReturn();
       setDraft(next);
       setNotice("已保存。跟随这些设置的实例将在下次启动时使用新值。");
     } catch (cause) {
@@ -274,7 +275,7 @@ export default function GameDefaultsPage() {
             />
           </label>
         </PolicyGroup>
-        <details className="launch-advanced">
+        <details className="launch-advanced" open={onRepairReturn?true:undefined}>
           <summary>
             <SlidersHorizontal size={17} />
             高级启动选项
@@ -313,7 +314,7 @@ export default function GameDefaultsPage() {
             </label>
             <label className="launch-control">
               全局启动前命令
-              <input
+              <input autoFocus={!!onRepairReturn}
                 placeholder="不执行额外命令"
                 value={draft.pre_launch_command ?? ""}
                 onChange={(e) =>
@@ -361,7 +362,7 @@ export default function GameDefaultsPage() {
           className="button button-primary"
           disabled={!dirty || busy || invalidMemory}
         >
-          {busy ? "保存中…" : "保存默认值"}
+          {busy ? "保存中…" : onRepairReturn?"保存并返回诊断":"保存默认值"}
         </button>
       </footer>
       {error && (

@@ -96,6 +96,14 @@ pub fn control_download(
 }
 
 #[tauri::command]
+pub async fn check_resource_file(
+    app: tauri::AppHandle,
+    request: ResourceHandleRequest,
+) -> Result<ylmcl_contract::ResourceFileCheck, CommandError> {
+    crate::instances::with_service(app, move |service| service.check_resource_file(request)).await
+}
+
+#[tauri::command]
 pub async fn list_installed_resources(
     app: tauri::AppHandle,
     instance_id: String,

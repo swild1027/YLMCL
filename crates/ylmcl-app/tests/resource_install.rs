@@ -381,6 +381,31 @@ async fn display_naming_is_applied_to_new_bytes_not_existing_receipts() {
     let again = app.install_resource(req).await.unwrap();
     assert!(again.reused);
     assert_eq!(again.receipt.relative_path, receipt.relative_path);
+    let handle = ResourceHandleRequest {
+        instance_id: instance.id.clone(),
+        receipt_id: receipt.receipt_id.clone(),
+    };
+    use ylmcl_contract::ResourceFileCheck as Check;
+    assert_eq!(
+        app.check_resource_file(handle.clone()).unwrap(),
+        Check::Verified
+    );
+    let path = instance.game_dir.join(&receipt.relative_path);
+    let mut changed = content.clone();
+    changed[0] ^= 1;
+    std::fs::write(&path, &changed).unwrap();
+    assert_eq!(
+        app.check_resource_file(handle.clone()).unwrap(),
+        Check::Modified
+    );
+    std::fs::rename(&path, path.with_extension("jar.disabled")).unwrap();
+    assert_eq!(
+        app.check_resource_file(handle.clone()).unwrap(),
+        Check::PlacementMismatch
+    );
+    std::fs::remove_file(path.with_extension("jar.disabled")).unwrap();
+    assert_eq!(app.check_resource_file(handle).unwrap(), Check::Missing);
+
     assert_eq!(
         AppService::resource_install_name(
             "data.jar",

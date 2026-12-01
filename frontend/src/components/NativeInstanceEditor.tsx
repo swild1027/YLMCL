@@ -60,6 +60,8 @@ export default function NativeInstanceEditor({
   instance,
   tab,
   onTabChange,
+  commandRepair,
+  fromDiagnostics,
   backLabel,
   onBackToLibrary,
   onOpenJob,
@@ -72,6 +74,8 @@ export default function NativeInstanceEditor({
   instance: InstanceSummary;
   tab: VersionTab;
   onTabChange: (tab: VersionTab) => void;
+  commandRepair:boolean;
+  fromDiagnostics:boolean;
   backLabel: string;
   onBackToLibrary: () => void;
   onOpenJob: (id: string) => void;
@@ -524,10 +528,12 @@ export default function NativeInstanceEditor({
               dirty={Object.keys(changes).some(key => tab === "overview" ? key === "custom_info" : key !== "custom_info")}
               onDiscard={() => setChanges(current => Object.fromEntries(Object.entries(current).filter(([key]) => tab === "overview" ? key !== "custom_info" : key === "custom_info")))}
               overview={tab === "overview"}
+              commandRepair={commandRepair}
+              saveLabel={fromDiagnostics && tab==="settings" ? "保存并返回诊断" : undefined}
               onSave={() =>
                 void perform(
-                  () =>
-                    save(
+                  async () => {
+                    await save(
                       tab === "overview"
                         ? { custom_info: draft.custom_info }
                         : Object.fromEntries(
@@ -535,7 +541,9 @@ export default function NativeInstanceEditor({
                               ([key]) => key !== "custom_info",
                             ),
                           ),
-                    ),
+                    );
+                    if(fromDiagnostics && tab==="settings")onBackToLibrary();
+                  },
                   "已保存。",
                 )
               }

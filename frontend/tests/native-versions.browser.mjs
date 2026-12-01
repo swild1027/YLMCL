@@ -338,6 +338,7 @@ try {
             return {settings,instance_id:args.instanceId,updated_unix_ms:3};
           }
           case "set_version_settings":
+            if(window.refuseRepairSave)throw {message:"受控保存失败"};
             settingsByInstance.set(request.instance_id, request.settings);
             return {
               instance_id: request.instance_id,
@@ -1157,6 +1158,22 @@ try {
   await record.getByRole("button", { name: "准备求助摘要" }).click();
   await page.getByRole("textbox", { name: /可以删改/ }).fill("自选求助内容");
   await page.getByRole("button", { name: "关闭", exact: true }).last().click();
+  const failedRoute=new URL(page.url()).hash;
+  await record.getByRole("button",{name:"调整此实例的启动设置"}).click();
+  await dialog.getByLabel("游戏窗口标题").fill("重试时使用这个标题");
+  await page.evaluate(()=>{window.refuseRepairSave=true});
+  await dialog.getByRole("button",{name:"保存并返回诊断"}).click();
+  await dialog.getByText("受控保存失败",{exact:true}).waitFor();
+  assert.equal(await dialog.getByLabel("游戏窗口标题").inputValue(),"重试时使用这个标题");
+  await page.evaluate(()=>{window.refuseRepairSave=false});
+  await dialog.getByRole("button",{name:"保存并返回诊断"}).click();
+  await record.getByText(/磁盘空间不足/).waitFor();assert.equal(new URL(page.url()).hash,failedRoute);
+  await page.locator(".native-diagnostics [data-action=launch]").click();
+  await page.waitForFunction(old=>location.hash!==old,failedRoute);
+  const retried=new URLSearchParams(new URL(page.url()).hash.split("?")[1]);
+  assert.equal(retried.get("instance"),originalGame);
+  assert.notEqual(retried.get("attempt"),new URLSearchParams(failedRoute.split("?")[1]).get("attempt"));
+  await record.getByText(/磁盘空间不足/).waitFor();
   await page.evaluate(() => { location.hash = "tools?instance=missing-game"; });
   await page.getByText(/原来选择的游戏实例已不在库中/).waitFor();
   assert.equal(await page.locator(".native-diagnostics [data-action=launch]").count(), 0);

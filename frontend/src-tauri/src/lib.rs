@@ -186,6 +186,7 @@ pub fn run() -> tauri::Result<()> {
             service::configure_curseforge,
             service::search_resources,
             service::list_resource_files,
+            service::check_resource_file,
             service::list_installed_resources,
             service::list_resource_worlds,
             service::set_resource_enabled,

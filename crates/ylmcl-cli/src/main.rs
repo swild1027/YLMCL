@@ -1493,6 +1493,7 @@ async fn run_create_install(raw: &[String]) -> i32 {
     let mut instance = CreateInstanceRequest::new(args.name.clone(), args.game_version.clone());
     instance.components = args.components.clone();
     let request = CreateAndInstallRequest {
+        installer_java: args.installer_java,
         dedupe_key: args.dedupe_key.clone(),
         instance,
         source_mode: args.source_mode,

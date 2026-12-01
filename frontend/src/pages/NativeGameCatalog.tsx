@@ -109,6 +109,7 @@ export default function NativeGameCatalog({
     componentId: "",
     componentVersion: "",
   });
+  const remembered = useRef(new Map<string, typeof selection>());
   const version = selection.gameVersion;
   const [components, setComponents] = useState<CatalogSnapshot | null>(null);
   const [componentError, setComponentError] = useState("");
@@ -169,7 +170,8 @@ export default function NativeGameCatalog({
       element: trigger,
       scrollTop: trigger.closest(".center-pane")?.scrollTop ?? 0,
     };
-    setSelection((old) => selectGameVersion(old, id));
+    if (version) remembered.current.set(version,selection);
+    setSelection(remembered.current.get(id) ?? selectGameVersion(selection,id));
   }
   useLayoutEffect(() => {
     if (version) {
@@ -189,7 +191,7 @@ export default function NativeGameCatalog({
       (entry) => canTryComponent(entry) && entry.versions?.length,
     ) ?? [];
   useEffect(() => {
-    if (!currentComponents || !selection.componentId) return;
+    if (!currentComponents || !selection.componentId) {setSelectionNotice("");return;}
     const entry = currentComponents.components.find(
       (item) => item.id === selection.componentId,
     );
@@ -197,9 +199,7 @@ export default function NativeGameCatalog({
       entry &&
       canTryComponent(entry) &&
       entry.versions?.includes(selection.componentVersion)
-    )
-      return;
-    setSelection((old) => ({ ...old, componentId: "", componentVersion: "" }));
+    ) {setSelectionNotice("");return;}
     setSelectionNotice(
       "此前选择的组件版本已不可用，请重新选择组件或确认安装纯净原版。",
     );
@@ -327,7 +327,7 @@ export default function NativeGameCatalog({
                 </button>
               )}
             </div>
-            {selectionNotice && <p role="status">{selectionNotice}</p>}
+                          {selectionNotice && <div className="journey-warning"><p role="status">{selectionNotice}</p><button type="button" className="button" onClick={()=>{setSelection(old=>({...old,componentId:"",componentVersion:""}));setSelectionNotice("")}}>确认改装原版</button></div>}
             {componentLoading && (
               <p role="status">正在查找适用于 {version} 的组件…</p>
             )}

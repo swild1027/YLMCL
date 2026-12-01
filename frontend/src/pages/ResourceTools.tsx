@@ -17,9 +17,11 @@ import {
 
 export function InstalledResourceDialog({
   instanceId,
+  receiptId,
   onClose,
 }: {
   instanceId: string;
+  receiptId?: string;
   onClose: () => void;
 }) {
   const { instances, selectedInstanceId, loading, error } =
@@ -27,8 +29,10 @@ export function InstalledResourceDialog({
   const [target, setTarget] = useState("");
   const choices = instances.filter((entry) => entry.installed);
   const requested = target || instanceId;
-  const id = requested ? choices.find((entry) => entry.id === requested)?.id
-    : choices.find((entry) => entry.id === selectedInstanceId)?.id ?? choices[0]?.id;
+  const id = requested
+    ? choices.find((entry) => entry.id === requested)?.id
+    : (choices.find((entry) => entry.id === selectedInstanceId)?.id ??
+      choices[0]?.id);
   const [busy, setBusy] = useState(false);
   return (
     <Dialog title="已安装资源" onClose={onClose} wide>
@@ -52,6 +56,7 @@ export function InstalledResourceDialog({
             <ManagedResources
               key={id}
               instanceId={id}
+              receiptId={id === instanceId ? receiptId : undefined}
               busy={busy}
               setBusy={setBusy}
             />
@@ -59,10 +64,22 @@ export function InstalledResourceDialog({
         ) : error ? (
           <p role="alert">无法读取实例：{error}</p>
         ) : requested && !loading && choices.length ? (
-          <label className="field">原实例当前不可用，请重新选择
-            <select value="" onChange={(event) => setTarget(event.target.value)}><option value="" disabled>选择实例</option>
-              {choices.map((entry) => <option value={entry.id} key={entry.id}>{entry.name}</option>)}
-            </select></label>
+          <label className="field">
+            原实例当前不可用，请重新选择
+            <select
+              value=""
+              onChange={(event) => setTarget(event.target.value)}
+            >
+              <option value="" disabled>
+                选择实例
+              </option>
+              {choices.map((entry) => (
+                <option value={entry.id} key={entry.id}>
+                  {entry.name}
+                </option>
+              ))}
+            </select>
+          </label>
         ) : (
           <p className="resource-note" role="status">
             {loading ? "正在读取实例…" : "还没有已安装的游戏实例。"}
@@ -73,12 +90,63 @@ export function InstalledResourceDialog({
   );
 }
 
+function ReceiptFileCheck({ receipt }: { receipt: ResourceReceipt }) {
+  const [status, setStatus] = useState("正在比对磁盘文件与安装收据…");
+  const [retry, refresh] = useState(0);
+  useEffect(() => {
+    let active = true;
+    setStatus("正在比对磁盘文件与安装收据…");
+    const messages = {
+      verified: "文件大小和摘要与收据一致。",
+      modified: "磁盘文件已改变，与本次安装的内容不一致。",
+      missing: "磁盘上未找到收据中的文件。",
+      placement_mismatch: "文件位置与收据中的启停状态不一致。",
+    };
+    invoke<keyof typeof messages>("check_resource_file", {
+      request: {
+        instance_id: receipt.instance_id,
+        receipt_id: receipt.receipt_id,
+      },
+    }).then(
+      (result) => {
+        if (active) setStatus(messages[result] ?? "没有收到可识别的核对结果。");
+      },
+      (cause) => {
+        if (active) setStatus(getErrorMessage(cause));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [
+    receipt.instance_id,
+    receipt.receipt_id,
+    receipt.enabled,
+    receipt.sha1,
+    retry,
+  ]);
+  return (
+    <div className="receipt-file-check">
+      <span role="status">{status}</span>
+      <button
+        type="button"
+        className="text-button"
+        onClick={() => refresh((n) => n + 1)}
+      >
+        重新核对
+      </button>
+    </div>
+  );
+}
+
 function ManagedResources({
   instanceId,
+  receiptId,
   busy,
   setBusy,
 }: {
   instanceId: string;
+  receiptId?: string;
   busy: boolean;
   setBusy: (value: boolean) => void;
 }) {
@@ -130,6 +198,12 @@ function ManagedResources({
       setBusy(false);
     }
   }
+  const focused = receiptId
+    ? receipts?.find((r) => r.receipt_id === receiptId)
+    : undefined;
+  const rows = focused
+    ? [focused, ...receipts!.filter((r) => r !== focused)]
+    : receipts;
   return (
     <>
       {error && (
@@ -156,21 +230,36 @@ function ManagedResources({
           正在读取已安装资源…
         </p>
       )}
-      {receipts?.length === 0 && (
+      {receipts?.length === 0 && !receiptId && (
         <p className="resource-note">
           这个实例还没有通过启动器安装的社区资源。
         </p>
       )}
+      {receipts &&
+        receiptId &&
+        !receipts.some((r) => r.receipt_id === receiptId) && (
+          <p role="status">此实例中已找不到本次安装记录，文件可能已被移除。</p>
+        )}
       {Boolean(receipts?.length) && (
         <ul className="managed-resource-list">
-          {receipts?.map((receipt) => (
-            <li key={receipt.receipt_id}>
+          {rows?.map((receipt) => (
+            <li
+              key={receipt.receipt_id}
+              data-received={receipt.receipt_id === receiptId || undefined}
+            >
               <div>
+                {receipt.receipt_id === receiptId && (
+                  <small className="journey-mark">本次安装</small>
+                )}
                 <strong>{receipt.file_name}</strong>
                 <p>
-                  {receipt.enabled ? "已启用" : "已停用"} ·{" "}
+                  {receipt.enabled ? "登记位置" : "停用位置"} ·{" "}
                   {receipt.relative_path}
+                  {receipt.enabled ? "" : ".disabled"}
                 </p>
+                {receipt.receipt_id === receiptId && (
+                  <ReceiptFileCheck receipt={receipt} />
+                )}
               </div>
               <div className="managed-resource-actions">
                 {removing === receipt.receipt_id ? (
@@ -218,7 +307,10 @@ function ManagedResources({
 }
 
 export function ImportLocalPack({
-  onClose, onOpenJob, initialPath = "", onBusy,
+  onClose,
+  onOpenJob,
+  initialPath = "",
+  onBusy,
 }: {
   onClose: () => void;
   onOpenJob: (id: string) => void;
@@ -229,19 +321,36 @@ export function ImportLocalPack({
   const [keep, setKeep] = useState(false);
   const [estimate, setEstimate] = useState("");
   useEffect(() => {
-    setKeep(false); setEstimate("");
+    setKeep(false);
+    setEstimate("");
     if (!path.trim()) return;
     let active = true;
     const timer = setTimeout(() => {
-      void invoke<{archive_bytes:number;declared_bytes:number|null}>("pack_reserve_estimate",{path:path.trim()})
-        .then((size) => {
+      void invoke<{ archive_bytes: number; declared_bytes: number | null }>(
+        "pack_reserve_estimate",
+        { path: path.trim() },
+      ).then(
+        (size) => {
           if (!active) return;
-          const mib = (bytes:number) => (bytes / 1048576).toLocaleString("zh-CN",{maximumFractionDigits:1});
-          setEstimate(size.declared_bytes === null ? `原包 ${mib(size.archive_bytes)} MiB，另需保存的外链资源大小暂未知。`
-            : `预计额外占用 ${mib(size.archive_bytes + size.declared_bytes)} MiB，实际大小按保存结果计算。`);
-        }, () => { if (active) setEstimate("暂时无法估算额外空间。"); });
+          const mib = (bytes: number) =>
+            (bytes / 1048576).toLocaleString("zh-CN", {
+              maximumFractionDigits: 1,
+            });
+          setEstimate(
+            size.declared_bytes === null
+              ? `原包 ${mib(size.archive_bytes)} MiB，另需保存的外链资源大小暂未知。`
+              : `预计额外占用 ${mib(size.archive_bytes + size.declared_bytes)} MiB，实际大小按保存结果计算。`,
+          );
+        },
+        () => {
+          if (active) setEstimate("暂时无法估算额外空间。");
+        },
+      );
     }, 200);
-    return () => { active = false; clearTimeout(timer); };
+    return () => {
+      active = false;
+      clearTimeout(timer);
+    };
   }, [path]);
   const [name, setName] = useState("");
   const [error, setError] = useState("");
@@ -249,18 +358,21 @@ export function ImportLocalPack({
   async function install() {
     if (busy) return;
     setError("");
-    setBusy(true); onBusy?.(true);
+    setBusy(true);
+    onBusy?.(true);
     try {
       const result = await nativeInstanceStore.importAndInstall(
         path.trim(),
         name.trim() || undefined,
         keep,
       );
-      onOpenJob(result.jobId); onClose();
+      onOpenJob(result.jobId);
+      onClose();
     } catch (cause) {
       setError(getErrorMessage(cause));
     } finally {
-      setBusy(false); onBusy?.(false);
+      setBusy(false);
+      onBusy?.(false);
     }
   }
   return (
@@ -289,18 +401,38 @@ export function ImportLocalPack({
             onChange={(event) => setName(event.target.value)}
           />
         </label>
-        {path.trim() && <div className="form-stack">
-          {/\.(?:mrpack|zip)$/i.test(path.trim()) && <PackDownloadEstimate key={path.trim()} archive={path.trim()} />}
-          <label><input type="checkbox" checked={keep} onChange={(e) => setKeep(e.target.checked)} /> 在本机保留原包和可核对的修复材料</label>
-          <small>{estimate || "正在估算额外空间…"} 以后即使原链接失效，也能补回留有副本的 Mod 和资源包。</small>
-        </div>}
+        {path.trim() && (
+          <div className="form-stack">
+            {/\.(?:mrpack|zip)$/i.test(path.trim()) && (
+              <PackDownloadEstimate key={path.trim()} archive={path.trim()} />
+            )}
+            <label>
+              <input
+                type="checkbox"
+                checked={keep}
+                onChange={(e) => setKeep(e.target.checked)}
+              />{" "}
+              在本机保留原包和可核对的修复材料
+            </label>
+            <small>
+              {estimate || "正在估算额外空间…"}{" "}
+              以后即使原链接失效，也能补回留有副本的 Mod 和资源包。
+            </small>
+          </div>
+        )}
         {error && (
           <p role="alert" className="inline-error">
             {error}
           </p>
         )}
         <div className="resource-confirm-actions">
-          <button className="button" type="button" onClick={event => event.currentTarget.closest("dialog")?.requestClose()}>
+          <button
+            className="button"
+            type="button"
+            onClick={(event) =>
+              event.currentTarget.closest("dialog")?.requestClose()
+            }
+          >
             取消
           </button>
           <button

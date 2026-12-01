@@ -39,6 +39,7 @@ import {
   type DownloadStage,
 } from "../lib/downloadStages";
 import { isActiveTask, type UrlDownloadResult, type DownloadTaskSummary, type DownloadTaskPage, type DownloadOriginActivity } from "../lib/nativeDownloadTasks";
+import TaskResultActions from "./TaskResultActions";
 import DownloadLinkDialog from "./DownloadLinkDialog";
 import "../pages/secondary.css";
 import "../pages/native-product.css";
@@ -471,7 +472,8 @@ function TaskCard({
           )}
         </div>
       </header>
-      {stages.length > 0 && <StageList visible={visible} stages={stages} />}
+      {task.state === "succeeded" && task.instance_id && <TaskResultActions task={task}/>}
+      {stages.length > 0 && (task.state==="succeeded" ? <details className="journey-completed-stages"><summary>查看安装过程 · {stages.length} 个阶段</summary><StageList visible={visible} stages={stages}/></details> : <StageList visible={visible} stages={stages}/>)}
       {active && (
         <div className="native-job-progress">
           {total !== undefined && (
@@ -518,14 +520,6 @@ function TaskCard({
         <p className="inline-error" role="alert">
           {getErrorMessage(task.error)}
         </p>
-      )}
-      {task.state === "succeeded" && task.instance_id && (
-        <a
-          className="button task-result-link"
-          href={`#instances?${new URLSearchParams({ version: task.instance_id })}`}
-        >
-          查看游戏实例 <ChevronRight size={15} aria-hidden="true" />
-        </a>
       )}
       {linkResult && (
         <div className="native-job-notice" role="status">

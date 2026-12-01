@@ -26,6 +26,10 @@ Rust源码是当前契约。本文只作定位，不复制DTO或历次交付流�
 
 主页与素材、订阅格式、设置迁移范围见[第二版玩家工作台](PLAYER-WORKBENCH.md)。原生 `portable_settings / restore_portable_settings` 只投影可迁移字段，比较预览基线后写入，实例文档和凭据不参加。社区资源安装请求的可选 `file_label` 与原文件身份分离；预览和安装复用 AppService 的同一文件名规则。旧收据优先于新偏好。
 
+## 玩家流程与启动身份
+
+创建安装的 `installer_java` 只参与该次安装请求与去重指纹；`instance.java` 始终是实例游戏 Java。完成任务按回执中的实例／收据定位；诊断按实例与尝试编号定位。玩家入口和真实／受控验收边界见[第三版玩家路径](PLAYER-JOURNEYS.md)。
+
 ## 玩家工作台后端
 
 [玩家后端接线与证据边界](PLAYER-BACKEND.md)列出 CLI 和 Tauri 共用的报价、试验、指标、验收卡、环境编辑与时刻接口，以及服主侧声明和试恢复验收入口。

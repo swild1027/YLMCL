@@ -1151,15 +1151,16 @@ async fn launch_owned(
     let stderr = log_file
         .try_clone()
         .map_err(|error| io_error("clone the session log", &log_path, error.to_string()))?;
-    for (script, wait_for_exit) in [
-        (target.global_action.as_ref(), target.global_wait),
+    for (scope, script, wait_for_exit) in [
+        ("global", target.global_action.as_ref(), target.global_wait),
         (
+            "instance",
             target.spec.settings.pre_launch_command.as_ref(),
             target.spec.settings.pre_launch_wait.unwrap_or(true),
         ),
     ]
     .into_iter()
-    .filter_map(|(script, wait)| script.map(|s| (s, wait)))
+    .filter_map(|(scope, script, wait)| script.map(|s| (scope, s, wait)))
     {
         observe(LaunchStage::RunningPreLaunchCommand);
         launch::run_pre_launch_command(
@@ -1170,7 +1171,11 @@ async fn launch_owned(
             &stderr,
             wait_for_exit,
         )
-        .await?;
+        .await
+        .map_err(|mut error| {
+            error.message = format!("{scope} pre-launch: {}", error.message);
+            error
+        })?;
     }
     observe(LaunchStage::StartingProcess);
     let mut command = launch::game_command(&prepared.program);

@@ -14,6 +14,7 @@ pub struct CreateInstallArgs {
     pub game_version: String,
     pub components: Vec<InstanceComponent>,
     pub source_mode: Option<SourceMode>,
+    pub installer_java: Option<PathBuf>,
     pub data_dir: Option<PathBuf>,
     /// Diagnostic host override for controlled tests; never a business rule.
     pub manifest_url: Option<String>,
@@ -22,7 +23,7 @@ pub struct CreateInstallArgs {
 }
 
 pub fn create_install_usage() -> &'static str {
-    "ylmcl-cli create-install --dedupe-key <KEY> --name <NAME> --game-version <VERSION> --data-dir <DIR> [--component <ID>@<VERSION>]... [--source-mode <auto|official|bmclapi>] [--json] [--manifest-url <URL>]"
+    "ylmcl-cli create-install --dedupe-key <KEY> --name <NAME> --game-version <VERSION> --data-dir <DIR> [--component <ID>@<VERSION>]... [--source-mode <auto|official|bmclapi>] [--installer-java <JAVA>] [--json] [--manifest-url <URL>]"
 }
 
 pub fn parse_create_install_args(raw: &[String]) -> Result<CreateInstallArgs, CliError> {
@@ -31,6 +32,7 @@ pub fn parse_create_install_args(raw: &[String]) -> Result<CreateInstallArgs, Cl
     let mut game_version = None;
     let mut components = Vec::new();
     let mut source_mode = None;
+    let mut installer_java = None;
     let mut data_dir = None;
     let mut manifest_url = None;
     let mut json = false;
@@ -76,6 +78,10 @@ pub fn parse_create_install_args(raw: &[String]) -> Result<CreateInstallArgs, Cl
                 source_mode = Some(value.parse::<SourceMode>().map_err(CliError::Args)?);
                 index += 2;
             }
+            "--installer-java" => {
+                installer_java = Some(PathBuf::from(take_value(raw, index, flag)?));
+                index += 2;
+            }
             "--data-dir" => {
                 data_dir = Some(PathBuf::from(take_value(raw, index, flag)?));
                 index += 2;
@@ -106,6 +112,7 @@ pub fn parse_create_install_args(raw: &[String]) -> Result<CreateInstallArgs, Cl
             game_version: game_version.unwrap_or_default(),
             components,
             source_mode,
+            installer_java,
             data_dir,
             manifest_url,
             json,
@@ -129,6 +136,7 @@ pub fn parse_create_install_args(raw: &[String]) -> Result<CreateInstallArgs, Cl
         game_version,
         components,
         source_mode,
+        installer_java,
         data_dir,
         manifest_url,
         json,

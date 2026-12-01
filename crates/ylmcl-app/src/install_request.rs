@@ -269,6 +269,7 @@ impl AppService {
     ) -> Result<StartInstallResponse, CommandError> {
         let mut install = StartInstallRequest::for_instance(instance_id);
         install.source_mode = request.source_mode;
+        install.installer_java.clone_from(&request.installer_java);
         self.start_install(install)
     }
 }
@@ -280,6 +281,7 @@ mod tests {
 
     fn request(name: &str) -> CreateAndInstallRequest {
         CreateAndInstallRequest {
+            installer_java: None,
             dedupe_key: "dedupe:new-game-1-20-1".into(),
             instance: CreateInstanceRequest::new(name, "1.20.1"),
             source_mode: None,

@@ -1,3 +1,4 @@
+import { failedCommandScope, type CommandScope } from "../lib/playerJourney";
 import { useState } from "react";
 import type {
   InstanceSummary,
@@ -31,14 +32,17 @@ export default function LaunchRecord({
   records,
   selected,
   onSelect,
+  onRepair,
   sessions,
 }: {
   instance: InstanceSummary;
   records: LaunchAttempt[];
   selected: LaunchAttempt;
   onSelect: (id: string) => void;
+  onRepair?: (id: string, command?: CommandScope) => void;
   sessions: SessionReport[];
 }) {
+  const command = failedCommandScope(selected.error?.message);
   const [help, setHelp] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
   const [other, setOther] = useState("");
@@ -66,7 +70,36 @@ export default function LaunchRecord({
   return (
     <div className="runtime-record">
       <h3>{instance.name} 的启动记录</h3>
-      <p role="status" className="runtime-conclusion" data-error={!!selected.error}>{outcome(selected,sessions)}</p>
+      <p
+        role="status"
+        className="runtime-conclusion"
+        data-error={!!selected.error}
+      >
+        {outcome(selected, sessions)}
+      </p>
+      {onRepair &&
+        (selected.error ||
+          sessions.some(
+            (s) =>
+              s.session_id === selected.session_id &&
+              s.exit_code != null &&
+              s.exit_code !== 0,
+          )) && (
+          <div className="journey-repair">
+            <button
+              type="button"
+              className="button"
+              onClick={() => onRepair(selected.id, command)}
+            >
+              {command === "global"
+                ? "检查全局启动前命令"
+                : command === "instance"
+                  ? "检查实例启动前命令"
+                  : "调整此实例的启动设置"}
+            </button>
+            <p>保存后回到这次记录，再决定是否重新启动。</p>
+          </div>
+        )}
       <label className="field">
         查看哪一次启动
         <select value={selected.id} onChange={(e) => onSelect(e.target.value)}>

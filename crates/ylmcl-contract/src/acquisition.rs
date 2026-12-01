@@ -777,6 +777,9 @@ pub struct CreateAndInstallRequest {
     /// with this key is idempotent; a different request must use a new key.
     pub dedupe_key: String,
     pub instance: CreateInstanceRequest,
+    /// Optional executable for loader installation only; never persisted as game Java.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub installer_java: Option<PathBuf>,
     /// Optional install source policy; the persisted settings remain the
     /// default when absent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -785,6 +788,15 @@ pub struct CreateAndInstallRequest {
 
 impl CreateAndInstallRequest {
     pub fn validate(&self) -> Result<(), CommandError> {
+        if self
+            .installer_java
+            .as_ref()
+            .is_some_and(|p| p.as_os_str().is_empty())
+        {
+            return Err(CommandError::invalid_argument(
+                "installer_java must not be empty",
+            ));
+        }
         let key = self.dedupe_key.trim();
         if key.is_empty() || key.len() > 128 {
             return Err(CommandError::invalid_argument(
@@ -1174,6 +1186,16 @@ impl ModpackInstallRequest {
 pub struct ResourceHandleRequest {
     pub instance_id: String,
     pub receipt_id: String,
+}
+
+/// Read-only comparison of one receipt and its expected active/disabled file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResourceFileCheck {
+    Verified,
+    Modified,
+    Missing,
+    PlacementMismatch,
 }
 
 impl ResourceHandleRequest {

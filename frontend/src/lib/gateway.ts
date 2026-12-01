@@ -40,6 +40,11 @@ export function getErrorMessage(
         : ""
   ).trim();
   const code = record && "code" in record ? record.code : undefined;
+  if (/^(instance|global) pre-launch: /.test(message)) {
+    const source=message.startsWith("global ")?"全局":"此实例的";
+    const exit=message.match(/exit code: (-?\d+)/i);
+    return source+"启动前命令未成功"+(exit?"（退出码 "+exit[1]+"）":"")+"，本次未启动游戏。";
+  }
   if (code === "cancelled") return "操作已取消。";
 
   if (

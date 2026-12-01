@@ -38,10 +38,12 @@ const sections = [
 export default function NativeSettings({
   appearance,
   onAppearanceChange,
+  onRepairReturn,
   section,
 }: {
   appearance: LauncherAppearance;
   onAppearanceChange: (appearance: LauncherAppearance) => void;
+  onRepairReturn?:()=>void;
   section: string;
 }) {
   const current = sections.find(([id]) => id === section)?.[0] ?? "appearance";
@@ -70,6 +72,7 @@ export default function NativeSettings({
     <section className="native-settings" aria-label="启动器设置" ref={container}>
       <header className="native-page-heading">
         <div>
+          {onRepairReturn && <button className="text-button" onClick={onRepairReturn}>返回这次诊断</button>}
           <h1>设置</h1>
         </div>
       </header>
@@ -90,7 +93,7 @@ export default function NativeSettings({
         {current==="appearance" && <Personalization/>}
         <AppearanceSettings appearance={appearance} onChange={onAppearanceChange} />
       </div>
-      {(defaultsVisited || current === "defaults") && <div hidden={current !== "defaults"}><GameDefaultsPage key={transferRevision} /></div>}
+      {(defaultsVisited || current === "defaults") && <div hidden={current !== "defaults"}><GameDefaultsPage key={transferRevision} onRepairReturn={onRepairReturn} /></div>}
       {current === "launch" && <LaunchWindowSettings />}
       <form
         className="native-settings-section"

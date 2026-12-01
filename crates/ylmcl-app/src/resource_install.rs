@@ -759,6 +759,64 @@ impl AppService {
         })
     }
 
+    pub fn check_resource_file(
+        &self,
+        request: ResourceHandleRequest,
+    ) -> Result<ylmcl_contract::ResourceFileCheck, CommandError> {
+        use ylmcl_contract::ResourceFileCheck as Check;
+        request.validate()?;
+        let data = self.require_data_dir()?;
+        let instance = self.instance(&request.instance_id)?;
+        let receipt = read_receipt(
+            &receipt_path(data, &request.receipt_id),
+            &request.instance_id,
+            &instance.game_dir,
+        )
+        .filter(|r| r.receipt_id == request.receipt_id)
+        .ok_or_else(|| CommandError::invalid_argument("在目标实例中找不到可读取的安装收据。"))?;
+        let active = active_path(&instance.game_dir, &receipt);
+        let disabled = disabled_path(&instance.game_dir, &receipt);
+        let (expected, alternate) = if receipt.enabled {
+            (active, disabled)
+        } else {
+            (disabled, active)
+        };
+        let io = |e: std::io::Error| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("无法核对本地资源文件：{e}"),
+            )
+        };
+        if alternate.try_exists().map_err(io)? {
+            return Ok(Check::PlacementMismatch);
+        }
+        let resolved = match expected.canonicalize() {
+            Ok(p) => p,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Check::Missing),
+            Err(e) => return Err(io(e)),
+        };
+        if !resolved.starts_with(instance.game_dir.canonicalize().map_err(io)?) {
+            return Err(CommandError::invalid_argument(
+                "资源文件位于实例目录之外，未读取。",
+            ));
+        }
+        let meta = std::fs::metadata(&resolved).map_err(io)?;
+        if !meta.is_file() || meta.len() != receipt.size_bytes {
+            return Ok(Check::Modified);
+        }
+        let sha = ylmcl_storage::sha1_file_blocking(&resolved).map_err(|e| {
+            CommandError::new(
+                ErrorCode::InstallFailed,
+                format!("无法读取资源以核对摘要：{e}"),
+            )
+        })?;
+        Ok(if sha.eq_ignore_ascii_case(&receipt.sha1) {
+            Check::Verified
+        } else {
+            Check::Modified
+        })
+    }
+
     /// Remove one managed file and its receipt. A file whose bytes no longer
     /// match the receipt is left in place: it is the player's file now.
     pub fn remove_resource(

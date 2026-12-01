@@ -15,9 +15,13 @@ try {
       convertFileSrc: (p) => p,
       invoke: async (cmd, args) => {
         window.__calls.push({ cmd, args });
-        if (cmd === "list_instances") return { instances: [] };
+        if(cmd==="list_accounts")return {accounts:[]};
+        if(cmd==="list_instance_sessions"||cmd==="launch_attempts")return cmd==="launch_attempts"?[]:{sessions:[]};
+        if(cmd==="get_version_settings")return {settings:{}};
+        if(cmd==="launch_instance")return {state:"exited"};
+        if (cmd === "list_instances") return { instances: window.installed ? ["same-instance","other-instance"].map(id=>({id,name:id==="same-instance"?"Survival":"另一份存档",installed:true,source:{id:"official"},identity:{name:"Player",uuid:"fixture"},components:[{id:"game",version:"1.20.1"}]})) : [] };
         if (cmd === "launcher_state")
-          return { isolation_policy: "off", settings: {} };
+          return { isolation_policy: "off", settings: {},selected_instance_id:"other-instance" };
         const other = {
           task_id: "other-job", execution_id: "other-execution",
           kind: "install", title: "另一个下载任务", instance_id: "other-instance",
@@ -29,7 +33,7 @@ try {
           ...other,
           ...(args.id === "real-job" ? {
             task_id: "real-job", execution_id: "real-execution", title: "Survival",
-            state: "failed", error: { message: "受控任务失败" },
+            state: window.installed?"succeeded":"failed",instance_id:"same-instance", error: window.installed?null:{ message: "受控任务失败" },
           } : {}),
           execution: { activity: null, failed_files: [], failed_files_dropped: 0 },
           stages: [], previous_attempts: [], network_bytes: 0,
@@ -115,6 +119,13 @@ try {
     "Survival",
   );
   await page.getByRole("button", { name: /^0.20.1 / }).click();
+  await page.getByRole("button",{name:"返回游戏版本列表"}).click();
+  await page.getByRole("button",{name:/^1.20.1 /}).click();
+  await page.getByRole("button",{name:"下载并安装",exact:true}).waitFor();
+  assert.equal(await page.getByLabel("实例名称",{exact:true}).inputValue(),"Survival");
+  await page.locator(".journey-plan").getByText("fabric 0.20.1",{exact:true}).waitFor();
+  await page.getByText("高级选项",{exact:true}).click();
+  await page.getByLabel("安装器 Java（可选）",{exact:true}).fill("test/installer-java");
   await page.getByRole("button", { name: "下载并安装", exact: true }).click();
   await page
     .locator('section[aria-label="游戏版本目录"] form')
@@ -149,6 +160,7 @@ try {
     { id: "fabric", version: "0.20.1" },
   ]);
   assert.ok(sent.dedupe_key);
+  assert.equal(sent.installer_java,"test/installer-java");assert.equal(sent.instance.java,undefined);
   assert.equal(
     await page.evaluate(() =>
       window.__calls.some(
@@ -162,6 +174,12 @@ try {
   await page.getByRole("link", { name: "查看下载任务", exact: true }).click();
   await page.getByRole("heading", { name: "下载任务", exact: true }).waitFor();
   await page.getByRole("heading", { name: "Survival", exact: true }).waitFor({ timeout: 2500 });
+  await page.evaluate(()=>{window.installed=true;location.hash="home"});
+  await page.getByRole("heading",{name:"开始游戏",exact:true}).waitFor();
+  await page.evaluate(()=>{location.hash="download?category=tasks&task=real-job"});
+  await page.getByRole("button",{name:"启动「Survival」",exact:true}).click();
+  await page.waitForFunction(()=>window.__calls.some(c=>c.cmd==="launch_instance"));
+  assert.deepEqual(await page.evaluate(()=>window.__calls.filter(c=>c.cmd==="launch_instance").map(c=>c.args.instanceId)),["same-instance"]);
   console.log(
     "PASS: native empty-user catalog confirmation, persisted retry identity and existing task observer navigation",
   );

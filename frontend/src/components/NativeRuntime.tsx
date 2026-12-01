@@ -24,6 +24,8 @@ import { launchWindowOptions } from "../lib/launchWindowPreference";
 export default function NativeRuntime({
   instance,
   compact = false,
+  onInspectAttempt,
+  onRepair,
   initialAttempt = "",
   instanceLogin,
   autoStart = false,
@@ -33,6 +35,8 @@ export default function NativeRuntime({
   instance: InstanceSummary;
   compact?: boolean;
   initialAttempt?: string;
+  onInspectAttempt?:(attempt:string)=>void;
+  onRepair?:(attempt:string,command?:import("../lib/playerJourney").CommandScope)=>void;
   instanceLogin?: VersionLogin | "loading" | "unknown";
   autoStart?: boolean;
   onInstall?: () => void;
@@ -59,6 +63,12 @@ export default function NativeRuntime({
   const clickId = useRef("");
   const autoStarted = useRef(false);
   const logRead = useRef(0);
+  useEffect(()=>{
+    logRead.current++;
+    setViewId(initialAttempt);
+    setLog(null);
+    setLogMessage("");
+  },[initialAttempt]);
   const record = viewId ? records.find((r) => r.id === viewId) : records[0];
   const [launching, setLaunching] = useState(false);
   const [preparingJava, setPreparingJava] = useState(false);
@@ -143,7 +153,7 @@ export default function NativeRuntime({
     const attemptId = continuation ?? crypto.randomUUID();
     clickId.current = attemptId;
     logRead.current++;
-    if (!compact) setViewId(attemptId);
+    if (!compact) {setViewId(attemptId);onInspectAttempt?.(attemptId);}
     setLaunching(true);
     beginLaunchProgress(instance.id, attemptId);
     setPreparingJava(downloadingJava);
@@ -284,7 +294,7 @@ export default function NativeRuntime({
       aria-label={`运行 ${instance.name}`}
     >
       {!compact && record && <LaunchRecord key={record.id} instance={instance} records={records} selected={record}
-        sessions={sessions} onSelect={(id) => { logRead.current++; setViewId(id); setLog(null); setLogMessage(""); }} />}
+        sessions={sessions} onRepair={onRepair} onSelect={(id) => { logRead.current++; setViewId(id); onInspectAttempt?.(id); setLog(null); setLogMessage(""); }} />}
       {!compact && recordError && <p className="inline-error" role="alert">启动记录暂时无法读取。{recordError}</p>}
       {!compact && viewId && !record && !recordError && !checkingSessions && !launching && <p role="status">暂未找到指定的启动记录。</p>}
       <div className="button-group">

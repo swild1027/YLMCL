@@ -105,6 +105,8 @@ export default function NativeVersionOverrides({
   instanceMemory,
   draft,
   edit,
+  commandRepair,
+  saveLabel,
   onSave,
   onGlobalSettings,
   overview,
@@ -117,6 +119,8 @@ export default function NativeVersionOverrides({
   instanceMemory?: number;
   draft: VersionOverrides;
   edit: Edit;
+  commandRepair:boolean;
+  saveLabel?:string;
   onSave: () => void;
   onGlobalSettings: () => void;
   overview: boolean;
@@ -186,6 +190,7 @@ export default function NativeVersionOverrides({
       <span>{label}</span>
       <input
         value={draft[key] ?? ""}
+        autoFocus={commandRepair && key==="pre_launch_command"}
         placeholder={placeholder}
         disabled={disabled}
         onChange={(event) => edit(key, event.target.value || undefined)}
@@ -469,7 +474,7 @@ export default function NativeVersionOverrides({
               "服务器地址，可带端口",
             )}
           </fieldset>
-          <details className="version-panel version-advanced">
+          <details className="version-panel version-advanced" open={commandRepair||undefined}>
             <summary>
               高级选项 <ChevronDown size={17} aria-hidden="true" />
             </summary>
@@ -584,7 +589,7 @@ export default function NativeVersionOverrides({
                 (mode === "fixed" && !memoryInRange(fixed, memory))
               }
             >
-              {busy ? "正在保存…" : "保存设置"}
+              {busy ? "正在保存…" : saveLabel??"保存设置"}
             </button>
           </div>
         </>

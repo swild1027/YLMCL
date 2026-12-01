@@ -29,11 +29,14 @@ export default function NativeWorkspace({
   onPlaySelected,
   onChooseVersion,
   onVersionDeleted,
+  commandRepair,
+  fromDiagnostics,
   backLabel,
   onBackToLibrary,
   onGlobalSettings,
   onOpenJob,
   onDownloadGame,
+  onInspectAttempt,
   onViewDiagnostics,
   onBrowseMods,
 }: {
@@ -51,16 +54,19 @@ export default function NativeWorkspace({
   diagnosticsInstance: string;
   diagnosticsAttempt: string;
   settingsSection: string;
-  onEditVersion: (id: string, tab?: VersionTab) => void;
+  onEditVersion: (id: string, tab?: VersionTab, attempt?:string,command?:import("../lib/playerJourney").CommandScope) => void;
   onVersionTab: (tab: VersionTab) => void;
   onPlaySelected: () => void;
   onChooseVersion: () => void;
   onVersionDeleted: () => void;
+  commandRepair:boolean;
+  fromDiagnostics:boolean;
   backLabel: string;
   onBackToLibrary: () => void;
   onGlobalSettings: () => void;
   onOpenJob: (id: string) => void;
   onDownloadGame: () => void;
+  onInspectAttempt:(id:string,attempt:string)=>void;
   onViewDiagnostics: (id: string, attempt?: string) => void;
   onBrowseMods: (id: string) => void;
 }) {
@@ -79,11 +85,11 @@ export default function NativeWorkspace({
   useEffect(() => {
     if (route === "instances") setLibraryVisited(true);
   }, [route]);
-  const openVersion = (id: string, tab?: VersionTab) => {
+  const openVersion = (id: string, tab?: VersionTab, attempt?:string,command?:import("../lib/playerJourney").CommandScope) => {
     if (!store.instances.some((item) => item.id === id)) {
       void store.refresh().catch(() => {});
     }
-    onEditVersion(id, tab);
+    onEditVersion(id, tab, attempt,command);
   };
   return (
     <>
@@ -104,11 +110,13 @@ export default function NativeWorkspace({
             <NativeSettings
               appearance={appearance}
               onAppearanceChange={onAppearanceChange}
+              onRepairReturn={commandRepair && fromDiagnostics ? onBackToLibrary:undefined}
               section={settingsSection}
             />
           ) : route === "java" || route === "tools" ? (
             <NativeMaintenance
-              key={JSON.stringify([route, diagnosticsInstance, diagnosticsAttempt])}
+              key={route}
+              onInspectAttempt={onInspectAttempt}
               mode={route}
               initialInstance={diagnosticsInstance}
               initialAttempt={diagnosticsAttempt}
@@ -153,6 +161,8 @@ export default function NativeWorkspace({
         (instance ? (
           <NativeInstanceEditor
             key={instance.id}
+            commandRepair={commandRepair}
+            fromDiagnostics={fromDiagnostics}
             backLabel={backLabel}
             onBackToLibrary={onBackToLibrary}
             tab={versionTab}

@@ -1,0 +1,77 @@
+.journey-plan,
+.journey-result {
+  border-block: 1px solid var(--border);
+  padding: 14px 0;
+}
+.journey-plan {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px 32px;
+  flex-wrap: wrap;
+}
+.journey-plan small,
+.journey-result small {
+  display: block;
+  color: var(--muted);
+  font-size: 12px;
+}
+.journey-plan strong {
+  display: block;
+  margin-top: 3px;
+  font-weight: 600;
+}
+.journey-result {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-block: 12px;
+}
+.journey-result h3 {
+  margin: 3px 0;
+  font-size: 18px;
+}
+.journey-result p,
+.journey-repair p {
+  color: var(--muted);
+  font-size: 13px;
+}
+.journey-actions,
+.journey-repair {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.journey-repair {
+  margin: 6px 0 14px;
+}
+.journey-repair p {
+  flex-basis: 100%;
+}
+.journey-warning {
+  border-block: 1px solid var(--border);
+  padding: 9px 0;
+}
+.managed-resource-list li[data-received="true"] {
+  background: var(--surface-hover);
+}
+.journey-mark {
+  display: block;
+  font-size: 12px;
+  font-weight: 650;
+  color: var(--accent);
+}
+.receipt-result {
+  padding-block: 6px;
+  overflow-wrap: anywhere;
+}
+.receipt-result .text-button {
+  margin: 4px 8px 4px 0;
+}
+
+.journey-completed-stages>summary{padding:9px 0;cursor:pointer;color:var(--muted);font-size:13px}
+.managed-resource-list li[data-received="true"]{padding-inline:10px;border-radius:5px}
+
+.receipt-file-check{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-block:6px;font-size:13px;color:var(--text)}

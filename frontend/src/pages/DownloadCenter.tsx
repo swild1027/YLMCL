@@ -53,6 +53,8 @@ export default function DownloadCenter({
   const lastBrowse = useRef<{ category: Exclude<DownloadCategory, "tasks">; instance: string } | null>(null);
   const scroll = useRef(new Map<string, number>());
   const viewingTasks = category === "tasks";
+  const [gameVisited,visitGame]=useState(category==="game");
+  useEffect(()=>{if(category==="game")visitGame(true)},[category]);
   const browse = category === "tasks" ? lastBrowse.current : { category, instance };
   useLayoutEffect(() => {
     if (category !== "tasks") lastBrowse.current = { category, instance };
@@ -100,8 +102,8 @@ export default function DownloadCenter({
           <div hidden={!viewingTasks}>
             {children}
           </div>
-          {browse?.category === "game" && (
-            <div className="center-content" hidden={viewingTasks}>
+          {(gameVisited || browse?.category==="game") && (
+            <div className="center-content" hidden={viewingTasks || browse?.category!=="game"}>
               {mode === "native" ? (
                 <>
                   <NativeGameCatalog onOpenJob={onOpenJob} />

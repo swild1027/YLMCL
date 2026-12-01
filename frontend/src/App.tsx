@@ -53,6 +53,8 @@ const NativePlayerPreview = lazy(
 import type { AppearanceTarget } from "./lib/nativeAppearanceGateway";
 import { useNativeModpackDrop } from "./lib/nativeModpackDrop";
 import "./components/workbench.css";
+import "./components/player-journey.css";
+import { diagnosticsHash } from "./lib/playerJourney";
 import {useAssetUrl} from "./lib/mediaLibrary";
 import {useWorkspace} from "./lib/personalWorkspace";
 import type { VersionTab } from "./components/NativeInstanceEditor";
@@ -193,20 +195,29 @@ export default function App() {
     location.hash = r;
     setDialog(null);
   }, []);
-  const editVersion = (id: string, tab: VersionTab = "overview") => {
+  const editVersion = (id: string, tab: VersionTab = "overview", attempt?: string,command?:import("./lib/playerJourney").CommandScope) => {
+    if(route==="tools"){
+      // Freeze even an implicit default target before leaving the selected failure.
+      history.replaceState(history.state,"","#"+diagnosticsHash(id,attempt??versionParams.get("attempt")??undefined));
+    }
     if (route === "home" && tab === "mods") {
       homeReturn.current = { scroll: mainRef.current?.scrollTop ?? 0, instanceId: id };
     }
-    navigate(`instances?${new URLSearchParams({ version: id, tab })}`);
-    history.replaceState({ versionParent: route }, "");
+    if(command==="global" && route==="tools")navigate("settings?section=defaults");
+    else navigate(`instances?${new URLSearchParams({ version: id, tab })}`);
+    history.replaceState({ versionParent: route, commandRepair: !!command }, "");
   };
   const changeVersionTab = (tab: VersionTab) => {
-    const next = `#instances?${new URLSearchParams({ version: versionId, tab })}`;
+    const params = new URLSearchParams(versionParams);
+    params.set("tab", tab);
+    const next = "#instances?" + params;
     history.replaceState(history.state, "", next);
     setHash(next);
   };
   const backToLibrary = () => {
-    if (fromHome || history.state?.versionParent === "instances") history.back();
+    const sourceTask=versionParams.get("fromTask");
+    if(sourceTask)navigate(downloadTaskHash(sourceTask));
+    else if (fromHome || ["tools","java","instances","download"].includes(history.state?.versionParent)) history.back();
     else navigate("instances");
   };
   const leaveVersionPage = () => {
@@ -712,11 +723,19 @@ export default function App() {
                   onVersionTab={changeVersionTab}
                   onPlaySelected={() => navigate("home")}
                   onChooseVersion={() => navigate("instances")}
-                  backLabel={fromHome ? "返回开始游戏" : "游戏实例"}
+                  backLabel={versionParams.get("fromTask")?"返回下载任务":fromHome ? "返回开始游戏" : history.state?.versionParent==="tools"?"返回运行与诊断":history.state?.versionParent==="java"?"返回 Java 环境":history.state?.versionParent==="download"?"返回资源详情":"游戏实例"}
+                  commandRepair={history.state?.commandRepair===true}
+                  fromDiagnostics={history.state?.versionParent==="tools"}
                   onBackToLibrary={backToLibrary}
                   onVersionDeleted={leaveVersionPage}
                   onGlobalSettings={() => navigate("settings?section=defaults")}
                   onDownloadGame={() => navigate("download?category=game")}
+                  onInspectAttempt={(id,attempt)=>{
+                    if(getRoute(location.hash)!=="tools")return;
+                    const next="#"+diagnosticsHash(id,attempt);
+                    history.replaceState(history.state,"",next);
+                    setHash(next);
+                  }}
                   onViewDiagnostics={(id, attempt) =>
                     navigate(
                       id ? `tools?${new URLSearchParams({ instance: id, ...(attempt ? { attempt } : {}) })}` : "tools",

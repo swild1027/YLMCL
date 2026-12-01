@@ -29,6 +29,7 @@ fn instance_count(data_dir: &Path) -> usize {
 
 fn request() -> CreateAndInstallRequest {
     CreateAndInstallRequest {
+        installer_java: None,
         dedupe_key: "dedupe:durability-probe".to_string(),
         instance: CreateInstanceRequest::new("Durability", "1.20.1"),
         source_mode: None,
@@ -70,4 +71,27 @@ async fn a_record_that_cannot_be_persisted_leaves_no_instance_behind() {
     assert!(!again.created_now);
     assert_eq!(again.instance_id, response.instance_id);
     assert_eq!(instance_count(&data_dir), 1);
+}
+
+#[tokio::test]
+async fn installer_java_stays_in_the_task_recipe_not_the_new_game() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = service(dir.path());
+    let mut confirmed = request();
+    confirmed.installer_java = Some(dir.path().join("installer-only-java"));
+    let result = app.create_and_install(confirmed.clone()).unwrap();
+    let path = dir
+        .path()
+        .join("acquisition/tasks")
+        .join(format!("{}.json", result.job_id));
+    let record: serde_json::Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+    assert_eq!(
+        record["recipe"]["request"]["installer_java"],
+        serde_json::to_value(&confirmed.installer_java).unwrap()
+    );
+    assert!(app.instance(&result.instance_id).unwrap().java.is_none());
+    let mut changed = confirmed;
+    changed.installer_java = None;
+    assert!(app.create_and_install(changed).is_err());
+    assert_eq!(instance_count(dir.path()), 1);
 }

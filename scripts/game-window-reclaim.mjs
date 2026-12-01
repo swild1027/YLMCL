@@ -1,4 +1,5 @@
 import { verifyStartupDefaultsWindow } from "./startup-defaults-window.mjs";
+import {verifyRepairJourney} from "./repair-journey-window.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -324,7 +325,8 @@ try {
     for(const type of ["mousePressed","mouseReleased"])await send("Input.dispatchMouseEvent",{type,...xy,button:"left",clickCount:1});
     await until(()=>evaluate('document.querySelector("audio")?.paused===false'),"playing before launch");
   }
-  const route = "#tools?instance=" + encodeURIComponent(instance.id);
+  if(journey==="repair-journey"||journey==="repair-global")await verifyRepairJourney({port,instance,dir,task:job.task_id,invoke,until,global:journey==="repair-global"});
+  let route = "#tools?instance=" + encodeURIComponent(instance.id);
   await evaluate(`location.hash = ${JSON.stringify(route)}; void 0`);
   await until(() => evaluate('Boolean(document.querySelector(\'[data-action="launch"]:not(:disabled)\'))'), "launch action");
   const before = await sample();
@@ -340,6 +342,9 @@ try {
     assert.ok(!closed, "launcher closed before a game window");
     return evaluate('document.querySelector(".runtime-launch-progress")?.textContent.includes("正在等待游戏窗口")');
   }, "waiting-for-window progress");
+  route=await evaluate("location.hash");
+  assert.equal(new URLSearchParams(route.split("?")[1]).get("instance"),instance.id);
+  assert.ok(new URLSearchParams(route.split("?")[1]).get("attempt"));
   await until(() => evaluate('document.querySelector(".runtime-launch-progress pre")?.textContent.includes("WINDOW_PROBE_LOADING")'), "visible startup log");
   assert.equal((await targets())[0]?.id, original.id);
   if(journey==="workbench-audio")await until(()=>evaluate('document.querySelector("audio")?.paused===true && !!localStorage.getItem("ylmcl:music-session")'),"paused during game");

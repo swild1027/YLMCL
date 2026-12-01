@@ -36,36 +36,78 @@ export default function NativeAcquireForm({
   onOpenJob: (id: string) => void;
   disabled?: boolean;
 }) {
-  const [name, setName] = useState("");
-  const [java, setJava] = useState("");
+  const [edits, setEdits] = useState(
+    new Map<string, { name: string; java: string }>(),
+  );
+  const { name, java } = edits.get(version) ?? { name: "", java: "" };
+  const update = (patch: Partial<{ name: string; java: string }>) =>
+    setEdits((old) =>
+      new Map(old).set(version, {
+        ...(old.get(version) ?? { name: "", java: "" }),
+        ...patch,
+      }),
+    );
   const [advancedOpen, setAdvancedOpen] = useState(false);
   const [savedDraft, setDraft] = useState(restoreDraft);
-  const component = savedDraft?.instance.components?.[0];
-  const draft =
-    savedDraft &&
-    (!version ||
-      (savedDraft.instance.version === version &&
-        (component?.id ?? "") === componentId &&
-        (component?.version ?? "") === componentVersion))
-      ? savedDraft
-      : null;
+  // Do not overwrite a pending confirmation just because the player browsed another version.
+  const draft = savedDraft;
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [error, setError] = useState("");
-  const [submitted, setSubmitted] = useState<{ name: string; id: string } | null>(null);
-  const confirmation = submitted && (
-    <div className="button-group acquire-confirmation">
-      <p className="inline-success" role="status">已提交「{submitted.name}」的安装任务。</p>
-      <a className="button" href={"#" + downloadTaskHash(submitted.id)}>查看下载任务</a>
-    </div>
-  );
-  if (!version && !draft) return confirmation || null;
+  const [submitted, setSubmitted] = useState<{
+    name: string;
+    id: string;
+    version: string;
+    componentId: string;
+    componentVersion: string;
+  } | null>(null);
+  if (
+    !draft &&
+    submitted &&
+    (!version ||
+      (submitted.version === version &&
+        submitted.componentId === componentId &&
+        submitted.componentVersion === componentVersion))
+  )
+    return (
+      <section
+        className="journey-result acquire-confirmation"
+        aria-label="已提交安装"
+      >
+        <div>
+          <small>
+            Minecraft {submitted.version} ·{" "}
+            {submitted.componentId
+              ? submitted.componentId + " " + submitted.componentVersion
+              : "原版"}
+          </small>
+          <h3 role="status">已提交「{submitted.name}」的安装任务。</h3>
+          <p>可以继续浏览。安装成功后，从这条任务启动新实例。</p>
+        </div>
+        <div className="journey-actions">
+          <a
+            className="button button-primary"
+            href={"#" + downloadTaskHash(submitted.id)}
+          >
+            查看下载任务
+          </a>
+          <button
+            type="button"
+            className="text-button"
+            onClick={() => setSubmitted(null)}
+          >
+            继续创建实例
+          </button>
+        </div>
+      </section>
+    );
+  if (!version && !draft) return null;
   return (
     <form
-      className="form-stack"
+      className="form-stack acquire-journey"
       onSubmit={async (event) => {
         event.preventDefault();
-        if (disabled || lock.current) return;
+        if ((!draft && disabled) || lock.current) return;
         lock.current = true;
         setBusy(true);
         setError("");
@@ -73,10 +115,10 @@ export default function NativeAcquireForm({
         try {
           const request = draft ?? {
             dedupe_key: crypto.randomUUID(),
+            ...(java.trim() ? { installer_java: java.trim() } : {}),
             instance: {
               name: name.trim(),
               version,
-              ...(java.trim() ? { java: java.trim() } : {}),
               ...(componentId
                 ? {
                     components: [
@@ -92,9 +134,14 @@ export default function NativeAcquireForm({
           const result = await nativeAcquisitionGateway.submit(request);
           localStorage.removeItem(draftKey);
           setDraft(null);
-          setName("");
-          setJava("");
-          setSubmitted({ name: request.instance.name, id: result.job_id });
+          update({ name: "", java: "" });
+          setSubmitted({
+            name: request.instance.name,
+            id: result.job_id,
+            version: request.instance.version,
+            componentId: request.instance.components?.[0]?.id ?? "",
+            componentVersion: request.instance.components?.[0]?.version ?? "",
+          });
           void nativeInstanceStore.refresh().catch(() => {});
           onOpenJob(result.job_id);
         } catch (cause) {
@@ -109,6 +156,9 @@ export default function NativeAcquireForm({
         <>
           <p>
             已保留确认：{draft.instance.name} · {draft.instance.version}
+            {draft.instance.components
+              ?.map((c) => " · " + c.id + " " + c.version)
+              .join("")}
             。继续将复用同一实例与安装请求。
           </p>
           <button
@@ -138,7 +188,7 @@ export default function NativeAcquireForm({
               placeholder={version ? `例如：${version} 生存` : "先选择游戏版本"}
               value={name}
               disabled={busy}
-              onChange={(e) => setName(e.target.value)}
+              onChange={(e) => update({ name: e.target.value })}
             />
           </label>
           <details
@@ -151,17 +201,32 @@ export default function NativeAcquireForm({
                 purpose="installer"
                 label="安装器 Java（可选）"
                 value={java}
-                onChange={setJava}
+                onChange={(java) => update({ java })}
                 choose={nativeVersions.chooseJava}
+                hint="仅用于需要 Java 的安装器，不会更改游戏启动时使用的 Java。"
                 placeholder="按安装要求选择 Java"
                 disabled={busy}
               />
             )}
           </details>
-          <p>
-            {version || "请选择游戏版本"} ·{" "}
-            {componentId ? `${componentId} ${componentVersion}` : "原版"}
-          </p>
+          <div className="journey-plan" aria-label="安装方案">
+            <div>
+              <small>游戏版本</small>
+              <strong>Minecraft {version}</strong>
+            </div>
+            <div>
+              <small>加载器</small>
+              <strong>
+                {componentId
+                  ? componentId + " " + componentVersion
+                  : "原版 · 不安装加载器"}
+              </strong>
+            </div>
+            <div>
+              <small>完成后</small>
+              <strong>由你启动，不自动进入游戏</strong>
+            </div>
+          </div>
         </>
       )}
       {error && (
@@ -171,11 +236,10 @@ export default function NativeAcquireForm({
       )}
       <button
         className="button button-primary"
-        disabled={disabled || busy || (!draft && (!version || !name.trim()))}
+        disabled={busy || (!draft && (disabled || !version || !name.trim()))}
       >
         {busy ? "正在提交…" : draft ? "继续安装" : "下载并安装"}
       </button>
-      {confirmation}
     </form>
   );
 }

@@ -4,6 +4,7 @@ import { refreshTaskObservation } from "./nativeTransferActivity";
 // Mirrors contract/acquisition.rs. The app owns deduplication and installation.
 export interface CreateAndInstallRequest {
   dedupe_key: string;
+  installer_java?: string;
   instance: CreateInstanceRequest;
   source_mode?: "auto" | "official" | "bmclapi";
 }

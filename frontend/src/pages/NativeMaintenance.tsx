@@ -9,6 +9,7 @@ export default function NativeMaintenance({
   mode,
   initialInstance,
   initialAttempt,
+  onInspectAttempt,
   onSelectInstance,
   onEdit,
   onChooseVersion,
@@ -16,8 +17,9 @@ export default function NativeMaintenance({
   mode: "java" | "tools";
   initialInstance: string;
   initialAttempt: string;
+  onInspectAttempt:(id:string,attempt:string)=>void;
   onSelectInstance: (id: string) => void;
-  onEdit: (id: string, tab: VersionTab) => void;
+  onEdit: (id: string, tab: VersionTab, attempt?:string,command?:import("../lib/playerJourney").CommandScope) => void;
   onChooseVersion: () => void;
 }) {
   return mode === "java" ? (
@@ -26,6 +28,7 @@ export default function NativeMaintenance({
     <Diagnostics
       initialInstance={initialInstance}
       initialAttempt={initialAttempt}
+      onInspectAttempt={onInspectAttempt}
       onSelectInstance={onSelectInstance}
       onEdit={onEdit}
       onChooseVersion={onChooseVersion}
@@ -36,14 +39,16 @@ export default function NativeMaintenance({
 function Diagnostics({
   initialInstance,
   initialAttempt,
+  onInspectAttempt,
   onSelectInstance,
   onEdit,
   onChooseVersion,
 }: {
   initialInstance: string;
   initialAttempt: string;
+  onInspectAttempt:(id:string,attempt:string)=>void;
   onSelectInstance: (id: string) => void;
-  onEdit: (id: string, tab: VersionTab) => void;
+  onEdit: (id: string, tab: VersionTab, attempt?:string,command?:import("../lib/playerJourney").CommandScope) => void;
   onChooseVersion: () => void;
 }) {
   const store = useNativeInstances();
@@ -119,7 +124,7 @@ function Diagnostics({
               <FolderCog size={16} aria-hidden="true" /> 版本设置
             </button>
           </div>
-          <NativeRuntime key={instance.id} instance={instance} initialAttempt={instance.id === initialInstance ? initialAttempt : ""} />
+          <NativeRuntime key={instance.id} instance={instance} onInspectAttempt={attempt=>onInspectAttempt(instance.id,attempt)} onRepair={(attempt,command)=>onEdit(instance.id,"settings",attempt,command)} initialAttempt={instance.id === initialInstance ? initialAttempt : ""} />
         </>
       ) : store.loading ? (
         <p className="native-empty-row" role="status">正在读取游戏实例…</p>
