@@ -23,6 +23,8 @@
 
 ## 复核
 
+Forge 1.20.1 的[固定快照开发预览](../server-adapters/forge-1.20.1/README.md)通过显式 Cargo feature 试验，不改变正式工作台的停服入口。开发预览只消费游戏侧已封存的视图，与面板备份无关。
+
 - `cargo test --locked -p ylmcl-server-suite`：世界范围、跨代还原、回退前留底、保留锁、清理后仍可恢复、缺块拒绝发布等。
 - `node scripts/server-worldpoints-probe.mjs <Windows 套件 exe> <隔离输出目录> <只读 Paper 测试服根目录>`：复制既有主世界、下界、末地。两组各保留 30 个点，一组修改真实区域文件的时间戳，另一组逐次新增 512 KiB 不可重复字节；核对第 1、15、30 份全部文件 SHA-256、回退和撤回。独立读取 Windows 报告的文件分配字节（不含目录元数据）。这不是玩家跑图或帧时间实测。
 - `scripts/server-suite-window-smoke.mjs` 的配置/备份、面板和交班回归使用签名套件和 Windows 真窗；远端是两个本地 HTTP 协议对端，不是公网面板凭据。

@@ -1,9 +1,6 @@
 //! One private rustic repository per registered server. A point becomes visible only
 //! after all of its worlds have been captured. Full maintenance snapshots stay separate.
-use crate::{
-    inspect,
-    service::{field, now},
-};
+use crate::{inspect, service::field};
 use rustic_backend::BackendOptions;
 use rustic_core::{
     repofile::MasterKey, BackupOptions, ConfigOptions, Credentials, KeyOptions, LocalDestination,
@@ -177,9 +174,9 @@ fn validate_source(path: &Path) -> Result<()> {
 }
 pub fn capture(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
     let _lock = lock(dir, false)?;
-    capture_locked(dir, root, req)
+    capture_locked(dir, root, req, None)
 }
-fn capture_locked(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
+fn capture_locked(dir: &Path, root: &Path, req: &Value, captured_ms: Option<u64>) -> Result<Value> {
     let id = field(req, "requestId")?;
     if !valid_id(id, 32) {
         return Err("回退点编号无效".into());
@@ -204,14 +201,17 @@ fn capture_locked(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
     if record.exists() {
         return serde_json::to_value(read_point(&vault, id)?).map_err(err);
     }
-    let mut point = Point {
-        id: id.into(),
-        name: name.into(),
-        created_at: now(),
-        created_at_ms: std::time::SystemTime::now()
+    let at = captured_ms.unwrap_or(
+        std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
             .map_err(err)?
             .as_millis() as u64,
+    );
+    let mut point = Point {
+        id: id.into(),
+        name: name.into(),
+        created_at: at / 1000,
+        created_at_ms: at,
         worlds: BTreeMap::new(),
         logical_bytes: 0,
         added_packed_bytes: 0,
@@ -222,8 +222,13 @@ fn capture_locked(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
         let repo = repo_at(&vault, false)?.to_indexed_ids().map_err(err)?;
         let source: PathList = std::iter::once(root.join(&world)).collect();
         let mut opts = BackupOptions::default().as_path(PathBuf::from(&world));
+        // A new staged view is not a continuation of the previous directory.
+        // Hash the frozen bytes; rustic still reuses matching repository chunks.
+        opts.parent_opts.force = captured_ms.is_some();
         opts.parent_opts.group_by = Some("paths".parse().map_err(err)?);
-        opts.excludes.globs.push("!session.lock".into());
+        if captured_ms.is_none() {
+            opts.excludes.globs.push("!session.lock".into());
+        }
         let seed = SnapshotOptions::default()
             .label(format!("{TAG}{id}"))
             .to_snapshot()
@@ -313,6 +318,7 @@ pub fn apply(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
         dir,
         root,
         &json!({"requestId":field(req,"requestId")?,"name":"回退前 · 自动留底"}),
+        None,
     )?;
     let count = crate::rollback::publish_worlds(
         root,
@@ -322,6 +328,10 @@ pub fn apply(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
     )?;
     Ok(json!({"point":point.id,"safety":safety["id"],"count":count}))
 }
+
+#[cfg(feature = "forge-capture-preview")]
+pub mod forge_preview;
+
 pub fn forget(dir: &Path, req: &Value) -> Result<Value> {
     let _lock = lock(dir, false)?;
     let vault = vault(dir);

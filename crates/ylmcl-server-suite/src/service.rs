@@ -348,6 +348,18 @@ impl Service {
         let dir = self.data.join("servers").join(id);
         let vault = dir.join("backups");
         let draft = dir.join("maintenance");
+        #[cfg(feature = "forge-capture-preview")]
+        if matches!(op, "forgeCaptureSession" | "ingestForgePoint") {
+            let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
+                .map_err(|e| e.to_string())?
+                .ok_or("这台服正在解除管理")?;
+            registry::resolve(&self.data, id)?;
+            if op == "forgeCaptureSession" {
+                return Ok(json!({"session":crate::worldpoints::forge_preview::session(&dir)?}));
+            }
+            let _disk = self.disk.try_acquire().map_err(|_| DISK_BUSY)?;
+            return crate::worldpoints::forge_preview::ingest(&dir, &root, &req);
+        }
         // Published snapshots and receipts have atomic, immutable or replace-on-write contents.
         // Reading these must not queue behind a world copy or the JVM restart wait.
         let _disk = if matches!(
