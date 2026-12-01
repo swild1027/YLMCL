@@ -1,0 +1,7 @@
+name: HotProbe
+version: '1.0'
+main: HotProbe
+api-version: '1.21'
+commands:
+  hotprobe:
+    description: Isolated online backup benchmark

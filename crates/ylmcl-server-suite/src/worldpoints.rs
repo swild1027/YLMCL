@@ -370,6 +370,27 @@ pub fn compact(dir: &Path) -> Result<Value> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+    /// Test-only access to the same capture engine. The external Paper lab coordinates saving.
+    /// No RPC and no release binary can use this hook to bypass the stopped-server check.
+    #[test]
+    #[ignore]
+    fn coordinated_online_lab() {
+        let job = std::env::var_os("YLMCL_HOT_LAB_JOB").expect("explicit isolated lab job");
+        let v: Value = serde_json::from_slice(&fs::read(job).unwrap()).unwrap();
+        let dir = Path::new(v["repository"].as_str().unwrap());
+        fs::create_dir_all(dir).unwrap();
+        let result = if let Some(destination) = v["restore"].as_str() {
+            restore(dir, &v, Path::new(destination))
+        } else {
+            capture(dir, Path::new(v["source"].as_str().unwrap()), &v)
+        };
+        let result = result.unwrap();
+        fs::write(
+            v["reply"].as_str().unwrap(),
+            serde_json::to_vec(&result).unwrap(),
+        )
+        .unwrap();
+    }
     #[test]
     fn old_worlds_restore_without_locks_or_server_files() {
         let tmp = tempfile::tempdir().unwrap();
