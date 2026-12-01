@@ -1,4 +1,6 @@
 import VersionFacts from "../components/VersionFacts";
+import {invoke} from "@tauri-apps/api/core";
+import {useWorkspace} from "../lib/personalWorkspace";
 import JavaPathField from "../components/JavaPathField";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useEffect, useState, type RefObject } from "react";
@@ -136,6 +138,9 @@ export default function ResourceDownloadDialog({
   const [targetChoice, setTargetChoice] = useState("");
   const [world, setWorld] = useState("");
   const title = project.localized_title ?? project.title;
+  const {naming}=useWorkspace();
+  const [planned,setPlanned]=useState("");
+  useEffect(()=>{let live=true;setPlanned("");if(!isPack&&naming!=="original")invoke<string>("resource_install_name",{original:file.file_name,label:{title,suffix:naming==="suffix"},dataPack:isData}).then(n=>{if(live)setPlanned(n)},e=>{if(live)setError(getErrorMessage(e))});return()=>{live=false}},[file.file_name,naming,title,isData,isPack]);
   const [name, setName] = useState(`${title} ${file.version_number ?? game}`);
   const [installerJava, setInstallerJava] = useState("");
   const hasInstaller =
@@ -212,6 +217,7 @@ export default function ResourceDownloadDialog({
         ? { kind: "data_packs", instance_id: target.id, world_id: world }
         : { kind: targetKinds[category], instance_id: target.id };
       const response = await gateway.install({
+        ...(naming==="original"?{}:{file_label:{title,suffix:naming==="suffix"}}),
         source: file.source_id,
         instance_id: target.id,
         project_id: file.project_id,
@@ -249,6 +255,7 @@ export default function ResourceDownloadDialog({
       >
         <div className="resource-confirm-item">
           <strong>{title}</strong>
+          {planned&&<p className="version-path">新文件名：{planned}（已安装的文件保留原名）</p>}
           <p>
             {file.version_name || file.version_number || file.file_name} ·
             Minecraft {game}
@@ -381,7 +388,7 @@ export default function ResourceDownloadDialog({
           </p>
         )}
         <div className="resource-confirm-actions">
-          <button className="button" type="button" onClick={onClose}>
+          <button className="button" type="button" onClick={e=>e.currentTarget.closest("dialog")?.requestClose()}>
             {downloadable ? "取消" : "关闭"}
           </button>
           {downloadable && (

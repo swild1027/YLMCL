@@ -308,6 +308,22 @@ try {
     }`);
     assert.equal(await evaluate('localStorage.getItem("ylmcl:launch-window")'), "keep_open");
   }
+  if (journey==="workbench-audio") {
+    await evaluate('location.hash="settings?section=appearance";void 0');
+    await until(()=>evaluate('!!document.querySelector(".personalization input[accept=\\"audio/*\\"]")'),"music library");
+    await evaluate(`{
+      const input=document.querySelector('.personalization input[accept="audio/*"]');
+      input.closest("details").open=true;
+      const buf=new Uint8Array(44+16000),d=new DataView(buf.buffer),enc=new TextEncoder();
+      for(const [at,word] of [[0,"RIFF"],[8,"WAVEfmt "],[36,"data"]])buf.set(enc.encode(word),at);
+      for(const [at,num] of [[4,buf.length-8],[16,16],[24,8000],[28,16000],[40,16000]])d.setUint32(at,num,true);
+      for(const [at,num] of [[20,1],[22,1],[32,2],[34,16]])d.setUint16(at,num,true);
+      const transfer=new DataTransfer();transfer.items.add(new File([buf],"window-probe.wav",{type:"audio/wav"}));input.files=transfer.files;input.dispatchEvent(new Event("change",{bubbles:true}));void 0;
+    }`);
+    const xy=await until(()=>evaluate(`(()=>{const b=Array.from(document.querySelectorAll("button")).find(b=>b.textContent==="播放");if(!b)return null;b.scrollIntoView({block:"center"});const r=b.getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`),"music playback action");
+    for(const type of ["mousePressed","mouseReleased"])await send("Input.dispatchMouseEvent",{type,...xy,button:"left",clickCount:1});
+    await until(()=>evaluate('document.querySelector("audio")?.paused===false'),"playing before launch");
+  }
   const route = "#tools?instance=" + encodeURIComponent(instance.id);
   await evaluate(`location.hash = ${JSON.stringify(route)}; void 0`);
   await until(() => evaluate('Boolean(document.querySelector(\'[data-action="launch"]:not(:disabled)\'))'), "launch action");
@@ -326,6 +342,7 @@ try {
   }, "waiting-for-window progress");
   await until(() => evaluate('document.querySelector(".runtime-launch-progress pre")?.textContent.includes("WINDOW_PROBE_LOADING")'), "visible startup log");
   assert.equal((await targets())[0]?.id, original.id);
+  if(journey==="workbench-audio")await until(()=>evaluate('document.querySelector("audio")?.paused===true && !!localStorage.getItem("ylmcl:music-session")'),"paused during game");
   const game = await until(async () => (await invoke("list_instance_sessions", { instanceId: instance.id })).sessions[0], "game session");
   let during;
   let restored = original;
@@ -369,6 +386,7 @@ try {
     }
     during = await sample();
   }
+  if(journey==="workbench-audio")await until(()=>evaluate('document.querySelector("audio")?.paused===false && !localStorage.getItem("ylmcl:music-session")'),"music resumed after game exit");
   const shownRoute=await evaluate("location.hash");
   if (clientJourney && mode === "keep") {
     const attemptId="native-preparation-failure";

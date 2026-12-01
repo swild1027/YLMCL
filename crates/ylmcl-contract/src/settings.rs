@@ -112,6 +112,17 @@ pub struct LauncherSettings {
 pub const CONCURRENCY_MIN: usize = 1;
 pub const CONCURRENCY_MAX: usize = 256;
 
+/// Transferable machine preferences; deliberately excludes accounts, keys, executable paths and commands.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct PortableSettings {
+    pub transfers: LauncherSettings,
+    pub isolation: crate::IsolationPolicy,
+    pub memory: Option<crate::MemorySetting>,
+    pub window: crate::GameWindow,
+    pub window_title: Option<String>,
+    pub gc: Option<crate::GcSetting>,
+}
 impl LauncherSettings {
     pub fn validate(&self) -> Result<(), CommandError> {
         if let ConcurrencyLimit::Fixed { level } = self.download.concurrency {

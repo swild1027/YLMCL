@@ -1,4 +1,7 @@
 import GameDefaultsPage from "../components/GameDefaultsPage";
+import Personalization from "../components/Personalization";
+import {paths,type Locations} from "../lib/preferenceTransfer";
+import {LibraryPreferences,Maintenance} from "../components/WorkbenchMaintenance";
 import AppearanceSettings from "../components/AppearanceSettings";
 import NumericSlider from "../components/NumericSlider";
 import PathField from "../components/PathField";
@@ -29,6 +32,7 @@ const sections = [
   ["isolation", "游戏隔离"],
   ["download", "下载"],
   ["sources", "资源来源"],
+  ["maintenance","通知与维护"],
 ] as const;
 
 export default function NativeSettings({
@@ -41,6 +45,8 @@ export default function NativeSettings({
   section: string;
 }) {
   const current = sections.find(([id]) => id === section)?.[0] ?? "appearance";
+  const [transferRevision,refreshTransfer]=useState(0);
+  const parent = current==="isolation"?"defaults":current==="sources"?"download":current;
   const container = useRef<HTMLElement>(null);
   const [defaultsVisited, setDefaultsVisited] = useState(current === "defaults");
   const [downloadVisited, setDownloadVisited] = useState(current === "download");
@@ -68,19 +74,23 @@ export default function NativeSettings({
         </div>
       </header>
       <nav className="settings-section-nav" aria-label="设置分组">
-        {sections.map(([id, label]) => (
+        {sections.filter(([id])=>id!=="sources"&&id!=="isolation").map(([id, label]) => (
           <a key={id}
             href={id === "appearance" ? "#settings" : `#settings?section=${id}`}
-            aria-current={id === current ? "page" : undefined}>
+            aria-current={id === parent ? "page" : undefined}>
             {label}
-            {id === "isolation" && dirty && <span className="status-dot" title="修改未保存" />}
+            {id === "defaults" && dirty && <span className="status-dot" title="修改未保存" />}
           </a>
         ))}
       </nav>
+      {(parent==="defaults"||parent==="download") && <nav className="bench-subnav" aria-label="当前设置栏目">
+        {(parent==="defaults" ? [["defaults","运行条件"],["isolation","游戏隔离"]] : [["download","下载偏好"],["sources","社区与凭据"]]).map(([key,label])=><a key={key} aria-current={current===key?"page":undefined} href={"#settings?section="+key}>{label}</a>)}
+      </nav>}
       <div hidden={current !== "appearance"}>
+        {current==="appearance" && <Personalization/>}
         <AppearanceSettings appearance={appearance} onChange={onAppearanceChange} />
       </div>
-      {(defaultsVisited || current === "defaults") && <div hidden={current !== "defaults"}><GameDefaultsPage /></div>}
+      {(defaultsVisited || current === "defaults") && <div hidden={current !== "defaults"}><GameDefaultsPage key={transferRevision} /></div>}
       {current === "launch" && <LaunchWindowSettings />}
       <form
         className="native-settings-section"
@@ -149,9 +159,10 @@ export default function NativeSettings({
         </div>
       </form>
       {(downloadVisited || current === "download") && (
-        <div hidden={current !== "download"}><DownloadSettings /></div>
+        <div hidden={current !== "download"}><DownloadSettings key={transferRevision} /></div>
       )}
-      <div hidden={current !== "sources"}><CurseForgeSettings /></div>
+      <div hidden={current !== "sources"}>{current==="sources" && <LibraryPreferences/>}<CurseForgeSettings /></div>
+      {current==="maintenance" && <Maintenance appearance={appearance} onAppearance={onAppearanceChange} onRestored={()=>{refreshTransfer(v=>v+1);setEditedPolicy(null);void store.refresh().catch(()=>{})}}/>}
     </section>
   );
 }
@@ -254,6 +265,8 @@ const SOURCE_OPTIONS: { value: SourcePreference; label: string }[] = [
 ];
 
 function DownloadSettings() {
+  const [locations,setLocations]=useState<Locations>();
+  useEffect(()=>{let live=true;void paths().then(p=>{if(live)setLocations(p)},()=>{});return()=>{live=false}},[]);
   const [settings, setSettings] = useState<LauncherSettings | null>(null);
   const [saved, setSaved] = useState<LauncherSettings | null>(null);
   const [concurrency, setConcurrency] = useState("8");
@@ -349,7 +362,7 @@ function DownloadSettings() {
 
   return (
     <form
-      className="native-settings-section"
+      className="native-settings-section download-pref-page"
       onSubmit={(event) => {
         event.preventDefault();
         save();
@@ -370,6 +383,7 @@ function DownloadSettings() {
         )}
         {settings && (
           <>
+            <fieldset className="download-pref-fields"><legend>下载来源</legend>
             {(
               [
                 ["file_downloads", "文件下载来源"],
@@ -399,6 +413,7 @@ function DownloadSettings() {
                 </select>
               </label>
             ))}
+            </fieldset><fieldset className="download-pref-fields"><legend>带宽与并发</legend>
             <label className="field">
               下载并发
               <select
@@ -515,13 +530,15 @@ function DownloadSettings() {
                 </div>
               </div>
             </Reveal>
+            </fieldset><fieldset className="download-pref-fields"><legend>文件位置</legend>
             {(["target_dir", "cache_dir"] as const).map((key) => (
               <PathField
                 key={key}
                 label={
                   key === "target_dir" ? "独立安装目标目录" : "安装任务缓存目录"
                 }
-                placeholder="使用默认目录"
+                hint={key==="target_dir" ? "只影响未指定目录的新安装；现有实例不会移动。" : "更改后新任务使用这个位置，正在运行的任务保留原位置。"}
+                placeholder={key==="cache_dir" && locations ? locations.cache : "由安装目标决定"}
                 disabled={saving}
                 choose={nativeVersions.chooseRoot}
                 value={settings.download[key] ?? ""}
@@ -533,6 +550,7 @@ function DownloadSettings() {
                 }}
               />
             ))}
+            </fieldset>
             <div className="button-group settings-save-row">
               <button className="button button-primary" disabled={saving || !dirty}>
                 {saving ? "正在保存…" : "保存偏好"}

@@ -66,6 +66,7 @@ export default function LaunchRecord({
   return (
     <div className="runtime-record">
       <h3>{instance.name} 的启动记录</h3>
+      <p role="status" className="runtime-conclusion" data-error={!!selected.error}>{outcome(selected,sessions)}</p>
       <label className="field">
         查看哪一次启动
         <select value={selected.id} onChange={(e) => onSelect(e.target.value)}>
@@ -81,7 +82,6 @@ export default function LaunchRecord({
           ))}
         </select>
       </label>
-      <p role="status">{outcome(selected, sessions)}</p>
       {selected.error && !selected.session_id && (
         <p>本次没有游戏日志。处理上面的原因后，可以重新启动。</p>
       )}

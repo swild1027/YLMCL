@@ -582,6 +582,7 @@ try {
       ["modpack", "modpack", null],
     ]) {
       const page = await browser.newPage();
+      if(category==="mod") await page.addInitScript(()=>localStorage.setItem("ylmcl:workbench:v2",JSON.stringify({naming:"prefix"})));
       await setup(page, category, { context: category === "mod" });
       await project(page).click();
       await version(page).selectOption("1.20.1");
@@ -669,6 +670,7 @@ try {
         assert.equal(request.file_stem, undefined);
         assert.equal(request.game_version, "1.20.1");
         assert.equal(request.loader, category === "mod" ? "fabric" : undefined);
+        if(category==="mod") assert.deepEqual(request.file_label,{title:"钠",suffix:false});
         assert.deepEqual(request.target, {
           kind,
           instance_id: "instance-a",

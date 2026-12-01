@@ -32,6 +32,7 @@ export type ResourceTarget =
   | { kind: "mods" | "shader_packs" | "resource_packs"; instance_id: string }
   | { kind: "data_packs"; instance_id: string; world_id: string };
 export interface ResourceInstallRequest {
+  file_label?:{title:string;suffix:boolean};
   source?: ResourceSource;
   instance_id: string;
   project_id: string;

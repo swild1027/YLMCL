@@ -404,6 +404,47 @@ impl AppService {
         }
     }
 
+    /// Explicitly selected, bounded JSON subscription (home layout or release notices).
+    pub async fn read_workspace_feed(
+        &self,
+        address: &str,
+    ) -> Result<serde_json::Value, CommandError> {
+        let invalid = |msg: &str| CommandError::invalid_argument(msg);
+        let url = reqwest::Url::parse(address).map_err(|_| invalid("订阅地址无效"))?;
+        if url.scheme() != "https"
+            || url.host_str().is_none()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(invalid("请输入不含账号密码的 HTTPS 地址"));
+        }
+        let client = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(std::time::Duration::from_secs(12))
+            .build()
+            .map_err(|e| invalid(&e.to_string()))?;
+        let mut response = client
+            .get(url)
+            .send()
+            .await
+            .map_err(|e| invalid(&e.without_url().to_string()))?;
+        if !response.status().is_success() {
+            return Err(invalid(&format!("订阅源返回 HTTP {}", response.status())));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|e| invalid(&e.without_url().to_string()))?
+        {
+            if bytes.len() + chunk.len() > 65536 {
+                return Err(invalid("订阅文件超过 64 KiB"));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        serde_json::from_slice(&bytes).map_err(|_| invalid("订阅源没有返回有效 JSON"))
+    }
+
     /// The version-list manifest, using the persisted `sources.version_list`
     /// preference. Without a data directory it keeps the frozen default.
     pub async fn list_versions(&self) -> Result<ListVersionsResponse, CommandError> {

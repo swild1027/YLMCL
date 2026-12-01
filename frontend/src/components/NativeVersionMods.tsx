@@ -1,3 +1,4 @@
+import {useWorkspace} from "../lib/personalWorkspace";
 import "./mod-workshop.css";
 import Reveal from "./Reveal";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
@@ -48,6 +49,7 @@ export default function NativeVersionMods({
   onBrowseMods: (id: string) => void;
   external?: boolean;
 }) {
+  const {modTitle}=useWorkspace();
   const [shared, setShared] = useState<boolean>();
   const writable = !external || shared === false;
   const [listing, setListing] = useState<LocalModListing>();
@@ -485,7 +487,7 @@ export default function NativeVersionMods({
                       </span>
                       <div className="version-mod-copy">
                         <div className="version-mod-title">
-                          <strong>{row.metadata.name}</strong>
+                          <strong>{modTitle==="file"?row.file_name:row.metadata.name}</strong>
                           <small>{row.metadata.version ?? "—"}</small>
                           {update?.state === "update_available" && (
                             <button
@@ -505,7 +507,7 @@ export default function NativeVersionMods({
                         </div>
                         <small title={row.metadata.description}>
                           {[
-                            row.metadata.mod_ids?.join(" · "),
+                            modTitle==="file" ? row.metadata.name : row.metadata.name!==row.file_name ? row.file_name : row.metadata.mod_ids?.join(" · "),
                             row.metadata.description ?? row.file_name,
                           ]
                             .filter(Boolean)

@@ -1582,6 +1582,49 @@ fn startup_defaults_survive_restart_without_materializing_inheritance() {
     assert_eq!(reopened.launch_defaults().unwrap(), defaults);
 }
 
+#[test]
+fn portable_preferences_are_scoped_and_compare_before_writing() {
+    use ylmcl_contract::{GameWindow, LaunchDefaults, MemorySetting};
+    let temp = scratch_game_dir();
+    let service = AppService::new(AppConfig {
+        data_dir: Some(temp.path().into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let old = service.launch_defaults().unwrap();
+    service
+        .save_launch_defaults(
+            LaunchDefaults {
+                memory: Some(MemorySetting::Fixed { megabytes: 1024 }),
+                pre_launch_command: Some("private-local-command".into()),
+                ..old.clone()
+            },
+            old,
+        )
+        .unwrap();
+    let saved = service.portable_settings().unwrap();
+    assert!(!serde_json::to_string(&saved)
+        .unwrap()
+        .contains("private-local-command"));
+    let mut changed = saved.clone();
+    changed.window = GameWindow::Fullscreen;
+    service
+        .restore_portable_settings(changed.clone(), saved.clone())
+        .unwrap();
+    assert!(service
+        .restore_portable_settings(saved.clone(), saved)
+        .is_err());
+    assert_eq!(service.portable_settings().unwrap(), changed);
+    assert_eq!(
+        service
+            .launch_defaults()
+            .unwrap()
+            .pre_launch_command
+            .as_deref(),
+        Some("private-local-command")
+    );
+}
+
 // Local version pools / scan / per-version settings
 // ---------------------------------------------------------------------------
 

@@ -40,8 +40,8 @@ pub use acquisition::{
     CreateAndInstallResponse, DependencyKind, DependencyReport, DependencyState,
     GameCatalogRequest, GameCatalogSnapshot, GameReleaseChannel, GameVersionEntry,
     ModpackInstallRequest, PageInfo, PageRequest, ResourceChecksum, ResourceDependency,
-    ResourceFile, ResourceFilesRequest, ResourceFilesResponse, ResourceHandleRequest,
-    ResourceInstallRequest, ResourceInstallResponse, ResourceInstallTarget,
+    ResourceFile, ResourceFileLabel, ResourceFilesRequest, ResourceFilesResponse,
+    ResourceHandleRequest, ResourceInstallRequest, ResourceInstallResponse, ResourceInstallTarget,
     ResourceInstalledResponse, ResourceProject, ResourceQuery, ResourceQueryResult,
     ResourceReceipt, ResourceSetEnabledRequest, ResourceSource, CATALOG_COMPONENT_COMMAND,
     CATALOG_GAME_COMMAND, GAME_CATALOG_LIMIT_MAX, MODPACK_INSTALL_COMMAND, PAGE_LIMIT_DEFAULT,
@@ -84,8 +84,8 @@ pub use mods::{
     MODS_SET_ENABLED_COMMAND, VERSION_EXPORT_LAUNCH_SCRIPT_COMMAND, VERSION_EXPORT_ZIP_COMMAND,
 };
 pub use settings::{
-    DownloadSettings, LauncherSettings, SetLauncherSettingsRequest, SourcePreference,
-    SourceSettings, SpeedLimit,
+    DownloadSettings, LauncherSettings, PortableSettings, SetLauncherSettingsRequest,
+    SourcePreference, SourceSettings, SpeedLimit,
 };
 pub use versions::{
     validate_memory_mb, AddVersionRootRequest, CancelVersionScanRequest, CancelVersionScanResponse,

@@ -163,7 +163,7 @@ export default function NativeCreateDialog({
           </p>
         )}
         <footer className="dialog-footer">
-          <button type="button" className="button" onClick={onClose}>
+          <button type="button" className="button" onClick={e=>e.currentTarget.closest("dialog")?.requestClose()}>
             取消
           </button>
           <button

@@ -1,7 +1,8 @@
+import {useWorkspace} from "../lib/personalWorkspace";
 import {
   lazy,
   Suspense,
-  useLayoutEffect,
+  useLayoutEffect,useEffect,
   useRef,
   useState,
   type ReactNode,
@@ -44,7 +45,10 @@ export default function DownloadCenter({
   children,
 }: Props) {
   const [creating, setCreating] = useState(false);
-  const [source, setSource] = useState<CatalogSource>("modrinth-v2");
+  const preferences=useWorkspace();
+  const [overrideSource,setSource]=useState<CatalogSource>();
+  const source=overrideSource??preferences.catalog;
+  useEffect(()=>setSource(undefined),[preferences.catalog]);
   const pane = useRef<HTMLDivElement>(null);
   const lastBrowse = useRef<{ category: Exclude<DownloadCategory, "tasks">; instance: string } | null>(null);
   const scroll = useRef(new Map<string, number>());

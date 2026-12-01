@@ -11,6 +11,7 @@ mod pack_repair;
 mod player;
 #[cfg(windows)]
 mod window_memory;
+mod workbench;
 pub use launch_entry::launch_from_args;
 mod downloads;
 mod java;
@@ -72,6 +73,9 @@ struct Closing(std::sync::atomic::AtomicU8);
 pub fn run() -> tauri::Result<()> {
     let probe = startup::StartupProbe::from_args(std::time::Instant::now())?;
     let data_dir = resolve_shell_data_dir(std::env::args())?;
+    if let Err(e) = workbench::record_start(&data_dir) {
+        eprintln!("记录桌面启动日志失败：{e}");
+    }
     // An error returned from Tauri's setup hook panics in the event loop.
     // Preflight local settings here so main can display the startup error.
     let profile_argument = std::env::args().find_map(|argument| {
@@ -212,6 +216,13 @@ pub fn run() -> tauri::Result<()> {
             instances::launcher_state,
             instances::set_launcher_settings,
             instances::host_memory_capacity,
+            workbench::resource_install_name,
+            workbench::workspace_paths,
+            workbench::portable_settings,
+            workbench::restore_portable_settings,
+            workbench::open_workspace_folder,
+            workbench::read_workspace_feed,
+            workbench::save_preferences_file,
             instances::get_launch_defaults,
             instances::save_launch_defaults,
             instances::start_instance_install,

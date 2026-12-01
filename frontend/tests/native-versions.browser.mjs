@@ -1,4 +1,5 @@
 // Run against pnpm dev:native. IPC fixtures exercise the UI, not disk operations.
+import {verifyWorkbench} from "./verifyWorkbench.mjs";
 import { verifyLaunchDefaults } from "./verifyLaunchDefaults.mjs";
 import { verifyModJourney } from "./verifyModJourney.mjs";
 import assert from "node:assert/strict";
@@ -150,7 +151,15 @@ try {
         args = args && JSON.parse(JSON.stringify(args));
         window.calls.push({ command, args });
         const request = args?.request;
+        if(command==="list_versions" && location.search==="?workbench")return {versions:[{id:"1.21.1",kind:"release",released:"2026-01-01"}]};
         switch (command) {
+          case "read_workspace_feed":if(args.address==="https://fixtures.invalid/home")return {format:"ylmcl-home/1",layout:{library:true,resources:false,order:"library",note:"订阅营地"}};if(args.address==="https://fixtures.invalid/notices")return {format:"ylmcl-notices/1",version:"0.3.0",announcements:[{id:"1",title:"重要维护",text:"示例来源",important:true},{id:"2",title:"普通消息",text:"示例"}]};throw Error("订阅源返回 HTTP 503");
+          case "plugin:app|version":return "0.2.0-beta.1";
+          case "resource_install_name": return args.label?.suffix ? args.original.replace(/(\.[^.]+)$/," ["+args.label.title+"]$1") : args.original;
+          case "workspace_paths":return {version:"0.2.0-beta.1",data:"test/data",logs:"test/logs",cache:"test/cache",instances:"test/instances",exists:(args.check??[]).map(()=>false)};
+          case "portable_settings":return window.workbenchRestored??{transfers:launcherSettings,isolation:"off",window:{mode:"default"},memory:null,gc:null,window_title:null};
+          case "restore_portable_settings":window.workbenchRestored=args.prefs;return null;
+          case "save_preferences_file":window.workbenchExport=args.contents;return true;
           case "player_tool": {
             const rows = moments.get(request.instance_id) ?? [];
             if (request.op === "list_moments") return {kind: "moments", value: rows};
@@ -1249,6 +1258,7 @@ try {
 
   await verifyModJourney(page);
   await verifyLaunchDefaults(page);
+  await verifyWorkbench(page);
 } finally {
   await browser.close();
 }

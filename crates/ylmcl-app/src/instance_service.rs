@@ -372,6 +372,22 @@ impl AppService {
         instances::set_launcher_isolation_policy(self.require_data_dir()?, request)
     }
 
+    pub fn portable_settings(&self) -> Result<ylmcl_contract::PortableSettings, CommandError> {
+        instances::portable(self.require_data_dir()?)
+    }
+    pub fn restore_portable_settings(
+        &self,
+        prefs: ylmcl_contract::PortableSettings,
+        expected: ylmcl_contract::PortableSettings,
+    ) -> Result<(), CommandError> {
+        let _update = self.settings_update.lock().unwrap();
+        let policy = crate::install::download_policy(&self.config, Some(&prefs.transfers));
+        instances::restore_portable(self.require_data_dir()?, prefs, expected)?;
+        self.download_runtime
+            .configure(&policy)
+            .map_err(|e| CommandError::new(ylmcl_contract::ErrorCode::InstallFailed, e.to_string()))
+    }
+
     pub fn launch_defaults(&self) -> Result<ylmcl_contract::LaunchDefaults, CommandError> {
         instances::launch_defaults(self.require_data_dir()?)
     }

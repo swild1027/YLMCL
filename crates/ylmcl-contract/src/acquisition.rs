@@ -991,11 +991,21 @@ impl ResourceInstallTarget {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResourceFileLabel {
+    pub title: String,
+    pub suffix: bool,
+}
+
 /// Install one concrete file that a previous `list_resource_files` answer
 /// returned. The source is asked again for the exact bytes, so a listing is
 /// never treated as a download authorization.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResourceInstallRequest {
+    /// Optional display label applied only to new files. File identity stays source/file_id.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_label: Option<ResourceFileLabel>,
     #[serde(default, skip_serializing_if = "ResourceSource::is_default")]
     pub source: ResourceSource,
     pub instance_id: String,

@@ -1013,6 +1013,7 @@ impl AppService {
         let loader = crate::source::loader_component(&instance.document.components)?
             .ok_or_else(|| invalid_argument("the version needs a supported Mod loader"))?;
         let candidate_request = ResourceInstallRequest {
+            file_label: None,
             source,
             instance_id: request.instance_id.clone(),
             project_id: request.project_id,

@@ -6,6 +6,7 @@ import {
 import {
   lazy,
   Suspense,
+  startTransition,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -51,6 +52,9 @@ const NativePlayerPreview = lazy(
 );
 import type { AppearanceTarget } from "./lib/nativeAppearanceGateway";
 import { useNativeModpackDrop } from "./lib/nativeModpackDrop";
+import "./components/workbench.css";
+import {useAssetUrl} from "./lib/mediaLibrary";
+import {useWorkspace} from "./lib/personalWorkspace";
 import type { VersionTab } from "./components/NativeInstanceEditor";
 import { downloadTaskHash, parseDownloadHash } from "./lib/downloadCenter";
 import "./components/account-native.css";
@@ -65,6 +69,7 @@ const ExtensionDrawer = lazy(() => import("./components/ExtensionDrawer"));
 const Runtime = lazy(() => import("./pages/Runtime"));
 const Tools = lazy(() => import("./pages/Tools"));
 const NativeConnection = lazy(() => import("./components/NativeConnection"));
+const WorkbenchRuntime = lazy(()=>import("./components/WorkbenchRuntime"));
 const NativeWorkspace = lazy(() => import("./components/NativeWorkspace"));
 const InstanceDialog = lazy(() => import("./components/InstanceDialog"));
 const CreateDialog = lazy(() => import("./components/CreateDialog"));
@@ -121,6 +126,9 @@ export default function App() {
   }
   const [hash, setHash] = useState(() => location.hash);
   const nativeMode = mode === "native";
+  const workbench=useWorkspace();const titleArt=useAssetUrl(nativeMode?workbench.titleImage:"");const [showAll,revealAll]=useState(false);
+  const shown=(id:string)=>!nativeMode||showAll||!workbench.hidden.includes(id);
+
   const extensions = useExtensions(nativeMode);
   const [extensionOpen, setExtensionOpen] = useState(false);
   const suiteInstalled = extensions.installedExtensions.includes("server-suite");
@@ -166,6 +174,15 @@ export default function App() {
     if (toastTimer.current) clearTimeout(toastTimer.current);
     toastTimer.current = setTimeout(() => setToast(null), 4200);
   }, []);
+  useEffect(()=>{
+    if(!nativeMode)return;
+    const reveal=(event:KeyboardEvent)=>{
+      if(event.key!=="F12" || event.repeat || !workbench.hidden.length)return;
+      event.preventDefault();revealAll(!showAll);
+      notify(showAll?"已恢复你的导航偏好。":"已临时显示全部入口，再按 F12 恢复。");
+    };
+    window.addEventListener("keydown",reveal);return()=>window.removeEventListener("keydown",reveal);
+  },[nativeMode,workbench.hidden.length,showAll,notify]);
   useEffect(
     () => () => {
       if (toastTimer.current) clearTimeout(toastTimer.current);
@@ -209,12 +226,15 @@ export default function App() {
   );
   useEffect(() => {
     const listener = () => {
-      const next = getRoute(location.hash);
-      setHash(location.hash);
-      if (next === "download") {
-        setCenterVisited(true);
-        setCenterLocation(parseDownloadHash(location.hash));
-      }
+      const hash = location.hash;
+      // Keep the previous workspace painted while the destination module loads.
+      startTransition(() => {
+        setHash(hash);
+        if (getRoute(hash) === "download") {
+          setCenterVisited(true);
+          setCenterLocation(parseDownloadHash(hash));
+        }
+      });
     };
     window.addEventListener("hashchange", listener);
     return () => window.removeEventListener("hashchange", listener);
@@ -414,6 +434,7 @@ export default function App() {
   return (
     <NativeInstallProvider>
       <div className="app-shell" data-mode={mode}>
+        {nativeMode&&<Suspense fallback={null}><WorkbenchRuntime notify={notify}/></Suspense>}
         <aside className="sidebar">
           <a href="#home" className="brand" aria-label="YLMCL 首页">
             <svg width="30" height="32" viewBox="0 0 30 32" aria-hidden="true">
@@ -429,7 +450,7 @@ export default function App() {
           </a>
           <nav aria-label="主导航">
             <div className="nav-group-label">游玩</div>
-            {routes.slice(0, 3).map(({ id, label, icon: Icon }) => (
+            {routes.slice(0, 3).filter(r=>shown(r.id)).map(({ id, label, icon: Icon }) => (
               <a
                 href={`#${id}`}
                 key={id}
@@ -449,7 +470,7 @@ export default function App() {
               </a>
             ))}
             <div className="nav-group-label manage-label">管理</div>
-            {routes.slice(3, 5).map(({ id, label, icon: Icon }) => (
+            {routes.slice(3, 5).filter(r=>shown(r.id)).map(({ id, label, icon: Icon }) => (
               <a
                 href={`#${id}`}
                 key={id}
@@ -473,6 +494,7 @@ export default function App() {
           </nav>
           <div className="sidebar-bottom">
             <a
+              hidden={!shown("settings")}
               href="#settings"
               aria-label="设置"
               title="设置 (Ctrl+,)"
@@ -543,6 +565,7 @@ export default function App() {
             )}
             <div
               className="titlebar-drag"
+              data-align={nativeMode?workbench.titleAlign:undefined}
               onMouseDown={(e) => {
                 if (e.button === 0 && e.detail === 1 && isDesktop())
                   nativeAction("drag");
@@ -552,7 +575,7 @@ export default function App() {
               }}
             >
               <span className="breadcrumb">
-                {pageName}
+                {titleArt.url&&<img className="title-art" src={titleArt.url} alt=""/>}{nativeMode && workbench.title ? workbench.title+" · " : ""}{pageName}
                 {versionId && <span> / 版本详情</span>}
               </span>
             </div>

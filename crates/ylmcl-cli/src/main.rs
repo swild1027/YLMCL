@@ -1383,6 +1383,7 @@ async fn run_resources(raw: &[String]) -> i32 {
         }
         ResourcesAction::Install => {
             let request = ResourceInstallRequest {
+                file_label: None,
                 source: args.source,
                 instance_id: args.instance.clone().unwrap_or_default(),
                 project_id: args.project_id.clone().unwrap_or_default(),

@@ -8,13 +8,15 @@
   padding: 18px 24px;
   border: 1px solid var(--border);
 }
-.version-summary[data-mod-scene]::before {
-  content: "";
+.version-summary[data-mod-scene] > img.instance-scene-ribbon {
   position: absolute;
   z-index: -1;
-  inset: 0 0 0 48%;
-  background: url("../assets/taiga-valley.webp") center 56% / cover;
-  mask-image: linear-gradient(to right, transparent, #000a 62%, black);
+  inset: 0 0 0 auto;
+  height:100%;
+  width:52%;
+  object-fit:cover;
+  mask-image:linear-gradient(to right, transparent, #000a 62%, black);
+  pointer-events:none;
 }
 .version-summary[data-mod-scene] .version-summary-copy {
   flex: 0 1 auto;

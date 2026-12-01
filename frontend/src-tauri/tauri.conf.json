@@ -29,8 +29,8 @@
     ],
     "security": {
       "capabilities": ["main-window"],
-      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' http://raster.localhost data: blob: https://cdn.modrinth.com https://media.forgecdn.net; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-src http://suiteasset.localhost",
-      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' http://raster.localhost data: blob: https://cdn.modrinth.com https://media.forgecdn.net; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420; object-src 'none'; base-uri 'self'; frame-src http://suiteasset.localhost"
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' http://raster.localhost data: blob: https://cdn.modrinth.com https://media.forgecdn.net; media-src 'self' blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost; object-src 'none'; base-uri 'self'; frame-src http://suiteasset.localhost",
+      "devCsp": "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' http://raster.localhost data: blob: https://cdn.modrinth.com https://media.forgecdn.net; media-src 'self' blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost http://127.0.0.1:1420 ws://127.0.0.1:1420; object-src 'none'; base-uri 'self'; frame-src http://suiteasset.localhost"
     }
   },
   "bundle": {

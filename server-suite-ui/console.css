@@ -314,3 +314,11 @@ pre { max-height: 52vh; overflow: auto; }
   .cockpit-telemetry { gap: 5px; }
   .cockpit-telemetry > div { padding: 6px; }
 }
+
+/* Keep the terminal visually primary; do not frame every set of controls as a card. */
+#content article:has(.terminal-output), #content article:has(pre), #content article:has(.config-editor) {
+  background:transparent; border:0; border-top:1px solid var(--border); border-radius:0; padding-inline:0;
+}
+#content summary {font-weight:580;cursor:pointer}
+#content pre {font-variant-numeric:tabular-nums;line-height:1.55}
+#content :is(input,select,textarea):focus-visible {outline:2px solid var(--accent);outline-offset:1px}

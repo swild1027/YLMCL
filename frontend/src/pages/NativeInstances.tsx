@@ -1,3 +1,4 @@
+import {useWorkspace} from "../lib/personalWorkspace";
 import { useDeferredValue, useEffect, useMemo, useState } from "react";
 import {
   ChevronRight,
@@ -45,6 +46,7 @@ export default function NativeInstances({
   onViewDiagnostics: (id: string, attempt?: string) => void;
 }) {
   const store = useNativeInstances();
+  const {layout}=useWorkspace();
   const [editingNote, setEditingNote] = useState(false);
   const [installError, setInstallError] = useState("");
   const search = useDeferredValue(query);
@@ -203,8 +205,9 @@ export default function NativeInstances({
 
       {editingNote && selected && <PlayerNote key={selected.id} id={selected.id} previous={selected.play_note}
         onClose={() => setEditingNote(false)} onSave={() => { void store.refresh().catch(() => {}); }} />}
-      <div className={selected ? "home-columns" : "home-columns empty"}>
-        {selected && (
+      {layout.note&&<p className="home-player-message">{layout.note}</p>}
+      <div className={selected && layout.library && layout.resources ? "home-columns" : "home-columns empty"} data-first={layout.order}>
+        {layout.library && selected && (
           <section className="home-library" aria-label="我的实例">
             <header className="home-section-title">
               <h2>
@@ -253,7 +256,7 @@ export default function NativeInstances({
             )}
           </section>
         )}
-        {!store.loading && (
+        {layout.resources && !store.loading && (
           <ResourceLinks
             instance={selected?.installed ? selected.id : undefined}
           />

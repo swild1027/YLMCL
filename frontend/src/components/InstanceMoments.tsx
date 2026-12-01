@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Camera, ImagePlus, Plus } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
+import SceneFraming from "./SceneFraming";
 import Dialog from "./Dialog";
 import { getErrorMessage } from "../lib/gateway";
 import type { InstanceSummary } from "../lib/nativeInstancesGateway";
@@ -56,6 +57,7 @@ export default function InstanceMoments({
   instance: InstanceSummary;
   onClose: () => void;
 }) {
+  const [framing,setFraming]=useState<File>();
   const [records, setRecords] = useState<Moment[]>([]);
   const [selected, select] = useState("");
   const [composing, compose] = useState(false);
@@ -140,6 +142,7 @@ export default function InstanceMoments({
         {loaded &&
           (composing ? (
             <>
+              <header className="journal-heading"><Camera size={22}/><div><span>{new Date().toLocaleDateString("zh-CN",{year:"numeric",month:"long",day:"numeric"})}</span><h3>{records.length?"写下新的时刻":"写下第一个游戏时刻"}</h3></div></header>
               <label className="field">
                 记下这一刻
                 <textarea
@@ -226,7 +229,12 @@ export default function InstanceMoments({
                     id={current.id}
                   />
                 )}
-                {current.note && <p className="player-note">{current.note}</p>}
+                {current.image_digest && <button className="button" disabled={busy} onClick={async()=>{
+                  setBusy(true);setError("");try{const reply=await invoke<Reply>("player_tool",{request:{op:"moment_image",instance_id:instance.id,id:current.id}});
+                  if(reply.kind!=="image")throw Error("无法读取时刻截图");setFraming(new File([new Uint8Array(reply.value)],instance.name+" · "+new Date(current.created_ms).toLocaleDateString()+".png",{type:"image/png"}));}catch(e){setError(getErrorMessage(e))}finally{setBusy(false)}
+                }}>用作首页背景</button>}
+                {framing && <SceneFraming file={framing} onClose={()=>setFraming(undefined)}/>}
+                {current.note && <p className="journal-note">{current.note}</p>}
               </>
             )
           ))}

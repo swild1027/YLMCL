@@ -236,6 +236,7 @@ fn version_json(
 
 fn request(instance_id: &str, sha1: Option<String>) -> ResourceInstallRequest {
     ResourceInstallRequest {
+        file_label: None,
         source: Default::default(),
         instance_id: instance_id.to_string(),
         project_id: "proj-example".to_string(),
@@ -324,6 +325,74 @@ fn receipts(data_dir: &Path) -> Vec<std::path::PathBuf> {
                 .collect()
         })
         .unwrap_or_default()
+}
+
+#[tokio::test]
+async fn display_naming_is_applied_to_new_bytes_not_existing_receipts() {
+    use ylmcl_contract::ResourceFileLabel;
+    let source = MockSource::start().await;
+    let temp = tempfile::tempdir().unwrap();
+    let app = service(&source, temp.path());
+    let instance = installed_instance(&app, mod_instance("命名试验", "1.20.1"));
+    use std::io::Write;
+    let mut zip = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    zip.start_file("fabric.mod.json", zip::write::SimpleFileOptions::default())
+        .unwrap();
+    zip.write_all(br#"{"schemaVersion":1,"id":"camp","name":"Moonlight","version":"1.0"}"#)
+        .unwrap();
+    let content = zip.finish().unwrap().into_inner();
+    let hash = sha1_of(&content);
+    source.json(
+        "/v2/version/ver-001",
+        &version_json(
+            "proj-example",
+            "1.20.1",
+            "fabric",
+            &source.url("/files/example-mod.jar"),
+            &hash,
+            content.len(),
+        ),
+    );
+    source.bytes("/files/example-mod.jar", content.to_vec());
+    let mut req = request(&instance.id, Some(hash));
+    let label = ResourceFileLabel {
+        title: "钠/测试".into(),
+        suffix: false,
+    };
+    let name = AppService::resource_install_name("example-mod.jar", Some(&label), false).unwrap();
+    assert_eq!(name, "[钠·测试] example-mod.jar");
+    req.file_label = Some(label);
+    let receipt = app.install_resource(req.clone()).await.unwrap().receipt;
+    assert_eq!(receipt.file_name, name);
+    assert_eq!(
+        std::fs::read(instance.game_dir.join(&receipt.relative_path)).unwrap(),
+        content
+    );
+    let listing = app
+        .list_local_mods(ListLocalModsRequest {
+            instance_id: instance.id.clone(),
+        })
+        .unwrap();
+    assert!(listing
+        .rows
+        .iter()
+        .any(|r| r.file_name == name && r.metadata.name == "Moonlight"));
+    req.file_label = None;
+    let again = app.install_resource(req).await.unwrap();
+    assert!(again.reused);
+    assert_eq!(again.receipt.relative_path, receipt.relative_path);
+    assert_eq!(
+        AppService::resource_install_name(
+            "data.jar",
+            Some(&ResourceFileLabel {
+                title: "世界".into(),
+                suffix: true
+            }),
+            true
+        )
+        .unwrap(),
+        "data [世界].zip"
+    );
 }
 
 #[tokio::test]

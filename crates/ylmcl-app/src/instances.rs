@@ -1501,6 +1501,63 @@ pub(crate) fn launch_defaults(data: &Path) -> Result<ylmcl_contract::LaunchDefau
         .unwrap_or_default())
 }
 
+impl LauncherDocument {
+    fn portable(&self) -> ylmcl_contract::PortableSettings {
+        ylmcl_contract::PortableSettings {
+            transfers: self.settings.clone(),
+            isolation: self.isolation_policy,
+            memory: self.launch_defaults.memory,
+            window: self.launch_defaults.window,
+            window_title: self.launch_defaults.window_title.clone(),
+            gc: self.launch_defaults.gc,
+        }
+    }
+}
+pub(crate) fn portable(data: &Path) -> Result<ylmcl_contract::PortableSettings, CommandError> {
+    Ok(read_launcher_document(data)?
+        .map(|d| d.portable())
+        .unwrap_or_default())
+}
+pub(crate) fn restore_portable(
+    data: &Path,
+    v: ylmcl_contract::PortableSettings,
+    expected: ylmcl_contract::PortableSettings,
+) -> Result<(), CommandError> {
+    v.transfers.validate()?;
+    crate::launch_settings::validate_fixed_setting(v.memory)?;
+    try_update_launcher_document(data, |d| {
+        if d.portable() != expected {
+            return Err(invalid_argument("本机设置已改变，请重新预览后导入。"));
+        }
+        for (next, old) in [
+            (
+                &v.transfers.download.target_dir,
+                &d.settings.download.target_dir,
+            ),
+            (
+                &v.transfers.download.cache_dir,
+                &d.settings.download.cache_dir,
+            ),
+        ] {
+            if next != old
+                && next
+                    .as_ref()
+                    .is_some_and(|p| !p.is_absolute() || !p.is_dir())
+            {
+                return Err(invalid_argument("导入目录已失效，请重新预览。"));
+            }
+        }
+        d.launch_defaults.memory = v.memory;
+        d.launch_defaults.window = v.window;
+        d.launch_defaults.gc = v.gc;
+        d.launch_defaults.window_title = v.window_title;
+        d.launch_defaults.validate()?;
+        d.settings = v.transfers;
+        d.isolation_policy = v.isolation;
+        Ok(())
+    })
+}
+
 pub(crate) fn save_launch_defaults(
     data: &Path,
     defaults: ylmcl_contract::LaunchDefaults,

@@ -1,3 +1,5 @@
+import "./mod-workshop.css";
+import {InstanceRibbon} from "./HomeLandscape";
 import JavaPathField from "./JavaPathField";
 import { lazy, Suspense, useEffect, useState } from "react";
 import {
@@ -190,7 +192,8 @@ export default function NativeInstanceEditor({
         >
           <ChevronLeft size={16} /> {backLabel}
         </button>
-        <header className="version-summary" data-mod-scene={tab === "mods" || undefined}>
+        <header className="version-summary" data-mod-scene={tab !== "overview" || undefined}>
+          {tab !== "overview" && <InstanceRibbon/>}
           {cover ? (
             <VersionArtwork
               key={coverRevision}

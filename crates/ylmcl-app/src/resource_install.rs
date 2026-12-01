@@ -199,6 +199,50 @@ fn download_error(error: ylmcl_download::DownloadError) -> CommandError {
 
 impl AppService {
     /// Install one concrete file into one instance and record what was written.
+    pub fn resource_install_name(
+        original: &str,
+        label: Option<&ylmcl_contract::ResourceFileLabel>,
+        data_pack: bool,
+    ) -> Result<String, CommandError> {
+        let mut original = resource_source::safe_file_name(original)?;
+        if data_pack && original.to_ascii_lowercase().ends_with(".jar") {
+            original.truncate(original.len() - 4);
+            original.push_str(".zip");
+        }
+        let Some(label) = label else {
+            return Ok(original);
+        };
+        let room = 240usize.saturating_sub(original.len() + 3);
+        let mut text = String::new();
+        for c in label.title.trim().chars().take(48) {
+            let c = if matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|')
+                || c.is_control()
+            {
+                '·'
+            } else {
+                c
+            };
+            if text.len() + c.len_utf8() > room {
+                break;
+            }
+            text.push(c);
+        }
+        if text.trim().is_empty() {
+            return Ok(original);
+        }
+        let tagged = if label.suffix {
+            let (stem, ext) = original.rsplit_once('.').unwrap_or((&original, ""));
+            if ext.is_empty() {
+                format!("{stem} [{text}]")
+            } else {
+                format!("{stem} [{text}].{ext}")
+            }
+        } else {
+            format!("[{text}] {original}")
+        };
+        resource_source::safe_file_name(&tagged)
+    }
+
     pub async fn install_resource(
         &self,
         request: ResourceInstallRequest,
@@ -395,15 +439,11 @@ impl AppService {
             .metadata(|| self.resolve_resource_install_file(&request, target.category()))
             .await?;
 
-        let mut file_name = resource_source::safe_file_name(&resolved.file_name)?;
-        // Hybrid Modrinth artifacts may be .jar archives. Vanilla's PackDetector
-        // only discovers .zip files in datapacks; preserve bytes/hash, adapt name.
-        if matches!(target, ResourceInstallTarget::DataPacks { .. })
-            && file_name.to_ascii_lowercase().ends_with(".jar")
-        {
-            file_name.truncate(file_name.len() - 4);
-            file_name.push_str(".zip");
-        }
+        let mut file_name = Self::resource_install_name(
+            &resolved.file_name,
+            request.file_label.as_ref(),
+            matches!(target, ResourceInstallTarget::DataPacks { .. }),
+        )?;
         let dirs = resource_root(data_dir, &request.instance_id)?;
         ensure_writable(&dirs)?;
         let writable = dirs.writable;

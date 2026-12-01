@@ -1,3 +1,4 @@
+import {ActiveLandscape} from "./HomeLandscape";
 import type { ReactNode } from "react";
 import { Box, Check, ChevronRight, Settings2 } from "lucide-react";
 import { downloadHash } from "../lib/downloadCenter";
@@ -24,7 +25,7 @@ export function LaunchScene({
       className="launch-scene"
       aria-label={current ? `当前实例 ${title}` : title}
     >
-      <div className="launch-landscape">
+      <ActiveLandscape>
         <div className="launch-copy">
           {current && (
             <span className="launch-context">
@@ -35,7 +36,7 @@ export function LaunchScene({
           <div className="launch-meta">{meta}</div>
           <div className="launch-controls">{children}</div>
         </div>
-      </div>
+      </ActiveLandscape>
       {footer && <div className="launch-details">{footer}</div>}
     </section>
   );
