@@ -23,6 +23,7 @@ public class TerminalFixture {
     var reader = new BufferedReader(new InputStreamReader(System.in));
     for (String line; (line = reader.readLine()) != null;) {
       if (line.equals("stop")) break;
+      if (line.equals("list")) System.out.println("[Server/INFO]: There are 2 of a max of 20 players online: Alex, River");
       if (line.equals("flood")) {
         for (int i = 0; i < 10000; ++i) System.out.println("bulk-row-" + i);
       }
@@ -78,11 +79,21 @@ export async function checkJvmEditor({ inFrame, capture }) {
 export async function checkTerminal({ inFrame, poll, capture }) {
   const click = (text) =>
     inFrame(
-      `[...document.querySelectorAll("#content button")].find(b=>b.textContent===${JSON.stringify(text)}).click();void 0`,
+      `[...document.querySelectorAll("nav button, #content button")].find(b=>b.textContent===${JSON.stringify(text)}).click();void 0`,
     );
   const output = () =>
     inFrame('document.querySelector(".raw-terminal")?.innerText ?? ""');
-  await click("控制台");
+  await click("玩家");
+  await poll(() => inFrame('!!document.querySelector(".player-response")'), "player page");
+  await click("查询在线玩家");
+  await poll(() => inFrame('document.querySelector(".player-response")?.innerText.includes("Alex, River")'), "live roster stays with player object");
+  await click("运行");
+  await poll(() => inFrame('!!document.querySelector(".observation[data-warning]")'), "recent warning");
+  await inFrame('document.querySelector(".observation[data-warning]").click();void 0');
+  await poll(() => inFrame('document.querySelector(".event-context .selected-line")?.textContent.includes("Colored stderr")'), "exact warning with neighboring output");
+  await capture("incident-context");
+  await click("返回运行概况");
+  await click("终端");
   await poll(
     async () => (await output()).includes("Property: Hello World"),
     "quoted JVM argument reached Java",

@@ -7,6 +7,7 @@ mod jvm;
 mod maintenance;
 mod modpacks;
 mod notebook;
+mod panel;
 mod performance;
 mod player_checks;
 mod plugins;

@@ -9,26 +9,6 @@
   </head>
   <body>
     __NAV_ICONS__
-    <template id="rack-drawing">
-      <div class="rack-drawing" aria-hidden="true">
-        <svg viewBox="0 0 260 124" fill="none" focusable="false">
-          <g stroke="var(--rule)" stroke-width="0.8">
-            <path d="m12 78 91 37 134-48M28 85l122-47 87 29M53 96l122-47M79 107l122-47"/>
-            <path d="m24 32 6 2m-3-5v10m192 56 8-3m-4-4v10"/>
-          </g>
-          <g stroke-linejoin="round" stroke-width="1.25" stroke="var(--rack-line)">
-            <path fill="var(--rack-top)" d="m42 61 93-35 81 31-94 36z"/>
-            <path fill="var(--rack-front)" d="m42 61 80 32v17L42 78z"/>
-            <path fill="var(--rack-side)" d="m122 93 94-36v17l-94 36z"/>
-            <path fill="var(--rack-top)" d="m42 41 93-35 81 31-94 36z"/>
-            <path fill="var(--rack-front)" d="m42 41 80 32v16L42 57z"/>
-            <path fill="var(--rack-side)" d="m122 73 94-36v16l-94 36z"/>
-            <path d="m54 50 29 12m-29 8 29 12m53-12 41-16m-41 36 41-16" />
-            <path stroke="var(--accent)" d="m99 68 9 4m-9 16 9 4"/>
-          </g>
-        </svg>
-      </div>
-    </template>
     <div class="shell">
       <aside>
         <header>
@@ -46,6 +26,7 @@
       </aside>
       <main tabindex="-1">
         <header class="page-heading"><h1></h1><div id="page-target"></div></header>
+        <nav id="section-nav" aria-label="当前工作区" hidden></nav>
         <output id="notice" aria-live="polite"></output>
         <section id="content"></section>
       </main>

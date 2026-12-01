@@ -50,11 +50,11 @@ function serverCaption() {
 }
 function addTodoAction(parent, target) {
   const id = server,
-    details = fold(parent, "留给下一班");
+    details = inlineAction(parent, "添加交班待办");
   const title = inputText(details, "接下来要做什么");
   let binding;
-  details.addEventListener("toggle", () => {
-    binding = details.open
+  details.addEventListener("action-open", () => {
+    binding = !details.hidden
       ? rpc("linkedTarget", { id, target }).then(
           (link) => ({ link }),
           (e) => ({ error: e }),
@@ -75,7 +75,7 @@ function addTodoAction(parent, target) {
         title: title.value,
       });
       if (details.isConnected) {
-        details.open = false;
+        if (!details.hidden) details.previousElementSibling.click();
         title.value = "";
         note("已记入这台服的交班待办");
       }
@@ -150,7 +150,7 @@ async function drawTodos(parent) {
       );
       item.append(taskButton(({backup:"查看这份备份",maintenance:"查看这次维护",draft:"查看这份草稿",plugin:"查看这个插件",server:"打开控制面板"})[todo.target.kind], () => openDutyTarget(todo, item)));
       if (!todo.completedAt) {
-        const done = fold(item, "记下结果"),
+        const done = inlineAction(item, "记下结果"),
           result = inputText(done, "具体做完了什么");
         done.append(
           taskButton("完成这件事", async () => {
@@ -275,7 +275,7 @@ async function renderPermissions(view) {
     permission = field(panel, "权限项", "permissionNode");
   world.placeholder = "例如 world_nether";
   permission.placeholder = "例如 essentials.home";
-  const setup = fold(panel, "准备只读查询插件");
+  const setup = inlineAction(panel, "准备只读查询插件");
   setup.append(
     el(
       "p",
@@ -426,7 +426,7 @@ async function thumb(file) {
 }
 function renderBookmarks(parent, backups, selectedId) {
   const id = server,
-    box = fold(parent, "世界书签"),
+    box = inlineAction(parent, "世界书签"),
     list = el("div");
   const title = inputText(box, "记住这一刻"),
     photo = el("input");
@@ -544,8 +544,8 @@ function renderBookmarks(parent, backups, selectedId) {
     }
   }
   let loaded = false;
-  box.addEventListener("toggle", () => {
-    if (box.open && !loaded) {
+  box.addEventListener("action-open", () => {
+    if (!box.hidden && !loaded) {
       loaded = true;
       reload().catch((e) => {
         loaded = false;
@@ -556,16 +556,25 @@ function renderBookmarks(parent, backups, selectedId) {
 }
 
 function renderInventory(parent, backup) {
-  const id = server,
-    box = fold(parent, "核对备份材料"),
-    body = el("div");
-  box.append(body);
-  let loaded = false,
-    generation = 0;
-  async function load(category = "") {
-    const turn = ++generation;
+  const id = server, box = el("section", null, "snapshot-inventory"), body = el("div");
+  box.append(el("h3","备份里的文件"), body);
+  parent.append(box);
+  const search = inputText(box, "查找备份文件");
+  search.type = "search";
+  search.placeholder = "例如 server.properties";
+  box.insertBefore(search.closest("label"), body);
+  let generation = 0, timer, selectedCategory = "", verificationOpen = false;
+  search.oninput = () => {
+    generation++;
+    body.textContent = "正在筛选备份文件…";
+    clearTimeout(timer);
+    timer=setTimeout(()=>{if(box.isConnected) readInventory();},180);
+  };
+  async function load(category = selectedCategory) {
+    selectedCategory = category;
+    const turn = ++generation, query = search.value;
     const fetchPage = (offset) =>
-      rpc("backupInventory", { id, backupId: backup.id, category, offset });
+      rpc("backupInventory", { id, backupId: backup.id, query, category, offset });
     const r = await fetchPage(0);
     if (!body.isConnected || turn !== generation) return;
     body.replaceChildren();
@@ -578,10 +587,63 @@ function renderInventory(parent, backup) {
     ]);
     filters.value = category;
     filters.onchange = () => load(filters.value).catch((e) => note(e.message));
+    const names = el("div", null, "snapshot-files");
+    names.setAttribute("aria-label","备份文件列表");
+    body.append(names);
+    if (!r.total) names.append(el("p", query ? "没有匹配的备份文件。" : "这个类别没有文件。"));
+    const selected = el("section", null, "selected-member");
+    selected.hidden = true;
+    body.append(selected);
+    function choose(f, button) {
+      for (const row of names.querySelectorAll("[aria-pressed]")) row.setAttribute("aria-pressed", String(row === button));
+      selected.hidden=false;
+      const heading=el("strong", f.path), notice=el("p","选择文件夹，保留原文件名。不改原服，不覆盖同名文件。");
+      notice.setAttribute("role","status");
+      const actions=el("div",null,"row"), preview=el("pre"); preview.hidden=true;
+      selected.replaceChildren(heading,actions,notice,preview);
+      if (/\.(properties|ya?ml|json|txt|toml|conf|cfg|log|md)$/i.test(f.path)) actions.append(taskButton("预览文本",async()=>{
+        if(!preview.hidden){preview.hidden=true;preview.textContent="";return;}
+        const text=await rpc("previewBackupFile",{id,backupId:backup.id,file:f.path});
+        if(preview.isConnected){preview.textContent=text;preview.hidden=false;}
+      }));
+      actions.append(taskButton("另存一份…",async()=>{
+        const dest=await rpc("pick",{kind:"folder"});
+        if(!dest||!heading.isConnected)return;
+        const result=await rpc("saveBackupFile",{id,backupId:backup.id,file:f.path,
+          destination:dest.replace(/[\\/]+$/, "") + "/" + f.path.split(/[\\/]/).at(-1),requestId:intent()});
+        if(notice.isConnected)notice.textContent="已核对并另存到 " + result.destination + "。原服未改动。";
+      },true));
+    }
+    let page = r;
+    function drawRows() {
+      for (const f of page.rows) {
+        const line=buttonElement("");
+        line.className="member-choice";
+        line.setAttribute("aria-pressed","false");
+        line.append(el("span",f.path),el("small",materialNames[f.category]));
+        line.onclick=()=>choose(f,line);
+        names.append(line);
+      }
+      if (page.next != null) {
+        const more = taskButton("再看 64 项", async () => {
+          const next = await fetchPage(page.next);
+          if (more.isConnected) {
+            more.remove();
+            page = next;
+            drawRows();
+          }
+        });
+        names.append(more);
+      }
+    }
+    drawRows();
+    const verification = inlineAction(body, "核对备份材料");
+    if(verificationOpen) verification.previousElementSibling.click();
+    verification.addEventListener("action-open",()=>verificationOpen=!verification.hidden);
     const check = r.checked;
     const countState = (key) =>
       r.external.filter((m) => m.state === key).length;
-    body.append(
+    verification.append(
       el(
         "p",
         r.external.length
@@ -597,7 +659,7 @@ function renderInventory(parent, backup) {
           : "尚未登记外部材料。如果插件另用数据库，请在下方记下导出文件。",
       ),
     );
-    body.append(
+    verification.append(
       el(
         "p",
         check
@@ -613,7 +675,7 @@ function renderInventory(parent, backup) {
     );
     if (check?.issueCount) {
       const problems = el("ul");
-      body.append(problems);
+      verification.append(problems);
       for (const item of check.issues)
         problems.append(
           el(
@@ -629,37 +691,17 @@ function renderInventory(parent, backup) {
               }[item.reason],
           ),
         );
-      body.append(
+      verification.append(
         el("p", "历史快照可能共享相同文件。请分别核对同一文件所在的其他备份。"),
       );
     }
-    body.append(
+    verification.append(
       taskButton("逐文件校验", async () => {
         await rpc("verifyBackup", { id, backupId: backup.id });
         if (body.isConnected) await load(category);
       }),
     );
-    const names = fold(body, "查看文件清单 · " + r.total + " 个文件");
-    let page = r;
-    function drawRows() {
-      for (const f of page.rows) {
-        const line = entry(names, f.path, materialNames[f.category]);
-        line.title = "SHA-256 " + f.sha256;
-      }
-      if (page.next != null) {
-        const more = taskButton("再看 64 项", async () => {
-          const next = await fetchPage(page.next);
-          if (more.isConnected) {
-            more.remove();
-            page = next;
-            drawRows();
-          }
-        });
-        names.append(more);
-      }
-    }
-    drawRows();
-    const external = fold(body, "外部材料 · " + r.external.length + " 项");
+    const external = inlineAction(body, "管理外部材料 · " + r.external.length + " 项");
     external.append(
       el(
         "p",
@@ -720,7 +762,7 @@ function renderInventory(parent, backup) {
         if (body.isConnected) await load(category);
       }),
     );
-    const exportBox = fold(body, "导出可移交的副本"),
+    const exportBox = inlineAction(body, "导出可移交的副本"),
       dest = field(exportBox, "尚不存在的新目录", "export-" + backup.id);
     exportBox.append(
       el("p", "新目录将包含可写服务端、文件指纹、已留存的外部材料和恢复说明。"),
@@ -735,19 +777,17 @@ function renderInventory(parent, backup) {
       }),
     );
   }
-  box.addEventListener("toggle", () => {
-    if (box.open && !loaded) {
-      loaded = true;
-      load().catch((e) => {
-        loaded = false;
-        if (box.isConnected) note(e.message);
-      });
-    }
-  });
+  function readInventory() {
+    body.textContent = "正在读取文件清单…";
+    load().catch(e => {
+      if (body.isConnected) body.replaceChildren(el("p", e.message), taskButton("重新读取文件", readInventory));
+    });
+  }
+  readInventory();
 }
 function renderTrials(parent, backup) {
   const id = server,
-    box = fold(parent, "试恢复到独立副本"),
+    box = inlineAction(parent, "建立独立测试副本…"),
     list = el("div");
   box.append(list);
   box.append(
@@ -756,7 +796,7 @@ function renderTrials(parent, backup) {
       "用这份备份准备一台已停止的本机测试服。开服前可先检查插件的数据库和外部连接。",
     ),
   );
-  const options = fold(box, "指定目录和端口"),
+  const options = inlineAction(box, "指定目录和端口"),
     dest = field(options, "副本的新目录", "trial-dest-" + backup.id),
     port = field(options, "测试服端口", "trial-port-" + backup.id);
   dest.placeholder = "留空由套件创建";
@@ -783,8 +823,8 @@ function renderTrials(parent, backup) {
     }
   }
   let first = true;
-  box.addEventListener("toggle", () => {
-    if (box.open && first) {
+  box.addEventListener("action-open", () => {
+    if (!box.hidden && first) {
       first = false;
       refresh().catch((e) => {
         first = true;

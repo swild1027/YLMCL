@@ -41,7 +41,7 @@ export async function checkConfigBackup({ inFrame, poll, capture, root }) {
   await put("world/region/r.0.0.mca", "old terrain");
   await put("world/playerdata/alex.dat", "old inventory");
   await put("mods/example.jar", "old mod");
-  await click("配置文件");
+  await click("配置与扩展");
   await readConfig("server.properties", "allow-flight=false");
   const flight =
     'document.querySelector(".config-fields input[type=checkbox]")';
@@ -124,7 +124,7 @@ export async function checkConfigBackup({ inFrame, poll, capture, root }) {
     true,
   );
 
-  await click("时光机备份");
+  await click("备份");
   await poll(
     () =>
       inFrame(
@@ -144,7 +144,19 @@ export async function checkConfigBackup({ inFrame, poll, capture, root }) {
   await put("server.properties", "motd=new");
   await put("mods/example.jar", "new mod");
   await put("plugins/Fixture/playerdata.yml", "experience: 5\n");
-  await click("局部恢复…");
+  await poll(() => inFrame('!![...document.querySelectorAll(".member-choice span")].find(n=>n.textContent==="server.properties")'), "snapshot file inventory");
+  await inFrame('[...document.querySelectorAll(".member-choice span")].find(n=>n.textContent==="server.properties").click();void 0');
+  await click("预览文本");
+  await poll(() => inFrame('document.querySelector(".selected-member pre")?.textContent.includes("allow-flight=false")'), "exact saved config preview");
+  const copyDir=path.join(path.dirname(root),"single-file");
+  await fs.mkdir(copyDir);
+  // Substitute only the OS folder picker. The same button and native verified copy are exercised.
+  await inFrame("window.workspacePicker=rpc;rpc=(op,...args)=>op==='pick'?Promise.resolve("+JSON.stringify(copyDir)+"):workspacePicker(op,...args);void 0");
+  try {await click("另存一份…");await poll(async()=> (await fs.readFile(path.join(copyDir,"server.properties"),"utf8"))===properties,"single-file export");}
+  finally {await inFrame("rpc=window.workspacePicker;delete window.workspacePicker;void 0");}
+  assert.equal(await get("server.properties"), "motd=new");
+  await capture("snapshot-file");
+  await click("恢复到「测试工作台」…");
   await poll(
     () => inFrame('!!document.querySelector(".rollback-dialog[open]")'),
     "restore confirmation",
@@ -185,7 +197,7 @@ export async function checkConfigBackup({ inFrame, poll, capture, root }) {
   await inFrame(
     'document.querySelector(".backup-timeline li:last-child button").click();void 0',
   );
-  await click("局部恢复…");
+  await click("恢复到「测试工作台」…");
   await poll(
     () => inFrame('!!document.querySelector(".rollback-dialog[open]")'),
     "configuration confirmation",

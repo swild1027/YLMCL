@@ -51,6 +51,58 @@ pub(crate) fn manifest_at(base: &Path, id: &str) -> Result<Manifest, String> {
     manifest.files = normalized;
     Ok(manifest)
 }
+fn member(dir: &Path, req: &Value) -> Result<(PathBuf, String), String> {
+    let (root, manifest) = manifest(dir, field(req, "backupId")?)?;
+    let relative: PathBuf = rollback::components(Path::new(field(req, "file")?))?
+        .iter()
+        .collect();
+    let hash = manifest
+        .files
+        .get(relative.to_string_lossy().as_ref())
+        .filter(|h| *h != "directory")
+        .ok_or("这份备份没有登记所选文件")?;
+    if !rollback::item(&root, &relative)?.is_some_and(|m| m.is_file()) {
+        return Err("备份文件已缺失".into());
+    }
+    Ok((root.join(relative), hash.clone()))
+}
+pub(crate) fn preview_file(dir: &Path, req: &Value) -> Result<Value, String> {
+    use std::io::Read;
+    let (source, hash) = member(dir, req)?;
+    let mut bytes = Vec::new();
+    fs::File::open(source)
+        .map_err(|e| e.to_string())?
+        .take(65537)
+        .read_to_end(&mut bytes)
+        .map_err(|e| e.to_string())?;
+    if bytes.len() > 65536 || bytes.contains(&0) {
+        return Err("只预览不超过 64 KiB 的文本；仍可另存文件。".into());
+    }
+    if hex::encode(Sha256::digest(&bytes)) != hash {
+        return Err("文件与备份指纹不符，未显示内容".into());
+    }
+    Ok(json!(
+        String::from_utf8(bytes).map_err(|_| "不是 UTF-8 文本，仍可另存文件。")?
+    ))
+}
+/// Publish only the selected, verified snapshot member; never overwrite an existing file.
+pub(crate) fn save_file(dir: &Path, req: &Value, destination: &Path) -> Result<Value, String> {
+    let (source, hash) = member(dir, req)?;
+    let parent = destination.parent().ok_or("缺少目标目录")?;
+    let temp = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
+    let staged = temp.path().join("copy");
+    // This copy is independent of the snapshot and is published only after verification.
+    fs::copy(source, &staged).map_err(|e| e.to_string())?;
+    if digest(&staged)?.0 != hash {
+        return Err("文件与这份备份的指纹不符，未导出".into());
+    }
+    tempfile::TempPath::try_from_path(staged)
+        .map_err(|e| e.to_string())?
+        .persist_noclobber(destination)
+        .map_err(|e| e.to_string())?;
+    Ok(json!({"destination":destination,"sha256":hash}))
+}
+
 fn category(path: &Path, worlds: &BTreeSet<&str>, core_file: Option<&str>) -> &'static str {
     let mut names = path.iter().filter_map(|p| p.to_str());
     let first = names.next().unwrap_or_default();
@@ -123,6 +175,12 @@ pub(crate) fn page(dir: &Path, req: &Value) -> Result<Value, String> {
         })
         .collect();
     let filter = req["category"].as_str().unwrap_or("");
+    let query = req["query"]
+        .as_str()
+        .unwrap_or("")
+        .trim()
+        .replace('\\', "/")
+        .to_lowercase();
     let offset = req["offset"].as_u64().unwrap_or(0) as usize;
     let mut counts = BTreeMap::<&str, usize>::new();
     let mut rows = Vec::new();
@@ -133,7 +191,9 @@ pub(crate) fn page(dir: &Path, req: &Value) -> Result<Value, String> {
         }
         let kind = category(Path::new(name), &worlds, m.info["coreFile"].as_str());
         *counts.entry(kind).or_default() += 1;
-        if !filter.is_empty() && filter != kind {
+        if (!filter.is_empty() && filter != kind)
+            || (!query.is_empty() && !name.replace('\\', "/").to_lowercase().contains(&query))
+        {
             continue;
         }
         if total >= offset && rows.len() < 64 {
@@ -426,6 +486,39 @@ mod tests {
         let refused = tmp.path().join("refused");
         assert!(export(&dir, &req, &refused).is_err());
         assert!(!refused.exists());
+    }
+    #[test]
+    fn isolated_file_export_never_overwrites_or_publishes_changed_bytes() {
+        let temp = tempfile::tempdir().unwrap();
+        let source = temp.path().join("server");
+        let dir = temp.path().join("manager");
+        fs::create_dir_all(&source).unwrap();
+        fs::write(source.join("server.properties"), "motd=before").unwrap();
+        let backup = backup::backup(&source, &dir.join("backups")).unwrap();
+        let req = json!({"backupId":backup["id"],"file":"server.properties"});
+        assert_eq!(preview_file(&dir, &req).unwrap(), "motd=before");
+        fs::write(source.join("server.properties"), "motd=after").unwrap();
+        let out = temp.path().join("copy.properties");
+        save_file(&dir, &req, &out).unwrap();
+        assert_eq!(fs::read_to_string(&out).unwrap(), "motd=before");
+        fs::write(&out, "user copy").unwrap();
+        assert!(save_file(&dir, &req, &out).is_err());
+        assert_eq!(fs::read_to_string(out).unwrap(), "user copy");
+        let bad = json!({"backupId":backup["id"],"file":"../server.properties"});
+        assert!(preview_file(&dir, &bad).is_err());
+        let member = dir
+            .join("backups")
+            .join(backup["id"].as_str().unwrap())
+            .join("files/server.properties");
+        fs::write(member, "changed bytes").unwrap();
+        let refused = temp.path().join("refused");
+        assert!(save_file(&dir, &req, &refused).is_err());
+        assert!(preview_file(&dir, &req).is_err());
+        assert!(!refused.exists());
+        assert_eq!(
+            fs::read_to_string(source.join("server.properties")).unwrap(),
+            "motd=after"
+        );
     }
     #[test]
     fn manifest_names_are_scoped_before_opening_any_payload() {

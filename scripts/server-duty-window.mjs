@@ -26,7 +26,7 @@ export async function checkDuty({ inFrame, poll, capture, dir }) {
         ';f.dispatchEvent(new Event("input"));})()',
     );
   };
-  await click("时光机备份");
+  await click("备份");
   await ready(
     '!!document.querySelector(".backup-timeline button")',
     "selected snapshot",
@@ -62,21 +62,21 @@ export async function checkDuty({ inFrame, poll, capture, dir }) {
     "file verification",
   );
   await capture("duty-backup");
-  await click("试恢复到独立副本");
+  await click("建立独立测试副本…");
   await click("准备停止的副本");
   await ready(
     'document.body.innerText.includes("已准备，尚未启动")',
     "stopped trial",
   );
-  await click("留给下一班");
+  await click("添加交班待办");
   await fill("接下来要做什么", "下次接班先检查这份备份");
   await click("留下待办");
   await ready(
     'document.querySelector("#notice").textContent.includes("已记入")',
     "todo receipt",
   );
-  await click("控制面板");
-  await click("交班待办");
+  await click("运行");
+  await click("维护与交班");
   await ready(
     'document.body.innerText.includes("下次接班先检查这份备份")',
     "scoped todo",
@@ -88,8 +88,8 @@ export async function checkDuty({ inFrame, poll, capture, dir }) {
       JSON.stringify(backup),
     "original snapshot",
   );
-  await click("控制面板");
-  await click("交班待办");
+  await click("运行");
+  await click("维护与交班");
   await click("记下结果");
   await fill("具体做完了什么", "已核对文件指纹");
   await click("完成这件事");
@@ -112,8 +112,8 @@ export async function checkDuty({ inFrame, poll, capture, dir }) {
   );
   const fs = await import("node:fs/promises");
   assert.equal(await fs.readFile(dest, "utf8"), "只交给下一班的这一行");
-  await click("控制面板");
-  await click("玩家管理");
+  await click("运行");
+  await click("玩家");
   await fill("玩家名或 UUID", "TestPlayer");
   await fill("世界名", "world");
   await fill("权限项", "test.fly");
@@ -141,9 +141,9 @@ export async function checkDuty({ inFrame, poll, capture, dir }) {
       'rpc("pending").then(p=>p.changes.some(c=>c.name==="YlmclPermissions" && c.depends.includes("LuckPerms")))',
     ),
   );
-  await click("控制面板");
+  await click("运行");
   await ready(
-    '!!document.querySelector(".server-tools")',
+    '!!document.querySelector(".observations")',
     "return to dashboard",
   );
   console.log(

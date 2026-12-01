@@ -48,6 +48,7 @@ try {
           .replace(
             "__NAV_ICONS__",
             [
+              "Users",
               "LayoutDashboard",
               "SlidersHorizontal",
               "FileCog",
@@ -103,6 +104,8 @@ try {
         }).outputFiles[0].contents,
         yaml,
         ...[
+          "workspace.js",
+          "panels.js",
           "dashboard.js",
           "virtual-list.js",
           "jvm-editor.js",
@@ -120,6 +123,7 @@ try {
         fs.readFileSync(path.join(root, "frontend/src/launcher-theme.css")),
         bytes,
         fs.readFileSync(path.join(root,"server-suite-ui/duty.css")),
+        fs.readFileSync(path.join(root,"server-suite-ui/workspace.css")),
       ]);
     }
     fs.writeFileSync(path.join(dir, name), bytes);

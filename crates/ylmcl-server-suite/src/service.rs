@@ -190,6 +190,21 @@ impl Service {
         if req["protocol"] != 1 {
             return Err("套件协议版本不匹配".into());
         }
+        if matches!(
+            req["op"].as_str(),
+            Some(
+                "panelDiscover"
+                    | "panelConnect"
+                    | "panelStatus"
+                    | "panelLog"
+                    | "panelPower"
+                    | "panelForget"
+                    | "panelConfig"
+                    | "panelSaveConfig"
+            )
+        ) {
+            return crate::panel::dispatch(&self.data, &req).await;
+        }
         if req["op"] == "paperVersions" {
             return creation::paper_versions().await;
         }
@@ -312,7 +327,13 @@ impl Service {
                 )
             }
             "inspect" => return inspect::inspect(&path(&req, "root")?),
-            "list" => return registry::instances(&self.data),
+            "list" => {
+                let mut rows = registry::instances(&self.data)?;
+                rows.as_array_mut()
+                    .ok_or("本机实例索引无效")?
+                    .extend(crate::panel::list(&self.data)?);
+                return Ok(rows);
+            }
             "register" => {
                 let _lock = self.registry.lock().map_err(|e| e.to_string())?;
                 return registry::register(&self.data, &path(&req, "root")?);
@@ -329,6 +350,7 @@ impl Service {
         let _disk = if matches!(
             op,
             "verifyBackup"
+                | "saveBackupFile"
                 | "saveWorldCard"
                 | "checkWorldCard"
                 | "restore"
@@ -343,7 +365,10 @@ impl Service {
         } else {
             None
         };
-        if matches!(op, "restore" | "clone" | "exportMaterials" | "saveMaterial") {
+        if matches!(
+            op,
+            "restore" | "clone" | "exportMaterials" | "saveMaterial" | "saveBackupFile"
+        ) {
             let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
                 .map_err(|e| e.to_string())?
                 .ok_or("这台服正在解除管理")?;
@@ -357,6 +382,9 @@ impl Service {
                     return self.trial(&dir, &req);
                 }
                 let dest = registry::new_destination(&self.data, &path(&req, "destination")?)?;
+                if op == "saveBackupFile" {
+                    return crate::inventory::save_file(&dir, &req, &dest);
+                }
                 if op == "exportMaterials" {
                     crate::inventory::export(&dir, &req, &dest)
                 } else {
@@ -371,6 +399,7 @@ impl Service {
                 return Ok(json!({"count":maintenance::pending(&draft)?.as_array().unwrap().len()}))
             }
             "maintenanceRecord" => return crate::duty::read_record(&dir, req["recordId"].as_str()),
+            "previewBackupFile" => return crate::inventory::preview_file(&dir, &req),
             "backupInventory" => return crate::inventory::page(&dir, &req),
             "verifyBackup" => return crate::inventory::verify(&dir, &req),
             "worldCards" => return crate::player_checks::list(&dir),

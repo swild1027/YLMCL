@@ -127,6 +127,15 @@ function updateTpsWarning(warning, telemetry) {
 
 async function renderTerminal(view, turn, status) {
   const id = server;
+  if (returnContext?.evidence) {
+    const detail = group(view,"选中输出的上下文");
+    detail.classList.add("event-context");
+    for (const [offset, text] of returnContext.evidence.entries()) {
+      const line = el("pre",text);
+      if (offset === returnContext.selected) line.className = "selected-line";
+      detail.append(line);
+    }
+  }
   const panel = group(view, "服务端终端");
   panel.classList.add("terminal-panel");
   const warning = el("p", "", "tps-warning");

@@ -27,3 +27,6 @@ pub use install::{
     RecoveryReport,
 };
 pub use lease::FileLease;
+
+#[cfg(windows)]
+pub mod user_secret;

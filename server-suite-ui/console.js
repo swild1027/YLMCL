@@ -32,23 +32,28 @@ function rememberView() {
   );
 }
 const pages = {
-  overview: "控制面板",
+  overview: "运行概况",
   startup: "启动参数",
   config: "配置文件",
-  logs: "控制台",
+  logs: "终端",
   plugins: "模组插件",
   players: "玩家管理",
-  backups: "时光机备份",
-  history: "服务日志",
+  backups: "备份",
+  history: "维护与交班",
   preferences: "工作台设置",
 };
-const pageIcons = {
-  overview: "LayoutDashboard",
-  startup: "SlidersHorizontal",
-  config: "FileCog",
-  plugins: "Puzzle",
-  backups: "Archive",
-};
+// Pages have one owning area. Links from evidence open the exact child, not another menu.
+const areas = [
+  {label:"运行", icon:"LayoutDashboard", pages:["overview","logs","history","preferences"]},
+  {label:"玩家", icon:"Users", pages:["players"]},
+  {label:"配置与扩展", icon:"SlidersHorizontal", pages:["config","plugins","startup"]},
+  {label:"备份", icon:"Archive", pages:["backups"]},
+];
+let returnContext;
+function openFromOverview(next, context) {
+  returnContext = { server, next, scroll: $("main").scrollTop, focus:document.activeElement?.textContent, ...context };
+  return show(next, "Vanilla", true);
+}
 const createChoices = [
   ["Vanilla", "原版", "从 Minecraft 官方版本目录选择"],
   ["Paper", "Paper", "为 Bukkit 插件准备的服务端"],
@@ -514,14 +519,14 @@ async function listServers(select) {
   const wanted = select ?? server;
   if (select || wanted) needsSelection = !servers.some(s => s.id === wanted);
   const missing = needsSelection;
-  if (!servers.length || missing) sel.append(new Option(missing ? "重新选择服务器" : "尚未接入", ""));
+  if (!servers.length || missing || (!wanted && servers.length > 1)) sel.append(new Option(missing ? "重新选择服务器" : servers.length ? "选择服务器" : "尚未接入", ""));
   for (const item of servers) {
     const duplicate = servers.some((s) => s !== item && s.name === item.name);
     const opt = el("option", duplicate ? item.name + " · " + item.root : item.name);
     opt.value = item.id;
     sel.append(opt);
   }
-  server = missing ? "" : wanted || (select === "" ? "" : servers[0]?.id || "");
+  server = missing ? "" : wanted || (select !== "" && servers.length === 1 ? servers[0].id : "");
   sel.value = server;
 }
 function intent() {
@@ -552,6 +557,18 @@ function libraryCard(title, description, icon, action, primary = false) {
   return card;
 }
 
+function toggleLibraryForm(choices, control, form) {
+  const opening = form.hidden;
+  for (const b of choices.querySelectorAll("[aria-controls]")) {
+    const target = document.getElementById(b.getAttribute("aria-controls"));
+    if (target) target.hidden = true;
+    b.setAttribute("aria-expanded", "false");
+  }
+  form.hidden = !opening;
+  control.setAttribute("aria-expanded", String(opening));
+  return opening;
+}
+
 function renderServerLibrary(view) {
   const choices = el("div", null, "library-choices");
   const create = libraryCard(
@@ -572,15 +589,14 @@ function renderServerLibrary(view) {
     "选择本机目录，识别核心与世界",
     "FolderOpen",
     () => {
-      take.hidden = !take.hidden;
-      load.setAttribute("aria-expanded", String(!take.hidden));
-      if (!take.hidden) take.querySelector("button").focus();
+      if (toggleLibraryForm(choices,load,take)) take.querySelector("button").focus();
     },
   );
   load.setAttribute("aria-controls", take.id);
   load.setAttribute("aria-expanded", "false");
   choices.append(create, load);
   view.append(choices, take);
+  renderPanelConnection(view, choices);
   const root = field(take, "服务器所在目录", "import", "folder");
   root.readOnly = true;
   root.placeholder = "点击浏览选择目录";
@@ -626,7 +642,7 @@ function renderServerLibrary(view) {
     fleet.append(el("h2", "已接入的服务器 · " + servers.length));
     view.prepend(fleet);
     for (const s of servers) {
-      const item = entry(fleet, s.name, [s.kind === "Unknown" ? "核心待确认" : s.kind, s.root].filter(Boolean).join(" · "));
+      const item = entry(fleet, s.name, [s.kind === "Unknown" ? "核心待确认" : s.kind, s.root.replace(/^\\\\\?\\/, "")].filter(Boolean).join(" · "));
       item.append(button("管理", async () => {
         needsSelection = false;
         server = s.id;
@@ -637,7 +653,8 @@ function renderServerLibrary(view) {
   }
 }
 
-async function show(next, mode = "Vanilla") {
+async function show(next, mode = "Vanilla", fromOverview = false) {
+  if (!fromOverview || returnContext?.server !== server) returnContext = null;
   releaseList?.();
   releaseList = undefined;
   clearInterval(logTimer);
@@ -645,33 +662,55 @@ async function show(next, mode = "Vanilla") {
   const turn = ++epoch;
   if(openedTarget && openedTarget.server!==server) openedTarget=undefined;
   page = next;
-  rememberView();
   note("");
   const current = servers.find((s) => s.id === server);
   if (!current && page !== "create") page = "servers";
+  if (Boolean(current?.provider) && !["overview","logs","config","servers","create"].includes(page)) page = "overview";
+  rememberView();
+  $("main").scrollTop = 0;
   document.body.dataset.page = page;
   $("h1").textContent =
     { servers: "我的服务器", create: "新建服务端" }[page] || pages[page];
   $("#page-target").textContent = current && !["servers", "create", "overview"].includes(page) ? current.name : "";
-  const nav = $("nav");
+  const nav = $("aside nav");
   nav.replaceChildren();
-  if (current)
-    for (const key of Object.keys(pageIcons)) {
-      const label = pages[key];
-      const b = taskButton("", () => show(key));
-      b.append(
-        $("#icon-" + pageIcons[key]).content.cloneNode(true),
-        el("span", label),
-      );
-      b.title = label;
-      b.setAttribute("aria-label", label);
-      if (key === page) b.setAttribute("aria-current", "page");
-      nav.append(b);
-    }
+  const remote = Boolean(current?.provider);
+  if (remote && page === "logs") $("h1").textContent = current.provider === "pterodactyl" ? "日志文件" : "运行输出";
+  const availableAreas = remote ? [{label:"运行", icon:"LayoutDashboard", pages:["overview","logs"]},{label:"配置文件", icon:"FileCog", pages:["config"]}] : areas;
+  const activeArea = availableAreas.find(area => area.pages.includes(page));
+  if (current) for (const area of availableAreas) {
+    const b = taskButton("", () => show(area.pages[0]));
+    b.append($("#icon-" + area.icon).content.cloneNode(true), el("span", area.label));
+    b.title = area.label;
+    if (remote && area.pages[0] === "config") {b.dataset.panelPage="config";b.hidden=current.canReadFile===false;}
+    b.setAttribute("aria-label", area.label);
+    if (area === activeArea) b.setAttribute("aria-current", "page");
+    nav.append(b);
+  }
+  const tabs = $("#section-nav");
+  tabs.replaceChildren();
+  if (activeArea?.pages.length > 1) for (const key of activeArea.pages) {
+    const b = taskButton(remote && key === "logs" ? (current.provider === "pterodactyl" ? "日志文件" : "运行输出") : pages[key], () => show(key));
+    if (key === page) b.setAttribute("aria-current","page");
+    tabs.append(b);
+  }
+  tabs.hidden = !tabs.childElementCount;
   const area = $("#content");
   area.replaceChildren();
   const view = el("div");
   area.append(view);
+  if (returnContext) view.append(taskButton("返回运行概况", async () => {
+    const origin = returnContext;
+    await show("overview");
+    if (!origin || server !== origin.server || page !== "overview") return;
+    $("main").scrollTop = origin.scroll;
+    const source = [...$("#content").querySelectorAll("button")].find(b=>b.textContent===origin.focus);
+    (source || $("main")).focus({preventScroll:true});
+  }));
+  if (remote && !["servers","create"].includes(page)) {
+    await renderPanelWorkspace(view, current, page);
+    return;
+  }
   if (page === "create") {
     await createPage(view, mode);
     return;
@@ -685,7 +724,7 @@ async function show(next, mode = "Vanilla") {
     return;
   }
   if (page === "config") {
-    renderConfigEditor(view);
+    await renderConfigEditor(view);
     return;
   }
   if (page === "history" || page === "plugins") {
@@ -736,25 +775,7 @@ async function show(next, mode = "Vanilla") {
   } else if (page === "logs") {
     await renderTerminal(view, turn, status);
   } else if (page === "players") {
-    const a = group(view, "在线玩家");
-    a.append(
-      el(
-        "p",
-        status.state === "running"
-          ? "查询当前在线玩家，结果将显示在服务端控制台。"
-          : "服务器就绪后可查询在线玩家。",
-      ),
-    );
-    const query = button(
-      "查询在线玩家",
-      async () => {
-        await rpc("command", { line: "list" });
-        await show("logs");
-      },
-      true,
-    );
-    query.disabled = status.state !== "running";
-    a.append(query);
+    renderPlayers(view, status);
     await renderPermissions(view);
   } else if (page === "plugins") {
     const [items, plan, prefs] = await Promise.all([
@@ -906,6 +927,7 @@ async function show(next, mode = "Vanilla") {
           }),
         );
     }
+    view.insertBefore(b,a);
     if (lineage) {
       const panel = group(view, "提交到正式服维护");
       const target = field(

@@ -18,6 +18,14 @@ type Message = {
   serial: number;
   request: Record<string, unknown>;
 };
+const positionKey = "ylmcl.server-workspace.position";
+function readPosition() {
+  try {
+    const value = JSON.parse(localStorage.getItem(positionKey) ?? "null");
+    return value && typeof value.server === "string" && typeof value.page === "string"
+      ? { server:value.server, page:value.page, needsSelection:value.needsSelection === true, drafts:[] } : null;
+  } catch { return null; }
+}
 let consoleSession: unknown;
 let pendingCreation: Promise<unknown> | undefined;
 const endpoint = "http://suiteasset.localhost/index.html";
@@ -81,10 +89,15 @@ export default function ServerConsoleHost({ onBack, onExtensions, suspended, nat
         }
         if (request.op === "rememberView") {
           consoleSession = request.view;
+          const v = request.view as { server?: unknown; page?: unknown; needsSelection?: boolean } | null;
+          if (typeof v?.server === "string" && typeof v.page === "string") {
+            // Persist navigation, never editor contents, console commands or credentials.
+            try { localStorage.setItem(positionKey, JSON.stringify({server:v.server,page:v.page,needsSelection:v.needsSelection === true})); } catch { /* Session navigation still works. */ }
+          }
           return;
         }
         if (request.op === "readView") {
-          source.postMessage({ serial, value: consoleSession }, "*");
+          source.postMessage({ serial, value: consoleSession ?? readPosition() }, "*");
           return;
         }
         if (request.op === "appearance") {

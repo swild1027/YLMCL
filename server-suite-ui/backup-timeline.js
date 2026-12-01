@@ -6,6 +6,8 @@ const backupTrigger = {
   beforeRollback: "局部恢复前",
 };
 
+const backupSelections = new Map();
+
 async function renderBackupTimeline(view, status) {
   const backups = await rpc("backups");
   if (!view.isConnected) return;
@@ -24,7 +26,13 @@ async function renderBackupTimeline(view, status) {
   controls.append(create);
   let selectedId=backups[0]?.id;
   renderBookmarks(controls,backups,()=>selectedId);
+  controls.classList.add("backup-tools");
   const timeline = group(view, "备份时间轴");
+  timeline.classList.add("backup-browser");
+  view.prepend(timeline);
+  const tools = el("div",null,"timeline-heading");
+  tools.append(timeline.querySelector("h2"),create);
+  timeline.prepend(tools);
   if (!backups.length) {
     timeline.append(el("p", "还没有备份。"));
     return;
@@ -36,6 +44,7 @@ async function renderBackupTimeline(view, status) {
   timeline.append(panes);
   function choose(backup) {
     selectedId = backup.id;
+    backupSelections.set(server, backup.id);
     controls.dispatchEvent(new CustomEvent("backupselected",{detail:backup}));
     for (const button of list.querySelectorAll("button"))
       button.setAttribute("aria-pressed", String(button.dataset.id === selectedId));
@@ -43,7 +52,7 @@ async function renderBackupTimeline(view, status) {
       el("h3", new Date(backup.createdAt * 1000).toLocaleString()),
     );
     const restore = button(
-      "局部恢复…",
+      "恢复到「" + serverCaption() + "」…",
       () => confirmRollback(view, backup),
     );
     restore.disabled = !stopped;
@@ -51,11 +60,13 @@ async function renderBackupTimeline(view, status) {
     detail.append(
       el("p", `${reason} · ${backup.count} 个文件 · 完整快照`),
     );
-    renderTrials(detail,backup);
     renderInventory(detail,backup);
-    addTodoAction(detail,{kind:"backup",id:backup.id});
-    const copy = el("details");
-    copy.append(el("summary", "仅提取文件到新目录"));
+    const actions = el("section", null, "snapshot-actions");
+    actions.append(el("h3","整份备份"));
+    detail.append(actions);
+    renderTrials(actions,backup);
+    addTodoAction(actions,{kind:"backup",id:backup.id});
+    const copy = inlineAction(actions, "完整提取到新目录…");
     const dest = field(copy, "副本的新目录", "restoreRoot");
 
     row(
@@ -68,7 +79,7 @@ async function renderBackupTimeline(view, status) {
       ),
 
     );
-    detail.append(copy,restore);
+    actions.append(restore);
   }
   const rows = viewportRows(list, list, 64, (backup) => {
     const item = el("li");
@@ -91,7 +102,13 @@ async function renderBackupTimeline(view, status) {
     return item;
   });
   rows.update(backups);
-  choose((openedTarget?.kind==="backup" && backups.find(b=>b.id===openedTarget.id))||backups[0]);
+  const targeted = openedTarget?.kind === "backup" ? openedTarget.id : "";
+  const selected = backups.find(b => b.id === (targeted || backupSelections.get(server)));
+  if (targeted && !selected) {
+    selectedId = "";
+    detail.textContent = "原先选择的备份已不在时间轴中。请重新选择。";
+    for (const b of list.querySelectorAll("button")) b.setAttribute("aria-pressed","false");
+  } else choose(selected || backups[0]);
   openedTarget=undefined;
 }
 

@@ -297,35 +297,42 @@ function mountConfigEditor(box, { text, baseline }, target) {
   draw();
 }
 
-function renderConfigEditor(view) {
-  const box = group(view, "打开配置");
-  const path = field(
-    box,
-    "配置相对路径",
-    "configFile",
-    null,
-    "server.properties",
-  );
-  row(
-    box,
-    button(
-      "读取配置",
-      async () => {
-        const target = path.value.trim();
-        const result = await rpc("config", { target });
-        if (!box.isConnected || path.value.trim() !== target) return;
-        box.querySelector(".config-document")?.remove();
-        mountConfigEditor(box, result, target);
-      },
-      true,
-    ),
-  );
+async function renderConfigEditor(view) {
+  const box = group(view, "配置文档");
+  const path = field(box, "配置相对路径", "configFile", null, "server.properties");
+  const message = el("p");
+  message.setAttribute("role","status");
+  let sequence = 0;
+  async function load() {
+    const target = path.value.trim();
+    const turn = ++sequence;
+    box.querySelector(".config-document")?.remove();
+    message.textContent = "正在读取 " + target + "…";
+    try {
+      const result = await rpc("config", { target });
+      if (!box.isConnected || path.value.trim() !== target || sequence !== turn) return;
+      message.textContent = "";
+      mountConfigEditor(box, result, target);
+    } catch (e) {
+      if (box.isConnected && sequence === turn) message.textContent = "未能读取：" + e.message;
+    }
+  }
+  const open = taskButton("读取配置", load);
+  path.addEventListener("keydown", event => { if (event.key === "Enter") open.click(); });
+  path.addEventListener("input", () => {
+    sequence++;
+    box.querySelector(".config-document")?.remove();
+    message.textContent = "按 Enter 读取这个文件。";
+  });
+  row(box, open);
+  box.append(message);
+  await load();
 }
 
-function safeConfigPreview(text) {
+function safeConfigPreview(text, empty = "其他字段保留在本机原文中，可在配置文件页查看。") {
   // Only show unambiguous single-line settings. Plugin documents may contain nested secrets.
   return text.split(/\r?\n/).map(line=>{
     const match=/^\s*(max-players|view-distance|simulation-distance|spawn-protection|online-mode|white-list|difficulty|gamemode)\s*=\s*([a-z0-9_-]{1,24})\s*$/i.exec(line);
     return match ? match[1]+"="+match[2] : null;
-  }).filter(Boolean).join("\n") || "其他字段保留在本机原文中，可在配置文件页查看。";
+  }).filter(Boolean).join("\n") || empty;
 }

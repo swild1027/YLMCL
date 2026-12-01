@@ -27,6 +27,7 @@ const out = mkdtempSync(path.join(folder, "observations-"));
 const ui = "server-suite-ui/";
 const modules = [
   "console",
+  ...(product?["workspace","panels"]:[]),
   "dashboard",
   "virtual-list",
   "jvm-editor",
@@ -48,7 +49,7 @@ const signatures = Object.fromEntries(
   ]),
 );
 const iconNames = [
-  "LayoutDashboard",
+  "LayoutDashboard", "Users",
   "SlidersHorizontal",
   "FileCog",
   "Play",
@@ -114,7 +115,7 @@ const assets = new Map([
       Buffer.concat([
         src("frontend/src/launcher-theme.css"),
         src(ui + "console.css"),
-        ...(product?[src(ui+"duty.css")]:[]),
+        ...(product?[src(ui+"duty.css"),src(ui+"workspace.css")]:[]),
       ]),
     ],
   ],
@@ -207,6 +208,7 @@ function installHost({ remember, hold, stopped, product, hidden }) {
           jvmArgs: "-Xmx2G",
         };
         break;
+      case "backupInventory":value={counts:{config:1},rows:[{path:"server.properties",category:"config",sha256:"1".repeat(64)}],total:1,next:null,external:[],checked:null};break;
       case "pendingSummary": value={count:1};break;
       case "trialCopies": value=[];break;
       case "latestBackup":
@@ -237,7 +239,7 @@ function installHost({ remember, hold, stopped, product, hidden }) {
         break;
       case "logTail":
         value = request.cursor
-          ? { cursor: 11, reset: false, lines: [], channels: [] }
+          ? { cursor: 12, reset: false, lines: ["There are 2 of a max of 20 players online: River, Birch"], channels: ["info"] }
           : {
               cursor: 11,
               reset: true,
@@ -337,12 +339,12 @@ try {
       if(product && sample==="missing-target"){
         await f.getByRole("heading",{name:"我的服务器",exact:true}).waitFor();
         assert.equal(await f.locator("#server").inputValue(),"");
-        assert.equal(await btn("保存并关闭").count(),0);
+        assert.equal(await btn(product?"保存并停服":"保存并关闭").count(),0);
         assert.equal(await f.locator("nav button").count(),0);
         record.selected="";
       } else if(product && config.hold){
-        await btn("保存并关闭").waitFor();
-        assert(await btn("保存并关闭").isEnabled());
+        await btn(product?"保存并停服":"保存并关闭").waitFor();
+        assert(await btn(product?"保存并停服":"保存并关闭").isEnabled());
         const waiting=await p.evaluate(()=>typeof window.study.release==="function");
         if(config.hidden){
           assert.equal(waiting,false);
@@ -362,21 +364,28 @@ try {
         record.stateBefore = await f
           .locator(".summary .runtime-state")
           .innerText();
-        record.powerBefore = await btn("保存并关闭").count();
+        record.powerBefore = await btn(product?"保存并停服":"保存并关闭").count();
         assert.equal(record.powerBefore, 0);
         await p.evaluate(() => window.study.release());
-        await btn("保存并关闭").waitFor();
-        record.powerAfter = await btn("保存并关闭").isEnabled();
+        await btn(product?"保存并停服":"保存并关闭").waitFor();
+        record.powerAfter = await btn(product?"保存并停服":"保存并关闭").isEnabled();
         record.hiddenHistory =
           (await f.getByText("最近备份", { exact: true }).count()) === 0;
         assert(record.hiddenHistory && record.powerAfter);
       } else if (sample === "backup-actions") {
-        await btn("时光机备份").click();
-        await btn("局部恢复…").waitFor();
-        const copy = product?f.locator(".backup-detail details").filter({has:f.locator("summary",{hasText:"试恢复到独立副本"})}):f.locator(".backup-detail details");
-        record.scopeVisible = await btn("局部恢复…").isVisible();
-        record.copyExpanded = await copy.evaluate((node) => node.open);
-        await copy.locator(":scope > summary").click();
+        await btn(product?"备份":"时光机备份").click();
+        const restore=product?f.getByRole("button",{name:/^恢复到「/}):btn("局部恢复…");
+        await restore.waitFor();
+        record.scopeVisible = await restore.isVisible();
+        if(product){
+          const expand=btn("建立独立测试副本…");
+          record.copyExpanded=(await expand.getAttribute("aria-expanded"))==="true";
+          await expand.click();
+        }else{
+          const copy=f.locator(".backup-detail details");
+          record.copyExpanded=await copy.evaluate(node=>node.open);
+          await copy.locator(":scope > summary").click();
+        }
         record.cloneVisible = await btn(product?"准备停止的副本":"创建本机测试服").isVisible();
         assert(
           record.scopeVisible && !record.copyExpanded && record.cloneVisible,
@@ -384,16 +393,16 @@ try {
         if (width === 1280)
           await p.screenshot({ path: path.join(out, "backups.png") });
       } else {
-        await btn("保存并关闭").waitFor();
+        await btn(product?"保存并停服":"保存并关闭").waitFor();
         record.selected = await f.locator("#server").inputValue();
         assert.equal(
           record.selected,
           sample === "valid-target" ? "lab" : "live",
         );
-        record.powerEnabled = await btn("保存并关闭").isEnabled();
+        record.powerEnabled = await btn(product?"保存并停服":"保存并关闭").isEnabled();
         assert(record.powerEnabled);
-        record.rail = await f.locator("nav button").allTextContents();
-        assert.deepEqual(record.rail, [
+        record.rail = await f.locator("aside nav button").allTextContents();
+        assert.deepEqual(record.rail, product ? ["运行","玩家","配置与扩展","备份"] : [
           "控制面板",
           "启动参数",
           "配置文件",
@@ -402,15 +411,13 @@ try {
         ]);
         if (sample === "valid-target") {
           await f.locator("#server").selectOption("live");
-          await btn("保存并关闭").waitFor();
+          await btn(product?"保存并停服":"保存并关闭").waitFor();
           if (width === 1280)
             await p.screenshot({ path: path.join(out, "dashboard.png") });
-          await btn("玩家管理").click();
+          await btn(product?"玩家":"玩家管理").click();
           await btn("查询在线玩家").click();
-          await f
-            .getByRole("heading", { name: "控制台", exact: true })
-            .waitFor();
-          await f.getByText(/There are 2 of a max of 20/).waitFor();
+          if(product)await f.locator(".player-response").getByText("River, Birch").waitFor();
+          else {await f.getByRole("heading",{name:"控制台",exact:true}).waitFor();await f.getByText(/There are 2 of a max of 20/).waitFor();}
           record.playerQuery = await p.evaluate(() =>
             window.study.calls.filter((c) => c.op === "command"),
           );

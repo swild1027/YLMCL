@@ -11,6 +11,7 @@ import {
   checkJvmEditor,
   checkTerminal,
 } from "./server-terminal-window.mjs";
+import { checkPanelWorkspace } from "./server-panel-window.mjs";
 import { checkDuty } from "./server-duty-window.mjs";
 import { checkConfigBackup } from "./server-config-backup-window.mjs";
 const [exe, pkg, scratch] = process.argv.slice(2);
@@ -241,16 +242,17 @@ try {
       deviceScaleFactor: 1,
       mobile: false,
     });
+    await poll(()=>inFrame("innerWidth==="+width),"iframe viewport follows the native window");
     const layout = await inFrame(`(() => {
-      const [create, load] = [...document.querySelectorAll(".library-card")].map(b => b.getBoundingClientRect());
-      return { columns: create.top === load.top ? 2 : 1, importClosed: document.querySelector(".import-directory").hidden,
+      const cards = [...document.querySelectorAll(".library-card")];
+      return { columns: new Set(cards.map(card=>card.offsetLeft)).size, count:cards.length,
+        importClosed: document.querySelector(".import-directory").hidden,
         fits: document.querySelector("main").scrollWidth <= document.querySelector("main").clientWidth };
     })()`);
-    assert.deepEqual(layout, {
-      columns: width > 620 ? 2 : 1,
-      importClosed: true,
-      fits: true,
-    });
+    assert.equal(layout.count,3);
+    assert.equal(layout.importClosed,true);
+    assert.equal(layout.fits,true);
+    assert.ok(width>620 ? layout.columns>=2 : layout.columns===1,JSON.stringify({width,layout}));
     assert.equal(
       await run(
         "document.querySelector('.titlebar').scrollWidth <= document.querySelector('.titlebar').clientWidth",
@@ -263,6 +265,7 @@ try {
     );
   }
   await send("Emulation.clearDeviceMetricsOverride");
+  if(process.argv.includes("--panel-regression")) await checkPanelWorkspace({inFrame,invoke,poll,capture,dir,data});
   await checkCatalogNavigation({ run, inFrame, poll });
   if (liveCatalog) {
     const click = async (label) => {
@@ -463,9 +466,9 @@ try {
   );
   assert.deepEqual(
     await inFrame(
-      '[...document.querySelectorAll("nav button")].map(b => b.textContent)',
+      '[...document.querySelectorAll("aside nav button")].map(b => b.textContent)',
     ),
-    ["控制面板", "启动参数", "配置文件", "模组插件", "时光机备份"],
+    ["运行", "玩家", "配置与扩展", "备份"],
   );
   assert.deepEqual(
     await inFrame(
@@ -474,10 +477,7 @@ try {
     ["—", "—", "—"],
   );
   await inFrame(
-    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="配置文件").click();void 0',
-  );
-  await inFrame(
-    '[...document.querySelectorAll("#content button")].find(b=>b.textContent==="读取配置").click();void 0',
+    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="配置与扩展").click();void 0',
   );
   await poll(
     () =>
@@ -487,20 +487,21 @@ try {
     "original configuration read",
   );
   await inFrame(
-    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="时光机备份").click();void 0',
+    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="备份").click();void 0',
   );
   await poll(
     () => inFrame('document.body.innerText.includes("还没有备份。")'),
     "backup context",
   );
   await inFrame(
-    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="控制面板").click();void 0',
+    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="运行").click();void 0',
   );
   await poll(
     () => inFrame('!!document.querySelector(".cockpit-actions .primary")'),
     "back to cockpit",
   );
   if (fixtureJava) {
+    await inFrame('[...document.querySelectorAll("aside nav button")].find(b=>b.textContent==="配置与扩展").click();void 0');
     await inFrame(
       '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="启动参数").click();void 0',
     );
@@ -521,7 +522,7 @@ try {
       return notice === "启动设置已保存";
     }, "startup settings saved");
     await inFrame(
-      '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="控制面板").click();void 0',
+      '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="运行").click();void 0',
     );
     await poll(
       () => inFrame('!!document.querySelector(".cockpit-actions .primary")'),
@@ -541,7 +542,7 @@ try {
       await inFrame(
         'document.querySelector(".cockpit-actions .danger").textContent',
       ),
-      "保存并关闭",
+      "保存并停服",
     );
     await fs.writeFile(
       path.join(dir, "cockpit-running.png"),
@@ -554,7 +555,7 @@ try {
         '[...document.querySelectorAll(".raw-transcript p")].map(node => node.textContent)',
       );
       await inFrame(
-        '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="控制面板").click();void 0',
+        '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="运行").click();void 0',
       );
       await poll(
         () => inFrame('!!document.querySelector(".cockpit-actions .danger")'),
@@ -602,16 +603,16 @@ try {
   if (process.argv.includes("--config-backup-regression")) {
     await checkConfigBackup({ inFrame, poll, capture, root });
     await inFrame(
-      '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="控制面板").click();void 0',
+      '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="运行").click();void 0',
     );
     await poll(
-      () => inFrame('!!document.querySelector(".server-tools")'),
+      () => inFrame('!!document.querySelector(".observations")'),
       "return from the timeline",
     );
   }
   if(process.argv.includes("--duty-regression")) await checkDuty({inFrame,poll,capture,dir});
   await inFrame(
-    '[...document.querySelectorAll(".server-tools button")].find(b=>b.textContent==="玩家管理").click();void 0',
+    '[...document.querySelectorAll("aside nav button")].find(b=>b.textContent==="玩家").click();void 0',
   );
   await poll(
     () =>
@@ -621,7 +622,7 @@ try {
     "stopped player management",
   );
   await inFrame(
-    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="控制面板").click();void 0',
+    '[...document.querySelectorAll("nav button")].find(b=>b.textContent==="运行").click();void 0',
   );
   await poll(
     () =>
@@ -636,7 +637,7 @@ try {
     "paired client management",
   );
   await inFrame(
-    '[...document.querySelectorAll("button")].find(b=>b.innerText==="控制面板").click();void 0',
+    '[...document.querySelectorAll("button")].find(b=>b.innerText==="运行").click();void 0',
   );
   await poll(
     () =>
@@ -651,7 +652,7 @@ try {
     await inFrame('document.querySelector(".block").naturalWidth>0'),
     true,
   );
-  assert.equal(await inFrame('document.querySelector(".command-block").src'), "http://suiteasset.localhost/command_block.png");
+  assert.equal(await inFrame('!!document.querySelector(".observations")'),true);
   const palette = `["--bg","--surface","--border","--text","--muted","--accent","--accent-ink","--shell-rail"].map(k=>getComputedStyle(document.documentElement).getPropertyValue(k).trim()).join("|")`;
   const originalAppearance = await run(
     "({...document.documentElement.dataset})",
@@ -743,19 +744,20 @@ try {
       () =>
         inFrame(`(() => {
       if (document.querySelector("h1")?.innerText === ${target}) return true;
-      [...document.querySelectorAll("nav button, .server-tools button")].find(b => b.innerText === ${target})?.click();
+      [...document.querySelectorAll("nav button")].find(b => b.innerText === ${target})?.click();
       return false;
     })()`),
       "navigate to " + label,
     );
   }
+  await inFrame('[...document.querySelectorAll("aside nav button")].find(b=>b.textContent==="配置与扩展").click();void 0');
   await navigate("模组插件");
   await poll(
     () => inFrame('document.body.innerText.includes("查询命令归属")'),
     "plugin commands",
   );
-  await navigate("控制面板");
-  await navigate("服务日志");
+  await inFrame('document.querySelector("aside nav button").click();void 0');
+  await navigate("维护与交班");
   await poll(
     () =>
       inFrame(`(() => {
@@ -765,8 +767,8 @@ try {
   })()`),
     "stopped JVM diagnostics",
   );
-  await navigate("控制面板");
-  await navigate("控制台");
+  await inFrame('document.querySelector("aside nav button").click();void 0');
+  await navigate("终端");
   await poll(
     () => inFrame('!!document.querySelector("pre[aria-label]")'),
     "console",
@@ -790,7 +792,7 @@ try {
     await poll(
       () =>
         inFrame(
-          'document.querySelector(".field input")?.value==="保留搜索" && document.querySelector("h1")?.innerText==="控制台"',
+          'document.querySelector(".field input")?.value==="保留搜索" && document.querySelector("h1")?.innerText==="终端"',
         ),
       "console draft",
     );

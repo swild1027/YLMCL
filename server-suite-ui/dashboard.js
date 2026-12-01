@@ -14,19 +14,16 @@ async function renderDashboard(
   if (!view.isConnected) return;
   const deck = el("section", null, "command-deck");
   view.prepend(deck);
-  deck.append(summary);
-  const block = $(".block").cloneNode();
-  block.className = "command-block";
-  const drawing = $("#rack-drawing").content.firstElementChild.cloneNode(true);
-  drawing.append(block);
-  summary.append(drawing);
+  $("h1").textContent = current.name + (lineage ? "（测试副本）" : "");
+  identity.querySelector("strong").remove();
+  $("#page-target").replaceChildren(summary);
   const core = [
     facts.kind === "Unknown" ? "核心待确认" : facts.kind,
     facts.version,
   ]
     .filter(Boolean)
     .join(" ");
-  identity.append(el("small", core + " · 端口 " + facts.port));
+  identity.append(el("small", "本机 · " + core + " · 端口 " + facts.port));
   state.setAttribute("role", "status");
 
   const control = el("div", null, "cockpit-controls");
@@ -40,7 +37,7 @@ async function renderDashboard(
   control.append(actions);
   const warning = el("p", "", "tps-warning cockpit-warning");
   warning.setAttribute("role", "alert");
-  summary.append(warning);
+  deck.append(warning);
   const telemetry = el("dl", null, "cockpit-telemetry");
   const gauges = [
     ["在线玩家数", "onlinePlayers", ""],
@@ -98,7 +95,7 @@ async function renderDashboard(
           ? "正在停服…"
           : offline()
             ? "启动服务器"
-            : "保存并关闭";
+            : "保存并停服";
     if (powerLabel.textContent !== label) {
       powerLabel.textContent = label;
       powerIcon.replaceChildren(
@@ -198,7 +195,7 @@ async function renderDashboard(
 
   const context = el("div", null, "cockpit-context");
   view.append(context);
-  const information = group(context, "服务端信息");
+  const information = group(context, "世界与维护");
   const cards = {
     showWorlds: ["世界", facts.worlds.join("、") || "尚未生成"],
     showBackups: ["最近备份", "读取中…"],
@@ -211,24 +208,20 @@ async function renderDashboard(
     if (key === "showWorlds") { worldDetail = detail; continue; }
     const source = key === "showBackups" ? rpc("latestBackup") : rpc("pendingSummary");
     source.then((result) => {
-      if (detail.isConnected) detail.textContent = key === "showBackups"
+      if (!detail.isConnected) return;
+      detail.textContent = key === "showBackups"
         ? (result ? new Date(result.createdAt * 1000).toLocaleString() : "尚未备份")
         : result.count + " 项改动";
+      if (key === "showBackups" && result?.id) item.append(taskButton("查看这份备份", () => {
+        openedTarget = {server,kind:"backup",id:result.id};
+        return openFromOverview("backups");
+      }));
+      if (key === "showMaintenance" && result.count) item.append(taskButton("查看维护草稿", () => openFromOverview("plugins")));
     }).catch((e) => { if (detail.isConnected) detail.textContent = e.message; });
   }
   entry(information, "目录", current.root.replace(/^\\\\\?\\/, ""));
-  const tools = group(context, "管理入口");
-  const toolRow = row(
-    tools,
-    ...[
-      ["控制台", "logs"],
-      ["玩家管理", "players"],
-      ["工作台设置", "preferences"],
-      ["服务日志", "history"],
-    ].map(([label, page]) => button(label, () => show(page))),
-  );
-  toolRow.classList.add("server-tools");
-  toolRow.append(taskButton("交班待办",()=>show("history")));
+  const events = group(context, "最近的服务端输出");
+  const firstOutput = renderRecentOutput(events, current.id);
   if(lineage){const evidence=group(context,"这份副本从哪里来"); entry(evidence,"来源备份",lineage.backupId);
     const run=await rpc("runEvidence",{id:current.id});
     if(run?.readyAt && view.isConnected){entry(evidence,"最近一次就绪",when(run.readyAt));if(run.checkedInGame)entry(evidence,"服主核对",run.checkedInGame.note);
@@ -244,6 +237,7 @@ async function renderDashboard(
           }),
         );
   }
+  await firstOutput;
 }
 
 function cockpitState(state) {
