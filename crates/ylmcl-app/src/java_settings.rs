@@ -11,16 +11,38 @@ pub(crate) enum LaunchJavaMode {
     Force,
 }
 
+pub(crate) fn allowed_versions(
+    policy: &JavaSelection,
+    recommended: i32,
+    compatible: &[i32],
+) -> Result<(i32, Vec<i32>), CommandError> {
+    let JavaSelection::Range { min, max } = policy else {
+        return Ok((recommended, compatible.to_vec()));
+    };
+    let mut allowed = std::iter::once(recommended)
+        .chain(compatible.iter().copied())
+        .filter(|v| (*min..=*max).contains(v));
+    let major = allowed.next().ok_or_else(|| CommandError::invalid_argument(format!("配置的 Java 主版本范围 {min}–{max} 与游戏要求 {recommended}（兼容 {compatible:?}）没有交集。")))?;
+    Ok((major, allowed.collect()))
+}
+
 fn status(
     instance: &instances::LoadedInstance,
     runtimes: &[JavaRuntime],
+    defaults: &ylmcl_contract::LaunchDefaults,
 ) -> Result<InstanceJavaStatus, CommandError> {
-    let configured_path = instance
-        .document
-        .settings
-        .java
-        .path()
-        .map(std::path::Path::to_path_buf);
+    let policy = defaults.effective(&instance.document.settings).java;
+    let configured_path = if policy == JavaSelection::Bundled {
+        instance.runtime_version().ok().map(|v| {
+            instance
+                .version_dir(&v)
+                .join("runtime")
+                .join("bin")
+                .join(java::exe())
+        })
+    } else {
+        policy.path().map(std::path::Path::to_path_buf)
+    };
     let configured_key = configured_path.as_deref().map(java::key);
     let game_dir = instance.game_dir();
     let mut paths = LaunchPaths::new(&game_dir, &game_dir);
@@ -31,9 +53,17 @@ fn status(
         .runtime_version()
         .ok()
         .and_then(|folder| resolve_java_requirement(&paths, &folder).ok());
-    let (recommended_major, mut compatible_majors) = match requirement {
-        Some((major, compatible)) => (Some(major), compatible),
-        None => (None, Vec::new()),
+    let (recommended_major, compatible_majors, policy_issue) = match requirement {
+        Some((major, compatible)) => match allowed_versions(&policy, major, &compatible) {
+            Ok((m, mut c)) => {
+                if !c.contains(&m) {
+                    c.insert(0, m);
+                }
+                (Some(m), c, None)
+            }
+            Err(e) => (None, vec![], Some(e.message)),
+        },
+        None => (None, Vec::new(), None),
     };
     let runtime = if let Some(path) = configured_key {
         runtimes
@@ -48,10 +78,9 @@ fn status(
         None
     }
     .cloned();
-    if compatible_majors.is_empty() {
-        compatible_majors.extend(recommended_major);
-    }
     Ok(InstanceJavaStatus {
+        selection: instance.document.settings.java.clone(),
+        policy_issue,
         instance_id: instance.id().into(),
         recommended_major,
         compatible_majors,
@@ -69,11 +98,12 @@ impl AppService {
         tokio::task::spawn_blocking(move || {
             let registry = instances::load_registry(&data)?;
             let runtimes = java::current_runtimes(&data)?;
+            let defaults = instances::launch_defaults(&data)?;
             registry
                 .instances
                 .iter()
                 .filter(|instance| instance_id.as_deref().is_none_or(|id| id == instance.id()))
-                .map(|instance| status(instance, &runtimes))
+                .map(|instance| status(instance, &runtimes, &defaults))
                 .collect()
         })
         .await
@@ -107,5 +137,23 @@ impl AppService {
         })
         .await
         .map_err(java::error)?
+    }
+}
+
+#[cfg(test)]
+mod preference_tests {
+    use super::*;
+    #[test]
+    fn range_intersects_game_requirement_without_choosing_unrelated_majors() {
+        let range = JavaSelection::Range { min: 18, max: 21 };
+        assert_eq!(
+            allowed_versions(&range, 17, &[8, 21]).unwrap(),
+            (21, vec![])
+        );
+        assert!(allowed_versions(&range, 17, &[8]).is_err());
+        assert_eq!(
+            allowed_versions(&range, 21, &[17, 20]).unwrap(),
+            (21, vec![20])
+        );
     }
 }

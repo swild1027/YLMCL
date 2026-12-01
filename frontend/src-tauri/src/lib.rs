@@ -211,6 +211,8 @@ pub fn run() -> tauri::Result<()> {
             instances::set_launcher_isolation_policy,
             instances::launcher_state,
             instances::set_launcher_settings,
+            instances::get_launch_defaults,
+            instances::save_launch_defaults,
             instances::start_instance_install,
             instances::set_instance_loader,
             instances::update_instance_config,

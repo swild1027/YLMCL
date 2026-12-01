@@ -64,6 +64,8 @@ export interface VersionPoolList {
 export type VersionLogin =
   "inherit" | "offline" | { online: { account_id?: string } };
 
+export type LaunchJava = { kind: "auto" | "game_default" | "bundled" } | { kind: "path"; path: string } | { kind: "range"; min: number; max: number };
+export type GameWindow = { mode: "default" | "fullscreen" | "maximized" | "launcher_size" } | { mode: "sized"; width: number; height: number };
 export interface VersionOverrides {
   play_note?: string;
   login?: VersionLogin;
@@ -74,7 +76,9 @@ export interface VersionOverrides {
   isolation_policy?: import("./nativeInstancesGateway").IsolationPolicy;
   window_title?: string;
   custom_info?: string;
-  java?: { kind: "auto" } | { kind: "path"; path: string };
+  java?: LaunchJava;
+  window?: GameWindow;
+  pre_launch_wait?: boolean;
   memory?: "follow_global" | "auto" | { fixed: { megabytes: number } };
   gc?: "follow_global" | "standard_g1" | "unspecified";
   jvm_arguments?: string[];

@@ -1,51 +1,85 @@
 use ylmcl_contract::{CommandError, ErrorCode, MemorySetting, VersionMemoryPreview};
 
-pub(crate) fn memory_mb(
-    requested: Option<i32>,
-    saved: Option<MemorySetting>,
-) -> Result<i32, CommandError> {
-    if let Some(megabytes) = requested {
-        ylmcl_contract::validate_memory_mb(megabytes)?;
-        return Ok(megabytes);
-    }
-    let system_total = if saved == Some(MemorySetting::Auto) {
-        system_memory().map(|(total, _)| total)
-    } else {
-        None
-    };
-    allocation(saved, system_total)
+use crate::instances::LoadedInstance;
+
+fn auto_allocation(total: u64, available: u64, mod_count: u64) -> i32 {
+    // Keep breathing room for the OS; additional mods raise the target, not the budget.
+    let target = 2048 + mod_count.min(384) * 16;
+    let budget = (total / 2).min(available.saturating_sub(1024));
+    ((target.min(budget).clamp(512, 8192) / 256) * 256) as i32
 }
 
 fn allocation(
     saved: Option<MemorySetting>,
-    system_total: Option<u64>,
+    machine: Option<(u64, u64)>,
+    instance: Option<&LoadedInstance>,
 ) -> Result<i32, CommandError> {
     match saved {
         Some(MemorySetting::Fixed { megabytes }) => {
             ylmcl_contract::validate_memory_mb(megabytes)?;
             Ok(megabytes)
         }
-        Some(MemorySetting::Auto) => system_total
-            .map(|total| (total / 2).clamp(512, 8192) as i32)
-            .ok_or_else(|| {
+        Some(MemorySetting::Auto) => {
+            let (total, available) = machine.ok_or_else(|| {
                 CommandError::new(
                     ErrorCode::InstallFailed,
-                    "cannot determine system memory for automatic allocation",
+                    "cannot determine available system memory",
                 )
-            }),
+            })?;
+            let mut mods = 0;
+            if let Some(instance) = instance {
+                let dir = instance
+                    .writable_game_dir(&instance.runtime_version()?, instance.isolation_override()?)
+                    .join("mods");
+                // This is a workload estimate, not Mod discovery. Only count enabled jars.
+                if let Ok(entries) = std::fs::read_dir(dir) {
+                    mods = entries
+                        .flatten()
+                        .filter(|e| {
+                            e.path()
+                                .extension()
+                                .is_some_and(|v| v.eq_ignore_ascii_case("jar"))
+                        })
+                        .take(384)
+                        .count() as u64;
+                }
+            }
+            Ok(auto_allocation(total, available, mods))
+        }
         Some(MemorySetting::FollowGlobal) | None => Ok(4096),
     }
 }
 
+pub(crate) fn memory_mb(
+    requested: Option<i32>,
+    saved: Option<MemorySetting>,
+    instance: Option<&LoadedInstance>,
+) -> Result<i32, CommandError> {
+    if let Some(value) = requested {
+        ylmcl_contract::validate_memory_mb(value)?;
+        return Ok(value);
+    }
+    allocation(
+        saved,
+        if saved == Some(MemorySetting::Auto) {
+            system_memory()
+        } else {
+            None
+        },
+        instance,
+    )
+}
+
 pub(crate) fn memory_preview(
     saved: Option<MemorySetting>,
+    instance: &LoadedInstance,
 ) -> Result<VersionMemoryPreview, CommandError> {
-    let (total_mb, available_mb) = system_memory()
+    let machine = system_memory()
         .ok_or_else(|| CommandError::new(ErrorCode::InstallFailed, "cannot read system memory"))?;
     Ok(VersionMemoryPreview {
-        total_mb,
-        available_mb,
-        allocated_mb: allocation(saved, Some(total_mb))?,
+        total_mb: machine.0,
+        available_mb: machine.1,
+        allocated_mb: allocation(saved, Some(machine), Some(instance))?,
     })
 }
 
@@ -97,4 +131,16 @@ fn system_memory() -> Option<(u64, u64)> {
 #[cfg(not(any(windows, target_os = "linux")))]
 fn system_memory() -> Option<(u64, u64)> {
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn auto_budget_tracks_both_load_and_available_memory() {
+        assert_eq!(auto_allocation(16384, 12000, 0), 2048);
+        assert_eq!(auto_allocation(16384, 12000, 128), 4096);
+        assert_eq!(auto_allocation(16384, 3072, 128), 2048);
+        assert_eq!(auto_allocation(1024, 1024, 256), 512);
+    }
 }

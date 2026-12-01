@@ -32,6 +32,10 @@ pub struct JavaDeletePreview {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct InstanceJavaStatus {
+    #[serde(default)]
+    pub selection: crate::JavaSelection,
+    #[serde(default)]
+    pub policy_issue: Option<String>,
     pub instance_id: String,
     pub recommended_major: Option<i32>,
     pub compatible_majors: Vec<i32>,

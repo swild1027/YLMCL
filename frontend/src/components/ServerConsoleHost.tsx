@@ -53,7 +53,7 @@ async function joinLocal(request: Record<string, unknown>) {
   return invoke("launch_instance", {
     instanceId: client,
     localServerPort: facts.port,
-    closeAfterWindow: readLaunchWindowPreference() === "close_when_ready",
+    ...launchWindowOptions(),
   });
 }
 export default function ServerConsoleHost({ onBack, onExtensions, suspended, native }: Props) {
@@ -197,4 +197,4 @@ export default function ServerConsoleHost({ onBack, onExtensions, suspended, nat
     </div>
   );
 }
-import { readLaunchWindowPreference } from "../lib/launchWindowPreference";
+import { launchWindowOptions } from "../lib/launchWindowPreference";

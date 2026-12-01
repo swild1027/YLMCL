@@ -396,3 +396,7 @@
 ## F75 · 首页的导入弹窗依赖是否先访问下载中心
 
 在 `07fafa3` 加接手时的工作区改动上，用 Edge、原生前端和 IPC 样本，从首页首次打开“导入整合包”，表单内边距为 0，操作栏为普通块；先访问下载中心再返回，同一入口的表单内边距为 18px / 22px、操作栏靠右排列。该表单使用了仅由下载中心引入的样式。截图见 `<workspace>-suite-validation/player-visual-20261201-87d1/before/import.png`。新版由导入组件直接加载样式；同入口渲染见同目录 `after/import.png`。本反例不说明所有弹窗的首次打开均缺少样式。
+
+## F76 · 隔离桌面窗口验收：进程主窗口探针没观察到一次最小化
+
+2026-12-01，在 Windows 普通用户候选 `6727b3475e3b` 上，用生成的延迟 AWT 测试窗口启动已登记实例，要求游戏最大化、启动器最小化后恢复。逐次启动 PowerShell 并用进程 `MainWindowHandle` 读取 `IsIconic` 的验收在 45 秒超时；测试 JVM 同期已打印最大化状态并正常退出。同一工件与隔离实例再试，直接查询启动器主窗口自身的原生状态，先为 false，游戏窗口出现后连续多次为 true，进程退出后回到 false。首轮未观察到转换的具体原因未定，不据此断言 Win32 查询错误或所有最小化行为正确。见本机验收目录 `<workspace>-suite-validation/startup-defaults-eb467eb/` 下的 `window-verified.log`、`min-observe.log` 和[窗口断言](../scripts/startup-defaults-window.mjs)。

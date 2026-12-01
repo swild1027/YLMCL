@@ -155,6 +155,9 @@ pub struct CancelResponse {
 /// identity; a conflicting request field is rejected, not silently replaced.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchRequest {
+    /// Current desktop client area in physical pixels; CLI launches have no launcher window.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub launcher_size: Option<(u32, u32)>,
     /// Identity of the player's click. A missing-Java continuation reuses it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub attempt_id: Option<String>,
@@ -200,6 +203,7 @@ impl LaunchRequest {
             instance_id: None,
             account_id: None,
             local_server_port: None,
+            launcher_size: None,
         }
     }
 
@@ -219,6 +223,7 @@ impl LaunchRequest {
             instance_id: Some(instance_id.into()),
             account_id: None,
             local_server_port: None,
+            launcher_size: None,
         }
     }
 }

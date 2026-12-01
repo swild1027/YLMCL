@@ -358,6 +358,12 @@ pub enum MemorySetting {
 pub enum JavaSelection {
     #[default]
     Auto,
+    GameDefault,
+    Range {
+        min: i32,
+        max: i32,
+    },
+    Bundled,
     Path {
         path: PathBuf,
     },
@@ -370,7 +376,7 @@ impl JavaSelection {
 
     pub fn path(&self) -> Option<&std::path::Path> {
         match self {
-            Self::Auto => None,
+            Self::Auto | Self::GameDefault | Self::Range { .. } | Self::Bundled => None,
             Self::Path { path } => Some(path),
         }
     }
@@ -400,6 +406,78 @@ pub enum VersionLogin {
     },
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case", deny_unknown_fields)]
+pub enum GameWindow {
+    LauncherSize,
+    #[default]
+    Default,
+    Fullscreen,
+    Maximized,
+    Sized {
+        width: i32,
+        height: i32,
+    },
+}
+
+/// Defaults for registered games. Saved separately from download preferences.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct LaunchDefaults {
+    pub memory: Option<MemorySetting>,
+    pub java: JavaSelection,
+    pub window: GameWindow,
+    pub window_title: Option<String>,
+    pub gc: Option<GcSetting>,
+    pub jvm_arguments: Option<Vec<String>>,
+    pub game_arguments: Option<Vec<String>>,
+    pub pre_launch_command: Option<String>,
+    pub pre_launch_wait: Option<bool>,
+}
+
+impl LaunchDefaults {
+    pub fn effective(&self, local: &VersionSettingsOverrides) -> VersionSettingsOverrides {
+        let mut result = local.clone();
+        result.memory = match local.memory {
+            None | Some(MemorySetting::FollowGlobal) => self.memory,
+            memory => memory,
+        };
+        if local.java.is_auto() {
+            result.java = self.java.clone();
+        }
+        result.window = local.window.or(Some(self.window));
+        result.window_title = local
+            .window_title
+            .clone()
+            .or_else(|| self.window_title.clone());
+        result.jvm_arguments = local
+            .jvm_arguments
+            .clone()
+            .or_else(|| self.jvm_arguments.clone());
+        result.game_arguments = local
+            .game_arguments
+            .clone()
+            .or_else(|| self.game_arguments.clone());
+        if matches!(local.gc, None | Some(GcSetting::FollowGlobal)) {
+            result.gc = self.gc;
+        }
+        result
+    }
+
+    pub fn validate(&self) -> Result<(), CommandError> {
+        if self.memory == Some(MemorySetting::FollowGlobal) || self.java == JavaSelection::Bundled {
+            return Err(CommandError::invalid_argument(
+                "全局默认值不能继承自身或指定实例内的 Java。",
+            ));
+        }
+        let mut resolved = self.effective(&VersionSettingsOverrides::default());
+        resolved
+            .pre_launch_command
+            .clone_from(&self.pre_launch_command);
+        resolved.validate()
+    }
+}
+
 /// Per-version overrides. Every field is absent until the player saves it;
 /// absent means "inherit" and must never be rewritten into a default. The
 /// launch chain resolves the effective value; this document only persists the
@@ -423,6 +501,10 @@ pub struct VersionSettingsOverrides {
     pub isolation_policy: Option<crate::IsolationPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub window_title: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub window: Option<GameWindow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pre_launch_wait: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub custom_info: Option<String>,
     #[serde(default, skip_serializing_if = "JavaSelection::is_auto")]
@@ -462,6 +544,20 @@ impl VersionSettingsOverrides {
     /// existing instance guard, an empty explicit title, an empty launch
     /// command and an empty server address are not meaningful values.
     pub fn validate(&self) -> Result<(), CommandError> {
+        if let JavaSelection::Range { min, max } = self.java {
+            if min < 1 || max < min || max > 255 {
+                return Err(CommandError::invalid_argument(
+                    "Java 主版本范围须为 1–255，且下限不能超过上限。",
+                ));
+            }
+        }
+        if let Some(GameWindow::Sized { width, height }) = self.window {
+            if !(320..=16384).contains(&width) || !(240..=16384).contains(&height) {
+                return Err(CommandError::invalid_argument(
+                    "游戏窗口宽度须为 320–16384，高度须为 240–16384。",
+                ));
+            }
+        }
         if self.category == Some(VersionCategory::Broken) {
             return Err(CommandError::invalid_argument(
                 "only diagnostics can mark a version as broken",
@@ -642,6 +738,8 @@ mod tests {
             category: None,
             isolation_policy: Some(crate::IsolationPolicy::All),
             window_title: Some("YLMCL test".to_string()),
+            window: None,
+            pre_launch_wait: None,
             custom_info: Some("line".to_string()),
             java: JavaSelection::Path {
                 path: PathBuf::from("C:/java/bin/java.exe"),

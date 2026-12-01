@@ -30,7 +30,7 @@ pub(crate) fn game_command(program: &Path) -> Command {
 }
 
 #[cfg(windows)]
-pub(crate) fn set_game_window_title(pid: u32, title: &[u16]) {
+pub(crate) fn apply_window_preferences(pid: u32, title: Option<&[u16]>, maximize: bool) -> bool {
     use std::ffi::c_void;
     type Window = *mut c_void;
     #[link(name = "user32")]
@@ -40,6 +40,7 @@ pub(crate) fn set_game_window_title(pid: u32, title: &[u16]) {
             state: isize,
         ) -> i32;
         fn GetWindowThreadProcessId(window: Window, pid: *mut u32) -> u32;
+        fn ShowWindowAsync(window: Window, action: i32) -> i32;
         fn IsWindowVisible(window: Window) -> i32;
         fn GetClassNameW(window: Window, class: *mut u16, capacity: i32) -> i32;
         fn GetWindowTextW(window: Window, text: *mut u16, capacity: i32) -> i32;
@@ -55,11 +56,13 @@ pub(crate) fn set_game_window_title(pid: u32, title: &[u16]) {
     }
     struct Target<'a> {
         pid: u32,
-        title: &'a [u16],
+        title: Option<&'a [u16]>,
+        maximize: bool,
+        found: bool,
     }
     unsafe extern "system" fn visit(window: Window, state: isize) -> i32 {
         // EnumWindows invokes the callback synchronously with our borrowed state.
-        let target = unsafe { &*(state as *const Target<'_>) };
+        let target = unsafe { &mut *(state as *mut Target<'_>) };
         let mut pid = 0;
         unsafe { GetWindowThreadProcessId(window, &mut pid) };
         if pid != target.pid || unsafe { IsWindowVisible(window) } == 0 {
@@ -80,10 +83,7 @@ pub(crate) fn set_game_window_title(pid: u32, title: &[u16]) {
             return 1;
         }
         let caption = &caption[..len as usize];
-        let desired = &target.title[..target.title.len() - 1];
-        if caption == desired {
-            return 0;
-        }
+
         let caption = String::from_utf16_lossy(caption);
         // Legacy applets use AWT. Loader diagnostics can use that same class.
         if (class == "SunAwtFrame" && caption != "Minecraft")
@@ -93,7 +93,17 @@ pub(crate) fn set_game_window_title(pid: u32, title: &[u16]) {
         {
             return 1;
         }
-        {
+        target.found = true;
+        if target.maximize {
+            unsafe { ShowWindowAsync(window, 3) };
+        }
+        if let Some(title) = target.title {
+            if caption
+                .encode_utf16()
+                .eq(title.iter().copied().take(title.len().saturating_sub(1)))
+            {
+                return 0;
+            }
             const WM_SETTEXT: u32 = 0x000c;
             const SMTO_ABORTIFHUNG: u32 = 0x0002;
             unsafe {
@@ -101,7 +111,7 @@ pub(crate) fn set_game_window_title(pid: u32, title: &[u16]) {
                     window,
                     WM_SETTEXT,
                     0,
-                    target.title.as_ptr() as isize,
+                    title.as_ptr() as isize,
                     SMTO_ABORTIFHUNG,
                     50,
                     std::ptr::null_mut(),
@@ -110,8 +120,14 @@ pub(crate) fn set_game_window_title(pid: u32, title: &[u16]) {
         }
         0
     }
-    let target = Target { pid, title };
-    unsafe { EnumWindows(visit, &target as *const Target<'_> as isize) };
+    let mut target = Target {
+        pid,
+        title,
+        maximize,
+        found: false,
+    };
+    unsafe { EnumWindows(visit, &mut target as *mut Target<'_> as isize) };
+    target.found
 }
 
 pub(crate) async fn run_pre_launch_command(
@@ -120,6 +136,7 @@ pub(crate) async fn run_pre_launch_command(
     log_path: &Path,
     stdout: &File,
     stderr: &File,
+    wait: bool,
 ) -> Result<(), CommandError> {
     #[cfg(windows)]
     let mut command = {
@@ -150,11 +167,17 @@ pub(crate) async fn run_pre_launch_command(
         .stdin(Stdio::null())
         .stdout(Stdio::from(stdout.try_clone().map_err(failed)?))
         .stderr(Stdio::from(stderr.try_clone().map_err(failed)?));
-    let status = tokio::process::Command::from(command)
-        .kill_on_drop(true)
-        .status()
-        .await
+    let mut child = tokio::process::Command::from(command)
+        .kill_on_drop(wait)
+        .spawn()
         .map_err(failed)?;
+    if !wait {
+        tokio::spawn(async move {
+            let _ = child.wait().await;
+        });
+        return Ok(());
+    }
+    let status = child.wait().await.map_err(failed)?;
     if !status.success() {
         return Err(CommandError::new(
             ErrorCode::InstallFailed,
@@ -235,6 +258,15 @@ impl std::fmt::Debug for PreparedLaunch {
 /// Translate the resolved launch identity into core options. Kept separate so
 /// the identity mapping is testable without a real JDK or game arguments.
 pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
+    let mut options = LaunchOptions::default();
+    match spec.settings.window.unwrap_or_default() {
+        ylmcl_contract::GameWindow::Sized { width, height } => {
+            options.width = width;
+            options.height = height;
+        }
+        ylmcl_contract::GameWindow::Fullscreen => options.fullscreen = true,
+        _ => {}
+    }
     LaunchOptions {
         player_name: spec.player_name.clone(),
         memory_mb: spec.memory_mb,
@@ -261,7 +293,7 @@ pub(crate) fn options_for(spec: &LaunchSpec) -> LaunchOptions {
             Some(GcSetting::Unspecified) => GarbageCollector::Unspecified,
             Some(GcSetting::FollowGlobal) | None => GarbageCollector::Default,
         },
-        ..LaunchOptions::default()
+        ..options
     }
 }
 

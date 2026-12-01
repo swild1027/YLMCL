@@ -372,6 +372,16 @@ impl AppService {
         instances::set_launcher_isolation_policy(self.require_data_dir()?, request)
     }
 
+    pub fn launch_defaults(&self) -> Result<ylmcl_contract::LaunchDefaults, CommandError> {
+        instances::launch_defaults(self.require_data_dir()?)
+    }
+    pub fn save_launch_defaults(
+        &self,
+        defaults: ylmcl_contract::LaunchDefaults,
+        expected: ylmcl_contract::LaunchDefaults,
+    ) -> Result<(), CommandError> {
+        instances::save_launch_defaults(self.require_data_dir()?, defaults, expected)
+    }
     /// Save launcher preferences and apply the live shared transfer budget.
     pub fn set_launcher_settings(
         &self,

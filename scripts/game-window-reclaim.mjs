@@ -1,3 +1,4 @@
+import { verifyStartupDefaultsWindow } from "./startup-defaults-window.mjs";
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
@@ -22,16 +23,30 @@ await fs.writeFile(
   `public class WindowProbe {
     public static void main(String[] a) throws Exception {
       System.out.println("WINDOW_PROBE_LOADING");
+      if ("startup-defaults".equals(System.getProperty("ylmcl.probe"))) {
+        System.out.println("STARTUP_PROBE_JAVA "+System.getProperty("java.home"));
+        for (int i=0; i+1<a.length; i++)
+          if (a[i].equals("--width") || a[i].equals("--height")) System.out.println("STARTUP_PROBE_ARG " + a[i]+" "+a[i+1]);
+        System.out.println("STARTUP_PROBE_FULLSCREEN "+java.util.Arrays.asList(a).contains("--fullscreen"));
+        System.out.println("STARTUP_PROBE_ORDER "+String.join(",",java.nio.file.Files.readAllLines(java.nio.file.Path.of("startup-order.txt"))));
+        for (String arg : java.lang.management.ManagementFactory.getRuntimeMXBean().getInputArguments())
+          if (arg.startsWith("-Xmx")) System.out.println("STARTUP_PROBE_HEAP " + arg);
+      }
       Thread.sleep(${mode === "slow" ? 23500 : 6000});
       ${mode === "early-exit" ? 'System.err.println("WINDOW_PROBE_FAILED"); System.exit(7);' : `
       javax.swing.SwingUtilities.invokeAndWait(() -> {
-        var window = new javax.swing.JFrame("Minecraft - delayed window fixture");
+        var window = new javax.swing.JFrame("startup-defaults".equals(System.getProperty("ylmcl.probe")) ? "Minecraft" : "Minecraft - delayed window fixture");
         window.setSize(400, 260);
         window.setLocationRelativeTo(null);
         window.setVisible(true);
       });
       System.out.println("WINDOW_PROBE_VISIBLE " + System.currentTimeMillis());
-      Thread.sleep(5000);
+      Thread.sleep(2500);
+      if ("startup-defaults".equals(System.getProperty("ylmcl.probe"))) {
+        javax.swing.SwingUtilities.invokeAndWait(() -> System.out.println("STARTUP_PROBE_MAXIMIZED " +
+          ((java.awt.Frame.getFrames()[0].getExtendedState() & java.awt.Frame.MAXIMIZED_BOTH) == java.awt.Frame.MAXIMIZED_BOTH)));
+      }
+      Thread.sleep(2500);
       System.exit(0);
       `}
     }
@@ -226,6 +241,9 @@ try {
     (i) => i.name === "窗口回收测试",
   );
   assert.ok(instance?.installed);
+  if (journey === "startup-defaults") {
+    await verifyStartupDefaultsWindow({invoke,evaluate,screenshot,until,instance,java,zip,dir});
+  }
   if (clientJourney) {
     const game = await fs.realpath(instance.game_dir);
     const within = path.relative(await fs.realpath(dir), game);

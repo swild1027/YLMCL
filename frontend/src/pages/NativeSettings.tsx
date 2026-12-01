@@ -1,3 +1,4 @@
+import GameDefaultsPage from "../components/GameDefaultsPage";
 import AppearanceSettings from "../components/AppearanceSettings";
 import NumericSlider from "../components/NumericSlider";
 import PathField from "../components/PathField";
@@ -23,7 +24,8 @@ import "./native-product.css";
 
 const sections = [
   ["appearance", "外观"],
-  ["launch", "游戏启动"],
+  ["defaults", "游戏默认值"],
+  ["launch", "启动器窗口"],
   ["isolation", "游戏隔离"],
   ["download", "下载"],
   ["sources", "资源来源"],
@@ -40,6 +42,7 @@ export default function NativeSettings({
 }) {
   const current = sections.find(([id]) => id === section)?.[0] ?? "appearance";
   const container = useRef<HTMLElement>(null);
+  const [defaultsVisited, setDefaultsVisited] = useState(current === "defaults");
   const [downloadVisited, setDownloadVisited] = useState(current === "download");
   const store = useNativeInstances();
   const [editedPolicy, setEditedPolicy] = useState<IsolationPolicy | null>(
@@ -54,6 +57,7 @@ export default function NativeSettings({
     container.current?.closest(".main-content")?.scrollTo(0, 0);
   }, [current]);
   useEffect(() => {
+    if (current === "defaults") setDefaultsVisited(true);
     if (current === "download") setDownloadVisited(true);
   }, [current]);
   return (
@@ -76,6 +80,7 @@ export default function NativeSettings({
       <div hidden={current !== "appearance"}>
         <AppearanceSettings appearance={appearance} onChange={onAppearanceChange} />
       </div>
+      {(defaultsVisited || current === "defaults") && <div hidden={current !== "defaults"}><GameDefaultsPage /></div>}
       {current === "launch" && <LaunchWindowSettings />}
       <form
         className="native-settings-section"
@@ -174,6 +179,7 @@ function LaunchWindowSettings() {
             }
           }}>
             <option value="close_when_ready">关闭启动器窗口，游戏退出后恢复</option>
+            <option value="minimize_when_ready">最小化到任务栏，游戏退出后恢复</option>
             <option value="keep_open">保留启动器窗口</option>
           </select>
         </label>

@@ -434,6 +434,8 @@ pub fn merge_version_settings(
         favorite: patch.favorite.or(base.favorite),
         category: patch.category.or(base.category),
         isolation_policy: patch.isolation_policy.or(base.isolation_policy),
+        window: patch.window.or(base.window),
+        pre_launch_wait: patch.pre_launch_wait.or(base.pre_launch_wait),
         window_title: patch.window_title.or(base.window_title),
         custom_info: patch.custom_info.or(base.custom_info),
         java: if patch.java.is_auto() {

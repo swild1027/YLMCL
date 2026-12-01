@@ -203,7 +203,12 @@ impl AppService {
         memory: Option<MemorySetting>,
     ) -> Result<VersionMemoryPreview, CommandError> {
         let instance = instances::load(self.require_data_dir()?, instance_id)?;
-        crate::launch_settings::memory_preview(memory.or(instance.document.settings.memory))
+        let mut draft = instance.document.settings.clone();
+        if memory.is_some() {
+            draft.memory = memory;
+        }
+        let effective = self.launch_defaults()?.effective(&draft);
+        crate::launch_settings::memory_preview(effective.memory, &instance)
     }
 
     pub fn version_cover(&self, instance_id: &str) -> Result<VersionCover, CommandError> {

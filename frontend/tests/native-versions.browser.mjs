@@ -1,4 +1,5 @@
 // Run against pnpm dev:native. IPC fixtures exercise the UI, not disk operations.
+import { verifyLaunchDefaults } from "./verifyLaunchDefaults.mjs";
 import { verifyModJourney } from "./verifyModJourney.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -45,6 +46,7 @@ try {
     let scanId;
     let scanScope;
     let scannedRoot;
+    let launchDefaults = { java:{kind:"auto"}, window:{mode:"default"} };
     let launcherSettings = {
       sources: {
         file_downloads: "official_first",
@@ -295,11 +297,16 @@ try {
                   kind:
                     args.instanceId === "fabric" ? "loader_default" : "vanilla",
                 };
+          case "get_launch_defaults":return structuredClone(launchDefaults);
+          case "save_launch_defaults":
+            if (JSON.stringify(args.expected)!==JSON.stringify(launchDefaults)) throw new Error("偏好已更改");
+            launchDefaults=structuredClone(args.defaults);
+            return null;
           case "version_memory_preview":
             return {
               total_mb: 32000,
               available_mb: 16000,
-              allocated_mb: args.memory === "auto" ? 8192 : 4096,
+              allocated_mb: args.memory === "auto" ? 8192 : (launchDefaults.memory?.fixed?.megabytes ?? 4096),
             };
           case "get_version_settings":
             if (window.failVersionSettings) {
@@ -725,6 +732,7 @@ try {
   await page.evaluate(() => { window.failVersionSettings = false; });
   await dialog.getByRole("button", { name: "重新读取版本设置" }).click({ timeout: 2500 });
   await dialog.getByLabel("游戏窗口标题").fill("林间小屋游戏窗口");
+  await dialog.getByLabel("Java 选择方式").selectOption("path");
   await dialog.getByRole("button", { name: "浏览：游戏 Java" }).click();
   assert.equal(
     await dialog.getByLabel("游戏 Java", { exact: true }).inputValue(),
@@ -1236,6 +1244,7 @@ try {
     ["modrinth-v2","known-project","original-file","a".repeat(40)]);
 
   await verifyModJourney(page);
+  await verifyLaunchDefaults(page);
 } finally {
   await browser.close();
 }

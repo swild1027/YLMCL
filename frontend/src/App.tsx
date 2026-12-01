@@ -692,7 +692,7 @@ export default function App() {
                   backLabel={fromHome ? "返回开始游戏" : "游戏实例"}
                   onBackToLibrary={backToLibrary}
                   onVersionDeleted={leaveVersionPage}
-                  onGlobalSettings={() => navigate("settings")}
+                  onGlobalSettings={() => navigate("settings?section=defaults")}
                   onDownloadGame={() => navigate("download?category=game")}
                   onViewDiagnostics={(id, attempt) =>
                     navigate(

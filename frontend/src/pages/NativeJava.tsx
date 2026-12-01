@@ -7,6 +7,7 @@ import {
   RefreshCw,
   Trash2,
 } from "lucide-react";
+import { describeJava } from "../lib/launchDefaults";
 import Dialog from "../components/Dialog";
 import temurinLogo from "../assets/temurin-official.png";
 import { useDownloadTaskObservation } from "../lib/nativeTransferActivity";
@@ -473,7 +474,7 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
                     <select
                       aria-label={(cover?.display_name ?? instance.name) + " 的 Java"}
                       disabled={!!busy}
-                      value={row.configured_path ? selectedPath : ""}
+                      value={row.selection && !["auto","path"].includes(row.selection.kind) ? "version-policy" : row.selection?.kind==="auto" ? "" : row.configured_path ? selectedPath : ""}
                       onChange={(event) => {
                         const path = event.target.value || null;
                         void run("switch", async () => {
@@ -484,7 +485,7 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
                       }}
                     >
                       <option value="">
-                        {row.configured_path
+                        {row.selection ? "跟随启动器" : row.configured_path
                           ? "自动选择"
                           : row.runtime
                             ? "自动 · Java " + row.runtime.version
@@ -492,7 +493,8 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
                               ? "自动 · 需要 Java " + row.recommended_major
                               : "自动选择"}
                       </option>
-                      {pinnedMissing && (
+                      {row.selection && !["auto","path"].includes(row.selection.kind) && <option value="version-policy">{describeJava(row.selection)}</option>}
+                      {pinnedMissing && row.selection?.kind!=="bundled" && (
                         <option value={selectedPath} disabled>
                           已设路径不可用
                         </option>
@@ -518,7 +520,8 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
                       ))}
                     </select>
                   )}
-                  {row && !row.runtime && row.recommended_major && (
+                  {row?.policy_issue && <span className="java-instance-note">{row.policy_issue}</span>}
+                  {row && row.selection?.kind!=="bundled" && !row.runtime && row.recommended_major && (
                     <button
                       className="button button-quiet"
                       onClick={() => {

@@ -1,0 +1,231 @@
+.launch-defaults {
+  max-width: 1030px;
+  margin: 10px auto 0;
+}
+.launch-defaults-intro {
+  padding: 12px 0 22px;
+}
+.launch-defaults-intro h2,
+.instance-policy-summary h2 {
+  font-size: clamp(20px, 2vw, 27px);
+  letter-spacing: -0.025em;
+}
+.launch-defaults-intro p,
+.instance-policy-summary p,
+.launch-help,
+.launch-number-pair small,
+.launch-save small,
+.instance-policy-strip dt,
+.instance-policy-strip small {
+  color: var(--muted);
+  font-size: 13px;
+  line-height: 1.55;
+}
+.launch-defaults-intro p,
+.instance-policy-summary p {
+  margin-top: 5px;
+}
+.launch-preferences-body {
+  border: 0;
+  padding: 0;
+  min-inline-size: 0;
+  margin: 0;
+}
+.launch-advanced summary svg {
+  color: var(--accent);
+  width: 19px;
+  margin-top: 2px;
+}
+.launch-section-fields,
+.launch-field-stack {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.launch-control,
+.launch-number-pair label {
+  display: grid;
+  gap: 5px;
+  font-size: 14px;
+  min-width: 0;
+}
+.launch-control > input,
+.launch-control > select,
+.launch-control > textarea,
+.launch-number-pair input {
+  width: 100%;
+  min-width: 0;
+  padding: 8px 10px;
+  border-radius: 6px;
+  border: 1px solid var(--border);
+  background: var(--surface);
+  color: var(--text);
+}
+.launch-control textarea {
+  min-height: 64px;
+  resize: vertical;
+}
+.launch-number-pair {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px 12px;
+}
+.launch-number-pair small {
+  grid-column: 1/-1;
+}
+.launch-segments {
+  display: inline-flex;
+  justify-self: start;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 3px;
+  gap: 3px;
+}
+.launch-segments button {
+  padding: 6px 14px;
+  border-radius: 4px;
+  color: var(--muted);
+}
+.launch-segments [aria-pressed="true"] {
+  background: var(--surface-hover);
+  color: var(--accent);
+  font-weight: 650;
+}
+.launch-advanced {
+  border-block: 1px solid var(--border);
+}
+.launch-advanced summary {
+  padding: 13px 2px;
+  cursor: pointer;
+  font-weight: 600;
+}
+.launch-advanced summary svg {
+  vertical-align: middle;
+  margin: 0 8px 0 2px;
+}
+.launch-advanced > .launch-section-fields {
+  max-width: 690px;
+  padding: 4px 0 18px;
+}
+.launch-save {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 10px;
+  margin-top: 16px;
+  padding: 12px 14px;
+  background: var(--surface);
+  border-radius: 8px;
+  position: sticky;
+  bottom: 0;
+  z-index: 1;
+}
+.launch-save > div {
+  margin-right: auto;
+  min-width: 0;
+  flex: 1 1 200px;
+}
+.launch-save small {
+  display: block;
+  overflow-wrap: anywhere;
+}
+.instance-policy-summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+.instance-policy-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  border-block: 1px solid var(--border);
+  padding: 12px 2px;
+}
+.instance-policy-strip dd {
+  margin: 2px 0;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.instance-policy-strip small {
+  font-size: 12px;
+}
+@media (max-width: 740px) {
+  .instance-policy-strip {
+    gap: 8px;
+  }
+}
+
+.default-policy-group {
+  border-top: 1px solid var(--border);
+}
+.default-policy-group > summary {
+  display: grid;
+  grid-template-columns: 26px minmax(90px, 1fr) minmax(0, 2fr) 16px;
+  gap: 12px;
+  align-items: center;
+  cursor: pointer;
+  padding: 18px 8px;
+  list-style: none;
+}
+.default-policy-group > summary::-webkit-details-marker {
+  display: none;
+}
+.default-policy-group > summary > svg:first-child {
+  color: var(--accent);
+}
+.default-policy-group > summary > span {
+  justify-self: end;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+}
+.default-policy-group[open] > summary > span {
+  color: var(--text);
+}
+.default-policy-group[open] > summary > svg:last-child {
+  transform: rotate(180deg);
+}
+.default-policy-group > summary:hover {
+  background: var(--surface-hover);
+}
+.default-policy-editor {
+  display: grid;
+  gap: 14px;
+  padding: 4px 36px 22px 46px;
+  max-width: 840px;
+}
+.launch-defaults {
+  max-width: 920px;
+  margin-left: 0;
+}
+.launch-defaults-intro {
+  padding-top: 6px;
+}
+.launch-save:not([data-dirty="true"]) {
+  position: static;
+}
+.launch-save[data-dirty="true"] {
+  border: 1px solid var(--border);
+}
+.instance-policy-strip button {
+  font-size: 12px;
+  color: var(--accent);
+  margin-left: 8px;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+@media (min-width: 820px) {
+  .version-form .launch-field-stack > .launch-control {
+    display: grid;
+    grid-template-columns: clamp(116px, 13vw, 174px) minmax(0, 1fr);
+    align-items: center;
+    gap: 10px;
+  }
+}
+@media (max-width: 760px) {
+  .default-policy-editor {
+    padding-inline: 10px;
+  }
+}

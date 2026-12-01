@@ -1,4 +1,11 @@
-import JavaPathField from "./JavaPathField";
+import { JavaPolicyField, WindowPolicyField } from "./LaunchPreferenceFields";
+import {
+  launchDefaults,
+  describeMemory,
+  describeJava,
+  describeWindow,
+  type LaunchDefaults,
+} from "../lib/launchDefaults";
 import Reveal from "./Reveal";
 import NumericSlider from "./NumericSlider";
 import { useEffect, useState } from "react";
@@ -113,6 +120,23 @@ export default function NativeVersionOverrides({
   onDiscard: () => void;
   busy: boolean;
 }) {
+  const [defaults, setDefaults] = useState<LaunchDefaults>();
+  const [defaultsError, setDefaultsError] = useState("");
+  useEffect(() => {
+    if (overview) return;
+    let active = true;
+    launchDefaults.read().then(
+      (value) => {
+        if (active) setDefaults(value);
+      },
+      (cause) => {
+        if (active) setDefaultsError(getErrorMessage(cause));
+      },
+    );
+    return () => {
+      active = false;
+    };
+  }, [overview]);
   const [memory, setMemory] = useState<{
     total_mb: number;
     available_mb: number;
@@ -120,7 +144,9 @@ export default function NativeVersionOverrides({
   }>();
   const [memoryError, setMemoryError] = useState("");
   const previewMode =
-    typeof draft.memory === "object" ? undefined : (draft.memory ?? "follow_global");
+    typeof draft.memory === "object"
+      ? undefined
+      : (draft.memory ?? "follow_global");
   useEffect(() => {
     if (overview) return;
     let active = true;
@@ -206,7 +232,86 @@ export default function NativeVersionOverrides({
         </fieldset>
       ) : (
         <>
-          <p className="version-scope-note">这里的设置只对当前版本生效。</p>
+          <header className="instance-policy-summary">
+            <div>
+              <h2>这份游戏的启动配置</h2>
+              <p>单独设置只影响当前实例，其他项目跟随启动器。</p>
+            </div>
+            <button
+              type="button"
+              className="text-button"
+              onClick={onGlobalSettings}
+            >
+              查看全局默认值 →
+            </button>
+          </header>
+          {defaultsError && (
+            <p className="inline-error" role="alert">
+              启动器默认值读取失败：{defaultsError}
+            </p>
+          )}
+          {defaults && (
+            <dl className="instance-policy-strip">
+              <div>
+                <dt>游戏 Java</dt>
+                <dd>
+                  {describeJava(
+                    draft.java && draft.java.kind !== "auto"
+                      ? draft.java
+                      : defaults.java,
+                  )}
+                </dd>
+                <small>
+                  {draft.java && draft.java.kind !== "auto"
+                    ? "仅此实例"
+                    : "跟随启动器"}
+                </small>
+                {draft.java && draft.java.kind !== "auto" && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => edit("java", undefined)}
+                  >
+                    恢复跟随
+                  </button>
+                )}
+              </div>
+              <div>
+                <dt>内存</dt>
+                <dd>
+                  {describeMemory(
+                    mode === "follow_global" ? defaults.memory : draft.memory,
+                  )}
+                </dd>
+                <small>
+                  {mode === "follow_global" ? "跟随启动器" : "仅此实例"}
+                </small>
+                {mode !== "follow_global" && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => edit("memory", undefined)}
+                  >
+                    恢复跟随
+                  </button>
+                )}
+              </div>
+              <div>
+                <dt>游戏窗口</dt>
+                <dd>{describeWindow(draft.window ?? defaults.window)}</dd>
+                <small>{draft.window ? "仅此实例" : "跟随启动器"}</small>
+                {draft.window && (
+                  <button
+                    type="button"
+                    disabled={busy}
+                    onClick={() => edit("window", undefined)}
+                  >
+                    恢复跟随
+                  </button>
+                )}
+              </div>
+            </dl>
+          )}
           <fieldset className="version-panel version-fields" disabled={busy}>
             <h2>启动选项</h2>
             <label className="version-field">
@@ -216,7 +321,8 @@ export default function NativeVersionOverrides({
                 onChange={(event) =>
                   edit(
                     "isolation_policy",
-                    (event.target.value || undefined) as VersionOverrides["isolation_policy"],
+                    (event.target.value ||
+                      undefined) as VersionOverrides["isolation_policy"],
                   )
                 }
               >
@@ -225,18 +331,29 @@ export default function NativeVersionOverrides({
                 <option value="off">关闭</option>
                 <option value="mod_capable">安装加载器时开启</option>
                 <option value="non_release">非正式版本开启</option>
-                <option value="mod_capable_or_non_release">安装加载器或非正式版本时开启</option>
+                <option value="mod_capable_or_non_release">
+                  安装加载器或非正式版本时开启
+                </option>
               </select>
             </label>
-            {input("window_title", "游戏窗口标题", "使用游戏默认标题")}
-            <JavaPathField
-              label="游戏 Java"
-              value={draft.java?.kind === "path" ? draft.java.path : ""}
-              onChange={(value) => edit("java", value ? { kind: "path", path: value } : undefined)}
-              choose={nativeVersions.chooseJava}
-              placeholder="自动选择 Java"
-              disabled={busy}
-              inline
+            {input(
+              "window_title",
+              "游戏窗口标题",
+              defaults?.window_title
+                ? "跟随启动器 · " + defaults.window_title
+                : "使用游戏默认标题",
+            )}
+            <JavaPolicyField
+              instance
+              value={draft.java}
+              onChange={(v) => edit("java", v)}
+              inherited={defaults?.java}
+            />
+            <WindowPolicyField
+              instance
+              value={draft.window}
+              onChange={(v) => edit("window", v)}
+              inherited={defaults?.window}
             />
           </fieldset>
           <fieldset className="version-panel version-fields" disabled={busy}>
@@ -353,7 +470,10 @@ export default function NativeVersionOverrides({
                   <textarea
                     rows={key === "jvm_arguments" ? 4 : 2}
                     value={draft[key]?.join("\n") ?? ""}
-                    placeholder="每行一个参数"
+                    placeholder={
+                      defaults?.[key]?.join("\n") ||
+                      "每行一个参数；留空跟随启动器"
+                    }
                     onChange={(event) => {
                       const values = event.target.value.split("\n");
                       edit(key, event.target.value ? values : undefined);
@@ -370,14 +490,31 @@ export default function NativeVersionOverrides({
                   }
                 >
                   <option value="follow_global">跟随全局设置</option>
-                  <option disabled>尽量使用 ZGC（待适配）</option>
-                  <option disabled>尽量使用分代 ZGC（待适配）</option>
                   <option value="standard_g1">标准 G1GC</option>
-                  <option disabled>调优 G1GC（待调优）</option>
                   <option value="unspecified">不指定（可自定义）</option>
                 </select>
               </label>
               {input("pre_launch_command", "启动前执行命令", "留空时直接启动")}
+              {draft.pre_launch_command && (
+                <label className="version-check">
+                  <input
+                    type="checkbox"
+                    checked={draft.pre_launch_wait !== false}
+                    onChange={(e) =>
+                      edit(
+                        "pre_launch_wait",
+                        e.target.checked ? undefined : false,
+                      )
+                    }
+                  />{" "}
+                  等待实例命令完成再启动游戏
+                </label>
+              )}
+              {defaults?.pre_launch_command && (
+                <p className="version-help">
+                  先执行全局启动前命令，再执行本实例命令。
+                </p>
+              )}
               <label className="version-check">
                 <input
                   type="checkbox"
@@ -407,7 +544,19 @@ export default function NativeVersionOverrides({
             </fieldset>
           </details>
           <div className="version-form-footer" data-dirty={dirty}>
-            {dirty && <><strong role="status">有未保存的更改</strong><button type="button" className="text-button" onClick={onDiscard} disabled={busy}>还原</button></>}
+            {dirty && (
+              <>
+                <strong role="status">有未保存的更改</strong>
+                <button
+                  type="button"
+                  className="text-button"
+                  onClick={onDiscard}
+                  disabled={busy}
+                >
+                  还原
+                </button>
+              </>
+            )}
             <button className="button" type="button" onClick={onGlobalSettings}>
               全局设置
             </button>

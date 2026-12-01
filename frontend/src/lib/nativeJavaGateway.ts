@@ -36,6 +36,8 @@ interface Inventory {
 }
 
 export interface InstanceJavaStatus {
+  selection?: import("./nativeVersionsGateway").LaunchJava;
+  policy_issue?: string;
   instance_id: string;
   recommended_major: number | null;
   compatible_majors: number[];

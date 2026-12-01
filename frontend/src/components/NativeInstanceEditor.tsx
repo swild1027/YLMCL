@@ -162,9 +162,9 @@ export default function NativeInstanceEditor({
       ...settings,
       window_title: settings.window_title?.trim() || undefined,
       custom_info: settings.custom_info?.trim() || undefined,
-      java: settings.java?.kind === "path" && settings.java.path.trim()
-        ? { kind: "path", path: settings.java.path.trim() }
-        : undefined,
+      java: settings.java?.kind === "path"
+        ? (settings.java.path.trim() ? { kind: "path", path: settings.java.path.trim() } : undefined)
+        : settings.java,
       auto_join_server: settings.auto_join_server?.trim() || undefined,
       pre_launch_command: settings.pre_launch_command?.trim() || undefined,
       game_arguments: settings.game_arguments?.filter((value) => value.trim()),

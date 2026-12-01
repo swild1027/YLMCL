@@ -19,7 +19,7 @@ import Dialog from "./Dialog";
 import LaunchRecord from "./LaunchRecord";
 import LaunchProgressPanel from "./LaunchProgressPanel";
 import { beginLaunchProgress, clearLaunchProgress, launchStagePending, updateLaunchProgress, useLaunchProgress } from "../lib/launchProgress";
-import { readLaunchWindowPreference } from "../lib/launchWindowPreference";
+import { launchWindowOptions } from "../lib/launchWindowPreference";
 
 export default function NativeRuntime({
   instance,
@@ -160,7 +160,7 @@ export default function NativeRuntime({
         {
           attemptId,
           resumeMissingJava: Boolean(continuation),
-          closeAfterWindow: readLaunchWindowPreference() === "close_when_ready",
+          ...launchWindowOptions(),
           onProgress: (next) => updateLaunchProgress(instance.id, attemptId, next),
         },
       );

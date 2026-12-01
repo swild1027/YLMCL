@@ -754,6 +754,8 @@ pub(crate) fn ensure_previous_session_is_settled(
 }
 
 struct LaunchTarget {
+    global_action: Option<String>,
+    global_wait: bool,
     scope: SessionScope,
     instance: Option<LoadedInstance>,
     spec: LaunchSpec,
@@ -771,7 +773,17 @@ fn resolve_target(
     };
     if let Some(instance) = instance {
         let instance_id = instance.id();
-        let mut settings = instance.document.settings.clone();
+        let defaults = crate::instances::launch_defaults(instance.data_dir())?;
+        let mut settings = defaults.effective(&instance.document.settings);
+        if settings.window == Some(ylmcl_contract::GameWindow::LauncherSize) {
+            settings.window =
+                request
+                    .launcher_size
+                    .map(|(w, h)| ylmcl_contract::GameWindow::Sized {
+                        width: w.clamp(320, 16384) as i32,
+                        height: h.clamp(240, 16384) as i32,
+                    });
+        }
         if let Some(port) = request.local_server_port {
             if port == 0 {
                 return Err(CommandError::invalid_argument(
@@ -832,13 +844,16 @@ fn resolve_target(
                 }
             }
         }
-        let memory_mb = launch_settings::memory_mb(request.memory_mb, settings.memory)?;
+        let memory_mb =
+            launch_settings::memory_mb(request.memory_mb, settings.memory, Some(&instance))?;
         let java = request
             .java
             .clone()
             .or_else(|| settings.java.path().map(Path::to_path_buf));
         let scope = SessionScope::for_instance(&instance);
         Ok(LaunchTarget {
+            global_action: defaults.pre_launch_command,
+            global_wait: defaults.pre_launch_wait.unwrap_or(true),
             scope,
             spec: LaunchSpec {
                 game_dir,
@@ -882,6 +897,8 @@ fn resolve_target(
             std::path::absolute(&request.game_dir).unwrap_or_else(|_| request.game_dir.clone());
         let scope = SessionScope::for_game_dir(&game_dir);
         Ok(LaunchTarget {
+            global_action: None,
+            global_wait: true,
             scope,
             instance: None,
             spec: LaunchSpec {
@@ -892,7 +909,7 @@ fn resolve_target(
                     .map(|who| who.player_name.clone())
                     .or_else(|| request.player_name.clone().filter(|name| !name.is_empty()))
                     .unwrap_or_else(|| "Player".to_string()),
-                memory_mb: launch_settings::memory_mb(request.memory_mb, None)?,
+                memory_mb: launch_settings::memory_mb(request.memory_mb, None, None)?,
                 uuid: identity.map(|who| who.player_uuid.clone()),
                 access_token: identity.map(|who| who.access_token.clone()),
                 account_type: account_type.to_owned(),
@@ -1014,21 +1031,49 @@ async fn launch_owned(
         None
     } else {
         let c = config.clone();
-        let explicit = target.spec.java.clone();
-        let major = plan.java_major;
-        let compatible = plan.compatible_java_majors.clone();
+        let policy = &target.spec.settings.java;
+        let bundled =
+            *policy == ylmcl_contract::JavaSelection::Bundled && target.spec.java.is_none();
+        let explicit = if bundled {
+            let instance = target
+                .instance
+                .as_ref()
+                .expect("bundled selection needs a registered game");
+            Some(
+                instance
+                    .version_dir(&target.spec.version)
+                    .join("runtime")
+                    .join("bin")
+                    .join(crate::java::exe()),
+            )
+        } else {
+            target.spec.java.clone()
+        };
+        let (major, compatible) = if target.spec.java.is_none() {
+            crate::java_settings::allowed_versions(
+                policy,
+                plan.java_major,
+                &plan.compatible_java_majors,
+            )?
+        } else {
+            (plan.java_major, plan.compatible_java_majors.clone())
+        };
+        let constrained = bundled
+            || (target.spec.java.is_none()
+                && matches!(policy, ylmcl_contract::JavaSelection::Range { .. }));
         let selection = tokio::task::spawn_blocking(move || {
             let selected = crate::java::select_for(
                 &c,
                 explicit.as_deref(),
                 major,
                 &compatible,
-                java_mode == LaunchJavaMode::Force,
+                java_mode == LaunchJavaMode::Force && !constrained,
             );
             if matches!(
                 java_mode,
                 LaunchJavaMode::Check | LaunchJavaMode::ReplaceMissing
-            ) && explicit.is_some()
+            ) && !constrained
+                && explicit.is_some()
                 && selected
                     .as_ref()
                     .is_err_and(|err| err.code == ErrorCode::InvalidArgument)
@@ -1041,8 +1086,16 @@ async fn launch_owned(
         .map_err(crate::java::error)?;
         Some(match selection {
             Ok(selection) => selection,
+            Err(e) if bundled => {
+                return Err(CommandError::invalid_argument(format!(
+                "版本目录中的 runtime/bin/{} 不可用。请补全随包 Java 或更改该实例的选择方式：{}",
+                crate::java::exe(),
+                e.message
+            )))
+            }
             Err(e)
-                if e.code == ErrorCode::JavaNotFound
+                if !bundled
+                    && e.code == ErrorCode::JavaNotFound
                     && config.data_dir.is_some()
                     && matches!(
                         java_mode,
@@ -1098,10 +1151,26 @@ async fn launch_owned(
     let stderr = log_file
         .try_clone()
         .map_err(|error| io_error("clone the session log", &log_path, error.to_string()))?;
-    if let Some(script) = &target.spec.settings.pre_launch_command {
+    for (script, wait_for_exit) in [
+        (target.global_action.as_ref(), target.global_wait),
+        (
+            target.spec.settings.pre_launch_command.as_ref(),
+            target.spec.settings.pre_launch_wait.unwrap_or(true),
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(script, wait)| script.map(|s| (s, wait)))
+    {
         observe(LaunchStage::RunningPreLaunchCommand);
-        launch::run_pre_launch_command(script, &prepared.game_dir, &log_path, &stdout, &stderr)
-            .await?;
+        launch::run_pre_launch_command(
+            script,
+            &prepared.game_dir,
+            &log_path,
+            &stdout,
+            &stderr,
+            wait_for_exit,
+        )
+        .await?;
     }
     observe(LaunchStage::StartingProcess);
     let mut command = launch::game_command(&prepared.program);
@@ -1160,6 +1229,8 @@ async fn launch_owned(
     let monitor_log = log_path.clone();
     let monitor_secrets = launch_secrets(&prepared.args);
     #[cfg(windows)]
+    let maximize = target.spec.settings.window == Some(ylmcl_contract::GameWindow::Maximized);
+    #[cfg(windows)]
     let window_title = target.spec.settings.window_title.as_deref().map(|title| {
         title
             .encode_utf16()
@@ -1178,6 +1249,8 @@ async fn launch_owned(
             monitor_secrets,
             #[cfg(windows)]
             window_title,
+            #[cfg(windows)]
+            maximize,
             if wait { timeout_ms } else { None },
             sender,
         )
@@ -1266,6 +1339,7 @@ async fn monitor_session(
     log_path: PathBuf,
     secrets: Vec<String>,
     #[cfg(windows)] window_title: Option<Vec<u16>>,
+    #[cfg(windows)] mut maximize: bool,
     timeout_ms: Option<u64>,
     sender: Option<oneshot::Sender<SessionReport>>,
 ) {
@@ -1279,12 +1353,14 @@ async fn monitor_session(
         title_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         #[cfg(not(windows))]
         let window_title: Option<Vec<u16>> = None;
+        #[cfg(not(windows))]
+        let maximize = false;
         loop {
             tokio::select! {
                 result = &mut waiting => break result,
-                _ = title_tick.tick(), if window_title.is_some() => {
+                _ = title_tick.tick(), if window_title.is_some() || maximize => {
                     #[cfg(windows)]
-                    launch::set_game_window_title(record.pid, window_title.as_deref().expect("title tick enabled"));
+                    if launch::apply_window_preferences(record.pid, window_title.as_deref(), maximize) { maximize=false; }
                 },
                 _ = ticker.tick() => {
                     maintain_session_log(&log).await;

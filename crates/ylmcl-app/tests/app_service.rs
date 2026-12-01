@@ -1504,6 +1504,84 @@ async fn editing_runtime_configuration_preserves_identity_and_reopens() {
 }
 
 // ---------------------------------------------------------------------------
+// Defaults are one atomic group; unrelated selection and per-instance overrides survive edits.
+#[test]
+fn startup_defaults_survive_restart_without_materializing_inheritance() {
+    use ylmcl_contract::{
+        GameWindow, LaunchDefaults, MemorySetting, SetVersionSettingsRequest,
+        VersionSettingsOverrides,
+    };
+    let temp = scratch_game_dir();
+    let config = AppConfig {
+        data_dir: Some(temp.path().to_owned()),
+        ..Default::default()
+    };
+    let service = AppService::new(config.clone()).unwrap();
+    let first = service
+        .create_instance(CreateInstanceRequest::new("follow", "1.20.1"))
+        .unwrap();
+    let second = service
+        .create_instance(CreateInstanceRequest::new("fixed", "1.20.1"))
+        .unwrap();
+    let baseline = service.launch_defaults().unwrap();
+    let defaults = LaunchDefaults {
+        memory: Some(MemorySetting::Fixed { megabytes: 6144 }),
+        window: GameWindow::Fullscreen,
+        ..Default::default()
+    };
+    service
+        .save_launch_defaults(defaults.clone(), baseline.clone())
+        .unwrap();
+    assert!(service
+        .save_launch_defaults(baseline.clone(), baseline)
+        .is_err());
+    let second_override = VersionSettingsOverrides {
+        memory: Some(MemorySetting::Fixed { megabytes: 3072 }),
+        ..Default::default()
+    };
+    service
+        .set_version_settings(SetVersionSettingsRequest {
+            instance_id: second.id.clone(),
+            settings: second_override,
+        })
+        .unwrap();
+    drop(service);
+    let reopened = AppService::new(config).unwrap();
+    assert_eq!(reopened.launch_defaults().unwrap(), defaults);
+    assert_eq!(
+        reopened
+            .version_memory_preview(&first.id, None)
+            .unwrap()
+            .allocated_mb,
+        6144
+    );
+    assert_eq!(
+        reopened
+            .version_memory_preview(&second.id, None)
+            .unwrap()
+            .allocated_mb,
+        3072
+    );
+    assert_eq!(
+        reopened
+            .version_memory_preview(&second.id, Some(MemorySetting::FollowGlobal))
+            .unwrap()
+            .allocated_mb,
+        6144
+    );
+    let invalid = LaunchDefaults {
+        window: GameWindow::Sized {
+            width: 0,
+            height: 680,
+        },
+        ..defaults.clone()
+    };
+    assert!(reopened
+        .save_launch_defaults(invalid, defaults.clone())
+        .is_err());
+    assert_eq!(reopened.launch_defaults().unwrap(), defaults);
+}
+
 // Local version pools / scan / per-version settings
 // ---------------------------------------------------------------------------
 

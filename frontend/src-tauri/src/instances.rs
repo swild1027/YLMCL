@@ -97,6 +97,24 @@ pub async fn set_launcher_settings(
 }
 
 #[tauri::command]
+pub async fn get_launch_defaults(
+    app: AppHandle,
+) -> Result<ylmcl_contract::LaunchDefaults, CommandError> {
+    with_service(app, |service| service.launch_defaults()).await
+}
+#[tauri::command]
+pub async fn save_launch_defaults(
+    app: AppHandle,
+    defaults: ylmcl_contract::LaunchDefaults,
+    expected: ylmcl_contract::LaunchDefaults,
+) -> Result<(), CommandError> {
+    with_service(app, move |service| {
+        service.save_launch_defaults(defaults, expected)
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn launcher_state(app: AppHandle) -> Result<LauncherStateDto, CommandError> {
     with_service(app, |service| service.launcher_state()).await
 }
@@ -148,13 +166,20 @@ pub async fn launch_instance(
     download_java: Option<bool>,
     force_java: Option<std::path::PathBuf>,
     close_after_window: Option<bool>,
+    minimize_after_window: Option<bool>,
     on_progress: Option<tauri::ipc::JavaScriptChannelId>,
 ) -> Result<ylmcl_contract::LaunchReport, CommandError> {
+    let launcher_size = webview
+        .window()
+        .inner_size()
+        .ok()
+        .map(|s| (s.width, s.height));
     let progress = on_progress.map(|id| id.channel_on(webview));
     let service_app = app.clone();
     tauri::async_runtime::spawn(async move {
         let mut request = ylmcl_contract::LaunchRequest::for_instance(instance_id);
         request.attempt_id = attempt_id;
+        request.launcher_size = launcher_size;
         request.resume_missing_java = resume_missing_java.unwrap_or(false);
         request.account_id = account_id;
         request.local_server_port = local_server_port;
@@ -181,13 +206,14 @@ pub async fn launch_instance(
                 service_app,
                 report.pid,
                 close_after_window.unwrap_or(true),
+                minimize_after_window.unwrap_or(false),
                 finished,
                 observe,
             );
         }
         #[cfg(not(windows))]
         {
-            let _ = close_after_window;
+            let _ = (close_after_window, minimize_after_window);
             drop(finished);
             observe(ylmcl_contract::LaunchStage::WindowDetectionUnavailable);
         }

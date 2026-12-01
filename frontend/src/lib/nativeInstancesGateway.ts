@@ -169,6 +169,7 @@ interface LaunchDisplayOptions {
   attemptId?: string;
   resumeMissingJava?: boolean;
   closeAfterWindow: boolean;
+  minimizeAfterWindow?: boolean;
   onProgress: (stage: LaunchStage) => void;
 }
 export interface InstancesGateway {
@@ -229,6 +230,7 @@ export const nativeInstances: InstancesGateway = {
         attemptId: display.attemptId,
         ...(display.resumeMissingJava ? { resumeMissingJava: true } : {}),
         closeAfterWindow: display.closeAfterWindow,
+        ...(display.minimizeAfterWindow ? { minimizeAfterWindow: true } : {}),
         onProgress: new Channel(display.onProgress),
       } : {}),
     });

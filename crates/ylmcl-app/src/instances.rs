@@ -612,6 +612,8 @@ struct LauncherDocument {
     #[serde(default)]
     isolation_policy: IsolationPolicy,
     settings: LauncherSettings,
+    #[serde(default)]
+    launch_defaults: ylmcl_contract::LaunchDefaults,
 }
 
 pub(crate) fn instances_root(data_dir: &Path) -> PathBuf {
@@ -1171,6 +1173,7 @@ fn read_launcher_document(data_dir: &Path) -> Result<Option<LauncherDocument>, C
         )));
     }
     document.settings.validate()?;
+    document.launch_defaults.validate()?;
     Ok(Some(document))
 }
 
@@ -1196,6 +1199,16 @@ fn update_launcher_document(
     data_dir: &Path,
     update: impl FnOnce(&mut LauncherDocument),
 ) -> Result<(), CommandError> {
+    try_update_launcher_document(data_dir, |doc| {
+        update(doc);
+        Ok(())
+    })
+}
+
+fn try_update_launcher_document(
+    data_dir: &Path,
+    update: impl FnOnce(&mut LauncherDocument) -> Result<(), CommandError>,
+) -> Result<(), CommandError> {
     let lock = data_dir.join("launcher.lock");
     let _lease = FileLease::try_acquire(&lock, false)
         .map_err(|error| storage_error(&lock, "lock", error))?
@@ -1208,8 +1221,9 @@ fn update_launcher_document(
         selected_instance_id: None,
         isolation_policy: IsolationPolicy::default(),
         settings: LauncherSettings::default(),
+        launch_defaults: Default::default(),
     });
-    update(&mut document);
+    update(&mut document)?;
     let bytes = serde_json::to_vec_pretty(&document).map_err(|error| {
         CommandError::new(
             ErrorCode::InstallFailed,
@@ -1481,6 +1495,29 @@ pub(crate) fn set_launcher_settings(
         document.settings = request.settings;
     })?;
     load_launcher_state(data_dir)
+}
+
+pub(crate) fn launch_defaults(data: &Path) -> Result<ylmcl_contract::LaunchDefaults, CommandError> {
+    Ok(read_launcher_document(data)?
+        .map(|d| d.launch_defaults)
+        .unwrap_or_default())
+}
+
+pub(crate) fn save_launch_defaults(
+    data: &Path,
+    defaults: ylmcl_contract::LaunchDefaults,
+    expected: ylmcl_contract::LaunchDefaults,
+) -> Result<(), CommandError> {
+    defaults.validate()?;
+    try_update_launcher_document(data, |d| {
+        if d.launch_defaults != expected {
+            return Err(invalid_argument(
+                "启动默认值已在其他窗口更改，请重新读取后再保存。",
+            ));
+        }
+        d.launch_defaults = defaults;
+        Ok(())
+    })
 }
 
 pub(crate) fn write_document(instance: &mut LoadedInstance) -> Result<(), CommandError> {

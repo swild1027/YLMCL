@@ -91,6 +91,7 @@ pub(crate) fn watch_game(
     app: tauri::AppHandle,
     pid: u32,
     close_after_window: bool,
+    minimize_after_window: bool,
     mut settled: tokio::sync::oneshot::Receiver<()>,
     observe: impl Fn(LaunchStage) + Send + 'static,
 ) {
@@ -159,8 +160,21 @@ pub(crate) fn watch_game(
                 {
                     let _ = parked.await;
                 }
+            } else if minimize_after_window {
+                let window = app.get_webview_window("main");
+                let minimized_here = window
+                    .as_ref()
+                    .is_some_and(|w| matches!(w.is_minimized(), Ok(false)) && w.minimize().is_ok());
+                let _ = (&mut settled).await;
+                if minimized_here {
+                    if let Some(w) = window.filter(|w| w.is_minimized().unwrap_or(false)) {
+                        let _ = w.unminimize();
+                    }
+                }
             }
-            let _ = settled.await;
+            if close_after_window || !minimize_after_window {
+                let _ = settled.await;
+            }
         }
         let state = app.state::<GameWindows>();
         if state.active.fetch_sub(1, Ordering::AcqRel) != 1 || !state.parked() {
