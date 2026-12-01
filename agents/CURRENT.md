@@ -1,6 +1,6 @@
 # 主仓当前交接 · 2026-12-01
 
-主仓即本次工作树，分支 `main`。最新产品提交 `c924cd1fdf0a0adb2641b332208d7a584a8a2c9d`：第一阶段启动设置重构；全局默认、实例例外、游戏与启动器窗口偏好已接入真实启动路径。接手的 33 个已跟踪改动与 2 个新文件仍属原工作（包括版本封面、下载与运行时等），只提交本次差异。没有新候选树、在途 OMP、推送或发布。当前树与 HEAD 用 `node scripts/brief.mjs` 核对。
+主仓即本次工作树，分支 `main`。最新产品提交 `60c7ca5d24f4afae9c5a8ea62718c76bb4ffc435`：全局及实例固定内存按系统可见物理内存限制；保留旧的超额配置供修正。接手的 33 个已跟踪改动与 2 个新文件仍属原工作（包括版本封面、下载与运行时等），只提交本次差异。没有新候选树、在途 OMP、推送或发布。当前树与 HEAD 用 `node scripts/brief.mjs` 核对。
 
 ## 已集成的本地交付
 
@@ -8,7 +8,7 @@
 
 | 工程 / 候选树 | 产品代码 → 候选 HEAD | 已验与取证入口 |
 | --- | --- | --- |
-| 玩家界面 · 主仓 `main` | `c924cd1` | 在含接手改动的工作树验收：根 Rust 871 通过、7 忽略，根 Clippy 通过；前端 121 项、两种构建、10 组浏览器回归；独立 Tauri 13 通过。普通用户 Windows 隔离候选、试用快捷方式和截图在 `startup-defaults-eb467eb/`；GUI 保存 6 GiB 重启读回，3 GiB 的例外保留。两个已安装测试实例的六次 JVM 启动核对参数、范围匹配和包内 Java、前置命令顺序、尺寸／全屏参数／最大化与启动器最小化恢复，见 `game-window-QcZ3vx/launch-defaults-results.json`、`window-acceptance.log`。不是 Minecraft 进世界。此前 Mod 往返的证据在 `mod-journey-a2e3278/`。 |
+| 玩家界面 · 主仓 `main` | `60c7ca5` | 内存上限修正：本机 32 GiB 安装容量，普通用户 Windows 真窗与独立系统查询均读到 31925 MiB；全局、实例数字框与后端同界，旧超额值可改回并重启读回。见 `memory-cap-6feedcd/verification.json`、`fixed-memory.png` 和目录内试用快捷方式。前端 121 项、两种构建、10 组浏览器回归、补充读取失败重试、独立 Tauri 13 项、根 Rust 4 项定向测试通过。本轮未重跑完整根 Rust 或启动 Minecraft。第一阶段双实例测试 JVM 与窗口行为见 `startup-defaults-eb467eb/game-window-QcZ3vx/`（产品 `c924cd1`）；其旧试用快捷方式已指向修正版，保留原试用数据。 |
 | 玩家后端 · `player-backend` | `2502665`（同一提交） | 正常 CLI 安装复用已有原版材料，跨版 Range 重建、故障实验、真实区域文件试恢复。接入原改动后的主仓：根 Rust 868 项、独立 Tauri 13 项、前端 121 项及 Clippy 通过。见 `player-backend-4d4660a/acceptance-2502665.json` 和[接线说明](../docs/PLAYER-BACKEND.md)。 |
 | 服主套件 · `server-engineering` | `d6b57e2` → `2ab45ca` | Paper、Java 21、LuckPerms 实测维护、备份、权限和可写试恢复，独立测试服与副本的箱子内容分别读回。见 `server-engineering-4897571/acceptance-d6b57e2.json`；可打开同目录 `Windows-0.2.0-d6b57e2/` 的工作台快捷方式。 |
 | 客户端 · `client-engineering-candidate` | `8110114` → `7391165` | 普通用户 Windows 真窗验证启动窗口交接、日志、资源补回、朋友对单与 Modrinth 续页。见 `client-engineering-44747161/acceptance-8110114.json`；同目录 `Windows-8110114/` 有桌面、CLI 和原版手动验收快捷方式。 |
