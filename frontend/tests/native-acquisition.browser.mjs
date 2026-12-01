@@ -177,7 +177,7 @@ try {
   await page.evaluate(()=>{window.installed=true;location.hash="home"});
   await page.getByRole("heading",{name:"开始游戏",exact:true}).waitFor();
   await page.evaluate(()=>{location.hash="download?category=tasks&task=real-job"});
-  await page.getByRole("button",{name:"启动「Survival」",exact:true}).click();
+  await page.getByRole("button",{name:"启动游戏「Survival」",exact:true}).click();
   await page.waitForFunction(()=>window.__calls.some(c=>c.cmd==="launch_instance"));
   assert.deepEqual(await page.evaluate(()=>window.__calls.filter(c=>c.cmd==="launch_instance").map(c=>c.args.instanceId)),["same-instance"]);
   console.log(

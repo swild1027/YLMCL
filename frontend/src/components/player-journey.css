@@ -54,15 +54,6 @@
   border-block: 1px solid var(--border);
   padding: 9px 0;
 }
-.managed-resource-list li[data-received="true"] {
-  background: var(--surface-hover);
-}
-.journey-mark {
-  display: block;
-  font-size: 12px;
-  font-weight: 650;
-  color: var(--accent);
-}
 .receipt-result {
   padding-block: 6px;
   overflow-wrap: anywhere;
@@ -72,6 +63,23 @@
 }
 
 .journey-completed-stages>summary{padding:9px 0;cursor:pointer;color:var(--muted);font-size:13px}
-.managed-resource-list li[data-received="true"]{padding-inline:10px;border-radius:5px}
 
 .receipt-file-check{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-block:6px;font-size:13px;color:var(--text)}
+
+.journey-result > div { min-width: 0; overflow-wrap: anywhere; }
+.single-file-receipt { flex-basis: 100%; }
+.single-file-receipt > section { display: grid; gap: 4px; padding: 12px 14px; margin-top: 6px; border-radius: 6px; background: var(--bg); border: 1px solid var(--border); overflow-wrap: anywhere; }
+.single-file-receipt code { color: var(--muted); font-size: 12px; }
+.diagnostic-target { border-block: 1px solid var(--border); margin-bottom: 14px; }
+.diagnostic-target > summary { padding: 11px 2px; cursor: pointer; font-weight: 600; overflow-wrap: anywhere; }
+.diagnostic-target > summary span { margin-inline-start: 12px; font-size: 12px; color: var(--muted); font-weight: 400; }
+.diagnostic-target .native-diagnostics-toolbar { margin-block: 4px 14px; }
+.attempt-heading { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 16px; }
+.attempt-heading time { font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.runtime-record .runtime-conclusion { overflow-wrap: anywhere; }
+.runtime-record .repair-saved { color: var(--accent); }
+.runtime-record details[open] > .field { margin-block: 12px; }
+
+.native-job[data-state="succeeded"] .journey-result { align-items: flex-start; flex-direction: column; gap: 14px; padding: 0 0 18px; border-top: 0; margin-top: 4px; }
+.native-job .journey-result h2 { margin: 0 0 4px; font-size: clamp(21px, 2vw, 28px); line-height: 1.3; }
+.native-job .journey-result .single-file-receipt { width: 100%; flex-basis: auto; }

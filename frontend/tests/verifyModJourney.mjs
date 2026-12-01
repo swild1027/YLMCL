@@ -22,6 +22,16 @@ export async function verifyModJourney(page) {
   await page.getByRole("heading", { name: "林间小屋" }).waitFor();
   const disable = page.getByRole("button", { name: "禁用 Iris", exact: true });
   await disable.waitFor();
+  const originalSize = page.viewportSize();
+  for (const width of [1140, 900, 390]) {
+    await page.setViewportSize({ width, height: 830 });
+    const bounds = await disable.evaluate(button => {
+      const main = button.closest("main");
+      return { content: main.clientWidth, scroll: main.scrollWidth, right: button.parentElement.getBoundingClientRect().right };
+    });
+    assert.ok(bounds.scroll <= bounds.content + 1 && bounds.right <= width, "Mod description displaced controls at " + width);
+  }
+  await page.setViewportSize(originalSize);
   await capture("02-mods");
   // A failed disk write must not change the switch or remove a filtered row.
   await page.getByRole("button", { name: "启用 (3)", exact: true }).click();

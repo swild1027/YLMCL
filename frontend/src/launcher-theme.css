@@ -164,3 +164,18 @@
 @media (max-width: 800px) {
   :root { --shell-rail: 68px; }
 }
+
+/* Identical tokens on the native titlebar and the signed console document.
+   Operator identity follows day/night, not the player's landscape palette. */
+.suite-shell, :root[data-workspace="server"] {
+  --bg: #141c25; --surface: #1b2632; --surface-hover: #283644; --raised: #32404e;
+  --border: #354350; --text: #edf1f5; --muted: #afbdc9; --faint: #92a3b1;
+  --accent: #f1bc74; --accent-ink: #322411; --danger: #f5a39a;
+  --rail-bg: #101820; --panel-ink: #16202b; --rule: #485764;
+}
+:root[data-theme="light"] .suite-shell, :root[data-theme="light"][data-workspace="server"] {
+  --bg: #eef1f3; --surface: #fcfdfe; --surface-hover: #e1e8ed; --raised: #d4dfe7;
+  --border: #c4ced5; --text: #192c3a; --muted: #4b606e; --faint: #596c79;
+  --accent: #855018; --accent-ink: #fffaf2; --danger: #a53730;
+  --rail-bg: #e0e7ec; --panel-ink: #e7edf1; --rule: #a5b3be;
+}

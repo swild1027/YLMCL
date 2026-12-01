@@ -94,3 +94,17 @@
   .mod-workshop-tools .version-search { flex-basis: 100%; }
   .mod-workshop-list .version-mod-row { gap: 6px; }
 }
+
+/* An implicit auto column used the entire nowrap description as its minimum. */
+.version-mod-workspace { grid-template-columns: minmax(0, 1fr); container-type: inline-size; }
+.mod-workshop-list, .mod-workshop-tools .version-search { min-width: 0; }
+.mod-workshop-list .version-mod-title { overflow-wrap: anywhere; }
+.mod-workshop-list .version-row-actions { flex: none; }
+@container (max-width: 430px) {
+  .mod-workshop-list .version-mod-row {
+    display: grid;
+    grid-template-columns: auto auto minmax(0, 1fr);
+    padding-block: 9px;
+  }
+  .mod-workshop-list .version-row-actions { grid-column: 2 / -1; justify-content: end; }
+}

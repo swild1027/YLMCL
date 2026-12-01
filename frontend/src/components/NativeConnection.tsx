@@ -39,7 +39,7 @@ import {
   type DownloadStage,
 } from "../lib/downloadStages";
 import { isActiveTask, type UrlDownloadResult, type DownloadTaskSummary, type DownloadTaskPage, type DownloadOriginActivity } from "../lib/nativeDownloadTasks";
-import TaskResultActions from "./TaskResultActions";
+import TaskResultActions, { gameInstallKind } from "./TaskResultActions";
 import DownloadLinkDialog from "./DownloadLinkDialog";
 import "../pages/secondary.css";
 import "../pages/native-product.css";
@@ -389,7 +389,7 @@ function TaskCard({
     >
       <header className="native-job-heading">
         <div>
-          <h2>{task.title}</h2>
+          {!(task.state === "succeeded" && task.instance_id && gameInstallKind(task.kind)) && <h2>{task.title}</h2>}
           <p className="native-job-phase" role="status">
             {task.state === "succeeded" && (
               <Check size={17} aria-hidden="true" />
@@ -465,14 +465,14 @@ function TaskCard({
                 await dismissTransfer(task.task_id);
                 onDismissed();
               })}
-              aria-label="移除任务记录"
+              aria-label="移除任务记录" title="仅移除任务记录，不删除已安装文件"
             >
               <X size={16} />
             </button>
           )}
         </div>
       </header>
-      {task.state === "succeeded" && task.instance_id && <TaskResultActions task={task}/>}
+      {task.state === "succeeded" && task.instance_id && <TaskResultActions key={task.task_id} task={task}/>}
       {stages.length > 0 && (task.state==="succeeded" ? <details className="journey-completed-stages"><summary>查看安装过程 · {stages.length} 个阶段</summary><StageList visible={visible} stages={stages}/></details> : <StageList visible={visible} stages={stages}/>)}
       {active && (
         <div className="native-job-progress">

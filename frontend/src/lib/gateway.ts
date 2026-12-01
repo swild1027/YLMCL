@@ -27,6 +27,8 @@ export class GatewayError extends Error {
   }
 }
 
+export const isDiskSpaceError = (message: string) => /disk full|no space left|not enough (?:disk )?space|os error (?:112|28)\b|磁盘空间不足/i.test(message);
+
 export function getErrorMessage(
   error: unknown,
   offline = globalThis.navigator?.onLine === false,
@@ -47,11 +49,7 @@ export function getErrorMessage(
   }
   if (code === "cancelled") return "操作已取消。";
 
-  if (
-    /disk full|no space left|not enough (?:disk )?space|os error (?:112|28)\b|磁盘空间不足/i.test(
-      message,
-    )
-  )
+  if (isDiskSpaceError(message))
     return "磁盘空间不足。请释放一些空间后重试。";
   if (
     /sharing violation|being used by another process|os error (?:32|33)\b|另一个进程正在使用/i.test(

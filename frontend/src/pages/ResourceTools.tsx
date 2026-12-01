@@ -17,11 +17,9 @@ import {
 
 export function InstalledResourceDialog({
   instanceId,
-  receiptId,
   onClose,
 }: {
   instanceId: string;
-  receiptId?: string;
   onClose: () => void;
 }) {
   const { instances, selectedInstanceId, loading, error } =
@@ -56,7 +54,6 @@ export function InstalledResourceDialog({
             <ManagedResources
               key={id}
               instanceId={id}
-              receiptId={id === instanceId ? receiptId : undefined}
               busy={busy}
               setBusy={setBusy}
             />
@@ -90,63 +87,12 @@ export function InstalledResourceDialog({
   );
 }
 
-function ReceiptFileCheck({ receipt }: { receipt: ResourceReceipt }) {
-  const [status, setStatus] = useState("正在比对磁盘文件与安装收据…");
-  const [retry, refresh] = useState(0);
-  useEffect(() => {
-    let active = true;
-    setStatus("正在比对磁盘文件与安装收据…");
-    const messages = {
-      verified: "文件大小和摘要与收据一致。",
-      modified: "磁盘文件已改变，与本次安装的内容不一致。",
-      missing: "磁盘上未找到收据中的文件。",
-      placement_mismatch: "文件位置与收据中的启停状态不一致。",
-    };
-    invoke<keyof typeof messages>("check_resource_file", {
-      request: {
-        instance_id: receipt.instance_id,
-        receipt_id: receipt.receipt_id,
-      },
-    }).then(
-      (result) => {
-        if (active) setStatus(messages[result] ?? "没有收到可识别的核对结果。");
-      },
-      (cause) => {
-        if (active) setStatus(getErrorMessage(cause));
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [
-    receipt.instance_id,
-    receipt.receipt_id,
-    receipt.enabled,
-    receipt.sha1,
-    retry,
-  ]);
-  return (
-    <div className="receipt-file-check">
-      <span role="status">{status}</span>
-      <button
-        type="button"
-        className="text-button"
-        onClick={() => refresh((n) => n + 1)}
-      >
-        重新核对
-      </button>
-    </div>
-  );
-}
-
 function ManagedResources({
   instanceId,
-  receiptId,
   busy,
   setBusy,
 }: {
   instanceId: string;
-  receiptId?: string;
   busy: boolean;
   setBusy: (value: boolean) => void;
 }) {
@@ -198,12 +144,6 @@ function ManagedResources({
       setBusy(false);
     }
   }
-  const focused = receiptId
-    ? receipts?.find((r) => r.receipt_id === receiptId)
-    : undefined;
-  const rows = focused
-    ? [focused, ...receipts!.filter((r) => r !== focused)]
-    : receipts;
   return (
     <>
       {error && (
@@ -230,36 +170,24 @@ function ManagedResources({
           正在读取已安装资源…
         </p>
       )}
-      {receipts?.length === 0 && !receiptId && (
+      {receipts?.length === 0 && (
         <p className="resource-note">
           这个实例还没有通过启动器安装的社区资源。
         </p>
       )}
-      {receipts &&
-        receiptId &&
-        !receipts.some((r) => r.receipt_id === receiptId) && (
-          <p role="status">此实例中已找不到本次安装记录，文件可能已被移除。</p>
-        )}
       {Boolean(receipts?.length) && (
         <ul className="managed-resource-list">
-          {rows?.map((receipt) => (
+          {receipts?.map((receipt) => (
             <li
               key={receipt.receipt_id}
-              data-received={receipt.receipt_id === receiptId || undefined}
             >
               <div>
-                {receipt.receipt_id === receiptId && (
-                  <small className="journey-mark">本次安装</small>
-                )}
                 <strong>{receipt.file_name}</strong>
                 <p>
                   {receipt.enabled ? "登记位置" : "停用位置"} ·{" "}
                   {receipt.relative_path}
                   {receipt.enabled ? "" : ".disabled"}
                 </p>
-                {receipt.receipt_id === receiptId && (
-                  <ReceiptFileCheck receipt={receipt} />
-                )}
               </div>
               <div className="managed-resource-actions">
                 {removing === receipt.receipt_id ? (

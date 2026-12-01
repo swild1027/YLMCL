@@ -9,6 +9,7 @@ export default function NativeMaintenance({
   mode,
   initialInstance,
   initialAttempt,
+  savedAttempt,
   onInspectAttempt,
   onSelectInstance,
   onEdit,
@@ -17,9 +18,15 @@ export default function NativeMaintenance({
   mode: "java" | "tools";
   initialInstance: string;
   initialAttempt: string;
-  onInspectAttempt:(id:string,attempt:string)=>void;
+  savedAttempt: string;
+  onInspectAttempt: (id: string, attempt: string) => void;
   onSelectInstance: (id: string) => void;
-  onEdit: (id: string, tab: VersionTab, attempt?:string,command?:import("../lib/playerJourney").CommandScope) => void;
+  onEdit: (
+    id: string,
+    tab: VersionTab,
+    attempt?: string,
+    command?: import("../lib/playerJourney").CommandScope,
+  ) => void;
   onChooseVersion: () => void;
 }) {
   return mode === "java" ? (
@@ -27,6 +34,7 @@ export default function NativeMaintenance({
   ) : (
     <Diagnostics
       initialInstance={initialInstance}
+      savedAttempt={savedAttempt}
       initialAttempt={initialAttempt}
       onInspectAttempt={onInspectAttempt}
       onSelectInstance={onSelectInstance}
@@ -39,6 +47,7 @@ export default function NativeMaintenance({
 function Diagnostics({
   initialInstance,
   initialAttempt,
+  savedAttempt,
   onInspectAttempt,
   onSelectInstance,
   onEdit,
@@ -46,9 +55,15 @@ function Diagnostics({
 }: {
   initialInstance: string;
   initialAttempt: string;
-  onInspectAttempt:(id:string,attempt:string)=>void;
+  savedAttempt: string;
+  onInspectAttempt: (id: string, attempt: string) => void;
   onSelectInstance: (id: string) => void;
-  onEdit: (id: string, tab: VersionTab, attempt?:string,command?:import("../lib/playerJourney").CommandScope) => void;
+  onEdit: (
+    id: string,
+    tab: VersionTab,
+    attempt?: string,
+    command?: import("../lib/playerJourney").CommandScope,
+  ) => void;
   onChooseVersion: () => void;
 }) {
   const store = useNativeInstances();
@@ -59,7 +74,34 @@ function Diagnostics({
   const instance = target
     ? store.instances.find((item) => item.id === target)
     : store.instances[0];
-  const missingTarget = Boolean(target && !instance && !store.loading && !readError);
+  const missingTarget = Boolean(
+    target && !instance && !store.loading && !readError,
+  );
+  const toolbar = instance && (
+    <div className="native-diagnostics-toolbar">
+      <label className="field native-diagnostics-select">
+        选择实例
+        <select
+          value={instance.id}
+          onChange={(event) => onSelectInstance(event.target.value)}
+        >
+          {store.instances.map((item) => (
+            <option value={item.id} key={item.id}>
+              {item.name}
+            </option>
+          ))}
+        </select>
+      </label>
+      <button
+        className="button"
+        onClick={() =>
+          onEdit(instance.id, "settings", initialAttempt || undefined)
+        }
+      >
+        <FolderCog size={16} aria-hidden="true" /> 版本设置
+      </button>
+    </div>
+  );
   return (
     <section className="native-diagnostics" aria-labelledby="diagnostics-title">
       <header className="native-page-heading">
@@ -108,45 +150,72 @@ function Diagnostics({
       )}
       {instance ? (
         <>
-          <div className="native-diagnostics-toolbar">
-            <label className="field native-diagnostics-select">
-              选择实例
-              <select
-                value={instance.id}
-                onChange={(event) => onSelectInstance(event.target.value)}
-              >
-                {store.instances.map((item) => (
-                  <option value={item.id} key={item.id}>{item.name}</option>
-                ))}
-              </select>
-            </label>
-            <button className="button" onClick={() => onEdit(instance.id, "settings")}>
-              <FolderCog size={16} aria-hidden="true" /> 版本设置
-            </button>
-          </div>
-          <NativeRuntime key={instance.id} instance={instance} onInspectAttempt={attempt=>onInspectAttempt(instance.id,attempt)} onRepair={(attempt,command)=>onEdit(instance.id,"settings",attempt,command)} initialAttempt={instance.id === initialInstance ? initialAttempt : ""} />
+          {initialInstance && initialAttempt ? (
+            <details className="diagnostic-target" key={initialInstance}>
+              <summary>
+                {instance.name}
+                <span>切换实例与设置</span>
+              </summary>
+              {toolbar}
+            </details>
+          ) : (
+            toolbar
+          )}
+          <NativeRuntime
+            savedAttempt={savedAttempt}
+            key={instance.id}
+            instance={instance}
+            onInspectAttempt={(attempt) =>
+              onInspectAttempt(instance.id, attempt)
+            }
+            onRepair={(attempt, command) =>
+              onEdit(instance.id, "settings", attempt, command)
+            }
+            initialAttempt={
+              instance.id === initialInstance ? initialAttempt : ""
+            }
+          />
         </>
       ) : store.loading ? (
-        <p className="native-empty-row" role="status">正在读取游戏实例…</p>
+        <p className="native-empty-row" role="status">
+          正在读取游戏实例…
+        </p>
       ) : missingTarget ? (
         <div className="native-empty-row diagnostics-empty">
-          <p role="status">原来选择的游戏实例已不在库中。请重新选择要查看的游戏。</p>
-          <label className="field">选择实例
-            <select value="" onChange={(event) => onSelectInstance(event.target.value)}>
-              <option value="" disabled>请选择游戏实例</option>
-              {store.instances.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+          <p role="status">
+            原来选择的游戏实例已不在库中。请重新选择要查看的游戏。
+          </p>
+          <label className="field">
+            选择实例
+            <select
+              value=""
+              onChange={(event) => onSelectInstance(event.target.value)}
+            >
+              <option value="" disabled>
+                请选择游戏实例
+              </option>
+              {store.instances.map((item) => (
+                <option key={item.id} value={item.id}>
+                  {item.name}
+                </option>
+              ))}
             </select>
           </label>
-          <button className="button" onClick={onChooseVersion}>前往游戏实例</button>
-        </div>
-      ) : !readError && !store.issues.length && (
-        <div className="native-empty-row diagnostics-empty">
-          <Terminal size={20} aria-hidden="true" />
-          <p>启动一个游戏实例后，这里会显示运行记录和日志。</p>
           <button className="button" onClick={onChooseVersion}>
-            前往游戏实例 <ChevronRight size={14} aria-hidden="true" />
+            前往游戏实例
           </button>
         </div>
+      ) : (
+        !readError &&
+        !store.issues.length && (
+          <div className="native-empty-row diagnostics-empty">
+            <Terminal size={20} aria-hidden="true" />
+            <p>启动一个游戏实例后，这里会显示运行记录和日志。</p>
+            <button className="button" onClick={onChooseVersion}>
+              前往游戏实例 <ChevronRight size={14} aria-hidden="true" />
+            </button>
+          </div>
+        )
       )}
     </section>
   );

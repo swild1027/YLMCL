@@ -1,10 +1,9 @@
 "use strict";
 const $ = (s) => document.querySelector(s);
 function applyAppearance(value) {
-  const { theme, biome, reduceMotion } = value;
+  const { theme, reduceMotion } = value;
   Object.assign(document.documentElement.dataset, {
     theme,
-    biome,
     reduceMotion,
   });
 }
@@ -622,16 +621,19 @@ function renderServerLibrary(view) {
   root.addEventListener("input", () => result.replaceChildren());
   row(take, identify);
   take.append(result);
-  for (const s of servers) {
-    const item = entry(view, s.name, s.kind + " · " + s.root);
-    item.append(
-      button("管理", async () => {
+  if (servers.length) {
+    const fleet = el("section", null, "server-fleet");
+    fleet.append(el("h2", "已接入的服务器 · " + servers.length));
+    view.prepend(fleet);
+    for (const s of servers) {
+      const item = entry(fleet, s.name, [s.kind === "Unknown" ? "核心待确认" : s.kind, s.root].filter(Boolean).join(" · "));
+      item.append(button("管理", async () => {
         needsSelection = false;
         server = s.id;
         $("#server").value = server;
         await show("overview");
-      }),
-    );
+      }));
+    }
   }
 }
 
@@ -650,6 +652,7 @@ async function show(next, mode = "Vanilla") {
   document.body.dataset.page = page;
   $("h1").textContent =
     { servers: "我的服务器", create: "新建服务端" }[page] || pages[page];
+  $("#page-target").textContent = current && !["servers", "create", "overview"].includes(page) ? current.name : "";
   const nav = $("nav");
   nav.replaceChildren();
   if (current)
@@ -707,7 +710,8 @@ async function show(next, mode = "Vanilla") {
     el("strong", current.name + (lineage ? "（测试副本）" : "")),
   );
   summary.append(identity);
-  view.append(summary);
+  if (page === "overview") view.append(summary);
+  else $("#page-target").replaceChildren(summary);
   let reviewed;
   if (lineage && page === "plugins") {
     const l = el("label", null, "toggle");
@@ -1116,6 +1120,17 @@ async function show(next, mode = "Vanilla") {
     }
   }
 }
+// Move the same native select, rather than syncing two controls or hiding a narrow one.
+const narrowRail = matchMedia("(max-width: 800px)");
+const serverPicker = $(".server-picker");
+function placeServerPicker() {
+  const hadFocus = document.activeElement === $("#server");
+  if (narrowRail.matches) $(".page-heading").append(serverPicker);
+  else $("aside").insertBefore(serverPicker, $("nav"));
+  if (hadFocus) $("#server").focus({ preventScroll: true });
+}
+placeServerPicker();
+narrowRail.addEventListener("change", placeServerPicker);
 $("#library").onclick = () => show("servers").catch((e) => note(e.message));
 $("#server").onchange = (e) => {
   needsSelection = false;

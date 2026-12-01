@@ -416,3 +416,7 @@
 ## F80 · 启动前命令退出被显示为通用文件／磁盘故障
 
 在 `a3d752d` 基线上的第三版隔离 Windows 初测中，给目标实例设置返回 9 的前置命令。记录中没有游戏会话，但诊断主提示叫玩家检查文件路径和剩余空间。见本机 `player-journeys-a3d752d/game-window-DxZ7q3/failure.png`。修正后分别触发实例与全局命令失败，提示给出来源和退出码；从匹配的表单保存，返回原记录，再用新尝试启动了同一测试 JVM。见 `local-repair-final.log`、`global-repair-final.log`。其他无来源标记的历史错误不能据此推断是全局或实例命令。
+
+## F81 · 一条长 Mod 描述会把整页按钮推出窗口
+
+用户的 Sodium 截图中，横向越过版本横幅的不只是描述，搜索和批量操作也伸出了右边界。以 `eaea56a` 工作树的原生前端在隔离 Edge 中复现：1140 CSS 像素窗口，内容区可用 917，长说明（同一句英文重复 7 次）令横向滚动宽度达到 4750；文字子项自身已经设置了省略，外层隐式网格列仍按不换行内容计算最小宽度。修正为可收缩的工作区列之后，同一输入读回 917 / 917。390、660、900、1440 像素亦验过；真实 Fabric 实例的 Sodium 行在普通用户桌面窗口核过右侧开关与选中状态。这里验证的是布局，不是所有 Windows DPI 或屏幕组合。见 [流程回归](../frontend/tests/verifyModJourney.mjs) 和本机 `<workspace>-suite-validation/operator-desk-eaea56a/mods-before-1140.png`。

@@ -1,4 +1,4 @@
-import {InstalledResourceDialog} from "./ResourceTools";
+import FileReceipt from "../components/FileReceipt";
 import {resourceNextStep} from "../lib/playerJourney";
 import type {ResourceReceipt} from "../lib/nativeResourceGateway";
 import { publishedDate, releaseType } from "../components/VersionFacts";
@@ -70,7 +70,6 @@ export default function ResourceDetail({
   const [error, setError] = useState("");
   const [linkError, setLinkError] = useState("");
   const [receipt,setReceipt]=useState<ResourceReceipt>();
-  const [inspectReceipt,inspect]=useState(false);
   const [notice, setNotice] = useState("");
   const [chosen, setChosen] = useState<ResourceFile | null>(null);
   const back = useRef<HTMLButtonElement>(null);
@@ -251,7 +250,7 @@ export default function ResourceDetail({
         </div>
         {notice && (
           <div className="receipt-result"><p className="catalog-notice" role="status">{notice}</p>
-            {receipt && receipt.project_id===project.project_id && receipt.source_id===project.source_id && <><p>{resourceNextStep(receipt.relative_path)}</p><button type="button" className="text-button" onClick={()=>inspect(true)}>核对本次安装</button><button type="button" className="text-button" onClick={()=>{
+            {receipt && receipt.project_id===project.project_id && receipt.source_id===project.source_id && <><p>{resourceNextStep(receipt.relative_path)}</p><FileReceipt key={receipt.receipt_id} receipt={receipt} /><button type="button" className="text-button" onClick={()=>{
               const mod=receipt.relative_path.replaceAll("\\","/").split("/").at(-2)?.toLowerCase()==="mods";
               location.hash="instances?"+new URLSearchParams({version:receipt.instance_id,tab:mod?"mods":"overview"});
               history.replaceState({versionParent:"download"},"");
@@ -365,7 +364,6 @@ export default function ResourceDetail({
           }}
         />
       )}
-      {inspectReceipt&&receipt&&<InstalledResourceDialog instanceId={receipt.instance_id} receiptId={receipt.receipt_id} onClose={()=>inspect(false)}/>}
     </article>
   );
 }

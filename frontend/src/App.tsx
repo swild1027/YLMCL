@@ -205,7 +205,7 @@ export default function App() {
     }
     if(command==="global" && route==="tools")navigate("settings?section=defaults");
     else navigate(`instances?${new URLSearchParams({ version: id, tab })}`);
-    history.replaceState({ versionParent: route, commandRepair: !!command }, "");
+    history.replaceState({ versionParent: route, commandRepair: !!command, repairAttempt: route === "tools" ? (attempt ?? versionParams.get("attempt")) : null, repairInstance: id }, "");
   };
   const changeVersionTab = (tab: VersionTab) => {
     const params = new URLSearchParams(versionParams);

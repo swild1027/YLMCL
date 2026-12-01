@@ -17,7 +17,9 @@ async function renderDashboard(
   deck.append(summary);
   const block = $(".block").cloneNode();
   block.className = "command-block";
-  summary.append(block);
+  const drawing = $("#rack-drawing").content.firstElementChild.cloneNode(true);
+  drawing.append(block);
+  summary.append(drawing);
   const core = [
     facts.kind === "Unknown" ? "核心待确认" : facts.kind,
     facts.version,
@@ -47,11 +49,16 @@ async function renderDashboard(
   ].map(([label, key, unit]) => {
     const tile = el("div");
     const value = el("dd");
-    tile.append(el("dt", label), value);
+    const availability = el("small");
+    tile.append(el("dt", label), value, availability);
     telemetry.append(tile);
-    return { value, key, unit };
+    return { value, availability, key, unit };
   });
-  control.append(telemetry);
+  const readings = el("div");
+  readings.append(telemetry);
+  const offlineReadings = el("div");
+  offlineReadings.append(el("strong", "运行读数"), el("br"), el("small", "开服后显示在线玩家数、TPS 和内存占用。"));
+  control.prepend(readings, offlineReadings);
   deck.append(control);
   const review = lineage && el("input");
   if (review) {
@@ -68,6 +75,9 @@ async function renderDashboard(
   let worldDetail;
   function repaint(pending) {
     const shown = pending || status.state;
+    const noProcess = shown === "stopped" || shown === "failed";
+    readings.hidden = noProcess;
+    offlineReadings.hidden = !noProcess;
     updateTpsWarning(warning, shown === "running" ? status.telemetry : null);
     if (state.dataset.state !== shown) {
       state.dataset.state = shown;
@@ -100,7 +110,7 @@ async function renderDashboard(
     power.classList.toggle("danger", !offline() || pending === "stopping");
     power.disabled = !!pending || status.state === "stopping";
     refresh.disabled = !!pending;
-    for (const { value, key, unit } of gauges) {
+    for (const { value, availability, key, unit } of gauges) {
       const number = status.telemetry?.[key];
       const available = !offline() && Number.isFinite(number) && number >= 0;
       const display = available
@@ -108,6 +118,8 @@ async function renderDashboard(
         : "—";
       const hint = available ? "" : offline() ? "服务器离线" : "暂未采集";
       if (value.textContent !== display) value.textContent = display;
+      const visibleHint = available || noProcess ? "" : "暂未采集";
+      if (availability.textContent !== visibleHint) availability.textContent = visibleHint;
       if (value.title !== hint) value.title = hint;
       if (hint) value.setAttribute("aria-label", hint);
       else value.removeAttribute("aria-label");

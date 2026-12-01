@@ -62,6 +62,7 @@ export default function NativeInstanceEditor({
   onTabChange,
   commandRepair,
   fromDiagnostics,
+  onRepairSaved,
   backLabel,
   onBackToLibrary,
   onOpenJob,
@@ -76,6 +77,7 @@ export default function NativeInstanceEditor({
   onTabChange: (tab: VersionTab) => void;
   commandRepair:boolean;
   fromDiagnostics:boolean;
+  onRepairSaved: () => void;
   backLabel: string;
   onBackToLibrary: () => void;
   onOpenJob: (id: string) => void;
@@ -542,7 +544,7 @@ export default function NativeInstanceEditor({
                             ),
                           ),
                     );
-                    if(fromDiagnostics && tab==="settings")onBackToLibrary();
+                    if(fromDiagnostics && tab==="settings")onRepairSaved();
                   },
                   "已保存。",
                 )

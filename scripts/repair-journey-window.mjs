@@ -50,7 +50,7 @@ export async function verifyRepairJourney({
       location.hash = "download?category=tasks&task=" + encodeURIComponent(k);
     }, task);
     const launch = page.getByRole("button", {
-      name: "启动「" + instance.name + "」",
+      name: "启动游戏「" + instance.name + "」",
       exact: true,
     });
     await launch.click();
@@ -63,6 +63,9 @@ export async function verifyRepairJourney({
     const failed = new URLSearchParams(failureHash.split("?")[1]);
     assert.equal(failed.get("instance"), instance.id);
     assert.ok(failed.get("attempt"));
+    const retryButton = page.locator(".native-diagnostics [data-action=launch]");
+    assert.ok(!(await retryButton.getAttribute("class")).includes("button-primary"));
+    assert.ok((await page.getByRole("button", { name: global ? "检查全局启动前命令" : "检查实例启动前命令" }).getAttribute("class")).includes("button-primary"));
     await page.screenshot({ path: path.join(dir, "failure.png") });
     await page
       .getByRole("button", {
@@ -97,7 +100,9 @@ export async function verifyRepairJourney({
       ).settings.pre_launch_command,
       undefined,
     );
-    await page.locator(".native-diagnostics [data-action=launch]").click();
+    await page.getByText(/设置已保存。重试会生成新记录/).waitFor();
+    assert.ok((await retryButton.getAttribute("class")).includes("button-primary"));
+    await retryButton.click();
     await page.waitForFunction((old) => location.hash !== old, failureHash);
     const retry = new URLSearchParams(new URL(page.url()).hash.split("?")[1]);
     assert.equal(retry.get("instance"), instance.id);

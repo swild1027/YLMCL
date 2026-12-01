@@ -172,10 +172,7 @@ try {
       Buffer.from((await send("Page.captureScreenshot")).data, "base64"),
     );
   assert.equal((await invoke("suite_info")).installed, false);
-  assert.equal(
-    await run('document.querySelector(".workspace-nav").textContent'),
-    "客户端模式",
-  );
+  assert.equal(await run('!!document.querySelector(".workspace-nav .server-tab")'), false);
   assert.equal(await run('!!document.querySelector("iframe")'), false);
   await send("Emulation.setDeviceMetricsOverride", {
     width: 1280,
@@ -659,6 +656,7 @@ try {
   const originalAppearance = await run(
     "({...document.documentElement.dataset})",
   );
+  const operatorPalettes = new Map();
   for (const theme of ["dark", "light"]) {
     for (const biome of [
       "forest",
@@ -671,7 +669,11 @@ try {
       await run(
         `Object.assign(document.documentElement.dataset,${JSON.stringify({ theme, biome })});void 0`,
       );
-      const hostPalette = await run(palette);
+      const hostPalette = await run(palette.replace("getComputedStyle(document.documentElement)", 'getComputedStyle(document.querySelector(".suite-shell"))'));
+      const playerPalette = await run(palette);
+      assert.notEqual(hostPalette, playerPalette, "operator and player must retain distinct identities");
+      if (operatorPalettes.has(theme)) assert.equal(hostPalette, operatorPalettes.get(theme));
+      else operatorPalettes.set(theme, hostPalette);
       await poll(
         async () => (await inFrame(palette)) === hostPalette,
         `${theme} ${biome} palette`,
@@ -684,6 +686,7 @@ try {
       }
     }
   }
+  assert.notEqual(operatorPalettes.get("light"), operatorPalettes.get("dark"));
   await run(
     `Object.assign(document.documentElement.dataset,${JSON.stringify(originalAppearance)});void 0`,
   );
@@ -811,10 +814,7 @@ try {
   assert.match(retirement, /套件已停用/);
   const retireMs = Math.round(performance.now() - started);
   assert.equal((await invoke("suite_info")).installed, false);
-  assert.equal(
-    await run('document.querySelector(".workspace-nav").textContent'),
-    "客户端模式",
-  );
+  assert.equal(await run('!!document.querySelector(".workspace-nav .server-tab")'), false);
 
   const activateAndReload = async (bundle) => {
     await invoke("suite_install_local", { path: bundle });

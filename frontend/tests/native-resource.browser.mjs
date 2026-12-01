@@ -678,14 +678,14 @@ try {
           ...(category === "datapack" ? { world_id: "TestWorld" } : {}),
         });
         await page.getByRole("button",{name:"核对本次安装"}).click();
-        const receiptReview=page.getByRole("dialog",{name:"已安装资源"});
-        assert.equal(await receiptReview.getByLabel("目标实例").inputValue(),"instance-a");
-        await receiptReview.locator('li[data-received="true"]').getByText("本次安装").waitFor();
+        const receiptReview=page.getByRole("region",{name:"本次文件核对"});
+        assert.equal(await page.getByRole("dialog").count(),0);
+        assert.equal(await receiptReview.getByRole("button",{name:/移除|停用/}).count(),0);
         await receiptReview.getByText("文件大小和摘要与收据一致。").waitFor();
         await page.evaluate(()=>{window.probeMissing=true});
         await receiptReview.getByRole("button",{name:"重新核对"}).click();
         await receiptReview.getByText("磁盘上未找到收据中的文件。").waitFor();
-        await page.keyboard.press("Escape");
+        await page.getByRole("button",{name:"收起文件核对"}).click();
         await page.getByRole("button",{name:"打开目标实例"}).click();
         assert.equal(new URLSearchParams(new URL(page.url()).hash.split("?")[1]).get("version"),"instance-a");
         await page.getByRole("button",{name:"返回资源详情"}).click();

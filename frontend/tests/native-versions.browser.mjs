@@ -79,7 +79,7 @@ try {
     if (location.search === "?mod-journey") {
       mods = [
         ["sodium", "Sodium", "0.5.11", "优化客户端区块渲染", true],
-        ["iris", "Iris", "1.7.6", "光影包支持", true],
+        ["iris", "Iris", "1.7.6", "光影包支持 · " + "Long release information and rendering details. ".repeat(9), true],
         ["lithium", "Lithium", "0.11.3", "优化游戏逻辑", true],
         ["map", "Xaero’s Minimap", "24.7.1", "小地图与路径标记", false],
       ].map(([id, name, version, description, enabled]) => {
@@ -1159,7 +1159,10 @@ try {
   await page.getByRole("textbox", { name: /可以删改/ }).fill("自选求助内容");
   await page.getByRole("button", { name: "关闭", exact: true }).last().click();
   const failedRoute=new URL(page.url()).hash;
-  await record.getByRole("button",{name:"调整此实例的启动设置"}).click();
+  assert.equal(await record.getByRole("button", { name: /检查.*命令|调整此实例的启动设置/ }).count(), 0);
+  await record.getByRole("button", { name: "打开实例目录" }).waitFor();
+  await page.locator(".diagnostic-target > summary").click();
+  await page.locator(".native-diagnostics-toolbar").getByRole("button", { name: "版本设置" }).click();
   await dialog.getByLabel("游戏窗口标题").fill("重试时使用这个标题");
   await page.evaluate(()=>{window.refuseRepairSave=true});
   await dialog.getByRole("button",{name:"保存并返回诊断"}).click();

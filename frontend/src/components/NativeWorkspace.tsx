@@ -75,6 +75,12 @@ export default function NativeWorkspace({
   const [libraryVisited, setLibraryVisited] = useState(route === "instances");
   const [deleting, setDeleting] = useState("");
   const [libraryRevision, setLibraryRevision] = useState(0);
+  const [savedRepair, setSavedRepair] = useState<{ id: string; attempt: string } | null>(null);
+  function returnAfterSave() {
+    const { repairInstance, repairAttempt } = history.state ?? {};
+    if (repairInstance && repairAttempt) setSavedRepair({ id: repairInstance, attempt: repairAttempt });
+    onBackToLibrary();
+  }
   const refreshInstances = store.refresh;
   const refreshVersions = useCallback(async () => {
     setLibraryRevision((value) => value + 1);
@@ -110,7 +116,7 @@ export default function NativeWorkspace({
             <NativeSettings
               appearance={appearance}
               onAppearanceChange={onAppearanceChange}
-              onRepairReturn={commandRepair && fromDiagnostics ? onBackToLibrary:undefined}
+              onRepairReturn={commandRepair && fromDiagnostics ? returnAfterSave:undefined}
               section={settingsSection}
             />
           ) : route === "java" || route === "tools" ? (
@@ -120,6 +126,7 @@ export default function NativeWorkspace({
               mode={route}
               initialInstance={diagnosticsInstance}
               initialAttempt={diagnosticsAttempt}
+              savedAttempt={savedRepair?.id === diagnosticsInstance ? savedRepair.attempt : ""}
               onSelectInstance={onViewDiagnostics}
               onEdit={openVersion}
               onChooseVersion={onChooseVersion}
@@ -163,6 +170,7 @@ export default function NativeWorkspace({
             key={instance.id}
             commandRepair={commandRepair}
             fromDiagnostics={fromDiagnostics}
+            onRepairSaved={returnAfterSave}
             backLabel={backLabel}
             onBackToLibrary={onBackToLibrary}
             tab={versionTab}

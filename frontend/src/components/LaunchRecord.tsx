@@ -1,11 +1,12 @@
 import { failedCommandScope, type CommandScope } from "../lib/playerJourney";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import type {
   InstanceSummary,
   LaunchAttempt,
   SessionReport,
 } from "../lib/nativeInstancesGateway";
-import { getErrorMessage } from "../lib/gateway";
+import { nativeVersions } from "../lib/nativeVersionsGateway";
+import { getErrorMessage, isDiskSpaceError } from "../lib/gateway";
 import { downloadTaskHash } from "../lib/downloadCenter";
 import Dialog from "./Dialog";
 
@@ -33,6 +34,8 @@ export default function LaunchRecord({
   selected,
   onSelect,
   onRepair,
+  settingsSaved,
+  launchButton,
   sessions,
 }: {
   instance: InstanceSummary;
@@ -41,10 +44,13 @@ export default function LaunchRecord({
   onSelect: (id: string) => void;
   onRepair?: (id: string, command?: CommandScope) => void;
   sessions: SessionReport[];
+  settingsSaved: boolean;
+  launchButton: ReactNode;
 }) {
   const command = failedCommandScope(selected.error?.message);
   const [help, setHelp] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
+  const [directoryError, setDirectoryError] = useState("");
   const [other, setOther] = useState("");
   const comparison = records.find(
     (attempt) => attempt.id === other && attempt.id !== selected.id,
@@ -69,7 +75,10 @@ export default function LaunchRecord({
   }
   return (
     <div className="runtime-record">
-      <h3>{instance.name} 的启动记录</h3>
+      <header className="attempt-heading">
+        <h3>{selected.error ? "这次启动受阻" : "本次启动记录"}</h3>
+        <time>{time(selected.started_unix_ms)}</time>
+      </header>
       <p
         role="status"
         className="runtime-conclusion"
@@ -77,44 +86,47 @@ export default function LaunchRecord({
       >
         {outcome(selected, sessions)}
       </p>
-      {onRepair &&
-        (selected.error ||
-          sessions.some(
-            (s) =>
-              s.session_id === selected.session_id &&
-              s.exit_code != null &&
-              s.exit_code !== 0,
-          )) && (
-          <div className="journey-repair">
+      {settingsSaved && (
+        <p className="repair-saved" role="status">
+          设置已保存。重试会生成新记录，这次失败记录仍然保留。
+        </p>
+      )}
+      <div className="journey-repair">
+        {settingsSaved && launchButton}
+        {command && onRepair && (
+          <button
+            type="button"
+            className={"button" + (settingsSaved ? "" : " button-primary")}
+            onClick={() => onRepair(selected.id, command)}
+          >
+            {command === "global" ? "检查全局启动前命令" : "检查实例启动前命令"}
+          </button>
+        )}
+        {!command &&
+          selected.error &&
+          isDiskSpaceError(selected.error.message) && (
             <button
               type="button"
               className="button"
-              onClick={() => onRepair(selected.id, command)}
+              onClick={async () => {
+                setDirectoryError("");
+                try {
+                  await nativeVersions.openDirectory(instance.id, "version");
+                } catch (error) {
+                  setDirectoryError(getErrorMessage(error));
+                }
+              }}
             >
-              {command === "global"
-                ? "检查全局启动前命令"
-                : command === "instance"
-                  ? "检查实例启动前命令"
-                  : "调整此实例的启动设置"}
+              打开实例目录
             </button>
-            <p>保存后回到这次记录，再决定是否重新启动。</p>
-          </div>
-        )}
-      <label className="field">
-        查看哪一次启动
-        <select value={selected.id} onChange={(e) => onSelect(e.target.value)}>
-          {records.map((r) => (
-            <option value={r.id} key={r.id}>
-              {time(r.started_unix_ms)} ·{" "}
-              {r.error
-                ? "启动受阻"
-                : r.session_id
-                  ? "已创建进程"
-                  : "已收到请求"}
-            </option>
-          ))}
-        </select>
-      </label>
+          )}
+        {!settingsSaved && launchButton}
+      </div>
+      {directoryError && (
+        <p className="inline-error" role="alert">
+          {directoryError}
+        </p>
+      )}
       {selected.error && !selected.session_id && (
         <p>本次没有游戏日志。处理上面的原因后，可以重新启动。</p>
       )}
@@ -133,7 +145,25 @@ export default function LaunchRecord({
         准备求助摘要
       </button>
       <details>
-        <summary>技术细节</summary>
+        <summary>启动历史与技术细节</summary>
+        <label className="field">
+          查看哪一次启动
+          <select
+            value={selected.id}
+            onChange={(e) => onSelect(e.target.value)}
+          >
+            {records.map((r) => (
+              <option value={r.id} key={r.id}>
+                {time(r.started_unix_ms)} ·{" "}
+                {r.error
+                  ? "启动受阻"
+                  : r.session_id
+                    ? "已创建进程"
+                    : "已收到请求"}
+              </option>
+            ))}
+          </select>
+        </label>
         <p>
           启动编号 <code>{selected.id}</code>
         </p>

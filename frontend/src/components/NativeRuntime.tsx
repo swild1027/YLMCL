@@ -27,6 +27,7 @@ export default function NativeRuntime({
   onInspectAttempt,
   onRepair,
   initialAttempt = "",
+  savedAttempt = "",
   instanceLogin,
   autoStart = false,
   onInstall,
@@ -35,6 +36,7 @@ export default function NativeRuntime({
   instance: InstanceSummary;
   compact?: boolean;
   initialAttempt?: string;
+  savedAttempt?: string;
   onInspectAttempt?:(attempt:string)=>void;
   onRepair?:(attempt:string,command?:import("../lib/playerJourney").CommandScope)=>void;
   instanceLogin?: VersionLogin | "loading" | "unknown";
@@ -288,20 +290,14 @@ export default function NativeRuntime({
     if (logView.current) logView.current.scrollTop = logView.current.scrollHeight;
   }, [log]);
 
-  return (
-    <section
-      className={compact ? "native-runtime-compact" : "native-runtime"}
-      aria-label={`运行 ${instance.name}`}
-    >
-      {!compact && record && <LaunchRecord key={record.id} instance={instance} records={records} selected={record}
-        sessions={sessions} onRepair={onRepair} onSelect={(id) => { logRead.current++; setViewId(id); onInspectAttempt?.(id); setLog(null); setLogMessage(""); }} />}
-      {!compact && recordError && <p className="inline-error" role="alert">启动记录暂时无法读取。{recordError}</p>}
-      {!compact && viewId && !record && !recordError && !checkingSessions && !launching && <p role="status">暂未找到指定的启动记录。</p>}
-      <div className="button-group">
-        {instance.installed ? (
+  const failedRecord = !compact && !!record && (!!record.error || sessions.some(
+    s => s.session_id === record.session_id && s.exit_code != null && s.exit_code !== 0,
+  ));
+  const settingsSaved = !!record && record.id === savedAttempt;
+  const launchButton = instance.installed ? (
           <button
             data-action="launch"
-            className="button button-primary"
+            className={"button" + (failedRecord && !settingsSaved ? "" : " button-primary")}
             disabled={launching || launchPending || running || accountUnavailable}
             onClick={() => void launch()}
           >
@@ -310,17 +306,29 @@ export default function NativeRuntime({
               ? "正在准备启动…"
               : running
                 ? "游戏正在运行"
-                : "启动游戏"}
+                : failedRecord ? "重试此实例" : "启动游戏"}
           </button>
         ) : onInstall ? (
           <button
-            className="button button-primary"
+            className={"button" + (failedRecord && !settingsSaved ? "" : " button-primary")}
             disabled={!onInstall || launching}
             onClick={onInstall}
           >
             <Wrench size={16} /> 安装 / 校验实例
           </button>
-        ) : <span className="runtime-not-installed">实例尚未安装</span>}
+        ) : <span className="runtime-not-installed">实例尚未安装</span>;
+
+  return (
+    <section
+      className={compact ? "native-runtime-compact" : "native-runtime"}
+      aria-label={`运行 ${instance.name}`}
+    >
+      {!compact && record && <LaunchRecord key={record.id} instance={instance} records={records} selected={record}
+        launchButton={launchButton} settingsSaved={settingsSaved} sessions={sessions} onRepair={onRepair} onSelect={(id) => { logRead.current++; setViewId(id); onInspectAttempt?.(id); setLog(null); setLogMessage(""); }} />}
+      {!compact && recordError && <p className="inline-error" role="alert">启动记录暂时无法读取。{recordError}</p>}
+      {!compact && viewId && !record && !recordError && !checkingSessions && !launching && <p role="status">暂未找到指定的启动记录。</p>}
+      <div className="button-group">
+        {(!record || compact) && launchButton}
         {!compact && (
           <>
             <button

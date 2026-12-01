@@ -129,7 +129,7 @@ try {
         throw Error("安装连续三分钟无阶段、字节或文件进度");
       await sleep(4000);
     }
-    await page.getByRole("button", { name: "启动「" + title + "」" }).waitFor();
+    await page.getByRole("button", { name: "启动游戏「" + title + "」" }).waitFor();
     const instance = (await invoke("list_instances")).instances.find(
       (i) => i.id === result.instance,
     );
@@ -158,7 +158,7 @@ try {
     await page
       .getByRole("button", { name: "核对本次安装" })
       .click({ timeout: 90000 });
-    const row = page.locator('.managed-resource-list li[data-received="true"]');
+    const row = page.getByRole("region", { name: "本次文件核对" });
     await row.waitFor();
     await row
       .getByText("文件大小和摘要与收据一致。", { exact: true })
@@ -174,7 +174,7 @@ try {
     );
     result.receipt = r.receipt_id;
     await page.screenshot({ path: path.join(scratch, "03-receipt.png") });
-    await page.keyboard.press("Escape");
+    await page.getByRole("button", { name: "收起文件核对" }).click();
     await page.getByRole("button", { name: "打开目标实例" }).click();
     await page.getByRole("tab", { name: "Mod 管理", selected: true }).waitFor();
     await page.getByRole("button", { name: "返回资源详情" }).click();

@@ -8,12 +8,11 @@ import {
 } from "../lib/playerJourney";
 import type { DownloadTaskSnapshot } from "../lib/nativeDownloadTasks";
 import Dialog from "./Dialog";
+import FileReceipt from "./FileReceipt";
+import { loaderLabel } from "../lib/resourcePresentation";
 const Runtime = lazy(() => import("./NativeRuntime"));
-const Installed = lazy(() =>
-  import("../pages/ResourceTools").then((m) => ({
-    default: m.InstalledResourceDialog,
-  })),
-);
+export const gameInstallKind = (kind: DownloadTaskSnapshot["kind"]) =>
+  ["install", "pack", "pack_import"].includes(kind);
 
 export default function TaskResultActions({
   task,
@@ -23,36 +22,51 @@ export default function TaskResultActions({
   const id = task.instance_id!;
   const { instances, refresh, error, loading, refreshing } =
     useNativeInstances();
-  const [open, setOpen] = useState<"launch" | "receipt" | null>(null);
+  const [open, setOpen] = useState(false);
   useEffect(() => {
     void refresh().catch(() => {});
   }, [refresh, id, task.task_id]);
   const instance = instances.find((i) => i.id === id);
   const receipt =
     task.kind === "resource" ? receiptFromResult(task.result, id) : null;
-  const game = ["install", "pack", "pack_import"].includes(task.kind);
+  const game = gameInstallKind(task.kind);
+  const Title = game ? "h2" : "h3";
+  const manageMods =
+    task.kind === "mod_update" ||
+    receipt?.relative_path
+      .replaceAll("\\", "/")
+      .split("/")
+      .at(-2)
+      ?.toLowerCase() === "mods";
   const ready = !!instance && !error && !loading && !refreshing;
   const detail =
     "#instances?" +
     new URLSearchParams({
       version: id,
-      tab: task.kind === "mod_update" ? "mods" : "overview",
+      tab: manageMods ? "mods" : "overview",
       fromTask: task.task_id,
     });
   return (
     <section className="journey-result" aria-label="安装结果">
       <div>
-        <small>{receipt ? "安装记录" : "目标实例"}</small>
-        <h3>
+        <Title>
           {instance?.name ??
             (loading || refreshing ? "正在读取实例…" : "实例不在当前列表")}
-        </h3>
+        </Title>
         {receipt && <p>{resourceNextStep(receipt.relative_path)}</p>}
         {game && ready && (
           <p>
-            {instance.installed
-              ? "安装已完成，可以启动这份游戏。"
-              : "实例已登记，还需要完成游戏安装。"}
+            {instance.components
+              .map(
+                (c) =>
+                  (c.id === "game" || c.id === "minecraft"
+                    ? "Minecraft"
+                    : loaderLabel(c.id)) +
+                  " " +
+                  c.version,
+              )
+              .join(" · ")}
+            {!instance.installed && " · 尚需完成游戏安装"}
           </p>
         )}
         {error && (
@@ -71,26 +85,26 @@ export default function TaskResultActions({
         {game && ready && instance.installed && (
           <button
             className="button button-primary"
-            onClick={() => setOpen("launch")}
+            aria-label={"启动游戏「" + instance.name + "」"}
+            onClick={() => setOpen(true)}
           >
             <Play size={15} />
-            启动「{instance.name}」
-          </button>
-        )}
-        {receipt && ready && (
-          <button
-            className="button button-primary"
-            onClick={() => setOpen("receipt")}
-          >
-            核对本次安装
+            启动游戏
           </button>
         )}
         <a className="button task-result-link" href={detail}>
-          查看游戏实例 <ArrowRight size={15} />
+          {manageMods ? "打开 Mod 管理" : "查看游戏实例"}{" "}
+          <ArrowRight size={15} />
         </a>
       </div>
-      {open === "launch" && instance && (
-        <Dialog title={"启动 · " + instance.name} onClose={() => setOpen(null)}>
+      {receipt && ready && (
+        <FileReceipt key={receipt.receipt_id} receipt={receipt} />
+      )}
+      {open && instance && (
+        <Dialog
+          title={"启动 · " + instance.name}
+          onClose={() => setOpen(false)}
+        >
           <div className="dialog-body">
             <Suspense fallback={<p role="status">正在读取启动条件…</p>}>
               <Runtime
@@ -99,22 +113,13 @@ export default function TaskResultActions({
                 compact
                 autoStart
                 onViewDiagnostics={(attempt) => {
-                  setOpen(null);
+                  setOpen(false);
                   location.hash = diagnosticsHash(id, attempt);
                 }}
               />
             </Suspense>
           </div>
         </Dialog>
-      )}
-      {open === "receipt" && receipt && (
-        <Suspense fallback={<p role="status">正在读取安装记录…</p>}>
-          <Installed
-            instanceId={id}
-            receiptId={receipt.receipt_id}
-            onClose={() => setOpen(null)}
-          />
-        </Suspense>
       )}
     </section>
   );
