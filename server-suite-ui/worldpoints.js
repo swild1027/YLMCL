@@ -42,9 +42,25 @@ function confirmPointAction(view, title, description, action) {
   dialog.showModal();
   cancel.focus();
 }
-async function renderWorldPoints(view, status) {
-  const id = server,
-    stopped = ["stopped", "failed"].includes(status.state);
+function pointModeHint(mode, stopped) {
+  if (mode.pending) return "有一次取点尚未收尾。继续保存不会重新取点。";
+  if (!mode.supported)
+    return "当前启动入口已改变，不会向其他版本加载取点组件。";
+  if (mode.active) return "无需停服；固定存档时游戏可能短暂停顿。";
+  if (!mode.enabled)
+    return stopped
+      ? "Forge 1.20.1 · 47.4.0，可在玩家在线时手动留点。"
+      : "正常停服后可启用，不会替你重启。";
+  if (!mode.installed)
+    return "组件缺失或与内置版本不同。停服后可补装；不会覆盖已有的不同文件。";
+  if (mode.state === "starting") return "正在等待服务器就绪，无需重复启动。";
+  return stopped
+    ? "下次从工作台启动 Forge 47.4.0 后生效。"
+    : "本次运行未启用组件，请停服核对启动入口。";
+}
+async function renderWorldPoints(view, status, stateBadge) {
+  const id = server;
+  let stopped = ["stopped", "failed"].includes(status.state);
   const intro = group(view, "给当前世界留一个回退点");
   intro.classList.add("worldpoint-create");
   intro.append(
@@ -53,37 +69,167 @@ async function renderWorldPoints(view, status) {
       "只保护识别到的世界目录，包含其中的维度和玩家数据。相同的数据块只存一次；插件、核心和外部数据库不在范围内。",
     ),
   );
+  const modeBar = el("div", null, "worldpoint-mode");
+  intro.append(modeBar);
   const name = inputText(intro, "回退点名称（可选）");
   name.placeholder = "例如：开荒第一周";
   name.maxLength = 80;
   const progress = el("p");
   progress.setAttribute("role", "status");
-  const create = button(
-    "创建世界回退点",
-    async () => {
-      progress.textContent = "正在读取世界并保存新增数据块…";
-      try {
-        const result = await rpc("createWorldPoint", {
+  let mode,
+    busy = false;
+  const create = buttonElement("创建世界回退点", true);
+  create.disabled = true;
+  create.onclick = async () => {
+    if (busy || create.disabled) return;
+    busy = true;
+    create.disabled = true;
+    intro.setAttribute("aria-busy", "true");
+    const online = mode.active || Boolean(mode.pending);
+    progress.textContent = online
+      ? "正在固定世界并保存新增数据块，可以离开此页。"
+      : "正在读取世界并保存新增数据块…";
+    try {
+      const result = await rpc(
+        online ? "createOnlinePoint" : "createWorldPoint",
+        {
           id,
-          name: name.value,
-          requestId: intent(),
+          name: mode.pending?.name ?? name.value,
+          requestId: mode.pending?.requestId ?? intent(),
+        },
+      );
+      if (!view.isConnected) return;
+      selected = result.id;
+      name.value = "";
+      await load();
+      progress.textContent =
+        "回退点已保存 · 新增块数据 " +
+        backupSize(result.addedPackedBytes) +
+        (result.stagingRetained ? "。临时副本未清理，可继续处理。" : "");
+    } catch (e) {
+      if (view.isConnected) progress.textContent = e.message;
+    } finally {
+      busy = false;
+      intro.removeAttribute("aria-busy");
+      if (view.isConnected)
+        await refreshMode().catch((e) => {
+          progress.textContent += " · " + e.message;
         });
-        if (!view.isConnected) return;
-        selected = result.id;
-        name.value = "";
-        await load();
-        progress.textContent =
-          "回退点已保存 · 新增块数据 " + backupSize(result.addedPackedBytes);
-      } catch (e) {
-        if (view.isConnected) progress.textContent = e.message;
-      }
-    },
-    true,
-  );
-  create.disabled = !stopped;
+    }
+  };
   intro.append(create, progress);
-  if (!stopped)
-    progress.textContent = "世界运行中。请保存并停服后创建；不会自动停服。";
+  async function refreshMode() {
+    const lastPending = mode?.pending?.requestId;
+    mode = await rpc("onlinePointMode", { id });
+    if (!view.isConnected) return;
+    stateBadge.textContent = states[mode.state] || mode.state;
+    stateBadge.dataset.state = mode.state;
+    stopped = ["stopped", "failed"].includes(mode.state);
+    const rollback = view.querySelector("[data-world-rollback]");
+    if (rollback) rollback.disabled = !stopped;
+    if (
+      ["starting", "stopping"].includes(mode.state) ||
+      (mode.pending && !busy)
+    ) {
+      clearTimeout(dashboardTimer);
+      dashboardTimer = setTimeout(() => {
+        if (view.isConnected) refreshMode().catch((e) => note(e.message));
+      }, 2000);
+    }
+    modeBar.replaceChildren();
+    create.textContent = mode.pending
+      ? "继续保存这次回退点"
+      : mode.active
+        ? "创建在线回退点"
+        : "创建世界回退点";
+    create.disabled = busy || !(stopped || mode.active || mode.pending);
+    name.disabled = Boolean(mode.pending);
+    if (mode.pending) name.value = mode.pending.name;
+    if (lastPending && !mode.pending) await load();
+    if (!view.isConnected) return;
+    if (!mode.supported && !mode.enabled && !mode.pending) {
+      modeBar.hidden = stopped;
+      if (!stopped)
+        modeBar.append(el("p", "此启动入口只支持停服取点。不会自动停服。"));
+      return;
+    }
+    modeBar.hidden = false;
+    const info = el("div");
+    info.append(
+      el(
+        "strong",
+        mode.active
+          ? "在线取点已启用"
+          : mode.enabled
+            ? "已配置在线取点"
+            : "可启用在线取点",
+      ),
+    );
+    info.append(el("p", pointModeHint(mode, stopped)));
+    modeBar.append(info);
+    if (stopped && mode.pending) {
+      const task = mode.pending.requestId;
+      modeBar.append(
+        taskButton("放弃未完成任务…", () =>
+          confirmPointAction(
+            view,
+            "放弃未完成的取点？",
+            "只清理这次任务的临时文件，不会删除已保存的回退点或改写世界。",
+            {
+              label: "放弃",
+              run: async () => {
+                await rpc("discardOnlinePoint", {
+                  id,
+                  task,
+                  requestId: intent(),
+                });
+                await refreshMode();
+                name.value = "";
+                progress.textContent = "已清理这次任务，可以重新创建回退点。";
+              },
+            },
+          ),
+        ),
+      );
+    }
+    if (stopped && mode.enabled && !mode.installed && mode.supported) {
+      modeBar.append(
+        taskButton("补装内置组件", async () => {
+          await rpc("setOnlinePoints", {
+            id,
+            enabled: true,
+            requestId: intent(),
+          });
+          await refreshMode();
+        }),
+      );
+    }
+    if (stopped && !mode.pending) {
+      const enable = !mode.enabled;
+      modeBar.append(
+        taskButton(enable ? "启用在线取点…" : "关闭在线取点…", () =>
+          confirmPointAction(
+            view,
+            enable ? "启用在线取点？" : "关闭在线取点？",
+            enable
+              ? "将内置组件放入服务端 mods，下次用工作台开服时生效。每次取点临时需要约一份世界的空间；不会修改整合包原有备份计划。"
+              : "下次启动不再连接取点组件。已保存的点和原有模组文件都会保留。",
+            {
+              label: enable ? "启用" : "关闭",
+              run: async () => {
+                await rpc("setOnlinePoints", {
+                  id,
+                  enabled: enable,
+                  requestId: intent(),
+                });
+                await refreshMode();
+              },
+            },
+          ),
+        ),
+      );
+    }
+  }
   const panel = group(view, "已保存的回退点"),
     summary = el("p"),
     body = el("div");
@@ -159,6 +305,7 @@ async function renderWorldPoints(view, status) {
         ),
       );
       rollback.disabled = !stopped;
+      rollback.dataset.worldRollback = "";
       row(
         detail,
         button(
@@ -227,7 +374,7 @@ async function renderWorldPoints(view, status) {
       note("整理完成，本次释放 " + backupSize(v.releasedBytes));
     }),
   );
-  await load();
+  await Promise.all([load(), refreshMode()]);
 }
 
 async function renderPanelBackups(view, current) {

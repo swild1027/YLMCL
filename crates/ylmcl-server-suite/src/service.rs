@@ -365,6 +365,7 @@ impl Service {
         let _disk = if matches!(
             op,
             "verifyBackup"
+                | "createOnlinePoint"
                 | "applyWorldPoint"
                 | "createWorldPoint"
                 | "restoreWorldPoint"
@@ -456,6 +457,9 @@ impl Service {
         let _directory = if matches!(
             op,
             "start"
+                | "setOnlinePoints"
+                | "discardOnlinePoint"
+                | "createOnlinePoint"
                 | "applyWorldPoint"
                 | "createWorldPoint"
                 | "maintain"
@@ -484,6 +488,28 @@ impl Service {
             server.lease = None
         }
         match op {
+            "onlinePointMode" => {
+                return crate::worldpoints::online::mode(
+                    &dir,
+                    &root,
+                    server.runtime.capture_generation,
+                    &status["state"],
+                )
+            }
+            "createOnlinePoint" => {
+                let active = server.runtime.capture_generation;
+                let _scope = FileLease::try_acquire(&dir.join("registration.lease"), true)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("这台服正在解除管理")?;
+                drop(server);
+                return crate::worldpoints::online::take(
+                    &dir,
+                    &root,
+                    &req,
+                    active,
+                    status["state"] == "running",
+                );
+            }
             "checkWorldCard" => {
                 if !stopped {
                     return Err("请先正常停下试恢复副本。".into());
@@ -724,6 +750,8 @@ impl Service {
             "stage" => return maintenance::stage(&root, &draft, &path(&req, "jar")?),
             "start"
             | "stop"
+            | "setOnlinePoints"
+            | "discardOnlinePoint"
             | "backup"
             | "applyWorldPoint"
             | "createWorldPoint"
@@ -742,6 +770,8 @@ impl Service {
                 && matches!(
                     op,
                     "start"
+                        | "setOnlinePoints"
+                        | "discardOnlinePoint"
                         | "stop"
                         | "maintain"
                         | "backup"
@@ -758,6 +788,22 @@ impl Service {
                 server.lease = Some(lease)
             }
             let result = (|| match op {
+                "discardOnlinePoint" if stopped => {
+                    let _guards = world_locks(&root)?;
+                    crate::worldpoints::online::discard(&dir, field(&req, "task")?)
+                }
+                "discardOnlinePoint" => {
+                    Err("请先正常停服，让游戏结束写入，再丢弃临时文件。".into())
+                }
+                "setOnlinePoints" if stopped => {
+                    let _guards = world_locks(&root)?;
+                    crate::worldpoints::online::configure(
+                        &dir,
+                        &root,
+                        req["enabled"].as_bool().ok_or("请指定是否启用")?,
+                    )
+                }
+                "setOnlinePoints" => Err("请先正常停服，再更改游戏侧组件。".into()),
                 "saveWorldCard" => crate::player_checks::save_card(id, &dir, &req),
                 "saveServerRequirements" => crate::player_checks::save_requirements(id, &dir, &req),
                 "saveBookmark" | "saveTodo" => crate::notebook::save(&dir, &root, &req),

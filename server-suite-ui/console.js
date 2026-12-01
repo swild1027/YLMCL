@@ -969,7 +969,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
       }),
     );
   } else if (page === "points") {
-    await renderWorldPoints(view,status);
+    await renderWorldPoints(view, status, state);
   } else if (page === "backups") {
     await renderBackupTimeline(view, status);
   } else if (page === "preferences") {

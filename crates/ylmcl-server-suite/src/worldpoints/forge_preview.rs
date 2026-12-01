@@ -1,5 +1,6 @@
 use super::*;
 
+#[cfg(any(test, feature = "forge-capture-preview"))]
 pub fn session(dir: &Path) -> Result<PathBuf> {
     let session = dir.join("forge-capture-v1");
     fs::create_dir_all(&session).map_err(err)?;
@@ -7,7 +8,7 @@ pub fn session(dir: &Path) -> Result<PathBuf> {
     Ok(session)
 }
 
-fn marker(job: &Path, name: &str) -> Result<String> {
+pub(super) fn marker(job: &Path, name: &str) -> Result<String> {
     let path = job.join(name);
     let meta = inspect::plain(&path)?;
     if !meta.is_file() || meta.len() > 32768 {
@@ -18,13 +19,19 @@ fn marker(job: &Path, name: &str) -> Result<String> {
 
 /// Only the per-registration, matching, atomically published view is consumable.
 /// Never fall back to the running server's files.
+#[cfg(any(test, feature = "forge-capture-preview"))]
 pub fn ingest(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
+    ingest_from(dir, root, req, &session(dir)?)
+}
+
+pub(super) fn ingest_from(dir: &Path, root: &Path, req: &Value, session: &Path) -> Result<Value> {
     let id = field(req, "requestId")?;
     if !valid_id(id, 32) {
         return Err("回退点编号无效".into());
     }
     let _lock = lock(dir, false)?;
-    let job = session(dir)?.join(id);
+    inspect::plain(session)?;
+    let job = session.join(id);
     inspect::plain(&job)?;
     if marker(&job, "claimed")? != id || job.join("failed").try_exists().map_err(err)? {
         return Err("游戏侧取点未成功".into());

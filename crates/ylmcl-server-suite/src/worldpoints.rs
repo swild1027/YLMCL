@@ -329,8 +329,8 @@ pub fn apply(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
     Ok(json!({"point":point.id,"safety":safety["id"],"count":count}))
 }
 
-#[cfg(feature = "forge-capture-preview")]
 pub mod forge_preview;
+pub mod online;
 
 pub fn forget(dir: &Path, req: &Value) -> Result<Value> {
     let _lock = lock(dir, false)?;

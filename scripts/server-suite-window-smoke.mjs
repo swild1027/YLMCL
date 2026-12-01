@@ -14,6 +14,7 @@ import {
 import { checkPanelWorkspace } from "./server-panel-window.mjs";
 import { checkDuty } from "./server-duty-window.mjs";
 import { checkConfigBackup } from "./server-config-backup-window.mjs";
+import { checkOnlinePoints } from "./server-online-points-window.mjs";
 const [exe, pkg, scratch] = process.argv.slice(2);
 const liveCatalog = process.argv.includes("--live-catalog");
 let fixtureJar = process.env.YLMCL_TEST_FIXTURE_JAR;
@@ -107,7 +108,7 @@ const invoke = (cmd, args) =>
       JSON.stringify(args || {}) +
       ")",
   );
-try {
+async function verifyWindow() {
   const page = await poll(
     async () =>
       (
@@ -265,6 +266,12 @@ try {
     );
   }
   await send("Emulation.clearDeviceMetricsOverride");
+  if (process.argv.includes("--online-points-only")) {
+    const viewport = width => width ? send("Emulation.setDeviceMetricsOverride",{width,height:740,deviceScaleFactor:1,mobile:false})
+      : send("Emulation.clearDeviceMetricsOverride");
+    await checkOnlinePoints({inFrame,invoke,poll,capture,dir,viewport});
+    return;
+  }
   if(process.argv.includes("--panel-regression")) await checkPanelWorkspace({inFrame,invoke,poll,capture,dir,data});
   await checkCatalogNavigation({ run, inFrame, poll });
   if (liveCatalog) {
@@ -899,6 +906,9 @@ try {
   console.log(
     "PASS direct launch, signed install, opaque iframe handshake, directory inspection, registration, inventory, image, switch back and reopen",
   );
+}
+try {
+  await verifyWindow();
 } finally {
   console.log("diagnostics", JSON.stringify(errors).slice(-2500));
   if (ws) {

@@ -17,6 +17,8 @@ use ylmcl_storage::FileHash;
 use crate::{creation, inspect};
 
 pub const MANAGED_TARGET: &str = "managed-server";
+pub const STOCK_FORGE: &str = "forge-1.20.1-47.4.0";
+const FORGE_ARGS: &str = "libraries/net/minecraftforge/forge/1.20.1-47.4.0/win_args.txt";
 const RECEIPT: &str = ".ylmcl-server.json";
 const MAX_ARTIFACT: u64 = 8 * 1024 * 1024 * 1024;
 const CURSEFORGE_HOSTS: &[&str] = &[
@@ -68,6 +70,12 @@ fn args_path(loader: &str, coordinate: &str) -> Result<String, String> {
 }
 
 pub fn arguments(root: &Path, jar: &str) -> Result<Vec<String>, String> {
+    if jar == STOCK_FORGE {
+        if !stock_forge(root) {
+            return Err("Forge 的标准启动入口已更改，请重新核对。".into());
+        }
+        return Ok(vec![format!("@{FORGE_ARGS}"), "nogui".into()]);
+    }
     if jar == MANAGED_TARGET {
         let launch = launch(root)?.ok_or("找不到服务端启动记录")?;
         return match launch.target {
@@ -82,6 +90,50 @@ pub fn arguments(root: &Path, jar: &str) -> Result<Vec<String>, String> {
         };
     }
     jar_arguments(root, jar)
+}
+
+// Recognize the installer template, not a stray copy of a Forge library.
+// Never execute the batch file or silently discard custom batch commands.
+pub fn stock_forge(root: &Path) -> bool {
+    let script = root.join("run.bat");
+    if !inspect::plain(&script).is_ok_and(|s| s.is_file() && s.len() <= 16384)
+        || ![FORGE_ARGS, "user_jvm_args.txt"]
+            .iter()
+            .all(|p| inspect::plain(&root.join(p)).is_ok_and(|s| s.is_file()))
+    {
+        return false;
+    }
+    let options = root.join("user_jvm_args.txt");
+    if !inspect::plain(&options).is_ok_and(|s| s.len() <= 8192)
+        || !fs::read_to_string(options).is_ok_and(|s| {
+            let lines = s
+                .lines()
+                .map(str::trim)
+                .filter(|l| !l.starts_with('#'))
+                .collect::<Vec<_>>()
+                .join("\n");
+            crate::jvm::options(&lines).is_ok()
+        })
+    {
+        return false;
+    }
+    let expected = format!("java @user_jvm_args.txt @{FORGE_ARGS} %*");
+    fs::read_to_string(script).is_ok_and(|s| {
+        s.lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty() && !l.to_ascii_lowercase().starts_with("rem "))
+            .map(str::to_ascii_lowercase)
+            .eq(["@echo off", &expected, "pause"].map(str::to_owned))
+    })
+}
+
+pub fn capture_target(root: &Path) -> Result<Option<&'static str>, String> {
+    if let Some(launch) = launch(root)? {
+        return Ok(matches!(launch.target,Target::Arguments{loader,coordinate}
+            if loader=="forge" && coordinate=="1.20.1-47.4.0" && root.join(FORGE_ARGS).is_file())
+        .then_some(MANAGED_TARGET));
+    }
+    Ok(stock_forge(root).then_some(STOCK_FORGE))
 }
 
 fn jar_arguments(root: &Path, jar: &str) -> Result<Vec<String>, String> {

@@ -24,6 +24,7 @@ struct Output {
 }
 #[derive(Default)]
 pub struct Runtime {
+    pub capture_generation: Option<u128>,
     child: Option<Child>,
     output: Arc<Mutex<Output>>,
     failed: bool,
@@ -164,6 +165,7 @@ impl Runtime {
                 self.failed = !status.success()
                     || (!self.stopping && !self.output.lock().is_ok_and(|o| o.ready));
                 self.child = None;
+                self.capture_generation = None;
                 self.stopping = false
             }
         }
@@ -255,20 +257,28 @@ impl Runtime {
         let stdout = open_log(&paths[0])?;
         let stderr = open_log(&paths[1])?;
         let mut cmd = Command::new(java);
+        let capture = crate::worldpoints::online::for_launch(data, root, jar, generation)?;
         #[cfg(windows)]
         {
             use std::os::windows::process::CommandExt;
             cmd.creation_flags(0x08000000);
         }
+        cmd.args(jvm_options);
+        if jar == crate::modpacks::STOCK_FORGE {
+            cmd.arg("@user_jvm_args.txt");
+        }
+        if let Some(session) = &capture {
+            cmd.arg(format!("-Dylmcl.capture.session={}", session.display()));
+        }
         let mut p = cmd
             .current_dir(root)
-            .args(jvm_options)
             .args(args)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
             .map_err(|e| e.to_string())?;
+        self.capture_generation = capture.map(|_| generation);
         self.output = Arc::new(Mutex::new(Output {
             generation,
             log_paths: Some(paths),

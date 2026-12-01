@@ -111,6 +111,10 @@ pub fn inspect(root: &Path) -> Result<Value, String> {
         facts["kind"] = json!(launch.kind);
         facts["version"] = json!(launch.version);
         facts["managed"] = json!(true);
+    } else if identified.is_empty() && crate::modpacks::stock_forge(root) {
+        facts["kind"] = json!("Forge");
+        facts["version"] = json!("1.20.1");
+        facts["launchJar"] = json!(crate::modpacks::STOCK_FORGE);
     }
     Ok(facts)
 }
