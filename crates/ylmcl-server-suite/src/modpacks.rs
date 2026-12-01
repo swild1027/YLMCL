@@ -127,13 +127,46 @@ pub fn stock_forge(root: &Path) -> bool {
     })
 }
 
-pub fn capture_target(root: &Path) -> Result<Option<&'static str>, String> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum CapturePlatform {
+    Forge1201,
+    Fabric263,
+}
+
+pub fn capture_target(root: &Path) -> Result<Option<(String, CapturePlatform)>, String> {
+    use CapturePlatform::*;
     if let Some(launch) = launch(root)? {
-        return Ok(matches!(launch.target,Target::Arguments{loader,coordinate}
-            if loader=="forge" && coordinate=="1.20.1-47.4.0" && root.join(FORGE_ARGS).is_file())
-        .then_some(MANAGED_TARGET));
+        let platform = match launch.target {
+            Target::Arguments { loader, coordinate }
+                if loader == "forge"
+                    && coordinate == "1.20.1-47.4.0"
+                    && root.join(FORGE_ARGS).is_file() =>
+            {
+                Forge1201
+            }
+            Target::Jar(jar)
+                if launch.kind == "Fabric"
+                    && launch.version == "26.3"
+                    && inspect::fabric26_jar(root, &jar) =>
+            {
+                Fabric263
+            }
+            _ => return Ok(None),
+        };
+        return Ok(Some((MANAGED_TARGET.into(), platform)));
     }
-    Ok(stock_forge(root).then_some(STOCK_FORGE))
+    let facts = inspect::inspect(root)?;
+    Ok(
+        match (facts["kind"].as_str(), facts["launchJar"].as_str()) {
+            (Some("Forge"), Some(STOCK_FORGE)) => Some((STOCK_FORGE.into(), Forge1201)),
+            (Some("Fabric"), Some(jar))
+                if facts["version"] == "26.3" && facts["fabricLoader"] == "0.20.1" =>
+            {
+                Some((jar.into(), Fabric263))
+            }
+            _ => None,
+        },
+    )
 }
 
 fn jar_arguments(root: &Path, jar: &str) -> Result<Vec<String>, String> {

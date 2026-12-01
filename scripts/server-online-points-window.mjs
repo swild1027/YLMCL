@@ -4,7 +4,7 @@ import net from "node:net";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
 
-// Fresh local-only Forge server. Inputs are read-only, never start the supplied instance.
+// Fresh local-only server. Inputs are read-only, never start the supplied instance.
 export async function checkOnlinePoints({
   inFrame,
   invoke,
@@ -20,20 +20,41 @@ export async function checkOnlinePoints({
     YLMCL_FORGE_EULA: eula,
     YLMCL_FORGE_JAVA: java,
   } = process.env;
-  for (const p of [runtime, mods, world, eula, java])
+  const fabric = process.env.YLMCL_FABRIC26_EXECUTABLE;
+  for (const p of [runtime, fabric || mods, world, eula, java])
     assert.ok(p && path.isAbsolute(p));
   assert.equal((await fs.readFile(eula, "utf8")).trim(), "eula=true");
-  const root = path.join(dir, "林间机械服");
+  const root = path.join(dir, fabric ? "Fabric 26.3 备份试验服" : "林间机械服");
   await fs.mkdir(root);
   await fs.symlink(
     path.join(runtime, "libraries"),
     path.join(root, "libraries"),
     "junction",
   );
-  for (const name of ["run.bat", "user_jvm_args.txt"])
-    await fs.copyFile(path.join(runtime, name), path.join(root, name));
+  if (fabric) {
+    // Prime the official executable's own installation cache with verified artifacts.
+    const cache = path.join(root, ".fabric/server");
+    await fs.mkdir(cache, { recursive: true });
+    await fs.copyFile(
+      path.join(runtime, "server.jar"),
+      path.join(cache, "26.3-server.jar"),
+    );
+    await fs.copyFile(
+      path.join(runtime, "fabric-server-launch.jar"),
+      path.join(cache, "fabric-loader-server-0.20.1-minecraft-26.3.jar"),
+    );
+    await fs.symlink(
+      path.join(runtime, "libraries"),
+      path.join(cache, "libraries"),
+      "junction",
+    );
+    await fs.copyFile(fabric, path.join(root, "开服.jar"));
+  } else {
+    for (const name of ["run.bat", "user_jvm_args.txt"])
+      await fs.copyFile(path.join(runtime, name), path.join(root, name));
+    await fs.cp(mods, path.join(root, "mods"), { recursive: true });
+  }
   await fs.copyFile(eula, path.join(root, "eula.txt"));
-  await fs.cp(mods, path.join(root, "mods"), { recursive: true });
   await fs.cp(world, path.join(root, "world"), { recursive: true });
   const sock = net.createServer();
   await new Promise((r) => sock.listen(0, "127.0.0.1", r));
@@ -72,6 +93,11 @@ export async function checkOnlinePoints({
   );
   try {
     await click("备份");
+    if (fabric)
+      await poll(
+        async () => (await text())?.includes("Fabric 26.3 · Loader 0.20.1"),
+        "correct Fabric platform",
+      );
     await click("启用在线取点…");
     await click("确认启用");
     await poll(
@@ -166,7 +192,7 @@ export async function checkOnlinePoints({
     );
     assert.equal((await rpc("worldPoints")).points.length, 1);
     console.log(
-      "PASS: native enable, real Forge start, online capture, restore copy, stop and disable",
+      "PASS: native enable, real server start, online capture, restore copy, stop and disable",
       point.id,
     );
   } finally {

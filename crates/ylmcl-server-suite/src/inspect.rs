@@ -93,19 +93,39 @@ pub fn inspect(root: &Path) -> Result<Value, String> {
     jars.sort();
     scripts.sort();
     worlds.sort();
-    let identified: Vec<_> = jars
+    let mut identified: Vec<_> = jars
         .iter()
         .filter_map(|j| identify_jar(&root.join(j)).map(|role| (j, role)))
         .collect();
+    // The vanilla bundler referenced by a Fabric bootstrap is a dependency, not
+    // a second launch choice. Never suppress other cores or guess between loaders.
+    let backing = identified
+        .iter()
+        .filter_map(|(_, p)| p.backing.as_ref())
+        .collect::<Vec<_>>();
+    if let [name] = backing.as_slice() {
+        let name = (*name).clone();
+        identified.retain(|(file, p)| !(p.kind == "Vanilla" && file.eq_ignore_ascii_case(&name)));
+    }
     let (kind, version) = if identified.len() == 1 {
-        identified[0].1.clone()
+        (identified[0].1.kind, identified[0].1.version.clone())
     } else if root.join("config/paper-global.yml").is_file() {
         ("Paper", None)
     } else {
         ("Unknown", None)
     };
-    let launch_jar = (identified.len() == 1).then(|| identified[0].0);
+    let launch_jar = match identified.as_slice() {
+        [(file, p)] if p.kind != "Fabric" || p.version.is_some() && p.loader.is_some() => {
+            Some(*file)
+        }
+        _ => None,
+    };
     let mut facts = json!({"name":root.file_name().unwrap_or_default().to_string_lossy(),"root":root,"kind":kind,"version":version,"jars":jars,"launchJar":launch_jar,"hasProperties":root.join("server.properties").is_file(),"scripts":scripts,"worlds":worlds,"levelName":level,"port":prop("server-port").and_then(|p|p.parse::<u16>().ok()).unwrap_or(25565)});
+    if let [(_, core)] = identified.as_slice() {
+        if let Some(loader) = &core.loader {
+            facts["fabricLoader"] = json!(loader);
+        }
+    }
     if let Some(launch) = crate::modpacks::launch(root)? {
         facts["name"] = json!(launch.name);
         facts["kind"] = json!(launch.kind);
@@ -119,21 +139,67 @@ pub fn inspect(root: &Path) -> Result<Value, String> {
     Ok(facts)
 }
 
-fn identify_jar(path: &Path) -> Option<(&'static str, Option<String>)> {
+struct Core {
+    kind: &'static str,
+    version: Option<String>,
+    loader: Option<String>,
+    backing: Option<String>,
+}
+
+fn jar_text(archive: &mut zip::ZipArchive<fs::File>, name: &str) -> Option<String> {
     use std::io::Read;
-    plain(path).ok()?;
-    let mut archive = zip::ZipArchive::new(fs::File::open(path).ok()?).ok()?;
-    let mut manifest = String::new();
-    archive
-        .by_name("META-INF/MANIFEST.MF")
-        .ok()?
-        .take(65536)
-        .read_to_string(&mut manifest)
-        .ok()?;
+    let f = archive.by_name(name).ok()?;
+    if f.size() > 65536 {
+        return None;
+    }
+    let mut out = String::new();
+    f.take(65537).read_to_string(&mut out).ok()?;
+    (out.len() <= 65536).then_some(out)
+}
+
+fn archive(path: &Path) -> Option<zip::ZipArchive<fs::File>> {
+    if !plain(path).ok()?.is_file() {
+        return None;
+    }
+    zip::ZipArchive::new(fs::File::open(path).ok()?).ok()
+}
+
+fn game_version(archive: &mut zip::ZipArchive<fs::File>) -> Option<String> {
+    let v: Value = serde_json::from_str(&jar_text(archive, "version.json")?).ok()?;
+    Some(v["id"].as_str()?.to_owned())
+}
+
+fn identify_jar(path: &Path) -> Option<Core> {
+    let mut jar = archive(path)?;
+    let root = path.parent()?;
+    let manifest = jar_text(&mut jar, "META-INF/MANIFEST.MF")?
+        .replace("\r\n", "\n")
+        .replace("\n ", "");
     let main = manifest
         .lines()
         .find_map(|l| l.strip_prefix("Main-Class: "))?
         .trim();
+    if main == "net.fabricmc.installer.ServerLauncher" {
+        let props = crate::properties::select(
+            &jar_text(&mut jar, "install.properties")?,
+            &["game-version", "fabric-loader-version"],
+        )
+        .ok()?;
+        return Some(Core {
+            kind: "Fabric",
+            version: props.get("game-version").cloned(),
+            loader: props.get("fabric-loader-version").cloned(),
+            backing: None,
+        });
+    }
+    if main == "net.fabricmc.loader.impl.launch.server.FabricServerLauncher" {
+        return Some(installed_fabric(root, &manifest, &mut jar).unwrap_or(Core {
+            kind: "Fabric",
+            version: None,
+            loader: None,
+            backing: None,
+        }));
+    }
     let kind = match main {
         "io.papermc.paperclip.Main"
         | "io.papermc.paperclip.Paperclip"
@@ -143,10 +209,162 @@ fn identify_jar(path: &Path) -> Option<(&'static str, Option<String>)> {
         | "net.minecraft.server.MinecraftServer" => "Vanilla",
         _ => return None,
     };
-    let version = archive
-        .by_name("version.json")
-        .ok()
-        .and_then(|v| serde_json::from_reader::<_, Value>(v.take(65536)).ok())
-        .and_then(|v| v["id"].as_str().map(str::to_owned));
-    Some((kind, version))
+    Some(Core {
+        kind,
+        version: game_version(&mut jar),
+        loader: None,
+        backing: None,
+    })
+}
+
+fn installed_fabric(
+    root: &Path,
+    manifest: &str,
+    jar: &mut zip::ZipArchive<fs::File>,
+) -> Option<Core> {
+    let props = crate::properties::select(
+        &jar_text(jar, "fabric-server-launch.properties")?,
+        &["launch.mainClass"],
+    )
+    .ok()?;
+    if props.get("launch.mainClass")?.as_str() != "net.fabricmc.loader.impl.launch.knot.KnotServer"
+    {
+        return None;
+    }
+    let mut entries = manifest
+        .lines()
+        .find_map(|s| s.strip_prefix("Class-Path: "))?
+        .split_whitespace()
+        .filter_map(|s| Some((s, s.strip_prefix("libraries/net/fabricmc/fabric-loader/")?)));
+    let (relative, tail) = entries.next()?;
+    let (loader, file) = tail.split_once('/')?;
+    if entries.next().is_some()
+        || !filename(loader)
+        || file != format!("fabric-loader-{loader}.jar")
+        || !plain(&root.join(relative)).ok()?.is_file()
+    {
+        return None;
+    }
+    let config = root.join("fabric-server-launcher.properties");
+    let backing = match fs::symlink_metadata(&config) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => "server.jar".into(),
+        Ok(_) if plain(&config).ok()?.len() <= 16384 => {
+            crate::properties::select(&fs::read_to_string(config).ok()?, &["serverJar"])
+                .ok()?
+                .remove("serverJar")
+                .unwrap_or_else(|| "server.jar".into())
+        }
+        _ => return None,
+    };
+    if !filename(&backing) {
+        return None;
+    }
+    let mut game = archive(&root.join(&backing))?;
+    let official = jar_text(&mut game, "META-INF/MANIFEST.MF")?
+        .lines()
+        .any(|s| s.trim_end() == "Main-Class: net.minecraft.bundler.Main");
+    official.then(|| Core {
+        kind: "Fabric",
+        version: game_version(&mut game),
+        loader: Some(loader.into()),
+        backing: Some(backing),
+    })
+}
+pub(crate) fn fabric26_jar(root: &Path, name: &str) -> bool {
+    filename(name)
+        && identify_jar(&root.join(name)).is_some_and(|p| {
+            p.kind == "Fabric"
+                && p.version.as_deref() == Some("26.3")
+                && p.loader.as_deref() == Some("0.20.1")
+        })
+}
+
+#[cfg(test)]
+mod fabric_tests {
+    use super::*;
+    fn jar(path: &Path, main: &str, extra: &str, files: &[(&str, &str)]) {
+        use std::io::Write;
+        let mut z = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        let opts = zip::write::SimpleFileOptions::default();
+        z.start_file("META-INF/MANIFEST.MF", opts).unwrap();
+        write!(
+            z,
+            "Manifest-Version: 1.0\r\nMain-Class: {main}\r\n{extra}\r\n"
+        )
+        .unwrap();
+        for (name, data) in files {
+            z.start_file(*name, opts).unwrap();
+            z.write_all(data.as_bytes()).unwrap();
+        }
+        z.finish().unwrap();
+    }
+    #[test]
+    fn fabric_bootstrap_selects_its_real_backing_game_and_loader() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let lib = "libraries/net/fabricmc/fabric-loader/0.20.1/fabric-loader-0.20.1.jar";
+        fs::create_dir_all(root.join(lib).parent().unwrap()).unwrap();
+        fs::write(root.join(lib), b"fixture").unwrap();
+        jar(
+            &root.join("engine.jar"),
+            "net.minecraft.bundler.Main",
+            "",
+            &[("version.json", r#"{"id":"26.3"}"#)],
+        );
+        jar(&root.join("auth-helper.jar"), "unrelated.Main", "", &[]);
+        jar(
+            &root.join("boot.jar"),
+            "net.fabricmc.loader.impl.launch.server.FabricServerLauncher",
+            &format!("Class-Path: {}", lib.replace("loader/0.", "loader/\r\n 0.")),
+            &[(
+                "fabric-server-launch.properties",
+                "launch.mainClass=net.fabricmc.loader.impl.launch.knot.KnotServer",
+            )],
+        );
+        fs::write(
+            root.join("fabric-server-launcher.properties"),
+            "serverJar=engine.jar",
+        )
+        .unwrap();
+        let f = inspect(root).unwrap();
+        assert_eq!(f["launchJar"], "boot.jar");
+        assert_eq!(f["fabricLoader"], "0.20.1");
+        assert!(crate::modpacks::capture_target(root).unwrap().is_some());
+        jar(
+            &root.join("engine.jar"),
+            "net.minecraft.bundler.Main",
+            "",
+            &[("version.json", r#"{"id":"26.2"}"#)],
+        );
+        assert!(crate::modpacks::capture_target(root).unwrap().is_none());
+        fs::write(
+            root.join("fabric-server-launcher.properties"),
+            "serverJar=../engine.jar",
+        )
+        .unwrap();
+        assert!(inspect(root).unwrap()["launchJar"].is_null());
+    }
+    #[test]
+    fn embedded_version_properties_not_jar_filename_determine_capability() {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let file = root.join("renamed.jar");
+        for (version, eligible) in [("0.20.1", true), ("0.19.0", false)] {
+            jar(
+                &file,
+                "net.fabricmc.installer.ServerLauncher",
+                "",
+                &[(
+                    "install.properties",
+                    &format!("game-version=26.3\nfabric-loader-version={version}"),
+                )],
+            );
+            assert_eq!(
+                crate::modpacks::capture_target(root).unwrap().is_some(),
+                eligible
+            );
+        }
+        fs::copy(&file, root.join("second.jar")).unwrap();
+        assert!(inspect(root).unwrap()["launchJar"].is_null());
+    }
 }

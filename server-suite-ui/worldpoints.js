@@ -49,13 +49,13 @@ function pointModeHint(mode, stopped) {
   if (mode.active) return "无需停服；固定存档时游戏可能短暂停顿。";
   if (!mode.enabled)
     return stopped
-      ? "Forge 1.20.1 · 47.4.0，可在玩家在线时手动留点。"
+      ? mode.platform + "，可在玩家在线时手动留点。"
       : "正常停服后可启用，不会替你重启。";
   if (!mode.installed)
     return "组件缺失或与内置版本不同。停服后可补装；不会覆盖已有的不同文件。";
   if (mode.state === "starting") return "正在等待服务器就绪，无需重复启动。";
   return stopped
-    ? "下次从工作台启动 Forge 47.4.0 后生效。"
+    ? "下次从工作台启动 " + mode.platform + " 后生效。"
     : "本次运行未启用组件，请停服核对启动入口。";
 }
 async function renderWorldPoints(view, status, stateBadge) {

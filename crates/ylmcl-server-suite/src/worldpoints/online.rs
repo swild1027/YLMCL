@@ -6,10 +6,31 @@ use crate::{
 };
 use std::time::{Duration, Instant};
 
-const ADAPTER: &[u8] =
-    include_bytes!("../../../../server-adapters/forge-1.20.1/YLMCL-Forge-1.20.1.jar");
-const FILENAME: &str = "YLMCL-Forge-1.20.1.jar";
+struct Adapter {
+    filename: &'static str,
+    bytes: &'static [u8],
+    label: &'static str,
+}
 
+const FORGE: Adapter = Adapter {
+    filename: "YLMCL-Forge-1.20.1.jar",
+    bytes: include_bytes!("../../../../server-adapters/forge-1.20.1/YLMCL-Forge-1.20.1.jar"),
+    label: "Forge 1.20.1 · 47.4.0",
+};
+const FABRIC: Adapter = Adapter {
+    filename: "YLMCL-Fabric-26.3.jar",
+    bytes: include_bytes!("../../../../server-adapters/fabric-26.3/YLMCL-Fabric-26.3.jar"),
+    label: "Fabric 26.3 · Loader 0.20.1",
+};
+
+impl modpacks::CapturePlatform {
+    fn adapter(self) -> &'static Adapter {
+        match self {
+            Self::Forge1201 => &FORGE,
+            Self::Fabric263 => &FABRIC,
+        }
+    }
+}
 fn setting(dir: &Path) -> PathBuf {
     dir.join("online-point-mode.json")
 }
@@ -17,9 +38,9 @@ fn pending(dir: &Path) -> PathBuf {
     dir.join("online-point-pending.json")
 }
 
-fn matches_adapter(path: &Path) -> Result<bool> {
+fn matches_adapter(path: &Path, bytes: &[u8]) -> Result<bool> {
     let m = inspect::plain(path)?;
-    Ok(m.is_file() && m.len() == ADAPTER.len() as u64 && fs::read(path).map_err(err)? == ADAPTER)
+    Ok(m.is_file() && m.len() == bytes.len() as u64 && fs::read(path).map_err(err)? == bytes)
 }
 
 pub fn configure(dir: &Path, root: &Path, enabled: bool) -> Result<Value> {
@@ -27,7 +48,9 @@ pub fn configure(dir: &Path, root: &Path, enabled: bool) -> Result<Value> {
         store(&setting(dir), &Value::Null)?;
         return Ok(Value::Null);
     }
-    modpacks::capture_target(root)?.ok_or("仅支持已识别的 Forge 1.20.1 / 47.4.0 启动入口")?;
+    let (_, platform) =
+        modpacks::capture_target(root)?.ok_or("当前服务端启动入口不在已验证的在线取点范围内")?;
+    let adapter = platform.adapter();
     let mods = root.join("mods");
     fs::create_dir_all(&mods).map_err(err)?;
     inspect::plain(&mods)?;
@@ -38,11 +61,11 @@ pub fn configure(dir: &Path, root: &Path, enabled: bool) -> Result<Value> {
         if !file.to_ascii_lowercase().ends_with(".jar") {
             continue;
         }
-        if matches_adapter(&entry.path())? {
+        if matches_adapter(&entry.path(), adapter.bytes)? {
             if !inspect::filename(&file) || installed.replace(file).is_some() {
                 return Err("发现多个取点组件或文件名无效，请先核对 mods".into());
             }
-        } else if file.eq_ignore_ascii_case(FILENAME)
+        } else if file.eq_ignore_ascii_case(adapter.filename)
             || file.eq_ignore_ascii_case("ylmcl-capture.jar")
         {
             return Err(format!("mods/{file} 与内置组件不同，未覆盖。"));
@@ -52,11 +75,12 @@ pub fn configure(dir: &Path, root: &Path, enabled: bool) -> Result<Value> {
         Some(name) => name,
         None => {
             let mut tmp = tempfile::NamedTempFile::new_in(&mods).map_err(err)?;
-            tmp.write_all(ADAPTER)
+            tmp.write_all(adapter.bytes)
                 .and_then(|_| tmp.as_file().sync_all())
                 .map_err(err)?;
-            tmp.persist_noclobber(mods.join(FILENAME)).map_err(err)?;
-            FILENAME.into()
+            tmp.persist_noclobber(mods.join(adapter.filename))
+                .map_err(err)?;
+            adapter.filename.into()
         }
     };
     store(&setting(dir), &json!({"jar":name}))?;
@@ -71,12 +95,12 @@ fn session_path(dir: &Path, generation: &str) -> Result<PathBuf> {
     Ok(parent.join(generation))
 }
 
-fn installed(root: &Path, config: &Value) -> bool {
+fn installed(root: &Path, config: &Value, platform: modpacks::CapturePlatform) -> bool {
     let mods = root.join("mods");
     config["jar"].as_str().is_some_and(|name| {
         inspect::filename(name)
             && inspect::plain(&mods).is_ok()
-            && matches_adapter(&mods.join(name)).unwrap_or(false)
+            && matches_adapter(&mods.join(name), platform.adapter().bytes).unwrap_or(false)
     })
 }
 
@@ -87,10 +111,13 @@ pub fn for_launch(
     generation: u128,
 ) -> Result<Option<PathBuf>> {
     let config = read_optional(&setting(dir))?;
-    if config.is_null() || modpacks::capture_target(root)? != Some(target) {
+    if config.is_null() {
         return Ok(None);
     }
-    if !installed(root, &config) {
+    let Some((expected, platform)) = modpacks::capture_target(root)? else {
+        return Ok(None);
+    };
+    if target != expected || !installed(root, &config, platform) {
         return Ok(None);
     }
     let path = session_path(dir, &generation.to_string())?;
@@ -100,9 +127,10 @@ pub fn for_launch(
 
 pub fn mode(dir: &Path, root: &Path, active: Option<u128>, state: &Value) -> Result<Value> {
     let config = read_optional(&setting(dir))?;
+    let platform = modpacks::capture_target(root)?.map(|(_, p)| p);
     Ok(
-        json!({"supported":modpacks::capture_target(root)?.is_some(),
-        "enabled":!config.is_null(),"installed":installed(root,&config),"active":active.is_some() && state=="running","state":state,
+        json!({"supported":platform.is_some(),"platform":platform.map(|p|p.adapter().label),
+        "enabled":!config.is_null(),"installed":platform.is_some_and(|p|installed(root,&config,p)),"active":active.is_some() && state=="running","state":state,
         "pending":read_optional(&pending(dir))?}),
     )
 }
@@ -253,13 +281,16 @@ mod tests {
         standard(&root);
         let mods = root.join("mods");
         fs::create_dir(&mods).unwrap();
-        fs::write(mods.join(FILENAME), b"not our component").unwrap();
+        fs::write(mods.join(FORGE.filename), b"not our component").unwrap();
         assert!(configure(&dir, &root, true).is_err());
-        assert_eq!(fs::read(mods.join(FILENAME)).unwrap(), b"not our component");
-        fs::remove_file(mods.join(FILENAME)).unwrap();
-        fs::write(mods.join("existing.jar"), ADAPTER).unwrap();
+        assert_eq!(
+            fs::read(mods.join(FORGE.filename)).unwrap(),
+            b"not our component"
+        );
+        fs::remove_file(mods.join(FORGE.filename)).unwrap();
+        fs::write(mods.join("existing.jar"), FORGE.bytes).unwrap();
         configure(&dir, &root, true).unwrap();
-        assert!(!mods.join(FILENAME).exists());
+        assert!(!mods.join(FORGE.filename).exists());
         assert!(for_launch(&dir, &root, "other.jar", 1).unwrap().is_none());
         assert!(for_launch(&dir, &root, modpacks::STOCK_FORGE, 1)
             .unwrap()
@@ -269,7 +300,7 @@ mod tests {
         assert!(for_launch(&dir, &root, modpacks::STOCK_FORGE, 2)
             .unwrap()
             .is_none());
-        assert_eq!(fs::read(mods.join("existing.jar")).unwrap(), ADAPTER);
+        assert_eq!(fs::read(mods.join("existing.jar")).unwrap(), FORGE.bytes);
         fs::write(root.join("run.bat"), "java -jar other.jar").unwrap();
         assert!(configure(&dir, &root, true).is_err());
     }
