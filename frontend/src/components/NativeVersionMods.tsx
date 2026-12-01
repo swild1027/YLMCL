@@ -1,3 +1,4 @@
+import "./mod-workshop.css";
 import Reveal from "./Reveal";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { useVirtualizer } from "@tanstack/react-virtual";
@@ -58,6 +59,8 @@ export default function NativeVersionMods({
   const [selected, setSelected] = useState<string[]>([]);
   const [expanded, setExpanded] = useState<string>();
   const [busy, setBusy] = useState(false);
+  const [switching, setSwitching] = useState<{ id: string; filter: Filter; pending: boolean }>();
+  const [announcement, setAnnouncement] = useState("");
   const [removeId, setRemoveId] = useState<string>();
   const [reviewId, setReviewId] = useState<string>();
   const [updatesDisabled, setUpdatesDisabled] = useState(false);
@@ -176,7 +179,8 @@ export default function NativeVersionMods({
         return byId.get(row.row_id)?.state === "update_available";
     }
   }
-  const visible = matching.filter((row) => includes(row, filter));
+  const visible = matching.filter((row) => includes(row, filter) ||
+    (switching?.filter === filter && switching.id === row.row_id));
   const selectedIds = useMemo(() => new Set(selected), [selected]);
   const selectedVisible = visible.filter((row) => selectedIds.has(row.row_id));
   const allSelected =
@@ -206,6 +210,31 @@ export default function NativeVersionMods({
         },
     );
   }
+  async function switchMod(row: LocalModRow, button: HTMLButtonElement) {
+    const item = button.closest("li");
+    const leavesFilter = filter === "enabled" || filter === "disabled";
+    setSwitching({ id: row.row_id, filter, pending: true });
+    try {
+      await toggleRow(row);
+      setAnnouncement(`${row.metadata.name} 已${row.enabled ? "停用" : "启用"}`);
+      if (!leavesFilter || !item?.isConnected) return;
+      setSwitching({ id: row.row_id, filter, pending: false });
+      if (!matchMedia("(prefers-reduced-motion: reduce)").matches &&
+          document.documentElement.dataset.reduceMotion !== "true") {
+        // Let the switch settle before the remaining rows close the gap.
+        const height = item.getBoundingClientRect().height + "px";
+        const exit = item.animate([
+          { height, opacity: 1 },
+          { height, opacity: 1, offset: 0.42 },
+          { height: "0px", opacity: 0 },
+        ], { duration: 320, easing: "ease-in-out" });
+        await exit.finished.catch(() => {});
+      }
+      if (document.activeElement === button) filterButton.current?.focus({ preventScroll: true });
+    } finally {
+      setSwitching(undefined);
+    }
+  }
   const viewport = useRef<HTMLDivElement>(null);
   const virtual = visible.length > 100;
   const virtualizer = useVirtualizer({
@@ -219,55 +248,54 @@ export default function NativeVersionMods({
   const removal = listing?.rows.find((row) => row.row_id === removeId);
   return (
     <section className="version-mod-workspace" aria-label="Mod 管理">
-      <label className="version-panel version-search">
-        <Search size={18} aria-hidden="true" />
-        <input
-          data-page-search
-          aria-label="搜索 Mod"
-          placeholder="搜索 Mod 名称 / 描述 / 标签"
-          value={query}
-          onChange={(event) => setQuery(event.target.value)}
-        />
-      </label>
-      <div className="version-panel version-actions">
-        <button
-          className="button"
-          disabled={!listing || busy}
-          onClick={() =>
-            void perform(() => nativeVersions.openDirectory(instanceId, "mods"))
-          }
-        >
-          <FolderOpen size={16} /> 打开文件夹
-        </button>
-        <button
-          className="button"
-          disabled={!listing || !writable || busy}
-          onClick={() =>
-            void perform(async () => {
-              const path = await nativeLocalMods.chooseMod();
-              if (!path) return;
-              await nativeLocalMods.install(instanceId, path);
-              setUpdates(undefined);
-              await reloadRows();
-            })
-          }
-        >
-          从文件安装
-        </button>
-        <button
-          className="button"
-          disabled={busy || !writable}
-          onClick={() => onBrowseMods(instanceId)}
-        >
-          <Download size={16} /> 下载新 Mod
-        </button>
-        <button
-          className="button"
-          disabled={!visible.length || busy}
-          onClick={toggleVisible}
-        >
-          {allSelected ? "取消全选" : "全选"}
-        </button>
+      <header className="mod-workshop-heading">
+        <h2>已安装的 Mod</h2>
+        {listing && <span>{listing.rows.length} 个文件</span>}
+      </header>
+      <div className="mod-workshop-tools">
+        <label className="version-search">
+          <Search size={18} aria-hidden="true" />
+          <input
+            data-page-search
+            aria-label="搜索 Mod"
+            placeholder="搜索名称、描述或标签"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+        <div className="version-actions">
+          <button
+            className="button"
+            disabled={!listing || busy}
+            onClick={() =>
+              void perform(() => nativeVersions.openDirectory(instanceId, "mods"))
+            }
+          >
+            <FolderOpen size={16} /> 打开文件夹
+          </button>
+          <button
+            className="button"
+            disabled={!listing || !writable || busy}
+            onClick={() =>
+              void perform(async () => {
+                const path = await nativeLocalMods.chooseMod();
+                if (!path) return;
+                await nativeLocalMods.install(instanceId, path);
+                setUpdates(undefined);
+                await reloadRows();
+              })
+            }
+          >
+            从文件安装
+          </button>
+          <button
+            className="button"
+            disabled={busy || !writable}
+            onClick={() => onBrowseMods(instanceId)}
+          >
+            <Download size={16} /> 下载新 Mod
+          </button>
+        </div>
       </div>
       {updateNotice && (
         <p className="inline-success version-panel" role="status">
@@ -284,7 +312,8 @@ export default function NativeVersionMods({
           {error}
         </p>
       )}
-      <div className="version-panel">
+      <div className="mod-workshop-list">
+        <span className="mod-announcement" aria-live="polite" aria-atomic="true">{announcement}</span>
         <div className="version-mod-filters" role="group" aria-label="筛选 Mod">
           {filters.map(([id, label]) => (
             <button
@@ -300,6 +329,13 @@ export default function NativeVersionMods({
               )
             </button>
           ))}
+          <button
+            className="mod-select-all"
+            disabled={!visible.length || busy}
+            onClick={toggleVisible}
+          >
+            {allSelected ? "取消全选" : "全选"}
+          </button>
           <button
             className="version-check-updates"
             disabled={!listing?.rows.length || busy || updatesDisabled}
@@ -397,6 +433,7 @@ export default function NativeVersionMods({
                 return (
                   <li
                     key={id}
+                    data-exiting={(switching?.id === id && !switching.pending) || undefined}
                     data-index={index}
                     ref={virtual ? virtualizer.measureElement : undefined}
                     style={
@@ -477,13 +514,14 @@ export default function NativeVersionMods({
                       </div>
                       <div className="version-row-actions">
                         <button className="mod-power" aria-pressed={row.enabled}
-                          aria-label={`${row.enabled ? "禁用" : "启用"} ${row.metadata.name}`} disabled={busy || !writable}
-                          onClick={() => void perform(async () => {
-                            await toggleRow(row);
-                            if (filter === "enabled" || filter === "disabled") filterButton.current?.focus();
-                          })}>
+                          aria-label={`${row.enabled ? "禁用" : "启用"} ${row.metadata.name}`} disabled={!writable}
+                          aria-disabled={busy || !writable}
+                          onClick={(event) => {
+                            const button = event.currentTarget;
+                            if (!busy) void perform(() => switchMod(row, button));
+                          }}>
                           <span className="mod-switch-track" aria-hidden="true"><i /></span>
-                          {row.enabled ? "已启用" : "已停用"}
+                          {switching?.id === id && switching.pending ? "保存中" : row.enabled ? "已启用" : "已停用"}
                         </button>
                         <RowActions name={row.metadata.name}>
                         <button

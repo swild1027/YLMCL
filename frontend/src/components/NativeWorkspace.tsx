@@ -29,6 +29,7 @@ export default function NativeWorkspace({
   onPlaySelected,
   onChooseVersion,
   onVersionDeleted,
+  backLabel,
   onBackToLibrary,
   onGlobalSettings,
   onOpenJob,
@@ -55,6 +56,7 @@ export default function NativeWorkspace({
   onPlaySelected: () => void;
   onChooseVersion: () => void;
   onVersionDeleted: () => void;
+  backLabel: string;
   onBackToLibrary: () => void;
   onGlobalSettings: () => void;
   onOpenJob: (id: string) => void;
@@ -63,6 +65,7 @@ export default function NativeWorkspace({
   onBrowseMods: (id: string) => void;
 }) {
   const store = useNativeInstances();
+  const [homeQuery, setHomeQuery] = useState("");
   const [libraryVisited, setLibraryVisited] = useState(route === "instances");
   const [deleting, setDeleting] = useState("");
   const [libraryRevision, setLibraryRevision] = useState(0);
@@ -93,7 +96,8 @@ export default function NativeWorkspace({
               onImport={onImport}
               onEdit={openVersion}
               onInstall={onOpenJob}
-              onBrowseMods={onBrowseMods}
+              query={homeQuery}
+              onQueryChange={setHomeQuery}
               onViewDiagnostics={onViewDiagnostics}
             />
           ) : route === "settings" ? (
@@ -149,6 +153,7 @@ export default function NativeWorkspace({
         (instance ? (
           <NativeInstanceEditor
             key={instance.id}
+            backLabel={backLabel}
             onBackToLibrary={onBackToLibrary}
             tab={versionTab}
             onTabChange={onVersionTab}
@@ -168,7 +173,7 @@ export default function NativeWorkspace({
                   ? "正在读取版本…"
                   : store.error || "此版本已从版本库移除。"}
               </p>
-              <button className="button" onClick={onBackToLibrary}>返回游戏实例</button>
+              <button className="button" onClick={onBackToLibrary}>{backLabel}</button>
             </div>
         ))}
       {deleting && (

@@ -58,6 +58,7 @@ export default function NativeInstanceEditor({
   instance,
   tab,
   onTabChange,
+  backLabel,
   onBackToLibrary,
   onOpenJob,
   onBrowseMods,
@@ -69,6 +70,7 @@ export default function NativeInstanceEditor({
   instance: InstanceSummary;
   tab: VersionTab;
   onTabChange: (tab: VersionTab) => void;
+  backLabel: string;
   onBackToLibrary: () => void;
   onOpenJob: (id: string) => void;
   onBrowseMods: (id: string) => void;
@@ -186,9 +188,9 @@ export default function NativeInstanceEditor({
           className="version-editor-back"
           onClick={onBackToLibrary}
         >
-          <ChevronLeft size={16} /> 游戏实例
+          <ChevronLeft size={16} /> {backLabel}
         </button>
-        <header className="version-summary">
+        <header className="version-summary" data-mod-scene={tab === "mods" || undefined}>
           {cover ? (
             <VersionArtwork
               key={coverRevision}

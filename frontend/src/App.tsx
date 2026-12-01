@@ -157,6 +157,8 @@ export default function App() {
   const [toast, setToast] = useState<{ message: string; taskId?: string } | null>(null);
   const mainRef = useRef<HTMLElement>(null);
   const libraryScroll = useRef(0);
+  const homeReturn = useRef<{ scroll: number; instanceId: string } | null>(null);
+  const fromHome = !!versionId && history.state?.versionParent === "home";
   const showLibrary = versionPage && !versionId;
   const toastTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const notify = useCallback((message: string, taskId?: string) => {
@@ -175,6 +177,9 @@ export default function App() {
     setDialog(null);
   }, []);
   const editVersion = (id: string, tab: VersionTab = "overview") => {
+    if (route === "home" && tab === "mods") {
+      homeReturn.current = { scroll: mainRef.current?.scrollTop ?? 0, instanceId: id };
+    }
     navigate(`instances?${new URLSearchParams({ version: id, tab })}`);
     history.replaceState({ versionParent: route }, "");
   };
@@ -184,7 +189,7 @@ export default function App() {
     setHash(next);
   };
   const backToLibrary = () => {
-    if (history.state?.versionParent === "instances") history.back();
+    if (fromHome || history.state?.versionParent === "instances") history.back();
     else navigate("instances");
   };
   const leaveVersionPage = () => {
@@ -215,11 +220,16 @@ export default function App() {
     return () => window.removeEventListener("hashchange", listener);
   }, []);
   useLayoutEffect(() => {
+    const resume = route === "home" ? homeReturn.current : null;
+    if (!fromHome) homeReturn.current = null;
     if (route !== "download") {
-      mainRef.current?.scrollTo(0, showLibrary ? libraryScroll.current : 0);
+      mainRef.current?.scrollTo(0, showLibrary ? libraryScroll.current : resume?.scroll ?? 0);
     }
-    mainRef.current?.focus({ preventScroll: true });
-  }, [route, versionId, showLibrary]);
+    const launch = resume && mainRef.current?.querySelector<HTMLButtonElement>(
+      `[data-launch-instance="${CSS.escape(resume.instanceId)}"] [data-action="launch"]:not(:disabled)`,
+    );
+    (launch || mainRef.current)?.focus({ preventScroll: true });
+  }, [route, versionId, showLibrary, fromHome]);
   useLayoutEffect(() => {
     if (versionId) mainRef.current?.scrollTo(0, 0);
   }, [versionId, versionTab]);
@@ -679,6 +689,7 @@ export default function App() {
                   onVersionTab={changeVersionTab}
                   onPlaySelected={() => navigate("home")}
                   onChooseVersion={() => navigate("instances")}
+                  backLabel={fromHome ? "返回开始游戏" : "游戏实例"}
                   onBackToLibrary={backToLibrary}
                   onVersionDeleted={leaveVersionPage}
                   onGlobalSettings={() => navigate("settings")}

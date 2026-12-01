@@ -1,0 +1,52 @@
+import assert from "node:assert/strict";
+
+// Invoke the production native UI with the same isolated IPC fixture as version management.
+export async function verifyModJourney(page) {
+  const url = new URL(page.url());
+  url.search = "?mod-journey";
+  url.hash = "home";
+  await page.goto(url.href);
+  const home = page.getByRole("region", { name: "当前实例 林间小屋" });
+  await page.getByRole("button", { name: /^林间小屋/ }).click();
+  const directory = process.env.MOD_JOURNEY_SHOTS;
+  async function capture(name) {
+    if (directory) await page.screenshot({ path: directory + "/" + name + ".png" });
+  }
+  await page.getByRole("searchbox", { name: "查找实例" }).fill("林间");
+  await home.waitFor();
+  await capture("01-home");
+  const manage = home.getByRole("button", { name: "管理 Mod" });
+  await manage.scrollIntoViewIfNeeded();
+  const scroll = await page.locator("main").evaluate((el) => el.scrollTop);
+  await manage.click();
+  await page.getByRole("heading", { name: "林间小屋" }).waitFor();
+  const disable = page.getByRole("button", { name: "禁用 Iris", exact: true });
+  await disable.waitFor();
+  await capture("02-mods");
+  // A failed disk write must not change the switch or remove a filtered row.
+  await page.getByRole("button", { name: "启用 (3)", exact: true }).click();
+  await page.evaluate(() => { window.rejectToggle = true; });
+  await disable.click();
+  await page.getByRole("alert").filter({ hasText: "无法写入" }).waitFor();
+  assert.equal(await disable.getAttribute("aria-pressed"), "true");
+  await page.evaluate(() => { window.rejectToggle = false; });
+  await disable.click();
+  await page.getByRole("button", { name: "启用 (2)", exact: true }).waitFor();
+  await page.getByText("Iris", { exact: true }).waitFor({ state: "hidden" });
+  await page.getByRole("button", { name: "全部 (4)", exact: true }).click();
+  const enable = page.getByRole("button", { name: "启用 Iris", exact: true });
+  assert.equal(await enable.getAttribute("aria-pressed"), "false");
+  await capture("03-disabled");
+  await page.getByRole("button", { name: "返回开始游戏" }).click();
+  await home.waitFor();
+  assert.equal(await page.getByRole("searchbox", { name: "查找实例" }).inputValue(), "林间");
+  assert.equal(await page.locator("main").evaluate((el) => el.scrollTop), scroll);
+  await capture("04-return");
+  await home.getByRole("button", { name: "启动游戏" }).click();
+  await page.waitForFunction(() => window.calls.some(c => c.command === "launch_instance"));
+  const commands = await page.evaluate(() => window.calls);
+  const toggle = commands.filter(c => c.command === "set_local_mod_enabled").at(-1);
+  assert.deepEqual(toggle.args.request, { instance_id: "fabric", row_id: "iris", enabled: false });
+  assert.deepEqual(commands.filter(c => c.command === "launch_instance").map(c => c.args.instanceId), ["fabric"]);
+  console.log("Home → Mod management → disable and return → launch targets the same instance.");
+}

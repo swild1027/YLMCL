@@ -3,6 +3,7 @@ import {
   ChevronRight,
   PackagePlus,
   Play,
+  Puzzle,
   Plus,
   Search,
   Settings2,
@@ -30,7 +31,8 @@ export default function NativeInstances({
   onImport,
   onEdit,
   onInstall,
-  onBrowseMods,
+  query,
+  onQueryChange: setQuery,
   onViewDiagnostics,
 }: {
   onCreate: () => void;
@@ -38,11 +40,11 @@ export default function NativeInstances({
   onImport: () => void;
   onEdit: (id: string, tab?: "overview" | "mods") => void;
   onInstall: (id: string) => void;
-  onBrowseMods: (id: string) => void;
+  query: string;
+  onQueryChange: (value: string) => void;
   onViewDiagnostics: (id: string, attempt?: string) => void;
 }) {
   const store = useNativeInstances();
-  const [query, setQuery] = useState("");
   const [editingNote, setEditingNote] = useState(false);
   const [installError, setInstallError] = useState("");
   const search = useDeferredValue(query);
@@ -87,7 +89,7 @@ export default function NativeInstances({
     }
   };
   return (
-    <section className="native-instances native-home" aria-label="开始游戏">
+    <section className="native-instances native-home" data-launch-instance={selected?.id} aria-label="开始游戏">
       <header className="native-page-heading">
         <div>
           <h1>开始游戏</h1>
@@ -154,15 +156,9 @@ export default function NativeInstances({
                 </button>
                 <button
                   className="button"
-                  onClick={() =>
-                    selected.source.id === "local-version"
-                      ? onEdit(selected.id, "mods")
-                      : onBrowseMods(selected.id)
-                  }
+                  onClick={() => onEdit(selected.id, "mods")}
                 >
-                  {selected.source.id === "local-version"
-                    ? "管理 Mod"
-                    : "获取模组"}
+                  <Puzzle size={15} /> 管理 Mod
                 </button>
               </div>
             </>

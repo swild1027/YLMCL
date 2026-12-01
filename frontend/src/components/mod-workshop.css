@@ -1,0 +1,94 @@
+/* Keep a slice of the launch landscape, without putting controls over a photograph. */
+.version-summary[data-mod-scene] {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
+  border-radius: 10px;
+  min-height: 102px;
+  padding: 18px 24px;
+  border: 1px solid var(--border);
+}
+.version-summary[data-mod-scene]::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  inset: 0 0 0 48%;
+  background: url("../assets/taiga-valley.webp") center 56% / cover;
+  mask-image: linear-gradient(to right, transparent, #000a 62%, black);
+}
+.version-summary[data-mod-scene] .version-summary-copy {
+  flex: 0 1 auto;
+  max-width: 50%;
+  padding-inline-end: 10px;
+}
+.mod-workshop-heading, .mod-workshop-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 14px;
+}
+.mod-workshop-heading { padding-top: 8px; }
+.mod-workshop-heading h2 { font-size: 21px; letter-spacing: -.025em; }
+.mod-workshop-heading > span { color: var(--muted); font-size: 13px; }
+.mod-workshop-tools .version-search {
+  min-height: 38px;
+  flex: 1 1 220px;
+  padding-inline: 12px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+.mod-workshop-tools .version-search:focus-within { outline: 2px solid var(--accent); }
+.mod-workshop-tools .version-search input:focus-visible { outline: none; }
+.mod-workshop-tools .version-actions { gap: 6px; }
+.mod-workshop-list .version-mod-filters {
+  gap: 3px;
+  margin: 0;
+  padding-block: 0 8px;
+  border-bottom: 1px solid var(--border);
+}
+.mod-workshop-list .version-mod-filters button {
+  color: var(--muted);
+  border-radius: 5px;
+}
+.mod-workshop-list .version-mod-filters button[aria-pressed="true"] {
+  background: var(--surface-hover);
+  color: var(--text);
+  font-weight: 650;
+}
+.mod-workshop-list .version-mod-filters .mod-select-all { margin-inline-start: auto; }
+.mod-workshop-list .version-check-updates { margin-inline-start: 0; }
+.mod-workshop-list .version-mod-row {
+  min-height: 66px;
+  border-radius: 4px;
+  gap: 12px;
+}
+.mod-workshop-list .version-mods > li + li { border-top: 1px solid var(--border); }
+.mod-workshop-list li[data-exiting] { overflow: clip; }
+.mod-workshop-list .version-mod-art {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  overflow: hidden;
+}
+.mod-workshop-list .version-mod-row.disabled .version-mod-title strong { opacity: 1; }
+.mod-workshop-list .version-mod-copy > small { margin-top: 2px; }
+.mod-workshop-list .mod-power { min-width: 82px; }
+.mod-workshop-list .mod-power[aria-pressed="true"] { color: var(--accent); }
+.mod-workshop-list .mod-power[aria-pressed="false"] { color: var(--muted); }
+.mod-workshop-list .version-empty { padding-block: 26px; }
+.mod-announcement {
+  position: absolute;
+  width: 1px; height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion="true"]) .version-mod-row :is(.version-mod-art,.version-mod-title strong,.mod-power,.mod-switch-track) {
+    transition: color 160ms ease, background-color 160ms ease, opacity 160ms ease, filter 160ms ease;
+  }
+}
+@media (max-width: 760px) {
+  .mod-workshop-tools .version-search { flex-basis: 100%; }
+  .mod-workshop-list .version-mod-row { gap: 6px; }
+}

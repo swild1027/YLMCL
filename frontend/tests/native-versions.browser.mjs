@@ -1,4 +1,5 @@
 // Run against pnpm dev:native. IPC fixtures exercise the UI, not disk operations.
+import { verifyModJourney } from "./verifyModJourney.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
@@ -72,6 +73,17 @@ try {
       mod("active", "sodium.jar", true),
       mod("inactive", "lithium.jar", false),
     ];
+    if (location.search === "?mod-journey") {
+      mods = [
+        ["sodium", "Sodium", "0.5.11", "优化客户端区块渲染", true],
+        ["iris", "Iris", "1.7.6", "光影包支持", true],
+        ["lithium", "Lithium", "0.11.3", "优化游戏逻辑", true],
+        ["map", "Xaero’s Minimap", "24.7.1", "小地图与路径标记", false],
+      ].map(([id, name, version, description, enabled]) => {
+        const row = mod(id, id + ".jar", enabled);
+        return { ...row, metadata: { ...row.metadata, name, version, description } };
+      });
+    }
     let choseMod = false;
     let updateChecks = 0;
     let applyAttempts = 0;
@@ -362,6 +374,7 @@ try {
                 : mods,
             };
           case "set_local_mod_enabled": {
+            if (window.rejectToggle) throw new Error("无法写入测试文件");
             const row = mods.find(({ row_id }) => row_id === request.row_id);
             row.enabled = request.enabled;
             return row;
@@ -1222,6 +1235,7 @@ try {
   assert.deepEqual([submitted.source,submitted.project_id,submitted.file_id,submitted.expected_sha1],
     ["modrinth-v2","known-project","original-file","a".repeat(40)]);
 
+  await verifyModJourney(page);
 } finally {
   await browser.close();
 }
