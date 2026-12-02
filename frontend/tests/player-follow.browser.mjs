@@ -69,6 +69,14 @@ try {
     const shell = document.querySelector(".app-shell");
     const sidebarModel = document.querySelector(".sidebar-bottom canvas");
     const shown = [];
+    const previewContexts = [];
+    const getContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = function (kind, ...options) {
+      if (kind === "webgl2" && this.closest(".skin-orbit")) {
+        previewContexts.push(this.closest("dialog")?.matches(":modal"));
+      }
+      return getContext.call(this, kind, ...options);
+    };
     const observer = new MutationObserver((records) => {
       for (const record of records) {
         for (const node of record.addedNodes) {
@@ -82,11 +90,27 @@ try {
       }
     });
     observer.observe(document.body, { childList: true, subtree: true });
-    window.wardrobeCheck = { shell, sidebarModel, shown, observer };
+    window.wardrobeCheck = {
+      shell,
+      sidebarModel,
+      shown,
+      observer,
+      previewContexts,
+      getContext,
+    };
   });
   for (const count of [1, 2]) {
     await page.locator(".player-model__open").click();
     const dialog = page.getByRole("dialog", { name: "玩家外观" });
+    await page.waitForFunction(
+      (n) => window.wardrobeCheck.previewContexts.length >= n,
+      count,
+    );
+    assert.deepEqual(
+      await page.evaluate(() => window.wardrobeCheck.previewContexts),
+      Array(count).fill(true),
+      "only an already-open wardrobe may create a preview context",
+    );
     await dialog.locator(".skin-orbit canvas").waitFor();
     assert.equal(
       await page.evaluate(() => window.wardrobeCheck.shown.length),
@@ -115,7 +139,10 @@ try {
       "closing restores focus to the original player without remounting the shell",
     );
   }
-  await page.evaluate(() => window.wardrobeCheck.observer.disconnect());
+  await page.evaluate(() => {
+    window.wardrobeCheck.observer.disconnect();
+    HTMLCanvasElement.prototype.getContext = window.wardrobeCheck.getContext;
+  });
   await checkTurning();
   const idleDraws = await canvas.evaluate(async (element) => {
     const gl = element.getContext("webgl2");

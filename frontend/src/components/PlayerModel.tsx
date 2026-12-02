@@ -45,6 +45,7 @@ function PlayerModel({
   });
   useEffect(() => {
     const canvas = ref.current!;
+    let startupFrame = 0;
     const dispose = () => {
       renderer.current?.dispose();
       renderer.current = null;
@@ -64,17 +65,27 @@ function PlayerModel({
     };
     const lost = (event: Event) => {
       event.preventDefault();
+      cancelAnimationFrame(startupFrame);
       dispose();
     };
     canvas.addEventListener("webglcontextlost", lost);
     canvas.addEventListener("webglcontextrestored", initialize);
-    initialize();
+    if (interactive) {
+      // A cold WebGL context can block the UI thread. Give the actual dialog
+      // a frame to paint before starting its renderer, even with motion off.
+      startupFrame = requestAnimationFrame(() => {
+        startupFrame = requestAnimationFrame(initialize);
+      });
+    } else {
+      initialize();
+    }
     return () => {
+      cancelAnimationFrame(startupFrame);
       canvas.removeEventListener("webglcontextlost", lost);
       canvas.removeEventListener("webglcontextrestored", initialize);
       dispose();
     };
-  }, []);
+  }, [interactive]);
   useEffect(() => {
     current.current = {
       ...current.current,

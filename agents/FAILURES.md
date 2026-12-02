@@ -481,4 +481,4 @@ Edge 中进入实例设置或展开全局 Java 选择，让页面滚到控件后
 
 ## F96 · 玩家外观首开时的闪动不是页面重载
 
-在 `efdcd0b` 的 Windows 体验版，使用独立数据目录与新 WebView2 配置。首次从侧栏人物打开衣柜，记录到加载对话框 showModal、加载框 close、另一个真正衣柜 showModal；同一会话第二次直接打开衣柜。两次操作过后文档、首页外壳及侧栏 canvas 都是原对象。玩家工作区随入口带入衣柜界面，点击时才挂载对话框与大模型；不要以独立模态加载框过渡。[冷暖打开与焦点回归](../frontend/tests/player-follow.browser.mjs)
+在 `efdcd0b` 的 Windows 体验版，使用独立数据目录与新 WebView2 配置。首次从侧栏人物打开衣柜，记录到加载对话框 showModal、加载框 close、另一个真正衣柜 showModal；同一会话第二次直接打开衣柜。两次操作过后文档、首页外壳及侧栏 canvas 都是原对象。玩家工作区随入口带入衣柜界面，不要以独立模态加载框过渡。另在仅移除临时框的候选中观察到一次首个预览 WebGL 上下文创建耗时约 250 ms，且位于 showModal 之前。现在先显示真实衣柜，留出绘制机会后再初始化交互预览；不预建隐藏画布。[冷暖打开与焦点回归](../frontend/tests/player-follow.browser.mjs)
