@@ -257,41 +257,70 @@ pub(super) fn on_resize(window: &tauri::Window, previous: &AtomicBool) {
         }
     });
 }
-/// One transient client-space sample for the sidebar. Never sample another
-/// foreground window, and never install a desktop-wide input hook.
+/// Observe only our foreground client area; never hook desktop-wide input.
+#[cfg(windows)]
+fn cursor_if_foreground(raw_hwnd: isize) -> Result<Option<(i32, i32)>, String> {
+    use windows::Win32::{
+        Foundation::POINT,
+        Graphics::Gdi::ScreenToClient,
+        UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow},
+    };
+    let hwnd = HWND(raw_hwnd as *mut _);
+    let mut point = POINT::default();
+    unsafe {
+        if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
+            return Ok(None);
+        }
+        let foreground = GetForegroundWindow();
+        if foreground.0.is_null() {
+            return Err("前台窗口正在切换".into());
+        }
+        if foreground != hwnd {
+            return Ok(None);
+        }
+        GetCursorPos(&mut point).map_err(|e| e.to_string())?;
+        if !ScreenToClient(hwnd, &mut point).as_bool() {
+            return Err("无法读取窗口内的鼠标位置".into());
+        }
+        if GetForegroundWindow() != hwnd {
+            return Ok(None);
+        }
+    }
+    Ok(Some((point.x, point.y)))
+}
+
 #[tauri::command]
-pub fn foreground_cursor(window: tauri::WebviewWindow) -> Option<(i32, i32)> {
+pub async fn foreground_cursor(
+    window: tauri::WebviewWindow,
+    previous: Option<(i32, i32)>,
+) -> Result<Option<(i32, i32)>, String> {
     #[cfg(windows)]
     {
-        use windows::Win32::{
-            Foundation::POINT,
-            Graphics::Gdi::ScreenToClient,
-            UI::WindowsAndMessaging::{
-                GetCursorPos, GetForegroundWindow, IsIconic, IsWindowVisible,
-            },
-        };
         if window.label() != "main" {
-            return None;
+            return Ok(None);
         }
-        let hwnd = window.hwnd().ok()?;
-        let mut point = POINT::default();
-        unsafe {
-            if GetForegroundWindow() != hwnd
-                || IsIconic(hwnd).as_bool()
-                || !IsWindowVisible(hwnd).as_bool()
-            {
-                return None;
+        let hwnd = window.hwnd().map_err(|e| e.to_string())?.0 as isize;
+        let started = std::time::Instant::now();
+        loop {
+            let point = cursor_if_foreground(hwnd)?;
+            let elapsed = started.elapsed();
+            if point.is_none() || point != previous || elapsed >= Duration::from_millis(160) {
+                return Ok(point);
             }
-            GetCursorPos(&mut point).ok()?;
-            if !ScreenToClient(hwnd, &mut point).as_bool() || GetForegroundWindow() != hwnd {
-                return None;
-            }
+            // This wait yields to the runtime. No thread, listener or timer survives
+            // the bounded request, even if its originating WebView is destroyed.
+            let delay = if elapsed < Duration::from_millis(48) {
+                8
+            } else {
+                20
+            };
+            let remaining = Duration::from_millis(160).saturating_sub(elapsed);
+            tokio::time::sleep(Duration::from_millis(delay).min(remaining)).await;
         }
-        Some((point.x, point.y))
     }
     #[cfg(not(windows))]
     {
-        let _ = window;
-        None
+        let _ = (window, previous);
+        Ok(None)
     }
 }
