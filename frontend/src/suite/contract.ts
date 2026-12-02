@@ -75,6 +75,13 @@ export type InstalledExtension = {
   error?: string;
 };
 export type Change = { kind: string; name: string; target: string };
+export type DownloadProgress = {
+  key: string;
+  name: string;
+  phase: "checking" | "downloading" | "staging";
+  downloaded: number;
+  total: number | null;
+};
 type Api = {
   extensionInventory: [
     None,
@@ -104,13 +111,13 @@ type Api = {
   extensionAcquire: [{ choice: ExtensionChoice; stage?: boolean }, LibraryItem];
   extensionStage: [{ key: string }, unknown];
   extensionReveal: [{ key: string }, unknown];
-  extensionActivity: [None, { active: string[] }];
+  extensionActivity: [None, { active: DownloadProgress[] }];
   extensionLibrary: [
     None,
     {
       items: LibraryItem[];
       issues: string[];
-      active?: string[];
+      active?: DownloadProgress[];
       lastFailure?: string;
     },
   ];

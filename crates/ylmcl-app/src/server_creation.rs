@@ -166,6 +166,7 @@ impl AppService {
         &self,
         choice: &ylmcl_contract::ServerExtensionChoice,
         directory: &std::path::Path,
+        progress: tokio::sync::mpsc::UnboundedSender<ylmcl_download::DownloadProgress>,
     ) -> Result<(String, PathBuf), CommandError> {
         let category = catalog_loader(&choice.loader)?;
         let title =
@@ -216,12 +217,17 @@ impl AppService {
         let target = directory.join(filename);
         let spec =
             ylmcl_download::DownloadSpec::new([file.url.as_str()], file.sha1, Some(file.size));
+        let _ = progress.send(ylmcl_download::DownloadProgress {
+            downloaded: 0,
+            total: Some(file.size),
+        });
         self.transfer_sha1_file(
             None,
             &spec,
             &target,
             ylmcl_download::DownloadOptions {
                 max_bytes: Some(file.size),
+                progress: Some(progress),
                 ..Default::default()
             },
         )

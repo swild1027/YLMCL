@@ -1,4 +1,5 @@
-import { useCallback, useEffect } from "react";
+import { TransferProgress } from "./TransferProgress";
+import { useCallback } from "react";
 import { FolderOpen } from "lucide-react";
 import type { LibraryItem, PageContext } from "../contract";
 import {
@@ -25,38 +26,6 @@ export function Saved({
   const load = useCallback(() => ctx.rpc("extensionLibrary"), [ctx, revision]);
   const [data, retry] = useRead(load);
   const count = data && "value" in data ? (data.value.active?.length ?? 0) : 0;
-  const activeKey =
-    data && "value" in data ? JSON.stringify(data.value.active ?? []) : "[]";
-  useEffect(() => {
-    if (!count) return;
-    let closed = false;
-    let timer: ReturnType<typeof setTimeout>;
-    async function check() {
-      if (closed || document.hidden) return;
-      try {
-        const status = await ctx.rpc("extensionActivity");
-        if (closed) return;
-        if (JSON.stringify(status.active) !== activeKey) {
-          retry();
-          return;
-        }
-        timer = setTimeout(check, 900);
-      } catch {
-        if (!closed) retry();
-      }
-    }
-    timer = setTimeout(check, 900);
-    const visible = () => {
-      clearTimeout(timer);
-      if (!document.hidden) retry();
-    };
-    document.addEventListener("visibilitychange", visible);
-    return () => {
-      closed = true;
-      clearTimeout(timer);
-      document.removeEventListener("visibilitychange", visible);
-    };
-  }, [ctx, count, activeKey, retry, data]);
   if (!data || "error" in data)
     return (
       <Feedback data={data} retry={retry} waiting="正在读取本机下载记录…" />
@@ -71,9 +40,11 @@ export function Saved({
         各台服共用这份下载库。文件在库里，不等于已经装进服务器。
       </p>
       {!!count && (
-        <div role="status" className="catalog-notice">
-          正在处理：{data.value.active!.join("、")}
-        </div>
+        <TransferProgress
+          ctx={ctx}
+          initial={data.value.active}
+          settled={retry}
+        />
       )}
       {data.value.lastFailure && (
         <p role="alert">上次操作未完成：{data.value.lastFailure}</p>

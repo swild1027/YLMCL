@@ -97,15 +97,44 @@ try {
               at: 10,
               available: true,
             };
-            window.working=true;
-          await new Promise(resolve=>{window.finishTransfer=resolve;});
-          window.working=false;
-          rows = [item];
+            window.working = true;
+            await new Promise((resolve) => {
+              window.finishTransfer = resolve;
+            });
+            window.working = false;
+            rows = [item];
             return item;
           }
-          case "extensionActivity": return {active:window.working?["probe.jar"]:[]};
+          case "extensionActivity":
+            return {
+              active: window.working
+                ? [
+                    {
+                      key: "k",
+                      name: "probe.jar",
+                      phase: "downloading",
+                      downloaded: 120,
+                      total: 800,
+                    },
+                  ]
+                : [],
+            };
           case "extensionLibrary":
-            return { items: rows, issues: [],active:window.working?["probe.jar"]:[] };
+            return {
+              items: rows,
+              issues: [],
+              active: window.working
+                ? [
+                    {
+                      key: "k",
+                      name: "probe.jar",
+                      phase: "downloading",
+                      downloaded: 120,
+                      total: 800,
+                    },
+                  ]
+                : [],
+            };
           default:
             throw Error(req.op);
         }
@@ -140,10 +169,12 @@ try {
     "no server means no target writes",
   );
   await suite.getByRole("button", { name: "只下载", exact: true }).click();
-  await page.waitForFunction(()=>!!window.finishTransfer);
-  await suite.getByRole("button", { name: "已下载",exact:true }).click();
-  await suite.getByText("正在处理：probe.jar").waitFor();
-  await page.evaluate(()=>window.finishTransfer());
+  await page.waitForFunction(() => !!window.finishTransfer);
+  await suite.getByRole("button", { name: "已下载", exact: true }).click();
+  await suite.getByText("正在下载：probe.jar").waitFor();
+  assert.equal(await suite.getByRole("progressbar").getAttribute("value"),"120");
+  assert.equal(await suite.getByRole("progressbar").getAttribute("max"),"800");
+  await page.evaluate(() => window.finishTransfer());
   await suite.getByText("probe.jar", { exact: true }).waitFor();
   await page.setViewportSize({ width: 390, height: 740 });
   assert.ok(

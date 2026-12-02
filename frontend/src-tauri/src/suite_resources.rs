@@ -17,12 +17,27 @@ pub(crate) struct CatalogTransfers {
 }
 #[derive(Default)]
 struct TransferState {
-    active: std::collections::BTreeMap<String, String>,
+    active: std::collections::BTreeMap<String, Progress>,
     last_failure: Option<(String, String)>,
+}
+struct Progress {
+    name: String,
+    downloaded: u64,
+    total: Option<u64>,
+    phase: &'static str,
 }
 struct Transfer<'a> {
     owner: &'a CatalogTransfers,
     key: String,
+}
+impl Transfer<'_> {
+    fn update(&self, f: impl FnOnce(&mut Progress)) {
+        if let Ok(mut state) = self.owner.state.lock() {
+            if let Some(row) = state.active.get_mut(&self.key) {
+                f(row);
+            }
+        }
+    }
 }
 impl Drop for Transfer<'_> {
     fn drop(&mut self) {
@@ -38,7 +53,15 @@ impl CatalogTransfers {
         if state.active.contains_key(&key) {
             return Err("这份文件正在处理，可在已下载中查看进度。".into());
         }
-        state.active.insert(key.clone(), choice.file_name.clone());
+        state.active.insert(
+            key.clone(),
+            Progress {
+                name: choice.file_name.clone(),
+                downloaded: 0,
+                total: None,
+                phase: "checking",
+            },
+        );
         if state.last_failure.as_ref().is_some_and(|(k, _)| k == &key) {
             state.last_failure = None;
         }
@@ -46,7 +69,7 @@ impl CatalogTransfers {
     }
     fn annotate(&self, rows: &mut Value) -> Result<(), String> {
         let state = self.state.lock().map_err(err)?;
-        rows["active"] = json!(state.active.values().collect::<Vec<_>>());
+        rows["active"] = json!(state.active.iter().map(|(key,p)|json!({"key":key,"name":p.name,"downloaded":p.downloaded,"total":p.total,"phase":p.phase})).collect::<Vec<_>>());
         rows["lastFailure"] = json!(state.last_failure.as_ref().map(|(_, e)| e));
         Ok(())
     }
@@ -194,8 +217,9 @@ pub(super) async fn handle(
             let transfer = transfers.begin(&choice)?;
             let name = choice.file_name.clone();
             let result = async {
-                let row = acquire(service, &root, choice).await?;
+                let row = acquire(service, &root, choice, &transfer).await?;
                 if req["stage"] == true {
+                    transfer.update(|p| p.phase = "staging");
                     let path = receipt(&root, row["key"].as_str().ok_or("无效下载回执")?)?.1;
                     stage(data, req["id"].clone(), row["choice"].clone(), path)
                         .await
@@ -241,10 +265,35 @@ async fn stage(data: PathBuf, id: Value, choice: Value, path: PathBuf) -> Result
     .await
     .map_err(err)?
 }
+async fn fetch_file(
+    service: &AppService,
+    choice: &ServerExtensionChoice,
+    directory: &Path,
+    transfer: &Transfer<'_>,
+) -> Result<(String, PathBuf), String> {
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+    let work = service.fetch_server_extension(choice, directory, tx);
+    tokio::pin!(work);
+    let mut published: Option<std::time::Instant> = None;
+    loop {
+        tokio::select! {
+            result=&mut work=>return result.map_err(err),
+            Some(update)=rx.recv()=>{
+                if update.total!=Some(update.downloaded) && published.is_some_and(|at|at.elapsed().as_millis()<150){continue;}
+                published=Some(std::time::Instant::now());
+                transfer.update(|p|{
+                p.downloaded=update.downloaded;
+                p.total=update.total.or(p.total);
+                p.phase=if p.total==Some(p.downloaded){"checking"}else{"downloading"};
+            });}
+        }
+    }
+}
 async fn acquire(
     service: &AppService,
     root: &Path,
     choice: ServerExtensionChoice,
+    transfer: &Transfer<'_>,
 ) -> Result<Value, String> {
     let key = key_for(&choice)?;
     fs::create_dir_all(root).map_err(err)?;
@@ -258,10 +307,7 @@ async fn acquire(
     if root.join(&key).exists() {
         let (row, path) = receipt(root, &key)?;
         if !path.try_exists().map_err(err)? {
-            service
-                .fetch_server_extension(&choice, &root.join(&key))
-                .await
-                .map_err(err)?;
+            fetch_file(service, &choice, &root.join(&key), transfer).await?;
         }
         if sha1_file(&path).await.map_err(err)? != choice.sha1 {
             return Err(
@@ -271,10 +317,7 @@ async fn acquire(
         return Ok(row);
     }
     let temp = tempfile::tempdir_in(root).map_err(err)?;
-    let (title, _) = service
-        .fetch_server_extension(&choice, temp.path())
-        .await
-        .map_err(err)?;
+    let (title, _) = fetch_file(service, &choice, temp.path(), transfer).await?;
     let row = json!({"key":key,"title":title,"choice":choice,"at":SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_secs()});
     fs::write(
         temp.path().join("receipt.json"),
@@ -313,7 +356,7 @@ mod tests {
         let mut list = records(tmp.path()).unwrap();
         state.annotate(&mut list).unwrap();
         assert_eq!(list["items"][0]["available"], false);
-        assert_eq!(list["active"][0], "one.jar");
+        assert_eq!(list["active"][0]["name"], "one.jar");
         drop(lock);
         fs::write(dir.join("one.jar"), "test").unwrap();
         let mut list = records(tmp.path()).unwrap();

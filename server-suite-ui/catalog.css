@@ -498,3 +498,30 @@
   overflow-wrap: anywhere;
   min-width: 0;
 }
+
+.catalog-transfer {
+  display: grid;
+  gap: 0.4rem;
+  padding: 0.75rem 1rem;
+  margin: 0.7rem 0;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.catalog-bytes {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.6rem;
+  margin-top: 0.4rem;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.85rem;
+}
+.catalog-bytes progress {
+  flex: 1 1 10rem;
+  min-width: 0;
+  max-width: 32rem;
+  height: 0.5rem;
+  accent-color: var(--accent);
+}

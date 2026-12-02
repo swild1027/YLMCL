@@ -105,24 +105,33 @@ export async function checkExtensionDownload({
       `document.querySelector('[data-project="${project}"]').click();void 0`,
     );
     await click("下载并准备安装");
-    const staged = await poll(
-      () =>
-        inFrame(
-          'document.querySelector(".catalog-notice[role=alert]")?.innerText || (document.querySelector(".catalog-notice")?.innerText.includes("待执行改动") ? "staged" : null)',
-        ),
-      kind + " download and stage",
-      800,
-    ).catch(async (e) => {
-      await capture(kind + "-下载诊断");
-      throw Error(
-        String(e) +
-          " · " +
-          (await inFrame(
-            'document.querySelector("#content").innerText.slice(-1100)',
-          )),
+    const started = Date.now();
+    let lastProgress = started,
+      previous = "";
+    for (;;) {
+      const status = await inFrame(
+        '({ok:document.querySelector(".catalog-notice[role=status]")?.innerText.includes("待执行改动"),error:document.querySelector(".catalog-notice[role=alert]")?.innerText})',
       );
-    });
-    assert.equal(staged, "staged");
+      if (status?.error) throw Error(status.error);
+      if (status?.ok) break;
+      const progress = JSON.stringify((await call("extensionActivity")).active);
+      if (progress !== previous) {
+        lastProgress = Date.now();
+        previous = progress;
+      }
+      if (Date.now() - lastProgress > 90000 || Date.now() - started > 480000) {
+        await capture(kind + "-下载诊断");
+        throw Error(
+          "no completed transfer: " +
+            progress +
+            " · " +
+            (await inFrame(
+              'document.querySelector("#content")?.innerText.slice(-600)',
+            )),
+        );
+      }
+      await new Promise((resolve) => setTimeout(resolve, 400));
+    }
     const plan = await call("pending", { id });
     assert.equal(plan.changes.length, 1);
     const row = plan.changes[0];

@@ -1,3 +1,4 @@
+import { TransferProgress } from "./TransferProgress";
 import { actionHint } from "../../lib/actionHints";
 import { useCallback, useRef, useState } from "react";
 import {
@@ -132,11 +133,7 @@ function Explorer({
           </button>
         ))}
       </div>
-      {busy && (
-        <p role="status" className="catalog-notice">
-          正在处理所选文件，可以离开页面；已下载的文件会留在本机。
-        </p>
-      )}
+      {busy && tab === "browse" && <TransferProgress ctx={ctx} />}
       {notice && (
         <div
           role={notice.kind === "error" ? "alert" : "status"}
