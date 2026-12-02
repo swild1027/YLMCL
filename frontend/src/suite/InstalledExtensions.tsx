@@ -104,18 +104,34 @@ function Detail({
 }
 const filters = ["全部", "未停用", "已停用", "有计划", "需核对"] as const;
 type Filter = (typeof filters)[number];
-function matches(item: Item, filter: Filter, plan?: Change) {
+const filterHelp: Record<Filter, string> = {
+  全部: "清单来自服务器目录。文件未停用，不代表这次开服已成功加载。",
+  未停用: "这些 JAR 保留原名。要确认这次开服有没有成功加载，请看启动日志。",
+  已停用:
+    "文件保留为 .jar.disabled，设置和数据没有删除。可以在这里计划重新启用。",
+  有计划: "这些已有文件被列入待执行改动；撤回只取消这一项，不删除文件。",
+  需核对:
+    "这里列出无法读取声明、仅限客户端或文件名冲突的扩展。展开文件可查看原因。",
+};
+function matches(
+  item: Item,
+  filter: Filter,
+  collision: boolean,
+  plan?: Change,
+) {
   switch (filter) {
     case "全部":
       return true;
     case "未停用":
-      return item.enabledOnDisk && !item.error && !item.clientOnly;
+      return (
+        item.enabledOnDisk && !item.error && !item.clientOnly && !collision
+      );
     case "已停用":
       return !item.enabledOnDisk;
     case "有计划":
       return !!plan;
     case "需核对":
-      return !!item.error || !!item.clientOnly;
+      return !!item.error || !!item.clientOnly || collision;
   }
 }
 export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
@@ -213,7 +229,12 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
   const q = query.trim().toLowerCase();
   const visible = rows.filter(
     (item) =>
-      matches(item, filter, pendingFor(item)) &&
+      matches(
+        item,
+        filter,
+        (copies.get(keyOf(item).toLowerCase()) ?? 0) > 1,
+        pendingFor(item),
+      ) &&
       (q.startsWith("/")
         ? item.commands?.some((c) => c.toLowerCase().includes(q.slice(1)))
         : [item.name, item.file, item.description, ...(item.modIds ?? [])].some(
@@ -317,6 +338,7 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
           <button
             key={f}
             aria-pressed={filter === f}
+            {...(f === "全部" ? {} : actionHint(filterHelp[f]))}
             onClick={() => {
               setFilter(f);
               setLimit(35);
@@ -324,7 +346,16 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
           >
             {f}{" "}
             <small>
-              {rows.filter((i) => matches(i, f, pendingFor(i))).length}
+              {
+                rows.filter((i) =>
+                  matches(
+                    i,
+                    f,
+                    (copies.get(keyOf(i).toLowerCase()) ?? 0) > 1,
+                    pendingFor(i),
+                  ),
+                ).length
+              }
             </small>
           </button>
         ))}
@@ -332,7 +363,7 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
       <p className="catalog-caption">
         {q.startsWith("/")
           ? "按插件清单中声明的命令查找，不代表玩家有权限使用；运行时临时注册的命令可能不在这里。"
-          : "「未停用」只表示 JAR 文件保留原名；有没有成功加载，要看启动日志。"}
+          : filterHelp[filter]}
       </p>
       {!!newFiles && (
         <p className="catalog-caption">
