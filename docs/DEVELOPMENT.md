@@ -14,13 +14,15 @@
 | 浏览器交互、IPC 调用流程 | `--scope browser` | 独立 Vite 端口上的 preview 与 native IPC 桩回归 |
 | 完整 CI 范围 | `--scope all` | repository、rust、frontend、native |
 
-改 wire 时按[接口索引](INTERFACES.md)查实际消费者，补跑相应范围。迭代单个 Rust 用例可直接运行 `cargo test --locked -p <包名> <测试名>`。浏览器检查需要 Playwright，外部安装可设置 `PLAYWRIGHT_MODULE` 和 `BROWSER_EXECUTABLE`。
+改 wire 时按[接口索引](INTERFACES.md)查实际消费者，补跑相应范围。迭代单个 Rust 用例可直接运行 `cargo test --locked -p <包名> <测试名>`。浏览器检查使用 frontend 锁文件中的 Playwright。在 frontend 执行 `pnpm exec playwright install chromium` 准备浏览器；如需复用外部安装，可设置 `PLAYWRIGHT_MODULE` 和 `BROWSER_EXECUTABLE`。
 
 ## 界面中的按需说明
 
 玩家端和可选服主套件共用[操作提示](../frontend/src/lib/actionHints.ts)，不互相依赖业务页面。遇到容易选错的策略或用途相近的按钮，提示写清「什么时候用」「与旁边的选项有何不同」或「会不会改变现有数据」，不要换个说法重复按钮名。普通保存、取消、搜索不必配解释；停服、覆盖等重要后果仍放在页面或确认框里，不能只靠悬停才看得到。
 
 ## 安装与运行
+
+普通开发只需要此仓库的 `main` 和下列系统工具，不需要服主的配置、某台电脑上的工作树副本、QA 目录或签名私钥。大型私有样本、人工验收及分发签名是可选的独立验证。其他工作树和长期保留的本机工件放在仓外；不要把旧 checkout 复制进源码目录。
 
 Windows 原生构建需要 Rust 1.89+（MSVC 工具链，以锁定依赖要求为准）、C++ Build Tools、Windows SDK 和 WebView2。Node 与 pnpm 版本见 [frontend/package.json](../frontend/package.json)。在 `frontend/` 执行一次 `pnpm install --frozen-lockfile` 后，依目标选择命令。
 

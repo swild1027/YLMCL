@@ -30,3 +30,7 @@ Thumbs.db
 /.workbuddy/
 
 /.pnpm-store/
+
+# Local editor/indexer state and visual inspection scratch (never shipped).
+/.serena/
+/.screenshots/

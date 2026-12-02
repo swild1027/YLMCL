@@ -1,6 +1,6 @@
 # Java管理剩余范围
 
-状态/SHA/实际工作树与证据口径只在[CURRENT](../agents/CURRENT.md)。详细实施与原始验收过程已[归档](archive/2026-11-15-workspace/candidate/docs/JAVA-MANAGEMENT.md)；不要把记录中的旧“未验”覆盖后续实测。
+状态/SHA/实际工作树与证据口径只在[CURRENT](../agents/CURRENT.md)。详细实施与原始验收过程已[归档](archive/README.md#history-438ef514b4)；不要把记录中的旧“未验”覆盖后续实测。
 
 ## 玩家目标
 

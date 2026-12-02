@@ -40,4 +40,4 @@ node frontend/scripts/measure-native.mjs --pid 12345 --idle 30 --seconds 60 --ou
 具体窗口操作遵循当前用户约定；历史采样与当时约定见档案。
 
 
-历史采样已[归档](../docs/archive/2026-11-15-workspace/candidate/frontend/NATIVE-PERFORMANCE.md)。
+历史采样已[归档](../docs/archive/README.md#history-729d8dd317)。

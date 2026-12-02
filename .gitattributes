@@ -18,6 +18,3 @@ scripts/git-hooks/* text eol=lf
 
 # Preserve this upstream fixture's original trailing spaces.
 fixtures/m4/forge-1.20.1-47.2.0/version.json whitespace=-trailing-space
-
-# Historical snapshots are hash-verified bytes, not normalized source.
-docs/archive/2026-11-15-workspace/** -text whitespace=-trailing-space,cr-at-eol

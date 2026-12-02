@@ -1,6 +1,6 @@
 # 当前接口与所有者
 
-Rust源码是当前契约。本文只作定位，不复制DTO或历次交付流水。当前候选与未完项见[主控交接](../agents/CURRENT.md)，旧wire/消费SHA记录见[档案](archive/2026-11-15-workspace/README.md)。
+Rust源码是当前契约。本文只作定位，不复制DTO或历次交付流水。当前候选与未完项见[主控交接](../agents/CURRENT.md)，旧wire/消费SHA记录见[档案](archive/README.md#history-4860b10f3d)。
 
 | 所有者 | 入口 | 边界 |
 | --- | --- | --- |

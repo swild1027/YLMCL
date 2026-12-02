@@ -2,119 +2,119 @@
 
 这份日志只收录有明确条件和证据的缺陷、失败实验、错误推断。**不收录成功配方、最佳实践或永久最优值**；记录中某方法失败，不等于换条件后仍失败。新方案可以复测；结论必须保留负载、环境和边界。已修只指注明的候选，不代表main已接收。
 
-截至2026-11-15，历史证据来源基线为`a4e01d7709895e5868784391d2e02eb6962bb8c0`。下列路径/行号指归档时原文，下述候选证据的摘要见[manifest](../docs/archive/2026-11-15-workspace/manifest.json)。历史文中成功方法和旧指令不是本日志的现行规则。
+截至2026-11-15，历史证据来源基线为`a4e01d7709895e5868784391d2e02eb6962bb8c0`。下列路径/行号指归档时原文，下述候选证据的摘要见[manifest](../docs/archive/README.md#history-0eae60967b)。历史文中成功方法和旧指令不是本日志的现行规则。
 
 ## F01 · 把Low产物当普通桌面产物
 
 - 条件/事实：本机开发目录和exe继承Low标签，实际子进程RID4096，覆盖层IPC返回错误5，进入`GPP64+0x9abb6`空指针链。
 - 已否定：父PowerShell为Medium或IsTokenRestricted=false就能证明子进程为Medium；换父启动器/资源管理器能消除exe文件标签。
 - 边界：本机该产物条件；不是所有正常发行环境的普遍故障。已查明，2026-11-15又因漏读历史重复发生。
-- 证据：[宿主记录](../docs/archive/2026-11-15-workspace/candidate/docs/NATIVE-COMPATIBILITY.md#续查low-标签解释了本程序与其他桌面应用的差异)原62–70行；[Java记录](../docs/archive/2026-11-15-workspace/candidate/docs/JAVA-MANAGEMENT.md#2026-11-15-白屏纠正与真实原生验收)原111行。
+- 证据：[宿主记录](../docs/archive/README.md#history-5e8dec9d52)原62–70行；[Java记录](../docs/archive/README.md#history-438ef514b4)原111行。
 
 ## F02 · 将异常重入后的栈溢出误认作Rust业务递归
 
 - 条件/事实：首个异常为GPP64空指针访问冲突，后续异常分发/临界区路径重入才出现栈溢出；已有8MiB栈仍失败。
 - 已否定：仅凭末尾stack overflow就归因Rust业务递归，继续增栈能修好首个异常。
 - 边界：该故障链；不能归因所有其它栈溢出。
-- 证据：[宿主记录](../docs/archive/2026-11-15-workspace/candidate/docs/NATIVE-COMPATIBILITY.md#已定位的故障链)原13–17行。
+- 证据：[宿主记录](../docs/archive/README.md#history-5e8dec9d52)原13–17行。
 
 ## F03 · GPU、框架、语言替换未消除同一故障
 
 - 条件/事实：disable-gpu仍失败；去掉Tauri和业务的Rust Win32窗口、ANSI/Unicode、提前STA/GDI+、更换exe名称、纯C窗口仍复现。
 - 已否定：Tauri/WebView2/React/Rust运行时是该崩溃的必要触发条件；这些替换足以修复该问题。
 - 边界：这些具体对照无效，不永久禁止GPU参数或其它技术选择。
-- 证据：[宿主记录](../docs/archive/2026-11-15-workspace/candidate/docs/NATIVE-COMPATIBILITY.md)原15、62行。
+- 证据：[宿主记录](../docs/archive/README.md#history-5e8dec9d52)原15、62行。
 
 ## F04 · 构建覆盖错误5后继续验旧exe
 
 - 条件/事实：链接生成deps下新exe，但覆盖默认输出因占用错误5失败，默认路径仍可能是旧字节。
 - 已否定：整条构建可以记为成功，或运行默认路径就等于验证本次源码。
 - 边界：产物身份/构建结果问题，不是新源码的业务失败结论。
-- 证据：[宿主记录](../docs/archive/2026-11-15-workspace/candidate/docs/NATIVE-COMPATIBILITY.md)原35、52行；[Java记录](../docs/archive/2026-11-15-workspace/candidate/docs/JAVA-MANAGEMENT.md)有本轮重新区分产物的证据索引。
+- 证据：[宿主记录](../docs/archive/README.md#history-5e8dec9d52)原35、52行；[Java记录](../docs/archive/README.md#history-438ef514b4)有本轮重新区分产物的证据索引。
 
 ## F05 · Java暂存嵌套使可用最终路径也安装失败
 
 - 条件/事实：原JVM暂存探测路径263字符，发布后路径244字符；真实JVM在暂存阶段无法正常启动。
 - 已否定：暂存层级不影响JVM探测，或最终路径足够短就保证安装阶段可启动。
 - 边界：Java候选已修并实测；不能将所有Windows拒绝访问或error3/5归为长路径。
-- 证据：[Java记录](../docs/archive/2026-11-15-workspace/candidate/docs/JAVA-MANAGEMENT.md#2026-11-15-白屏纠正与真实原生验收)原116行；本机`target/java-staging-path-evidence.json`。
+- 证据：[Java记录](../docs/archive/README.md#history-438ef514b4)原116行；本机`target/java-staging-path-evidence.json`。
 
 ## F06 · 旧清单响应覆盖较新操作
 
 - 条件/事实：list先发出，扫描/卸载完成后旧list才返回，会把旧行写回UI；目录查询保护不覆盖清单请求。
 - 已否定：只防目录查询过期响应就覆盖所有Java页面竞态。
 - 边界：候选已修，迟到响应有浏览器回归。
-- 证据：[Java记录](../docs/archive/2026-11-15-workspace/candidate/docs/JAVA-MANAGEMENT.md)原117行；`frontend/tests/native-java.browser.mjs`。
+- 证据：[Java记录](../docs/archive/README.md#history-438ef514b4)原117行；`frontend/tests/native-java.browser.mjs`。
 
 ## F07 · Windows路径前缀变化漏掉受管身份
 
 - 条件/事实：文件存在时canonicalize带verbatim前缀；删除后失败回退成另一形式，旧路径可能被误当外部路径而绕过租约预期拒绝。
 - 已否定：存在与不存在路径可以直接按这两种字符串形式比较身份。
 - 边界：Java候选已修，删除后再申请租约有行为回归。
-- 证据：[Java记录](../docs/archive/2026-11-15-workspace/candidate/docs/JAVA-MANAGEMENT.md)原117行；`crates/ylmcl-app/src/java_tests.rs`。
+- 证据：[Java记录](../docs/archive/README.md#history-438ef514b4)原117行；`crates/ylmcl-app/src/java_tests.rs`。
 
 ## F08 · 能保存设置不等于已有消费者
 
 - 条件/事实：候选`64952ef`的window_title/custom_info能保存读回，但真实窗口仍默认值、进程命令行没有消费者。
 - 已否定：contract/CLI/持久化测试及构建通过，足以证明设置在实际游戏生效。
 - 边界：该候选被退回，后续`2635c6d`已修；不是当前仍待派工缺陷。
-- 证据：[本机版本验收](../docs/archive/2026-11-15-workspace/candidate/docs/LOCAL-VERSIONS-PACK-ACCEPTANCE.md)原49–64行。
+- 证据：[本机版本验收](../docs/archive/README.md#history-2892e4cb5b)原49–64行。
 
 ## F09 · 低信号门槛让已开始的并发试探无法结束
 
 - 条件/事实：初版`3d1ec53`在来源总限速下升至32，单窗常为7件/56KiB，低于启动门槛，评估阶段不结束；该网络结果被否决。
 - 已否定：将试探启动门槛持续用于已开始评估的退出判断。
 - 边界：OPT2候选已修，不重派为当前下载引擎待办。
-- 证据：[下载引擎验证](../docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-ENGINE-VALIDATION.md)原26、31、65–67行。
+- 证据：[下载引擎验证](../docs/archive/README.md#history-1498229b71)原26、31、65–67行。
 
 ## F10 · 更多哈希线程在该负载下反而更慢
 
 - 条件/事实：同一暖页缓存文件集合、20次轮换内核测量，4路P50为84.549ms，8路为96.609ms且CPU更多。
 - 已否定：增加到8路在这组实现/负载中是改进；线程更多必然更快。
 - 边界：不固化4路为最优，不凭该组指定慢的内部原因。
-- 证据：[下载引擎验证](../docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-ENGINE-VALIDATION.md)原125–138行。
+- 证据：[下载引擎验证](../docs/archive/README.md#history-1498229b71)原125–138行。
 
 ## F11 · 复制中顺便校验未必减少总耗时
 
 - 条件/事实：Windows热页缓存的真实事务暂存对照，16MiB流式复制同时校验P50为40.88ms，原路径30.00ms，回退约36.3%；小文件方向不同。
 - 已否定：减少一次显式读取就必然更快。
 - 边界：原型未接收；不将回退单独归因SHA-1或物理盘。
-- 证据：[下载引擎验证](../docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-ENGINE-VALIDATION.md)原367–376行。
+- 证据：[下载引擎验证](../docs/archive/README.md#history-1498229b71)原367–376行。
 
 ## F12 · 只看P95下降掩盖P50回退
 
 - 条件/事实：8MiB回环原型中，64KiB缓冲/流中SHA-1的P95降低，P50却从46.49ms回退到58.68/52.77ms。
 - 已否定：仅凭P95改善即可宣称下载体优化有净收益。
 - 边界：该原型未接生产，不证明缓冲或流中校验永远无效。
-- 证据：[下载引擎验证](../docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-ENGINE-VALIDATION.md)原380–391行。
+- 证据：[下载引擎验证](../docs/archive/README.md#history-1498229b71)原380–391行。
 
 ## F13 · 来源总限速下增加Range分片反而回退
 
 - 条件/事实：相同共享总速率下，单流P50/P95为341.29/346.94ms；2片356.13/371.78，4片351.55/366.03。
 - 已否定：每连接独立限速场景的分片收益可外推到来源总限速。
 - 边界：简化HTTP/1.1原型，未测H2，生产未启用该原型路径。
-- 证据：[下载引擎验证](../docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-ENGINE-VALIDATION.md)原380–391行。
+- 证据：[下载引擎验证](../docs/archive/README.md#history-1498229b71)原380–391行。
 
 ## F14 · 内核倍率被误写成完整安装倍率
 
 - 条件/事实：194→85ms只测独立哈希内核，未替换整个build_inventory；混合阶段约955ms，完整安装约1.6s。
 - 已否定：据独立内核结果宣称安装快2.3倍；或将另一轮每场景仅三对的简测外推为可靠P95、统计显著性或长期回归保证。
 - 边界：统计口径错误，不新增性能缺陷；不将旧测量绑定到新HEAD。
-- 证据：[下载引擎验证](../docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-ENGINE-VALIDATION.md)原15、123–138行。
+- 证据：[下载引擎验证](../docs/archive/README.md#history-1498229b71)原15、123–138行。
 
 ## F15 · 零文件替换不等于没有事务提交
 
 - 条件/事实：已有目标样本installed=0、skipped=1028、network=0，仍执行真实事务和提交标记。
 - 已否定：从零替换/零网络推断没有事务提交。
 - 边界：被明确否决的解释，不是现行缺陷。
-- 证据：[下载引擎验证](../docs/archive/2026-11-15-workspace/candidate/docs/DOWNLOAD-ENGINE-VALIDATION.md)原50、84行。
+- 证据：[下载引擎验证](../docs/archive/README.md#history-1498229b71)原50、84行。
 
 ## F16 · 旧清理器把整个自定义target当缓存
 
 - 条件/事实：旧workspace-hygiene的apply选中整个自定义Cargo根及整个原生target；受控临时夹具中，根内邻接的模拟evidence.txt被一并删除。
 - 已否定：有Cargo标记就能递归删除整根，或旧单测通过就证明邻接验收材料会保留。
 - 边界：本轮已修工具并增加邻接证据保留回归；反例使用合成文件，没有删除真实用户数据。不能由此认定其它所有清理器有同一缺陷。
-- 证据：[旧清理器](../docs/archive/2026-11-15-workspace/candidate/scripts/workspace-hygiene.mjs.txt)；本机`target/hygiene-negative-evidence.json`；`scripts/workspace-hygiene.test.mjs`。
+- 证据：[旧清理器](../docs/archive/README.md#history-eae3c71fb5)；本机`target/hygiene-negative-evidence.json`；`scripts/workspace-hygiene.test.mjs`。
 
 ## F17 · 候选差异路径不能原样用于主仓的 git add
 
@@ -149,31 +149,31 @@
 - 条件/事实：子目录在递归前进入 `visited_keys`，确认其为游戏根后再次插入才允许登记。隔离夹具从父目录遍历三个目录，发现零个，直接以相同游戏根进入时发现一个。
 - 已否定：访问到目标目录或扫描顺利结束，足以证明已发现该目录中的有效版本。
 - 边界：`43619ec` 和 `0b5b028` 的深度递归路径。已知根的独立检查仍可发现。
-- 证据：[全仓审查 A1](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#a1--p1-深度扫描遍历子目录后丢弃新游戏根)；`%LOCALAPPDATA%/YLMCL/jx/review-ca42f49c/deep-scan.json`。
+- 证据：[全仓审查 A1](../docs/archive/README.md#history-6d4a52f557)；`%LOCALAPPDATA%/YLMCL/jx/review-ca42f49c/deep-scan.json`。
 
 ## F22 · 本地 Mod 覆盖复制失败后原文件消失
 
-候选 `0b5b028` 的原生窗口使用合成 JAR。将实例自己的 Mod 文件选为覆盖来源，复制返回错误，原文件消失。两棵树的实现都先删除目标，再尝试暂存来源。工件和输入边界见[审查 B14](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#b14--p1-本地-mod-覆盖失败会丢失原文件)及 `%LOCALAPPDATA%/YLMCL/jx/review-full-9876c28d/ownership-desktop.json`。
+候选 `0b5b028` 的原生窗口使用合成 JAR。将实例自己的 Mod 文件选为覆盖来源，复制返回错误，原文件消失。两棵树的实现都先删除目标，再尝试暂存来源。工件和输入边界见[审查 B14](../docs/archive/README.md#history-6d4a52f557)及 `%LOCALAPPDATA%/YLMCL/jx/review-full-9876c28d/ownership-desktop.json`。
 
 ## F23 · 添加已托管的目录重复登记游戏根
 
-候选 `0b5b028` 的原生窗口使用隔离实例。添加已登记的托管游戏根时分类仍为 `managed`，实例数从 1 增至 2，两条记录指向同一个游戏根。两棵树的手动添加都使用同一登记分支。证据见[审查 B15](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#b15--p1-添加托管目录会创建共享游戏根的本地实例)及 `%LOCALAPPDATA%/YLMCL/jx/review-full-9876c28d/ownership-desktop.json`。
+候选 `0b5b028` 的原生窗口使用隔离实例。添加已登记的托管游戏根时分类仍为 `managed`，实例数从 1 增至 2，两条记录指向同一个游戏根。两棵树的手动添加都使用同一登记分支。证据见[审查 B15](../docs/archive/README.md#history-6d4a52f557)及 `%LOCALAPPDATA%/YLMCL/jx/review-full-9876c28d/ownership-desktop.json`。
 
 ## F24 · 安装恢复清理仍可使用的旧文件备份
 
-用主仓 `0e192e6` 和候选 `0b5b028` 的实际 storage crate 分别运行隔离夹具。未提交事务的应用标记完整时回滚 1 个文件并恢复原内容。标记缺失或截断时回滚 0 个文件，保留新内容并清理旧备份。证据和重放范围见[审查 B17](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#b17--p1-恢复遇到缺失或损坏的标记会销毁可用备份)。
+用主仓 `0e192e6` 和候选 `0b5b028` 的实际 storage crate 分别运行隔离夹具。未提交事务的应用标记完整时回滚 1 个文件并恢复原内容。标记缺失或截断时回滚 0 个文件，保留新内容并清理旧备份。证据和重放范围见[审查 B17](../docs/archive/README.md#history-6d4a52f557)。
 
 ## F25 · 设置写请求省略载荷会覆盖已有配置
 
-候选 `0b5b028` 原生隔离夹具先保存固定并发 3 和测试选项。给 `set_launcher_settings` 提交空请求后，固定并发回落为 `guarded`，选项复位。只带实例 ID 的 `set_version_settings` 同样清空覆盖。两树都有省略载荷的默认化。证据见[审查 C2](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#c2--p2-兼容省略字段的写接口会清空已保存的配置)。
+候选 `0b5b028` 原生隔离夹具先保存固定并发 3 和测试选项。给 `set_launcher_settings` 提交空请求后，固定并发回落为 `guarded`，选项复位。只带实例 ID 的 `set_version_settings` 同样清空覆盖。两树都有省略载荷的默认化。证据见[审查 C2](../docs/archive/README.md#history-6d4a52f557)。
 
 ## F26 · 同一实例的两套设置接受并显示不同的内存值
 
-候选 `0b5b028` 原生隔离夹具对同一实例写入 3072 MiB 的实例配置和 6144 MiB 的版本设置。实例接口返回 3072 MiB，启动配置预览读取 6144 MiB。版本接口接受 65537 MiB，实例接口拒绝。这次夹具验证的是保存、读取和预览，涉及两个文档的读取优先级。证据见[审查 C6](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#c6--p2-实例与版本设置各自写入-java内存和隔离)。
+候选 `0b5b028` 原生隔离夹具对同一实例写入 3072 MiB 的实例配置和 6144 MiB 的版本设置。实例接口返回 3072 MiB，启动配置预览读取 6144 MiB。版本接口接受 65537 MiB，实例接口拒绝。这次夹具验证的是保存、读取和预览，涉及两个文档的读取优先级。证据见[审查 C6](../docs/archive/README.md#history-6d4a52f557)。
 
 ## F27 · 保存并发设置会改变在途任务的来源上限
 
-候选 `0b5b028` 原生隔离夹具维持两个回环来源的下载请求，固定并发从 3 保存为 1。两个任务保持原执行 ID 和运行状态，来源上限均变为 1。界面和安装快照曾承诺更改只影响之后的任务。证据见[审查 C10](../docs/archive/verification/CODE-REVIEW-2026-11-16.md#c10--p2-安装快照和全局设置都能改所有任务的下载预算)。
+候选 `0b5b028` 原生隔离夹具维持两个回环来源的下载请求，固定并发从 3 保存为 1。两个任务保持原执行 ID 和运行状态，来源上限均变为 1。界面和安装快照曾承诺更改只影响之后的任务。证据见[审查 C10](../docs/archive/README.md#history-6d4a52f557)。
 
 ## F28 · 默认启动路径的配置错误导致静默退出
 

@@ -3,6 +3,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 
 const manifestPath = ['docs/archive/context-2026-11-05/manifest.json', 'docs/archive/2026-11-15-workspace/manifest.json'];
@@ -27,13 +28,13 @@ function within(root, relative) {
   return full;
 }
 
-export function checkContext(root, { documents, manifest = manifestPath } = {}) {
+export function checkContext(root, { documents, manifest = [], archiveRef } = {}) {
   root = path.resolve(root);
   const errors = [];
   documents ??= [
     'AGENTS.md', 'README.md', 'CONTRIBUTING.md',
     ...entries(root, 'agents'), ...entries(root, 'docs'),
-    'docs/archive/README.md', 'docs/archive/2026-11-15-workspace/README.md',
+    'docs/archive/README.md',
     'frontend/README.md', 'frontend/NATIVE-PERFORMANCE.md',
   ];
   let links = 0;
@@ -54,18 +55,25 @@ export function checkContext(root, { documents, manifest = manifestPath } = {}) 
       }
     } catch (error) { errors.push(`${doc}: ${error.message}`); }
   }
+  // A normal checkout (including shallow CI clones) checks the current tree.
+  // Explicit historical verification reads immutable objects, not a second copy.
+  const archivedBytes = relative => {
+    const full = within(root, relative);
+    return archiveRef
+      ? execFileSync('git', ['-C', root, 'show', archiveRef + ':' + relative], { maxBuffer: 32 * 1024 * 1024 })
+      : fs.readFileSync(full);
+  };
   let files = [];
   const manifests = Array.isArray(manifest) ? manifest : [manifest];
   for (const manifestFile of manifests) try {
-    const index = JSON.parse(fs.readFileSync(within(root, manifestFile), 'utf8'));
+    const index = JSON.parse(archivedBytes(manifestFile).toString('utf8'));
     if (index.schema_version !== 1 || !Array.isArray(index.files)) throw new Error('Invalid archive manifest schema');
     files.push(...index.files);
     for (const entry of index.files) {
       if (!/^[a-f0-9]{40}$/.test(entry.source_commit) || !/^[a-f0-9]{64}$/.test(entry.source_sha256)
         || !entry.source_path || !entry.archive_path?.startsWith('docs/archive/')) throw new Error('Invalid archive source/path/digest');
       within(root, entry.source_path);
-      const full = within(root, entry.archive_path);
-      const actual = crypto.createHash('sha256').update(fs.readFileSync(full)).digest('hex');
+      const actual = crypto.createHash('sha256').update(archivedBytes(entry.archive_path)).digest('hex');
       if (actual !== entry.archive_sha256) errors.push(`${entry.archive_path}: archived bytes differ from manifest`);
     }
   } catch (error) { errors.push(`${manifestFile}: ${error.message}`); }
@@ -73,7 +81,9 @@ export function checkContext(root, { documents, manifest = manifestPath } = {}) 
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
-  const result = checkContext(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'));
+  const historical = process.argv.includes('--historical')
+    ? { manifest: manifestPath, archiveRef: '9b73dc7d14bb800d039a12c5e8aa52ac9234b32a' } : {};
+  const result = checkContext(path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'), historical);
   console.log(JSON.stringify(result, null, 2));
   process.exitCode = result.errors.length ? 1 : 0;
 }

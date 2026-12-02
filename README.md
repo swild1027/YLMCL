@@ -6,9 +6,11 @@ YLMCL is an independent, non-commercial Minecraft: Java Edition launcher for Win
 
 The current development tree includes local instance discovery, Microsoft and offline accounts, a game and community resource catalog, modpack import, and Java discovery and installation. Installation and in-game results depend on the Minecraft, loader and Java combination. See the [current handoff](agents/CURRENT.md) for tested workflows and open items, and the [roadmap](docs/ROADMAP.md) for planned work.
 
-The **v0.1.0 early preview** shipped a portable Windows x64 desktop executable, CLI and SHA-256 checksums. Its [release report](docs/archive/2026-11-15-workspace/candidate/docs/RELEASE-V0.1.0.md) identifies the artifacts, sampled combinations and verification limits for that release.
+The **v0.1.0 early preview** shipped a portable Windows x64 desktop executable, CLI and SHA-256 checksums. Its [release report](docs/archive/README.md#history-7bff262859) identifies the artifacts, sampled combinations and verification limits for that release.
 
 ## Development
+
+The Git repository is the source of truth. Clone the repository and work on `main`; install the documented toolchains and restore locked dependencies. Local SDKs, private server samples, signing keys, build caches and QA workspaces are not prerequisites for a normal build. No specific drive letter or user profile is required.
 
 - [Build, run and test](docs/DEVELOPMENT.md) — prerequisites, commands by change type and Windows desktop verification.
 - [Architecture](docs/ARCHITECTURE.md) and [interfaces](docs/INTERFACES.md) — module ownership, shared contracts and entry points.
