@@ -108,6 +108,15 @@ export async function checkCreationTask({
       ),
     "ready for management",
   );
+  await poll(
+    () =>
+      inFrame(
+        '[...document.querySelector("#server").options].some(o=>o.value===' +
+          JSON.stringify(done.result.id) +
+          ') && document.querySelector("#server").selectedOptions[0]?.textContent !== "尚未接入"',
+      ),
+    "picker reflects registration on the same page",
+  );
   await capture("建服完成");
   await click("管理这台服务器");
   await poll(

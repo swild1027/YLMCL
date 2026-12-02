@@ -226,6 +226,7 @@ export type PageContext = {
   remote: boolean;
   openCreation: () => void;
   openCreated: (id: string) => Promise<void>;
+  syncCreated: (ids: string[]) => Promise<void>;
   openDownloads: () => void;
   openPlugins: () => void;
   openServers: () => void;

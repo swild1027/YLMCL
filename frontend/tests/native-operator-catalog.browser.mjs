@@ -285,16 +285,21 @@ try {
     0,
   );
   await suite.locator("#library").click();
+  await suite.getByRole("button", { name: "查看建服任务" }).click();
   await page.evaluate(() => {
     window.created = true;
     window.buildTask.status = "done";
     window.buildTask.result = { id: "new", name: "新建测试服" };
   });
-  await suite
-    .getByRole("heading", { name: "我的服务器", exact: true })
-    .waitFor();
-  await suite.getByRole("button", { name: "查看建服任务" }).click();
   await suite.getByRole("button", { name: "管理这台服务器" }).waitFor();
+  await suite
+    .locator("#server option[value=new]")
+    .waitFor({ state: "attached" });
+  assert.equal(await suite.locator("#server").inputValue(), "");
+  assert.equal(
+    await suite.locator("body").getAttribute("data-page"),
+    "creationTasks",
+  );
   assert.ok(
     await suite.locator("main").evaluate((e) => e.scrollWidth <= e.clientWidth),
   );

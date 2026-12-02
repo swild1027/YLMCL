@@ -541,7 +541,7 @@ async function listServers(select, origin) {
   const wanted = select ?? server;
   if (select || wanted) needsSelection = !servers.some(s => s.id === wanted);
   const missing = needsSelection;
-  if (!servers.length || missing || (!wanted && servers.length > 1)) sel.append(new Option(missing ? "重新选择服务器" : servers.length ? "选择服务器" : "尚未接入", ""));
+  if (!servers.length || missing || (!wanted && (servers.length > 1 || select === ""))) sel.append(new Option(missing ? "重新选择服务器" : servers.length ? "选择服务器" : "尚未接入", ""));
   for (const item of servers) {
     const duplicate = servers.some((s) => s !== item && s.name === item.name);
     const opt = el("option", duplicate ? item.name + " · " + item.root : item.name);
@@ -682,6 +682,12 @@ let releasePage;
 function mountSuitePage(view, kind, stateBadge) {
   const id = server;
   releasePage = SuiteViews.mount(view, kind, {
+    syncCreated: async ids => {
+      if (view.isConnected && ids.some(id=>!servers.some(s=>s.id===id))) {
+        // Add completed servers to the picker, never change the current target here.
+        await listServers(server || "",epoch);
+      }
+    },
     openCreated: async target => {
       if (!view.isConnected) return;
       const turn=epoch;

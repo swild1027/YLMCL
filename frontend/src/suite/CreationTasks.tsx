@@ -69,6 +69,7 @@ export function CreationTasks({ ctx }: { ctx: PageContext }) {
     let closed = false,
       reading = false,
       timer: ReturnType<typeof setTimeout>;
+    const known = new Set<string>();
     async function read() {
       if (closed || reading || document.hidden) return;
       reading = true;
@@ -76,6 +77,16 @@ export function CreationTasks({ ctx }: { ctx: PageContext }) {
         const list = await ctx.rpc("creationList");
         if (closed) return;
         setRows(list);
+        const newIds = list.flatMap((t) =>
+          t.status === "done" && t.result && !known.has(t.result.id)
+            ? [t.result.id]
+            : [],
+        );
+        if (newIds.length) {
+          await ctx.syncCreated(newIds);
+          if (closed) return;
+          newIds.forEach((id) => known.add(id));
+        }
         setError("");
         if (!list.some(active)) return;
       } catch (e) {
