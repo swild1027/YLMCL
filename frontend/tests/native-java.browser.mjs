@@ -326,6 +326,7 @@ try {
   );
   assert.equal(await page.locator(".java-layout time[datetime]").count(), 1);
   await page.getByRole("button", { name: "下载并安装", exact: true }).click();
+  await page.getByRole("status").filter({ hasText: "已提交 Java 安装" }).waitFor();
   const submission = await page.evaluate(() =>
     window.__calls.find((c) => c.cmd === "start_download"),
   );

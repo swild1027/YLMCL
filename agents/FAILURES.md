@@ -458,3 +458,7 @@ Edge 中进入实例设置或展开全局 Java 选择，让页面滚到控件后
 2026-12-01 至 02 日的项目会话曾把带星号或 Bash 花括号的路径传进 PowerShell。基线 `2ed70b1` 上，在搜索 `NativeInstance` 时直接传 `frontend/src/pages/Native*.tsx` 得到系统错误 123、退出 2；用目录和 `-g 'Native*.tsx'` 找到五个文件、退出 0；同目录搜索不存在的词退出 1 而无报错。不要把这三种结果合并成“工具坏了”。
 
 迁移后的同一工作树里，Serena 能读 TS 符号，查 `world.rs` 却报告只启用了 TypeScript；本机的 rust-analyzer 可执行。显式配置两种语言后，新 MCP 进程从原 Rust 文件读出 WorldPoint、从 TS 文件读出 createTaskObserver；旧进程重新激活同一路径未刷新语言列表。另外，缺前端依赖时浏览器入口曾直接报找不到 vite，依赖就绪后仍缺 Chromium。现在先检查共同启动条件，保留原始错误；[反例测试](../frontend/tests/browserSetup.test.ts)覆盖无效模块与无效可执行路径，不代替业务断言。上述结果针对本仓，不代表其他 MCP 或网络服务可用。
+
+## F91 · 点击按钮返回，不代表异步下载请求已经送达
+
+2026-12-02，项目指定的 Chromium 无头回归中，Java 页面点击「下载并安装」后，[用例](../frontend/tests/native-java.browser.mjs)立即取第一条 `start_download` 记录，得到 undefined，读取 args 时退出。相同工作树在 Edge 上首轮通过。页面在异步调用返回后才显示「已提交 Java 安装」；改为等待该可见回执后再核对请求种类和版本 ID，默认 Chromium 全套通过。此处验证的是页面和模拟 IPC 的约定，不证明实际 JVM 已下载或安装。
