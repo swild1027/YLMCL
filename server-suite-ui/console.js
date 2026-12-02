@@ -84,6 +84,10 @@ function rpc(op, args = {}) {
 }
 window.addEventListener("message", (e) => {
   if (e.source !== parent) return;
+  if (e.data?.channel === "ylmcl.dismissHint") {
+    dismissSuiteHint();
+    return;
+  }
   if (e.data?.channel === "ylmcl.appearance") {
     applyAppearance(e.data.value);
     return;
@@ -103,13 +107,18 @@ function el(tag, text, klass) {
 function note(text) {
   $("#notice").textContent = text || "";
 }
-function buttonElement(text, primary) {
+function explainAction(control, help) {
+  for (const [name, value] of Object.entries(SuiteActionHints.actionHint(help)))
+    control.setAttribute(name, value);
+}
+function buttonElement(text, primary, help) {
   const b = el("button", text, primary ? "primary" : "");
   b.type = "button";
+  if (help) explainAction(b, help);
   return b;
 }
-function button(text, fn, primary = false) {
-  const b = buttonElement(text, primary);
+function button(text, fn, primary = false, help) {
+  const b = buttonElement(text, primary, help);
   b.onclick = async () => {
     if (active) return;
     active = true;
@@ -693,6 +702,8 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
   tabs.replaceChildren();
   if (activeArea?.pages.length > 1) for (const key of activeArea.pages) {
     const b = taskButton(remote && key === "logs" ? (current.provider === "pterodactyl" ? "日志文件" : "运行输出") : pages[key], () => show(key));
+    if (key === "points") explainAction(b, "想回到机器损坏或建筑误拆之前，用这个。地图和玩家背包一起回去，不换模组和配置；常留几份也能复用相同数据。");
+    if (key === "backups") explainAction(b, "准备升级整合包或迁移服务器时用。停服后连世界、模组和配置一起留一份，外部数据库要另备。");
     if (key === page) b.setAttribute("aria-current","page");
     tabs.append(b);
   }
@@ -828,6 +839,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
           await show("plugins");
         },
         true,
+        "先记下要更换的插件，不会马上改动正在运行的服。等你确认执行维护时才应用。",
       ),
     );
     if (pending.length) {

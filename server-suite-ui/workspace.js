@@ -1,6 +1,6 @@
 // An action reveals its own form. Closing it does not discard the form's draft.
-function inlineAction(parent, label) {
-  const trigger = buttonElement(label);
+function inlineAction(parent, label, help) {
+  const trigger = buttonElement(label, false, help);
   trigger.classList.add("inline-action");
   const body = el("section", null, "action-form");
   body.hidden = true;

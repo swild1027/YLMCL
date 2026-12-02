@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { actionHint } from "../lib/actionHints";
 import { getErrorMessage } from "../lib/gateway";
 import {
   nativeLocalMods,
@@ -36,6 +37,7 @@ export default function NativeVersionExport({
           className="button button-primary"
           disabled={busy}
           onClick={() => void save()}
+          {...actionHint("想把这套 Mod 和配置带走时用它。导出的是版本包，不是存档备份；只想和朋友核对差异，用联机清单即可。")}
         >
           {busy ? "正在导出…" : "开始导出"}
         </button>

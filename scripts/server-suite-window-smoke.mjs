@@ -269,7 +269,28 @@ async function verifyWindow() {
   }
   await send("Emulation.clearDeviceMetricsOverride");
   if (process.argv.includes("--asset-parts-only")) {
-    await checkAssetParts({inFrame,invoke,poll,capture,dir,viewport:width=>send("Emulation.setDeviceMetricsOverride",{width,height:740,deviceScaleFactor:1,mobile:false})});
+    const hover = async (selector) => {
+      const origin = await run('(() => {const r=document.querySelector("iframe").getBoundingClientRect();return [r.left,r.top]})()');
+      const pos = await inFrame(`(() => {const b=document.querySelector(${JSON.stringify(selector)});b.scrollIntoView({block:"nearest"});const r=b.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()`);
+      await send("Input.dispatchMouseEvent",{type:"mouseMoved",x:origin[0]+pos[0],y:origin[1]+pos[1]});
+    };
+    const escape = async () => {
+      for (const type of ["keyDown","keyUp"])
+        await send("Input.dispatchKeyEvent",{type,key:"Escape",code:"Escape",windowsVirtualKeyCode:27});
+    };
+    await checkAssetParts({inFrame,invoke,poll,capture,dir,hover,escape,viewport:width=>send("Emulation.setDeviceMetricsOverride",{width,height:740,deviceScaleFactor:1,mobile:false})});
+    await send("Emulation.setDeviceMetricsOverride",{width:1000,height:740,deviceScaleFactor:1,mobile:false});
+    await run('location.hash="settings?section=defaults";void 0');
+    const point = await poll(() => run(`(() => {
+      const b = [...document.querySelectorAll(".launch-segments button")].find(n => n.textContent==="固定额度" && !n.disabled);
+      if (!b) return null;
+      b.scrollIntoView({block:"nearest"});const r=b.getBoundingClientRect(); return {x:r.left+r.width/2,y:r.top+r.height/2};
+    })()`), "open real player memory settings");
+    await send("Input.dispatchMouseEvent",{type:"mouseMoved",...point});
+    assert.match(await poll(() => run('document.querySelector(".action-hint-popup:popover-open")?.textContent'),"player memory help"),/6144 MiB/);
+    await capture("玩家端内存策略");
+    await escape();
+    await poll(() => run('!document.querySelector(".action-hint-popup:popover-open")'),"dismiss player hint");
     return;
   }
   if (process.argv.includes("--online-points-only")) {

@@ -8,6 +8,8 @@ export async function checkAssetParts({
   invoke,
   poll,
   capture,
+  hover,
+  escape,
   dir,
   viewport,
 }) {
@@ -42,6 +44,15 @@ export async function checkAssetParts({
   await inFrame(
     `(async()=>{await listServers(${JSON.stringify(id)});await show("points")})()`,
   );
+  await viewport(900);
+  await poll(() => inFrame("innerWidth===900"), "operator viewport");
+  const readHint = () => inFrame('document.querySelector(".action-hint-popup:popover-open")?.textContent || ""');
+  await hover("#section-nav button:last-child");
+  assert.match(await poll(readHint, "explain full backup before navigation"), /升级整合包/);
+  assert.equal(await inFrame("document.body.dataset.page"), "points");
+  await capture("整服备份与回退点");
+  await escape();
+  await poll(async () => !(await readHint()), "Escape from host dismisses the hint");
   const click = (label) =>
     poll(
       () =>
@@ -62,6 +73,16 @@ export async function checkAssetParts({
     0,
   );
   await capture("默认恢复确认");
+  await viewport(390);
+  await poll(() => inFrame("innerWidth===390"), "narrow viewport");
+  await hover("dialog .point-range-link");
+  assert.match(await poll(readHint, "range hint in modal"), /没选的内容不会回退/);
+  assert.equal(await inFrame('(()=>{const b=document.querySelector("dialog .action-hint-popup").getBoundingClientRect();return b.left>=0 && b.right<=innerWidth && b.top>=0 && b.bottom<=innerHeight})()'),true);
+  assert.ok(await inFrame('(()=>{const b=document.querySelector("dialog .row button:last-child");const r=b.getBoundingClientRect();return b.contains(document.elementFromPoint(r.left+r.width/2,r.top+r.height/2))})()'),"hint does not cover confirmation");
+  await capture("窄窗恢复说明");
+  await escape();
+  assert.equal(await readHint(), "");
+  assert.ok(await inFrame('!!document.querySelector("dialog[open]")'), "Escape only closes help");
   await click("调整恢复范围…");
   for (const key of ["world", "pokemon", "balance"])
     await inFrame(

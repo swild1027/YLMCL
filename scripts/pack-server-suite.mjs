@@ -98,6 +98,11 @@ try {
         bytes,
         Buffer.from("\n"),
         buildSync({
+          entryPoints: [path.join(root, "frontend/src/lib/actionHints.ts")],
+          format: "iife", globalName: "SuiteActionHints", bundle: true, write: false,
+          footer: { js: "const dismissSuiteHint = SuiteActionHints.installActionHints();" },
+        }).outputFiles[0].contents,
+        buildSync({
           stdin: {contents: 'export {Virtualizer, observeElementRect, observeElementOffset, elementScroll} from "@tanstack/virtual-core";', resolveDir: path.join(root,"frontend")},
           platform: "browser", bundle: true, write: false, format: "iife", globalName: "SuiteVirtual", minify: true,
           banner: {js: "/*\n" + fs.readFileSync(path.join(root, "frontend/node_modules/@tanstack/virtual-core/LICENSE"), "utf8") + "\n*/"},
@@ -125,6 +130,7 @@ try {
         bytes,
         fs.readFileSync(path.join(root,"server-suite-ui/duty.css")),
         fs.readFileSync(path.join(root,"server-suite-ui/workspace.css")),
+        fs.readFileSync(path.join(root,"frontend/src/components/action-hints.css")),
       ]);
     }
     fs.writeFileSync(path.join(dir, name), bytes);

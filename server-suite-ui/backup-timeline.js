@@ -13,7 +13,8 @@ async function renderBackupTimeline(view, status) {
   if (!view.isConnected) return;
   const controls = group(view, "备份与书签");
   const stopped = status.state === "stopped" || status.state === "failed";
-  const create = button("创建备份", () => mutate("backup"), true);
+  const create = button("创建备份", () => mutate("backup"), true,
+    "停服后保存服务端目录，适合换核心或升级整合包之前。只想经常保存游戏进度，用「世界回退点」。");
   create.disabled = !stopped;
   controls.append(
     el(
@@ -54,6 +55,7 @@ async function renderBackupTimeline(view, status) {
     const restore = button(
       "恢复到「" + serverCaption() + "」…",
       () => confirmRollback(view, backup),
+      false, "下一步先预览要替换的地图或配置。确认后改的是原服；只想检查备份，请建独立副本。",
     );
     restore.disabled = !stopped;
     const reason = backupTrigger[backup.trigger] || "历史备份";
@@ -66,7 +68,7 @@ async function renderBackupTimeline(view, status) {
     detail.append(actions);
     renderTrials(actions,backup);
     addTodoAction(actions,{kind:"backup",id:backup.id});
-    const copy = inlineAction(actions, "完整提取到新目录…");
+    const copy = inlineAction(actions, "完整提取到新目录…", "把这份备份的文件另存到新目录，便于检查或搬走。不会替换原服，也不会启动测试服。");
     const dest = field(copy, "副本的新目录", "restoreRoot");
 
     row(

@@ -1,3 +1,5 @@
+import { actionHint } from "../lib/actionHints";
+import { launchHints } from "../lib/launchHints";
 import { JavaPolicyField, WindowPolicyField } from "./LaunchPreferenceFields";
 import {
   launchDefaults,
@@ -333,6 +335,7 @@ export default function NativeVersionOverrides({
               <span>版本隔离</span>
               <select
                 value={draft.isolation_policy ?? ""}
+                {...actionHint(launchHints.isolation)}
                 onChange={(event) =>
                   edit(
                     "isolation_policy",
@@ -390,6 +393,7 @@ export default function NativeVersionOverrides({
                     <input
                       type="radio"
                       name="version-memory-mode"
+                      {...actionHint(launchHints[value])}
                       checked={mode === value}
                       disabled={value === "fixed" && !memory}
                       onChange={() =>
@@ -505,6 +509,7 @@ export default function NativeVersionOverrides({
                 <span>内存管理</span>
                 <select
                   value={draft.gc ?? "follow_global"}
+                  {...actionHint(launchHints.gc)}
                   onChange={(event) =>
                     edit("gc", event.target.value as VersionOverrides["gc"])
                   }

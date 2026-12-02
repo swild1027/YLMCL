@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { actionHint } from "../lib/actionHints";
 import { invoke } from "@tauri-apps/api/core";
 import { getErrorMessage } from "../lib/gateway";
 import Dialog from "./Dialog";
@@ -163,12 +164,14 @@ export default function PlayChecklist({
                 className="button"
                 disabled={busy}
                 onClick={() => void save()}
+                {...actionHint("分享的是游戏、加载器和已启用 Mod 的对照清单，不会把 Mod 文件或存档发给朋友。")}
               >
                 保存我的清单
               </button>
               <button
                 className="button button-primary"
                 onClick={() => picker.current?.click()}
+                {...actionHint("和本机实例对照，找出两边缺少或不同的 Mod；不会替你安装、删除或更新。")}
               >
                 选择朋友的清单
               </button>

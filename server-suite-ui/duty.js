@@ -22,8 +22,8 @@ function fold(parent, title) {
   parent.append(box);
   return box;
 }
-function taskButton(label, work, primary = false) {
-  const b = buttonElement(label, primary);
+function taskButton(label, work, primary = false, help) {
+  const b = buttonElement(label, primary, help);
   b.onclick = async () => {
     if (b.disabled || !b.isConnected) return;
     b.disabled = true;
@@ -426,7 +426,7 @@ async function thumb(file) {
 }
 function renderBookmarks(parent, backups, selectedId) {
   const id = server,
-    box = inlineAction(parent, "世界书签"),
+    box = inlineAction(parent, "世界书签", "给一次事件记个名字或配张图，也可以关联已有备份。书签本身不保存世界，不能拿来回档。"),
     list = el("div");
   const title = inputText(box, "记住这一刻"),
     photo = el("input");
@@ -787,7 +787,7 @@ function renderInventory(parent, backup) {
 }
 function renderTrials(parent, backup) {
   const id = server,
-    box = inlineAction(parent, "建立独立测试副本…"),
+    box = inlineAction(parent, "建立独立测试副本…", "想先验证备份能不能开服，用它准备一台独立测试服。不会启动或覆盖原服；开副本前仍要核对数据库连接。"),
     list = el("div");
   box.append(list);
   box.append(

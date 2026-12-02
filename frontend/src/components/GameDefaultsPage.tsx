@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { actionHint } from "../lib/actionHints";
+import { launchHints } from "../lib/launchHints";
 import {
   Cpu,
   MemoryStick,
@@ -193,6 +195,7 @@ export default function GameDefaultsPage({onRepairReturn}:{onRepairReturn?:()=>v
               <button
                 type="button"
                 aria-pressed={!fixed}
+                {...actionHint(launchHints.auto)}
                 onClick={() => {
                   if (typeof draft.memory === "object" && draft.memory)
                     setLastFixed(draft.memory.fixed.megabytes);
@@ -204,6 +207,7 @@ export default function GameDefaultsPage({onRepairReturn}:{onRepairReturn?:()=>v
               <button
                 type="button"
                 aria-pressed={fixed}
+                {...actionHint(launchHints.fixed)}
                 disabled={!capacity}
                 onClick={() => {
                   if (!fixed)
@@ -301,6 +305,7 @@ export default function GameDefaultsPage({onRepairReturn}:{onRepairReturn?:()=>v
               垃圾收集策略
               <select
                 value={draft.gc ?? "follow_global"}
+                {...actionHint(launchHints.gc)}
                 onChange={(e) =>
                   patch({ gc: e.target.value as LaunchDefaults["gc"] })
                 }

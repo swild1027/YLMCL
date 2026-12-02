@@ -112,7 +112,7 @@ function presentStorage(scope) {
 function restorePartControls(available, parts, notice) {
   return (dialog, ok, message) => {
     const full = message.textContent;
-    const link = buttonElement("调整恢复范围…");
+    const link = buttonElement("调整恢复范围…", false, "默认把这个点能恢复的内容一起回退。只有打算保留部分现状时才需要改；没选的内容不会回退。");
     link.classList.add("point-range-link");
     link.setAttribute("aria-expanded", "false");
     const fields = el("fieldset", null, "point-range-fields");
@@ -277,6 +277,10 @@ async function renderWorldPoints(view, status, stateBadge) {
         ? "创建在线回退点"
         : "创建世界回退点";
     create.disabled = busy || !(stopped || mode.active || mode.pending);
+    explainAction(create, mode.pending
+      ? "接着保存上次已经固定的那一刻，不会用现在的世界覆盖它。"
+      : mode.active ? "玩家不用退出。保存世界和背包时游戏可能短暂停顿；这不是整服备份。"
+      : "给这时的地图和背包留一份，以后可以一起回退。停服后可建点，这个按钮不会替你停服。");
     name.disabled = Boolean(mode.pending);
     if (mode.pending) name.value = mode.pending.name;
     if (lastPending && !mode.pending) await load();
@@ -503,6 +507,7 @@ async function renderWorldPoints(view, status, stateBadge) {
       });
       rollback.disabled = !stopped;
       rollback.dataset.worldRollback = "";
+      explainAction(rollback, "要让玩家下次进服时回到那一刻，用这个。确认后才替换原服存档，替换前会自动保留当前状态。");
       row(
         detail,
         button(
@@ -522,6 +527,7 @@ async function renderWorldPoints(view, status, stateBadge) {
             if (view.isConnected) note("世界副本已恢复到 " + out.destination);
           },
           true,
+          "只想检查过去的世界，就另存一份。所选时间点会恢复到新目录，原服和玩家现在的进度不变。",
         ),
         rollback,
         taskButton("移除这个回退点…", () =>
@@ -556,7 +562,7 @@ async function renderWorldPoints(view, status, stateBadge) {
     }
     select(list.points.find((p) => p.id === selected) || list.points[0]);
   }
-  const maintain = inlineAction(panel, "仓库空间");
+  const maintain = inlineAction(panel, "仓库空间", "删掉旧回退点后，想收回磁盘空间再来这里。整理只清理不再被任何回退点使用的数据。");
   maintain.append(
     el(
       "p",
@@ -693,6 +699,8 @@ async function renderPanelBackups(view, current) {
             }
           },
           true,
+          native ? "让翼龙面板创建一份备份，占用面板的备份配额，不会下载到本机。"
+            : "让面板把选中的世界目录打成 ZIP。先保存并停服；这不是整台服务器的备份。",
         ),
       );
     } else {

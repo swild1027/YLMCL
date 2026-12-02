@@ -159,6 +159,12 @@ export default function ServerConsoleHost({ onBack, onExtensions, suspended, nat
       }
     }
     window.addEventListener("message", receive);
+    // Hover need not move keyboard focus into the sandboxed suite.
+    const dismissHint = (event: KeyboardEvent) => {
+      if (event.key === "Escape")
+        frame.current?.contentWindow?.postMessage({ channel: "ylmcl.dismissHint" }, "*");
+    };
+    window.addEventListener("keydown", dismissHint);
     const observer = new MutationObserver(() =>
       frame.current?.contentWindow?.postMessage({ channel: "ylmcl.appearance", value: appearance() }, "*"),
     );
@@ -166,6 +172,7 @@ export default function ServerConsoleHost({ onBack, onExtensions, suspended, nat
     return () => {
       observer.disconnect();
       window.removeEventListener("message", receive);
+      window.removeEventListener("keydown", dismissHint);
     };
   }, []);
   return (

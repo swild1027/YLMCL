@@ -1,3 +1,5 @@
+import { actionHint } from "../lib/actionHints";
+import { launchHints } from "../lib/launchHints";
 import GameDefaultsPage from "../components/GameDefaultsPage";
 import Personalization from "../components/Personalization";
 import {paths,type Locations} from "../lib/preferenceTransfer";
@@ -124,6 +126,7 @@ export default function NativeSettings({
             <select
               disabled={busy || Boolean(store.launcherError)}
               value={policy}
+              {...actionHint(launchHints.isolation)}
               onChange={(event) =>
                 setEditedPolicy(event.target.value as IsolationPolicy)
               }
@@ -398,6 +401,9 @@ function DownloadSettings() {
                 <select
                   disabled={saving}
                   value={settings.sources[key]}
+                  {...actionHint(key === "version_list"
+                    ? "决定从哪里读取可安装的游戏版本列表，不改变游戏文件的下载来源。"
+                    : "决定安装时从哪里取文件。列表能打开、文件却很慢时，看这一项。")}
                   onChange={(event) =>
                     setSettings({
                       ...settings,
@@ -421,6 +427,7 @@ function DownloadSettings() {
               下载并发
               <select
                 aria-label="下载并发"
+                {...actionHint("决定同时发起多少个下载请求，不是限速。守护更保守，自动会尝试更高并发；固定则由你指定，并非越高越快。")}
                 disabled={saving}
                 value={
                   typeof settings.download.concurrency === "object"
@@ -464,6 +471,7 @@ function DownloadSettings() {
               任务总限速
               <select
                 aria-label="任务总限速"
+                {...actionHint("给下载速度设上限。边下整合包边联机时，可以给游戏和语音留些带宽。")}
                 disabled={saving}
                 value={
                   typeof settings.download.speed_limit === "object"

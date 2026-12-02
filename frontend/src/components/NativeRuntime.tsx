@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { actionHint } from "../lib/actionHints";
 import { Clipboard, Play, RefreshCw, Terminal, Wrench } from "lucide-react";
 import {
   nativeInstances,
@@ -313,6 +314,7 @@ export default function NativeRuntime({
             className={"button" + (failedRecord && !settingsSaved ? "" : " button-primary")}
             disabled={!onInstall || launching}
             onClick={onInstall}
+            {...actionHint("先准备这个实例需要的游戏文件，再启动。它检查的是安装文件，不是回退存档或重置游戏设置。")}
           >
             <Wrench size={16} /> 安装 / 校验实例
           </button>

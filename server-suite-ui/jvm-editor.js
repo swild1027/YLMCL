@@ -83,6 +83,7 @@ function jvmEditor(panel, initial) {
   feedback.setAttribute("role", "status");
   const range = el("input");
   range.type = "range";
+  explainAction(range, "给服务端 Java 堆设上限。系统、插件和其他程序也需要内存，不要把整台机器的内存都填进来。");
   range.min = "256";
   range.max = "16384";
   range.step = "1";
@@ -91,6 +92,7 @@ function jvmEditor(panel, initial) {
   memory.append(heap, range);
   const preset = el("input");
   preset.type = "checkbox";
+  explainAction(preset, "应用一组 Java 垃圾回收参数，并把初始堆设得和最大堆一样大。内存紧张时别为了“优化”随手开启。");
   const toggle = el("label", null, "toggle");
   toggle.append(preset, document.createTextNode("Aikar 优化"));
   const visual = el("section", null, "jvm-visual");

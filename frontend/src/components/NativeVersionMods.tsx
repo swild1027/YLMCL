@@ -1,4 +1,5 @@
 import {useWorkspace} from "../lib/personalWorkspace";
+import { actionHint } from "../lib/actionHints";
 import "./mod-workshop.css";
 import Reveal from "./Reveal";
 import { useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
@@ -516,6 +517,7 @@ export default function NativeVersionMods({
                       </div>
                       <div className="version-row-actions">
                         <button className="mod-power" aria-pressed={row.enabled}
+                          {...actionHint(row.enabled ? "下次启动时不加载这个 Mod，文件仍保留，之后可以重新启用。" : "下次启动时重新加载这份已有的 Mod，不用再下载。")}
                           aria-label={`${row.enabled ? "禁用" : "启用"} ${row.metadata.name}`} disabled={!writable}
                           aria-disabled={busy || !writable}
                           onClick={(event) => {

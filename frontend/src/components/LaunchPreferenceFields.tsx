@@ -1,4 +1,5 @@
 import type { GameWindow, LaunchJava } from "../lib/nativeVersionsGateway";
+import { actionHint } from "../lib/actionHints";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { describeJava, describeWindow } from "../lib/launchDefaults";
 import JavaPathField from "./JavaPathField";
@@ -22,6 +23,9 @@ export function JavaPolicyField({
         <span>Java 选择方式</span>
         <select
           value={kind}
+          {...actionHint(instance
+            ? "想沿用以后改动的默认设置，选「跟随启动器」。只有这个整合包需要另一套 Java 时，再为它单独指定。"
+            : "通常让启动器按 Minecraft 的版本来选。整合包明确要求某个 Java 版本或路径时，再手动指定。")}
           onChange={(event) => {
             const mode = event.target.value;
             if (mode === "range") onChange({ kind: "range", min: 17, max: 21 });

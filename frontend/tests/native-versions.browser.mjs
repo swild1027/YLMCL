@@ -170,6 +170,8 @@ try {
             }
             throw Error("unexpected player operation");
           }
+          case "resource_bookmarks":
+            return [];
           case "active_downloads":
             return {
               tasks: [],
