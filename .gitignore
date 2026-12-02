@@ -32,5 +32,7 @@ Thumbs.db
 /.pnpm-store/
 
 # Local editor/indexer state and visual inspection scratch (never shipped).
-/.serena/
+!/.serena/
+/.serena/*
+!/.serena/project.yml
 /.screenshots/

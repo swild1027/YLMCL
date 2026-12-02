@@ -452,3 +452,9 @@ Edge 中进入实例设置或展开全局 Java 选择，让页面滚到控件后
 ## F89 · 切换离线实例会重建侧栏人物，而非重载整个窗口
 
 基线 `47d19fb`：在两份离线实例之间正常切换，原生窗口的外壳节点不变，侧栏原 canvas 已被替换；浏览器对照另观测到全量实例清单与启动器设置重读。切换时延迟返回新外观可稳定观察到人物先消失。修正后同一张画布持续存在，旧外观在等待中不可作为新身份编辑。实窗对照 `client-design-review-d8f144ee/old-window-Jfnv39` 与 `window-Pq8BMZ`；[切换流程](../frontend/tests/verifyModJourney.mjs)不以游戏真的启动或所有渲染卡顿都消失为断言。
+
+## F90 · Windows 工具失败不等于代码检查失败
+
+2026-12-01 至 02 日的项目会话曾把带星号或 Bash 花括号的路径传进 PowerShell。基线 `2ed70b1` 上，在搜索 `NativeInstance` 时直接传 `frontend/src/pages/Native*.tsx` 得到系统错误 123、退出 2；用目录和 `-g 'Native*.tsx'` 找到五个文件、退出 0；同目录搜索不存在的词退出 1 而无报错。不要把这三种结果合并成“工具坏了”。
+
+迁移后的同一工作树里，Serena 能读 TS 符号，查 `world.rs` 却报告只启用了 TypeScript；本机的 rust-analyzer 可执行。显式配置两种语言后，新 MCP 进程从原 Rust 文件读出 WorldPoint、从 TS 文件读出 createTaskObserver；旧进程重新激活同一路径未刷新语言列表。另外，缺前端依赖时浏览器入口曾直接报找不到 vite，依赖就绪后仍缺 Chromium。现在先检查共同启动条件，保留原始错误；[反例测试](../frontend/tests/browserSetup.test.ts)覆盖无效模块与无效可执行路径，不代替业务断言。上述结果针对本仓，不代表其他 MCP 或网络服务可用。

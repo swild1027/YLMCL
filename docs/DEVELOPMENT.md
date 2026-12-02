@@ -16,6 +16,19 @@
 
 改 wire 时按[接口索引](INTERFACES.md)查实际消费者，补跑相应范围。迭代单个 Rust 用例可直接运行 `cargo test --locked -p <包名> <测试名>`。浏览器检查使用 frontend 锁文件中的 Playwright。在 frontend 执行 `pnpm exec playwright install chromium` 准备浏览器；如需复用外部安装，可设置 `PLAYWRIGHT_MODULE` 和 `BROWSER_EXECUTABLE`。
 
+## 命令失败排查
+
+先看**哪一步**失败，再决定是否重跑。下面是本仓 Windows 会话中出现过的几类情况：
+
+| 现象 | 下一步 |
+| --- | --- |
+| `rg` 没输出，或报 `os error 123` | 在本仓根目录用 `rg -l -g 'Native*.tsx' 'NativeInstance' frontend/src/pages`。普通搜索退出 0 是命中，1 是无匹配，2 是错误（如路径无效）。多个筛选用多个 `-g`，不要把无匹配当环境故障。 |
+| `ParserError`、空管道或命令过长 | 命令尚未执行。PowerShell 中先用变量接住 `foreach` 的结果，再用管道；长探针写入单独的脚本，用文件参数运行，不在 JS、PowerShell、Python 三层拼接引号。 |
+| `python` 或 `py` 不可用 | `Get-Command python -All` 看到路径不代表解释器可用，先验 `--version`。已装 uv 时，可用 `$pythonExe = uv python find` 取得真实解释器，再用 `& $pythonExe --version` 核实。 |
+| Serena 能查 TS，查 Rust 却提示只有 typescript | 核对[项目语言配置](../.serena/project.yml)和 `rust-analyzer --version`；若旧服务仍报原语言列表，用新 Serena 进程加载该工作树。不要为单次查询重装工具链。 |
+| 工具报参数无效、进程 ID 未知或补丁不匹配 | 按当前工具签名纠正参数（列出文件符号用 overview，不给查找符号接口传空名字）。只对仍在运行的命令使用它返回的会话 ID；补丁不匹配先重读文件与差异，不强行覆盖。 |
+| 浏览器检查提示缺依赖或无法启动 | 在 `frontend/` 执行 `pnpm install --frozen-lockfile`；只跑无头回归可用 `pnpm exec playwright install chromium --only-shell`。显式指定了外部模块或浏览器时按报错检查该路径。入口先实启一次，失败不派发用例；已启动后的用例断言仍按原样报告。 |
+
 ## 界面中的按需说明
 
 玩家端和可选服主套件共用[操作提示](../frontend/src/lib/actionHints.ts)，不互相依赖业务页面。遇到容易选错的策略或用途相近的按钮，提示写清「什么时候用」「与旁边的选项有何不同」或「会不会改变现有数据」，不要换个说法重复按钮名。普通保存、取消、搜索不必配解释；停服、覆盖等重要后果仍放在页面或确认框里，不能只靠悬停才看得到。

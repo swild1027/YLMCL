@@ -54,10 +54,16 @@ export function main(args) {
   for (const task of tasks) {
     console.log(`[${task.cwd}] ${task.command} ${task.args.join(' ')}`);
     if (plan) continue;
-    const result = spawnSync(task.command === 'node' ? process.execPath : task.command, task.args, {
+    // The Windows pnpm shim may be a .cmd file. Only fixed pnpm script names
+    // from checksFor enter cmd.exe; all other commands receive an argv directly.
+    let command = task.command === 'node' ? process.execPath : task.command;
+    let commandArgs = task.args;
+    if (process.platform === 'win32' && command === 'pnpm') {
+      command = 'cmd.exe';
+      commandArgs = ['/d', '/c', 'pnpm', ...task.args];
+    }
+    const result = spawnSync(command, commandArgs, {
       cwd: path.resolve(root, task.cwd), stdio: 'inherit', windowsHide: true,
-      // pnpm.cmd requires cmd.exe. All arguments come from the fixed plan above.
-      shell: process.platform === 'win32' && task.command === 'pnpm',
     });
     if (result.error) console.error(result.error.message);
     if (result.status !== 0) return result.status ?? 1;
