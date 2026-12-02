@@ -1,6 +1,7 @@
 // Real 26.3 dedicated server and vanilla client, no live authentication service.
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { promisify } from "node:util";
 import { randomUUID, createHash } from "node:crypto";
 import fs from "node:fs/promises";
 import net from "node:net";
@@ -8,6 +9,7 @@ import http from "node:http";
 import path from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { managerRpc } from "../../server-adapters/forge-1.20.1/preview.mjs";
+import { stopQaServer } from "./stop-server.mjs";
 
 const [scratch, exe, java, runtime, game, natives, eula, sample] =
   process.argv.slice(2);
@@ -113,11 +115,15 @@ async function boot(name, restored, authEndpoint) {
     },
   });
   await rpc("start", { java, jar: facts.launchJar, requestId: uid() });
-  await until(async () => {
-    const s = await rpc("status");
-    assert.notEqual(s.state, "failed");
-    return s.state === "running";
-  }, "server ready");
+  await until(
+    async () => {
+      const s = await rpc("status");
+      assert.notEqual(s.state, "failed");
+      return s.state === "running";
+    },
+    "server ready",
+    180000,
+  );
   if (!restored)
     await until(
       async () => (await rpc("onlinePointMode")).active,
@@ -230,14 +236,31 @@ async function join(attempt = 0) {
 }
 async function leave() {
   if (!client) return;
-  client.kill();
+  // Let SDL and the graphics driver release the disposable test window normally.
+  if (client.exitCode === null && client.signalCode === null) {
+    await promisify(execFile)(
+      "powershell.exe",
+      [
+        "-NoProfile",
+        "-NonInteractive",
+        "-Command",
+        "$p=Get-Process -Id $env:YLMCL_QA_CLIENT_PID -ErrorAction Stop; if($p.ProcessName -eq 'java'){ $null=$p.CloseMainWindow() }",
+      ],
+      {
+        windowsHide: true,
+        timeout: 5000,
+        env: { ...process.env, YLMCL_QA_CLIENT_PID: String(client.pid) },
+      },
+    ).catch(() => {});
+    await Promise.race([closed, sleep(4000)]);
+    if (client.exitCode === null && client.signalCode === null) client.kill();
+  }
   await closed;
   client = null;
 }
 async function stop() {
   await leave();
-  if (id && !["stopped", "failed"].includes((await rpc("status")).state))
-    await rpc("stop", { requestId: uid() });
+  if (id) await stopQaServer(rpc);
 }
 const pos = "0 100 0",
   nether = "execute in minecraft:the_nether run ";

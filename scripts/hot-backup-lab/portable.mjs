@@ -6,6 +6,7 @@ import net from "node:net";
 import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import { managerRpc } from "../../server-adapters/forge-1.20.1/preview.mjs";
+import { stopQaServer } from "./stop-server.mjs";
 const [scratch, exe, matrix, eula, ...names] = process.argv.slice(2);
 for (const p of [scratch, exe, matrix, eula]) assert.ok(path.isAbsolute(p));
 assert.equal((await fs.readFile(eula, "utf8")).trim(), "eula=true");
@@ -54,11 +55,19 @@ async function one(name) {
     } else
       for (const f of ["fabric-server-launch.jar", "server.jar"])
         await fs.copyFile(path.join(c.src, f), path.join(root, f));
-    if (restore)
-      for (const w of await fs.readdir(restore))
-        await fs.cp(path.join(restore, w), path.join(root, w), {
+    const seed = restore || c.seed;
+    if (seed)
+      for (const w of await fs.readdir(seed)) {
+        assert.ok(
+          (await fs.lstat(path.join(seed, w))).isDirectory() &&
+            (await fs.lstat(path.join(seed, w, "level.dat"))).isFile(),
+          "only world fixtures",
+        );
+        await assert.rejects(fs.lstat(path.join(root, w)), { code: "ENOENT" });
+        await fs.cp(path.join(seed, w), path.join(root, w), {
           recursive: true,
         });
+      }
     const sock = net.createServer();
     await new Promise((r) => sock.listen(0, "127.0.0.1", r));
     const port = sock.address().port;
@@ -78,7 +87,8 @@ async function one(name) {
     const options = {
       java: c.java,
       jar: facts.launchJar,
-      jvmArgs: "-Xmx1400M -XX:ActiveProcessorCount=3",
+      jvmArgs:
+        "-Xmx1400M -XX:ActiveProcessorCount=3 -XX:+UseSerialGC -XX:TieredStopAtLevel=1",
     };
     await op("savePreferences", {
       preferences: { ...(await op("preferences")), ...options },
@@ -90,11 +100,15 @@ async function one(name) {
       jar: facts.launchJar,
       requestId: nonce(),
     });
-    await until(async () => {
-      const s = await op("status");
-      assert.notEqual(s.state, "failed");
-      return s.state === "running";
-    }, name + " did not start");
+    await until(
+      async () => {
+        const s = await op("status");
+        assert.notEqual(s.state, "failed");
+        return s.state === "running";
+      },
+      name + " did not start",
+      240000,
+    );
     return root;
   }
   async function command(...commands) {
@@ -108,8 +122,7 @@ async function one(name) {
     }, name + " console round trip");
   }
   async function stop() {
-    if (id && !["stopped", "failed"].includes((await op("status")).state))
-      await op("stop", { requestId: nonce() });
+    if (id) await stopQaServer(op);
   }
   const nether = "execute in minecraft:the_nether run ",
     pos = "0 80 0";
@@ -187,8 +200,11 @@ async function one(name) {
     await stop();
   }
 }
-for (let i = 0; i < names.length; i += 2) {
-  const results = await Promise.allSettled(names.slice(i, i + 2).map(one));
+const concurrency = process.env.YLMCL_QA_PARALLEL === "2" ? 2 : 1;
+for (let i = 0; i < names.length; i += concurrency) {
+  const results = await Promise.allSettled(
+    names.slice(i, i + concurrency).map(one),
+  );
   for (const [n, r] of results.entries())
     if (r.status === "rejected") {
       process.exitCode = 1;

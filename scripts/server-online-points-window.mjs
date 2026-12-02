@@ -3,6 +3,7 @@ import fs from "node:fs/promises";
 import net from "node:net";
 import path from "node:path";
 import { randomUUID } from "node:crypto";
+import { managerRpc } from "../server-adapters/forge-1.20.1/preview.mjs";
 
 // Fresh local-only server. Inputs are read-only, never start the supplied instance.
 export async function checkOnlinePoints({
@@ -196,7 +197,27 @@ export async function checkOnlinePoints({
       point.id,
     );
   } finally {
-    if ((await rpc("status")).state === "running")
-      await rpc("stop", { requestId: nonce() });
+    // The workbench owns the JVM, not the WebView. Even a disconnected WebView
+    // must not leave this particular disposable server running after a failed check.
+    const suite = path.join(dir, "data/server-suite");
+    const programs = await fs.readdir(path.join(suite, "program"), {
+      withFileTypes: true,
+    });
+    const releases = programs.filter(
+      (p) => p.isDirectory() && /^[a-f0-9]{64}$/.test(p.name),
+    );
+    assert.equal(
+      releases.length,
+      1,
+      "one signed manager in this isolated test",
+    );
+    const cleanup = managerRpc(
+      path.join(suite, "program", releases[0].name, "ylmcl-server-suite.exe"),
+      path.join(suite, "data"),
+    );
+    if (
+      !["stopped", "failed"].includes((await cleanup("status", { id })).state)
+    )
+      await cleanup("stop", { id, requestId: nonce() });
   }
 }

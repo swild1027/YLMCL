@@ -52,7 +52,8 @@ const child = spawn(
     windowsHide: true,
     env: {
       ...process.env,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + port,
+      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: "--remote-debugging-port=" + port +
+        (process.argv.includes("--software-render") ? " --disable-gpu" : ""),
     },
     stdio: "ignore",
   },
@@ -81,7 +82,7 @@ async function send(method, params = {}, sessionId) {
   const p = new Promise((r, j) => pending.set(id, { r, j }));
   const timer = setTimeout(
     () => pending.get(id)?.j(Error(method + " timed out")),
-    5000,
+    method === "Page.captureScreenshot" ? 20000 : 5000,
   );
   try {
     ws.send(JSON.stringify({ id, method, params, sessionId }));
