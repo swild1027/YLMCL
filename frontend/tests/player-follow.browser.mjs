@@ -63,13 +63,59 @@ try {
   await page.reload();
   await canvas.waitFor();
   await checkTurning();
-  await page.locator(".player-model__open").click();
-  await page.getByRole("dialog").waitFor();
-  assert.ok(
-    (await pose(false)).equals(await pose(true)),
-    "modal pauses the background player",
-  );
-  await page.getByRole("button", { name: "关闭对话框" }).click();
+  // Record nodes, not effect counts: React's dev StrictMode may replay effects
+  // on one node. A loading modal followed by a real modal would restart the backdrop.
+  await page.evaluate(() => {
+    const shell = document.querySelector(".app-shell");
+    const sidebarModel = document.querySelector(".sidebar-bottom canvas");
+    const shown = [];
+    const observer = new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) {
+          if (!(node instanceof Element)) continue;
+          for (const dialog of node.matches("dialog")
+            ? [node]
+            : node.querySelectorAll("dialog")) {
+            if (!shown.includes(dialog)) shown.push(dialog);
+          }
+        }
+      }
+    });
+    observer.observe(document.body, { childList: true, subtree: true });
+    window.wardrobeCheck = { shell, sidebarModel, shown, observer };
+  });
+  for (const count of [1, 2]) {
+    await page.locator(".player-model__open").click();
+    const dialog = page.getByRole("dialog", { name: "玩家外观" });
+    await dialog.locator(".skin-orbit canvas").waitFor();
+    assert.equal(
+      await page.evaluate(() => window.wardrobeCheck.shown.length),
+      count,
+      "cold and warm opens must each mount only the wardrobe dialog",
+    );
+    if (count === 1) {
+      assert.ok(
+        (await pose(false)).equals(await pose(true)),
+        "modal pauses the background player",
+      );
+      await page.keyboard.press("Escape");
+    } else {
+      await dialog.getByRole("button", { name: "关闭对话框" }).click();
+    }
+    await dialog.waitFor({ state: "detached" });
+    assert.ok(
+      await page.evaluate(() => {
+        const { shell, sidebarModel } = window.wardrobeCheck;
+        return (
+          shell === document.querySelector(".app-shell") &&
+          sidebarModel === document.querySelector(".sidebar-bottom canvas") &&
+          document.activeElement?.matches(".player-model__open")
+        );
+      }),
+      "closing restores focus to the original player without remounting the shell",
+    );
+  }
+  await page.evaluate(() => window.wardrobeCheck.observer.disconnect());
   await checkTurning();
   const idleDraws = await canvas.evaluate(async (element) => {
     const gl = element.getContext("webgl2");
@@ -122,7 +168,7 @@ try {
   );
   await checkTurning();
   console.log(
-    "PASS sidebar player follows the mouse across motion preferences, dialog close and GPU recovery",
+    "PASS cold and warm wardrobe opens use one modal each; focus, sidebar tracking and GPU recovery are preserved",
   );
 } finally {
   await browser.close();

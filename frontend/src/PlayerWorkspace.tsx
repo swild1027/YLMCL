@@ -46,9 +46,8 @@ import PlayerModel from "./components/PlayerModel";
 import NativePlayer from "./components/NativePlayer";
 import type { LauncherCommand } from "./components/QuickNavigate";
 const QuickNavigate = lazy(() => import("./components/QuickNavigate"));
-const NativePlayerPreview = lazy(
-  () => import("./components/NativePlayerPreview"),
-);
+import NativePlayerPreview from "./components/NativePlayerPreview";
+import PlayerPreviewDialog from "./components/PlayerPreviewDialog";
 import type { AppearanceTarget } from "./lib/nativeAppearanceGateway";
 import { useNativeModpackDrop } from "./lib/nativeModpackDrop";
 import "./components/workbench.css";
@@ -77,9 +76,6 @@ const NativeAccountDialog = lazy(
   () => import("./components/NativeAccountDialog"),
 );
 const LaunchDialog = lazy(() => import("./components/LaunchDialog"));
-const PlayerPreviewDialog = lazy(
-  () => import("./components/PlayerPreviewDialog"),
-);
 
 const routes = [
   { id: "home", label: "开始游戏", icon: Gamepad2 },
@@ -729,16 +725,26 @@ export default function PlayerWorkspace({suiteInstalled, openExtensions, openSer
             </Suspense>
           </main>
         </div>
+        {/* The sidebar wardrobe is ready with this workspace. Its first open
+            must not present a temporary dialog and restart the backdrop. */}
+        {dialog === "player" &&
+          (mode === "native" && playerTarget ? (
+            <NativePlayerPreview
+              target={playerTarget}
+              onClose={() => setDialog(null)}
+              onAccounts={() => setDialog("account")}
+            />
+          ) : (
+            <PlayerPreviewDialog
+              profile={account}
+              onClose={() => setDialog(null)}
+              onAccounts={() => setDialog("account")}
+            />
+          ))}
         <Suspense
           fallback={
             <Dialog
-              title={
-                dialog === "player"
-                  ? "玩家外观"
-                  : dialog === "account"
-                    ? "玩家与账号"
-                    : "正在打开"
-              }
+              title={dialog === "account" ? "玩家与账号" : "正在打开"}
               wide
               onClose={() => {
                 setDialog(null);
@@ -768,20 +774,6 @@ export default function PlayerWorkspace({suiteInstalled, openExtensions, openSer
               />
             ) : (
               <AccountDialog onClose={() => setDialog(null)} notify={notify} />
-            )
-          ) : dialog === "player" ? (
-            mode === "native" && playerTarget ? (
-              <NativePlayerPreview
-                target={playerTarget}
-                onClose={() => setDialog(null)}
-                onAccounts={() => setDialog("account")}
-              />
-            ) : (
-              <PlayerPreviewDialog
-                profile={account}
-                onClose={() => setDialog(null)}
-                onAccounts={() => setDialog("account")}
-              />
             )
           ) : null}
           {managed && (

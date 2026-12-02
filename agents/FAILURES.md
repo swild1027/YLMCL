@@ -478,3 +478,7 @@ Edge 中进入实例设置或展开全局 Java 选择，让页面滚到控件后
 ## F95 · 筛选时没有调用 scrollTo，页面仍会跳到顶部
 
 在 `db4d9ee` 的服主资源目录，Edge 受控来源返回 12 张卡片；main 滚动到 160 CSS px 后改为 Spigot，延迟新查询的回执，加载提示替换整张网格使 scrollTop 直接被钳到 0。同一页面聚焦关键词输入后，内框和外层 label 的 outline 均为 solid。用旧数据顶着不换会误点已失效的文件，因此保留的是容器需要的可见高度，而不是旧结果。新建页的相似症状另有原因：切核心走了整页导航。见[受控回归](../frontend/tests/native-operator-catalog.browser.mjs)与[实窗目录检查](../scripts/server-extension-download-window.mjs)。
+
+## F96 · 玩家外观首开时的闪动不是页面重载
+
+在 `efdcd0b` 的 Windows 体验版，使用独立数据目录与新 WebView2 配置。首次从侧栏人物打开衣柜，记录到加载对话框 showModal、加载框 close、另一个真正衣柜 showModal；同一会话第二次直接打开衣柜。两次操作过后文档、首页外壳及侧栏 canvas 都是原对象。玩家工作区随入口带入衣柜界面，点击时才挂载对话框与大模型；不要以独立模态加载框过渡。[冷暖打开与焦点回归](../frontend/tests/player-follow.browser.mjs)
