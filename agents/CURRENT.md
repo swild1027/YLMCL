@@ -2,13 +2,13 @@
 
 ## 主仓
 
-主工作树 `main`，产品提交 `efdcd0ba1ec924c74777d5af8b22ad2bdca7e827`。无候选树、推送或产品发布。原有 33 个已跟踪文件的修改和 2 个未跟踪文件均保留，未带入构建或提交。
+主工作树 `main`。衣柜单模态提交 `9855414bfe0a4a4cf659477ac019aea38460ca95`，最终产品 `e8c1797a5576b14db078205e1501e61fd0e0ca82`。无候选树、推送或产品发布。原有 33 个已跟踪文件的修改和 2 个未跟踪文件均保留，未带入构建或提交。
 
-服主资源目录与发行文件复用客户端连续预取、追加、去重与单批重试。主体使用各自的滚动容器、平台接口与安装规则。关键词搜索保留外框唯一焦点态；筛选重置数据不收缩当前可见区域，从详情返回到原卡片与原位置。新建服切核心保留标签与页面，只替换标签下方的表单。见[工作台](../docs/SERVER-WORKSPACE.md)与[反例 F95](FAILURES.md#f95--筛选时没有调用-scrollto页面仍会跳到顶部)。
+侧栏人物和昵称打开的是同一衣柜。衣柜界面随玩家工作区准备，不再先打开加载对话框再换成真窗口；仅交互预览延后创建 WebGL 上下文，先给已打开的对话框一次绘制机会，卸载时取消待执行的帧。侧栏跟随和服主独立加载保持不变。反例见[F96](FAILURES.md#f96--玩家外观首开时的闪动不是页面重载)。
 
-已验：受控 Edge 覆盖等待与短结果、47 个唯一项目与 18 个发行文件、重试和原卡片焦点；Windows 签名真窗实际浏览 Modrinth，Paper → Spigot 保持 140px，12 → 24 项后进入项目并返回原卡。127 项前端单测和 13 个浏览器流程、相关构建与仓库检查通过。朋友配置回归 `run-dwhWSu` 通过，未运行真实服。原来两个快捷方式对应的体验宿主、服主 ZIP 和已安装模块均已更新；未改用户服务器清单或既有插件文件。证据与边界：`archive/verification/server/catalog-flow-efdcd0b/验收.md`。无在途修改。
+Windows 独立数据真窗对照：旧版首开两次 showModal，遮罩合成帧出现暗→亮→暗；新版冷开、重复点人物及点昵称均只打开一个衣柜，上下文创建晚于 showModal，采样背景只压暗一次，退出后焦点回到原入口。前端 127 个单测和 13 个浏览器流程、原生构建、仓库检查及朋友配置 `run-S8JPp7` 通过。没有更改账号、皮肤、游戏存档或签名套件。两份既有体验宿主均核对交付哈希；证据与测量边界在 `archive/verification/player/wardrobe-open-e8c1797/实测.md`。无在途产品修改。
 
-上一轮建服任务主改动 `399a87a`，选择器修正 `6549600`，验收 `archive/verification/server/creation-tasks-399a87a`。服主插件下载控制与管理见 `archive/verification/server/extension-control-b6f48b3`，侧栏人物窗外跟随见 `archive/verification/player/pointer-handoff-b2f0c6f`。
+上一轮服主连续浏览与筛选位置修正 `efdcd0b`，验收 `archive/verification/server/catalog-flow-efdcd0b`。服主建服任务及插件管理分别见 `archive/verification/server/creation-tasks-399a87a`、`archive/verification/server/extension-control-b6f48b3`。
 
 ## 本机验收与历史
 
