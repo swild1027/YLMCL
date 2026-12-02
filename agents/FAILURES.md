@@ -436,3 +436,11 @@
 ## F85 · Forge 快照取点不能只凭目录枚举属性确认文件内容
 
 Windows / Forge 1.20.1-47.4.0 下，首次在线样本在 flush 后复制 `world/poi/r.-1.0.mca`，枚举属性与实际复制后的大小/重读属性检查未通过（`forge-capture-20261201-220752/player-YPtaws`）。单次样本未区分是枚举属性滞后还是异步写入，不能简单删掉检查。改为在同一游戏线程边界再次核对目录成员和逐文件字节，只发布完整固定视图；[恢复验证与限制](../docs/research/hot-backup-forge-1.20.1.md)。
+
+## F86 · 收到开服成功日志不等于取得了两 tick 之间的保存边界
+
+在隔离 Paper 1.21.11-132 上，游戏已经就绪，但沿用 Paper 1.21.1 的等待方法名时，没有收到能力回执。对该服的主线程取栈并核对其实际代码，发现顶层循环通过另一个方法进入等待并处理任务。补充这个有依据的语义入口后，仍验证线程身份、拒绝重入，并成功把主世界/下界/末地作为同一回退点恢复重开。不能用“该版本开过服”或“已在主线程”单独推断可安全捕获。参见[通用组件的验证方法](../docs/research/generic-world-points.md)及本机 `fabric-general-1ee36b2/portable-UpMlTi/paperNew/result.json`。
+
+## F87 · 有 Fabric API 类的服务器，实际可能由 Forge 驱动
+
+在 Hocraft-Sv 2.0.6 / Forge 47.4.0（86 个模组文件）上，候选实现探测 Fabric 兼容 API 时收到 `UnsupportedOperationException`，导致同一服的原生 Forge 生命周期未被使用。实窗 `fabric-general-1ee36b2/window-wAzucr` 的本次会话留下 `unavailable` 而非成功回执。修正后复用同一真实整合包，`window-TGPTgO` 写出 `capable=Forge`，在原生界面取点、在线恢复副本并停服关闭成功。不要按类名、包名或已加载 API 的数量判定实际游戏实例。
