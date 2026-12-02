@@ -136,11 +136,16 @@ function matches(
 }
 export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
   const { rpc } = ctx;
-  const load = useCallback(
-    () => Promise.all([rpc("extensionInventory"), rpc("pending")]),
-    [rpc],
+  const [files, refreshFiles] = useRead(
+    useCallback(() => rpc("extensionInventory"), [rpc]),
   );
-  const [data, retry] = useRead(load);
+  const [planState, refreshPlan] = useRead(
+    useCallback(() => rpc("pending"), [rpc]),
+  );
+  const refreshAll = () => {
+    refreshFiles();
+    refreshPlan();
+  };
   const [query, search] = useState(""),
     [filter, setFilter] = useState<Filter>("全部");
   const [selected, select] = useState(ctx.focusFile ?? ""),
@@ -153,9 +158,15 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
   const lock = useRef(false),
     deepLink = useRef(ctx.focusFile);
   useEffect(() => {
-    if (deepLink.current && data && "value" in data) {
+    if (
+      deepLink.current &&
+      files &&
+      "value" in files &&
+      planState &&
+      "value" in planState
+    ) {
       const key = deepLink.current;
-      const at = data.value[0].items.findIndex(
+      const at = files.value.items.findIndex(
         (i) => (i.type === "mod" ? "mods/" : "") + i.file === key,
       );
       if (at >= limit) {
@@ -169,14 +180,14 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
       node?.focus({ preventScroll: true });
       node?.scrollIntoView({ block: "nearest" });
     }
-  }, [data, limit]);
+  }, [files, planState, limit]);
   useEffect(() => {
     if (refreshing.current) {
       refreshing.current = false;
       lock.current = false;
       setBusy(false);
     }
-  }, [data]);
+  }, [planState]);
   async function work(action: () => Promise<string | void>) {
     if (lock.current) return;
     lock.current = true;
@@ -191,18 +202,27 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
     } finally {
       refreshing.current = true;
       setConfirm("");
-      retry();
+      refreshPlan();
     }
   }
-  if (!data || "error" in data)
+  if (!files || "error" in files)
     return (
       <Feedback
-        data={data}
-        retry={retry}
-        waiting="正在读取这台服的扩展文件与待执行清单…"
+        data={files}
+        retry={refreshFiles}
+        waiting="正在读取服务器目录中的扩展文件…"
       />
     );
-  const [inventory, plan] = data.value;
+  if (!planState || "error" in planState)
+    return (
+      <Feedback
+        data={planState}
+        retry={refreshPlan}
+        waiting="正在核对待执行改动…"
+      />
+    );
+  const inventory = files.value,
+    plan = planState.value;
   const rows = inventory.items;
   const canImport =
     ["Paper", "Bukkit"].includes(inventory.kind ?? "") ||
@@ -331,7 +351,9 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
             }}
           />
         </label>
-        <button onClick={retry}>刷新清单</button>
+        <button disabled={busy} onClick={refreshAll}>
+          刷新清单
+        </button>
       </div>
       <div className="extension-filters">
         {filters.map((f) => (
