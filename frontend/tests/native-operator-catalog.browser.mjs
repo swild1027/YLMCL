@@ -57,17 +57,57 @@ try {
         if (command === "suite_info") return { installed: true };
         if (command === "list_versions")
           return { versions: [{ id: "1.20.1", kind: "release" }] };
-        if (command === "suite_create_server") {
-          await new Promise((resolve) => {
-            window.finishServer = resolve;
-          });
-          window.created = true;
-          return { id: "new" };
-        }
         const req = args?.request;
         if (command !== "suite_request" || !req) throw Error(command);
         window.calls.push(req);
         switch (req.op) {
+          case "creationStart":
+            window.buildTask = {
+              id: req.input.requestId,
+              attempt: 1,
+              phase: "core",
+              status: "running",
+              input: req.input,
+              bytes: [4096, 9000],
+            };
+            return window.buildTask;
+          case "creationList":
+            return window.buildTask
+              ? [
+                  {
+                    ...window.buildTask,
+                    actions: {
+                      paused: ["resume", "stop"],
+                      running:
+                        window.buildTask.phase === "core"
+                          ? ["pause", "stop"]
+                          : ["stop"],
+                      stopped: ["retry"],
+                      done: [],
+                    }[window.buildTask.status],
+                  },
+                ]
+              : [];
+          case "creationControl": {
+            const task = window.buildTask;
+            if (req.job !== task.id || req.attempt !== task.attempt)
+              throw Error("任务已变化");
+            task.status = {
+              pause: "paused",
+              resume: "running",
+              stop: "stopped",
+            }[req.action];
+            return task;
+          }
+          case "creationRetry":
+            window.buildTask = {
+              ...window.buildTask,
+              attempt: 2,
+              status: "running",
+              phase: "installer",
+              bytes: null,
+            };
+            return window.buildTask;
           case "hello":
             return { protocol: 1 };
           case "list":
@@ -230,15 +270,33 @@ try {
   await suite.getByRole("button", { name: /新建服务端/ }).click();
   await suite.getByRole("checkbox", { name: /EULA/ }).check();
   await suite.getByRole("button", { name: "下载并创建" }).click();
-  await page.waitForFunction(() => !!window.finishServer);
-  await suite.getByRole("button", { name: "返回我的服务器" }).click();
-  await page.evaluate(() => window.finishServer());
-  await suite.getByText("新建测试服", { exact: true }).last().waitFor();
+  await suite.getByRole("heading", { name: "建服任务" }).waitFor();
+  await suite.getByRole("button", { name: "暂停下载" }).click();
+  await suite.getByText("下载已暂停").waitFor();
+  await suite.getByRole("button", { name: "资源下载", exact: true }).click();
+  await suite.getByRole("button", { name: "建服任务", exact: true }).click();
+  await suite.getByRole("button", { name: "继续下载" }).click();
+  await suite.getByRole("button", { name: "暂停下载" }).waitFor();
+  await suite.getByRole("button", { name: "停止创建" }).click();
+  await suite.getByRole("button", { name: "继续创建" }).click();
+  await suite.getByRole("button", { name: "当前步骤结束后停止" }).waitFor();
   assert.equal(
-    await suite
-      .getByRole("heading", { name: "我的服务器", exact: true })
-      .isVisible(),
-    true,
+    await suite.getByRole("button", { name: "暂停下载" }).count(),
+    0,
+  );
+  await suite.locator("#library").click();
+  await page.evaluate(() => {
+    window.created = true;
+    window.buildTask.status = "done";
+    window.buildTask.result = { id: "new", name: "新建测试服" };
+  });
+  await suite
+    .getByRole("heading", { name: "我的服务器", exact: true })
+    .waitFor();
+  await suite.getByRole("button", { name: "查看建服任务" }).click();
+  await suite.getByRole("button", { name: "管理这台服务器" }).waitFor();
+  assert.ok(
+    await suite.locator("main").evaluate((e) => e.scrollWidth <= e.clientWidth),
   );
   console.log(
     "PASS real packaged catalog: search, empty vs failure, stale response, no-target download, local shelf and narrow fit",

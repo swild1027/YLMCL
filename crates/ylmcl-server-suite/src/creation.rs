@@ -1,7 +1,9 @@
+use crate::build_task::Build;
 use serde_json::{json, Value};
 use std::{fs, path::Path, time::Duration};
-use ylmcl_download::{DownloadConfig, DownloadManager, DownloadSpec};
+use ylmcl_download::DownloadSpec;
 use ylmcl_storage::FileHash;
+use ylmcl_suite_ipc::creation::Phase;
 pub(crate) fn str_at<'a>(v: &'a Value, k: &str) -> Result<&'a str, String> {
     v[k].as_str().ok_or_else(|| format!("来源清单缺少 {k}"))
 }
@@ -49,53 +51,64 @@ pub async fn paper_versions() -> Result<Value, String> {
     Ok(json!(versions))
 }
 
-pub(crate) async fn core(root: &Path, kind: &str, version: &str) -> Result<&'static str, String> {
+pub(crate) async fn core(
+    build: &Build,
+    root: &Path,
+    kind: &str,
+    version: &str,
+) -> Result<&'static str, String> {
     segment(version)?;
     let client = client()?;
-    let (url, digest, size, jar) = match kind {
-        "Vanilla" => {
-            let m = metadata(
-                &client,
-                "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
-            )
-            .await?;
-            let v = m["versions"]
-                .as_array()
-                .and_then(|a| a.iter().find(|v| v["id"] == version))
-                .ok_or("未找到此原版版本")?;
-            let v = metadata(&client, str_at(v, "url")?).await?;
-            let server = &v["downloads"]["server"];
-            (
-                str_at(server, "url")?.to_string(),
-                str_at(server, "sha1")?.to_string(),
-                server["size"].as_u64(),
-                "server.jar",
-            )
-        }
-        "Paper" => {
-            let builds = metadata(
+    build.phase(Phase::Core).await?;
+    let (url, digest, size, jar) =
+        build
+            .reading(async {
+                Ok(match kind {
+                    "Vanilla" => {
+                        let m = metadata(
+                            &client,
+                            "https://piston-meta.mojang.com/mc/game/version_manifest_v2.json",
+                        )
+                        .await?;
+                        let v = m["versions"]
+                            .as_array()
+                            .and_then(|a| a.iter().find(|v| v["id"] == version))
+                            .ok_or("未找到此原版版本")?;
+                        let v = metadata(&client, str_at(v, "url")?).await?;
+                        let server = &v["downloads"]["server"];
+                        (
+                            str_at(server, "url")?.to_string(),
+                            str_at(server, "sha1")?.to_string(),
+                            server["size"].as_u64(),
+                            "server.jar",
+                        )
+                    }
+                    "Paper" => {
+                        let builds = metadata(
                 &client,
                 &format!("https://fill.papermc.io/v3/projects/paper/versions/{version}/builds"),
             )
             .await?;
-            let latest = builds
-                .as_array()
-                .and_then(|a| {
-                    a.iter()
-                        .filter(|b| b["channel"] == "STABLE")
-                        .max_by_key(|b| b["id"].as_u64())
+                        let latest = builds
+                            .as_array()
+                            .and_then(|a| {
+                                a.iter()
+                                    .filter(|b| b["channel"] == "STABLE")
+                                    .max_by_key(|b| b["id"].as_u64())
+                            })
+                            .ok_or("此版本未找到稳定 Paper 构建")?;
+                        let file = &latest["downloads"]["server:default"];
+                        (
+                            str_at(file, "url")?.to_owned(),
+                            str_at(&file["checksums"], "sha256")?.to_owned(),
+                            file["size"].as_u64(),
+                            "paper.jar",
+                        )
+                    }
+                    _ => return Err("未知服务端核心".into()),
                 })
-                .ok_or("此版本未找到稳定 Paper 构建")?;
-            let file = &latest["downloads"]["server:default"];
-            (
-                str_at(file, "url")?.to_owned(),
-                str_at(&file["checksums"], "sha256")?.to_owned(),
-                file["size"].as_u64(),
-                "paper.jar",
-            )
-        }
-        _ => return Err("未知服务端核心".into()),
-    };
+            })
+            .await?;
     let size = size.ok_or("来源缺少文件大小")?;
     let cached = root.join(jar);
     let checksum = FileHash::new(if kind == "Paper" { "sha256" } else { "sha1" }, digest)
@@ -105,12 +118,8 @@ pub(crate) async fn core(root: &Path, kind: &str, version: &str) -> Result<&'sta
         sources.push(url.replacen("piston-data.mojang.com", "launcher.mojang.com", 1))
     }
     let spec = DownloadSpec::with_checksum(sources, checksum, Some(size));
-    let dl = DownloadManager::new(DownloadConfig {
-        user_agent: "YLMCL-server-suite/0.1 (https://github.com/Swild1029/YLMCL)".into(),
-        ..Default::default()
-    })
-    .map_err(|e| e.to_string())?;
-    dl.download_bounded(&spec, &cached, Default::default(), size)
+    build
+        .file(&spec, &cached, size, true)
         .await
         .map_err(|e| format!("下载 {kind} {version} 失败：{e}"))?;
     Ok(jar)
@@ -127,7 +136,8 @@ pub async fn create(
     }
     let tmp =
         tempfile::tempdir_in(root.parent().ok_or("目标需要父目录")?).map_err(|e| e.to_string())?;
-    let jar = core(tmp.path(), kind, version).await?;
+    let build = Build::new(None, Default::default())?;
+    let jar = core(&build, tmp.path(), kind, version).await?;
     if accept_eula {
         fs::write(tmp.path().join("eula.txt"), "eula=true\n").map_err(|e| e.to_string())?;
     }

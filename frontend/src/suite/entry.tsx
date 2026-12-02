@@ -1,3 +1,4 @@
+import { CreationTasks } from "./CreationTasks";
 import { InstalledExtensions } from "./InstalledExtensions";
 import { DownloadCenter } from "./catalog/DownloadCenter";
 import { createRoot } from "react-dom/client";
@@ -8,12 +9,14 @@ export { backupSize } from "./pointPresentation";
 
 export function mount(
   where: HTMLElement,
-  page: "startup" | "points" | "downloads" | "plugins",
+  page: "startup" | "points" | "downloads" | "plugins" | "creationTasks",
   ctx: PageContext,
 ) {
   const root = createRoot(where);
   root.render(
-    page === "plugins" ? (
+    page === "creationTasks" ? (
+      <CreationTasks ctx={ctx} />
+    ) : page === "plugins" ? (
       <InstalledExtensions ctx={ctx} />
     ) : page === "downloads" ? (
       <DownloadCenter ctx={ctx} />

@@ -536,3 +536,9 @@
 .catalog-saved-list li { flex-wrap: wrap; }
 .catalog-saved-list .catalog-suitability { order: 1; }
 .catalog-saved-list .catalog-remove { order: 2; }
+
+.build-tasks .build-entry { display: grid; grid-template-columns:minmax(0,1fr); justify-content: stretch; gap:.45rem; }
+.build-overline {display:flex; gap:.45rem; align-items:center; color:var(--accent);}
+.build-overline small {color:var(--muted);}
+.build-entry p {margin:0;}
+.build-entry .catalog-actions {justify-content:flex-start;}

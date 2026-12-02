@@ -3922,9 +3922,14 @@ dependencies = [
 name = "ylmcl-suite-ipc"
 version = "0.1.0"
 dependencies = [
+ "serde",
  "serde_json",
  "sha2 0.10.9",
+ "tempfile",
+ "tokio",
  "windows-sys 0.61.2",
+ "ylmcl-download",
+ "ylmcl-storage",
 ]
 
 [[package]]

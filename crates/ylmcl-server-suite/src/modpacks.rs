@@ -4,15 +4,16 @@ use std::{
     io::{Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     process::Stdio,
-    time::Duration,
 };
 
+use crate::build_task::Build;
 use serde::{Deserialize, Serialize};
 use ylmcl_contract::{ResourceSource, ServerPackCompanion, ServerPackDownload};
 use ylmcl_core::{modrinth, PackLoader};
-use ylmcl_download::{DownloadConfig, DownloadManager, DownloadSpec};
+use ylmcl_download::DownloadSpec;
 use ylmcl_orchestrator::zip::PackArchive;
 use ylmcl_storage::FileHash;
+use ylmcl_suite_ipc::creation::Phase;
 
 use crate::{creation, inspect};
 
@@ -32,6 +33,8 @@ pub struct Launch {
     pub version: String,
     pub kind: String,
     pub java: PathBuf,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub creation_job: Option<String>,
     target: Target,
 }
 
@@ -243,30 +246,25 @@ fn validate_names<'a>(names: impl Iterator<Item = &'a str>) -> Result<(), String
 }
 
 async fn download(
-    manager: &DownloadManager,
+    build: &Build,
     path: &Path,
     urls: Vec<String>,
     sha1: &str,
     size: Option<u64>,
+    report: bool,
 ) -> Result<(), String> {
     if size.is_some_and(|n| n == 0 || n > MAX_ARTIFACT) {
         return Err("下载文件大小超出限制".into());
     }
     let hash = FileHash::new("sha1", sha1).map_err(|e| e.to_string())?;
     let spec = DownloadSpec::with_checksum(urls, hash, size);
-    manager
-        .download_bounded(
-            &spec,
-            path,
-            Default::default(),
-            size.unwrap_or(MAX_ARTIFACT),
-        )
+    build
+        .file(&spec, path, size.unwrap_or(MAX_ARTIFACT), report)
         .await
-        .map(drop)
-        .map_err(|e| e.to_string())
 }
 
 pub async fn install(
+    build: &Build,
     destination: &Path,
     pack: ServerPackDownload,
     java: PathBuf,
@@ -278,7 +276,7 @@ pub async fn install(
     };
     let work = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
     let staging = tempfile::tempdir_in(parent).map_err(|e| e.to_string())?;
-    let manager = DownloadManager::new(DownloadConfig::default()).map_err(|e| e.to_string())?;
+    build.phase(Phase::Archive).await?;
     let archive = work.path().join("pack.zip");
     let hosts: &[&str] = match pack.source {
         ResourceSource::Modrinth => &["cdn.modrinth.com"],
@@ -288,17 +286,19 @@ pub async fn install(
         return Err("服务端包下载地址不属于所选来源".into());
     }
     download(
-        &manager,
+        build,
         &archive,
         vec![pack.url],
         &pack.sha1,
         Some(pack.size),
+        true,
     )
     .await?;
+    build.phase(Phase::Extract).await?;
     let mut bundled = None;
     let loader = match pack.source {
         ResourceSource::Modrinth => {
-            modrinth(&manager, &archive, staging.path(), &pack.version).await?
+            modrinth(build, &archive, staging.path(), &pack.version).await?
         }
         ResourceSource::CurseForge => {
             let mut zip = PackArchive::open(&archive)?;
@@ -323,7 +323,7 @@ pub async fn install(
             } else {
                 Some(
                     companion_loader(
-                        &manager,
+                        build,
                         work.path(),
                         pack.companion
                             .ok_or("作者未提供可读取的配套发行版清单，无法自动识别加载器")?,
@@ -344,7 +344,7 @@ pub async fn install(
                 _ => return Err(format!("暂不支持 {id} 服务端加载器")),
             };
             let target = install_loader(
-                &manager,
+                build,
                 work.path(),
                 staging.path(),
                 &java,
@@ -358,16 +358,18 @@ pub async fn install(
         (_, None) => (
             "Vanilla",
             Target::Jar(
-                creation::core(staging.path(), "Vanilla", &pack.version)
+                creation::core(build, staging.path(), "Vanilla", &pack.version)
                     .await?
                     .into(),
             ),
         ),
     };
+    build.phase(Phase::Publish).await?;
     finish(
         staging.path(),
         destination,
         Launch {
+            creation_job: build.id().map(str::to_owned),
             name: pack.name,
             version: pack.version,
             kind: kind.into(),
@@ -400,12 +402,13 @@ pub fn plain_launch(
         version,
         kind,
         java,
+        creation_job: None,
         target: Target::Jar(jar),
     }
 }
 
 async fn modrinth(
-    manager: &DownloadManager,
+    build: &Build,
     archive: &Path,
     root: &Path,
     game: &str,
@@ -433,6 +436,7 @@ async fn modrinth(
         }
     }
     validate_names(plan.files.iter().map(|file| file.path.as_str()))?;
+    build.phase(Phase::Mods).await?;
     let mut fetch = tokio::task::JoinSet::new();
     for file in plan.files {
         // Server overrides take precedence over common overrides and index files.
@@ -459,13 +463,13 @@ async fn modrinth(
             fetch.shutdown().await;
             return Err(format!("模组缺少可用的下载来源：{}", file.path));
         }
-        let manager = manager.clone();
+        let build = build.clone();
         let target = root.join(&file.path);
         if fetch.len() == 6 {
             next_transfer(&mut fetch).await?;
         }
         fetch.spawn(async move {
-            download(&manager, &target, urls, &file.hash, file.size)
+            download(&build, &target, urls, &file.hash, file.size, false)
                 .await
                 .map_err(|e| format!("{}：{e}", file.path))
         });
@@ -473,6 +477,7 @@ async fn modrinth(
     while !fetch.is_empty() {
         next_transfer(&mut fetch).await?;
     }
+    build.phase(Phase::Extract).await?;
     pack.extract(
         Path::new("."),
         root,
@@ -647,7 +652,7 @@ fn server_pack_root<'a>(names: impl Iterator<Item = &'a str>) -> Result<String, 
 }
 
 async fn companion_loader(
-    manager: &DownloadManager,
+    build: &Build,
     work: &Path,
     artifact: ServerPackCompanion,
     game: &str,
@@ -655,13 +660,15 @@ async fn companion_loader(
     if !upstream(&artifact.url, CURSEFORGE_HOSTS) {
         return Err("CurseForge 配套清单来源不受支持".into());
     }
+    build.phase(Phase::Archive).await?;
     let manifest_archive = work.join("companion.zip");
     download(
-        manager,
+        build,
         &manifest_archive,
         vec![artifact.url],
         &artifact.sha1,
         Some(artifact.size),
+        true,
     )
     .await?;
     let mut archive = PackArchive::open(&manifest_archive)?;
@@ -717,7 +724,7 @@ fn curseforge_loader(contents: &str, game: &str) -> Result<PackLoader, String> {
 }
 
 async fn install_loader(
-    manager: &DownloadManager,
+    build: &Build,
     work: &Path,
     root: &Path,
     java: &Path,
@@ -727,10 +734,11 @@ async fn install_loader(
 ) -> Result<Target, String> {
     creation::segment(version)?;
     let client = creation::client()?;
+    build.phase(Phase::LoaderDownload).await?;
     let coordinate = version.strip_prefix(&format!("{game}-")).unwrap_or(version);
     let (url, coordinate) = match loader {
         "fabric" => {
-            let list = creation::metadata(&client, "https://meta.fabricmc.net/v2/versions/installer").await?;
+            let list = build.reading(creation::metadata(&client, "https://meta.fabricmc.net/v2/versions/installer")).await?;
             let row = list.as_array().into_iter().flatten().find(|row| row["stable"] == true)
                 .ok_or("Fabric 没有发布稳定安装器")?;
             let url = creation::str_at(row, "url")?;
@@ -744,18 +752,22 @@ async fn install_loader(
         "neoforge" => (format!("https://maven.neoforged.net/releases/net/neoforged/neoforge/{coordinate}/neoforge-{coordinate}-installer.jar"), coordinate.into()),
         _ => return Err("未知服务端加载器".into()),
     };
-    let hash = client
-        .get(format!("{url}.sha1"))
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(|e| e.to_string())?
-        .text()
-        .await
-        .map_err(|e| e.to_string())?;
+    let hash = build
+        .reading(async {
+            client
+                .get(format!("{url}.sha1"))
+                .send()
+                .await
+                .and_then(reqwest::Response::error_for_status)
+                .map_err(|e| e.to_string())?
+                .text()
+                .await
+                .map_err(|e| e.to_string())
+        })
+        .await?;
     let stage = tempfile::tempdir_in(work).map_err(|e| e.to_string())?;
     let installer = stage.path().join("loader-installer.jar");
-    download(manager, &installer, vec![url], hash.trim(), None).await?;
+    download(build, &installer, vec![url], hash.trim(), None, true).await?;
     let logfile = work.join("installer.log");
     let output = fs::File::create(&logfile).map_err(|e| e.to_string())?;
     let stderr = output.try_clone().map_err(|e| e.to_string())?;
@@ -782,17 +794,14 @@ async fn install_loader(
     } else {
         command.arg("--installServer");
     }
-    let result = tokio::time::timeout(Duration::from_secs(600), command.status())
-        .await
-        .map_err(|_| "加载器安装超过十分钟，请检查网络后重试")?
-        .map_err(|e| e.to_string())?;
+    let result = build.installer(&mut command).await?;
     if !result.success() {
         let tail = installer_tail(&logfile).unwrap_or_default();
         return Err(format!("{loader} 安装器退出，状态 {result}。\n{tail}"));
     }
     fs::remove_file(installer).map_err(|e| e.to_string())?;
     let target = if loader == "fabric" {
-        creation::core(stage.path(), "Vanilla", game).await?;
+        creation::core(build, stage.path(), "Vanilla", game).await?;
         Target::Jar("fabric-server-launch.jar".into())
     } else if stage.path().join(args_path(loader, &coordinate)?).is_file() {
         Target::Arguments {
@@ -808,6 +817,7 @@ async fn install_loader(
         }
         Target::Arguments { .. } => {}
     }
+    build.phase(Phase::Extract).await?;
     for entry in fs::read_dir(stage.path()).map_err(|e| e.to_string())? {
         let entry = entry.map_err(|e| e.to_string())?;
         let name = entry.file_name();
@@ -891,10 +901,7 @@ mod tests {
         assert_eq!(bundled_loader("neoforge---installer.jar", "1.21.1"), None);
     }
 
-    #[test]
-    fn prebuilt_legacy_forge_keeps_the_author_supplied_launcher_and_libraries() {
-        let work = tempfile::tempdir().unwrap();
-        let archive = work.path().join("prepared.zip");
+    fn write_prebuilt(archive: &Path) -> Vec<u8> {
         let options = zip::write::SimpleFileOptions::default();
         let mut nested = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
         nested.start_file("META-INF/MANIFEST.MF", options).unwrap();
@@ -902,7 +909,7 @@ mod tests {
             .write_all(b"Manifest-Version: 1.0\nMain-Class: net.minecraftforge.server.ServerMain\n")
             .unwrap();
         let jar = nested.finish().unwrap().into_inner();
-        let mut pack = zip::ZipWriter::new(fs::File::create(&archive).unwrap());
+        let mut pack = zip::ZipWriter::new(fs::File::create(archive).unwrap());
         for (name, bytes) in [
             ("server.jar", jar.as_slice()),
             ("libraries/example.jar", b"library".as_slice()),
@@ -912,6 +919,14 @@ mod tests {
             pack.write_all(bytes).unwrap();
         }
         pack.finish().unwrap();
+        jar
+    }
+
+    #[test]
+    fn prebuilt_legacy_forge_keeps_the_author_supplied_launcher_and_libraries() {
+        let work = tempfile::tempdir().unwrap();
+        let archive = work.path().join("prepared.zip");
+        let jar = write_prebuilt(&archive);
         let mut archive = PackArchive::open(&archive).unwrap();
         let base = server_pack_root(archive.names()).unwrap();
         assert_eq!(prebuilt(&mut archive, &base), Some("Forge"));
@@ -921,6 +936,74 @@ mod tests {
         assert_eq!(
             fs::read(root.join("libraries/example.jar")).unwrap(),
             b"library"
+        );
+    }
+    #[tokio::test]
+    async fn managed_pack_reuses_verified_cache_and_recovers_published_directory() {
+        use serde_json::json;
+        use ylmcl_suite_ipc::creation::{Journal, Status};
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("data");
+        fs::create_dir(&data).unwrap();
+        let j = Journal::new(tmp.path());
+        let id = "cafecafecafecafecafecafecafecafe";
+        let (host, lease, _) = j
+            .start(id, Some(json!({"version":"1.16.5"})), None)
+            .unwrap();
+        let archive = tmp.path().join("source.zip");
+        let jar = write_prebuilt(&archive);
+        let bytes = fs::read(archive).unwrap();
+        let sha = ylmcl_storage::sha1_hex(&bytes);
+        fs::create_dir_all(j.cache()).unwrap();
+        fs::write(j.cache().join(format!("{sha}.blob")), &bytes).unwrap();
+        host.enter(Phase::Handoff).await.unwrap();
+        let service = std::sync::Arc::new(crate::service::Service::new(data.clone()));
+        let pack = json!({"source":"curseforge-v1","name":"Prepared pack","version":"1.16.5","url":"https://mediafilez.forgecdn.net/files/0/offline-fixture.zip","sha1":sha,"size":bytes.len()});
+        let row=service.call(json!({"protocol":1,"op":"createPack","pack":pack,"requestId":id,"creationAttempt":1,"acceptEula":true,"java":tmp.path().join("java.exe")})).await.unwrap();
+        assert_eq!(j.list().unwrap()[0].status, Status::Done);
+        assert_eq!(
+            fs::read(Path::new(row["root"].as_str().unwrap()).join("server.jar")).unwrap(),
+            jar
+        );
+        drop(lease);
+        // Model an exit between the final rename and registry/receipt publication.
+        let id2 = "eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee";
+        let (owner, guard, _) = j
+            .start(id2, Some(json!({"version":"1.16.5"})), None)
+            .unwrap();
+        owner.enter(Phase::Publish).await.unwrap();
+        let stage = tempfile::tempdir_in(tmp.path()).unwrap();
+        let mut launch = plain_launch(
+            "Recovered".into(),
+            "1.16.5".into(),
+            "Vanilla".into(),
+            tmp.path().join("java.exe"),
+            "server.jar".into(),
+        );
+        launch.creation_job = Some(id2.into());
+        fs::write(stage.path().join("server.jar"), &jar).unwrap();
+        let dst = tmp.path().join("instances").join(format!("server-{id2}"));
+        finish(stage.path(), &dst, launch, true).unwrap();
+        drop(guard);
+        assert_eq!(j.list().unwrap()[0].status, Status::Interrupted);
+        assert_eq!(
+            service
+                .call(json!({"protocol":1,"op":"publishedCreation","requestId":id2}))
+                .await
+                .unwrap(),
+            true
+        );
+        let (owner, _guard, _) = j.start(id2, None, Some(1)).unwrap();
+        owner.enter(Phase::Handoff).await.unwrap();
+        service.call(json!({"protocol":1,"op":"createManaged","recoverOnly":true,"requestId":id2,"creationAttempt":2})).await.unwrap();
+        assert_eq!(j.list().unwrap()[0].status, Status::Done);
+        assert_eq!(
+            crate::registry::instances(&data)
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            2
         );
     }
 }

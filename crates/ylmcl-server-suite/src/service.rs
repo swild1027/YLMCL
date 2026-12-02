@@ -1,3 +1,4 @@
+use crate::build_task::Build;
 use crate::preferences::Preferences;
 use crate::{
     backup, creation, inspect, maintenance, modpacks, plugins, registry, runtime::Runtime,
@@ -11,6 +12,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 use ylmcl_storage::lease::FileLease;
+use ylmcl_suite_ipc::creation::{Journal, Phase};
 
 pub struct Service {
     data: PathBuf,
@@ -192,6 +194,58 @@ impl Service {
         }
         Ok(())
     }
+    async fn install_server(&self, req: &Value, build: &Build) -> Result<Value, String> {
+        let request_id = field(req, "requestId")?;
+        if request_id.len() != 32 || !request_id.bytes().all(|c| c.is_ascii_hexdigit()) {
+            return Err("创建任务编号无效".into());
+        }
+        let parent = self
+            .data
+            .parent()
+            .ok_or("缺少服务端保存位置")?
+            .join("instances");
+        fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
+        inspect::plain(&parent)?;
+        let dest = parent.join(format!("server-{request_id}"));
+        let _lease = FileLease::try_acquire(&parent.join(format!(".{request_id}.lease")), false)
+            .map_err(|e| e.to_string())?
+            .ok_or("同一个服务端正在创建")?;
+        if !dest.exists() {
+            if req["recoverOnly"] == true {
+                return Err("已保存的目录不再存在，请重试创建。".into());
+            }
+            let java = path(req, "java")?;
+            let dest = registry::new_destination(&self.data, &dest)?;
+            let accept = req["acceptEula"] == true;
+            if req["op"] == "createPack" {
+                let pack =
+                    serde_json::from_value(req["pack"].clone()).map_err(|e| e.to_string())?;
+                modpacks::install(build, &dest, pack, java, accept).await?;
+            } else {
+                let kind = field(req, "kind")?;
+                let version = field(req, "version")?;
+                let stage = tempfile::tempdir_in(&parent).map_err(|e| e.to_string())?;
+                let jar = creation::core(build, stage.path(), kind, version).await?;
+                let name = format!(
+                    "{} {version}",
+                    if kind == "Vanilla" { "原版" } else { kind }
+                );
+                let mut launch =
+                    modpacks::plain_launch(name, version.into(), kind.into(), java, jar.into());
+                launch.creation_job = build.id().map(str::to_owned);
+                build.phase(Phase::Publish).await?;
+                modpacks::finish(stage.path(), &dest, launch, accept)?;
+            }
+        } else {
+            let launch = modpacks::launch(&dest)?.ok_or("自动分配的目录已被占用")?;
+            if build.id().is_some() && launch.creation_job.as_deref() != build.id() {
+                return Err("已有目录不属于这项建服任务，未接入或改写。".into());
+            }
+            build.phase(Phase::Publish).await?;
+        }
+        let _lock = self.registry.lock().map_err(|e| e.to_string())?;
+        registry::register(&self.data, &dest)
+    }
     pub async fn call(self: &Arc<Self>, req: Value) -> Result<Value, String> {
         if req["protocol"] != 1 {
             return Err("套件协议版本不匹配".into());
@@ -214,55 +268,59 @@ impl Service {
         ) {
             return crate::panel::dispatch(&self.data, &req).await;
         }
+        if req["op"] == "publishedCreation" {
+            let id = field(&req, "requestId")?;
+            if id.len() != 32 || !id.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err("无效建服编号".into());
+            }
+            let dest = self
+                .data
+                .parent()
+                .ok_or("缺少套件目录")?
+                .join("instances")
+                .join(format!("server-{id}"));
+            if !dest.try_exists().map_err(|e| e.to_string())? {
+                return Ok(Value::Null);
+            }
+            inspect::plain(&dest)?;
+            if modpacks::launch(&dest)?
+                .and_then(|l| l.creation_job)
+                .as_deref()
+                != Some(id)
+            {
+                return Err("目录属于其他来源，未改动。".into());
+            }
+            return Ok(json!(true));
+        }
+        if req["op"] == "creationProtocol" {
+            return Ok(json!(1));
+        }
         if req["op"] == "paperVersions" {
             return creation::paper_versions().await;
         }
         if req["op"] == "createManaged" || req["op"] == "createPack" {
-            let java = path(&req, "java")?;
-            let request_id = field(&req, "requestId")?;
-            if request_id.len() != 32 || !request_id.bytes().all(|c| c.is_ascii_hexdigit()) {
-                return Err("创建任务编号无效".into());
+            let tracked = if let Some(attempt) = req["creationAttempt"].as_u64() {
+                let journal = Journal::new(self.data.parent().ok_or("缺少套件目录")?);
+                Some(journal.attach(field(&req, "requestId")?, attempt)?)
+            } else {
+                None
+            };
+            let monitor = tracked.as_ref().map(|(run, _)| run.monitor());
+            let result = async {
+                let build = Build::new(
+                    tracked.as_ref().map(|(r, _)| r.clone()),
+                    monitor
+                        .as_ref()
+                        .map(|m| m.token.clone())
+                        .unwrap_or_default(),
+                )?;
+                self.install_server(&req, &build).await
             }
-            let parent = self
-                .data
-                .parent()
-                .ok_or("缺少服务端保存位置")?
-                .join("instances");
-            fs::create_dir_all(&parent).map_err(|e| e.to_string())?;
-            inspect::plain(&parent)?;
-            let dest = parent.join(format!("server-{request_id}"));
-            let _lease =
-                FileLease::try_acquire(&parent.join(format!(".{request_id}.lease")), false)
-                    .map_err(|e| e.to_string())?
-                    .ok_or("同一个服务端正在创建")?;
-            if !dest.exists() {
-                let dest = registry::new_destination(&self.data, &dest)?;
-                let accept = req["acceptEula"] == true;
-                if req["op"] == "createPack" {
-                    let pack =
-                        serde_json::from_value(req["pack"].clone()).map_err(|e| e.to_string())?;
-                    modpacks::install(&dest, pack, java, accept).await?;
-                } else {
-                    let kind = field(&req, "kind")?;
-                    let version = field(&req, "version")?;
-                    let stage = tempfile::tempdir_in(&parent).map_err(|e| e.to_string())?;
-                    let jar = creation::core(stage.path(), kind, version).await?;
-                    let name = format!(
-                        "{} {version}",
-                        if kind == "Vanilla" { "原版" } else { kind }
-                    );
-                    modpacks::finish(
-                        stage.path(),
-                        &dest,
-                        modpacks::plain_launch(name, version.into(), kind.into(), java, jar.into()),
-                        accept,
-                    )?;
-                }
-            } else if modpacks::launch(&dest)?.is_none() {
-                return Err("自动分配的目录已被占用".into());
+            .await;
+            if let Some((run, _lease)) = tracked {
+                run.finish(&result)?;
             }
-            let _lock = self.registry.lock().map_err(|e| e.to_string())?;
-            return registry::register(&self.data, &dest);
+            return result;
         }
         if req["op"] == "create" {
             let dest = registry::new_destination(&self.data, &path(&req, "root")?)?;

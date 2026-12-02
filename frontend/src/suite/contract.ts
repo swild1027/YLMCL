@@ -89,7 +89,48 @@ export type DownloadProgress = {
   downloaded: number;
   total: number | null;
 };
+export type CreationTask = {
+  id: string;
+  attempt: number;
+  started: number;
+  actions: ("pause" | "resume" | "stop" | "retry")[];
+  status:
+    | "running"
+    | "pausing"
+    | "paused"
+    | "stopping"
+    | "stopped"
+    | "interrupted"
+    | "failed"
+    | "done";
+  phase:
+    | "resolve"
+    | "java"
+    | "handoff"
+    | "core"
+    | "archive"
+    | "mods"
+    | "extract"
+    | "loaderDownload"
+    | "installer"
+    | "publish";
+  input: {
+    kind?: string;
+    pack?: { project_id: string };
+    title?: string;
+    version: string;
+  };
+  bytes: [number, number | null] | null;
+  result: { id: string; name: string } | null;
+  error: string | null;
+};
 type Api = {
+  creationList: [None, CreationTask[]];
+  creationControl: [
+    { job: string; attempt: number; action: "pause" | "resume" | "stop" },
+    CreationTask,
+  ];
+  creationRetry: [{ job: string; attempt: number }, CreationTask];
   extensionInventory: [
     None,
     { items: InstalledExtension[]; kind?: string; version?: string },
@@ -184,6 +225,7 @@ export type PageContext = {
   caption: string;
   remote: boolean;
   openCreation: () => void;
+  openCreated: (id: string) => Promise<void>;
   openDownloads: () => void;
   openPlugins: () => void;
   openServers: () => void;

@@ -39,6 +39,7 @@ const pages = {
   plugins: "模组插件",
   maintenance:"待执行改动",
   downloads: "下载中心",
+  creationTasks: "建服任务",
   players: "玩家管理",
   backups: "整服备份",
   points: "世界回退点",
@@ -299,7 +300,7 @@ function createAction(parent, selection) {
   agree.type = "checkbox";
   const label = el("label", null, "toggle");
   label.append(agree, document.createTextNode("我同意 Minecraft EULA"));
-  parent.append(el("p", "自动分配安装目录并准备所需 Java。"));
+  parent.append(el("p", "在本机新目录创建，不改动已有服务器。提交后可在建服任务查看进度、暂停下载或请求停止。"));
   const actions = row(
     parent,
     label,
@@ -310,16 +311,15 @@ function createAction(parent, selection) {
     async () => {
       const input = selection();
       if (!input) return;
-      note("正在下载并校验开服文件。可以浏览其他页面；完成后可在「我的服务器」找到。");
+      note("正在提交建服任务…");
       const origin = epoch;
       agree.disabled = true;
       try {
-        const created = await rpc("createServer", {
-          input: { ...input, acceptEula: agree.checked },
-        });
-        await finishCreation(created, origin);
+        await rpc("creationStart", {input:{...input,acceptEula:agree.checked}});
+        if (epoch === origin) await show("creationTasks");
+        else note("已加入建服任务，可在下载中心查看进度。");
       } catch (e) {
-        note("服务端未创建：" + (e.message || String(e)));
+        note("未能提交任务：" + (e.message || String(e)));
       } finally {
         agree.disabled = false;
       }
@@ -330,7 +330,7 @@ function createAction(parent, selection) {
   agree.onchange = () => {
     install.disabled = !agree.checked;
   };
-  actions.append(install);
+  actions.append(install,catalogButton("查看建服任务",()=>show("creationTasks")));
 }
 
 async function browsePacks(view) {
@@ -500,6 +500,7 @@ async function packReleases(area, project, source) {
             );
             createAction(rows, () => ({
               pack: { ...input, file_id: file.file_id },
+              title: project.title,
               requestId,
             }));
           }),
@@ -529,21 +530,14 @@ async function packReleases(area, project, source) {
   area.scrollIntoView({ block: "start" });
   await list();
 }
-async function finishCreation(created, origin) {
-  await listServers(created.id, origin);
-  if (origin === epoch) await show("overview");
-  else if (page === "servers") await show("servers");
-  note("服务端已创建，可在「我的服务器」找到。");
-}
 async function listServers(select, origin) {
-  servers = await rpc("list");
+  const latest=await rpc("list");
+  if(origin!==undefined && origin!==epoch) return false;
+  if(origin!==undefined && select && !latest.some(s=>s.id===select)) return false;
+  servers=latest;
   const sel = $("#server");
   sel.replaceChildren();
   sel.disabled = !servers.length;
-  if (origin !== undefined && origin !== epoch) {
-    select = server;
-    if (!server && servers.length) needsSelection = true;
-  }
   const wanted = select ?? server;
   if (select || wanted) needsSelection = !servers.some(s => s.id === wanted);
   const missing = needsSelection;
@@ -556,6 +550,7 @@ async function listServers(select, origin) {
   }
   server = missing ? "" : wanted || (select !== "" && servers.length === 1 ? servers[0].id : "");
   sel.value = server;
+  return true;
 }
 function intent() {
   return Array.from(crypto.getRandomValues(new Uint8Array(16)), (b) =>
@@ -625,6 +620,7 @@ function renderServerLibrary(view) {
   choices.append(create, load);
   view.append(choices, take);
   renderPanelConnection(view, choices);
+  view.append(catalogButton("查看建服任务", () => show("creationTasks")));
   const root = field(take, "服务器所在目录", "import", "folder");
   root.readOnly = true;
   root.placeholder = "点击浏览选择目录";
@@ -686,6 +682,14 @@ let releasePage;
 function mountSuitePage(view, kind, stateBadge) {
   const id = server;
   releasePage = SuiteViews.mount(view, kind, {
+    openCreated: async target => {
+      if (!view.isConnected) return;
+      const turn=epoch;
+      const selected=await listServers(target,turn);
+      if (!view.isConnected || turn!==epoch) return;
+      if (!selected) throw Error("这台服务器已不在登记清单中。");
+      await show("overview");
+    },
     openServers: () => { if(view.isConnected) void show("servers").catch(e=>note(e.message)); },
     openPlugins: () => { if(view.isConnected) void show("plugins").catch(e=>note(e.message)); },
     id, caption: serverCaption(), remote: !!servers.find(s=>s.id===id)?.provider, openCreation:()=>{if(view.isConnected) void show("create").catch(e=>note(e.message));}, openDownloads:()=>{if(view.isConnected) void show("downloads").catch(e=>note(e.message));}, focusFile:openedTarget?.kind==="plugin"?openedTarget.id:undefined, attachTodo:(parent,file)=>addTodoAction(parent,{kind:"plugin",id:file}), openMaintenance:()=>{if(view.isConnected) void show("maintenance").catch(e=>note(e.message));}, current: () => view.isConnected, rpc: (op, args) => rpc(op, {...args, id}),
@@ -713,24 +717,25 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
   clearInterval(logTimer);
   clearTimeout(dashboardTimer);
   const turn = ++epoch;
+  if(next==="servers") {await listServers(undefined,turn); if(turn!==epoch)return;}
   if(openedTarget && openedTarget.server!==server) openedTarget=undefined;
   page = next;
   note("");
   const current = servers.find((s) => s.id === server);
-  if (!current && !["downloads","create"].includes(page)) page = "servers";
-  if (Boolean(current?.provider) && !["overview","logs","config","panelBackups","servers","create","downloads"].includes(page)) page = "overview";
+  if (!current && !["downloads","creationTasks","create"].includes(page)) page = "servers";
+  if (Boolean(current?.provider) && !["overview","logs","config","panelBackups","servers","create","downloads","creationTasks"].includes(page)) page = "overview";
   rememberView();
   $("main").scrollTop = 0;
   document.body.dataset.page = page;
   $("h1").textContent =
     { servers: "我的服务器", create: "新建服务端" }[page] || pages[page];
-  $("#page-target").textContent = current && !["servers", "create", "overview", "downloads"].includes(page) ? current.name : "";
+  $("#page-target").textContent = current && !["servers", "create", "overview", "downloads","creationTasks"].includes(page) ? current.name : "";
   const nav = $("aside nav");
   nav.replaceChildren();
   const remote = Boolean(current?.provider);
   if (remote && page === "logs") $("h1").textContent = current.provider === "pterodactyl" ? "日志文件" : "运行输出";
   const serverAreas = remote ? [{label:"运行", icon:"LayoutDashboard", pages:["overview","logs"]},{label:"配置文件", icon:"FileCog", pages:["config"]},{label:"备份",icon:"Archive",pages:["panelBackups"]}] : areas;
-  const availableAreas = [...(current ? serverAreas : []), {label:"下载中心",icon:"Download",pages:["downloads"]}];
+  const availableAreas = [...(current ? serverAreas : []), {label:"下载中心",icon:"Download",pages:["downloads","creationTasks"]}];
   const activeArea = availableAreas.find(area => area.pages.includes(page));
   for (const area of availableAreas) {
     const b = taskButton("", () => show(area.pages[0]));
@@ -744,7 +749,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
   const tabs = $("#section-nav");
   tabs.replaceChildren();
   if (activeArea?.pages.length > 1) for (const key of activeArea.pages) {
-    const b = taskButton(remote && key === "logs" ? (current.provider === "pterodactyl" ? "日志文件" : "运行输出") : pages[key], () => show(key));
+    const b = taskButton(remote && key === "logs" ? (current.provider === "pterodactyl" ? "日志文件" : "运行输出") : key === "downloads" ? "资源下载" : pages[key], () => show(key));
     if (key === "points") explainAction(b, "想回到机器损坏或建筑误拆之前，用这个。地图和玩家背包一起回去，不换模组和配置；常留几份也能复用相同数据。");
     if (key === "backups") explainAction(b, "准备升级整合包或迁移服务器时用。停服后连世界、模组和配置一起留一份，外部数据库要另备。");
     if (key === page) b.setAttribute("aria-current","page");
@@ -763,7 +768,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
     const source = [...$("#content").querySelectorAll("button")].find(b=>b.textContent===origin.focus);
     (source || $("main")).focus({preventScroll:true});
   }));
-  if (page === "downloads") { mountSuitePage(view,"downloads"); return; }
+  if (page === "downloads" || page === "creationTasks") { mountSuitePage(view,page); return; }
   if (remote && !["servers","create"].includes(page)) {
     await renderPanelWorkspace(view, current, page);
     return;
@@ -1046,14 +1051,6 @@ $("#server").onchange = (e) => {
     for (const [k, v] of view.drafts) drafts.set(k, v);
   }
   await listServers();
-  if (await rpc("creationPending")) {
-    await show("servers");
-    note("服务端仍在创建，可以浏览其他页面。");
-    const origin = epoch;
-    const created = await rpc("waitForCreation");
-    if (created) await finishCreation(created, origin);
-    return;
-  }
   if (view?.cold && server) {
     await show(servers.length === 1 ? "overview" : "servers");
     return;
@@ -1064,7 +1061,7 @@ $("#server").onchange = (e) => {
     return;
   }
   await show(
-    view?.page === "downloads" && !view.cold ? "downloads" : server &&
+    ["downloads","creationTasks"].includes(view?.page) && !view.cold ? view.page : server &&
       view?.server === server &&
       (pages[view.page] || view.page === "servers")
       ? view.page

@@ -1,4 +1,5 @@
 mod backup;
+mod build_task;
 mod creation;
 mod duty;
 mod extension_inventory;

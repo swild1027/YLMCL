@@ -1,3 +1,4 @@
+import {checkCreationTask} from "./server-creation-task-window.mjs";
 import {checkExtensionManager} from "./server-extension-manager-window.mjs";
 import { checkExtensionDownload } from "./server-extension-download-window.mjs";
 import { spawn, execFile } from "node:child_process";
@@ -299,6 +300,9 @@ async function verifyWindow() {
     );
   }
   await send("Emulation.clearDeviceMetricsOverride");
+  if(process.argv.includes("--creation-task-only")){
+    await checkCreationTask({inFrame,invoke,poll,capture,data});return;
+  }
   if(process.argv.includes("--extension-manager-only")){
     await checkExtensionManager({inFrame,invoke,poll,capture,dir,data,viewport:width=>send("Emulation.setDeviceMetricsOverride",{width,height:760,deviceScaleFactor:1,mobile:false})});return;
   }

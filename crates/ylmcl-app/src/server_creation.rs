@@ -83,26 +83,42 @@ impl AppService {
     }
 
     pub async fn server_java(&self, version: &str) -> Result<PathBuf, CommandError> {
-        let preference = self.version_list_preference()?;
-        let manifest = self
-            .catalog_manifest
-            .load(&self.client, &self.config, preference)
-            .await?;
-        let url = manifest["versions"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .find(|v| v["id"] == version)
-            .and_then(|v| v["url"].as_str())
-            .ok_or_else(|| {
-                CommandError::invalid_argument("官方版本目录中没有此 Minecraft 版本。")
-            })?;
-        let version = metadata::fetch_json(&self.client, url).await?;
-        let major = version["javaVersion"]["majorVersion"]
-            .as_i64()
-            .and_then(|number| i32::try_from(number).ok())
-            .unwrap_or(8);
-        let local = self.java_inventory(true).await?;
+        self.server_java_controlled(version, &crate::ExtensionTransferControl::default())
+            .await
+    }
+
+    pub async fn server_java_controlled(
+        &self,
+        version: &str,
+        control: &crate::ExtensionTransferControl,
+    ) -> Result<PathBuf, CommandError> {
+        let find_local = async {
+            let preference = self.version_list_preference()?;
+            let manifest = self
+                .catalog_manifest
+                .load(&self.client, &self.config, preference)
+                .await?;
+            let url = manifest["versions"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .find(|v| v["id"] == version)
+                .and_then(|v| v["url"].as_str())
+                .ok_or_else(|| {
+                    CommandError::invalid_argument("官方版本目录中没有此 Minecraft 版本。")
+                })?;
+            let version = metadata::fetch_json(&self.client, url).await?;
+            let major = version["javaVersion"]["majorVersion"]
+                .as_i64()
+                .and_then(|number| i32::try_from(number).ok())
+                .unwrap_or(8);
+            Ok::<_, CommandError>((major, self.java_inventory(true).await?))
+        };
+        let (major, local) = tokio::select! {
+            biased;
+            _ = control.wait() => return Err(CommandError::invalid_argument("已停止准备 Java")),
+            result = find_local => result?,
+        };
         if let Some(runtime) = local
             .runtimes
             .into_iter()
@@ -110,7 +126,7 @@ impl AppService {
         {
             return Ok(runtime.path);
         }
-        Ok(self.ensure_launch_java(major).await?.path)
+        Ok(self.ensure_java(major, Some(control)).await?.path)
     }
 }
 

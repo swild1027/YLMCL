@@ -39,10 +39,6 @@ pub(crate) fn lease_path(data: &Path, id: &str) -> PathBuf {
 }
 
 impl AppService {
-    pub(crate) async fn ensure_launch_java(&self, major: i32) -> Result<JavaRuntime, CommandError> {
-        self.ensure_java(major, None).await
-    }
-
     pub(crate) async fn ensure_java(
         &self,
         major: i32,

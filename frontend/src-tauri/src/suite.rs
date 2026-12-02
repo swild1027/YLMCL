@@ -1,3 +1,5 @@
+#[path = "suite_creation.rs"]
+mod creation;
 #[path = "suite_resources.rs"]
 mod resources;
 use super::{suite_install, ShellPaths};
@@ -135,6 +137,12 @@ pub async fn suite_request(
     request: Value,
 ) -> Result<Value, String> {
     let data = paths.data_dir.clone();
+    if matches!(
+        request["op"].as_str(),
+        Some("creationStart" | "creationRetry" | "creationList" | "creationControl")
+    ) {
+        return creation::handle(service.inner().clone(), data, request).await;
+    }
     if matches!(
         request["op"].as_str(),
         Some(
