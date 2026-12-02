@@ -94,7 +94,7 @@ export function installActionHints() {
     keyboard = false;
     dismiss();
   }, true);
-  document.addEventListener("scroll", () => {
+  function reposition() {
     const control = owner;
     if (!control) return;
     const label = control.closest("label");
@@ -102,9 +102,11 @@ export function installActionHints() {
     dismiss();
     // A final scroll event can follow pointerover. Restart the dwell if the
     // pointer really stayed on the same field; never leave a floating stale tip.
-    if (hovered) enter(control, 550);
-  }, true);
-  window.addEventListener("resize", dismiss);
+    if (keyboard && control.matches(":focus-visible")) enter(control, 0);
+    else if (hovered) enter(control, 550);
+  }
+  document.addEventListener("scroll", reposition, true);
+  window.addEventListener("resize", reposition);
   window.addEventListener("blur", dismiss);
   return dismiss;
 }

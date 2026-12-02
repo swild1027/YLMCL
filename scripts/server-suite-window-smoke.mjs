@@ -300,7 +300,13 @@ async function verifyWindow() {
   if (process.argv.includes("--asset-parts-only")) {
     const hover = async (selector) => {
       const origin = await run('(() => {const r=document.querySelector("iframe").getBoundingClientRect();return [r.left,r.top]})()');
-      const pos = await inFrame(`(() => {const b=document.querySelector(${JSON.stringify(selector)});b.scrollIntoView({block:"nearest"});const r=b.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()`);
+      const pos = await poll(()=>inFrame(`(async () => {
+        const b=document.querySelector(${JSON.stringify(selector)});
+        b.scrollIntoView({block:"nearest"});
+        await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+        const r=b.getBoundingClientRect(), x=r.left+r.width/2, y=r.top+r.height/2;
+        return b.contains(document.elementFromPoint(x,y)) ? [x,y] : null;
+      })()`),"hover target is visible and stable");
       await send("Input.dispatchMouseEvent",{type:"mouseMoved",x:origin[0]+pos[0],y:origin[1]+pos[1]});
     };
     const escape = async () => {
