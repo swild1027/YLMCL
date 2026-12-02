@@ -307,7 +307,12 @@ async fn acquire(
     if root.join(&key).exists() {
         let (row, path) = receipt(root, &key)?;
         if !path.try_exists().map_err(err)? {
-            fetch_file(service, &choice, &root.join(&key), transfer).await?;
+            let repair = tempfile::tempdir_in(root).map_err(err)?;
+            let (_, verified) = fetch_file(service, &choice, repair.path(), transfer).await?;
+            tempfile::TempPath::try_from_path(verified)
+                .map_err(err)?
+                .persist_noclobber(&path)
+                .map_err(err)?;
         }
         if sha1_file(&path).await.map_err(err)? != choice.sha1 {
             return Err(

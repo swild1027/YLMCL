@@ -172,15 +172,7 @@ impl AppService {
         let title =
             resource_source::server_extension_title(&self.client, &self.config, &choice.project_id)
                 .await?;
-        let file = resource_source::resolve_file(
-            &self.client,
-            &self.config,
-            &choice.project_id,
-            &choice.game_version,
-            Some(&choice.loader),
-            &choice.file_id,
-        )
-        .await?;
+        let file = resource_source::resolve_extension(&self.client, &self.config, choice).await?;
         let filename = resource_source::safe_file_name(&file.file_name)?;
         let suffix = if category == AcquisitionCategory::DataPack {
             ".zip"
@@ -232,6 +224,24 @@ impl AppService {
             },
         )
         .await?;
+        if category == AcquisitionCategory::DataPack {
+            let path = target.clone();
+            tokio::task::spawn_blocking(move || {
+                let mut zip = ylmcl_orchestrator::zip::PackArchive::open(&path)?;
+                let bytes = zip.read("pack.mcmeta", 1024 * 1024)?;
+                let pack: serde_json::Value =
+                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+                if !pack["pack"].is_object() {
+                    return Err("缺少 pack 描述".to_owned());
+                }
+                Ok(())
+            })
+            .await
+            .map_err(|e| CommandError::invalid_argument(e.to_string()))?
+            .map_err(|e| {
+                CommandError::invalid_argument(format!("这份 ZIP 不是可确认的数据包：{e}"))
+            })?;
+        }
         Ok((title, target))
     }
 }

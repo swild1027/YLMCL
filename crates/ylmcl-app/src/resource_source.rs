@@ -263,7 +263,39 @@ fn dependency_kind(value: &str) -> DependencyKind {
     }
 }
 
+fn primary_metadata(version: &Value) -> Option<&Value> {
+    let files = version.get("files").and_then(Value::as_array)?;
+    files
+        .iter()
+        .find(|file| file.get("primary").and_then(Value::as_bool) == Some(true))
+        .or_else(|| files.first())
+}
 fn file_from_version(version: &Value, request: &ResourceFilesRequest) -> Option<ResourceFile> {
+    file_record(version, request, primary_metadata(version)?)
+}
+fn extension_files(
+    version: &Value,
+    request: &ResourceFilesRequest,
+    suffix: &str,
+) -> Vec<ResourceFile> {
+    version["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|f| {
+            f["file_type"].is_null()
+                && f["filename"]
+                    .as_str()
+                    .is_some_and(|name| name.to_ascii_lowercase().ends_with(suffix))
+        })
+        .filter_map(|f| file_record(version, request, f))
+        .collect()
+}
+fn file_record(
+    version: &Value,
+    request: &ResourceFilesRequest,
+    primary: &Value,
+) -> Option<ResourceFile> {
     let version_id = version.get("id").and_then(Value::as_str)?;
     let game_versions = strings(version.get("game_versions"));
     let loaders = strings(version.get("loaders"));
@@ -277,11 +309,6 @@ fn file_from_version(version: &Value, request: &ResourceFilesRequest) -> Option<
             return None;
         }
     }
-    let files = version.get("files").and_then(Value::as_array)?;
-    let primary = files
-        .iter()
-        .find(|file| file.get("primary").and_then(Value::as_bool) == Some(true))
-        .or_else(|| files.first())?;
     let file_name = primary.get("filename").and_then(Value::as_str)?;
     let sha1 = primary
         .get("hashes")
@@ -470,9 +497,11 @@ pub(crate) async fn list_files(
     };
     let mut files: Vec<ResourceFile> = versions
         .iter()
-        .filter_map(|version| file_from_version(version, &unfiltered))
-        .filter(|file| pin.is_none_or(|id| id == file.file_id))
-        .filter(|file| suffix.is_none_or(|end| file.file_name.to_ascii_lowercase().ends_with(end)))
+        .flat_map(|v| match suffix {
+            Some(end) => extension_files(v, &unfiltered, end),
+            None => file_from_version(v, &unfiltered).into_iter().collect(),
+        })
+        .filter(|f| pin.is_none_or(|id| id == f.file_id))
         .collect();
     let mut available_loaders: Vec<_> = files
         .iter()
@@ -640,6 +669,13 @@ fn primary_artifact(version: &Value, url: &reqwest::Url) -> Result<ResolvedFile,
                 format!("{url} declares no downloadable artifact"),
             )
         })?;
+    resolved_artifact(version, url, primary)
+}
+fn resolved_artifact(
+    version: &Value,
+    url: &reqwest::Url,
+    primary: &Value,
+) -> Result<ResolvedFile, CommandError> {
     let file_name = primary
         .get("filename")
         .and_then(Value::as_str)
@@ -732,6 +768,16 @@ pub(crate) async fn resolve_file(
     file_id: &str,
 ) -> Result<ResolvedFile, CommandError> {
     let (version, url) = fetch_version(client, config, project_id, file_id).await?;
+    validate_version_target(&version, game_version, loader, file_id)?;
+    primary_artifact(&version, &url)
+}
+
+fn validate_version_target(
+    version: &Value,
+    game_version: &str,
+    loader: Option<&str>,
+    file_id: &str,
+) -> Result<(), CommandError> {
     if !strings(version.get("game_versions"))
         .iter()
         .any(|value| value == game_version)
@@ -750,7 +796,36 @@ pub(crate) async fn resolve_file(
             )));
         }
     }
-    primary_artifact(&version, &url)
+    Ok(())
+}
+
+pub(crate) async fn resolve_extension(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    choice: &ylmcl_contract::ServerExtensionChoice,
+) -> Result<ResolvedFile, CommandError> {
+    let (version, url) = fetch_version(client, config, &choice.project_id, &choice.file_id).await?;
+    validate_version_target(
+        &version,
+        &choice.game_version,
+        Some(&choice.loader),
+        &choice.file_id,
+    )?;
+    let selected = version["files"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .find(|f| {
+            f["file_type"].is_null()
+                && f["filename"] == choice.file_name
+                && f["hashes"]["sha1"]
+                    .as_str()
+                    .is_some_and(|v| v.eq_ignore_ascii_case(&choice.sha1))
+        })
+        .ok_or_else(|| {
+            CommandError::invalid_argument("这个发行版已不再提供所选文件，请刷新后再选。")
+        })?;
+    resolved_artifact(&version, &url, selected)
 }
 
 /// Resolve one online modpack artifact. The pack document owns the game and
@@ -867,6 +942,29 @@ mod tests {
         }
     }
 
+    #[test]
+    fn server_file_choice_keeps_datapack_zip_from_a_mixed_release() {
+        let req = ResourceFilesRequest {
+            project_id: "project".into(),
+            source: ResourceSource::Modrinth,
+            game_version: "1.20.1".into(),
+            loader: None,
+            page: Default::default(),
+        };
+        let file = |name: &str, primary: bool, typ: Value| json!({"filename":name,"primary":primary,"file_type":typ,"hashes":{"sha1":"a".repeat(40)}});
+        let version = json!({"id":"v","loaders":["forge","datapack"],"game_versions":["1.20.1"],"files":[file("mod.jar",true,Value::Null),file("world.zip",false,Value::Null),file("extra.zip",false,json!("optional-resource-pack"))]});
+        let zips = extension_files(&version, &req, ".zip");
+        assert_eq!(zips.len(), 1);
+        assert_eq!(zips[0].file_name, "world.zip");
+        assert_eq!(
+            file_from_version(&version, &req).unwrap().file_name,
+            "mod.jar"
+        );
+        assert_eq!(
+            server_loader_family("paper"),
+            vec!["paper", "spigot", "bukkit"]
+        );
+    }
     #[test]
     fn search_url_carries_exact_filters_without_inventing_a_registry() {
         let query = ResourceQuery {

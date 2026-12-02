@@ -24,9 +24,11 @@ export async function checkExtensionDownload({
     await fs.mkdir(path.join(inputs, "META-INF"), { recursive: true });
     await fs.mkdir(root);
     const main =
-      kind === "Paper"
-        ? "io.papermc.paperclip.Main"
-        : "net.fabricmc.installer.ServerLauncher";
+      kind === "Vanilla"
+        ? "net.minecraft.server.Main"
+        : kind === "Paper"
+          ? "io.papermc.paperclip.Main"
+          : "net.fabricmc.installer.ServerLauncher";
     await fs.writeFile(
       path.join(inputs, "META-INF/MANIFEST.MF"),
       "Manifest-Version: 1.0\nMain-Class: " + main + "\n",
@@ -66,6 +68,7 @@ export async function checkExtensionDownload({
   for (const [kind, term, project] of [
     ["Fabric", "FerriteCore", "uXXizFIs"],
     ["Paper", "ViaVersion", "P1OZGk5p"],
+    ["Vanilla", "Hopo Better Underwater Ruins", "BuWCQzqf"],
   ]) {
     const { id, root } = await fixture(kind);
     await inFrame(
@@ -104,13 +107,21 @@ export async function checkExtensionDownload({
     await inFrame(
       `document.querySelector('[data-project="${project}"]').click();void 0`,
     );
-    await click("下载并准备安装");
+    const stage = kind !== "Vanilla";
+    if (!stage)
+      assert.equal(
+        await inFrame(
+          '[...document.querySelectorAll("button")].some(b=>b.textContent==="下载并准备安装")',
+        ),
+        false,
+      );
+    await click(stage ? "下载并准备安装" : "只下载");
     const started = Date.now();
     let lastProgress = started,
       previous = "";
     for (;;) {
       const status = await inFrame(
-        '({ok:document.querySelector(".catalog-notice[role=status]")?.innerText.includes("待执行改动"),error:document.querySelector(".catalog-notice[role=alert]")?.innerText})',
+        '({ok:document.querySelector(".catalog-notice[role=status]")?.innerText.match(/待执行改动|已下载并校验/),error:document.querySelector(".catalog-notice[role=alert]")?.innerText})',
       );
       if (status?.error) throw Error(status.error);
       if (status?.ok) break;
@@ -133,17 +144,20 @@ export async function checkExtensionDownload({
       await new Promise((resolve) => setTimeout(resolve, 400));
     }
     const plan = await call("pending", { id });
-    assert.equal(plan.changes.length, 1);
-    const row = plan.changes[0];
-    assert.equal(row.kind, kind === "Paper" ? "install" : "modInstall");
-    assert.equal(row.choice.project_id, project);
-    const location =
-      kind === "Paper"
-        ? path.join(root, "plugins", row.target)
-        : path.join(root, row.target);
-    await assert.rejects(fs.stat(location), { code: "ENOENT" });
+    assert.equal(plan.changes.length, stage ? 1 : 0);
+    if (stage) {
+      const row = plan.changes[0];
+      assert.equal(row.kind, kind === "Paper" ? "install" : "modInstall");
+      assert.equal(row.choice.project_id, project);
+      const location =
+        kind === "Paper"
+          ? path.join(root, "plugins", row.target)
+          : path.join(root, row.target);
+      await assert.rejects(fs.stat(location), { code: "ENOENT" });
+    }
     const library = await call("extensionLibrary");
     const item = library.items.find((r) => r.choice.project_id === project);
+    if (!stage) assert.match(item.choice.file_name, /\.zip$/i);
     const bytes = await fs.readFile(
       path.join(
         data,
@@ -160,7 +174,7 @@ export async function checkExtensionDownload({
     await poll(
       () =>
         inFrame(
-          'document.querySelector(".catalog-file-list")?.innerText.includes(".jar")',
+          `document.querySelector(".catalog-file-list")?.innerText.includes(${JSON.stringify(item.choice.file_name)})`,
         ),
       "local receipt",
     );
@@ -177,7 +191,9 @@ export async function checkExtensionDownload({
     console.log(
       "PASS",
       kind,
-      "real catalog → verified file → maintenance draft;",
+      stage
+        ? "real catalog → verified file → maintenance draft;"
+        : "mixed release → exact verified data ZIP;",
       item.choice.file_name,
       "not written into live server",
     );

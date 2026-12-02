@@ -188,7 +188,7 @@ export function Releases({
                 file.checksum?.algorithm === "sha1" &&
                 /^[a-f\d]{40}$/i.test(file.checksum.value);
               return (
-                <li key={file.file_id}>
+                <li key={file.file_id + "/" + file.file_name}>
                   <div>
                     <strong>
                       {file.version_number ||
