@@ -32,7 +32,7 @@ const stateOf = (item: Item) =>
     : item.clientOnly
       ? "仅客户端"
       : item.enabledOnDisk
-        ? "下次启动加载"
+        ? "未停用"
         : "已停用";
 function Handoff({ ctx, file }: { ctx: PageContext; file: string }) {
   const ref = useRef<HTMLDivElement>(null);
@@ -102,17 +102,17 @@ function Detail({
     </div>
   );
 }
-const filters = ["全部", "待加载", "已停用", "待改动", "需核对"] as const;
+const filters = ["全部", "未停用", "已停用", "有计划", "需核对"] as const;
 type Filter = (typeof filters)[number];
 function matches(item: Item, filter: Filter, plan?: Change) {
   switch (filter) {
     case "全部":
       return true;
-    case "待加载":
+    case "未停用":
       return item.enabledOnDisk && !item.error && !item.clientOnly;
     case "已停用":
       return !item.enabledOnDisk;
-    case "待改动":
+    case "有计划":
       return !!plan;
     case "需核对":
       return !!item.error || !!item.clientOnly;
@@ -332,7 +332,7 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
       <p className="catalog-caption">
         {q.startsWith("/")
           ? "按插件清单中声明的命令查找，不代表玩家有权限使用；运行时临时注册的命令可能不在这里。"
-          : "「待加载」指磁盘上有可加载的 JAR，不代表正在运行的服务器已成功加载。"}
+          : "「未停用」只表示 JAR 文件保留原名；有没有成功加载，要看启动日志。"}
       </p>
       {!!newFiles && (
         <p className="catalog-caption">
@@ -359,7 +359,9 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
           const editable =
             !collision &&
             !item.error &&
-            (item.type === "plugin" || !!inventory.version) &&
+            (item.type === "plugin" ||
+              (["Fabric", "Forge", "NeoForge"].includes(inventory.kind ?? "") &&
+                !!inventory.version)) &&
             (item.enabledOnDisk || !item.clientOnly);
           return (
             <li key={key}>
@@ -386,7 +388,7 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
                 </button>
                 <span className="extension-state">
                   {collision ? "原文件与停用副本并存" : stateOf(item)}
-                  {change && <b>{changes[change.kind] ?? "待改动"}</b>}
+                  {change && <b>{changes[change.kind] ?? "有计划"}</b>}
                 </span>
                 {change ? (
                   <button
@@ -401,7 +403,7 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
                       })
                     }
                   >
-                    撤回计划
+                    撤回此项
                   </button>
                 ) : (
                   editable && (

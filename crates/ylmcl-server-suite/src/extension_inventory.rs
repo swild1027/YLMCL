@@ -30,8 +30,15 @@ pub fn inventory(root: &Path) -> Result<Value, String> {
             if !enabled && !file.ends_with(".jar.disabled") {
                 continue;
             }
-            let mut row = mod_draft::mod_info(&item.path(), &loader)
-                .unwrap_or_else(|e| json!({"name":file,"error":e}));
+            let mut row = mod_draft::mod_info(
+                &item.path(),
+                if matches!(loader.as_str(), "forge" | "fabric" | "neoforge") {
+                    &loader
+                } else {
+                    "inventory"
+                },
+            )
+            .unwrap_or_else(|e| json!({"name":file,"error":e}));
             row["type"] = json!("mod");
             row["file"] = json!(file);
             row["enabledOnDisk"] = json!(enabled);

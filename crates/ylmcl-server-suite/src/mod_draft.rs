@@ -47,6 +47,11 @@ fn descriptor(jar: &Path, loader: &str) -> Result<Option<Descriptor>, String> {
     plain(jar)?;
     let mut archive = zip::ZipArchive::new(fs::File::open(jar).map_err(err)?).map_err(err)?;
     let names: &[&str] = match loader {
+        "inventory" => &[
+            "fabric.mod.json",
+            "META-INF/neoforge.mods.toml",
+            "META-INF/mods.toml",
+        ],
         "fabric" => &["fabric.mod.json"],
         "forge" => &["META-INF/mods.toml"],
         "neoforge" => &["META-INF/neoforge.mods.toml", "META-INF/mods.toml"],
@@ -66,7 +71,7 @@ fn descriptor(jar: &Path, loader: &str) -> Result<Option<Descriptor>, String> {
         let mut ids = BTreeSet::new();
         let mut client = false;
         let (display, version, description, depends, authors);
-        if loader == "fabric" {
+        if name == "fabric.mod.json" {
             let doc: Value = serde_json::from_str(&data).map_err(err)?;
             ids.insert(doc["id"].as_str().ok_or("缺少 Fabric 模组标识")?.to_owned());
             client = doc["environment"] == "client";

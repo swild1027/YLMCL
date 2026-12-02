@@ -118,7 +118,7 @@ export async function checkExtensionManager({
   );
   assert.equal((await pending())[0].kind, "disable");
   await fs.access(path.join(plugins, "Core.jar"));
-  await click("撤回计划", row("Core.jar"));
+  await click("撤回此项", row("Core.jar"));
   await poll(
     async () => (await pending()).length === 0,
     "withdraw without touching disk",

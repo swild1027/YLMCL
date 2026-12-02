@@ -1,3 +1,4 @@
+import { actionHint } from "../../lib/actionHints";
 import { useCallback, useRef, useState } from "react";
 import {
   ChevronRight,
@@ -27,6 +28,11 @@ import {
   type Notice,
   type Operate,
 } from "./shared";
+const kindHelp = {
+  plugin: "给插件服添加命令、权限或管理工具，玩家通常不必另装插件。",
+  mod: "模组要与加载器匹配；有些玩法模组也需要玩家安装。",
+  data: "数据包修改世界的配方、战利品或规则。这里只下载 ZIP，不替你选择世界。",
+} as const;
 const remembered = new Map<string, Filters>();
 function Explorer({
   ctx,
@@ -194,6 +200,7 @@ function Explorer({
               );
             })}
           </div>
+          <p className="catalog-kind-help">{kindHelp[filters.group]}</p>
           <div
             className="catalog-search"
             role="search"
@@ -220,6 +227,9 @@ function Explorer({
             </label>
             {filters.group !== "data" && (
               <select
+                {...actionHint(
+                  "选择开服用的平台。Paper 也会查找标注为 Spigot 或 Bukkit 的插件；不同模组加载器不能互换。",
+                )}
                 aria-label="加载器"
                 value={filters.loader}
                 onChange={(e) => search({ loader: e.target.value })}
@@ -233,6 +243,9 @@ function Explorer({
             )}
             <input
               className="catalog-game"
+              {...actionHint(
+                "这里填 Minecraft 的游戏版本，不是插件或加载器版本。留空可跨版本浏览。",
+              )}
               aria-label="Minecraft 版本筛选"
               placeholder="全部 MC 版本"
               value={game}
