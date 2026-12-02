@@ -448,3 +448,7 @@ Windows / Forge 1.20.1-47.4.0 下，首次在线样本在 flush 后复制 `world
 ## F88 · 指针进入控件之后，仍可能收到最后一次滚动事件
 
 Edge 中进入实例设置或展开全局 Java 选择，让页面滚到控件后悬停。早期候选在 `pointerover` 后收到 main 的 `scroll`，清除了显示计时，指针保持在选择框上而提示始终不出现。`action-hints-98af009/interaction-events.log` 留有实际事件顺序；修复后同一控件仍被指向时重新计时，移走则取消。[浏览器交互断言](../frontend/tests/verifyLaunchDefaults.mjs)另验标签、键盘与快速划过；没有对其他浏览器的事件排序作保证。
+
+## F89 · 切换离线实例会重建侧栏人物，而非重载整个窗口
+
+基线 `47d19fb`：在两份离线实例之间正常切换，原生窗口的外壳节点不变，侧栏原 canvas 已被替换；浏览器对照另观测到全量实例清单与启动器设置重读。切换时延迟返回新外观可稳定观察到人物先消失。修正后同一张画布持续存在，旧外观在等待中不可作为新身份编辑。实窗对照 `client-design-review-d8f144ee/old-window-Jfnv39` 与 `window-Pq8BMZ`；[切换流程](../frontend/tests/verifyModJourney.mjs)不以游戏真的启动或所有渲染卡顿都消失为断言。

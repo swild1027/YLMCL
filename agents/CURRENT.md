@@ -1,6 +1,6 @@
 # 主仓当前交接 · 2026-12-02
 
-主仓即本次工作树，分支 `main`。玩家端及可选服主套件的按需操作说明已集成（`a7078d714cc5a210d972310d1cb0171134f26c46`）；两者仍独立打包。基于已提交基线和本次补丁隔离构建。原现场 33 个已跟踪修改和 2 个未跟踪文件未纳入；同一浏览器回归文件仅暂存缺失的资源收藏数组桩。无候选分支、推送或公开 Release。
+主仓即本次工作树，分支 `main`。玩家游戏架、实例页/诊断/Java 层次、选中回执更新及前台鼠标跟随已集成（`cc3771fb45d03ea8b49d15ba41fb420816d6d2a5`）。隔离构建仅纳入本次补丁；原有 33 个已跟踪修改及 2 个未跟踪文件不在交付中。无候选分支、推送或公开 Release。
 
 ## 已集成的本地交付
 
@@ -8,6 +8,7 @@
 
 | 工程 / 候选树 | 产品代码 → 候选 HEAD | 已验与取证入口 |
 | --- | --- | --- |
+| 玩家启动器 · 游戏架 | `cc3771f` | `client-design-review-d8f144ee/玩家启动器 · 游戏架.lnk`、同目录「客户端视觉复盘.html」。Windows 独立数据下 1180/900 两档首页与实例页、Fabric/Sodium 已安装态；旧窗口 `old-window-Jfnv39` 对照 `window-Pq8BMZ`，同一画布、窗口左右两侧不同朝向、前台切换和最小化停读。浏览器 11 组、前端单测 125、Tauri 13 及 Clippy、preview/native 构建通过。配置样本 `run-4CPzt4`。未跑根 Rust 全量、真实玩家登录/入世界，未用第二块物理显示器验证跨屏。 |
 | 两端操作说明 · 主仓 `main` | `a7078d7` | `action-hints-98af009/`：两份「操作说明」体验快捷方式、配对 Windows 宿主与签名套件。实窗 `window-tqSWxA` 验证玩家内存策略、服主备份页、390 宽确认框与 Esc；Edge `browser-checked.log` 验证短掠、可停留阅读、下拉框、单选标签、Tab 与原实例回归。前端 124 项、preview/native 构建通过，配置样本 `run-SkoM1C` 通过。未改 Rust 业务，未跑根 Rust 或独立 Tauri 单测全套。 |
 | 可选本地资产回退 · 主仓 `main` | `2cf9446` | [范围与操作](../docs/WORLD-POINTS.md)。`asset-scope-d77500d/服主工作台 · 资产局部恢复.lnk`；Cobblemon 1.8.4 + BEconomy 1.6.0，`nbt-8beHbs/result.json`、`json-4XYAby/result.json`：同一宝可梦 UUID 从队伍到 PC，余额 10→55，完整与局部回退后重启服务端用真实模组 API 读回。原生窗口 `window-QeGqim` 验证次级入口默认收起、收起后的局部范围提示、只回余额、空选择、配置变化与窄窗。独立 Rust 套件 24 过、1 既有实验忽略，all-features Clippy、常规 IPC 和配置样本 `run-JjaKCo` 通过。数据库后端只标记未纳入；未重跑所有加载器、玩家前端或 Tauri 全套。 |
 | 通用 JVM 热备 · 主仓 `main` | `2adc58d` → `b65c631` | [机制与实测](../docs/research/generic-world-points.md)。证据根 `fabric-general-1ee36b2`，`服主工作台 · 通用在线备份.lnk` 与 `YLMCL-通用在线备份-b65c631.zip`。11 种组合分组恢复并重开验证，Paper 三世界一起发布。最终版 `window-HWHesz`、`window-TGPTgO` 两种真窗，`acceptance-fV1hG9` 玩家/箱子/维度完整恢复和回环认证元数据共存，`portable-38qMCH` 其他平台复验。独立套件测试 23 过、1 个既有实验默认忽略，all-features Clippy 通过；脱敏配置专测 `run-tOFYtR`，不代表朋友真实账号登录。未跑全仓 Rust、玩家前端或独立 Tauri 全套测试。 |
