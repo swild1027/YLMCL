@@ -449,7 +449,10 @@ impl Service {
         }
         match op {
             "pointActivity" => return crate::worldpoints::activity::read(&dir),
-            "extensionInventory" => {let _guard=registry::guard(&self.data,id,&root)?;return crate::extension_inventory::inventory(&root);}
+            "extensionInventory" => {
+                let _guard = registry::guard(&self.data, id, &root)?;
+                return crate::extension_inventory::inventory(&root);
+            }
             "worldPoints" => return crate::worldpoints::list(&dir),
             "worldPointRestoreOptions" => {
                 let _guard = registry::guard(&self.data, id, &root)?;

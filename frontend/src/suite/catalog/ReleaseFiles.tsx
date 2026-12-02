@@ -169,7 +169,9 @@ export function Releases({
         {labels[filters.loader]} ·{" "}
         {install
           ? "只下载不会改服；准备安装也不会立即停服，需到「待执行改动」确认执行。"
-          : "仅下载到本机，不写入世界、面板或服务器目录。"}
+          : filters.group === "data"
+            ? "只保存 ZIP，下载后核对世界数据；不会自动放进任何世界。"
+            : "仅下载到本机，不写入世界、面板或服务器目录。"}
       </p>
       {!data || "error" in data ? (
         <Feedback data={data} waiting="正在核对发行文件…" retry={retry} />

@@ -332,7 +332,7 @@ pub async fn dispatch(data: &Path, req: &Value) -> Result<Value, String> {
     let b = load(&dir, id)?;
     match op {
         "panelStatus" => status(&b).await,
-        "panelBackupReceipt"=>backups::receipt(&b,req).await,
+        "panelBackupReceipt" => backups::receipt(&b, req).await,
         "panelBackupList" => backups::list(&b, req).await,
         "panelConfig" | "panelSaveConfig" => {
             let text = if b.provider == Provider::Pterodactyl {

@@ -283,7 +283,7 @@ fn extension_files(
         .into_iter()
         .flatten()
         .filter(|f| {
-            f["file_type"].is_null()
+            (suffix == ".zip" || f["file_type"].is_null())
                 && f["filename"]
                     .as_str()
                     .is_some_and(|name| name.to_ascii_lowercase().ends_with(suffix))
@@ -816,7 +816,7 @@ pub(crate) async fn resolve_extension(
         .into_iter()
         .flatten()
         .find(|f| {
-            f["file_type"].is_null()
+            (choice.loader == "datapack" || f["file_type"].is_null())
                 && f["filename"] == choice.file_name
                 && f["hashes"]["sha1"]
                     .as_str()
@@ -954,7 +954,7 @@ mod tests {
         let file = |name: &str, primary: bool, typ: Value| json!({"filename":name,"primary":primary,"file_type":typ,"hashes":{"sha1":"a".repeat(40)}});
         let version = json!({"id":"v","loaders":["forge","datapack"],"game_versions":["1.20.1"],"files":[file("mod.jar",true,Value::Null),file("world.zip",false,Value::Null),file("extra.zip",false,json!("optional-resource-pack"))]});
         let zips = extension_files(&version, &req, ".zip");
-        assert_eq!(zips.len(), 1);
+        assert_eq!(zips.len(), 2);
         assert_eq!(zips[0].file_name, "world.zip");
         assert_eq!(
             file_from_version(&version, &req).unwrap().file_name,

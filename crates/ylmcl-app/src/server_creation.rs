@@ -226,22 +226,61 @@ impl AppService {
         .await?;
         if category == AcquisitionCategory::DataPack {
             let path = target.clone();
-            tokio::task::spawn_blocking(move || {
-                let mut zip = ylmcl_orchestrator::zip::PackArchive::open(&path)?;
-                let bytes = zip.read("pack.mcmeta", 1024 * 1024)?;
-                let pack: serde_json::Value =
-                    serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
-                if !pack["pack"].is_object() {
-                    return Err("缺少 pack 描述".to_owned());
-                }
-                Ok(())
-            })
-            .await
-            .map_err(|e| CommandError::invalid_argument(e.to_string()))?
-            .map_err(|e| {
-                CommandError::invalid_argument(format!("这份 ZIP 不是可确认的数据包：{e}"))
-            })?;
+            tokio::task::spawn_blocking(move || validate_world_zip(&path))
+                .await
+                .map_err(|e| CommandError::invalid_argument(e.to_string()))?
+                .map_err(|e| {
+                    CommandError::invalid_argument(format!("这份 ZIP 不是可确认的数据包：{e}"))
+                })?;
         }
         Ok((title, target))
+    }
+}
+
+/// Resource packs and data packs both have pack.mcmeta. Inspect world data as well:
+/// some Modrinth publishers label the ZIP alongside their primary JAR as an optional pack.
+fn validate_world_zip(path: &std::path::Path) -> Result<(), String> {
+    let mut zip = ylmcl_orchestrator::zip::PackArchive::open(path)?;
+    let bytes = zip.read("pack.mcmeta", 1024 * 1024)?;
+    let pack: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+    if !pack["pack"].is_object() {
+        return Err("缺少 pack 描述".into());
+    }
+    if !zip.names().any(|path| {
+        !path.ends_with('/')
+            && path
+                .strip_prefix("data/")
+                .and_then(|rest| rest.split_once('/'))
+                .is_some_and(|(ns, file)| !ns.is_empty() && !file.is_empty())
+    }) {
+        return Err("ZIP 没有世界数据目录 data/<命名空间>，不会把纯资源包当成数据包".into());
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod extension_tests {
+    use super::*;
+    use std::io::Write;
+    #[test]
+    fn resource_pack_metadata_alone_is_not_a_datapack() {
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("pack.zip");
+        for (content, valid) in [
+            ("assets/example/icon.png", false),
+            ("data/example/recipes/test.json", true),
+        ] {
+            let mut z = zip::ZipWriter::new(std::fs::File::create(&file).unwrap());
+            for (name, text) in [
+                ("pack.mcmeta", r#"{"pack":{"pack_format":15}}"#),
+                (content, "{}"),
+            ] {
+                z.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                z.write_all(text.as_bytes()).unwrap();
+            }
+            z.finish().unwrap();
+            assert_eq!(validate_world_zip(&file).is_ok(), valid);
+        }
     }
 }
