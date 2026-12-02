@@ -13,6 +13,14 @@
 
 ## 构建和验证
 
+### 两种游戏资产
+
+只对 Cobblemon 和 BEconomy 扩展取点协议；没有对应的运行组件时仍走原来的世界捕获流程。新点的任务回执只写存储类型，不记录连接地址、密码或完整配置。经验证的实现是 Cobblemon 1.8.4 的内置文件工厂（NBT/JSON）和 BEconomy 1.6.0 的本地 JSON 模式，不把版本号当作已同步的证明。Cobblemon 有多个工厂、自定义后端或不能解析接口时标记未核实。重点是派对/PC：不能只复制尚未定时刷新的旧文件，也不能在捕获时清空原模组的脏状态。BEconomy 的世界外账本使用独立引擎快照并加入同一个点；整理仓库时仍保留被引用的账本快照。
+
+原位恢复的独立选择见[世界回退点](../../docs/WORLD-POINTS.md)。MongoDB、SQL 服务和本机 SQLite 账本均**没有在此模式下做数据库快照或原位写回**；跨服交易、第三方并发写账不在本轮一致性证明之内。
+
+真实模组实验使用 `scripts/hot-backup-lab/mod-assets.mjs`，参数依次是绝对路径 scratch、套件 exe、Java、准备好的 1.21.1 Fabric 服、测试专用 probe JAR，以及 nbt/json。probe JAR 用 JDK 编译同目录 `AssetProbe.java` 及本目录 `Bindings.java`，manifest 的 Premain-Class 为 `org.ylmcl.capture.AssetProbe`；不随产品分发。实验用虚拟训练师、真实模组 API 和两次取点，在还原后重新启动模组读回同一 UUID 的宝可梦位置和余额；不是第三方数据库测试。
+
 - `uv run build.py <JDK17的javac.exe> <新输出.jar>`，只需要 JDK，不需要任何版本的游戏/加载器 JAR。输出按固定顺序和时间戳打包，用同一编译器可重复构建。
 - `node scripts/hot-backup-lab/portable.mjs <scratch> <套件exe> <矩阵JSON> <既有测试EULA> <case名字...>`：每项包含 `src`、`java`、`type`；Fabric 类型使用安装器的 launcher 和 server.jar；Forge/NeoForge 的 `type=forge` 带 `args`（安装器标准 win_args 路径）；Paper 带 `jar`。每项新建隔离回环测试服，正式 RPC 启用/开服，取得真实能力回执，跨维度更改方块、在线留点、完整恢复到新目录，再开服读取标记。不要以矩阵配置代替产品能力探测。
 - `scripts/hot-backup-lab/fabric.mjs` 独立验证 Fabric 26.3：复用脱敏配置中的少量世界/白名单设置，在线移动物品、切换维度，由实际客户端重进两个恢复副本。设置 `YLMCL_TEST_AUTHLIB` 另行测试已校验的官方 authlib-injector 1.2.8、online-mode=true 和只提供元数据的回环服务；不使用真实账号或正式服端点。

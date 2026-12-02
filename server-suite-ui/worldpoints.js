@@ -196,7 +196,7 @@ async function renderWorldPoints(view, status, stateBadge) {
   intro.append(
     el(
       "p",
-      "只保护识别到的世界目录，包含其中的维度和玩家数据。相同的数据块只存一次；插件、核心和外部数据库不在范围内。",
+      "保存世界、维度和玩家数据，相同的数据块只存一次。额外收录的本地资产会在点内标明；不包含服务端程序或外部数据库。",
     ),
   );
   const modeBar = el("div", null, "worldpoint-mode");
