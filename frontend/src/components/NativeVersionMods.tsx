@@ -254,6 +254,10 @@ export default function NativeVersionMods({
       <header className="mod-workshop-heading">
         <h2>已安装的 Mod</h2>
         {listing && <span>{listing.rows.length} 个文件</span>}
+        <button className="button mod-browse" disabled={busy || !writable}
+          onClick={() => onBrowseMods(instanceId)}>
+          <Download size={16} /> 下载新 Mod
+        </button>
       </header>
       <div className="mod-workshop-tools">
         <label className="version-search">
@@ -290,13 +294,6 @@ export default function NativeVersionMods({
             }
           >
             从文件安装
-          </button>
-          <button
-            className="button"
-            disabled={busy || !writable}
-            onClick={() => onBrowseMods(instanceId)}
-          >
-            <Download size={16} /> 下载新 Mod
           </button>
         </div>
       </div>

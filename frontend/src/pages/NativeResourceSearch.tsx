@@ -175,6 +175,7 @@ export default function NativeResourceSearch({
             <h2>{label}</h2>
             {pack ? <p>安装到独立的游戏实例。</p> : target && <p>正在为「{target.name}」挑选 · Minecraft {targetGame}{targetLoader ? " · " + targetLoader : ""}</p>}
           </div>
+          <div className="catalog-tools">
           <button
             className="button catalog-tool"
             onClick={() => setTool("bookmarks")}
@@ -192,6 +193,7 @@ export default function NativeResourceSearch({
             )}
             {pack ? "导入本地整合包" : "已安装资源"}
           </button>
+          </div>
         </header>
         {savedNotice && (
           <p className="catalog-save-notice" role="status">

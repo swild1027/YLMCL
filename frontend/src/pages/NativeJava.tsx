@@ -452,8 +452,13 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
                 row?.runtime?.major &&
                 row.compatible_majors.length > 0 &&
                 !row.compatible_majors.includes(row.runtime.major);
+              const attention = Boolean(pinnedMissing || mismatch || row?.policy_issue || (row && !row.runtime));
+              const status = !row ? "未取得匹配结果" : row.policy_issue ? "选择策略需要检查"
+                : pinnedMissing ? "指定路径不可用" : mismatch ? "Java 版本不匹配"
+                : row.runtime ? "当前使用 Java " + (row.runtime.major ?? row.runtime.version)
+                : row.recommended_major ? "缺少 Java " + row.recommended_major : "未找到运行环境";
               return (
-                <li className="java-instance" key={instance.id}>
+                <li className="java-instance" key={instance.id} data-attention={attention}>
                   {cover ? (
                     <DiskVersionCover entry={cover} />
                   ) : (
@@ -470,6 +475,7 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
                     </button>
                     <span>{versionSubtitle(instance)}</span>
                   </div>
+                  <span className="java-match-result">{status}</span>
                   {row && (
                     <select
                       aria-label={(cover?.display_name ?? instance.name) + " 的 Java"}

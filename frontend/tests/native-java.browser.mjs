@@ -332,17 +332,22 @@ try {
   assert.equal(submission.args.recipe.kind, "java");
   assert.equal(submission.args.recipe.request.release.id, "b".repeat(64));
   const grid = page.locator(".java-instance-grid");
-  const columns = () =>
-    grid.evaluate(
-      (list) => getComputedStyle(list).gridTemplateColumns.split(" ").length,
-    );
+  const assertComparableRows = async () => {
+    const rows = await grid.locator("> li").evaluateAll(items => items.map(item => {
+      const name = item.querySelector(".java-instance-name").getBoundingClientRect();
+      const status = item.querySelector(".java-match-result").getBoundingClientRect();
+      return { labelX: name.left, statusX: status.left, y: status.top, width: status.width };
+    }));
+    assert.ok(rows.every((row,i) => row.width > 0 && row.labelX === rows[0].labelX &&
+      row.statusX === rows[0].statusX && (!i || row.y > rows[i-1].y)));
+  };
   assert.equal(await grid.locator("> li").count(), 3);
-  assert.equal(await columns(), 3);
+  await assertComparableRows();
   if (evidence) {
     await page.screenshot({ path: join(evidence, "java-desktop.png"), fullPage: true });
   }
   await page.setViewportSize({ width: 900, height: 900 });
-  assert.equal(await columns(), 2);
+  await assertComparableRows();
   if (evidence) {
     await page.screenshot({ path: join(evidence, "java-compact.png"), fullPage: true });
   }

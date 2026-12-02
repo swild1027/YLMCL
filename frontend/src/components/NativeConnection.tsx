@@ -732,7 +732,7 @@ export default function NativeConnection({
   return (
     <section className="native-downloads" aria-label="下载任务">
       <header className="download-workspace-toolbar">
-        <p>{tasks.length ? `${tasks.length} 个任务进行中` : loading ? "正在读取任务状态…" : error ? "任务状态暂不可用" : "当前没有进行中的任务"}</p>
+        <p>{tasks.length ? `${tasks.length} 个任务进行中` : focusedId ? "当前没有进行中的任务" : null}</p>
         <button
           type="button"
           className="button"

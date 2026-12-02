@@ -63,7 +63,7 @@ export async function verifyLaunchDefaults(page) {
     }, hash);
   await route("instances?version=fabric&tab=settings");
   const editor = page.getByRole("region", { name: "版本设置" });
-  const summary = editor.locator(".instance-policy-strip");
+  const summary = editor.locator(".instance-policy-editors > details > summary");
   await summary.getByText("6 GiB", { exact: true }).waitFor();
   await summary.getByText("1440 × 720").waitFor();
   const localFixed = editor.getByRole("radio", { name: "自定义" });

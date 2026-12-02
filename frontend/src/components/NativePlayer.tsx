@@ -1,4 +1,5 @@
 import { ChevronRight, Shirt } from "lucide-react";
+import { useState } from "react";
 import PlayerModel from "./PlayerModel";
 import SkinAvatar from "./SkinAvatar";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
@@ -24,19 +25,26 @@ export default function NativePlayer({
   onPlayer: (target: AppearanceTarget) => void;
   trackingPaused: boolean;
 }) {
-  const { selectedAccountId } = useNativeAccounts();
-  const { selectedInstanceId } = useNativeInstances();
+  const { selectedAccountId, selectedAccount } = useNativeAccounts();
+  const { selectedInstanceId, selectedInstance } = useNativeInstances();
   const target = appearanceTarget(selectedAccountId, selectedInstanceId);
   const { account, loading, error } = useNativeAppearance(target);
+  // Hold only the illustration while the next identity is being read. Commands
+  // still use the new target; do not present the old identity as editable.
+  const [portrait, setPortrait] = useState(account);
+  if ((account || !loading) && account !== portrait) setPortrait(account);
+  const picture = account ?? (loading ? portrait : null);
+  const pendingName = selectedAccountId ? selectedAccount?.player_name : selectedInstance?.identity.name;
   return (
     <div className="native-player-area">
-      {account && (
+      {picture ? (
         <PlayerModel
-          account={account}
-          onClick={() => onPlayer(target)}
+          account={picture}
+          decorative={!account}
+          onClick={account ? () => onPlayer(target) : undefined}
           trackingPaused={trackingPaused}
         />
-      )}
+      ) : <div className="player-model" aria-hidden="true" />}
       {error && (
         <p className="native-player-error" role="alert">
           {error}
@@ -46,14 +54,14 @@ export default function NativePlayer({
         className="native-player-identity"
         onClick={() => onPlayer(target)}
       >
-        {account ? (
-          <SkinAvatar account={account} />
+        {picture ? (
+          <span aria-hidden="true"><SkinAvatar account={picture} /></span>
         ) : (
           <span className="skin-avatar" />
         )}
         <span>
           <strong>
-            {account?.name ?? (loading ? "正在读取玩家" : "玩家外观")}
+            {account?.name ?? (loading ? pendingName || "正在读取玩家" : "玩家外观")}
           </strong>
           <small>
             {target.kind === "account"

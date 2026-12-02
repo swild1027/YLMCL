@@ -118,6 +118,33 @@ test("an accepted pack task returns immediately without selecting or starting a 
   assert.deepEqual(calls, ["import:C:/fixtures/pack.mrpack", "list"]);
 });
 
+test("known selections use the committed receipt and rapid choices keep click order", async () => {
+  const rows = [instance, { ...instance, id: "second" }, { ...instance, id: "third" }];
+  let reads = 0;
+  let finishFirst!: () => void;
+  const first = new Promise<void>(resolve => { finishFirst = resolve; });
+  const writes: string[] = [];
+  const { adapter } = gateway({
+    async list() { reads++; return { instances: rows, selected_instance_id: instance.id }; },
+    async select({instance_id}) {
+      writes.push(instance_id);
+      if (instance_id === "second") await first;
+      return { selected_instance_id: instance_id, isolation_policy: "all", settings };
+    },
+  });
+  const store = createNativeInstanceStore(adapter);
+  await store.ensureLoaded();
+  const b = store.select("second"), c = store.select("third");
+  await Promise.resolve();
+  assert.deepEqual(writes, ["second"]);
+  assert.equal(store.getSnapshot().selectedInstanceId, instance.id);
+  finishFirst(); await Promise.all([b, c]);
+  assert.deepEqual(writes, ["second", "third"]);
+  assert.equal(reads, 1);
+  assert.deepEqual(store.getSnapshot().instances.filter(i => i.selected).map(i => i.id), ["third"]);
+  assert.equal(store.getSnapshot().launcherPolicy, "all");
+});
+
 test("a saved instance remains successful when refreshing the list fails", async () => {
   let writes = 0;
   const { adapter } = gateway({

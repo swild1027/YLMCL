@@ -5,9 +5,32 @@ export async function verifyModJourney(page) {
   const url = new URL(page.url());
   url.search = "?mod-journey";
   url.hash = "home";
+  await page.setViewportSize({width:1180,height:760});
   await page.goto(url.href);
   const home = page.getByRole("region", { name: "当前实例 林间小屋" });
+  const figure = page.locator(".native-player-area canvas");
+  await figure.waitFor();
+  await page.evaluate(() => {
+    window.switchCanvas = document.querySelector(".native-player-area canvas");
+    window.switchStart = window.calls.length;
+    const invoke = window.__TAURI_INTERNALS__.invoke;
+    window.__TAURI_INTERNALS__.invoke = async (cmd, args, ...rest) => {
+      if (cmd === "get_appearance" && args.target.id === "fabric") {
+        await new Promise(resolve => { window.releasePortrait = resolve; });
+        return {target:args.target, display_name:"FabricPlayer", model:"slim", source:"default"};
+      }
+      return invoke(cmd, args, ...rest);
+    };
+  });
   await page.getByRole("button", { name: /^林间小屋/ }).click();
+  await page.waitForFunction(() => typeof window.releasePortrait === "function");
+  assert.ok(await figure.evaluate(c => c === window.switchCanvas));
+  assert.equal(await page.locator(".native-player-area .player-model__open").count(), 0);
+  await page.evaluate(() => window.releasePortrait());
+  await page.getByRole("button", { name: "预览玩家 FabricPlayer 的皮肤" }).waitFor();
+  assert.ok(await figure.evaluate(c => c === window.switchCanvas));
+  const duringSwitch = await page.evaluate(() => window.calls.slice(window.switchStart).map(c => c.command));
+  assert.ok(!duringSwitch.includes("list_instances") && !duringSwitch.includes("launcher_state"));
   const directory = process.env.MOD_JOURNEY_SHOTS;
   async function capture(name) {
     if (directory) await page.screenshot({ path: directory + "/" + name + ".png" });

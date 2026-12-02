@@ -1,3 +1,4 @@
+import { PolicyGroup } from "./PolicyGroup";
 import { useEffect, useState } from "react";
 import { actionHint } from "../lib/actionHints";
 import { launchHints } from "../lib/launchHints";
@@ -7,7 +8,6 @@ import {
   Monitor,
   SlidersHorizontal,
   Undo2,
-  ChevronDown,
 } from "lucide-react";
 import {
   launchDefaults,
@@ -26,32 +26,6 @@ import {
   nativeVersions,
   type MemoryCapacity,
 } from "../lib/nativeVersionsGateway";
-
-function PolicyGroup({
-  title,
-  summary,
-  icon: Icon,
-  children,
-  open = false,
-}: {
-  title: string;
-  summary: string;
-  icon: typeof Cpu;
-  children: React.ReactNode;
-  open?: boolean;
-}) {
-  return (
-    <details className="default-policy-group" open={open || undefined}>
-      <summary>
-        <Icon size={20} />
-        <b>{title}</b>
-        <span>{summary}</span>
-        <ChevronDown size={15} />
-      </summary>
-      <div className="default-policy-editor">{children}</div>
-    </details>
-  );
-}
 
 export default function GameDefaultsPage({onRepairReturn}:{onRepairReturn?:()=>void}) {
   const [capacity, setCapacity] = useState<MemoryCapacity>();

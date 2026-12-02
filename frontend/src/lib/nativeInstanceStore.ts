@@ -84,7 +84,7 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
       });
     }
   }
-  async function mutate<T>(operation: () => Promise<T>) {
+  async function mutate<T>(operation: () => Promise<T>, applyReceipt?: (result: T) => boolean) {
     let result: T;
     try {
       result = await operation();
@@ -100,8 +100,32 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
       throw cause;
     }
     // The list publishes its own read error. The completed write still succeeds.
-    await refresh().catch(() => {});
+    if (!applyReceipt?.(result)) await refresh().catch(() => {});
     return result;
+  }
+  function applySelection(state: LauncherStateDto) {
+    const id = state.selected_instance_id;
+    if (!id || !initialized || snapshot.refreshing || snapshot.error ||
+        !snapshot.instances.some(item => item.id === id))
+      return false; // Reconcile an overlapping read or a newly discovered local version.
+    publish({
+      selectedInstanceId: id,
+      instances: snapshot.instances.map(item => {
+        const selected = item.id === id;
+        return item.selected === selected ? item : { ...item, selected };
+      }),
+      launcherPolicy: state.isolation_policy,
+      launcherError: "",
+    });
+    return true;
+  }
+  let selectionQueue = Promise.resolve();
+  function select(instanceId: string) {
+    const next = selectionQueue.then(() =>
+      mutate(() => adapter.select({ instance_id: instanceId }), applySelection));
+    // Rapid clicks must be persisted in the same order as the user's choices.
+    selectionQueue = next.then(() => {}, () => {});
+    return next;
   }
   async function importAndInstall(path: string, name?: string, keepRepairMaterials?: boolean) {
     publish({ error: "" });
@@ -110,8 +134,7 @@ export function createNativeInstanceStore(adapter: InstancesGateway) {
   }
   const actions = {
     refresh,
-    select: (instanceId: string) =>
-      mutate(() => adapter.select({ instance_id: instanceId })),
+    select,
     create: (request: CreateInstanceRequest) =>
       mutate(() => adapter.create(request)),
     rename: (instanceId: string, name: string) =>

@@ -198,8 +198,8 @@ export default function NativeInstanceEditor({
         >
           <ChevronLeft size={16} /> {backLabel}
         </button>
-        <header className="version-summary" data-mod-scene={tab !== "overview" || undefined}>
-          {tab !== "overview" && <InstanceRibbon/>}
+        <header className="version-summary" data-mod-scene data-overview={tab === "overview" || undefined}>
+          <InstanceRibbon/>
           {cover ? (
             <VersionArtwork
               key={coverRevision}
@@ -329,6 +329,31 @@ export default function NativeInstanceEditor({
                 {instance.installed && <button onClick={() => setChecklist(true)}><Users /><span><strong>开黑前对个单</strong><small>和朋友核对游戏与模组</small></span></button>}
                 <button onClick={() => setMoments(true)}><Camera /><span><strong>游戏时刻</strong><small>记下这份游戏里的故事</small></span></button>
               </section>
+              <section className="instance-folders" aria-label="游戏文件夹">
+                <h3><FolderOpen size={16} aria-hidden="true" />游戏文件夹</h3>
+                <div className="version-actions">
+                  {(
+                    [
+                      ["version", "版本文件夹"],
+                      ["saves", "存档文件夹"],
+                      ["mods", "Mod 文件夹"],
+                    ] as const
+                  ).map(([directory, text]) => (
+                    <button
+                      key={directory}
+                      className="button"
+                      disabled={busy}
+                      onClick={() =>
+                        void perform(() =>
+                          nativeVersions.openDirectory(instance.id, directory),
+                        )
+                      }
+                    >
+                      {text}
+                    </button>
+                  ))}
+                </div>
+              </section>
               {draft && <div className="instance-note">
                 {draft.play_note && <p className="player-note">{draft.play_note}</p>}
                 <button className="text-button" onClick={() => setEditingNote(true)} disabled={busy}>
@@ -439,31 +464,6 @@ export default function NativeInstanceEditor({
                   </div>
                 </details>
               )}
-              <details className="instance-fold">
-                <summary><FolderOpen size={16} />游戏文件夹</summary>
-                <div className="version-actions">
-                  {(
-                    [
-                      ["version", "版本文件夹"],
-                      ["saves", "存档文件夹"],
-                      ["mods", "Mod 文件夹"],
-                    ] as const
-                  ).map(([directory, text]) => (
-                    <button
-                      key={directory}
-                      className="button"
-                      disabled={busy}
-                      onClick={() =>
-                        void perform(() =>
-                          nativeVersions.openDirectory(instance.id, directory),
-                        )
-                      }
-                    >
-                      {text}
-                    </button>
-                  ))}
-                </div>
-              </details>
               <details className="instance-fold">
                 <summary><Wrench size={16} />修复与高级管理</summary>
                 <div className="version-actions">

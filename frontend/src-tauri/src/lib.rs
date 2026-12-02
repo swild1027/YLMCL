@@ -247,6 +247,7 @@ pub fn run() -> tauri::Result<()> {
             checklist::save_play_checklist,
             instances::instance_log_tail,
             appearance::get_appearance,
+            window_memory::foreground_cursor,
             versions::list_version_pools,
             versions::version_scan_bootstrap,
             versions::local_version_delete_preview,

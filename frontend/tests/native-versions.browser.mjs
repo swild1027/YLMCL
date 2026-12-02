@@ -349,7 +349,7 @@ try {
             };
           case "select_instance":
             selected = request.instance_id;
-            return instances.find(({ id }) => id === selected);
+            return { selected_instance_id: selected, isolation_policy: "off", settings: launcherSettings };
           case "launcher_state":
             return { isolation_policy: "off", settings: launcherSettings };
           case "set_launcher_settings":
@@ -649,7 +649,7 @@ try {
   await externalDialog
     .getByText("已导出启动脚本 test/generated.cmd", { exact: true })
     .waitFor();
-  await fold("游戏文件夹");
+  await externalDialog.getByRole("region", {name:"游戏文件夹"}).waitFor();
   await externalDialog.getByRole("button", { name: "版本文件夹" }).click();
   await externalDialog.getByRole("button", { name: "存档文件夹" }).click();
   await externalDialog
@@ -747,7 +747,9 @@ try {
   await dialog.getByRole("tab", { name: "设置", exact: true }).click();
   await page.evaluate(() => { window.failVersionSettings = false; });
   await dialog.getByRole("button", { name: "重新读取版本设置" }).click({ timeout: 2500 });
+  await dialog.locator(".default-policy-group > summary").filter({hasText:"游戏窗口"}).click();
   await dialog.getByLabel("游戏窗口标题").fill("林间小屋游戏窗口");
+  await dialog.locator(".default-policy-group > summary").filter({hasText:"游戏 Java"}).click();
   await dialog.getByLabel("Java 选择方式").selectOption("path");
   await dialog.getByRole("button", { name: "浏览：游戏 Java" }).click();
   assert.equal(
@@ -791,6 +793,7 @@ try {
   await dialog.getByRole("button", { name: "开始导出" }).click();
   await dialog.getByText("test/generated.zip", { exact: true }).waitFor();
   await dialog.getByRole("tab", { name: "概览" }).click();
+  await fold("游戏内版本信息");
   await dialog.getByLabel("自定义信息").fill("玩家实测版本");
   await dialog.getByRole("button", { name: "保存启动选项" }).click();
   await dialog.getByText("已保存。", { exact: true }).waitFor();
@@ -1165,6 +1168,7 @@ try {
   await record.getByRole("button", { name: "打开实例目录" }).waitFor();
   await page.locator(".diagnostic-target > summary").click();
   await page.locator(".native-diagnostics-toolbar").getByRole("button", { name: "版本设置" }).click();
+  await dialog.locator(".default-policy-group > summary").filter({hasText:"游戏窗口"}).click();
   await dialog.getByLabel("游戏窗口标题").fill("重试时使用这个标题");
   await page.evaluate(()=>{window.refuseRepairSave=true});
   await dialog.getByRole("button",{name:"保存并返回诊断"}).click();

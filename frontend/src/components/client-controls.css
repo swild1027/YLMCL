@@ -1,0 +1,157 @@
+/* Secondary tools sit together; searches and results keep the visual lead. */
+.community-catalog .catalog-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.community-catalog .catalog-tools .catalog-tool {
+  margin: 0;
+  color: var(--muted);
+  background: transparent;
+}
+.community-catalog .catalog-tools .catalog-tool:hover { color: var(--text); background: var(--surface-hover); }
+.instance-folders {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+  padding: 12px;
+  border-bottom: 1px solid var(--border);
+}
+.instance-folders h3 { display: inline-flex; align-items: center; gap: 10px; margin: 0; font-size: 14px; }
+.instance-folders h3 svg { color: var(--muted); }
+.app-shell .native-diagnostics .runtime-sessions { margin: 0; padding: 2px 0 12px; border: 0; border-bottom: 1px solid var(--border); }
+.app-shell .runtime-sessions h3 { margin: 0 0 5px; color: var(--muted); font-size: 12px; font-weight: 550; }
+.app-shell .runtime-sessions ul { margin: 0; }
+.app-shell .runtime-sessions li:first-child strong { font-size: 18px; letter-spacing: -.02em; }
+.app-shell .runtime-sessions li { align-items: baseline; }
+/* Text-only disclosures need the same full-row pointer and keyboard target
+   as settings. Do not replace the controls inside the expanded panel. */
+.app-shell :is(.java-catalog,.java-advanced,.resource-dependencies,.acquisition-advanced,.native-record-issues,.journey-completed-stages) > summary {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 38px;
+  padding: 8px 10px;
+  border-radius: 5px;
+  list-style: none;
+  color: var(--text);
+  cursor: pointer;
+}
+.app-shell :is(.java-catalog,.java-advanced,.resource-dependencies,.acquisition-advanced,.native-record-issues,.journey-completed-stages) > summary::after {
+  content: "";
+  width: 7px; height: 7px;
+  flex: none;
+  border: solid var(--muted);
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.app-shell :is(.java-catalog,.java-advanced,.resource-dependencies,.acquisition-advanced,.native-record-issues,.journey-completed-stages)[open] > summary::after { transform: rotate(225deg); }
+.app-shell :is(.java-catalog,.java-advanced,.resource-dependencies,.acquisition-advanced,.native-record-issues,.journey-completed-stages) > summary:is(:hover,:focus-visible) { background: var(--surface-hover); }
+
+/* The player shell is a games library, not the operator console. */
+@media (min-width: 900px) {
+  .app-shell[data-mode="native"] { grid-template-columns: clamp(184px, 15vw, 204px) minmax(0,1fr); }
+  .app-shell[data-mode="native"] .sidebar { padding-inline: 12px; }
+  .app-shell[data-mode="native"] .sidebar .brand { margin-bottom: 8px; }
+  .app-shell[data-mode="native"] .titlebar .command-trigger:not(.task-trigger[aria-current="page"]) {
+    background: transparent;
+    border-color: transparent;
+  }
+  .app-shell[data-mode="native"] .titlebar .command-trigger:hover {
+    background: var(--surface-hover);
+    border-color: var(--border);
+  }
+}
+.native-home .player-shelf { display: grid; grid-template-columns: minmax(0,1fr); gap: 20px; }
+.native-home .shelf-companion, .native-home .shelf-bottom { min-width: 0; }
+.native-home .shelf-bottom { margin-block-start: clamp(20px,3vw,38px); }
+.native-home .player-shelf .launch-scene { display: flex; flex-direction: column; }
+.native-home .player-shelf .launch-landscape { flex: 1; }
+.native-home .player-shelf .launch-copy { width: min(90%, 620px); }
+.native-home .player-shelf .launch-scene .launch-details {
+  position: static;
+  min-height: 48px;
+  padding: 8px clamp(14px,2vw,26px);
+  background: var(--surface);
+}
+.native-home .player-shelf .launch-tools { margin-inline: 0; }
+.native-home .player-shelf .launch-tools .button { min-height: 32px; background: transparent; border-color: transparent; }
+.native-home .player-shelf .launch-tools .button:hover { background: var(--surface-hover); }
+.native-home .shelf-companion .home-section-title h2 { font-size: 18px; }
+.native-home .shelf-companion .home-instance-list { max-height: 21rem; overflow-y: auto; }
+@media (min-width: 1060px) {
+  .native-home .player-shelf[data-paired="true"] { grid-template-columns: minmax(0,1.7fr) minmax(275px,1fr); align-items: stretch; }
+  .native-home .player-shelf[data-paired="true"] .launch-landscape { min-height: 235px; }
+  .native-home .player-shelf[data-paired="true"] .shelf-companion {
+    align-self: start;
+    border-block-start: 2px solid var(--border);
+    padding-block-start: 5px;
+  }
+}
+@media (min-width: 750px) {
+  .native-home .shelf-bottom .home-resource-list { display:grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; background: transparent; border: 0; }
+  .native-home .shelf-bottom .home-resource-list a {
+    min-width: 0;
+    min-height: 64px;
+    padding: 12px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+  }
+  .native-home .shelf-bottom .home-resource-list a:hover { background: var(--surface-hover); }
+}
+.app-shell .version-summary[data-overview] {
+  display: grid;
+  grid-template-columns: auto minmax(0,1fr);
+  align-content: center;
+  align-items: center;
+  gap: 8px 16px;
+  padding-block: 18px;
+}
+.app-shell .version-summary[data-overview] .version-summary-copy { grid-column: 2; max-width: 80%; }
+.app-shell .version-summary[data-overview] .version-summary-actions { grid-column: 2; min-width: 0; }
+.app-shell .version-summary[data-overview] .native-runtime-compact { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 12px; }
+.app-shell .version-summary[data-overview] .secondary-intro { margin: 0; }
+.app-shell .instance-workbench { border: 1px solid var(--border); border-radius: 8px; background: var(--surface); }
+.app-shell .instance-workbench button { min-height: 58px; border-radius: 7px; }
+.app-shell .instance-workbench button::after {
+  content:""; width: 6px; height: 6px; margin-inline-start: auto; flex: none;
+  border: solid var(--muted); border-width: 1px 1px 0 0; transform: rotate(45deg);
+}
+.app-shell .mod-workshop-heading .mod-browse { margin-inline-start: auto; color: var(--accent); }
+.app-shell .mod-workshop-tools .version-actions .button { color: var(--muted); }
+.app-shell .mod-workshop-tools .version-actions .button:hover { color: var(--text); }
+.app-shell .java-instance-grid {
+  display: grid;
+  grid-template-columns: minmax(0,1fr);
+  gap: 0;
+  border-block-start: 1px solid var(--border);
+}
+.app-shell .java-heading-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.app-shell .java-instance {
+  grid-template-columns: 34px minmax(130px,1.4fr) minmax(96px,.8fr) minmax(130px,1fr);
+  grid-template-rows: auto;
+  align-items: center;
+  border: 0;
+  border-bottom: 1px solid var(--border);
+  border-radius: 0;
+  padding: 12px 4px;
+}
+.app-shell .java-instance > select { grid-column: 4; }
+.app-shell .java-instance > button, .app-shell .java-instance-note { grid-column: 2 / -1; }
+.java-match-result { grid-column: 3; font-size: 13px; color: var(--muted); }
+.java-instance[data-attention="true"] .java-match-result { color: var(--text); font-weight: 600; }
+@media (max-width: 860px) {
+  .app-shell .java-instance { grid-template-columns: 34px minmax(0,1fr) auto; }
+  .app-shell .java-instance > select { grid-column: 2 / -1; }
+}
+@media (max-width: 500px) {
+  .app-shell .java-instance { grid-template-columns: 30px minmax(0,1fr); }
+  .app-shell .java-match-result { grid-column: 2; }
+  .app-shell .version-summary[data-overview] .version-summary-copy { max-width: 100%; }
+  .native-home .shelf-companion .home-instance-list { max-height: none; }
+}

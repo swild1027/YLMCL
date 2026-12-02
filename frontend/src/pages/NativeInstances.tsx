@@ -90,6 +90,61 @@ export default function NativeInstances({
       setInstallError(getErrorMessage(cause));
     }
   };
+  const library = layout.library && selected && (
+          <section className="home-library" aria-label="我的实例">
+            <header className="home-section-title">
+              <h2>
+                我的实例 <span>{store.instances.length}</span>
+              </h2>
+              <button className="text-button" onClick={onChooseVersion}>
+                打开实例库 <ChevronRight size={15} />
+              </button>
+            </header>
+            <label className="home-search">
+              <Search size={16} />
+              <input
+                type="search"
+                data-page-search
+                aria-label="查找实例"
+                placeholder="查找名称或版本"
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+              />
+            </label>
+            {rows.length ? (
+              <div className="home-instance-list">
+                {visibleRows.map((item) => (
+                  <InstanceChoice
+                    key={item.id}
+                    name={item.name}
+                    subtitle={
+                      versionSubtitle(item) +
+                      " · " +
+                      describeInstanceInstallState(item)
+                    }
+                    artwork={<VersionCover instance={item} />}
+                    selected={selected.id === item.id}
+                    onSelect={() => void select(item.id)}
+                    onManage={() => onEdit(item.id)}
+                  />
+                ))}
+              </div>
+            ) : (
+              <p className="native-empty-row">
+                没有匹配的实例。{" "}
+                <button className="text-button" onClick={() => setQuery("")}>
+                  清除搜索
+                </button>
+              </p>
+            )}
+          </section>
+        );
+  const resources = layout.resources && !store.loading && (
+          <ResourceLinks
+            instance={selected?.installed ? selected.id : undefined}
+          />
+        );
+  const shelves = (layout.order === "library" ? [library, resources] : [resources, library]).filter(Boolean);
   return (
     <section className="native-instances native-home" data-launch-instance={selected?.id} aria-label="开始游戏">
       <header className="native-page-heading">
@@ -138,6 +193,7 @@ export default function NativeInstances({
           </button>
         </section>
       )}
+      <div className="player-shelf" data-paired={Boolean(selected && shelves.length)}>
       {selected && (
         <LaunchScene
           current
@@ -197,6 +253,8 @@ export default function NativeInstances({
             </button>
           </LaunchScene>
         )}
+      {shelves[0] && <div className="shelf-companion">{shelves[0]}</div>}
+      </div>
       {store.loading && (
         <p className="native-list-loading" role="status">
           正在读取实例…
@@ -206,62 +264,7 @@ export default function NativeInstances({
       {editingNote && selected && <PlayerNote key={selected.id} id={selected.id} previous={selected.play_note}
         onClose={() => setEditingNote(false)} onSave={() => { void store.refresh().catch(() => {}); }} />}
       {layout.note&&<p className="home-player-message">{layout.note}</p>}
-      <div className={selected && layout.library && layout.resources ? "home-columns" : "home-columns empty"} data-first={layout.order}>
-        {layout.library && selected && (
-          <section className="home-library" aria-label="我的实例">
-            <header className="home-section-title">
-              <h2>
-                我的实例 <span>{store.instances.length}</span>
-              </h2>
-              <button className="text-button" onClick={onChooseVersion}>
-                打开实例库 <ChevronRight size={15} />
-              </button>
-            </header>
-            <label className="home-search">
-              <Search size={16} />
-              <input
-                type="search"
-                data-page-search
-                aria-label="查找实例"
-                placeholder="查找名称或版本"
-                value={query}
-                onChange={(event) => setQuery(event.target.value)}
-              />
-            </label>
-            {rows.length ? (
-              <div className="home-instance-list">
-                {visibleRows.map((item) => (
-                  <InstanceChoice
-                    key={item.id}
-                    name={item.name}
-                    subtitle={
-                      versionSubtitle(item) +
-                      " · " +
-                      describeInstanceInstallState(item)
-                    }
-                    artwork={<VersionCover instance={item} />}
-                    selected={selected.id === item.id}
-                    onSelect={() => void select(item.id)}
-                    onManage={() => onEdit(item.id)}
-                  />
-                ))}
-              </div>
-            ) : (
-              <p className="native-empty-row">
-                没有匹配的实例。{" "}
-                <button className="text-button" onClick={() => setQuery("")}>
-                  清除搜索
-                </button>
-              </p>
-            )}
-          </section>
-        )}
-        {layout.resources && !store.loading && (
-          <ResourceLinks
-            instance={selected?.installed ? selected.id : undefined}
-          />
-        )}
-      </div>
+      {shelves[1] && <div className="shelf-bottom">{shelves[1]}</div>}
     </section>
   );
 }

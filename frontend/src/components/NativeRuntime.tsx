@@ -298,7 +298,7 @@ export default function NativeRuntime({
   const launchButton = instance.installed ? (
           <button
             data-action="launch"
-            className={"button" + (failedRecord && !settingsSaved ? "" : " button-primary")}
+            className={"button" + (!compact && !settingsSaved ? "" : " button-primary")}
             disabled={launching || launchPending || running || accountUnavailable}
             onClick={() => void launch()}
           >
@@ -311,7 +311,7 @@ export default function NativeRuntime({
           </button>
         ) : onInstall ? (
           <button
-            className={"button" + (failedRecord && !settingsSaved ? "" : " button-primary")}
+            className={"button" + (!compact && !settingsSaved ? "" : " button-primary")}
             disabled={!onInstall || launching}
             onClick={onInstall}
             {...actionHint("先准备这个实例需要的游戏文件，再启动。它检查的是安装文件，不是回退存档或重置游戏设置。")}
@@ -329,6 +329,30 @@ export default function NativeRuntime({
         launchButton={launchButton} settingsSaved={settingsSaved} sessions={sessions} onRepair={onRepair} onSelect={(id) => { logRead.current++; setViewId(id); onInspectAttempt?.(id); setLog(null); setLogMessage(""); }} />}
       {!compact && recordError && <p className="inline-error" role="alert">启动记录暂时无法读取。{recordError}</p>}
       {!compact && viewId && !record && !recordError && !checkingSessions && !launching && <p role="status">暂未找到指定的启动记录。</p>}
+      {!compact && (sessionNotice || (!viewId && !record)) && (
+        <div className="runtime-sessions">
+          <h3>最近运行</h3>
+          {sessionNotice && <p className="inline-error" role="alert">{sessionNotice}</p>}
+          {!viewId && !record && (visibleSessions.length > 0 ? (
+            <ul aria-label="最近的游戏会话">
+              {visibleSessions.slice(0, 4).map((session) => (
+                <li key={session.session_id}>
+                  <strong>{session.state === "exited" && session.exit_code === 0 ? "游戏进程已退出，未报告错误" : labels[session.state]}</strong>
+                  <span>
+                    PID {session.pid}
+                    {session.exit_code != null ? ` · 退出码 ${session.exit_code}` : ""}
+                    {session.state === "lost"
+                      ? ` · 进程${session.process_alive === true ? "仍在运行" : session.process_alive === false ? "已结束" : "状态未知"}`
+                      : ""}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : !sessionNotice && (
+            <p role="status">{checkingSessions ? "正在读取会话…" : "还没有运行记录。"}</p>
+          ))}
+        </div>
+      )}
       <div className="button-group">
         {(!record || compact) && launchButton}
         {!compact && (
@@ -369,29 +393,6 @@ export default function NativeRuntime({
         <button className="text-button" type="button" onClick={() => onViewDiagnostics(clickId.current || undefined)}>
           <Terminal size={15} aria-hidden="true" /> 查看运行与诊断
         </button>
-      )}
-      {!compact && (
-        <div className="runtime-sessions">
-          {sessionNotice && <p className="inline-error" role="alert">{sessionNotice}</p>}
-          {!viewId && !record && (visibleSessions.length > 0 ? (
-            <ul aria-label="最近的游戏会话">
-              {visibleSessions.slice(0, 4).map((session) => (
-                <li key={session.session_id}>
-                  <strong>{session.state === "exited" && session.exit_code === 0 ? "游戏进程已退出，未报告错误" : labels[session.state]}</strong>
-                  <span>
-                    PID {session.pid}
-                    {session.exit_code != null ? ` · 退出码 ${session.exit_code}` : ""}
-                    {session.state === "lost"
-                      ? ` · 进程${session.process_alive === true ? "仍在运行" : session.process_alive === false ? "已结束" : "状态未知"}`
-                      : ""}
-                  </span>
-                </li>
-              ))}
-            </ul>
-          ) : !sessionNotice && (
-            <p role="status">{checkingSessions ? "正在读取会话…" : "还没有运行记录。"}</p>
-          ))}
-        </div>
       )}
       {logMessage && <p role="status">{logMessage}</p>}
       {log !== null && (

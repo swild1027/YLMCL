@@ -1,3 +1,5 @@
+import { PolicyGroup } from "./PolicyGroup";
+import "./instance-policies.css";
 import { actionHint } from "../lib/actionHints";
 import { launchHints } from "../lib/launchHints";
 import { JavaPolicyField, WindowPolicyField } from "./LaunchPreferenceFields";
@@ -15,7 +17,7 @@ import FixedMemoryField, {
 } from "./FixedMemoryField";
 import type { MemoryCapacity } from "../lib/nativeVersionsGateway";
 import { useEffect, useState } from "react";
-import { ChevronDown } from "lucide-react";
+import { ChevronDown, Cpu, MemoryStick, Monitor, Type } from "lucide-react";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
 import { getErrorMessage } from "../lib/gateway";
 import {
@@ -121,8 +123,8 @@ export default function NativeVersionOverrides({
   instanceMemory?: number;
   draft: VersionOverrides;
   edit: Edit;
-  commandRepair:boolean;
-  saveLabel?:string;
+  commandRepair: boolean;
+  saveLabel?: string;
   onSave: () => void;
   onGlobalSettings: () => void;
   overview: boolean;
@@ -192,7 +194,7 @@ export default function NativeVersionOverrides({
       <span>{label}</span>
       <input
         value={draft[key] ?? ""}
-        autoFocus={commandRepair && key==="pre_launch_command"}
+        autoFocus={commandRepair && key === "pre_launch_command"}
         placeholder={placeholder}
         disabled={disabled}
         onChange={(event) => edit(key, event.target.value || undefined)}
@@ -219,6 +221,10 @@ export default function NativeVersionOverrides({
   return (
     <form
       className="version-form"
+      onInvalidCapture={(event) => {
+        const section = (event.target as HTMLElement).closest("details");
+        if (section) section.open = true;
+      }}
       onSubmit={(event) => {
         event.preventDefault();
         if (overview || mode !== "fixed" || memoryInRange(fixed, memory))
@@ -226,27 +232,32 @@ export default function NativeVersionOverrides({
       }}
     >
       {overview ? (
-        <fieldset className="version-panel version-fields" disabled={busy}>
-          <h2>启动选项</h2>
-          {input(
-            "custom_info",
-            "自定义信息",
-            customInfoRemoved
-              ? "Minecraft 26.1 起已移除此显示"
-              : "使用游戏默认信息",
-            customInfoRemoved,
-          )}
-          <p className="version-help">
-            {customInfoRemoved
-              ? "此版本的游戏客户端已移除自定义版本信息。"
-              : "支持此选项的游戏版本会在主菜单左下角和 F3 调试信息中显示。"}
-          </p>
-          {!customInfoRemoved && (
-            <button className="button" type="submit">
-              保存启动选项
-            </button>
-          )}
-        </fieldset>
+        <details className="instance-fold overview-caption">
+          <summary>
+            <Type size={16} />
+            游戏内版本信息
+          </summary>
+          <fieldset className="version-panel version-fields" disabled={busy}>
+            {input(
+              "custom_info",
+              "自定义信息",
+              customInfoRemoved
+                ? "Minecraft 26.1 起已移除此显示"
+                : "使用游戏默认信息",
+              customInfoRemoved,
+            )}
+            <p className="version-help">
+              {customInfoRemoved
+                ? "此版本的游戏客户端已移除自定义版本信息。"
+                : "支持此选项的游戏版本会在主菜单左下角和 F3 调试信息中显示。"}
+            </p>
+            {!customInfoRemoved && (
+              <button className="button" type="submit">
+                保存启动选项
+              </button>
+            )}
+          </fieldset>
+        </details>
       ) : (
         <>
           <header className="instance-policy-summary">
@@ -267,70 +278,192 @@ export default function NativeVersionOverrides({
               启动器默认值读取失败：{defaultsError}
             </p>
           )}
-          {defaults && (
-            <dl className="instance-policy-strip">
-              <div>
-                <dt>游戏 Java</dt>
-                <dd>
-                  {describeJava(
-                    draft.java && draft.java.kind !== "auto"
-                      ? draft.java
-                      : defaults.java,
-                  )}
-                </dd>
-                <small>
-                  {draft.java && draft.java.kind !== "auto"
-                    ? "仅此实例"
-                    : "跟随启动器"}
-                </small>
-                {draft.java && draft.java.kind !== "auto" && (
+          <fieldset className="instance-policy-editors" disabled={busy}>
+            <PolicyGroup
+              title="游戏 Java"
+              icon={Cpu}
+              summary={
+                draft.java && draft.java.kind !== "auto"
+                  ? describeJava(draft.java)
+                  : defaults
+                    ? describeJava(defaults.java)
+                    : "默认值未读取"
+              }
+              scope={
+                draft.java && draft.java.kind !== "auto"
+                  ? "仅此实例"
+                  : "跟随启动器"
+              }
+            >
+              <JavaPolicyField
+                instance
+                value={draft.java}
+                onChange={(v) => edit("java", v)}
+                inherited={defaults?.java}
+              />
+              {draft.java && draft.java.kind !== "auto" && (
+                <button
+                  type="button"
+                  className="text-button policy-revert"
+                  onClick={() => edit("java", undefined)}
+                >
+                  恢复跟随
+                </button>
+              )}
+            </PolicyGroup>
+            <PolicyGroup
+              title="内存分配"
+              icon={MemoryStick}
+              open
+              summary={
+                mode === "follow_global" && !defaults
+                  ? "默认值未读取"
+                  : describeMemory(
+                      mode === "follow_global"
+                        ? defaults?.memory
+                        : draft.memory,
+                    )
+              }
+              scope={mode === "follow_global" ? "跟随启动器" : "仅此实例"}
+            >
+              <div
+                className="version-memory-modes"
+                role="radiogroup"
+                aria-label="内存分配"
+              >
+                {(
+                  [
+                    ["follow_global", "跟随全局"],
+                    ["auto", "自动配置"],
+                    ["fixed", "自定义"],
+                  ] as const
+                ).map(([value, label]) => (
+                  <div className="version-memory-choice" key={value}>
+                    <label>
+                      <input
+                        type="radio"
+                        name="version-memory-mode"
+                        {...actionHint(launchHints[value])}
+                        checked={mode === value}
+                        disabled={value === "fixed" && !memory}
+                        onChange={() =>
+                          edit(
+                            "memory",
+                            value === "fixed"
+                              ? { fixed: { megabytes: fixed } }
+                              : value === "follow_global"
+                                ? undefined
+                                : value,
+                          )
+                        }
+                      />{" "}
+                      {label}
+                    </label>
+                  </div>
+                ))}
+              </div>
+              <Reveal open={mode === "fixed"}>
+                {memory && mode === "fixed" && (
+                  <FixedMemoryField
+                    label="自定义内存（MiB）"
+                    value={fixed}
+                    capacity={memory}
+                    disabled={busy}
+                    onChange={(megabytes) =>
+                      edit("memory", { fixed: { megabytes } })
+                    }
+                  />
+                )}
+              </Reveal>
+              {memory && !memoryError && (
+                <div className="version-memory">
+                  <MemoryCapacityNote capacity={memory} />
+                  <div className="version-memory-track" aria-hidden="true">
+                    <span
+                      style={{
+                        width:
+                          Math.min(100, (used / memory.total_mb) * 100) + "%",
+                      }}
+                    />
+                    <span
+                      style={{
+                        width:
+                          (Math.max(
+                            0,
+                            Math.min(memory.available_mb, allocated),
+                          ) /
+                            memory.total_mb) *
+                            100 +
+                          "%",
+                      }}
+                    />
+                  </div>
+                  <div>
+                    <span>
+                      已使用 {gigabytes(used)} / {gigabytes(memory.total_mb)}
+                    </span>
+                    <span>游戏分配 {gigabytes(allocated)}</span>
+                  </div>
+                </div>
+              )}
+              {memoryError && (
+                <p className="version-help">
+                  暂时无法读取系统内存。
                   <button
                     type="button"
-                    disabled={busy}
-                    onClick={() => edit("java", undefined)}
+                    className="text-button"
+                    onClick={() => retryMemory((v) => v + 1)}
                   >
-                    恢复跟随
+                    重新读取
                   </button>
-                )}
-              </div>
-              <div>
-                <dt>内存</dt>
-                <dd>
-                  {describeMemory(
-                    mode === "follow_global" ? defaults.memory : draft.memory,
-                  )}
-                </dd>
-                <small>
-                  {mode === "follow_global" ? "跟随启动器" : "仅此实例"}
-                </small>
-                {mode !== "follow_global" && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => edit("memory", undefined)}
-                  >
-                    恢复跟随
-                  </button>
-                )}
-              </div>
-              <div>
-                <dt>游戏窗口</dt>
-                <dd>{describeWindow(draft.window ?? defaults.window)}</dd>
-                <small>{draft.window ? "仅此实例" : "跟随启动器"}</small>
-                {draft.window && (
-                  <button
-                    type="button"
-                    disabled={busy}
-                    onClick={() => edit("window", undefined)}
-                  >
-                    恢复跟随
-                  </button>
-                )}
-              </div>
-            </dl>
-          )}
+                </p>
+              )}
+              {mode !== "follow_global" && (
+                <button
+                  type="button"
+                  className="text-button policy-revert"
+                  onClick={() => edit("memory", undefined)}
+                >
+                  恢复跟随
+                </button>
+              )}
+            </PolicyGroup>
+            <PolicyGroup
+              title="游戏窗口"
+              icon={Monitor}
+              summary={
+                draft.window || defaults
+                  ? describeWindow(draft.window ?? defaults?.window)
+                  : "默认值未读取"
+              }
+              scope={draft.window ? "仅此实例" : "跟随启动器"}
+            >
+              <WindowPolicyField
+                instance
+                value={draft.window}
+                onChange={(v) => edit("window", v)}
+                inherited={defaults?.window}
+              />
+              {input(
+                "window_title",
+                "游戏窗口标题",
+                defaults?.window_title
+                  ? "跟随启动器 · " + defaults.window_title
+                  : "使用游戏默认标题",
+              )}
+              {draft.window && (
+                <button
+                  type="button"
+                  className="text-button policy-revert"
+                  onClick={() => edit("window", undefined)}
+                >
+                  恢复跟随
+                </button>
+              )}
+            </PolicyGroup>
+          </fieldset>
           <fieldset className="version-panel version-fields" disabled={busy}>
-            <h2>启动选项</h2>
+            <h2>游戏目录</h2>
             <label className="version-field">
               <span>版本隔离</span>
               <select
@@ -354,117 +487,6 @@ export default function NativeVersionOverrides({
                 </option>
               </select>
             </label>
-            {input(
-              "window_title",
-              "游戏窗口标题",
-              defaults?.window_title
-                ? "跟随启动器 · " + defaults.window_title
-                : "使用游戏默认标题",
-            )}
-            <JavaPolicyField
-              instance
-              value={draft.java}
-              onChange={(v) => edit("java", v)}
-              inherited={defaults?.java}
-            />
-            <WindowPolicyField
-              instance
-              value={draft.window}
-              onChange={(v) => edit("window", v)}
-              inherited={defaults?.window}
-            />
-          </fieldset>
-          <fieldset className="version-panel version-fields" disabled={busy}>
-            <h2>内存分配</h2>
-            <div
-              className="version-memory-modes"
-              role="radiogroup"
-              aria-label="内存分配"
-            >
-              {(
-                [
-                  ["follow_global", "跟随全局"],
-                  ["auto", "自动配置"],
-                  ["fixed", "自定义"],
-                ] as const
-              ).map(([value, label]) => (
-                <div className="version-memory-choice" key={value}>
-                  <label>
-                    <input
-                      type="radio"
-                      name="version-memory-mode"
-                      {...actionHint(launchHints[value])}
-                      checked={mode === value}
-                      disabled={value === "fixed" && !memory}
-                      onChange={() =>
-                        edit(
-                          "memory",
-                          value === "fixed"
-                            ? { fixed: { megabytes: fixed } }
-                            : value === "follow_global"
-                              ? undefined
-                              : value,
-                        )
-                      }
-                    />{" "}
-                    {label}
-                  </label>
-                </div>
-              ))}
-            </div>
-            <Reveal open={mode === "fixed"}>
-              {memory && mode === "fixed" && (
-                <FixedMemoryField
-                  label="自定义内存（MiB）"
-                  value={fixed}
-                  capacity={memory}
-                  disabled={busy}
-                  onChange={(megabytes) =>
-                    edit("memory", { fixed: { megabytes } })
-                  }
-                />
-              )}
-            </Reveal>
-            {memory && !memoryError && (
-              <div className="version-memory">
-                <MemoryCapacityNote capacity={memory} />
-                <div className="version-memory-track" aria-hidden="true">
-                  <span
-                    style={{
-                      width:
-                        Math.min(100, (used / memory.total_mb) * 100) + "%",
-                    }}
-                  />
-                  <span
-                    style={{
-                      width:
-                        (Math.max(0, Math.min(memory.available_mb, allocated)) /
-                          memory.total_mb) *
-                          100 +
-                        "%",
-                    }}
-                  />
-                </div>
-                <div>
-                  <span>
-                    已使用 {gigabytes(used)} / {gigabytes(memory.total_mb)}
-                  </span>
-                  <span>游戏分配 {gigabytes(allocated)}</span>
-                </div>
-              </div>
-            )}
-            {memoryError && (
-              <p className="version-help">
-                暂时无法读取系统内存。
-                <button
-                  type="button"
-                  className="text-button"
-                  onClick={() => retryMemory((v) => v + 1)}
-                >
-                  重新读取
-                </button>
-              </p>
-            )}
           </fieldset>
           <fieldset className="version-panel version-fields" disabled={busy}>
             <h2>服务器</h2>
@@ -478,7 +500,10 @@ export default function NativeVersionOverrides({
               "服务器地址，可带端口",
             )}
           </fieldset>
-          <details className="version-panel version-advanced" open={commandRepair||undefined}>
+          <details
+            className="version-panel version-advanced"
+            open={commandRepair || undefined}
+          >
             <summary>
               高级选项 <ChevronDown size={17} aria-hidden="true" />
             </summary>
@@ -594,7 +619,7 @@ export default function NativeVersionOverrides({
                 (mode === "fixed" && !memoryInRange(fixed, memory))
               }
             >
-              {busy ? "正在保存…" : saveLabel??"保存设置"}
+              {busy ? "正在保存…" : (saveLabel ?? "保存设置")}
             </button>
           </div>
         </>

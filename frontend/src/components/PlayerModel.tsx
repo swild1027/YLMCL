@@ -3,6 +3,7 @@ import { getErrorMessage } from "../lib/gateway";
 import type { Account } from "../lib/types";
 import { resolveSkin } from "../lib/skins";
 import { VanillaScene, type View } from "../lib/vanilla26/scene";
+import { followInventoryPointer } from "../lib/vanilla26/followPointer";
 import "./player-model.css";
 
 type Props = {
@@ -13,6 +14,7 @@ type Props = {
   yaw?: number;
   pitch?: number;
   showLayers?: boolean;
+  decorative?: boolean;
 };
 function PlayerModel({
   account,
@@ -22,6 +24,7 @@ function PlayerModel({
   yaw = 0,
   pitch = -8,
   showLayers = true,
+  decorative = false,
 }: Props) {
   const ref = useRef<HTMLCanvasElement>(null),
     renderer = useRef<VanillaScene | null>(null);
@@ -98,44 +101,13 @@ function PlayerModel({
     showLayers,
   ]);
   useEffect(() => {
-    if (interactive) return;
-    const mobile = matchMedia("(max-width:540px)");
-    const reset = () => renderer.current?.inventoryPointer(null);
-    const track = (event: PointerEvent) => {
-      if (event.pointerType !== "mouse" && event.pointerType !== "pen") return;
-      if (!mobile.matches && !document.hidden)
-        renderer.current?.inventoryPointer({
-          x: event.clientX,
-          y: event.clientY,
-        });
-    };
-    const leave = (event: PointerEvent) => {
-      if (!event.relatedTarget) reset();
-    };
-    const visibility = () => {
-      if (document.hidden) reset();
-    };
-    if (trackingPaused) return;
-    window.addEventListener("pointermove", track, {
-      passive: true,
-      capture: true,
-    });
-    window.addEventListener("pointerout", leave, { passive: true });
-    window.addEventListener("blur", reset);
-    document.addEventListener("visibilitychange", visibility);
-    mobile.addEventListener("change", reset);
-    return () => {
-      window.removeEventListener("pointermove", track, true);
-      window.removeEventListener("pointerout", leave);
-      window.removeEventListener("blur", reset);
-      document.removeEventListener("visibilitychange", visibility);
-      mobile.removeEventListener("change", reset);
-      reset();
-    };
+    if (!interactive && !trackingPaused)
+      return followInventoryPointer(point => renderer.current?.inventoryPointer(point));
   }, [interactive, trackingPaused]);
   return (
     <div
       className={"player-model" + (interactive ? " player-model--large" : "")}
+      aria-hidden={decorative || undefined}
     >
       <canvas
         ref={ref}

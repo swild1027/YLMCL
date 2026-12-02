@@ -257,3 +257,41 @@ pub(super) fn on_resize(window: &tauri::Window, previous: &AtomicBool) {
         }
     });
 }
+/// One transient client-space sample for the sidebar. Never sample another
+/// foreground window, and never install a desktop-wide input hook.
+#[tauri::command]
+pub fn foreground_cursor(window: tauri::WebviewWindow) -> Option<(i32, i32)> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::{
+            Foundation::POINT,
+            Graphics::Gdi::ScreenToClient,
+            UI::WindowsAndMessaging::{
+                GetCursorPos, GetForegroundWindow, IsIconic, IsWindowVisible,
+            },
+        };
+        if window.label() != "main" {
+            return None;
+        }
+        let hwnd = window.hwnd().ok()?;
+        let mut point = POINT::default();
+        unsafe {
+            if GetForegroundWindow() != hwnd
+                || IsIconic(hwnd).as_bool()
+                || !IsWindowVisible(hwnd).as_bool()
+            {
+                return None;
+            }
+            GetCursorPos(&mut point).ok()?;
+            if !ScreenToClient(hwnd, &mut point).as_bool() || GetForegroundWindow() != hwnd {
+                return None;
+            }
+        }
+        Some((point.x, point.y))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = window;
+        None
+    }
+}
