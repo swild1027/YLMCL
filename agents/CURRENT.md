@@ -2,13 +2,13 @@
 
 ## 主仓
 
-主工作树 `main`，建服任务 `399a87a7a713f27b18fe6cbb590017e667c350d2`，最终产品 `65496007448de3fffd57b5bc7ea68fec50ca3191`。无候选工作树、推送或产品发布。原有 33 个已跟踪文件的修改与 2 个未跟踪文件均保留；未将其带入构建或提交。
+主工作树 `main`，产品提交 `efdcd0ba1ec924c74777d5af8b22ad2bdca7e827`。无候选树、推送或产品发布。原有 33 个已跟踪文件的修改和 2 个未跟踪文件均保留，未带入构建或提交。
 
-本机建服从「新建服务端」提交，进入「下载中心 → 建服任务」。任务编号、尝试代次、工作租约和持久回执跨宿主与签名管理器共享。下载支持暂停、继续、停止；Java 准备可请求停止；写文件与第三方安装器在安全步骤停止；最终发布不打断。继续使用原选择并核对缓存；目录已有本任务标记时可只补登记。完成只登记不自动开服，刷新选择器不替用户切服。接口与体验见[工作台](../docs/SERVER-WORKSPACE.md)、[接口](../docs/INTERFACES.md)和[选择器反例](FAILURES.md#f94--建服完成不等于选择器已经知道有这台服)。
+服主资源目录与发行文件复用客户端连续预取、追加、去重与单批重试。主体使用各自的滚动容器、平台接口与安装规则。关键词搜索保留外框唯一焦点态；筛选重置数据不收缩当前可见区域，从详情返回到原卡片与原位置。新建服切核心保留标签与页面，只替换标签下方的表单。见[工作台](../docs/SERVER-WORKSPACE.md)与[反例 F95](FAILURES.md#f95--筛选时没有调用-scrollto页面仍会跳到顶部)。
 
-已验：独立资料真窗原版 1.20.1 实际下载字节暂停、继续、停止、重新创建、登记且停服；Paper 1.21.4 跨桌面进程找回暂停任务后继续、停止、重试并完成；宿主准备阶段退出后识别中断。预制 Forge 包、登记中断和受控安装器安全停止分别由真实文件/子进程夹具验证，未遍历所有整合包或游戏内场景。相关 Rust 测试、Clippy、前端 127 项单测、13 项浏览器回归和朋友配置 `run-NAU4ax` 通过。独立签名套件和两份体验宿主已核对；实窗、交付哈希及检查边界见 `archive/verification/server/creation-tasks-399a87a`。用户资料未创建测试服、未改登记清单及现有 ViaVersion。无在途产品修改。
+已验：受控 Edge 覆盖等待与短结果、47 个唯一项目与 18 个发行文件、重试和原卡片焦点；Windows 签名真窗实际浏览 Modrinth，Paper → Spigot 保持 140px，12 → 24 项后进入项目并返回原卡。127 项前端单测和 13 个浏览器流程、相关构建与仓库检查通过。朋友配置回归 `run-dwhWSu` 通过，未运行真实服。原来两个快捷方式对应的体验宿主、服主 ZIP 和已安装模块均已更新；未改用户服务器清单或既有插件文件。证据与边界：`archive/verification/server/catalog-flow-efdcd0b/验收.md`。无在途修改。
 
-上轮服主插件下载控制和可发现性修正在 `b6f48b3708bede5d822e191bc9ec592d8d8459a1`，验收 `archive/verification/server/extension-control-b6f48b3`；侧栏人物窗外跟随见 `archive/verification/player/pointer-handoff-b2f0c6f`。
+上一轮建服任务主改动 `399a87a`，选择器修正 `6549600`，验收 `archive/verification/server/creation-tasks-399a87a`。服主插件下载控制与管理见 `archive/verification/server/extension-control-b6f48b3`，侧栏人物窗外跟随见 `archive/verification/player/pointer-handoff-b2f0c6f`。
 
 ## 本机验收与历史
 
