@@ -83,7 +83,7 @@ function Detail({
             ? item.depends.join("、")
             : "清单未列出必需前置"}
         </dd>
-        <dt>依赖它的扩展</dt>
+        <dt>哪些扩展需要它</dt>
         <dd>
           {dependents.length
             ? dependents.map((d) => d.name).join("、")
@@ -246,6 +246,11 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
           ids(i).some((k) => k.toLowerCase() === dep.toLowerCase()),
         ),
     );
+  const affectedByStop = (i: Item) =>
+    dependentOn(i).filter(
+      (other) =>
+        !["disable", "modDisable"].includes(pendingFor(other)?.kind ?? ""),
+    );
   const q = query.trim().toLowerCase();
   const visible = rows.filter(
     (item) =>
@@ -384,7 +389,7 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
       </div>
       <p className="catalog-caption">
         {q.startsWith("/")
-          ? "按插件清单中声明的命令查找，不代表玩家有权限使用；运行时临时注册的命令可能不在这里。"
+          ? "这里查的是哪个插件提供这个命令，不是哪些玩家有权使用。插件运行后临时添加的命令可能查不到。"
           : filterHelp[filter]}
       </p>
       {!!newFiles && (
@@ -463,7 +468,7 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
                     <button
                       disabled={busy}
                       onClick={() => {
-                        if (item.enabledOnDisk && dependentOn(item).length) {
+                        if (item.enabledOnDisk && affectedByStop(item).length) {
                           setConfirm(key);
                         } else toggle(item);
                       }}
@@ -481,12 +486,16 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
               {confirm === key && (
                 <div className="extension-impact">
                   <p>
-                    <strong>{dependents.map((d) => d.name).join("、")}</strong>{" "}
-                    声明依赖它。
+                    <strong>
+                      {affectedByStop(item)
+                        .map((d) => d.name)
+                        .join("、")}
+                    </strong>{" "}
+                    需要 {item.name}。
                     {item.type === "plugin"
-                      ? "请同时处理依赖方，否则维护预览会阻止执行。"
-                      : "请先核对整合包的前置关系；不会自动连带停用。"}
-                    现在只记录计划。
+                      ? "如果还要用这些插件，请保留它；如果都不需要，请分别计划停用。"
+                      : "停用后这些模组可能无法启动；工作台不会替你一起停用。"}
+                    这一步不会停服。
                   </p>
                   <button autoFocus onClick={() => setConfirm("")}>
                     暂不更改
