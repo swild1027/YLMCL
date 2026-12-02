@@ -12,6 +12,7 @@ export default function PathField({
   disabled,
   required,
   inline,
+  list,
 }: {
   label: string;
   value: string;
@@ -22,6 +23,7 @@ export default function PathField({
   disabled?: boolean;
   required?: boolean;
   inline?: boolean;
+  list?: string;
 }) {
   const id = useId();
   const [choosing, setChoosing] = useState(false);
@@ -47,6 +49,7 @@ export default function PathField({
         <div className="path-field-input">
           <input
             id={id}
+            list={list}
             value={value}
             placeholder={placeholder}
             aria-describedby={hint || error ? id + "-hint" : undefined}

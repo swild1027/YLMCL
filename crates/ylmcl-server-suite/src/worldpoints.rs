@@ -533,6 +533,7 @@ pub fn apply(dir: &Path, root: &Path, req: &Value) -> Result<Value> {
     Ok(json!({"point":point.id,"safety":safety["id"],"count":count,"restoredParts":selection}))
 }
 
+pub(crate) mod activity;
 mod assets;
 pub mod forge_preview;
 pub mod online;

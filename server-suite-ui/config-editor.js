@@ -65,7 +65,7 @@ function configFields(source, format) {
   if (!["yml", "yaml", "json"].includes(format))
     return { fields: [], skipped: true };
   if (format === "json") JSON.parse(source);
-  const { parseDocument, isMap, isSeq, isScalar } = SuiteYaml;
+  const { parseDocument, isMap, isSeq, isScalar } = SuiteViews;
   const document = parseDocument(source, {
     intAsBigInt: true,
     version: format === "json" ? "1.2" : "1.1",

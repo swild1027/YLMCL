@@ -3,8 +3,6 @@ import { invoke } from "@tauri-apps/api/core";
 import WorkspaceNav, { ExtensionsButton } from "./WorkspaceNav";
 import { Maximize2, Minus, X } from "lucide-react";
 import { windowAction } from "../window";
-import { nativeInstances } from "../lib/nativeInstancesGateway";
-import { nativeJava } from "../lib/nativeJavaGateway";
 import "./server-console-host.css";
 
 type Props = {
@@ -22,8 +20,8 @@ const positionKey = "ylmcl.server-workspace.position";
 function readPosition() {
   try {
     const value = JSON.parse(localStorage.getItem(positionKey) ?? "null");
-    return value && typeof value.server === "string" && typeof value.page === "string"
-      ? { server:value.server, page:value.page, needsSelection:value.needsSelection === true, drafts:[] } : null;
+    return value && typeof value.server === "string"
+      ? { cold: true, server:value.server, page:"servers", needsSelection:value.needsSelection === true, drafts:[] } : null;
   } catch { return null; }
 }
 let consoleSession: unknown;
@@ -49,6 +47,7 @@ async function joinLocal(request: Record<string, unknown>) {
     !prefs.clients.includes(client)
   )
     throw Error("请选择已关联客户端并确认服务端已就绪");
+  const { nativeInstances } = await import("../lib/nativeInstancesGateway");
   const instance = (await nativeInstances.list()).instances.find(
     (i) => i.id === client && i.installed,
   );
@@ -92,7 +91,7 @@ export default function ServerConsoleHost({ onBack, onExtensions, suspended, nat
           const v = request.view as { server?: unknown; page?: unknown; needsSelection?: boolean } | null;
           if (typeof v?.server === "string" && typeof v.page === "string") {
             // Persist navigation, never editor contents, console commands or credentials.
-            try { localStorage.setItem(positionKey, JSON.stringify({server:v.server,page:v.page,needsSelection:v.needsSelection === true})); } catch { /* Session navigation still works. */ }
+            try { localStorage.setItem(positionKey, JSON.stringify({server:v.server,needsSelection:v.needsSelection === true})); } catch { /* Session navigation still works. */ }
           }
           return;
         }
@@ -102,6 +101,11 @@ export default function ServerConsoleHost({ onBack, onExtensions, suspended, nat
         }
         if (request.op === "appearance") {
           source.postMessage({ serial, value: appearance() }, "*");
+          return;
+        }
+        if (request.op === "localMemoryCapacity") {
+          const value = await invoke("host_memory_capacity");
+          if (source === frame.current?.contentWindow) source.postMessage({ serial, value }, "*");
           return;
         }
         const acquisition = {
@@ -135,11 +139,11 @@ export default function ServerConsoleHost({ onBack, onExtensions, suspended, nat
           request.op === "pick"
             ? await invoke("suite_pick", { kind: request.kind })
             : request.op === "javaInventory"
-              ? (await nativeJava.list()).runtimes
+              ? (await (await import("../lib/nativeJavaGateway")).nativeJava.list()).runtimes
                   .filter((item) => item.available)
                   .map(({ path, version }) => ({ path, version }))
               : request.op === "clients"
-                ? (await nativeInstances.list()).instances
+                ? (await (await import("../lib/nativeInstancesGateway")).nativeInstances.list()).instances
                     .filter((i) => i.installed)
                     .map((i) => ({
                       id: i.id,

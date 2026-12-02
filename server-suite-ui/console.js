@@ -108,7 +108,7 @@ function note(text) {
   $("#notice").textContent = text || "";
 }
 function explainAction(control, help) {
-  for (const [name, value] of Object.entries(SuiteActionHints.actionHint(help)))
+  for (const [name, value] of Object.entries(SuiteViews.actionHint(help)))
     control.setAttribute(name, value);
 }
 function buttonElement(text, primary, help) {
@@ -654,6 +654,7 @@ function renderServerLibrary(view) {
     view.prepend(fleet);
     for (const s of servers) {
       const item = entry(fleet, s.name, [s.kind === "Unknown" ? "核心待确认" : s.kind, s.root.replace(/^\\\\\?\\/, "")].filter(Boolean).join(" · "));
+      if (s.id === server) item.append(el("small", "上次管理"));
       item.append(button("管理", async () => {
         needsSelection = false;
         server = s.id;
@@ -664,8 +665,30 @@ function renderServerLibrary(view) {
   }
 }
 
+let releasePage;
+function mountSuitePage(view, kind, stateBadge) {
+  const id = server;
+  releasePage = SuiteViews.mount(view, kind, {
+    id, caption: serverCaption(), current: () => view.isConnected, rpc: (op, args) => rpc(op, {...args, id}),
+    notify: message => { if (view.isConnected) note(message); },
+    draft: key => drafts.get(id+"|"+key),
+    edit: (key,value) => {
+      const path = id+"|"+key;
+      if (value === undefined) drafts.delete(path); else drafts.set(path,value);
+      rememberView();
+    },
+    stateChanged: state => {
+      if (stateBadge && view.isConnected) {
+        stateBadge.textContent = states[state] || state;
+        stateBadge.dataset.state = state;
+      }
+    },
+  });
+}
 async function show(next, mode = "Vanilla", fromOverview = false) {
   if (!fromOverview || returnContext?.server !== server) returnContext = null;
+  releasePage?.();
+  releasePage = undefined;
   releaseList?.();
   releaseList = undefined;
   clearInterval(logTimer);
@@ -733,7 +756,10 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
     return;
   }
   if (page === "startup") {
-    await renderStartupSettings(view);
+    const form = el("div");
+    view.append(form);
+    mountSuitePage(form, "startup");
+    void showLaunchEvidence(view).catch(e=>{if(view.isConnected)note(e.message);});
     return;
   }
   if (page === "config") {
@@ -981,7 +1007,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
       }),
     );
   } else if (page === "points") {
-    await renderWorldPoints(view, status, state);
+    mountSuitePage(view, "points", state);
   } else if (page === "backups") {
     await renderBackupTimeline(view, status);
   } else if (page === "preferences") {
@@ -1197,6 +1223,10 @@ $("#server").onchange = (e) => {
     } finally {
       active = false;
     }
+    return;
+  }
+  if (view?.cold && server) {
+    await show(servers.length === 1 ? "overview" : "servers");
     return;
   }
   if (view?.server && !server) {

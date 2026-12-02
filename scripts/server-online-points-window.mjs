@@ -81,6 +81,10 @@ export async function checkOnlinePoints({
     );
   const text = () => inFrame('document.querySelector("#content").innerText');
   id = (await rpc("register", { root })).id;
+  const other = path.join(dir, "另一台未开服的测试实例");
+  await fs.mkdir(other);
+  await fs.writeFile(path.join(other,"server.properties"),"motd=second");
+  const otherId = (await rpc("register",{root:other})).id;
   const prefs = await rpc("preferences");
   await rpc("savePreferences", {
     preferences: {
@@ -143,6 +147,14 @@ export async function checkOnlinePoints({
       'document.querySelector(".worldpoint-create input").value="第一次在线回退点";void 0',
     );
     await click("创建在线回退点");
+    await click("运行");
+    await click("终端");
+    await poll(()=>inFrame('!!document.querySelector(".raw-terminal")'), "terminal available during capture");
+    const switchTo = (target) => inFrame(`(async()=>{await listServers(${JSON.stringify(target)});await show("points")})()`);
+    await switchTo(otherId);
+    await poll(()=>inFrame('document.querySelector("#content").innerText.includes("还没有回退点")'), "second server has its own empty list");
+    assert.equal(await rpc("pointActivity",{id:otherId}),null);
+    await switchTo(id);
     await poll(
       async () => (await text())?.includes("回退点已保存 ·"),
       "sealed and ingested",

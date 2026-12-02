@@ -256,13 +256,24 @@ async function renderTerminal(view, turn, status) {
     refreshSafely(),
   ]);
   if (turn !== epoch) return;
-  function schedule() {
-    if (turn !== epoch) return;
-    logTimer = setTimeout(async () => {
-      await refreshSafely();
-      schedule();
-    }, document.hidden ? 2500 : intervalMs);
+  // An invisible terminal has no observer. Its cursor retrieves the missed tail on return.
+  let timer;
+  let refreshing = false;
+  function schedule(delay = intervalMs) {
+    clearTimeout(timer);
+    if (turn !== epoch || document.hidden || refreshing) return;
+    timer = setTimeout(async () => {
+      refreshing = true;
+      try { await refreshSafely(); }
+      finally { refreshing = false; schedule(); }
+    }, delay);
   }
+  const onVisibility = () => schedule(0);
+  document.addEventListener("visibilitychange", onVisibility);
+  releasePage = () => {
+    clearTimeout(timer);
+    document.removeEventListener("visibilitychange", onVisibility);
+  };
   schedule();
   const cmd = field(panel, "发送控制台命令", "cmd");
   cmd.autocomplete = "off";

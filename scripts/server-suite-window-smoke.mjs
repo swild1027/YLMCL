@@ -18,6 +18,7 @@ import { checkOnlinePoints } from "./server-online-points-window.mjs";
 import { checkAssetParts } from "./server-asset-parts-window.mjs";
 const [exe, pkg, scratch] = process.argv.slice(2);
 const liveCatalog = process.argv.includes("--live-catalog");
+const workspaceHomeOnly = process.argv.includes("--workspace-home-only");
 let fixtureJar = process.env.YLMCL_TEST_FIXTURE_JAR;
 const fixtureJava = process.env.YLMCL_TEST_FIXTURE_JAVA;
 const terminalRegression = process.argv.includes("--terminal-regression");
@@ -47,7 +48,7 @@ const child = spawn(
   [
     "--data-dir=" + data,
     "--webview-data-dir=" + path.join(dir, "profile"),
-    "--server-console",
+    ...(workspaceHomeOnly ? [] : ["--server-console"]),
   ],
   {
     windowsHide: true,
@@ -150,6 +151,34 @@ async function verifyWindow() {
     flatten: true,
     waitForDebuggerOnStart: false,
   });
+  if (workspaceHomeOnly) {
+    await poll(()=>run('!!document.querySelector(".sidebar")'),"fresh ordinary launch");
+    await invoke("suite_install_local",{path:pkg});
+    await run("location.reload();void 0");
+    await poll(()=>run('!!document.querySelector(".server-tab")'),"installed switch");
+    for (const name of ["初始服","第二台服"]) {
+      const root=path.join(dir,name);
+      await fs.mkdir(root);
+      await fs.writeFile(path.join(root,"server.properties"),"motd=workspace fixture");
+      await invoke("suite_request",{request:{op:"register",root}});
+    }
+    await run('document.querySelector(".server-tab").click();void 0');
+    await poll(()=>inFrame('document.querySelector("h1")?.textContent==="我的服务器"'),"first fleet entry");
+    await inFrame('(()=>{const picker=document.querySelector("#server");picker.selectedIndex=1;picker.dispatchEvent(new Event("change"));})()');
+    await poll(()=>inFrame('document.querySelector("h1")?.textContent==="运行概况"'),"selected server overview");
+    await inFrame('show("startup");void 0');
+    await poll(()=>inFrame('!!document.querySelector(".jvm-toolbar")'),"edit view");
+    await run('location.replace(location.pathname+"?cold=operator");void 0');
+    await poll(()=>inFrame('document.querySelector("h1")?.textContent==="我的服务器" && document.querySelector(".server-fleet")?.textContent.includes("上次管理")'),"cold launch returns to fleet, not editor");
+    assert.ok(await run('!document.querySelector(".sidebar") && !performance.getEntriesByType("resource").some(r=>r.name.includes("/PlayerWorkspace-"))'));
+    await run('document.querySelector(".workspace-nav button").click();void 0');
+    await poll(()=>run('!!document.querySelector(".sidebar")'),"player is mounted");
+    await run('location.hash="settings"; void 0');
+    await run('location.replace(location.pathname+"?cold=player");void 0');
+    await poll(()=>run('!!document.querySelector(".sidebar") && !location.hash.includes("settings") && !document.querySelector("iframe")'),"ordinary player home");
+    console.log("PASS native cold workspace selection, no player chunk on operator startup, multi-server home and remembered target");
+    return;
+  }
   const host = () => run('document.body?.innerText ?? ""');
   await poll(async () => (await host()).includes("载入此模块"), "direct launch");
   const skin = await run(`(async () => {
@@ -546,10 +575,15 @@ async function verifyWindow() {
       "startup settings",
     );
     if (terminalRegression) await checkJvmEditor({ inFrame, capture });
-    await inFrame(`document.querySelector("#content input").value = ${JSON.stringify(fixtureJava)};
-      const targetField=[...document.querySelectorAll("label.field")].find(n=>n.textContent.includes("服务端 JAR 文件名")).querySelector("input");
-      targetField.value="server.jar";targetField.dispatchEvent(new Event("input"));
-      [...document.querySelectorAll("#content button")].find(b=>b.textContent==="保存启动设置").click();void 0`);
+    await inFrame(`(() => {
+      const set = (input, value) => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value").set.call(input,value);
+        input.dispatchEvent(new Event("input",{bubbles:true}));
+      };
+      set(document.querySelector("#content .path-field-input input"), ${JSON.stringify(fixtureJava)});
+      set([...document.querySelectorAll("label.field")].find(n=>n.textContent.includes("服务端 JAR 文件名")).querySelector("input"), "server.jar");
+    })()`);
+    await inFrame('[...document.querySelectorAll("#content button")].find(b=>b.textContent==="保存启动设置").click();void 0');
     await poll(async () => {
       const notice = await inFrame(
         'document.querySelector("#notice").textContent',
@@ -586,7 +620,19 @@ async function verifyWindow() {
     );
     let rawLogs;
     if (terminalRegression) {
-      await checkTerminal({ inFrame, poll, capture });
+      const cpuSample = async () => {
+        for (const c of ctx.slice().reverse()) {
+          if (!c.auxData?.isDefault) continue;
+          try {
+            if (!await run('!!document.querySelector(".raw-terminal")', c.id, c.sessionId)) continue;
+            await send("Performance.enable", {timeDomain:"threadTicks"}, c.sessionId);
+            const {metrics}=await send("Performance.getMetrics",{},c.sessionId);
+            return metrics.find(m=>m.name==="TaskDuration").value;
+          } catch { /* Try the live renderer context, not a detached page. */ }
+        }
+        return null;
+      };
+      await checkTerminal({ inFrame, poll, capture, cpuSample });
       rawLogs = await inFrame(
         '[...document.querySelectorAll(".raw-transcript p")].map(node => node.textContent)',
       );

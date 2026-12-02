@@ -9,6 +9,7 @@ export default function Dialog({
   initialFocus,
   drawer = false,
   busy = false,
+  className = "",
 }: {
   title: string;
   onClose: () => void;
@@ -17,6 +18,7 @@ export default function Dialog({
   initialFocus?: string;
   drawer?: boolean;
   busy?: boolean;
+  className?: string;
 }) {
   const ref = useRef<HTMLDialogElement>(null);
   const titleId = useId();
@@ -66,7 +68,7 @@ export default function Dialog({
   return (
     <dialog
       ref={ref}
-      className={`dialog ${drawer ? "extension-drawer" : wide ? "dialog-wide" : ""}`}
+      className={`dialog ${className} ${drawer ? "extension-drawer" : wide ? "dialog-wide" : ""}`}
       aria-labelledby={titleId}
       onCancel={(event) => {
         event.preventDefault();

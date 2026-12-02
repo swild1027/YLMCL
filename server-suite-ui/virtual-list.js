@@ -22,12 +22,12 @@ function viewportRows(
     getScrollElement: () => viewport,
     estimateSize: () => rowHeight,
     overscan: 8,
-    observeElementRect: SuiteVirtual.observeElementRect,
-    observeElementOffset: SuiteVirtual.observeElementOffset,
-    scrollToFn: SuiteVirtual.elementScroll,
+    observeElementRect: SuiteViews.observeElementRect,
+    observeElementOffset: SuiteViews.observeElementOffset,
+    scrollToFn: SuiteViews.elementScroll,
     onChange: () => paint(),
   };
-  const virtualizer = new SuiteVirtual.Virtualizer(options);
+  const virtualizer = new SuiteViews.Virtualizer(options);
   function paint() {
     if (!container.isConnected) return;
     const virtual = rows.length > 100 && !pinned;

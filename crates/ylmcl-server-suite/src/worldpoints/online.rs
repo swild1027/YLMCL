@@ -14,6 +14,19 @@ fn pending(dir: &Path) -> PathBuf {
     dir.join("online-point-pending.json")
 }
 
+pub(super) fn pending_info(dir: &Path) -> Result<Value> {
+    let mut task = read_optional(&pending(dir))?;
+    if !task.is_null() {
+        let session = session_path(dir, field(&task, "generation")?)?;
+        let id = field(&task, "requestId")?;
+        if !valid_id(id, 32) {
+            return Err("待处理任务编号无效".into());
+        }
+        task["sealed"] = json!(session.join(id).join("ready").try_exists().map_err(err)?);
+    }
+    Ok(task)
+}
+
 fn agent_path(dir: &Path) -> PathBuf {
     use sha2::{Digest, Sha256};
     use std::sync::LazyLock;
@@ -119,7 +132,7 @@ pub fn mode(dir: &Path, root: &Path, active: Option<u128>, state: &Value) -> Res
         "enabled":enabled,"installed":enabled && installed(dir),
         "active":state=="running" && confirmed.is_some() && unsupported.is_none(),
         "probing":session.is_some() && confirmed.is_none() && unsupported.is_none(),"slowProbe":slow && confirmed.is_none(),"problem":unsupported,
-        "state":state,"pending":read_optional(&pending(dir))?}),
+        "state":state,"pending":pending_info(dir)?}),
     )
 }
 pub fn take(

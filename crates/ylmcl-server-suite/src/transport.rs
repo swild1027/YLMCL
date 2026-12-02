@@ -116,15 +116,27 @@ pub async fn serve(data: PathBuf) -> Result<(), String> {
     let plans = lifecycle.clone();
     tokio::spawn(async move {
         loop {
-            {
+            let deadline = {
                 let _work = plans.work.read().await;
                 if plans.stopping.load(Ordering::SeqCst) {
                     return;
                 }
                 let svc = clock.clone();
-                let _ = tokio::task::spawn_blocking(move || svc.poll_plans()).await;
+                match tokio::task::spawn_blocking(move || svc.poll_plans()).await {
+                    Ok(Ok(at)) => at,
+                    _ => Some(crate::service::now().saturating_add(5)),
+                }
+            };
+            if let Some(at) = deadline {
+                // Recheck wall time after sleep/resume, but never scan without a plan.
+                let delay = Duration::from_secs(at.saturating_sub(crate::service::now()).min(60));
+                tokio::select! {
+                    _ = clock.plan_changed.notified() => {}
+                    _ = tokio::time::sleep(delay) => {}
+                }
+            } else {
+                clock.plan_changed.notified().await;
             }
-            tokio::time::sleep(Duration::from_secs(5)).await;
         }
     });
     loop {

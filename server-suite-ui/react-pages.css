@@ -1,0 +1,81 @@
+/* Operator controls use the same interaction components, with the workbench palette. */
+.suite-fields {
+  border: 0;
+  padding: 0;
+  margin: 0;
+  min-width: 0;
+}
+.suite-fields .path-field-input,
+.suite-fields .numeric-control {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+}
+.suite-fields .path-field-input input,
+.suite-fields .numeric-control input {
+  width: 100%;
+  min-width: 0;
+}
+.suite-fields .numeric-control {
+  max-width: 48rem;
+}
+.suite-fields .numeric-value {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--muted);
+}
+.suite-fields .numeric-value input {
+  width: 7em;
+  font-variant-numeric: tabular-nums;
+}
+.suite-fields .path-field-input button,
+.rollback-dialog .dialog-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.rollback-dialog .dialog-heading {
+  justify-content: space-between;
+}
+.rollback-dialog .dialog-heading h2 {
+  margin: 0;
+}
+.worldpoint-create [role="status"]:empty {
+  display: none;
+}
+.backup-detail,
+.point-choices,
+.suite-fields .field {
+  min-width: 0;
+}
+@media (max-width: 530px) {
+  .suite-fields .numeric-control {
+    grid-template-columns: 1fr;
+  }
+  .suite-fields .numeric-value {
+    justify-content: flex-start;
+  }
+}
+
+.suite-fields input[type="range"],
+.suite-fields input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+.point-storage {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px 18px;
+  border-top: 1px solid var(--border);
+  margin-top: 18px;
+  padding-top: 14px;
+}
+.point-storage p {
+  margin: 4px 0 0;
+}
+
+.point-list-heading {display:flex;align-items:center;justify-content:space-between;gap:12px;}
+.point-list-heading h2 {margin:0;}

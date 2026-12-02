@@ -2,16 +2,11 @@ import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
 import { fileURLToPath } from "node:url";
-import { createRequire } from "node:module";
+import { buildSuiteAssets } from "./server-suite-assets.mjs";
 import { spawnSync } from "node:child_process";
 import { createHash, createPublicKey, sign } from "node:crypto";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
-const frontend = createRequire(path.join(root, "frontend/package.json"));
-const { createElement } = frontend("react");
-const { renderToStaticMarkup } = frontend("react-dom/server");
-const icons = frontend("lucide-react");
-const { buildSync } = frontend("esbuild");
 const [binary, privateKey, destination, permissionBridge] = process.argv.slice(2);
 if (!binary || !privateKey || !destination || !permissionBridge) {
   throw Error(
@@ -39,100 +34,9 @@ try {
     ]),
   ]);
   const files = {};
+  const ui = buildSuiteAssets();
   for (const [name, source] of inputs) {
-    let bytes = fs.readFileSync(source);
-    if (name === "index.html") {
-      bytes = Buffer.from(
-        bytes
-          .toString("utf8")
-          .replace(
-            "__NAV_ICONS__",
-            [
-              "Users",
-              "LayoutDashboard",
-              "SlidersHorizontal",
-              "FileCog",
-              "Play",
-              "Square",
-              "Puzzle",
-              "Archive",
-              "Plus",
-              "FolderOpen",
-              "ArrowUpRight",
-              "Server",
-            ]
-              .map(
-                (key) =>
-                  `<template id="icon-${key}">${renderToStaticMarkup(createElement(icons[key], { size: 18, strokeWidth: 1.65, "aria-hidden": true }))}</template>`,
-              )
-              .join(""),
-          ),
-      );
-    } else if (name === "console.js") {
-      const yaml = buildSync({
-        stdin: {
-          contents:
-            'export {parseDocument, isMap, isSeq, isScalar} from "yaml";',
-          resolveDir: path.join(root, "frontend"),
-        },
-        platform: "browser",
-        bundle: true,
-        write: false,
-        format: "iife",
-        globalName: "SuiteYaml",
-        minify: true,
-        banner: {
-          js:
-            "/*\n" +
-            fs.readFileSync(
-              path.join(
-                path.dirname(frontend.resolve("yaml/package.json")),
-                "LICENSE",
-              ),
-              "utf8",
-            ) +
-            "\n*/",
-        },
-      }).outputFiles[0].contents;
-      bytes = Buffer.concat([
-        bytes,
-        Buffer.from("\n"),
-        buildSync({
-          entryPoints: [path.join(root, "frontend/src/lib/actionHints.ts")],
-          format: "iife", globalName: "SuiteActionHints", bundle: true, write: false,
-          footer: { js: "const dismissSuiteHint = SuiteActionHints.installActionHints();" },
-        }).outputFiles[0].contents,
-        buildSync({
-          stdin: {contents: 'export {Virtualizer, observeElementRect, observeElementOffset, elementScroll} from "@tanstack/virtual-core";', resolveDir: path.join(root,"frontend")},
-          platform: "browser", bundle: true, write: false, format: "iife", globalName: "SuiteVirtual", minify: true,
-          banner: {js: "/*\n" + fs.readFileSync(path.join(root, "frontend/node_modules/@tanstack/virtual-core/LICENSE"), "utf8") + "\n*/"},
-        }).outputFiles[0].contents,
-        yaml,
-        ...[
-          "workspace.js",
-          "panels.js",
-          "dashboard.js",
-          "virtual-list.js",
-          "jvm-editor.js",
-          "terminal.js",
-          "config-editor.js",
-          "backup-timeline.js",
-          "worldpoints.js",
-          "duty.js",
-        ].flatMap((entry) => [
-          Buffer.from("\n"),
-          fs.readFileSync(path.join(root, "server-suite-ui", entry)),
-        ]),
-      ]);
-    } else if (name === "console.css") {
-      bytes = Buffer.concat([
-        fs.readFileSync(path.join(root, "frontend/src/launcher-theme.css")),
-        bytes,
-        fs.readFileSync(path.join(root,"server-suite-ui/duty.css")),
-        fs.readFileSync(path.join(root,"server-suite-ui/workspace.css")),
-        fs.readFileSync(path.join(root,"frontend/src/components/action-hints.css")),
-      ]);
-    }
+    const bytes = ui[name] ?? fs.readFileSync(source);
     fs.writeFileSync(path.join(dir, name), bytes);
     files[name] = {
       size: bytes.length,

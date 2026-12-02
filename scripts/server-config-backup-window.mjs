@@ -137,7 +137,7 @@ export async function checkConfigBackup({ inFrame, poll, capture, root }) {
   await poll(()=>inFrame('document.querySelector("#notice").textContent.includes("已回退世界")'),"world rollback published");
   assert.equal(await get("world/playerdata/alex.dat"),"old inventory");
   await assert.rejects(get("world/newer.dat"),{code:"ENOENT"});
-  assert.ok(await inFrame('document.querySelector(".point-choices").textContent.includes("回退前 · 自动留底")'));
+  await poll(()=>inFrame('document.querySelector(".point-choices")?.textContent.includes("回退前 · 自动留底")'),"safety point appears");
   assert.equal(await get("server.properties"),properties);
   await click("整服备份");
   await poll(

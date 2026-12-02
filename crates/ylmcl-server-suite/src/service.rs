@@ -17,6 +17,7 @@ pub struct Service {
     registry: Mutex<()>,
     disk: tokio::sync::Semaphore,
     schedule: Mutex<()>,
+    pub(crate) plan_changed: tokio::sync::Notify,
     servers: Mutex<HashMap<String, Arc<Mutex<Server>>>>,
 }
 #[derive(Default)]
@@ -117,10 +118,12 @@ impl Service {
             registry: Mutex::new(()),
             disk: tokio::sync::Semaphore::new(2),
             schedule: Mutex::new(()),
+            plan_changed: tokio::sync::Notify::new(),
             servers: Mutex::new(HashMap::new()),
         }
     }
-    pub fn poll_plans(&self) -> Result<(), String> {
+    pub fn poll_plans(&self) -> Result<Option<u64>, String> {
+        let mut next_due: Option<u64> = None;
         for row in registry::instances(&self.data)?.as_array().unwrap() {
             let id = field(row, "id")?;
             let dir = self.data.join("servers").join(id);
@@ -131,6 +134,7 @@ impl Service {
             }
             let due = plan["at"].as_u64().ok_or("无效维护日期")?;
             if due > now() {
+                next_due = Some(next_due.map_or(due, |other| other.min(due)));
                 continue;
             }
             let request = plan["request"].clone();
@@ -140,6 +144,8 @@ impl Service {
                 self.dispatch(request.clone())
             };
             if result.as_ref().err().is_some_and(|e| e == DISK_BUSY) {
+                let retry = now().saturating_add(5);
+                next_due = Some(next_due.map_or(retry, |other| other.min(retry)));
                 continue;
             }
             let _guard = self.schedule.lock().map_err(|e| e.to_string())?;
@@ -156,7 +162,7 @@ impl Service {
                 )?;
             }
         }
-        Ok(())
+        Ok(next_due)
     }
     pub fn idle(&self) -> bool {
         self.servers.lock().is_ok_and(|map| {
@@ -271,9 +277,22 @@ impl Service {
             return registry::register(&self.data, &dest);
         }
         let svc = self.clone();
-        tokio::task::spawn_blocking(move || svc.dispatch(req))
-            .await
-            .map_err(|e| e.to_string())?
+        tokio::task::spawn_blocking(move || {
+            if matches!(
+                req["op"].as_str(),
+                Some("createWorldPoint" | "createOnlinePoint")
+            ) {
+                let id = field(&req, "id")?;
+                registry::resolve(&svc.data, id)?;
+                let dir = svc.data.join("servers").join(id);
+                return crate::worldpoints::activity::track(&dir, &req, || {
+                    svc.dispatch(req.clone())
+                });
+            }
+            svc.dispatch(req)
+        })
+        .await
+        .map_err(|e| e.to_string())?
     }
     // The caller holds the registry writer lock; the original JVM remains independently available.
     fn trial(&self, dir: &Path, req: &Value) -> Result<Value, String> {
@@ -429,6 +448,7 @@ impl Service {
             });
         }
         match op {
+            "pointActivity" => return crate::worldpoints::activity::read(&dir),
             "worldPoints" => return crate::worldpoints::list(&dir),
             "worldPointRestoreOptions" => {
                 let _guard = registry::guard(&self.data, id, &root)?;
@@ -496,6 +516,23 @@ impl Service {
             server.lease = None
         }
         match op {
+            "createWorldPoint" => {
+                if !stopped {
+                    return Err("请先保存并停服，再创建世界回退点。".into());
+                }
+                let _registration = FileLease::try_acquire(&dir.join("registration.lease"), true)
+                    .map_err(|e| e.to_string())?
+                    .ok_or("这台服正在解除管理")?;
+                return with_receipt(&dir, &req, || {
+                    let _lease = FileLease::try_acquire(&root.join(".ylmcl-server.lease"), false)
+                        .map_err(|e| e.to_string())?
+                        .ok_or("其他管理进程正在使用此服务端")?;
+                    let _worlds = world_locks(&root)?;
+                    crate::rollback::recover(&root, &dir)?;
+                    drop(server);
+                    crate::worldpoints::capture(&dir, &root, &req)
+                });
+            }
             "onlinePointMode" => {
                 return crate::worldpoints::online::mode(
                     &dir,
@@ -556,6 +593,7 @@ impl Service {
                             return Err("预约已更换，请刷新后再取消".into());
                         }
                         store(&file, &Value::Null)?;
+                        self.plan_changed.notify_one();
                         return Ok(Value::Null);
                     }
                     let at = req["at"]
@@ -587,6 +625,7 @@ impl Service {
                     }
                     let plan = json!({"at":at,"state":"waiting","request":request});
                     store(&file, &plan)?;
+                    self.plan_changed.notify_one();
                     Ok(plan)
                 };
                 return if op == "schedule" {
@@ -762,7 +801,6 @@ impl Service {
             | "discardOnlinePoint"
             | "backup"
             | "applyWorldPoint"
-            | "createWorldPoint"
             | "restoreScoped"
             | "maintain"
             | "promote"
@@ -785,7 +823,6 @@ impl Service {
                         | "backup"
                         | "restoreScoped"
                         | "applyWorldPoint"
-                        | "createWorldPoint"
                 )
             {
                 let lease = FileLease::try_acquire(&root.join(".ylmcl-server.lease"), false)
@@ -833,11 +870,6 @@ impl Service {
                     crate::worldpoints::apply(&dir, &root, &req)
                 }
                 "applyWorldPoint" => Err("请保存并停服后再回退世界。".into()),
-                "createWorldPoint" if stopped => {
-                    let _guards = world_locks(&root)?;
-                    crate::worldpoints::capture(&dir, &root, &req)
-                }
-                "createWorldPoint" => Err("请先保存并停服，再创建世界回退点。".into()),
                 "backup" if stopped => {
                     let _guards = world_locks(&root)?;
                     backup::backup(&root, &vault)
@@ -1014,5 +1046,36 @@ pub(crate) fn read_optional(path: &Path) -> Result<Value, String> {
         Ok(bytes) => serde_json::from_slice(&bytes).map_err(|e| e.to_string()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Value::Null),
         Err(e) => Err(e.to_string()),
+    }
+}
+
+#[cfg(test)]
+mod schedule_tests {
+    use super::*;
+
+    #[test]
+    fn empty_clock_parks_and_waiting_clock_uses_the_earliest_deadline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let data = tmp.path().join("manager");
+        fs::create_dir_all(&data).unwrap();
+        let svc = Service::new(data.clone());
+        assert_eq!(svc.poll_plans().unwrap(), None);
+        let times = [now() + 800, now() + 400];
+        for (i, at) in times.iter().enumerate() {
+            let root = tmp.path().join(format!("server-{i}"));
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("server.properties"), "server-port=25565").unwrap();
+            let registered = registry::register(&data, &root).unwrap();
+            let dir = data
+                .join("servers")
+                .join(registered["id"].as_str().unwrap());
+            fs::create_dir_all(&dir).unwrap();
+            store(
+                &dir.join("schedule.json"),
+                &json!({"state":"waiting","at":at}),
+            )
+            .unwrap();
+        }
+        assert_eq!(svc.poll_plans().unwrap(), Some(times[1]));
     }
 }

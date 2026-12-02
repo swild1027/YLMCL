@@ -51,7 +51,7 @@ public class TerminalFixture {
 export async function checkJvmEditor({ inFrame, capture }) {
   const toggle = 'document.querySelector(".jvm-toolbar button").click()';
   await inFrame(`${toggle}; const flags = document.querySelector(".jvm-source textarea");
-    flags.value = '-Xms256M -Xmx640M "-Dfixture.label=Hello World"'; flags.dispatchEvent(new Event("input")); void 0`);
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(flags,'-Xms256M -Xmx640M "-Dfixture.label=Hello World"'); flags.dispatchEvent(new Event("input",{bubbles:true})); void 0`);
   await capture("jvm-source");
   await inFrame(`${toggle}; void 0`);
   assert.equal(
@@ -59,7 +59,7 @@ export async function checkJvmEditor({ inFrame, capture }) {
     "640",
   );
   await inFrame(`const slider = document.querySelector('input[type=range]');
-    slider.value = 768; slider.dispatchEvent(new Event("input")); void 0`);
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(slider,'768'); slider.dispatchEvent(new Event("input",{bubbles:true})); void 0`);
   const checkbox =
     'document.querySelector(".jvm-visual input[type=checkbox]").click()';
   await inFrame(`${checkbox}; ${toggle}; void 0`);
@@ -76,7 +76,7 @@ export async function checkJvmEditor({ inFrame, capture }) {
   await capture("jvm-controls");
 }
 
-export async function checkTerminal({ inFrame, poll, capture }) {
+export async function checkTerminal({ inFrame, poll, capture, cpuSample }) {
   const click = (text) =>
     inFrame(
       `[...document.querySelectorAll("nav button, #content button")].find(b=>b.textContent===${JSON.stringify(text)}).click();void 0`,
@@ -143,8 +143,13 @@ export async function checkTerminal({ inFrame, poll, capture }) {
     return field.value;
   })()`);
   assert.equal(recall, "tps-ok");
+  const cpuBefore = await cpuSample();
+  const burstStart = performance.now();
   await command("flood");
   await poll(async () => (await output()).includes("bulk-row-9999"), "latest line after 10,000 records");
+  const burstMs = Math.round(performance.now() - burstStart);
+  const cpuAfter = await cpuSample();
+  if (cpuBefore !== null && cpuAfter !== null) console.log("Terminal renderer task CPU during burst (ms):",Math.round((cpuAfter-cpuBefore)*1000));
   const count = await inFrame('document.querySelectorAll(".terminal-line").length');
   assert.ok(count > 0 && count < 100, "terminal only mounts its viewport");
   const selection = await inFrame(`(() => {
@@ -173,5 +178,5 @@ export async function checkTerminal({ inFrame, poll, capture }) {
   await poll(()=>inFrame('getSelection().toString().includes("bulk-row-9000") && window.selectedReceiptNode.isConnected'),"native selection survived eviction");
   await inFrame('getSelection().removeAllRanges();void 0');
   await poll(()=>inFrame('!window.selectedReceiptNode.isConnected'),"release reading snapshot");
-  console.log("10,000 console messages:", count, "mounted rows; native selection spans the retained 1,000");
+  console.log("10,000 console messages:", count, "mounted rows;", burstMs, "ms to observe final row (includes test sampling); native selection spans the retained 1,000");
 }

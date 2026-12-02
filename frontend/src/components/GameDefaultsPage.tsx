@@ -27,6 +27,9 @@ import {
   type MemoryCapacity,
 } from "../lib/nativeVersionsGateway";
 
+// A temporary workspace switch must not persist a private launch command to disk.
+let returningDraft: { saved: LaunchDefaults; draft: LaunchDefaults; lastFixed: number } | undefined;
+
 export default function GameDefaultsPage({onRepairReturn}:{onRepairReturn?:()=>void}) {
   const [capacity, setCapacity] = useState<MemoryCapacity>();
   const [capacityError, setCapacityError] = useState("");
@@ -63,7 +66,15 @@ export default function GameDefaultsPage({onRepairReturn}:{onRepairReturn?:()=>v
     launchDefaults.read().then(
       (result) => {
         if (live) {
-          setDraft(result);
+          const resume = returningDraft;
+          returningDraft = undefined;
+          if (resume && JSON.stringify(resume.saved) === JSON.stringify(result)) {
+            setDraft(resume.draft);
+            setLastFixed(resume.lastFixed);
+          } else {
+            setDraft(result);
+            if (resume) setNotice("默认值已由另一处修改，已重新读取，没有覆盖新设置。");
+          }
           setSaved(result);
           setError("");
         }
@@ -76,6 +87,11 @@ export default function GameDefaultsPage({onRepairReturn}:{onRepairReturn?:()=>v
       live = false;
     };
   }, [revision]);
+  useEffect(() => () => {
+    if (location.hash === "#server-console" && saved && draft && JSON.stringify(saved) !== JSON.stringify(draft)) {
+      returningDraft = {saved, draft, lastFixed};
+    }
+  }, [saved, draft, lastFixed]);
   if (!draft || !saved)
     return (
       <p role={error ? "alert" : "status"}>
