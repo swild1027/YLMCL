@@ -37,6 +37,8 @@ const pages = {
   config: "配置文件",
   logs: "终端",
   plugins: "模组插件",
+  maintenance:"待执行改动",
+  downloads: "下载中心",
   players: "玩家管理",
   backups: "整服备份",
   points: "世界回退点",
@@ -48,7 +50,7 @@ const pages = {
 const areas = [
   {label:"运行", icon:"LayoutDashboard", pages:["overview","logs","history","preferences"]},
   {label:"玩家", icon:"Users", pages:["players"]},
-  {label:"配置与扩展", icon:"SlidersHorizontal", pages:["config","plugins","startup"]},
+  {label:"配置与扩展", icon:"SlidersHorizontal", pages:["config","plugins","maintenance","startup"]},
   {label:"备份", icon:"Archive", pages:["points","backups"]},
 ];
 let returnContext;
@@ -669,7 +671,7 @@ let releasePage;
 function mountSuitePage(view, kind, stateBadge) {
   const id = server;
   releasePage = SuiteViews.mount(view, kind, {
-    id, caption: serverCaption(), current: () => view.isConnected, rpc: (op, args) => rpc(op, {...args, id}),
+    id, caption: serverCaption(), remote: !!servers.find(s=>s.id===id)?.provider, openCreation:()=>{if(view.isConnected) void show("create").catch(e=>note(e.message));}, openDownloads:()=>{if(view.isConnected) void show("downloads").catch(e=>note(e.message));}, focusFile:openedTarget?.kind==="plugin"?openedTarget.id:undefined, attachTodo:(parent,file)=>addTodoAction(parent,{kind:"plugin",id:file}), openMaintenance:()=>{if(view.isConnected) void show("maintenance").catch(e=>note(e.message));}, current: () => view.isConnected, rpc: (op, args) => rpc(op, {...args, id}),
     notify: message => { if (view.isConnected) note(message); },
     draft: key => drafts.get(id+"|"+key),
     edit: (key,value) => {
@@ -698,21 +700,22 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
   page = next;
   note("");
   const current = servers.find((s) => s.id === server);
-  if (!current && page !== "create") page = "servers";
-  if (Boolean(current?.provider) && !["overview","logs","config","panelBackups","servers","create"].includes(page)) page = "overview";
+  if (!current && !["downloads","create"].includes(page)) page = "servers";
+  if (Boolean(current?.provider) && !["overview","logs","config","panelBackups","servers","create","downloads"].includes(page)) page = "overview";
   rememberView();
   $("main").scrollTop = 0;
   document.body.dataset.page = page;
   $("h1").textContent =
     { servers: "我的服务器", create: "新建服务端" }[page] || pages[page];
-  $("#page-target").textContent = current && !["servers", "create", "overview"].includes(page) ? current.name : "";
+  $("#page-target").textContent = current && !["servers", "create", "overview", "downloads"].includes(page) ? current.name : "";
   const nav = $("aside nav");
   nav.replaceChildren();
   const remote = Boolean(current?.provider);
   if (remote && page === "logs") $("h1").textContent = current.provider === "pterodactyl" ? "日志文件" : "运行输出";
-  const availableAreas = remote ? [{label:"运行", icon:"LayoutDashboard", pages:["overview","logs"]},{label:"配置文件", icon:"FileCog", pages:["config"]},{label:"备份",icon:"Archive",pages:["panelBackups"]}] : areas;
+  const serverAreas = remote ? [{label:"运行", icon:"LayoutDashboard", pages:["overview","logs"]},{label:"配置文件", icon:"FileCog", pages:["config"]},{label:"备份",icon:"Archive",pages:["panelBackups"]}] : areas;
+  const availableAreas = [...(current ? serverAreas : []), {label:"下载中心",icon:"Download",pages:["downloads"]}];
   const activeArea = availableAreas.find(area => area.pages.includes(page));
-  if (current) for (const area of availableAreas) {
+  for (const area of availableAreas) {
     const b = taskButton("", () => show(area.pages[0]));
     b.append($("#icon-" + area.icon).content.cloneNode(true), el("span", area.label));
     b.title = area.label;
@@ -743,6 +746,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
     const source = [...$("#content").querySelectorAll("button")].find(b=>b.textContent===origin.focus);
     (source || $("main")).focus({preventScroll:true});
   }));
+  if (page === "downloads") { mountSuitePage(view,"downloads"); return; }
   if (remote && !["servers","create"].includes(page)) {
     await renderPanelWorkspace(view, current, page);
     return;
@@ -755,6 +759,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
     renderServerLibrary(view);
     return;
   }
+  if(page==="plugins"){mountSuitePage(view,"plugins");if(openedTarget?.kind==="plugin")openedTarget=undefined;return;}
   if (page === "startup") {
     const form = el("div");
     view.append(form);
@@ -766,7 +771,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
     await renderConfigEditor(view);
     return;
   }
-  if (page === "history" || page === "plugins") {
+  if (page === "history") {
     const receipt=el("div");view.append(receipt);
     const recordId=openedTarget?.kind==="maintenance"?openedTarget.id:undefined;
     await drawMaintenanceRecord(receipt,recordId);
@@ -791,7 +796,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
   if (page === "overview") view.append(summary);
   else $("#page-target").replaceChildren(summary);
   let reviewed;
-  if (lineage && page === "plugins") {
+  if (lineage && page === "maintenance") {
     const l = el("label", null, "toggle");
     reviewed = el("input");
     reviewed.type = "checkbox";
@@ -816,196 +821,8 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
   } else if (page === "players") {
     renderPlayers(view, status);
     await renderPermissions(view);
-  } else if (page === "plugins") {
-    const [items, plan, prefs] = await Promise.all([
-      rpc("plugins"),
-      rpc("pending"),
-      rpc("preferences"),
-    ]);
-    const pending = plan.changes;
-    const a = group(view, "下次维护");
-    if(pending.length) addTodoAction(a,{kind:"draft",id:plan.revision,version:plan.revision});
-    for (const p of pending) {
-      const item = entry(
-        a,
-        p.name,
-        {
-          config: "修改配置",
-          install: "安装或更新",
-          disable: "停用并保留数据",
-        }[p.kind] +
-          " · " +
-          p.target,
-      );
-      if (p.kind === "config") {
-        const diff = el("details");
-        diff.append(
-          el("summary", "对照原文与草稿"),
-          el("pre", safeConfigPreview(p.before)),
-          el("pre", safeConfigPreview(p.after)),
-        );
-        const reveal=fold(diff,"在本机展开完整原文");
-        reveal.addEventListener("toggle",()=>{if(reveal.open&&!reveal.querySelector("pre"))reveal.append(el("pre",p.before),el("pre",p.after));});
-        item.append(diff);
-      }
-      item.append(
-        button("移出草稿", async () => {
-          await rpc("discard", { target: p.target });
-          await show("plugins");
-        }),
-      );
-    }
-    const jar = field(a, "新版插件 JAR", "stage", "jar");
-    row(
-      a,
-      button(
-        "加入维护草稿",
-        async () => {
-          await rpc("stage", { jar: jar.value });
-          await show("plugins");
-        },
-        true,
-        "先记下要更换的插件，不会马上改动正在运行的服。等你确认执行维护时才应用。",
-      ),
-    );
-    if (pending.length) {
-      const facts = await rpc("details"),
-        java = field(a, "重启使用的 Java", "java", "java", prefs.java || ""),
-        core = field(
-          a,
-          "服务端 JAR",
-          "launchJar",
-          null,
-          launchJar(facts, prefs),
-        );
-      a.append(el("p", "将正常停服、备份整个服务端、应用草稿并重新启动。"));
-      row(
-        a,
-        maintenancePreview(a,()=>({java:java.value,jar:core.value,revision:plan.revision,reviewedExternal:!!reviewed?.checked})),
-      );
-    }
-    const timing = group(view, "定时维护");
-    const planTime = await rpc("scheduleInfo");
-    if (planTime) {
-      entry(
-        timing,
-        new Date(planTime.at * 1000).toLocaleString(),
-        planTime.error ||
-          { waiting: "等待执行", done: "已完成", failed: "失败" }[
-            planTime.state
-          ],
-      );
-      if (planTime.state === "waiting")
-        timing.append(
-          button("取消计划", async () => {
-            await rpc("cancelSchedule",{scheduledRequest:planTime.request.requestId});
-            await show("plugins");
-          }),
-        );
-    }
-    if (pending.length) {
-      const when = field(timing, "执行时间（本机时间）", "due");
-      when.type = "datetime-local";
-      timing.append(
-        el(
-          "p",
-          "保持电脑开机。关闭窗口后管理器继续等待，错过五分钟会记录为未执行。",
-        ),
-        button("安排本次维护", async () => {
-          const java = drafts.get(server + "|java") || prefs.java,
-            jar = drafts.get(server + "|launchJar") || prefs.jar;
-          await mutate("schedule", {
-            at: Math.floor(new Date(when.value).valueOf() / 1000),
-            java,
-            jar,
-            revision: plan.revision,
-            reviewedExternal: !!reviewed?.checked,
-          });
-        }),
-      );
-    }
-    const tpl = group(view, "维护模板");
-    const name = field(tpl, "模板名称", "templateName");
-    const names = await rpc("templates");
-    if (pending.length)
-      tpl.append(
-        button("保存当前草稿为模板", async () => {
-          await rpc("saveTemplate", { name: name.value.trim() });
-          await show("plugins");
-        }),
-      );
-    for (const n of names)
-      tpl.append(
-        button("载入 " + n, async () => {
-          await rpc("loadTemplate", { name: n });
-          await show("plugins");
-        }),
-      );
-    const b = group(view, "目录中的插件");
-    if (!items.length) b.append(el("p", "尚未识别到插件。"));
-    for (const item of items) {
-      const r = entry(
-        b,
-        item.name,
-        item.error ||
-          [
-            item.version,
-            item.file,
-            "运行时启用状态未知",
-            (item.commands || []).map((c) => "/" + c).join(" "),
-          ]
-            .filter(Boolean)
-            .join(" · "),
-      );
-      if (!item.error) addTodoAction(r,{kind:"plugin",id:item.file});
-      if (openedTarget?.kind==="plugin" && openedTarget.id===item.file) { r.tabIndex=-1;r.focus();openedTarget=undefined; }
-      if (!item.error)
-        r.append(
-          button("下次维护停用", async () => {
-            await rpc("disable", { target: item.file });
-            await show("plugins");
-          }),
-        );
-    }
-    view.insertBefore(b,a);
-    if (lineage) {
-      const panel = group(view, "提交到正式服维护");
-      const target = field(
-        panel,
-        "单个插件或插件配置路径",
-        "promoteTarget",
-        null,
-        "plugins/",
-      );
-      panel.append(
-        button("加入正式服维护草稿", async () => {
-          await rpc("promote", {
-            id: lineage.source,
-            cloneId: server,
-            target: target.value,
-            requestId: intent(),
-          });
-          note("已加入正式服的维护草稿");
-        }),
-      );
-    }
-    const commands = group(view, "查询命令归属"),
-      query = field(commands, "命令名称", "lookup");
-    commands.append(
-      button("查询声明", () => {
-        const key = query.value.trim().replace(/^\//, "").toLowerCase();
-        const owners = items.filter((i) =>
-          i.commands?.some((c) => c.toLowerCase() === key),
-        );
-        note(
-          owners.length
-            ? owners.map((i) => i.name).join("、") +
-                " 在插件描述中声明此命令" +
-                (owners.length > 1 ? "，存在重名" : "")
-            : "未找到声明，运行时注册的命令需要在服务端核对",
-        );
-      }),
-    );
+  } else if (page === "maintenance") {
+    await renderMaintenance(view,lineage,reviewed,status);
   } else if (page === "points") {
     mountSuitePage(view, "points", state);
   } else if (page === "backups") {
@@ -1235,7 +1052,7 @@ $("#server").onchange = (e) => {
     return;
   }
   await show(
-    server &&
+    view?.page === "downloads" && !view.cold ? "downloads" : server &&
       view?.server === server &&
       (pages[view.page] || view.page === "servers")
       ? view.page

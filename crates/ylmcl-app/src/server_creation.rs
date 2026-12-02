@@ -15,7 +15,7 @@ impl AppService {
         query.category = AcquisitionCategory::Modpack;
         match query.source {
             ResourceSource::Modrinth => {
-                resource_source::search_server_packs(&self.client, &self.config, query).await
+                resource_source::search_server_resources(&self.client, &self.config, query).await
             }
             ResourceSource::CurseForge => self.search_resources(query).await,
         }
@@ -111,5 +111,121 @@ impl AppService {
             return Ok(runtime.path);
         }
         Ok(self.ensure_launch_java(major).await?.path)
+    }
+}
+
+fn catalog_loader(loader: &str) -> Result<AcquisitionCategory, CommandError> {
+    match loader {
+        "bukkit" | "spigot" | "paper" | "forge" | "neoforge" | "fabric" => {
+            Ok(AcquisitionCategory::Mod)
+        }
+        "datapack" => Ok(AcquisitionCategory::DataPack),
+        _ => Err(CommandError::invalid_argument("请选择受支持的服主资源类型")),
+    }
+}
+
+impl AppService {
+    pub async fn server_dependency_titles(
+        &self,
+        ids: &[String],
+    ) -> Result<std::collections::BTreeMap<String, String>, CommandError> {
+        resource_source::dependency_titles(&self.client, &self.config, ids).await
+    }
+    pub async fn search_server_extensions(
+        &self,
+        mut query: ResourceQuery,
+    ) -> Result<ResourceQueryResult, CommandError> {
+        query.category = catalog_loader(query.loader.as_deref().unwrap_or(""))?;
+        query.source = ResourceSource::Modrinth;
+        resource_source::search_server_resources(&self.client, &self.config, query).await
+    }
+
+    pub async fn server_extension_files(
+        &self,
+        mut input: ResourceFilesRequest,
+        pin: Option<&str>,
+    ) -> Result<(String, ResourceFilesResponse), CommandError> {
+        catalog_loader(input.loader.as_deref().unwrap_or(""))?;
+        input.source = ResourceSource::Modrinth;
+        let title =
+            resource_source::server_extension_title(&self.client, &self.config, &input.project_id)
+                .await?;
+        let suffix = if input.loader.as_deref() == Some("datapack") {
+            ".zip"
+        } else {
+            ".jar"
+        };
+        Ok((
+            title,
+            resource_source::list_files(&self.client, &self.config, input, Some(suffix), pin)
+                .await?,
+        ))
+    }
+
+    pub async fn fetch_server_extension(
+        &self,
+        choice: &ylmcl_contract::ServerExtensionChoice,
+        directory: &std::path::Path,
+    ) -> Result<(String, PathBuf), CommandError> {
+        let category = catalog_loader(&choice.loader)?;
+        let title =
+            resource_source::server_extension_title(&self.client, &self.config, &choice.project_id)
+                .await?;
+        let file = resource_source::resolve_file(
+            &self.client,
+            &self.config,
+            &choice.project_id,
+            &choice.game_version,
+            Some(&choice.loader),
+            &choice.file_id,
+        )
+        .await?;
+        let filename = resource_source::safe_file_name(&file.file_name)?;
+        let suffix = if category == AcquisitionCategory::DataPack {
+            ".zip"
+        } else {
+            ".jar"
+        };
+        if file.version_id != choice.file_id
+            || file.sha1 != choice.sha1
+            || filename != choice.file_name
+            || !filename.to_ascii_lowercase().ends_with(suffix)
+        {
+            return Err(CommandError::invalid_argument(
+                "发行文件已变化，请刷新版本后重新选择",
+            ));
+        }
+        let url = reqwest::Url::parse(&file.url)
+            .map_err(|_| CommandError::invalid_argument("无效下载来源"))?;
+        if url.scheme() != "https"
+            || url.host_str() != Some("cdn.modrinth.com")
+            || url.port().is_some()
+            || !url.username().is_empty()
+            || url.password().is_some()
+        {
+            return Err(CommandError::invalid_argument(
+                "这不是 Modrinth 发布的下载地址",
+            ));
+        }
+        const LIMIT: u64 = 512 * 1024 * 1024;
+        if file.size == 0 || file.size > LIMIT {
+            return Err(CommandError::invalid_argument(
+                "来源缺少文件大小或文件超过 512 MiB",
+            ));
+        }
+        let target = directory.join(filename);
+        let spec =
+            ylmcl_download::DownloadSpec::new([file.url.as_str()], file.sha1, Some(file.size));
+        self.transfer_sha1_file(
+            None,
+            &spec,
+            &target,
+            ylmcl_download::DownloadOptions {
+                max_bytes: Some(file.size),
+                ..Default::default()
+            },
+        )
+        .await?;
+        Ok((title, target))
     }
 }

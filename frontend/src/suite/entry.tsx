@@ -1,3 +1,5 @@
+import { InstalledExtensions } from "./InstalledExtensions";
+import { DownloadCenter } from "./catalog/DownloadCenter";
 import { createRoot } from "react-dom/client";
 import { Startup } from "./Startup";
 import { WorldPoints } from "./WorldPoints";
@@ -6,12 +8,20 @@ export { backupSize } from "./pointPresentation";
 
 export function mount(
   where: HTMLElement,
-  page: "startup" | "points",
+  page: "startup" | "points" | "downloads" | "plugins",
   ctx: PageContext,
 ) {
   const root = createRoot(where);
   root.render(
-    page === "startup" ? <Startup ctx={ctx} /> : <WorldPoints ctx={ctx} />,
+    page === "plugins" ? (
+      <InstalledExtensions ctx={ctx} />
+    ) : page === "downloads" ? (
+      <DownloadCenter ctx={ctx} />
+    ) : page === "startup" ? (
+      <Startup ctx={ctx} />
+    ) : (
+      <WorldPoints ctx={ctx} />
+    ),
   );
   return () => root.unmount();
 }

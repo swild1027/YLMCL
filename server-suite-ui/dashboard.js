@@ -216,7 +216,7 @@ async function renderDashboard(
         openedTarget = {server,kind:"backup",id:result.id};
         return openFromOverview("backups");
       }));
-      if (key === "showMaintenance" && result.count) item.append(taskButton("查看维护草稿", () => openFromOverview("plugins")));
+      if (key === "showMaintenance" && result.count) item.append(taskButton("查看维护草稿", () => openFromOverview("maintenance")));
     }).catch((e) => { if (detail.isConnected) detail.textContent = e.message; });
   }
   entry(information, "目录", current.root.replace(/^\\\\\?\\/, ""));

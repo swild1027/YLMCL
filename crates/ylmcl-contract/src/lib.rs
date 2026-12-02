@@ -20,7 +20,7 @@ pub use java::{
 mod mods;
 mod server_creation;
 mod settings;
-pub use server_creation::{ServerPackChoice, ServerPackCompanion, ServerPackDownload};
+pub use server_creation::{ServerExtensionChoice, ServerPackChoice, ServerPackCompanion, ServerPackDownload};
 mod tasks;
 mod versions;
 pub use tasks::{

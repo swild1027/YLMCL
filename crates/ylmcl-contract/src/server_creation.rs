@@ -30,3 +30,14 @@ pub struct ServerPackCompanion {
     pub sha1: String,
     pub size: u64,
 }
+
+/// Pins the artifact displayed by the server catalog. The caller never supplies a URL.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct ServerExtensionChoice {
+    pub project_id: String,
+    pub file_id: String,
+    pub game_version: String,
+    pub loader: String,
+    pub sha1: String,
+    pub file_name: String,
+}

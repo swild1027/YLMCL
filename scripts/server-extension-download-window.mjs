@@ -1,0 +1,167 @@
+// Explicit online acceptance: read public Modrinth releases; never execute the downloaded JARs.
+import assert from "node:assert/strict";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { createHash } from "node:crypto";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+const exec = promisify(execFile);
+
+export async function checkExtensionDownload({
+  inFrame,
+  invoke,
+  poll,
+  capture,
+  viewport,
+  dir,
+  data,
+}) {
+  const call = (op, args = {}) =>
+    invoke("suite_request", { request: { op, ...args } });
+  async function fixture(kind) {
+    const root = path.join(dir, kind + " 目录试验服"),
+      inputs = path.join(dir, kind + " bootstrap");
+    await fs.mkdir(path.join(inputs, "META-INF"), { recursive: true });
+    await fs.mkdir(root);
+    const main =
+      kind === "Paper"
+        ? "io.papermc.paperclip.Main"
+        : "net.fabricmc.installer.ServerLauncher";
+    await fs.writeFile(
+      path.join(inputs, "META-INF/MANIFEST.MF"),
+      "Manifest-Version: 1.0\nMain-Class: " + main + "\n",
+    );
+    await fs.writeFile(path.join(inputs, "version.json"), '{"id":"1.20.1"}');
+    await fs.writeFile(
+      path.join(inputs, "install.properties"),
+      "game-version=1.20.1\nfabric-loader-version=0.16.0\n",
+    );
+    await exec(
+      "pwsh",
+      [
+        "-NoProfile",
+        "-Command",
+        "[IO.Compression.ZipFile]::CreateFromDirectory($env:TEST_JAR_INPUT,$env:TEST_JAR_OUTPUT)",
+      ],
+      {
+        windowsHide: true,
+        env: {
+          ...process.env,
+          TEST_JAR_INPUT: inputs,
+          TEST_JAR_OUTPUT: path.join(root, "server.jar"),
+        },
+      },
+    );
+    return { root, id: (await call("register", { root })).id };
+  }
+  const click = (label) =>
+    poll(
+      () =>
+        inFrame(
+          `(()=>{const b=[...document.querySelectorAll("button")].find(n=>!n.disabled && n.getClientRects().length && n.textContent.trim()===${JSON.stringify(label)});if(!b)return false;b.click();return true})()`,
+        ),
+      label,
+      400,
+    );
+  for (const [kind, term, project] of [
+    ["Fabric", "FerriteCore", "uXXizFIs"],
+    ["Paper", "ViaVersion", "P1OZGk5p"],
+  ]) {
+    const { id, root } = await fixture(kind);
+    await inFrame(
+      `(async()=>{await listServers(${JSON.stringify(id)});await show("downloads")})()`,
+    );
+    await poll(
+      () => inFrame('!!document.querySelector(".catalog-search-term input")'),
+      "search controls",
+    );
+    assert.equal(
+      await inFrame('document.querySelector(".catalog-game").value'),
+      "1.20.1",
+    );
+    await inFrame(
+      `(()=>{const input=document.querySelector(".catalog-search-term input");Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(input,${JSON.stringify(term)});input.dispatchEvent(new Event("input",{bubbles:true}));})()`,
+    );
+    await click("搜索");
+    await poll(
+      () =>
+        inFrame(
+          'document.querySelector(".catalog-file-filter h2")?.textContent==="搜索结果"',
+        ),
+      "search submitted inside sandbox",
+    );
+    const searchResult = await poll(
+      () =>
+        inFrame(
+          `document.querySelector('[data-project="${project}"]') ? "found" : document.querySelector(".catalog-feedback[role=alert]")?.innerText || (document.querySelector(".catalog-feedback")?.textContent.includes("没有匹配项目")?"empty":null)`,
+        ),
+      "real " + kind + " catalog",
+      500,
+    );
+    if (searchResult !== "found") await capture(kind + "-来源回执");
+    assert.equal(searchResult, "found");
+    await capture(kind + "-资源搜索");
+    await inFrame(
+      `document.querySelector('[data-project="${project}"]').click();void 0`,
+    );
+    await click("下载并准备安装");
+    const staged = await poll(
+      () =>
+        inFrame(
+          'document.querySelector(".catalog-notice[role=alert]")?.innerText || (document.querySelector(".catalog-notice")?.innerText.includes("待执行改动") ? "staged" : null)',
+        ),
+      kind + " download and stage",
+      800,
+    );
+    assert.equal(staged, "staged");
+    const plan = await call("pending", { id });
+    assert.equal(plan.changes.length, 1);
+    const row = plan.changes[0];
+    assert.equal(row.kind, kind === "Paper" ? "install" : "modInstall");
+    assert.equal(row.choice.project_id, project);
+    const location =
+      kind === "Paper"
+        ? path.join(root, "plugins", row.target)
+        : path.join(root, row.target);
+    await assert.rejects(fs.stat(location), { code: "ENOENT" });
+    const library = await call("extensionLibrary");
+    const item = library.items.find((r) => r.choice.project_id === project);
+    const bytes = await fs.readFile(
+      path.join(
+        data,
+        "server-suite/downloads",
+        item.key,
+        item.choice.file_name,
+      ),
+    );
+    assert.equal(
+      createHash("sha1").update(bytes).digest("hex"),
+      item.choice.sha1,
+    );
+    await click("已下载");
+    await poll(
+      () =>
+        inFrame(
+          'document.querySelector(".catalog-file-list")?.innerText.includes(".jar")',
+        ),
+      "local receipt",
+    );
+    await viewport(390);
+    await poll(
+      () =>
+        inFrame(
+          'innerWidth===390 && document.querySelector("main").scrollWidth<=document.querySelector("main").clientWidth',
+        ),
+      "narrow download shelf fits",
+    );
+    await capture(kind + "-已下载窄窗");
+    await viewport(900);
+    console.log(
+      "PASS",
+      kind,
+      "real catalog → verified file → maintenance draft;",
+      item.choice.file_name,
+      "not written into live server",
+    );
+  }
+}

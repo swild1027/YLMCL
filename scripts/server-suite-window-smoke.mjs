@@ -1,3 +1,5 @@
+import {checkExtensionManager} from "./server-extension-manager-window.mjs";
+import { checkExtensionDownload } from "./server-extension-download-window.mjs";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
@@ -297,6 +299,13 @@ async function verifyWindow() {
     );
   }
   await send("Emulation.clearDeviceMetricsOverride");
+  if(process.argv.includes("--extension-manager-only")){
+    await checkExtensionManager({inFrame,invoke,poll,capture,dir,viewport:width=>send("Emulation.setDeviceMetricsOverride",{width,height:760,deviceScaleFactor:1,mobile:false})});return;
+  }
+  if (process.argv.includes("--extension-download-only")) {
+    await checkExtensionDownload({inFrame,invoke,poll,capture,dir,data,viewport:width=>send("Emulation.setDeviceMetricsOverride",{width,height:760,deviceScaleFactor:1,mobile:false})});
+    return;
+  }
   if (process.argv.includes("--asset-parts-only")) {
     const hover = async (selector) => {
       const origin = await run('(() => {const r=document.querySelector("iframe").getBoundingClientRect();return [r.left,r.top]})()');
@@ -841,7 +850,7 @@ async function verifyWindow() {
   await inFrame('[...document.querySelectorAll("aside nav button")].find(b=>b.textContent==="配置与扩展").click();void 0');
   await navigate("模组插件");
   await poll(
-    () => inFrame('document.body.innerText.includes("查询命令归属")'),
+    () => inFrame('!!document.querySelector(".extension-filter input")'),
     "plugin commands",
   );
   await inFrame('document.querySelector("aside nav button").click();void 0');

@@ -1,0 +1,325 @@
+//! Offline downloads belong to the optional suite, never to a player instance.
+use super::{relay, suite_install};
+use serde_json::{json, Value};
+use sha2::{Digest, Sha256};
+use std::{
+    fs,
+    path::{Path, PathBuf},
+    time::{SystemTime, UNIX_EPOCH},
+};
+use ylmcl_app::AppService;
+use ylmcl_contract::ServerExtensionChoice;
+use ylmcl_storage::{sha1_file, FileLease};
+
+#[derive(Default)]
+pub(crate) struct CatalogTransfers {
+    state: std::sync::Mutex<TransferState>,
+}
+#[derive(Default)]
+struct TransferState {
+    active: std::collections::BTreeMap<String, String>,
+    last_failure: Option<(String, String)>,
+}
+struct Transfer<'a> {
+    owner: &'a CatalogTransfers,
+    key: String,
+}
+impl Drop for Transfer<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.owner.state.lock() {
+            state.active.remove(&self.key);
+        }
+    }
+}
+impl CatalogTransfers {
+    fn begin(&self, choice: &ServerExtensionChoice) -> Result<Transfer<'_>, String> {
+        let key = key_for(choice)?;
+        let mut state = self.state.lock().map_err(err)?;
+        if state.active.contains_key(&key) {
+            return Err("这份文件正在处理，可在已下载中查看进度。".into());
+        }
+        state.active.insert(key.clone(), choice.file_name.clone());
+        if state.last_failure.as_ref().is_some_and(|(k, _)| k == &key) {
+            state.last_failure = None;
+        }
+        Ok(Transfer { owner: self, key })
+    }
+    fn annotate(&self, rows: &mut Value) -> Result<(), String> {
+        let state = self.state.lock().map_err(err)?;
+        rows["active"] = json!(state.active.values().collect::<Vec<_>>());
+        rows["lastFailure"] = json!(state.last_failure.as_ref().map(|(_, e)| e));
+        Ok(())
+    }
+}
+
+fn err(e: impl std::fmt::Display) -> String {
+    e.to_string()
+}
+fn library(data: &Path) -> PathBuf {
+    data.join("server-suite/downloads")
+}
+fn valid_key(key: &str) -> bool {
+    key.len() == 64 && key.bytes().all(|c| c.is_ascii_hexdigit())
+}
+fn key_for(choice: &ServerExtensionChoice) -> Result<String, String> {
+    Ok(hex::encode(Sha256::digest(
+        serde_json::to_vec(choice).map_err(err)?,
+    )))
+}
+fn metadata(path: &Path) -> Result<Option<fs::Metadata>, String> {
+    match fs::symlink_metadata(path) {
+        Ok(m) => {
+            #[cfg(windows)]
+            let link = {
+                use std::os::windows::fs::MetadataExt;
+                m.file_attributes() & 0x400 != 0
+            };
+            #[cfg(not(windows))]
+            let link = m.file_type().is_symlink();
+            if link {
+                Err("下载库中的链接不作为本地资源使用".into())
+            } else {
+                Ok(Some(m))
+            }
+        }
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(err(e)),
+    }
+}
+fn receipt(root: &Path, key: &str) -> Result<(Value, PathBuf), String> {
+    if !valid_key(key) {
+        return Err("无效的下载记录".into());
+    }
+    metadata(root)?;
+    let dir = root.join(key);
+    metadata(&dir)?;
+    if metadata(&dir.join("receipt.json"))?.is_none_or(|m| !m.is_file() || m.len() > 65536) {
+        return Err("无效的本机下载回执".into());
+    }
+    let row: Value =
+        serde_json::from_slice(&fs::read(dir.join("receipt.json")).map_err(err)?).map_err(err)?;
+    let choice: ServerExtensionChoice =
+        serde_json::from_value(row["choice"].clone()).map_err(err)?;
+    if key_for(&choice)? != key
+        || row["key"] != key
+        || !matches!(
+            Path::new(&choice.file_name)
+                .components()
+                .collect::<Vec<_>>()
+                .as_slice(),
+            [std::path::Component::Normal(_)]
+        )
+        || choice.file_name.contains(['/', '\\', ':'])
+    {
+        return Err("下载记录与文件不符".into());
+    }
+    let path = dir.join(choice.file_name);
+    if metadata(&path)?.is_some_and(|m| !m.is_file()) {
+        return Err("下载记录不指向普通文件".into());
+    }
+    Ok((row, path))
+}
+fn records(root: &Path) -> Result<Value, String> {
+    if metadata(root)?.is_none() {
+        return Ok(json!({"items":[],"issues":[]}));
+    }
+    let mut rows = Vec::new();
+    let mut issues = Vec::new();
+    for entry in fs::read_dir(root).map_err(err)? {
+        let name = entry.map_err(err)?.file_name();
+        let key = name.to_string_lossy();
+        if valid_key(&key) {
+            match receipt(root, &key) {
+                Ok((mut row, path)) => {
+                    row["available"] = json!(path.is_file());
+                    rows.push(row);
+                }
+                Err(e) => issues.push(e),
+            }
+        }
+    }
+    rows.sort_by_key(|r| std::cmp::Reverse(r["at"].as_u64().unwrap_or(0)));
+    Ok(json!({"items":rows,"issues":issues}))
+}
+pub(super) async fn handle(
+    service: &AppService,
+    transfers: &CatalogTransfers,
+    data: PathBuf,
+    req: Value,
+) -> Result<Value, String> {
+    suite_install::current(&data)?;
+    let root = library(&data);
+    match req["op"].as_str() {
+        Some("extensionLabels") => {
+            let ids: Vec<String> = serde_json::from_value(req["ids"].clone()).map_err(err)?;
+            serde_json::to_value(service.server_dependency_titles(&ids).await.map_err(err)?)
+                .map_err(err)
+        }
+        Some("extensionSearch") => serde_json::to_value(
+            service
+                .search_server_extensions(
+                    serde_json::from_value(req["query"].clone()).map_err(err)?,
+                )
+                .await
+                .map_err(err)?,
+        )
+        .map_err(err),
+        Some("extensionFiles") => {
+            let (title, files) = service
+                .server_extension_files(
+                    serde_json::from_value(req["query"].clone()).map_err(err)?,
+                    req["pin"].as_str(),
+                )
+                .await
+                .map_err(err)?;
+            let mut result = serde_json::to_value(files).map_err(err)?;
+            result["title"] = json!(title);
+            Ok(result)
+        }
+        Some("extensionActivity") => {
+            let mut result = json!({});
+            transfers.annotate(&mut result)?;
+            Ok(result)
+        }
+        Some("extensionLibrary") => {
+            let mut rows = tauri::async_runtime::spawn_blocking(move || records(&root))
+                .await
+                .map_err(err)??;
+            transfers.annotate(&mut rows)?;
+            Ok(rows)
+        }
+        Some("extensionAcquire") => {
+            let choice: ServerExtensionChoice =
+                serde_json::from_value(req["choice"].clone()).map_err(err)?;
+            let transfer = transfers.begin(&choice)?;
+            let name = choice.file_name.clone();
+            let result = async {
+                let row = acquire(service, &root, choice).await?;
+                if req["stage"] == true {
+                    let path = receipt(&root, row["key"].as_str().ok_or("无效下载回执")?)?.1;
+                    stage(data, req["id"].clone(), row["choice"].clone(), path)
+                        .await
+                        .map_err(|e| format!("文件已下载，但未加入维护：{e}"))?;
+                }
+                Ok::<Value, String>(row)
+            }
+            .await;
+            if let Err(e) = &result {
+                transfers.state.lock().map_err(err)?.last_failure =
+                    Some((transfer.key.clone(), format!("{name}：{e}")));
+            }
+            result
+        }
+        Some("extensionReveal" | "extensionStage") => {
+            let key = req["key"].as_str().ok_or("缺少下载编号")?;
+            let (row, path) = receipt(&root, key)?;
+            if req["op"] == "extensionReveal" {
+                tauri::async_runtime::spawn_blocking(move || {
+                    tauri_plugin_opener::reveal_item_in_dir(path)
+                })
+                .await
+                .map_err(err)?
+                .map_err(err)?;
+                return Ok(Value::Null);
+            }
+            stage(data, req["id"].clone(), row["choice"].clone(), path).await
+        }
+        _ => Err("未知的资源操作".into()),
+    }
+}
+
+async fn stage(data: PathBuf, id: Value, choice: Value, path: PathBuf) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let _lease = FileLease::try_acquire(&suite_install::lease_path(&data), true)
+            .map_err(err)?
+            .ok_or("套件正在切换")?;
+        relay(
+            &data,
+            json!({"op":"stageCatalogFile","id":id,"jar":path,"choice":choice}),
+        )
+    })
+    .await
+    .map_err(err)?
+}
+async fn acquire(
+    service: &AppService,
+    root: &Path,
+    choice: ServerExtensionChoice,
+) -> Result<Value, String> {
+    let key = key_for(&choice)?;
+    fs::create_dir_all(root).map_err(err)?;
+    metadata(root)?;
+    metadata(&root.join(".locks"))?;
+    metadata(&root.join(".locks").join(&key))?;
+    let _lease = FileLease::try_acquire_async(&root.join(".locks").join(&key), false)
+        .await
+        .map_err(err)?
+        .ok_or("这一份正在下载，请稍后查看已下载")?;
+    if root.join(&key).exists() {
+        let (row, path) = receipt(root, &key)?;
+        if !path.try_exists().map_err(err)? {
+            service
+                .fetch_server_extension(&choice, &root.join(&key))
+                .await
+                .map_err(err)?;
+        }
+        if sha1_file(&path).await.map_err(err)? != choice.sha1 {
+            return Err(
+                "这份文件已被修改，未使用。请在「已下载」定位并移走原文件，然后重新下载".into(),
+            );
+        }
+        return Ok(row);
+    }
+    let temp = tempfile::tempdir_in(root).map_err(err)?;
+    let (title, _) = service
+        .fetch_server_extension(&choice, temp.path())
+        .await
+        .map_err(err)?;
+    let row = json!({"key":key,"title":title,"choice":choice,"at":SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_secs()});
+    fs::write(
+        temp.path().join("receipt.json"),
+        serde_json::to_vec(&row).map_err(err)?,
+    )
+    .map_err(err)?;
+    fs::rename(temp.path(), root.join(&key)).map_err(err)?;
+    Ok(row)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn active_state_and_receipts_are_separate_from_live_server_files() {
+        let choice = ServerExtensionChoice {
+            project_id: "p".into(),
+            file_id: "v".into(),
+            game_version: "1.20.1".into(),
+            loader: "fabric".into(),
+            sha1: "a".repeat(40),
+            file_name: "one.jar".into(),
+        };
+        let state = CatalogTransfers::default();
+        let lock = state.begin(&choice).unwrap();
+        assert!(state.begin(&choice).is_err());
+        let tmp = tempfile::tempdir().unwrap();
+        let key = key_for(&choice).unwrap();
+        let dir = tmp.path().join(&key);
+        fs::create_dir(&dir).unwrap();
+        fs::write(
+            dir.join("receipt.json"),
+            json!({"key":key,"choice":choice,"title":"One"}).to_string(),
+        )
+        .unwrap();
+        let mut list = records(tmp.path()).unwrap();
+        state.annotate(&mut list).unwrap();
+        assert_eq!(list["items"][0]["available"], false);
+        assert_eq!(list["active"][0], "one.jar");
+        drop(lock);
+        fs::write(dir.join("one.jar"), "test").unwrap();
+        let mut list = records(tmp.path()).unwrap();
+        state.annotate(&mut list).unwrap();
+        assert_eq!(list["active"], json!([]));
+        assert_eq!(list["items"][0]["available"], true);
+        assert!(receipt(tmp.path(), "../other").is_err());
+    }
+}

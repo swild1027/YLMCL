@@ -19,11 +19,12 @@ pub fn optional_hash(p: &Path) -> Result<Option<String>, String> {
         Err(e) => Err(e.to_string()),
     }
 }
-fn write_pending(store: &Path, rows: &Value) -> Result<(), String> {
+pub(crate) fn write_pending(store: &Path, rows: &Value) -> Result<(), String> {
     let previous = pending_plan(store)?;
     if &previous["changes"] == rows {
         return Ok(());
     }
+    fs::create_dir_all(store).map_err(|e| e.to_string())?;
     let revision = revision(&json!([previous["revision"], rows]));
     crate::service::store(
         &store.join("pending.json"),
@@ -53,6 +54,14 @@ pub fn pending(store: &Path) -> Result<Value, String> {
     Ok(pending_plan(store)?["changes"].take())
 }
 pub fn stage(root: &Path, store: &Path, jar: &Path) -> Result<Value, String> {
+    stage_plugin(root, store, jar, None)
+}
+pub(crate) fn stage_plugin(
+    root: &Path,
+    store: &Path,
+    jar: &Path,
+    choice: Option<&ylmcl_contract::ServerExtensionChoice>,
+) -> Result<Value, String> {
     fs::create_dir_all(store).map_err(|e| e.to_string())?;
     plain(jar)?;
     let mut tmp = tempfile::NamedTempFile::new_in(store).map_err(|e| e.to_string())?;
@@ -61,13 +70,33 @@ pub fn stage(root: &Path, store: &Path, jar: &Path) -> Result<Value, String> {
         &mut tmp,
     )
     .map_err(|e| e.to_string())?;
+    if let Some(choice) = choice {
+        if ylmcl_storage::sha1_file_blocking(tmp.path()).map_err(|e| e.to_string())? != choice.sha1
+        {
+            return Err("文件校验不符，请重新下载".into());
+        }
+    }
     let meta = plugins::describe(tmp.path())?;
     let name = meta["name"].as_str().ok_or("缺少插件名称")?;
-    let all = plugins::list(root)?;
-    let existing: Vec<_> = all
+    let inventory = plugins::scan(root, true)?;
+    if inventory.as_array().into_iter().flatten().any(|r| {
+        r["enabledOnDisk"] == false
+            && r["name"]
+                .as_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case(name))
+    }) {
+        return Err(
+            "这个插件已停用。可在模组插件页恢复原文件；不会用下载的 JAR 暗中启用它。".into(),
+        );
+    }
+    let all = inventory
         .as_array()
         .unwrap()
         .iter()
+        .filter(|r| r["enabledOnDisk"] == true)
+        .collect::<Vec<_>>();
+    let existing: Vec<_> = all
+        .into_iter()
         .filter(|p| {
             p["name"]
                 .as_str()
@@ -97,7 +126,16 @@ pub fn stage(root: &Path, store: &Path, jar: &Path) -> Result<Value, String> {
     let mut rows = pending(store)?;
     let arr = rows.as_array_mut().unwrap();
     if arr.iter().any(|r| {
-        r["kind"] != "config"
+        r["target"]
+            .as_str()
+            .is_some_and(|t| t.eq_ignore_ascii_case(target))
+            && (matches!(r["kind"].as_str(), Some("disable" | "enable"))
+                || (choice.is_some() && r["kind"] == "install" && r["sha256"] != digest))
+    }) {
+        return Err("该插件已有不同的待执行改动，请先撤回原计划再选择文件。".into());
+    }
+    if arr.iter().any(|r| {
+        matches!(r["kind"].as_str(), Some("install" | "disable" | "enable"))
             && r["target"]
                 .as_str()
                 .is_some_and(|v| v.eq_ignore_ascii_case(target))
@@ -108,12 +146,16 @@ pub fn stage(root: &Path, store: &Path, jar: &Path) -> Result<Value, String> {
         return Err("另一个待维护插件已使用此文件名".into());
     }
     arr.retain(|r| {
-        r["kind"] == "config"
+        !matches!(r["kind"].as_str(), Some("install" | "disable" | "enable"))
             || !r["name"]
                 .as_str()
                 .is_some_and(|v| v.eq_ignore_ascii_case(name))
     });
-    arr.push(json!({"kind":"install","name":name,"version":meta["version"],"depends":meta["depends"],"target":target,"sha256":digest,"baseline":baseline}));
+    let mut row = json!({"kind":"install","name":name,"version":meta["version"],"depends":meta["depends"],"target":target,"sha256":digest,"baseline":baseline});
+    if let Some(choice) = choice {
+        row["choice"] = json!(choice);
+    }
+    arr.push(row);
     write_pending(store, &rows)?;
     Ok(rows)
 }
@@ -226,8 +268,25 @@ fn preflight(root: &Path, store: &Path, rows: &Value) -> Result<(), String> {
             desired.insert(p["name"].as_str().unwrap_or("").to_lowercase(), p);
         }
     }
+    let mut pending_mod_ids = std::collections::BTreeSet::new();
     for row in arr {
+        if matches!(row["kind"].as_str(), Some("modEnable" | "modInstall")) {
+            for id in row["modIds"].as_array().ok_or("缺少模组标识")? {
+                let id = id.as_str().ok_or("模组标识无效")?;
+                if !pending_mod_ids.insert(id) {
+                    return Err(format!("待执行清单中有多个文件提供同一模组 {id}"));
+                }
+            }
+        }
         let target = row["target"].as_str().ok_or("缺少目标")?;
+        if matches!(row["kind"].as_str(), Some("modEnable" | "modDisable")) {
+            crate::extension_inventory::verify_toggle(root, row)?;
+            continue;
+        }
+        if row["kind"] == "modInstall" {
+            crate::mod_draft::preflight(root, store, row)?;
+            continue;
+        }
         if row["kind"] == "config" {
             let c = config(root, target)?;
             if c["baseline"] != row["baseline"] && c["baseline"] != row["sha256"] {
@@ -237,6 +296,11 @@ fn preflight(root: &Path, store: &Path, rows: &Value) -> Result<(), String> {
         }
         if !filename(target) {
             return Err("无效插件名".into());
+        }
+        if let Some(choice) = row.get("choice") {
+            let choice: ylmcl_contract::ServerExtensionChoice =
+                serde_json::from_value(choice.clone()).map_err(|e| e.to_string())?;
+            crate::mod_draft::target_matches(root, &choice.loader, &choice.game_version)?;
         }
         let p = dir.join(target);
         let current = optional_hash(&p)?;
@@ -249,6 +313,15 @@ fn preflight(root: &Path, store: &Path, rows: &Value) -> Result<(), String> {
             {
                 return Err(format!("{target} 停用前的文件状态已改变"));
             }
+        } else if row["kind"] == "enable" {
+            crate::extension_inventory::verify_toggle(root, row)?;
+            if desired
+                .get(&name)
+                .is_some_and(|p| p["file"] != target && p["target"] != target)
+            {
+                return Err(format!("已有另一个同名插件 {name}，不能同时启用"));
+            }
+            desired.insert(name, row);
         } else if row["kind"] == "install" {
             let digest = row["sha256"]
                 .as_str()
@@ -299,16 +372,20 @@ pub fn apply(
     let dir = root.join("plugins");
     for row in rows.as_array().unwrap() {
         let target = row["target"].as_str().unwrap();
-        if row["kind"] == "disable" {
-            let p = dir.join(target);
-            if p.exists() {
-                fs::rename(p, dir.join(format!("{target}.disabled"))).map_err(|e| e.to_string())?;
-            }
+        if matches!(
+            row["kind"].as_str(),
+            Some("enable" | "disable" | "modEnable" | "modDisable")
+        ) {
+            crate::extension_inventory::apply_toggle(root, row)?;
             written(row)?;
             continue;
         }
         let dest = if row["kind"] == "config" {
             config_file(root, target)?
+        } else if row["kind"] == "modInstall" {
+            let dest = crate::mod_draft::path(root, row)?;
+            fs::create_dir_all(root.join("mods")).map_err(|e| e.to_string())?;
+            dest
         } else {
             fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
             dir.join(target)

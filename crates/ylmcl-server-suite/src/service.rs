@@ -449,6 +449,7 @@ impl Service {
         }
         match op {
             "pointActivity" => return crate::worldpoints::activity::read(&dir),
+            "extensionInventory" => {let _guard=registry::guard(&self.data,id,&root)?;return crate::extension_inventory::inventory(&root);}
             "worldPoints" => return crate::worldpoints::list(&dir),
             "worldPointRestoreOptions" => {
                 let _guard = registry::guard(&self.data, id, &root)?;
@@ -497,6 +498,9 @@ impl Service {
                 | "promote"
                 | "config"
                 | "stageConfig"
+                | "toggleExtension"
+                | "stageLocalExtension"
+                | "stageCatalogFile"
                 | "stage"
                 | "disable"
                 | "loadTemplate"
@@ -765,6 +769,12 @@ impl Service {
             "logTail" => return server.runtime.tail(&req["cursor"]),
             "logs" => return Ok(server.runtime.logs()),
             "plugins" => return plugins::list(&root),
+            "stageLocalExtension" => {
+                return crate::mod_draft::stage_local(&root, &draft, &path(&req, "jar")?)
+            }
+            "toggleExtension" => {
+                return crate::extension_inventory::stage_toggle(&root, &draft, &req)
+            }
             "previewRollback" => {
                 return crate::rollback::preview(
                     &vault,
@@ -784,7 +794,14 @@ impl Service {
                 )
             }
             "disable" => return maintenance::disable(&root, &draft, field(&req, "target")?),
-            "discard" => return maintenance::discard(&draft, field(&req, "target")?),
+            "discard" => {
+                if req.get("revision").is_some()
+                    && req["revision"] != maintenance::pending_plan(&draft)?["revision"]
+                {
+                    return Err("清单已变化，请刷新后再撤回。".into());
+                }
+                return maintenance::discard(&draft, field(&req, "target")?);
+            }
             "history" => return read_history(&dir),
             "command" => return server.runtime.command(field(&req, "line")?),
             "note" => {
@@ -793,6 +810,14 @@ impl Service {
                     &json!({"time":now(),"op":"note","text":field(&req,"text")?}),
                 )?;
                 return Ok(Value::Null);
+            }
+            "stageCatalogFile" => {
+                return crate::mod_draft::stage(
+                    &root,
+                    &draft,
+                    &path(&req, "jar")?,
+                    serde_json::from_value(req["choice"].clone()).map_err(|e| e.to_string())?,
+                )
             }
             "stage" => return maintenance::stage(&root, &draft, &path(&req, "jar")?),
             "start"

@@ -1,11 +1,13 @@
 mod backup;
 mod creation;
 mod duty;
+mod extension_inventory;
 mod inspect;
 mod inventory;
 mod jvm;
 mod maintenance;
 mod modpacks;
+mod mod_draft;
 mod notebook;
 mod panel;
 mod performance;

@@ -141,12 +141,13 @@ pub fn run() -> tauri::Result<()> {
             let asset=if mime.is_empty(){None}else{suite_install::current(data).and_then(|dir|suite_install::asset(&dir,name)).ok()};
             tauri::http::Response::builder().status(if asset.is_some(){200}else{404})
                 .header("Content-Type",mime).header("Cache-Control","no-store")
-                .header("Content-Security-Policy","default-src 'none'; script-src http://suiteasset.localhost; style-src http://suiteasset.localhost; img-src http://suiteasset.localhost data:; base-uri 'none'; form-action 'none'")
+                .header("Content-Security-Policy","default-src 'none'; script-src http://suiteasset.localhost; style-src http://suiteasset.localhost; img-src http://suiteasset.localhost https://cdn.modrinth.com data:; base-uri 'none'; form-action 'none'")
                 .body(asset.unwrap_or_default()).unwrap()
         })
         .manage(std::sync::Arc::new(service))
         .manage(ShellPaths { data_dir })
         .manage(service::CatalogQueries::default())
+        .manage(suite::CatalogTransfers::default())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_fs::init())
         .invoke_handler(tauri::generate_handler![

@@ -1,4 +1,7 @@
+#[path = "suite_resources.rs"]
+mod resources;
 use super::{suite_install, ShellPaths};
+pub(crate) use resources::CatalogTransfers;
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -126,10 +129,27 @@ pub async fn suite_pick(kind: String) -> Result<Option<PathBuf>, String> {
 }
 #[tauri::command]
 pub async fn suite_request(
+    transfers: tauri::State<'_, CatalogTransfers>,
+    service: tauri::State<'_, Arc<AppService>>,
     paths: tauri::State<'_, ShellPaths>,
     request: Value,
 ) -> Result<Value, String> {
     let data = paths.data_dir.clone();
+    if matches!(
+        request["op"].as_str(),
+        Some(
+            "extensionLabels"
+                | "extensionSearch"
+                | "extensionFiles"
+                | "extensionLibrary"
+                | "extensionActivity"
+                | "extensionAcquire"
+                | "extensionStage"
+                | "extensionReveal"
+        )
+    ) {
+        return resources::handle(&service, &transfers, data, request).await;
+    }
     tauri::async_runtime::spawn_blocking(move || {
         let _lease = FileLease::try_acquire(&suite_install::lease_path(&data), true)
             .map_err(|e| e.to_string())?

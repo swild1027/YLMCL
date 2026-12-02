@@ -50,7 +50,7 @@ function serverCaption() {
 }
 function addTodoAction(parent, target) {
   const id = server,
-    details = inlineAction(parent, "添加交班待办");
+    details = inlineAction(parent, "添加交班待办","把这项文件或记录和下一步说明留给下一位管理员，只做备注，不改变服务器。");
   const title = inputText(details, "接下来要做什么");
   let binding;
   details.addEventListener("action-open", () => {
@@ -121,7 +121,7 @@ async function openDutyTarget(task, origin) {
   await show(
     {
       backup: "backups",
-      draft: "plugins",
+      draft: "maintenance",
       plugin: "plugins",
       maintenance: "history",
       server: "overview",
@@ -183,8 +183,8 @@ const stepName = {
 async function drawMaintenanceRecord(parent, recordId) {
   const r = await rpc("maintenanceRecord", { recordId });
   if (!parent.isConnected || !r) return;
-  const box = fold(parent, "查看维护回执 · " + when(r.startedAt));
-  if (recordId || r.state !== "complete") box.open = true;
+  const box=inlineAction(parent,"查看上次维护结果 · "+when(r.startedAt),"逐步查看哪些文件已写入、服务器是否重新就绪，不会再次执行维护。");
+  if (recordId || r.state !== "complete") box.previousElementSibling.click();
   box.append(
     el(
       "p",
@@ -226,7 +226,7 @@ function maintenancePreview(parent, getInput) {
     if (!result.isConnected) return;
     result.replaceChildren(
       el("h3", serverCaption() + " · 本次维护"),
-      el("p", "将停服、做一份完整备份、写入下面的改动，再重新启动。"),
+      el("p", "确认执行后：在线服先正常停服，再做整服备份、写入下面的改动并启动。原本已停服也会在完成后启动。预览本身不会改文件。"),
       el(
         "p",
         "核心 " +
@@ -258,8 +258,8 @@ function maintenancePreview(parent, getInput) {
           }
           if (result.isConnected) {
             openedTarget = { server: id, kind: "maintenance", id: requestId };
-            await show("plugins");
-            if (failure && server === id && page === "plugins") note(failure);
+            await show("maintenance");
+            if (failure && server === id && page === "maintenance") note(failure);
           }
         },
         true,
@@ -273,6 +273,7 @@ async function renderPermissions(view) {
   const player = field(panel, "玩家名或 UUID", "permissionPlayer"),
     world = field(panel, "世界名", "permissionWorld"),
     permission = field(panel, "权限项", "permissionNode");
+  panel.querySelector("h2").after(el("p","想知道某位玩家在这个世界能不能使用某项权限？这里读取权限系统的回答，不授予权限，也不会执行玩家命令。"));
   world.placeholder = "例如 world_nether";
   permission.placeholder = "例如 essentials.home";
   const setup = inlineAction(panel, "准备只读查询插件");
@@ -283,7 +284,7 @@ async function renderPermissions(view) {
     ),
     taskButton("加入插件草稿", async () => {
       await rpc("stagePermissionBridge", { id });
-      if (setup.isConnected) await show("plugins");
+      if (setup.isConnected) await show("maintenance");
     }),
   );
   const output = el("div", null, "duty-review");
@@ -344,7 +345,7 @@ async function renderPermissions(view) {
             output.append(
               taskButton("将查询插件加入维护草稿", async () => {
                 await rpc("stagePermissionBridge", { id });
-                if (output.isConnected) await show("plugins");
+                if (output.isConnected) await show("maintenance");
               }),
             );
           return;

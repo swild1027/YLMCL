@@ -363,7 +363,7 @@ impl AppService {
         job.checkpoint().await?;
         let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
         let transfer = self.transfer_sha1_file(
-            job,
+            Some(job),
             &spec,
             destination,
             DownloadOptions {
@@ -394,15 +394,15 @@ impl AppService {
         Ok(())
     }
 
-    async fn transfer_sha1_file(
+    pub(crate) async fn transfer_sha1_file(
         &self,
-        job: &crate::job::Job,
+        job: Option<&crate::job::Job>,
         spec: &DownloadSpec,
         destination: &Path,
         options: DownloadOptions,
     ) -> Result<(), CommandError> {
-        let download = self.file_downloader(Some(job))?;
-        let result = if let Some(cache) = self.configured_file_cache(Some(job))? {
+        let download = self.file_downloader(job)?;
+        let result = if let Some(cache) = self.configured_file_cache(job)? {
             download
                 .copy_cached(
                     &cache,
@@ -1126,7 +1126,7 @@ impl AppService {
             let spec = DownloadSpec::new([resolved.url.as_str()], resolved.sha1.clone(), total);
             let (sender, mut progress) = tokio::sync::mpsc::unbounded_channel();
             let transfer = self.transfer_sha1_file(
-                job,
+                Some(job),
                 &spec,
                 &path,
                 DownloadOptions {

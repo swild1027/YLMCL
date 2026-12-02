@@ -97,7 +97,14 @@ fn query_url(
         facets.push(vec![format!("versions:{version}")]);
     }
     if let Some(loader) = &query.loader {
-        facets.push(vec![format!("categories:{loader}")]);
+        facets.push(if server {
+            server_loader_family(loader)
+                .into_iter()
+                .map(|l| format!("categories:{l}"))
+                .collect()
+        } else {
+            vec![format!("categories:{loader}")]
+        });
     }
     {
         let mut pairs = url.query_pairs_mut();
@@ -114,6 +121,14 @@ fn query_url(
         }
     }
     Ok(url)
+}
+
+fn server_loader_family(loader: &str) -> Vec<&str> {
+    match loader {
+        "paper" => vec!["paper", "spigot", "bukkit"],
+        "spigot" => vec!["spigot", "bukkit"],
+        other => vec![other],
+    }
 }
 
 fn files_url(
@@ -173,6 +188,15 @@ fn project_from_hit(hit: &Value, category: AcquisitionCategory) -> Option<Resour
                 | "forge"
                 | "neoforge"
                 | "quilt"
+                | "paper"
+                | "spigot"
+                | "bukkit"
+                | "folia"
+                | "purpur"
+                | "bungeecord"
+                | "waterfall"
+                | "velocity"
+                | "sponge"
                 | "liteloader"
                 | "rift"
                 | "modloader"
@@ -332,7 +356,7 @@ pub(crate) async fn search_resources(
     search(client, config, query, false).await
 }
 
-pub(crate) async fn search_server_packs(
+pub(crate) async fn search_server_resources(
     client: &reqwest::Client,
     config: &AppConfig,
     query: ResourceQuery,
@@ -403,6 +427,15 @@ pub(crate) async fn list_resource_files(
     config: &AppConfig,
     request: ResourceFilesRequest,
 ) -> Result<ResourceFilesResponse, CommandError> {
+    list_files(client, config, request, None, None).await
+}
+pub(crate) async fn list_files(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    request: ResourceFilesRequest,
+    suffix: Option<&str>,
+    pin: Option<&str>,
+) -> Result<ResourceFilesResponse, CommandError> {
     request.validate()?;
     let url = files_url(config, &request)?;
     let Some(value) = fetch_source(client, &url).await? else {
@@ -438,6 +471,8 @@ pub(crate) async fn list_resource_files(
     let mut files: Vec<ResourceFile> = versions
         .iter()
         .filter_map(|version| file_from_version(version, &unfiltered))
+        .filter(|file| pin.is_none_or(|id| id == file.file_id))
+        .filter(|file| suffix.is_none_or(|end| file.file_name.to_ascii_lowercase().ends_with(end)))
         .collect();
     let mut available_loaders: Vec<_> = files
         .iter()
@@ -446,10 +481,29 @@ pub(crate) async fn list_resource_files(
     available_loaders.sort_unstable();
     available_loaders.dedup();
     if let Some(loader) = &request.loader {
-        files.retain(|file| file.loaders.contains(loader));
+        let family = if suffix.is_some() {
+            server_loader_family(loader)
+        } else {
+            vec![loader.as_str()]
+        };
+        files.retain(|file| family.iter().any(|l| file.loaders.iter().any(|f| f == l)));
     }
     // Modrinth publishes UTC ISO-8601 timestamps; order before slicing a page.
-    files.sort_by(|left, right| right.published_at.cmp(&left.published_at));
+    files.sort_by(|left, right| {
+        let rank = |f: &ResourceFile| {
+            if suffix.is_some()
+                && (f.release_channel.as_deref() != Some("release")
+                    || f.file_name.to_ascii_lowercase().contains("-snapshot"))
+            {
+                1
+            } else {
+                0
+            }
+        };
+        rank(left)
+            .cmp(&rank(right))
+            .then_with(|| right.published_at.cmp(&left.published_at))
+    });
     let total = files.len() as u64;
     let offset = request.page.offset as usize;
     let limit = request.page.limit as usize;
@@ -1001,4 +1055,69 @@ mod tests {
             ErrorCode::InvalidArgument
         );
     }
+}
+
+pub(crate) async fn server_extension_title(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    id: &str,
+) -> Result<String, CommandError> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(CommandError::invalid_argument("资源项目编号无效"));
+    }
+    let url = reqwest::Url::parse(&format!("{}/project/{id}", base_url(config)?))
+        .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+    let project = fetch_source(client, &url)
+        .await?
+        .ok_or_else(|| CommandError::invalid_argument("来源已移除此项目"))?;
+    if project["id"] != id
+        || project["project_type"] != "mod"
+        || !matches!(
+            project["server_side"].as_str(),
+            Some("required" | "optional")
+        )
+    {
+        return Err(CommandError::invalid_argument(
+            "来源没有声明这个项目适用于服务器",
+        ));
+    }
+    Ok(project["title"].as_str().unwrap_or(id).to_owned())
+}
+
+pub(crate) async fn dependency_titles(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    ids: &[String],
+) -> Result<std::collections::BTreeMap<String, String>, CommandError> {
+    if ids.len() > 32
+        || ids.iter().any(|id| {
+            id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+    {
+        return Err(CommandError::invalid_argument("前置项目编号无效"));
+    }
+    let mut url = reqwest::Url::parse(&format!("{}/projects", base_url(config)?))
+        .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+    url.query_pairs_mut().append_pair(
+        "ids",
+        &serde_json::to_string(ids).map_err(|e| CommandError::invalid_argument(e.to_string()))?,
+    );
+    let result = fetch_source(client, &url).await?;
+    Ok(result
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            Some((
+                p["id"].as_str()?.to_owned(),
+                p["title"].as_str()?.to_owned(),
+            ))
+        })
+        .collect())
 }

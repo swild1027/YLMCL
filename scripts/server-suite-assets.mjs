@@ -27,6 +27,7 @@ function suiteHtml() {
           "Archive",
           "Plus",
           "FolderOpen",
+              "Download",
           "ArrowUpRight",
           "Server",
         ]
@@ -46,6 +47,7 @@ const scripts = [
   "virtual-list.js",
   "terminal.js",
   "config-editor.js",
+  "maintenance-page.js",
   "backup-timeline.js",
   "worldpoints.js",
   "duty.js",
@@ -95,6 +97,7 @@ export function buildSuiteAssets() {
     "server-suite-ui/duty.css",
     "server-suite-ui/workspace.css",
     "server-suite-ui/react-pages.css",
+    "server-suite-ui/catalog.css",
     "frontend/src/components/action-hints.css",
   ]
     .map((name) => fs.readFileSync(path.join(root, name), "utf8"))

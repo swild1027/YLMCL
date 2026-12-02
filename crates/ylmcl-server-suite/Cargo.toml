@@ -16,6 +16,7 @@ ylmcl-core = { path = "../ylmcl-core", features = ["world-read"] }
 ylmcl-orchestrator = { path = "../ylmcl-orchestrator" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+toml = { version = "1", default-features = false, features = ["std", "parse", "serde"] }
 ylmcl-download = { path = "../ylmcl-download" }
 sha2 = "0.10"
 serde_yaml_ng = "0.10"

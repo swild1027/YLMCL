@@ -47,12 +47,15 @@ pub fn describe(path: &Path) -> Result<Value, String> {
             .map(|v| v.keys().collect::<Vec<_>>())
             .unwrap_or_default();
         return Ok(
-            json!({"name":name,"version":info["version"],"file":path.file_name().unwrap_or_default().to_string_lossy(),"depends":deps,"commands":commands,"enabledOnDisk":true}),
+            json!({"description":info["description"].as_str(),"authors":info["authors"].as_array().into_iter().flatten().filter_map(Value::as_str).chain(info["author"].as_str()).collect::<Vec<_>>(),"name":name,"version":info["version"].as_str().map(str::to_owned).or_else(||info["version"].as_number().map(ToString::to_string)),"file":path.file_name().unwrap_or_default().to_string_lossy(),"depends":deps,"commands":commands,"enabledOnDisk":true}),
         );
     }
     Err("JAR 未包含 Paper 或 Bukkit 插件描述".into())
 }
 pub fn list(root: &Path) -> Result<Value, String> {
+    scan(root, false)
+}
+pub(crate) fn scan(root: &Path, include_disabled: bool) -> Result<Value, String> {
     let dir = root.join("plugins");
     if !dir.exists() {
         return Ok(json!([]));
@@ -62,10 +65,15 @@ pub fn list(root: &Path) -> Result<Value, String> {
     for entry in fs::read_dir(&dir).map_err(|e| e.to_string())? {
         let path = entry.map_err(|e| e.to_string())?.path();
         let file = path.file_name().unwrap_or_default().to_string_lossy();
-        if !file.to_lowercase().ends_with(".jar") {
+        let enabled = file.to_ascii_lowercase().ends_with(".jar");
+        if !enabled && !(include_disabled && file.ends_with(".jar.disabled")) {
             continue;
         }
-        items.push(describe(&path).unwrap_or_else(|e| json!({"name":file,"file":file,"error":e})))
+        let mut row =
+            describe(&path).unwrap_or_else(|e| json!({"name":file,"file":file,"error":e}));
+        row["enabledOnDisk"] = json!(enabled);
+        row["type"] = json!("plugin");
+        items.push(row);
     }
     items.sort_by(|a, b| a["file"].as_str().cmp(&b["file"].as_str()));
     Ok(Value::Array(items))

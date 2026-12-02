@@ -1,3 +1,9 @@
+import type {
+  ResourceQuery,
+  ResourceQueryResult,
+  ResourceFilesResponse,
+  PageRequest,
+} from "../lib/acquisition";
 export type Scope = { cobblemon: string; beconomy: string };
 export type Parts = { world: boolean; pokemon: boolean; balance: boolean };
 export type Intent = { requestId: string; name: string };
@@ -39,7 +45,75 @@ export type Preferences = {
   [key: string]: unknown;
 };
 type None = Record<string, never>;
+export type ExtensionChoice = {
+  project_id: string;
+  file_id: string;
+  game_version: string;
+  loader: string;
+  sha1: string;
+  file_name: string;
+};
+export type LibraryItem = {
+  key: string;
+  title: string;
+  choice: ExtensionChoice;
+  at: number;
+  available?: boolean;
+};
+export type InstalledExtension = {
+  type: "plugin" | "mod";
+  name: string;
+  file: string;
+  version?: string | number | null;
+  description?: string | null;
+  authors?: string[];
+  depends?: string[];
+  commands?: string[];
+  modIds?: string[];
+  clientOnly?: boolean;
+  enabledOnDisk: boolean;
+  error?: string;
+};
+export type Change = { kind: string; name: string; target: string };
 type Api = {
+  extensionInventory: [
+    None,
+    { items: InstalledExtension[]; kind?: string; version?: string },
+  ];
+  pending: [None, { revision: string; changes: Change[] }];
+  toggleExtension: [
+    { target: string; enable: boolean; revision: string },
+    unknown,
+  ];
+  discard: [{ target: string; revision: string }, unknown];
+  stageLocalExtension: [{ jar: string }, unknown];
+  extensionLabels: [{ ids: string[] }, Record<string, string>];
+  extensionSearch: [{ query: ResourceQuery }, ResourceQueryResult];
+  extensionFiles: [
+    {
+      pin?: string;
+      query: {
+        project_id: string;
+        game_version: string;
+        loader: string;
+        page: PageRequest;
+      };
+    },
+    ResourceFilesResponse & { title: string },
+  ];
+  extensionAcquire: [{ choice: ExtensionChoice; stage?: boolean }, LibraryItem];
+  extensionStage: [{ key: string }, unknown];
+  extensionReveal: [{ key: string }, unknown];
+  extensionActivity: [None, { active: string[] }];
+  extensionLibrary: [
+    None,
+    {
+      items: LibraryItem[];
+      issues: string[];
+      active?: string[];
+      lastFailure?: string;
+    },
+  ];
   pointActivity: [None, Activity | null];
   onlinePointMode: [None, Mode];
   worldPoints: [None, { points: Point[]; repositoryBytes: number }];
@@ -69,12 +143,15 @@ type Api = {
   ];
   compactWorldPoints: [{ requestId: string }, { releasedBytes: number }];
   localMemoryCapacity: [None, { total_mb: number; available_mb: number }];
-  details: [None, { launchJar?: string; version?: string; managed?: boolean }];
+  details: [
+    None,
+    { launchJar?: string; version?: string; kind?: string; managed?: boolean },
+  ];
   preferences: [None, Preferences];
   savePreferences: [{ preferences: Preferences }, unknown];
   javaInventory: [None, { path: string; version: string }[]];
   prepareJava: [{ version: string }, string];
-  pick: [{ kind: "java" | "folder" }, string | null];
+  pick: [{ kind: "java" | "folder" | "jar" }, string | null];
 };
 export type SuiteRPC = <K extends keyof Api>(
   op: K,
@@ -83,6 +160,12 @@ export type SuiteRPC = <K extends keyof Api>(
 export type PageContext = {
   id: string;
   caption: string;
+  remote: boolean;
+  openCreation: () => void;
+  openDownloads: () => void;
+  focusFile?: string;
+  attachTodo: (parent: HTMLElement, file: string) => void;
+  openMaintenance: () => void;
   current: () => boolean;
   rpc: SuiteRPC;
   notify: (message: string) => void;
