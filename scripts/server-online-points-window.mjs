@@ -128,6 +128,11 @@ export async function checkOnlinePoints({
     await fs.unlink(redirect);
     const witness = path.join(root, "world", "ui-capture-witness.txt");
     assert.equal(
+      (await rpc("onlinePointMode")).platform,
+      fabric ? "Fabric" : "Forge",
+      "report the provider that actually supplied the live server, not just a compatibility API",
+    );
+    assert.equal(
       await inFrame(
         'document.querySelector("#page-target .runtime-state").dataset.state',
       ),

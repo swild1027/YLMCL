@@ -27,7 +27,8 @@ final class Bindings {
     Class<?> core = available.get("net.minecraft.server.MinecraftServer");
     if (core == null) return null;
     Class<?> bukkit = available.get("org.bukkit.Bukkit");
-    if (bukkit != null) {
+    Object wrapper = bukkit == null ? null : bukkit.getMethod("getServer").invoke(null);
+    if (wrapper != null) {
       try {
         Class.forName(
             "io.papermc.paper.threadedregions.RegionizedServer", false, core.getClassLoader());
@@ -35,17 +36,11 @@ final class Bindings {
       } catch (ClassNotFoundException ordinaryPaper) {
         /* global server executor */
       }
-      Object wrapper = bukkit.getMethod("getServer").invoke(null);
-      if (wrapper == null) return null;
       Object srv = wrapper.getClass().getMethod("getServer").invoke(wrapper);
       return new Bindings(core, srv, "Bukkit / Paper", bukkit);
     }
-    Class<?> fabric = available.get("net.fabricmc.loader.api.FabricLoader");
-    if (fabric != null) {
-      Object loader = fabric.getMethod("getInstance").invoke(null);
-      Object srv = fabric.getMethod("getGameInstance").invoke(loader);
-      if (core.isInstance(srv)) return new Bindings(core, srv, "Fabric", null);
-    }
+    // A Forge modpack can expose a Fabric Loader API shim. Prefer a real server
+    // from native lifecycle hooks; presence of either API alone proves nothing.
     String[] providers = {
       "net.neoforged.neoforge.server.ServerLifecycleHooks",
       "net.minecraftforge.server.ServerLifecycleHooks",
@@ -54,13 +49,31 @@ final class Bindings {
     for (String provider : providers) {
       Class<?> hooks = available.get(provider);
       if (hooks != null) {
-        Object srv = hooks.getMethod("getCurrentServer").invoke(null);
+        Object srv = optionalInstance(hooks, "getCurrentServer", null);
         if (core.isInstance(srv))
           return new Bindings(
               core, srv, provider.contains("neoforged") ? "NeoForge" : "Forge", null);
       }
     }
+    Class<?> fabric = available.get("net.fabricmc.loader.api.FabricLoader");
+    if (fabric != null) {
+      Object loader = optionalInstance(fabric, "getInstance", null);
+      Object srv = loader == null ? null : optionalInstance(fabric, "getGameInstance", loader);
+      if (core.isInstance(srv)) return new Bindings(core, srv, "Fabric", null);
+    }
     return null;
+  }
+
+  private static Object optionalInstance(Class<?> provider, String method, Object receiver)
+      throws ReflectiveOperationException {
+    try {
+      return provider.getMethod(method).invoke(receiver);
+    } catch (NoSuchMethodException missing) {
+      return null;
+    } catch (InvocationTargetException failure) {
+      if (failure.getCause() instanceof UnsupportedOperationException) return null;
+      throw failure;
+    }
   }
 
   private Bindings(Class<?> core, Object srv, String platform, Class<?> bukkit)
