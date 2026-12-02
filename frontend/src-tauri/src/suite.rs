@@ -144,6 +144,8 @@ pub async fn suite_request(
                 | "extensionLibrary"
                 | "extensionActivity"
                 | "extensionAcquire"
+                | "extensionControl"
+                | "extensionRemove"
                 | "extensionStage"
                 | "extensionReveal"
         )

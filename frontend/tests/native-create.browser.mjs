@@ -52,6 +52,7 @@ try {
             versions: [{ id: "1.20.1", kind: "release", released: "" }],
           };
         if (cmd === "create_instance") {
+          await new Promise(resolve => { window.finishCreate = resolve; });
           const request = args.request;
           const item = {
             id: "test-instance",
@@ -95,6 +96,11 @@ try {
   await dialog.getByLabel("实例名称").fill("Test instance");
   await dialog.getByLabel("Minecraft 精确版本").fill("1.20.1");
   await dialog.getByRole("button", { name: "创建实例", exact: true }).click();
+  await page.waitForFunction(() => !!window.finishCreate);
+  assert.equal(await dialog.getByRole("button", {name:"取消",exact:true}).isDisabled(), true);
+  await page.keyboard.press("Escape");
+  assert.equal(await dialog.isVisible(),true);
+  await page.evaluate(() => window.finishCreate());
   await page.getByRole("heading", { name: "游戏实例", exact: true }).waitFor();
   await page.getByRole("button", { name: "继续安装", exact: true }).click();
   await page.waitForFunction(() =>

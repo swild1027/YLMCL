@@ -52,11 +52,12 @@ export default function NativeCreateDialog({
     };
   }, []);
   return (
-    <Dialog title="创建游戏实例" onClose={onClose}>
+    <Dialog title="创建游戏实例" onClose={onClose} busy={busy}>
       <form
         className="dialog-body form-stack"
         onSubmit={(event) => {
           event.preventDefault();
+          if (busy) return;
           setBusy(true);
           setError("");
           void nativeInstanceStore
@@ -163,7 +164,7 @@ export default function NativeCreateDialog({
           </p>
         )}
         <footer className="dialog-footer">
-          <button type="button" className="button" onClick={e=>e.currentTarget.closest("dialog")?.requestClose()}>
+          <button type="button" disabled={busy} className="button" onClick={e=>e.currentTarget.closest("dialog")?.requestClose()}>
             取消
           </button>
           <button

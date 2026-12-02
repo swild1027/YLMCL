@@ -14,7 +14,8 @@ import {
   type InstalledExtension as Item,
   type PageContext,
 } from "./contract";
-import { Feedback, useRead } from "./catalog/shared";
+import { Saved } from "./catalog/DownloadShelf";
+import { Feedback, useCatalogActions, useRead } from "./catalog/shared";
 
 const changes: Record<string, string> = {
   install: "待安装或更新",
@@ -105,11 +106,12 @@ function Detail({
 const filters = ["全部", "未停用", "已停用", "有计划", "需核对"] as const;
 type Filter = (typeof filters)[number];
 const filterHelp: Record<Filter, string> = {
-  全部: "清单来自服务器目录。文件未停用，不代表这次开服已成功加载。",
+  全部: "这里同时列出服内文件和待安装项。文件未停用，不代表开服时已成功加载。",
   未停用: "这些 JAR 保留原名。要确认这次开服有没有成功加载，请看启动日志。",
   已停用:
     "文件保留为 .jar.disabled，设置和数据没有删除。可以在这里计划重新启用。",
-  有计划: "这些已有文件被列入待执行改动；撤回只取消这一项，不删除文件。",
+  有计划:
+    "包括待安装的新文件和已有文件的启停计划。撤回只取消这一项，不删除文件。",
   需核对:
     "这里列出无法读取声明、仅限客户端或文件名冲突的扩展。展开文件可查看原因。",
 };
@@ -135,6 +137,62 @@ function matches(
   }
 }
 export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
+  const [shelf, setShelf] = useState(false);
+  const { notice, busy, revision, operate } = useCatalogActions();
+  const load = useCallback(
+    () => (shelf ? Promise.resolve(null) : ctx.rpc("extensionLibrary")),
+    [ctx, revision, shelf],
+  );
+  const [library] = useRead(load);
+  const items =
+    library && "value" in library ? (library.value?.items ?? []) : [];
+  const [facts] = useRead(
+    useCallback(
+      () => (shelf ? ctx.rpc("details") : Promise.resolve(null)),
+      [ctx, shelf],
+    ),
+  );
+  return (
+    <>
+      <div className="catalog-tabs" aria-label="扩展位置">
+        <button aria-pressed={!shelf} onClick={() => setShelf(false)}>
+          这台服务器
+        </button>
+        <button aria-pressed={shelf} onClick={() => setShelf(true)}>
+          本机下载{items.length ? " · " + items.length : ""}
+        </button>
+      </div>
+      {!shelf && items.length > 0 && (
+        <p className="catalog-library-link">
+          最近下载：<strong>{items[0].title}</strong>
+          <button onClick={() => setShelf(true)}>查看下载文件</button>
+        </p>
+      )}
+      {shelf ? (
+        <>
+          {notice && (
+            <p role={notice.kind === "error" ? "alert" : "status"}>
+              {notice.text}{" "}
+              {notice.kind === "staged" && (
+                <button onClick={() => setShelf(false)}>查看待安装项</button>
+              )}
+            </p>
+          )}
+          <Saved
+            ctx={ctx}
+            target={facts && "value" in facts ? (facts.value ?? {}) : {}}
+            operate={operate}
+            busy={busy}
+            revision={revision}
+          />
+        </>
+      ) : (
+        <ServerFiles ctx={ctx} />
+      )}
+    </>
+  );
+}
+function ServerFiles({ ctx }: { ctx: PageContext }) {
   const { rpc } = ctx;
   const [files, refreshFiles] = useRead(
     useCallback(() => rpc("extensionInventory"), [rpc]),
@@ -271,7 +329,13 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
     (c) =>
       ["install", "modInstall"].includes(c.kind) &&
       !present.has(c.target.toLowerCase()),
-  ).length;
+  );
+  const plannedMatches =
+    filter === "全部" || filter === "有计划"
+      ? newFiles.filter((c) =>
+          [c.name, c.target].some((v) => v.toLowerCase().includes(q)),
+        )
+      : [];
   const toggle = (item: Item) =>
     void work(async () => {
       await rpc("toggleExtension", {
@@ -290,7 +354,13 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
       <div className="extension-lead">
         <div>
           <h2>
-            扩展文件 <small>{rows.length} 项</small>
+            服务器扩展{" "}
+            <small>
+              目录内 {rows.length} 项
+              {newFiles.length > 0
+                ? " · 待安装 " + newFiles.length + " 项"
+                : ""}
+            </small>
           </h2>
           <p>计划启停不会立刻改服，确认执行维护后才生效。</p>
         </div>
@@ -347,7 +417,7 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
         <label className="catalog-search-term">
           <Search size={16} />
           <input
-            aria-label="搜索已安装扩展"
+            aria-label="搜索服务器扩展"
             placeholder="搜名称、文件或 /命令"
             value={query}
             onChange={(e) => {
@@ -373,7 +443,7 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
           >
             {f}{" "}
             <small>
-              {
+              {(f === "全部" || f === "有计划" ? newFiles.length : 0) +
                 rows.filter((i) =>
                   matches(
                     i,
@@ -381,8 +451,7 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
                     (copies.get(keyOf(i).toLowerCase()) ?? 0) > 1,
                     pendingFor(i),
                   ),
-                ).length
-              }
+                ).length}
             </small>
           </button>
         ))}
@@ -392,12 +461,37 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
           ? "这里查的是哪个插件提供这个命令，不是哪些玩家有权使用。插件运行后临时添加的命令可能查不到。"
           : filterHelp[filter]}
       </p>
-      {!!newFiles && (
-        <p className="catalog-caption">
-          有 {newFiles} 个新扩展尚在待执行清单，还没有写入这个目录。
-        </p>
+      {plannedMatches.length > 0 && (
+        <ul className="catalog-file-list" aria-label="这台服的待安装项">
+          {plannedMatches.map((c) => (
+            <li key={c.target}>
+              <div>
+                <strong>{c.name}</strong>
+                <p>{c.target}</p>
+                <small>待安装 · 尚未写入服务器目录</small>
+              </div>
+              <div className="catalog-actions">
+                <button onClick={ctx.openMaintenance}>预览并执行维护</button>
+                <button
+                  disabled={busy}
+                  onClick={() =>
+                    void work(async () => {
+                      await rpc("discard", {
+                        target: c.target,
+                        revision: plan.revision,
+                      });
+                      return "已撤回安装计划，下载文件仍在本机。";
+                    })
+                  }
+                >
+                  撤回安装
+                </button>
+              </div>
+            </li>
+          ))}
+        </ul>
       )}
-      {!visible.length && (
+      {!visible.length && !plannedMatches.length && (
         <p className="catalog-feedback">
           {rows.length
             ? "没有匹配的文件。可切回「全部」或换个关键词。"

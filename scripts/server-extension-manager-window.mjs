@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import fs from "node:fs/promises";
 import path from "node:path";
+import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 
@@ -11,6 +12,7 @@ export async function checkExtensionManager({
   capture,
   viewport,
   dir,
+  data,
 }) {
   const root = path.join(dir, "松林社区服"),
     plugins = path.join(root, "plugins");
@@ -152,6 +154,114 @@ export async function checkExtensionManager({
     code: "ENOENT",
   });
   await capture("待执行改动");
+  // A receipt written by the original library format must work unchanged,
+  // including from management on an unrecognized server.
+  const bytes = await fs.readFile(path.join(plugins, "Core.jar"));
+  const hash = (alg, input) => createHash(alg).update(input).digest("hex");
+  const choice = {
+    project_id: "fixture",
+    file_id: "legacy",
+    game_version: "1.20.1",
+    loader: "paper",
+    sha1: hash("sha1", bytes),
+    file_name: "Core.jar",
+  };
+  const key = hash("sha256", JSON.stringify(choice));
+  const saved = path.join(data, "server-suite", "downloads", key);
+  await fs.mkdir(saved, { recursive: true });
+  await fs.writeFile(path.join(saved, "Core.jar"), bytes);
+  await fs.writeFile(
+    path.join(saved, "receipt.json"),
+    JSON.stringify({ key, title: "旧版下载的 Core", choice, at: 1 }),
+  );
+  await inFrame('show("plugins");void 0');
+  await click("查看下载文件");
+  await poll(
+    () =>
+      inFrame(
+        'document.querySelector(".catalog-suitability")?.textContent.includes("未识别")',
+      ),
+    "old local copy visible despite unknown core",
+  );
+  assert.equal(
+    await inFrame(
+      '[...document.querySelectorAll("button")].some(b=>b.textContent==="准备安装")',
+    ),
+    false,
+  );
+  const paper = path.join(dir, "Paper fixture"),
+    boot = path.join(dir, "catalog bootstrap");
+  await fs.mkdir(paper);
+  await fs.mkdir(path.join(boot, "META-INF"), { recursive: true });
+  await fs.writeFile(
+    path.join(boot, "META-INF/MANIFEST.MF"),
+    "Manifest-Version: 1.0\nMain-Class: io.papermc.paperclip.Main\n",
+  );
+  await fs.writeFile(path.join(boot, "version.json"), '{"id":"1.20.1"}');
+  await promisify(execFile)(
+    "pwsh",
+    [
+      "-NoProfile",
+      "-Command",
+      "[IO.Compression.ZipFile]::CreateFromDirectory($env:QA_INPUT,$env:QA_JAR)",
+    ],
+    {
+      windowsHide: true,
+      env: {
+        ...process.env,
+        QA_INPUT: boot,
+        QA_JAR: path.join(paper, "server.jar"),
+      },
+    },
+  );
+  const registered = await invoke("suite_request", {
+    request: { op: "register", root: paper },
+  });
+  await inFrame(
+    "(async()=>{await listServers(" +
+      JSON.stringify(registered.id) +
+      ');await show("plugins")})()',
+  );
+  await click("查看下载文件");
+  await click("准备安装");
+  await click("查看待安装项");
+  await poll(
+    () =>
+      inFrame(
+        'document.querySelector(\'ul[aria-label="这台服的待安装项"]\')?.innerText.includes("Core")',
+      ),
+    "named pending item before it exists on disk",
+  );
+  await capture("旧下载-管理待安装项");
+  await click("撤回安装");
+  await poll(
+    async () =>
+      !(
+        await invoke("suite_request", {
+          request: { op: "pending", id: registered.id },
+        })
+      ).changes.length,
+    "withdraw new installation",
+  );
+  await click("查看下载文件");
+  await click("移除下载");
+  await click("保留文件");
+  await fs.access(path.join(saved, "Core.jar"));
+  await click("移除下载");
+  await click("确认移除下载");
+  await poll(
+    async () =>
+      !(await invoke("suite_request", { request: { op: "extensionLibrary" } }))
+        .items.length,
+    "removed from library",
+  );
+  await assert.rejects(fs.stat(path.join(paper, "plugins", "Core.jar")), {
+    code: "ENOENT",
+  });
+  assert.deepEqual(await fs.readFile(path.join(plugins, "Core.jar")), bytes);
+  console.log(
+    "PASS old-format receipt -> unknown server explanation -> compatible server -> named pending item -> withdraw -> remove local copy; installed original unchanged",
+  );
   console.log(
     "PASS native inventory, /command search, dependency impact, reversible queue, disabled files, narrow layout and review without applying",
   );

@@ -115,6 +115,19 @@ export async function checkExtensionDownload({
         ),
         false,
       );
+    if (kind === "Paper") {
+      // A real acquisition and native task handle, not a simulated progress bar.
+      await click("下载并准备安装");
+      const transfer = await poll(async () => (await call("extensionActivity")).active[0], "native transfer admitted");
+      const control = action => call("extensionControl", {key:transfer.key,task:transfer.task,action});
+      assert.equal((await control("pause")).active[0].phase,"paused");
+      await poll(() => inFrame('document.querySelector(".catalog-transfer")?.innerText.includes("已暂停")'),"pause acknowledged in window");
+      await capture("下载可暂停和取消");
+      await click("取消下载");
+      await poll(() => inFrame('document.querySelector(".catalog-notice")?.innerText.includes("已取消下载")'),"cancelled without success notice");
+      assert.equal((await call("pending",{id})).changes.length,0);
+      assert.equal((await call("extensionLibrary")).items.some(r => r.choice.project_id === project),false);
+    }
     await click(stage ? "下载并准备安装" : "只下载");
     const started = Date.now();
     let lastProgress = started,

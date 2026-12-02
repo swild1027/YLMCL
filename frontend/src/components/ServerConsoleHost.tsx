@@ -115,7 +115,10 @@ export default function ServerConsoleHost({ onBack, onExtensions, suspended, nat
           prepareJava: "suite_prepare_java",
         } as const;
         if (request.op === "creationPending" || request.op === "waitForCreation" || request.op === "createServer") {
-          if (request.op === "createServer" && !pendingCreation) {
+          if (request.op === "createServer" && pendingCreation) {
+            throw Error("已有服务端正在创建，本次没有重复提交。完成后可在「我的服务器」查看。");
+          }
+          if (request.op === "createServer") {
             pendingCreation = invoke("suite_create_server", { request: request.input })
               .finally(() => { pendingCreation = undefined; });
           }

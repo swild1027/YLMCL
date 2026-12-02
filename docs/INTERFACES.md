@@ -64,6 +64,7 @@ Windows 宿主与命令行通过 `ylmcl-suite-ipc` 连接同一个本机管理�
 
 | 服主操作 | 请求与事实出处 |
 | --- | --- |
+| 下载、安装和撤回扩展 | 宿主的 `extensionActivity` 返回本次下载编号；`extensionControl` 按文件和任务代次暂停、继续或取消，进入最终保存后不再接受取消。`extensionLibrary` 是本机共享下载库，不是服内清单。按回执移除下载不改安装或草稿；在另一游戏版本复用同一文件时，重新核对来源发行版、文件名和摘要。每台服的 `pending` 与 `extensionInventory` 分别报告待安装项和目录内文件。撤回单项绑定草稿修订号。 |
 | 预览并执行维护 | `previewMaintenance` 绑定服务器、带代次的草稿修订、启动材料和 JVM 选项。`maintain` 复核 `settingsToken`，`maintenanceRecord` 按原请求编号给出每一步与逐文件回执。`runEvidence` 记录实际启动代次、传入的堆上限、启动前配置指纹和就绪时间。进程中断时保留最后确认过的步骤。 |
 | 书签及试恢复 | `saveBookmark`、`bookmarkPhoto`、`notebook` 管事件、可选缩略图和备份关联。更新带原记录修订。`clone` 可自动分配新目录和回环端口，完成时副本停止。`trialCopies` 返回原备份对应的副本，`confirmWorldCheck` 只把服主本人的观察记到指定运行代次。 |
 | 核对和移交 | `backupInventory` 分类并每页返回至多 64 条。显式 `verifyBackup` 逐文件读回 SHA-256，`saveMaterial` 单独登记留存、来源、缺件或未知，`exportMaterials` 发布到新目录。导出附可写服务端、清单、已保留的外部文件和中文说明。数据库事务时间由服主核对。 |

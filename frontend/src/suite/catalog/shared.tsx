@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { ResourceProject } from "../../lib/acquisition";
 import { reason } from "../contract";
 export const families = {
@@ -146,8 +146,42 @@ export function Pager({
     </div>
   );
 }
-export type Notice = { text: string; kind: "error" | "saved" | "staged" };
+export type Notice = {
+  text: string;
+  kind: "error" | "saved" | "staged" | "info";
+};
 export type Operate = (
   work: () => Promise<unknown>,
   success: Notice,
 ) => Promise<void>;
+
+export function useCatalogActions() {
+  const [notice, setNotice] = useState<Notice>(),
+    [busy, setBusy] = useState(false),
+    [revision, bump] = useState(0);
+  const op = useRef(false);
+  const operate: Operate = async (work, success) => {
+    if (op.current) return;
+    op.current = true;
+    setBusy(true);
+    setNotice(undefined);
+    try {
+      const result = await work();
+      setNotice(
+        result &&
+          typeof result === "object" &&
+          "cancelled" in result &&
+          result.cancelled === true
+          ? { kind: "info", text: "已取消下载，没有新增下载文件或安装计划。" }
+          : success,
+      );
+    } catch (e) {
+      setNotice({ kind: "error", text: reason(e) });
+    } finally {
+      op.current = false;
+      setBusy(false);
+      bump((v) => v + 1);
+    }
+  };
+  return { notice, setNotice, busy, revision, operate };
+}

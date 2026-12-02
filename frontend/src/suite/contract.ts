@@ -74,11 +74,18 @@ export type InstalledExtension = {
   enabledOnDisk: boolean;
   error?: string;
 };
-export type Change = { kind: string; name: string; target: string };
+export type Change = {
+  kind: string;
+  name: string;
+  target: string;
+  choice?: ExtensionChoice | null;
+};
 export type DownloadProgress = {
   key: string;
   name: string;
-  phase: "checking" | "downloading" | "staging";
+  task: number;
+  phase:
+    "checking" | "downloading" | "paused" | "cancelling" | "saving" | "staging";
   downloaded: number;
   total: number | null;
 };
@@ -108,8 +115,16 @@ type Api = {
     },
     ResourceFilesResponse & { title: string },
   ];
-  extensionAcquire: [{ choice: ExtensionChoice; stage?: boolean }, LibraryItem];
-  extensionStage: [{ key: string }, unknown];
+  extensionAcquire: [
+    { choice: ExtensionChoice; stage?: boolean },
+    LibraryItem | { cancelled: true },
+  ];
+  extensionControl: [
+    { key: string; task: number; action: "pause" | "resume" | "cancel" },
+    { active: DownloadProgress[] },
+  ];
+  extensionRemove: [{ key: string }, null];
+  extensionStage: [{ key: string; game?: string }, unknown];
   extensionReveal: [{ key: string }, unknown];
   extensionActivity: [None, { active: DownloadProgress[] }];
   extensionLibrary: [
@@ -170,6 +185,8 @@ export type PageContext = {
   remote: boolean;
   openCreation: () => void;
   openDownloads: () => void;
+  openPlugins: () => void;
+  openServers: () => void;
   focusFile?: string;
   attachTodo: (parent: HTMLElement, file: string) => void;
   openMaintenance: () => void;

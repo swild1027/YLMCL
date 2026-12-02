@@ -478,6 +478,7 @@ try {
           case "choose_version_zip":
             return "test/chosen.zip";
           case "export_version_zip":
+            await new Promise(resolve => { window.finishExport = resolve; });
             return {
               instance_id: request.instance_id,
               path: "test/generated.zip",
@@ -791,6 +792,11 @@ try {
   await dialog.getByText("已保存。", { exact: true }).waitFor();
   await dialog.getByRole("tab", { name: "导出" }).click();
   await dialog.getByRole("button", { name: "开始导出" }).click();
+  await page.waitForFunction(() => !!window.finishExport);
+  await dialog.getByRole("tab", { name: "概览" }).click();
+  await dialog.getByRole("tab", { name: "导出" }).click();
+  assert.equal(await dialog.getByRole("button", {name:"正在导出…"}).isDisabled(), true);
+  await page.evaluate(() => window.finishExport());
   await dialog.getByText("test/generated.zip", { exact: true }).waitFor();
   await dialog.getByRole("tab", { name: "概览" }).click();
   await fold("游戏内版本信息");

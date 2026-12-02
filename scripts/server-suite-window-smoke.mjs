@@ -300,7 +300,7 @@ async function verifyWindow() {
   }
   await send("Emulation.clearDeviceMetricsOverride");
   if(process.argv.includes("--extension-manager-only")){
-    await checkExtensionManager({inFrame,invoke,poll,capture,dir,viewport:width=>send("Emulation.setDeviceMetricsOverride",{width,height:760,deviceScaleFactor:1,mobile:false})});return;
+    await checkExtensionManager({inFrame,invoke,poll,capture,dir,data,viewport:width=>send("Emulation.setDeviceMetricsOverride",{width,height:760,deviceScaleFactor:1,mobile:false})});return;
   }
   if (process.argv.includes("--extension-download-only")) {
     await checkExtensionDownload({inFrame,invoke,poll,capture,dir,data,viewport:width=>send("Emulation.setDeviceMetricsOverride",{width,height:760,deviceScaleFactor:1,mobile:false})});

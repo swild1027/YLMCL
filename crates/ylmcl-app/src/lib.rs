@@ -91,7 +91,7 @@ pub use job::{job_event_to_dto, JobEvent, JobOutcome};
 pub use metadata::DEFAULT_MANIFEST_URL;
 pub use resource_source::DEFAULT_MODRINTH_API_URL;
 pub use source::{DEFAULT_FABRIC_META_URL, DEFAULT_FORGE_MAVEN_URL, DEFAULT_NEOFORGE_MAVEN_URL};
-pub use ylmcl_download::AdaptiveConfig;
+pub use ylmcl_download::{AdaptiveConfig, CancelToken as ExtensionTransferControl};
 
 use job::Job;
 

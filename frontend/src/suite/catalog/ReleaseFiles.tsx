@@ -103,7 +103,7 @@ export function Releases({
               ctx.caption +
               "」的待执行改动。执行维护后才生效。",
           }
-        : { kind: "saved", text: "已下载并校验：" + file.file_name },
+        : { kind: "saved", text: "已下载并校验：" + file.file_name + "。保存在本机下载库，未安装到服务器。" },
     );
   }
   return (

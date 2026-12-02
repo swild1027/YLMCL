@@ -122,7 +122,7 @@ function buttonElement(text, primary, help) {
 function button(text, fn, primary = false, help) {
   const b = buttonElement(text, primary, help);
   b.onclick = async () => {
-    if (active) return;
+    if (active) { note("另一项操作正在进行，请稍后再试。"); return; }
     active = true;
     b.disabled = true;
     note("");
@@ -194,7 +194,6 @@ function selectField(parent, label, choices) {
 function catalogButton(text, browse, primary = false) {
   const b = buttonElement(text, primary);
   b.onclick = async () => {
-    if (active) return;
     try {
       await browse();
     } catch (error) {
@@ -306,18 +305,24 @@ function createAction(parent, selection) {
     label,
     button("阅读 Minecraft EULA", () => rpc("eula")),
   );
-  const install = button(
+  const install = taskButton(
     "下载并创建",
     async () => {
       const input = selection();
       if (!input) return;
-      note("正在下载并校验文件、准备 Java 和服务端核心。整合包可能需要几分钟…");
-      const created = await rpc("createServer", {
-        input: { ...input, acceptEula: agree.checked },
-      });
-      await listServers(created.id);
-      await show("overview");
-      note("服务端已创建");
+      note("正在下载并校验开服文件。可以浏览其他页面；完成后可在「我的服务器」找到。");
+      const origin = epoch;
+      agree.disabled = true;
+      try {
+        const created = await rpc("createServer", {
+          input: { ...input, acceptEula: agree.checked },
+        });
+        await finishCreation(created, origin);
+      } catch (e) {
+        note("服务端未创建：" + (e.message || String(e)));
+      } finally {
+        agree.disabled = false;
+      }
     },
     true,
   );
@@ -524,11 +529,21 @@ async function packReleases(area, project, source) {
   area.scrollIntoView({ block: "start" });
   await list();
 }
-async function listServers(select) {
+async function finishCreation(created, origin) {
+  await listServers(created.id, origin);
+  if (origin === epoch) await show("overview");
+  else if (page === "servers") await show("servers");
+  note("服务端已创建，可在「我的服务器」找到。");
+}
+async function listServers(select, origin) {
   servers = await rpc("list");
   const sel = $("#server");
   sel.replaceChildren();
   sel.disabled = !servers.length;
+  if (origin !== undefined && origin !== epoch) {
+    select = server;
+    if (!server && servers.length) needsSelection = true;
+  }
   const wanted = select ?? server;
   if (select || wanted) needsSelection = !servers.some(s => s.id === wanted);
   const missing = needsSelection;
@@ -671,6 +686,8 @@ let releasePage;
 function mountSuitePage(view, kind, stateBadge) {
   const id = server;
   releasePage = SuiteViews.mount(view, kind, {
+    openServers: () => { if(view.isConnected) void show("servers").catch(e=>note(e.message)); },
+    openPlugins: () => { if(view.isConnected) void show("plugins").catch(e=>note(e.message)); },
     id, caption: serverCaption(), remote: !!servers.find(s=>s.id===id)?.provider, openCreation:()=>{if(view.isConnected) void show("create").catch(e=>note(e.message));}, openDownloads:()=>{if(view.isConnected) void show("downloads").catch(e=>note(e.message));}, focusFile:openedTarget?.kind==="plugin"?openedTarget.id:undefined, attachTodo:(parent,file)=>addTodoAction(parent,{kind:"plugin",id:file}), openMaintenance:()=>{if(view.isConnected) void show("maintenance").catch(e=>note(e.message));}, current: () => view.isConnected, rpc: (op, args) => rpc(op, {...args, id}),
     notify: message => { if (view.isConnected) note(message); },
     draft: key => drafts.get(id+"|"+key),
@@ -1030,16 +1047,11 @@ $("#server").onchange = (e) => {
   }
   await listServers();
   if (await rpc("creationPending")) {
-    active = true;
-    try {
-      await show("servers");
-      note("正在完成服务端安装…");
-      const created = await rpc("waitForCreation");
-      await listServers(created?.id);
-      await show(created ? "overview" : "servers");
-    } finally {
-      active = false;
-    }
+    await show("servers");
+    note("服务端仍在创建，可以浏览其他页面。");
+    const origin = epoch;
+    const created = await rpc("waitForCreation");
+    if (created) await finishCreation(created, origin);
     return;
   }
   if (view?.cold && server) {

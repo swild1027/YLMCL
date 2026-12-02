@@ -314,6 +314,7 @@ export function ImportLocalPack({
       >
         <PathField
           label="整合包文件"
+          disabled={busy}
           required
           value={path}
           onChange={setPath}
@@ -338,6 +339,7 @@ export function ImportLocalPack({
               <input
                 type="checkbox"
                 checked={keep}
+                disabled={busy}
                 onChange={(e) => setKeep(e.target.checked)}
               />{" "}
               在本机保留原包和可核对的修复材料
@@ -353,10 +355,12 @@ export function ImportLocalPack({
             {error}
           </p>
         )}
+        {busy && <small role="status">正在读取整合包并建立安装任务。任务建立后，可在「下载任务」查看进度或取消。</small>}
         <div className="resource-confirm-actions">
           <button
             className="button"
             type="button"
+            disabled={busy}
             onClick={(event) =>
               event.currentTarget.closest("dialog")?.requestClose()
             }

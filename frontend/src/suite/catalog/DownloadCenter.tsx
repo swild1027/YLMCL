@@ -1,6 +1,6 @@
 import { TransferProgress } from "./TransferProgress";
 import { actionHint } from "../../lib/actionHints";
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useState } from "react";
 import {
   ChevronRight,
   Layers,
@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import type { ResourceProject } from "../../lib/acquisition";
 import { projectTags, downloadsLabel } from "../../lib/resourcePresentation";
-import { reason, type PageContext } from "../contract";
+import type { PageContext } from "../contract";
 import { Releases } from "./ReleaseFiles";
 import { Saved } from "./DownloadShelf";
 import {
@@ -26,8 +26,7 @@ import {
   type Family,
   type Target,
   type Filters,
-  type Notice,
-  type Operate,
+  useCatalogActions,
 } from "./shared";
 const kindHelp = {
   plugin: "给插件服添加命令、权限或管理工具，玩家通常不必另装插件。",
@@ -51,32 +50,13 @@ function Explorer({
   const [term, typeTerm] = useState(filters.term),
     [game, typeGame] = useState(filters.game),
     [detail, select] = useState<ResourceProject>();
-  const [notice, setNotice] = useState<Notice>(),
-    [busy, setBusy] = useState(false),
-    [revision, bump] = useState(0);
-  const op = useRef(false);
+  const { notice, setNotice, busy, revision, operate } = useCatalogActions();
   function apply(next: Filters) {
     remembered.set(ctx.id, next);
     change(next);
     select(undefined);
     setNotice(undefined);
   }
-  const operate: Operate = async (work, success) => {
-    if (op.current) return;
-    op.current = true;
-    setBusy(true);
-    setNotice(undefined);
-    try {
-      await work();
-      setNotice(success);
-    } catch (e) {
-      setNotice({ kind: "error", text: reason(e) });
-    } finally {
-      op.current = false;
-      setBusy(false);
-      bump((v) => v + 1);
-    }
-  };
   const load = useCallback(
     () =>
       tab === "browse"
@@ -133,13 +113,16 @@ function Explorer({
           </button>
         ))}
       </div>
-      {busy && tab === "browse" && <TransferProgress ctx={ctx} />}
+      {tab === "browse" && <TransferProgress ctx={ctx} starting={busy} />}
       {notice && (
         <div
           role={notice.kind === "error" ? "alert" : "status"}
           className="catalog-notice"
         >
           <span>{notice.text}</span>
+          {notice.kind === "staged" && (
+            <button onClick={ctx.openPlugins}>管理待安装项</button>
+          )}
           {notice.kind === "staged" && (
             <button onClick={ctx.openMaintenance}>
               查看待执行改动

@@ -162,17 +162,37 @@ impl AppService {
         ))
     }
 
+    /// Recheck the exact saved artifact, not just the project, for a different game version.
+    pub async fn check_saved_extension_target(
+        &self,
+        choice: &ylmcl_contract::ServerExtensionChoice,
+    ) -> Result<(), CommandError> {
+        resource_source::resolve_extension(&self.client, &self.config, choice)
+            .await
+            .map(|_| ())
+    }
+
     pub async fn fetch_server_extension(
         &self,
         choice: &ylmcl_contract::ServerExtensionChoice,
         directory: &std::path::Path,
         progress: tokio::sync::mpsc::UnboundedSender<ylmcl_download::DownloadProgress>,
+        control: crate::ExtensionTransferControl,
     ) -> Result<(String, PathBuf), CommandError> {
         let category = catalog_loader(&choice.loader)?;
-        let title =
-            resource_source::server_extension_title(&self.client, &self.config, &choice.project_id)
-                .await?;
-        let file = resource_source::resolve_extension(&self.client, &self.config, choice).await?;
+        let stopped = || CommandError::invalid_argument("下载已取消");
+        let (title, file) = tokio::select! {
+            biased;
+            _ = control.wait() => return Err(stopped()),
+            result = async {
+                let title = resource_source::server_extension_title(&self.client, &self.config, &choice.project_id).await?;
+                let file = resource_source::resolve_extension(&self.client, &self.config, choice).await?;
+                Ok::<_, CommandError>((title, file))
+            } => result?,
+        };
+        if !control.ready().await {
+            return Err(stopped());
+        }
         let filename = resource_source::safe_file_name(&file.file_name)?;
         let suffix = if category == AcquisitionCategory::DataPack {
             ".zip"
@@ -220,6 +240,7 @@ impl AppService {
             ylmcl_download::DownloadOptions {
                 max_bytes: Some(file.size),
                 progress: Some(progress),
+                cancel: Some(control),
                 ..Default::default()
             },
         )

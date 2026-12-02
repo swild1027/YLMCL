@@ -525,3 +525,14 @@
   height: 0.5rem;
   accent-color: var(--accent);
 }
+
+.catalog-library-link, .catalog-remove {
+  display: flex; align-items: center; gap: .6rem; flex-wrap: wrap; overflow-wrap: anywhere;
+}
+.catalog-suitability, .catalog-remove { flex-basis: 100%; color: var(--muted); }
+.catalog-remove { border-top: 1px solid var(--border); padding-top: .6rem; }
+.catalog-transfer .catalog-actions { margin-top: .45rem; justify-content: flex-start; }
+
+.catalog-saved-list li { flex-wrap: wrap; }
+.catalog-saved-list .catalog-suitability { order: 1; }
+.catalog-saved-list .catalog-remove { order: 2; }

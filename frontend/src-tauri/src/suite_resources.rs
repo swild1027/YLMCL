@@ -7,7 +7,7 @@ use std::{
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
-use ylmcl_app::AppService;
+use ylmcl_app::{AppService, ExtensionTransferControl};
 use ylmcl_contract::ServerExtensionChoice;
 use ylmcl_storage::{sha1_file, FileLease};
 
@@ -17,10 +17,13 @@ pub(crate) struct CatalogTransfers {
 }
 #[derive(Default)]
 struct TransferState {
+    sequence: u64,
     active: std::collections::BTreeMap<String, Progress>,
     last_failure: Option<(String, String)>,
 }
 struct Progress {
+    task: u64,
+    control: ExtensionTransferControl,
     name: String,
     downloaded: u64,
     total: Option<u64>,
@@ -28,9 +31,25 @@ struct Progress {
 }
 struct Transfer<'a> {
     owner: &'a CatalogTransfers,
+    control: ExtensionTransferControl,
     key: String,
 }
 impl Transfer<'_> {
+    // Publication and user commands have a single, ordered cutoff.
+    async fn seal(&self) -> Result<(), String> {
+        loop {
+            if !self.control.ready().await {
+                return Err("下载已取消".into());
+            }
+            let mut state = self.owner.state.lock().map_err(err)?;
+            let row = state.active.get_mut(&self.key).ok_or("任务已结束")?;
+            if !row.control.is_paused() && !row.control.is_cancelled() {
+                row.phase = "saving";
+                return Ok(());
+            }
+        }
+    }
+
     fn update(&self, f: impl FnOnce(&mut Progress)) {
         if let Ok(mut state) = self.owner.state.lock() {
             if let Some(row) = state.active.get_mut(&self.key) {
@@ -53,9 +72,14 @@ impl CatalogTransfers {
         if state.active.contains_key(&key) {
             return Err("这份文件正在处理，可在已下载中查看进度。".into());
         }
+        state.sequence += 1;
+        let task = state.sequence;
+        let control = ExtensionTransferControl::default();
         state.active.insert(
             key.clone(),
             Progress {
+                task,
+                control: control.clone(),
                 name: choice.file_name.clone(),
                 downloaded: 0,
                 total: None,
@@ -65,11 +89,39 @@ impl CatalogTransfers {
         if state.last_failure.as_ref().is_some_and(|(k, _)| k == &key) {
             state.last_failure = None;
         }
-        Ok(Transfer { owner: self, key })
+        Ok(Transfer {
+            owner: self,
+            key,
+            control,
+        })
+    }
+    fn command(&self, key: &str, task: u64, action: &str) -> Result<(), String> {
+        let state = self.state.lock().map_err(err)?;
+        let row = state
+            .active
+            .get(key)
+            .filter(|r| r.task == task)
+            .ok_or("该次下载已结束，请查看已下载文件。")?;
+        if matches!(row.phase, "saving" | "staging") {
+            return Err("文件已校验，正在保存。保存后可移除下载或撤回待安装项。".into());
+        }
+        if row.control.is_cancelled() {
+            return Err("正在取消该次下载。".into());
+        }
+        match action {
+            "pause" => row.control.set_paused(true),
+            "resume" => row.control.set_paused(false),
+            "cancel" => row.control.cancel(),
+            _ => return Err("未知的下载控制".into()),
+        }
+        Ok(())
     }
     fn annotate(&self, rows: &mut Value) -> Result<(), String> {
         let state = self.state.lock().map_err(err)?;
-        rows["active"] = json!(state.active.iter().map(|(key,p)|json!({"key":key,"name":p.name,"downloaded":p.downloaded,"total":p.total,"phase":p.phase})).collect::<Vec<_>>());
+        rows["active"] = json!(state.active.iter().map(|(key, p)| {
+            let phase = if p.control.is_cancelled() { "cancelling" } else if p.control.is_paused() { "paused" } else { p.phase };
+            json!({"key":key,"task":p.task,"name":p.name,"downloaded":p.downloaded,"total":p.total,"phase":phase})
+        }).collect::<Vec<_>>());
         rows["lastFailure"] = json!(state.last_failure.as_ref().map(|(_, e)| e));
         Ok(())
     }
@@ -199,6 +251,16 @@ pub(super) async fn handle(
             result["title"] = json!(title);
             Ok(result)
         }
+        Some("extensionControl") => {
+            transfers.command(
+                req["key"].as_str().ok_or("缺少下载编号")?,
+                req["task"].as_u64().ok_or("缺少任务编号")?,
+                req["action"].as_str().ok_or("缺少操作")?,
+            )?;
+            let mut result = json!({});
+            transfers.annotate(&mut result)?;
+            Ok(result)
+        }
         Some("extensionActivity") => {
             let mut result = json!({});
             transfers.annotate(&mut result)?;
@@ -217,6 +279,7 @@ pub(super) async fn handle(
             let transfer = transfers.begin(&choice)?;
             let name = choice.file_name.clone();
             let result = async {
+                let _lease = item_lease(&root, &transfer.key).await?;
                 let row = acquire(service, &root, choice, &transfer).await?;
                 if req["stage"] == true {
                     transfer.update(|p| p.phase = "staging");
@@ -228,15 +291,23 @@ pub(super) async fn handle(
                 Ok::<Value, String>(row)
             }
             .await;
+            if transfer.control.is_cancelled() {
+                return Ok(json!({"cancelled":true}));
+            }
             if let Err(e) = &result {
                 transfers.state.lock().map_err(err)?.last_failure =
                     Some((transfer.key.clone(), format!("{name}：{e}")));
             }
             result
         }
-        Some("extensionReveal" | "extensionStage") => {
+        Some("extensionReveal" | "extensionStage" | "extensionRemove") => {
             let key = req["key"].as_str().ok_or("缺少下载编号")?;
+            let _lease = item_lease(&root, key).await?;
             let (row, path) = receipt(&root, key)?;
+            if req["op"] == "extensionRemove" {
+                remove_download(&root, key, &row, &path).await?;
+                return Ok(Value::Null);
+            }
             if req["op"] == "extensionReveal" {
                 tauri::async_runtime::spawn_blocking(move || {
                     tauri_plugin_opener::reveal_item_in_dir(path)
@@ -246,7 +317,18 @@ pub(super) async fn handle(
                 .map_err(err)?;
                 return Ok(Value::Null);
             }
-            stage(data, req["id"].clone(), row["choice"].clone(), path).await
+            let mut choice: ServerExtensionChoice =
+                serde_json::from_value(row["choice"].clone()).map_err(err)?;
+            if let Some(game) = req["game"].as_str().filter(|v| *v != choice.game_version) {
+                choice.game_version = game.to_owned();
+                service
+                    .check_saved_extension_target(&choice)
+                    .await
+                    .map_err(|e| {
+                        format!("未能确认这个文件支持 Minecraft {game}，没有改动服务器：{e}")
+                    })?;
+            }
+            stage(data, req["id"].clone(), json!(choice), path).await
         }
         _ => Err("未知的资源操作".into()),
     }
@@ -272,7 +354,7 @@ async fn fetch_file(
     transfer: &Transfer<'_>,
 ) -> Result<(String, PathBuf), String> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let work = service.fetch_server_extension(choice, directory, tx);
+    let work = service.fetch_server_extension(choice, directory, tx, transfer.control.clone());
     tokio::pin!(work);
     let mut published: Option<std::time::Instant> = None;
     loop {
@@ -296,19 +378,12 @@ async fn acquire(
     transfer: &Transfer<'_>,
 ) -> Result<Value, String> {
     let key = key_for(&choice)?;
-    fs::create_dir_all(root).map_err(err)?;
-    metadata(root)?;
-    metadata(&root.join(".locks"))?;
-    metadata(&root.join(".locks").join(&key))?;
-    let _lease = FileLease::try_acquire_async(&root.join(".locks").join(&key), false)
-        .await
-        .map_err(err)?
-        .ok_or("这一份正在下载，请稍后查看已下载")?;
     if root.join(&key).exists() {
         let (row, path) = receipt(root, &key)?;
         if !path.try_exists().map_err(err)? {
             let repair = tempfile::tempdir_in(root).map_err(err)?;
             let (_, verified) = fetch_file(service, &choice, repair.path(), transfer).await?;
+            transfer.seal().await?;
             tempfile::TempPath::try_from_path(verified)
                 .map_err(err)?
                 .persist_noclobber(&path)
@@ -319,10 +394,12 @@ async fn acquire(
                 "这份文件已被修改，未使用。请在「已下载」定位并移走原文件，然后重新下载".into(),
             );
         }
+        transfer.seal().await?;
         return Ok(row);
     }
     let temp = tempfile::tempdir_in(root).map_err(err)?;
     let (title, _) = fetch_file(service, &choice, temp.path(), transfer).await?;
+    transfer.seal().await?;
     let row = json!({"key":key,"title":title,"choice":choice,"at":SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_secs()});
     fs::write(
         temp.path().join("receipt.json"),
@@ -333,19 +410,119 @@ async fn acquire(
     Ok(row)
 }
 
+async fn item_lease(root: &Path, key: &str) -> Result<FileLease, String> {
+    if !valid_key(key) {
+        return Err("无效的下载编号".into());
+    }
+    fs::create_dir_all(root).map_err(err)?;
+    metadata(root)?;
+    metadata(&root.join(".locks"))?;
+    metadata(&root.join(".locks").join(key))?;
+    FileLease::try_acquire_async(&root.join(".locks").join(key), false)
+        .await
+        .map_err(err)?
+        .ok_or_else(|| "这份文件正在处理，请稍后重试。".into())
+}
+
+async fn remove_download(root: &Path, key: &str, row: &Value, path: &Path) -> Result<(), String> {
+    // Move only the files named by our receipt, never recursively delete a user's folder.
+    let dir = root.join(key);
+    let has_file = path.try_exists().map_err(err)?;
+    if has_file && row["choice"]["sha1"] != sha1_file(path).await.map_err(err)? {
+        return Err("文件已被修改，未移除。请定位文件并自行保留或移走。".into());
+    }
+    if fs::read_dir(&dir).map_err(err)?.count() > 1 + usize::from(has_file) {
+        return Err("下载目录含有其他文件，未移除。请先定位并移走这些文件。".into());
+    }
+    let tmp = tempfile::tempdir_in(root).map_err(err)?;
+    let payload = tmp.path().join("payload");
+    if has_file {
+        fs::rename(path, &payload).map_err(err)?;
+    }
+    if let Err(e) = fs::rename(dir.join("receipt.json"), tmp.path().join("record")) {
+        if has_file {
+            if let Err(rollback) = fs::rename(&payload, path) {
+                let saved = tmp.keep();
+                return Err(format!(
+                    "移除未完成（{e}）；还原失败（{rollback}），文件保留在 {}",
+                    saved.display()
+                ));
+            }
+        }
+        return Err(err(e));
+    }
+    fs::remove_dir(dir).map_err(err)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[test]
-    fn active_state_and_receipts_are_separate_from_live_server_files() {
-        let choice = ServerExtensionChoice {
+    fn example() -> ServerExtensionChoice {
+        ServerExtensionChoice {
             project_id: "p".into(),
             file_id: "v".into(),
             game_version: "1.20.1".into(),
             loader: "fabric".into(),
             sha1: "a".repeat(40),
             file_name: "one.jar".into(),
-        };
+        }
+    }
+
+    #[tokio::test]
+    async fn controls_are_per_attempt_and_cannot_overtake_publication() {
+        let state = CatalogTransfers::default();
+        let choice = example();
+        let first = state.begin(&choice).unwrap();
+        state.command(&first.key, 1, "pause").unwrap();
+        assert!(first.control.is_paused());
+        assert!(
+            tokio::time::timeout(std::time::Duration::from_millis(25), first.seal())
+                .await
+                .is_err()
+        );
+        state.command(&first.key, 1, "resume").unwrap();
+        assert!(first.control.ready().await);
+        state.command(&first.key, 1, "pause").unwrap();
+        state.command(&first.key, 1, "cancel").unwrap();
+        assert!(first.seal().await.is_err());
+        drop(first);
+        let retry = state.begin(&choice).unwrap();
+        assert!(state.command(&retry.key, 1, "cancel").is_err());
+        retry.seal().await.unwrap();
+        assert!(state.command(&retry.key, 2, "cancel").is_err());
+        assert!(!retry.control.is_cancelled());
+    }
+
+    #[tokio::test]
+    async fn removal_only_affects_the_verified_library_copy() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("library");
+        let mut choice = example();
+        choice.sha1 = ylmcl_storage::sha1_hex(b"sample");
+        let key = key_for(&choice).unwrap();
+        let dir = root.join(&key);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join(&choice.file_name);
+        let row = json!({"key":key,"choice":choice,"title":"One"});
+        fs::write(dir.join("receipt.json"), row.to_string()).unwrap();
+        let installed = tmp.path().join("installed.jar");
+        fs::write(&installed, "sample").unwrap();
+        fs::write(&path, "edited").unwrap();
+        assert!(remove_download(&root, &key, &row, &path).await.is_err());
+        assert!(receipt(&root, &key).is_ok());
+        fs::write(&path, "sample").unwrap();
+        let extra = dir.join("notes.txt");
+        fs::write(&extra, "keep").unwrap();
+        assert!(remove_download(&root, &key, &row, &path).await.is_err());
+        fs::remove_file(extra).unwrap();
+        remove_download(&root, &key, &row, &path).await.unwrap();
+        assert!(!dir.exists());
+        assert_eq!(fs::read(installed).unwrap(), b"sample");
+    }
+
+    #[test]
+    fn active_state_and_receipts_are_separate_from_live_server_files() {
+        let choice = example();
         let state = CatalogTransfers::default();
         let lock = state.begin(&choice).unwrap();
         assert!(state.begin(&choice).is_err());
