@@ -267,5 +267,9 @@ async function renderMaintenance(view, lineage, reviewed, status) {
     );
   }
 
-  if (view.isConnected) await drawMaintenanceRecord(view);
+  if (view.isConnected) {
+    const target=openedTarget?.kind==="maintenance" && openedTarget.server===id ? openedTarget : null;
+    await drawMaintenanceRecord(view,target?.id);
+    if(target && openedTarget===target)openedTarget=undefined;
+  }
 }

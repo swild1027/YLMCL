@@ -182,7 +182,7 @@ const stepName = {
 };
 async function drawMaintenanceRecord(parent, recordId) {
   const r = await rpc("maintenanceRecord", { recordId });
-  if (!parent.isConnected || !r) return;
+  if (!parent.isConnected || !r) return false;
   const box=inlineAction(parent,"查看上次维护结果 · "+when(r.startedAt),"逐步查看哪些文件已写入、服务器是否重新就绪，不会再次执行维护。");
   if (recordId || r.state !== "complete") box.previousElementSibling.click();
   box.append(
@@ -215,6 +215,8 @@ async function drawMaintenanceRecord(parent, recordId) {
       el("p", "尚无写盘回执　" + changed.map((c) => c.target).join("、")),
     );
   addTodoAction(box, { kind: "maintenance", id: r.id });
+  if(recordId){box.tabIndex=-1;box.focus({preventScroll:true});box.scrollIntoView({block:"nearest"});}
+  return true;
 }
 function maintenancePreview(parent, getInput) {
   const id = server,

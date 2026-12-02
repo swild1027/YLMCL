@@ -997,7 +997,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
           h.text || h.error || h.id || (h.success ? "完成" : ""),
         ].join(" · "),
       );
-      if(h.op==="maintain" && h.requestId){const inspect=taskButton("查看这次维护",async()=>{await drawMaintenanceRecord(item,h.requestId);if(item.querySelector("details"))inspect.remove();else note("这次请求没有已执行的步骤，请查看当时的原因。");}); item.append(inspect);}
+      if(h.op==="maintain" && h.requestId){const inspect=taskButton("查看这次维护",async()=>{if(await drawMaintenanceRecord(item,h.requestId))inspect.remove();else note("这次请求没有已执行的步骤，请查看当时的原因。");}); item.append(inspect);}
     }
   }
 }
