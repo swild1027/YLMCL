@@ -224,19 +224,30 @@ function catalogRead(op, input) {
   return catalogReads.get(key);
 }
 const pagesize = 18;
-async function createPage(view, mode) {
+async function createPage(view, initialMode) {
   const tabs = el("div", null, "create-tabs");
+  const panel = el("div");
+  let mode;
+  async function choose(next, retry = false) {
+    if (mode === next && !retry) return;
+    if (mode) SuiteViews.reserveScrollRoom(panel);
+    mode = next;
+    for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.dataset.mode === mode));
+    const content = el("div");
+    panel.replaceChildren(content);
+    await renderCreateMode(content, mode, () => choose(next, true));
+  }
   for (const [key, label, hint] of createChoices) {
-    const tab = catalogButton("", () => mode !== key && show("create", key));
+    const tab = catalogButton("", () => choose(key));
+    tab.dataset.mode = key;
     tab.append(el("strong", label), el("small", hint));
-    if (mode === key) tab.setAttribute("aria-pressed", "true");
     tabs.append(tab);
   }
-  row(
-    view,
-    catalogButton("返回我的服务器", () => show("servers")),
-  );
-  view.append(tabs);
+  row(view, catalogButton("返回我的服务器", () => show("servers")));
+  view.append(tabs, panel);
+  await choose(initialMode);
+}
+async function renderCreateMode(view, mode, retry) {
   if (mode === "packs") {
     await browsePacks(view);
     return;
@@ -290,7 +301,7 @@ async function createPage(view, mode) {
     loading.remove();
     area.append(
       el("p", error.message),
-      catalogButton("重新加载", () => show("create", mode)),
+      catalogButton("重新加载", retry),
     );
   }
 }
@@ -316,7 +327,7 @@ function createAction(parent, selection) {
       agree.disabled = true;
       try {
         await rpc("creationStart", {input:{...input,acceptEula:agree.checked}});
-        if (epoch === origin) await show("creationTasks");
+        if (epoch === origin && parent.isConnected) await show("creationTasks");
         else note("已加入建服任务，可在下载中心查看进度。");
       } catch (e) {
         note("未能提交任务：" + (e.message || String(e)));

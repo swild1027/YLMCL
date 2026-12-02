@@ -57,6 +57,15 @@ try {
         if (command === "suite_info") return { installed: true };
         if (command === "list_versions")
           return { versions: [{ id: "1.20.1", kind: "release" }] };
+        if (command === "suite_pack_search")
+          return {
+            items: Array.from({ length: 18 }, (_, i) => ({
+              ...hit,
+              project_id: "pack" + i,
+              title: "测试整合包 " + i,
+            })),
+            page: { offset: 0, limit: 18, has_more: false },
+          };
         const req = args?.request;
         if (command !== "suite_request" || !req) throw Error(command);
         window.calls.push(req);
@@ -121,8 +130,47 @@ try {
                   },
                 ]
               : [];
+          case "paperVersions":
+            await new Promise((resolve) => {
+              window.paperReply = resolve;
+            });
+            return ["1.20.1"];
           case "extensionSearch": {
             const q = req.query;
+            if (q.search === "连滚" || q.search === "连续翻阅") {
+              const { offset, limit } = q.page;
+              if (q.loader === "spigot") {
+                await new Promise((resolve) => {
+                  window.releaseFilter = resolve;
+                });
+                return {
+                  page: { offset, limit, has_more: false },
+                  items: [{ ...hit, project_id: "spigotOnly" }],
+                };
+              }
+              if (q.loader !== "paper")
+                return { items: [], page: { offset, limit, has_more: false } };
+              if (
+                q.search === "连续翻阅" &&
+                offset === 12 &&
+                !window.hadFeedFailure
+              ) {
+                window.hadFeedFailure = true;
+                await new Promise((resolve) => {
+                  window.releaseAppend = resolve;
+                });
+                throw Error("续载连接中断");
+              }
+              const items = Array.from({ length: limit }, (_, i) => {
+                const id = offset === 12 && i === 0 ? 11 : offset + i;
+                return {
+                  ...hit,
+                  project_id: "flow" + id,
+                  title: "测试插件 " + id,
+                };
+              });
+              return { items, page: { offset, limit, has_more: offset < 36 } };
+            }
             if (q.search === "slow")
               await new Promise((r) => {
                 window.finishSlow = r;
@@ -148,6 +196,25 @@ try {
             };
           }
           case "extensionFiles":
+            if (req.query.project_id.startsWith("flow")) {
+              const { offset, limit } = req.query.page;
+              return {
+                title: hit.title,
+                page: { offset, limit, has_more: offset < 16 },
+                files: Array.from(
+                  { length: offset === 16 ? 2 : limit },
+                  (_, i) => ({
+                    source_id: "modrinth-v2",
+                    file_id: "v" + (offset + i),
+                    project_id: req.query.project_id,
+                    file_name: "flow-" + (offset + i) + ".jar",
+                    loaders: ["paper"],
+                    game_versions: ["1.20.1"],
+                    checksum: { algorithm: "sha1", value: "b".repeat(40) },
+                  }),
+                ),
+              };
+            }
             return {
               title: hit.title,
               files: [
@@ -160,7 +227,7 @@ try {
                   checksum: { algorithm: "sha1", value: "a".repeat(40) },
                 },
               ],
-              page: { has_more: false },
+              page: { ...req.query.page, has_more: false },
             };
           case "extensionAcquire": {
             const item = {
@@ -209,6 +276,7 @@ try {
     await search.fill(text);
     await search.press("Enter");
   };
+  await verifyBrowsing({ page, suite, search, submit });
   await submit("slow");
   await page.waitForFunction(() => !!window.finishSlow);
   await submit("none");
@@ -268,6 +336,7 @@ try {
   await suite.getByText(/还没有下载文件/).waitFor();
   await suite.getByRole("button", { name: "选择或接入服务器" }).click();
   await suite.getByRole("button", { name: /新建服务端/ }).click();
+  await verifyCreateModes({ page, suite });
   await suite.getByRole("checkbox", { name: /EULA/ }).check();
   await suite.getByRole("button", { name: "下载并创建" }).click();
   await suite.getByRole("heading", { name: "建服任务" }).waitFor();
@@ -308,4 +377,189 @@ try {
   );
 } finally {
   await browser.close();
+}
+
+async function verifyBrowsing({ page, suite, search, submit }) {
+  const main = suite.locator("main");
+  const loader = suite.getByRole("combobox", { name: "加载器" });
+  const pos = () => main.evaluate((m) => m.scrollTop);
+  const setTop = (top) =>
+    main.evaluate((m, y) => {
+      m.scrollTop = y;
+    }, top);
+  const frames = () =>
+    main.evaluate(
+      () =>
+        new Promise((r) =>
+          requestAnimationFrame(() => requestAnimationFrame(r)),
+        ),
+    );
+  await page.setViewportSize({ width: 390, height: 620 });
+  await submit("连滚");
+  await suite.locator('[data-project="flow11"]').waitFor();
+  assert.equal(
+    await suite.getByRole("button", { name: "下一页", exact: true }).count(),
+    0,
+  );
+  await setTop(165);
+  await frames();
+  await search.focus();
+  const focus = await search.evaluate((e) => ({
+    inside: getComputedStyle(e).outlineStyle,
+    outside: getComputedStyle(e.parentElement).outlineStyle,
+  }));
+  assert.equal(focus.inside, "none");
+  assert.equal(focus.outside, "solid");
+  assert.ok(await main.evaluate((m) => m.scrollWidth <= m.clientWidth));
+  const before = await pos();
+  assert.ok(before > 60);
+  await loader.selectOption("spigot");
+  await page.waitForFunction(() => !!window.releaseFilter);
+  await frames();
+  assert.ok(
+    Math.abs(before - (await pos())) <= 2,
+    "select must stay in place during slow reads",
+  );
+  await page.evaluate(() => window.releaseFilter());
+  await suite.locator('[data-project="spigotOnly"]').waitFor();
+  assert.ok(
+    Math.abs(before - (await pos())) <= 2,
+    "short results must not pull filters away",
+  );
+  for (const kind of ["服务端模组", "数据包", "服务端插件"]) {
+    const button = suite.getByRole("button", { name: kind, exact: true });
+    await button.scrollIntoViewIfNeeded();
+    const anchor = await button.evaluate((b) => {
+      const m = b.closest("main");
+      m.scrollTop +=
+        b.getBoundingClientRect().top - m.getBoundingClientRect().top - 15;
+      return [m.scrollTop, b.getBoundingClientRect().top];
+    });
+    await button.click();
+    if (kind === "服务端插件")
+      await suite.locator('[data-project="flow11"]').waitFor();
+    else await suite.getByText(/当前条件没有匹配项目/).waitFor();
+    const after = await button.evaluate((b) => [
+      b.closest("main").scrollTop,
+      b.getBoundingClientRect().top,
+    ]);
+    assert.ok(
+      Math.abs(anchor[0] - after[0]) <= 2 &&
+        Math.abs(anchor[1] - after[1]) <= 2,
+      JSON.stringify({ kind, anchor, after }),
+    );
+  }
+  await submit("连续翻阅");
+  await suite.locator('[data-project="flow11"]').waitFor();
+  await setTop(99999);
+  await page.waitForFunction(() => !!window.releaseAppend);
+  await main.evaluate((m) => {
+    for (let i = 0; i < 8; i++) m.dispatchEvent(new Event("scroll"));
+  });
+  await frames();
+  const count = () =>
+    page.evaluate(
+      () =>
+        window.calls.filter(
+          (r) =>
+            r.op === "extensionSearch" &&
+            r.query.search === "连续翻阅" &&
+            r.query.loader === "paper" &&
+            r.query.page.offset === 12,
+        ).length,
+    );
+  assert.equal(await count(), 1);
+  await page.evaluate(() => window.releaseAppend());
+  await suite.getByRole("alert").filter({ hasText: "续载连接中断" }).waitFor();
+  assert.equal(await suite.locator("[data-project]").count(), 12);
+  await suite.getByRole("button", { name: "重试", exact: true }).click();
+  await suite.locator('[data-project="flow23"]').waitFor();
+  assert.equal(await count(), 2);
+  await setTop(99999);
+  await suite.locator('[data-project="flow35"]').waitFor();
+  await setTop(99999);
+  await suite.getByText("已显示全部资源", { exact: true }).waitFor();
+  assert.equal(await suite.locator("[data-project]").count(), 47);
+  const card = suite.locator('[data-project="flow35"]');
+  await card.scrollIntoViewIfNeeded();
+  const returnY = await pos();
+  await card.click();
+  await suite.getByText("flow-0.jar", { exact: true }).waitFor();
+  await setTop(99999);
+  await suite.getByText("flow-15.jar", { exact: true }).waitFor();
+  await setTop(99999);
+  await suite.getByText("flow-17.jar", { exact: true }).waitFor();
+  await suite.getByRole("button", { name: "返回资源列表" }).click();
+  await frames();
+  assert.equal(await card.evaluate((b) => b === document.activeElement), true);
+  assert.ok(
+    Math.abs(returnY - (await pos())) <= 2,
+    "return to the opened card",
+  );
+  await page.setViewportSize({ width: 930, height: 740 });
+  await search.focus();
+  await setTop(150);
+  await frames();
+  if (process.env.YLMCL_CATALOG_EVIDENCE)
+    await page.screenshot({
+      path: process.env.YLMCL_CATALOG_EVIDENCE + "/搜索与连续列表.png",
+    });
+  console.log(
+    "PASS one focus ring, narrow layout, stable filter at " +
+      before +
+      "px, 47 unique projects, retry same offset, 18 release files, return to " +
+      returnY +
+      "px",
+  );
+}
+
+async function verifyCreateModes({ page, suite }) {
+  await page.setViewportSize({ width: 390, height: 490 });
+  const packs = suite.getByRole("button", { name: /社区整合包/ });
+  await packs.click();
+  await suite.getByText("测试整合包 17", { exact: true }).waitFor();
+  const paper = suite
+    .locator(".create-tabs button")
+    .filter({ hasText: "Paper" });
+  await paper.scrollIntoViewIfNeeded();
+  const before = await paper.evaluate((b) => {
+    const m = b.closest("main");
+    m.scrollTop = Math.max(
+      0,
+      m.scrollTop +
+        b.getBoundingClientRect().top -
+        m.getBoundingClientRect().top -
+        40,
+    );
+    window.__coreTab = b;
+    return { y: m.scrollTop, top: b.getBoundingClientRect().top };
+  });
+  assert.ok(before.y > 30);
+  await paper.click();
+  await page.waitForFunction(() => !!window.paperReply);
+  const anchored = () =>
+    paper.evaluate((b) => ({
+      same: window.__coreTab === b,
+      focused: document.activeElement === b,
+      top: b.getBoundingClientRect().top,
+      y: b.closest("main").scrollTop,
+    }));
+  let a = await anchored();
+  assert.ok(
+    a.same && a.focused && Math.abs(a.top - before.top) <= 2,
+    JSON.stringify({ before, a }),
+  );
+  await page.evaluate(() => window.paperReply());
+  await suite.getByRole("checkbox", { name: /EULA/ }).waitFor();
+  a = await anchored();
+  assert.ok(Math.abs(a.y - before.y) <= 2);
+  await suite
+    .locator(".create-tabs button")
+    .filter({ hasText: "原版" })
+    .click();
+  await page.setViewportSize({ width: 390, height: 740 });
+  console.log(
+    "PASS core mode selection retains the same focused tab and scroll position",
+    before.y,
+  );
 }

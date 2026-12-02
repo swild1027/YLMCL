@@ -118,15 +118,40 @@ export async function checkExtensionDownload({
     if (kind === "Paper") {
       // A real acquisition and native task handle, not a simulated progress bar.
       await click("下载并准备安装");
-      const transfer = await poll(async () => (await call("extensionActivity")).active[0], "native transfer admitted");
-      const control = action => call("extensionControl", {key:transfer.key,task:transfer.task,action});
-      assert.equal((await control("pause")).active[0].phase,"paused");
-      await poll(() => inFrame('document.querySelector(".catalog-transfer")?.innerText.includes("已暂停")'),"pause acknowledged in window");
+      const transfer = await poll(
+        async () => (await call("extensionActivity")).active[0],
+        "native transfer admitted",
+      );
+      const control = (action) =>
+        call("extensionControl", {
+          key: transfer.key,
+          task: transfer.task,
+          action,
+        });
+      assert.equal((await control("pause")).active[0].phase, "paused");
+      await poll(
+        () =>
+          inFrame(
+            'document.querySelector(".catalog-transfer")?.innerText.includes("已暂停")',
+          ),
+        "pause acknowledged in window",
+      );
       await capture("下载可暂停和取消");
       await click("取消下载");
-      await poll(() => inFrame('document.querySelector(".catalog-notice")?.innerText.includes("已取消下载")'),"cancelled without success notice");
-      assert.equal((await call("pending",{id})).changes.length,0);
-      assert.equal((await call("extensionLibrary")).items.some(r => r.choice.project_id === project),false);
+      await poll(
+        () =>
+          inFrame(
+            'document.querySelector(".catalog-notice")?.innerText.includes("已取消下载")',
+          ),
+        "cancelled without success notice",
+      );
+      assert.equal((await call("pending", { id })).changes.length, 0);
+      assert.equal(
+        (await call("extensionLibrary")).items.some(
+          (r) => r.choice.project_id === project,
+        ),
+        false,
+      );
     }
     await click(stage ? "下载并准备安装" : "只下载");
     const started = Date.now();
@@ -211,4 +236,105 @@ export async function checkExtensionDownload({
       "not written into live server",
     );
   }
+}
+
+// Read-only online acceptance. The browser fixtures separately hold slow and failed pages.
+export async function checkExtensionBrowsing({
+  focusSearch,
+  inFrame,
+  poll,
+  capture,
+  viewport,
+}) {
+  await viewport(1160);
+  await inFrame('show("downloads");void 0');
+  const count = () =>
+    inFrame('document.querySelectorAll(".catalog-card").length');
+  await poll(
+    async () => (await count()) >= 12,
+    "first public catalog page",
+    600,
+  );
+  await focusSearch();
+  await poll(
+    () =>
+      inFrame(
+        'document.querySelector(".catalog-search-term").matches(":focus-within")',
+      ),
+    "focused native search control",
+  );
+  const focus = await inFrame(
+    '(()=>{const input=document.querySelector(".catalog-search-term input"),main=document.querySelector("main");input.focus();main.scrollTop=140;return {inner:getComputedStyle(input).outlineStyle,outer:getComputedStyle(input.parentElement).outlineStyle,y:main.scrollTop}})()',
+  );
+  assert.equal(focus.inner, "none");
+  assert.equal(focus.outer, "solid");
+  assert.ok(focus.y > 40);
+  await capture("搜索框焦点");
+  await inFrame(
+    '(()=>{const s=document.querySelector(".catalog-search select");s.value="spigot";s.dispatchEvent(new Event("change",{bubbles:true}));})()',
+  );
+  await poll(
+    () =>
+      inFrame(
+        'document.querySelector(".catalog-file-filter small")?.textContent.includes("Spigot") && document.querySelectorAll(".catalog-card").length>=12',
+      ),
+    "Spigot results",
+    600,
+  );
+  const y = await inFrame('document.querySelector("main").scrollTop');
+  assert.ok(
+    Math.abs(y - focus.y) <= 2,
+    JSON.stringify({ previous: focus.y, y }),
+  );
+  const first = await count();
+  await inFrame(
+    'const pane=document.querySelector("main");pane.scrollTop=pane.scrollHeight;void 0',
+  );
+  await poll(
+    async () => (await count()) > first,
+    "real continuous append",
+    600,
+  );
+  const rows = await count();
+  const opened = await inFrame(
+    '(()=>{const m=document.querySelector("main"),b=document.querySelectorAll(".catalog-card")[15];b.scrollIntoView({block:"center"});const y=m.scrollTop;b.click();return {y,id:b.dataset.project}})()',
+  );
+  await poll(
+    () => inFrame('!!document.querySelector(".catalog-back")'),
+    "file view",
+  );
+  await inFrame('document.querySelector(".catalog-back").click();void 0');
+  await poll(
+    () =>
+      inFrame(
+        "document.activeElement?.dataset.project===" +
+          JSON.stringify(opened.id),
+      ),
+    "original project focused",
+  );
+  assert.ok(
+    Math.abs(
+      (await inFrame('document.querySelector("main").scrollTop')) - opened.y,
+    ) <= 2,
+  );
+  await capture("连续浏览返回原插件");
+  await viewport(390);
+  await poll(
+    () =>
+      inFrame(
+        'innerWidth===390 && document.querySelector("main").scrollWidth<=document.querySelector("main").clientWidth',
+      ),
+    "narrow catalog fits",
+  );
+  console.log(
+    "PASS signed WebView public catalog: one focus outline, stable core filter",
+    y,
+    "px, projects",
+    first,
+    "→",
+    rows,
+    "return to",
+    opened.y,
+    "px",
+  );
 }

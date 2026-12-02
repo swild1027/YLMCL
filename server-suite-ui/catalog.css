@@ -6,7 +6,6 @@
 .catalog-tabs,
 .catalog-kinds,
 .catalog-actions,
-.catalog-pager,
 .catalog-file-filter,
 .catalog-notice,
 .extension-catalog-entry {
@@ -90,11 +89,11 @@
   outline: 2px solid var(--accent);
   outline-offset: 1px;
 }
-.catalog-search .catalog-search-term input {
+#content .catalog-search-term > input {
   border: none;
   background: transparent;
   box-shadow: none;
-  outline: 0;
+  outline: none;
   width: 100%;
   min-width: 0;
   padding-inline: 0;
@@ -180,10 +179,6 @@
 .catalog-project-heading > div {
   min-width: 0;
   overflow-wrap: anywhere;
-}
-.catalog-pager {
-  justify-content: flex-end;
-  margin-top: 1rem;
 }
 .catalog-feedback,
 .catalog-notice {
@@ -342,12 +337,7 @@
   padding: 0.65rem 0.85rem;
   margin: 1rem 0;
 }
-.extension-filter .catalog-search-term input {
-  background: transparent;
-  border: 0;
-  width: 100%;
-  outline: none;
-}
+
 .extension-filters {
   margin: 0.65rem 0;
   gap: 0.35rem;
@@ -542,3 +532,8 @@
 .build-overline small {color:var(--muted);}
 .build-entry p {margin:0;}
 .build-entry .catalog-actions {justify-content:flex-start;}
+
+
+.catalog-feed-end { color:var(--muted); font-size:.875rem; }
+.catalog-feed-end:not(:empty) { padding-block:.45rem; }
+.catalog-feed-end .catalog-feedback { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem; }

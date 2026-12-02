@@ -1,6 +1,6 @@
 import {checkCreationTask} from "./server-creation-task-window.mjs";
 import {checkExtensionManager} from "./server-extension-manager-window.mjs";
-import { checkExtensionDownload } from "./server-extension-download-window.mjs";
+import { checkExtensionDownload, checkExtensionBrowsing } from "./server-extension-download-window.mjs";
 import { spawn, execFile } from "node:child_process";
 import { promisify } from "node:util";
 import fs from "node:fs/promises";
@@ -305,6 +305,14 @@ async function verifyWindow() {
   }
   if(process.argv.includes("--extension-manager-only")){
     await checkExtensionManager({inFrame,invoke,poll,capture,dir,data,viewport:width=>send("Emulation.setDeviceMetricsOverride",{width,height:760,deviceScaleFactor:1,mobile:false})});return;
+  }
+  if (process.argv.includes("--catalog-scroll-only")) {
+    const focusSearch = async () => {
+      const [x,y]=await inFrame('(()=>{const e=document.querySelector(".catalog-search-term input");e.scrollIntoView({block:"nearest"});const r=e.getBoundingClientRect();return [r.left+r.width/2,r.top+r.height/2]})()');
+      const origin=await run('(()=>{const r=document.querySelector("iframe").getBoundingClientRect();return [r.left,r.top]})()');
+      for(const type of ["mousePressed","mouseReleased"])await send("Input.dispatchMouseEvent",{type,x:x+origin[0],y:y+origin[1],button:"left",clickCount:1});
+    };
+    await checkExtensionBrowsing({inFrame,poll,capture,focusSearch,viewport:width=>send("Emulation.setDeviceMetricsOverride",{width,height:740,deviceScaleFactor:1,mobile:false})});return;
   }
   if (process.argv.includes("--extension-download-only")) {
     await checkExtensionDownload({inFrame,invoke,poll,capture,dir,data,viewport:width=>send("Emulation.setDeviceMetricsOverride",{width,height:760,deviceScaleFactor:1,mobile:false})});

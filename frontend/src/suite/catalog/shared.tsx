@@ -27,7 +27,6 @@ export type Filters = {
   loader: string;
   game: string;
   term: string;
-  offset: number;
 };
 export function automatic(target: Target): Filters {
   const kind = (target.kind ?? "").toLowerCase();
@@ -44,7 +43,6 @@ export function automatic(target: Target): Filters {
       : families[group][0],
     game: target.version ?? "",
     term: "",
-    offset: 0,
   };
 }
 export function canStage(target: Target, loader: string, game: string) {
@@ -117,33 +115,6 @@ export function Art({ p }: { p: ResourceProject }) {
         />
       )}
     </span>
-  );
-}
-export function Pager({
-  offset,
-  hasMore,
-  move,
-  limit,
-}: {
-  offset: number;
-  hasMore: boolean;
-  move: (n: number) => void;
-  limit: number;
-}) {
-  if (!offset && !hasMore) return null;
-  return (
-    <div className="catalog-pager">
-      <button
-        disabled={!offset}
-        onClick={() => move(Math.max(0, offset - limit))}
-      >
-        上一页
-      </button>
-      <span>第 {Math.floor(offset / limit) + 1} 页</span>
-      <button disabled={!hasMore} onClick={() => move(offset + limit)}>
-        下一页
-      </button>
-    </div>
   );
 }
 export type Notice = {

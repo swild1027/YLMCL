@@ -37,3 +37,5 @@ export {
   elementScroll,
 } from "@tanstack/virtual-core";
 export { parseDocument, isMap, isSeq, isScalar } from "yaml";
+
+export { reserveScrollRoom } from "./catalog/scrollRoom";
