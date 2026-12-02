@@ -39,6 +39,8 @@ public final class Agent {
         if (confirmed && Files.notExists(session.resolve("request"), LinkOption.NOFOLLOW_LINKS))
           continue;
         final boolean probe = !confirmed;
+        final List<Class<?>> providers =
+            probe ? java.util.Collections.emptyList() : AssetCapture.providers(instrumentation);
         FutureTask<Boolean> task =
             new FutureTask<>(
                 () -> {
@@ -56,7 +58,7 @@ public final class Agent {
                   if (probe) {
                     publish(session, "world-roots", paths(roots));
                     publish(session, "capable", server.platform);
-                  } else capture(session, server, roots);
+                  } else capture(session, server, roots, providers);
                   return true;
                 });
         server.executor.execute(task);
@@ -71,7 +73,9 @@ public final class Agent {
     }
   }
 
-  private static void capture(Path session, Bindings server, List<Path> roots) throws IOException {
+  private static void capture(
+      Path session, Bindings server, List<Path> roots, List<Class<?>> providers)
+      throws IOException {
     Path request = session.resolve("request");
     if (!Files.isRegularFile(request, LinkOption.NOFOLLOW_LINKS) || Files.size(request) != 32)
       throw new IOException("Invalid request");
@@ -85,13 +89,17 @@ public final class Agent {
         throw new IOException("Request expired before a safe save boundary");
       long start = System.nanoTime();
       server.save();
+      long deadline = start + TimeUnit.SECONDS.toNanos(5);
+      AssetCapture assets = AssetCapture.discover(providers, server.server, roots.get(0));
+      assets.drain(deadline);
       if (!roots.equals(server.worlds())) throw new IOException("Loaded world set changed");
       Files.write(
           job.resolve("captured-ms"),
           Long.toString(System.currentTimeMillis()).getBytes(StandardCharsets.UTF_8),
           StandardOpenOption.CREATE_NEW);
       publish(job, "origins", paths(roots));
-      FrozenView.capture(roots, job, start + TimeUnit.SECONDS.toNanos(5));
+      publish(job, "asset-scope", assets.receipt());
+      FrozenView.capture(roots, job, deadline, assets);
       System.out.println(
           "YLMCL capture "
               + id

@@ -20,6 +20,10 @@ function confirmPointAction(view, title, description, action) {
   const cancel = buttonElement("取消"),
     ok = taskButton("确认" + action.label, async () => {
       cancel.disabled = true;
+      const editable = [
+        ...dialog.querySelectorAll("input,.point-range-link"),
+      ].filter((node) => !node.disabled);
+      editable.forEach((node) => (node.disabled = true));
       try {
         await action.run();
         if (dialog.open) dialog.close();
@@ -27,6 +31,7 @@ function confirmPointAction(view, title, description, action) {
         message.textContent = e.message;
       } finally {
         cancel.disabled = false;
+        editable.forEach((node) => (node.disabled = false));
       }
     });
   cancel.onclick = () => dialog.close();
@@ -36,11 +41,130 @@ function confirmPointAction(view, title, description, action) {
   const message = el("p", description);
   message.setAttribute("role", "status");
   dialog.append(heading, message);
+  action.controls?.(dialog, ok, message);
   row(dialog, cancel, ok);
   view.append(dialog);
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
   dialog.showModal();
   cancel.focus();
+}
+
+function pointAssets(scope) {
+  if (!scope) return ["这个旧点未记录资产范围，不能据此确认宝可梦或余额。"];
+  const lines = [];
+  const database = {
+    mongodb: "MongoDB",
+    mysql: "MySQL",
+    postgresql: "PostgreSQL",
+    sqlite: "SQLite",
+  };
+  if (scope.cobblemon === "nbt" || scope.cobblemon === "json")
+    lines.push(
+      "宝可梦队伍和盒子 · 随世界恢复（" + scope.cobblemon.toUpperCase() + "）",
+    );
+  else if (scope.cobblemon !== "none")
+    lines.push(
+      scope.cobblemon === "mongodb"
+        ? "宝可梦队伍和盒子 · MongoDB 不随世界回退"
+        : "宝可梦队伍和盒子 · 未核实存储，不能保证同步恢复",
+    );
+  if (scope.beconomy === "localJson")
+    lines.push("玩家余额 · 本地 JSON 账本随世界恢复");
+  else if (scope.beconomy !== "none")
+    lines.push(
+      database[scope.beconomy]
+        ? "玩家余额 · " + database[scope.beconomy] + " 账本不随世界回退"
+        : "玩家余额 · 未核实存储，不能保证同步恢复",
+    );
+  return lines;
+}
+function assetChange(saved, current) {
+  if (!current) return "当前存储设置未读到";
+  const lines = [];
+  if ((saved?.cobblemon ?? "none") !== current.cobblemon)
+    lines.push("宝可梦存储设置已与取点时不同");
+  if ((saved?.beconomy ?? "none") !== current.beconomy)
+    lines.push("余额存储设置已与取点时不同");
+  return lines.join("；");
+}
+
+function presentStorage(scope) {
+  if (!scope) return "未核对";
+  const labels = {
+    none: "未检测到设置",
+    unknown: "未核实",
+    nbt: "本地 NBT",
+    json: "本地 JSON",
+    localJson: "本地 JSON",
+    sqlite: "SQLite",
+    mysql: "MySQL",
+    mongodb: "MongoDB",
+    postgresql: "PostgreSQL",
+  };
+  return (
+    "宝可梦 " +
+    (labels[scope.cobblemon] || "未核实") +
+    " / 余额 " +
+    (labels[scope.beconomy] || "未核实")
+  );
+}
+
+function restorePartControls(available, parts, notice) {
+  return (dialog, ok, message) => {
+    const full = message.textContent;
+    const link = buttonElement("调整恢复范围…");
+    link.classList.add("point-range-link");
+    link.setAttribute("aria-expanded", "false");
+    const fields = el("fieldset", null, "point-range-fields");
+    fields.append(el("legend", "选择要恢复的内容"));
+    fields.hidden = true;
+    const update = () => {
+      const selected = Object.keys(parts).filter((k) => parts[k]);
+      ok.disabled = !selected.length;
+      const partial = Object.keys(available).some(
+        (k) => available[k] && !parts[k],
+      );
+      ok.textContent = partial ? "确认局部恢复" : "确认回退世界";
+      const names = { world: "世界与背包", pokemon: "宝可梦", balance: "余额" };
+      message.textContent = !selected.length
+        ? "至少选择一项要恢复的内容。"
+        : partial
+          ? "本次仅恢复：" +
+            selected.map((k) => names[k]).join("、") +
+            "。未选项保持现状，背包与交易记录可能不再对应。" +
+            notice
+          : full;
+    };
+    for (const [key, label] of [
+      ["world", "世界与玩家背包"],
+      ["pokemon", "宝可梦存储（队伍和盒子）"],
+      ["balance", "玩家余额"],
+    ]) {
+      if (!available[key]) continue;
+      const row = el("label"),
+        input = el("input");
+      input.type = "checkbox";
+      input.checked = parts[key];
+      input.dataset.part = key;
+      input.onchange = () => {
+        parts[key] = input.checked;
+        update();
+      };
+      row.append(input, document.createTextNode(label));
+      fields.append(row);
+    }
+    link.onclick = () => {
+      fields.hidden = !fields.hidden;
+      link.setAttribute("aria-expanded", String(!fields.hidden));
+      link.textContent = fields.hidden ? "调整恢复范围…" : "收起恢复范围";
+    };
+    if (available.pokemon)
+      fields.append(
+        el("small", "宝可梦选项只管队伍和盒子；图鉴等其他世界进度随世界处理。"),
+      );
+    dialog.append(link, fields);
+    update();
+  };
 }
 function pointModeHint(mode, stopped) {
   if (mode.pending) return "有一次取点尚未收尾。继续保存不会重新取点。";
@@ -246,7 +370,10 @@ async function renderWorldPoints(view, status, stateBadge) {
   panel.append(summary, body);
   let selected = "";
   async function load() {
-    const list = await rpc("worldPoints", { id });
+    const [list, current] = await Promise.all([
+      rpc("worldPoints", { id }),
+      rpc("worldPointAssetSettings", { id }).catch(() => null),
+    ]);
     if (!view.isConnected) return;
     summary.textContent =
       list.points.length +
@@ -291,29 +418,89 @@ async function renderWorldPoints(view, status, stateBadge) {
           "恢复副本不会更改原服。要替换正在使用的存档，须先停服，再确认回退。",
         ),
       );
-      const rollback = taskButton("回到这个时间点…", () =>
+      const relevant = [p.assetScope, current].some(
+        (s) => s && (s.cobblemon !== "none" || s.beconomy !== "none"),
+      );
+      if (relevant) {
+        const meta = el("small", null, "worldpoint-asset-note");
+        const change = assetChange(p.assetScope, current);
+        meta.textContent = [
+          p.assetScopeSource === "stoppedConfig" ? "按停服配置核对" : "",
+          ...pointAssets(p.assetScope),
+          change && change + "。当前：" + presentStorage(current),
+        ]
+          .filter(Boolean)
+          .join(" · ");
+        detail.append(meta);
+      }
+      const rollback = taskButton("回到这个时间点…", async () => {
+        const { current: live, available } = await rpc(
+          "worldPointRestoreOptions",
+          { id, point: p.id },
+        );
+        if (!detail.isConnected || selected !== p.id) return;
+        const parts = { ...available };
+        const changed = assetChange(p.assetScope, live);
+        const risks = [];
+        if (changed) risks.push(changed + "。");
+        if (
+          !available.pokemon &&
+          [p.assetScope?.cobblemon, live.cobblemon].some(
+            (x) => x && x !== "none",
+          )
+        )
+          risks.push("宝可梦存储未能配对，不能单独恢复。");
+        if (
+          !available.balance &&
+          [p.assetScope?.beconomy, live.beconomy].some((x) => x && x !== "none")
+        )
+          risks.push("当前账本不会被替换，余额可能与回退后的背包不一致。");
+        const included = [
+          "地图与玩家背包",
+          ...(available.pokemon ? ["宝可梦队伍和盒子"] : []),
+          ...(available.balance ? ["本地余额"] : []),
+        ];
+        const notice =
+          "操作前自动保存当前状态。" +
+          risks.join("") +
+          (changed ? " 当前：" + presentStorage(live) + "。" : "");
         confirmPointAction(
           view,
-          "回退「" + serverCaption() + "」的世界？",
-          "将替换 " +
-            Object.keys(p.worlds).join("、") +
-            " 的地图和其中的玩家数据（含背包）。只替换这些世界，不改其他世界、插件或外部数据库。操作前自动留一个当前回退点。",
+          "回退「" + serverCaption() + "」？",
+          "默认恢复：" + included.join("、") + "。" + notice,
           {
             label: "回退世界",
+            controls:
+              available.pokemon || available.balance
+                ? restorePartControls(available, parts, notice)
+                : undefined,
             run: async () => {
               const result = await rpc("applyWorldPoint", {
                 id,
                 point: p.id,
+                name: p.name,
                 requestId: intent(),
+                reviewedAssetSettings: live,
+                restoreParts: { ...parts },
               });
               if (view.isConnected) {
                 await load();
-                note("已回退世界。刚才的状态保存在「回退前 · 自动留底」。");
+                const selected = Object.entries(result.restoredParts)
+                  .filter(([, on]) => on)
+                  .map(
+                    ([k]) =>
+                      ({ world: "世界", pokemon: "宝可梦", balance: "余额" })[
+                        k
+                      ],
+                  );
+                note(
+                  "已恢复" + selected.join("、") + "。操作前的状态已自动留底。",
+                );
               }
             },
           },
-        ),
-      );
+        );
+      });
       rollback.disabled = !stopped;
       rollback.dataset.worldRollback = "";
       row(

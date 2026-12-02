@@ -15,6 +15,7 @@ import { checkPanelWorkspace } from "./server-panel-window.mjs";
 import { checkDuty } from "./server-duty-window.mjs";
 import { checkConfigBackup } from "./server-config-backup-window.mjs";
 import { checkOnlinePoints } from "./server-online-points-window.mjs";
+import { checkAssetParts } from "./server-asset-parts-window.mjs";
 const [exe, pkg, scratch] = process.argv.slice(2);
 const liveCatalog = process.argv.includes("--live-catalog");
 let fixtureJar = process.env.YLMCL_TEST_FIXTURE_JAR;
@@ -267,6 +268,10 @@ async function verifyWindow() {
     );
   }
   await send("Emulation.clearDeviceMetricsOverride");
+  if (process.argv.includes("--asset-parts-only")) {
+    await checkAssetParts({inFrame,invoke,poll,capture,dir,viewport:width=>send("Emulation.setDeviceMetricsOverride",{width,height:740,deviceScaleFactor:1,mobile:false})});
+    return;
+  }
   if (process.argv.includes("--online-points-only")) {
     const viewport = width => width ? send("Emulation.setDeviceMetricsOverride",{width,height:740,deviceScaleFactor:1,mobile:false})
       : send("Emulation.clearDeviceMetricsOverride");

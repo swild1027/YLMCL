@@ -6,7 +6,8 @@ import java.nio.file.attribute.BasicFileAttributes;
 import java.util.List;
 
 final class FrozenView {
-  static void capture(List<Path> roots, Path job, long deadline) throws IOException {
+  static void capture(List<Path> roots, Path job, long deadline, AssetCapture assets)
+      throws Exception {
     Path building = Files.createDirectory(job.resolve("building"));
     long copied = 0, verified = 0;
     for (Path root : roots) {
@@ -14,9 +15,26 @@ final class FrozenView {
         throw new IOException("Missing saved level.dat: " + root);
       copied += walk(root, building.resolve(root.getFileName()), false, deadline);
     }
+    Path ledgerCopy = building.resolve(".ylmcl-beconomy-users");
+    boolean hasUsers = false;
+    if (assets.ledger != null) {
+      Path p = assets.ledger;
+      for (Path part = p; part != null; part = part.getParent()) {
+        if (Files.exists(part, LinkOption.NOFOLLOW_LINKS) && !part.equals(part.toRealPath()))
+          throw new IOException("Redirected BEconomy ledger");
+      }
+      if (!Files.notExists(p, LinkOption.NOFOLLOW_LINKS)) {
+        copied += walk(p, ledgerCopy, false, deadline);
+        hasUsers = true;
+      } else Files.createDirectory(ledgerCopy);
+    }
     for (Path root : roots)
       verified += walk(root, building.resolve(root.getFileName()), true, deadline);
+    if (hasUsers) verified += walk(assets.ledger, ledgerCopy, true, deadline);
+    else if (assets.ledger != null && !Files.notExists(assets.ledger, LinkOption.NOFOLLOW_LINKS))
+      throw new IOException("Ledger changed during capture");
     if (verified != copied) throw new IOException("World entries changed");
+    assets.writeCachedStores(building.resolve(assets.world.getFileName()), deadline);
     checkTime(deadline);
     Files.move(building, job.resolve("ready"), StandardCopyOption.ATOMIC_MOVE);
   }

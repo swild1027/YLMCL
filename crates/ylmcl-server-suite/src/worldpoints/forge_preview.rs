@@ -67,6 +67,11 @@ pub(super) fn ingest_from(dir: &Path, root: &Path, req: &Value, session: &Path) 
         "origin"
     };
     let worlds = verified_worlds(root, &marker(&job, source)?)?;
+    let scope: Option<assets::Scope> = if job.join("asset-scope").try_exists().map_err(err)? {
+        Some(serde_json::from_str(&marker(&job, "asset-scope")?).map_err(err)?)
+    } else {
+        None
+    }; // Previously sealed views did not record asset coverage.
     let at: u64 = marker(&job, "captured-ms")?.parse().map_err(err)?;
     let ready = job.join("ready");
     let record = point_file(&vault(dir), id)?;
@@ -81,7 +86,10 @@ pub(super) fn ingest_from(dir: &Path, root: &Path, req: &Value, session: &Path) 
         serde_json::to_value(point).map_err(err)?
     } else {
         inspect::plain(&ready)?;
-        if fs::read_dir(&ready).map_err(err)?.count() != worlds.len() {
+        let ledger = scope
+            .as_ref()
+            .is_some_and(|s| s.beconomy == assets::Economy::LocalJson);
+        if fs::read_dir(&ready).map_err(err)?.count() != worlds.len() + usize::from(ledger) {
             return Err("固定视图世界数不一致".into());
         }
         for world in &worlds {
@@ -93,7 +101,13 @@ pub(super) fn ingest_from(dir: &Path, root: &Path, req: &Value, session: &Path) 
                 return Err("固定视图缺少完整世界".into());
             }
         }
-        capture_locked(dir, &ready, req, Some(at))?
+        let origins = marker(&job, source)?;
+        let primary = origins
+            .lines()
+            .next()
+            .and_then(|p| Path::new(p).file_name())
+            .and_then(|n| n.to_str());
+        capture_scoped(dir, &ready, req, Some(at), scope, primary)?
     };
     // Only remove the adapter-owned finished view, after the point was published.
     // Interrupted cleanup is retryable without taking another point.

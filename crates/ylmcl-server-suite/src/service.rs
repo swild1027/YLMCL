@@ -430,6 +430,14 @@ impl Service {
         }
         match op {
             "worldPoints" => return crate::worldpoints::list(&dir),
+            "worldPointRestoreOptions" => {
+                let _guard = registry::guard(&self.data, id, &root)?;
+                return crate::worldpoints::restore_options(&dir, &root, &req);
+            }
+            "worldPointAssetSettings" => {
+                let _guard = registry::guard(&self.data, id, &root)?;
+                return crate::worldpoints::current_asset_settings(&root);
+            }
             "backups" => return backup::list(&vault),
             "latestBackup" => return backup::latest(&vault),
             "pendingSummary" => {

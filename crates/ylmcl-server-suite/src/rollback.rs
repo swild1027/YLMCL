@@ -322,6 +322,8 @@ pub(crate) fn publish_worlds(
     data: &Path,
     stage: tempfile::TempDir,
     worlds: &[String],
+    keep: &BTreeSet<PathBuf>,
+    extras: &[PathBuf],
 ) -> Result<usize, String> {
     let mut removals = BTreeSet::new();
     let mut steps = Vec::new();
@@ -330,6 +332,15 @@ pub(crate) fn publish_worlds(
         let live = root.join(rel);
         let next = stage.path().join("next").join(rel);
         if item(root, rel)?.is_none() {
+            // Publishing a whole new world must also respect unselected assets.
+            for skip in keep.iter().filter(|p| p.parent() == Some(rel)) {
+                let source = stage.path().join("next").join(skip);
+                if source.try_exists().map_err(|e| e.to_string())? {
+                    let ignored = stage.path().join("unselected").join(skip);
+                    mkdir_parent(&ignored)?;
+                    fs::rename(source, ignored).map_err(|e| e.to_string())?;
+                }
+            }
             steps.push(Step {
                 path: rel.into(),
                 existed: false,
@@ -358,12 +369,41 @@ pub(crate) fn publish_worlds(
         }
         for name in members {
             let p = rel.join(name);
+            if keep.contains(&p)
+                || (cfg!(windows)
+                    && keep.iter().any(|k| {
+                        k.parent() == Some(rel)
+                            && k.file_name()
+                                .zip(p.file_name())
+                                .is_some_and(|(a, b)| a.eq_ignore_ascii_case(b))
+                    }))
+            {
+                continue;
+            }
             let existed = item(root, &p)?.is_some();
             if item(&stage.path().join("next"), &p)?.is_none() {
                 removals.insert(p.clone());
             }
             steps.push(Step { path: p, existed });
         }
+    }
+    for path in extras {
+        let live = item(root, path)?;
+        let saved = item(&stage.path().join("next"), path)?;
+        if live.as_ref().is_some_and(|m| !m.is_dir()) || saved.as_ref().is_some_and(|m| !m.is_dir())
+        {
+            return Err("所选资产不是普通目录，未修改原服".into());
+        }
+        if saved.is_none() {
+            if live.is_none() {
+                continue;
+            }
+            removals.insert(path.clone());
+        }
+        steps.push(Step {
+            path: path.clone(),
+            existed: live.is_some(),
+        });
     }
     publish(root, data, stage, steps, &removals)
 }
