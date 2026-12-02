@@ -444,3 +444,7 @@ Windows / Forge 1.20.1-47.4.0 下，首次在线样本在 flush 后复制 `world
 ## F87 · 有 Fabric API 类的服务器，实际可能由 Forge 驱动
 
 在 Hocraft-Sv 2.0.6 / Forge 47.4.0（86 个模组文件）上，候选实现探测 Fabric 兼容 API 时收到 `UnsupportedOperationException`，导致同一服的原生 Forge 生命周期未被使用。实窗 `fabric-general-1ee36b2/window-wAzucr` 的本次会话留下 `unavailable` 而非成功回执。修正后复用同一真实整合包，`window-TGPTgO` 写出 `capable=Forge`，在原生界面取点、在线恢复副本并停服关闭成功。不要按类名、包名或已加载 API 的数量判定实际游戏实例。
+
+## F88 · 指针进入控件之后，仍可能收到最后一次滚动事件
+
+Edge 中进入实例设置或展开全局 Java 选择，让页面滚到控件后悬停。早期候选在 `pointerover` 后收到 main 的 `scroll`，清除了显示计时，指针保持在选择框上而提示始终不出现。`action-hints-98af009/interaction-events.log` 留有实际事件顺序；修复后同一控件仍被指向时重新计时，移走则取消。[浏览器交互断言](../frontend/tests/verifyLaunchDefaults.mjs)另验标签、键盘与快速划过；没有对其他浏览器的事件排序作保证。
