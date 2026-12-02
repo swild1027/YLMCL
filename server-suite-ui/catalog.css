@@ -487,3 +487,14 @@
   margin: 0.2rem 0 0.7rem;
   font-size: 0.88rem;
 }
+
+.extension-lead .catalog-actions {
+  max-width: 100%;
+  min-width: 0;
+  flex-shrink: 1;
+}
+.extension-lead .catalog-actions small {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}

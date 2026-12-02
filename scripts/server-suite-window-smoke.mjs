@@ -546,7 +546,7 @@ async function verifyWindow() {
     await inFrame(
       '[...document.querySelectorAll("aside nav button")].map(b => b.textContent)',
     ),
-    ["运行", "玩家", "配置与扩展", "备份"],
+    ["运行", "玩家", "配置与扩展", "备份","下载中心"],
   );
   assert.deepEqual(
     await inFrame(

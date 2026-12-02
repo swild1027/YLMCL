@@ -112,7 +112,16 @@ export async function checkExtensionDownload({
         ),
       kind + " download and stage",
       800,
-    );
+    ).catch(async (e) => {
+      await capture(kind + "-下载诊断");
+      throw Error(
+        String(e) +
+          " · " +
+          (await inFrame(
+            'document.querySelector("#content").innerText.slice(-1100)',
+          )),
+      );
+    });
     assert.equal(staged, "staged");
     const plan = await call("pending", { id });
     assert.equal(plan.changes.length, 1);

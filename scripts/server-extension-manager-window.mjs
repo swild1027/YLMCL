@@ -129,13 +129,14 @@ export async function checkExtensionManager({
     "enable dormant jar",
   );
   await viewport(390);
-  await poll(
-    () =>
-      inFrame(
-        'innerWidth===390 && document.querySelector("main").scrollWidth<=document.querySelector("main").clientWidth',
-      ),
-    "narrow inventory",
+  await poll(() => inFrame("innerWidth===390"), "narrow window");
+  const layout = await inFrame(
+    `(async()=>{await new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)));const m=document.querySelector("main");return {page:document.body.dataset.page,width:m.clientWidth,scroll:m.scrollWidth,overflow:[...m.querySelectorAll("*")].filter(e=>e.getBoundingClientRect().right>innerWidth+1).map(e=>[e.tagName,e.className,e.textContent.slice(0,32)]).slice(0,8)}})()`,
   );
+  if (layout?.page !== "plugins" || layout.scroll > layout.width)
+    await capture("插件窄窗诊断");
+  assert.equal(layout.page, "plugins", JSON.stringify(layout));
+  assert.ok(layout.scroll <= layout.width, JSON.stringify(layout));
   await capture("插件管理-窄窗");
   await viewport(900);
   await click("查看改动与预览维护");
