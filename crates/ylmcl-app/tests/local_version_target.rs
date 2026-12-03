@@ -136,7 +136,7 @@ fn checklist_uses_the_shared_active_inventory_even_without_mod_metadata() {
     };
     fs::write(
         mods.join("legacy.jar"),
-        make_jar("mcmod.info", br#"[{"modid":"legacy","version":"1"}]"#),
+        make_jar("mcmod.info", br#"[{"modid":"legacy|core","version":"1"}]"#),
     )
     .unwrap();
     let opaque = make_jar("readme.txt", b"no descriptor");
@@ -152,7 +152,7 @@ fn checklist_uses_the_shared_active_inventory_even_without_mod_metadata() {
     assert_eq!(list.format, 2);
     assert_eq!(list.unknown_files, 0);
     assert_eq!(list.mods.len(), 1);
-    assert_eq!(list.mods[0].id, "legacy");
+    assert_eq!(list.mods[0].id, "legacy|core");
     assert_eq!(list.fingerprint_only.len(), 1);
     assert_eq!(
         list.fingerprint_only[0].file_name.as_deref(),

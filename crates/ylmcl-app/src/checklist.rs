@@ -17,6 +17,15 @@ fn token(value: &str) -> bool {
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
 }
+// Legacy Forge uses qualified IDs such as BuildCraft|Core. The separator is
+// valid evidence in mcmod.info, not a reason to discard the declared identity.
+fn metadata_id(s: &str, source: &ModMetadataSource) -> bool {
+    if *source == ModMetadataSource::McmodInfo {
+        s.len() <= 128 && s.split('|').all(token)
+    } else {
+        token(s)
+    }
+}
 fn safe_version(value: Option<&str>) -> Option<String> {
     value.filter(|s| token(s)).map(str::to_owned)
 }
@@ -69,12 +78,12 @@ fn parse(text: &str) -> Result<PlayChecklist, CommandError> {
             .any(|(key, v)| !loader(key) || !token(v))
         || list.mods.iter().any(|m| {
             m.file_name.as_deref().is_some_and(|s| !shareable_name(s))
-                || !token(&m.id)
+                || !metadata_id(&m.id, &m.source)
                 || m.version.as_deref().is_some_and(|s| !token(s))
                 || m.sha1.as_deref().is_some_and(|s| !digest(s))
-                || m.provided_ids
-                    .as_ref()
-                    .is_some_and(|ids| ids.len() > 1024 || ids.iter().any(|id| !token(id)))
+                || m.provided_ids.as_ref().is_some_and(|ids| {
+                    ids.len() > 1024 || ids.iter().any(|id| !metadata_id(id, &m.source))
+                })
                 || m.source == ModMetadataSource::FileName
                 || (m.client_only && m.source != ModMetadataSource::FabricModJson)
         })
@@ -200,7 +209,7 @@ fn provided_ids(row: &ylmcl_contract::LocalModRow) -> Option<Vec<String>> {
         .metadata
         .contained_mods
         .iter()
-        .filter(|id| token(id))
+        .filter(|id| metadata_id(id, &row.metadata.source))
         .cloned()
         .collect();
     if !row.issues.is_empty() {
@@ -339,7 +348,11 @@ impl AppService {
                 .cloned()
                 .flatten();
             let file_name = shareable_name(&row.file_name).then(|| row.file_name.clone());
-            let id = row.metadata.mod_ids.first().filter(|id| token(id));
+            let id = row
+                .metadata
+                .mod_ids
+                .first()
+                .filter(|id| metadata_id(id, &row.metadata.source));
             let Some(id) = id.filter(|_| row.metadata.source != ModMetadataSource::FileName) else {
                 if let Some(sha1) = sha1 {
                     list.fingerprint_only
