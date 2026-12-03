@@ -518,3 +518,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F105 · 重绘排序行会丢掉当前键盘操作对象
 
 2026-12-03，签名服主套件 → 运行 → 工作台设置。未调整的模块顺序第一项“世界 ↑”可点但顺序不变；对第二项按 Enter，条目确实上移，重绘后 document.activeElement 却是 BODY。新版在边界说明不可上移，并在同一逻辑项上恢复焦点；未保存操作不改变其他服务器。[排序所有者](../server-suite-ui/console.js) · [签名套件真窗断言](../scripts/dual-upgrade-window.mjs)
+
+## F106 · 包的项目图、标题字标和主菜单背景不是同一类证据
+
+2026-12-03，同一 Windows 外部版本池中的 GregTech Leisure 关闭了 PackMenu Logo。旧逻辑用背景替代包图标；落幕曲的 FancyMenu 目录里甚至有名叫 logo.png 的联机服务商图片。不要按背景、任意文件名或整个资源包的缩略图猜作者选择。FO 与 GTL 在新窗口分别使用已浏览的 Modrinth、CurseForge 项目图，不据此确认旧安装来源。落幕曲的金色标题字标通过个性化指定，1255×160 以 contain 完整显示；不是按包名特判。不同来源的同名候选在默认来源仍不唯一时不猜。[本地识别](../crates/ylmcl-app/src/version_pools/artwork.rs) · [展示缓存](../frontend/src/lib/projectArtwork.ts) · [十格式有／无图真 JVM 回归](../crates/ylmcl-app/tests/support/pack_launch_matrix.rs)
