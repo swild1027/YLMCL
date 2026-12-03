@@ -19,11 +19,11 @@ use ylmcl_contract::{
 use ylmcl_orchestrator::{InstallEvent, InstallState};
 
 #[derive(Clone, Serialize, Deserialize)]
-pub(crate) struct TaskRecord {
+pub(crate) struct TaskRecord<R = Arc<Value>> {
     recipe: DownloadRecipe,
     schema_version: u32,
-    facts: TaskFacts,
-    prepared_result: Option<Arc<Value>>,
+    facts: TaskFacts<R>,
+    prepared_result: Option<R>,
     #[serde(skip)]
     path: Option<PathBuf>,
     #[serde(skip)]
@@ -37,7 +37,7 @@ pub(crate) struct TaskRecord {
     foreign_reason: Option<String>,
 }
 #[derive(Clone, Serialize, Deserialize)]
-struct TaskFacts {
+struct TaskFacts<R = Arc<Value>> {
     execution: DownloadExecutionDetails,
     task_id: String,
     execution_id: String,
@@ -55,11 +55,11 @@ struct TaskFacts {
     total_bytes: Option<u64>,
     total_bytes_complete: bool,
     error: Option<CommandError>,
-    result: Option<Arc<Value>>,
+    result: Option<R>,
     source_page: Option<String>,
     previous_attempts: Vec<DownloadAttempt>,
 }
-impl TaskFacts {
+impl<R> TaskFacts<R> {
     fn summary(&self) -> DownloadTaskSummary {
         DownloadTaskSummary {
             task_id: self.task_id.clone(),
@@ -72,6 +72,9 @@ impl TaskFacts {
             phase: self.phase.clone(),
         }
     }
+}
+
+impl TaskFacts {
     fn into_snapshot(self) -> DownloadTaskSnapshot {
         DownloadTaskSnapshot {
             execution: self.execution,
@@ -326,8 +329,85 @@ pub(crate) fn restored_install_status(
     }
 }
 
+/// Read the routing information without allocating the JSON result tree. All
+/// persisted fields still go through the same schema before we accept the record.
+#[derive(Deserialize)]
+struct HistoryHeader<'a> {
+    #[serde(borrow)]
+    facts: &'a serde_json::value::RawValue,
+}
+
+fn history_entry(bytes: &[u8], path: PathBuf) -> Result<TaskEntry, CommandError> {
+    #[derive(Deserialize)]
+    struct StateOnly {
+        state: State,
+    }
+    let header: HistoryHeader = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
+    let state: StateOnly =
+        serde_json::from_str(header.facts.get()).map_err(|e| error(e.to_string()))?;
+    if state.state == State::Succeeded {
+        let record: TaskRecord<DiscardJson> = decode_typed_record(bytes)?;
+        return Ok(TaskEntry::Succeeded {
+            summary: record.facts.summary(),
+            path,
+            completed_here: false,
+        });
+    }
+    let mut record = decode_record(bytes)?;
+    record.path = Some(path);
+    restore_record(&mut record);
+    Ok(TaskEntry::restored(record))
+}
+
+// Unlike IgnoredAny, deserialize_any validates number ranges, UTF-8 and the
+// nesting limit just like Value. Do not keep every child of a discarded result.
+struct DiscardJson;
+impl<'de> Deserialize<'de> for DiscardJson {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        de.deserialize_any(Self)
+    }
+}
+impl<'de> serde::de::Visitor<'de> for DiscardJson {
+    type Value = Self;
+    fn expecting(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("a JSON value")
+    }
+    fn visit_unit<E>(self) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_bool<E>(self, _: bool) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_i64<E>(self, _: i64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_u64<E>(self, _: u64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_f64<E>(self, _: f64) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_str<E>(self, _: &str) -> Result<Self, E> {
+        Ok(self)
+    }
+    fn visit_seq<A: serde::de::SeqAccess<'de>>(self, mut seq: A) -> Result<Self, A::Error> {
+        while seq.next_element::<Self>()?.is_some() {}
+        Ok(self)
+    }
+    fn visit_map<A: serde::de::MapAccess<'de>>(self, mut map: A) -> Result<Self, A::Error> {
+        while map.next_entry::<Self, Self>()?.is_some() {}
+        Ok(self)
+    }
+}
+
 fn decode_record(bytes: &[u8]) -> Result<TaskRecord, CommandError> {
-    let record: TaskRecord = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
+    decode_typed_record(bytes)
+}
+
+fn decode_typed_record<R: serde::de::DeserializeOwned>(
+    bytes: &[u8],
+) -> Result<TaskRecord<R>, CommandError> {
+    let record: TaskRecord<R> = serde_json::from_slice(bytes).map_err(|e| error(e.to_string()))?;
     if record.schema_version != 1 {
         return Err(error(format!(
             "unsupported task schema {}",
@@ -423,8 +503,8 @@ impl Tasks {
                     continue;
                 }
             };
-            let mut record = match decode_record(&bytes) {
-                Ok(record) => record,
+            let task = match history_entry(&bytes, entry.path()) {
+                Ok(task) => task,
                 Err(e) => {
                     tasks.issues.push(error(format!(
                         "cannot read task record {}: {e}",
@@ -433,14 +513,8 @@ impl Tasks {
                     continue;
                 }
             };
-            record.path = Some(entry.path());
-            record.live = false;
-            restore_record(&mut record);
-            tasks
-                .jobs
-                .lock()
-                .unwrap()
-                .insert(record.facts.task_id.clone(), TaskEntry::restored(record));
+            let id = task.summary().task_id;
+            tasks.jobs.lock().unwrap().insert(id, task);
         }
         Ok(tasks)
     }
@@ -1769,6 +1843,33 @@ mod tests {
         assert_eq!(current.attempt, 2);
         assert_eq!(current.state, State::Succeeded);
         first.dismiss_download(&job.id).unwrap();
+    }
+
+    #[test]
+    fn history_summary_validates_discarded_results_before_showing_a_success() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Tasks::default();
+        let job = register(dir.path(), &tasks);
+        job.finish(completed(json!("payload-marker")).unwrap());
+        let path = dir
+            .path()
+            .join("acquisition/tasks")
+            .join(format!("{}.json", job.id));
+        let saved = std::fs::read_to_string(&path).unwrap();
+        assert!(saved.contains("\"payload-marker\""));
+        for payload in [
+            r#"{"child":[true,null,-1,2.5,"ok"]}"#.to_owned(),
+            r#"{"child":[1e999]}"#.to_owned(),
+            r#"{"\uD800":1}"#.to_owned(),
+            format!("{}0{}", "[".repeat(140), "]".repeat(140)),
+        ] {
+            let bytes = saved.replace("\"payload-marker\"", &payload);
+            let entry = history_entry(bytes.as_bytes(), path.clone());
+            assert_eq!(entry.is_ok(), decode_record(bytes.as_bytes()).is_ok());
+            if let Ok(entry) = entry {
+                assert!(matches!(entry, TaskEntry::Succeeded { .. }));
+            }
+        }
     }
 
     #[tokio::test]

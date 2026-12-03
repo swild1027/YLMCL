@@ -759,7 +759,7 @@ fn asset_index_objects_become_deterministic_downloads() {
     let hash_b = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     let index = json!({
         "objects": {
-            "minecraft/sounds/a.ogg": {"hash": hash_a, "size": 11},
+            "minecraft/sounds/a.ogg": {"hash": hash_a.to_uppercase(), "size": 11},
             "minecraft/textures/b.png": {"hash": hash_b, "size": 22}
         }
     });
@@ -783,7 +783,18 @@ fn asset_index_objects_become_deterministic_downloads() {
         .iter()
         .any(|warning| matches!(warning, PlanWarning::MissingAssetObjects)));
 
-    let files = plan.download_files();
+    let asset = plan
+        .assets
+        .objects
+        .iter()
+        .find(|a| a.virtual_path == "minecraft/sounds/a.ogg")
+        .unwrap();
+    assert_eq!(asset.sha1, [0xaa; 20]);
+    assert_eq!(
+        asset.download_url(Some("https://example.invalid/mirror/")),
+        format!("https://example.invalid/mirror/aa/{hash_a}")
+    );
+    let files: Vec<_> = plan.download_files().collect();
     let asset_objects: Vec<_> = files
         .iter()
         .filter(|file| file.role == FileRole::AssetObject)

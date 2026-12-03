@@ -76,7 +76,7 @@ pub enum LoaderSelection {
     Explicit(LoaderKind),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum TargetRoot {
     GameDir,
     LibrariesDir,
@@ -170,8 +170,48 @@ pub enum AssetLayout {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AssetObject {
-    pub file: PlannedFile,
+    pub sha1: [u8; 20],
+    pub size: Option<u64>,
     pub virtual_path: String,
+}
+
+impl AssetObject {
+    pub fn hash_hex(&self) -> String {
+        hex::encode(self.sha1)
+    }
+
+    fn object_path(hash: &str) -> String {
+        format!("objects/{}/{hash}", &hash[..2])
+    }
+
+    pub fn relative_path(&self) -> String {
+        Self::object_path(&self.hash_hex())
+    }
+
+    pub fn download_url(&self, base_url: Option<&str>) -> String {
+        Self::url(&self.hash_hex(), base_url)
+    }
+
+    fn url(hash: &str, base_url: Option<&str>) -> String {
+        let base = base_url
+            .unwrap_or("https://resources.download.minecraft.net")
+            .trim_end_matches('/');
+        format!("{base}/{}/{hash}", &hash[..2])
+    }
+
+    pub fn planned_file(&self, base_url: Option<&str>) -> PlannedFile {
+        let hash = self.hash_hex();
+        let target = InstallTarget::new(TargetRoot::AssetsDir, Self::object_path(&hash))
+            .expect("fixed-length hexadecimal digest makes a safe asset target");
+        let url = Self::url(&hash, base_url);
+        PlannedFile {
+            role: FileRole::AssetObject,
+            target,
+            sources: vec![DownloadSource { url }],
+            checksum: ChecksumRef::Sha1 { hex: hash },
+            size: self.size,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -282,41 +322,27 @@ impl InstallPlan {
             .join(";")
     }
 
-    pub fn download_files(&self) -> Vec<&PlannedFile> {
+    pub fn download_files(&self) -> impl Iterator<Item = std::borrow::Cow<'_, PlannedFile>> {
+        use std::borrow::Cow;
         let mut seen = HashSet::new();
-        let mut files = Vec::new();
-        collect_unique(&mut seen, &mut files, &self.client);
-        for file in &self.libraries {
-            collect_unique(&mut seen, &mut files, file);
-        }
-        for native in &self.natives {
-            collect_unique(&mut seen, &mut files, &native.archive);
-        }
-        if let Some(index) = &self.asset_index {
-            collect_unique(&mut seen, &mut files, &index.file);
-        }
-        for object in &self.assets.objects {
-            collect_unique(&mut seen, &mut files, &object.file);
-        }
-        if let Some(logging) = &self.logging {
-            collect_unique(&mut seen, &mut files, &logging.file);
-        }
-        files
-    }
-}
-
-fn collect_unique<'a>(
-    seen: &mut HashSet<String>,
-    files: &mut Vec<&'a PlannedFile>,
-    file: &'a PlannedFile,
-) {
-    let key = format!(
-        "{:?}|{}",
-        file.target.root,
-        file.target.relative.as_str().to_lowercase()
-    );
-    if seen.insert(key) {
-        files.push(file);
+        std::iter::once(&self.client)
+            .chain(&self.libraries)
+            .chain(self.natives.iter().map(|n| &n.archive))
+            .chain(self.asset_index.iter().map(|i| &i.file))
+            .map(Cow::Borrowed)
+            .chain(
+                self.assets
+                    .objects
+                    .iter()
+                    .map(|a| Cow::Owned(a.planned_file(None))),
+            )
+            .chain(self.logging.iter().map(|l| Cow::Borrowed(&l.file)))
+            .filter(move |file| {
+                seen.insert((
+                    file.target.root,
+                    file.target.relative.as_str().to_lowercase(),
+                ))
+            })
     }
 }
 
@@ -1515,35 +1541,17 @@ fn parse_asset_plan(
             if hash.len() < 2 {
                 continue;
             }
-            let checksum = match parse_sha1(hash, &format!("asset:{virtual_path}")) {
-                Ok(checksum) => checksum,
-                Err(_) => {
-                    warnings.push(PlanWarning::InvalidAssetHash {
-                        path: virtual_path.clone(),
-                        hash: hash.to_string(),
-                    });
-                    continue;
-                }
-            };
-            let hash = hash.to_ascii_lowercase();
-            let target = InstallTarget::new(
-                TargetRoot::AssetsDir,
-                format!("objects/{}/{}", &hash[..2], hash),
-            )?;
+            let mut sha1 = [0; 20];
+            if hex::decode_to_slice(hash, &mut sha1).is_err() {
+                warnings.push(PlanWarning::InvalidAssetHash {
+                    path: virtual_path.clone(),
+                    hash: hash.to_string(),
+                });
+                continue;
+            }
             objects.push(AssetObject {
-                file: PlannedFile {
-                    role: FileRole::AssetObject,
-                    target,
-                    sources: vec![DownloadSource {
-                        url: format!(
-                            "https://resources.download.minecraft.net/{}/{}",
-                            &hash[..2],
-                            hash
-                        ),
-                    }],
-                    checksum,
-                    size: entry.get("size").and_then(Value::as_u64),
-                },
+                sha1,
+                size: entry.get("size").and_then(Value::as_u64),
                 virtual_path: virtual_path.clone(),
             });
         }

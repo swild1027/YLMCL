@@ -1,5 +1,5 @@
 use super::{
-    ensure_within, path_key, Disposition, InstallInput, InventoryItem, OrchestratorError,
+    ensure_within, path_key, Disposition, InstallInput, InventoryView, OrchestratorError,
     SkipReason,
 };
 use std::{
@@ -41,7 +41,7 @@ pub(super) async fn stage(
     transaction: &mut InstallTransaction,
     owner: &str,
     input: &InstallInput,
-    items: &[InventoryItem],
+    inventory: &InventoryView<'_>,
     config: &super::OrchestratorConfig,
     counts: Counts,
 ) -> Result<(), OrchestratorError> {
@@ -73,11 +73,11 @@ pub(super) async fn stage(
     let mut materials = BTreeMap::new();
     let mut changes = BTreeMap::new();
     let mut replaces_existing = false;
-    for item in items {
+    for item in inventory.items {
         if item.disposition == Disposition::Skip(SkipReason::DuplicateTarget) {
             continue;
         }
-        let entry = &item.entry;
+        let entry = item.entry.expand(inventory.paths, inventory.assets);
         let key = entry.key();
         let sha = entry.sha.as_str();
         let old = baseline.get(&key);

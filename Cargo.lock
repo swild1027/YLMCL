@@ -3826,6 +3826,7 @@ version = "0.1.0"
 dependencies = [
  "fastnbt",
  "flate2",
+ "hex",
  "md5",
  "regex",
  "serde",

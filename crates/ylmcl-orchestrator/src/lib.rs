@@ -30,8 +30,8 @@ use std::time::{Duration, Instant};
 use tokio::task::JoinSet;
 
 use ylmcl_core::{
-    apply_asset_index, AssetLayout, ChecksumRef, DownloadSource, FileRole, InstallPlan,
-    InstallPlanError, InstanceDocument, PlannedFile, SafeRelativePath,
+    apply_asset_index, AssetLayout, ChecksumRef, FileRole, InstallPlan, InstallPlanError,
+    InstanceDocument, PlannedFile, SafeRelativePath,
 };
 use ylmcl_download::{
     AbortHandle, CacheGcPolicy, CancelToken, DownloadConfig, DownloadError, DownloadManager,
@@ -1155,20 +1155,18 @@ impl InstallOrchestrator {
         if let Some(index) = &input.plan.asset_index {
             all_planned.push(index.file.clone());
         }
-        all_planned.extend(
+        // Validate every target before any network traffic. A target outside the
+        // transaction root cannot be made crash-safe by this transaction.
+        let mut known_targets = HashMap::new();
+        for file in all_planned.iter().map(std::borrow::Cow::Borrowed).chain(
             input
                 .plan
                 .assets
                 .objects
                 .iter()
-                .map(|object| object.file.clone()),
-        );
-
-        // Validate every target before any network traffic. A target outside the
-        // transaction root cannot be made crash-safe by this transaction.
-        let mut known_targets = HashMap::new();
-        for file in &all_planned {
-            let (relative, target) = resolve_relative(&root, &original_root, layout, file)?;
+                .map(|a| std::borrow::Cow::Owned(a.planned_file(None))),
+        ) {
+            let (relative, target) = resolve_relative(&root, &original_root, layout, &file)?;
             if let ChecksumRef::Sha1 { hex } = &file.checksum {
                 let sha = Sha1Hex::parse(hex)?;
                 if let Some(first) = known_targets.insert(path_key(&relative), sha.clone()) {
@@ -1183,6 +1181,7 @@ impl InstallOrchestrator {
             }
         }
 
+        drop(known_targets);
         let cache = self
             .config
             .download_cache
@@ -1304,11 +1303,19 @@ impl InstallOrchestrator {
 
         check_cancelled(options)?;
         let inventory_started = timing.as_ref().map(|_| Instant::now());
+        let paths = InventoryPaths {
+            root: root.clone(),
+            // A relocated individual file keeps its validated path instead.
+            assets: normalize_path(&plan.layout.assets_dir)
+                .ok()
+                .and_then(|p| p.strip_prefix(&root).ok().map(Path::to_path_buf)),
+        };
         let (plan, sidecars, inventory) = self
             .build_inventory(
                 root.clone(),
                 original_root.clone(),
                 plan,
+                paths.clone(),
                 all_planned,
                 index_entry,
                 sidecars,
@@ -1318,11 +1325,16 @@ impl InstallOrchestrator {
         if let (Some(timing), Some(started)) = (&timing, inventory_started) {
             InstallTiming::add(&timing.inventory_nanos, started);
         }
+        let view = InventoryView {
+            items: &inventory,
+            paths: &paths,
+            assets: &plan.assets.objects,
+        };
         let planned_files = inventory.len();
         let planned_bytes: u64 = inventory
             .iter()
             .filter(|item| item.disposition == Disposition::Stage && !item.virtual_copy)
-            .filter_map(|item| item.entry.size)
+            .filter_map(|item| item.entry.size(&plan.assets.objects))
             .sum();
         let asset_objects = plan.assets.objects.len();
         self.emit(
@@ -1348,7 +1360,7 @@ impl InstallOrchestrator {
                 total: 0,
                 reusable: 0,
             };
-            for item in inventory.iter().filter(|item| item.entry.role == role) {
+            for item in inventory.iter().filter(|item| item.entry.role() == role) {
                 group.total += 1;
                 if matches!(item.disposition, Disposition::Skip(_)) {
                     group.reusable += 1;
@@ -1367,11 +1379,12 @@ impl InstallOrchestrator {
             if let Disposition::Skip(reason) = item.disposition {
                 skipped += 1;
                 skipped_by_reason.record(reason);
+                let entry = item.entry.expand(&paths, &plan.assets.objects);
                 self.emit(
                     options,
                     InstallEvent::FileSkipped {
-                        id: item.entry.id,
-                        target: item.entry.target.clone(),
+                        id: entry.id,
+                        target: entry.target.clone(),
                         reason,
                     },
                 );
@@ -1380,13 +1393,18 @@ impl InstallOrchestrator {
 
         let flights = Arc::new(FlightTracker::new());
         let retry_skip = &options.retry_skip;
-        let mut retry_blocked: Vec<Entry> = Vec::new();
+        let mut retry_blocked = Vec::new();
         let mut physical_entries = Vec::new();
-        for item in inventory
+        for (index, item) in inventory
             .iter()
-            .filter(|item| item.disposition == Disposition::Stage && !item.virtual_copy)
+            .enumerate()
+            .filter(|(_, item)| item.disposition == Disposition::Stage && !item.virtual_copy)
         {
-            let entry = &item.entry;
+            if self.installer_artifacts.is_empty() && retry_skip.is_empty() {
+                physical_entries.push(index);
+                continue;
+            }
+            let entry = item.entry.expand(&paths, &plan.assets.objects);
             let prepared_file = if self.installer_artifacts.is_empty() {
                 None
             } else {
@@ -1419,15 +1437,21 @@ impl InstallOrchestrator {
                     },
                 );
             } else if retry_skip.contains(&entry.target) {
-                retry_blocked.push(entry.clone());
+                retry_blocked.push(entry.target.clone());
             } else {
-                physical_entries.push(entry.clone());
+                physical_entries.push(index);
             }
         }
         let mut circuit = FailureCircuit::with_abort(self.download.abort_handle());
         let (physical_installed, physical_bytes, concurrency, physical_failures) = self
             .stage_entries_concurrently(
-                physical_entries,
+                physical_entries.into_iter().map(|index| {
+                    view.items[index].entry.for_download(
+                        view.paths,
+                        view.assets,
+                        self.config.asset_base_url.as_deref(),
+                    )
+                }),
                 transaction_slot,
                 &cache,
                 options,
@@ -1443,9 +1467,9 @@ impl InstallOrchestrator {
         bytes_downloaded += physical_bytes;
         let mut failures = physical_failures;
         let mut retry_skipped = retry_blocked.len();
-        for entry in retry_blocked {
+        for target in retry_blocked {
             failures.push(FailedFile {
-                target: entry.target,
+                target,
                 message: "skipped in the retry round: the download source was still cooling down"
                     .to_string(),
                 cooling: true,
@@ -1463,9 +1487,10 @@ impl InstallOrchestrator {
             if circuit.reason().is_some() {
                 break;
             }
-            if retry_skip.contains(&item.entry.target) {
+            let entry = item.entry.expand(&paths, &plan.assets.objects);
+            if retry_skip.contains(&entry.target) {
                 failures.push(FailedFile {
-                    target: item.entry.target.clone(),
+                    target: entry.target.clone(),
                     message:
                         "skipped in the retry round: the download source was still cooling down"
                             .to_string(),
@@ -1479,24 +1504,29 @@ impl InstallOrchestrator {
             self.emit(
                 options,
                 InstallEvent::FileStarted {
-                    id: item.entry.id,
-                    role: item.entry.role,
-                    target: item.entry.target.clone(),
-                    total: item.entry.size,
+                    id: entry.id,
+                    role: entry.role,
+                    target: entry.target.clone(),
+                    total: entry.size,
                 },
             );
-            let blob = cache.join(format!("{}.blob", item.entry.sha));
+            let blob = cache.join(format!("{}.blob", entry.sha));
             if !blob.is_file() {
+                let entry = item.entry.for_download(
+                    &paths,
+                    &plan.assets.objects,
+                    self.config.asset_base_url.as_deref(),
+                );
                 if let Err(error) = self
                     .ensure_blob(
                         &cache,
                         BlobRequest {
                             critical_metadata: false,
-                            sha: &item.entry.sha,
-                            size: item.entry.size,
-                            sources: &item.entry.sources,
-                            mirror_allowed: item.entry.mirror_allowed,
-                            target: &item.entry.target,
+                            sha: &entry.sha,
+                            size: entry.size,
+                            sources: &entry.sources,
+                            mirror_allowed: entry.mirror_allowed,
+                            target: &entry.target,
                         },
                         options,
                         &mut bytes_downloaded,
@@ -1506,7 +1536,7 @@ impl InstallOrchestrator {
                     if matches!(error, OrchestratorError::Cancelled) {
                         return Err(error);
                     }
-                    let failure = FailedFile::from_error(item.entry.target.clone(), &error);
+                    let failure = FailedFile::from_error(entry.target.clone(), &error);
                     if !failure.cooling {
                         circuit.record_failure();
                     }
@@ -1521,11 +1551,11 @@ impl InstallOrchestrator {
                 .stage_blob(
                     transaction,
                     &cache,
-                    &item.entry.sha,
-                    item.entry.size,
-                    &item.entry.relative,
-                    item.entry.id,
-                    &item.entry.target,
+                    &entry.sha,
+                    entry.size,
+                    &entry.relative,
+                    entry.id,
+                    &entry.target,
                     options,
                 )
                 .await
@@ -1535,7 +1565,7 @@ impl InstallOrchestrator {
                 }
                 circuit.record_failure();
                 failures.push(FailedFile {
-                    target: item.entry.target.clone(),
+                    target: entry.target.clone(),
                     message: error.to_string(),
                     cooling: false,
                     cooling_after: None,
@@ -1687,7 +1717,7 @@ impl InstallOrchestrator {
                 transaction,
                 owner,
                 input,
-                &inventory,
+                &view,
                 &self.config,
                 revision::Counts {
                     written: installed,
@@ -1725,7 +1755,7 @@ impl InstallOrchestrator {
         }
         let mut keep_sha1: Vec<String> = inventory
             .iter()
-            .map(|item| item.entry.sha.to_string())
+            .map(|item| item.entry.hash(&plan.assets.objects))
             .collect();
         keep_sha1.sort();
         keep_sha1.dedup();
@@ -1754,20 +1784,6 @@ impl InstallOrchestrator {
         value: &serde_json::Value,
     ) -> Result<(), OrchestratorError> {
         apply_asset_index(plan, value)?;
-        if let Some(base) = &self.config.asset_base_url {
-            let base = base.trim_end_matches('/');
-            for object in &mut plan.assets.objects {
-                if let ChecksumRef::Sha1 { hex } = &object.file.checksum {
-                    let hash = hex.to_ascii_lowercase();
-                    if hash.len() >= 2 {
-                        let prefix = &hash[..2];
-                        object.file.sources = vec![DownloadSource {
-                            url: format!("{base}/{prefix}/{hash}"),
-                        }];
-                    }
-                }
-            }
-        }
         if let AssetLayout::Objects = plan.assets.layout {
         } else {
             for object in &plan.assets.objects {
@@ -1855,6 +1871,7 @@ impl InstallOrchestrator {
         root: PathBuf,
         original_root: PathBuf,
         plan: InstallPlan,
+        paths: InventoryPaths,
         all_planned: Vec<PlannedFile>,
         index_entry: Option<Entry>,
         sidecars: HashMap<String, Sha1Hex>,
@@ -1869,7 +1886,7 @@ impl InstallOrchestrator {
         tokio::task::spawn_blocking(move || {
             let (root, original_root, all_planned) =
                 (&root, &original_root, all_planned.as_slice());
-            let mut candidates: Vec<(Entry, bool)> = Vec::new();
+            let mut candidates: Vec<(InventoryEntry, bool)> = Vec::new();
             for file in all_planned {
                 if cancel.is_cancelled() {
                     return Err(OrchestratorError::Cancelled);
@@ -1878,30 +1895,45 @@ impl InstallOrchestrator {
                     continue;
                 }
                 let entry = entry_for(root, original_root, &plan.layout, file, &sidecars, 0)?;
-                candidates.push((entry, false));
+                candidates.push((InventoryEntry::File(Box::new(entry)), false));
             }
             if let Some(entry) = index_entry {
-                candidates.push((entry, false));
+                candidates.push((InventoryEntry::File(Box::new(entry)), false));
             }
-            for object in &plan.assets.objects {
+            for (index, object) in plan.assets.objects.iter().enumerate() {
                 if cancel.is_cancelled() {
                     return Err(OrchestratorError::Cancelled);
                 }
-                let entry = entry_for(root, original_root, &plan.layout, &object.file, &sidecars, 0)?;
-                candidates.push((entry, false));
+                let object_path = object.relative_path();
+                let (relative, _) = checked_target(
+                    root,
+                    original_root,
+                    plan.layout.assets_dir.join(&object_path),
+                )?;
+                let standard = paths.assets.as_ref().is_some_and(|base| base.join(&object_path) == relative);
+                candidates.push((InventoryEntry::Asset {
+                    index,
+                    id: 0,
+                    relative: (!standard).then_some(relative),
+                }, false));
             }
-            for object in &plan.assets.objects {
+            for (index, object) in plan.assets.objects.iter().enumerate() {
                 if cancel.is_cancelled() {
                     return Err(OrchestratorError::Cancelled);
                 }
-                if let Some(entry) = virtual_entry(root, original_root, &plan, object, &sidecars)? {
-                    candidates.push((entry, true));
+                if let Some(relative) = virtual_relative(root, &plan, object)? {
+                    candidates.push((InventoryEntry::Asset {
+                        index,
+                        id: 0,
+                        relative: Some(relative),
+                    }, true));
                 }
             }
 
             if !prepared.is_empty() {
                 let mut present=HashSet::new();
                 for (entry,_) in &candidates {
+                    let entry = entry.expand(&paths, &plan.assets.objects);
                     let key=entry.key();
                     if let Some(local)=prepared.get(&key) {
                         if local.sha1!=entry.sha.as_str() {return Err(OrchestratorError::TargetConflict {target:entry.target.clone(),first:entry.sha.clone(),second:Sha1Hex::parse(&local.sha1)?});}
@@ -1914,15 +1946,16 @@ impl InstallOrchestrator {
                     let size=std::fs::metadata(&local.path).map_err(|source|StorageError::Io{op:"stat_processor_output",path:local.path.clone(),source})?.len();
                     let entry=Entry{id:0,role:FileRole::Library,relative:local.relative.clone(),target,sha:Sha1Hex::parse(&local.sha1)?,size:Some(size),sources:Vec::new(),mirror_allowed:false};
                     debug_assert_eq!(&entry.key(),key);
-                    candidates.push((entry,false));
+                    candidates.push((InventoryEntry::File(Box::new(entry)),false));
                 }
             }
             let mut seen: HashMap<String, Sha1Hex> = HashMap::with_capacity(candidates.len());
             let mut items = Vec::with_capacity(candidates.len());
-            for (mut entry, virtual_copy) in candidates {
+            for (mut candidate, virtual_copy) in candidates {
                 if cancel.is_cancelled() {
                     return Err(OrchestratorError::Cancelled);
                 }
+                let entry = candidate.expand(&paths, &plan.assets.objects);
                 let key = entry.key();
                 let disposition = match seen.get(&key) {
                     Some(known) if known != &entry.sha => {
@@ -1938,28 +1971,30 @@ impl InstallOrchestrator {
                         Disposition::Stage
                     }
                 };
-                entry.id = items.len() + 1;
+                candidate.set_id(items.len() + 1);
                 items.push(InventoryItem {
                     observed_sha1: None,
-                    entry,
+                    entry: candidate,
                     disposition,
                     virtual_copy,
                 });
             }
+            drop(seen);
             if verify_existing {
                 let check = |item: &mut InventoryItem| {
                     if cancel.is_cancelled() { return Err(OrchestratorError::Cancelled); }
                     if item.disposition != Disposition::Stage { return Ok(()); }
+                    let entry = item.entry.expand(&paths, &plan.assets.objects);
                     if managed {
-                        let target = &item.entry.target;
+                        let target = &entry.target;
                         item.observed_sha1 = match std::fs::symlink_metadata(target) {
                             Ok(info) if info.is_file() => Some(sha1_file_blocking(target)?),
                             Ok(_) => return Err(OrchestratorError::LayoutNotTransactable {path:target.clone(), reason:"目标不是普通文件。".into()}),
                             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
                             Err(source) => return Err(StorageError::Io {op:"stat_material",path:target.clone(),source}.into()),
                         };
-                        if item.observed_sha1.as_deref() == Some(item.entry.sha.as_str()) { item.disposition = Disposition::Skip(SkipReason::AlreadyValid); }
-                    } else if item.entry.target.is_file() && matches!(sha1_file_blocking(&item.entry.target), Ok(hash) if hash == item.entry.sha.as_str()) {
+                        if item.observed_sha1.as_deref() == Some(entry.sha.as_str()) { item.disposition = Disposition::Skip(SkipReason::AlreadyValid); }
+                    } else if entry.target.is_file() && matches!(sha1_file_blocking(&entry.target), Ok(hash) if hash == entry.sha.as_str()) {
                         item.disposition = Disposition::Skip(SkipReason::AlreadyValid);
                     }
                     Ok(())
@@ -2057,7 +2092,7 @@ impl InstallOrchestrator {
 
     async fn stage_entries_concurrently(
         &self,
-        entries: Vec<Entry>,
+        entries: impl Iterator<Item = Entry> + Send,
         transaction_slot: &mut Option<ylmcl_storage::InstallTransaction>,
         cache: &Path,
         options: &InstallOptions,
@@ -2076,9 +2111,7 @@ impl InstallOrchestrator {
         use std::sync::atomic::{AtomicBool, Ordering};
         let admission_closed = AtomicBool::new(false);
         let timing = control.timing;
-        let entries = entries
-            .into_iter()
-            .take_while(|_| !admission_closed.load(Ordering::Relaxed));
+        let entries = entries.take_while(|_| !admission_closed.load(Ordering::Relaxed));
         let requests = stream::iter(entries.map(|entry| {
             let prepared = control
                 .preparation
@@ -2450,9 +2483,104 @@ enum Disposition {
     Skip(SkipReason),
 }
 
+#[derive(Clone)]
+struct InventoryPaths {
+    root: PathBuf,
+    assets: Option<PathBuf>,
+}
+
+// Standard asset entries refer to the hydrated plan; only virtual or
+// canonically redirected targets need an individual path in the queue.
+enum InventoryEntry {
+    File(Box<Entry>),
+    Asset {
+        index: usize,
+        id: usize,
+        relative: Option<PathBuf>,
+    },
+}
+impl InventoryEntry {
+    fn role(&self) -> FileRole {
+        match self {
+            Self::File(file) => file.role,
+            Self::Asset { .. } => FileRole::AssetObject,
+        }
+    }
+    fn size(&self, assets: &[ylmcl_core::AssetObject]) -> Option<u64> {
+        match self {
+            Self::File(file) => file.size,
+            Self::Asset { index, .. } => assets[*index].size,
+        }
+    }
+    fn hash(&self, assets: &[ylmcl_core::AssetObject]) -> String {
+        match self {
+            Self::File(file) => file.sha.to_string(),
+            Self::Asset { index, .. } => assets[*index].hash_hex(),
+        }
+    }
+    fn set_id(&mut self, value: usize) {
+        match self {
+            Self::File(file) => file.id = value,
+            Self::Asset { id, .. } => *id = value,
+        }
+    }
+    fn for_download(
+        &self,
+        paths: &InventoryPaths,
+        assets: &[ylmcl_core::AssetObject],
+        base: Option<&str>,
+    ) -> Entry {
+        let mut entry = self.expand(paths, assets).into_owned();
+        if let Self::Asset { index, .. } = self {
+            entry.sources.push(assets[*index].download_url(base));
+        }
+        entry
+    }
+    // Inspection and receipts need paths and checksums, not a network URL.
+    fn expand<'a>(
+        &'a self,
+        paths: &InventoryPaths,
+        assets: &[ylmcl_core::AssetObject],
+    ) -> std::borrow::Cow<'a, Entry> {
+        match self {
+            Self::File(file) => std::borrow::Cow::Borrowed(file),
+            Self::Asset {
+                index,
+                id,
+                relative,
+            } => {
+                let asset = &assets[*index];
+                let relative = relative.clone().unwrap_or_else(|| {
+                    paths
+                        .assets
+                        .as_ref()
+                        .expect("standard asset has a validated shared directory")
+                        .join(asset.relative_path())
+                });
+                std::borrow::Cow::Owned(Entry {
+                    id: *id,
+                    role: FileRole::AssetObject,
+                    size: asset.size,
+                    sha: Sha1Hex(asset.hash_hex()),
+                    target: paths.root.join(&relative),
+                    relative,
+                    sources: Vec::new(),
+                    mirror_allowed: true,
+                })
+            }
+        }
+    }
+}
+
+struct InventoryView<'a> {
+    items: &'a [InventoryItem],
+    paths: &'a InventoryPaths,
+    assets: &'a [ylmcl_core::AssetObject],
+}
+
 struct InventoryItem {
     observed_sha1: Option<String>,
-    entry: Entry,
+    entry: InventoryEntry,
     disposition: Disposition,
     virtual_copy: bool,
 }
@@ -2489,13 +2617,11 @@ fn path_key(path: &Path) -> String {
     path.to_string_lossy().replace('\\', "/").to_lowercase()
 }
 
-fn virtual_entry(
+fn virtual_relative(
     root: &Path,
-    _original_root: &Path,
     plan: &InstallPlan,
     object: &ylmcl_core::AssetObject,
-    sidecars: &HashMap<String, Sha1Hex>,
-) -> Result<Option<Entry>, OrchestratorError> {
+) -> Result<Option<PathBuf>, OrchestratorError> {
     let relative = match &plan.assets.layout {
         AssetLayout::Objects => return Ok(None),
         AssetLayout::Virtual { assets_id } => {
@@ -2521,23 +2647,7 @@ fn virtual_entry(
         }
     };
     ensure_relative_safe(&relative)?;
-    let target = root.join(&relative);
-    let sha = resolve_checksum(&object.file.checksum, sidecars)?;
-    Ok(Some(Entry {
-        id: 0,
-        role: FileRole::AssetObject,
-        relative,
-        target,
-        sha,
-        size: object.file.size,
-        sources: object
-            .file
-            .sources
-            .iter()
-            .map(|source| source.url.clone())
-            .collect(),
-        mirror_allowed: matches!(&object.file.checksum, ChecksumRef::Sha1 { .. }),
-    }))
+    Ok(Some(relative))
 }
 
 fn entry_for(
@@ -2572,7 +2682,14 @@ fn resolve_relative(
     layout: &ylmcl_core::PlanLayout,
     file: &PlannedFile,
 ) -> Result<(PathBuf, PathBuf), OrchestratorError> {
-    let path = file.path(layout);
+    checked_target(root, original_root, file.path(layout))
+}
+
+fn checked_target(
+    root: &Path,
+    original_root: &Path,
+    path: PathBuf,
+) -> Result<(PathBuf, PathBuf), OrchestratorError> {
     let absolute = normalize_path(&path).map_err(|source| StorageError::Io {
         op: "normalize_target",
         path: path.clone(),

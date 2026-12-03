@@ -133,7 +133,7 @@ impl AppService {
             let mut q = Quote::new(&service, Some(cache))?;
             q.result.unresolved = unresolved;
             for file in plan.download_files() {
-                q.add(digest(file), file.size, Some(&file.path(&plan.layout)))?;
+                q.add(digest(&file), file.size, Some(&file.path(&plan.layout)))?;
             }
             Ok(q.result)
         })

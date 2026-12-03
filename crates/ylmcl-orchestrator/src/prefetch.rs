@@ -135,7 +135,7 @@ impl InstallOrchestrator {
                         if stop.is_cancelled() || shared.lock().unwrap().is_none() {
                             break;
                         }
-                        let file = asset.file;
+                        let file = asset.planned_file(this.config.asset_base_url.as_deref());
                         let ChecksumRef::Sha1 { hex } = &file.checksum else {
                             continue;
                         };

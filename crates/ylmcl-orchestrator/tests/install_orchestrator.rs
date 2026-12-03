@@ -1265,13 +1265,8 @@ async fn virtual_path_escape_is_rejected_before_any_download() {
             assets_id: "5".to_string(),
         },
         objects: vec![AssetObject {
-            file: planned(
-                FileRole::AssetObject,
-                TargetRoot::AssetsDir,
-                "objects/aa/bb",
-                &server.url("/obj"),
-                b"obj",
-            ),
+            sha1: [0xaa; 20],
+            size: Some(3),
             virtual_path: "../outside.txt".to_string(),
         }],
     };
@@ -1626,13 +1621,8 @@ async fn missing_asset_index_with_objects_is_an_error() {
     plan.assets = AssetPlan {
         layout: AssetLayout::Objects,
         objects: vec![AssetObject {
-            file: planned(
-                FileRole::AssetObject,
-                TargetRoot::AssetsDir,
-                "objects/aa/bb",
-                &server.url("/obj"),
-                b"obj",
-            ),
+            sha1: [0xaa; 20],
+            size: Some(3),
             virtual_path: "minecraft/lang/en_us.lang".to_string(),
         }],
     };
