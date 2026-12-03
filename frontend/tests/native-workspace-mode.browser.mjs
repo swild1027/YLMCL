@@ -16,7 +16,7 @@ try {
     if (new URL(r.url()).pathname.endsWith("PlayerWorkspace.tsx"))
       playerChunks.push(r.url());
   });
-  const assets = buildSuiteAssets();
+  const assets = await buildSuiteAssets();
   await page.route("http://suiteasset.localhost/**", (r) => {
     const name = new URL(r.request().url()).pathname.slice(1);
     return r.fulfill({

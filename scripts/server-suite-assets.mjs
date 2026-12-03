@@ -9,7 +9,9 @@ const frontend = createRequire(path.join(root, "frontend/package.json"));
 const { createElement } = frontend("react");
 const { renderToStaticMarkup } = frontend("react-dom/server");
 const icons = frontend("lucide-react");
-const { buildSync } = frontend("esbuild");
+const { build } = frontend("esbuild");
+const { transformAsync } = frontend("@babel/core");
+const reactCompiler = frontend.resolve("babel-plugin-react-compiler");
 function suiteHtml() {
   return Buffer.from(
     fs
@@ -52,7 +54,7 @@ const scripts = [
   "worldpoints.js",
   "duty.js",
 ];
-export function buildSuiteAssets() {
+export async function buildSuiteAssets() {
   const libs = [
     "react",
     "react-dom",
@@ -73,7 +75,7 @@ export function buildSuiteAssets() {
       );
     })
     .join("\n");
-  const componentBundle = buildSync({
+  const result = await build({
     entryPoints: [path.join(root, "frontend/src/suite/entry.tsx")],
     format: "iife",
     globalName: "SuiteViews",
@@ -83,7 +85,28 @@ export function buildSuiteAssets() {
     define: { "process.env.NODE_ENV": '"production"' },
     minify: true,
     write: false,
-  }).outputFiles[0].text;
+    plugins: [{
+      name: "suite-react-compiler",
+      setup(build) {
+        build.onLoad({ filter: /\.[jt]sx?$/ }, async ({ path: filename }) => {
+          if (!filename.startsWith(path.join(root, "frontend", "src") + path.sep)) return;
+          const loader = path.extname(filename).slice(1);
+          const output = await transformAsync(await fs.promises.readFile(filename, "utf8"), {
+            filename,
+            babelrc: false,
+            configFile: false,
+            parserOpts: { plugins: [
+              ...(loader.startsWith("ts") ? ["typescript"] : []),
+              ...(loader.endsWith("x") ? ["jsx"] : []),
+            ] },
+            plugins: [reactCompiler],
+          });
+          return { contents: output.code, loader };
+        });
+      },
+    }],
+  });
+  const componentBundle = result.outputFiles[0].text;
   // Unmigrated pages still use the console's shared scope. New pages use ES imports.
   const js = [
     "/*\n" + notices + "\n*/",

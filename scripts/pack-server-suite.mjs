@@ -34,7 +34,7 @@ try {
     ]),
   ]);
   const files = {};
-  const ui = buildSuiteAssets();
+  const ui = await buildSuiteAssets();
   for (const [name, source] of inputs) {
     const bytes = ui[name] ?? fs.readFileSync(source);
     fs.writeFileSync(path.join(dir, name), bytes);

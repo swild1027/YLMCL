@@ -10,7 +10,7 @@ const browser = await chromium.launch({
 });
 try {
   const page = await browser.newPage({ viewport: { width: 930, height: 740 } });
-  const assets = buildSuiteAssets();
+  const assets = await buildSuiteAssets();
   await page.route("http://suiteasset.localhost/**", (r) => {
     const name = new URL(r.request().url()).pathname.slice(1);
     return r.fulfill({
