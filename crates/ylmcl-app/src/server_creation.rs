@@ -163,8 +163,8 @@ impl AppService {
     ) -> Result<(String, ResourceFilesResponse), CommandError> {
         catalog_loader(input.loader.as_deref().unwrap_or(""))?;
         input.source = ResourceSource::Modrinth;
-        let title =
-            resource_source::server_extension_title(&self.client, &self.config, &input.project_id)
+        let (title, _) =
+            resource_source::server_extension_identity(&self.client, &self.config, &input.project_id)
                 .await?;
         let suffix = if input.loader.as_deref() == Some("datapack") {
             ".zip"
@@ -195,15 +195,28 @@ impl AppService {
         progress: tokio::sync::mpsc::UnboundedSender<ylmcl_download::DownloadProgress>,
         control: crate::ExtensionTransferControl,
     ) -> Result<(String, PathBuf), CommandError> {
+        let (title, path, _) = self
+            .fetch_server_extension_with_art(choice, directory, progress, control)
+            .await?;
+        Ok((title, path))
+    }
+
+    pub async fn fetch_server_extension_with_art(
+        &self,
+        choice: &ylmcl_contract::ServerExtensionChoice,
+        directory: &std::path::Path,
+        progress: tokio::sync::mpsc::UnboundedSender<ylmcl_download::DownloadProgress>,
+        control: crate::ExtensionTransferControl,
+    ) -> Result<(String, PathBuf, Option<String>), CommandError> {
         let category = catalog_loader(&choice.loader)?;
         let stopped = || CommandError::invalid_argument("下载已取消");
-        let (title, file) = tokio::select! {
+        let ((title, icon_url), file) = tokio::select! {
             biased;
             _ = control.wait() => return Err(stopped()),
             result = async {
-                let title = resource_source::server_extension_title(&self.client, &self.config, &choice.project_id).await?;
+                let identity = resource_source::server_extension_identity(&self.client, &self.config, &choice.project_id).await?;
                 let file = resource_source::resolve_extension(&self.client, &self.config, choice).await?;
-                Ok::<_, CommandError>((title, file))
+                Ok::<_, CommandError>((identity, file))
             } => result?,
         };
         if !control.ready().await {
@@ -270,7 +283,7 @@ impl AppService {
                     CommandError::invalid_argument(format!("这份 ZIP 不是可确认的数据包：{e}"))
                 })?;
         }
-        Ok((title, target))
+        Ok((title, target, icon_url))
     }
 }
 

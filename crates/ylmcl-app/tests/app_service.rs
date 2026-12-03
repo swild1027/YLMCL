@@ -2331,6 +2331,7 @@ mod local_mods {
             receipt_id: receipt_id.clone(),
             instance_id: instance.id.clone(),
             source_id: "modrinth-v2".to_string(),
+            project_icon_url: None,
             project_id: "project".to_string(),
             version_id: "version".to_string(),
             file_id: "file".to_string(),

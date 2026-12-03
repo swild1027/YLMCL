@@ -26,6 +26,7 @@ export interface LocalModRow {
   };
   managed: boolean;
   receipt_id?: string;
+  project_icon_url?: string;
   source_id?: string;
   project_id?: string;
   version_id?: string;

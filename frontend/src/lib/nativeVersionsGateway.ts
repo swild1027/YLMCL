@@ -2,9 +2,10 @@ import { invoke } from "@tauri-apps/api/core";
 
 // Consumer shapes from ylmcl-contract/src/versions.rs.
 export type VersionCategory = "mod_capable" | "vanilla" | "broken";
-export type VersionCoverSource =
+export type VersionCoverSource = (
   | { kind: "broken" | "loader_default" | "vanilla" }
-  | { kind: "player_image" | "custom_image"; image_path: string };
+  | { kind: "player_image" | "custom_image"; image_path: string }
+) & { platform?: { source: string; project_id: string } };
 
 export interface LocalVersionEntry {
   version_id: string;

@@ -352,9 +352,9 @@ async fn fetch_file(
     choice: &ServerExtensionChoice,
     directory: &Path,
     transfer: &Transfer<'_>,
-) -> Result<(String, PathBuf), String> {
+) -> Result<(String, PathBuf, Option<String>), String> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let work = service.fetch_server_extension(choice, directory, tx, transfer.control.clone());
+    let work = service.fetch_server_extension_with_art(choice, directory, tx, transfer.control.clone());
     tokio::pin!(work);
     let mut published: Option<std::time::Instant> = None;
     loop {
@@ -382,7 +382,7 @@ async fn acquire(
         let (row, path) = receipt(root, &key)?;
         if !path.try_exists().map_err(err)? {
             let repair = tempfile::tempdir_in(root).map_err(err)?;
-            let (_, verified) = fetch_file(service, &choice, repair.path(), transfer).await?;
+            let (_, verified, _) = fetch_file(service, &choice, repair.path(), transfer).await?;
             transfer.seal().await?;
             tempfile::TempPath::try_from_path(verified)
                 .map_err(err)?
@@ -398,9 +398,9 @@ async fn acquire(
         return Ok(row);
     }
     let temp = tempfile::tempdir_in(root).map_err(err)?;
-    let (title, _) = fetch_file(service, &choice, temp.path(), transfer).await?;
+    let (title, _, icon_url) = fetch_file(service, &choice, temp.path(), transfer).await?;
     transfer.seal().await?;
-    let row = json!({"key":key,"title":title,"choice":choice,"at":SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_secs()});
+    let row = json!({"key":key,"title":title,"iconUrl":icon_url,"choice":choice,"at":SystemTime::now().duration_since(UNIX_EPOCH).map_err(err)?.as_secs()});
     fs::write(
         temp.path().join("receipt.json"),
         serde_json::to_vec(&row).map_err(err)?,

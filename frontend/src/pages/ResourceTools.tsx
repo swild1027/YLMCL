@@ -1,3 +1,4 @@
+import CatalogArtwork from "../components/CatalogArtwork";
 import { byteSize } from "../lib/byteSize";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
@@ -182,13 +183,15 @@ function ManagedResources({
             <li
               key={receipt.receipt_id}
             >
-              <div>
-                <strong>{receipt.file_name}</strong>
+              <div className="receipt-identity">
+                <CatalogArtwork className="receipt-art" project={{source: receipt.source_id, id: receipt.project_id, icon: receipt.project_icon_url}}>{null}</CatalogArtwork>
+                <div><strong>{receipt.file_name}</strong>
                 <p>
                   {receipt.enabled ? "登记位置" : "停用位置"} ·{" "}
                   {receipt.relative_path}
                   {receipt.enabled ? "" : ".disabled"}
                 </p>
+              </div>
               </div>
               <div className="managed-resource-actions">
                 {removing === receipt.receipt_id ? (

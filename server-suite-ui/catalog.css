@@ -537,3 +537,6 @@
 .catalog-feed-end { color:var(--muted); font-size:.875rem; }
 .catalog-feed-end:not(:empty) { padding-block:.45rem; }
 .catalog-feed-end .catalog-feedback { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:.5rem; }
+
+.saved-project-title { display: flex; align-items: center; gap: 8px; }
+.saved-project-title img { width: 28px; height: 28px; object-fit: contain; flex: none; }

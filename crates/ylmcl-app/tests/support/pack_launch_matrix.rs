@@ -21,25 +21,54 @@ fn zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
     out.finish().unwrap().into_inner()
 }
 
-fn manifest(name: &str, doc: Value) -> Vec<u8> {
-    zip(&[(name, doc.to_string().as_bytes())])
-}
+// A complete 1×1 GIF; the image reader determines MIME from the bytes.
+const ICON: &[u8] = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+const GAME_ICON: &str = "kubejs/config/packicon.png";
 
-fn cases(profile: &Value, jar: &[u8]) -> Vec<(&'static str, &'static str, Vec<u8>)> {
+fn cases(
+    profile: &Value,
+    jar: &[u8],
+    server: &MockServer,
+    with_icon: bool,
+) -> Vec<(&'static str, &'static str, Vec<u8>)> {
     let mc = "1.20.1";
+    let bundle = |entries: &[(&str, &[u8])], icon_name: &str| {
+        let mut files = entries.to_vec();
+        if with_icon {
+            files.push((icon_name, ICON));
+        }
+        zip(&files)
+    };
     let index = "hash-format='sha256'\nfiles=[]\n";
     let pack=format!("name='Fixture'\npack-format='packwiz:1.1.0'\n[index]\nfile='index.toml'\nhash-format='sha256'\nhash='{}'\n[versions]\nminecraft='{mc}'\n",ylmcl_storage::hash_bytes(index.as_bytes(),ylmcl_storage::HashAlgorithm::Sha256));
+    let component = zip(&[(GAME_ICON, ICON)]);
+    let ftb_files = with_icon.then(|| {
+        json!({"path":"kubejs/config","name":"packicon.png",
+        "url":server.url("/pack-icon"),"size":ICON.len(),"sha1":ylmcl_storage::sha1_hex(ICON)})
+    });
+    let solder_files = with_icon.then(|| json!({"name":"resources","version":"1","url":server.url("/configs.zip"),
+        "md5":ylmcl_storage::hash_bytes(&component,ylmcl_storage::HashAlgorithm::Md5),"filesize":component.len()}));
+    let atl = if with_icon {
+        // ATLauncher's config URL is fixed by the official pack slug. Both declared artifacts
+        // are prewarmed by verified content below, so this test never requires that CDN.
+        let sha = ylmcl_storage::sha1_hex(&component);
+        json!({"minecraft":mc,"version":"1","configs":{"filesize":component.len(),"sha1":sha},
+            "mods":[{"file":"fixture.zip","type":"resourcepack","url":"packs/example/files/fixture.zip",
+            "download":"server","client":true,"sha1":sha,"filesize":component.len()}]})
+    } else {
+        json!({"minecraft":mc,"version":"1","noConfigs":true,"mods":[]})
+    };
     vec![
-      ("mrpack","mrpack",manifest("modrinth.index.json",json!({"formatVersion":1,"game":"minecraft","versionId":"1","name":"Fixture","files":[],"dependencies":{"minecraft":mc}}))),
-      ("curseforge","zip",manifest("manifest.json",json!({"manifestType":"minecraftModpack","manifestVersion":1,"minecraft":{"version":mc,"modLoaders":[]},"files":[],"overrides":"overrides"}))),
-      ("prism","zip",zip(&[("example/mmc-pack.json",json!({"formatVersion":1,"components":[{"uid":"net.minecraft","version":mc}]}).to_string().as_bytes()),("example/instance.cfg",b"name=Fixture")])),
-      ("hmcl","zip",zip(&[("modpack.json",b"{}"),("minecraft/pack.json",json!({"jar":mc}).to_string().as_bytes())])),
-      ("mcbbs","zip",manifest("mcbbs.packmeta",json!({"manifestType":"minecraftModpack","manifestVersion":2,"addons":[{"id":"game","version":mc}],"files":[]}))),
-      ("packwiz","zip",zip(&[("pack.toml",pack.as_bytes()),("index.toml",index.as_bytes())])),
-      ("ftb","json",json!({"status":"success","parent":1,"name":"fixture","targets":[{"name":"minecraft","type":"game","version":mc}],"files":[]}).to_string().into_bytes()),
-      ("solder","json",json!({"minecraft":mc,"mods":[]}).to_string().into_bytes()),
-      ("atlauncher","json",json!({"minecraft":mc,"version":"1","noConfigs":true,"mods":[]}).to_string().into_bytes()),
-      ("client","zip",zip(&[("versions/1.20.1/1.20.1.json",profile.to_string().as_bytes()),("versions/1.20.1/1.20.1.jar",jar)])),
+      ("mrpack","mrpack",bundle(&[("modrinth.index.json",json!({"formatVersion":1,"game":"minecraft","versionId":"1","name":"Fixture","files":[],"dependencies":{"minecraft":mc}}).to_string().as_bytes())],"modpack-icon.png")),
+      ("curseforge","zip",bundle(&[("manifest.json",json!({"manifestType":"minecraftModpack","manifestVersion":1,"minecraft":{"version":mc,"modLoaders":[]},"files":[],"overrides":"overrides"}).to_string().as_bytes())],"overrides/kubejs/config/packicon.png")),
+      ("prism","zip",bundle(&[("example/mmc-pack.json",json!({"formatVersion":1,"components":[{"uid":"net.minecraft","version":mc}]}).to_string().as_bytes()),("example/instance.cfg",if with_icon { b"name=Fixture\niconKey=author" } else { b"name=Fixture" })],"example/author.png")),
+      ("hmcl","zip",bundle(&[("modpack.json",b"{}"),("minecraft/pack.json",json!({"jar":mc}).to_string().as_bytes())],"minecraft/kubejs/config/packicon.png")),
+      ("mcbbs","zip",bundle(&[("mcbbs.packmeta",json!({"manifestType":"minecraftModpack","manifestVersion":2,"addons":[{"id":"game","version":mc}],"files":[]}).to_string().as_bytes())],"modpack-icon.png")),
+      ("packwiz","zip",bundle(&[("pack.toml",pack.as_bytes()),("index.toml",index.as_bytes())],"modpack-icon.png")),
+      ("ftb","json",json!({"status":"success","parent":1,"name":"fixture","targets":[{"name":"minecraft","type":"game","version":mc}],"files":ftb_files.into_iter().collect::<Vec<_>>()}).to_string().into_bytes()),
+      ("solder","json",json!({"minecraft":mc,"mods":solder_files.into_iter().collect::<Vec<_>>()}).to_string().into_bytes()),
+      ("atlauncher","json",atl.to_string().into_bytes()),
+      ("client","zip",bundle(&[("versions/1.20.1/1.20.1.json",profile.to_string().as_bytes()),("versions/1.20.1/1.20.1.jar",jar)],GAME_ICON)),
     ]
 }
 #[tokio::test]
@@ -73,53 +102,106 @@ async fn all_distribution_adapters_start_a_real_jvm() {
     server.set("/version.json", profile.to_string());
     server.set("/fixture.jar", jar.clone());
     server.set("/index", br#"{"objects":{}}"#.to_vec());
+    let component = zip(&[(GAME_ICON, ICON)]);
+    server.set("/pack-icon", ICON.to_vec());
+    server.set("/configs.zip", component.clone());
+    let cache = temp.path().join("cache");
+    let downloads = ylmcl_download::DownloadManager::new(Default::default()).unwrap();
+    downloads
+        .cache_artifact(
+            &cache,
+            &ylmcl_download::DownloadSpec::new(
+                [server.url("/configs.zip")],
+                ylmcl_storage::sha1_hex(&component),
+                Some(component.len() as u64),
+            ),
+            Default::default(),
+            std::time::Duration::from_secs(5),
+            false,
+        )
+        .await
+        .unwrap();
     let mut cfg = config(&server);
+    cfg.cache = Some(cache);
     cfg.data_dir = Some(temp.path().join("data"));
     cfg.modrinth_api_url = server.base.clone();
     let app = AppService::new(cfg).unwrap();
-    for (format, ext, bytes) in cases(&profile, &jar) {
-        let path = temp.path().join(format!("{format}.{ext}"));
-        fs::write(&path, bytes).unwrap();
-        let imported = app
-            .import_modpack(ImportModpackRequest {
-                path,
-                name: Some(format.into()),
-                java: Some(tool("java")),
-                keep_repair_materials: None,
-                update_from: None,
-            })
-            .await
-            .unwrap_or_else(|e| panic!("{format} import: {e}"));
-        assert!(
-            imported
-                .instance
-                .source
-                .id
-                .starts_with(&format!("{format}-")),
-            "selected adapter: {format}"
-        );
-        let id = imported.instance.id;
-        let job = app
-            .start_install(StartInstallRequest::for_instance(&id))
-            .unwrap();
-        let outcome = app.wait(&job.job_id).await.unwrap();
-        assert!(
-            matches!(outcome, JobOutcome::Succeeded { .. }),
-            "{format} install: {outcome:?}"
-        );
-        let mut launch = LaunchRequest::new("", "");
-        launch.instance_id = Some(id);
-        launch.wait = true;
-        launch.timeout_ms = Some(30000);
-        let report = app
-            .launch(launch)
-            .await
-            .unwrap_or_else(|e| panic!("{format} launch: {e}"));
-        assert_eq!(report.exit_code, Some(0), "{format} JVM exit");
-        assert_eq!(
-            fs::read_to_string(report.game_dir.join("compat-witness.txt")).unwrap(),
-            "ok"
-        );
-        println!("{format}: import, install, JVM arguments, asset index, working directory and natural exit verified");
+    for with_icon in [false, true] {
+        for (format, ext, bytes) in cases(&profile, &jar, &server, with_icon) {
+            let path = temp.path().join(format!("{format}.{ext}"));
+            fs::write(&path, bytes).unwrap();
+            let imported = app
+                .import_modpack(ImportModpackRequest {
+                    path,
+                    name: Some(format!("{format}-{with_icon}")),
+                    java: Some(tool("java")),
+                    keep_repair_materials: None,
+                    update_from: None,
+                })
+                .await
+                .unwrap_or_else(|e| panic!("{format} import: {e}"));
+            assert!(
+                imported
+                    .instance
+                    .source
+                    .id
+                    .starts_with(&format!("{format}-")),
+                "selected adapter: {format}"
+            );
+            let id = imported.instance.id;
+            let job = app
+                .start_install(StartInstallRequest::for_instance(&id))
+                .unwrap();
+            let outcome = app.wait(&job.job_id).await.unwrap();
+            assert!(
+                matches!(outcome, JobOutcome::Succeeded { .. }),
+                "{format} install: {outcome:?}"
+            );
+            let cover = app.version_cover(&id).unwrap();
+            if with_icon {
+                assert_eq!(
+                    cover.kind,
+                    ylmcl_contract::VersionCoverKind::PlayerImage,
+                    "{format}: cover"
+                );
+                assert_eq!(
+                    app.read_version_cover(&id, &cover.image_path.unwrap())
+                        .unwrap(),
+                    ICON,
+                    "{format}: actual cover bytes"
+                );
+            } else {
+                assert!(cover.image_path.is_none(), "{format}: no icon supplied");
+                let game = &imported.instance.game_dir;
+                let background =
+                    game.join("packmenu/resources/assets/packmenu/textures/gui/background.png");
+                fs::create_dir_all(background.parent().unwrap()).unwrap();
+                fs::write(&background, ICON).unwrap();
+                fs::create_dir_all(game.join("config")).unwrap();
+                fs::write(game.join("config/packmenu.cfg"), "general {\nB:\"Folder Pack\"=true\n B:\"Draw Panorama\"=false\n}\nlogo {\nB:\"Enable Logo\"=false\n}\n").unwrap();
+                assert!(
+                    app.version_cover(&id).unwrap().image_path.is_none(),
+                    "{format}: background is not a cover"
+                );
+                assert!(
+                    app.read_version_cover(&id, &background).is_err(),
+                    "{format}: unrelated artwork must not be served"
+                );
+            }
+            let mut launch = LaunchRequest::new("", "");
+            launch.instance_id = Some(id);
+            launch.wait = true;
+            launch.timeout_ms = Some(30000);
+            let report = app
+                .launch(launch)
+                .await
+                .unwrap_or_else(|e| panic!("{format} launch: {e}"));
+            assert_eq!(report.exit_code, Some(0), "{format} JVM exit");
+            assert_eq!(
+                fs::read_to_string(report.game_dir.join("compat-witness.txt")).unwrap(),
+                "ok"
+            );
+            println!("{format} (icon={with_icon}): cover, import, install, JVM arguments, asset index, working directory and natural exit verified");
+        }
     }
 }

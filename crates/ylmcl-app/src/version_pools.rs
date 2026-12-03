@@ -557,6 +557,7 @@ pub(crate) fn cover_for(dir: &Path, category: VersionCategory) -> VersionCover {
     if let Some(path) = local_cover_file(dir) {
         return VersionCover {
             kind: VersionCoverKind::PlayerImage,
+            platform: None,
             image_path: Some(path),
         };
     }
@@ -575,6 +576,7 @@ fn customize_cover(data_dir: &Path, id: &str, version_dir: &Path, cover: &mut Ve
     if custom.is_file() {
         *cover = VersionCover {
             kind: VersionCoverKind::CustomImage,
+            platform: None,
             image_path: Some(custom),
         };
         return;
@@ -600,8 +602,11 @@ fn customize_cover(data_dir: &Path, id: &str, version_dir: &Path, cover: &mut Ve
     if let Some(path) = original {
         *cover = VersionCover {
             kind: VersionCoverKind::PlayerImage,
+            platform: None,
             image_path: Some(path),
         }
+    } else if cover.image_path.is_none() {
+        cover.platform = artwork::platform_origin(&instances::instances_root(data_dir), id);
     }
 }
 

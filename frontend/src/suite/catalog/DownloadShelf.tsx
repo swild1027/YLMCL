@@ -1,3 +1,4 @@
+import CatalogArtwork from "../../components/CatalogArtwork";
 import { TransferProgress } from "./TransferProgress";
 import { useCallback, useState } from "react";
 import { FolderOpen } from "lucide-react";
@@ -96,7 +97,10 @@ export function Saved({
         {data.value.items.map((r: LibraryItem) => (
           <li key={r.key}>
             <div>
-              <strong>{r.title}</strong>
+              <strong className="saved-project-title">
+                <CatalogArtwork project={{ source: "modrinth-v2", id: r.choice.project_id, icon: r.iconUrl ?? undefined }}>{null}</CatalogArtwork>
+                {r.title}
+              </strong>
               <p>{r.choice.file_name}</p>
               <small>
                 {labels[r.choice.loader]} · 下载时匹配 Minecraft{" "}

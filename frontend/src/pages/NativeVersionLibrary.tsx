@@ -1,3 +1,4 @@
+import CatalogArtwork from "../components/CatalogArtwork";
 import VersionRows from "../components/VersionRows";
 import { coverImage } from "../lib/coverImages";
 import RowActions from "../components/RowActions";
@@ -56,7 +57,7 @@ export function VersionCover({
     return () => { active = false; };
   }, [id]);
   return id && cover
-    ? <VersionArtwork cover={cover} instanceId={id} loaderId={loader} />
+    ? <VersionArtwork packName={instance?.name} game={instance?.components.find(p => p.id === "game" || p.id === "minecraft")?.version} cover={cover} instanceId={id} loaderId={loader} />
     : fallback;
 }
 
@@ -103,10 +104,14 @@ function PlayerVersionCover({
 
 export function VersionArtwork({
   cover,
+  packName,
+  game,
   instanceId,
   loaderId,
 }: {
   cover: VersionCoverSource;
+  packName?: string;
+  game?: string;
   instanceId?: string;
   loaderId?: string;
 }) {
@@ -123,11 +128,14 @@ export function VersionArtwork({
       />
     );
   }
+  const fallback = <VersionCover loaderId={cover.kind === "loader_default" ? loaderId : undefined} broken={cover.kind === "broken"} />;
+  if (cover.kind === "broken" || (!packName && !cover.platform)) return fallback;
   return (
-    <VersionCover
-      loaderId={cover.kind === "loader_default" ? loaderId : undefined}
-      broken={cover.kind === "broken"}
-    />
+    <CatalogArtwork className="version-cover"
+      project={cover.platform && {source: cover.platform.source, id: cover.platform.project_id}}
+      legacyPack={packName ? { name: packName, game } : undefined}>
+      {fallback}
+    </CatalogArtwork>
   );
 }
 
@@ -140,6 +148,8 @@ export function DiskVersionCover({
 }) {
   return (
     <VersionArtwork
+      packName={entry.version_id}
+      game={entry.minecraft_version}
       cover={entry.cover}
       instanceId={entry.instance_id ?? managedId}
       loaderId={entry.loader === "standard" ? undefined : entry.loader}

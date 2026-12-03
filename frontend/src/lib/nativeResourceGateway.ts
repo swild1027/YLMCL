@@ -1,3 +1,4 @@
+import { rememberProjectArt } from "./projectArtwork";
 import type {
   ResourceQuery,
   ResourceQueryResult,
@@ -9,6 +10,7 @@ import type {
 import { runDownload, startDownload, type DownloadInvokeArgs } from "./nativeTransferActivity";
 export interface ResourceReceipt {
   receipt_id: string;
+  project_icon_url?: string;
   instance_id: string;
   source_id: string;
   project_id: string;
@@ -78,6 +80,7 @@ export function createResourceGateway(
       })) as ResourceQueryResult;
       if (result.category !== request.category || !Array.isArray(result.items))
         throw new Error("资源目录响应格式无效");
+      rememberProjectArt(result.category, result.items);
       return result;
     },
     async files(request: {

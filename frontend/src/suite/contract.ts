@@ -56,6 +56,7 @@ export type ExtensionChoice = {
 };
 export type LibraryItem = {
   key: string;
+  iconUrl?: string | null;
   title: string;
   choice: ExtensionChoice;
   at: number;

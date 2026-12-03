@@ -42,7 +42,7 @@ mod solder;
 mod upgrade;
 
 enum PackFormat {
-    Modrinth,
+    Modrinth { project_id: Option<String> },
     CurseForge,
     Prism,
     Hmcl,
@@ -106,7 +106,8 @@ pub(crate) async fn import_local(
             .map_err(|error| CommandError::invalid_argument(format!("无法读取整合包：{error}")))
     };
     if let Some(index) = metadata(&mut archive, MODRINTH_INDEX_ENTRY)? {
-        return import_modrinth_index(service, job, data_dir, request, archive, &index).await;
+        return import_modrinth_index(service, job, data_dir, request, archive, &index, None)
+            .await;
     }
     let (format, pack) = if let Some(manifest) = metadata(&mut archive, "mcbbs.packmeta")? {
         (
@@ -176,6 +177,7 @@ pub(crate) async fn import(
     job: &crate::job::Job,
     data_dir: &Path,
     request: ImportModpackRequest,
+    project_id: &str,
 ) -> Result<ImportModpackResponse, CommandError> {
     job.import_update(&PackImportUpdate::ReadingManifest);
     let mut archive = open_pack(&request.path).await?;
@@ -190,7 +192,9 @@ pub(crate) async fn import(
                 ),
             )
         })?;
-    import_modrinth_index(service, job, data_dir, request, archive, &index_bytes).await
+    import_modrinth_index(
+        service, job, data_dir, request, archive, &index_bytes, Some(project_id.to_owned()),
+    ).await
 }
 
 async fn import_modrinth_index(
@@ -200,6 +204,7 @@ async fn import_modrinth_index(
     request: ImportModpackRequest,
     archive: PackArchive,
     index: &[u8],
+    project_id: Option<String>,
 ) -> Result<ImportModpackResponse, CommandError> {
     let index_json: Value = serde_json::from_slice(index).map_err(|error| {
         CommandError::new(
@@ -223,7 +228,7 @@ async fn import_modrinth_index(
             overrides,
             name: None,
         },
-        PackFormat::Modrinth,
+        PackFormat::Modrinth { project_id },
     )
     .await
 }
@@ -294,7 +299,7 @@ async fn import_plan(
         name,
     } = pack;
     let (adapter, format) = match source {
-        PackFormat::Modrinth => (MODRINTH_ADAPTER, "mrpack"),
+        PackFormat::Modrinth { .. } => (MODRINTH_ADAPTER, "mrpack"),
         PackFormat::CurseForge => (CURSEFORGE_PACK_ADAPTER, "curseforge"),
         PackFormat::Prism => (PRISM_PACK_ADAPTER, "prism"),
         PackFormat::Hmcl => (HMCL_PACK_ADAPTER, "hmcl"),
@@ -463,11 +468,8 @@ async fn import_plan(
             for name in candidates {
                 if let Ok(Some(bytes)) = container.read_optional(&name, 8 * 1024 * 1024) {
                     if crate::version_pools::is_cover_image(&bytes) {
-                        ylmcl_storage::write_atomic_blocking(
-                            instance.dir.join("pack-cover.png"),
-                            &bytes,
-                        )
-                        .map_err(|error| CommandError::invalid_argument(error.to_string()))?;
+                        // Artwork is optional; a failure to retain it must not reject the pack.
+                        let _ = ylmcl_storage::write_atomic_blocking(instance.dir.join("pack-cover.png"), &bytes);
                         break;
                     }
                 }
@@ -477,7 +479,7 @@ async fn import_plan(
         // source bytes remains opt-in and is independent of that baseline.
         let materials = request
             .keep_repair_materials
-            .or_else(|| matches!(source, PackFormat::Modrinth).then_some(false))
+            .or_else(|| matches!(source, PackFormat::Modrinth { .. }).then_some(false))
             .map(|keep| reserve::ImportMaterials {
                 source: &request.path,
                 sha: &pack_sha1,
@@ -502,14 +504,17 @@ async fn import_plan(
         job.checkpoint().await?;
         // An optional remote cover must not delay the first required file or its controls.
         let pack_cover = instance.dir.join("pack-cover.png");
-        if matches!(source, PackFormat::Modrinth) && !pack_cover.is_file() {
+        if let PackFormat::Modrinth { project_id } = &source {
             let lookup = async {
-                let url = crate::resource_source::pack_icon_by_hash(
-                    &service.client,
-                    &service.config,
-                    &pack_sha1,
-                )
-                .await?;
+                let url = match project_id {
+                    Some(id) => {
+                        crate::resource_source::pack_icon_by_project(&service.client, &service.config, id).await?
+                    }
+                    None if !pack_cover.is_file() => {
+                        crate::resource_source::pack_icon_by_hash(&service.client, &service.config, &pack_sha1).await?
+                    }
+                    None => return None,
+                };
                 crate::resource_install::download_project_cover(&url).await
             };
             if let Ok(Some(bytes)) =

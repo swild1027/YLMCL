@@ -47,6 +47,10 @@ pub(super) fn picture(root: &Path, name: &str) -> Option<PathBuf> {
     Some(path)
 }
 
+pub(super) fn platform_origin(instances: &Path, id: &str) -> Option<ylmcl_contract::PlatformPackOrigin> {
+    serde_json::from_str(&config(instances, &format!("{id}/platform-pack.json"))?).ok()
+}
+
 fn entry<'a>(text: &'a str, key: &str) -> Option<&'a str> {
     text.lines()
         .filter_map(|s| s.split_once('='))
@@ -183,13 +187,8 @@ fn pack_menu(root: &Path) -> Option<PathBuf> {
             }
         }
     }
-    if entry(&general, "B:\"Draw Panorama\"") != Some("false") {
-        return None;
-    }
-    picture(
-        root,
-        "packmenu/resources/assets/packmenu/textures/gui/background.png",
-    )
+    // A menu background and a resource-pack thumbnail are not the pack identity.
+    None
 }
 pub(super) fn discover(dir: &Path) -> Option<PathBuf> {
     prism(dir).or_else(|| {
@@ -284,17 +283,27 @@ mod artwork_tests {
         assert_eq!(discover(root), None);
     }
     #[test]
-    fn packmenu_background_is_not_the_resource_pack_thumbnail() {
+    fn packmenu_only_uses_a_declared_logo_not_backgrounds_or_resource_pack_icons() {
         let t = tempfile::tempdir().unwrap();
         let root = t.path();
         put(root, "packmenu/resources/pack.png", PNG);
-        let img = put(
+        put(
             root,
             "packmenu/resources/assets/packmenu/textures/gui/background.png",
             PNG,
         );
         assert_eq!(discover(root), None);
         put(root,"config/packmenu.cfg",b"general {\nB:\"Folder Pack\"=true\n B:\"Draw Panorama\"=false\n}\nlogo {\nB:\"Enable Logo\"=false\n}\n");
-        assert_eq!(discover(root), Some(img));
+        assert_eq!(discover(root), None);
+        let logo = put(root, "packmenu/resources/assets/example/textures/brand.png", PNG);
+        put(root, "config/packmenu.cfg", br#"general {
+B:"Folder Pack"=true
+}
+logo {
+B:"Enable Logo"=true
+S:"Texture Path"=example:textures/brand.png
+}
+"#);
+        assert_eq!(discover(root), Some(logo));
     }
 }

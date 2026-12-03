@@ -1,3 +1,4 @@
+import CatalogArtwork from "./CatalogArtwork";
 import {useWorkspace} from "../lib/personalWorkspace";
 import { actionHint } from "../lib/actionHints";
 import "./mod-workshop.css";
@@ -474,6 +475,7 @@ export default function NativeVersionMods({
                       />
                       </label>
                       <span className="version-mod-art">
+                        <CatalogArtwork project={{source: row.source_id, id: row.project_id, icon: row.project_icon_url}}>
                         {row.metadata.icon_digest ? (
                           <img
                             alt=""
@@ -486,6 +488,7 @@ export default function NativeVersionMods({
                         ) : (
                           <Box size={26} strokeWidth={1.6} aria-hidden="true" />
                         )}
+                        </CatalogArtwork>
                       </span>
                       <div className="version-mod-copy">
                         <div className="version-mod-title">

@@ -1095,6 +1095,9 @@ pub struct ResourceReceipt {
     pub instance_id: String,
     pub source_id: String,
     pub project_id: String,
+    /// Display-only project icon from the provider; older receipts have none.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_icon_url: Option<String>,
     pub version_id: String,
     pub file_id: String,
     pub file_name: String,

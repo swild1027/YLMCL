@@ -128,6 +128,9 @@ pub struct VersionCover {
     /// Present for image covers; a real file authorized for the version.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_path: Option<PathBuf>,
+    /// Exact source for presentation when no image was retained. Never inferred from a title.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub platform: Option<crate::PlatformPackOrigin>,
 }
 
 impl VersionCover {
@@ -135,6 +138,7 @@ impl VersionCover {
         Self {
             kind,
             image_path: None,
+            platform: None,
         }
     }
 }

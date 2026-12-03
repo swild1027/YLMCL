@@ -134,7 +134,7 @@ async fn handle(
         path.starts_with("/v2/project/").then(|| Route {
             status: 200,
             content_type: "application/json",
-            body: br#"{"project_type":"mod","categories":[]}"#.to_vec(),
+            body: br#"{"project_type":"mod","categories":[],"icon_url":"https://cdn.modrinth.com/data/fixture/icon.png"}"#.to_vec(),
         })
     });
     match route {
@@ -364,6 +364,7 @@ async fn display_naming_is_applied_to_new_bytes_not_existing_receipts() {
     req.file_label = Some(label);
     let receipt = app.install_resource(req.clone()).await.unwrap().receipt;
     assert_eq!(receipt.file_name, name);
+    assert_eq!(receipt.project_icon_url.as_deref(), Some("https://cdn.modrinth.com/data/fixture/icon.png"));
     assert_eq!(
         std::fs::read(instance.game_dir.join(&receipt.relative_path)).unwrap(),
         content
@@ -376,7 +377,7 @@ async fn display_naming_is_applied_to_new_bytes_not_existing_receipts() {
     assert!(listing
         .rows
         .iter()
-        .any(|r| r.file_name == name && r.metadata.name == "Moonlight"));
+        .any(|r| r.file_name == name && r.metadata.name == "Moonlight" && r.project_icon_url == receipt.project_icon_url));
     req.file_label = None;
     let again = app.install_resource(req).await.unwrap();
     assert!(again.reused);
@@ -1443,6 +1444,12 @@ async fn concurrent_online_imports_share_one_verified_container_download() {
     assert_eq!(origin.project_id, expected.project_id);
     assert_eq!(origin.file_id, expected.file_id);
     assert_eq!(origin.archive_sha1, sha1);
+    // Neither the archive nor this mock catalog supplied an icon. The UI can
+    // still reuse previously seen art by exact identity even for a renamed copy.
+    assert_eq!(
+        app.version_cover(&first.instance.id).unwrap().platform.as_ref(),
+        Some(&origin)
+    );
     assert!(
         !app.pack_repair_preview(&first.instance.id)
             .await

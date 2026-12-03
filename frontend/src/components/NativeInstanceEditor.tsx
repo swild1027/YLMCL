@@ -203,6 +203,8 @@ export default function NativeInstanceEditor({
           {cover ? (
             <VersionArtwork
               key={coverRevision}
+              packName={instance.name}
+              game={instance.components.find(p => p.id === "game" || p.id === "minecraft")?.version}
               cover={cover}
               instanceId={instance.id}
               loaderId={loader?.id}

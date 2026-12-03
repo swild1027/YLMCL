@@ -141,6 +141,8 @@ pub struct LocalModRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub project_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub project_icon_url: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub file_id: Option<String>,
@@ -410,6 +412,7 @@ mod tests {
             sha1: None,
             metadata: LocalModMetadata::from_file_name("example.jar"),
             managed: false,
+            project_icon_url: None,
             receipt_id: None,
             source_id: None,
             project_id: None,

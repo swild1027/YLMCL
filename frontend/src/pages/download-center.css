@@ -839,3 +839,7 @@
 }
 
 .manual-instance-action { margin-block-start: 16px; min-height: 38px; }
+
+.receipt-identity { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.receipt-identity > div { min-width: 0; overflow-wrap: anywhere; }
+.receipt-art { width: 32px; height: 32px; object-fit: contain; flex: none; }

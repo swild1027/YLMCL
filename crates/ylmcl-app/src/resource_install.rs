@@ -304,7 +304,7 @@ impl AppService {
     ) -> Result<resource_source::ResolvedFile, CommandError> {
         let resolved = match request.source {
             ResourceSource::Modrinth => {
-                let file = resource_source::resolve_file(
+                let mut file = resource_source::resolve_file(
                     &self.client,
                     &self.config,
                     &request.project_id,
@@ -313,7 +313,7 @@ impl AppService {
                     &request.file_id,
                 )
                 .await?;
-                resource_source::validate_project_category(
+                file.project_icon = resource_source::validate_project_category(
                     &self.client,
                     &self.config,
                     &request.project_id,
@@ -592,6 +592,7 @@ impl AppService {
                 }),
             instance_id: request.instance_id.clone(),
             source_id: source_id.to_string(),
+            project_icon_url: resolved.project_icon,
             project_id: request.project_id,
             version_id: request.file_id.clone(),
             file_id: request.file_id,
@@ -1191,7 +1192,7 @@ impl AppService {
         };
         let imported = match curseforge {
             Some(api) => modpack::import_curseforge(self, job, &data_dir, request, api).await,
-            None => modpack::import(self, job, &data_dir, request).await,
+            None => modpack::import(self, job, &data_dir, request, &origin.project_id).await,
         };
         // The container is only a transport artifact once the import ran.
         let _ = std::fs::remove_file(&path);
@@ -1210,10 +1211,8 @@ impl AppService {
         }
         if let (Ok(pack), Some(icon)) = (&imported, resolved.project_icon.as_deref()) {
             let cover = crate::version_pools::pack_cover(&data_dir, &pack.instance.id);
-            if !cover.exists() {
-                if let Some(bytes) = download_project_cover(icon).await {
-                    let _ = ylmcl_storage::write_atomic_blocking(&cover, &bytes);
-                }
+            if let Some(bytes) = download_project_cover(icon).await {
+                let _ = ylmcl_storage::write_atomic_blocking(&cover, &bytes);
             }
         }
         imported

@@ -1,3 +1,4 @@
+import { rememberProjectArt } from "../../lib/projectArtwork";
 import { reason } from "../contract";
 import { memo, useCallback } from "react";
 import { ChevronRight } from "lucide-react";
@@ -59,16 +60,20 @@ export function ProjectResults({
   open: Open;
 }) {
   const load = useCallback(
-    (_source: ResourceSource, offset: number) =>
-      ctx.rpc("extensionSearch", {
+    async (_source: ResourceSource, offset: number) => {
+      const category = filters.group === "data" ? "data_pack" : "mod";
+      const result = await ctx.rpc("extensionSearch", {
         query: {
-          category: filters.group === "data" ? "data_pack" : "mod",
+          category,
           search: filters.term,
           loader: filters.loader,
           game_version: filters.game || undefined,
           page: { offset, limit: 12 },
         },
-      }),
+      });
+      rememberProjectArt(category, result.items);
+      return result;
+    },
     [ctx, filters],
   );
   const feed = useCatalogFeed({

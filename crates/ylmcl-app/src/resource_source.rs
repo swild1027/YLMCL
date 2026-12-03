@@ -858,13 +858,22 @@ pub(crate) async fn pack_icon_by_hash(
     let version_url =
         reqwest::Url::parse(&format!("{base}/version_file/{sha1}?algorithm=sha1")).ok()?;
     let version = fetch_source(client, &version_url).await.ok()??;
+    pack_icon_by_project(client, config, version.get("project_id")?.as_str()?).await
+}
+
+pub(crate) async fn pack_icon_by_project(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    project_id: &str,
+) -> Option<String> {
+    let base = base_url(config).ok()?;
     let mut project_url = reqwest::Url::parse(&base).ok()?;
     project_url
         .path_segments_mut()
         .ok()?
         .pop_if_empty()
         .push("project")
-        .push(version.get("project_id")?.as_str()?);
+        .push(project_id);
     let project = fetch_source(client, &project_url).await.ok()??;
     if project.get("project_type")?.as_str()? != "modpack" {
         return None;
@@ -881,7 +890,7 @@ pub(crate) async fn validate_project_category(
     project_id: &str,
     expected: AcquisitionCategory,
     file_loaders: &[String],
-) -> Result<(), CommandError> {
+) -> Result<Option<String>, CommandError> {
     if project_id.is_empty()
         || project_id.len() > 64
         || !project_id
@@ -907,7 +916,7 @@ pub(crate) async fn validate_project_category(
     // A hybrid version may be both a mod and a data pack. Project categories
     // are genres; only the selected version's loaders declare datapack support.
     if category_matches(project_type, expected, file_loaders) {
-        Ok(())
+        Ok(optional_text(&project, "icon_url"))
     } else {
         Err(CommandError::invalid_argument(format!(
             "project {project_id} ({project_type}) does not provide a {} file for this target",
@@ -929,11 +938,11 @@ fn category_matches(project_type: &str, expected: AcquisitionCategory, loaders: 
     }
 }
 
-pub(crate) async fn server_extension_title(
+pub(crate) async fn server_extension_identity(
     client: &reqwest::Client,
     config: &AppConfig,
     id: &str,
-) -> Result<String, CommandError> {
+) -> Result<(String, Option<String>), CommandError> {
     if id.is_empty()
         || id.len() > 64
         || !id
@@ -958,7 +967,7 @@ pub(crate) async fn server_extension_title(
             "来源没有声明这个项目适用于服务器",
         ));
     }
-    Ok(project["title"].as_str().unwrap_or(id).to_owned())
+    Ok((project["title"].as_str().unwrap_or(id).to_owned(), optional_text(&project, "icon_url")))
 }
 
 pub(crate) async fn dependency_titles(
