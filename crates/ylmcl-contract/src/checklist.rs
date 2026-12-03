@@ -11,12 +11,26 @@ pub struct PlayChecklist {
     /// Only versioned components declared in this instance record.
     pub loaders: std::collections::BTreeMap<String, String>,
     pub mods: Vec<ChecklistMod>,
+    /// Files with readable contents but no trustworthy descriptor identity (v2).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub fingerprint_only: Vec<ChecklistFile>,
+    /// v2: unreadable contents or unresolved directory/listing issues.
+    /// v1 also counted omitted files with unrecognised identities.
     pub unknown_files: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChecklistFile {
+    pub sha1: String,
+    pub file_name: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ChecklistMod {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub file_name: Option<String>,
     pub id: String,
     pub version: Option<String>,
     pub sha1: Option<String>,
@@ -33,6 +47,7 @@ pub struct ChecklistComparison {
     pub client_only: Vec<String>,
     pub unknown: Vec<String>,
     pub matching_mods: u32,
+    pub matching_files: u32,
 }
 
 /// Portable, read-only extension snapshot comparison. No submitted path is used for I/O.

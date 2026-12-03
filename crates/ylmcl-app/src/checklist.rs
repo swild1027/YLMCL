@@ -1,8 +1,11 @@
 use crate::AppService;
 use std::collections::{BTreeMap, BTreeSet};
 use ylmcl_contract::{
-    ChecklistComparison, ChecklistMod, CommandError, ModMetadataSource, PlayChecklist,
+    ChecklistComparison, ChecklistFile, ChecklistMod, CommandError, ModMetadataSource,
+    PlayChecklist,
 };
+
+mod files;
 
 pub const CHECKLIST_BYTES: usize = 2 * 1024 * 1024;
 const MAX_MODS: usize = 10000;
@@ -20,6 +23,18 @@ fn safe_version(value: Option<&str>) -> Option<String> {
 fn loader(id: &str) -> bool {
     matches!(id, "fabric" | "quilt" | "forge" | "neoforge")
 }
+fn shareable_name(s: &str) -> bool {
+    s.len() > 4
+        && s.encode_utf16().count() <= 255
+        && s.as_bytes()
+            .last_chunk::<4>()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(b".jar"))
+        && !s.contains(['/', '\\', ':'])
+        && !s.chars().any(char::is_control)
+}
+fn digest(s: &str) -> bool {
+    s.len() == 40 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
 fn parse(text: &str) -> Result<PlayChecklist, CommandError> {
     if text.len() > CHECKLIST_BYTES {
         return Err(CommandError::invalid_argument("清单超过 2 MiB。"));
@@ -27,7 +42,7 @@ fn parse(text: &str) -> Result<PlayChecklist, CommandError> {
     let list: PlayChecklist = serde_json::from_str(text).map_err(|_| {
         CommandError::invalid_argument("无法读取这份清单，请选择 YLMCL 导出的对单文件。")
     })?;
-    if list.format != 1 {
+    if !matches!(list.format, 1 | 2) {
         return Err(CommandError::invalid_argument(
             "这份清单的格式版本暂不支持。",
         ));
@@ -37,18 +52,26 @@ fn parse(text: &str) -> Result<PlayChecklist, CommandError> {
             "清单同时声明了原版与其他组件。",
         ));
     }
-    if list.mods.len() > MAX_MODS
+    if list.mods.len() + list.fingerprint_only.len() > MAX_MODS
+        || (list.format == 2
+            && list.mods.iter().filter(|m| m.sha1.is_none()).count() > list.unknown_files as usize)
+        || (list.format == 1
+            && (!list.fingerprint_only.is_empty()
+                || list.mods.iter().any(|m| m.file_name.is_some())))
+        || list
+            .fingerprint_only
+            .iter()
+            .any(|f| !digest(&f.sha1) || f.file_name.as_deref().is_some_and(|s| !shareable_name(s)))
         || list.game.as_deref().is_some_and(|s| !token(s))
         || list
             .loaders
             .iter()
             .any(|(key, v)| !loader(key) || !token(v))
         || list.mods.iter().any(|m| {
-            !token(&m.id)
+            m.file_name.as_deref().is_some_and(|s| !shareable_name(s))
+                || !token(&m.id)
                 || m.version.as_deref().is_some_and(|s| !token(s))
-                || m.sha1
-                    .as_deref()
-                    .is_some_and(|s| s.len() != 40 || !s.bytes().all(|b| b.is_ascii_hexdigit()))
+                || m.sha1.as_deref().is_some_and(|s| !digest(s))
                 || m.provided_ids
                     .as_ref()
                     .is_some_and(|ids| ids.len() > 1024 || ids.iter().any(|id| !token(id)))
@@ -94,7 +117,9 @@ pub(crate) fn compare_declarations(
         .iter()
         .flat_map(|m| m.provided_ids.iter().flatten().map(String::as_str))
         .collect();
-    let complete = local.unknown_files == 0 && local.mods.iter().all(|m| m.provided_ids.is_some());
+    let complete = local.fingerprint_only.is_empty()
+        && local.unknown_files == 0
+        && local.mods.iter().all(|m| m.provided_ids.is_some());
     let mut result = MultiplayerReport {
         evidence: vec![],
         required_changes: vec![],
@@ -178,6 +203,13 @@ fn provided_ids(row: &ylmcl_contract::LocalModRow) -> Option<Vec<String>> {
         .filter(|id| token(id))
         .cloned()
         .collect();
+    if !row.issues.is_empty() {
+        return None;
+    }
+    if row.metadata.source == ModMetadataSource::McmodInfo {
+        ids.retain(|id| !row.metadata.mod_ids.contains(id));
+        return Some(ids.into_iter().collect());
+    }
     let mut jar = ylmcl_orchestrator::zip::PackArchive::open(&row.disk_path).ok()?;
     match row.metadata.source {
         ModMetadataSource::FabricModJson => {
@@ -272,7 +304,7 @@ impl AppService {
             crate::environment::Projection::Checklist,
         )?;
         let mut list = PlayChecklist {
-            format: 1,
+            format: 2,
             game: safe_version(instance.game_version()),
             declared_vanilla: instance.source.kind == ylmcl_contract::InstanceSourceKind::Official
                 && instance.components.len() == 1
@@ -291,40 +323,38 @@ impl AppService {
                 .filter_map(|c| safe_version(Some(&c.version)).map(|v| (c.id.clone(), v)))
                 .collect(),
             mods: Vec::new(),
-            unknown_files: 0,
+            fingerprint_only: Vec::new(),
+            unknown_files: environment.incomplete.min(u32::MAX as usize) as u32,
         };
-        // Missing receipts or directory issues have no reliable shareable filename.
-        let row_issues: usize = environment.rows.iter().map(|r| r.issues.len()).sum();
-        list.unknown_files = environment
-            .incomplete
-            .saturating_sub(row_issues)
-            .min(u32::MAX as usize) as u32;
+        if environment.rows.len() > MAX_MODS {
+            return Err(CommandError::invalid_argument(
+                "启用的 Mod 文件超过一万项。",
+            ));
+        }
         for row in environment.rows {
-            let provided_ids = provided_ids(&row);
-            let meta = row.metadata;
-            if meta.source == ModMetadataSource::FileName || !row.issues.is_empty() {
-                list.unknown_files = list.unknown_files.saturating_add(1);
-                continue;
-            }
-            let Some(id) = meta.mod_ids.first().filter(|id| token(id)) else {
-                list.unknown_files = list.unknown_files.saturating_add(1);
-                continue;
-            };
-            if list.mods.len() == MAX_MODS {
-                return Err(CommandError::invalid_argument("可识别的 Mod 超过一万项。"));
-            }
-            // A receipt describes the installation. Read today's bytes only on explicit export.
             let sha1 = environment
                 .snapshot
                 .files
                 .get(&row.file_name)
                 .cloned()
                 .flatten();
+            let file_name = shareable_name(&row.file_name).then(|| row.file_name.clone());
+            let id = row.metadata.mod_ids.first().filter(|id| token(id));
+            let Some(id) = id.filter(|_| row.metadata.source != ModMetadataSource::FileName) else {
+                if let Some(sha1) = sha1 {
+                    list.fingerprint_only
+                        .push(ChecklistFile { file_name, sha1 });
+                }
+                continue;
+            };
+            let provided_ids = provided_ids(&row);
+            let meta = &row.metadata;
             list.mods.push(ChecklistMod {
+                file_name,
                 id: id.clone(),
                 version: safe_version(meta.version.as_deref()),
                 sha1,
-                source: meta.source,
+                source: meta.source.clone(),
                 client_only: meta.client_only,
                 provided_ids,
             });
@@ -396,71 +426,34 @@ impl AppService {
                 a.unknown_components, b.unknown_components
             ));
         }
-        let (left, right) = (index(&a.mods), index(&b.mods));
-        for id in left
-            .keys()
-            .chain(right.keys())
-            .copied()
-            .collect::<BTreeSet<_>>()
-        {
-            match (left.get(id), right.get(id)) {
-                (Some(None), _) | (_, Some(None)) => result
-                    .unknown
-                    .push(format!("{id} 有重复身份，无法逐项对应。")),
-                (Some(Some(l)), Some(Some(r))) => {
-                    if l.sha1
-                        .as_ref()
-                        .zip(r.sha1.as_ref())
-                        .is_some_and(|(x, y)| x.eq_ignore_ascii_case(y))
-                    {
-                        result.matching_mods += 1;
-                    } else if l.sha1.is_some() && r.sha1.is_some()
-                        || l.version
-                            .as_ref()
-                            .zip(r.version.as_ref())
-                            .is_some_and(|(x, y)| x != y)
-                    {
-                        let label = format!(
-                            "{id} 内容或版本不同。你是 {}，朋友是 {}。",
-                            l.version.as_deref().unwrap_or("未知版本"),
-                            r.version.as_deref().unwrap_or("未知版本")
-                        );
-                        if l.client_only && r.client_only {
-                            result.client_only.push(label);
-                        } else {
-                            result.differences.push(label);
-                        }
-                    } else {
-                        result
-                            .unknown
-                            .push(format!("{id} 缺少足够的文件校验信息。"));
-                    }
-                }
-                (Some(Some(m)), None) | (None, Some(Some(m))) => {
-                    let who = if left.contains_key(id) {
-                        "你的清单"
-                    } else {
-                        "朋友的清单"
-                    };
-                    if m.client_only {
-                        result
-                            .client_only
-                            .push(format!("只有{who}列出 {id}，作者声明为客户端专用。"));
-                    } else {
-                        result
-                            .unknown
-                            .push(format!("只有{who}列出 {id}，服务器是否要求安装还需确认。"));
-                    }
-                }
-                _ => {}
-            }
+        if (a.format == 1 && a.unknown_files > 0) || (b.format == 1 && b.unknown_files > 0) {
+            result.unknown.push("旧版清单没有保存这些未识别文件的指纹。用新版重新导出旧清单对应的游戏，即可比较可读的文件。".into());
         }
+        files::compare(&a, &b, &mut result);
         if a.unknown_files != 0 || b.unknown_files != 0 {
             result.unknown.push(format!(
-                "还有无法识别的文件或读取问题。你的清单 {} 项，朋友的清单 {} 项。",
+                "清单中仍有未能核对的文件或读取记录：你这边 {} 处，朋友那边 {} 处。",
                 a.unknown_files, b.unknown_files
             ));
         }
         Ok(result)
+    }
+}
+
+#[cfg(test)]
+mod declaration_tests {
+    use super::*;
+    #[test]
+    fn a_fingerprint_without_mod_identity_does_not_claim_a_server_rule_is_satisfied_or_missing() {
+        let list = serde_json::json!({"format":2,"game":"1.7.10","declared_vanilla":false,
+            "unknown_components":0,"loaders":{"forge":"10"},"mods":[],"unknown_files":0,
+            "fingerprint_only":[{"file_name":"optional.jar","sha1":"b".repeat(40)}]});
+        let rule: ylmcl_contract::player::ServerRule = serde_json::from_value(
+            serde_json::json!({"mod_id":"optional","version":null,"sha1":"b".repeat(40)}),
+        )
+        .unwrap();
+        let r = compare_declarations(&list.to_string(), None, &[rule]).unwrap();
+        assert!(r.declarations_satisfied.is_empty() && r.required_changes.is_empty());
+        assert_eq!(r.evidence[0].status, "unknown");
     }
 }

@@ -25,3 +25,7 @@
 .checklist-pane .field textarea { width: 100%; min-height: 6rem; resize: vertical; }
 .checklist-pane .evidence-disclosure { border-block-start: 1px solid var(--rule); }
 .checklist-pane .inline-error { margin: 0; }
+
+.checklist-result { border-inline-start: 3px solid var(--accent); padding: 2px 0 2px 14px; overflow-wrap: anywhere; }
+.checklist-result section { margin-top: 12px; }
+.checklist-result ul { padding-inline-start: 18px; }

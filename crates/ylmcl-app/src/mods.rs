@@ -33,6 +33,7 @@ const METADATA_ENTRIES: &[&str] = &[
     // Some NeoForge builds ship an empty Forge descriptor beside the real one.
     "META-INF/neoforge.mods.toml",
     "META-INF/mods.toml",
+    "mcmod.info",
     "META-INF/mcmod.info",
 ];
 
@@ -214,96 +215,39 @@ fn parse_quilt(
     })
 }
 
-/// Best-effort Forge/NeoForge `mods.toml`. The first `[[mods]]` block is enough
-/// for the list row; a full TOML parser is deliberately not added for this.
+/// Pick a primary identity from one mod block. Other blocks provide aliases,
+/// not the primary mod's version. TOML comments and quoted strings are syntax.
 fn parse_mods_toml(
     bytes: &[u8],
     icon: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> Option<LocalModMetadata> {
-    let text = String::from_utf8_lossy(bytes);
-    let mut id = None;
-    let mut contained: Vec<String> = Vec::new();
-    let mut display = None;
-    let mut version = None;
-    let mut authors = Vec::new();
-    let mut description = None;
-    let mut logo = None;
-    let mut mod_block = false;
-    let mut in_triple = false;
-    let mut triple = String::new();
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if in_triple {
-            if let Some(end) = trimmed.find("'''") {
-                triple.push_str(&trimmed[..end]);
-                description = Some(truncate_description(&triple));
-                in_triple = false;
-            } else {
-                triple.push_str(trimmed);
-                triple.push('\n');
-            }
-            continue;
-        }
-        if trimmed.starts_with('[') {
-            mod_block = trimmed
-                .split('#')
-                .next()
-                .is_some_and(|s| s.trim() == "[[mods]]");
-            continue;
-        }
-        if !mod_block {
-            continue;
-        }
-        let Some((key, raw)) = trimmed.split_once('=') else {
-            continue;
-        };
-        let key = key.trim();
-        let raw = raw.trim().trim_end_matches(',').trim();
-        let unquoted = raw.trim_matches('"').trim_matches('\'');
-        match key {
-            "modId" => {
-                if !contained.iter().any(|existing| existing == unquoted) {
-                    contained.push(unquoted.to_string());
-                }
-                if id.is_none() {
-                    id = Some(unquoted.to_string());
-                }
-            }
-            "displayName" if display.is_none() => display = Some(unquoted.to_string()),
-            "version" if version.is_none() => version = Some(unquoted.to_string()),
-            "logoFile" if logo.is_none() => logo = Some(unquoted),
-            "authors" if authors.is_empty() => {
-                authors = unquoted
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|author| !author.is_empty())
-                    .map(str::to_string)
-                    .collect();
-            }
-            "description" if description.is_none() => {
-                if let Some(rest) = raw.strip_prefix("'''") {
-                    if let Some(end) = rest.find("'''") {
-                        description = Some(truncate_description(&rest[..end]));
-                    } else {
-                        triple.push_str(rest);
-                        triple.push('\n');
-                        in_triple = true;
-                    }
-                } else {
-                    description = Some(truncate_description(unquoted));
-                }
-            }
-            _ => {}
-        }
-    }
-    let name = display.or_else(|| id.clone())?;
+    let text = std::str::from_utf8(bytes)
+        .ok()?
+        .trim_start_matches('\u{feff}');
+    let doc: toml::Value = toml::from_str(text).ok()?;
+    let entries = doc.get("mods")?.as_array()?;
+    let first = entries
+        .iter()
+        .find(|item| item.get("modId").and_then(toml::Value::as_str).is_some())?;
+    let field = |key| first.get(key).and_then(toml::Value::as_str);
+    let id = field("modId")?;
+    let contained = entries
+        .iter()
+        .filter_map(|item| item.get("modId")?.as_str().map(str::to_owned))
+        .collect();
     Some(LocalModMetadata {
-        name,
-        version,
-        description,
-        icon_digest: icon(logo),
-        authors,
-        mod_ids: id.into_iter().collect(),
+        name: field("displayName").unwrap_or(id).to_owned(),
+        version: field("version").map(str::to_owned),
+        description: field("description").map(truncate_description),
+        authors: field("authors")
+            .unwrap_or("")
+            .split(',')
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .collect(),
+        icon_digest: icon(field("logoFile")),
+        mod_ids: vec![id.to_owned()],
         contained_mods: contained,
         source: ModMetadataSource::ModsToml,
         client_only: false,
@@ -314,8 +258,9 @@ fn parse_mcmod_info(
     bytes: &[u8],
     icon: impl FnOnce(Option<&str>) -> Option<String>,
 ) -> Option<LocalModMetadata> {
+    let bytes = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes);
     let value: Value = serde_json::from_slice(bytes).ok()?;
-    let entries = value.as_array()?;
+    let entries = value.as_array().or_else(|| value.get("modList")?.as_array())?;
     let first = entries.first()?;
     let id = first
         .get("modid")
@@ -392,7 +337,7 @@ fn read_jar_metadata(
                     "META-INF/mods.toml" | "META-INF/neoforge.mods.toml" => {
                         parse_mods_toml(&metadata_bytes, icon)
                     }
-                    "META-INF/mcmod.info" => parse_mcmod_info(&metadata_bytes, icon),
+                    "mcmod.info" | "META-INF/mcmod.info" => parse_mcmod_info(&metadata_bytes, icon),
                     _ => None,
                 };
                 if let Some(metadata) = parsed {
@@ -558,7 +503,7 @@ fn collect_rows_with(
             Some(index) => index
                 .describe(
                     path,
-                    "player-mod-v2",
+                    "player-mod-v3",
                     |(meta, issues): &(LocalModMetadata, Vec<ModIssue>)| {
                         issues.is_empty()
                             && meta.icon_digest.as_ref().is_none_or(|hash| {
@@ -1403,6 +1348,20 @@ mod tests {
             metadata.contained_mods,
             vec!["one".to_string(), "two".to_string()]
         );
+    }
+
+    #[test]
+    fn root_legacy_and_commented_toml_keep_the_declared_identity() {
+        let temp = tempfile::tempdir().unwrap();
+        let path = temp.path().join("renamed.jar");
+        fs::write(&path, stored_zip(&[("mcmod.info", br#"{"modListVersion":2,"modList":[{"modid":"legacy","version":"1","name":"Legacy"}]}"#)])).unwrap();
+        let (legacy, issues) = read_jar_metadata(temp.path(), &path, "renamed.jar");
+        assert!(issues.is_empty());
+        assert_eq!(legacy.mod_ids, ["legacy"]);
+        let toml = b"[[mods]] # section\nmodId='present' #mandatory\ndisplayName='Name #1' # note\nversion='1'\n";
+        let modern = parse_mods_toml(toml, |_| None).unwrap();
+        assert_eq!(modern.mod_ids, ["present"]);
+        assert_eq!(modern.name, "Name #1");
     }
 
     #[test]

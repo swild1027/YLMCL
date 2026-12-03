@@ -100,13 +100,76 @@ fn pcl_cover_and_personalization_share_the_registered_version_identity() {
     service.set_version_cover(id, Some(&picked)).unwrap();
     let picked_cover = service.version_cover(id).unwrap();
     assert_eq!(picked_cover.kind, VersionCoverKind::CustomImage);
-    assert_eq!(service.read_version_cover(id, &picked_cover.image_path.unwrap()).unwrap(), gif);
+    assert_eq!(
+        service
+            .read_version_cover(id, &picked_cover.image_path.unwrap())
+            .unwrap(),
+        gif
+    );
     service.set_version_cover(id, None).unwrap();
     assert_eq!(
         service.version_cover(id).unwrap().kind,
         VersionCoverKind::PlayerImage
     );
     assert_eq!(fs::read(auto).unwrap(), png);
+}
+
+#[test]
+fn checklist_uses_the_shared_active_inventory_even_without_mod_metadata() {
+    use std::io::{Cursor, Write};
+    let temp = test_root();
+    let root = temp.path().join("pool");
+    let dir = version(
+        &root,
+        "1.7.10",
+        json!({"id":"1.7.10","mainClass":"fixture.Main"}),
+    );
+    fs::write(dir.join("1.7.10.jar"), b"test client").unwrap();
+    let mods = dir.join("game/mods");
+    fs::create_dir_all(&mods).unwrap();
+    let make_jar = |entry: &str, data: &[u8]| {
+        let mut zip = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        zip.start_file(entry, zip::write::SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(data).unwrap();
+        zip.finish().unwrap().into_inner()
+    };
+    fs::write(
+        mods.join("legacy.jar"),
+        make_jar("mcmod.info", br#"[{"modid":"legacy","version":"1"}]"#),
+    )
+    .unwrap();
+    let opaque = make_jar("readme.txt", b"no descriptor");
+    fs::write(mods.join("只有文件.jar"), &opaque).unwrap();
+    fs::write(mods.join("ignored.jar.disabled"), b"not even an archive").unwrap();
+    let app = AppService::new(config(temp.path().join("data"))).unwrap();
+    let pool = app
+        .add_version_root(AddVersionRootRequest { path: root })
+        .unwrap();
+    let list = app
+        .play_checklist(pool.versions[0].instance_id.as_deref().unwrap())
+        .unwrap();
+    assert_eq!(list.format, 2);
+    assert_eq!(list.unknown_files, 0);
+    assert_eq!(list.mods.len(), 1);
+    assert_eq!(list.mods[0].id, "legacy");
+    assert_eq!(list.fingerprint_only.len(), 1);
+    assert_eq!(
+        list.fingerprint_only[0].file_name.as_deref(),
+        Some("只有文件.jar")
+    );
+    assert_eq!(
+        list.fingerprint_only[0].sha1,
+        ylmcl_storage::sha1_hex(&opaque)
+    );
+    let doc = serde_json::to_string(&list).unwrap();
+    assert!(!doc.contains("ignored") && !doc.contains(temp.path().to_string_lossy().as_ref()));
+    assert_eq!(
+        AppService::compare_play_checklists(&doc, &doc)
+            .unwrap()
+            .matching_files,
+        2
+    );
 }
 
 #[test]

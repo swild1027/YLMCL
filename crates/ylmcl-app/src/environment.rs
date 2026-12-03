@@ -81,12 +81,18 @@ impl ResolvedEnvironment {
             .map(|(id, _)| id.as_str());
         let mut units = Vec::new();
         let mut sha512 = BTreeMap::new();
+        // The listing includes per-row metadata warnings (even for disabled JARs).
+        // A checklist counts content-read gaps, not descriptors that lacked a name.
+        let mut incomplete = contents.issues.len();
+        if purpose == Projection::Checklist {
+            let metadata_issues: usize = contents.rows.iter().map(|row| row.issues.len()).sum();
+            incomplete = incomplete.saturating_sub(metadata_issues);
+        }
         let rows: Vec<_> = contents
             .rows
             .into_iter()
             .filter(|row| row.enabled)
             .collect();
-        let mut incomplete = contents.issues.len();
         for row in &rows {
             let hashes = fingerprints(&row.disk_path, purpose == Projection::Recipe).ok();
             let digest = hashes.as_ref().map(|(sha, _)| sha.clone());

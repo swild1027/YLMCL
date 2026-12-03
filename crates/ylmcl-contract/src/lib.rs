@@ -11,7 +11,7 @@ mod checklist;
 mod commands;
 pub mod player;
 pub use checklist::compare_extension_snapshots;
-pub use checklist::{ChecklistComparison, ChecklistMod, PlayChecklist};
+pub use checklist::{ChecklistComparison, ChecklistFile, ChecklistMod, PlayChecklist};
 mod instances;
 mod java;
 pub use java::{

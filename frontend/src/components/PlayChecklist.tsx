@@ -13,6 +13,7 @@ interface Checklist {
   game: string | null;
   loaders: Record<string, string>;
   unknown_files: number;
+  fingerprint_only?: { file_name?: string; sha1: string }[];
   mods: {
     id: string;
     version: string | null;
@@ -25,7 +26,7 @@ interface Comparison {
   differences: string[];
   client_only: string[];
   unknown: string[];
-  matching_mods: number;
+  matching_files: number;
 }
 function Differences({ title, items }: { title: string; items: string[] }) {
   const [limit, setLimit] = useState(30);
@@ -154,6 +155,9 @@ export default function PlayChecklist({
       setBusy(false);
     }
   }
+  const fingerprintOnly = list?.fingerprint_only?.length ?? 0;
+  const comparableFiles =
+    (list?.mods.filter((mod) => mod.sha1).length ?? 0) + fingerprintOnly;
   return (
     <Dialog
       title="开黑前对个单"
@@ -171,7 +175,7 @@ export default function PlayChecklist({
                 .map(([k, v]) => k + " " + v)
                 .join("、") ||
                 (list.declared_vanilla ? "登记为原版" : "未记录加载器")}{" "}
-              · 已识别 {list.mods.length} 个模组
+              · {comparableFiles} 个已启用文件可直接比对
             </p>
           )}
         </header>
@@ -179,14 +183,14 @@ export default function PlayChecklist({
           <>
             {(list.unknown_files > 0 || list.unknown_components > 0) && (
               <p className="checklist-incomplete">
-                <strong>清单不完整</strong>
+                <strong>这些项目暂时比不了</strong>
                 {list.unknown_files > 0 && (
-                  <>有 {list.unknown_files} 个文件无法核对。</>
+                  <>有 {list.unknown_files} 处文件或目录记录未能读取。</>
                 )}
                 {list.unknown_components > 0 && (
                   <>有 {list.unknown_components} 项游戏组件未识别。</>
                 )}
-                不能仅凭这份清单判断两边的游戏环境相同。
+                其余已读取的文件仍会正常比对。
               </p>
             )}
             <div
@@ -235,7 +239,7 @@ export default function PlayChecklist({
               aria-label="和朋友对比"
             >
               <p>
-                打开朋友发来的清单，查看你们的游戏版本和模组有哪些不同。不会改动任何一方的游戏。
+                打开朋友的清单，查看你们差在哪。保存时会分享启用的模组文件名和指纹，不包含路径、模组文件本体或存档。
               </p>
               <div className="button-group">
                 <button
@@ -243,7 +247,7 @@ export default function PlayChecklist({
                   disabled={busy}
                   onClick={() => void save()}
                   {...actionHint(
-                    "分享的是游戏、加载器和已启用 Mod 的对照清单，不会把 Mod 文件或存档发给朋友。",
+                    "保存游戏、加载器、启用的模组文件名和校验信息，不包含本机目录、模组文件本体或存档。",
                   )}
                 >
                   保存我的清单
@@ -269,12 +273,26 @@ export default function PlayChecklist({
                   }}
                 />
               </div>
+              {fingerprintOnly > 0 && (
+                <p className="secondary-intro">
+                  其中 {fingerprintOnly}{" "}
+                  个文件没有可用的模组标识，仍按文件内容比较。
+                </p>
+              )}
               {comparison && (
-                <div aria-live="polite">
-                  <h3>和 {other?.name} 的对单结果</h3>
+                <div aria-live="polite" className="checklist-result">
+                  <h3>
+                    {comparison.differences.length
+                      ? "发现需要核对的差异"
+                      : comparison.unknown.length
+                        ? "还有项目无法确定"
+                        : comparison.client_only.length
+                          ? "只有客户端专用模组不同"
+                          : "两份清单中的游戏版本、加载器与模组文件未发现差异"}
+                  </h3>
                   <p>
-                    两份清单中有 {comparison.matching_mods} 项 Mod
-                    的文件校验值一致。
+                    对比「{other?.name}」：{comparison.matching_files}{" "}
+                    个文件内容一致。核对范围是 Mod 管理中启用的 JAR，不包括配置、存档或实际进服结果。
                   </p>
                   <Differences
                     title="需要一起核对"
@@ -292,8 +310,8 @@ export default function PlayChecklist({
                 title="查看清单里会分享哪些信息"
                 hint={
                   <>
-                    只包含游戏和加载器版本、Mod
-                    标识、版本、文件校验值及其依据。无法核对的文件或读取问题有{" "}
+                    包含游戏和加载器版本、已启用模组的文件名、Mod
+                    标识、版本、文件校验值及其依据。未能读取的文件或目录记录有{" "}
                     {list.unknown_files} 项。
                   </>
                 }

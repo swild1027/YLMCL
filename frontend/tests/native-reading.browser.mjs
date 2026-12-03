@@ -39,7 +39,7 @@ try {
   await page.goto(process.env.FRONTEND_URL + "/#instances?version=reading-test&tab=overview");
   await page.getByRole("button", { name: /开黑前对个单/ }).click();
   const dialog = page.getByRole("dialog", { name: "开黑前对个单" });
-  await dialog.getByText(/229 个文件无法核对/).waitFor();
+  await dialog.getByText(/229 处文件或目录记录未能读取/).waitFor();
   // Compare resting positions, not a frame of the modal's opening animation.
   await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
   const top = (await dialog.boundingBox()).y;
