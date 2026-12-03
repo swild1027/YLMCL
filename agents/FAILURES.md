@@ -522,3 +522,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F106 · 包的项目图、标题字标和主菜单背景不是同一类证据
 
 2026-12-03，同一 Windows 外部版本池中的 GregTech Leisure 关闭了 PackMenu Logo。旧逻辑用背景替代包图标；落幕曲的 FancyMenu 目录里甚至有名叫 logo.png 的联机服务商图片。不要按背景、任意文件名或整个资源包的缩略图猜作者选择。FO 与 GTL 在新窗口分别使用已浏览的 Modrinth、CurseForge 项目图，不据此确认旧安装来源。落幕曲的金色标题字标通过个性化指定，1255×160 以 contain 完整显示；不是按包名特判。不同来源的同名候选在默认来源仍不唯一时不猜。[本地识别](../crates/ylmcl-app/src/version_pools/artwork.rs) · [展示缓存](../frontend/src/lib/projectArtwork.ts) · [十格式有／无图真 JVM 回归](../crates/ylmcl-app/tests/support/pack_launch_matrix.rs)
+
+## F107 · 没有模组 ID 不等于两个文件无法比对
+
+2026-12-04，Windows 同一批既有实例：旧 GTNH 对单记录 0 个模组、229 个未知。共用 JAR 读取器没查根目录 mcmod.info；GTL 的行尾注释被手写 TOML 读取逻辑带进 ID。对单还会将无可用 ID 的文件整个略过，尽管已经读到了内容指纹。新版 GTNH 为 220 个有身份 + 9 个只按内容比，合计 229 个。旧清单已省略的指纹不能反推出；文件相同不证明服务器会放行。[读取](../crates/ylmcl-app/src/mods.rs) · [文件匹配](../crates/ylmcl-app/src/checklist/files.rs) · [独立反例](../crates/ylmcl-app/tests/play_checklist.rs)
