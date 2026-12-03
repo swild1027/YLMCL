@@ -334,6 +334,10 @@ try {
   await remove.click();
   await suite.getByRole("button", { name: "确认移除下载" }).click();
   await suite.getByText(/还没有下载文件/).waitFor();
+  assert.ok(await page.evaluate(() => {
+    const removed = window.calls.findLastIndex((call) => call.op === "extensionRemove");
+    return removed >= 0 && window.calls.slice(removed + 1).some((call) => call.op === "extensionLibrary");
+  }), "removal invalidates the library even when its load callback is reused");
   await suite.getByRole("button", { name: "选择或接入服务器" }).click();
   await suite.getByRole("button", { name: /新建服务端/ }).click();
   await verifyCreateModes({ page, suite });

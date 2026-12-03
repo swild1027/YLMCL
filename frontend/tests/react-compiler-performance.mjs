@@ -31,13 +31,14 @@ const fixture = `
 
 async function bundle(optimized) {
   const [result] = await build({
-    root, configFile: false, logLevel: "error",
+    root, mode: "native", logLevel: "error",
+    configFile: optimized ? path.join(root, "vite.config.ts") : false,
     define: { __YLMCL_NATIVE__: "true", "process.env.NODE_ENV": '"production"' },
     plugins: [{
       name: "launch-record-fixture",
       resolveId(id) { if (id === entry) return id; },
       load(id) { if (id === entry) return fixture; },
-    }, react(optimized ? { babel: { plugins: ["babel-plugin-react-compiler"] } } : {})],
+    }, ...(optimized ? [] : [react()])],
     build: { lib: { entry, name: "Probe", formats: ["iife"] }, target: "es2022", write: false },
   });
   return result.output.find((chunk) => chunk.isEntry).code;

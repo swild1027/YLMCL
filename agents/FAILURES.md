@@ -482,3 +482,7 @@ Edge 中进入实例设置或展开全局 Java 选择，让页面滚到控件后
 ## F96 · 玩家外观首开时的闪动不是页面重载
 
 在 `efdcd0b` 的 Windows 体验版，使用独立数据目录与新 WebView2 配置。首次从侧栏人物打开衣柜，记录到加载对话框 showModal、加载框 close、另一个真正衣柜 showModal；同一会话第二次直接打开衣柜。两次操作过后文档、首页外壳及侧栏 canvas 都是原对象。玩家工作区随入口带入衣柜界面，不要以独立模态加载框过渡。另在仅移除临时框的候选中观察到一次首个预览 WebGL 上下文创建耗时约 250 ms，且位于 showModal 之前。现在先显示真实衣柜，留出绘制机会后再初始化交互预览；不预建隐藏画布。[冷暖打开与焦点回归](../frontend/tests/player-follow.browser.mjs)
+
+## F97 · 编译器复用读取函数后，服主下载库未刷新
+
+React Compiler 1.0.0 接入服主离线构建后，一次完整浏览器回归中，确认移除下载后没有出现空库提示。旧的读取函数只访问 `ctx`，用额外的 `useCallback` 依赖 `revision` 改变函数身份以触发查询。检查该组件的编译产物发现缓存键只有 `ctx`；另一次单项运行恰好通过，不能据此确认刷新。现在把业务修订直接作为读取请求和结果的身份；同一回归核对移除后确有新查询及可见空状态。这个反例不意味着所有手工记忆化都会被删除。[读取](../frontend/src/suite/catalog/shared.tsx) · [浏览器回归](../frontend/tests/native-operator-catalog.browser.mjs)

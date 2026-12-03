@@ -141,9 +141,9 @@ export function InstalledExtensions({ ctx }: { ctx: PageContext }) {
   const { notice, busy, revision, operate } = useCatalogActions();
   const load = useCallback(
     () => (shelf ? Promise.resolve(null) : ctx.rpc("extensionLibrary")),
-    [ctx, revision, shelf],
+    [ctx, shelf],
   );
-  const [library] = useRead(load);
+  const [library] = useRead(load, revision);
   const items =
     library && "value" in library ? (library.value?.items ?? []) : [];
   const [facts] = useRead(

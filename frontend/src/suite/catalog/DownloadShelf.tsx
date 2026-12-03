@@ -24,14 +24,15 @@ export function Saved({
   revision: number;
 }) {
   const [removing, setRemoving] = useState("");
-  const load = useCallback(() => ctx.rpc("extensionLibrary"), [ctx, revision]);
-  const [data, retry] = useRead(load);
+  const load = useCallback(() => ctx.rpc("extensionLibrary"), [ctx]);
+  const [data, retry] = useRead(load, revision);
   const [pending, refreshPending] = useRead(
     useCallback(
       () =>
         ctx.id && !ctx.remote ? ctx.rpc("pending") : Promise.resolve(null),
-      [ctx, revision],
+      [ctx],
     ),
+    revision,
   );
   const refresh = useCallback(() => {
     retry();

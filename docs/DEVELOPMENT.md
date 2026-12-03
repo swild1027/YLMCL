@@ -16,6 +16,8 @@
 
 改 wire 时按[接口索引](INTERFACES.md)查实际消费者，补跑相应范围。迭代单个 Rust 用例可直接运行 `cargo test --locked -p <包名> <测试名>`。浏览器检查使用 frontend 锁文件中的 Playwright。在 frontend 执行 `pnpm exec playwright install chromium` 准备浏览器；如需复用外部安装，可设置 `PLAYWRIGHT_MODULE` 和 `BROWSER_EXECUTABLE`。
 
+要单独对照 React Compiler，在 `frontend/` 运行 `node tests/react-compiler-performance.mjs`。它用相同的启动历史组件、输入和 Chromium，对比启用正式配置与不启用编译器时的重复计算，并核对 DOM 和选中记录。时间仅用于同机观察，不是整机性能指标。
+
 ## 命令失败排查
 
 先看**哪一步**失败，再决定是否重跑。下面是本仓 Windows 会话中出现过的几类情况：

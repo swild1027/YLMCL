@@ -54,9 +54,10 @@ export function canStage(target: Target, loader: string, game: string) {
   );
 }
 type Read<T> = { value: T } | { error: string };
-export function useRead<T>(load: () => Promise<T>) {
+export function useRead<T>(load: () => Promise<T>, revision = 0) {
   const [result, setResult] = useState<{
     source: typeof load;
+    revision: number;
     data: Read<T>;
   }>();
   const [attempt, retry] = useState(0);
@@ -65,17 +66,17 @@ export function useRead<T>(load: () => Promise<T>) {
     let live = true;
     void load().then(
       (value) => {
-        if (live) setResult({ source: load, data: { value } });
+        if (live) setResult({ source: load, revision, data: { value } });
       },
       (e) => {
-        if (live) setResult({ source: load, data: { error: reason(e) } });
+        if (live) setResult({ source: load, revision, data: { error: reason(e) } });
       },
     );
     return () => {
       live = false;
     };
-  }, [load, attempt]);
-  return [result?.source === load ? result.data : undefined, refresh] as const;
+  }, [load, attempt, revision]);
+  return [result?.source === load && result.revision === revision ? result.data : undefined, refresh] as const;
 }
 export function Feedback({
   data,
