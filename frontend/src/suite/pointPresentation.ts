@@ -1,21 +1,5 @@
 import type { Mode, Scope } from "./contract";
-export function backupSize(n: unknown) {
-  if (typeof n !== "number" || !Number.isFinite(n) || n < 0) return "未知";
-  let value = n;
-  const units = ["B", "KiB", "MiB", "GiB", "TiB"];
-  let unit = 0;
-  while (value >= 1024 && unit < units.length - 1) {
-    value /= 1024;
-    unit++;
-  }
-  return (
-    (unit
-      ? value.toLocaleString("zh-CN", { maximumFractionDigits: 2 })
-      : value) +
-    " " +
-    units[unit]
-  );
-}
+export { byteSize as backupSize } from "../lib/byteSize";
 export function pointAssets(scope?: Scope | null) {
   if (!scope) return ["这个旧点未记录资产范围，不能据此确认宝可梦或余额。"];
   const lines = [];

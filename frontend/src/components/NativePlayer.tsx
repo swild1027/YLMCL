@@ -1,3 +1,4 @@
+import { actionHint } from "../lib/actionHints";
 import { ChevronRight, Shirt } from "lucide-react";
 import { useState } from "react";
 import PlayerModel from "./PlayerModel";
@@ -52,6 +53,7 @@ export default function NativePlayer({
       )}
       <button
         className="native-player-identity"
+        {...actionHint("打开衣柜，预览或更换这个玩家的皮肤。登录账号在下方单独管理。")}
         onClick={() => onPlayer(target)}
       >
         {picture ? (
@@ -68,8 +70,7 @@ export default function NativePlayer({
               ? target.id.startsWith("littleskin-")
                 ? "LittleSkin"
                 : "微软正版"
-              : "实例离线身份"}{" "}
-            · 更换皮肤
+              : "离线玩家"}
           </small>
         </span>
         <Shirt size={17} />

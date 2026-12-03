@@ -427,6 +427,10 @@ export default function NativeVersionMods({
               ).map((index, slot) => {
                 const row = visible[index];
                 const id = row.row_id;
+                const title = modTitle === "file" ? row.file_name : row.metadata.name;
+                const secondaryName = modTitle === "file" ? row.metadata.name : row.file_name;
+                const description = [...new Set([secondaryName, row.metadata.description])]
+                  .filter((part) => part && part !== title).join(" · ");
                 const update = byId.get(id);
                 const contained =
                   row.metadata.contained_mods ?? row.metadata.mod_ids ?? [];
@@ -485,8 +489,8 @@ export default function NativeVersionMods({
                       </span>
                       <div className="version-mod-copy">
                         <div className="version-mod-title">
-                          <strong>{modTitle==="file"?row.file_name:row.metadata.name}</strong>
-                          <small>{row.metadata.version ?? "—"}</small>
+                          <strong>{title}</strong>
+                          {row.metadata.version && <small>{row.metadata.version}</small>}
                           {update?.state === "update_available" && (
                             <button
                               type="button"
@@ -503,14 +507,7 @@ export default function NativeVersionMods({
                             </button>
                           )}
                         </div>
-                        <small title={row.metadata.description}>
-                          {[
-                            modTitle==="file" ? row.metadata.name : row.metadata.name!==row.file_name ? row.file_name : row.metadata.mod_ids?.join(" · "),
-                            row.metadata.description ?? row.file_name,
-                          ]
-                            .filter(Boolean)
-                            .join(" · ")}
-                        </small>
+                        {description && <small title={description}>{description}</small>}
                       </div>
                       <div className="version-row-actions">
                         <button className="mod-power" aria-pressed={row.enabled}

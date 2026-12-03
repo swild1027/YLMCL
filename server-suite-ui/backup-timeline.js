@@ -8,7 +8,7 @@ const backupTrigger = {
 
 const backupSelections = new Map();
 
-async function renderBackupTimeline(view, status) {
+async function renderBackupTimeline(view, status, lineage) {
   const backups = await rpc("backups");
   if (!view.isConnected) return;
   const controls = group(view, "备份与书签");
@@ -54,7 +54,7 @@ async function renderBackupTimeline(view, status) {
     );
     const restore = button(
       "恢复到「" + serverCaption() + "」…",
-      () => confirmRollback(view, backup),
+      () => confirmRollback(view, backup, lineage),
       false, "下一步先预览要替换的地图或配置。确认后改的是原服；只想检查备份，请建独立副本。",
     );
     restore.disabled = !stopped;
@@ -114,9 +114,10 @@ async function renderBackupTimeline(view, status) {
   openedTarget=undefined;
 }
 
-function confirmRollback(view, backup) {
+function confirmRollback(view, backup, lineage) {
   const dialog = el("dialog", null, "rollback-dialog");
-  const heading = el("h2", "确认局部恢复");
+  const heading = el("h2", "恢复到「" + serverCaption() + "」？");
+  const context = el("p", (lineage ? "目标是测试副本" : "目标是当前服务器") + " · 备份于 " + new Date(backup.createdAt * 1000).toLocaleString(), "restore-context");
   heading.id = "rollback-title";
   dialog.setAttribute("aria-labelledby", heading.id);
   const world = el("input");
@@ -219,7 +220,7 @@ function confirmRollback(view, backup) {
     if (busy) event.preventDefault();
   });
   dialog.addEventListener("close", () => dialog.remove(), { once: true });
-  dialog.append(heading, options, report, paths);
+  dialog.append(heading, context, options, report, paths);
   row(dialog, cancel, apply);
   view.append(dialog);
   dialog.showModal();

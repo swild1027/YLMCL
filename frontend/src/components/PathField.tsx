@@ -12,6 +12,7 @@ export default function PathField({
   disabled,
   required,
   inline,
+  focusOnMount,
   list,
 }: {
   label: string;
@@ -23,6 +24,7 @@ export default function PathField({
   disabled?: boolean;
   required?: boolean;
   inline?: boolean;
+  focusOnMount?: boolean;
   list?: string;
 }) {
   const id = useId();
@@ -49,6 +51,7 @@ export default function PathField({
         <div className="path-field-input">
           <input
             id={id}
+            autoFocus={focusOnMount}
             list={list}
             value={value}
             placeholder={placeholder}

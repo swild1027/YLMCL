@@ -248,18 +248,28 @@ export async function verifyDualUpgrade({ dir, port, invoke, inFrame }) {
       dialog.getByRole("button", { name: "选择朋友的清单" }),
       dialog,
     );
-    await dialog.getByText("核对服主声明的入服要求", { exact: true }).click();
+    await dialog.getByText("核对入服要求", { exact: true }).click();
     await dialog
-      .getByRole("textbox", { name: "服主声明 JSON" })
+      .getByRole("textbox", { name: "服主发来的入服要求" })
       .fill(JSON.stringify(declaration));
-    await dialog.getByRole("button", { name: "按声明核对" }).click();
+    await dialog.getByRole("button", { name: "核对这份游戏" }).click();
     await dialog.getByText("满足 1 项，不代表已实际连服。").waitFor();
-    await dialog.getByText("导出可导入的环境配方", { exact: true }).click();
-    await dialog.getByRole("button", { name: "核对公开来源" }).click();
+    await dialog.getByText("分享下载清单", { exact: true }).click();
+    await dialog.getByRole("button", { name: "查找可分享的下载来源" }).click();
     await dialog.getByText(/可下载 0 项；需手动取得 1 项/).waitFor();
     await dialog.getByRole("button", { name: "关闭对话框" }).click();
     await page.locator(".server-tab").click();
     await suite.locator("h1").waitFor();
+    await inFrame('show("preferences");void 0');
+    const order = suite.locator("button[data-order-key]");
+    await order.nth(1).waitFor();
+    const moved = await order.nth(1).getAttribute("data-order-key");
+    await order.nth(1).focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await order.first().getAttribute("data-order-key"), moved);
+    assert.equal(await order.first().getAttribute("aria-disabled"), "true");
+    assert.ok(await order.first().evaluate(node => document.activeElement === node));
+    console.log("PASS keyboard reordering keeps focus on the moved item, including at the top");
     console.log(
       "PASS signed operator declaration → real player check; group plan, private-source omission, mrpack export and identical binary screenshot",
     );

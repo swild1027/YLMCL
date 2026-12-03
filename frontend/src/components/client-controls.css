@@ -27,31 +27,6 @@
 .app-shell .runtime-sessions ul { margin: 0; }
 .app-shell .runtime-sessions li:first-child strong { font-size: 18px; letter-spacing: -.02em; }
 .app-shell .runtime-sessions li { align-items: baseline; }
-/* Text-only disclosures need the same full-row pointer and keyboard target
-   as settings. Do not replace the controls inside the expanded panel. */
-.app-shell :is(.java-catalog,.java-advanced,.resource-dependencies,.acquisition-advanced,.native-record-issues,.journey-completed-stages) > summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  min-height: 38px;
-  padding: 8px 10px;
-  border-radius: 5px;
-  list-style: none;
-  color: var(--text);
-  cursor: pointer;
-}
-.app-shell :is(.java-catalog,.java-advanced,.resource-dependencies,.acquisition-advanced,.native-record-issues,.journey-completed-stages) > summary::after {
-  content: "";
-  width: 7px; height: 7px;
-  flex: none;
-  border: solid var(--muted);
-  border-width: 0 1.5px 1.5px 0;
-  transform: rotate(45deg);
-}
-.app-shell :is(.java-catalog,.java-advanced,.resource-dependencies,.acquisition-advanced,.native-record-issues,.journey-completed-stages)[open] > summary::after { transform: rotate(225deg); }
-.app-shell :is(.java-catalog,.java-advanced,.resource-dependencies,.acquisition-advanced,.native-record-issues,.journey-completed-stages) > summary:is(:hover,:focus-visible) { background: var(--surface-hover); }
-
 /* The player shell is a games library, not the operator console. */
 @media (min-width: 900px) {
   .app-shell[data-mode="native"] { grid-template-columns: clamp(184px, 15vw, 204px) minmax(0,1fr); }
@@ -66,43 +41,90 @@
     border-color: var(--border);
   }
 }
-.native-home .player-shelf { display: grid; grid-template-columns: minmax(0,1fr); gap: 20px; }
+/* A world opens like an album: a panorama for recognition, a reading surface for
+   identity and launch. Text no longer competes with bright custom screenshots. */
+.native-home .player-shelf { display: grid; gap: var(--reading-gap); }
 .native-home .shelf-companion, .native-home .shelf-bottom { min-width: 0; }
-.native-home .shelf-bottom { margin-block-start: clamp(20px,3vw,38px); }
-.native-home .player-shelf .launch-scene { display: flex; flex-direction: column; }
-.native-home .player-shelf .launch-landscape { flex: 1; }
-.native-home .player-shelf .launch-copy { width: min(90%, 620px); }
-.native-home .player-shelf .launch-scene .launch-details {
-  position: static;
-  min-height: 48px;
-  padding: 8px clamp(14px,2vw,26px);
+.native-home .shelf-bottom { margin-block-start: var(--reading-gap); }
+.launch-scene:has(.world-caption) { border-radius: 10px; background: var(--surface); }
+.launch-scene .personal-landscape:has(.world-caption),
+.scene-preview.personal-landscape:has(.launch-copy) {
+  --panorama: clamp(116px, 15vw, 212px);
+  display: grid;
+  padding: var(--panorama) 0 0;
+  align-content: end;
+  min-height: 0;
+  color: var(--text);
+}
+.launch-scene .personal-landscape :is(.scene-picture,.scene-shade),
+.scene-preview.personal-landscape :is(.scene-picture,.scene-shade) {
+  height: var(--panorama);
+}
+.launch-scene .scene-shade, .scene-preview.personal-landscape .scene-shade { background-image: none; }
+.launch-scene .scene-missing, .scene-preview.personal-landscape .scene-missing { top: 6px; bottom: auto; }
+.launch-scene .launch-copy.world-caption,
+.scene-preview.personal-landscape .launch-copy {
+  width: 100%;
+  max-width: none;
+  margin: 0;
+  color: var(--text);
   background: var(--surface);
+  text-shadow: none;
+  padding: clamp(14px, 1.8vw, 24px);
+}
+.launch-scene .world-caption {
+  display: flex;
+  gap: 14px 22px;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+}
+.world-identity { flex: 1 1 185px; min-width: 0; }
+.world-identity h2 { display: flex; gap: 9px; align-items: center; }
+.world-identity h2 img { flex: none; }
+.world-caption .launch-context { color: var(--muted); font-size: 12px; margin-bottom: 6px; }
+.world-caption h2, .scene-preview.personal-landscape h2 {
+  color: var(--text); font-size: clamp(24px, 2.55vw, 36px); line-height: 1.18;
+  letter-spacing: -.035em; font-weight: 650; overflow-wrap: anywhere;
+}
+.world-caption .launch-meta, .scene-preview.personal-landscape :is(.launch-meta,small),
+.world-caption .launch-controls :is(.secondary-intro,.launch-note) { color: var(--muted); }
+.world-caption .launch-controls { margin: 0; max-width: 100%; }
+.world-caption .launch-controls .button-primary { min-height: 40px; }
+.world-caption .launch-controls .button:not(.button-primary) { color: var(--text); }
+.world-caption .native-runtime-compact { max-width: 100%; }
+.world-caption .native-runtime-compact:has(.runtime-launch-progress) { width: 100%; }
+.world-caption .launch-controls:has(.runtime-launch-progress) { flex-basis: 100%; }
+.world-caption :focus-visible { outline-color: var(--accent); }
+.native-home .player-shelf .launch-details {
+  position: static;
+  min-height: 38px;
+  padding: 6px clamp(12px, 1.6vw, 23px);
+  border-top: 1px solid var(--rule);
+  background: var(--paper);
 }
 .native-home .player-shelf .launch-tools { margin-inline: 0; }
-.native-home .player-shelf .launch-tools .button { min-height: 32px; background: transparent; border-color: transparent; }
+.native-home .player-shelf .launch-tools .button { min-height: 31px; background: transparent; border-color: transparent; }
 .native-home .player-shelf .launch-tools .button:hover { background: var(--surface-hover); }
-.native-home .shelf-companion .home-section-title h2 { font-size: 18px; }
-.native-home .shelf-companion .home-instance-list { max-height: 21rem; overflow-y: auto; }
+.native-home .shelf-companion .home-section-title { margin-bottom: 10px; }
+.native-home .shelf-companion .home-instance-list { max-height: 22rem; overflow-y: auto; }
+.native-home .home-instance-row:not(:first-child) { border-block-start: 1px solid var(--rule); }
 @media (min-width: 1060px) {
-  .native-home .player-shelf[data-paired="true"] { grid-template-columns: minmax(0,1.7fr) minmax(275px,1fr); align-items: stretch; }
-  .native-home .player-shelf[data-paired="true"] .launch-landscape { min-height: 235px; }
-  .native-home .player-shelf[data-paired="true"] .shelf-companion {
-    align-self: start;
-    border-block-start: 2px solid var(--border);
-    padding-block-start: 5px;
-  }
+  .native-home .player-shelf[data-paired="true"] { grid-template-columns: minmax(0,1.65fr) minmax(276px,1fr); align-items: start; }
+  .native-home .shelf-companion { padding-block-start: 0; }
 }
 @media (min-width: 750px) {
-  .native-home .shelf-bottom .home-resource-list { display:grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 12px; background: transparent; border: 0; }
-  .native-home .shelf-bottom .home-resource-list a {
-    min-width: 0;
-    min-height: 64px;
-    padding: 12px;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: var(--surface);
+  .native-home .shelf-bottom .home-resource-list {
+    display:grid; grid-template-columns: repeat(3,minmax(0,1fr));
+    gap: 0; background: transparent; border: 0; border-block: 1px solid var(--rule); border-radius: 0; padding: 0;
   }
-  .native-home .shelf-bottom .home-resource-list a:hover { background: var(--surface-hover); }
+  .native-home .shelf-bottom .home-resource-list a { min-width:0; min-height:74px; padding:12px 16px; border:0; }
+  .native-home .shelf-bottom .home-resource-list a + a { border-inline-start:1px solid var(--rule); }
+  .native-home .shelf-bottom .home-resource-list a:hover { background:var(--surface-hover); }
+}
+@media (max-width: 650px) {
+  .launch-scene .personal-landscape:has(.world-caption) { --panorama: 96px; }
+  .world-caption .launch-controls { width:100%; }
 }
 .app-shell .version-summary[data-overview] {
   display: grid;
@@ -155,3 +177,8 @@
   .app-shell .version-summary[data-overview] .version-summary-copy { max-width: 100%; }
   .native-home .shelf-companion .home-instance-list { max-height: none; }
 }
+
+.scene-preview.personal-landscape:has(.launch-copy) { --panorama: clamp(86px, 11vw, 144px); }
+.scene-preview.personal-landscape .launch-copy { padding: 12px 18px; }
+.scene-preview.personal-landscape .launch-copy h2 { font-size: clamp(20px, 2vw, 27px); }
+.scene-preview.personal-landscape .scene-play { margin-top: 10px; }

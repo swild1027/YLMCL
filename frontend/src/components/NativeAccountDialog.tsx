@@ -294,6 +294,14 @@ export default function NativeAccountDialog({
                   <RefreshCw size={16} /> 重新授权
                 </button>
               </div>
+            ) : attempt.state === "verifying" ? (
+              <div className="auth-result" role="status">
+                <ShieldCheck size={28} aria-hidden="true" />
+                <div>
+                  <h3>已收到授权，正在确认账号</h3>
+                  <p>正在核对 Minecraft Java 版资格和游戏角色。留在这里等结果，不用再次输入设备码。</p>
+                </div>
+              </div>
             ) : (
               <>
                 <ol className="device-auth-steps">
@@ -358,9 +366,7 @@ export default function NativeAccountDialog({
                   <code>{attempt.verification_uri}</code>
                 </div>
                 <p className="auth-observation" role="status">
-                  {attempt.state === "verifying"
-                    ? "微软已响应，正在核对 Xbox 与 Minecraft 资格和 Java 档案…"
-                    : "完成网页授权后，这里会自动更新；无需反复点击。"}
+                  完成网页授权后，这里会自动更新；无需反复点击。
                 </p>
               </>
             )}

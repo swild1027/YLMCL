@@ -1,0 +1,27 @@
+.app-shell .dialog.checklist-dialog {
+  inset: clamp(20px, 10dvh, 86px) 0 auto;
+  margin: 0 auto;
+  width: min(610px, calc(100vw - 28px));
+  max-height: calc(100dvh - clamp(20px, 10dvh, 86px) - 14px);
+}
+.checklist-dialog .play-checklist { gap: 16px; }
+.checklist-identity { border-inline-start: 3px solid var(--accent); padding-inline-start: 13px; }
+.checklist-identity h3 { font-size: 18px; line-height: 1.35; overflow-wrap: anywhere; }
+.checklist-identity p { margin-top: 4px; color: var(--muted); font-size: 13px; }
+.checklist-dialog .checklist-incomplete {
+  margin: 0; padding: 11px 14px; background: var(--bg); color: var(--text); line-height: 1.6;
+}
+.checklist-incomplete strong { display: block; }
+.checklist-switch { display: flex; gap: 4px; border-bottom: 1px solid var(--border); }
+.checklist-switch button {
+  min-width: 0; flex: 1; padding: 10px 5px; border: 0; border-bottom: 2px solid transparent;
+  color: var(--muted); background: transparent; font-weight: 600;
+}
+.checklist-switch button[aria-pressed=true] { border-color: var(--accent); color: var(--text); }
+.checklist-switch button:hover { background: var(--surface-hover); }
+.checklist-pane:not([hidden]) { display: grid; align-content: start; gap: 14px; }
+.checklist-pane > p { line-height: 1.65; }
+.checklist-pane > .button { justify-self: start; }
+.checklist-pane .field textarea { width: 100%; min-height: 6rem; resize: vertical; }
+.checklist-pane .evidence-disclosure { border-block-start: 1px solid var(--rule); }
+.checklist-pane .inline-error { margin: 0; }

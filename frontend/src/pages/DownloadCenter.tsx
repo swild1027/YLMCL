@@ -1,3 +1,4 @@
+import { actionHint } from "../lib/actionHints";
 import {useWorkspace} from "../lib/personalWorkspace";
 import {
   lazy,
@@ -75,6 +76,7 @@ export default function DownloadCenter({
       <header className="page-header secondary-header">
         <div>
           <h1 id="download-center-title">{viewingTasks ? "下载任务" : "下载中心"}</h1>
+          <p className="page-purpose">{viewingTasks ? "查看下载到哪一步，以及完成后可以做什么。" : "获取游戏版本，或为已有的游戏添加模组与资源。"}</p>
         </div>
         {viewingTasks && (
           <a className="button" href={"#" + downloadHash(browse?.category ?? "game", browse?.instance)}>
@@ -107,15 +109,11 @@ export default function DownloadCenter({
               {mode === "native" ? (
                 <>
                   <NativeGameCatalog onOpenJob={onOpenJob} />
-                  <details className="acquisition-advanced">
-                    <summary>手动创建实例</summary>
-                    <button
-                      className="button"
-                      onClick={() => setCreating(true)}
-                    >
-                      创建游戏实例
-                    </button>
-                  </details>
+                  <button className="text-button manual-instance-action"
+                    onClick={() => setCreating(true)}
+                    {...actionHint("自己指定 Minecraft 版本和加载器来创建实例；有整合包文件请使用导入。")}>
+                    手动创建实例
+                  </button>
                 </>
               ) : (
                 AcquisitionSample && (

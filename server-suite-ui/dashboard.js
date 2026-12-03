@@ -14,7 +14,8 @@ async function renderDashboard(
   if (!view.isConnected) return;
   const deck = el("section", null, "command-deck");
   view.prepend(deck);
-  $("h1").textContent = current.name + (lineage ? "（测试副本）" : "");
+  const originName = lineage && servers.find((item) => item.id === lineage.source)?.name;
+  $("h1").textContent = originName ? originName + " · 测试副本" : current.name + (lineage ? "（测试副本）" : "");
   identity.querySelector("strong").remove();
   $("#page-target").replaceChildren(summary);
   const core = [
@@ -24,6 +25,7 @@ async function renderDashboard(
     .filter(Boolean)
     .join(" ");
   identity.append(el("small", "本机 · " + core + " · 端口 " + facts.port));
+  if (originName) identity.append(el("small", "登记名称：" + current.name));
   state.setAttribute("role", "status");
 
   const control = el("div", null, "cockpit-controls");
@@ -54,7 +56,14 @@ async function renderDashboard(
   const readings = el("div");
   readings.append(telemetry);
   const offlineReadings = el("div");
-  offlineReadings.append(el("strong", "运行读数"), el("br"), el("small", "开服后显示在线玩家数、TPS 和内存占用。"));
+  const missingCore = !launchJar(facts, prefs);
+  const missingJava = !prefs.java && !facts.version;
+  offlineReadings.append(
+    el("strong", missingCore ? "还没选开服程序" : missingJava ? "还没选 Java" : "等待开服"),
+    el("small", missingCore ? "指定这台服使用的核心 JAR 后才能启动。" :
+      missingJava ? "未识别出游戏版本，需先指定 Java 运行环境。" : "开服后显示在线玩家数、TPS 和内存占用。"),
+  );
+  offlineReadings.className = "cockpit-readiness";
   control.prepend(readings, offlineReadings);
   deck.append(control);
   const review = lineage && el("input");
@@ -94,13 +103,13 @@ async function renderDashboard(
         : shown === "stopping"
           ? "正在停服…"
           : offline()
-            ? "启动服务器"
+            ? (missingCore ? "选择开服程序" : missingJava ? "选择 Java" : "启动服务器")
             : "保存并停服";
     if (powerLabel.textContent !== label) {
       powerLabel.textContent = label;
       powerIcon.replaceChildren(
         $(
-          "#icon-" + (offline() && !pending ? "Play" : "Square"),
+          "#icon-" + (offline() && !pending ? (missingCore || missingJava ? "FolderOpen" : "Play") : "Square"),
         ).content.cloneNode(true),
       );
     }
@@ -146,12 +155,14 @@ async function renderDashboard(
   power.onclick = async () => {
     if (active) return;
     const starting = offline();
-    if (starting && !launchJar(facts, prefs)) {
+    if (starting && missingCore) {
+      openedTarget = {server, kind: "startup", id: "core"};
       await show("startup");
       note("请选择实际开服的核心 JAR。目录中的代理、插件和启动脚本可在资料中查看。");
       return;
     }
-    if (starting && !prefs.java && !facts.version) {
+    if (starting && missingJava) {
+      openedTarget = {server, kind: "startup", id: "java"};
       await show("startup");
       note("请选择 Java 可执行文件并保存启动参数。");
       return;

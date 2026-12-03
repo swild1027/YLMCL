@@ -339,6 +339,7 @@ export default function NativeRuntime({
                 <li key={session.session_id}>
                   <strong>{session.state === "exited" && session.exit_code === 0 ? "游戏进程已退出，未报告错误" : labels[session.state]}</strong>
                   <span>
+                    {session.started_unix_ms > 0 && <time>{new Date(session.started_unix_ms).toLocaleString("zh-CN")} · </time>}
                     PID {session.pid}
                     {session.exit_code != null ? ` · 退出码 ${session.exit_code}` : ""}
                     {session.state === "lost"

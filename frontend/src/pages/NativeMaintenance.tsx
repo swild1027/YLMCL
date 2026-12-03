@@ -105,7 +105,7 @@ function Diagnostics({
   return (
     <section className="native-diagnostics" aria-labelledby="diagnostics-title">
       <header className="native-page-heading">
-        <h1 id="diagnostics-title">运行与诊断</h1>
+        <div><h1 id="diagnostics-title">运行与诊断</h1><p className="page-purpose">选择游戏，查看上次启动停在哪一步。</p></div>
       </header>
       {readError && (
         <div className="native-error" role="alert">

@@ -122,6 +122,8 @@ export async function buildSuiteAssets() {
     "server-suite-ui/react-pages.css",
     "server-suite-ui/catalog.css",
     "frontend/src/components/action-hints.css",
+    "frontend/src/design/reading.css",
+    "server-suite-ui/reading.css",
   ]
     .map((name) => fs.readFileSync(path.join(root, name), "utf8"))
     .join("\n");

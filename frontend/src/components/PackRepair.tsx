@@ -1,3 +1,4 @@
+import { byteSize } from "../lib/byteSize";
 import { invoke } from "@tauri-apps/api/core";
 import { useEffect, useState } from "react";
 import { getErrorMessage } from "../lib/gateway";
@@ -130,7 +131,7 @@ export default function PackRepair({
           <>
             <p>
               {preview.retained
-                ? `导入时保留了原包与材料，共 ${(preview.retained_bytes / 1048576).toLocaleString("zh-CN", { maximumFractionDigits: 1 })} MiB 文件内容。`
+                ? `导入时保留了原包与材料，共 ${byteSize(preview.retained_bytes)} 文件内容。`
                 : "已记录原包指纹和文件清单，本机没有额外的原包副本。"}
             </p>
             <p>

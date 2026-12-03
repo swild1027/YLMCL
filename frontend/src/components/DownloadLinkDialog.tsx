@@ -1,3 +1,4 @@
+import { actionHint } from "../lib/actionHints";
 import { useRef, useState } from "react";
 import { getErrorMessage } from "../lib/gateway";
 import {
@@ -73,7 +74,7 @@ export default function DownloadLinkDialog({
           disabled={sending}
         />
         <details className="native-job-files">
-          <summary>指定 SHA-1（可选）</summary>
+          <summary {...actionHint("下载后核对文件内容是否与来源公布的一致。没有提供校验码时可以留空。")}>核对文件完整性（可选）</summary>
           <label className="field">
             <span>来源公布的 SHA-1</span>
             <input

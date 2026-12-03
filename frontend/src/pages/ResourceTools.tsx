@@ -1,3 +1,4 @@
+import { byteSize } from "../lib/byteSize";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import "./download-center.css";
@@ -260,14 +261,10 @@ export function ImportLocalPack({
       ).then(
         (size) => {
           if (!active) return;
-          const mib = (bytes: number) =>
-            (bytes / 1048576).toLocaleString("zh-CN", {
-              maximumFractionDigits: 1,
-            });
           setEstimate(
             size.declared_bytes === null
-              ? `原包 ${mib(size.archive_bytes)} MiB，另需保存的外链资源大小暂未知。`
-              : `预计额外占用 ${mib(size.archive_bytes + size.declared_bytes)} MiB，实际大小按保存结果计算。`,
+              ? `原包 ${byteSize(size.archive_bytes)}，另需保存的外链资源大小暂未知。`
+              : `预计额外占用 ${byteSize(size.archive_bytes + size.declared_bytes)}，实际大小按保存结果计算。`,
           );
         },
         () => {

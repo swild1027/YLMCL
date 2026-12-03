@@ -26,14 +26,16 @@ export function LaunchScene({
       aria-label={current ? `当前实例 ${title}` : title}
     >
       <ActiveLandscape>
-        <div className="launch-copy">
-          {current && (
-            <span className="launch-context">
-              <Box size={15} /> 当前实例
-            </span>
-          )}
-          <h2>{artwork}{title}</h2>
-          <div className="launch-meta">{meta}</div>
+        <div className="launch-copy world-caption">
+          <div className="world-identity">
+            {current && (
+              <span className="launch-context">
+                <Box size={15} /> 当前实例
+              </span>
+            )}
+            <h2>{artwork}{title}</h2>
+            <div className="launch-meta">{meta}</div>
+          </div>
           <div className="launch-controls">{children}</div>
         </div>
       </ActiveLandscape>

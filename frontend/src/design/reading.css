@@ -1,0 +1,101 @@
+/* Reading roles shared by the desktop shell and the independently installed console.
+   The player's biome and the operator's copper remain the only brand colour sources. */
+:root {
+  --type-page: clamp(1.75rem, 2.4vw, 2.3rem);
+  --type-section: clamp(1.16rem, 1.4vw, 1.38rem);
+  --type-label: .93rem;
+  --reading-gap: clamp(18px, 2.4vw, 32px);
+  --rule: color-mix(in srgb, var(--border) 76%, var(--bg));
+  --paper: color-mix(in srgb, var(--surface) 73%, var(--bg));
+}
+.app-shell :is(.native-page-heading, .page-header),
+[data-workspace="server"] .page-heading {
+  align-items: center;
+  border-bottom: 1px solid var(--rule);
+  padding-block-end: clamp(12px, 1.45vw, 20px);
+  margin-block: 0 var(--reading-gap);
+  gap: 12px 20px;
+}
+.app-shell :is(.native-page-heading, .page-header) h1,
+[data-workspace="server"] .page-heading h1 {
+  font-size: var(--type-page);
+  line-height: 1.18;
+  letter-spacing: -.032em;
+  font-weight: 650;
+  overflow-wrap: anywhere;
+}
+.app-shell :is(.home-section-title,.java-section-heading,.dialog-heading) h2,
+[data-workspace="server"] #content article > h2 {
+  font-size: var(--type-section);
+  line-height: 1.38;
+  letter-spacing: -.016em;
+}
+.app-shell .dialog-heading { padding: 14px clamp(16px, 2vw, 26px); }
+.app-shell .dialog-heading h2 { min-width: 0; }
+.app-shell .dialog-heading > button { flex: none; }
+.app-shell :is(.field,.version-field) > label,
+[data-workspace="server"] .field > label { font-weight: 600; }
+.app-shell :is(.native-log,.version-path), [data-workspace="server"] :is(pre,time,dd) {
+  font-variant-numeric: tabular-nums;
+}
+.app-shell .native-player-identity small, .app-shell .native-account-link {
+  font-size: 12px;
+}
+.app-shell .sidebar .nav-item.active { background: var(--surface-hover); color: var(--text); }
+.app-shell .sidebar .nav-item.active svg { color: var(--accent); }
+.app-shell .main-content { scrollbar-color: var(--border) transparent; }
+.app-shell .dialog .inline-error, [data-workspace="server"] #notice:not(:empty) {
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+/* Text-only evidence disclosures retain native Enter/Space and open semantics. */
+:is(.app-shell, [data-workspace="server"]) details > summary:not(:has(svg,strong)) {
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  cursor: pointer;
+  min-height: 42px;
+  padding: 8px 10px;
+  color: var(--text);
+  font-size: var(--type-label);
+  font-weight: 600;
+}
+:is(.app-shell, [data-workspace="server"]) details > summary:not(:has(svg,strong))::after {
+  content: "";
+  flex: none;
+  width: 7px;
+  height: 7px;
+  margin-inline: auto 3px;
+  border: solid var(--muted);
+  border-width: 0 1.6px 1.6px 0;
+  transform: rotate(45deg);
+}
+:is(.app-shell, [data-workspace="server"]) details[open] > summary:not(:has(svg,strong))::after { transform: rotate(225deg); }
+:is(.app-shell, [data-workspace="server"]) details > summary:not(:has(svg,strong)):is(:hover,:focus-visible) { background: var(--surface-hover); }
+@media (max-width: 650px) {
+  .app-shell :is(.native-page-heading, .page-header), [data-workspace="server"] .page-heading {
+    padding-block-end: 10px;
+    margin-block-end: 14px;
+  }
+}
+
+.app-shell :is(.native-page-heading,.page-header) .page-purpose {
+  color: var(--muted);
+  font-size: var(--type-label);
+  line-height: 1.5;
+  margin: 5px 0 0;
+}
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion="true"]) details > summary::after { transition: transform var(--ui-fast) ease-out; }
+}
+
+/* Game libraries and mod inventories share the same name → version → action rhythm. */
+.app-shell .version-library .version-group > summary { padding-block: 9px; font-size: 15px; }
+.app-shell .version-row-select { gap: 13px; }
+.app-shell .version-row-copy strong, .app-shell .version-mod-title strong { font-weight: 620; }
+.app-shell .version-row-copy small { margin-top: 2px; }
+.app-shell .version-library .version-row:not(:hover,:focus-within,.selected) {
+  border-radius: 0;
+  border-block-end-color: var(--rule);
+}

@@ -618,9 +618,11 @@ export default function PlayerWorkspace({suiteInstalled, openExtensions, openSer
                 </button>
               </div>
             )}
+            <ErrorBoundary view={route}>
             <Suspense fallback={<PageSkeleton />}>
               {centerVisited && (
                 <div className="download-page" hidden={route !== "download"}>
+                  <ErrorBoundary view="download">
                   <DownloadCenter
                     category={centerLocation.category}
                     instance={centerLocation.instance}
@@ -649,6 +651,7 @@ export default function PlayerWorkspace({suiteInstalled, openExtensions, openSer
                       <Downloads notify={notify} />
                     )}
                   </DownloadCenter>
+                  </ErrorBoundary>
                 </div>
               )}
               {mode === "native" ? (
@@ -724,6 +727,7 @@ export default function PlayerWorkspace({suiteInstalled, openExtensions, openSer
                 )
               )}
             </Suspense>
+            </ErrorBoundary>
           </main>
         </div>
         {/* The sidebar wardrobe is ready with this workspace. Its first open

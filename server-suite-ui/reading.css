@@ -1,0 +1,28 @@
+/* The console reads like a duty sheet: target, state, then evidence and tools. */
+.page-identity { min-width: 0; }
+#page-context { margin: 0 0 5px; font-size: 13px; color: var(--muted); font-weight: 550; }
+.page-heading #page-target { margin-inline-start: auto; max-width: 100%; }
+#page-target .summary { flex-wrap: wrap; }
+aside header small { font-size: 12px; }
+#section-nav:not([hidden]) { padding-block: 0 3px; margin-bottom: var(--reading-gap); }
+.command-deck { background: var(--paper); border-radius: 8px; }
+.cockpit-readiness { display: grid; gap: 5px; }
+.cockpit-readiness[hidden] { display: none; }
+.cockpit-readiness strong { font-size: var(--type-section); }
+.cockpit-readiness small, .core-field > p { color: var(--muted); font-size: var(--type-label); }
+.core-field > p { margin: 5px 0 0; }
+.cockpit-telemetry dd { font-family: var(--font); font-variant-numeric: tabular-nums; font-weight: 600; }
+.cockpit-telemetry dt { color: var(--muted); }
+.cockpit-context article { padding-inline: 0; }
+.startup-tuning-title { border-top: 1px solid var(--rule); margin: 10px 0 0; padding-top: 14px; font-size: 16px; }
+#notice button { margin-inline-start: 10px; }
+button[data-order-key][aria-disabled="true"] { opacity: .55; cursor: default; }
+.snapshot-actions > .danger, .rollback-dialog button.primary {
+  color: var(--danger); border-color: color-mix(in srgb, var(--danger) 60%,var(--border)); background: var(--surface);
+}
+.rollback-dialog .restore-context { margin: 4px 0 16px; line-height: 1.55; color: var(--muted); }
+.rollback-dialog h2 { overflow-wrap: anywhere; }
+@media (max-width: 700px) {
+  .page-heading #page-target { margin-inline-start: 0; }
+  #page-context { font-size: 12px; margin-bottom: 3px; }
+}

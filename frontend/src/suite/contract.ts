@@ -236,6 +236,7 @@ export type PageContext = {
   openPlugins: () => void;
   openServers: () => void;
   focusFile?: string;
+  startupFocus?: "java" | "core";
   attachTodo: (parent: HTMLElement, file: string) => void;
   openMaintenance: () => void;
   current: () => boolean;

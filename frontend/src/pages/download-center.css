@@ -827,3 +827,15 @@
 
 .pack-network-estimate { padding-block: 7px; border-block: 1px solid var(--border); }
 .pack-network-estimate p, .pack-network-estimate small { color: var(--muted); font-size: 13px; }
+
+/* Read the project and its supported versions before popularity or taxonomies. */
+.catalog-row .catalog-row-content { gap: 5px; }
+.catalog-row .project-metrics > span:first-child { color: var(--text); font-weight: 550; }
+.catalog-row .project-tag { background: transparent; padding: 0; color: var(--faint); font-size: 12px; }
+.catalog-row .project-tag + .project-tag::before { content: "·"; padding-inline: 3px 6px; }
+.catalog-row .catalog-row-summary { font-size: 13px; }
+@media (max-width: 650px) {
+  .catalog-row .project-tags { display: none; } /* The detail retains all tags. */
+}
+
+.manual-instance-action { margin-block-start: 16px; min-height: 38px; }

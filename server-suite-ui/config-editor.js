@@ -207,7 +207,9 @@ function mountConfigEditor(box, { text, baseline }, target) {
         baseline,
         text: original,
       });
-      note("配置已加入维护草稿，可在模组插件中查看并应用。");
+      if (!box.isConnected) return;
+      note("配置已存入这台服的维护草稿，尚未写入服务端。");
+      $("#notice").append(taskButton("查看待执行改动", () => show("maintenance")));
     },
     true,
   );

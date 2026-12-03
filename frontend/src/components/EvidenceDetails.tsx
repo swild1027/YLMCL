@@ -17,7 +17,7 @@ export default function EvidenceDetails({
   const [open, setOpen] = useState(false);
   return (
     <details
-      className={className}
+      className={["evidence-disclosure", className].filter(Boolean).join(" ")}
       onToggle={(event) => setOpen(event.currentTarget.open)}
     >
       <summary>{title}</summary>

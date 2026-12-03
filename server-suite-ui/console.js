@@ -709,6 +709,7 @@ function mountSuitePage(view, kind, stateBadge) {
     },
     openServers: () => { if(view.isConnected) void show("servers").catch(e=>note(e.message)); },
     openPlugins: () => { if(view.isConnected) void show("plugins").catch(e=>note(e.message)); },
+    startupFocus: kind === "startup" && openedTarget?.kind === "startup" ? openedTarget.id : undefined,
     id, caption: serverCaption(), remote: !!servers.find(s=>s.id===id)?.provider, openCreation:()=>{if(view.isConnected) void show("create").catch(e=>note(e.message));}, openDownloads:()=>{if(view.isConnected) void show("downloads").catch(e=>note(e.message));}, focusFile:openedTarget?.kind==="plugin"?openedTarget.id:undefined, attachTodo:(parent,file)=>addTodoAction(parent,{kind:"plugin",id:file}), openMaintenance:()=>{if(view.isConnected) void show("maintenance").catch(e=>note(e.message));}, current: () => view.isConnected, rpc: (op, args) => rpc(op, {...args, id}),
     notify: message => { if (view.isConnected) note(message); },
     draft: key => drafts.get(id+"|"+key),
@@ -754,6 +755,9 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
   const serverAreas = remote ? [{label:"运行", icon:"LayoutDashboard", pages:["overview","logs"]},{label:"配置文件", icon:"FileCog", pages:["config"]},{label:"备份",icon:"Archive",pages:["panelBackups"]}] : areas;
   const availableAreas = [...(current ? serverAreas : []), {label:"下载中心",icon:"Download",pages:["downloads","creationTasks"]}];
   const activeArea = availableAreas.find(area => area.pages.includes(page));
+  const context = $("#page-context");
+  context.textContent = activeArea?.label || "服务器管理";
+  context.hidden = context.textContent === $("h1").textContent;
   for (const area of availableAreas) {
     const b = taskButton("", () => show(area.pages[0]));
     b.append($("#icon-" + area.icon).content.cloneNode(true), el("span", area.label));
@@ -803,6 +807,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
     const form = el("div");
     view.append(form);
     mountSuitePage(form, "startup");
+    if (openedTarget?.kind === "startup") openedTarget = undefined;
     void showLaunchEvidence(view).catch(e=>{if(view.isConnected)note(e.message);});
     return;
   }
@@ -865,7 +870,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
   } else if (page === "points") {
     mountSuitePage(view, "points", state);
   } else if (page === "backups") {
-    await renderBackupTimeline(view, status);
+    await renderBackupTimeline(view, status, lineage);
   } else if (page === "preferences") {
     const prefs = await rpc("preferences"),
       card = group(view, "概览显示");
@@ -890,22 +895,24 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
       showMaintenance: "下次维护",
     };
     const orderBox = group(view, "模块顺序");
-    function drawOrder() {
+    function drawOrder(focusKey) {
       orderBox.querySelector(".row")?.remove();
-      row(
-        orderBox,
-        ...prefs.order.map((k, i) =>
-          button(orderNames[k] + " ↑", () => {
-            if (i > 0) {
-              [prefs.order[i - 1], prefs.order[i]] = [
-                prefs.order[i],
-                prefs.order[i - 1],
-              ];
-              drawOrder();
-            }
-          }),
-        ),
-      );
+      row(orderBox, ...prefs.order.map((key, i) => {
+        const move = buttonElement(orderNames[key] + " ↑");
+        move.setAttribute("aria-disabled", String(i === 0));
+        if (i === 0) move.tabIndex = -1;
+        move.setAttribute("aria-label", "将" + orderNames[key] + "上移");
+        explainAction(move, "移到上一项的位置。保存工作台后生效。");
+        move.onclick = () => {
+          if (i === 0) return;
+          [prefs.order[i - 1], prefs.order[i]] = [key, prefs.order[i - 1]];
+          drawOrder(key);
+          note(orderNames[key] + "已移到第 " + i + " 项，保存工作台后生效。");
+        };
+        move.dataset.orderKey = key;
+        return move;
+      }));
+      if (focusKey) orderBox.querySelector(`[data-order-key="${focusKey}"]`)?.focus();
     }
     drawOrder();
     card.append(

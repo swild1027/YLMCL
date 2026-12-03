@@ -34,7 +34,8 @@ export function HomeLandscape({
       onPointerDown={
         onPosition
           ? (e) => {
-              if (e.button === 0) {
+              const picture = e.currentTarget.querySelector(".scene-picture")?.getBoundingClientRect();
+              if (e.button === 0 && picture && e.clientY <= picture.bottom) {
                 e.currentTarget.setPointerCapture(e.pointerId);
               }
             }
@@ -44,7 +45,8 @@ export function HomeLandscape({
         onPosition
           ? (e) => {
               if (!e.currentTarget.hasPointerCapture(e.pointerId)) return;
-              const r = e.currentTarget.getBoundingClientRect();
+              const r = e.currentTarget.querySelector(".scene-picture")?.getBoundingClientRect();
+              if (!r?.width || !r.height) return;
               onPosition(
                 Math.max(
                   0,

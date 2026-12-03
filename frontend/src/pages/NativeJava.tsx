@@ -1,3 +1,4 @@
+import { actionHint } from "../lib/actionHints";
 import { useEffect, useRef, useState } from "react";
 import {
   Coffee,
@@ -403,7 +404,8 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
                   </button>
                   <button
                     className="button button-quiet"
-                    aria-label={"删除 Java " + runtime.version}
+                    aria-label={"删除 Java " + runtime.version + " 的安装目录"}
+                    {...actionHint("从电脑移除这套 Java。下一步会先列出目录和固定使用它的实例，不会立刻删除。")}
                     disabled={!!busy}
                     onClick={() =>
                       void run("preview", async () =>
@@ -413,7 +415,7 @@ export default function NativeJava({ onEdit }: { onEdit: (id: string) => void })
                       )
                     }
                   >
-                    <Trash2 size={16} /> <span>删除</span>
+                    <Trash2 size={16} /> <span>删除安装目录…</span>
                   </button>
                 </div>
               </li>

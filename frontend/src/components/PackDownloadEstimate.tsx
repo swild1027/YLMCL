@@ -1,3 +1,4 @@
+import { byteSize } from "../lib/byteSize";
 import { useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { getErrorMessage } from "../lib/gateway";
@@ -10,16 +11,6 @@ type Cost = {
   unknown_sizes: number;
   unresolved: string[];
 };
-const size = (bytes: number) =>
-  bytes < 1024
-    ? bytes + " B"
-    : bytes < 1048576
-      ? (bytes / 1024).toLocaleString("zh-CN", { maximumFractionDigits: 1 }) +
-        " KiB"
-      : (bytes / 1048576).toLocaleString("zh-CN", {
-          maximumFractionDigits: 1,
-        }) + " MiB";
-
 export default function PackDownloadEstimate({ archive }: { archive: string }) {
   const [cost, setCost] = useState<Cost>();
   const [busy, setBusy] = useState(false);
@@ -43,10 +34,10 @@ export default function PackDownloadEstimate({ archive }: { archive: string }) {
     <div className="pack-network-estimate">
       {cost ? (
         <>
-          <strong>已知内容预计下载 {size(cost.estimated_network_bytes)}</strong>
+          <strong>已知内容预计下载 {byteSize(cost.estimated_network_bytes)}</strong>
           <p>
-            本机已有 {size(cost.installed_bytes + cost.cache_bytes)} ·
-            预计可借用 {size(cost.estimated_donor_bytes)}
+            本机已有 {byteSize(cost.installed_bytes + cost.cache_bytes)} ·
+            预计可借用 {byteSize(cost.estimated_donor_bytes)}
           </p>
           <small>
             仅计算包内成员，不含游戏本体、Java 和加载器。
@@ -69,7 +60,7 @@ export default function PackDownloadEstimate({ archive }: { archive: string }) {
               : "估算包内下载量"}
         </button>
       )}
-      {error && <p role="status">{error}</p>}
+      {error && <p role="status">未能估算下载量，仍可尝试导入。<small>原因：{error}</small></p>}
     </div>
   );
 }

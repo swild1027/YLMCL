@@ -91,8 +91,7 @@ try {
     .first()
     .click();
   await page.getByRole("heading", { name: "下载中心" }).waitFor();
-  await page.getByText("手动创建实例", { exact: true }).click();
-  await page.getByRole("button", { name: "创建游戏实例", exact: true }).click();
+  await page.getByRole("button", { name: "手动创建实例", exact: true }).click();
   const dialog = page.getByRole("dialog", { name: "创建游戏实例" });
   await dialog.getByLabel("实例名称").fill("Test instance");
   await dialog.getByLabel("Minecraft 精确版本").fill("1.20.1");

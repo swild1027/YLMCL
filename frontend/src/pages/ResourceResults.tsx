@@ -49,13 +49,13 @@ const ResourceRow = memo(function ResourceRow({
         <ProjectCover project={item} />
         <span className="catalog-row-content">
           <ProjectTitle project={item} />
-          <ProjectTags project={item} />
           {item.summary && (
             <span className="catalog-row-summary" title={item.summary}>
               {item.summary}
             </span>
           )}
           <ProjectMetrics project={item} />
+          <ProjectTags project={item} />
         </span>
         <ChevronRight
           className="catalog-row-arrow"

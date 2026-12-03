@@ -5,6 +5,7 @@ import ErrorBoundary from "./components/ErrorBoundary";
 import "./styles.css";
 import "./components/action-hints.css";
 import "./components/client-controls.css";
+import "./design/reading.css";
 import { installActionHints } from "./lib/actionHints";
 
 installActionHints();

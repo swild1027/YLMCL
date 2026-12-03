@@ -146,7 +146,7 @@ function HeapEditor({
             }
             onChange={togglePreset}
             {...actionHint(
-              "应用一组垃圾回收参数，并将初始堆设为最大堆。不会覆盖冲突的自定义参数。",
+              "不确定时保持关闭。启用后会调整 Java 回收内存的方式，并让初始堆与最大堆相同；下次开服生效。",
             )}
           />{" "}
           Aikar 优化
@@ -213,6 +213,7 @@ export function Startup({ ctx }: { ctx: PageContext }) {
   const [validHeap, setValidHeap] = useState(true);
   const [, refresh] = useState(0);
   const list = useId();
+  const coreHelp = useId();
   useEffect(() => {
     let live = true;
     void Promise.all([rpc("preferences"), rpc("details")])
@@ -259,11 +260,24 @@ export function Startup({ ctx }: { ctx: PageContext }) {
   }
   return (
     <article>
-      <h2>JVM 与服务端核心</h2>
+      <h2>开服使用的程序</h2>
       <p>这些设置在下次开服时生效，不会重启当前服务器。</p>
       <fieldset className="suite-fields" disabled={busy}>
+        {!facts.managed && (
+          <div className="core-field">
+            <label className="field">
+              服务端 JAR 文件名
+              <input value={jar} autoFocus={ctx.startupFocus === "core"}
+                aria-describedby={coreHelp} placeholder="例如 server.jar"
+                onChange={(e) => edit("launchJar", e.target.value)} />
+            </label>
+            <p id={coreHelp}>填写服务器目录里用来开服的 .jar 文件名，不是模组或插件。</p>
+          </div>
+        )}
         <PathField
           label="Java 可执行文件"
+          hint="选择运行这台服的 Java。自动准备只在已识别出游戏版本时可用。"
+          focusOnMount={ctx.startupFocus === "java"}
           value={java}
           onChange={(v) => edit("java", v)}
           choose={() => rpc("pick", { kind: "java" })}
@@ -293,15 +307,7 @@ export function Startup({ ctx }: { ctx: PageContext }) {
             自动准备 Java
           </button>
         )}
-        {!facts.managed && (
-          <label className="field">
-            服务端 JAR 文件名
-            <input
-              value={jar}
-              onChange={(e) => edit("launchJar", e.target.value)}
-            />
-          </label>
-        )}
+        <h3 className="startup-tuning-title">内存与性能</h3>
         <HeapEditor
           source={source}
           capacity={capacity}

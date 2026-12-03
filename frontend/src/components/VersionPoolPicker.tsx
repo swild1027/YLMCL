@@ -1,3 +1,4 @@
+import { actionHint } from "../lib/actionHints";
 import { useId, useRef, useState } from "react";
 import { Box, Check, ChevronDown, Folder } from "lucide-react";
 import Reveal from "./Reveal";
@@ -48,7 +49,7 @@ export default function VersionPoolPicker({
         aria-expanded={open}
         aria-controls={id}
         aria-label={"版本池：" + current.name}
-        title={current.root}
+        {...actionHint("只查看某个游戏目录中的实例。切换范围不会移动游戏或存档。" + (current.root ? " 当前目录：" + current.root : ""))}
         onClick={() => {
           setOpen(!open);
         }}
