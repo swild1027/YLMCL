@@ -260,6 +260,7 @@ impl AppService {
                 version_pools::COVER_PATHS
                     .iter()
                     .any(|name| relative == Path::new(name))
+                    || version_pools::local_cover_file(&managed_game).as_deref() == Some(image_path)
             });
         let root = if kind == VersionCoverKind::CustomImage || stored_pack || managed_art {
             data_dir
@@ -273,6 +274,7 @@ impl AppService {
             && !version_pools::COVER_PATHS
                 .iter()
                 .any(|name| relative == Path::new(name))
+            && version_pools::local_cover_file(&dirs.version_dir).as_deref() != Some(image_path)
         {
             return Err(invalid());
         }

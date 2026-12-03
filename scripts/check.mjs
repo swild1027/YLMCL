@@ -31,7 +31,9 @@ export function checksFor(scope, packageName) {
     task('cargo', ['test', '--manifest-path', 'frontend/src-tauri/Cargo.toml', '--locked', '--', '--test-threads=1']),
   ];
   const browser = [task('node', ['tests/browser.mjs'], 'frontend')];
-  const groups = { repository, rust, frontend, native, browser, all: [...repository, ...rust, ...frontend, ...native] };
+  const jvm = task('node', ['scripts/check-launch-jvm.mjs']);
+  const launch = [task('cargo', ['test', '--locked', '-p', 'ylmcl-core', '--test', 'classpath', '--test', 'launch_plan', '--test', 'install_plan_parity']), jvm];
+  const groups = { repository, rust, launch, frontend, native, browser, all: [...repository, ...rust, ...frontend, ...native, jvm] };
   if (!Object.hasOwn(groups, scope)) throw new Error(`Unknown scope: ${scope}`);
   return groups[scope];
 }
@@ -47,7 +49,7 @@ export function main(args) {
     plan = values.plan;
   } catch (error) {
     console.error(error.message);
-    console.error('Usage: node scripts/check.mjs --scope repository|rust|frontend|native|browser|all [--package NAME (rust only)] [--plan]');
+    console.error('Usage: node scripts/check.mjs --scope repository|rust|frontend|native|browser|launch|all [--package NAME (rust only)] [--plan]');
     return 2;
   }
   const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');

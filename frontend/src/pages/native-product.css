@@ -886,3 +886,6 @@
 .pack-choice { display: flex; align-items: baseline; gap: .5rem; }
 .pack-update code { overflow-wrap: anywhere; }
 .mod-trials > button, .mod-trials details button { margin: .35rem .45rem .35rem 0; }
+
+/* A pack's title artwork may be wide; never crop away its identifying mark in a library row. */
+.version-row img.version-cover { object-fit: contain; }

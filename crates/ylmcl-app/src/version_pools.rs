@@ -6,6 +6,8 @@
 //! stay owned by `instances`; a managed pool is projected from their `game_dir`
 //! instead of being registered a second time.
 
+mod artwork;
+
 use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -541,11 +543,11 @@ pub(crate) fn pack_cover(data_dir: &Path, id: &str) -> PathBuf {
         .join("pack-cover.png")
 }
 
-fn local_cover_file(dir: &Path) -> Option<PathBuf> {
+pub(crate) fn local_cover_file(dir: &Path) -> Option<PathBuf> {
     COVER_PATHS
         .iter()
-        .map(|name| dir.join(name))
-        .find(|path| path.is_file())
+        .find_map(|name| artwork::picture(dir, name))
+        .or_else(|| artwork::discover(dir))
 }
 
 pub(crate) fn cover_for(dir: &Path, category: VersionCategory) -> VersionCover {
@@ -565,31 +567,41 @@ pub(crate) fn cover_for(dir: &Path, category: VersionCategory) -> VersionCover {
     }
 }
 
-pub(crate) fn customize_cover(data_dir: &Path, id: &str, cover: &mut VersionCover) {
-    if matches!(
-        cover.kind,
-        VersionCoverKind::Vanilla | VersionCoverKind::LoaderDefault
-    ) {
-        let pack = pack_cover(data_dir, id);
-        let original = if pack.is_file() {
-            Some(pack)
-        } else {
-            let game = instances::managed_game_dir(data_dir, id);
-            game.is_dir().then(|| local_cover_file(&game)).flatten()
-        };
-        if let Some(path) = original {
-            *cover = VersionCover {
-                kind: VersionCoverKind::PlayerImage,
-                image_path: Some(path),
-            };
-        }
+fn customize_cover(data_dir: &Path, id: &str, version_dir: &Path, cover: &mut VersionCover) {
+    if cover.kind == VersionCoverKind::Broken {
+        return;
     }
     let custom = version_settings::cover_file(data_dir, id);
-    if cover.kind != VersionCoverKind::Broken && custom.is_file() {
+    if custom.is_file() {
         *cover = VersionCover {
             kind: VersionCoverKind::CustomImage,
             image_path: Some(custom),
         };
+        return;
+    }
+    // A local explicit icon still wins over an imported cover. A title-menu
+    // illustration is only a fallback and must not displace the original icon.
+    if cover
+        .image_path
+        .as_ref()
+        .is_some_and(|p| COVER_PATHS.iter().any(|name| p == &version_dir.join(name)))
+    {
+        return;
+    }
+    let pack = pack_cover(data_dir, id);
+    let original = if pack.is_file() {
+        Some(pack)
+    } else if cover.image_path.is_none() {
+        let game = instances::managed_game_dir(data_dir, id);
+        game.is_dir().then(|| local_cover_file(&game)).flatten()
+    } else {
+        None
+    };
+    if let Some(path) = original {
+        *cover = VersionCover {
+            kind: VersionCoverKind::PlayerImage,
+            image_path: Some(path),
+        }
     }
 }
 
@@ -597,7 +609,7 @@ pub(crate) fn personalize(data_dir: &Path, entry: &mut LocalVersionEntry) {
     let Some(id) = entry.instance_id.as_deref() else {
         return;
     };
-    customize_cover(data_dir, id, &mut entry.cover);
+    customize_cover(data_dir, id, &entry.version_dir, &mut entry.cover);
     if let Ok(settings) = version_settings::overrides(data_dir, id) {
         if let Some(name) = settings.display_name {
             entry.display_name = name;
@@ -647,7 +659,7 @@ pub(crate) fn instance_cover(
             },
         )
     });
-    customize_cover(instance.data_dir(), instance.id(), &mut cover);
+    customize_cover(instance.data_dir(), instance.id(), &dir, &mut cover);
     Ok(cover)
 }
 
@@ -1761,7 +1773,8 @@ mod tests {
 
         // A player image wins over the loader/vanilla default.
         let image = root.join("versions/1.20.1/.ylmcl/cover.png");
-        write(&image, "image");
+        fs::create_dir_all(image.parent().unwrap()).unwrap();
+        fs::write(&image, b"GIF89a-fixture").unwrap();
         let pool = classify_pool(
             root,
             VersionPoolKind::Discovered,

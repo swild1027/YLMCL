@@ -34,6 +34,10 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Rust tests and lint
         run: node scripts/check.mjs --scope rust
+      - name: All supported pack formats must install and start a real JVM
+        run: |
+          $env:YLMCL_COMPAT_JDK = $env:JAVA_HOME_17_X64
+          node scripts/check-launch-jvm.mjs
       - name: Complete install interruption and recovery (isolated child processes)
         run: cargo test --locked -p ylmcl-app --features fault-lab --test app_service whole_install_recovers_without_touching_the_world
       - name: Frontend tests and preview build

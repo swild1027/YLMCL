@@ -2635,3 +2635,6 @@ fn whole_install_recovers_without_touching_the_world() {
         assert_eq!(std::fs::read(&world).unwrap(), b"user-world");
     }
 }
+
+#[path = "support/pack_launch_matrix.rs"]
+mod pack_launch_matrix;

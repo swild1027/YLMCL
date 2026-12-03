@@ -115,3 +115,58 @@ fn an_unsafe_relative_path_is_rejected_on_the_launch_side_too() {
     assert!(matches!(error, ylmcl_core::PlanError::UnsafePath { .. }));
     fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn classpath_accepts_matching_native_artifacts_in_both_coordinate_forms() {
+    let root = std::env::temp_dir();
+    let paths = LaunchPaths::new(&root, &root);
+    for args in [
+        vec![],
+        vec![serde_json::json!(
+            "-Djava.library.path=${natives_directory}/java"
+        )],
+    ] {
+        for (artifact, explicit) in [
+            ("org.lwjgl:lwjgl-natives-windows:3.3.3", false),
+            ("org.lwjgl:lwjgl:3.3.3:natives-windows", true),
+        ] {
+            let libs = vec![
+                library(artifact, "win64.jar", explicit, None),
+                library(
+                    "org.lwjgl:lwjgl-natives-windows-x86:3.3.3",
+                    "wrong-x86.jar",
+                    false,
+                    None,
+                ),
+                library(
+                    "org.lwjgl:lwjgl:3.3.3:natives-windows-arm64",
+                    "wrong-arm.jar",
+                    false,
+                    None,
+                ),
+                library(
+                    "org.lwjgl:lwjgl-natives-linux:3.3.3",
+                    "wrong-os.jar",
+                    false,
+                    None,
+                ),
+                library("other:some-natives-common:1", "portable.jar", false, None),
+            ];
+            let cp = build_classpath_with(&paths, &libs, &args, &root.join("game.jar"), &|_| true)
+                .unwrap();
+            let names: Vec<_> = cp
+                .iter()
+                .map(|p| p.file_name().unwrap().to_string_lossy())
+                .collect();
+            if explicit && args.is_empty() {
+                assert_eq!(
+                    names,
+                    ["portable.jar", "game.jar"],
+                    "legacy extract-only native"
+                );
+            } else {
+                assert_eq!(names, ["win64.jar", "portable.jar", "game.jar"]);
+            }
+        }
+    }
+}

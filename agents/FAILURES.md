@@ -502,3 +502,11 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F101 · 挂载但隐藏的版本库把行高量成了零
 
 300 项版本库滚到底后打开详情，受控 Edge 中列表仍挂载；隐藏行的 ResizeObserver 把每批真实行量成零，数帧内总高度从约 17,367 px 降到 14,133 px，停留时间稍长就可能返回顶部。保留上一次正行高，没有历史时用估计；可见时继续实测，不关闭虚拟化。[实现](../frontend/src/components/VersionRows.tsx) · [四帧隐藏、返回末行和焦点回归](../frontend/tests/native-versions.browser.mjs)
+
+## F102 · 同一平台标记可以在 Maven 的两个不同位置
+
+实际 GTNH 2.8.4 扁平实例（1.7.10 / Forge 10.13.4.1614），Java 25 x64 在窗口前退出 1。日志报 `Failed to locate library: lwjgl.dll`，classpath 可用平台反而只有 windows/arm64、windows/x86。版本 JSON 声明了正确制品：平台位于三段坐标的 artifact 名（例如 `org.lwjgl:lwjgl-natives-windows:3.3.3`），不是四段 Maven classifier。统一解析后按目标架构选择；独立制品进入 classpath，标准提取型 native 仍按既有规则处理，不能为修一个包而把所有原生库都塞进 classpath。测试保持原版、Forge、Fabric 和 NeoForge 的既有 golden 不变。[两种坐标回归](../crates/ylmcl-core/tests/classpath.rs)
+
+## F103 · 模组包有标题图，不等于版本根目录有 icon.png
+
+同一外部版本池的三个有效实例只有 PCL 内置铁砧标记；实际游戏标题图分别由 CustomMainMenu、PackMenu 和 FancyMenu 选择，且一份在嵌套 game 目录。按格式读取本地声明和已启用的资源；PackMenu 的资源包缩略图不是整合包 Logo。原有自选图、固定位置图和保存的原发行图保持优先。真实 WebView 检查每个文件的实际解码尺寸，未匹配到可信图片时仍使用默认图。[识别及反例](../crates/ylmcl-app/src/version_pools/artwork.rs)

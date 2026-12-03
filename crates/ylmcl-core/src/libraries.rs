@@ -96,6 +96,32 @@ pub struct ResolvedLibrary {
     pub extract_exclude: Vec<String>,
 }
 
+// Minecraft profiles use both Maven classifiers and standalone platform JARs
+// (artifact-natives-OS[-arch]:version). Never infer the target from the
+// version string or from an unrelated substring of the group name.
+fn native_target(name: &str) -> Option<&str> {
+    let mut parts = name.split('@').next()?.split(':');
+    parts.next()?;
+    let artifact = parts.next()?;
+    parts.next()?;
+    let target = match parts.next() {
+        Some(classifier) => classifier.strip_prefix("natives-"),
+        None => artifact.rsplit_once("-natives-").map(|(_, target)| target),
+    }?;
+    matches!(
+        target.split('-').next()?,
+        "windows" | "linux" | "macos" | "osx" | "freebsd" | "android"
+    )
+    .then_some(target)
+}
+
+fn windows_x64(target: &str) -> bool {
+    matches!(
+        target,
+        "windows" | "windows-64" | "windows-x64" | "windows-x86_64" | "windows-amd64"
+    )
+}
+
 /// Resolve the base artifact of a libraries[] entry.
 ///
 /// Returns Ok(None) when a rule excludes the entry. The returned record always
@@ -110,6 +136,14 @@ pub fn resolve_library(
         return Ok(None);
     }
     let name = get_str(item, "name");
+    // Some external formats only constrain the OS in their rules. An explicit
+    // platform suffix further narrows that rule for the supported Win64 runtime.
+    if environment.os_name == "windows"
+        && matches!(environment.os_arch.as_str(), "x64" | "amd64" | "x86_64")
+        && native_target(&name).is_some_and(|t| !windows_x64(t))
+    {
+        return Ok(None);
+    }
     let downloads = item.get("downloads").filter(|value| value.is_object());
     let artifact = downloads
         .and_then(|value| value.get("artifact"))
@@ -140,9 +174,8 @@ pub fn resolve_library(
         }
     }
     let name_native = !old_style_native
-        && name.to_lowercase().contains(":natives-windows")
-        && !name.to_lowercase().contains("arm64")
-        && !name.to_lowercase().contains("natives-windows-x86");
+        && name.split(':').nth(3).is_some()
+        && native_target(&name).is_some_and(windows_x64);
     if name_native {
         native_key = Some("natives-windows".to_string());
     }
@@ -181,11 +214,14 @@ pub fn resolve_native_classifier(
     let classifiers = downloads
         .get("classifiers")
         .filter(|value| value.is_object())?;
-    let classifier = classifiers
-        .get(native_key)
-        .or_else(|| classifiers.get("natives-windows"))
-        .or_else(|| classifiers.get("natives-windows-64"))
-        .or_else(|| classifiers.get("natives-windows-32"))?;
+    let compatible_alias = native_key.strip_prefix("natives-").is_some_and(windows_x64);
+    let (selected_key, classifier) = std::iter::once(native_key)
+        .chain(
+            ["natives-windows", "natives-windows-64"]
+                .into_iter()
+                .filter(|_| compatible_alias),
+        )
+        .find_map(|key| classifiers.get(key).map(|entry| (key, entry)))?;
     let relative_path = get_str_opt(classifier, "path").or_else(|| {
         let parts: Vec<&str> = name.split(':').collect();
         if parts.len() >= 3 {
@@ -196,7 +232,7 @@ pub fn resolve_native_classifier(
                 parts[2],
                 parts[1],
                 parts[2],
-                native_key
+                selected_key
             ))
         } else {
             None
@@ -213,7 +249,7 @@ pub fn resolve_native_classifier(
         sha1: get_str_opt(classifier, "sha1"),
         size: classifier.get("size").and_then(Value::as_u64),
         is_native: true,
-        native_key: Some(native_key.to_string()),
+        native_key: Some(selected_key.to_string()),
         extract_exclude: extract_excludes(item),
     })
 }
@@ -289,30 +325,6 @@ pub(crate) fn has_split_native_layout(jvm_arguments: &[Value]) -> bool {
     false
 }
 
-pub(crate) fn is_lwjgl3_native(name: &str) -> bool {
-    if name.is_empty() || !name.to_lowercase().contains("natives-windows") {
-        return false;
-    }
-    let lower = name.to_lowercase();
-    if lower.contains("natives-linux") || lower.contains("natives-macos") {
-        return false;
-    }
-    if lower.contains("arm64")
-        || lower.contains("natives-windows-x86")
-        || lower.contains("natives-windows-32")
-    {
-        return false;
-    }
-    lower.starts_with("org.lwjgl:") && !lower.starts_with("org.lwjgl.lwjgl:")
-}
-
-pub(crate) fn is_windows_x64_native(name: &str) -> bool {
-    let lower = name.to_lowercase();
-    lower.contains(":natives-windows")
-        && !lower.contains("arm64")
-        && !lower.contains("natives-windows-x86")
-}
-
 /// Fields that decide whether two libraries replace each other during
 /// inheritance merging. Implemented by the install and launch views so the
 /// merge rule itself exists once.
@@ -380,8 +392,7 @@ pub(crate) trait ClasspathEntry {
 
 /// The one classpath rule for both install planning and launching.
 ///
-/// A native classifier must never land on the classpath unless the version uses
-/// the split native layout, and a relative path that could escape the libraries
+/// Legacy extract-only classifiers stay off the classpath. A relative path that could escape the libraries
 /// directory is an error rather than a silently joined path. Callers that are
 /// about to spawn the game may pass an existence predicate; planning passes
 /// None so it stays pure.
@@ -404,11 +415,16 @@ where
         if relative.is_empty() {
             continue;
         }
-        let name_lower = library.classpath_name().to_lowercase();
-        let include = (!library.classpath_is_native()
-            && !is_lwjgl3_native(library.classpath_name())
-            && !name_lower.contains(":natives-"))
-            || (split_native_layout && is_windows_x64_native(library.classpath_name()));
+        let name = library.classpath_name();
+        let include = match native_target(name) {
+            // Standalone platform artifacts are ordinary classpath JARs. A native
+            // explicitly selected for extraction stays extract-only unless the
+            // profile declares the split (classpath + extraction) arrangement.
+            Some(target) => {
+                windows_x64(target) && (!library.classpath_is_native() || split_native_layout)
+            }
+            None => !library.classpath_is_native(),
+        };
         if !include {
             continue;
         }
@@ -433,6 +449,22 @@ mod tests {
     use super::*;
     use serde_json::json;
 
+    #[test]
+    fn fallback_classifier_without_path_uses_its_actual_key_and_never_crosses_bitness() {
+        let item =
+            json!({"name":"fixture:input:1","downloads":{"classifiers":{"natives-windows":{}}}});
+        let policy = LibraryUrlPolicy::default();
+        let selected = resolve_native_classifier(&item, "natives-windows-64", &policy).unwrap();
+        assert_eq!(
+            selected.relative_path,
+            "fixture/input/1/input-1-natives-windows.jar"
+        );
+        assert_eq!(selected.native_key.as_deref(), Some("natives-windows"));
+        assert!(resolve_native_classifier(&item, "natives-windows-arm64", &policy).is_none());
+        let x86 =
+            json!({"name":"fixture:input:1","downloads":{"classifiers":{"natives-windows-32":{}}}});
+        assert!(resolve_native_classifier(&x86, "natives-windows-64", &policy).is_none());
+    }
     #[test]
     fn classifier_only_native_library_has_no_base_download() {
         let item = json!({
