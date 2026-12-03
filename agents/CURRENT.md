@@ -2,11 +2,13 @@
 
 ## 主仓
 
-主工作树 `main`，最终产品代码仍为 `1d5357e9852969454ec9a70b213d4c399109e764`，上次完整产品验收与本机工件见 `git show abcdb68:agents/CURRENT.md`。上轮只更新工程协议和计划，未推送或发布。现场原有 33 个已跟踪文件修改及 2 个未跟踪文件保留；客户端旧路线的原有编辑未纳入本次提交。
+主工作树 `main` 已集成产品 `d3d3d3faa5d2372a891d10fe3819d13bb1824f33`。与独立验证树 `../trees/dual-upgrade-verification`（`codex/dual-upgrade-verification`）为同一个产品提交。原现场 33 个已跟踪修改和 2 个未跟踪 VersionArtwork 文件留在提交外；体验构建包含这些现场改动，独立候选不含它们。PGO 对照树 `../trees/dual-pgo-baseline`（`codex/dual-pgo-baseline`）停在 `bf186ae19c9fdcbb89bac72c8e3181656641b534`。两棵验证树已收尾、无在途产品改动。没有推送或产品 Release。
 
-下一轮范围在[双端升级计划](../docs/SHARED-UPGRADE-PLAN.md)：①安全升级、②启动诊断、④依赖感知排查、⑤环境配方、⑥完整流程故障注入，以及共享环境、JAR 增量索引、流式 I/O 和既有界面整改。PGO 只作独立 A/B，不默认启用。本次已获实施授权。主仓集成产品改动；主仓同级 trees/dual-upgrade-verification（codex/dual-upgrade-verification）独立验证不含既有未提交成果的候选。另有 bf186ae 的独立 PGO 基线树 codex/dual-pgo-baseline。应用与存储测试、双端窗口和最终集成仍以收尾证据为准。今后架构、性能和质量检查同步覆盖玩家与服主；共用机制优先复用，适用但未验的一端不能报完成。
+[双端升级的实际取舍](../docs/SHARED-UPGRADE-PLAN.md#本轮交付与停止点2026-12-03)：①新实例安全升级，②按次诊断，④独立副本依赖分组，⑤公开配方与服主声明，⑥真实文件路径的中断恢复。共同机制包括可丢弃的 JAR 索引、流式归档、文件差异类型和延后格式化的证据。两端保留原设计层次，PGO 实验没有改变发布参数。[全项目实现对照](../docs/research/IMPLEMENTATION-COMPARISON.md)保留当时 21 组的选型依据。
 
-[全项目实现对照](../docs/research/IMPLEMENTATION-COMPARISON.md)列 21 组、568 个实现及工程验证文件的归属，区分源码对照、独立探针与待验证设想。此次只测了合成 Maven XML、CRC 内核、HTTP 回环连接等窄口径，未复跑产品级性能、真窗或游戏验收。外部方案列为新讨论候选，不替代已选范围。
+**已验。** 主仓根 Rust 917、前端 127、独立 Tauri 16、浏览器 14 个脚本；不含旧改的候选分别为 912 / 126 / 16 / 14。两边全安装故障注入另开 feature 通过，另验服务端还原中断。签名套件与配对宿主在隔离资料中完成服主声明 → 玩家对单、配方与二进制截图，以及 390/1200 CSS px 检查。原信任公钥的宿主另用已有签名套件做了双次启动回归。[重复运行的方法](../docs/DEVELOPMENT.md#双端真窗回归)和[已修反例](FAILURES.md)。
+
+**工件和待验。** 本机总目录下 `lab/history/desktop/dual-upgrade-d3d3d3f/验收报告.md` 有工件链接、完整 SHA-256、截图和原始量测；新双端体验使用独立资料，未替换 `lab/experiences` 原包。QA 签名与原包信任分开，未用原私钥。没有实测 Minecraft 入世界/保存退出、生产服升级或整启动器内存倍率；三方比较不是在线服自动部署。
 
 ## 本机验收与历史
 

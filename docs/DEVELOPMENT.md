@@ -60,6 +60,16 @@ Vite 开发壳与内嵌前端的可执行文件分开验证。用隔离的数据
 
 用同一信任公钥构建 Windows 宿主，然后运行 `cargo build --release --locked -p ylmcl-server-suite`。签名包的四个输入及安装协议见[套件接口](INTERFACES.md#可选服主控制台)。真窗回归可组合 `--terminal-regression --config-backup-regression --duty-regression`，并通过 `YLMCL_TEST_FIXTURE_JAVA` 指向含 javac 的 Java。上述自动用例只在新建的测试目录写入。
 
+## 双端真窗回归
+
+双端环境工具有单独的[签名真窗回归](../scripts/dual-upgrade-window.mjs)。准备与宿主公钥匹配的套件，传入三个绝对路径（宿主、套件 ZIP、仓外测试父目录）：
+
+```powershell
+node scripts/server-suite-window-smoke.mjs $desktopExe $signedSuiteZip $qaDirectory --workspace-home-only --dual-upgrade
+```
+
+用例新建隔离资料，验证服主发布声明、旧草稿冲突、玩家粘贴核对、无公开来源的配方、截图二进制传递及启动前失败证据。宽窄两档截图留在输出的临时目录。无需真实游戏账号、私服或服务器 JVM；这组用例不证明实际进世界。
+
 ## 工作树维护
 
 `node scripts/workspace-hygiene.mjs` 默认输出只读清单。实际清理遵守[数据与 Git 边界](../AGENTS.md#数据与-git)。本地提交步骤见[参与开发](../CONTRIBUTING.md)。

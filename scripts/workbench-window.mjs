@@ -11,7 +11,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 const [exe, scratch, suite] = process.argv.slice(2);
 if (!exe || !scratch || ![exe, scratch].every((v) => path.isAbsolute(v)))
   throw Error("Expected absolute candidate executable and scratch paths");
-const { chromium } = createRequire(import.meta.url)(
+const { chromium } = createRequire(new URL("../frontend/package.json", import.meta.url))(
   process.env.PLAYWRIGHT_MODULE || "playwright",
 );
 const root = fileURLToPath(new URL("../", import.meta.url));
