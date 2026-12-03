@@ -2,13 +2,13 @@
 
 ## 主仓
 
-主工作树 `main` 已集成产品 `d3d3d3faa5d2372a891d10fe3819d13bb1824f33`。与独立验证树 `../trees/dual-upgrade-verification`（`codex/dual-upgrade-verification`）为同一个产品提交。原现场 33 个已跟踪修改和 2 个未跟踪 VersionArtwork 文件留在提交外；体验构建包含这些现场改动，独立候选不含它们。PGO 对照树 `../trees/dual-pgo-baseline`（`codex/dual-pgo-baseline`）停在 `bf186ae19c9fdcbb89bac72c8e3181656641b534`。两棵验证树已收尾、无在途产品改动。没有推送或产品 Release。
+当前产品 `5b42104c2a32021691199cd399bc4330c1acd31f`（`main`）；独立验证树 `../trees/pack-format-verification` / `codex/pack-format-verification` 同一 SHA。主仓原有 33 个已跟踪修改和 2 个未跟踪 VersionArtwork 文件保留在提交外。本机验收宿主含这些既有工作区修改；干净提交另跑启动矩阵、封面和本地实例测试。未推送、未作产品 Release。
 
-[双端升级的实际取舍](../docs/SHARED-UPGRADE-PLAN.md#本轮交付与停止点2026-12-03)：①新实例安全升级，②按次诊断，④独立副本依赖分组，⑤公开配方与服主声明，⑥真实文件路径的中断恢复。共同机制包括可丢弃的 JAR 索引、流式归档、文件差异类型和延后格式化的证据。两端保留原设计层次，PGO 实验没有改变发布参数。[全项目实现对照](../docs/research/IMPLEMENTATION-COMPARISON.md)保留当时 21 组的选型依据。
+**本轮修复。** 通用识别 Win64 原生库的标准 classifier 和扁平 artifact 坐标，保留原版/加载器已有的提取规则。版本库按本地包格式、目录布局和标题菜单配置识别封面，个人自选图和原包图优先。详见[已证实反例 F102、F103](FAILURES.md)。启动兼容性优先于性能；[十格式真 JVM 检查和版本规划对照](../docs/DEVELOPMENT.md#启动兼容回归)已接入 CI。本轮只运行了本地等价检查，未触发托管 CI。
 
-**已验。** 主仓根 Rust 917、前端 127、独立 Tauri 16、浏览器 14 个脚本；不含旧改的候选分别为 912 / 126 / 16 / 14。两边全安装故障注入另开 feature 通过，另验服务端还原中断。签名套件与配对宿主在隔离资料中完成服主声明 → 玩家对单、配方与二进制截图，以及 390/1200 CSS px 检查。原信任公钥的宿主另用已有签名套件做了双次启动回归。[重复运行的方法](../docs/DEVELOPMENT.md#双端真窗回归)和[已修反例](FAILURES.md)。
+**验收。** 三个实际包均在隔离副本验证：GTNH 2.8.4 / MC 1.7.10 / Java 25、GregTech Leisure 和剑与王国 / MC 1.20.1 / Java 17；另验原版 26.3、Fabric 26.2、NeoForge 1.21.1 纯加载器。六个进程均正常关闭，详情、截图和是否到主菜单见本机总目录 `lab/history/desktop/pack-compatibility-5b42104/验收报告.md`。三份实际美术均在当前 WebView2 版本库内成功解码。未进入或操作用户世界；NeoForge 对照不代表整个 ATM10 包。服主端不使用客户端标题菜单和 LWJGL 游戏窗口；原签名 QA 套件与当前宿主另走双端真窗检查。
 
-**工件和待验。** 本机总目录下 `lab/history/desktop/dual-upgrade-d3d3d3f/验收报告.md` 有工件链接、完整 SHA-256、截图和原始量测；新双端体验使用独立资料，未替换 `lab/experiences` 原包。QA 签名与原包信任分开，未用原私钥。没有实测 Minecraft 入世界/保存退出、生产服升级或整启动器内存倍率；三方比较不是在线服自动部署。
+**工件和历史。** `dev/build/pack-compatibility/2b363207d6eb96d956e52385aad4721eca257306550f2127ca56d4eb2c273c0a/` 是修复版。先正常关闭旧窗口，新、旧两个已提供的验收入口均复用原 QA 资料和 WebView 目录；未覆盖用户游戏目录或原发行 exe。上轮[双端升级](../docs/SHARED-UPGRADE-PLAN.md)产品 `d3d3d3f`，交接 `8ce842b`；既有验证树 `dual-upgrade-verification` 和 PGO 基线树 `dual-pgo-baseline` 分别在 `d3d3d3f` 和 `bf186ae`，无在途修改。
 
 ## 本机验收与历史
 

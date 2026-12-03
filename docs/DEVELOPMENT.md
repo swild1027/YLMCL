@@ -77,3 +77,16 @@ node scripts/server-suite-window-smoke.mjs $desktopExe $signedSuiteZip $qaDirect
 ## 启动兼容回归
 
 根 Rust 检查覆盖加载器、版本继承、旧式参数和原生库分类。另把 `YLMCL_COMPAT_JDK` 指向本机 JDK 17，运行 `node scripts/check.mjs --scope launch`：十种分发适配器通过公开导入、安装与启动入口，真实 JVM 读取资产索引、核对工作目录并正常退出。测试游戏由源码编译，元数据和下载从回环提供；不需要账号或私有整合包，也不把夹具当 Minecraft。新增分发格式时同步扩展矩阵。Windows CI 单独执行此项。版本、加载器或 JVM 的实物故障还须以对应真实组合的隔离副本再验，记录阶段和退出结果，不写用户世界。
+
+- **打包格式轴：** Modrinth、CurseForge、Prism/MultiMC、HMCL、MCBBS、packwiz、FTB、Technic Solder、ATLauncher、完整客户端 ZIP。样本走相同的受控游戏负载，以便故障能归因到具体适配器；不暗示支持每家格式的所有扩展字段。[样本与断言](../crates/ylmcl-app/tests/support/pack_launch_matrix.rs)
+- **游戏版本轴：** 另跑[安装规划对照](../crates/ylmcl-core/tests/install_plan_parity.rs)、[启动规划对照](../crates/ylmcl-core/tests/launch_plan.rs)与[classpath 回归](../crates/ylmcl-core/tests/classpath.rs)。不通过刷新整份 golden 来掩盖常见版本的变化。
+- **真机轴：** 记录客户端版本、加载器、Java 大版本、实际达到的画面、退出码、是否带原包 Mod。只跑加载器就写“仅加载器”；加载画面、主菜单、进入世界分别记录。使用新数据目录和仓外游戏副本，不拿用户存档做测试。
+
+实际实例使用同一个公开入口复测。下例中的游戏根和数据目录都必须是**测试副本**；不要指向日常游戏根。先用 `versions add` 的回执确认实例 ID，再运行：
+
+```powershell
+& $builtCli versions add --data-dir $qaData --path $copiedGameRoot --json
+& $builtCli instance launch --data-dir $qaData --id $testInstanceId --wait --timeout 900000 --json
+```
+
+加载器数、Java 大版本、实际场景由画面和游戏日志交叉核对；正常关窗后再核对退出码、`timed_out` 和同一次会话。隔离老包时应一并复制其已验证的共享原生库和资源缓存：有些 Mod 会在缓存缺失时自行同步资源。不能把测试副本漏复制材料或测试期限届满记作原实例启动失败，也不能把渲染库初始化当作进入主菜单。

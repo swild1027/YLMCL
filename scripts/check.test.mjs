@@ -49,3 +49,11 @@ test('a package check narrows every Rust command and preserves the workspace che
   assert.throws(() => checksFor('all', 'ylmcl-core'), /--scope rust/);
   assert.throws(() => checksFor('rust', '--workspace'), /package name/);
 });
+
+test('launch compatibility is runnable alone and the full check cannot omit its real JVM witness', () => {
+  const launch = checksFor('launch');
+  const witness = task => task.command === 'node' && task.args.includes('scripts/check-launch-jvm.mjs');
+  assert.ok(launch.some(witness));
+  assert.ok(checksFor('all').some(witness));
+  assert.ok(launch.some(task => task.command === 'cargo' && task.args.includes('launch_plan') && task.args.includes('install_plan_parity')));
+});
