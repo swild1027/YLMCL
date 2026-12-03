@@ -369,6 +369,7 @@ export default function NativeInstanceEditor({
                   <label className="version-field">
                     <span>图标</span>
                     <select
+                      aria-describedby="version-cover-help"
                       disabled={busy || cover?.kind === "broken"}
                       value={cover?.kind === "custom_image" ? "custom" : "auto"}
                       onChange={(event) => {
@@ -385,9 +386,10 @@ export default function NativeInstanceEditor({
                       }}
                     >
                       <option value="auto">自动</option>
-                      <option value="custom">自定义 PNG 图片…</option>
+                      <option value="custom">自选封面图片…</option>
                     </select>
                   </label>
+                  <p id="version-cover-help" className="secondary-intro">自选图片优先，只改变这份游戏在启动器里的封面。支持 PNG、JPEG、WebP、GIF；切回「自动」即可恢复。</p>
                   {cover?.kind === "custom_image" && (
                     <button
                       className="button version-change-cover"

@@ -93,6 +93,14 @@ fn pcl_cover_and_personalization_share_the_registered_version_identity() {
             .unwrap(),
         png
     );
+    // A player may pick an author mark in another supported raster format.
+    let picked = temp.path().join("chosen.gif");
+    let gif = b"GIF89a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xff\xff\xff\x2c\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02\x44\x01\x00\x3b";
+    std::fs::write(&picked, gif).unwrap();
+    service.set_version_cover(id, Some(&picked)).unwrap();
+    let picked_cover = service.version_cover(id).unwrap();
+    assert_eq!(picked_cover.kind, VersionCoverKind::CustomImage);
+    assert_eq!(service.read_version_cover(id, &picked_cover.image_path.unwrap()).unwrap(), gif);
     service.set_version_cover(id, None).unwrap();
     assert_eq!(
         service.version_cover(id).unwrap().kind,

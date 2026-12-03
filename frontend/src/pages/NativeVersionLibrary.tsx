@@ -1,3 +1,4 @@
+import { useWorkspace } from "../lib/personalWorkspace";
 import CatalogArtwork from "../components/CatalogArtwork";
 import VersionRows from "../components/VersionRows";
 import { coverImage } from "../lib/coverImages";
@@ -115,6 +116,7 @@ export function VersionArtwork({
   instanceId?: string;
   loaderId?: string;
 }) {
+  const preferredSource = useWorkspace().catalog;
   if (
     (cover.kind === "player_image" || cover.kind === "custom_image") &&
     instanceId
@@ -133,7 +135,7 @@ export function VersionArtwork({
   return (
     <CatalogArtwork className="version-cover"
       project={cover.platform && {source: cover.platform.source, id: cover.platform.project_id}}
-      legacyPack={packName ? { name: packName, game } : undefined}>
+      legacyPack={packName ? { name: packName, game, preferredSource } : undefined}>
       {fallback}
     </CatalogArtwork>
   );

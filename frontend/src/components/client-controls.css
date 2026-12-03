@@ -182,3 +182,6 @@
 .scene-preview.personal-landscape .launch-copy { padding: 12px 18px; }
 .scene-preview.personal-landscape .launch-copy h2 { font-size: clamp(20px, 2vw, 27px); }
 .scene-preview.personal-landscape .scene-play { margin-top: 10px; }
+
+/* A cover can be a wide author wordmark. Fit it inside the square slot without clipping the name. */
+.app-shell img.version-cover, .app-shell .version-mod-art img { object-fit: contain; }

@@ -29,6 +29,16 @@ test("only a known source identity or a unique pack title and game version can s
   };
   rememberProjectArt("modpack", [other]);
   assert.equal(matchedPackIcon("河谷", "1.20.1"), undefined);
+  assert.equal(matchedPackIcon("河谷", "1.20.1", "modrinth-v2"), pack.icon_url);
+  assert.equal(
+    matchedPackIcon("河谷", "1.20.1", "curseforge-v1"),
+    other.icon_url,
+  );
+  rememberProjectArt("modpack", [
+    { ...other, project_id: "same-name-other-project" },
+  ]);
+  assert.equal(matchedPackIcon("河谷", "1.20.1", "curseforge-v1"), undefined);
+
   assert.equal(knownProjectIcon("modrinth-v2", "11"), pack.icon_url);
   assert.equal(knownProjectIcon("curseforge-v1", "11"), other.icon_url);
   rememberProjectArt("mod", [

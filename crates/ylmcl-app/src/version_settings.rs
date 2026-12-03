@@ -31,7 +31,7 @@ pub(crate) fn set_cover(
     source: Option<&Path>,
 ) -> Result<(), CommandError> {
     use std::io::Read;
-    const MAX_BYTES: u64 = 2 * 1024 * 1024;
+    const MAX_BYTES: u64 = 8 * 1024 * 1024;
     let path = cover_file(data_dir, instance_id);
     let Some(source) = source else {
         return match fs::remove_file(&path) {
@@ -44,9 +44,9 @@ pub(crate) fn set_cover(
     fs::File::open(source)
         .and_then(|file| file.take(MAX_BYTES + 1).read_to_end(&mut bytes))
         .map_err(|error| storage_error(source, "read cover", error))?;
-    if bytes.len() as u64 > MAX_BYTES || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
+    if bytes.len() as u64 > MAX_BYTES || !crate::version_pools::is_cover_image(&bytes) {
         return Err(CommandError::invalid_argument(
-            "请选择 2 MiB 以内的 PNG 图片。",
+            "请选择 8 MiB 以内的 PNG、JPEG、WebP 或 GIF 图片。",
         ));
     }
     write_atomic_blocking(&path, &bytes).map_err(|error| storage_error(&path, "write cover", error))

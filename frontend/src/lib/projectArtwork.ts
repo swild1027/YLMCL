@@ -134,11 +134,19 @@ export function knownProjectIcon(source?: string, id?: string) {
   initialize();
   return source && id ? byId.get(key(source, id))?.url || undefined : undefined;
 }
-export function matchedPackIcon(name?: string, game?: string) {
+export function matchedPackIcon(
+  name?: string,
+  game?: string,
+  preferredSource?: string,
+) {
   initialize();
   if (!name || !game) return;
   const candidates = byName
     .get(normalize(name))
     ?.filter((a) => a.versions.includes(game));
   if (candidates?.length === 1) return candidates[0].url || undefined;
+  // Same display name on two catalogs is not shared install identity. Respect
+  // the chosen catalog for artwork; never choose between collisions within it.
+  const preferred = candidates?.filter((art) => art.source === preferredSource);
+  return preferred?.length === 1 ? preferred[0].url || undefined : undefined;
 }

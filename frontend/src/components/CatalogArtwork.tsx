@@ -8,7 +8,7 @@ import {
 
 type Props = {
   project?: { source?: string; id?: string; icon?: string };
-  legacyPack?: { name: string; game?: string };
+  legacyPack?: { name: string; game?: string; preferredSource?: string };
   className?: string;
   children: ReactNode;
 };
@@ -22,7 +22,11 @@ export default function CatalogArtwork({
     project
       ? (projectIconUrl(project.icon) ??
         knownProjectIcon(project.source, project.id))
-      : matchedPackIcon(legacyPack?.name, legacyPack?.game),
+      : matchedPackIcon(
+          legacyPack?.name,
+          legacyPack?.game,
+          legacyPack?.preferredSource,
+        ),
   );
   const [failed, setFailed] = useState("");
   if (!url || failed === url) return children;

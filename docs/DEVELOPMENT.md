@@ -78,7 +78,7 @@ node scripts/server-suite-window-smoke.mjs $desktopExe $signedSuiteZip $qaDirect
 
 根 Rust 检查覆盖加载器、版本继承、旧式参数和原生库分类。另把 `YLMCL_COMPAT_JDK` 指向本机 JDK 17，运行 `node scripts/check.mjs --scope launch`：十种分发适配器通过公开导入、安装与启动入口，真实 JVM 读取资产索引、核对工作目录并正常退出。测试游戏由源码编译，元数据和下载从回环提供；不需要账号或私有整合包，也不把夹具当 Minecraft。新增分发格式时同步扩展矩阵。Windows CI 单独执行此项。版本、加载器或 JVM 的实物故障还须以对应真实组合的隔离副本再验，记录阶段和退出结果，不写用户世界。
 
-封面是这条矩阵的独立展示断言，不是开服或启动的前置条件。十种格式各保留无图样本，再用相同格式导入有图样本（共 20 次测试 JVM）。ZIP 使用包图标或显式实例图标；FTB 用清单文件，Solder 用组件，ATLauncher 用带校验的配置 ZIP。无图组放入仅设置背景的 PackMenu 场景，断言它不能作为版本封面读取；有图组按正式接口读回图片字节。下载中心另按平台和项目 ID 复用项目图；旧实例按已浏览目录的名称和游戏版本匹配，仅用于显示，不作为安装、更新或联机判断的依据。
+封面是这条矩阵的独立展示断言，不是开服或启动的前置条件。十种格式各保留无图样本，再用相同格式导入有图样本（共 20 次测试 JVM）。ZIP 使用包图标或显式实例图标；FTB 用清单文件，Solder 用组件，ATLauncher 用带校验的配置 ZIP。无图组放入仅设置背景的 PackMenu 场景，断言它不能作为版本封面读取；有图组按正式接口读回图片字节。下载中心另按平台和项目 ID 复用项目图；旧实例按已浏览目录的名称和游戏版本匹配，仅用于显示。跨平台同名时优先用户设置的目录来源，仍有歧义就用默认图；不作为安装、更新或联机判断的依据。「实例详情 → 个性化 → 图标」可自选 PNG、JPEG、WebP、GIF 或恢复自动，不改游戏内主菜单。
 
 - **打包格式轴：** Modrinth、CurseForge、Prism/MultiMC、HMCL、MCBBS、packwiz、FTB、Technic Solder、ATLauncher、完整客户端 ZIP。样本走相同的受控游戏负载，以便故障能归因到具体适配器；不暗示支持每家格式的所有扩展字段。[样本与断言](../crates/ylmcl-app/tests/support/pack_launch_matrix.rs)
 - **游戏版本轴：** 另跑[安装规划对照](../crates/ylmcl-core/tests/install_plan_parity.rs)、[启动规划对照](../crates/ylmcl-core/tests/launch_plan.rs)与[classpath 回归](../crates/ylmcl-core/tests/classpath.rs)。不通过刷新整份 golden 来掩盖常见版本的变化。
