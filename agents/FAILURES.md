@@ -510,3 +510,11 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F103 · 模组包有标题图，不等于版本根目录有 icon.png
 
 同一外部版本池的三个有效实例只有 PCL 内置铁砧标记；实际游戏标题图分别由 CustomMainMenu、PackMenu 和 FancyMenu 选择，且一份在嵌套 game 目录。按格式读取本地声明和已启用的资源；PackMenu 的资源包缩略图不是整合包 Logo。原有自选图、固定位置图和保存的原发行图保持优先。真实 WebView 检查每个文件的实际解码尺寸，未匹配到可信图片时仍使用默认图。[识别及反例](../crates/ylmcl-app/src/version_pools/artwork.rs)
+
+## F104 · 清单识别数不是已启用的 Mod 文件数
+
+2026-12-03，Windows 本机 GTNH 2.8.4 / Minecraft 1.7.10 / Forge：Mod 管理列出 229 个已启用文件，对单首页只写“0 项 Mod”；展开原始数据才看到 unknown_files=229。这不证明玩家没装模组，也不能判定两边游戏相同。新版把未知项与识别数同时放到首屏；三种通路分别处理朋友清单、服主声明和公开下载清单。在同一真实实例复查；该结果不推广到其他整合包。验收现场见本轮 CURRENT。[展示与输入](../frontend/src/components/PlayChecklist.tsx) · [可重现界面检查](../frontend/tests/native-reading.browser.mjs)
+
+## F105 · 重绘排序行会丢掉当前键盘操作对象
+
+2026-12-03，签名服主套件 → 运行 → 工作台设置。未调整的模块顺序第一项“世界 ↑”可点但顺序不变；对第二项按 Enter，条目确实上移，重绘后 document.activeElement 却是 BODY。新版在边界说明不可上移，并在同一逻辑项上恢复焦点；未保存操作不改变其他服务器。[排序所有者](../server-suite-ui/console.js) · [签名套件真窗断言](../scripts/dual-upgrade-window.mjs)
