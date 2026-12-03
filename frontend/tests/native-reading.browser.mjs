@@ -60,8 +60,9 @@ try {
   await page.getByRole("heading", { name: "已收到授权，正在确认账号" }).waitFor();
   assert.equal(await page.getByRole("button", { name: "打开微软授权页" }).count(), 0);
   await page.getByRole("button", { name: "关闭对话框" }).click();
-  await page.route("**/NativeJava.tsx*", route => route.abort("failed"));
-  await page.getByRole("link", { name: "Java 环境", exact: true }).click();
+  // This route is lazy in both the standalone commit and the integrated native shell.
+  await page.route("**/pages/DownloadCenter.tsx*", route => route.abort("failed"));
+  await page.getByRole("link", { name: "下载中心", exact: true }).click();
   await page.getByRole("heading", { name: "这个页面没有正常打开" }).waitFor();
   await page.getByRole("link", { name: "返回开始游戏" }).click();
   await page.getByRole("heading", { name: "开始游戏", exact: true }).waitFor();
