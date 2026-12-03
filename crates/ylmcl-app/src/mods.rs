@@ -482,8 +482,27 @@ fn describe_row(
     enabled: bool,
     receipt: Option<&ResourceReceipt>,
 ) -> LocalModRow {
+    let description = read_jar_metadata(data_dir, path, &file_name);
+    row_with_description(
+        relative_path,
+        file_name,
+        path,
+        enabled,
+        receipt,
+        description,
+    )
+}
+
+fn row_with_description(
+    relative_path: String,
+    file_name: String,
+    path: &Path,
+    enabled: bool,
+    receipt: Option<&ResourceReceipt>,
+    description: (LocalModMetadata, Vec<ModIssue>),
+) -> LocalModRow {
     let size_bytes = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-    let (metadata, issues) = read_jar_metadata(data_dir, path, &file_name);
+    let (metadata, issues) = description;
     LocalModRow {
         row_id: row_id(&relative_path),
         file_name,
@@ -507,11 +526,22 @@ pub(crate) fn collect_rows(
     data_dir: &Path,
     instance_id: &str,
 ) -> Result<ListLocalModsResponse, CommandError> {
+    collect_rows_with(data_dir, instance_id, false)
+}
+
+fn collect_rows_with(
+    data_dir: &Path,
+    instance_id: &str,
+    use_index: bool,
+) -> Result<ListLocalModsResponse, CommandError> {
     let dirs = resource_install::resource_root(data_dir, instance_id)?;
     let root = dirs.root;
     let writable = dirs.writable;
     let mods_dir = writable.join("mods");
     let (disk, mut issues) = collect_disk_rows(&mods_dir)?;
+    let cache = (use_index && disk.len() >= 16)
+        .then(|| ylmcl_storage::jar_index::JarIndex::open(&data_dir.join("cache/jars")))
+        .flatten();
     let mut receipts = mod_receipts(data_dir, instance_id, &root);
     let mut rows = Vec::with_capacity(disk.len());
     for (base, files) in disk {
@@ -521,13 +551,30 @@ pub(crate) fn collect_rows(
             .expect("a row has a file");
         let relative_path = relative_path(&root, &writable, &base);
         let receipt = receipts.remove(&relative_path.to_ascii_lowercase());
-        let row = describe_row(
-            data_dir,
+        let read = || read_jar_metadata(data_dir, path, &base);
+        let description = match cache.as_ref() {
+            None => read(),
+            Some(index) => index
+                .describe(
+                    path,
+                    "player-mod-v2",
+                    |(meta, issues): &(LocalModMetadata, Vec<ModIssue>)| {
+                        issues.is_empty()
+                            && meta.icon_digest.as_ref().is_none_or(|hash| {
+                                data_dir.join("cache/rasters").join(hash).is_file()
+                            })
+                    },
+                    || Ok::<_, std::convert::Infallible>(read()),
+                )
+                .unwrap_or_else(|never| match never {}),
+        };
+        let row = row_with_description(
             relative_path,
             base,
             path,
             active.is_some(),
             receipt.as_ref(),
+            description,
         );
         issues.extend(row.issues.iter().map(|issue| VersionPoolIssue {
             path: path.to_path_buf(),
@@ -640,7 +687,8 @@ impl AppService {
         &self,
         request: ListLocalModsRequest,
     ) -> Result<ListLocalModsResponse, CommandError> {
-        collect_rows(self.require_data_dir()?, &request.instance_id)
+        let data = self.require_data_dir()?;
+        collect_rows_with(data, &request.instance_id, true)
     }
 
     /// Enable or disable one row. A managed row goes through the existing

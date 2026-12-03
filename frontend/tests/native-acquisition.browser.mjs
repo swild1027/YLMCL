@@ -1,3 +1,4 @@
+import {casePage,recordFailure} from "./caseTrace.mjs";
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
 const require = createRequire(import.meta.url);
@@ -7,7 +8,7 @@ const browser = await chromium.launch({
   executablePath: process.env.BROWSER_EXECUTABLE,
 });
 try {
-  const page = await browser.newPage();
+  const page = await casePage(browser);
   await page.addInitScript(() => {
     window.__calls = [];
     window.__TAURI_INTERNALS__ = {
@@ -183,6 +184,9 @@ try {
   console.log(
     "PASS: native empty-user catalog confirmation, persisted retry identity and existing task observer navigation",
   );
+} catch (error) {
+  await recordFailure(browser);
+  throw error;
 } finally {
   await browser.close();
 }

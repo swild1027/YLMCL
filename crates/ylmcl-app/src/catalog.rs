@@ -688,23 +688,24 @@ fn parse_maven_versions(
 ) -> Result<Vec<String>, CommandError> {
     let text =
         std::str::from_utf8(bytes).map_err(|_| bad_manifest("Maven catalog is not UTF-8"))?;
-    if !text.contains("<metadata")
-        || !text.contains("</metadata>")
-        || !text.contains("<versions>")
-        || !text.contains("</versions>")
-    {
-        return Err(bad_manifest("invalid Maven version catalog"));
-    }
+    let document = roxmltree::Document::parse(text)
+        .map_err(|error| bad_manifest(format!("invalid Maven version catalog: {error}")))?;
+    let root = document.root_element();
+    let list = root
+        .has_tag_name("metadata")
+        .then_some(root)
+        .and_then(|node| node.children().find(|n| n.has_tag_name("versioning")))
+        .and_then(|node| node.children().find(|n| n.has_tag_name("versions")))
+        .ok_or_else(|| bad_manifest("missing Maven version list"))?;
     let mut versions = Vec::new();
-    for tail in text.split("<version>").skip(1) {
-        let Some((coordinate, _)) = tail.split_once("</version>") else {
-            return Err(bad_manifest("unterminated Maven version"));
-        };
-        if let Some(version) = coordinate.trim().strip_prefix(prefix) {
-            let version = if neo { coordinate.trim() } else { version };
+    let mut seen = std::collections::HashSet::new();
+    for element in list.children().filter(|n| n.has_tag_name("version")) {
+        let coordinate = element.text().unwrap_or_default().trim();
+        if let Some(component) = coordinate.strip_prefix(prefix) {
+            let version = if neo { coordinate } else { component };
             source::validate_segment(version, "catalog component version")?;
-            if !versions.iter().any(|known| known == version) {
-                versions.push(version.to_string());
+            if seen.insert(version) {
+                versions.push(version.to_owned());
             }
         }
     }
@@ -1359,6 +1360,15 @@ mod tests {
         );
         task.abort();
     }
+    #[test]
+    fn maven_ignores_comments_and_versions_outside_the_catalog() {
+        let xml = b"<metadata><version>1.20.1-99</version><versioning><versions><!-- <version>1.20.1-98</version> --><version>1.20.1-47.2</version></versions></versioning></metadata>";
+        assert_eq!(
+            parse_maven_versions(xml, "1.20.1-", false).unwrap(),
+            ["47.2"]
+        );
+    }
+
     #[tokio::test]
     async fn damaged_or_empty_maven_mirrors_do_not_hide_the_official_release() {
         use tokio::{

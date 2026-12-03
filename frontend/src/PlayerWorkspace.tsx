@@ -1,3 +1,4 @@
+import ErrorBoundary from "./components/ErrorBoundary";
 import {
   readLauncherAppearance,
   saveLauncherAppearance,
@@ -741,10 +742,25 @@ export default function PlayerWorkspace({suiteInstalled, openExtensions, openSer
               onAccounts={() => setDialog("account")}
             />
           ))}
+        {dialog === "account" && (
+          <Dialog title={nativeMode ? "账号管理" : "玩家与账号"} wide={nativeMode} onClose={() => setDialog(null)}>
+            <ErrorBoundary fallback={
+              <div className="dialog-body" role="alert">
+                账号页面未能打开。可以关闭窗口继续使用启动器，或重新加载后再试。
+                <button className="button" onClick={() => location.reload()}>重新加载</button>
+              </div>
+            }>
+              <Suspense fallback={<div className="dialog-body" aria-busy="true"><PageSkeleton /></div>}>
+                {nativeMode ? <NativeAccountDialog onClose={() => setDialog(null)} notify={notify} />
+                  : <AccountDialog onClose={() => setDialog(null)} notify={notify} />}
+              </Suspense>
+            </ErrorBoundary>
+          </Dialog>
+        )}
         <Suspense
           fallback={
             <Dialog
-              title={dialog === "account" ? "玩家与账号" : "正在打开"}
+              title="正在打开"
               wide
               onClose={() => {
                 setDialog(null);
@@ -766,15 +782,6 @@ export default function PlayerWorkspace({suiteInstalled, openExtensions, openSer
               onCreated={select}
               notify={notify}
             />
-          ) : dialog === "account" ? (
-            mode === "native" ? (
-              <NativeAccountDialog
-                onClose={() => setDialog(null)}
-                notify={notify}
-              />
-            ) : (
-              <AccountDialog onClose={() => setDialog(null)} notify={notify} />
-            )
           ) : null}
           {managed && (
             <InstanceDialog

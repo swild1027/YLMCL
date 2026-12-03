@@ -206,23 +206,36 @@ pub async fn launch_instance(
                 &observe,
             )
             .await?;
+        let owner = report.instance_id.clone().zip(report.session_id.clone());
+        let service = service_app
+            .state::<std::sync::Arc<AppService>>()
+            .inner()
+            .clone();
+        let observe_window = move |stage| {
+            observe(stage);
+            if let Some((instance, session)) = &owner {
+                if let Err(e) = service.record_window_observation(instance, session, stage) {
+                    eprintln!("window observation not persisted: {}", e.message);
+                }
+            }
+        };
         #[cfg(windows)]
         if report.state == ylmcl_contract::LaunchState::ProcessStarted {
-            observe(ylmcl_contract::LaunchStage::WaitingForWindow);
+            observe_window(ylmcl_contract::LaunchStage::WaitingForWindow);
             crate::window_memory::watch_game(
                 service_app,
                 report.pid,
                 close_after_window.unwrap_or(true),
                 minimize_after_window.unwrap_or(false),
                 finished,
-                observe,
+                observe_window,
             );
         }
         #[cfg(not(windows))]
         {
             let _ = (close_after_window, minimize_after_window);
             drop(finished);
-            observe(ylmcl_contract::LaunchStage::WindowDetectionUnavailable);
+            observe_window(ylmcl_contract::LaunchStage::WindowDetectionUnavailable);
         }
         Ok(report)
     })

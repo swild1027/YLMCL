@@ -1,3 +1,4 @@
+import {casePage,recordFailure} from "./caseTrace.mjs";
 // Exercise the hand-off independently of OS cursor motion or the current monitor DPI.
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -8,7 +9,7 @@ const browser = await chromium.launch({
   executablePath: process.env.BROWSER_EXECUTABLE,
 });
 try {
-  const page = await browser.newPage({
+  const page = await casePage(browser, {
     viewport: { width: 1000, height: 720 },
     deviceScaleFactor: 2,
   });
@@ -170,6 +171,9 @@ try {
   console.log(
     "PASS border race, signed/DPI coordinates, stale replies, one in-flight read, transient failure, focus loss and disposal",
   );
+} catch (error) {
+  await recordFailure(browser);
+  throw error;
 } finally {
   await browser.close();
 }

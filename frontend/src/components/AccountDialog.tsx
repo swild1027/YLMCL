@@ -10,7 +10,6 @@ import {
   UserRound,
   Shirt,
 } from "lucide-react";
-import Dialog from "./Dialog";
 import { useLauncher } from "../lib/store";
 import { getErrorMessage } from "../lib/gateway";
 import type { Account } from "../lib/types";
@@ -59,7 +58,7 @@ export default function AccountDialog({
     }
   }
   return (
-    <Dialog title="玩家与账号" onClose={onClose}>
+    <>
       <div className="dialog-body">
         <p className="preview-hint">
           本地演示账号 · 不请求认证服务，不收集密码或令牌。
@@ -328,6 +327,6 @@ export default function AccountDialog({
           </button>
         )}
       </footer>
-    </Dialog>
+    </>
   );
 }

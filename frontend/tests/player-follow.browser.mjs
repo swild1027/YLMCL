@@ -1,3 +1,4 @@
+import {casePage,recordFailure} from "./caseTrace.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
@@ -8,7 +9,7 @@ const browser = await chromium.launch({
   args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"],
 });
 try {
-  const page = await browser.newPage({
+  const page = await casePage(browser, {
     viewport: { width: 1280, height: 820 },
   });
   await page.goto(process.env.FRONTEND_URL || "http://127.0.0.1:1420");
@@ -197,6 +198,9 @@ try {
   console.log(
     "PASS cold and warm wardrobe opens use one modal each; focus, sidebar tracking and GPU recovery are preserved",
   );
+} catch (error) {
+  await recordFailure(browser);
+  throw error;
 } finally {
   await browser.close();
 }

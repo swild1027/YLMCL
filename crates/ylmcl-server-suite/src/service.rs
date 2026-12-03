@@ -442,6 +442,7 @@ impl Service {
         let _disk = if matches!(
             op,
             "verifyBackup"
+                | "extensionEnvironment"
                 | "createOnlinePoint"
                 | "applyWorldPoint"
                 | "createWorldPoint"
@@ -507,9 +508,13 @@ impl Service {
         }
         match op {
             "pointActivity" => return crate::worldpoints::activity::read(&dir),
+            "extensionEnvironment" => {
+                let _guard = registry::guard(&self.data, id, &root)?;
+                return crate::environment::observe(&root);
+            }
             "extensionInventory" => {
                 let _guard = registry::guard(&self.data, id, &root)?;
-                return crate::extension_inventory::inventory(&root);
+                return crate::extension_inventory::inventory(&root, Some(&dir.join("cache/jars")));
             }
             "worldPoints" => return crate::worldpoints::list(&dir),
             "worldPointRestoreOptions" => {

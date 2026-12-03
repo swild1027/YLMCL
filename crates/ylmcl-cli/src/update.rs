@@ -7,6 +7,7 @@
 //! Format failures are loud (an `Err`); a transport failure is the only
 //! outcome a caller may handle silently.
 
+#[cfg(test)]
 use std::cmp::Ordering;
 use std::fmt;
 
@@ -191,143 +192,19 @@ pub fn evaluate(
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Version {
-    numbers: Vec<u64>,
-    prerelease: Vec<Identifier>,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum Identifier {
-    Numeric(u64),
-    Text(String),
-}
-
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Version(ylmcl_core::product_version::ProductVersion);
 impl Version {
     pub fn parse(raw: &str) -> Result<Self, UpdateError> {
-        let raw = raw.trim();
-        if raw.is_empty() {
-            return Err(UpdateError::InvalidVersion(raw.to_string()));
-        }
-        let without_build = raw.split('+').next().unwrap_or(raw);
-        let (core, prerelease) = match without_build.split_once('-') {
-            Some((core, prerelease)) => (core, Some(prerelease)),
-            None => (without_build, None),
-        };
-        let mut numbers = Vec::new();
-        for part in core.split('.') {
-            if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
-                return Err(UpdateError::InvalidVersion(raw.to_string()));
-            }
-            if part.len() > 1 && part.starts_with('0') {
-                return Err(UpdateError::InvalidVersion(raw.to_string()));
-            }
-            let number = part
-                .parse::<u64>()
-                .map_err(|_| UpdateError::InvalidVersion(raw.to_string()))?;
-            numbers.push(number);
-        }
-        if numbers.is_empty() {
-            return Err(UpdateError::InvalidVersion(raw.to_string()));
-        }
-        let mut identifiers = Vec::new();
-        if let Some(prerelease) = prerelease {
-            if prerelease.is_empty() {
-                return Err(UpdateError::InvalidVersion(raw.to_string()));
-            }
-            for part in prerelease.split('.') {
-                if part.is_empty() {
-                    return Err(UpdateError::InvalidVersion(raw.to_string()));
-                }
-                if part.bytes().all(|byte| byte.is_ascii_digit()) {
-                    if part.len() > 1 && part.starts_with('0') {
-                        return Err(UpdateError::InvalidVersion(raw.to_string()));
-                    }
-                    let number = part
-                        .parse::<u64>()
-                        .map_err(|_| UpdateError::InvalidVersion(raw.to_string()))?;
-                    identifiers.push(Identifier::Numeric(number));
-                } else if part
-                    .bytes()
-                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-                {
-                    identifiers.push(Identifier::Text(part.to_string()));
-                } else {
-                    return Err(UpdateError::InvalidVersion(raw.to_string()));
-                }
-            }
-        }
-        Ok(Self {
-            numbers,
-            prerelease: identifiers,
-        })
+        ylmcl_core::product_version::ProductVersion::parse(raw)
+            .map(Self)
+            .map_err(|_| UpdateError::InvalidVersion(raw.to_string()))
     }
 }
-
 impl fmt::Display for Version {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let core = self
-            .numbers
-            .iter()
-            .map(u64::to_string)
-            .collect::<Vec<_>>()
-            .join(".");
-        write!(f, "{core}")?;
-        if !self.prerelease.is_empty() {
-            let pre = self
-                .prerelease
-                .iter()
-                .map(|identifier| match identifier {
-                    Identifier::Numeric(value) => value.to_string(),
-                    Identifier::Text(value) => value.clone(),
-                })
-                .collect::<Vec<_>>()
-                .join(".");
-            write!(f, "-{pre}")?;
-        }
-        Ok(())
+        self.0.fmt(f)
     }
-}
-
-impl PartialOrd for Version {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-impl Ord for Version {
-    fn cmp(&self, other: &Self) -> Ordering {
-        let width = self.numbers.len().max(other.numbers.len());
-        for index in 0..width {
-            let left = self.numbers.get(index).copied().unwrap_or(0);
-            let right = other.numbers.get(index).copied().unwrap_or(0);
-            match left.cmp(&right) {
-                Ordering::Equal => {}
-                other => return other,
-            }
-        }
-        match (self.prerelease.is_empty(), other.prerelease.is_empty()) {
-            (true, true) => Ordering::Equal,
-            (true, false) => Ordering::Greater,
-            (false, true) => Ordering::Less,
-            (false, false) => compare_prerelease(&self.prerelease, &other.prerelease),
-        }
-    }
-}
-
-fn compare_prerelease(left: &[Identifier], right: &[Identifier]) -> Ordering {
-    for (a, b) in left.iter().zip(right.iter()) {
-        let order = match (a, b) {
-            (Identifier::Numeric(a), Identifier::Numeric(b)) => a.cmp(b),
-            (Identifier::Numeric(_), Identifier::Text(_)) => Ordering::Less,
-            (Identifier::Text(_), Identifier::Numeric(_)) => Ordering::Greater,
-            (Identifier::Text(a), Identifier::Text(b)) => a.cmp(b),
-        };
-        if order != Ordering::Equal {
-            return order;
-        }
-    }
-    left.len().cmp(&right.len())
 }
 
 #[cfg(test)]

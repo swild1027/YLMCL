@@ -66,20 +66,13 @@ pub fn materialize_launch_natives(
     fs::create_dir_all(parent).map_err(|error| failed(parent, error.to_string()))?;
     fs::create_dir_all(&staging).map_err(|error| failed(&staging, error.to_string()))?;
     for archive in archives {
-        let bytes =
-            fs::read(&archive.path).map_err(|error| failed(&archive.path, error.to_string()))?;
-        if archive
-            .sha1
-            .as_ref()
-            .is_some_and(|sha| !sha.eq_ignore_ascii_case(&sha1_hex(&bytes)))
-        {
-            return Err(failed(
-                &archive.path,
-                "native archive SHA-1 does not match".into(),
-            ));
-        }
-        crate::zip::extract_zip(&bytes, &staging, &archive.excludes)
-            .map_err(|error| failed(&archive.path, error))?;
+        crate::zip::extract_file(
+            &archive.path,
+            &staging,
+            &archive.excludes,
+            archive.sha1.as_deref(),
+        )
+        .map_err(|error| failed(&archive.path, error))?;
     }
     fs::rename(&staging, destination).map_err(|error| failed(destination, error.to_string()))
 }

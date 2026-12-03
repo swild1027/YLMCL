@@ -56,6 +56,13 @@ pub fn list(root: &Path) -> Result<Value, String> {
     scan(root, false)
 }
 pub(crate) fn scan(root: &Path, include_disabled: bool) -> Result<Value, String> {
+    scan_with_index(root, include_disabled, None)
+}
+pub(crate) fn scan_with_index(
+    root: &Path,
+    include_disabled: bool,
+    index: Option<&ylmcl_storage::jar_index::JarIndex>,
+) -> Result<Value, String> {
     let dir = root.join("plugins");
     if !dir.exists() {
         return Ok(json!([]));
@@ -69,8 +76,11 @@ pub(crate) fn scan(root: &Path, include_disabled: bool) -> Result<Value, String>
         if !enabled && !(include_disabled && file.ends_with(".jar.disabled")) {
             continue;
         }
-        let mut row =
-            describe(&path).unwrap_or_else(|e| json!({"name":file,"file":file,"error":e}));
+        let mut row = match index {
+            Some(i) => i.describe(&path, "server-plugin-v1", |_| true, || describe(&path)),
+            None => describe(&path),
+        }
+        .unwrap_or_else(|e| json!({"name":file,"file":file,"error":e}));
         row["enabledOnDisk"] = json!(enabled);
         row["type"] = json!("plugin");
         items.push(row);

@@ -12,6 +12,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+#[cfg(test)]
+fn interrupt(point: &str) {
+    if std::env::var_os("YLMCL_ROLLBACK_CUT").as_deref() == Some(point.as_ref()) {
+        std::process::exit(74);
+    }
+}
+
 const JOURNAL: &str = "rollback-pending.json";
 type Manifest = BTreeMap<String, String>;
 
@@ -225,6 +232,8 @@ pub(crate) fn recover(root: &Path, data: &Path) -> Result<(), String> {
                 if moved_old {
                     mkdir_parent(&live)?;
                     fs::rename(old, live).map_err(|e| e.to_string())?;
+                    #[cfg(test)]
+                    interrupt("recover-step");
                 }
             }
         }
@@ -294,14 +303,20 @@ fn publish(
             if step.existed {
                 mkdir_parent(&old)?;
                 fs::rename(&live, old).map_err(|e| e.to_string())?;
+                #[cfg(test)]
+                interrupt("old-moved");
             }
             if !removals.contains(&step.path) {
                 mkdir_parent(&live)?;
                 fs::rename(next.join(&step.path), &live).map_err(|e| e.to_string())?;
+                #[cfg(test)]
+                interrupt("new-published");
             }
         }
         tx.committed = true;
         store(&journal, &json!(tx))?;
+        #[cfg(test)]
+        interrupt("committed");
         Ok::<(), String>(())
     })();
     if let Err(recovery) = recover(root, data) {
@@ -411,6 +426,88 @@ pub(crate) fn publish_worlds(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn interruption_child() {
+        let Some(lab) = std::env::var_os("YLMCL_ROLLBACK_LAB").map(PathBuf::from) else {
+            return;
+        };
+        let root = lab.join("server");
+        let data = lab.join("manager");
+        let vault = lab.join("vault");
+        if std::env::var("YLMCL_ROLLBACK_PHASE").unwrap() == "recover" {
+            recover(&root, &data).unwrap();
+            return;
+        }
+        let id = fs::read_to_string(lab.join("id")).unwrap();
+        let scope = Scope {
+            world: false,
+            config: true,
+        };
+        let p = preview(&vault, &id, scope).unwrap();
+        apply(
+            &root,
+            &data,
+            &vault,
+            &id,
+            scope,
+            p["token"].as_str().unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn process_exit_in_publish_and_recovery_preserves_world_and_one_config_generation() {
+        use std::process::Command;
+        for point in ["old-moved", "new-published", "committed"] {
+            let lab = tempfile::tempdir().unwrap();
+            let root = lab.path().join("server");
+            let data = lab.path().join("manager");
+            let vault = lab.path().join("vault");
+            fs::create_dir_all(&data).unwrap();
+            put(&root, "server.properties", "motd=archive");
+            put(&root, "world/level.dat", "unchanged world");
+            let id = backup::backup(&root, &vault).unwrap()["id"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            fs::write(lab.path().join("id"), id).unwrap();
+            put(&root, "server.properties", "motd=live");
+            let run = |mode: &str, fault: &str, expected: i32| {
+                let output = Command::new(std::env::current_exe().unwrap())
+                    .args(["--exact", "rollback::tests::interruption_child"])
+                    .env("YLMCL_ROLLBACK_LAB", lab.path())
+                    .env("YLMCL_ROLLBACK_PHASE", mode)
+                    .env("YLMCL_ROLLBACK_CUT", fault)
+                    .output()
+                    .unwrap();
+                assert_eq!(
+                    output.status.code(),
+                    Some(expected),
+                    "{}",
+                    String::from_utf8_lossy(&output.stdout)
+                );
+            };
+            run("apply", point, 74);
+            if point != "committed" {
+                run("recover", "recover-step", 74);
+            }
+            run("recover", "", 0);
+            assert_eq!(
+                fs::read_to_string(root.join("server.properties")).unwrap(),
+                if point == "committed" {
+                    "motd=archive"
+                } else {
+                    "motd=live"
+                }
+            );
+            assert_eq!(
+                fs::read_to_string(root.join("world/level.dat")).unwrap(),
+                "unchanged world"
+            );
+            assert!(!data.join(JOURNAL).exists());
+        }
+    }
 
     fn put(root: &Path, path: &str, value: &str) {
         let file = root.join(path);

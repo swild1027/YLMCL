@@ -12,6 +12,7 @@ pub mod installer_java;
 pub mod installer_package;
 pub mod installer_run;
 mod lock;
+pub mod mod_dependencies;
 mod natives;
 mod prefetch;
 mod revision;
@@ -1659,17 +1660,12 @@ impl InstallOrchestrator {
                     &mut bytes_downloaded,
                 )
                 .await?;
-            let bytes = std::fs::read(&blob).map_err(|source| OrchestratorError::Natives {
-                archive: blob.clone(),
-                reason: source.to_string(),
-            })?;
-            // Native archives are executed by the JVM; verify the bytes that
-            // are about to be extracted, after the per-sha lock has ended.
-            verified_blob_bytes(&sha, &bytes).map_err(|reason| OrchestratorError::Natives {
-                archive: blob.clone(),
-                reason,
-            })?;
-            let files = match zip::extract_zip(&bytes, &natives_staged, &native.excludes) {
+            let files = match zip::extract_file(
+                &blob,
+                &natives_staged,
+                &native.excludes,
+                Some(sha.as_str()),
+            ) {
                 Ok(files) => files,
                 Err(reason) => {
                     std::fs::remove_dir_all(&natives_staged)

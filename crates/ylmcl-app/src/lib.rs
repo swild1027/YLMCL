@@ -29,6 +29,7 @@ mod catalog;
 mod checklist;
 mod credentials;
 mod curseforge;
+mod environment;
 mod export;
 mod install;
 pub mod install_events;
@@ -57,6 +58,7 @@ mod modpack;
 mod mods;
 mod player;
 mod raster;
+mod recipe;
 mod resource_install;
 mod resource_names;
 mod resource_source;
@@ -91,6 +93,7 @@ pub use job::{job_event_to_dto, JobEvent, JobOutcome};
 pub use metadata::DEFAULT_MANIFEST_URL;
 pub use resource_source::DEFAULT_MODRINTH_API_URL;
 pub use source::{DEFAULT_FABRIC_META_URL, DEFAULT_FORGE_MAVEN_URL, DEFAULT_NEOFORGE_MAVEN_URL};
+pub use ylmcl_core::product_version::ProductVersion;
 pub use ylmcl_download::{AdaptiveConfig, CancelToken as ExtensionTransferControl};
 
 use job::Job;
@@ -641,6 +644,10 @@ impl AppService {
         let mut attempt = launch_attempt::Attempt::begin(self, &request, resume).await?;
         let result = async {
             if let Some(path) = force_java {
+                observe(ylmcl_contract::LaunchStage::SelectingJava);
+                if let Some(a) = &mut attempt {
+                    a.observe(ylmcl_contract::LaunchStage::SelectingJava);
+                }
                 request.java = Some(self.java_executable(path).await?);
             }
             self.launch_with_java(request, mode, settled, observe, attempt.as_mut())
@@ -659,8 +666,11 @@ impl AppService {
         java_mode: java_settings::LaunchJavaMode,
         settled: Option<tokio::sync::oneshot::Sender<()>>,
         observe: &(dyn Fn(ylmcl_contract::LaunchStage) + Send + Sync),
-        attempt: Option<&mut launch_attempt::Attempt>,
+        mut attempt: Option<&mut launch_attempt::Attempt>,
     ) -> Result<LaunchReport, CommandError> {
+        if let Some(a) = attempt.as_deref_mut() {
+            a.observe(ylmcl_contract::LaunchStage::CheckingIdentity);
+        }
         observe(ylmcl_contract::LaunchStage::CheckingIdentity);
         if self.inner.lock().unwrap().shutting_down {
             return Err(CommandError::invalid_argument("launcher is shutting down"));

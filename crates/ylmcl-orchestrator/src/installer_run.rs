@@ -22,7 +22,7 @@ use ylmcl_download::CancelToken;
 use ylmcl_storage::{sha1_file, sha1_file_blocking};
 
 use crate::installer::{InstallerProfile, InstallerSide, PlanArg, PlanContext, PlannedStep};
-use crate::zip::extract_zip;
+use crate::zip::extract_file;
 
 /// Everything one installer run needs before the first processor starts.
 pub struct InstallerRunConfig {
@@ -160,9 +160,7 @@ pub async fn run_profile_observed(
         .plan(&context)
         .map_err(|error| InstallerRunError::Profile(error.to_string()))?;
     let data_root = config.root.join(".ylmcl-installer");
-    let installer_bytes = std::fs::read(&config.installer_jar)
-        .map_err(|error| InstallerRunError::Io(error.to_string()))?;
-    extract_zip(&installer_bytes, &data_root, &[])
+    extract_file(&config.installer_jar, &data_root, &[], None)
         .map_err(|error| InstallerRunError::Io(format!("extract installer: {error}")))?;
 
     let mut report = InstallerRunReport::default();

@@ -296,7 +296,7 @@
   padding: 0;
 }
 
-.version-group .version-row:last-child {
+.version-group > .version-row:last-child {
   margin-bottom: 8px;
 }
 

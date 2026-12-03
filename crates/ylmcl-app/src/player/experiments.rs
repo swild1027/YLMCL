@@ -44,11 +44,12 @@ fn tree(
             )?;
         }
     } else if meta.is_file() {
-        let bytes = if let Some(dst) = dst {
+        let digest = if let Some(dst) = dst {
             if dst.try_exists().map_err(error)? {
                 return Err(invalid("试验材料的目标路径冲突。"));
             }
-            reflink_copy::reflink_or_copy(src, dst).map_err(error)?;
+            let (digest, _) =
+                ylmcl_storage::copy_hash::copy_sha256(src, dst, true).map_err(error)?;
             let mut permissions = fs::metadata(dst).map_err(error)?.permissions();
             if permissions.readonly() {
                 #[cfg(windows)]
@@ -66,21 +67,11 @@ fn tree(
                 }
                 fs::set_permissions(dst, permissions).map_err(error)?;
             }
-            dst
+            digest
         } else {
-            src
+            ylmcl_storage::copy_hash::sha256_file(src).map_err(error)?
         };
-        let mut file = fs::File::open(bytes).map_err(error)?;
-        let mut hash = Sha256::new();
-        let mut buf = vec![0; 64 * 1024];
-        loop {
-            let n = file.read(&mut buf).map_err(error)?;
-            if n == 0 {
-                break;
-            }
-            hash.update(&buf[..n]);
-        }
-        facts.insert(label.into(), format!("{:x}", hash.finalize()));
+        facts.insert(label.into(), digest);
     } else {
         return Err(invalid("试验不能复制特殊文件。"));
     }
@@ -391,6 +382,55 @@ impl AppService {
         } else {
             None
         };
+        if let Some(TrialChange::ModGroup {
+            candidates,
+            token,
+            group,
+        }) = &spec.change
+        {
+            let environment_view = crate::environment::ResolvedEnvironment::capture(
+                self,
+                environment.id(),
+                crate::environment::Projection::Trials,
+            )?;
+            let proposed = environment_view.trial_plan(candidates)?;
+            if &proposed.token != token || !proposed.plan.unresolved.is_empty() {
+                return Err(invalid("候选环境或依赖已经改变，请重新准备分组。"));
+            }
+            let disabled = match group {
+                Some(i) => proposed
+                    .plan
+                    .groups
+                    .get(*i)
+                    .ok_or_else(|| invalid("未知排查分组"))?
+                    .disabled
+                    .as_slice(),
+                None => &[],
+            };
+            // Verify the actual private copies, not just a previously observed source.
+            for (name, digest) in &environment_view.snapshot.files {
+                let file = checked_under(&dst, &Path::new("mods").join(segment(name)?))?;
+                if digest.as_ref()
+                    != Some(&ylmcl_storage::sha1_file_blocking(&file).map_err(error)?)
+                {
+                    return Err(invalid("副本与分组预览的输入不一致"));
+                }
+            }
+            for name in disabled {
+                let rel = Path::new("mods").join(segment(name)?);
+                let file = checked_under(&dst, &rel)?;
+                let disabled = rel.with_extension("jar.disabled");
+                let to = checked_under(&dst, &disabled)?;
+                if to.try_exists().map_err(error)? {
+                    return Err(invalid("副本中已有同名停用文件"));
+                }
+                fs::rename(file, to).map_err(error)?;
+                let old = facts
+                    .remove(&rel)
+                    .ok_or_else(|| invalid("副本缺少已核验摘要"))?;
+                facts.insert(disabled, old);
+            }
+        }
         if let Some(
             change @ (TrialChange::EnableMod { row_id }
             | TrialChange::DisableMod { row_id }
@@ -667,6 +707,9 @@ impl AppService {
                 TrialChange::EnableMod { row_id } => format!("启用 {row_id}"),
                 TrialChange::DisableMod { row_id } => format!("停用 {row_id}"),
                 TrialChange::ReplaceMod { row_id, .. } => format!("更换 {row_id}"),
+                TrialChange::ModGroup { group, .. } => {
+                    group.map_or_else(|| "完整基线环境".into(), |i| format!("依赖分组 {}", i + 1))
+                }
                 TrialChange::Java { .. } => "切换 Java".into(),
                 TrialChange::Memory { .. } => "调整内存".into(),
                 TrialChange::GarbageCollector { .. } => "切换垃圾回收器".into(),

@@ -43,3 +43,39 @@ pub async fn save_play_checklist(snapshot: String) -> Result<bool, CommandError>
     .await
     .map_err(|e| CommandError::invalid_argument(e.to_string()))?
 }
+
+#[tauri::command]
+pub async fn save_environment_recipe(
+    app: AppHandle,
+    instance_id: String,
+    token: String,
+) -> Result<bool, CommandError> {
+    use tauri::Manager;
+    let path = tauri::async_runtime::spawn_blocking(|| {
+        rfd::FileDialog::new()
+            .add_filter("Modrinth 环境配方", &["mrpack"])
+            .set_file_name("Minecraft-environment.mrpack")
+            .save_file()
+    })
+    .await
+    .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+    let Some(path) = path else {
+        return Ok(false);
+    };
+    app.state::<std::sync::Arc<AppService>>()
+        .export_environment_recipe(&instance_id, &token, &path)
+        .await?;
+    Ok(true)
+}
+
+#[tauri::command]
+pub fn compare_extension_snapshots(
+    base: serde_json::Value,
+    local: serde_json::Value,
+    candidate: serde_json::Value,
+) -> Result<serde_json::Value, CommandError> {
+    serde_json::to_value(ylmcl_contract::compare_extension_snapshots(
+        &base, &local, &candidate,
+    )?)
+    .map_err(|e| CommandError::invalid_argument(e.to_string()))
+}

@@ -605,6 +605,8 @@ impl InstallTransaction {
             let _ = self.write_manifest().await;
             return Err(error);
         }
+        #[cfg(all(feature = "fault-lab", debug_assertions))]
+        interrupt("committed");
         Ok(CommittedInstall { transaction: self })
     }
 
@@ -716,9 +718,17 @@ impl InstallTransaction {
         })?;
         write_atomic(&applied, &bytes).await?;
 
+        #[cfg(all(feature = "fault-lab", debug_assertions))]
+        if std::env::var_os("YLMCL_TXN_TEST_CRASH").as_deref() == Some("disk-full".as_ref()) {
+            return Err(io_error(
+                "publish_material",
+                &target,
+                std::io::Error::new(std::io::ErrorKind::StorageFull, "fault-lab: disk full"),
+            ));
+        }
         atomic_replace(&staged, &target).await?;
-        #[cfg(test)]
-        crash_tests::interrupt(if entry.is_marker {
+        #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
+        interrupt(if entry.is_marker {
             "marker"
         } else {
             "material"
@@ -1031,8 +1041,8 @@ async fn rollback_manifest(manifest: &Manifest, staging: &Path) -> Result<usize,
     for entry in manifest.entries.iter().rev() {
         if rollback_entry(&manifest.target_root, staging, entry).await? {
             restored += 1;
-            #[cfg(test)]
-            crash_tests::interrupt("recovery");
+            #[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
+            interrupt("recovery");
         }
     }
     Ok(restored)
@@ -1229,6 +1239,13 @@ async fn hash_file(path: &Path) -> Result<String, StorageError> {
         hasher.update(&buffer[..read]);
     }
     Ok(hex::encode(hasher.finalize()))
+}
+
+#[cfg(any(test, all(feature = "fault-lab", debug_assertions)))]
+fn interrupt(point: &str) {
+    if std::env::var_os("YLMCL_TXN_TEST_CRASH").as_deref() == Some(point.as_ref()) {
+        std::process::exit(73);
+    }
 }
 
 #[cfg(test)]

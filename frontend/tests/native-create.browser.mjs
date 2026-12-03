@@ -1,3 +1,4 @@
+import {casePage,recordFailure} from "./caseTrace.mjs";
 // Run against `pnpm dev:native`; PLAYWRIGHT_MODULE and BROWSER_EXECUTABLE
 // identify an existing Playwright installation and Chromium-compatible browser.
 import { createRequire } from "node:module";
@@ -9,7 +10,7 @@ const browser = await chromium.launch({
   executablePath: process.env.BROWSER_EXECUTABLE,
 });
 try {
-  const page = await browser.newPage();
+  const page = await casePage(browser);
   await page.addInitScript(() => {
     const calls = [];
     let instances = [];
@@ -148,6 +149,9 @@ try {
   console.log(
     "PASS: native first run, create and install, unreadable records and technical details",
   );
+} catch (error) {
+  await recordFailure(browser);
+  throw error;
 } finally {
   await browser.close();
 }

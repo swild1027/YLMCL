@@ -39,10 +39,27 @@ pub enum PlayerRequest {
     ResourceCost {
         request: ResourceInstallRequest,
     },
+    CheckServerRequirements {
+        local: String,
+        requirements: Vec<ServerRule>,
+    },
     CompareForServer {
         local: String,
         friend: String,
         requirements: Vec<ServerRule>,
+    },
+    EnvironmentRecipe {
+        instance_id: String,
+    },
+    ExportEnvironmentRecipe {
+        instance_id: String,
+        token: String,
+        target: PathBuf,
+    },
+    PlanModTrials {
+        instance_id: String,
+        #[serde(default)]
+        candidates: Vec<String>,
     },
     SuggestTrials {
         instance_id: String,
@@ -137,6 +154,8 @@ pub enum PlayerRequest {
 #[derive(Debug, Serialize)]
 #[serde(tag = "kind", content = "value", rename_all = "snake_case")]
 pub enum PlayerResult {
+    Recipe(EnvironmentRecipe),
+    ModTrialPlan(ModTrialPlan),
     Donors(Vec<PathBuf>),
     Indexed(usize),
     Map(MaterialMap),
@@ -245,9 +264,28 @@ pub struct DiagnosticCandidate {
     pub version: Option<String>,
     pub error_lines: Vec<usize>,
 }
+#[derive(Debug, Serialize)]
+pub struct EnvironmentRecipe {
+    pub index: serde_json::Value,
+    pub manual: Vec<serde_json::Value>,
+    pub unreadable: usize,
+    pub token: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct ModTrialPlan {
+    pub token: String,
+    pub plan: ylmcl_core::environment::GroupPlan,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub enum TrialChange {
+    ModGroup {
+        candidates: Vec<String>,
+        token: String,
+        group: Option<usize>,
+    },
     Java {
         selection: crate::JavaSelection,
     },

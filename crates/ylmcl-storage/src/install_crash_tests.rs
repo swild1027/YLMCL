@@ -1,11 +1,6 @@
 use super::*;
 use std::process::{Command, Stdio};
 
-pub(super) fn interrupt(point: &str) {
-    if std::env::var_os("YLMCL_TXN_TEST_CRASH").as_deref() == Some(point.as_ref()) {
-        std::process::exit(73);
-    }
-}
 #[tokio::test]
 async fn publishing_child() {
     let Some(root) = std::env::var_os("YLMCL_TXN_TEST_ROOT").map(PathBuf::from) else {

@@ -116,3 +116,9 @@ pub async fn restore_portable_settings(
 ) -> Result<(), CommandError> {
     with_service(app, move |s| s.restore_portable_settings(prefs, expected)).await
 }
+
+#[tauri::command]
+pub fn newer_launcher_version(candidate: String, current: String) -> Result<bool, String> {
+    use ylmcl_app::ProductVersion;
+    Ok(ProductVersion::parse(&candidate)? > ProductVersion::parse(&current)?)
+}

@@ -10,9 +10,11 @@
 
 pub mod atomic;
 pub mod checksum;
+pub mod copy_hash;
 pub mod error;
 pub mod file_hash;
 pub mod install;
+pub mod jar_index;
 pub mod json;
 pub mod lease;
 pub mod revision;

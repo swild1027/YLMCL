@@ -1,7 +1,6 @@
 use super::inspect::{filename, plain};
 use serde_json::{json, Value};
-use sha2::{Digest, Sha256};
-use std::{fs, io, path::Path};
+use std::{fs, path::Path};
 
 pub(crate) fn stage_verified(
     source: &Path,
@@ -19,14 +18,9 @@ pub(crate) fn stage_verified(
         copy_tree(source, destination, relative, &mut actual)?;
     } else {
         fs::create_dir_all(to.parent().ok_or("恢复路径无父目录")?).map_err(|e| e.to_string())?;
-        reflink_copy::reflink_or_copy(from, &to).map_err(|e| e.to_string())?;
-        let mut hash = Sha256::new();
-        io::copy(
-            &mut fs::File::open(to).map_err(|e| e.to_string())?,
-            &mut hash,
-        )
-        .map_err(|e| e.to_string())?;
-        actual.insert(key, hex::encode(hash.finalize()));
+        let (hash, _) = ylmcl_storage::copy_hash::copy_verified_sha256(&from, &to, true)
+            .map_err(|e| e.to_string())?;
+        actual.insert(key, hash);
     }
     let matching = expected
         .iter()
@@ -69,18 +63,9 @@ fn copy_tree(
             fs::create_dir(&to).map_err(|e| e.to_string())?;
             copy_tree(src, dst, &child, manifest)?;
         } else if meta.is_file() {
-            reflink_copy::reflink_or_copy(&from, &to)
+            let (hash, _) = ylmcl_storage::copy_hash::copy_verified_sha256(&from, &to, true)
                 .map_err(|e| format!("{}：{e}", from.display()))?;
-            let mut hash = Sha256::new();
-            io::copy(
-                &mut fs::File::open(&to).map_err(|e| e.to_string())?,
-                &mut hash,
-            )
-            .map_err(|e| e.to_string())?;
-            manifest.insert(
-                child.to_string_lossy().into_owned(),
-                hex::encode(hash.finalize()),
-            );
+            manifest.insert(child.to_string_lossy().into_owned(), hash);
         } else {
             return Err(format!("无法归档特殊文件 {}", from.display()));
         }

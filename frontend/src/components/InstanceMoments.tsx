@@ -15,8 +15,11 @@ type Moment = {
 };
 type Reply =
   | { kind: "moments"; value: Moment[] }
-  | { kind: "moment"; value: Moment }
-  | { kind: "image"; value: number[] };
+  | { kind: "moment"; value: Moment };
+
+function photoBytes(instanceId: string, id: string) {
+  return invoke<ArrayBuffer>("moment_image", { instanceId, id });
+}
 
 function Photo({ instance, id }: { instance: string; id: string }) {
   const [url, setUrl] = useState("");
@@ -24,15 +27,10 @@ function Photo({ instance, id }: { instance: string; id: string }) {
   useEffect(() => {
     let live = true;
     let owned: string | undefined;
-    void invoke<Reply>("player_tool", {
-      request: { op: "moment_image", instance_id: instance, id },
-    })
-      .then((reply) => {
+    void photoBytes(instance, id)
+      .then((bytes) => {
         if (!live) return;
-        if (reply.kind !== "image") throw new Error("截图数据不可用。");
-        owned = URL.createObjectURL(
-          new Blob([new Uint8Array(reply.value)], { type: "image/png" }),
-        );
+        owned = URL.createObjectURL(new Blob([bytes], { type: "image/png" }));
         setUrl(owned);
       })
       .catch((e) => {
@@ -230,8 +228,8 @@ export default function InstanceMoments({
                   />
                 )}
                 {current.image_digest && <button className="button" disabled={busy} onClick={async()=>{
-                  setBusy(true);setError("");try{const reply=await invoke<Reply>("player_tool",{request:{op:"moment_image",instance_id:instance.id,id:current.id}});
-                  if(reply.kind!=="image")throw Error("无法读取时刻截图");setFraming(new File([new Uint8Array(reply.value)],instance.name+" · "+new Date(current.created_ms).toLocaleDateString()+".png",{type:"image/png"}));}catch(e){setError(getErrorMessage(e))}finally{setBusy(false)}
+                  setBusy(true);setError("");try{const bytes=await photoBytes(instance.id,current.id);
+                  setFraming(new File([bytes],instance.name+" · "+new Date(current.created_ms).toLocaleDateString()+".png",{type:"image/png"}));}catch(e){setError(getErrorMessage(e))}finally{setBusy(false)}
                 }}>用作首页背景</button>}
                 {framing && <SceneFraming file={framing} onClose={()=>setFraming(undefined)}/>}
                 {current.note && <p className="journal-note">{current.note}</p>}

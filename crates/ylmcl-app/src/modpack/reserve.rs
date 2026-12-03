@@ -28,7 +28,7 @@ fn eligible(name: &str) -> bool {
         _ => false,
     }
 }
-fn checked(root: &Path, name: &str) -> Result<PathBuf, CommandError> {
+pub(super) fn checked(root: &Path, name: &str) -> Result<PathBuf, CommandError> {
     let safe = SafeRelativePath::parse(name).map_err(error)?;
     let mut path = root.to_path_buf();
     for part in safe.as_str().split('/') {
@@ -57,12 +57,16 @@ fn valid_hash(s: &str) -> bool {
 
 #[derive(Clone, Serialize, Deserialize)]
 struct Member {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    public_url: Option<String>,
     sha1: String,
     size: u64,
     archive_entry: Option<String>,
 }
 #[derive(Serialize, Deserialize)]
 struct Reserve {
+    #[serde(default)]
+    base_components: Option<Vec<(String, String)>>,
     owner: String,
     source_sha1: String,
     retained: bool,
@@ -83,13 +87,15 @@ pub(super) fn archive_members(
         for name in archive.names() {
             if let Ok(relative) = Path::new(name).strip_prefix(prefix) {
                 let relative = relative.to_string_lossy().replace('\\', "/");
-                if eligible(&relative) && !overrides.exclude.iter().any(|e| e == name) {
+                if (eligible(&relative) || super::upgrade::tracked(&relative))
+                    && !overrides.exclude.iter().any(|e| e == name)
+                {
                     result.insert(relative, name.into());
                 }
             }
         }
         for (entry, relative) in &overrides.mapped {
-            if eligible(relative) {
+            if eligible(relative) || super::upgrade::tracked(relative) {
                 result.insert(relative.clone(), entry.clone());
             }
         }
@@ -123,6 +129,7 @@ pub(super) async fn retain(
 ) -> Result<(), CommandError> {
     let dir = checked(&instance.dir, "pack-materials")?;
     let mut index = Reserve {
+        base_components: Some(crate::environment::profile(instance).components),
         owner: instance.id().into(),
         source_sha1: input.sha.into(),
         retained: input.keep,
@@ -165,9 +172,16 @@ pub(super) async fn retain(
             copy(&path, &target, &sha, size).await?;
             index.bytes = index.bytes.saturating_add(size);
         }
+        let public_url = declared.get(relative.as_str()).and_then(|f| {
+            f.downloads
+                .iter()
+                .find(|u| crate::recipe::public_url(u))
+                .cloned()
+        });
         index.members.insert(
             relative,
             Member {
+                public_url,
                 sha1: sha,
                 size,
                 archive_entry: entry,
@@ -211,12 +225,47 @@ fn read_index(instance: &instances::LoadedInstance) -> Result<Option<Reserve>, C
         || !value.members.iter().all(|(k, v)| {
             SafeRelativePath::parse(k).is_ok()
                 && valid_hash(&v.sha1)
-                && (v.archive_entry.is_none() || eligible(k))
+                && (v.archive_entry.is_none() || eligible(k) || super::upgrade::tracked(k))
         })
     {
         return Err(error("修复材料清单与这份游戏不符。"));
     }
     Ok(Some(value))
+}
+
+pub(crate) fn recorded_public_mods(
+    service: &AppService,
+    id: &str,
+) -> Result<BTreeMap<String, (String, String)>, CommandError> {
+    let instance = instances::load(service.require_data_dir()?, id)?;
+    Ok(read_index(&instance)?
+        .into_iter()
+        .flat_map(|v| v.members)
+        .filter_map(|(path, m)| {
+            let url = m.public_url.filter(|u| crate::recipe::public_url(u))?;
+            Some((path, (m.sha1, url)))
+        })
+        .collect())
+}
+
+fn as_baseline(index: &Reserve) -> Option<ylmcl_core::environment::EnvironmentSnapshot> {
+    index
+        .base_components
+        .as_ref()
+        .map(|components| ylmcl_core::environment::EnvironmentSnapshot {
+            components: components.clone(),
+            files: index
+                .members
+                .iter()
+                .filter(|(p, _)| super::upgrade::tracked(p))
+                .map(|(p, m)| (p.clone(), Some(m.sha1.clone())))
+                .collect(),
+        })
+}
+pub(super) fn baseline(
+    instance: &instances::LoadedInstance,
+) -> Result<Option<ylmcl_core::environment::EnvironmentSnapshot>, CommandError> {
+    Ok(read_index(instance)?.as_ref().and_then(as_baseline))
 }
 
 async fn preview(
@@ -226,7 +275,9 @@ async fn preview(
 ) -> Result<PackRepairPreview, CommandError> {
     if let Some(source) = supplied {
         if sha1_file(source).await.map_err(error)? != index.source_sha1 {
-            return Err(error("这份文件与导入时的原包指纹不同。请重新选原包，或到版本来源里把它作为候选新版比较。"));
+            return Err(error(
+                "这份文件与导入时的原包指纹不同。请重新选原包，或到版本来源里把它作为候选新版比较。",
+            ));
         }
     }
     let mut result = PackRepairPreview {
@@ -323,10 +374,14 @@ impl AppService {
             let binding = ylmcl_contract::PackUpdateBinding {
                 instance_id: id,
                 previous_source: observed,
+                merge_token: None,
                 candidate_sha1: candidate_sha1.clone(),
             };
             let mut result = ylmcl_contract::PackUpdatePreview {
                 binding,
+                differences: Vec::new(),
+                merge_note: None,
+                merge_token: None,
                 same_archive: previous_sha1.as_ref() == Some(&candidate_sha1),
                 previous_sha1,
                 game: None,
@@ -342,12 +397,44 @@ impl AppService {
                 {
                     let json = serde_json::from_slice(&bytes).map_err(error)?;
                     let target = ylmcl_core::parse_index(&json).map_err(error)?;
-                    result.game = Some(target.minecraft);
+                    result.game = Some(target.minecraft.clone());
                     if let Some(base) = index {
                         let overrides =
                             super::checked_overrides_prefix(&ylmcl_core::overrides_prefix(&json))?;
-                        let mut keys: BTreeSet<String> =
-                            archive_members(Some(zip), &overrides).into_keys().collect();
+                        if let Some(old) = as_baseline(&base) {
+                            let merged = (|| {
+                                let mut next = super::upgrade::candidate(
+                                    zip,
+                                    &overrides,
+                                    &target.files,
+                                    &json,
+                                )?;
+                                next.components
+                                    .push(("game".into(), target.minecraft.clone()));
+                                if let Some(loader) = &target.loader {
+                                    next.components
+                                        .push((loader.id.clone(), loader.version.clone()));
+                                }
+                                super::upgrade::preview(&instance, &old, &next, &result.binding)
+                            })();
+                            match merged {
+                                Ok(review) => {
+                                    result.differences = review.changes;
+                                    result.merge_token = review.token;
+                                    result.merge_note = review.note;
+                                }
+                                Err(e) => {
+                                    result.merge_note = Some(format!(
+                                        "未能核对本机改动：{}。仍可独立试装。",
+                                        e.message
+                                    ))
+                                }
+                            }
+                        }
+                        let mut keys: BTreeSet<String> = archive_members(Some(zip), &overrides)
+                            .into_keys()
+                            .filter(|p| eligible(p))
+                            .collect();
                         keys.extend(
                             target
                                 .files

@@ -13,10 +13,11 @@ use std::{
 fn err(e: impl std::fmt::Display) -> String {
     e.to_string()
 }
-pub fn inventory(root: &Path) -> Result<Value, String> {
+pub fn inventory(root: &Path, cache: Option<&Path>) -> Result<Value, String> {
     let facts = inspect::inspect(root)?;
     let loader = facts["kind"].as_str().unwrap_or("").to_ascii_lowercase();
-    let mut rows = plugins::scan(root, true)?
+    let index = cache.and_then(ylmcl_storage::jar_index::JarIndex::open);
+    let mut rows = plugins::scan_with_index(root, true, index.as_ref())?
         .as_array()
         .ok_or("无效插件清单")?
         .clone();
@@ -30,14 +31,19 @@ pub fn inventory(root: &Path) -> Result<Value, String> {
             if !enabled && !file.ends_with(".jar.disabled") {
                 continue;
             }
-            let mut row = mod_draft::mod_info(
-                &item.path(),
-                if matches!(loader.as_str(), "forge" | "fabric" | "neoforge") {
-                    &loader
-                } else {
-                    "inventory"
-                },
-            )
+            let path = item.path();
+            let kind = if matches!(loader.as_str(), "forge" | "fabric" | "neoforge") {
+                &loader
+            } else {
+                "inventory"
+            };
+            let describe = || mod_draft::mod_info(&path, kind);
+            let mut row = match &index {
+                Some(index) => {
+                    index.describe(&path, &format!("server-mod-v1:{kind}"), |_| true, describe)
+                }
+                None => describe(),
+            }
             .unwrap_or_else(|e| json!({"name":file,"error":e}));
             row["type"] = json!("mod");
             row["file"] = json!(file);
@@ -225,7 +231,7 @@ mod tests {
         toggle("Homes.jar", false).unwrap();
         toggle("Core.jar", false).unwrap();
         apply().unwrap();
-        let rows = inventory(&root).unwrap();
+        let rows = inventory(&root, None).unwrap();
         assert_eq!(rows["items"].as_array().unwrap().len(), 2);
         assert!(rows["items"]
             .as_array()

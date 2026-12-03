@@ -317,3 +317,108 @@ async fn pin_and_server_requirements_follow_instance_and_evidence() {
     assert_eq!(join["declarations_satisfied"], json!(["suspect"]));
     assert_eq!(join["required_changes"].as_array().unwrap().len(), 1);
 }
+
+#[tokio::test]
+async fn dependency_groups_test_the_combination_and_leave_the_original_alone() {
+    let (tmp, _, id, root) = setup();
+    fs::rename(
+        root.join("mods/suspect.jar"),
+        root.join("mods/suspect.jar.disabled"),
+    )
+    .unwrap();
+    let hook = if cfg!(windows) {
+        LaunchTestHook {
+            program: "cmd.exe".into(),
+            args: vec![
+                "/d".into(),
+                "/c".into(),
+                "if exist mods\\a.jar (if exist mods\\b.jar (exit /b 7)) & exit /b 0".into(),
+            ],
+        }
+    } else {
+        LaunchTestHook {
+            program: "/bin/sh".into(),
+            args: vec![
+                "-c".into(),
+                "if test -f mods/a.jar && test -f mods/b.jar; then exit 7; fi".into(),
+            ],
+        }
+    };
+    let app = AppService::new(AppConfig {
+        data_dir: Some(tmp.path().into()),
+        launch_test_hook: Some(hook),
+        ..Default::default()
+    })
+    .unwrap();
+    for (name, deps) in [
+        ("a", json!({"support":"*"})),
+        ("b", json!({})),
+        ("support", json!({})),
+    ] {
+        let mut jar =
+            zip::ZipWriter::new(fs::File::create(root.join(format!("mods/{name}.jar"))).unwrap());
+        jar.start_file(
+            "fabric.mod.json",
+            zip::write::SimpleFileOptions::default()
+                .compression_method(zip::CompressionMethod::Stored),
+        )
+        .unwrap();
+        serde_json::to_writer(
+            &mut jar,
+            &json!({"schemaVersion":1,"id":name,"name":name,"version":"1","depends":deps}),
+        )
+        .unwrap();
+        jar.finish().unwrap();
+    }
+    let candidates = json!(["a.jar", "b.jar"]);
+    let plan = tool(
+        &app,
+        json!({"op":"plan_mod_trials","instance_id":id,"candidates":candidates}),
+    )
+    .await;
+    assert_eq!(
+        plan["plan"]["groups"][0]["active"],
+        json!(["a.jar", "support.jar"])
+    );
+    for (tag, idx, code) in [
+        ("full", None, 7),
+        ("half-a", Some(0), 0),
+        ("half-b", Some(1), 0),
+    ] {
+        let t=tool(&app,json!({"op":"create_trial","spec":{"instance_id":id,"request_id":tag,"change":{"action":"mod_group","candidates":candidates,"token":plan["token"],"group":idx}}})).await;
+        let r = tool(
+            &app,
+            json!({"op":"run_trial","trial_id":t["id"],"timeout_ms":5000}),
+        )
+        .await;
+        assert_eq!(r["exit_code"], code, "{r}");
+    }
+    assert!(root.join("mods/b.jar").is_file());
+    fs::copy(root.join("mods/a.jar"), root.join("mods/new.jar")).unwrap();
+    let stale=serde_json::from_value(json!({"op":"create_trial","spec":{"instance_id":id,"request_id":"stale","change":{"action":"mod_group","candidates":candidates,"token":plan["token"],"group":0}}})).unwrap();
+    assert!(app.player_tool(stale).await.is_err());
+}
+
+#[tokio::test]
+async fn an_unattributed_mod_is_never_bundled_or_turned_into_a_guessed_download() {
+    let (dir, app, id, _) = setup();
+    let preview = app.environment_recipe(&id).await.unwrap();
+    assert!(preview.index["files"].as_array().unwrap().is_empty());
+    assert_eq!(preview.manual.len(), 1);
+    let file = dir.path().join("friends.mrpack");
+    app.export_environment_recipe(&id, &preview.token, &file)
+        .await
+        .unwrap();
+    let mut zip = zip::ZipArchive::new(fs::File::open(&file).unwrap()).unwrap();
+    assert_eq!(zip.len(), 2);
+    let index: Value =
+        serde_json::from_reader(zip.by_name("modrinth.index.json").unwrap()).unwrap();
+    assert!(ylmcl_core::parse_index(&index).unwrap().files.is_empty());
+    assert!(!serde_json::to_string(&preview)
+        .unwrap()
+        .contains("suspect.jar"));
+    assert!(app
+        .export_environment_recipe(&id, &preview.token, &file)
+        .await
+        .is_err());
+}

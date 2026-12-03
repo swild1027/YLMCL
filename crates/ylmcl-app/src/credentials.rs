@@ -250,72 +250,27 @@ pub(crate) fn unprotect(_ciphertext: &[u8]) -> Result<Vec<u8>, CommandError> {
     ))
 }
 
-/// Standard base64 with padding. Small enough to keep local instead of adding
-/// a dependency just for the credential envelope.
+/// The DPAPI envelope uses standard, padded Base64; historical line wrapping
+/// is accepted without changing the encrypted payload or its owner.
 pub(crate) fn base64_encode(bytes: &[u8]) -> String {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(bytes.len().div_ceil(3) * 4);
-    for chunk in bytes.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = chunk.get(1).copied().unwrap_or(0) as u32;
-        let b2 = chunk.get(2).copied().unwrap_or(0) as u32;
-        let triple = (b0 << 16) | (b1 << 8) | b2;
-        out.push(ALPHABET[((triple >> 18) & 0x3F) as usize] as char);
-        out.push(ALPHABET[((triple >> 12) & 0x3F) as usize] as char);
-        out.push(if chunk.len() > 1 {
-            ALPHABET[((triple >> 6) & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-        out.push(if chunk.len() > 2 {
-            ALPHABET[(triple & 0x3F) as usize] as char
-        } else {
-            '='
-        });
-    }
-    out
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(bytes)
 }
-
 pub(crate) fn base64_decode(text: &str) -> Result<Vec<u8>, String> {
-    fn value(byte: u8) -> Option<u32> {
-        match byte {
-            b'A'..=b'Z' => Some((byte - b'A') as u32),
-            b'a'..=b'z' => Some((byte - b'a' + 26) as u32),
-            b'0'..=b'9' => Some((byte - b'0' + 52) as u32),
-            b'+' => Some(62),
-            b'/' => Some(63),
-            _ => None,
-        }
-    }
-    let bytes: Vec<u8> = text.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
-    if !bytes.len().is_multiple_of(4) {
-        return Err("length is not a multiple of four".to_string());
-    }
-    let mut out = Vec::with_capacity(bytes.len() / 4 * 3);
-    for quad in bytes.chunks(4) {
-        let mut triple = 0u32;
-        let mut pad = 0usize;
-        for (index, byte) in quad.iter().enumerate() {
-            if *byte == b'=' {
-                pad += 1;
-                triple <<= 6;
-            } else {
-                if pad > 0 {
-                    return Err("padding appears before the end".to_string());
-                }
-                triple = (triple << 6) | value(*byte).ok_or("invalid base64 character")?;
-                let _ = index;
-            }
-        }
-        out.push(((triple >> 16) & 0xFF) as u8);
-        if pad < 2 {
-            out.push(((triple >> 8) & 0xFF) as u8);
-        }
-        if pad < 1 {
-            out.push((triple & 0xFF) as u8);
-        }
-    }
-    Ok(out)
+    use base64::Engine;
+    let cleaned;
+    let input = if text.bytes().any(|b| b.is_ascii_whitespace()) {
+        cleaned = text
+            .bytes()
+            .filter(|b| !b.is_ascii_whitespace())
+            .collect::<Vec<_>>();
+        cleaned.as_slice()
+    } else {
+        text.as_bytes()
+    };
+    base64::engine::general_purpose::STANDARD
+        .decode(input)
+        .map_err(|_| "invalid padded base64".into())
 }
 
 #[cfg(test)]
@@ -348,6 +303,9 @@ mod tests {
         assert!(base64_decode("abc").is_err());
         assert!(base64_decode("ab!c").is_err());
         assert!(base64_decode("a==b").is_err());
+        assert!(base64_decode("====").is_err());
+        assert!(base64_decode("YQ==Yg==").is_err());
+        assert_eq!(base64_decode(" YQ==\r\n").unwrap(), b"a");
     }
 
     #[test]

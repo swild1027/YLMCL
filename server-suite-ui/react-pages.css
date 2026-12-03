@@ -79,3 +79,36 @@
 
 .point-list-heading {display:flex;align-items:center;justify-content:space-between;gap:12px;}
 .point-list-heading h2 {margin:0;}
+
+.suite-environment {
+  margin: 0 0 1rem;
+  border-block: 1px solid var(--border);
+  min-width: 0;
+}
+.suite-environment summary {
+  cursor: pointer;
+  padding: .6rem 0;
+  overflow-wrap: anywhere;
+}
+.suite-environment > summary { color: var(--text); font-weight: 600; }
+.env-tools { max-width: 55rem; padding-bottom: 1rem; }
+.env-tools .catalog-tabs { margin-bottom: .75rem; }
+.env-tools .catalog-tabs button { font-size: .9rem; }
+.env-tools h3 { margin: 0 0 .3rem; font-size: 1rem; }
+.env-pane > p, .env-pane small { color: var(--muted); }
+.env-pane p { margin: .35rem 0 .75rem; line-height: 1.5; overflow-wrap: anywhere; }
+.env-pane fieldset { min-width: 0; margin: .75rem 0; padding: .75rem; border: 1px solid var(--border); border-radius: 6px; }
+.env-pane legend { color: var(--muted); font-size: .82rem; padding: 0 .3rem; }
+.env-pane label { display: grid; gap: .35rem; font-size: .84rem; min-width: 0; }
+.env-pane input, .env-pane textarea { box-sizing: border-box; width: 100%; min-width: 0; }
+.env-pane textarea, .env-pane pre { font: .8rem/1.45 ui-monospace, Consolas, monospace; overflow: auto; }
+.env-pane textarea { resize: vertical; min-height: 5.5rem; }
+.env-pane pre, .env-pane code, .env-pane li { overflow-wrap: anywhere; white-space: pre-wrap; }
+.env-pane pre { max-height: 15rem; }
+.env-actions { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .75rem; margin: .6rem 0; }
+.env-pane :is(.env-rule-fields, .env-pair) { display: grid; gap: .75rem; margin-bottom: .75rem; }
+.env-rule-fields { grid-template-columns: 1fr .8fr 1.3fr; }
+.env-pair { grid-template-columns: repeat(2,minmax(0,1fr)); }
+@media (max-width: 680px) {
+  .env-pane :is(.env-rule-fields, .env-pair) { grid-template-columns: 1fr; }
+}

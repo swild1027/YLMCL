@@ -1,6 +1,7 @@
 import { CreationTasks } from "./CreationTasks";
 import { InstalledExtensions } from "./InstalledExtensions";
 import { DownloadCenter } from "./catalog/DownloadCenter";
+import ErrorBoundary from "../components/ErrorBoundary";
 import { createRoot } from "react-dom/client";
 import { Startup } from "./Startup";
 import { WorldPoints } from "./WorldPoints";
@@ -14,7 +15,8 @@ export function mount(
 ) {
   const root = createRoot(where);
   root.render(
-    page === "creationTasks" ? (
+    <ErrorBoundary fallback={<p role="alert">这页未能显示；可以通过侧栏打开其他页面，再返回重试。</p>}>
+      {page === "creationTasks" ? (
       <CreationTasks ctx={ctx} />
     ) : page === "plugins" ? (
       <InstalledExtensions ctx={ctx} />
@@ -24,7 +26,8 @@ export function mount(
       <Startup ctx={ctx} />
     ) : (
       <WorldPoints ctx={ctx} />
-    ),
+    )}
+    </ErrorBoundary>,
   );
   return () => root.unmount();
 }

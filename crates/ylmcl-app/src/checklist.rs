@@ -1,8 +1,7 @@
 use crate::AppService;
 use std::collections::{BTreeMap, BTreeSet};
 use ylmcl_contract::{
-    ChecklistComparison, ChecklistMod, CommandError, ListLocalModsRequest, ModMetadataSource,
-    PlayChecklist,
+    ChecklistComparison, ChecklistMod, CommandError, ModMetadataSource, PlayChecklist,
 };
 
 pub const CHECKLIST_BYTES: usize = 2 * 1024 * 1024;
@@ -68,15 +67,27 @@ pub(crate) fn server_comparison(
     friend: &str,
     requirements: &[ylmcl_contract::player::ServerRule],
 ) -> Result<ylmcl_contract::player::MultiplayerReport, CommandError> {
+    compare_declarations(local, Some(friend), requirements)
+}
+
+pub(crate) fn compare_declarations(
+    local: &str,
+    friend: Option<&str>,
+    requirements: &[ylmcl_contract::player::ServerRule],
+) -> Result<ylmcl_contract::player::MultiplayerReport, CommandError> {
     use ylmcl_contract::player::MultiplayerReport;
     ylmcl_contract::player::ServerRule::validate_all(requirements)?;
     let local = parse(local)?;
-    let mut peer_view = local.clone();
-    let mut friend = parse(friend)?;
-    let declared: BTreeSet<&str> = requirements.iter().map(|r| r.mod_id.as_str()).collect();
-    peer_view.mods.retain(|m| !declared.contains(m.id.as_str()));
-    friend.mods.retain(|m| !declared.contains(m.id.as_str()));
-    let compared = AppService::compare_snapshots(peer_view, friend)?;
+    let compared = if let Some(friend) = friend {
+        let mut peer_view = local.clone();
+        let mut friend = parse(friend)?;
+        let declared: BTreeSet<&str> = requirements.iter().map(|r| r.mod_id.as_str()).collect();
+        peer_view.mods.retain(|m| !declared.contains(m.id.as_str()));
+        friend.mods.retain(|m| !declared.contains(m.id.as_str()));
+        AppService::compare_snapshots(peer_view, friend)?
+    } else {
+        ChecklistComparison::default()
+    };
     let mods = index(&local.mods);
     let secondary: BTreeSet<&str> = local
         .mods
@@ -255,9 +266,11 @@ impl AppService {
                 "安装完成后才能核对这份游戏。",
             ));
         }
-        let contents = self.list_local_mods(ListLocalModsRequest {
-            instance_id: instance_id.to_owned(),
-        })?;
+        let environment = crate::environment::ResolvedEnvironment::capture(
+            self,
+            instance_id,
+            crate::environment::Projection::Checklist,
+        )?;
         let mut list = PlayChecklist {
             format: 1,
             game: safe_version(instance.game_version()),
@@ -281,13 +294,12 @@ impl AppService {
             unknown_files: 0,
         };
         // Missing receipts or directory issues have no reliable shareable filename.
-        let row_issues: usize = contents.rows.iter().map(|r| r.issues.len()).sum();
-        list.unknown_files = contents
-            .issues
-            .len()
+        let row_issues: usize = environment.rows.iter().map(|r| r.issues.len()).sum();
+        list.unknown_files = environment
+            .incomplete
             .saturating_sub(row_issues)
             .min(u32::MAX as usize) as u32;
-        for row in contents.rows.into_iter().filter(|row| row.enabled) {
+        for row in environment.rows {
             let provided_ids = provided_ids(&row);
             let meta = row.metadata;
             if meta.source == ModMetadataSource::FileName || !row.issues.is_empty() {
@@ -302,7 +314,12 @@ impl AppService {
                 return Err(CommandError::invalid_argument("可识别的 Mod 超过一万项。"));
             }
             // A receipt describes the installation. Read today's bytes only on explicit export.
-            let sha1 = ylmcl_storage::sha1_file_blocking(&row.disk_path).ok();
+            let sha1 = environment
+                .snapshot
+                .files
+                .get(&row.file_name)
+                .cloned()
+                .flatten();
             list.mods.push(ChecklistMod {
                 id: id.clone(),
                 version: safe_version(meta.version.as_deref()),

@@ -1,0 +1,223 @@
+//! Disposable display descriptions, never an installation receipt or an integrity decision.
+use crate::FileLease;
+use rusqlite::{params, Connection, Error, ErrorCode};
+use serde::{de::DeserializeOwned, Serialize};
+use std::{fs, path::Path, sync::Mutex, time::Duration};
+
+pub struct JarIndex {
+    connection: Mutex<Connection>,
+    _lease: FileLease,
+    dirty: std::sync::atomic::AtomicBool,
+    hits: std::sync::atomic::AtomicUsize,
+    reads: std::sync::atomic::AtomicUsize,
+}
+
+impl JarIndex {
+    /// Contention or an unwritable cache must not make a real JAR disappear.
+    pub fn open(cache: &Path) -> Option<Self> {
+        fs::create_dir_all(cache).ok()?;
+        let lease = FileLease::try_acquire(&cache.join("descriptions.lease"), false).ok()??;
+        let path = cache.join("descriptions-v1.sqlite");
+        let connect = || -> rusqlite::Result<Connection> {
+            let conn = Connection::open_with_flags(
+                &path,
+                rusqlite::OpenFlags::SQLITE_OPEN_READ_WRITE
+                    | rusqlite::OpenFlags::SQLITE_OPEN_CREATE
+                    | rusqlite::OpenFlags::SQLITE_OPEN_NOFOLLOW,
+            )?;
+            conn.busy_timeout(Duration::ZERO)?;
+            conn.execute_batch("PRAGMA journal_mode=MEMORY;
+                CREATE TABLE IF NOT EXISTS descriptions (
+                    name BLOB NOT NULL, parser TEXT NOT NULL, stamp TEXT NOT NULL, body BLOB NOT NULL,
+                    UNIQUE(name,parser));
+                BEGIN IMMEDIATE;")?;
+            Ok(conn)
+        };
+        let connection = match connect() {
+            Ok(conn) => conn,
+            Err(Error::SqliteFailure(e, _))
+                if matches!(e.code, ErrorCode::NotADatabase | ErrorCode::DatabaseCorrupt) =>
+            {
+                // Dedicated derived file, guarded across processes. Do not unlink an arbitrary
+                // file for a permission, schema or disk-full error.
+                if !fs::symlink_metadata(&path).ok()?.is_file() {
+                    return None;
+                }
+                fs::remove_file(&path).ok()?;
+                connect().ok()?
+            }
+            Err(_) => return None,
+        };
+        Some(Self {
+            connection: Mutex::new(connection),
+            _lease: lease,
+            dirty: false.into(),
+            hits: 0.into(),
+            reads: 0.into(),
+        })
+    }
+
+    pub fn describe<T: Serialize + DeserializeOwned, E>(
+        &self,
+        path: &Path,
+        parser: &str,
+        usable: impl Fn(&T) -> bool,
+        read: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let Some(before) = stamp(path) else {
+            self.reads
+                .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return read();
+        };
+        let name = path.as_os_str().as_encoded_bytes();
+        let cached = self
+            .connection
+            .lock()
+            .ok()
+            .and_then(|conn| {
+                conn.prepare_cached(
+                    "SELECT body FROM descriptions WHERE name=?1 AND parser=?2 AND stamp=?3",
+                )
+                .ok()?
+                .query_row(params![name, parser, before], |r| r.get::<_, Vec<u8>>(0))
+                .ok()
+            })
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok());
+        if let Some(value) = cached.filter(&usable) {
+            self.hits.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            return Ok(value);
+        }
+        self.reads
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let value = read()?;
+        if usable(&value) && stamp(path).as_ref() == Some(&before) {
+            if let (Ok(bytes), Ok(conn)) = (serde_json::to_vec(&value), self.connection.lock()) {
+                if let Ok(mut insert) = conn.prepare_cached("INSERT OR REPLACE INTO descriptions(name,parser,stamp,body) VALUES(?1,?2,?3,?4)") {
+                    if insert.execute(params![name, parser, before, bytes]).is_ok() { self.dirty.store(true,std::sync::atomic::Ordering::Relaxed); }
+                }
+            }
+        }
+        Ok(value)
+    }
+}
+
+impl Drop for JarIndex {
+    fn drop(&mut self) {
+        if std::env::var_os("YLMCL_TRACE_JAR_INDEX").as_deref() == Some("1".as_ref()) {
+            eprintln!(
+                "jar description index: hits={} archive_reads={}",
+                self.hits.get_mut(),
+                self.reads.get_mut()
+            );
+        }
+        if let Ok(conn) = self.connection.get_mut() {
+            if *self.dirty.get_mut() {
+                let _ = conn.execute_batch(
+                    "DELETE FROM descriptions WHERE rowid IN (
+                SELECT rowid FROM descriptions ORDER BY rowid DESC LIMIT -1 OFFSET 50000);",
+                );
+            }
+            let _ = conn.execute_batch("COMMIT;");
+        }
+    }
+}
+
+#[cfg(windows)]
+fn stamp(path: &Path) -> Option<String> {
+    use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
+    use windows_sys::Win32::Storage::FileSystem::{
+        FileBasicInfo, GetFileInformationByHandle, GetFileInformationByHandleEx,
+        BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_BASIC_INFO,
+        FILE_READ_ATTRIBUTES,
+    };
+    let file = fs::OpenOptions::new()
+        .access_mode(FILE_READ_ATTRIBUTES)
+        .open(path)
+        .ok()?;
+    let mut info: BY_HANDLE_FILE_INFORMATION = unsafe { std::mem::zeroed() };
+    let mut times: FILE_BASIC_INFO = unsafe { std::mem::zeroed() };
+    let handle = file.as_raw_handle();
+    if unsafe { GetFileInformationByHandle(handle, &mut info) } == 0
+        || unsafe {
+            GetFileInformationByHandleEx(
+                handle,
+                FileBasicInfo,
+                (&mut times as *mut FILE_BASIC_INFO).cast(),
+                std::mem::size_of_val(&times) as u32,
+            )
+        } == 0
+        || info.dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT != 0
+        || times.ChangeTime == 0
+        || (info.nFileIndexHigh == 0 && info.nFileIndexLow == 0)
+    {
+        return None;
+    }
+    Some(format!(
+        "{}:{}:{}:{}:{}:{}:{}",
+        info.dwVolumeSerialNumber,
+        info.nFileIndexHigh,
+        info.nFileIndexLow,
+        info.nFileSizeHigh,
+        info.nFileSizeLow,
+        times.ChangeTime,
+        times.LastWriteTime
+    ))
+}
+#[cfg(unix)]
+fn stamp(path: &Path) -> Option<String> {
+    use std::os::unix::fs::MetadataExt;
+    let m = fs::symlink_metadata(path).ok()?;
+    m.is_file().then(|| {
+        format!(
+            "{}:{}:{}:{}:{}:{}:{}",
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.ctime(),
+            m.ctime_nsec(),
+            m.mtime(),
+            m.mtime_nsec()
+        )
+    })
+}
+#[cfg(not(any(windows, unix)))]
+fn stamp(_: &Path) -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::Cell;
+    #[test]
+    fn warm_hits_replace_and_corruption_are_disposable() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("example.jar");
+        let cache = dir.path().join("cache");
+        fs::write(&path, "one").unwrap();
+        let calls = Cell::new(0);
+        let describe = || {
+            JarIndex::open(&cache)
+                .unwrap()
+                .describe(
+                    &path,
+                    "fixture",
+                    |_| true,
+                    || {
+                        calls.set(calls.get() + 1);
+                        fs::read_to_string(&path)
+                    },
+                )
+                .unwrap()
+        };
+        assert_eq!(describe(), "one");
+        assert_eq!(describe(), "one");
+        assert_eq!(calls.get(), 1);
+        fs::rename(&path, dir.path().join("old")).unwrap();
+        fs::write(&path, "two").unwrap();
+        assert_eq!(describe(), "two");
+        fs::write(cache.join("descriptions-v1.sqlite"), "not SQLite").unwrap();
+        assert_eq!(describe(), "two");
+        assert_eq!(calls.get(), 3);
+    }
+}

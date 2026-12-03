@@ -148,6 +148,18 @@ impl AppService {
     pub async fn player_tool(&self, request: PlayerRequest) -> Result<PlayerResult> {
         use PlayerRequest as Q;
         match request {
+            Q::EnvironmentRecipe { instance_id } => Ok(PlayerResult::Recipe(
+                self.environment_recipe(&instance_id).await?,
+            )),
+            Q::ExportEnvironmentRecipe {
+                instance_id,
+                token,
+                target,
+            } => {
+                self.export_environment_recipe(&instance_id, &token, &target)
+                    .await?;
+                Ok(PlayerResult::Done)
+            }
             Q::InstallCost { instance_id } => Ok(PlayerResult::Cost(
                 self.install_cost(
                     ylmcl_contract::StartInstallRequest::for_instance(instance_id),
@@ -211,6 +223,14 @@ impl AppService {
                 m::put_map(&catalog, map).map_err(error)?;
                 Ok(R::Done)
             }
+            Q::CheckServerRequirements {
+                local,
+                requirements,
+            } => Ok(R::Multiplayer(crate::checklist::compare_declarations(
+                &local,
+                None,
+                &requirements,
+            )?)),
             Q::CompareForServer {
                 local,
                 friend,
@@ -220,6 +240,12 @@ impl AppService {
                 &friend,
                 &requirements,
             )?)),
+            Q::PlanModTrials {
+                instance_id,
+                candidates,
+            } => Ok(R::ModTrialPlan(
+                self.mod_trial_plan(&instance_id, &candidates)?,
+            )),
             Q::SuggestTrials {
                 instance_id,
                 attempt_id,

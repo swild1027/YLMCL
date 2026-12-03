@@ -137,6 +137,18 @@ pub fn save_requirements(id: &str, dir: &Path, req: &Value) -> Result<Value, Str
     let rules: Vec<ServerRule> =
         serde_json::from_value(req["requirements"].clone()).map_err(|e| e.to_string())?;
     ServerRule::validate_all(&rules).map_err(|e| e.message)?;
+    if let Some(expected) = req.get("expected") {
+        let current = requirements(dir)?;
+        let old = current
+            .get("requirements")
+            .cloned()
+            .unwrap_or_else(|| json!([]));
+        let expected: Vec<ServerRule> =
+            serde_json::from_value(expected.clone()).map_err(|e| e.to_string())?;
+        if serde_json::to_value(expected).map_err(|e| e.to_string())? != old {
+            return Err("服主声明已在另一窗口改动，请重新读取后再保存。".into());
+        }
+    }
     let result =
         json!({"format":1,"serverId":id,"source":"operator_declaration","requirements":rules});
     store(&dir.join("server-requirements.json"), &result)?;

@@ -56,7 +56,7 @@ export interface SetInstanceLoaderRequest {
 }
 export interface ImportModpackRequest {
   keep_repair_materials?: boolean;
-  update_from?: { instance_id: string; previous_source: string; candidate_sha1: string };
+  update_from?: { instance_id: string; previous_source: string; candidate_sha1: string; merge_token?: string | null };
   path: string;
   name?: string;
   java?: string;
@@ -154,6 +154,8 @@ export type LaunchStage =
   | "exited_before_window" | "window_detection_unavailable";
 
 export interface LaunchAttempt {
+  observations?: { stage: LaunchStage; at_unix_ms: number }[];
+  environment?: Record<string,string>;
   id: string;
   instance_id: string;
   started_unix_ms: number;

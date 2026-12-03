@@ -172,7 +172,7 @@ impl AppService {
             Err(e) => Err(e),
         }
     }
-    pub(super) fn moment_image(&self, instance: &str, id: &str) -> Result<Vec<u8>> {
+    pub fn moment_image(&self, instance: &str, id: &str) -> Result<Vec<u8>> {
         let m: Moment = read_json(&item_path(&self.player_dir(instance, "moments")?, id)?)?;
         let hash = m.image_digest.ok_or_else(|| invalid("时刻没有照片。"))?;
         if hash.len() != 40 || !hash.bytes().all(|b| b.is_ascii_hexdigit()) {

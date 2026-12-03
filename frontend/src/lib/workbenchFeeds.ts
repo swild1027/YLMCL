@@ -9,29 +9,6 @@ export type NewsItem = {
 export async function remoteJson(url: string): Promise<unknown> {
   return invoke("read_workspace_feed", { address: httpsAddress(url) });
 }
-function semver(s: string) {
-  const m =
-    /^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?(?:\+[0-9A-Za-z.-]+)?$/.exec(s);
-  if (!m) throw Error("发行版本号不是有效的三段版本");
-  return { core: m.slice(1, 4).map(Number), pre: m[4]?.split(".") ?? [] };
-}
-export function newer(candidate: string, current: string) {
-  const a = semver(candidate),
-    b = semver(current);
-  for (let i = 0; i < 3; i++)
-    if (a.core[i] !== b.core[i]) return a.core[i] > b.core[i];
-  if (!a.pre.length || !b.pre.length) return !a.pre.length && !!b.pre.length;
-  for (let i = 0; i < Math.max(a.pre.length, b.pre.length); i++) {
-    const x = a.pre[i],
-      y = b.pre[i];
-    if (x === y) continue;
-    if (x === undefined || y === undefined) return x !== undefined;
-    const xn = /^\d+$/.test(x),
-      yn = /^\d+$/.test(y);
-    return xn && yn ? Number(x) > Number(y) : xn !== yn ? !xn : x > y;
-  }
-  return false;
-}
 async function latestGame(): Promise<NewsItem[]> {
   const result = await invoke<{
     versions: { id: string; kind: string; released: string }[];
@@ -81,7 +58,7 @@ async function edition(): Promise<NewsItem[]> {
     out.push({
       kind: "launcher",
       id: data.version,
-      title: newer(data.version, current)
+      title: await invoke<boolean>("newer_launcher_version", {candidate:data.version,current})
         ? "启动器有新版 · " + data.version
         : "订阅源未提供更新版本",
       detail: "本机 " + current + " · 订阅源 " + data.version,

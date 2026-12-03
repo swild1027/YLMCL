@@ -4147,7 +4147,7 @@ async fn real_mojang_plan_smoke() {
 }
 
 // A minimal stored (uncompressed) ZIP container: enough for the native
-// extractor, which validates sizes and paths but not entry CRCs.
+// extractor; both header copies carry the real entry CRC.
 fn stored_zip(name: &str, content: &[u8]) -> Vec<u8> {
     let size = content.len() as u32;
     let mut out = Vec::new();
@@ -4157,7 +4157,7 @@ fn stored_zip(name: &str, content: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&0u16.to_le_bytes()); // stored
     out.extend_from_slice(&0u16.to_le_bytes()); // time
     out.extend_from_slice(&0u16.to_le_bytes()); // date
-    out.extend_from_slice(&0u32.to_le_bytes()); // crc (unchecked)
+    out.extend_from_slice(&crc32fast::hash(content).to_le_bytes()); // CRC
     out.extend_from_slice(&size.to_le_bytes());
     out.extend_from_slice(&size.to_le_bytes());
     out.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -4172,7 +4172,7 @@ fn stored_zip(name: &str, content: &[u8]) -> Vec<u8> {
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
-    out.extend_from_slice(&0u32.to_le_bytes());
+    out.extend_from_slice(&crc32fast::hash(content).to_le_bytes());
     out.extend_from_slice(&size.to_le_bytes());
     out.extend_from_slice(&size.to_le_bytes());
     out.extend_from_slice(&(name.len() as u16).to_le_bytes());

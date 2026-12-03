@@ -1,3 +1,4 @@
+import {casePage,recordFailure} from "./caseTrace.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 
@@ -8,7 +9,7 @@ const browser = await chromium.launch({
   executablePath: process.env.BROWSER_EXECUTABLE,
 });
 try {
-  const page = await browser.newPage();
+  const page = await casePage(browser);
   let consoleHostRequested = false;
   page.on("request", (request) => {
     if (new URL(request.url()).pathname.includes("/ServerConsoleHost")) {
@@ -87,6 +88,9 @@ try {
   console.log(
     "PASS: extension drawer, cancel, signature error, loading, automatic mode entry and removal",
   );
+} catch (error) {
+  await recordFailure(browser);
+  throw error;
 } finally {
   await browser.close();
 }

@@ -1,3 +1,5 @@
+import ModTrialPanel from "./ModTrialPanel";
+import { stageLabels } from "./LaunchProgressPanel";
 import { failedCommandScope, type CommandScope } from "../lib/playerJourney";
 import { useState, type ReactNode } from "react";
 import type {
@@ -47,6 +49,10 @@ export default function LaunchRecord({
   settingsSaved: boolean;
   launchButton: ReactNode;
 }) {
+  const previous = records.find(r => r.started_unix_ms < selected.started_unix_ms && r.environment &&
+    sessions.some(s => s.session_id === r.session_id && s.exit_code === 0));
+  const changed = previous && selected.environment ? Object.keys(selected.environment)
+    .filter(key => previous.environment?.[key] !== undefined && previous.environment[key] !== selected.environment?.[key]) : [];
   const command = failedCommandScope(selected.error?.message);
   const [help, setHelp] = useState<string | null>(null);
   const [notice, setNotice] = useState("");
@@ -86,6 +92,12 @@ export default function LaunchRecord({
       >
         {outcome(selected, sessions)}
       </p>
+      {!!selected.observations?.length && <details>
+        <summary>本次启动经过哪些阶段</summary>
+        <ol>{selected.observations.map((o, i) => <li key={i}>{stageLabels[o.stage]} · {time(o.at_unix_ms)}</li>)}</ol>
+        {selected.error && !selected.session_id && selected.observations.at(-1)?.stage === "running_pre_launch_command" && <p>启动前命令阶段失败，尚未启动游戏 JVM。</p>}
+        {previous && <p>与上次正常退出的记录比较：{changed.length ? "有变化的已知条件："+changed.join("、")+"。这并不证明它是故障原因。" : "可比较的已知条件没有变化。"}</p>}
+      </details>}
       {settingsSaved && (
         <p className="repair-saved" role="status">
           设置已保存。重试会生成新记录，这次失败记录仍然保留。
@@ -192,6 +204,7 @@ export default function LaunchRecord({
         )}
         {comparison && <p>参照记录 · {outcome(comparison, sessions)}</p>}
       </details>
+      <ModTrialPanel instance={instance.id} />
       {help !== null && (
         <Dialog title="准备求助摘要" onClose={() => setHelp(null)}>
           <div className="dialog-body form-stack">

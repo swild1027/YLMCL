@@ -10,7 +10,6 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import Dialog from "./Dialog";
 import SkinAvatar from "./SkinAvatar";
 import { nativeAppearance } from "../lib/nativeAppearanceGateway";
 import { appearanceAccount } from "../lib/nativeAppearanceStore";
@@ -225,7 +224,7 @@ export default function NativeAccountDialog({
   };
   const activeAttempt = attempt && !isTerminalAuthState(attempt.state);
   return (
-    <Dialog title="账号管理" wide onClose={closeDialog}>
+    <>
       <div className="native-account-layout">
         {(error || storeError) && (
           <p className="inline-error" role="alert">
@@ -622,6 +621,6 @@ export default function NativeAccountDialog({
           </>
         ) : null}
       </footer>
-    </Dialog>
+    </>
   );
 }

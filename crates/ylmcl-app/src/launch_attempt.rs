@@ -37,7 +37,60 @@ fn record_error(error: &CommandError) -> CommandError {
     CommandError::new(error.code, message.chars().take(2048).collect::<String>())
 }
 
+fn push_stage(record: &mut LaunchAttempt, stage: ylmcl_contract::LaunchStage) {
+    if record.observations.len() < 32 && record.observations.last().is_none_or(|s| s.stage != stage)
+    {
+        record.observations.push(ylmcl_contract::LaunchObservation {
+            stage,
+            at_unix_ms: crate::resource_install::now_ms(),
+        });
+    }
+}
+
 impl AppService {
+    /// Window observations arrive after spawn; the exact session, never the newest
+    /// record or the selected instance, owns a late notification.
+    pub fn record_window_observation(
+        &self,
+        instance: &str,
+        session: &str,
+        stage: ylmcl_contract::LaunchStage,
+    ) -> Result<(), CommandError> {
+        use ylmcl_contract::LaunchStage::*;
+        if !matches!(
+            stage,
+            WaitingForWindow
+                | WindowReady
+                | ExitedBeforeWindow
+                | WindowSlow
+                | WindowDetectionUnavailable
+        ) {
+            return Err(CommandError::invalid_argument("不是窗口观察事件"));
+        }
+        let file = path(self.require_data_dir()?, instance);
+        let _lease =
+            FileLease::acquire_exclusive(&file.with_extension("lock")).map_err(storage_error)?;
+        let mut memory = self.volatile_attempts.lock().unwrap();
+        if let Some(row) = memory
+            .iter_mut()
+            .find(|r| r.instance_id == instance && r.session_id.as_deref() == Some(session))
+        {
+            push_stage(row, stage);
+            return Ok(());
+        }
+        drop(memory);
+        let mut items = read(&file).map_err(storage_error)?;
+        if let Some(row) = items
+            .iter_mut()
+            .find(|r| r.instance_id == instance && r.session_id.as_deref() == Some(session))
+        {
+            push_stage(row, stage);
+            write_atomic_blocking(&file, &serde_json::to_vec(&items).map_err(storage_error)?)
+                .map_err(storage_error)?;
+        }
+        Ok(())
+    }
+
     pub fn launch_attempts(&self, instance: &str) -> Result<Vec<LaunchAttempt>, CommandError> {
         let disk = read(&path(self.require_data_dir()?, instance));
         let memory = self.volatile_attempts.lock().unwrap();
@@ -106,6 +159,8 @@ impl Attempt {
             return Err(CommandError::invalid_argument("无效的启动记录编号。"));
         }
         let record = LaunchAttempt {
+            observations: Vec::new(),
+            environment: Default::default(),
             id,
             instance_id: instance.clone(),
             started_unix_ms: now.as_millis() as u64,
@@ -196,6 +251,13 @@ impl Attempt {
         }
     }
 
+    pub fn observe(&mut self, stage: ylmcl_contract::LaunchStage) {
+        push_stage(&mut self.record, stage);
+    }
+    pub fn environment(&mut self, key: &str, value: String) {
+        self.record.environment.insert(key.to_owned(), value);
+    }
+
     pub fn identity(&mut self, player_name: &str) {
         self.record.player_name = Some(player_name.to_owned());
     }
@@ -228,6 +290,39 @@ mod tests {
         })
         .unwrap()
     }
+    #[tokio::test]
+    async fn late_window_events_stay_with_the_exact_session_and_ignore_unrelated_notifications() {
+        let dir = tempfile::tempdir().unwrap();
+        let app = service(dir.path());
+        let mut request = LaunchRequest::for_instance("test");
+        for (id, session) in [("first", "a"), ("later", "b")] {
+            request.attempt_id = Some(id.into());
+            let mut attempt = Attempt::begin(&app, &request, false)
+                .await
+                .unwrap()
+                .unwrap();
+            attempt.observe(ylmcl_contract::LaunchStage::StartingProcess);
+            attempt.session(session).await;
+        }
+        app.record_window_observation("test", "a", ylmcl_contract::LaunchStage::WindowReady)
+            .unwrap();
+        app.record_window_observation("test", "unrelated", ylmcl_contract::LaunchStage::WindowSlow)
+            .unwrap();
+        let rows = app.launch_attempts("test").unwrap();
+        for row in rows {
+            assert_eq!(
+                row.observations
+                    .iter()
+                    .any(|r| r.stage == ylmcl_contract::LaunchStage::WindowReady),
+                row.id == "first"
+            );
+            assert!(!row
+                .observations
+                .iter()
+                .any(|r| r.stage == ylmcl_contract::LaunchStage::WindowSlow));
+        }
+    }
+
     #[tokio::test]
     async fn same_java_click_resumes_once_and_reopening_keeps_its_own_error() {
         let dir = tempfile::tempdir().unwrap();

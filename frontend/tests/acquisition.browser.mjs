@@ -1,3 +1,4 @@
+import {casePage,recordFailure} from "./caseTrace.mjs";
 // Start pnpm dev first. Supply PLAYWRIGHT_MODULE / BROWSER_EXECUTABLE if needed.
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
@@ -8,7 +9,7 @@ const browser = await chromium.launch({
   executablePath: process.env.BROWSER_EXECUTABLE,
 });
 try {
-  const page = await browser.newPage();
+  const page = await casePage(browser);
   const url = process.env.FRONTEND_URL || "http://127.0.0.1:1420";
   await page.goto(url + "/#download?category=game");
   const area = page.getByRole("region", { name: "目录交互样本" });
@@ -34,6 +35,9 @@ try {
   console.log(
     "PASS: labelled sample, availability/conflicts, version change clears choice",
   );
+} catch (error) {
+  await recordFailure(browser);
+  throw error;
 } finally {
   await browser.close();
 }

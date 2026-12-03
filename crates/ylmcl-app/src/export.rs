@@ -47,16 +47,7 @@ fn cmd_value(value: &str) -> String {
     value.replace('%', "%%")
 }
 
-fn crc32(data: &[u8]) -> u32 {
-    let mut crc = !0u32;
-    for byte in data {
-        crc ^= *byte as u32;
-        for _ in 0..8 {
-            crc = (crc >> 1) ^ if crc & 1 != 0 { 0xEDB8_8320 } else { 0 };
-        }
-    }
-    !crc
-}
+use crc32fast::hash as crc32;
 
 struct ZipEntry {
     name: String,
@@ -74,13 +65,12 @@ struct ZipWriter {
 }
 
 impl ZipWriter {
-    fn create(path: &Path) -> Result<Self, CommandError> {
-        let file = File::create(path).map_err(|error| storage_error(path, "create", error))?;
-        Ok(Self {
+    fn new(file: File) -> Self {
+        Self {
             file,
             entries: Vec::new(),
             bytes: 0,
-        })
+        }
     }
 
     fn add_bytes(&mut self, name: &str, data: &[u8]) -> Result<(), CommandError> {
@@ -116,7 +106,7 @@ impl ZipWriter {
         self.file
             .write_all(&header)
             .map_err(|error| storage_error(path, "write", error))?;
-        let mut crc = !0u32;
+        let mut crc = crc32fast::Hasher::new();
         let mut buffer = vec![0u8; 64 * 1024];
         let mut written = 0u64;
         loop {
@@ -127,12 +117,7 @@ impl ZipWriter {
                 break;
             }
             let chunk = &buffer[..read];
-            for byte in chunk {
-                crc ^= *byte as u32;
-                for _ in 0..8 {
-                    crc = (crc >> 1) ^ if crc & 1 != 0 { 0xEDB8_8320 } else { 0 };
-                }
-            }
+            crc.update(chunk);
             self.file
                 .write_all(chunk)
                 .map_err(|error| storage_error(path, "write", error))?;
@@ -144,7 +129,7 @@ impl ZipWriter {
                 path.display()
             )));
         }
-        let crc = !crc;
+        let crc = crc.finalize();
         self.file
             .seek(std::io::SeekFrom::Start(offset as u64))
             .and_then(|_| self.file.write_all(&local_header(name, size as u32, crc)))
@@ -367,6 +352,23 @@ fn zip_name(relative: &Path) -> String {
         .join("/")
 }
 
+fn publish_export(
+    temp: tempfile::NamedTempFile,
+    target: &Path,
+    replace: bool,
+) -> Result<(), CommandError> {
+    temp.as_file()
+        .sync_all()
+        .map_err(|e| storage_error(target, "sync", e))?;
+    if replace {
+        temp.persist(target)
+    } else {
+        temp.persist_noclobber(target)
+    }
+    .map_err(|e| storage_error(target, "publish", e))?;
+    Ok(())
+}
+
 impl AppService {
     /// Build the basic ZIP for one installed version and publish it at the
     /// chosen path. Affected files are read from the same writable directory
@@ -425,49 +427,32 @@ impl AppService {
             )));
         }
 
-        let temp = parent.join(format!(
-            ".ylmcl-export-{}-{}.tmp",
-            std::process::id(),
-            now_unix_ms()
-        ));
-        let mut writer = match ZipWriter::create(&temp) {
-            Ok(writer) => writer,
-            Err(error) => {
-                let _ = fs::remove_file(&temp);
-                return Err(error);
+        let temp = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|e| storage_error(parent, "create temporary export", e))?;
+        let mut writer = ZipWriter::new(
+            temp.reopen()
+                .map_err(|e| storage_error(parent, "open temporary export", e))?,
+        );
+        writer.add_bytes(EXPORT_MANIFEST_ENTRY, &manifest)?;
+        for (name, path) in &files {
+            let size = fs::metadata(path)
+                .map_err(|e| storage_error(path, "stat export file", e))?
+                .len();
+            if writer.bytes.saturating_add(size) > EXPORT_TOTAL_LIMIT_BYTES {
+                return Err(invalid_argument(format!(
+                    "the export exceeds the {EXPORT_TOTAL_LIMIT_BYTES} byte limit at {}",
+                    path.display()
+                )));
             }
-        };
-        let result: Result<u64, CommandError> = (|| {
-            writer.add_bytes(EXPORT_MANIFEST_ENTRY, &manifest)?;
-            for (name, path) in &files {
-                let extra = fs::metadata(path).map(|meta| meta.len()).unwrap_or(0);
-                if writer.bytes + extra > EXPORT_TOTAL_LIMIT_BYTES {
-                    return Err(invalid_argument(format!(
-                        "the export exceeds the {} byte limit at {}",
-                        EXPORT_TOTAL_LIMIT_BYTES,
-                        path.display()
-                    )));
-                }
-                writer.add_file(name, path)?;
-            }
-            writer.finish()
-        })();
-        let bytes = match result {
-            Ok(_) => fs::metadata(&temp)
-                .map(|meta| meta.len())
-                .unwrap_or_default(),
-            Err(error) => {
-                let _ = fs::remove_file(&temp);
-                return Err(error);
-            }
-        };
-        if target.exists() {
-            fs::remove_file(&target).map_err(|error| storage_error(&target, "replace", error))?;
+            writer.add_file(name, path)?;
         }
-        if let Err(error) = fs::rename(&temp, &target) {
-            let _ = fs::remove_file(&temp);
-            return Err(storage_error(&target, "publish", error));
-        }
+        writer.finish()?;
+        let bytes = temp
+            .as_file()
+            .metadata()
+            .map_err(|e| storage_error(&target, "stat archive", e))?
+            .len();
+        publish_export(temp, &target, request.overwrite)?;
         Ok(ExportVersionZipResponse {
             instance_id: request.instance_id,
             path: target,
@@ -534,25 +519,11 @@ impl AppService {
             cmd_value(&data_dir.display().to_string())
         );
 
-        let temp = parent.join(format!(
-            ".ylmcl-launch-{}-{}.tmp",
-            std::process::id(),
-            now_unix_ms()
-        ));
-        if let Err(error) = fs::write(&temp, script.as_bytes()) {
-            let _ = fs::remove_file(&temp);
-            return Err(storage_error(&temp, "write", error));
-        }
-        if target.exists() {
-            if let Err(error) = fs::remove_file(&target) {
-                let _ = fs::remove_file(&temp);
-                return Err(storage_error(&target, "replace", error));
-            }
-        }
-        if let Err(error) = fs::rename(&temp, &target) {
-            let _ = fs::remove_file(&temp);
-            return Err(storage_error(&target, "publish", error));
-        }
+        let mut temp = tempfile::NamedTempFile::new_in(parent)
+            .map_err(|e| storage_error(parent, "create temporary script", e))?;
+        temp.write_all(script.as_bytes())
+            .map_err(|e| storage_error(&target, "write", e))?;
+        publish_export(temp, &target, request.overwrite)?;
         Ok(ExportVersionLaunchScriptResponse {
             target_path: target,
         })
@@ -568,7 +539,7 @@ mod tests {
     fn the_archive_round_trips_through_the_shared_zip_reader() {
         let temp = TempDir::new().unwrap();
         let target = temp.path().join("export.zip");
-        let mut writer = ZipWriter::create(&target).unwrap();
+        let mut writer = ZipWriter::new(File::create(&target).unwrap());
         writer.add_bytes("hello.txt", b"hello world").unwrap();
         let mods = temp.path().join("sample.jar");
         fs::write(&mods, b"jar bytes").unwrap();

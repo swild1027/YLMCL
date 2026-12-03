@@ -1,3 +1,4 @@
+import { verifyDualUpgrade } from "./dual-upgrade-window.mjs";
 import {checkCreationTask} from "./server-creation-task-window.mjs";
 import {checkExtensionManager} from "./server-extension-manager-window.mjs";
 import { checkExtensionDownload, checkExtensionBrowsing } from "./server-extension-download-window.mjs";
@@ -169,6 +170,7 @@ async function verifyWindow() {
     await poll(()=>inFrame('document.querySelector("h1")?.textContent==="我的服务器"'),"first fleet entry");
     await inFrame('(()=>{const picker=document.querySelector("#server");picker.selectedIndex=1;picker.dispatchEvent(new Event("change"));})()');
     await poll(()=>inFrame('document.querySelector("h1")?.textContent==="运行概况"'),"selected server overview");
+    if (process.argv.includes("--dual-upgrade")) await verifyDualUpgrade({dir,port,invoke,inFrame});
     await inFrame('show("startup");void 0');
     await poll(()=>inFrame('!!document.querySelector(".jvm-toolbar")'),"edit view");
     await run('location.replace(location.pathname+"?cold=operator");void 0');

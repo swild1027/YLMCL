@@ -1,249 +1,158 @@
-//! Minimal, dependency-light ZIP extraction for native archives.
-//!
-//! Native jars are ordinary ZIP containers. This reader deliberately avoids a
-//! full ZIP crate: it only needs stored/deflated entries and rejects paths that
-//! escape the destination directory.
-
-use std::io::Read;
+//! Bounded, validated ZIP reading for installer metadata and native libraries.
+use std::fs::{self, File};
+use std::io::{self, BufReader, Cursor, Read, Seek, Write};
 use std::path::{Component, Path, PathBuf};
+use zip::ZipArchive;
 
 mod pack;
 pub use pack::{PackArchive, MAX_UNPACKED_BYTES};
 
+const STREAM_BUFFER: usize = 256 * 1024;
 const MAX_ENTRY_UNCOMPRESSED: usize = 512 * 1024 * 1024;
 const MAX_TOTAL_UNCOMPRESSED: usize = 2 * 1024 * 1024 * 1024;
 
-/// Read one entry by its exact archive name without writing anything.
-///
-/// Installer jars and `.mrpack` containers keep their metadata as a single
-/// entry; callers that only need that document must not extract the whole
-/// archive. `max_bytes` bounds the declared uncompressed size before any
-/// allocation happens.
 pub fn read_zip_entry(bytes: &[u8], wanted: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
     find_zip_entry(bytes, wanted, max_bytes)?.ok_or_else(|| format!("zip entry {wanted} not found"))
 }
 
-/// Read optional metadata, distinguishing an absent entry from a broken archive.
 pub fn find_zip_entry(
     bytes: &[u8],
     wanted: &str,
     max_bytes: usize,
 ) -> Result<Option<Vec<u8>>, String> {
-    let (directory_offset, entry_count) = central_directory(bytes)?;
-    let mut cursor = directory_offset;
-    for _ in 0..entry_count {
-        if u32_at(bytes, cursor)? != 0x0201_4b50 {
-            return Err(format!("bad central directory signature at {cursor}"));
-        }
-        let method = u16_at(bytes, cursor + 10)?;
-        let compressed_size = u32_at(bytes, cursor + 20)? as usize;
-        let uncompressed_size = u32_at(bytes, cursor + 24)? as usize;
-        let local_offset = u32_at(bytes, cursor + 42)? as usize;
-        let (name, next) = central_entry_name(bytes, cursor)?;
-        cursor = next;
-        let name = String::from_utf8_lossy(name).replace('\\', "/");
-        if name != wanted {
+    let mut archive = ZipArchive::new(Cursor::new(bytes)).map_err(|e| e.to_string())?;
+    let meta = archive.metadata();
+    for i in 0..meta.len() {
+        let entry = meta.entry(i).map_err(|e| e.to_string())?;
+        if entry.name().map_err(|e| e.to_string())?.replace('\\', "/") != wanted {
             continue;
         }
-        if uncompressed_size > max_bytes {
+        let size = entry.size();
+        if size > max_bytes as u64 {
             return Err(format!(
-                "{wanted} declares {uncompressed_size} bytes uncompressed (limit {max_bytes})"
+                "{wanted} declares {size} bytes uncompressed (limit {max_bytes})"
             ));
         }
-        if method != 0 && method != 8 {
-            return Err(format!(
-                "unsupported zip compression method {method} for {name}"
-            ));
-        }
-        if local_offset + 30 > bytes.len() || u32_at(bytes, local_offset)? != 0x0403_4b50 {
-            return Err(format!("bad local header for {name}"));
-        }
-        let local_name_len = u16_at(bytes, local_offset + 26)? as usize;
-        let local_extra_len = u16_at(bytes, local_offset + 28)? as usize;
-        let data_start = local_offset + 30 + local_name_len + local_extra_len;
-        let data_end = data_start
-            .checked_add(compressed_size)
-            .ok_or_else(|| "zip entry size overflow".to_string())?;
-        if data_end > bytes.len() {
-            return Err(format!("zip entry data out of bounds for {name}"));
-        }
-        let payload = &bytes[data_start..data_end];
-        let data = if method == 0 {
-            payload.to_vec()
-        } else {
-            let mut decoder =
-                flate2::read::DeflateDecoder::new(payload).take(uncompressed_size as u64 + 1);
-            let mut output = Vec::with_capacity(uncompressed_size);
-            decoder
-                .read_to_end(&mut output)
-                .map_err(|source| format!("inflate {name}: {source}"))?;
-            output
-        };
-        if data.len() != uncompressed_size {
-            return Err(format!(
-                "uncompressed size mismatch for {name}: {} != {uncompressed_size}",
-                data.len()
-            ));
+        let file = archive.by_index(i).map_err(|e| e.to_string())?;
+        let mut data = Vec::with_capacity(size as usize);
+        let count = io::copy(&mut file.take(size + 1), &mut data).map_err(|e| e.to_string())?;
+        if count != size {
+            return Err(format!("uncompressed size mismatch for {wanted}"));
         }
         return Ok(Some(data));
     }
     Ok(None)
 }
 
-fn central_entry_name(bytes: &[u8], cursor: usize) -> Result<(&[u8], usize), String> {
-    let name_len = u16_at(bytes, cursor + 28)? as usize;
-    let extra_len = u16_at(bytes, cursor + 30)? as usize;
-    let comment_len = u16_at(bytes, cursor + 32)? as usize;
-    let name_end = cursor + 46 + name_len;
-    let name = bytes
-        .get(cursor + 46..name_end)
-        .ok_or_else(|| "zip entry name out of bounds".to_string())?;
-    Ok((name, name_end + extra_len + comment_len))
-}
-
-fn central_directory(bytes: &[u8]) -> Result<(usize, usize), String> {
-    let eocd =
-        find_eocd(bytes).ok_or_else(|| "zip end of central directory not found".to_string())?;
-    if bytes.len() < eocd + 22 {
-        return Err("truncated zip end of central directory".to_string());
-    }
-    let entry_count = u16_at(bytes, eocd + 10)? as usize;
-    let directory_size = u32_at(bytes, eocd + 12)? as usize;
-    let directory_offset = u32_at(bytes, eocd + 16)? as usize;
-    if directory_offset
-        .checked_add(directory_size)
-        .is_none_or(|end| end > bytes.len())
-    {
-        return Err("zip central directory out of bounds".to_string());
-    }
-
-    Ok((directory_offset, entry_count))
-}
-
 pub fn extract_zip(bytes: &[u8], destination: &Path, excludes: &[String]) -> Result<usize, String> {
-    let (directory_offset, entry_count) = central_directory(bytes)?;
-    check_declared_sizes(bytes, directory_offset, entry_count)?;
+    extract_reader(Cursor::new(bytes), destination, excludes)
+}
 
-    std::fs::create_dir_all(destination).map_err(|source| source.to_string())?;
-    let mut cursor = directory_offset;
-    let mut extracted = 0usize;
-    for _ in 0..entry_count {
-        if u32_at(bytes, cursor)? != 0x0201_4b50 {
-            return Err(format!("bad central directory signature at {cursor}"));
-        }
-        let method = u16_at(bytes, cursor + 10)?;
-        let compressed_size = u32_at(bytes, cursor + 20)? as usize;
-        let uncompressed_size = u32_at(bytes, cursor + 24)? as usize;
-        let name_len = u16_at(bytes, cursor + 28)? as usize;
-        let extra_len = u16_at(bytes, cursor + 30)? as usize;
-        let comment_len = u16_at(bytes, cursor + 32)? as usize;
-        let local_offset = u32_at(bytes, cursor + 42)? as usize;
-        let name_start = cursor + 46;
-        let name_end = name_start + name_len;
-        if name_end > bytes.len() {
-            return Err("zip entry name out of bounds".to_string());
-        }
-        let name = String::from_utf8_lossy(&bytes[name_start..name_end]).replace('\\', "/");
-        cursor = name_end + extra_len + comment_len;
-
-        let relative = safe_entry_path(&name)?;
-        if relative.as_os_str().is_empty() || name.ends_with('/') {
-            std::fs::create_dir_all(destination.join(&relative))
-                .map_err(|source| source.to_string())?;
-            continue;
-        }
-        if excludes
-            .iter()
-            .any(|exclude| name.starts_with(exclude) || name == *exclude)
+pub(crate) fn extract_file(
+    path: &Path,
+    destination: &Path,
+    excludes: &[String],
+    sha1: Option<&str>,
+) -> Result<usize, String> {
+    let mut options = File::options();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // No writer, deletion or replacement during verify + extraction.
+    }
+    let mut source = options.open(path).map_err(|e| e.to_string())?;
+    if let Some(expected) = sha1 {
+        use sha1::{Digest, Sha1};
+        #[cfg(not(windows))]
         {
+            // A private snapshot prevents writes through an already-open Unix descriptor
+            // from changing executable bytes between validation and decompression.
+            let mut snapshot = tempfile::tempfile().map_err(|e| e.to_string())?;
+            io::copy(&mut source, &mut snapshot).map_err(|e| e.to_string())?;
+            snapshot.rewind().map_err(|e| e.to_string())?;
+            source = snapshot;
+        }
+        let mut hash = Sha1::new();
+        io::copy(
+            &mut BufReader::with_capacity(STREAM_BUFFER, &mut source),
+            &mut hash,
+        )
+        .map_err(|e| e.to_string())?;
+        if !format!("{:x}", hash.finalize()).eq_ignore_ascii_case(expected) {
+            return Err("native archive SHA-1 does not match".into());
+        }
+        source.rewind().map_err(|e| e.to_string())?;
+    }
+    extract_reader(
+        BufReader::with_capacity(STREAM_BUFFER, source),
+        destination,
+        excludes,
+    )
+}
+
+fn extract_reader<R: Read + Seek>(
+    reader: R,
+    destination: &Path,
+    excludes: &[String],
+) -> Result<usize, String> {
+    let mut archive = ZipArchive::new(reader).map_err(|e| e.to_string())?;
+    let meta = archive.metadata();
+    if meta.has_duplicate_names() {
+        return Err("duplicate native archive entries".into());
+    }
+    let mut total = 0u64;
+    for i in 0..meta.len() {
+        let entry = meta.entry(i).map_err(|e| e.to_string())?;
+        let name = entry.name().map_err(|e| e.to_string())?.replace('\\', "/");
+        safe_entry_path(&name)?;
+        if entry.enclosed_name().is_none() || entry.is_symlink() {
+            return Err(format!("unsafe zip entry path: {name}"));
+        }
+        if entry.size() > MAX_ENTRY_UNCOMPRESSED as u64 {
+            return Err(format!(
+                "ArchiveTooLarge: {name} declares {} bytes uncompressed",
+                entry.size()
+            ));
+        }
+        total += entry.size();
+        if total > MAX_TOTAL_UNCOMPRESSED as u64 {
+            return Err("ArchiveTooLarge: total uncompressed limit exceeded".into());
+        }
+    }
+    fs::create_dir_all(destination).map_err(|e| e.to_string())?;
+    let mut extracted = 0;
+    for i in 0..meta.len() {
+        let entry = meta.entry(i).map_err(|e| e.to_string())?;
+        let name = entry.name().map_err(|e| e.to_string())?.replace('\\', "/");
+        if excludes.iter().any(|prefix| name.starts_with(prefix)) {
             continue;
         }
-        if method != 0 && method != 8 {
-            return Err(format!(
-                "unsupported zip compression method {method} for {name}"
-            ));
+        let target = destination.join(safe_entry_path(&name)?);
+        if name.ends_with('/') {
+            fs::create_dir_all(target).map_err(|e| e.to_string())?;
+            continue;
         }
-
-        if local_offset + 30 > bytes.len() || u32_at(bytes, local_offset)? != 0x0403_4b50 {
-            return Err(format!("bad local header for {name}"));
-        }
-        let local_name_len = u16_at(bytes, local_offset + 26)? as usize;
-        let local_extra_len = u16_at(bytes, local_offset + 28)? as usize;
-        let data_start = local_offset + 30 + local_name_len + local_extra_len;
-        let data_end = data_start
-            .checked_add(compressed_size)
-            .ok_or_else(|| "zip entry size overflow".to_string())?;
-        if data_end > bytes.len() {
-            return Err(format!("zip entry data out of bounds for {name}"));
-        }
-        let payload = &bytes[data_start..data_end];
-        let data = if method == 0 {
-            payload.to_vec()
-        } else {
-            let mut decoder =
-                flate2::read::DeflateDecoder::new(payload).take(uncompressed_size as u64 + 1);
-            let mut output = Vec::with_capacity(uncompressed_size);
-            decoder
-                .read_to_end(&mut output)
-                .map_err(|source| format!("inflate {name}: {source}"))?;
-            output
+        let dir = target.parent().ok_or("missing native directory")?;
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let mut temp = tempfile::NamedTempFile::new_in(dir).map_err(|e| e.to_string())?;
+        let file = archive.by_index(i).map_err(|e| e.to_string())?;
+        let size = entry.size();
+        let count = {
+            let mut writer = io::BufWriter::with_capacity(STREAM_BUFFER, temp.as_file_mut());
+            let count = io::copy(&mut file.take(size + 1), &mut writer)
+                .map_err(|e| format!("{name}: {e}"))?;
+            writer.flush().map_err(|e| e.to_string())?;
+            count
         };
-        if data.len() != uncompressed_size {
-            return Err(format!(
-                "uncompressed size mismatch for {name}: {} != {uncompressed_size}",
-                data.len()
-            ));
+        if count != size {
+            return Err(format!("uncompressed size mismatch for {name}"));
         }
-        let target = destination.join(&relative);
-        if let Some(parent) = target.parent() {
-            std::fs::create_dir_all(parent).map_err(|source| source.to_string())?;
-        }
-        let temp = target.with_extension(format!("ylmcl-tmp-{}", std::process::id()));
-        std::fs::write(&temp, &data).map_err(|source| source.to_string())?;
-        ylmcl_storage::atomic::atomic_replace_blocking(&temp, &target)
-            .map_err(|source| source.to_string())?;
+        temp.flush().map_err(|e| e.to_string())?;
+        temp.persist(target).map_err(|e| e.to_string())?;
         extracted += 1;
     }
     Ok(extracted)
-}
-
-fn check_declared_sizes(
-    bytes: &[u8],
-    directory_offset: usize,
-    entry_count: usize,
-) -> Result<(), String> {
-    let mut cursor = directory_offset;
-    let mut total = 0usize;
-    for _ in 0..entry_count {
-        if u32_at(bytes, cursor)? != 0x0201_4b50 {
-            return Err(format!("bad central directory signature at {cursor}"));
-        }
-        let uncompressed_size = u32_at(bytes, cursor + 24)? as usize;
-        let name_len = u16_at(bytes, cursor + 28)? as usize;
-        let extra_len = u16_at(bytes, cursor + 30)? as usize;
-        let comment_len = u16_at(bytes, cursor + 32)? as usize;
-        let name_start = cursor + 46;
-        let name_end = name_start + name_len;
-        let Some(name_bytes) = bytes.get(name_start..name_end) else {
-            return Err("zip entry name out of bounds".to_string());
-        };
-        let name = String::from_utf8_lossy(name_bytes);
-        if uncompressed_size > MAX_ENTRY_UNCOMPRESSED {
-            return Err(format!(
-                "ArchiveTooLarge: {name} declares {uncompressed_size} bytes uncompressed (limit {MAX_ENTRY_UNCOMPRESSED})"
-            ));
-        }
-        total = total
-            .checked_add(uncompressed_size)
-            .ok_or_else(|| "ArchiveTooLarge: uncompressed total overflow".to_string())?;
-        if total > MAX_TOTAL_UNCOMPRESSED {
-            return Err(format!(
-                "ArchiveTooLarge: archive declares {total} bytes uncompressed (limit {MAX_TOTAL_UNCOMPRESSED})"
-            ));
-        }
-        cursor = name_end + extra_len + comment_len;
-    }
-    Ok(())
 }
 
 fn safe_entry_path(name: &str) -> Result<PathBuf, String> {
@@ -257,30 +166,6 @@ fn safe_entry_path(name: &str) -> Result<PathBuf, String> {
         }
     }
     Ok(safe)
-}
-
-fn find_eocd(bytes: &[u8]) -> Option<usize> {
-    if bytes.len() < 22 {
-        return None;
-    }
-    let start = bytes.len().saturating_sub(65_557);
-    (start..=bytes.len() - 22)
-        .rev()
-        .find(|offset| u32_at(bytes, *offset).ok() == Some(0x0605_4b50))
-}
-
-fn u16_at(bytes: &[u8], offset: usize) -> Result<u16, String> {
-    let slice = bytes
-        .get(offset..offset + 2)
-        .ok_or_else(|| "zip read out of bounds".to_string())?;
-    Ok(u16::from_le_bytes([slice[0], slice[1]]))
-}
-
-fn u32_at(bytes: &[u8], offset: usize) -> Result<u32, String> {
-    let slice = bytes
-        .get(offset..offset + 4)
-        .ok_or_else(|| "zip read out of bounds".to_string())?;
-    Ok(u32::from_le_bytes([slice[0], slice[1], slice[2], slice[3]]))
 }
 
 #[cfg(test)]
@@ -304,7 +189,7 @@ mod tests {
         local.extend_from_slice(&u16_bytes(0));
         local.extend_from_slice(&u16_bytes(0));
         local.extend_from_slice(&u16_bytes(0));
-        local.extend_from_slice(&u32_bytes(0));
+        local.extend_from_slice(&u32_bytes(crc32fast::hash(content)));
         local.extend_from_slice(&u32_bytes(content.len() as u32));
         local.extend_from_slice(&u32_bytes(content.len() as u32));
         local.extend_from_slice(&u16_bytes(name.len() as u16));
@@ -320,7 +205,7 @@ mod tests {
         central.extend_from_slice(&u16_bytes(0));
         central.extend_from_slice(&u16_bytes(0));
         central.extend_from_slice(&u16_bytes(0));
-        central.extend_from_slice(&u32_bytes(0));
+        central.extend_from_slice(&u32_bytes(crc32fast::hash(content)));
         central.extend_from_slice(&u32_bytes(content.len() as u32));
         central.extend_from_slice(&u32_bytes(content.len() as u32));
         central.extend_from_slice(&u16_bytes(name.len() as u16));
@@ -376,7 +261,7 @@ mod tests {
         local.extend_from_slice(NAME.as_bytes());
 
         let mut central = Vec::new();
-        for _ in 0..entries {
+        for index in 0..entries {
             central.extend_from_slice(&u32_bytes(0x0201_4b50));
             central.extend_from_slice(&u16_bytes(20));
             central.extend_from_slice(&u16_bytes(20));
@@ -394,7 +279,12 @@ mod tests {
             central.extend_from_slice(&u16_bytes(0));
             central.extend_from_slice(&u32_bytes(0));
             central.extend_from_slice(&u32_bytes(0));
-            central.extend_from_slice(NAME.as_bytes());
+            let name = if index == 0 {
+                NAME.to_owned()
+            } else {
+                format!("file{index:02}.dll")
+            };
+            central.extend_from_slice(name.as_bytes());
         }
 
         let directory_offset = local.len();

@@ -1,3 +1,4 @@
+import type {GroupPlan, FileDifference} from "../lib/environmentTypes";
 import type {
   ResourceQuery,
   ResourceQueryResult,
@@ -131,6 +132,10 @@ type Api = {
     CreationTask,
   ];
   creationRetry: [{ job: string; attempt: number }, CreationTask];
+  serverRequirements: [None,{requirements:ServerRule[]}|null];
+  saveServerRequirements: [{requestId:string;requirements:ServerRule[];expected:ServerRule[]},{format:number;source:string;requirements:ServerRule[]}];
+  extensionEnvironment: [None, { observed: {components:[string,string][];files:Record<string,string|null>}; groups:GroupPlan;share:unknown }];
+  compareExtensionEnvironments: [{base:unknown;local:unknown;candidate:unknown}, FileDifference[]];
   extensionInventory: [
     None,
     { items: InstalledExtension[]; kind?: string; version?: string },
@@ -246,3 +251,5 @@ export const intent = () =>
   ).join("");
 export const reason = (error: unknown) =>
   error instanceof Error ? error.message : String(error);
+
+export type ServerRule = {mod_id:string;version?:string|null;sha1?:string|null};

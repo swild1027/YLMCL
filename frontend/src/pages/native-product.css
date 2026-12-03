@@ -864,3 +864,25 @@
 .runtime-launch-stage { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 14px; }
 .runtime-launch-stage span, .runtime-launch-progress p { color: var(--muted); }
 .runtime-launch-progress pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 12px; }
+
+.checklist-tools { border-block-start: 1px solid var(--border); }
+.environment-tool { min-width: 0; overflow-wrap: anywhere; }
+.environment-tool > summary, .pack-update details > summary {
+  cursor: pointer;
+  padding-block: .55rem;
+  font-size: .89rem;
+  font-weight: 560;
+}
+.checklist-tools > details { border-block-end: 1px solid var(--border); }
+.environment-tool .tool-body { display: grid; gap: .7rem; padding: .2rem 0 .9rem; }
+.environment-tool .tool-body > .button { justify-self: start; }
+.environment-tool .tool-body p, .pack-verdict p { color: var(--muted); line-height: 1.55; }
+.environment-tool textarea { box-sizing: border-box; width: 100%; min-height: 5.5rem; resize: vertical; }
+.environment-tool pre, .pack-update .native-log { max-height: 15rem; white-space: pre-wrap; overflow: auto; overflow-wrap: anywhere; }
+.pack-verdict { border-inline-start: 3px solid var(--accent); padding: .2rem 0 .2rem .8rem; }
+.pack-verdict h3 { margin: 0; font-size: 1rem; }
+.pack-verdict p { margin: .3rem 0; }
+.pack-verdict small { font-variant-numeric: tabular-nums; color: var(--muted); }
+.pack-choice { display: flex; align-items: baseline; gap: .5rem; }
+.pack-update code { overflow-wrap: anywhere; }
+.mod-trials > button, .mod-trials details button { margin: .35rem .45rem .35rem 0; }

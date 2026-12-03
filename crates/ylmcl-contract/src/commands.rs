@@ -286,7 +286,7 @@ pub struct LaunchReport {
 
 /// Observed desktop startup milestones. A child process and a visible window
 /// are distinct observations.
-#[derive(Debug, Clone, Copy, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchStage {
     CheckingIdentity,

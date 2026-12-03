@@ -2,6 +2,7 @@ mod backup;
 mod build_task;
 mod creation;
 mod duty;
+mod environment;
 mod extension_inventory;
 mod inspect;
 mod inventory;

@@ -1,3 +1,4 @@
+import {casePage,recordFailure} from "./caseTrace.mjs";
 // Start dev:native; this covers UI/IPC behavior, not native JVM installation.
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
@@ -10,7 +11,7 @@ const browser = await chromium.launch({
   executablePath: process.env.BROWSER_EXECUTABLE,
 });
 try {
-  const page = await browser.newPage({
+  const page = await casePage(browser, {
     viewport: { width: 1320, height: 960 },
   });
   await page.addInitScript(() => {
@@ -523,6 +524,9 @@ try {
   console.log(
     "PASS Java UI: inventory, protected removal, switching, stale requests, technical read failure, scan recovery and a confirmed empty inventory.",
   );
+} catch (error) {
+  await recordFailure(browser);
+  throw error;
 } finally {
   await browser.close();
 }

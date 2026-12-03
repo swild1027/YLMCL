@@ -1003,12 +1003,26 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
               v.hasBaseline
                 ? "与上次正常运行相比新增的警告和错误"
                 : "尚无正常停服记录，显示当前警告和错误",
+              ...(v.attempt ? ["启动记录 "+v.attempt.generation+"："+({validating_instance:"核对实例",resolving_target:"解析核心",selecting_java:"核对 Java",preparing_logs:"准备日志",starting_process:"创建进程",process_started:"已创建受管进程"}[v.attempt.stage] || v.attempt.stage)+(v.attempt.failed?"（该次启动返回错误）":""),
+                ...(v.attempt.changed?.length ? ["相对正常记录有变化："+v.attempt.changed.join("、")+"；差异不等于病因。"] : [])] : []),
               ...v.messages,
             ].join("\n"),
           ),
         );
       }),
     );
+    if (!servers.find(s => s.id === server)?.provider) {
+      const profiler = document.createElement("details");
+      profiler.append(el("summary", "用 spark 进一步定位卡顿"));
+      profiler.append(el("p", "TPS 低不等于某个插件就是病因。下面只发送状态查询，不安装插件、不启动采样或上传报告。是否可用以真实控制台回执为准。"));
+      const id=server;
+      profiler.append(taskButton("查询 spark 状态", async () => {
+        await rpc("command", {id, line:"spark profiler info"});
+        if (profiler.isConnected) note("已发送状态查询，请到控制台查看本次回执。");
+      }));
+      profiler.append(el("p", "确认需要采样后，可在控制台手动输入 spark profiler start；结束并仅保存本地文件用 spark profiler stop --save-to-file。"));
+      report.append(profiler);
+    }
     const memo = field(a, "服主备注", "memo");
     row(
       a,

@@ -1,3 +1,4 @@
+import {casePage,recordFailure} from "./caseTrace.mjs";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { createRequire } from "node:module";
@@ -326,7 +327,7 @@ try {
       "resourcepack",
       "datapack",
     ]) {
-      const page = await browser.newPage({
+      const page = await casePage(browser, {
         viewport: { width: 1280, height: 800 },
       });
       await setup(page, category, { context: category === "mod" });
@@ -365,7 +366,7 @@ try {
     );
   } else {
     {
-      const page = await browser.newPage();
+      const page = await casePage(browser);
       await setup(page, "mod", { failCurse: true });
       await page.getByLabel("来源", { exact: true }).selectOption("all");
       await page.getByRole("alert").filter({ hasText: "CurseForge" }).waitFor();
@@ -379,7 +380,7 @@ try {
       await page.close();
     }
     {
-      const page = await browser.newPage();
+      const page = await casePage(browser);
       await setup(page, "mod");
       await page.getByLabel("来源", { exact: true }).selectOption("all");
       const rows = page.locator(".catalog-row").filter({ hasText: "Sodium" });
@@ -394,7 +395,7 @@ try {
       await page.close();
     }
     for (const [width, height, holdLast] of [[1280, 820, true], [900, 620, false], [390, 740, false]]) {
-      const page = await browser.newPage({ viewport: { width, height } });
+      const page = await casePage(browser, { viewport: { width, height } });
       await setup(page, "mod", { longCatalog: true, retry: true, holdLast });
       const rows = page.locator(".catalog-row");
       await rows.nth(19).waitFor();
@@ -456,7 +457,7 @@ try {
       await page.close();
     }
     {
-      const page = await browser.newPage({ viewport: { width: 900, height: 620 } });
+      const page = await casePage(browser, { viewport: { width: 900, height: 620 } });
       await setup(page, "mod", { mixedSlow: true });
       await page.getByLabel("来源", { exact: true }).selectOption("all");
       const rows = page.locator(".catalog-row");
@@ -480,7 +481,7 @@ try {
       await page.close();
     }
     for (const context of [true,false]) {
-      const page = await browser.newPage();
+      const page = await casePage(browser);
       await setup(page, "mod", {context});
       await page.getByRole("button", {name:"想试试 钠",exact:true}).first().click();
       await page.getByRole("status").filter({hasText:"加入"}).waitFor();
@@ -499,7 +500,7 @@ try {
     }
     console.log("resource scrolling passed: prefetch, single retry, stale source, detail return, fixed shell");
     {
-      const page = await browser.newPage();
+      const page = await casePage(browser);
       await page.route("**/test-cover.png", (route) =>
         route.fulfill({
           contentType: "image/svg+xml",
@@ -582,7 +583,7 @@ try {
       ["datapack", "data_pack", "data_packs"],
       ["modpack", "modpack", null],
     ]) {
-      const page = await browser.newPage();
+      const page = await casePage(browser);
       if(category==="mod") await page.addInitScript(()=>localStorage.setItem("ylmcl:workbench:v2",JSON.stringify({naming:"prefix"})));
       await setup(page, category, { context: category === "mod" });
       await project(page).click();
@@ -720,7 +721,7 @@ try {
     }
 
     {
-      const page = await browser.newPage({
+      const page = await casePage(browser, {
         viewport: { width: 900, height: 640 },
       });
       await setup(page, "mod", { curseforgeRestricted: true });
@@ -774,7 +775,7 @@ try {
     }
 
     {
-      const page = await browser.newPage();
+      const page = await casePage(browser);
       await setup(page, "mod");
       await page.evaluate(() => {
         location.hash = "#download?category=mod&instance=missing-instance";
@@ -794,7 +795,7 @@ try {
       const sample = JSON.parse(
         await readFile(process.env.RESOURCE_CATALOG_SAMPLE, "utf8"),
       );
-      const page = await browser.newPage({
+      const page = await casePage(browser, {
         viewport: { width: 1280, height: 800 },
       });
       await setup(page, "mod", { sample });
@@ -845,6 +846,9 @@ try {
       await page.close();
     }
   }
+} catch (error) {
+  await recordFailure(browser);
+  throw error;
 } finally {
   await browser.close();
 }

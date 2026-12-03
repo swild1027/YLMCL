@@ -153,12 +153,18 @@ fn binding_guard(dir: &Path, id: &str) -> Result<ylmcl_storage::FileLease, Strin
         .ok_or_else(|| "这个实例已有操作在处理".into())
 }
 fn client() -> Result<Client, String> {
-    Client::builder()
+    // Authentication is attached to each request, never to the shared pool.
+    static POOL: std::sync::OnceLock<Client> = std::sync::OnceLock::new();
+    if let Some(client) = POOL.get() {
+        return Ok(client.clone());
+    }
+    let client = Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .retry(reqwest::retry::never())
         .timeout(Duration::from_secs(10))
         .build()
-        .map_err(|_| "无法建立面板客户端".into())
+        .map_err(|_| "无法建立面板客户端".to_string())?;
+    Ok(POOL.get_or_init(|| client).clone())
 }
 async fn send(req: reqwest::RequestBuilder) -> Result<Vec<u8>, String> {
     let mut res = req

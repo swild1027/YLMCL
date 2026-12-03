@@ -3,6 +3,7 @@
 //! See docs/ARCHITECTURE.md for the cross-module maintenance index.
 mod arguments;
 mod context;
+pub mod environment;
 mod error;
 pub mod install_plan;
 pub mod isolation;
@@ -10,6 +11,7 @@ pub mod launch;
 pub mod libraries;
 pub mod material_map;
 pub mod modrinth;
+pub mod product_version;
 mod values;
 pub mod world;
 

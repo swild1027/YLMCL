@@ -291,6 +291,9 @@ pub struct MaterialExplanation {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackUpdateBinding {
+    /// Present only when the player confirmed carrying edits into the new copy.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub merge_token: Option<String>,
     pub instance_id: String,
     pub previous_source: String,
     pub candidate_sha1: String,
@@ -298,6 +301,9 @@ pub struct PackUpdateBinding {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PackUpdatePreview {
+    pub merge_note: Option<String>,
+    pub differences: Vec<ylmcl_core::environment::FileDifference>,
+    pub merge_token: Option<String>,
     pub binding: PackUpdateBinding,
     pub previous_sha1: Option<String>,
     pub same_archive: bool,
@@ -478,9 +484,20 @@ pub struct ListSessionsResponse {
     pub issues: Vec<InstanceIssue>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LaunchObservation {
+    pub stage: crate::LaunchStage,
+    pub at_unix_ms: u64,
+}
+
 /// One launch intent. Its process, if created, keeps its own session report.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct LaunchAttempt {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub observations: Vec<LaunchObservation>,
+    /// Local comparison keys only, never full command lines or credentials.
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub environment: std::collections::BTreeMap<String, String>,
     pub id: String,
     pub instance_id: String,
     pub started_unix_ms: u64,

@@ -3,7 +3,12 @@ name = "ylmcl-storage"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+fault-lab = []
+
 [dependencies]
+rusqlite = { version = "0.37", features = ["bundled"] }
+reflink-copy = "0.1.33"
 futures-util = "0.3"
 tokio = { version = "1", features = ["fs", "io-util", "time", "sync", "rt", "macros"] }
 sha1 = "0.10"
@@ -13,6 +18,9 @@ thiserror = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 md5-simd = { version = "0.2.0", default-features = false, features = ["std", "opt", "simd"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [dev-dependencies]
 tempfile = "3"

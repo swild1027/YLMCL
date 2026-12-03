@@ -1009,6 +1009,27 @@ async fn launch_owned(
     use ylmcl_contract::LaunchStage;
     if let Some(attempt) = attempt.as_deref_mut() {
         attempt.identity(&target.spec.player_name);
+        attempt.environment("游戏版本", target.spec.version.clone());
+        attempt.environment("内存额度", target.spec.memory_mb.to_string());
+        if let Some(game) = &target.instance {
+            let components = crate::environment::profile(game).components;
+            attempt.environment(
+                "组件顺序和版本",
+                serde_json::to_string(&components).expect("component strings"),
+            );
+        }
+        // Only a change indicator; a pre-launch script can contain account information.
+        let commands = serde_json::to_vec(&(
+            &target.global_action,
+            target.global_wait,
+            &target.spec.settings.pre_launch_command,
+            target.spec.settings.pre_launch_wait,
+        ))
+        .expect("command preferences");
+        attempt.environment("启动前命令", ylmcl_storage::sha1_hex(&commands));
+    }
+    if let Some(a) = attempt.as_deref_mut() {
+        a.observe(LaunchStage::ResolvingVersion);
     }
     observe(LaunchStage::ResolvingVersion);
     let config = &service.config;
@@ -1026,6 +1047,9 @@ async fn launch_owned(
     let plan = tokio::task::spawn_blocking(move || launch::plan(&prepared_config, &prepared_spec))
         .await
         .map_err(crate::java::error)??;
+    if let Some(a) = attempt.as_deref_mut() {
+        a.observe(LaunchStage::SelectingJava);
+    }
     observe(LaunchStage::SelectingJava);
     let selected = if config.launch_test_hook.is_some() {
         None
@@ -1102,6 +1126,9 @@ async fn launch_owned(
                         LaunchJavaMode::Download | LaunchJavaMode::ReplaceMissing
                     ) =>
             {
+                if let Some(a) = attempt.as_deref_mut() {
+                    a.observe(LaunchStage::DownloadingJava);
+                }
                 observe(LaunchStage::DownloadingJava);
                 let runtime = service
                     .ensure_java_for(major, None, attempt.as_deref_mut())
@@ -1117,6 +1144,9 @@ async fn launch_owned(
             Err(e) => return Err(e),
         })
     };
+    if let Some(a) = attempt.as_deref_mut() {
+        a.observe(LaunchStage::PreparingFiles);
+    }
     observe(LaunchStage::PreparingFiles);
     let java_lease = if let Some((path, ..)) = &selected {
         crate::java::runtime_lease(config.data_dir.as_deref(), path)?
@@ -1129,6 +1159,10 @@ async fn launch_owned(
         tokio::task::spawn_blocking(move || launch::prepare_from_plan(&c, &spec, plan, selected))
             .await
             .map_err(crate::java::error)??;
+    if let Some(a) = attempt.as_deref_mut() {
+        a.environment("Java 主版本", prepared.java_major.to_string());
+        a.environment("Java 来源", prepared.java_source.clone());
+    }
     if target.instance.is_some() {
         tokio::fs::create_dir_all(&prepared.game_dir)
             .await
@@ -1162,6 +1196,9 @@ async fn launch_owned(
     .into_iter()
     .filter_map(|(scope, script, wait)| script.map(|s| (scope, s, wait)))
     {
+        if let Some(a) = attempt.as_deref_mut() {
+            a.observe(LaunchStage::RunningPreLaunchCommand);
+        }
         observe(LaunchStage::RunningPreLaunchCommand);
         launch::run_pre_launch_command(
             script,
@@ -1176,6 +1213,9 @@ async fn launch_owned(
             error.message = format!("{scope} pre-launch: {}", error.message);
             error
         })?;
+    }
+    if let Some(a) = attempt.as_deref_mut() {
+        a.observe(LaunchStage::StartingProcess);
     }
     observe(LaunchStage::StartingProcess);
     let mut command = launch::game_command(&prepared.program);

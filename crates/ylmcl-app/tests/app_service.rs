@@ -2533,3 +2533,105 @@ mod local_mods {
         assert_eq!(existing.code, ErrorCode::InvalidArgument);
     }
 }
+
+// Enable only for isolated debug tests. The regular application binary has no environment-triggered exit points.
+#[cfg(all(feature = "fault-lab", debug_assertions))]
+#[tokio::test]
+async fn full_install_fault_child() {
+    let Some(root) = std::env::var_os("YLMCL_INSTALL_LAB_ROOT").map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    let mode = std::env::var("YLMCL_INSTALL_LAB_MODE").unwrap();
+    if mode == "recover" {
+        ylmcl_storage::InstallTransaction::recover(ylmcl_storage::state_dir_for(&root))
+            .await
+            .unwrap();
+        return;
+    }
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    let mut v: serde_json::Value =
+        serde_json::from_slice(&version_document(&server, "/client", &index_document())).unwrap();
+    if mode == "old" {
+        let old = b"old-game-client";
+        server.set("/client", old);
+        v["downloads"]["client"]["sha1"] = json!(sha1_hex(old));
+        v["downloads"]["client"]["size"] = json!(old.len());
+        v["mainClass"] = json!("fixture.Old");
+    } else if mode == "network" {
+        let breaker = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        v["downloads"]["client"]["url"] =
+            json!(format!("http://{}/client", breaker.local_addr().unwrap()));
+        tokio::spawn(async move {
+            while let Ok((socket, _)) = breaker.accept().await {
+                drop(socket);
+            }
+        });
+    }
+    server.set("/version.json", serde_json::to_vec(&v).unwrap());
+    let service = AppService::new(config(&server)).unwrap();
+    let job = service.start_install(request(&root)).unwrap();
+    let outcome = service.wait(&job.job_id).await.unwrap();
+    if mode == "network" || mode == "disk" {
+        let JobOutcome::Failed(reason) = outcome else {
+            panic!("fault was ignored: {outcome:?}")
+        };
+        if mode == "disk" {
+            assert!(reason.message.contains("fault-lab"), "{reason:?}");
+        }
+    } else {
+        assert!(matches!(outcome, JobOutcome::Succeeded(_)), "{outcome:?}");
+    }
+}
+
+#[cfg(all(feature = "fault-lab", debug_assertions))]
+#[test]
+fn whole_install_recovers_without_touching_the_world() {
+    let child = |root: &std::path::Path, mode: &str, fault: &str, code: i32| {
+        let out = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "full_install_fault_child", "--nocapture"])
+            .env("YLMCL_INSTALL_LAB_ROOT", root)
+            .env("YLMCL_INSTALL_LAB_MODE", mode)
+            .env("YLMCL_TXN_TEST_CRASH", fault)
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(code),
+            "{mode}/{fault}: {} {}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    };
+    for fault in ["network", "disk-full", "material", "marker", "committed"] {
+        let dir = scratch_game_dir();
+        let root = dir.path().join("实例");
+        let world = root.join("saves/w/level.dat");
+        std::fs::create_dir_all(world.parent().unwrap()).unwrap();
+        std::fs::write(&world, b"user-world").unwrap();
+        let jar = root.join(format!("versions/{VERSION}/{VERSION}.jar"));
+        let marker = root.join(format!("versions/{VERSION}/{VERSION}.json"));
+        child(&root, "old", "", 0);
+        let before = std::fs::read(&marker).unwrap();
+        match fault {
+            "network" => child(&root, "network", "", 0),
+            "disk-full" => child(&root, "disk", fault, 0),
+            point => child(&root, "new", point, 73),
+        }
+        if matches!(fault, "material" | "marker") {
+            child(&root, "recover", "recovery", 73);
+        }
+        child(&root, "recover", "", 0);
+        if fault == "committed" {
+            assert_eq!(std::fs::read(&jar).unwrap(), CLIENT);
+            assert_ne!(std::fs::read(&marker).unwrap(), before);
+        } else {
+            assert_eq!(std::fs::read(&jar).unwrap(), b"old-game-client");
+            assert_eq!(std::fs::read(&marker).unwrap(), before);
+        }
+        child(&root, "new", "", 0);
+        assert_eq!(std::fs::read(&jar).unwrap(), CLIENT);
+        assert_eq!(std::fs::read(&world).unwrap(), b"user-world");
+    }
+}

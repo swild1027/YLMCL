@@ -1,3 +1,4 @@
+import {casePage,recordFailure} from "./caseTrace.mjs";
 import { buildSuiteAssets } from "../../scripts/server-suite-assets.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
@@ -10,7 +11,7 @@ const browser = await chromium.launch({
   executablePath: process.env.BROWSER_EXECUTABLE,
 });
 try {
-  const page = await browser.newPage();
+  const page = await casePage(browser);
   const playerChunks = [];
   page.on("request", (r) => {
     if (new URL(r.url()).pathname.endsWith("PlayerWorkspace.tsx"))
@@ -162,6 +163,9 @@ try {
   console.log(
     "PASS cold player/operator routing, no player bootstrap, switch-back position, missing suite and explicit shortcut",
   );
+} catch (error) {
+  await recordFailure(browser);
+  throw error;
 } finally {
   await browser.close();
 }

@@ -1,3 +1,4 @@
+import {casePage,recordFailure} from "./caseTrace.mjs";
 // Start pnpm dev:native first; supply an existing Playwright/browser via env.
 import { createRequire } from "node:module";
 import assert from "node:assert/strict";
@@ -8,7 +9,7 @@ const browser = await chromium.launch({
   executablePath: process.env.BROWSER_EXECUTABLE,
 });
 try {
-  const page = await browser.newPage();
+  const page = await casePage(browser);
   await page.addInitScript(() => {
     window.__calls = [];
     window.__resolveCatalog = {};
@@ -272,6 +273,9 @@ try {
   console.log(
     "PASS: grouped game browser, collapsed compatible components, release facts, stale response suppression and compact layout",
   );
+} catch (error) {
+  await recordFailure(browser);
+  throw error;
 } finally {
   await browser.close();
 }

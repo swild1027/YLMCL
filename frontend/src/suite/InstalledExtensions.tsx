@@ -1,3 +1,4 @@
+import { ServerEnvironment } from "./ServerEnvironment";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
@@ -461,6 +462,7 @@ function ServerFiles({ ctx }: { ctx: PageContext }) {
           ? "这里查的是哪个插件提供这个命令，不是哪些玩家有权使用。插件运行后临时添加的命令可能查不到。"
           : filterHelp[filter]}
       </p>
+      {!ctx.remote && <ServerEnvironment ctx={ctx} />}
       {plannedMatches.length > 0 && (
         <ul className="catalog-file-list" aria-label="这台服的待安装项">
           {plannedMatches.map((c) => (

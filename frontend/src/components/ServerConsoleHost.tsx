@@ -103,6 +103,12 @@ export default function ServerConsoleHost({ onBack, onExtensions, suspended, nat
           source.postMessage({ serial, value: appearance() }, "*");
           return;
         }
+        if (request.op === "compareExtensionEnvironments") {
+          // Pure comparison of the displayed observation, not a large pipe request or a filesystem operation.
+          const value=await invoke("compare_extension_snapshots",{base:request.base,local:request.local,candidate:request.candidate});
+          if (source===frame.current?.contentWindow) source.postMessage({serial,value},"*");
+          return;
+        }
         if (request.op === "localMemoryCapacity") {
           const value = await invoke("host_memory_capacity");
           if (source === frame.current?.contentWindow) source.postMessage({ serial, value }, "*");

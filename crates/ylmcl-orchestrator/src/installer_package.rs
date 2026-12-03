@@ -58,7 +58,8 @@ mod tests {
             // Local header: signature, version, flags, method, time, date,
             // crc, compressed size, uncompressed size, name length, extra length.
             local.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
-            local.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            local.extend_from_slice(&[20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            local.extend_from_slice(&crc32fast::hash(content).to_le_bytes());
             local.extend_from_slice(&(content.len() as u32).to_le_bytes());
             local.extend_from_slice(&(content.len() as u32).to_le_bytes());
             local.extend_from_slice(&(name.len() as u16).to_le_bytes());
@@ -68,7 +69,8 @@ mod tests {
 
             // Central directory entry, 46 bytes before the name.
             central.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
-            central.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            central.extend_from_slice(&[20, 0, 20, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+            central.extend_from_slice(&crc32fast::hash(content).to_le_bytes());
             central.extend_from_slice(&(content.len() as u32).to_le_bytes());
             central.extend_from_slice(&(content.len() as u32).to_le_bytes());
             central.extend_from_slice(&(name.len() as u16).to_le_bytes());

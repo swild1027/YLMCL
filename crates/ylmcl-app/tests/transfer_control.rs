@@ -117,11 +117,13 @@ async fn running_pack(
 async fn pack_pause_resume_cancel_stops_writers_before_removing_instance() {
     let data = tempfile::tempdir().unwrap();
     let (url, bytes, server) = slow_source().await;
+    let cover = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let path = data.path().join("slow.mrpack");
     pack(&path, &url, &bytes);
     let app = Arc::new(
         AppService::new(AppConfig {
             data_dir: Some(data.path().into()),
+            modrinth_api_url: format!("http://{}", cover.local_addr().unwrap()),
             ..AppConfig::default()
         })
         .unwrap(),
@@ -138,7 +140,10 @@ async fn pack_pause_resume_cancel_stops_writers_before_removing_instance() {
     })
     .await
     .unwrap();
-    wait_for_bytes(&partial, 0).await;
+    tokio::select! {
+        _ = wait_for_bytes(&partial, 0) => {},
+        _ = cover.accept() => panic!("optional cover lookup preceded the required file transfer"),
+    }
     assert!(app.control_download(&id, DownloadAction::Pause).unwrap());
     tokio::time::sleep(Duration::from_millis(80)).await;
     let paused_size = std::fs::metadata(&partial).unwrap().len();

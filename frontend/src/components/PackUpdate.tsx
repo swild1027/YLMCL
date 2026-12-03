@@ -1,3 +1,5 @@
+import EvidenceDetails from "./EvidenceDetails";
+import type { FileDifference } from "../lib/environmentTypes";
 import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import {
@@ -19,7 +21,20 @@ interface Origin {
   file_id: string;
   archive_sha1: string;
 }
+const actionLabel: Record<string, string> = {
+  author_added: "作者新增",
+  author_removed: "作者移除",
+  author_changed: "作者修改",
+  player_added: "保留玩家自添",
+  player_removed: "保留玩家删除",
+  player_changed: "保留玩家修改",
+  conflict: "双方修改有冲突",
+  unknown: "缺少内容依据",
+};
 interface Preview {
+  merge_note?: string | null;
+  differences: FileDifference[];
+  merge_token?: string | null;
   binding: NonNullable<ImportModpackRequest["update_from"]>;
   previous_sha1: string | null;
   same_archive: boolean;
@@ -44,6 +59,7 @@ export default function PackUpdate({
   const [fileId, setFileId] = useState("");
   const [local, setLocal] = useState<{ path: string; preview: Preview }>();
   const [keep, setKeep] = useState(false);
+  const [carry, setCarry] = useState(false);
   const [space, setSpace] = useState("");
   const [name, setName] = useState(instance.name + "（新包）");
   const [busy, setBusy] = useState(false);
@@ -92,6 +108,7 @@ export default function PackUpdate({
       path,
     });
     setLocal({ path, preview });
+    setCarry(!!preview.merge_token);
     try {
       const size = await invoke<{
         archive_bytes: number;
@@ -135,7 +152,10 @@ export default function PackUpdate({
         path: local.path,
         name: name.trim(),
         keep_repair_materials: keep,
-        update_from: local.preview.binding,
+        update_from: {
+          ...local.preview.binding,
+          merge_token: carry ? local.preview.merge_token : undefined,
+        },
       });
       onJob(result.task_id);
       onClose();
@@ -154,9 +174,13 @@ export default function PackUpdate({
       onClose();
     }
   }
+  const preview = local?.preview;
+  const conflicts =
+    preview?.differences?.filter((row) => row.action === "conflict").length ??
+    0;
   return (
     <Dialog title={instance.name + " 的版本来源"} onClose={onClose} busy={busy}>
-      <div className="dialog-body form-stack">
+      <div className="dialog-body form-stack pack-update">
         {origin === undefined && !error && (
           <p role="status">正在读取安装依据…</p>
         )}
@@ -233,30 +257,63 @@ export default function PackUpdate({
         </button>
         {local && (
           <>
-            <p>
-              {local.preview.same_archive
-                ? "这与记录中的原包是同一份文件。"
-                : "你选择了一份候选包。它与旧包的关系由你确认。"}
-              {local.preview.game &&
-                " 候选的 Minecraft 版本为 " + local.preview.game + "。"}
-            </p>
+            <section className="pack-verdict" aria-live="polite">
+              <h3>
+                {local.preview.same_archive
+                  ? "这是原包的同一份文件"
+                  : local.preview.merge_token
+                    ? "可在新实例中保留本机改动"
+                    : conflicts
+                      ? `有 ${conflicts} 项修改冲突，只能独立试装`
+                      : "只能独立试装"}
+              </h3>
+              <p>
+                {local.preview.same_archive
+                  ? "请选择另一份候选包。"
+                  : local.preview.merge_token
+                    ? "已核对旧包、本机和候选文件。原实例与存档保持不动。"
+                    : local.preview.merge_note ||
+                      (conflicts
+                        ? "本机和作者改动了同一项，不能替你决定保留哪一份。原实例与存档保持不动。"
+                        : "没有足够的三方依据，不会自动合并。原实例与存档保持不动。")}
+              </p>
+              {local.preview.game && (
+                <small>候选版本 · Minecraft {local.preview.game}</small>
+              )}
+            </section>
+            {local.preview.merge_token && (
+              <label className="pack-choice">
+                <input
+                  type="checkbox"
+                  checked={carry}
+                  onChange={(e) => setCarry(e.target.checked)}
+                />{" "}
+                <span>保留本机 Mod、配置、资源包和光影的改动，不复制存档</span>
+              </label>
+            )}
             {local.preview.compared_paths && (
-              <details>
-                <summary>
-                  已识别的资源路径：新增 {local.preview.added.length}，候选缺少{" "}
-                  {local.preview.absent.length}，同路径{" "}
-                  {local.preview.same_path}
-                </summary>
-                <pre className="native-log">
-                  {[
+              <EvidenceDetails
+                title={`已识别的资源路径：新增 ${local.preview.added.length}，候选缺少 ${local.preview.absent.length}，同路径 ${local.preview.same_path}`}
+                text={() =>
+                  [
                     ...local.preview.added.map((p) => "+ " + p),
                     ...local.preview.absent.map((p) => "− " + p),
                   ].join("\n") ||
-                    "两侧列出的路径一致。同路径文件仍可能有内容差异。"}
-                </pre>
-              </details>
+                  "两侧列出的路径一致。同路径文件仍可能有内容差异。"
+                }
+              />
             )}
-            <details>
+            {!!local.preview.differences?.length && (
+              <EvidenceDetails
+                title={`旧版、本机与候选的内容差异（${local.preview.differences.length}）`}
+                text={() =>
+                  local.preview.differences
+                    .map((row) => actionLabel[row.action] + " · " + row.path)
+                    .join("\n")
+                }
+              />
+            )}
+            <details className="environment-tool">
               <summary>查看候选包指纹</summary>
               <code>{local.preview.binding.candidate_sha1}</code>
             </details>

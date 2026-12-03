@@ -106,11 +106,9 @@ pub(crate) fn capture(
                 }
             }
         }
-        // Cross-volume clones and unsupported filesystems use the native copy path.
-        let cloned = reflink_copy::reflink_or_copy(&source, &target)
-            .map_err(|e| format!("{}：{e}", source.display()))?
-            .is_none();
-        Ok((key, digest(&target)?, false, cloned))
+        let (hash, cloned) = ylmcl_storage::copy_hash::copy_verified_sha256(&source, &target, true)
+            .map_err(|e| format!("{}：{e}", source.display()))?;
+        Ok((key, hash, false, cloned))
     };
     let threads = std::thread::available_parallelism()
         .map_or(1, usize::from)

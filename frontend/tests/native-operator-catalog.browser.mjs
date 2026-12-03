@@ -1,3 +1,4 @@
+import {casePage,recordFailure} from "./caseTrace.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
 import { buildSuiteAssets } from "../../scripts/server-suite-assets.mjs";
@@ -9,7 +10,7 @@ const browser = await chromium.launch({
   headless: true,
 });
 try {
-  const page = await browser.newPage({ viewport: { width: 930, height: 740 } });
+  const page = await casePage(browser, { viewport: { width: 930, height: 740 } });
   const assets = await buildSuiteAssets();
   await page.route("http://suiteasset.localhost/**", (r) => {
     const name = new URL(r.request().url()).pathname.slice(1);
@@ -379,6 +380,9 @@ try {
   console.log(
     "PASS real packaged catalog: search, empty vs failure, stale response, no-target download, local shelf and narrow fit",
   );
+} catch (error) {
+  await recordFailure(browser);
+  throw error;
 } finally {
   await browser.close();
 }

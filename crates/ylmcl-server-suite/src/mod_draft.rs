@@ -492,7 +492,7 @@ mod tests {
             })
         };
         apply().unwrap();
-        let rows = crate::extension_inventory::inventory(&root).unwrap();
+        let rows = crate::extension_inventory::inventory(&root, None).unwrap();
         assert_eq!(rows["items"][0]["description"], "A small mod");
         let toggle = |enable: bool| {
             crate::extension_inventory::stage_toggle(

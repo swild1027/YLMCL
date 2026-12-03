@@ -46,6 +46,43 @@ impl PackArchive {
         self.names.keys().map(String::as_str)
     }
 
+    /// Hash only the selected override entries, without buffering their contents.
+    pub fn sha1_entries(
+        &mut self,
+        wanted: &std::collections::BTreeSet<String>,
+    ) -> Result<BTreeMap<String, String>, String> {
+        use sha1::{Digest, Sha1};
+        let mut results = BTreeMap::new();
+        let mut remaining = MAX_UNPACKED_BYTES;
+        let metadata = self.zip.metadata();
+        for i in 0..metadata.len() {
+            let entry = metadata.entry(i).map_err(|e| e.to_string())?;
+            let name = entry.name().map_err(|e| e.to_string())?.replace('\\', "/");
+            if !wanted.contains(&name) {
+                continue;
+            }
+            let file = self.zip.by_index(i).map_err(|e| e.to_string())?;
+            if !file.is_file() || file.is_symlink() || file.enclosed_name().is_none() {
+                return Err(format!("unsafe pack entry: {name}"));
+            }
+            let size = file.size();
+            remaining = remaining
+                .checked_sub(size)
+                .ok_or("pack hash input exceeds budget")?;
+            let mut hash = Sha1::new();
+            let n =
+                std::io::copy(&mut file.take(size + 1), &mut hash).map_err(|e| e.to_string())?;
+            if n != size
+                || results
+                    .insert(name, format!("{:x}", hash.finalize()))
+                    .is_some()
+            {
+                return Err("invalid or duplicate pack entry".into());
+            }
+        }
+        Ok(results)
+    }
+
     pub fn read_optional(&mut self, name: &str, limit: usize) -> Result<Option<Vec<u8>>, String> {
         let Some(&index) = self.names.get(name) else {
             return Ok(None);

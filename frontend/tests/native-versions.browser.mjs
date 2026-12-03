@@ -1,8 +1,10 @@
+import {casePage,recordFailure} from "./caseTrace.mjs";
 // Run against pnpm dev:native. IPC fixtures exercise the UI, not disk operations.
 import {verifyWorkbench} from "./verifyWorkbench.mjs";
 import { verifyLaunchDefaults } from "./verifyLaunchDefaults.mjs";
 import { verifyModJourney } from "./verifyModJourney.mjs";
 import assert from "node:assert/strict";
+import path from "node:path";
 import { createRequire } from "node:module";
 
 const { chromium } = createRequire(import.meta.url)(
@@ -13,7 +15,7 @@ const browser = await chromium.launch({
   headless: true,
 });
 try {
-  const page = await browser.newPage({
+  const page = await casePage(browser, {
     viewport: { width: 1200, height: 840 },
     colorScheme: "light",
   });
@@ -154,6 +156,7 @@ try {
         if(command==="list_versions" && location.search==="?workbench")return {versions:[{id:"1.21.1",kind:"release",released:"2026-01-01"}]};
         switch (command) {
           case "read_workspace_feed":if(args.address==="https://fixtures.invalid/home")return {format:"ylmcl-home/1",layout:{library:true,resources:false,order:"library",note:"订阅营地"}};if(args.address==="https://fixtures.invalid/notices")return {format:"ylmcl-notices/1",version:"0.3.0",announcements:[{id:"1",title:"重要维护",text:"示例来源",important:true},{id:"2",title:"普通消息",text:"示例"}]};throw Error("订阅源返回 HTTP 503");
+          case "newer_launcher_version": return args.candidate === "0.3.0" && args.current === "0.2.0-beta.1";
           case "plugin:app|version":return "0.2.0-beta.1";
           case "resource_install_name": return args.label?.suffix ? args.original.replace(/(\.[^.]+)$/," ["+args.label.title+"]$1") : args.original;
           case "workspace_paths":return {version:"0.2.0-beta.1",data:"test/data",logs:"test/logs",cache:"test/cache",instances:"test/instances",exists:(args.check??[]).map(()=>false)};
@@ -190,6 +193,7 @@ try {
           case "choose_local_modpack":
             return "test/pack.mrpack";
           case "list_instances":
+            if(location.search==="?many-instances") return { instances:Array.from({length:300},(_,i)=>({...instances[0],id:"many-"+i,name:"实例 "+String(i).padStart(3,"0")})),selected_instance_id:"many-0" };
             return {
               instances: instances.map((instance) => ({
                 ...instance,
@@ -438,6 +442,17 @@ try {
               ],
               unverified_rows: 1,
             };
+          case "pack_update_preview": {
+            const conflict = !window.previewedConflict;
+            window.previewedConflict = true;
+            return {
+              binding:{instance_id:args.instanceId,previous_source:"original",candidate_sha1:"b".repeat(40)},
+              same_archive:false,game:"1.20.1",compared_paths:true,added:[],absent:[],same_path:1,
+              merge_token:conflict?null:"reviewed",
+              differences:[{path:"config/"+("long-file-".repeat(12))+"options.toml",action:conflict?"conflict":"player_changed"}],
+            };
+          }
+          case "pack_reserve_estimate": return {archive_bytes:6000,declared_bytes:12000};
           case "platform_pack_origin":
             return args.instanceId === "orphan" ? {source:"modrinth-v2",project_id:"known-project",version_id:"installed-version",file_id:"original-file",archive_sha1:"a".repeat(40)} : null;
           case "start_download": {
@@ -1282,6 +1297,22 @@ try {
   await page.getByRole("button",{name:"版本来源与更新",exact:true}).click();
   const origin=page.getByRole("dialog",{name:/的版本来源/});
   await origin.getByText(/已装发行文件 original-file/).waitFor();
+  await origin.getByRole("button",{name:"选择本地候选包"}).click();
+  await origin.getByRole("heading",{name:"有 1 项修改冲突，只能独立试装"}).waitFor();
+  assert.equal(await origin.getByRole("checkbox",{name:/保留本机 Mod/}).count(),0);
+  assert.equal(await origin.locator("pre").count(),0,"large difference text is deferred until opened");
+  await origin.getByText(/旧版、本机与候选的内容差异/).click();
+  await origin.locator("pre").filter({hasText:"双方修改有冲突"}).waitFor();
+  for(const width of [1200,390]){
+    await page.setViewportSize({width,height:820});
+    await origin.locator(".pack-verdict").scrollIntoViewIfNeeded();
+    assert.equal(await origin.evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+    if(process.env.YLMCL_VISUAL_EVIDENCE) await page.screenshot({path:path.join(process.env.YLMCL_VISUAL_EVIDENCE,"pack-conflict-"+width+".png"),animations:"disabled"});
+  }
+  await page.setViewportSize({width:1200,height:840});
+  await origin.getByRole("button",{name:"选择本地候选包"}).click();
+  await origin.getByRole("heading",{name:"可在新实例中保留本机改动"}).waitFor();
+  assert.ok(await origin.getByRole("checkbox",{name:/保留本机 Mod/}).isChecked());
   await origin.getByRole("button",{name:"从这个原发行文件重建独立副本"}).click();
   await page.waitForFunction(()=>Boolean(window.originalPackSubmission));
   const submitted=await page.evaluate(()=>window.originalPackSubmission);
@@ -1291,6 +1322,39 @@ try {
   await verifyModJourney(page);
   await verifyLaunchDefaults(page);
   await verifyWorkbench(page);
+  await page.goto(process.env.FRONTEND_URL+"?many-instances#instances");
+  const pane=page.locator(".main-content");
+  const rows=pane.locator(".version-row");
+  await rows.first().waitFor();
+  const mounted=await rows.count();
+  assert.ok(mounted>0 && mounted<80,"large version groups only mount the window");
+  console.log("300 versions mounted",mounted,"initial rows");
+  await pane.evaluate(el=>el.scrollTop=el.scrollHeight);
+  const last=rows.filter({hasText:"实例 299"});
+  await last.waitFor();
+  const virtualHeight=()=>pane.locator(".version-group [data-index]").first().evaluate(row=>parseFloat(row.parentElement.style.height));
+  const heightBefore=await virtualHeight();
+  await last.locator(".version-row-select").click();
+  await page.getByRole("tablist",{name:"版本设置栏目"}).waitFor();
+  await page.evaluate(async()=>{for(let i=0;i<4;i++) await new Promise(done=>requestAnimationFrame(done));});
+  assert.ok(Math.abs(await virtualHeight()-heightBefore)<150,"hidden rows must not collapse the estimated library height");
+  await page.goBack();
+  await last.waitFor();
+  await page.waitForFunction(()=>{const main=document.querySelector(".main-content"),row=main?.querySelector('[data-index="299"]');if(!row)return false;const a=main.getBoundingClientRect(),b=row.getBoundingClientRect();return a.top<b.bottom && b.top<a.bottom;});
+  assert.ok(await pane.evaluate(el=>el.scrollTop> el.clientHeight),"return restores library scroll");
+  await pane.evaluate(el=>el.scrollTop=0);
+  const first=rows.filter({hasText:"实例 000"});
+  await first.locator(".version-row-select").focus();
+  await pane.evaluate(el=>el.scrollTop=el.scrollHeight);
+  assert.equal(await first.locator(".version-row-select").evaluate(el=>document.activeElement===el),true,"scrolling keeps the focused row mounted");
+  await pane.getByRole("textbox",{name:"查找版本"}).focus();
+  await pane.getByRole("textbox",{name:"查找版本"}).fill("实例 120");
+  await page.waitForFunction(()=>document.querySelectorAll(".version-row").length===1);
+  await rows.filter({hasText:"实例 120"}).locator(".version-row-select").focus();
+  assert.equal(await rows.locator(".version-row-select").evaluate(el=>document.activeElement===el),true);
+} catch (error) {
+  await recordFailure(browser);
+  throw error;
 } finally {
   await browser.close();
 }

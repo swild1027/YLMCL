@@ -34,9 +34,42 @@ jobs:
         run: pnpm install --frozen-lockfile
       - name: Rust tests and lint
         run: node scripts/check.mjs --scope rust
+      - name: Complete install interruption and recovery (isolated child processes)
+        run: cargo test --locked -p ylmcl-app --features fault-lab --test app_service whole_install_recovers_without_touching_the_world
       - name: Frontend tests and preview build
         run: node scripts/check.mjs --scope frontend
       - name: Native mode build and shell tests
         run: node scripts/check.mjs --scope native
+
+  browser:
+    runs-on: windows-latest
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+      - name: Install locked dependencies and Chromium
+        working-directory: frontend
+        shell: pwsh
+        run: |
+          npm install --global pnpm@11.25.0
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm install --frozen-lockfile
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          pnpm exec playwright install chromium --only-shell
+      - name: Player and operator browser flows
+        env:
+          YLMCL_BROWSER_TRACES: ${{ runner.temp }}/ylmcl-browser-traces
+        run: node scripts/check.mjs --scope browser
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: player-and-operator-failure-traces
+          path: ${{ runner.temp }}/ylmcl-browser-traces
+          if-no-files-found: ignore
+          retention-days: 5
 
 # UI/title/world evidence remains a separate manual Windows acceptance.

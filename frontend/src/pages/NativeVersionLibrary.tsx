@@ -1,3 +1,4 @@
+import VersionRows from "../components/VersionRows";
 import { coverImage } from "../lib/coverImages";
 import RowActions from "../components/RowActions";
 import Dialog from "../components/Dialog";
@@ -568,8 +569,8 @@ export default function NativeVersionLibrary({
                 </span>
                 <ChevronDown size={18} aria-hidden="true" />
               </summary>
-              {entries.map(
-                ({ id, instance, name, subtitle, entry, pending }) => (
+              <VersionRows items={entries} itemKey={row => row.id ?? row.entry!.version_dir}
+                render={({ id, instance, name, subtitle, entry, pending }) => (
                   <div
                     key={id ?? entry?.version_dir}
                     className={`version-row${id && selectedId === id ? " selected" : ""}`}
@@ -658,8 +659,7 @@ export default function NativeVersionLibrary({
                       </div>
                     )}
                   </div>
-                ),
-              )}
+                )} />
             </details>
           );
         })}

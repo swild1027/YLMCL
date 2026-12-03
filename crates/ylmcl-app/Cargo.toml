@@ -3,10 +3,16 @@ name = "ylmcl-app"
 version = "0.1.0"
 edition = "2021"
 
+[features]
+fault-lab = ["ylmcl-storage/fault-lab"]
+
 [dependencies]
+zip = { version = "9.5", default-features = false }
+crc32fast = "1"
+roxmltree = "0.21"
 png = "0.17"
 csv = "1"
-reflink-copy = "0.1.33"
+base64 = "0.22"
 ylmcl-core = { path = "../ylmcl-core", features = ["world-read"] }
 ylmcl-contract = { path = "../ylmcl-contract" }
 ylmcl-download = { path = "../ylmcl-download" }
@@ -19,6 +25,10 @@ serde_json = { version = "1", features = ["raw_value"] }
 toml = "1"
 semver = "1"
 sha2 = "0.10"
+sha1 = "0.10"
+hex = "0.4"
+percent-encoding = "2.3"
+futures-util = "0.3"
 tempfile = "3"
 tokio = { version = "1", features = ["fs", "sync", "time", "rt-multi-thread", "macros"] }
 
@@ -26,6 +36,4 @@ tokio = { version = "1", features = ["fs", "sync", "time", "rt-multi-thread", "m
 winreg = "0.56"
 
 [dev-dependencies]
-zip = { version = "9.5", default-features = false }
-crc32fast = "1"
 tokio = { version = "1", features = ["rt-multi-thread", "net", "io-util", "time", "macros", "sync", "fs"] }

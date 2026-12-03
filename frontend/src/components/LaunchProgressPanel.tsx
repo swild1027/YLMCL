@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { launchStagePending, useLaunchProgress } from "../lib/launchProgress";
 import { nativeInstances, type LaunchStage } from "../lib/nativeInstancesGateway";
 
-const labels: Record<LaunchStage, string> = {
+export const stageLabels: Record<LaunchStage, string> = {
   checking_identity: "正在检查启动身份",
   resolving_version: "正在读取版本和启动配置",
   selecting_java: "正在检查 Java 运行环境",
@@ -63,7 +63,7 @@ export default function LaunchProgressPanel({ instanceId, running }: {
   return (
     <div className="runtime-launch-progress" aria-label="游戏启动进度">
       <div className="runtime-launch-stage">
-        <strong role={exited ? "alert" : "status"}>{labels[progress.stage]}</strong>
+        <strong role={exited ? "alert" : "status"}>{stageLabels[progress.stage]}</strong>
         {pending && <span>当前阶段 {seconds} 秒</span>}
       </div>
       {stage === "downloading_java" && <p>可在下载任务中查看传输进度。</p>}

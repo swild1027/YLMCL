@@ -206,6 +206,36 @@ impl Runtime {
         if self.child.is_some() {
             return Err("实例已经运行".into());
         }
+        let generation = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_nanos();
+        let mut attempt = json!({"generation":generation.to_string(),"stage":"validating_instance","startedAt":crate::service::now(),
+            "environment":{"核心入口":jar,"Java 选择":ylmcl_storage::sha1_hex(java.as_os_str().as_encoded_bytes()),"JVM 参数":ylmcl_storage::sha1_hex(&serde_json::to_vec(jvm_options).map_err(|e|e.to_string())?) }});
+        let record = data.join("start-attempt.json");
+        crate::service::store(&record, &attempt)?;
+        let result =
+            self.start_observed(root, java, jar, jvm_options, data, generation, &mut attempt);
+        attempt["pid"] = json!(self.child.as_ref().map(Child::id));
+        attempt["failed"] = json!(result.is_err());
+        // The original failure remains authoritative even if writing diagnostic evidence fails.
+        if let Err(e) = crate::service::store(&record, &attempt) {
+            eprintln!("server start observation: {e}");
+        }
+        result
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn start_observed(
+        &mut self,
+        root: &Path,
+        java: &Path,
+        jar: &str,
+        jvm_options: &[String],
+        data: &Path,
+        generation: u128,
+        attempt: &mut Value,
+    ) -> Result<Value, String> {
         let lineage = crate::service::read_optional(&data.join("clone.json"))?;
         if !lineage.is_null() {
             let values = crate::properties::select(
@@ -230,8 +260,11 @@ impl Runtime {
                 return Err("副本本机端口或绑定配置已改变，请先恢复独立端口与回环地址，并关闭 RCON 和 Query".into());
             }
         }
+        attempt["stage"] = json!("resolving_target");
         let args = crate::modpacks::arguments(root, jar)?;
         let config = crate::maintenance::optional_hash(&root.join("server.properties"))?;
+        attempt["environment"]["服务器配置"] = json!(config);
+        attempt["stage"] = json!("selecting_java");
         if !java.is_absolute()
             || !java.is_file()
             || !matches!(
@@ -244,10 +277,7 @@ impl Runtime {
         {
             return Err("请选择有效的 Java 可执行文件".into());
         }
-        let generation = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_nanos();
+        attempt["stage"] = json!("preparing_logs");
         let dir = data.join("output");
         fs::create_dir_all(&dir).map_err(|e| format!("无法创建原始日志目录：{e}"))?;
         let paths =
@@ -270,6 +300,7 @@ impl Runtime {
         if let Some(session) = &capture {
             cmd.arg(session);
         }
+        attempt["stage"] = json!("starting_process");
         let mut p = cmd
             .current_dir(root)
             .args(args)
@@ -298,6 +329,7 @@ impl Runtime {
             records,
         );
         self.child = Some(p);
+        attempt["stage"] = json!("process_started");
         self.failed = false;
         self.stopping = false;
         self.recorded = false;
@@ -484,6 +516,15 @@ impl Runtime {
             return Ok(());
         }
         super::service::store(&dir.join("last-ready.json"), &json!(self.warnings()))?;
+        let attempt = crate::service::read_optional(&dir.join("start-attempt.json"))?;
+        if !attempt.is_null()
+            && self
+                .output
+                .lock()
+                .is_ok_and(|o| attempt["generation"] == o.generation.to_string())
+        {
+            crate::service::store(&dir.join("last-ready-environment.json"), &attempt)?;
+        }
         self.recorded = true;
         Ok(())
     }
@@ -516,8 +557,22 @@ impl Runtime {
         };
         #[cfg(not(windows))]
         let working_set: Option<usize> = None;
+        let attempt = crate::service::read_optional(&dir.join("start-attempt.json"))?;
+        let baseline = crate::service::read_optional(&dir.join("last-ready-environment.json"))?;
+        let changed_keys: Vec<_> = attempt["environment"]
+            .as_object()
+            .into_iter()
+            .flatten()
+            .filter_map(|(k, v)| {
+                baseline["environment"]
+                    .get(k)
+                    .filter(|old| *old != v)
+                    .map(|_| k)
+            })
+            .collect();
         Ok(
-            json!({"status":state,"workingSetBytes":working_set,"hasBaseline":previous.is_some(),"messages":changed}),
+            json!({"status":state,"workingSetBytes":working_set,"hasBaseline":previous.is_some(),"messages":changed,
+                "attempt":(!attempt.is_null()).then(||json!({"generation":attempt["generation"],"stage":attempt["stage"],"failed":attempt["failed"],"pid":attempt["pid"],"changed":changed_keys}))}),
         )
     }
     pub fn logs(&self) -> Value {

@@ -37,7 +37,9 @@ mod hmcl;
 mod packwiz;
 pub(crate) mod prism;
 mod reserve;
+pub(crate) use reserve::recorded_public_mods;
 mod solder;
+mod upgrade;
 
 enum PackFormat {
     Modrinth,
@@ -367,7 +369,7 @@ async fn import_plan(
                      isolated writable directory, but its overrides are copied before the install \
                      root is known; choose Off for this import, or create and install the instance explicitly"
                 ),
-            ))
+            ));
         }
         Err(error) => {
             return Err(CommandError::new(
@@ -376,7 +378,7 @@ async fn import_plan(
                     "the launcher isolation policy {policy} cannot be applied to an imported \
                      pack: {error}"
                 ),
-            ))
+            ));
         }
     }
 
@@ -471,6 +473,34 @@ async fn import_plan(
                 }
             }
         }
+        // A digest-only baseline is enough to compare a future mrpack. Retaining
+        // source bytes remains opt-in and is independent of that baseline.
+        let materials = request
+            .keep_repair_materials
+            .or_else(|| matches!(source, PackFormat::Modrinth).then_some(false))
+            .map(|keep| reserve::ImportMaterials {
+                source: &request.path,
+                sha: &pack_sha1,
+                keep,
+                archive_members: reserve::archive_members(archive.as_ref(), &overrides),
+                plan: &plan,
+                components: overrides.archives.len(),
+                update_from: request.update_from.clone(),
+            });
+        let stats = populate(service, job, &game_dir, archive, overrides, &plan).await?;
+        if let Some(materials) = materials {
+            reserve::retain(&instance, materials, job).await?;
+        }
+        if let Some((binding, token)) = request
+            .update_from
+            .as_ref()
+            .and_then(|b| Some((b, b.merge_token.as_deref()?)))
+        {
+            let prior = instances::load(data_dir, &binding.instance_id)?;
+            upgrade::merge(service, &prior, &instance, binding, token)?;
+        }
+        job.checkpoint().await?;
+        // An optional remote cover must not delay the first required file or its controls.
         let pack_cover = instance.dir.join("pack-cover.png");
         if matches!(source, PackFormat::Modrinth) && !pack_cover.is_file() {
             let lookup = async {
@@ -487,21 +517,6 @@ async fn import_plan(
             {
                 let _ = ylmcl_storage::write_atomic_blocking(&pack_cover, &bytes);
             }
-        }
-        let materials = request
-            .keep_repair_materials
-            .map(|keep| reserve::ImportMaterials {
-                source: &request.path,
-                sha: &pack_sha1,
-                keep,
-                archive_members: reserve::archive_members(archive.as_ref(), &overrides),
-                plan: &plan,
-                components: overrides.archives.len(),
-                update_from: request.update_from.clone(),
-            });
-        let stats = populate(service, job, &game_dir, archive, overrides, &plan).await?;
-        if let Some(materials) = materials {
-            reserve::retain(&instance, materials, job).await?;
         }
         job.checkpoint().await?;
         if matches!(source, PackFormat::Client) {
@@ -1058,7 +1073,7 @@ fn checked_overrides_prefix(prefix: &str) -> Result<OverridesDir, CommandError> 
                 return Err(CommandError::new(
                     ErrorCode::InvalidArgument,
                     format!("modpack overrides prefix {prefix:?} is not a safe path"),
-                ))
+                ));
             }
         }
     }
@@ -1482,6 +1497,186 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn public_references_round_trip_without_embedding_the_downloaded_jar() {
+        let data = data_dir();
+        let jar=zip(&[("fabric.mod.json",br#"{"schemaVersion":1,"id":"fixture","name":"Fixture","version":"1","environment":"client"}"#)]);
+        let digest = ylmcl_storage::sha1_hex(&jar);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let local = format!("http://{}/fixture.jar", listener.local_addr().unwrap());
+        let served = jar.clone();
+        let server = tokio::spawn(async move {
+            use tokio::io::{AsyncReadExt, AsyncWriteExt};
+            let (mut s, _) = listener.accept().await.unwrap();
+            let mut b = [0; 4096];
+            assert!(
+                s.read(&mut b).await.unwrap() > 0,
+                "client sent no HTTP request"
+            );
+            s.write_all(
+                format!(
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    served.len()
+                )
+                .as_bytes(),
+            )
+            .await
+            .unwrap();
+            s.write_all(&served).await.unwrap();
+        });
+        let public = "https://cdn.modrinth.com/data/example/versions/fixture/fixture.jar";
+        let index = serde_json::json!({"formatVersion":1,"game":"minecraft","versionId":"fixture","name":"local","dependencies":{"minecraft":"1.20.1","fabric-loader":"0.16.9"},
+             "files":[{"path":"mods/fixture.jar","fileSize":jar.len(),"hashes":{"sha1":digest},"downloads":[local,public]}]});
+        let pack = data.path().join("input.mrpack");
+        std::fs::write(
+            &pack,
+            zip(&[(MODRINTH_INDEX_ENTRY, index.to_string().as_bytes())]),
+        )
+        .unwrap();
+        let app = AppService::new(AppConfig {
+            data_dir: Some(data.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let result = app
+            .import_modpack(ImportModpackRequest {
+                path: pack,
+                name: None,
+                java: None,
+                keep_repair_materials: Some(false),
+                update_from: None,
+            })
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let id = &result.instance.id;
+        let preview = app.environment_recipe(id).await.unwrap();
+        assert!(preview.manual.is_empty());
+        let out = data.path().join("public.mrpack");
+        app.export_environment_recipe(id, &preview.token, &out)
+            .await
+            .unwrap();
+        let mut z = ::zip::ZipArchive::new(std::fs::File::open(out).unwrap()).unwrap();
+        assert_eq!(z.len(), 1);
+        let actual: Value =
+            serde_json::from_reader(z.by_name(MODRINTH_INDEX_ENTRY).unwrap()).unwrap();
+        let parsed = ylmcl_core::parse_index(&actual).unwrap();
+        assert_eq!(parsed.files[0].hash, digest);
+        assert_eq!(parsed.files[0].downloads, [public]);
+        assert_eq!(
+            actual["files"][0]["hashes"]["sha512"]
+                .as_str()
+                .unwrap()
+                .len(),
+            128
+        );
+        assert!(ylmcl_core::modrinth::parse_server_index(&actual)
+            .unwrap()
+            .files
+            .is_empty());
+        std::fs::write(
+            result.instance.game_dir.join("mods/fixture.jar"),
+            b"new local contents",
+        )
+        .unwrap();
+        assert!(app
+            .export_environment_recipe(id, &preview.token, &data.path().join("stale.mrpack"))
+            .await
+            .is_err());
+    }
+
+    #[tokio::test]
+    async fn content_upgrade_carries_only_reviewed_edits_into_a_new_instance() {
+        use ylmcl_core::environment::FileAction;
+        let data = data_dir();
+        let app = AppService::new(AppConfig {
+            data_dir: Some(data.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let index=serde_json::json!({"formatVersion":1,"game":"minecraft","versionId":"1","name":"Test","dependencies":{"minecraft":"1.20.1","fabric-loader":"0.16.9"},"files":[]}).to_string();
+        let old = data.path().join("old.mrpack");
+        let new = data.path().join("new.mrpack");
+        let package = |core: &'static [u8], conf: &'static [u8]| {
+            zip(&[
+                (MODRINTH_INDEX_ENTRY, index.as_bytes()),
+                ("overrides/mods/core.jar", core),
+                ("overrides/config/settings.txt", conf),
+            ])
+        };
+        std::fs::write(&old, package(b"old jar", b"base")).unwrap();
+        std::fs::write(&new, package(b"new jar", b"base")).unwrap();
+        let req = |path: &Path, binding| ImportModpackRequest {
+            path: path.into(),
+            name: None,
+            java: None,
+            keep_repair_materials: Some(false),
+            update_from: binding,
+        };
+        let previous = app.import_modpack(req(&old, None)).await.unwrap().instance;
+        let root = &previous.game_dir;
+        std::fs::write(root.join("config/settings.txt"), b"local").unwrap();
+        std::fs::write(root.join("mods/mine.jar"), b"mine").unwrap();
+        std::fs::create_dir_all(root.join("saves/w")).unwrap();
+        std::fs::write(root.join("saves/w/level.dat"), b"world").unwrap();
+        let plan = app
+            .pack_update_preview(&previous.id, new.clone())
+            .await
+            .unwrap();
+        assert!(plan
+            .differences
+            .iter()
+            .any(|d| d.path == "mods/core.jar" && d.action == FileAction::AuthorChanged));
+        assert!(plan
+            .differences
+            .iter()
+            .any(|d| d.path == "config/settings.txt" && d.action == FileAction::PlayerChanged));
+        let mut binding = plan.binding;
+        binding.merge_token = Some(plan.merge_token.unwrap());
+        std::fs::write(root.join("mods/mine.jar"), b"other bytes").unwrap();
+        assert!(
+            app.import_modpack(req(&new, Some(binding.clone())))
+                .await
+                .is_err(),
+            "stale preview must not publish"
+        );
+        std::fs::write(root.join("mods/mine.jar"), b"mine").unwrap();
+        let upgraded = app
+            .import_modpack(req(&new, Some(binding)))
+            .await
+            .unwrap()
+            .instance;
+        assert_ne!(upgraded.id, previous.id);
+        assert_eq!(
+            std::fs::read(upgraded.game_dir.join("mods/core.jar")).unwrap(),
+            b"new jar"
+        );
+        assert_eq!(
+            std::fs::read(upgraded.game_dir.join("mods/mine.jar")).unwrap(),
+            b"mine"
+        );
+        assert_eq!(
+            std::fs::read(upgraded.game_dir.join("config/settings.txt")).unwrap(),
+            b"local"
+        );
+        assert!(!upgraded.game_dir.join("saves/w/level.dat").exists());
+        assert_eq!(
+            std::fs::read(root.join("mods/core.jar")).unwrap(),
+            b"old jar"
+        );
+        assert_eq!(
+            std::fs::read(root.join("saves/w/level.dat")).unwrap(),
+            b"world"
+        );
+        std::fs::write(&new, package(b"new jar", b"author edited too")).unwrap();
+        let conflict = app.pack_update_preview(&previous.id, new).await.unwrap();
+        assert!(conflict.merge_token.is_none());
+        assert!(conflict
+            .differences
+            .iter()
+            .any(|d| d.action == FileAction::Conflict && d.path == "config/settings.txt"));
+    }
+
+    #[tokio::test]
     async fn private_archive_repairs_only_confirmed_missing_materials_after_reopening() {
         for keep in [true, false] {
             let data = data_dir();
@@ -1800,15 +1995,18 @@ mod tests {
         });
         let metadata = |filename: &str, side: &str, optional: bool| {
             format!(
-            "name='Fixture'\nfilename='{filename}'\nside='{side}'\n[download]\nurl='{url}'\nhash-format='sha256'\nhash='{}'\n[option]\noptional={optional}\ndefault=false\n",
-            hash_bytes(payload,HashAlgorithm::Sha256),
-        )
+                "name='Fixture'\nfilename='{filename}'\nside='{side}'\n[download]\nurl='{url}'\nhash-format='sha256'\nhash='{}'\n[option]\noptional={optional}\ndefault=false\n",
+                hash_bytes(payload, HashAlgorithm::Sha256),
+            )
         };
         let required = metadata("required.jar", "client", false);
         let optional = metadata("optional.jar", "both", true);
         let server_only = metadata("server.jar", "server", false);
         let raw = b"indexed settings";
-        let mut index=format!("hash-format='sha256'\n[[files]]\nfile='../config/original.txt'\nalias='[settings].cfg'\nhash-format='sha512'\nhash='{}'\n",hash_bytes(raw,HashAlgorithm::Sha512));
+        let mut index = format!(
+            "hash-format='sha256'\n[[files]]\nfile='../config/original.txt'\nalias='[settings].cfg'\nhash-format='sha512'\nhash='{}'\n",
+            hash_bytes(raw, HashAlgorithm::Sha512)
+        );
         for (path, content) in [
             ("required", &required),
             ("optional", &optional),
@@ -1821,7 +2019,10 @@ mod tests {
         }
         let data = data_dir();
         let path = data.path().join("packwiz.zip");
-        let pack=format!("name='Packwiz fixture'\npack-format='packwiz:1.1.0'\n[index]\nfile='indexes/index.toml'\nhash-format='sha256'\nhash='{}'\n[versions]\nminecraft='1.20.1'\nfabric='0.16.9'\n",hash_bytes(index.as_bytes(),HashAlgorithm::Sha256));
+        let pack = format!(
+            "name='Packwiz fixture'\npack-format='packwiz:1.1.0'\n[index]\nfile='indexes/index.toml'\nhash-format='sha256'\nhash='{}'\n[versions]\nminecraft='1.20.1'\nfabric='0.16.9'\n",
+            hash_bytes(index.as_bytes(), HashAlgorithm::Sha256)
+        );
         std::fs::write(
             &path,
             zip(&[
@@ -1874,7 +2075,7 @@ mod tests {
     async fn a_changed_packwiz_index_is_rejected_before_creating_an_instance() {
         let data = data_dir();
         let path = data.path().join("packwiz.zip");
-        let pack="name='Changed'\n[index]\nfile='index.toml'\nhash-format='sha256'\nhash='0000000000000000000000000000000000000000000000000000000000000000'\n[versions]\nminecraft='1.20.1'\n";
+        let pack = "name='Changed'\n[index]\nfile='index.toml'\nhash-format='sha256'\nhash='0000000000000000000000000000000000000000000000000000000000000000'\n[versions]\nminecraft='1.20.1'\n";
         std::fs::write(
             &path,
             zip(&[
@@ -1988,7 +2189,9 @@ mod tests {
         for enabled in [true, false] {
             let data = data_dir();
             let path = data.path().join("prism-bootstrap.zip");
-            let cfg = format!("[General]\nname=Bootstrap fixture\nOverrideCommands={enabled}\nPreLaunchCommand=java -jar packwiz-installer-bootstrap.jar https://example.invalid/pack.toml\n");
+            let cfg = format!(
+                "[General]\nname=Bootstrap fixture\nOverrideCommands={enabled}\nPreLaunchCommand=java -jar packwiz-installer-bootstrap.jar https://example.invalid/pack.toml\n"
+            );
             std::fs::write(&path, zip(&[
                 ("mmc-pack.json", br#"{"formatVersion":1,"components":[{"uid":"net.minecraft","version":"1.20.1"}]}"#),
                 ("instance.cfg", cfg.as_bytes()),
