@@ -40,6 +40,8 @@ try {
   await page.getByRole("button", { name: /开黑前对个单/ }).click();
   const dialog = page.getByRole("dialog", { name: "开黑前对个单" });
   await dialog.getByText(/229 个文件无法核对/).waitFor();
+  // Compare resting positions, not a frame of the modal's opening animation.
+  await dialog.evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
   const top = (await dialog.boundingBox()).y;
   await dialog.getByRole("button", { name: "核对入服要求" }).click();
   const field = dialog.getByRole("textbox", { name: "服主发来的入服要求" });
