@@ -929,6 +929,71 @@ fn category_matches(project_type: &str, expected: AcquisitionCategory, loaders: 
     }
 }
 
+pub(crate) async fn server_extension_title(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    id: &str,
+) -> Result<String, CommandError> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return Err(CommandError::invalid_argument("资源项目编号无效"));
+    }
+    let url = reqwest::Url::parse(&format!("{}/project/{id}", base_url(config)?))
+        .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+    let project = fetch_source(client, &url)
+        .await?
+        .ok_or_else(|| CommandError::invalid_argument("来源已移除此项目"))?;
+    if project["id"] != id
+        || project["project_type"] != "mod"
+        || !matches!(
+            project["server_side"].as_str(),
+            Some("required" | "optional")
+        )
+    {
+        return Err(CommandError::invalid_argument(
+            "来源没有声明这个项目适用于服务器",
+        ));
+    }
+    Ok(project["title"].as_str().unwrap_or(id).to_owned())
+}
+
+pub(crate) async fn dependency_titles(
+    client: &reqwest::Client,
+    config: &AppConfig,
+    ids: &[String],
+) -> Result<std::collections::BTreeMap<String, String>, CommandError> {
+    if ids.len() > 32
+        || ids.iter().any(|id| {
+            id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric())
+        })
+    {
+        return Err(CommandError::invalid_argument("前置项目编号无效"));
+    }
+    let mut url = reqwest::Url::parse(&format!("{}/projects", base_url(config)?))
+        .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
+    url.query_pairs_mut().append_pair(
+        "ids",
+        &serde_json::to_string(ids).map_err(|e| CommandError::invalid_argument(e.to_string()))?,
+    );
+    let result = fetch_source(client, &url).await?;
+    Ok(result
+        .as_ref()
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|p| {
+            Some((
+                p["id"].as_str()?.to_owned(),
+                p["title"].as_str()?.to_owned(),
+            ))
+        })
+        .collect())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1153,69 +1218,4 @@ mod tests {
             ErrorCode::InvalidArgument
         );
     }
-}
-
-pub(crate) async fn server_extension_title(
-    client: &reqwest::Client,
-    config: &AppConfig,
-    id: &str,
-) -> Result<String, CommandError> {
-    if id.is_empty()
-        || id.len() > 64
-        || !id
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        return Err(CommandError::invalid_argument("资源项目编号无效"));
-    }
-    let url = reqwest::Url::parse(&format!("{}/project/{id}", base_url(config)?))
-        .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
-    let project = fetch_source(client, &url)
-        .await?
-        .ok_or_else(|| CommandError::invalid_argument("来源已移除此项目"))?;
-    if project["id"] != id
-        || project["project_type"] != "mod"
-        || !matches!(
-            project["server_side"].as_str(),
-            Some("required" | "optional")
-        )
-    {
-        return Err(CommandError::invalid_argument(
-            "来源没有声明这个项目适用于服务器",
-        ));
-    }
-    Ok(project["title"].as_str().unwrap_or(id).to_owned())
-}
-
-pub(crate) async fn dependency_titles(
-    client: &reqwest::Client,
-    config: &AppConfig,
-    ids: &[String],
-) -> Result<std::collections::BTreeMap<String, String>, CommandError> {
-    if ids.len() > 32
-        || ids.iter().any(|id| {
-            id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric())
-        })
-    {
-        return Err(CommandError::invalid_argument("前置项目编号无效"));
-    }
-    let mut url = reqwest::Url::parse(&format!("{}/projects", base_url(config)?))
-        .map_err(|e| CommandError::invalid_argument(e.to_string()))?;
-    url.query_pairs_mut().append_pair(
-        "ids",
-        &serde_json::to_string(ids).map_err(|e| CommandError::invalid_argument(e.to_string()))?,
-    );
-    let result = fetch_source(client, &url).await?;
-    Ok(result
-        .as_ref()
-        .and_then(Value::as_array)
-        .into_iter()
-        .flatten()
-        .filter_map(|p| {
-            Some((
-                p["id"].as_str()?.to_owned(),
-                p["title"].as_str()?.to_owned(),
-            ))
-        })
-        .collect())
 }

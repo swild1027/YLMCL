@@ -97,7 +97,9 @@ pub async fn set_launcher_settings(
 }
 
 #[tauri::command]
-pub async fn host_memory_capacity(app: AppHandle) -> Result<ylmcl_contract::HostMemoryCapacity, CommandError> {
+pub async fn host_memory_capacity(
+    app: AppHandle,
+) -> Result<ylmcl_contract::HostMemoryCapacity, CommandError> {
     with_service(app, |service| service.host_memory_capacity()).await
 }
 
