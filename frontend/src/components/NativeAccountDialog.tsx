@@ -1,4 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import {
+  useEffect,
+  useImperativeHandle,
+  useRef,
+  useState,
+  type Ref,
+} from "react";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -25,16 +31,23 @@ import {
   observeAuthAttempt,
 } from "../lib/authAttemptObserver";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
-import { createAuthStartController } from "../lib/authStartController";
+import {
+  createAuthStartController,
+  type AuthVerificationHandoff,
+} from "../lib/authStartController";
 import { getErrorMessage } from "../lib/gateway";
 import "./account-native.css";
+
+export type AccountDialogHandle = { stopAuthHandoff: () => void };
 
 export default function NativeAccountDialog({
   onClose,
   notify,
+  ref,
 }: {
   onClose: () => void;
   notify: (message: string) => void;
+  ref?: Ref<AccountDialogHandle>;
 }) {
   const {
     accounts,
@@ -51,6 +64,9 @@ export default function NativeAccountDialog({
   const { selectedInstance } = useNativeInstances();
   const offlineName = selectedInstance?.identity.name ?? "Player";
   const [attempt, setAttempt] = useState<AuthAttemptSnapshot | null>(null);
+  const [handoff, setHandoff] = useState<
+    AuthVerificationHandoff | "pending" | null
+  >(null);
   const [busy, setBusy] = useState("");
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -71,6 +87,13 @@ export default function NativeAccountDialog({
   const observation = useRef<AbortController | null>(null);
   if (!startController.current)
     startController.current = createAuthStartController(nativeAccounts);
+  useImperativeHandle(
+    ref,
+    () => ({
+      stopAuthHandoff: () => startController.current?.invalidate(),
+    }),
+    [],
+  );
   useEffect(() => () => startController.current?.invalidate(), []);
   useEffect(() => {
     if (littleSkinOpen && !attempt && !profileChoice) {
@@ -90,6 +113,10 @@ export default function NativeAccountDialog({
       controller.signal,
       (snapshot) => {
         latest = snapshot;
+        if (snapshot.state !== "waiting_for_user") {
+          startController.current?.invalidate();
+          setHandoff(null);
+        }
         setAttempt(snapshot);
       },
     )
@@ -112,14 +139,22 @@ export default function NativeAccountDialog({
     setBusy("start");
     setError("");
     setNotice("");
+    setHandoff(null);
+    let started;
     try {
-      const snapshot = await startController.current!.start();
-      if (snapshot) setAttempt(snapshot);
+      started = await startController.current!.start();
     } catch (cause) {
       setError(getErrorMessage(cause));
-    } finally {
       setBusy("");
+      return;
     }
+    if (!started) return;
+    setAttempt(started.snapshot);
+    setBusy("");
+    if (started.snapshot.state !== "waiting_for_user") return;
+    setHandoff("pending");
+    const result = await started.prepareVerification();
+    if (result) setHandoff(result);
   }
 
   async function startLittleSkin() {
@@ -188,10 +223,13 @@ export default function NativeAccountDialog({
   };
   const returnToAccounts = () => {
     startController.current?.invalidate();
+    setBusy((current) => (current === "start" ? "" : current));
     setAttempt(null);
+    setHandoff(null);
     setProfileChoice(null);
     setPassword("");
     setError("");
+    setNotice("");
   };
   const activeAttempt = attempt && !isTerminalAuthState(attempt.state);
   function savedRow(account: AccountSummary) {
@@ -289,10 +327,7 @@ export default function NativeAccountDialog({
         )}
 
         {attempt ? (
-          <section
-            className="device-auth-workspace"
-            aria-busy={activeAttempt ?? false}
-          >
+          <section className="device-auth-workspace">
             {attempt.state === "succeeded" && attempt.account ? (
               <div className="auth-result auth-success">
                 <ShieldCheck size={28} />
@@ -376,10 +411,12 @@ export default function NativeAccountDialog({
                     <button
                       className="icon-button"
                       aria-label="复制微软授权代码"
+                      disabled={handoff === "pending" || busy !== ""}
                       onClick={async () => {
+                        setHandoff(null);
                         try {
-                          await navigator.clipboard.writeText(
-                            attempt.user_code,
+                          await nativeAccounts.copyVerificationCode(
+                            attempt.attempt_id,
                           );
                           setNotice("授权代码已复制。");
                           setError("");
@@ -399,8 +436,9 @@ export default function NativeAccountDialog({
                 <div className="device-verification-actions">
                   <button
                     className="button button-primary"
-                    disabled={busy !== ""}
+                    disabled={busy !== "" || handoff === "pending"}
                     onClick={async () => {
+                      setHandoff(null);
                       setBusy("open");
                       setError("");
                       try {
@@ -415,12 +453,31 @@ export default function NativeAccountDialog({
                       }
                     }}
                   >
-                    <ExternalLink size={16} /> 打开微软授权页
+                    <ExternalLink size={16} aria-hidden="true" /> 打开微软授权页
                   </button>
                   <code>{attempt.verification_uri}</code>
                 </div>
-                <p className="auth-observation" role="status">
-                  完成网页授权后，这里会自动更新；无需反复点击。
+                <p
+                  className="auth-observation"
+                  role={
+                    handoff &&
+                    handoff !== "pending" &&
+                    (!handoff.copied || !handoff.opened)
+                      ? "alert"
+                      : "status"
+                  }
+                >
+                  {handoff === "pending"
+                    ? "正在复制授权代码并打开默认浏览器…"
+                    : handoff?.copied && handoff.opened
+                      ? "授权代码已复制，已打开默认浏览器。请在微软网页上粘贴代码。"
+                      : handoff?.copied
+                        ? "授权代码已复制。未能自动打开浏览器，请点击「打开微软授权页」。"
+                        : handoff?.opened
+                          ? "已打开微软授权页，但未能自动复制。请点击复制按钮，或手动输入上方代码。"
+                          : handoff
+                            ? "未能自动复制代码或打开浏览器，请使用上面的复制和打开按钮。"
+                            : "完成网页授权后，这里会自动更新。"}
                 </p>
               </>
             )}
@@ -642,6 +699,8 @@ export default function NativeAccountDialog({
             disabled={busy !== ""}
             onClick={async () => {
               if (!attempt) return;
+              startController.current?.invalidate();
+              setHandoff(null);
               setBusy("cancel");
               setError("");
               try {

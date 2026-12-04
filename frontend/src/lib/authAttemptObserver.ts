@@ -54,7 +54,7 @@ export async function observeAuthAttempt(
 }
 
 export async function cancelActiveAuthAttempt(
-  adapter: NativeAccountsGateway,
+  adapter: Pick<NativeAccountsGateway, "cancel">,
   snapshot: AuthAttemptSnapshot,
   controller?: AbortController | null,
 ) {

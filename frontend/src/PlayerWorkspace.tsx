@@ -39,6 +39,7 @@ import WorkspaceNav, { ExtensionsButton } from "./components/WorkspaceNav";
 import type { Instance } from "./lib/types";
 const Home = lazy(() => import("./pages/Home"));
 import Dialog from "./components/Dialog";
+import type { AccountDialogHandle } from "./components/NativeAccountDialog";
 import {
   NativeDownloadIndicator,
   NativeInstallProvider,
@@ -158,6 +159,7 @@ export default function PlayerWorkspace({suiteInstalled, openExtensions, openSer
   const [managed, setManaged] = useState<Instance | null>(null);
   const [launch, setLaunch] = useState<Instance | null>(null);
   const [toast, setToast] = useState<{ message: string; taskId?: string } | null>(null);
+  const accountDialog = useRef<AccountDialogHandle>(null);
   const mainRef = useRef<HTMLElement>(null);
   const libraryScroll = useRef(0);
   const homeReturn = useRef<{ scroll: number; instanceId: string } | null>(null);
@@ -747,7 +749,9 @@ export default function PlayerWorkspace({suiteInstalled, openExtensions, openSer
             />
           ))}
         {dialog === "account" && (
-          <Dialog title={nativeMode ? "账号管理" : "玩家与账号"} wide={nativeMode} onClose={() => setDialog(null)}>
+          <Dialog title={nativeMode ? "账号管理" : "玩家与账号"} wide={nativeMode}
+            onDismiss={() => accountDialog.current?.stopAuthHandoff()}
+            onClose={() => setDialog(null)}>
             <ErrorBoundary fallback={
               <div className="dialog-body" role="alert">
                 账号页面未能打开。可以关闭窗口继续使用启动器，或重新加载后再试。
@@ -755,7 +759,7 @@ export default function PlayerWorkspace({suiteInstalled, openExtensions, openSer
               </div>
             }>
               <Suspense fallback={<div className="dialog-body" aria-busy="true"><PageSkeleton /></div>}>
-                {nativeMode ? <NativeAccountDialog onClose={() => setDialog(null)} notify={notify} />
+                {nativeMode ? <NativeAccountDialog ref={accountDialog} onClose={() => setDialog(null)} notify={notify} />
                   : <AccountDialog onClose={() => setDialog(null)} notify={notify} />}
               </Suspense>
             </ErrorBoundary>

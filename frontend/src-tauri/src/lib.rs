@@ -209,6 +209,7 @@ pub fn run() -> tauri::Result<()> {
             accounts::create_offline_account,
             accounts::remove_account,
             accounts::clear_account_selection,
+            accounts::copy_auth_code,
             accounts::open_auth_verification,
             instances::create_instance,
             instances::list_instances,

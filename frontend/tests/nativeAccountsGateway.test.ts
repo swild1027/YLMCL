@@ -63,6 +63,7 @@ test("account commands preserve safe DTOs and use the closed invoke surface", as
   );
   assert.deepEqual(await nativeAccounts.remove("msa-1"), { accounts: [] });
   await nativeAccounts.clearSelection();
+  await nativeAccounts.copyVerificationCode("auth-real-1");
   await nativeAccounts.openVerification("auth-real-1");
   const ready = { state: "ready", accounts: selected } as const;
   const choices = {
@@ -110,6 +111,7 @@ test("account commands preserve safe DTOs and use the closed invoke surface", as
     ],
     ["remove_account", { request: { account_id: "msa-1" } }],
     ["clear_account_selection", {}],
+    ["copy_auth_code", { attemptId: "auth-real-1" }],
     ["open_auth_verification", { attemptId: "auth-real-1" }],
     [
       "start_littleskin",
@@ -142,6 +144,7 @@ test("account transport never converts backend failures into preview success", a
     () => nativeAccounts.cancel("missing"),
     () => nativeAccounts.select("missing"),
     () => nativeAccounts.remove("missing"),
+    () => nativeAccounts.copyVerificationCode("missing"),
     () => nativeAccounts.openVerification("missing"),
     () => nativeAccounts.startLittleSkin({ username: "x", password: "y" }),
     () =>

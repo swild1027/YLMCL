@@ -58,6 +58,7 @@ export interface NativeAccountsGateway {
   select(accountId: string): Promise<AccountsResponse>;
   clearSelection(): Promise<AccountsResponse>;
   remove(accountId: string): Promise<AccountsResponse>;
+  copyVerificationCode(attemptId: string): Promise<void>;
   openVerification(attemptId: string): Promise<void>;
   startLittleSkin(request: {
     username: string;
@@ -109,6 +110,10 @@ export const nativeAccounts: NativeAccountsGateway = {
   async remove(accountId) {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("remove_account", { request: { account_id: accountId } });
+  },
+  async copyVerificationCode(attemptId) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke("copy_auth_code", { attemptId });
   },
   async openVerification(attemptId) {
     const { invoke } = await import("@tauri-apps/api/core");

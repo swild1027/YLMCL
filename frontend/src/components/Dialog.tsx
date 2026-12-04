@@ -4,6 +4,7 @@ import { X } from "lucide-react";
 export default function Dialog({
   title,
   onClose,
+  onDismiss,
   children,
   wide = false,
   initialFocus,
@@ -13,6 +14,7 @@ export default function Dialog({
 }: {
   title: string;
   onClose: () => void;
+  onDismiss?: () => void;
   children: ReactNode;
   wide?: boolean;
   initialFocus?: string;
@@ -27,6 +29,7 @@ export default function Dialog({
 
   function dismiss() {
     if (busy || closing.current) return;
+    onDismiss?.();
     const dialog = ref.current!;
     if (getComputedStyle(dialog).animationName === "none") {
       onClose();

@@ -47,6 +47,7 @@ function gateway(
     async remove() {
       return emptyAccounts;
     },
+    async copyVerificationCode() {},
     async openVerification() {},
   };
 }

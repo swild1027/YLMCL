@@ -54,6 +54,7 @@ function gateway(
     async remove() {
       return empty;
     },
+    async copyVerificationCode() {},
     async openVerification() {},
     ...overrides,
   };
