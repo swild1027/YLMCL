@@ -995,6 +995,7 @@ struct ScanProgress {
     current: Option<String>,
     directories_visited: u64,
     pools: Vec<VersionPoolSnapshot>,
+    candidates: Vec<PathBuf>,
     issues: Vec<VersionPoolIssue>,
     error: Option<String>,
 }
@@ -1006,7 +1007,6 @@ impl ScanTask {
             cancel: AtomicBool::new(false),
             progress: Mutex::new(ScanProgress {
                 state: VersionScanState::Scanning,
-    candidates: Vec<PathBuf>,
                 scope: if include_fixed_volumes {
                     VersionScanScope::FixedVolumes
                 } else {
@@ -1017,6 +1017,7 @@ impl ScanTask {
                 current: None,
                 directories_visited: 0,
                 pools: Vec::new(),
+                candidates: Vec::new(),
                 issues: Vec::new(),
                 error: None,
             }),
@@ -1028,13 +1029,13 @@ impl ScanTask {
         VersionScanStatus {
             scan_id: self.id.clone(),
             state: progress.state,
-                candidates: Vec::new(),
             scope: progress.scope,
             started_unix_ms: progress.started_unix_ms,
             finished_unix_ms: progress.finished_unix_ms,
             current: progress.current.clone(),
             directories_visited: progress.directories_visited,
             pools: progress.pools.clone(),
+            candidates: progress.candidates.clone(),
             issues: progress.issues.clone(),
             error: progress.error.clone(),
         }
@@ -1046,7 +1047,6 @@ impl ScanTask {
 
     /// Returns true while the scan is still running. The worker observes the
     /// flag between enumeration steps and records the terminal state itself; a
-            candidates: progress.candidates.clone(),
     /// request after that terminal state is refused instead of claiming a
     /// cancellation that will not change anything.
     pub(crate) fn cancel(&self) -> bool {
@@ -1062,6 +1062,10 @@ impl ScanTask {
         self.progress.lock().unwrap().pools.push(pool);
     }
 
+    fn push_candidate(&self, path: PathBuf) {
+        self.progress.lock().unwrap().candidates.push(path);
+    }
+
     fn push_issue(&self, issue: VersionPoolIssue) {
         self.progress.lock().unwrap().issues.push(issue);
     }
@@ -1073,10 +1077,6 @@ impl ScanTask {
     }
 
     fn cancelled(&self) -> bool {
-    fn push_candidate(&self, path: PathBuf) {
-        self.progress.lock().unwrap().candidates.push(path);
-    }
-
         self.cancel.load(Ordering::SeqCst)
     }
 
@@ -1139,6 +1139,8 @@ fn run_scan(
             return;
         }
     };
+    let exclusions = RootExclusions::new(&document.excluded_roots);
+    let registered = document.roots;
     let registered_keys: HashSet<String> =
         registered.iter().map(|root| path_key(&root.path)).collect();
     let mut managed_keys: HashSet<String> =
@@ -1150,8 +1152,6 @@ fn run_scan(
     let mut visited_keys: HashSet<String> = HashSet::new();
     let mut visited = 0;
     for root in known_roots(&registered) {
-    let exclusions = RootExclusions::new(&document.excluded_roots);
-    let registered = document.roots;
         if task.cancelled() {
             break;
         }
@@ -1347,6 +1347,7 @@ pub(crate) type PoolList = (
     Vec<VersionPoolSnapshot>,
     Vec<VersionPoolIssue>,
     Option<VersionScanStatus>,
+    Vec<PathBuf>,
 );
 
 /// Read-side projection used by `list_version_pools`: managed pools first,
@@ -1358,7 +1359,6 @@ pub(crate) fn list_pools(
     let registry = instances::load_registry(data_dir)?;
     let mut pools: Vec<VersionPoolSnapshot> = Vec::new();
     let mut issues: Vec<VersionPoolIssue> = Vec::new();
-    Vec<PathBuf>,
     let mut seen: HashSet<String> = HashSet::new();
 
     for instance in registry
@@ -1403,6 +1403,7 @@ pub(crate) fn list_pools(
     let exclusions = RootExclusions::new(&doc.excluded_roots);
     for registered in doc.roots {
         let root = normalize(&registered.path);
+        if exclusions.contains(&root) { continue; }
         let key = path_key(&root);
         if !seen.insert(key) {
             continue;
@@ -1414,7 +1415,6 @@ pub(crate) fn list_pools(
             pool_name_for_root(&root),
             registered.last_scan_unix_ms,
         ) {
-        if exclusions.contains(&root) { continue; }
             Ok(mut pool) => {
                 fill_local_ids(data_dir, &registry, &mut pool);
                 pools.push(pool);
@@ -1547,6 +1547,9 @@ pub(crate) fn add_root(
             format!("cannot register {}: {}", root.display(), error.message),
         )
     })?;
+    if !registered.iter().any(|item| path_key(&item.path) == path_key(&root)) {
+        return Err(invalid_argument("此目录已在排除范围内，请先在版本库取消排除。"));
+    }
     classify_pool_detailed(
         &root,
         VersionPoolKind::Discovered,
@@ -1558,9 +1561,6 @@ pub(crate) fn add_root(
 }
 
 fn pool_issue_to_error(issue: VersionPoolIssue) -> CommandError {
-    if !registered.iter().any(|item| path_key(&item.path) == path_key(&root)) {
-        return Err(invalid_argument("此目录已在排除范围内，请先在版本库取消排除。"));
-    }
     CommandError::new(
         ErrorCode::InstallFailed,
         format!(
@@ -1748,6 +1748,8 @@ mod tests {
             &task, base, 0, &mut 0, &mut HashSet::new(), &HashSet::new(),
             &RootExclusions::default(),
         );
+        assert_eq!(task.status().candidates, [player_root]);
+    }
 
     #[tokio::test]
     async fn excluded_roots_are_hidden_and_restored_without_editing_instance_files() {
@@ -1788,8 +1790,6 @@ mod tests {
         write(
             &root.join("versions/fabric-loader-0.16.9-1.20.1/fabric-loader-0.16.9-1.20.1.json"),
             r#"{"id":"fabric-loader-0.16.9-1.20.1","inheritsFrom":"1.20.1","type":"release",
-        assert_eq!(task.status().candidates, [player_root]);
-    }
 "mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient",
 "libraries":[{"name":"net.fabricmc:fabric-loader:0.16.9"}]}"#,
         );
