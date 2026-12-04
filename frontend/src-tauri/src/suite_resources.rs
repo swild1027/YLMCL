@@ -227,8 +227,20 @@ pub(super) async fn handle(
     match req["op"].as_str() {
         Some("extensionLabels") => {
             let ids: Vec<String> = serde_json::from_value(req["ids"].clone()).map_err(err)?;
-            serde_json::to_value(service.server_dependency_titles(&ids).await.map_err(err)?)
-                .map_err(err)
+            let source = req
+                .get("source")
+                .cloned()
+                .map(serde_json::from_value)
+                .transpose()
+                .map_err(err)?
+                .unwrap_or_default();
+            serde_json::to_value(
+                service
+                    .server_dependency_titles(&ids, source)
+                    .await
+                    .map_err(err)?,
+            )
+            .map_err(err)
         }
         Some("extensionSearch") => serde_json::to_value(
             service
@@ -354,7 +366,8 @@ async fn fetch_file(
     transfer: &Transfer<'_>,
 ) -> Result<(String, PathBuf, Option<String>), String> {
     let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
-    let work = service.fetch_server_extension_with_art(choice, directory, tx, transfer.control.clone());
+    let work =
+        service.fetch_server_extension_with_art(choice, directory, tx, transfer.control.clone());
     tokio::pin!(work);
     let mut published: Option<std::time::Instant> = None;
     loop {
@@ -459,6 +472,7 @@ mod tests {
     use super::*;
     fn example() -> ServerExtensionChoice {
         ServerExtensionChoice {
+            source: Default::default(),
             project_id: "p".into(),
             file_id: "v".into(),
             game_version: "1.20.1".into(),
@@ -466,6 +480,101 @@ mod tests {
             sha1: "a".repeat(40),
             file_name: "one.jar".into(),
         }
+    }
+
+    /// Optional signed, online host → suite acceptance. Never starts the fixture server.
+    #[cfg(windows)]
+    #[tokio::test]
+    #[ignore = "requires a matching signed package, CurseForge credential and network"]
+    async fn signed_curseforge_mod_enters_maintenance_without_changing_the_server() {
+        use std::io::Write;
+        let package =
+            PathBuf::from(std::env::var_os("YLMCL_CATALOG_TEST_PACKAGE").expect("signed package"));
+        let parent = std::env::var_os("YLMCL_CATALOG_TEST_EVIDENCE");
+        let temp = if let Some(path) = &parent {
+            tempfile::tempdir_in(path)
+        } else {
+            tempfile::tempdir()
+        }
+        .unwrap();
+        let data = temp.path().join("data");
+        suite_install::install(&data, &package).unwrap();
+        let root = temp.path().join("fabric-fixture");
+        fs::create_dir(&root).unwrap();
+        let mut jar = zip::ZipWriter::new(fs::File::create(root.join("server.jar")).unwrap());
+        for (name, bytes) in [
+            (
+                "META-INF/MANIFEST.MF",
+                "Main-Class: net.fabricmc.installer.ServerLauncher\n",
+            ),
+            (
+                "install.properties",
+                "game-version=1.20.1\nfabric-loader-version=0.16.0\n",
+            ),
+            ("version.json", r#"{"id":"1.20.1"}"#),
+        ] {
+            jar.start_file(name, zip::write::SimpleFileOptions::default())
+                .unwrap();
+            jar.write_all(bytes.as_bytes()).unwrap();
+        }
+        jar.finish().unwrap();
+        let id = relay(&data, json!({"op":"register","root":root})).unwrap()["id"].clone();
+        let service = AppService::new(ylmcl_app::AppConfig {
+            data_dir: Some(data.clone()),
+            ..Default::default()
+        })
+        .unwrap();
+        let transfers = CatalogTransfers::default();
+        let call = |req| handle(&service, &transfers, data.clone(), req);
+        let group = json!({"op":"extensionSearch","query":{"source":"curseforge-v1","category":"mod","search":"FerriteCore","game_version":"1.20.1","loader":"fabric"}});
+        let page = call(group).await.unwrap();
+        let project = page["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|p| {
+                p["title"]
+                    .as_str()
+                    .unwrap()
+                    .to_lowercase()
+                    .contains("ferritecore")
+            })
+            .unwrap();
+        let files = call(json!({"op":"extensionFiles","query":{"source":"curseforge-v1","project_id":project["project_id"],"game_version":"1.20.1","loader":"fabric"}})).await.unwrap();
+        let file = files["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["availability"] == "compatibility_unknown")
+            .unwrap();
+        let choice = json!({"source":"curseforge-v1","project_id":project["project_id"],"file_id":file["file_id"],"file_name":file["file_name"],"game_version":"1.20.1","loader":"fabric","sha1":file["checksum"]["value"]});
+        let saved = call(json!({"op":"extensionAcquire","choice":choice,"id":id,"stage":true}))
+            .await
+            .unwrap();
+        let shelf = call(json!({"op":"extensionLibrary"})).await.unwrap();
+        assert_eq!(shelf["items"][0]["key"], saved["key"]);
+        let pending = relay(&data, json!({"op":"pending","id":id})).unwrap();
+        assert_eq!(pending["changes"][0]["choice"], choice);
+        assert!(!root
+            .join("mods")
+            .join(choice["file_name"].as_str().unwrap())
+            .exists());
+        if parent.is_some() {
+            println!(
+                "isolated signed catalog evidence: {}",
+                temp.keep().display()
+            );
+        }
+    }
+
+    #[test]
+    fn original_receipt_keys_stay_readable_and_sources_cannot_collide() {
+        let raw = r#"{"project_id":"p","file_id":"v","game_version":"1.20.1","loader":"fabric","sha1":"a","file_name":"one.jar"}"#;
+        let mut choice: ServerExtensionChoice = serde_json::from_str(raw).unwrap();
+        let old_key = hex::encode(Sha256::digest(raw.as_bytes()));
+        assert_eq!(key_for(&choice).unwrap(), old_key);
+        choice.source = ylmcl_contract::ResourceSource::CurseForge;
+        assert_ne!(key_for(&choice).unwrap(), old_key);
     }
 
     #[tokio::test]

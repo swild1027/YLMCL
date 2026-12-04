@@ -31,9 +31,16 @@ pub struct ServerPackCompanion {
     pub size: u64,
 }
 
+fn is_modrinth(source: &ResourceSource) -> bool {
+    *source == ResourceSource::Modrinth
+}
+
 /// Pins the artifact displayed by the server catalog. The caller never supplies a URL.
 #[derive(Debug, Serialize, Deserialize)]
 pub struct ServerExtensionChoice {
+    // Legacy Modrinth receipts are keyed by their serialized bytes.
+    #[serde(default, skip_serializing_if = "is_modrinth")]
+    pub source: ResourceSource,
     pub project_id: String,
     pub file_id: String,
     pub game_version: String,

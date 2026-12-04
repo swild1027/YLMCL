@@ -379,6 +379,7 @@ mod tests {
     }
     fn choice(path: &Path, loader: &str) -> ServerExtensionChoice {
         ServerExtensionChoice {
+            source: Default::default(),
             project_id: "project".into(),
             file_id: "release".into(),
             game_version: "1.20.1".into(),
@@ -387,6 +388,24 @@ mod tests {
             file_name: path.file_name().unwrap().to_str().unwrap().into(),
         }
     }
+    #[test]
+    fn curseforge_draft_keeps_source_without_writing_live_mods() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("server");
+        let store = tmp.path().join("maintenance");
+        let file = tmp.path().join("download/mod.jar");
+        core(&root, "1.20.1");
+        jar(
+            &file,
+            &[("fabric.mod.json", r#"{"id":"sample","environment":"*"}"#)],
+        );
+        let mut selected = choice(&file, "fabric");
+        selected.source = ylmcl_contract::ResourceSource::CurseForge;
+        let rows = stage(&root, &store, &file, selected).unwrap();
+        assert_eq!(rows[0]["choice"]["source"], "curseforge-v1");
+        assert!(!root.join("mods/mod.jar").exists());
+    }
+
     #[test]
     fn mod_download_is_a_reviewable_draft_with_identity_and_retry_guards() {
         let tmp = tempfile::tempdir().unwrap();

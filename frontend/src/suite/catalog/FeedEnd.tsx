@@ -6,17 +6,26 @@ export function FeedEnd({
   catalog,
   pending,
   retry,
+  loadMore,
   noun,
 }: {
   end: RefObject<HTMLDivElement | null>;
   catalog: { pages: SourcePage[]; batches: unknown[][] };
   pending: boolean;
   retry: (page: SourcePage) => void;
+  loadMore: (page: SourcePage) => void;
   noun: string;
 }) {
   const page = catalog.pages[0];
+  const count = catalog.batches.reduce((n, batch) => n + batch.length, 0);
   return (
     <div ref={end} className="catalog-feed-end">
+      {count > 0 && (
+        <span>
+          已显示 {count} {noun === "资源" ? "个项目" : "份文件"}
+          {page.total !== undefined ? ` · 来源匹配 ${page.total} 项` : ""}　
+        </span>
+      )}
       {page.state === "failed" ? (
         <div className="catalog-feedback" role="alert">
           <span>
@@ -29,6 +38,8 @@ export function FeedEnd({
         </div>
       ) : page.state === "paused" ? (
         <button onClick={() => retry(page)}>继续查找{noun}</button>
+      ) : page.state === "ready" && page.offset > 0 ? (
+        <button onClick={() => loadMore(page)}>加载更多{noun}</button>
       ) : (
         <span role="status">
           {pending
@@ -36,7 +47,7 @@ export function FeedEnd({
               ? "正在加载更多" + noun + "…"
               : "正在读取" + noun + "…"
             : page.state === "done" && catalog.batches.length
-              ? "已显示全部" + noun
+              ? "当前筛选已到底"
               : ""}
         </span>
       )}

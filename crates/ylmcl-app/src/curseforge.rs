@@ -226,6 +226,14 @@ impl<'a> Api<'a> {
         &self,
         request: ResourceFilesRequest,
     ) -> Result<ResourceFilesResponse, CommandError> {
+        Ok(self.files_for(request, false).await?.1)
+    }
+
+    pub(crate) async fn files_for(
+        &self,
+        request: ResourceFilesRequest,
+        server_mod: bool,
+    ) -> Result<(String, ResourceFilesResponse), CommandError> {
         let id = numeric_id(&request.project_id)?;
         let mut params = vec![
             ("gameVersion", request.game_version.clone()),
@@ -238,6 +246,11 @@ impl<'a> Api<'a> {
         let path = format!("/mods/{id}/files");
         let (project, page): (_, Page<File>) =
             tokio::try_join!(self.project(id), self.get(&path, &params))?;
+        if project.id != id || (server_mod && project.class_id != Some(class_id(Category::Mod)?)) {
+            return Err(CommandError::invalid_argument(
+                "CurseForge 项目与所选模组不匹配",
+            ));
+        }
         let info = page.info();
         let mut available_loaders: Vec<_> = project
             .latest_files_indexes
@@ -252,7 +265,7 @@ impl<'a> Api<'a> {
             .filter(|file| {
                 file.mod_id == id && file.matches(&request.game_version, request.loader.as_deref())
             })
-            .filter(|file| !file.is_server_pack)
+            .filter(|file| !file.is_server_pack && (!server_mod || file.server_mod_candidate()))
             .map(|file| {
                 available_loaders.extend(file.loaders());
                 file.catalog_entry(&project, &request.game_version)
@@ -275,7 +288,7 @@ impl<'a> Api<'a> {
             failures: Vec::new(),
         };
         response.validate()?;
-        Ok(response)
+        Ok((project.name, response))
     }
 
     async fn project(&self, id: u32) -> Result<Project, CommandError> {
@@ -414,6 +427,20 @@ impl<'a> Api<'a> {
         file_id: &str,
         target: Option<(&str, Option<&str>)>,
     ) -> Result<ResolvedFile, CommandError> {
+        Ok(self
+            .resolve_for(category, project_id, file_id, target, false)
+            .await?
+            .1)
+    }
+
+    pub(crate) async fn resolve_for(
+        &self,
+        category: Category,
+        project_id: &str,
+        file_id: &str,
+        target: Option<(&str, Option<&str>)>,
+        server_mod: bool,
+    ) -> Result<(String, ResolvedFile), CommandError> {
         let project_id = numeric_id(project_id)?;
         let file_id = numeric_id(file_id)?;
         let path = format!("/mods/{project_id}/files/{file_id}");
@@ -423,13 +450,15 @@ impl<'a> Api<'a> {
             || project.class_id != Some(class_id(category)?)
             || result.data.id != file_id
             || result.data.mod_id != project_id
+            || (server_mod && !result.data.server_mod_candidate())
             || target.is_some_and(|(game, loader)| !result.data.matches(game, loader))
         {
             return Err(CommandError::invalid_argument(
                 "CurseForge 文件与所选项目、游戏版本或加载器不匹配。",
             ));
         }
-        result.data.resolve(&project)
+        let file = result.data.resolve(&project)?;
+        Ok((project.name, file))
     }
 
     pub(crate) async fn resolve_link_file(
@@ -771,6 +800,18 @@ impl File {
             .collect()
     }
 
+    fn server_mod_candidate(&self) -> bool {
+        self.file_name.to_ascii_lowercase().ends_with(".jar")
+            && (!self
+                .game_versions
+                .iter()
+                .any(|v| v.eq_ignore_ascii_case("Client"))
+                || self
+                    .game_versions
+                    .iter()
+                    .any(|v| v.eq_ignore_ascii_case("Server")))
+    }
+
     fn matches(&self, game: &str, loader: Option<&str>) -> bool {
         self.game_versions.iter().any(|tag| tag == game)
             && loader.is_none_or(|wanted| self.loaders().iter().any(|loader| loader == wanted))
@@ -956,6 +997,17 @@ mod tests {
         assert!(file.resolve_artifact(&project(true)).is_ok());
         assert!(file.resolve_artifact(&project(false)).is_err());
         assert!(file.resolve(&project(true)).is_err());
+    }
+
+    #[test]
+    fn server_mod_files_exclude_client_only_and_non_jars() {
+        let mut file = release();
+        file.file_name = "example.jar".into();
+        assert!(!file.server_mod_candidate());
+        file.game_versions.push("Server".into());
+        assert!(file.server_mod_candidate());
+        file.file_name = "example.zip".into();
+        assert!(!file.server_mod_candidate());
     }
 
     #[test]

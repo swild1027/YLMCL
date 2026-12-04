@@ -11,6 +11,7 @@ type Cursor = { source: ResourceSource; offset: number };
 export type SourcePage = Cursor & {
   state: "ready" | "loading" | "failed" | "done" | "paused";
   emptyPages: number;
+  total?: number;
   message?: string;
 };
 type Reply<T> = { items: T[]; page: PageInfo; title?: string };
@@ -136,6 +137,7 @@ export function useCatalogFeed<T>({
         );
         received.current.set(lane.source, { ...result, source: lane.source });
         lane.offset = offset + page.limit;
+        lane.total = page.total;
         lane.state = !page.has_more
           ? "done"
           : lane.emptyPages >= 2
@@ -222,9 +224,13 @@ export function useCatalogFeed<T>({
       void fetchPage(lane);
     }
   }
+  function loadMore(page: SourcePage) {
+    const lane = lanes.find((l) => l.source === page.source);
+    if (lane?.state === "ready" && lane.offset === page.offset) void fetchPage(lane);
+  }
   const pending = catalog.pages.some(
     (p) => p.state === "loading" || (p.state === "ready" && p.offset === 0),
   );
   const finished = catalog.pages.every((p) => p.state === "done");
-  return { catalog, end, retry, pending, finished };
+  return { catalog, end, retry, loadMore, pending, finished };
 }

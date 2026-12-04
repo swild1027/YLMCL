@@ -399,19 +399,12 @@ async fn search(
 ) -> Result<ResourceQueryResult, CommandError> {
     query.validate()?;
     let url = query_url(config, &query, server)?;
-    let Some(value) = fetch_source(client, &url).await? else {
-        return Ok(ResourceQueryResult {
-            category: query.category,
-            page: PageInfo {
-                offset: query.page.offset,
-                limit: query.page.limit,
-                total: Some(0),
-                has_more: false,
-            },
-            items: Vec::new(),
-            empty_reason: Some("the source has no project matching this request".into()),
-        });
-    };
+    let value = fetch_source(client, &url).await?.ok_or_else(|| {
+        source_error(
+            AcquisitionFailureReason::CatalogUnavailable,
+            format!("GET {url} returned http 404 for the search endpoint"),
+        )
+    })?;
     let hits = value.get("hits").and_then(Value::as_array).ok_or_else(|| {
         source_error(
             AcquisitionFailureReason::CatalogResponseInvalid,
@@ -422,10 +415,7 @@ async fn search(
         .iter()
         .filter_map(|hit| project_from_hit(hit, query.category))
         .collect();
-    let total = value
-        .get("total_hits")
-        .and_then(Value::as_u64)
-        .unwrap_or(items.len() as u64);
+    let total = value.get("total_hits").and_then(Value::as_u64);
     let offset = query.page.offset;
     let limit = query.page.limit;
     let empty_reason = if items.is_empty() {
@@ -441,8 +431,10 @@ async fn search(
         page: PageInfo {
             offset,
             limit,
-            total: Some(total),
-            has_more: total > u64::from(offset) + u64::from(limit),
+            total,
+            has_more: total.map_or(hits.len() >= limit as usize, |n| {
+                n > u64::from(offset) + u64::from(limit)
+            }),
         },
         items,
         empty_reason,
@@ -967,7 +959,10 @@ pub(crate) async fn server_extension_identity(
             "来源没有声明这个项目适用于服务器",
         ));
     }
-    Ok((project["title"].as_str().unwrap_or(id).to_owned(), optional_text(&project, "icon_url")))
+    Ok((
+        project["title"].as_str().unwrap_or(id).to_owned(),
+        optional_text(&project, "icon_url"),
+    ))
 }
 
 pub(crate) async fn dependency_titles(

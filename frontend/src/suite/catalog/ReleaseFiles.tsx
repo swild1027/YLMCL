@@ -26,6 +26,7 @@ export function Releases({
   ctx,
   project,
   filters,
+  catalogVersions,
   target,
   back,
   operate,
@@ -34,6 +35,7 @@ export function Releases({
   ctx: PageContext;
   project: ResourceProject;
   filters: Filters;
+  catalogVersions: string[];
   target: Target;
   back: () => void;
   operate: Operate;
@@ -60,6 +62,7 @@ export function Releases({
     const exact = accepted.find((l) => file.loaders?.includes(l));
     if (!exact) return;
     const choice: ExtensionChoice = {
+      source: project.source_id,
       project_id: file.project_id,
       file_id: file.file_id,
       file_name: file.file_name,
@@ -141,13 +144,24 @@ export function Releases({
               setGame(e.target.value);
             }}
           >
+            {!game && <option value="">选择游戏版本</option>}
             {[...new Set([game, ...versions].filter(Boolean))].map((v) => (
               <option key={v}>{v}</option>
             ))}
+            {(project.source_id === "curseforge-v1" || !versions.length) && (
+              <optgroup label="按其他游戏版本查询">
+                {catalogVersions
+                  .filter((v) => v !== game && !versions.includes(v))
+                  .map((v) => (
+                    <option key={v}>{v}</option>
+                  ))}
+              </optgroup>
+            )}
           </select>
         </label>
       </div>
       <p className="catalog-caption">
+        {project.source_id === "curseforge-v1" ? "CurseForge" : "Modrinth"} ·{" "}
         {labels[filters.loader]} ·{" "}
         {install
           ? "只下载不会改服；准备安装也不会立即停服，需到「待执行改动」确认执行。"
@@ -209,10 +223,11 @@ function FileResults({
 }) {
   const dep = trail.at(-1);
   const load = useCallback(
-    async (_source: ResourceSource, offset: number) => {
+    async (source: ResourceSource, offset: number) => {
       const r = await ctx.rpc("extensionFiles", {
         pin: dep?.pin,
         query: {
+          source,
           project_id: dep?.project ?? project.project_id,
           game_version: game,
           loader,
@@ -224,7 +239,7 @@ function FileResults({
     [ctx, dep, project.project_id, game, loader],
   );
   const feed = useCatalogFeed({
-    sources: ["modrinth-v2"],
+    sources: [project.source_id],
     keyOf: fileIdentity,
     load,
     browsing: true,
@@ -283,8 +298,11 @@ function FileBatch({
     () =>
       ids === "[]"
         ? Promise.resolve({} as Record<string, string>)
-        : ctx.rpc("extensionLabels", { ids: JSON.parse(ids) }),
-    [ctx, ids],
+        : ctx.rpc("extensionLabels", {
+            ids: JSON.parse(ids),
+            source: project.source_id,
+          }),
+    [ctx, ids, project.source_id],
   );
   const [names] = useRead(namesLoad);
   const namesById = names && "value" in names ? names.value : {};
@@ -294,7 +312,10 @@ function FileBatch({
         const deps = (file.dependencies ?? []).filter(
           (d) => d.kind === "required",
         );
+        const restricted = file.availability === "source_restricted";
         const verified =
+          !restricted &&
+          file.availability !== "not_adapted" &&
           file.checksum?.algorithm === "sha1" &&
           /^[a-f\d]{40}$/i.test(file.checksum.value);
         return (
@@ -367,7 +388,13 @@ function FileBatch({
                   下载并准备安装
                 </button>
               )}
-              {!verified && <small>来源缺少可核对的校验值</small>}
+              {!verified && (
+                <small>
+                  {restricted
+                    ? "作者或来源未开放第三方下载"
+                    : "文件格式或校验值不满足下载条件"}
+                </small>
+              )}
             </div>
           </li>
         );

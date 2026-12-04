@@ -2,6 +2,7 @@ import type {GroupPlan, FileDifference} from "../lib/environmentTypes";
 import type {
   ResourceQuery,
   ResourceQueryResult,
+  ResourceSource,
   ResourceFilesResponse,
   PageRequest,
 } from "../lib/acquisition";
@@ -47,6 +48,7 @@ export type Preferences = {
 };
 type None = Record<string, never>;
 export type ExtensionChoice = {
+  source?: ResourceSource;
   project_id: string;
   file_id: string;
   game_version: string;
@@ -127,6 +129,7 @@ export type CreationTask = {
   error: string | null;
 };
 type Api = {
+  gameVersions: [None, { versions: { id: string; kind: string }[] }];
   creationList: [None, CreationTask[]];
   creationControl: [
     { job: string; attempt: number; action: "pause" | "resume" | "stop" },
@@ -148,12 +151,13 @@ type Api = {
   ];
   discard: [{ target: string; revision: string }, unknown];
   stageLocalExtension: [{ jar: string }, unknown];
-  extensionLabels: [{ ids: string[] }, Record<string, string>];
+  extensionLabels: [{ ids: string[]; source?: ResourceSource }, Record<string, string>];
   extensionSearch: [{ query: ResourceQuery }, ResourceQueryResult];
   extensionFiles: [
     {
       pin?: string;
       query: {
+        source?: ResourceSource;
         project_id: string;
         game_version: string;
         loader: string;

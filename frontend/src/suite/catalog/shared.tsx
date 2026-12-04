@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ResourceProject } from "../../lib/acquisition";
+import type { ResourceProject, ResourceSource } from "../../lib/acquisition";
 import { reason } from "../contract";
 export const families = {
   plugin: ["paper", "spigot", "bukkit"],
@@ -23,6 +23,7 @@ export const labels: Record<string, string> = {
 export type Family = keyof typeof families;
 export type Target = { kind?: string; version?: string };
 export type Filters = {
+  source: ResourceSource;
   group: Family;
   loader: string;
   game: string;
@@ -37,6 +38,7 @@ export function automatic(target: Target): Filters {
         ? "mod"
         : "plugin";
   return {
+    source: "modrinth-v2",
     group,
     loader: (families[group] as readonly string[]).includes(kind)
       ? kind

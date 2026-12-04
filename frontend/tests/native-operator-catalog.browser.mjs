@@ -138,6 +138,8 @@ try {
             return ["1.20.1"];
           case "extensionSearch": {
             const q = req.query;
+            if (q.source === "curseforge-v1")
+              return {items:[{...hit, source_id:q.source, project_id:"42", title:"CF 测试模组"}], page:{...q.page,has_more:false}};
             if (q.search === "连滚" || q.search === "连续翻阅") {
               const { offset, limit } = q.page;
               if (q.loader === "spigot") {
@@ -197,6 +199,10 @@ try {
             };
           }
           case "extensionFiles":
+            if(req.query.source === "curseforge-v1") return {title:"CF 测试模组",files:[
+              {source_id:req.query.source,project_id:"42",file_id:"101",file_name:"blocked.jar",loaders:["fabric"],checksum:{algorithm:"sha1",value:"a".repeat(40)},availability:"source_restricted"},
+              {source_id:req.query.source,project_id:"42",file_id:"102",file_name:"cf.jar",loaders:["fabric"],checksum:{algorithm:"sha1",value:"b".repeat(40)},availability:"compatibility_unknown"}
+            ],page:{...req.query.page,has_more:false}};
             if (req.query.project_id.startsWith("flow")) {
               const { offset, limit } = req.query.page;
               return {
@@ -231,6 +237,7 @@ try {
               page: { ...req.query.page, has_more: false },
             };
           case "extensionAcquire": {
+            if(req.choice.source==="curseforge-v1") return {cancelled:true};
             const item = {
               title: hit.title,
               key: "k",
@@ -277,6 +284,18 @@ try {
     await search.fill(text);
     await search.press("Enter");
   };
+  await suite.getByRole("button",{name:"服务端模组",exact:true}).click();
+  const versionFilter = suite.getByLabel("Minecraft 版本筛选");
+  await versionFilter.selectOption("1.20.1");
+  await suite.getByLabel("资源来源").selectOption("curseforge-v1");
+  await suite.locator('[data-project="42"]').click();
+  assert.ok(await suite.locator("li").filter({hasText:"blocked.jar"}).getByRole("button",{name:"只下载"}).isDisabled());
+  await suite.locator("li").filter({hasText:"cf.jar"}).getByRole("button",{name:"只下载"}).click();
+  await page.waitForFunction(()=>window.calls.some(c=>c.op==="extensionAcquire"&&c.choice.source==="curseforge-v1"&&c.choice.file_id==="102"&&c.choice.game_version==="1.20.1"));
+  await suite.getByRole("button",{name:"返回资源列表"}).click();
+  await suite.getByLabel("资源来源").selectOption("modrinth-v2");
+  await versionFilter.selectOption("");
+  await suite.getByRole("button",{name:"服务端插件",exact:true}).click();
   await verifyBrowsing({ page, suite, search, submit });
   await submit("slow");
   await page.waitForFunction(() => !!window.finishSlow);
@@ -486,7 +505,7 @@ async function verifyBrowsing({ page, suite, search, submit }) {
   await setTop(99999);
   await suite.locator('[data-project="flow35"]').waitFor();
   await setTop(99999);
-  await suite.getByText("已显示全部资源", { exact: true }).waitFor();
+  await suite.getByText("当前筛选已到底", { exact: true }).waitFor();
   assert.equal(await suite.locator("[data-project]").count(), 47);
   const card = suite.locator('[data-project="flow35"]');
   await card.scrollIntoViewIfNeeded();

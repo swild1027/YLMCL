@@ -49,6 +49,16 @@ function Explorer({
   const [term, typeTerm] = useState(filters.term),
     [game, typeGame] = useState(filters.game),
     [detail, select] = useState<ResourceProject>();
+  const source = filters.group === "mod" ? filters.source : "modrinth-v2";
+  const [manualGame, setManualGame] = useState(false);
+  const readVersions = useCallback(() => ctx.rpc("gameVersions"), [ctx]);
+  const [versionList, retryVersions] = useRead(readVersions);
+  const releases =
+    versionList && "value" in versionList
+      ? versionList.value.versions
+          .filter((v) => v.kind === "release")
+          .map((v) => v.id)
+      : [];
   const { notice, setNotice, busy, revision, operate } = useCatalogActions();
   const region = useRef<HTMLDivElement>(null);
   const returnTo = useRef<{ button: HTMLButtonElement; top: number } | null>(
@@ -164,6 +174,7 @@ function Explorer({
         <Releases
           ctx={ctx}
           project={detail}
+          catalogVersions={releases}
           filters={filters}
           target={target}
           back={() => select(undefined)}
@@ -220,44 +231,102 @@ function Explorer({
               onChange={(e) => typeTerm(e.target.value)}
             />
           </label>
-          {filters.group !== "data" && (
-            <select
-              {...actionHint(
-                "选择开服用的平台。Paper 也会查找标注为 Spigot 或 Bukkit 的插件；不同模组加载器不能互换。",
-              )}
-              aria-label="加载器"
-              value={filters.loader}
-              onChange={(e) => search({ loader: e.target.value })}
-            >
-              {families[filters.group].map((v) => (
-                <option key={v} value={v}>
-                  {labels[v]}
+          <select
+            aria-label="资源来源"
+            disabled={filters.group !== "mod"}
+            value={source}
+            onChange={(e) =>
+              search({
+                source:
+                  e.target.value === "curseforge-v1"
+                    ? "curseforge-v1"
+                    : "modrinth-v2",
+              })
+            }
+          >
+            <option value="modrinth-v2">Modrinth</option>
+            {filters.group === "mod" && (
+              <option value="curseforge-v1">CurseForge</option>
+            )}
+          </select>
+          <select
+            disabled={filters.group === "data"}
+            {...actionHint(
+              "选择开服用的平台。Paper 也会查找标注为 Spigot 或 Bukkit 的插件；不同模组加载器不能互换。",
+            )}
+            aria-label="加载器"
+            value={filters.loader}
+            onChange={(e) => search({ loader: e.target.value })}
+          >
+            {families[filters.group].map((v) => (
+              <option key={v} value={v}>
+                {labels[v]}
+              </option>
+            ))}
+          </select>
+          <select
+            className="catalog-game"
+            aria-label="Minecraft 版本筛选"
+            value={manualGame ? "@manual" : filters.game}
+            onChange={(e) => {
+              const next = e.target.value;
+              setManualGame(next === "@manual");
+              if (next !== "@manual") {
+                typeGame(next);
+                search({ game: next });
+              }
+            }}
+          >
+            <option value="">全部 MC 版本</option>
+            {[...new Set([target.version, filters.game, ...releases])]
+              .filter(Boolean)
+              .map((id) => (
+                <option key={id} value={id}>
+                  {id}
                 </option>
               ))}
-            </select>
+            <option value="@manual">手动输入版本…</option>
+          </select>
+          {manualGame && (
+            <input
+              className="catalog-game"
+              {...actionHint(
+                "这里填 Minecraft 的游戏版本，不是插件或加载器版本。留空可跨版本浏览。",
+              )}
+              aria-label="手动输入 Minecraft 版本"
+              placeholder="如 1.20.1"
+              value={game}
+              maxLength={64}
+              onChange={(e) => typeGame(e.target.value)}
+            />
           )}
-          <input
-            className="catalog-game"
-            {...actionHint(
-              "这里填 Minecraft 的游戏版本，不是插件或加载器版本。留空可跨版本浏览。",
-            )}
-            aria-label="Minecraft 版本筛选"
-            placeholder="全部 MC 版本"
-            value={game}
-            maxLength={64}
-            onChange={(e) => typeGame(e.target.value)}
-          />
           <button className="primary" type="button" onClick={() => search()}>
             搜索
           </button>
         </div>
+        {!versionList ? (
+          <small role="status">正在读取游戏版本…</small>
+        ) : (
+          "error" in versionList && (
+            <p role="alert">
+              版本列表未载入：{versionList.error}。仍可手动输入。{" "}
+              <button onClick={retryVersions}>重试版本列表</button>
+            </p>
+          )
+        )}
         <div className="catalog-file-filter">
           <h2>{filters.term ? "搜索结果" : "热门" + titles[filters.group]}</h2>
           <small>
-            Modrinth{filters.game ? " · " + filters.game : ""} ·{" "}
+            {source === "curseforge-v1" ? "CurseForge" : "Modrinth"}
+            {filters.game ? " · " + filters.game : " · 全部版本"} ·{" "}
             {labels[filters.loader]}
           </small>
         </div>
+        {source === "curseforge-v1" && (
+          <p className="catalog-caption">
+            按游戏版本和加载器查找；来源未声明服务端兼容性时，请核对作者说明。仅客户端的已标记文件不会提供下载。
+          </p>
+        )}
         <div ref={region} className="catalog-results-region">
           <ProjectResults
             key={criteriaRevision}

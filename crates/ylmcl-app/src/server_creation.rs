@@ -140,11 +140,41 @@ fn catalog_loader(loader: &str) -> Result<AcquisitionCategory, CommandError> {
     }
 }
 
+fn check_extension_source(source: ResourceSource, loader: &str) -> Result<(), CommandError> {
+    if source == ResourceSource::CurseForge && !matches!(loader, "fabric" | "forge" | "neoforge") {
+        return Err(CommandError::invalid_argument(
+            "CurseForge 服主目录仅提供模组。",
+        ));
+    }
+    Ok(())
+}
+
 impl AppService {
     pub async fn server_dependency_titles(
         &self,
         ids: &[String],
+        source: ResourceSource,
     ) -> Result<std::collections::BTreeMap<String, String>, CommandError> {
+        if source == ResourceSource::CurseForge {
+            if ids.len() > 32 {
+                return Err(CommandError::invalid_argument("前置项目过多"));
+            }
+            let ids = ids
+                .iter()
+                .map(|v| {
+                    v.parse::<u32>()
+                        .map_err(|_| CommandError::invalid_argument("无效的 CurseForge 项目编号"))
+                })
+                .collect::<Result<Vec<_>, _>>()?;
+            return Ok(self
+                .curseforge()?
+                .batch_projects(&ids)
+                .await?
+                .into_iter()
+                .filter(|p| ids.contains(&p.id))
+                .map(|p| (p.id.to_string(), p.name))
+                .collect());
+        }
         resource_source::dependency_titles(&self.client, &self.config, ids).await
     }
     pub async fn search_server_extensions(
@@ -152,20 +182,35 @@ impl AppService {
         mut query: ResourceQuery,
     ) -> Result<ResourceQueryResult, CommandError> {
         query.category = catalog_loader(query.loader.as_deref().unwrap_or(""))?;
-        query.source = ResourceSource::Modrinth;
+        check_extension_source(query.source, query.loader.as_deref().unwrap_or(""))?;
+        if query.source == ResourceSource::CurseForge {
+            return self.search_resources(query).await;
+        }
         resource_source::search_server_resources(&self.client, &self.config, query).await
     }
 
     pub async fn server_extension_files(
         &self,
-        mut input: ResourceFilesRequest,
+        input: ResourceFilesRequest,
         pin: Option<&str>,
     ) -> Result<(String, ResourceFilesResponse), CommandError> {
         catalog_loader(input.loader.as_deref().unwrap_or(""))?;
-        input.source = ResourceSource::Modrinth;
-        let (title, _) =
-            resource_source::server_extension_identity(&self.client, &self.config, &input.project_id)
-                .await?;
+        check_extension_source(input.source, input.loader.as_deref().unwrap_or(""))?;
+        if input.source == ResourceSource::CurseForge {
+            input.validate()?;
+            if pin.is_some() {
+                return Err(CommandError::invalid_argument(
+                    "CurseForge 前置没有固定文件编号",
+                ));
+            }
+            return self.curseforge()?.files_for(input, true).await;
+        }
+        let (title, _) = resource_source::server_extension_identity(
+            &self.client,
+            &self.config,
+            &input.project_id,
+        )
+        .await?;
         let suffix = if input.loader.as_deref() == Some("datapack") {
             ".zip"
         } else {
@@ -183,9 +228,40 @@ impl AppService {
         &self,
         choice: &ylmcl_contract::ServerExtensionChoice,
     ) -> Result<(), CommandError> {
-        resource_source::resolve_extension(&self.client, &self.config, choice)
-            .await
-            .map(|_| ())
+        let (_, file) = self.resolve_server_choice(choice).await?;
+        if file.file_name != choice.file_name || file.sha1 != choice.sha1 {
+            return Err(CommandError::invalid_argument("文件与下载回执不符"));
+        }
+        Ok(())
+    }
+
+    async fn resolve_server_choice(
+        &self,
+        choice: &ylmcl_contract::ServerExtensionChoice,
+    ) -> Result<(String, resource_source::ResolvedFile), CommandError> {
+        check_extension_source(choice.source, &choice.loader)?;
+        if choice.source == ResourceSource::CurseForge {
+            return self
+                .curseforge()?
+                .resolve_for(
+                    AcquisitionCategory::Mod,
+                    &choice.project_id,
+                    &choice.file_id,
+                    Some((&choice.game_version, Some(&choice.loader))),
+                    true,
+                )
+                .await;
+        }
+        let (title, icon) = resource_source::server_extension_identity(
+            &self.client,
+            &self.config,
+            &choice.project_id,
+        )
+        .await?;
+        let mut file =
+            resource_source::resolve_extension(&self.client, &self.config, choice).await?;
+        file.project_icon = icon;
+        Ok((title, file))
     }
 
     pub async fn fetch_server_extension(
@@ -210,14 +286,10 @@ impl AppService {
     ) -> Result<(String, PathBuf, Option<String>), CommandError> {
         let category = catalog_loader(&choice.loader)?;
         let stopped = || CommandError::invalid_argument("下载已取消");
-        let ((title, icon_url), file) = tokio::select! {
+        let (title, file) = tokio::select! {
             biased;
             _ = control.wait() => return Err(stopped()),
-            result = async {
-                let identity = resource_source::server_extension_identity(&self.client, &self.config, &choice.project_id).await?;
-                let file = resource_source::resolve_extension(&self.client, &self.config, choice).await?;
-                Ok::<_, CommandError>((identity, file))
-            } => result?,
+            result = self.resolve_server_choice(choice) => result?,
         };
         if !control.ready().await {
             return Err(stopped());
@@ -240,14 +312,17 @@ impl AppService {
         let url = reqwest::Url::parse(&file.url)
             .map_err(|_| CommandError::invalid_argument("无效下载来源"))?;
         if url.scheme() != "https"
-            || url.host_str() != Some("cdn.modrinth.com")
+            || !url.host_str().is_some_and(|host| match choice.source {
+                ResourceSource::Modrinth => host == "cdn.modrinth.com",
+                ResourceSource::CurseForge => {
+                    host == "forgecdn.net" || host.ends_with(".forgecdn.net")
+                }
+            })
             || url.port().is_some()
             || !url.username().is_empty()
             || url.password().is_some()
         {
-            return Err(CommandError::invalid_argument(
-                "这不是 Modrinth 发布的下载地址",
-            ));
+            return Err(CommandError::invalid_argument("这不是所选来源的下载地址"));
         }
         const LIMIT: u64 = 512 * 1024 * 1024;
         if file.size == 0 || file.size > LIMIT {
@@ -283,7 +358,7 @@ impl AppService {
                     CommandError::invalid_argument(format!("这份 ZIP 不是可确认的数据包：{e}"))
                 })?;
         }
-        Ok((title, target, icon_url))
+        Ok((title, target, file.project_icon))
     }
 }
 

@@ -60,10 +60,11 @@ export function ProjectResults({
   open: Open;
 }) {
   const load = useCallback(
-    async (_source: ResourceSource, offset: number) => {
+    async (source: ResourceSource, offset: number) => {
       const category = filters.group === "data" ? "data_pack" : "mod";
       const result = await ctx.rpc("extensionSearch", {
         query: {
+          source,
           category,
           search: filters.term,
           loader: filters.loader,
@@ -77,7 +78,7 @@ export function ProjectResults({
     [ctx, filters],
   );
   const feed = useCatalogFeed({
-    sources: ["modrinth-v2"],
+    sources: [filters.group === "mod" ? filters.source : "modrinth-v2"],
     keyOf: projectIdentity,
     load,
     browsing,

@@ -248,6 +248,82 @@ async fn releases_keep_the_publication_order_across_channels_and_pages() {
 }
 
 #[tokio::test]
+async fn full_search_page_without_total_can_continue_and_a_missing_endpoint_is_not_the_end() {
+    let source = MockSource::start().await;
+    let mut req = query();
+    req.page = PageRequest {
+        offset: 12,
+        limit: 1,
+    };
+    source.set(
+        "/search",
+        200,
+        json!({"hits":[{"project_id":"next"}]}).to_string(),
+    );
+    let app = service(&source);
+    let result = app.search_server_extensions(req.clone()).await.unwrap();
+    assert_eq!(result.page.total, None);
+    assert!(result.page.has_more);
+    source.set("/search", 404, "not found");
+    assert!(app
+        .search_server_extensions(req)
+        .await
+        .unwrap_err()
+        .message
+        .contains("404"));
+}
+
+/// Opt-in: reads the configured credential through the app and never runs the JAR.
+#[tokio::test]
+#[ignore = "requires a configured CurseForge key and network"]
+async fn public_server_mod_curseforge_search_files_and_verified_download() {
+    use ylmcl_contract::{ResourceSource, ServerExtensionChoice};
+    let temp = tempfile::tempdir().unwrap();
+    let app = AppService::new(AppConfig {
+        data_dir: Some(temp.path().join("data")),
+        ..Default::default()
+    })
+    .unwrap();
+    let mut q = query();
+    q.source = ResourceSource::CurseForge;
+    q.search = "FerriteCore".into();
+    let projects = app.search_server_extensions(q).await.unwrap();
+    let project = projects
+        .items
+        .iter()
+        .find(|p| p.title.to_lowercase().contains("ferritecore") && p.source_id == "curseforge-v1")
+        .unwrap();
+    let mut request = files_request();
+    request.source = ResourceSource::CurseForge;
+    request.project_id = project.project_id.clone();
+    let (title, releases) = app.server_extension_files(request, None).await.unwrap();
+    let file = releases
+        .files
+        .iter()
+        .find(|f| {
+            f.availability == AcquisitionAvailability::CompatibilityUnknown && f.checksum.is_some()
+        })
+        .unwrap();
+    let choice = ServerExtensionChoice {
+        source: ResourceSource::CurseForge,
+        project_id: project.project_id.clone(),
+        file_id: file.file_id.clone(),
+        file_name: file.file_name.clone(),
+        game_version: "1.20.1".into(),
+        loader: "fabric".into(),
+        sha1: file.checksum.as_ref().unwrap().value.clone(),
+    };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (_, path) = app
+        .fetch_server_extension(&choice, temp.path(), tx, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(ylmcl_storage::sha1_file(&path).await.unwrap(), choice.sha1);
+    app.check_saved_extension_target(&choice).await.unwrap();
+    println!("verified public CF mod: {title} / {}", choice.file_name);
+}
+
+#[tokio::test]
 async fn a_source_failure_is_an_error_not_an_empty_search_result() {
     let source = MockSource::start().await;
     source.set("/search", 429, "slow down");

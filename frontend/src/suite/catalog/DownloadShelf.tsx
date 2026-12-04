@@ -98,12 +98,12 @@ export function Saved({
           <li key={r.key}>
             <div>
               <strong className="saved-project-title">
-                <CatalogArtwork project={{ source: "modrinth-v2", id: r.choice.project_id, icon: r.iconUrl ?? undefined }}>{null}</CatalogArtwork>
+                <CatalogArtwork project={{ source: r.choice.source ?? "modrinth-v2", id: r.choice.project_id, icon: r.iconUrl ?? undefined }}>{null}</CatalogArtwork>
                 {r.title}
               </strong>
               <p>{r.choice.file_name}</p>
               <small>
-                {labels[r.choice.loader]} · 下载时匹配 Minecraft{" "}
+                {r.choice.source === "curseforge-v1" ? "CurseForge" : "Modrinth"} · {labels[r.choice.loader]} · 下载时匹配 Minecraft{" "}
                 {r.choice.game_version}
                 {r.available === false ? " · 文件已移除" : ""}
                 {planned.has(r.choice.sha1) && " · 已列入这台服的安装计划"}
