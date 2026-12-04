@@ -692,6 +692,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
   const turn = ++epoch;
   if(next==="servers") {await listServers(undefined,turn); if(turn!==epoch)return;}
   if(openedTarget && openedTarget.server!==server) openedTarget=undefined;
+  const previousPage = page;
   page = next;
   note("");
   const current = servers.find((s) => s.id === server);
@@ -734,7 +735,7 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
   tabs.hidden = !tabs.childElementCount;
   const area = $("#content");
   area.replaceChildren();
-  const view = el("div");
+  const view = el("div", null, previousPage === page ? undefined : "suite-page-arrive");
   area.append(view);
   if (returnContext) view.append(taskButton("返回运行概况", async () => {
     const origin = returnContext;

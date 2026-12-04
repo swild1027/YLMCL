@@ -45,3 +45,5 @@ export { mountPackProjects } from "./catalog/PackProjects";
 export { reserveScrollRoom } from "./catalog/scrollRoom";
 
 export { releaseType, publishedDate } from "../components/VersionFacts";
+
+export { installChoiceMenus } from "../lib/choiceMenus";

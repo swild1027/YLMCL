@@ -1,3 +1,4 @@
+import { positionChoice } from "../lib/popupMotion";
 import { useId, useRef, useState, useEffect } from "react";
 import VersionFacts, { releaseType, publishedDate } from "./VersionFacts";
 import { Check, ChevronDown, Search } from "lucide-react";
@@ -15,26 +16,7 @@ type Props = {
   onChange(value: string): void;
 };
 
-function positionPicker(panel: HTMLElement, rect: DOMRect) {
-  const viewport = document.documentElement;
-  const width = Math.min(viewport.clientWidth - 16, Math.max(270, rect.width));
-  const below = viewport.clientHeight - rect.bottom - 12;
-  const above = rect.top - 12;
-  const dropBelow = below >= 250 || below >= above;
-  panel.style.inlineSize = width + "px";
-  panel.style.left =
-    Math.max(
-      8,
-      Math.min(rect.right - width, viewport.clientWidth - width - 8),
-    ) + "px";
-  panel.style.top = dropBelow ? rect.bottom + 6 + "px" : "auto";
-  panel.style.bottom = dropBelow
-    ? "auto"
-    : viewport.clientHeight - rect.top + 6 + "px";
-  panel.style.maxBlockSize = Math.min(326, dropBelow ? below : above) + "px";
-}
-
-/** Short menus stay native. Long release histories get a searchable, anchored picker
+/** Short menus keep native form semantics and share the document choice panel. Long release histories get a searchable, anchored picker
  * shared by the player and the sandboxed operator UI (no portal or IPC needed). */
 export default function VersionChoice({
   label,
@@ -51,6 +33,7 @@ export default function VersionChoice({
   const trigger = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState(false);
+  const [visited, setVisited] = useState(false);
   const [query, setQuery] = useState("");
   const groups = [versions, otherVersions];
   const display =
@@ -69,15 +52,7 @@ export default function VersionChoice({
       const anchor = trigger.current;
       if (!panel?.matches(":popover-open") || !anchor) return;
       if (event.target instanceof Node && panel.contains(event.target)) return;
-      const rect = anchor.getBoundingClientRect();
-      if (
-        rect.bottom <= 0 ||
-        rect.top >= document.documentElement.clientHeight
-      ) {
-        panel.hidePopover();
-        return;
-      }
-      positionPicker(panel, rect);
+      if (!positionChoice(panel,anchor,270)) panel.hidePopover();
     }
     window.addEventListener("resize", follow);
     window.addEventListener("scroll", follow, true);
@@ -116,7 +91,7 @@ export default function VersionChoice({
     );
   }
   const needle = query.trim().toLowerCase();
-  const visible = opened
+  const visible = visited
     ? groups.map((group) => {
         const matches = group.filter(v => v.toLowerCase().includes(needle));
         if (!needle) return matches;
@@ -162,7 +137,8 @@ export default function VersionChoice({
             close(true);
             return;
           }
-          positionPicker(panel, e.currentTarget.getBoundingClientRect());
+          if (!positionChoice(panel, e.currentTarget,270)) return;
+          setVisited(true);
           setQuery("");
           setOpened(true);
           panel.showPopover();
@@ -184,6 +160,7 @@ export default function VersionChoice({
           if (e.nativeEvent.isComposing) return;
           if (e.key === "Escape") {
             e.preventDefault();
+            e.stopPropagation();
             close(true);
             return;
           }

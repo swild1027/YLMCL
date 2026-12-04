@@ -10,6 +10,15 @@
       .account-remove,
       .catalog-card,
       .version-trigger,
+      select,
+      summary,
+      .choice-option,
+      [role="tab"],
+      .catalog-tabs button,
+      .settings-section-nav a,
+      .bench-subnav a,
+      .line-tabs button,
+      :is(.setting-switch,.mod-switch-track),
       .version-options button,
       [data-workspace="server"] button
     ) {
@@ -30,9 +39,10 @@
       .acquire-confirmation,
       .receipt-result,
       .account-add-form,
-      .version-picker:popover-open
+      .center-content:not([hidden]),
+      .suite-page-arrive
     ) {
-    animation: workbench-arrive 155ms ease-out;
+    animation: workbench-arrive var(--motion-page) var(--motion-out);
   }
 }
 @keyframes workbench-arrive {
@@ -59,49 +69,61 @@ button.version-trigger {
   font: inherit;
   cursor: pointer;
 }
-/* Standard single-select semantics and form state, with one in-app picker skin
-   across both the host and static/React console pages. */
-@supports (appearance: base-select) and selector(::picker(select)) {
-  select:not([multiple]):is(:not([size]), [size="1"]),
-  select:not([multiple]):is(:not([size]), [size="1"])::picker(select) {
-    appearance: base-select;
-  }
-  select:not([multiple]):is(:not([size]), [size="1"]) {
-    background-image: none;
-    padding-inline-end: 10px;
-    gap: 9px;
-  }
-  select::picker-icon {
-    color: var(--muted);
-  }
-  select::picker(select) {
-    background: var(--surface);
-    color: var(--text);
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    margin-block: 5px;
-    padding: 4px;
-    box-shadow: 0 8px 26px #0004;
-    max-block-size: min(320px, 45dvh);
-    overflow: auto;
-    overscroll-behavior: contain;
-  }
-  select option {
-    padding: 7px 9px;
-    min-block-size: 33px;
-    border-radius: 4px;
-    overflow-wrap: anywhere;
-  }
-  select option:is(:hover, :focus, :checked) {
-    background: var(--surface-hover);
-  }
-  select option:checked {
-    color: var(--accent);
-  }
-  select option:disabled {
-    opacity: 0.62;
-  }
+/* The actual form element paints the closed value. Its OS menu is not used. */
+select:not([multiple]):is(:not([size]), [size="1"]) {
+  appearance: none;
+  background-image:
+    linear-gradient(45deg, transparent 53%, var(--muted) 54%, var(--muted) 71%, transparent 72%),
+    linear-gradient(-45deg, transparent 53%, var(--muted) 54%, var(--muted) 71%, transparent 72%);
+  background-size: 6px 6px;
+  background-position: right 16px center, right 10px center;
+  background-repeat: no-repeat;
+  padding-inline-end: 28px;
+  cursor: pointer;
 }
+select:not([multiple]):disabled { cursor: default; }
+select[aria-expanded="true"] { border-color:var(--accent); }
+
+.choice-menu {
+  position:fixed;
+  inset:auto;
+  z-index:40;
+  margin:0;
+  padding:4px;
+  background:var(--surface);
+  color:var(--text);
+  border:1px solid var(--border);
+  border-radius:8px;
+  box-shadow:0 8px 26px #0004;
+  overscroll-behavior:contain;
+  overflow:auto;
+  scrollbar-width:thin;
+}
+.choice-menu[hidden] {display:none}
+.choice-option {
+  display:block;
+  position:relative;
+  min-block-size:32px;
+  padding:6px 30px 6px 9px;
+  border-radius:4px;
+  overflow-wrap:anywhere;
+  cursor:pointer;
+}
+.choice-option:is(:hover,[data-active]) { background:var(--surface-hover); }
+.choice-option[aria-selected="true"] { color:var(--accent); }
+.choice-option[aria-selected="true"]::after {
+  content:"";
+  position:absolute;
+  inset-inline-end:10px;
+  top:11px;
+  width:9px;
+  height:5px;
+  border:solid currentColor;
+  border-width:0 0 2px 2px;
+  transform:rotate(-45deg);
+}
+.choice-option[aria-disabled="true"] { opacity:.62; cursor:default; }
+.choice-group-label { padding:5px 9px; font-size:12px; color:var(--muted); }
 .version-picker {
   position: fixed;
   inset: auto;
@@ -202,3 +224,86 @@ button.version-trigger {
 .version-options .release-channel { padding:0 3px; border:1px solid var(--border); border-radius:3px; }
 .version-picker { min-inline-size:min(270px, calc(100vw - 16px)); }
 .release-filters select, .catalog-version-choice select { max-inline-size:min(24em,70vw); }
+
+
+/* Preserve one spatial grammar for both lengths of choice. Discrete display
+   and overlay only keep the outgoing pixels around; hit-testing ends at close. */
+:root {
+  --motion-press: 95ms;
+  --motion-page: 155ms;
+  --motion-menu-in: 145ms;
+  --motion-menu-out: 105ms;
+  --motion-out: cubic-bezier(.2,.75,.25,1);
+}
+.choice-menu[data-side="above"],.version-picker[data-side="above"] { --menu-shift:4px; }
+.choice-menu[data-side="below"],.version-picker[data-side="below"] { --menu-shift:-4px; }
+:is(.choice-menu,.version-picker)[popover]:not(:popover-open) { pointer-events:none; }
+@media (prefers-reduced-motion:no-preference) {
+  :root:not([data-reduce-motion="true"]) :is(.choice-menu,.version-picker)[popover] {
+    opacity:0;
+    transform:translateY(var(--menu-shift,-4px));
+    transition:
+      opacity var(--motion-menu-out) ease-in,
+      transform var(--motion-menu-out) ease-in,
+      display var(--motion-menu-out) allow-discrete,
+      overlay var(--motion-menu-out) allow-discrete;
+  }
+  :root:not([data-reduce-motion="true"]) :is(.choice-menu,.version-picker):popover-open {
+    opacity:1;
+    transform:none;
+    transition-duration:var(--motion-menu-in);
+    transition-timing-function:var(--motion-out);
+  }
+  @starting-style {
+    :root:not([data-reduce-motion="true"]) :is(.choice-menu,.version-picker):popover-open {
+      opacity:0;
+      transform:translateY(var(--menu-shift,-4px));
+    }
+  }
+  :root:not([data-reduce-motion="true"]) .choice-menu:not([popover],[hidden]) {
+    animation:workbench-arrive var(--motion-menu-in) var(--motion-out);
+  }
+  :root:not([data-reduce-motion="true"]) :is(.nav-item,.button,.icon-button,.version-trigger) {
+    transition-property:background-color,border-color,color,translate;
+    transition-duration:var(--motion-press);
+  }
+  :root:not([data-reduce-motion="true"]) :is(.icon-button,.version-trigger):active:not(:disabled) { translate:0 1px; }
+  :root:not([data-reduce-motion="true"]) .version-trigger svg { transition:transform 140ms var(--motion-out); }
+  :root:not([data-reduce-motion="true"]) details::details-content {
+    opacity:0;
+    transition:opacity 130ms var(--motion-out);
+  }
+  :root:not([data-reduce-motion="true"]) details[open]::details-content { opacity:1; }
+  :root:not([data-reduce-motion="true"]) .ui-reveal { transition:opacity 135ms var(--motion-out); }
+}
+.version-trigger[aria-expanded="true"] svg { transform:rotate(180deg); }
+@media (forced-colors:active) {
+  select:not([multiple]):is(:not([size]),[size="1"]) { background-image:none; border:1px solid ButtonText; }
+  .choice-option[data-active], .choice-option[aria-selected="true"] { outline:1px solid Highlight; }
+}
+
+
+.dialog.extension-drawer[open] { --dialog-entry:launcher-drawer-arrive; }
+@keyframes launcher-drawer-arrive { from { opacity:0; transform:translateX(22px); } }
+@media (prefers-reduced-motion:no-preference) {
+  :root:not([data-reduce-motion="true"]) :is(.catalog-notice,.loader-source-problem,.download-phase-label):not(:empty) {
+    animation:workbench-arrive 130ms var(--motion-out);
+  }
+  :root:not([data-reduce-motion="true"]) .toast {
+    transition:opacity 125ms var(--motion-out),transform 150ms var(--motion-out);
+  }
+  @starting-style {
+    :root:not([data-reduce-motion="true"]) details[open]::details-content { opacity:0; }
+  }
+}
+
+/* Directly owned operator dialogs follow the same settle-in as shell modals. */
+@media (prefers-reduced-motion:no-preference) {
+  :root[data-workspace="server"]:not([data-reduce-motion="true"]) dialog[open] {
+    animation:workbench-arrive 170ms var(--motion-out);
+  }
+  :root[data-workspace="server"]:not([data-reduce-motion="true"]) dialog[open]::backdrop {
+    animation:operator-scrim-in 130ms ease-out;
+  }
+}
+@keyframes operator-scrim-in { from {opacity:0} }

@@ -1,3 +1,4 @@
+import { motionAllowed } from "../lib/popupMotion";
 import { useEffect, useId, useRef, type MouseEvent, type ReactNode } from "react";
 import { X } from "lucide-react";
 
@@ -31,7 +32,7 @@ export default function Dialog({
     if (busy || closing.current) return;
     onDismiss?.();
     const dialog = ref.current!;
-    if (getComputedStyle(dialog).animationName === "none") {
+    if (!motionAllowed() || getComputedStyle(dialog).animationName === "none") {
       onClose();
       return;
     }
@@ -40,9 +41,9 @@ export default function Dialog({
     const animation = dialog.animate(
       [
         { opacity: current.opacity, transform: current.transform },
-        { opacity: 0, transform: drawer ? "translateX(100%)" : "translateY(5px) scale(0.99)" },
+        { opacity: 0, transform: drawer ? "translateX(18px)" : "translateY(4px) scale(0.995)" },
       ],
-      { duration: 120, easing: "ease-in", fill: "forwards" },
+      { duration: drawer ? 145 : 110, easing: "cubic-bezier(.4,0,1,1)", fill: "forwards" },
     );
     closing.current = animation;
     void animation.finished.then(onClose, () => {});

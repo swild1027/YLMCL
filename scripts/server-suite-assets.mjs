@@ -111,7 +111,7 @@ export async function buildSuiteAssets() {
   const js = [
     "/*\n" + notices + "\n*/",
     componentBundle,
-    "const dismissSuiteHint = SuiteViews.installActionHints();",
+    "const dismissSuiteHint = SuiteViews.installActionHints(); SuiteViews.installChoiceMenus();",
     ...scripts.map((name) => fs.readFileSync(path.join(ui, name), "utf8")),
   ].join("\n");
   const css = [
