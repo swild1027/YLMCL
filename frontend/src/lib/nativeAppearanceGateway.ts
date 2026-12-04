@@ -136,3 +136,18 @@ export const nativeAppearance: NativeAppearanceGateway = {
 export function appearanceTargetKey(target: AppearanceTarget): string {
   return JSON.stringify(target);
 }
+
+export const skinHistory = {
+  async retention() {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<boolean>("skin_history_retention");
+  },
+  async setRetention(enabled: boolean) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("set_skin_history_retention", { enabled });
+  },
+  async open() {
+    const { invoke } = await import("@tauri-apps/api/core");
+    await invoke("open_skin_history");
+  },
+};

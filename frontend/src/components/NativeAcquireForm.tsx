@@ -8,6 +8,7 @@ import {
 import { nativeInstanceStore } from "../lib/nativeInstanceStore";
 import { getErrorMessage } from "../lib/gateway";
 import { downloadTaskHash } from "../lib/downloadCenter";
+import { loaderLabel } from "../lib/resourcePresentation";
 
 const draftKey = "ylmcl:acquisition-draft";
 function restoreDraft(): CreateAndInstallRequest | null {
@@ -28,22 +29,28 @@ export default function NativeAcquireForm({
   componentId,
   componentVersion,
   onOpenJob,
-  disabled = false,
+  blockedReason,
 }: {
   version: string;
   componentId: string;
   componentVersion: string;
   onOpenJob: (id: string) => void;
-  disabled?: boolean;
+  blockedReason?: string;
 }) {
   const [edits, setEdits] = useState(
-    new Map<string, { name: string; java: string }>(),
+    new Map<string, { name?: string; java: string }>(),
   );
-  const { name, java } = edits.get(version) ?? { name: "", java: "" };
+  const { name, java } = edits.get(version) ?? { java: "" };
+  const suggestedName = (
+    `Minecraft ${version}` +
+    (componentId ? ` · ${loaderLabel(componentId)}` : "")
+  )
+    .slice(0, 48)
+    .trimEnd();
   const update = (patch: Partial<{ name: string; java: string }>) =>
     setEdits((old) =>
       new Map(old).set(version, {
-        ...(old.get(version) ?? { name: "", java: "" }),
+        ...(old.get(version) ?? { java: "" }),
         ...patch,
       }),
     );
@@ -51,6 +58,7 @@ export default function NativeAcquireForm({
   const [savedDraft, setDraft] = useState(restoreDraft);
   // Do not overwrite a pending confirmation just because the player browsed another version.
   const draft = savedDraft;
+  const blocked = !draft && (!version || Boolean(blockedReason));
   const [busy, setBusy] = useState(false);
   const lock = useRef(false);
   const [error, setError] = useState("");
@@ -107,7 +115,7 @@ export default function NativeAcquireForm({
       className="form-stack acquire-journey"
       onSubmit={async (event) => {
         event.preventDefault();
-        if ((!draft && disabled) || lock.current) return;
+        if (blocked || lock.current) return;
         lock.current = true;
         setBusy(true);
         setError("");
@@ -117,7 +125,7 @@ export default function NativeAcquireForm({
             dedupe_key: crypto.randomUUID(),
             ...(java.trim() ? { installer_java: java.trim() } : {}),
             instance: {
-              name: name.trim(),
+              name: name?.trim() || suggestedName,
               version,
               ...(componentId
                 ? {
@@ -134,7 +142,7 @@ export default function NativeAcquireForm({
           const result = await nativeAcquisitionGateway.submit(request);
           localStorage.removeItem(draftKey);
           setDraft(null);
-          update({ name: "", java: "" });
+          update({ name: undefined, java: "" });
           setSubmitted({
             name: request.instance.name,
             id: result.job_id,
@@ -181,12 +189,11 @@ export default function NativeAcquireForm({
       ) : (
         <>
           <label className="field">
-            实例名称
+            实例名称（可选）
             <input
-              required
               maxLength={48}
-              placeholder={version ? `例如：${version} 生存` : "先选择游戏版本"}
-              value={name}
+              placeholder={suggestedName}
+              value={name ?? suggestedName}
               disabled={busy}
               onChange={(e) => update({ name: e.target.value })}
             />
@@ -234,10 +241,12 @@ export default function NativeAcquireForm({
           {error}
         </p>
       )}
-      <button
-        className="button button-primary"
-        disabled={busy || (!draft && (disabled || !version || !name.trim()))}
-      >
+      {!draft && blockedReason && (
+        <p role="status" className="muted">
+          {blockedReason}
+        </p>
+      )}
+      <button className="button button-primary" disabled={busy || blocked}>
         {busy ? "正在提交…" : draft ? "继续安装" : "下载并安装"}
       </button>
     </form>

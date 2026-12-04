@@ -7,7 +7,7 @@
 //! `credentials`, the summaries in `accounts`.
 
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
@@ -87,6 +87,7 @@ pub(crate) struct OnlineAccounts {
     settings: AuthSettings,
     accounts: AccountsStore,
     credentials: CredentialStore,
+    skin_data_dir: Option<PathBuf>,
     littleskin: LittleSkin,
     profile_choice: Mutex<Option<ProfileChoice>>,
     attempt: Mutex<Option<Arc<AttemptState>>>,
@@ -107,12 +108,14 @@ impl OnlineAccounts {
         strict_client: reqwest::Client,
         auth_dir: &Path,
         settings: AuthSettings,
+        skin_data_dir: Option<PathBuf>,
     ) -> Self {
         Self {
             flow: AuthFlow::new(client, settings.clone()),
             settings,
             accounts: AccountsStore::new(auth_dir),
             credentials: CredentialStore::new(auth_dir),
+            skin_data_dir,
             littleskin: LittleSkin::new(strict_client, auth_dir),
             profile_choice: Mutex::new(None),
             attempt: Mutex::new(None),
@@ -241,6 +244,7 @@ impl OnlineAccounts {
                             identity: LaunchIdentity::from_outcome(&identity),
                         },
                     );
+                    crate::appearance::warm_equipped_skin(this.skin_data_dir.as_deref(), &summary);
                     Self::settle(&attempt_state, AuthState::Succeeded, Some(summary), None);
                 }
                 Err(error) => {
@@ -422,6 +426,7 @@ impl OnlineAccounts {
             || self.save_littleskin_session(&summary.account_id, session),
             || self.credentials.remove(&summary.account_id).map(|_| ()),
         )?;
+        crate::appearance::warm_equipped_skin(self.skin_data_dir.as_deref(), &summary);
         Ok(LittleSkinLogin::Ready {
             accounts: self.accounts.list()?,
         })
@@ -853,6 +858,7 @@ fn littleskin_role_is_saved_in_the_shared_index_with_only_encrypted_credentials(
         reqwest::Client::new(),
         dir.path(),
         AuthSettings::default(),
+        None,
     );
     let profile = LittleSkinProfile {
         id: "069a79f444e94726a5befca90e38aaf5".into(),
@@ -885,6 +891,7 @@ fn littleskin_role_is_saved_in_the_shared_index_with_only_encrypted_credentials(
         reqwest::Client::new(),
         dir.path(),
         AuthSettings::default(),
+        None,
     );
     let loaded: Session =
         serde_json::from_str(&reopened.credentials.load(&saved.account_id).unwrap()).unwrap();

@@ -1,5 +1,6 @@
 use serde_json::Value;
 use tauri::AppHandle;
+use tauri_plugin_opener::OpenerExt;
 use ylmcl_app::AppService;
 use ylmcl_contract::{AppearanceSnapshot, AppearanceTarget, CommandError, UpdateAppearanceRequest};
 
@@ -58,20 +59,32 @@ pub async fn get_account_skin(
     service: tauri::State<'_, std::sync::Arc<AppService>>,
     account_id: String,
 ) -> Result<Value, CommandError> {
-    let snapshot = service.equipped_account_skin(account_id.clone()).await?;
+    let snapshot = service.equipped_account_skin(account_id).await?;
     let service = service.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || {
-        let model = snapshot.model;
-        let result = view(&service, snapshot)?;
-        let digest = result["image_digest"].as_str().map(str::to_owned);
-        if let Err(error) = service.remember_equipped_skin(&account_id, model, digest) {
-            // A verified new texture is still usable if only the cache index failed.
-            eprintln!("Could not update equipped skin cache: {error}");
-        }
-        Ok(result)
+    tauri::async_runtime::spawn_blocking(move || view(&service, snapshot))
+        .await
+        .map_err(|e| CommandError::invalid_argument(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn skin_history_retention(app: AppHandle) -> Result<bool, CommandError> {
+    with_service(app, AppService::skin_history_retention).await
+}
+
+#[tauri::command]
+pub async fn set_skin_history_retention(app: AppHandle, enabled: bool) -> Result<(), CommandError> {
+    with_service(app, move |service| {
+        service.set_skin_history_retention(enabled)
     })
     .await
-    .map_err(|e| CommandError::invalid_argument(e.to_string()))?
+}
+
+#[tauri::command]
+pub async fn open_skin_history(app: AppHandle) -> Result<(), CommandError> {
+    let path = with_service(app.clone(), AppService::skin_history_directory).await?;
+    app.opener()
+        .open_path(path.to_string_lossy(), None::<&str>)
+        .map_err(|error| CommandError::invalid_argument(format!("无法打开历史皮肤文件夹：{error}")))
 }
 
 #[tauri::command]

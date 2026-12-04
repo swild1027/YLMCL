@@ -224,6 +224,7 @@ try {
   assert.equal(await page.locator(".component-group").count(), 0);
   assert.ok(await page.getByRole("button",{name:"下载并安装",exact:true}).isDisabled());
   await page.getByRole("button",{name:"确认改装原版"}).click();
+  assert.equal(await page.getByRole("button",{name:"下载并安装",exact:true}).isEnabled(),true);
   await page.locator(".journey-plan").getByText("原版 · 不安装加载器").waitFor();
   await page.getByRole("button", { name: "返回游戏版本列表" }).click();
   assert.equal(

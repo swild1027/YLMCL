@@ -477,15 +477,16 @@ export default function NativeGameCatalog({
           componentId={selection.componentId}
           componentVersion={selection.componentVersion}
           onOpenJob={onOpenJob}
-          disabled={
-            !!selection.componentId &&
-            (!currentComponents ||
-              componentLoading ||
-              !available.some(
+          blockedReason={
+            !selection.componentId ? undefined
+              : componentLoading ? "正在核对所选加载器版本…"
+              : !currentComponents ? "未能核对加载器版本。可重试读取组件，或清除加载器后安装原版。"
+              : !available.some(
                 (entry) =>
                   entry.id === selection.componentId &&
                   entry.versions?.includes(selection.componentVersion),
-              ))
+              ) ? "所选加载器版本已不可用。请重选，或清除加载器后安装原版。"
+              : undefined
           }
         />
       </div>

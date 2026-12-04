@@ -68,6 +68,10 @@ try {
             ],
           };
         if (cmd === "create_and_install") {
+          if (args.request.instance.version === "20w14infinite") return {
+            dedupe_key: args.request.dedupe_key, instance_id:"default-vanilla",
+            job_id:"vanilla-job", created_now: true, resumed:false, request_fingerprint:"named",
+          };
           const count = Number(sessionStorage.getItem("attempts") || 0) + 1;
           sessionStorage.setItem("attempts", String(count));
           if (count === 1) {
@@ -123,7 +127,23 @@ try {
   await page.getByText("此版本暂无可安装的附加组件，可以直接安装原版。").waitFor();
   assert.equal(await page.locator(".game-chosen-header img").evaluate(img => img.src), cover);
   await page.getByLabel("安装方案").getByText("Minecraft 20w14infinite", { exact: true }).waitFor();
-  await page.getByRole("button", { name: "下载并安装", exact: true }).waitFor();
+  const install = page.getByRole("button", { name: "下载并安装", exact: true });
+  const name = page.getByRole("textbox", { name: /^实例名称/ });
+  assert.equal(await name.inputValue(), "Minecraft 20w14infinite");
+  await name.fill("  ");
+  assert.equal(await install.isEnabled(), true);
+  if (process.env.YLMCL_ACQUIRE_EVIDENCE_DIR)
+    await name.locator("xpath=ancestor::form").screenshot({
+      path: process.env.YLMCL_ACQUIRE_EVIDENCE_DIR + "/留空名称仍可安装.png",
+      animations:"disabled",
+    });
+  await install.click();
+  await page.getByText("已提交「Minecraft 20w14infinite」的安装任务。", { exact: true }).waitFor();
+  const vanilla = await page.evaluate(() => window.__calls.find(
+    (call) => call.cmd === "create_and_install" && call.args.request.instance.version === "20w14infinite"
+  ).args.request);
+  assert.deepEqual(vanilla.instance, { name: "Minecraft 20w14infinite", version:"20w14infinite" });
+  assert.equal(vanilla.installer_java, undefined);
   await page.getByRole("button", { name: "返回游戏版本列表" }).click();
   const search = page.getByRole("searchbox", { name: "搜索游戏版本" });
   await search.fill("20w14infinite");
@@ -140,15 +160,17 @@ try {
     .filter({ hasText: "Fabric" })
     .click();
   await page.getByRole("button", { name: /^0.20.1 / }).click();
+  assert.equal(await name.inputValue(), "Minecraft 1.20.1 · Fabric");
+  assert.equal(await install.isEnabled(), true);
   await page
-    .getByRole("textbox", { name: "实例名称", exact: true })
+    .getByRole("textbox", { name: /^实例名称/ })
     .fill("Survival");
   await page
     .getByRole("button", { name: "不添加 Fabric", exact: true })
     .click();
   assert.equal(
     await page
-      .getByRole("textbox", { name: "实例名称", exact: true })
+      .getByRole("textbox", { name: /^实例名称/ })
       .inputValue(),
     "Survival",
   );
@@ -156,7 +178,7 @@ try {
   await page.getByRole("button",{name:"返回游戏版本列表"}).click();
   await page.getByRole("button",{name:/^1.20.1 /}).click();
   await page.getByRole("button",{name:"下载并安装",exact:true}).waitFor();
-  assert.equal(await page.getByLabel("实例名称",{exact:true}).inputValue(),"Survival");
+  assert.equal(await page.getByLabel(/^实例名称/).inputValue(),"Survival");
   await page.locator(".journey-plan").getByText("fabric 0.20.1",{exact:true}).waitFor();
   await page.getByText("高级选项",{exact:true}).click();
   await page.getByLabel("安装器 Java（可选）",{exact:true}).fill("test/installer-java");
@@ -169,7 +191,7 @@ try {
   await page.getByText("受控安装失败", { exact: true }).waitFor();
   assert.equal(
     await page.evaluate(
-      () => window.__calls.filter((c) => c.cmd === "create_and_install").length,
+      () => window.__calls.filter((c) => c.cmd === "create_and_install" && c.args.request.instance.version === "1.20.1").length,
     ),
     1,
   );

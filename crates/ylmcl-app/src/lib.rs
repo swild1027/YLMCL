@@ -292,6 +292,7 @@ impl AppService {
                 strict_client.clone(),
                 &dir,
                 config.auth.clone(),
+                config.data_dir.clone(),
             ))
         });
         let tasks = tasks::Tasks::load(config.data_dir.as_deref())?;

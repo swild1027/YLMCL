@@ -4,7 +4,9 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{Client, Url};
 use serde_json::Value;
 use std::io::Read;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
+use ylmcl_contract::AccountSummary;
+use ylmcl_storage::FileLease;
 
 const IMAGE_LIMIT: usize = 4 * 1024 * 1024;
 fn problem(message: impl Into<String>) -> CommandError {
@@ -170,21 +172,217 @@ fn read_cache(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, CommandError> 
     Ok((bytes.len() as u64 <= limit).then_some(bytes))
 }
 
+struct Equipped {
+    png: Option<Vec<u8>>,
+    model: SkinModel,
+}
+
+fn read_equipped(data: &Path, file: &Path) -> Result<Option<Equipped>, CommandError> {
+    let Some(entry) = read_cache(file, 1024)?
+        .and_then(|bytes| serde_json::from_slice::<EquippedCache>(&bytes).ok())
+    else {
+        return Ok(None);
+    };
+    let png = match entry.digest {
+        Some(digest) if digest.len() == 40 && digest.bytes().all(|c| c.is_ascii_hexdigit()) => {
+            let path = data.join("cache/rasters").join(&digest);
+            let Some(bytes) = read_cache(&path, IMAGE_LIMIT as u64)?
+                .filter(|bytes| ylmcl_storage::sha1_hex(bytes) == digest)
+            else {
+                return Ok(None);
+            };
+            Some(bytes)
+        }
+        Some(_) => return Ok(None),
+        None => None,
+    };
+    Ok(Some(Equipped {
+        png,
+        model: entry.model,
+    }))
+}
+
+fn snapshot(
+    target: AppearanceTarget,
+    name: String,
+    uuid: String,
+    equipped: Equipped,
+) -> AppearanceSnapshot {
+    AppearanceSnapshot {
+        target,
+        display_name: name,
+        model: equipped.model,
+        source: AppearanceSource::Account,
+        default_uuid: equipped.png.is_none().then_some(uuid),
+        png: equipped.png,
+    }
+}
+
+fn history_dir(data: &Path) -> PathBuf {
+    data.join("skins/account-history")
+}
+
+fn history_retention(data: &Path) -> Result<bool, CommandError> {
+    let path = data.join("skin-history.json");
+    let bytes = match fs::read(&path) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(storage_error(&path, "read skin history preference", error)),
+    };
+    serde_json::from_slice(&bytes)
+        .map_err(|error| storage_error(&path, "decode skin history preference", error))
+}
+
+fn archive_png(
+    data: &Path,
+    file: &Path,
+    player_name: &str,
+    bytes: &[u8],
+) -> Result<(), CommandError> {
+    let key = file.file_stem().expect("fixed profile cache key");
+    let name: String = ylmcl_core::safe_name(player_name)
+        .chars()
+        .take(28)
+        .collect();
+    let digest = ylmcl_storage::sha1_hex(bytes);
+    let path = history_dir(data)
+        .join(key)
+        .join(format!("{name} - {digest}.png"));
+    if !path.is_file() {
+        write_atomic_blocking(&path, bytes)
+            .map_err(|error| storage_error(&path, "archive skin PNG", error))?;
+    }
+    Ok(())
+}
+
+fn record_equipped(
+    data: &Path,
+    file: &Path,
+    name: &str,
+    equipped: &Equipped,
+) -> Result<(), CommandError> {
+    // Preserve the previous valid texture before changing the current pointer.
+    // Failure to archive does not invalidate a newly verified current skin.
+    let archive = || -> Result<(), CommandError> {
+        if history_retention(data)? {
+            if let Some(old) = read_equipped(data, file)?.and_then(|old| old.png) {
+                archive_png(data, file, name, &old)?;
+            }
+            if let Some(bytes) = &equipped.png {
+                archive_png(data, file, name, bytes)?;
+            }
+        }
+        Ok(())
+    };
+    if let Err(error) = archive() {
+        eprintln!("Could not retain account skin history: {error}");
+    }
+    let digest = equipped
+        .png
+        .as_deref()
+        .map(|png| crate::raster::cache(data, png))
+        .transpose()
+        .map_err(|error| storage_error(file, "cache equipped raster", error))?;
+    let bytes = serde_json::to_vec(&EquippedCache {
+        model: equipped.model,
+        digest,
+    })
+    .map_err(|error| storage_error(file, "encode skin cache", error))?;
+    write_atomic_blocking(file, &bytes)
+        .map_err(|error| storage_error(file, "write skin cache", error))
+}
+
+async fn synchronize(
+    data: PathBuf,
+    id: String,
+    name: String,
+    uuid: String,
+    only_if_missing: bool,
+) -> Result<Equipped, CommandError> {
+    let file = cache_path(&data, &id, &uuid)?;
+    let lease = file.with_extension("lease");
+    let requested = SystemTime::now();
+    let guard = tokio::time::timeout(Duration::from_secs(25), async {
+        loop {
+            if let Some(guard) = FileLease::try_acquire_async(&lease, false)
+                .await
+                .map_err(|error| storage_error(&lease, "wait for skin sync", error))?
+            {
+                break Ok::<_, CommandError>(guard);
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .map_err(|_| problem("已有皮肤同步任务，稍后可重试"))??;
+    let data_dir = data.clone();
+    let index = file.clone();
+    let recent = tokio::task::spawn_blocking(move || {
+        let refreshed = fs::metadata(&index)
+            .and_then(|m| m.modified())
+            .is_ok_and(|t| t >= requested);
+        if only_if_missing || refreshed {
+            read_equipped(&data_dir, &index)
+        } else {
+            Ok(None)
+        }
+    })
+    .await
+    .map_err(|_| problem("无法读取现有皮肤缓存"))??;
+    if let Some(recent) = recent {
+        return Ok(recent);
+    }
+    let result = fetch(&uuid, id.starts_with(crate::littleskin::ACCOUNT_PREFIX)).await?;
+    let (png, model) = result.map_or((None, SkinModel::Classic), |(data, m)| (Some(data), m));
+    tokio::task::spawn_blocking(move || {
+        let _guard = guard;
+        let equipped = Equipped { png, model };
+        if let Err(error) = record_equipped(&data, &file, &name, &equipped) {
+            eprintln!("Could not write equipped skin cache: {error}");
+        }
+        equipped
+    })
+    .await
+    .map_err(|_| problem("皮肤缓存任务未完成"))
+}
+
+/// Prewarm only on successful registration; login completion never waits on
+/// the texture service, and a re-login with a cache hit need not re-download.
+pub(crate) fn warm_equipped_skin(data: Option<&Path>, account: &AccountSummary) {
+    let (Some(data), Ok(runtime)) = (data, tokio::runtime::Handle::try_current()) else {
+        return;
+    };
+    let data = data.to_path_buf();
+    let account = account.clone();
+    runtime.spawn(async move {
+        if let Err(error) = synchronize(
+            data,
+            account.account_id,
+            account.player_name,
+            account.player_uuid,
+            true,
+        )
+        .await
+        {
+            eprintln!("Could not warm account skin cache: {error}");
+        }
+    });
+}
+
 impl AppService {
-    /// Store a pointer to the already validated raster. Cache keys include
-    /// the provider and the registered UUID, never a display name.
-    pub fn remember_equipped_skin(
-        &self,
-        id: &str,
-        model: SkinModel,
-        digest: Option<String>,
-    ) -> Result<(), CommandError> {
-        let (_, uuid) = self.appearance_identity(&AppearanceTarget::Account(id.into()))?;
-        let file = cache_path(self.require_data_dir()?, id, &uuid)?;
-        let bytes = serde_json::to_vec(&EquippedCache { model, digest })
-            .map_err(|error| storage_error(&file, "encode skin cache", error))?;
-        write_atomic_blocking(&file, &bytes)
-            .map_err(|error| storage_error(&file, "write skin cache", error))
+    pub fn skin_history_retention(&self) -> Result<bool, CommandError> {
+        history_retention(self.require_data_dir()?)
+    }
+    pub fn set_skin_history_retention(&self, enabled: bool) -> Result<(), CommandError> {
+        let path = self.require_data_dir()?.join("skin-history.json");
+        write_atomic_blocking(&path, if enabled { b"true" } else { b"false" })
+            .map_err(|error| storage_error(&path, "write skin history preference", error))
+    }
+    pub fn skin_history_directory(&self) -> Result<PathBuf, CommandError> {
+        let dir = history_dir(self.require_data_dir()?);
+        fs::create_dir_all(&dir)
+            .map_err(|error| storage_error(&dir, "create skin history", error))?;
+        Ok(dir)
     }
 
     pub fn cached_equipped_skin(
@@ -195,35 +393,10 @@ impl AppService {
         if !online_target(&target) {
             return Ok(None);
         }
-        let (display_name, uuid) = self.appearance_identity(&target)?;
+        let (name, uuid) = self.appearance_identity(&target)?;
         let data = self.require_data_dir()?;
-        let file = cache_path(data, &id, &uuid)?;
-        let Some(entry) = read_cache(&file, 1024)?
-            .and_then(|bytes| serde_json::from_slice::<EquippedCache>(&bytes).ok())
-        else {
-            return Ok(None);
-        };
-        let png = match entry.digest {
-            Some(digest) if digest.len() == 40 && digest.bytes().all(|c| c.is_ascii_hexdigit()) => {
-                let path = data.join("cache/rasters").join(&digest);
-                let Some(bytes) = read_cache(&path, IMAGE_LIMIT as u64)?
-                    .filter(|bytes| ylmcl_storage::sha1_hex(bytes) == digest)
-                else {
-                    return Ok(None);
-                };
-                Some(bytes)
-            }
-            Some(_) => return Ok(None),
-            None => None,
-        };
-        Ok(Some(AppearanceSnapshot {
-            target,
-            display_name,
-            model: entry.model,
-            source: AppearanceSource::Account,
-            default_uuid: png.is_none().then_some(uuid),
-            png,
-        }))
+        Ok(read_equipped(data, &cache_path(data, &id, &uuid)?)?
+            .map(|equipped| snapshot(target, name, uuid, equipped)))
     }
 
     pub async fn equipped_account_skin(
@@ -231,21 +404,19 @@ impl AppService {
         id: String,
     ) -> Result<AppearanceSnapshot, CommandError> {
         let target = AppearanceTarget::Account(id.clone());
-        if !super::online_target(&target) {
+        if !online_target(&target) {
             return Err(CommandError::invalid_argument("离线身份不从网络同步皮肤"));
         }
-        let (display_name, uuid) = self.appearance_identity(&target)?;
-        let result = fetch(&uuid, id.starts_with(crate::littleskin::ACCOUNT_PREFIX)).await?;
-        let default_uuid = result.is_none().then_some(uuid);
-        let (png, model) = result.map_or((None, SkinModel::Classic), |(data, m)| (Some(data), m));
-        Ok(AppearanceSnapshot {
-            target,
-            display_name,
-            default_uuid,
-            model,
-            png,
-            source: AppearanceSource::Account,
-        })
+        let (name, uuid) = self.appearance_identity(&target)?;
+        let equipped = synchronize(
+            self.require_data_dir()?.to_path_buf(),
+            id,
+            name.clone(),
+            uuid.clone(),
+            false,
+        )
+        .await?;
+        Ok(snapshot(target, name, uuid, equipped))
     }
 }
 
@@ -281,9 +452,12 @@ mod tests {
         let skin = include_bytes!("../../../../frontend/public/minecraft/steve.png");
         let service = make();
         let digest = service.appearance_image_key(skin).unwrap();
-        service
-            .remember_equipped_skin(&microsoft, SkinModel::Classic, Some(digest.clone()))
-            .unwrap();
+        let file = cache_path(data.path(), &microsoft, ID).unwrap();
+        let original = Equipped {
+            png: Some(skin.to_vec()),
+            model: SkinModel::Classic,
+        };
+        record_equipped(data.path(), &file, "SameName", &original).unwrap();
         let reopened = make();
         let hit = reopened
             .cached_equipped_skin(microsoft.clone())
@@ -295,9 +469,16 @@ mod tests {
             .cached_equipped_skin(little.clone())
             .unwrap()
             .is_none());
-        reopened
-            .remember_equipped_skin(&little, SkinModel::Classic, None)
-            .unwrap();
+        record_equipped(
+            data.path(),
+            &cache_path(data.path(), &little, ID).unwrap(),
+            "SameName",
+            &Equipped {
+                png: None,
+                model: SkinModel::Classic,
+            },
+        )
+        .unwrap();
         assert_eq!(
             reopened
                 .cached_equipped_skin(little)
@@ -309,6 +490,41 @@ mod tests {
         );
         fs::write(data.path().join("cache/rasters").join(digest), b"corrupt").unwrap();
         assert!(reopened.cached_equipped_skin(microsoft).unwrap().is_none());
+    }
+
+    #[test]
+    fn texture_changes_archive_distinct_pngs_and_disabling_retention_keeps_old_files() {
+        let data = tempfile::tempdir().unwrap();
+        let service = AppService::new(crate::AppConfig {
+            data_dir: Some(data.path().into()),
+            ..Default::default()
+        })
+        .unwrap();
+        let file = cache_path(data.path(), "msa-fixture", ID).unwrap();
+        let one = Equipped {
+            png: Some(include_bytes!("../../../../frontend/public/minecraft/steve.png").to_vec()),
+            model: SkinModel::Classic,
+        };
+        let two = Equipped {
+            png: Some(include_bytes!("../../../../frontend/public/minecraft/alex.png").to_vec()),
+            model: SkinModel::Slim,
+        };
+        record_equipped(data.path(), &file, "SameName", &one).unwrap();
+        record_equipped(data.path(), &file, "SameName", &two).unwrap();
+        record_equipped(data.path(), &file, "SameName", &two).unwrap();
+        let dir = service
+            .skin_history_directory()
+            .unwrap()
+            .join(file.file_stem().unwrap());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        service.set_skin_history_retention(false).unwrap();
+        assert!(!service.skin_history_retention().unwrap());
+        record_equipped(data.path(), &file, "OtherName", &one).unwrap();
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(
+            read_equipped(data.path(), &file).unwrap().unwrap().png,
+            one.png
+        );
     }
 
     fn profile(id: &str, skin: Value) -> Value {
@@ -364,20 +580,43 @@ mod tests {
             ("LittleSkin", "2e0d7de0e85c41bf84c6551611346788", true),
         ] {
             let account_id = format!("{}-{id}", if little { "littleskin" } else { "msa" });
-            accounts
-                .upsert(&ylmcl_contract::AccountSummary {
-                    account_id: account_id.clone(),
-                    player_name: "SameName".into(),
-                    player_uuid: id.to_owned(),
-                    needs_reauth: false,
-                })
-                .unwrap();
-            let snapshot = service.equipped_account_skin(account_id).await.unwrap();
+            let account = ylmcl_contract::AccountSummary {
+                account_id: account_id.clone(),
+                player_name: "SameName".into(),
+                player_uuid: id.to_owned(),
+                needs_reauth: false,
+            };
+            accounts.upsert(&account).unwrap();
+            warm_equipped_skin(Some(data.path()), &account);
+            let snapshot = tokio::time::timeout(Duration::from_secs(28), async {
+                loop {
+                    if let Some(cached) = service.cached_equipped_skin(account_id.clone()).unwrap()
+                    {
+                        break cached;
+                    }
+                    tokio::time::sleep(Duration::from_millis(100)).await;
+                }
+            })
+            .await
+            .expect("first-login background warm produced local equip data");
             assert_eq!(snapshot.source, AppearanceSource::Account);
             let model = snapshot.model;
             let png = snapshot.png.expect("public sample has a skin");
             let digest = ylmcl_storage::sha1_hex(&png);
-            println!("{name} {model:?} {} bytes {digest}", png.len());
+            let dir = service.skin_history_directory().unwrap().join(
+                cache_path(data.path(), &account_id, id)
+                    .unwrap()
+                    .file_stem()
+                    .unwrap(),
+            );
+            assert_eq!(
+                std::fs::read(dir.join(format!("SameName - {digest}.png"))).unwrap(),
+                png
+            );
+            println!(
+                "{name} {model:?} {} bytes {digest}; warmed and archived",
+                png.len()
+            );
             if let Some(dir) = std::env::var_os("YLMCL_SKIN_TEST_EVIDENCE") {
                 std::fs::write(Path::new(&dir).join(format!("{name}.png")), png).unwrap();
             }

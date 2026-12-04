@@ -52,6 +52,7 @@ try {
       }));
       const list = () => ({ accounts, selected_account_id: selected });
       window.skinCalls = [];
+    let retainHistory = true;
       const assigned = new Map();
       window.__TAURI_INTERNALS__ = {
         transformCallback: () => 1,
@@ -90,6 +91,16 @@ try {
             return { isolation_policy: "off", settings: {} };
           if (cmd === "list_version_pools") return { pools: [] };
           if (cmd === "suite_info") return { installed: false };
+          if (cmd === "skin_history_retention") return retainHistory;
+          if (cmd === "set_skin_history_retention") {
+            retainHistory = args.enabled;
+            window.skinCalls.push({cmd,enabled:args.enabled});
+            return;
+          }
+          if (cmd === "open_skin_history") {
+            window.skinCalls.push({cmd});
+            return;
+          }
           if (cmd === "get_cached_account_skin") {
             return cold === "cached" && args.accountId === "msa-test"
               ? {
@@ -184,6 +195,19 @@ try {
   );
   const actualLittle = await sideFace.getAttribute("src");
   await clothes();
+  await page.getByText("皮肤历史", { exact: true }).click();
+  const retention = page.getByRole("checkbox", {name:"保留已同步的历史皮肤"});
+  await retention.click();
+  await page.waitForFunction(() => window.skinCalls.some(
+    c => c.cmd === "set_skin_history_retention" && c.enabled === false
+  ));
+  assert.equal(await retention.isChecked(), false);
+  await page.getByRole("button",{name:"打开历史皮肤文件夹"}).click();
+  await page.waitForFunction(()=>window.skinCalls.some(c=>c.cmd==="open_skin_history"));
+  assert.deepEqual(await page.evaluate(()=>window.skinCalls.filter(
+    c=>c.cmd==="set_skin_history_retention"
+  ).map(c=>c.enabled)),[false]);
+  await page.getByText("皮肤历史", { exact: true }).click();
   const little = page.getByRole("button", {
     name: "更换皮肤 · LittleSkin 衣柜",
   });

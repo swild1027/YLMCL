@@ -4,6 +4,7 @@ import PlayerPreviewDialog from "./PlayerPreviewDialog";
 import { useNativeAppearance } from "../lib/nativeAppearanceStore";
 import {
   nativeAppearance,
+  skinHistory,
   usesPreview,
   invalidateEquipped,
   setPreviewMode,
@@ -18,6 +19,64 @@ import { readNativeSkin, ALEX_SKIN } from "../lib/skins";
 import { openSkinWebsite } from "../lib/skinNavigation";
 import { getErrorMessage } from "../lib/gateway";
 import type { Account } from "../lib/types";
+
+function SkinHistoryPanel() {
+  const [enabled, setEnabled] = useState<boolean>();
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  return (
+    <details
+      onToggle={(event) => {
+        if (!event.currentTarget.open || busy) return;
+        setError("");
+        void skinHistory
+          .retention()
+          .then(setEnabled, (cause) => setError(getErrorMessage(cause)));
+      }}
+    >
+      <summary>皮肤历史</summary>
+      <div className="form-stack">
+        <label>
+          <input
+            type="checkbox"
+            checked={enabled ?? false}
+            disabled={busy || enabled === undefined}
+            onChange={async (event) => {
+              const next = event.target.checked;
+              setBusy(true);
+              setError("");
+              try {
+                await skinHistory.setRetention(next);
+                setEnabled(next);
+              } catch (cause) {
+                setError(getErrorMessage(cause));
+              } finally {
+                setBusy(false);
+              }
+            }}
+          />{" "}
+          保留已同步的历史皮肤
+        </label>
+        <small>适用于在线账号。关闭只停止新增，不删除已经保存的 PNG。</small>
+        <button
+          className="button"
+          onClick={() =>
+            void skinHistory
+              .open()
+              .catch((cause) => setError(getErrorMessage(cause)))
+          }
+        >
+          打开历史皮肤文件夹
+        </button>
+        {error && (
+          <p className="inline-error" role="alert">
+            {error}
+          </p>
+        )}
+      </div>
+    </details>
+  );
+}
 
 export default function NativePlayerPreview({
   target,
@@ -252,6 +311,7 @@ function Wardrobe({
               </div>
             </>
           )}
+          <SkinHistoryPanel />
           {(error || appearance.error) && (
             <p className="inline-error" role="alert">
               {error || appearance.error}
