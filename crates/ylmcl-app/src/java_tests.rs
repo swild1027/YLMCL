@@ -63,10 +63,40 @@ async fn acquire(
     ));
     // Transport is local only in this private acquisition test. Public entry
     // points independently enforce official HTTPS URLs.
-    service.acquire_java(&job, r, data).await
+    service.acquire_java(&job, r, None, data).await
 }
 fn fixture_executable(data: &Path) -> PathBuf {
     fixture_executable_for(data, "17.0.1")
+}
+
+#[tokio::test]
+#[ignore = "contacts public Java catalogs and downloads a real Java 8 into a temporary profile"]
+async fn public_catalog_installs_java8() {
+    let data = tempfile::Builder::new().prefix("yjava").tempdir().unwrap();
+    let service = AppService::new(crate::AppConfig {
+        data_dir: Some(data.path().to_path_buf()),
+        ..Default::default()
+    })
+    .unwrap();
+    let started = std::time::Instant::now();
+    let task = service
+        .start_download(ylmcl_contract::DownloadRecipe::JavaAuto { major: 8 })
+        .unwrap();
+    let runtime: JavaRuntime = service.download_result(&task.task_id).await.unwrap();
+    assert!(runtime.available);
+    assert_eq!(runtime.major, Some(8));
+    assert_eq!(runtime.architecture.as_deref(), Some("x86_64"));
+    let output = std::process::Command::new(&runtime.path)
+        .arg("-version")
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    eprintln!(
+        "Java 8 acquisition in {:.2}s: {}",
+        started.elapsed().as_secs_f64(),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    service.shutdown().await;
 }
 
 fn fixture_executable_for(data: &Path, version: &str) -> PathBuf {
@@ -418,7 +448,11 @@ async fn java_acquisition_rejects_corruption_traversal_and_cancel_before_publica
     ));
     job.request_cancel();
     assert_eq!(
-        service.acquire_java(&job, r, data).await.unwrap_err().code,
+        service
+            .acquire_java(&job, r, None, data)
+            .await
+            .unwrap_err()
+            .code,
         ErrorCode::Cancelled
     );
     assert!(service

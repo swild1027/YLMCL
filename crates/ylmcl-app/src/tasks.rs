@@ -841,6 +841,7 @@ fn recipe_identity(recipe: &DownloadRecipe) -> (String, String, Option<String>) 
             format!("Java {}", request.release.major),
             None,
         ),
+        DownloadRecipe::JavaAuto { major } => ("java".into(), format!("Java {major}"), None),
         DownloadRecipe::ModUpdate(request) => (
             "mod_update".into(),
             format!("更新 {}", request.file_name),
@@ -1722,6 +1723,10 @@ impl AppService {
                     }
                     DownloadRecipe::Java(request) => {
                         let result = service.install_java_task(&task_job, request).await?;
+                        return completed(result);
+                    }
+                    DownloadRecipe::JavaAuto { major } => {
+                        let result = service.install_auto_java_task(&task_job, major).await?;
                         return completed(result);
                     }
                     DownloadRecipe::ModUpdate(request) => {

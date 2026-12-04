@@ -18,6 +18,7 @@ pub enum DownloadRecipe {
     ModUpdate(ModUpdateApplyRequest),
     Url(UrlDownloadRequest),
     Java(crate::JavaInstallRequest),
+    JavaAuto { major: i32 },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

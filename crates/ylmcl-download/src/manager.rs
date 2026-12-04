@@ -26,6 +26,9 @@ use crate::health::{SourceHealth, SourceHealthConfig};
 use crate::mirror::{expand_sources, DownloadSourceMode};
 use crate::rate::RateLimiter;
 
+#[path = "probe.rs"]
+mod probe;
+
 /// Suffix of an in-progress partial file. Changed only here and in [`part_path`].
 pub const PART_SUFFIX: &str = ".part";
 /// Suffix of the metadata file that describes a partial file.

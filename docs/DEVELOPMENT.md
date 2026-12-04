@@ -80,6 +80,12 @@ node scripts/server-suite-window-smoke.mjs $desktopExe $signedSuiteZip $qaDirect
 
 `node scripts/workspace-hygiene.mjs` 默认输出只读清单。实际清理遵守[数据与 Git 边界](../AGENTS.md#数据与-git)。本地提交步骤见[参与开发](../CONTRIBUTING.md)。
 
+## Java 下载选源
+
+Windows x64 自动补装 Java（玩家启动、加载器安装器、服主建服）优先沿用可用的本机运行时。需要联网时，Temurin 发布包在 GitHub 与清华、科大、南阳理工镜像间比较，Azul Zulu 的正式版也可作为独立候选。启动器并行抽样 ZIP 正文，每条样本最多 64 KiB、等待最多 4 秒，按估计完成时间排序，完整包只顺序下载。HTTP 探活不是验证；Temurin 以 Adoptium 的大小与 SHA-256 为准，Zulu 以官方 SHA-256 为准，并用已测线路确认实际字节长度。断点和缓存按 SHA-256 区分发行包。手动选定具体发行版，只在同一文件的线路间切换，不改发行版。
+
+常规 Java 测试：`cargo test --locked -p ylmcl-app --lib java`。显式联网验收（临时独立资料、实际下载、探测并执行 Windows Java 8）：`cargo test --locked -p ylmcl-app --lib java_install::tests::public_catalog_installs_java8 -- --ignored --exact --nocapture`。测速仅反映当前网络，镜像没同步时保留原站；不要把目录页、旧版 Oracle JDK 或 Linux 软件仓库当 Windows ZIP 的备用线路。
+
 ## 启动兼容回归
 
 根 Rust 检查覆盖加载器、版本继承、旧式参数和原生库分类。另把 `YLMCL_COMPAT_JDK` 指向本机 JDK 17，运行 `node scripts/check.mjs --scope launch`：十种分发适配器通过公开导入、安装与启动入口，真实 JVM 读取资产索引、核对工作目录并正常退出。测试游戏由源码编译，元数据和下载从回环提供；不需要账号或私有整合包，也不把夹具当 Minecraft。新增分发格式时同步扩展矩阵。Windows CI 单独执行此项。版本、加载器或 JVM 的实物故障还须以对应真实组合的隔离副本再验，记录阶段和退出结果，不写用户世界。

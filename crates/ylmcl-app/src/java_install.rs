@@ -16,6 +16,8 @@ use ylmcl_contract::{
 use ylmcl_download::{DownloadOptions, DownloadSpec};
 use ylmcl_storage::{FileHash, FileLease};
 
+mod routes;
+
 fn validate_major(major: i32) -> Result<(), CommandError> {
     if (1..=100).contains(&major) {
         Ok(())
@@ -60,15 +62,11 @@ impl AppService {
             }
         };
         tokio::pin!(cancellation);
-        let release = tokio::select! {
-            biased;
-            _ = &mut cancellation => return Err(crate::source::cancellation_error("before downloading Java")),
-            release = self.launch_java_release(major) => release?,
-        };
-        let task =
-            self.start_download(ylmcl_contract::DownloadRecipe::Java(JavaInstallRequest {
-                release,
-            }))?;
+        validate_major(major)?;
+        if cancel.is_some_and(ylmcl_download::CancelToken::is_cancelled) {
+            return Err(crate::source::cancellation_error("before downloading Java"));
+        }
+        let task = self.start_download(ylmcl_contract::DownloadRecipe::JavaAuto { major })?;
         if let Some(attempt) = attempt {
             attempt.java_task(&task.task_id).await;
         }
@@ -83,27 +81,18 @@ impl AppService {
         }
     }
 
-    async fn launch_java_release(&self, major: i32) -> Result<JavaRelease, CommandError> {
-        let mut catalog = JavaCatalogRequest {
-            major,
-            image_type: JavaImageType::Jre,
-            early_access: false,
-        };
-        let mut releases = self.java_catalog(catalog.clone()).await?;
-        if releases.is_empty() {
-            catalog.image_type = JavaImageType::Jdk;
-            releases = self.java_catalog(catalog.clone()).await?;
-        }
-        releases.into_iter().next().ok_or_else(|| {
-            CommandError::new(
-                ErrorCode::JavaNotFound,
-                format!("当前来源没有 Windows x64 Java {major} 正式版，请添加本机 Java。"),
-            )
-        })
-    }
     pub async fn java_catalog(
         &self,
         request: JavaCatalogRequest,
+    ) -> Result<Vec<JavaRelease>, CommandError> {
+        self.java_catalog_for(request, &ylmcl_download::CancelToken::default())
+            .await
+    }
+
+    async fn java_catalog_for(
+        &self,
+        request: JavaCatalogRequest,
+        cancel: &ylmcl_download::CancelToken,
     ) -> Result<Vec<JavaRelease>, CommandError> {
         validate_major(request.major)?;
         if !cfg!(all(windows, target_arch = "x86_64")) {
@@ -119,10 +108,7 @@ impl AppService {
         let url=format!("{}/v3/assets/feature_releases/{}/{channel}?architecture=x64&os=windows&image_type={kind}&jvm_impl=hotspot&vendor=eclipse&page_size=20&page=0&sort_order=DESC",self.config.java_api_url.trim_end_matches('/'),request.major);
         const LIMIT: usize = 8 * 1024 * 1024;
         let manager = self.file_downloader(None)?;
-        let bytes = match manager
-            .fetch_bytes(&url, LIMIT, &ylmcl_download::CancelToken::default())
-            .await
-        {
+        let bytes = match manager.fetch_bytes(&url, LIMIT, cancel).await {
             Ok(bytes) => bytes,
             Err(ylmcl_download::DownloadError::Status { status: 404, .. }) => return Ok(Vec::new()),
             Err(e) => return Err(download_error(e)),
@@ -145,13 +131,14 @@ impl AppService {
         validate_id(&release.id)?;
         crate::java_catalog::validate_artifact(&release)?;
         let data = self.require_data_dir()?.to_path_buf();
-        self.acquire_java(job, release, &data).await
+        self.acquire_java(job, release, None, &data).await
     }
 
     async fn acquire_java(
         &self,
         job: &Arc<Job>,
         release: JavaRelease,
+        sources: Option<Vec<String>>,
         data: &Path,
     ) -> Result<JavaRuntime, CommandError> {
         let lock = lease_path(data, &release.id);
@@ -200,6 +187,15 @@ impl AppService {
             .await
             .map_err(error)?;
         }
+        let sources = match sources {
+            Some(sources) => sources,
+            None => {
+                routes::temurin_route(&self.file_downloader(None)?, &job.cancel, release.clone())
+                    .await
+                    .sources
+            }
+        };
+        job.checkpoint().await?;
         tokio::fs::create_dir_all(&staging_root)
             .await
             .map_err(error)?;
@@ -218,7 +214,7 @@ impl AppService {
         let archive = download.path().join("archive.zip");
         let manager = self.file_downloader(Some(job))?;
         let spec = DownloadSpec::with_checksum(
-            [release.url.clone()],
+            sources,
             FileHash::new("sha256", &release.sha256).map_err(error)?,
             Some(release.size),
         );
@@ -410,11 +406,18 @@ fn remove_tomb(data: &Path, tomb: &Path) -> Result<(), CommandError> {
     std::fs::remove_dir_all(&target).map_err(error)
 }
 fn download_error(e: ylmcl_download::DownloadError) -> CommandError {
+    use ylmcl_download::DownloadError;
+    use ylmcl_storage::StorageError;
     CommandError::new(
-        if matches!(e, ylmcl_download::DownloadError::Cancelled { .. }) {
-            ErrorCode::Cancelled
-        } else {
-            ErrorCode::NetworkFailed
+        match &e {
+            DownloadError::Cancelled { .. } => ErrorCode::Cancelled,
+            DownloadError::Storage(
+                StorageError::ChecksumMismatch { .. } | StorageError::SizeMismatch { .. },
+            ) => ErrorCode::NetworkFailed,
+            DownloadError::Storage(_)
+            | DownloadError::InvalidConfig { .. }
+            | DownloadError::ClientBuild(_) => ErrorCode::InstallFailed,
+            _ => ErrorCode::NetworkFailed,
         },
         {
             use std::error::Error;
