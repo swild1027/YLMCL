@@ -554,3 +554,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F114 · 可选组件的迟到不应推动原版安装按钮
 
 2026-12-04，在相同 Windows 窗口中打开原版详情，组件目录未返回时能看到「下载并安装」，返回后三行可选加载器把它挤出首屏；这与 F113 的空名称禁用不是同一个问题。旧截图在本机 `lab/history/visual-audit-4952da0b/03a-setup-loading.jpg` 与 `03b-setup-loaded.jpg`。工作台改为桌面分栏、窄窗确认在先，受控回归挂起并放行组件来源，比较[按钮位置](../frontend/tests/native-catalog.browser.mjs)；最终 1.21.1 真窗前后 y 均为 617.30 CSS 像素。不据此保证主动展开高级选项时所有控件位置不变。
+
+## F115 · 加载器查询互相挡住，短选单脱离主题
+
+2026-12-04，旧下载页把 Fabric、Forge、NeoForge 放在同一次 `query_component_catalog`；原生接口等待三路结束才回传。单一路 NeoForge 冷窗样本在打开后约 26.9 秒才有版本，单独探测官方地址出现连接重置、允许的镜像有有效 XML。新版固定三条可展开大类，独立请求、取消与缓存；Maven 尚有允许来源时给当前地址 7 秒探路预算，最后来源仍用原预算，官方专用模式不换源。后续隔离冷窗一次约 7.5 秒，未把两次单样本当作稳定耗时。短选择框的弹层原来仍由系统绘制；新版在 WebView2 支持时统一标准 select 选择器皮肤。长版本使用控件旁的非模态浮层，回车优先精确匹配，不让 `1.21.1` 误选为 `1.21.11`。证据与日志：`lab/history/catalog-picker-20261204/`；[逐路与首屏断言](../frontend/tests/native-catalog.browser.mjs) · [服主键盘、来源回归](../frontend/tests/native-operator-catalog.browser.mjs)。
