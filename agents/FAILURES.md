@@ -558,3 +558,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F115 · 加载器查询互相挡住，短选单脱离主题
 
 2026-12-04，旧下载页把 Fabric、Forge、NeoForge 放在同一次 `query_component_catalog`；原生接口等待三路结束才回传。单一路 NeoForge 冷窗样本在打开后约 26.9 秒才有版本，单独探测官方地址出现连接重置、允许的镜像有有效 XML。新版固定三条可展开大类，独立请求、取消与缓存；Maven 尚有允许来源时给当前地址 7 秒探路预算，最后来源仍用原预算，官方专用模式不换源。后续隔离冷窗一次约 7.5 秒，未把两次单样本当作稳定耗时。短选择框的弹层原来仍由系统绘制；新版在 WebView2 支持时统一标准 select 选择器皮肤。长版本使用控件旁的非模态浮层，回车优先精确匹配，不让 `1.21.1` 误选为 `1.21.11`。证据与日志：`lab/history/catalog-picker-20261204/`；[逐路与首屏断言](../frontend/tests/native-catalog.browser.mjs) · [服主键盘、来源回归](../frontend/tests/native-operator-catalog.browser.mjs)。
+
+## F116 · 给原生 select 换皮有系统菜单回退路径
+
+旧版依赖 WebView2 的 `appearance: base-select` 来给系统选择器换皮；不支持时会回到系统菜单，用户服主端「全部来源」截图报告了黑白下拉，但未确认用户当时载入的套件或 WebView2 版本。新版保留原生表单值、禁用状态和 change 事件，把单选的展开内容交由双端共用面板绘制。浏览器另模拟无 Popover API 的环境，隔离窗口验证主题、方向键/Esc、焦点、收起即不可点击及减少动态效果；证据见 [回归](../frontend/tests/native-choice-motion.browser.mjs) 和本机 `lab/history/choice-motion-20261204/window-BuYDwu/`。未审计所有读屏实现。
