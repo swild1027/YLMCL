@@ -30,12 +30,15 @@ function PlayerModel({
     renderer = useRef<VanillaScene | null>(null);
   const [error, setError] = useState("");
   const skin = resolveSkin(account);
+  // Preview controls turn the model in screen space. Orbit the camera the
+  // other way so the visible face moves toward the drag or arrow direction.
+  const cameraYaw = interactive ? -yaw : 0;
   const current = useRef<View>({
     name: account.name,
     source: skin.source,
     slim: skin.model === "slim",
     layers: showLayers,
-    yaw: 0,
+    yaw: cameraYaw,
     pitch: interactive ? -pitch : 0,
     bodyYaw: 0,
     headYaw: 0,
@@ -93,7 +96,7 @@ function PlayerModel({
       source: skin.source,
       slim: skin.model === "slim",
       layers: showLayers,
-      yaw: interactive ? yaw : 0,
+      yaw: cameraYaw,
       pitch: interactive ? -pitch : 0,
       bodyYaw: 0,
       headYaw: 0,
@@ -107,7 +110,7 @@ function PlayerModel({
     skin.source,
     skin.model,
     interactive,
-    yaw,
+    cameraYaw,
     pitch,
     showLayers,
   ]);

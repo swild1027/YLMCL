@@ -534,3 +534,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F109 · 账号的本地衣柜并非提供方当前穿戴的皮肤
 
 原生外观曾把所有 account 目标映射成微软账号，展示的是本地衣柜；因此 LittleSkin 角色既可能显示 Steve，也会得到微软换肤入口。新版用已登记 UUID 在各自提供方读取材质，区分真实身份和显式预览；同名微软/LittleSkin 的受控界面分别使用两个公开角色的真实 PNG，覆盖其中一位的预览后核对账号列表头像不变。读取失败并不证明账号穿着 Steve。离线玩家另按名字生成 UUID、保存本地皮肤；两个保存的身份在同一隔离实例的测试 JVM 中给出不同用户名与 UUID 且登录类型均为 legacy。未验证远端服务器内的皮肤插件或真实进世界。[提供方读取](../crates/ylmcl-app/src/appearance/provider.rs) · [界面回归](../frontend/tests/native-account-skins.browser.mjs) · [测试 JVM](../crates/ylmcl-app/tests/support/pack_launch_matrix.rs)
+
+## F110 · 衣柜角度数字增加，不代表正脸向右转
+
+2026-12-04，基线 `a4c4f5e` 的 Edge 预览给合成皮肤正脸加像素标记。从正面向右拖 60 CSS px，显示 42°，但画面中的标记从横坐标 201.55 移至 188.08；预览把期望的人物转向直接用作了相机绕行方向。修正只在交互预览的渲染入口换算横向，方向回归读取左右拖拽、两侧按钮和方向键后的实际像素，并检查复位。未改库存式侧栏人物跟随或竖向拖拽。[画面回归](../frontend/tests/player-follow.browser.mjs)

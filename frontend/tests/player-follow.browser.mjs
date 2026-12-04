@@ -1,6 +1,7 @@
-import {casePage,recordFailure} from "./caseTrace.mjs";
+import { casePage, recordFailure } from "./caseTrace.mjs";
 import assert from "node:assert/strict";
 import { createRequire } from "node:module";
+import path from "node:path";
 
 const require = createRequire(import.meta.url);
 const { chromium } = require(process.env.PLAYWRIGHT_MODULE || "playwright");
@@ -12,6 +13,26 @@ try {
   const page = await casePage(browser, {
     viewport: { width: 1280, height: 820 },
   });
+  // A marker on the front face lets us test what moves on screen, not just
+  // the displayed angle (which can agree with the input while the view is reversed).
+  const testSkin = await page.evaluate(() => {
+    const atlas = document.createElement("canvas");
+    atlas.width = atlas.height = 64;
+    const ctx = atlas.getContext("2d");
+    ctx.fillStyle = "#697982";
+    ctx.fillRect(0, 0, 32, 16);
+    ctx.fillRect(0, 16, 64, 16);
+    ctx.fillRect(16, 48, 32, 16);
+    ctx.fillStyle = "#ff00ff";
+    ctx.fillRect(10, 10, 4, 4);
+    return atlas.toDataURL().split(",")[1];
+  });
+  await page.route("**/minecraft/steve.png", (route) =>
+    route.fulfill({
+      body: Buffer.from(testSkin, "base64"),
+      contentType: "image/png",
+    }),
+  );
   await page.goto(process.env.FRONTEND_URL || "http://127.0.0.1:1420");
   const canvas = page.locator(".sidebar-bottom canvas");
   const frames = () =>
@@ -50,6 +71,85 @@ try {
       left.equals(await pose(false)),
       "returning the mouse restores the pose",
     );
+  }
+  async function checkOrbitDirection(dialog) {
+    const orbit = dialog.getByRole("group", { name: /人物三维预览/ });
+    const model = orbit.locator("canvas");
+    async function marker() {
+      await frames();
+      const screenshot = await model.screenshot({ animations: "disabled" });
+      return page.evaluate(async (base64) => {
+        const img = new Image();
+        img.src = "data:image/png;base64," + base64;
+        await img.decode();
+        const surface = document.createElement("canvas");
+        surface.width = img.width;
+        surface.height = img.height;
+        const ctx = surface.getContext("2d");
+        ctx.drawImage(img, 0, 0);
+        const { data } = ctx.getImageData(0, 0, img.width, img.height);
+        let x = 0,
+          y = 0,
+          count = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          if (data[i] < 100 || data[i + 1] > 50 || data[i + 2] < 100) continue;
+          x += (i / 4) % img.width;
+          y += Math.floor(i / 4 / img.width);
+          count++;
+        }
+        return count
+          ? { x: x / count, y: y / count, height: img.height, width: img.width }
+          : null;
+      }, screenshot.toString("base64"));
+    }
+    const front = await marker();
+    assert.ok(front, "the front of the test skin is rendered");
+    const drag = async (direction) => {
+      const box = await model.boundingBox();
+      const x = box.x + (front.x / front.width) * box.width;
+      const y = box.y + (front.y / front.height) * box.height;
+      await page.mouse.move(x, y);
+      await page.mouse.down();
+      await page.mouse.move(x + direction * 60, y, { steps: 4 });
+      await page.mouse.up();
+    };
+    for (const direction of [1, -1]) {
+      const side = direction > 0 ? "右" : "左";
+      for (const [label, turn] of [
+        ["drag", () => drag(direction)],
+        [
+          "button",
+          () =>
+            dialog.getByRole("button", { name: `向${side}旋转人物` }).click(),
+        ],
+        ["key", () => orbit.press(direction > 0 ? "ArrowRight" : "ArrowLeft")],
+      ]) {
+        await turn();
+        const turned = await marker();
+        if (label === "drag" && process.env.YLMCL_ORBIT_EVIDENCE)
+          await dialog.screenshot({
+            path: path.join(
+              process.env.YLMCL_ORBIT_EVIDENCE,
+              `向${side}拖拽.png`,
+            ),
+            animations: "disabled",
+          });
+        assert.ok(
+          turned && (turned.x - front.x) * direction > 2,
+          `${label}: the face should move ${side} from ${front.x}, got ${turned?.x}`,
+        );
+        if (label === "drag")
+          await dialog
+            .getByRole("button", { name: "复位", exact: true })
+            .click();
+        else await orbit.press("Home");
+        const reset = await marker();
+        assert.ok(
+          reset && Math.abs(reset.x - front.x) < 1,
+          "reset restores the front view",
+        );
+      }
+    }
   }
   await canvas.waitFor();
   await checkTurning();
@@ -123,6 +223,7 @@ try {
         (await pose(false)).equals(await pose(true)),
         "modal pauses the background player",
       );
+      await checkOrbitDirection(dialog);
       await page.keyboard.press("Escape");
     } else {
       await dialog.getByRole("button", { name: "关闭对话框" }).click();
@@ -196,7 +297,7 @@ try {
   );
   await checkTurning();
   console.log(
-    "PASS cold and warm wardrobe opens use one modal each; focus, sidebar tracking and GPU recovery are preserved",
+    "PASS wardrobe follows drag, keys and buttons; reset, focus, sidebar tracking and GPU recovery are preserved",
   );
 } catch (error) {
   await recordFailure(browser);
