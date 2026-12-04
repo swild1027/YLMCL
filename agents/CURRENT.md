@@ -2,11 +2,11 @@
 
 ## 主仓
 
-产品 `01e91a33dcf3c86bc49cfa9e9fb70abd62cd6549`，诊断工具 `cba6c09f1626de82ee6e3f23c176ead9c0258646`，主仓 `dev/main`、分支 `main`。深扫新增目录只列候选，显式加入后才登记；玩家可在版本库设置可撤销排除目录，首页/实例库的本地可见登记随之过滤，无文件删除。同名外部版本显示实际来源，问题标签显示原因；缺客户端 JAR、加载器不支持及损坏行不误报可启动。服主资源与建服流程不变。跨版本按需诊断脚本输出到 `lab/diagnostics/captures/`，不复制凭据、控制台原文或存档；证据日志归 `lab/diagnostics/runs/20261204-version-discovery/`。
+主仓 `dev/main`、分支 `main`。产品 Java 选源 `b4afb3e74cdeaec3bd5d7daa8dc4688319d1e381`，干净构建所需的深扫代码位置修复 `fd767ce1d35b4a466cbe66d3c6b6e70f91bbf4d8`。Windows x64：Temurin 在 GitHub、清华、中科大和南阳理工之间按 ZIP 短样本排序，自动补装另以 Azul Zulu 同大版本正式版参与；手动选定发行版不换厂商。共享下载/续传与校验，原有兼容本机 Java 优先。服主建服准备 Java、玩家和加载器安装共用自动入口；未跑真实完整建服或进入 Minecraft 世界。详细边界见 [F120](FAILURES.md#f120--java-的单源慢路与厂商-api-的近似大小)。
 
-**验收。** 134 项前端单测、浏览器回归 22 个脚本，17 个 Rust 版本池用例、20 个真实测试 JVM、独立 Tauri 优化构建（专用 Cargo target；共有缓存曾报出与源文件不符的字段）。最终 Windows 窗在隔离的真实登记副本验证 638→16、GTNH 只呈现一份且登记文件散列未变；诊断脚本实采运行窗口并用哨兵验证不收录原始秘钥/URL 字段。实际 `rd-132211`、成功任务与 JAR 于旧轻量动效版独立资料中找到，未启动玩家游戏、未停止或改写玩家窗口的 Java 下载。[反例](FAILURES.md#f119--深度扫描把测试镜像和归档当成玩家实例)
+**验收。** 独立树 `../trees/java-source-verification`，分支 `codex/java-source-verification`，HEAD `83a04a32dc236170f735b7f1de64503e71dffc78`，与产品 `fd767ce` 文件内容相同，干净。32 项 Java 回归、17 项扫描回归、启动规划和 20 次真实测试 JVM、版本库 Edge 回归、公网 Java 8 自动选源至安装约 12 秒并执行 `java -version`、独立执行经官方 SHA-256 校验的 Zulu Java 8。3 个国内镜像完整 ZIP 均符合 Temurin 官方 SHA-256。证据统一在 `lab/diagnostics/runs/20261204-java-sources/`。
 
-**交付。** `lab/history/version-discovery-20261204/版本库修正版/` 有沿用上版资料、系统资料、直达 rd-132211 原资料入口及已证实的测试目录排除清单。最终真窗 `window-nEy8qt/`，制品摘要 `delivery.json`。`lab/diagnostics/采集 YLMCL 诊断.lnk` 支持旧版仍在使用时手动采集。未修改用户当前资料，只在隔离副本应用排除；原有工作区修改及两个 VersionArtwork 文件保留，未混入提交。无候选树或进行中的修复，未推送、未发布。前一轮箭头交接见 `git show 47a9b28:agents/CURRENT.md`。
+**交付。** 优化桌面制品在 `lab/history/java-source-20261204/Java 智能选源版/`，独立资料快捷方式不写用户现有资料。旧 Java 任务和存档未改；其他未提交文件、现有候选及未提交并行候选说明都保留。未推送或发行。深扫及统一诊断的前一轮证据和制品仍见 `git show ababba1:agents/CURRENT.md`。
 
 ## 本机验收与历史
 
