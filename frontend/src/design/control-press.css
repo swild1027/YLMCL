@@ -1,0 +1,193 @@
+/* Controls never move their click bounds. Use an inset material state for the
+   surface, with a separate optical response for small icons and switch thumbs. */
+:root {
+  --control-down-time: 64ms;
+  --control-up-time: 155ms;
+  --control-state-time: 145ms;
+  --control-return-curve: cubic-bezier(0.16, 0.8, 0.26, 1);
+  --control-wash: color-mix(in srgb, var(--accent) 16%, transparent);
+}
+:is(.button-primary, button.primary, [data-control-press="primary"]) {
+  --control-wash: color-mix(in srgb, var(--accent-ink) 19%, transparent);
+}
+:root
+  :is(.button, .icon-button, .nav-item, .version-trigger):active:not(:disabled),
+:root button.primary:active:not(:disabled) {
+  translate: none;
+  opacity: 1;
+}
+[data-control-down]:not(:disabled, [aria-disabled="true"]) {
+  box-shadow:
+    inset 0 0 0 100vmax var(--control-wash),
+    inset 0 2px 4px rgb(0 0 0 / 21%);
+}
+
+input[type="checkbox"]:not([role="switch"]) {
+  appearance: none;
+  box-sizing: border-box;
+  display: inline-grid;
+  place-items: center;
+  vertical-align: -2px;
+  width: 16px;
+  height: 16px;
+  flex: none;
+  padding: 0;
+  border: 1px solid var(--faint);
+  border-radius: 4px;
+  color: var(--accent-ink);
+  background: var(--surface);
+  cursor: pointer;
+}
+input[type="checkbox"]:not([role="switch"]):enabled:hover {
+  border-color: var(--accent);
+}
+input[type="checkbox"]:not([role="switch"]):is(:checked, :indeterminate) {
+  color: var(--accent-ink);
+  background: var(--accent);
+  border-color: var(--accent);
+}
+input[type="checkbox"]:not([role="switch"])::before {
+  content: "";
+  width: 8px;
+  height: 4px;
+  border: solid currentColor;
+  border-width: 0 0 2px 2px;
+  opacity: 0;
+  transform: translateY(-1px) rotate(-45deg) scale(0.5);
+}
+input[type="checkbox"]:not([role="switch"]):checked::before {
+  opacity: 1;
+  transform: translateY(-1px) rotate(-45deg) scale(1);
+}
+input[type="checkbox"]:not([role="switch"]):indeterminate::before {
+  height: 0;
+  opacity: 1;
+  transform: none;
+}
+input[type="checkbox"]:not([role="switch"]):disabled {
+  opacity: 0.58;
+  cursor: default;
+}
+
+/* The operator editor formerly jumped between two layout positions. */
+.config-field input[role="switch"]::before {
+  left: 3px;
+  transform: translateX(0);
+}
+.config-field input[role="switch"]:checked::before {
+  left: 3px;
+  transform: translateX(14px);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion="true"])
+    :is(
+      button,
+      summary,
+      a[href],
+      select,
+      input:not([type="range"]),
+      [role="tab"],
+      [role="button"],
+      [role="switch"],
+      [role="option"],
+      [data-control-press]
+    ) {
+    transition:
+      background-color var(--control-state-time) var(--control-return-curve),
+      color var(--control-state-time) var(--control-return-curve),
+      border-color var(--control-state-time) var(--control-return-curve),
+      box-shadow var(--control-up-time) var(--control-return-curve);
+  }
+  :root:not([data-reduce-motion="true"]) [data-control-down] {
+    transition-duration: var(--control-down-time);
+    transition-timing-function: ease-out;
+  }
+  :root:not([data-reduce-motion="true"])
+    :is(
+      .button,
+      .icon-button,
+      .version-trigger,
+      .nav-item,
+      .workspace-nav button,
+      .center-nav a,
+      .catalog-kinds button,
+      .catalog-search button,
+      .extension-actions button
+    )
+    > :is(svg, img) {
+    transition:
+      scale var(--control-up-time) var(--control-return-curve),
+      translate var(--control-up-time) var(--control-return-curve),
+      transform var(--control-state-time) var(--control-return-curve);
+  }
+  :root:not([data-reduce-motion="true"])
+    :is(
+      .button,
+      .icon-button,
+      .version-trigger,
+      .nav-item,
+      .workspace-nav button,
+      .center-nav a,
+      .catalog-kinds button,
+      .catalog-search button,
+      .extension-actions button
+    )[data-control-down]:not(:disabled, [aria-disabled="true"])
+    > :is(svg, img) {
+    scale: 0.92;
+    translate: 0 1px;
+    transition-duration: var(--control-down-time);
+  }
+  :root:not([data-reduce-motion="true"])
+    :is(.switch i, .setting-switch span, .mod-switch-track i),
+  :root:not([data-reduce-motion="true"])
+    .config-field
+    input[role="switch"]::before {
+    transition:
+      transform 165ms var(--control-return-curve),
+      background-color var(--control-state-time) ease-out;
+  }
+  :root:not([data-reduce-motion="true"])
+    :is(.mod-switch-track, .switch, .setting-switch) {
+    transition:
+      background-color var(--control-state-time) ease-out,
+      border-color var(--control-state-time) ease-out,
+      box-shadow var(--control-up-time) ease-out;
+  }
+  :root:not([data-reduce-motion="true"])
+    input[type="checkbox"]:not([role="switch"])::before {
+    transition:
+      transform var(--control-state-time) var(--control-return-curve),
+      opacity 95ms ease-out;
+  }
+  :root:not([data-reduce-motion="true"]) [data-selected-arrival] {
+    animation: control-selection-arrive var(--control-state-time)
+      var(--control-return-curve);
+  }
+  :root:not([data-reduce-motion="true"])
+    input[type="range"]::-webkit-slider-thumb {
+    transition: scale 110ms var(--control-return-curve);
+  }
+  :root:not([data-reduce-motion="true"])
+    input[type="range"]:enabled:active::-webkit-slider-thumb {
+    scale: 1.12;
+  }
+}
+@media (forced-colors: active) {
+  input[type="checkbox"]:not([role="switch"]) {
+    appearance: auto;
+  }
+  input[type="checkbox"]:not([role="switch"])::before {
+    content: none;
+  }
+  [data-control-down]:not(:disabled, [aria-disabled="true"]) {
+    outline: 1px solid Highlight;
+    outline-offset: -2px;
+  }
+}
+
+@keyframes control-selection-arrive {
+  from {
+    background-color: transparent;
+  }
+}

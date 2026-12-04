@@ -33,9 +33,10 @@ export function positionChoice(
   panel.style.maxBlockSize = Math.min(320, down ? below : above) + "px";
   return true;
 }
+let reducedMotion: MediaQueryList | undefined;
 export function motionAllowed() {
   return (
     document.documentElement.dataset.reduceMotion !== "true" &&
-    !matchMedia("(prefers-reduced-motion: reduce)").matches
+    !(reducedMotion ??= matchMedia("(prefers-reduced-motion: reduce)")).matches
   );
 }

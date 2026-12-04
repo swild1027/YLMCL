@@ -720,7 +720,10 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
     b.title = area.label;
     if (remote && area.pages[0] === "config") {b.dataset.panelPage="config";b.hidden=current.canReadFile===false;}
     b.setAttribute("aria-label", area.label);
-    if (area === activeArea) b.setAttribute("aria-current", "page");
+    if (area === activeArea) {
+      b.setAttribute("aria-current", "page");
+      if (previousPage !== page) b.dataset.selectedArrival = "";
+    }
     nav.append(b);
   }
   const tabs = $("#section-nav");
@@ -729,7 +732,10 @@ async function show(next, mode = "Vanilla", fromOverview = false) {
     const b = taskButton(remote && key === "logs" ? (current.provider === "pterodactyl" ? "日志文件" : "运行输出") : key === "downloads" ? "资源下载" : pages[key], () => show(key));
     if (key === "points") explainAction(b, "想回到机器损坏或建筑误拆之前，用这个。地图和玩家背包一起回去，不换模组和配置；常留几份也能复用相同数据。");
     if (key === "backups") explainAction(b, "准备升级整合包或迁移服务器时用。停服后连世界、模组和配置一起留一份，外部数据库要另备。");
-    if (key === page) b.setAttribute("aria-current","page");
+    if (key === page) {
+      b.setAttribute("aria-current","page");
+      if (previousPage !== page) b.dataset.selectedArrival = "";
+    }
     tabs.append(b);
   }
   tabs.hidden = !tabs.childElementCount;

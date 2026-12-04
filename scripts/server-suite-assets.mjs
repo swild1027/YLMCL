@@ -111,7 +111,7 @@ export async function buildSuiteAssets() {
   const js = [
     "/*\n" + notices + "\n*/",
     componentBundle,
-    "const dismissSuiteHint = SuiteViews.installActionHints(); SuiteViews.installChoiceMenus();",
+    "const dismissSuiteHint = SuiteViews.installActionHints(); SuiteViews.installChoiceMenus(); SuiteViews.installControlPress();",
     ...scripts.map((name) => fs.readFileSync(path.join(ui, name), "utf8")),
   ].join("\n");
   const css = [
@@ -125,6 +125,7 @@ export async function buildSuiteAssets() {
     "frontend/src/design/reading.css",
     "server-suite-ui/reading.css",
     "frontend/src/design/control-feedback.css",
+    "frontend/src/design/control-press.css",
   ]
     .map((name) => fs.readFileSync(path.join(root, name), "utf8"))
     .join("\n");

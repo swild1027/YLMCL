@@ -2,37 +2,6 @@
 @media (prefers-reduced-motion: no-preference) {
   :root:not([data-reduce-motion="true"])
     :is(
-      .button,
-      .icon-button,
-      .nav-item,
-      .center-nav a,
-      .home-resource-list a,
-      .account-remove,
-      .catalog-card,
-      .version-trigger,
-      select,
-      summary,
-      .choice-option,
-      [role="tab"],
-      .catalog-tabs button,
-      .settings-section-nav a,
-      .bench-subnav a,
-      .line-tabs button,
-      :is(.setting-switch,.mod-switch-track),
-      .version-options button,
-      [data-workspace="server"] button
-    ) {
-    transition:
-      background-color 110ms ease-out,
-      border-color 110ms ease-out,
-      color 100ms ease-out;
-  }
-  :root:not([data-reduce-motion="true"])
-    :is(.button-primary, button.primary):active:not(:disabled) {
-    translate: 0 1px;
-  }
-  :root:not([data-reduce-motion="true"])
-    :is(
       .page-enter,
       .catalog-releases,
       .game-chosen-header,
@@ -229,7 +198,6 @@ select[aria-expanded="true"] { border-color:var(--accent); }
 /* Preserve one spatial grammar for both lengths of choice. Discrete display
    and overlay only keep the outgoing pixels around; hit-testing ends at close. */
 :root {
-  --motion-press: 95ms;
   --motion-page: 155ms;
   --motion-menu-in: 145ms;
   --motion-menu-out: 105ms;
@@ -263,12 +231,6 @@ select[aria-expanded="true"] { border-color:var(--accent); }
   :root:not([data-reduce-motion="true"]) .choice-menu:not([popover],[hidden]) {
     animation:workbench-arrive var(--motion-menu-in) var(--motion-out);
   }
-  :root:not([data-reduce-motion="true"]) :is(.nav-item,.button,.icon-button,.version-trigger) {
-    transition-property:background-color,border-color,color,translate;
-    transition-duration:var(--motion-press);
-  }
-  :root:not([data-reduce-motion="true"]) :is(.icon-button,.version-trigger):active:not(:disabled) { translate:0 1px; }
-  :root:not([data-reduce-motion="true"]) .version-trigger svg { transition:transform 140ms var(--motion-out); }
   :root:not([data-reduce-motion="true"]) details::details-content {
     opacity:0;
     transition:opacity 130ms var(--motion-out);

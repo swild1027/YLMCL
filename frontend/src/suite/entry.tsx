@@ -47,3 +47,5 @@ export { reserveScrollRoom } from "./catalog/scrollRoom";
 export { releaseType, publishedDate } from "../components/VersionFacts";
 
 export { installChoiceMenus } from "../lib/choiceMenus";
+
+export { installControlPress } from "../lib/controlPress";
