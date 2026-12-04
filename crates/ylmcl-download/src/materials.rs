@@ -219,6 +219,7 @@ impl crate::DownloadManager {
                 } else {
                     "material-map+origin".into()
                 },
+                body_timing: None,
                 suggested_file_name: None,
             })),
             Err(

@@ -205,6 +205,7 @@ pub fn role_name(role: FileRole) -> &'static str {
         FileRole::NativeArchive => "native",
         FileRole::AssetIndex => "asset_index",
         FileRole::AssetObject => "asset_object",
+        FileRole::AssetMapping => "asset_mapping",
         FileRole::LoggingConfig => "logging",
     }
 }
@@ -330,8 +331,10 @@ pub fn event_to_json(event: &InstallEvent, assets_dir: &Path) -> Value {
             role,
             target,
             total,
+            logical_name,
         } => json!({
             "event": "file_started",
+            "logical_name": logical_name,
             "id": id,
             "role": role_name(*role),
             "target": path_string(target),
@@ -456,6 +459,11 @@ pub fn outcome_to_json(outcome: &InstallOutcome) -> Value {
         "bytes_downloaded": outcome.bytes_downloaded,
         "asset_objects": outcome.asset_objects,
         "concurrency": concurrency_report_to_json(&outcome.concurrency),
+        "tail_transfers": outcome.tail_transfers.iter().map(|t| json!({
+            "name": t.name, "host": t.host, "attempt": t.attempt,
+            "picked_after_ms": t.picked_after_ms, "before_request_ms": t.before_request_ms,
+            "first_byte_ms": t.first_byte_ms, "body_ms": t.body_ms, "publish_ms": t.publish_ms,
+        })).collect::<Vec<_>>(),
         "quarantined": outcome.quarantined.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
         "quarantine_left_behind": outcome.quarantine_left_behind.iter().map(|path| path_string(path)).collect::<Vec<_>>(),
     })
@@ -835,6 +843,7 @@ mod tests {
             skipped_by_reason: Default::default(),
             bytes_downloaded: 10,
             asset_objects: 0,
+            tail_transfers: vec![],
             concurrency: ConcurrencyReport::fixed(1, "test"),
             quarantined: Vec::new(),
             quarantine_left_behind: Vec::new(),
@@ -844,6 +853,7 @@ mod tests {
     #[test]
     fn the_contract_has_one_event_serializer_for_the_cli_and_the_shell() {
         let event = InstallEvent::FileStarted {
+            logical_name: None,
             id: 7,
             role: FileRole::Library,
             target: PathBuf::from("libraries/a.jar"),

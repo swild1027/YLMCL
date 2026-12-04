@@ -5,7 +5,7 @@ import {
   type DownloadTaskList,
   type DownloadTaskSnapshot,
 } from "../src/lib/nativeDownloadTasks";
-import { taskStages } from "../src/lib/downloadStages";
+import { downloadTailNotes, stageLabel, taskStages } from "../src/lib/downloadStages";
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -182,4 +182,15 @@ test("history read issues remain visible while valid tasks stay observable", asy
   } finally {
     stop();
   }
+});
+
+test("local paths and measured HTTP tail use distinct labels, old tasks need no tail", () => {
+  assert.notEqual(stageLabel("asset_mapping"), stageLabel("asset_object"));
+  assert.deepEqual(downloadTailNotes(null), []);
+  assert.deepEqual(downloadTailNotes({}), []);
+  const sample = { name: "music/song", host: "example.test", picked_after_ms: 0, before_request_ms: 15,
+    first_byte_ms: 2030, body_ms: 7, publish_ms: 9 };
+  const lines = downloadTailNotes({tail_transfers: [sample, {...sample, picked_after_ms: null, before_request_ms: null}]});
+  assert.match(lines[0], /music\/song.*0 ms.*15 ms.*2.0 s.*7 ms.*9 ms/);
+  assert.match(lines[1], /预取/);
 });

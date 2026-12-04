@@ -113,6 +113,8 @@ pub enum FileRole {
     NativeArchive,
     AssetIndex,
     AssetObject,
+    /// A local path required by a legacy layout, not another remote object.
+    AssetMapping,
     LoggingConfig,
 }
 

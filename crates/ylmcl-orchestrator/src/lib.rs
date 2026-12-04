@@ -15,6 +15,9 @@ mod lock;
 pub mod mod_dependencies;
 mod natives;
 mod prefetch;
+mod staging;
+pub use staging::TailTransfer;
+use staging::{ReadyCopies, TransferTail};
 mod revision;
 pub use prefetch::CachePreparation;
 pub mod zip;
@@ -232,8 +235,6 @@ impl FailureCircuit {
     }
 }
 
-/// The two pieces of per-run state the concurrent staging loop mutates:
-/// optional timing and the failure circuit that may stop new work.
 struct InstallWork<'a> {
     transaction: &'a mut Option<ylmcl_storage::InstallTransaction>,
     lock: &'a mut Option<InstallLock>,
@@ -245,6 +246,9 @@ struct StageContext<'a> {
     preparation: &'a mut Option<CachePreparation>,
     timing: &'a Option<Arc<InstallTiming>>,
     circuit: &'a mut FailureCircuit,
+    tail: &'a mut TransferTail,
+    copies: ReadyCopies,
+    inventory: &'a InventoryView<'a>,
 }
 
 fn circuit_suffix(circuit: &Option<String>) -> String {
@@ -526,6 +530,8 @@ pub struct InstallOutcome {
     /// The level the adaptive scheduler started at, the level it finished at,
     /// and every window decision in between.
     pub concurrency: ConcurrencyReport,
+    /// Latest verified HTTP bodies from the physical staging batch, newest first.
+    pub tail_transfers: Vec<TailTransfer>,
     /// Transactions that could not be recovered and were moved aside.
     pub quarantined: Vec<PathBuf>,
     /// Transactions that could not even be moved aside; they are still on
@@ -593,6 +599,7 @@ pub enum InstallEvent {
         sha1: Sha1Hex,
     },
     FileStarted {
+        logical_name: Option<String>,
         id: usize,
         role: FileRole,
         target: PathBuf,
@@ -1334,7 +1341,10 @@ impl InstallOrchestrator {
         let planned_files = inventory.len();
         let planned_bytes: u64 = inventory
             .iter()
-            .filter(|item| item.disposition == Disposition::Stage && !item.virtual_copy)
+            .filter(|item| {
+                item.disposition == Disposition::Stage
+                    && item.entry.role() != FileRole::AssetMapping
+            })
             .filter_map(|item| item.entry.size(&plan.assets.objects))
             .sum();
         let asset_objects = plan.assets.objects.len();
@@ -1352,6 +1362,7 @@ impl InstallOrchestrator {
             FileRole::NativeArchive,
             FileRole::AssetIndex,
             FileRole::AssetObject,
+            FileRole::AssetMapping,
             FileRole::LoggingConfig,
         ]
         .into_iter()
@@ -1362,6 +1373,13 @@ impl InstallOrchestrator {
                 reusable: 0,
             };
             for item in inventory.iter().filter(|item| item.entry.role() == role) {
+                // Multiple logical names can refer to the very same object path.
+                // They are not separate acquisitions or already-ready transfers.
+                if role == FileRole::AssetObject
+                    && item.disposition == Disposition::Skip(SkipReason::DuplicateTarget)
+                {
+                    continue;
+                }
                 group.total += 1;
                 if matches!(item.disposition, Disposition::Skip(_)) {
                     group.reusable += 1;
@@ -1396,11 +1414,9 @@ impl InstallOrchestrator {
         let retry_skip = &options.retry_skip;
         let mut retry_blocked = Vec::new();
         let mut physical_entries = Vec::new();
-        for (index, item) in inventory
-            .iter()
-            .enumerate()
-            .filter(|(_, item)| item.disposition == Disposition::Stage && !item.virtual_copy)
-        {
+        for (index, item) in inventory.iter().enumerate().filter(|(_, item)| {
+            item.disposition == Disposition::Stage && item.entry.role() != FileRole::AssetMapping
+        }) {
             if self.installer_artifacts.is_empty() && retry_skip.is_empty() {
                 physical_entries.push(index);
                 continue;
@@ -1443,6 +1459,9 @@ impl InstallOrchestrator {
                 physical_entries.push(index);
             }
         }
+        let mut tail = TransferTail::default();
+        let copies =
+            ReadyCopies::plan(&view, &mut physical_entries, retry_skip, &mut retry_blocked);
         let mut circuit = FailureCircuit::with_abort(self.download.abort_handle());
         let (physical_installed, physical_bytes, concurrency, physical_failures) = self
             .stage_entries_concurrently(
@@ -1461,13 +1480,16 @@ impl InstallOrchestrator {
                     preparation,
                     timing,
                     circuit: &mut circuit,
+                    copies,
+                    tail: &mut tail,
+                    inventory: &view,
                 },
             )
             .await?;
         installed += physical_installed;
         bytes_downloaded += physical_bytes;
         let mut failures = physical_failures;
-        let mut retry_skipped = retry_blocked.len();
+        let retry_skipped = retry_blocked.len();
         for target in retry_blocked {
             failures.push(FailedFile {
                 target,
@@ -1476,108 +1498,6 @@ impl InstallOrchestrator {
                 cooling: true,
                 cooling_after: None,
             });
-        }
-
-        // Virtual copies live under assets/virtual or resources. They reuse
-        // bytes that the object staging already fetched, but each copy is a
-        // file of its own: it gets an id, a FileStarted event and a count.
-        for item in &inventory {
-            if item.disposition != Disposition::Stage || !item.virtual_copy {
-                continue;
-            }
-            if circuit.reason().is_some() {
-                break;
-            }
-            let entry = item.entry.expand(&paths, &plan.assets.objects);
-            if retry_skip.contains(&entry.target) {
-                failures.push(FailedFile {
-                    target: entry.target.clone(),
-                    message:
-                        "skipped in the retry round: the download source was still cooling down"
-                            .to_string(),
-                    cooling: true,
-                    cooling_after: None,
-                });
-                retry_skipped += 1;
-                continue;
-            }
-            check_cancelled(options)?;
-            self.emit(
-                options,
-                InstallEvent::FileStarted {
-                    id: entry.id,
-                    role: entry.role,
-                    target: entry.target.clone(),
-                    total: entry.size,
-                },
-            );
-            let blob = cache.join(format!("{}.blob", entry.sha));
-            if !blob.is_file() {
-                let entry = item.entry.for_download(
-                    &paths,
-                    &plan.assets.objects,
-                    self.config.asset_base_url.as_deref(),
-                );
-                if let Err(error) = self
-                    .ensure_blob(
-                        &cache,
-                        BlobRequest {
-                            critical_metadata: false,
-                            sha: &entry.sha,
-                            size: entry.size,
-                            sources: &entry.sources,
-                            mirror_allowed: entry.mirror_allowed,
-                            target: &entry.target,
-                        },
-                        options,
-                        &mut bytes_downloaded,
-                    )
-                    .await
-                {
-                    if matches!(error, OrchestratorError::Cancelled) {
-                        return Err(error);
-                    }
-                    let failure = FailedFile::from_error(entry.target.clone(), &error);
-                    if !failure.cooling {
-                        circuit.record_failure();
-                    }
-                    self.emit_file_failed(options, &failure);
-                    failures.push(failure);
-                    continue;
-                }
-            }
-            let transaction = transaction_slot.as_mut().expect("transaction open");
-            let stage_started = timing.as_ref().map(|_| Instant::now());
-            if let Err(error) = self
-                .stage_blob(
-                    transaction,
-                    &cache,
-                    &entry.sha,
-                    entry.size,
-                    &entry.relative,
-                    entry.id,
-                    &entry.target,
-                    options,
-                )
-                .await
-            {
-                if matches!(error, OrchestratorError::Cancelled) {
-                    return Err(error);
-                }
-                circuit.record_failure();
-                failures.push(FailedFile {
-                    target: entry.target.clone(),
-                    message: error.to_string(),
-                    cooling: false,
-                    cooling_after: None,
-                });
-                continue;
-            }
-            if let (Some(timing), Some(started)) = (&timing, stage_started) {
-                InstallTiming::add(&timing.stage_nanos, started);
-            }
-            circuit.record_success();
-            installed += 1;
         }
 
         if circuit.reason().is_some() {
@@ -1766,6 +1686,7 @@ impl InstallOrchestrator {
                 bytes_downloaded,
                 asset_objects,
                 concurrency,
+                tail_transfers: tail.into_samples(),
                 quarantined: quarantine.moved,
                 quarantine_left_behind: quarantine.left_behind,
             },
@@ -1882,7 +1803,7 @@ impl InstallOrchestrator {
         tokio::task::spawn_blocking(move || {
             let (root, original_root, all_planned) =
                 (&root, &original_root, all_planned.as_slice());
-            let mut candidates: Vec<(InventoryEntry, bool)> = Vec::new();
+            let mut candidates: Vec<InventoryEntry> = Vec::new();
             for file in all_planned {
                 if cancel.is_cancelled() {
                     return Err(OrchestratorError::Cancelled);
@@ -1891,10 +1812,10 @@ impl InstallOrchestrator {
                     continue;
                 }
                 let entry = entry_for(root, original_root, &plan.layout, file, &sidecars, 0)?;
-                candidates.push((InventoryEntry::File(Box::new(entry)), false));
+                candidates.push(InventoryEntry::File(Box::new(entry)));
             }
             if let Some(entry) = index_entry {
-                candidates.push((InventoryEntry::File(Box::new(entry)), false));
+                candidates.push(InventoryEntry::File(Box::new(entry)));
             }
             for (index, object) in plan.assets.objects.iter().enumerate() {
                 if cancel.is_cancelled() {
@@ -1907,28 +1828,30 @@ impl InstallOrchestrator {
                     plan.layout.assets_dir.join(&object_path),
                 )?;
                 let standard = paths.assets.as_ref().is_some_and(|base| base.join(&object_path) == relative);
-                candidates.push((InventoryEntry::Asset {
+                candidates.push(InventoryEntry::Asset {
                     index,
                     id: 0,
                     relative: (!standard).then_some(relative),
-                }, false));
+                    role: FileRole::AssetObject,
+                });
             }
             for (index, object) in plan.assets.objects.iter().enumerate() {
                 if cancel.is_cancelled() {
                     return Err(OrchestratorError::Cancelled);
                 }
                 if let Some(relative) = virtual_relative(root, &plan, object)? {
-                    candidates.push((InventoryEntry::Asset {
+                    candidates.push(InventoryEntry::Asset {
                         index,
                         id: 0,
                         relative: Some(relative),
-                    }, true));
+                        role: FileRole::AssetMapping,
+                    });
                 }
             }
 
             if !prepared.is_empty() {
                 let mut present=HashSet::new();
-                for (entry,_) in &candidates {
+                for entry in &candidates {
                     let entry = entry.expand(&paths, &plan.assets.objects);
                     let key=entry.key();
                     if let Some(local)=prepared.get(&key) {
@@ -1942,12 +1865,12 @@ impl InstallOrchestrator {
                     let size=std::fs::metadata(&local.path).map_err(|source|StorageError::Io{op:"stat_processor_output",path:local.path.clone(),source})?.len();
                     let entry=Entry{id:0,role:FileRole::Library,relative:local.relative.clone(),target,sha:Sha1Hex::parse(&local.sha1)?,size:Some(size),sources:Vec::new(),mirror_allowed:false};
                     debug_assert_eq!(&entry.key(),key);
-                    candidates.push((InventoryEntry::File(Box::new(entry)),false));
+                    candidates.push(InventoryEntry::File(Box::new(entry)));
                 }
             }
             let mut seen: HashMap<String, Sha1Hex> = HashMap::with_capacity(candidates.len());
             let mut items = Vec::with_capacity(candidates.len());
-            for (mut candidate, virtual_copy) in candidates {
+            for mut candidate in candidates {
                 if cancel.is_cancelled() {
                     return Err(OrchestratorError::Cancelled);
                 }
@@ -1972,7 +1895,6 @@ impl InstallOrchestrator {
                     observed_sha1: None,
                     entry: candidate,
                     disposition,
-                    virtual_copy,
                 });
             }
             drop(seen);
@@ -2018,26 +1940,13 @@ impl InstallOrchestrator {
         flights: &FlightTracker,
         timing: &Option<Arc<InstallTiming>>,
     ) -> Result<Fetched, OrchestratorError> {
-        // Announce every logical file, not every sha1. Duplicate content still
-        // downloads once, but each target must have its own start record. The
-        // announcement comes before the flight lock so a deduplicated file is
-        // visible in progress from the moment it is scheduled.
-        self.emit(
-            options,
-            InstallEvent::FileStarted {
-                id: entry.id,
-                role: entry.role,
-                target: entry.target.clone(),
-                total: entry.size,
-            },
-        );
         // Coalesce duplicate content: the second caller waits for the first to
         // finish, then observes the completed blob in the cache.
         let flight = flights.flight(&entry.sha);
         let _guard = flight.lock().await;
         let mut downloaded = 0u64;
         let fetch_started = timing.as_ref().map(|_| Instant::now());
-        let (blob, _report) = self
+        let (blob, report) = self
             .ensure_blob(
                 cache,
                 BlobRequest {
@@ -2058,7 +1967,7 @@ impl InstallOrchestrator {
         Ok(Fetched {
             blob,
             downloaded_bytes: downloaded,
-            source: None,
+            source: report,
         })
     }
 
@@ -2093,7 +2002,7 @@ impl InstallOrchestrator {
         cache: &Path,
         options: &InstallOptions,
         flights: &Arc<FlightTracker>,
-        control: StageContext<'_>,
+        mut control: StageContext<'_>,
     ) -> Result<(usize, u64, ConcurrencyReport, Vec<FailedFile>), OrchestratorError> {
         // The cancellation test relies on observing exactly one file per
         // delay, so the ordered test hook explicitly disables adaptation.
@@ -2108,25 +2017,36 @@ impl InstallOrchestrator {
         let admission_closed = AtomicBool::new(false);
         let timing = control.timing;
         let entries = entries.take_while(|_| !admission_closed.load(Ordering::Relaxed));
+        let batch = Instant::now();
         let requests = stream::iter(entries.map(|entry| {
             let prepared = control
                 .preparation
                 .as_mut()
                 .and_then(|p| p.take(&entry.sha));
+            let picked = prepared.is_none().then(Instant::now);
+            let local = control.copies.local.remove(&entry.id);
             async move {
                 if options.cancel.is_cancelled() {
-                    return (entry, Err(OrchestratorError::Cancelled));
+                    return (entry, picked, Err(OrchestratorError::Cancelled));
                 }
-                let fetched = if let Some(prepared) = prepared {
-                    self.emit(
-                        options,
-                        InstallEvent::FileStarted {
-                            id: entry.id,
-                            role: entry.role,
-                            target: entry.target.clone(),
-                            total: entry.size,
-                        },
-                    );
+                let logical_name = control.inventory.logical_name(entry.id).map(str::to_owned);
+                self.emit(
+                    options,
+                    InstallEvent::FileStarted {
+                        id: entry.id,
+                        role: entry.role,
+                        target: entry.target.clone(),
+                        total: entry.size,
+                        logical_name,
+                    },
+                );
+                let fetched = if let Some(blob) = local {
+                    Ok(Fetched {
+                        blob,
+                        downloaded_bytes: 0,
+                        source: None,
+                    })
+                } else if let Some(prepared) = prepared {
                     match prepared.await {
                         Ok(result) => {
                             if let Ok(fetched) = &result {
@@ -2153,7 +2073,7 @@ impl InstallOrchestrator {
                         .await
                 };
 
-                (entry, fetched)
+                (entry, picked, fetched)
             }
         }))
         .buffer_unordered(level);
@@ -2183,10 +2103,31 @@ impl InstallOrchestrator {
             Ok::<(), OrchestratorError>(())
         };
         let stage = async {
-            while let Some(((entry, fetched), ack)) = rx.recv().await {
+            while let Some(((entry, picked, fetched), ack)) = rx.recv().await {
                 check_cancelled(options)?;
+                let dependents = control
+                    .copies
+                    .followers
+                    .remove(&entry.id)
+                    .unwrap_or_default();
                 match fetched {
                     Ok(fetched) => {
+                        if let Some(report) = &fetched.source {
+                            control.tail.observe(report, batch, picked, || {
+                                control
+                                    .inventory
+                                    .logical_name(entry.id)
+                                    .map(str::to_owned)
+                                    .unwrap_or_else(|| {
+                                        entry
+                                            .relative
+                                            .file_name()
+                                            .unwrap_or_default()
+                                            .to_string_lossy()
+                                            .into_owned()
+                                    })
+                            });
+                        }
                         let start = timing.as_ref().map(|_| Instant::now());
                         self.stage_from_cache(
                             transaction_slot.as_mut().expect("transaction open"),
@@ -2196,6 +2137,41 @@ impl InstallOrchestrator {
                             options,
                         )
                         .await?;
+                        for index in dependents {
+                            check_cancelled(options)?;
+                            let copy = control.inventory.items[index]
+                                .entry
+                                .expand(control.inventory.paths, control.inventory.assets);
+                            self.emit(
+                                options,
+                                InstallEvent::FileStarted {
+                                    logical_name: control
+                                        .inventory
+                                        .logical_name(copy.id)
+                                        .map(str::to_owned),
+                                    id: copy.id,
+                                    role: copy.role,
+                                    target: copy.target.clone(),
+                                    total: copy.size,
+                                },
+                            );
+                            self.stage_from_cache(
+                                transaction_slot.as_mut().expect("transaction open"),
+                                cache,
+                                &fetched,
+                                &copy,
+                                options,
+                            )
+                            .await?;
+                            // The install circuit counts processed physical files, not
+                            // HTTP requests. Each verified target still counts even if
+                            // it reused the owner's fetch. Alias fan-out isn't a new
+                            // sample of the physical workload.
+                            if copy.role != FileRole::AssetMapping {
+                                control.circuit.record_success();
+                            }
+                            installed += 1;
+                        }
                         if let (Some(start), Some(timing)) = (start, timing) {
                             InstallTiming::add_nanos(
                                 &timing.stage_nanos,
@@ -2222,6 +2198,16 @@ impl InstallOrchestrator {
                         }
                         self.emit_file_failed(options, &failure);
                         failures.push(failure);
+                        // Each blocked path needs a retry record, but one failed
+                        // acquisition is only one signal for the failure circuit.
+                        for index in dependents {
+                            let copy = control.inventory.items[index]
+                                .entry
+                                .expand(control.inventory.paths, control.inventory.assets);
+                            let failure = FailedFile::from_error(copy.target.clone(), &error);
+                            self.emit_file_failed(options, &failure);
+                            failures.push(failure);
+                        }
                     }
                 }
                 if let Some(delay) = self.config.between_files_delay {
@@ -2291,39 +2277,6 @@ impl InstallOrchestrator {
             },
         );
         Ok(())
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    async fn stage_blob(
-        &self,
-        transaction: &mut ylmcl_storage::InstallTransaction,
-        cache: &Path,
-        sha: &Sha1Hex,
-        size: Option<u64>,
-        relative: &Path,
-        id: usize,
-        target: &Path,
-        options: &InstallOptions,
-    ) -> Result<(), OrchestratorError> {
-        let blob = cache.join(format!("{sha}.blob"));
-        if !blob.exists() {
-            return Err(OrchestratorError::Storage(StorageError::InvalidPath {
-                path: blob,
-                reason: "asset blob missing before materialization",
-            }));
-        }
-        self.stage_cached_blob(
-            transaction,
-            cache,
-            &blob,
-            sha,
-            size,
-            relative,
-            id,
-            target,
-            options,
-        )
-        .await
     }
 
     async fn ensure_blob(
@@ -2490,6 +2443,7 @@ struct InventoryPaths {
 enum InventoryEntry {
     File(Box<Entry>),
     Asset {
+        role: FileRole,
         index: usize,
         id: usize,
         relative: Option<PathBuf>,
@@ -2499,7 +2453,7 @@ impl InventoryEntry {
     fn role(&self) -> FileRole {
         match self {
             Self::File(file) => file.role,
-            Self::Asset { .. } => FileRole::AssetObject,
+            Self::Asset { role, .. } => *role,
         }
     }
     fn size(&self, assets: &[ylmcl_core::AssetObject]) -> Option<u64> {
@@ -2544,6 +2498,7 @@ impl InventoryEntry {
                 index,
                 id,
                 relative,
+                role,
             } => {
                 let asset = &assets[*index];
                 let relative = relative.clone().unwrap_or_else(|| {
@@ -2555,7 +2510,7 @@ impl InventoryEntry {
                 });
                 std::borrow::Cow::Owned(Entry {
                     id: *id,
-                    role: FileRole::AssetObject,
+                    role: *role,
                     size: asset.size,
                     sha: Sha1Hex(asset.hash_hex()),
                     target: paths.root.join(&relative),
@@ -2574,11 +2529,19 @@ struct InventoryView<'a> {
     assets: &'a [ylmcl_core::AssetObject],
 }
 
+impl InventoryView<'_> {
+    fn logical_name(&self, id: usize) -> Option<&str> {
+        match &self.items[id - 1].entry {
+            InventoryEntry::Asset { index, .. } => Some(&self.assets[*index].virtual_path),
+            InventoryEntry::File(_) => None,
+        }
+    }
+}
+
 struct InventoryItem {
     observed_sha1: Option<String>,
     entry: InventoryEntry,
     disposition: Disposition,
-    virtual_copy: bool,
 }
 
 struct BlobRequest<'a> {

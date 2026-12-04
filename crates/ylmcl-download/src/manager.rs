@@ -301,8 +301,19 @@ pub struct DownloadProgress {
     pub total: Option<u64>,
 }
 
+/// Monotonic timestamps for the successful HTTP body, not for local reuse,
+/// cache hits, or earlier failed attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HttpBodyTiming {
+    pub requested: Instant,
+    pub first_byte: Instant,
+    pub last_byte: Instant,
+    pub published: Instant,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadReport {
+    pub body_timing: Option<HttpBodyTiming>,
     pub source_index: usize,
     pub attempts: u32,
     pub resumed_from: u64,
@@ -1467,6 +1478,7 @@ impl DownloadManager {
         state.emit_progress(downloaded, total);
         let responding_url = response.url().clone();
         let mut stream = response.bytes_stream();
+        let mut body_times = None;
         let mut prefix = Vec::new();
         let result = async {
             loop {
@@ -1498,6 +1510,11 @@ impl DownloadManager {
                     }
                     Ok(Some(Ok(chunk))) => chunk,
                 };
+                if !chunk.is_empty() {
+                    let now = Instant::now();
+                    let (_, last) = body_times.get_or_insert((now, now));
+                    *last = now;
+                }
                 state.network_bytes += chunk.len() as u64;
                 self.runtime.admission.received(&responding_url, chunk.len() as u64);
                 self.network_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
@@ -1568,6 +1585,12 @@ impl DownloadManager {
             }
         };
         report.elapsed = elapsed;
+        report.body_timing = body_times.map(|(first_byte, last_byte)| HttpBodyTiming {
+            requested: started,
+            first_byte,
+            last_byte,
+            published: Instant::now(),
+        });
         report.suggested_file_name = suggested_file_name;
         Ok(SourceAttempt::Complete(report))
     }
@@ -1981,6 +2004,7 @@ impl PartState {
             sha1,
             elapsed: Duration::ZERO,
             source_url: source_url.to_string(),
+            body_timing: None,
             suggested_file_name: None,
         }
     }

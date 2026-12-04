@@ -12,10 +12,14 @@ try {
   await page.addInitScript(() => {
     window.__calls = [];
     window.__TAURI_INTERNALS__ = {
+      metadata: {currentWindow:{label:"main"},currentWebview:{label:"main"}},
       transformCallback: () => 1,
       convertFileSrc: (p) => p,
       invoke: async (cmd, args) => {
         window.__calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") return 1;
+        if (cmd === "plugin:event|unlisten") return;
+        if (cmd === "version_scan_bootstrap") return { active_scan: null, should_auto_scan: false };
         if(cmd==="list_accounts")return {accounts:[]};
         if(cmd==="list_instance_sessions"||cmd==="launch_attempts")return cmd==="launch_attempts"?[]:{sessions:[]};
         if(cmd==="get_version_settings")return {settings:{}};
@@ -37,7 +41,8 @@ try {
             state: window.installed?"succeeded":"failed",instance_id:"same-instance", error: window.installed?null:{ message: "受控任务失败" },
           } : {}),
           execution: { activity: null, failed_files: [], failed_files_dropped: 0 },
-          stages: [], previous_attempts: [], network_bytes: 0,
+          stages: window.installed ? [{id:"asset_mapping",state:"done",completed:2,total:2,unit:"files"}] : [], previous_attempts: [], network_bytes: 0,
+          result: window.installed ? {tail_transfers:[{name:"music/fixture",host:"local.test",picked_after_ms:1,before_request_ms:20,first_byte_ms:2100,body_ms:80,publish_ms:5}]} : null,
         };
         if (cmd === "list_game_catalog")
           return {
@@ -234,6 +239,11 @@ try {
   await page.evaluate(()=>{window.installed=true;location.hash="home"});
   await page.getByRole("heading",{name:"开始游戏",exact:true}).waitFor();
   await page.evaluate(()=>{location.hash="download?category=tasks&task=real-job"});
+  await page.getByText(/查看安装过程 · 1 个阶段/).click();
+  await page.getByText("整理本地资源路径",{exact:true}).waitFor();
+  await page.getByText("文件与技术日志",{exact:true}).click();
+  await page.getByText(/music\/fixture.*local.test.*2.1 s.*80 ms/).waitFor();
+  if (process.env.SCREENSHOT_DIR) await page.locator(".native-job-log[open]").screenshot({ path: process.env.SCREENSHOT_DIR + "/download-tail-log.png" });
   await page.getByRole("button",{name:"启动游戏「Survival」",exact:true}).click();
   await page.waitForFunction(()=>window.__calls.some(c=>c.cmd==="launch_instance"));
   assert.deepEqual(await page.evaluate(()=>window.__calls.filter(c=>c.cmd==="launch_instance").map(c=>c.args.instanceId)),["same-instance"]);

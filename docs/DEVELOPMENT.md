@@ -74,6 +74,11 @@ node scripts/server-suite-window-smoke.mjs $desktopExe $signedSuiteZip $qaDirect
 
 `node scripts/workspace-hygiene.mjs` 默认输出只读清单。实际清理遵守[数据与 Git 边界](../AGENTS.md#数据与-git)。本地提交步骤见[参与开发](../CONTRIBUTING.md)。
 
+### 下载收尾与旧版路径回归
+
+`cargo test --locked -p ylmcl-orchestrator --test install_orchestrator ready_paths_stage_before` 用回环服务扣住一个响应，先验其他路径已暂存、尚未发布，再验最终内容和无缓存修复。不按绝对耗时判断。
+如有本机已安装的 `map_to_resources` 样本，可把 `YLMCL_REPLAY_ASSET_INDEX` 指向其 `assets/indexes/*.json`，执行 `cargo test --locked -p ylmcl-orchestrator --test install_orchestrator replay_local_legacy -- --ignored --nocapture`。只读索引及相邻对象，在临时目录重放；检验每份内容的请求数、放行最后一个对象之前的就绪路径及最终逐文件 SHA-1。这不是公网测速或游戏窗口验收。
+
 ## 启动兼容回归
 
 根 Rust 检查覆盖加载器、版本继承、旧式参数和原生库分类。另把 `YLMCL_COMPAT_JDK` 指向本机 JDK 17，运行 `node scripts/check.mjs --scope launch`：十种分发适配器通过公开导入、安装与启动入口，真实 JVM 读取资产索引、核对工作目录并正常退出。测试游戏由源码编译，元数据和下载从回环提供；不需要账号或私有整合包，也不把夹具当 Minecraft。新增分发格式时同步扩展矩阵。Windows CI 单独执行此项。版本、加载器或 JVM 的实物故障还须以对应真实组合的隔离副本再验，记录阶段和退出结果，不写用户世界。

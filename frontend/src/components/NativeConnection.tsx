@@ -31,6 +31,7 @@ import {
 } from "../lib/nativeTransferActivity";
 import {
   downloadFileRoles,
+  downloadTailNotes,
   formatProgressPercent,
   formatTransferRate,
   formatTransferSize,
@@ -174,6 +175,7 @@ function StageList({
 
 function JobLog({
   jobId,
+  result,
   snapshot,
   visible,
   enabled,
@@ -182,6 +184,7 @@ function JobLog({
   enabled: boolean;
   executionId: string;
   jobId: string;
+  result: unknown;
   snapshot: (TransferActivity['execution'] & Pick<TransferActivity, 'state' | 'error'>) | null;
   visible: boolean;
 }) {
@@ -230,6 +233,7 @@ function JobLog({
     return () => clearInterval(timer);
   }, [open, visible]);
 
+  const transfers = open ? downloadTailNotes(result) : [];
   return (
     <details
       ref={details}
@@ -256,6 +260,10 @@ function JobLog({
           {!!snapshot?.failed_files_dropped && (
             <p>另有 {snapshot.failed_files_dropped} 个失败文件。</p>
           )}
+          {transfers.length > 0 && <>
+            <p>最后完成的文件传输（最近完成的排在前面）</p>
+            <ol>{transfers.map((note, i) => <li key={i}>{note}</li>)}</ol>
+          </>}
           <ol>
             {events.map((line, index) => (
               <li key={index}>{line}</li>
@@ -578,6 +586,7 @@ function TaskCard({
       )}
       <JobLog
         jobId={task.task_id}
+        result={task.result}
         executionId={task.execution_id}
         snapshot={{ ...snapshot, state: task.state, error: task.error }}
         visible={visible}

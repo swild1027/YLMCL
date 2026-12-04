@@ -15,6 +15,7 @@ export const downloadFileRoles: Record<string, string> = {
   native: "本机运行库",
   asset_index: "资源索引",
   asset_object: "游戏资源（音效、语言与纹理）",
+  asset_mapping: "整理本地资源路径",
   logging: "日志配置",
 };
 
@@ -114,4 +115,22 @@ export function formatTransferSize(bytes: number) {
 
 export function formatTransferRate(bytesPerSecond: number) {
   return `${formatTransferSize(bytesPerSecond)}/s`;
+}
+
+/** Older task results have no tail sample. A prefetched file has no batch
+ * pickup timestamp; missing data must not look like a zero-duration wait. */
+export function downloadTailNotes(result: unknown): string[] {
+  if (!result || typeof result !== "object" || !("tail_transfers" in result)
+    || !Array.isArray(result.tail_transfers)) return [];
+  const duration = (ms: unknown) => typeof ms === "number" && Number.isFinite(ms) && ms >= 0
+    ? (ms < 1000 ? ms + " ms" : (ms / 1000).toFixed(1) + " s") : null;
+  return result.tail_transfers.slice(0, 8).flatMap(row => {
+    if (!row || typeof row.name !== "string") return [];
+    const first = duration(row.first_byte_ms), body = duration(row.body_ms), publish = duration(row.publish_ms);
+    if (!first || !body || !publish) return [];
+    const picked = duration(row.picked_after_ms), wait = duration(row.before_request_ms);
+    const setup = picked && wait ? "批次开始后 " + picked + " 选中，请求前 " + wait : "预取";
+    return [row.name + (typeof row.host === "string" ? " · " + row.host : "") + "：" + setup
+      + "；请求至首个数据块 " + first + "，首末数据块间隔 " + body + "，末块至校验发布 " + publish];
+  });
 }
