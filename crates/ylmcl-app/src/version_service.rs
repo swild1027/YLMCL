@@ -61,12 +61,22 @@ impl AppService {
             .unwrap()
             .as_ref()
             .map(|task| task.status());
-        let (pools, issues, active_scan) = version_pools::list_pools(data_dir, active)?;
+        let (pools, issues, active_scan, excluded_roots) = version_pools::list_pools(data_dir, active)?;
         Ok(ListVersionPoolsResponse {
             pools,
+            excluded_roots,
             issues,
             active_scan,
         })
+    }
+
+    /// Hide external roots without editing instance records or game files.
+    pub fn set_version_discovery_exclusions(&self, roots: Vec<PathBuf>) -> Result<(), CommandError> {
+        let scan = self.version_scan.lock().unwrap();
+        if scan.as_ref().is_some_and(|task| task.is_running()) {
+            return Err(CommandError::invalid_argument("请先取消扫描或等扫描完成，再修改排除目录。"));
+        }
+        version_pools::set_excluded_roots(self.require_data_dir()?, roots)
     }
 
     /// Start the known-root pass, optionally followed by the fixed-volume deep

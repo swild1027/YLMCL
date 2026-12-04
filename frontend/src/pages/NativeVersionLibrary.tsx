@@ -86,6 +86,16 @@ function PlayerVersionCover({
       .catch(() => {});
     return () => {
       active = false;
+const versionIssueLabels: Record<string, string> = {
+  unreadable_version_json: "版本文件无法读取",
+  invalid_version_json: "版本文件格式异常",
+  id_mismatch: "版本编号和文件夹名称不一致",
+  missing_parent: "缺少父版本",
+  missing_client_jar: "缺少客户端 JAR",
+  unsupported_loader: "此加载器暂不支持启动",
+  registration_failed: "此版本未能登记",
+};
+
       if (url) URL.revokeObjectURL(url);
     };
   }, [instanceId, path]);
@@ -125,6 +135,10 @@ export function VersionArtwork({
         key={cover.image_path}
         instanceId={instanceId}
         path={cover.image_path}
+  const [exclusionsDraft, setExclusionsDraft] = useState<string>();
+  const [exclusionsError, setExclusionsError] = useState("");
+  const [candidateLimit, setCandidateLimit] = useState(12);
+  const [ignoredScanId, setIgnoredScanId] = useState<string>();
         loaderId={loaderId}
       />
     );
@@ -178,6 +192,36 @@ type LibraryRow = {
   pending: boolean;
   category: VersionCategory;
 };
+  async function saveExclusions() {
+    if (exclusionsDraft === undefined || busy) return;
+    setExclusionsError("");
+    const roots = exclusionsDraft.split(/\r?\n/).map(line=>line.trim()).filter(Boolean);
+    setBusy(true);
+    try {
+      await nativeVersions.setDiscoveryExclusions(roots);
+    } catch (cause) {
+      setExclusionsError(getErrorMessage(cause));
+      setBusy(false);
+      return;
+    }
+    setIgnoredScanId(status?.scan_id);
+    setSnapshot(undefined);
+    setPoolId(ALL_INSTANCES);
+    setExclusionsDraft(undefined);
+    try {
+      await onReload();
+    } catch (cause) {
+      setError(getErrorMessage(cause));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  const candidates = useMemo(() => {
+    if (!status || status.scan_id === ignoredScanId) return [];
+    const added = new Set(snapshot?.pools.map(row => row.pool.root));
+    return (status.candidates ?? []).filter(path => !added.has(path));
+  }, [status, snapshot, ignoredScanId]);
 
 function registeredRow(
   instance: InstanceSummary,
@@ -237,6 +281,8 @@ export default function NativeVersionLibrary({
   onImport,
   onDownload,
 }: {
+  const nameCounts = new Map<string,number>();
+  for (const row of currentRows) nameCounts.set(row.name,(nameCounts.get(row.name) ?? 0) + 1);
   rows: InstanceSummary[];
   instancesLoading: boolean;
   instancesError: string;
@@ -291,8 +337,8 @@ export default function NativeVersionLibrary({
     }
   }
 
-  async function addFolder() {
-    const chosen = await nativeVersions.chooseRoot();
+  async function addFolder(path?: string) {
+    const chosen = path ?? (await nativeVersions.chooseRoot());
     if (!chosen) return;
     const result = await nativeVersions.add(chosen);
     setSnapshot((previous) => ({
@@ -325,6 +371,10 @@ export default function NativeVersionLibrary({
       }
     }
     return [...byId.values()];
+            <button className="button" disabled={busy || scan.running || !snapshot} onClick={()=>{
+              setExclusionsError("");
+              setExclusionsDraft((snapshot?.excluded_roots ?? []).join("\n"));
+            }}>管理扫描排除目录</button>
   }, [snapshot, status]);
   const { allRows, managedRows } = useMemo(() => {
     const entries = new Map<string, LocalVersionEntry>();
@@ -356,6 +406,46 @@ export default function NativeVersionLibrary({
       count: managedRows.length,
     },
     ...pools
+      {exclusionsDraft !== undefined && (
+        <Dialog title="管理扫描排除目录" onClose={()=>setExclusionsDraft(undefined)} busy={busy}>
+          <form onSubmit={event=>{event.preventDefault();void saveExclusions();}}>
+            <div className="dialog-body form-stack">
+              <p>排除后，此目录及子目录里的本地实例将从版本库隐藏，后续扫描也会跳过。不会删文件、存档或登记记录。</p>
+              <label className="field">
+                排除目录（每行一个绝对路径）
+                <textarea rows={6} value={exclusionsDraft} onChange={event=>setExclusionsDraft(event.target.value)} />
+              </label>
+              <button type="button" className="button" onClick={async ()=>{
+                try {
+                  const root=await nativeVersions.chooseRoot();
+                  if(root) setExclusionsDraft(old=>[old?.trim(),root].filter(Boolean).join("\n"));
+                } catch(cause) {setExclusionsError(getErrorMessage(cause));}
+              }}>选择文件夹</button>
+              <p className="muted">移除某一行并保存，即可恢复显示。</p>
+              {exclusionsError && <p className="inline-error" role="alert">{exclusionsError}</p>}
+            </div>
+            <footer className="dialog-footer">
+              <button type="button" className="button" onClick={()=>setExclusionsDraft(undefined)} disabled={busy}>取消</button>
+              <button className="button button-primary" disabled={busy}>保存排除目录</button>
+            </footer>
+          </form>
+        </Dialog>
+      )}
+      {candidates.length > 0 && (
+        <details className="version-scan-candidates">
+          <summary>待确认的目录 · {candidates.length} 个</summary>
+          <p className="muted">深度扫描只列出候选。确认是你要玩的游戏目录后，再加入版本库。</p>
+          <ul>
+            {candidates.slice(0,candidateLimit).map(root=>(
+              <li key={root}>
+                <span title={root}>{root}</span>
+                <button className="button" disabled={busy} onClick={()=>void perform(()=>addFolder(root))}>加入版本库</button>
+              </li>
+            ))}
+          </ul>
+          {candidates.length > candidateLimit && <button className="button" onClick={()=>setCandidateLimit(n=>n+24)}>显示更多目录</button>}
+        </details>
+      )}
       .filter(({ pool }) => pool.kind === "discovered")
       .map(({ pool, versions }) => ({
         id: pool.pool_id,
@@ -456,7 +546,7 @@ export default function NativeVersionLibrary({
             <button
               className="button"
               disabled={busy}
-              onClick={() => void perform(addFolder)}
+              onClick={() => void perform(() => addFolder())}
             >
               <FolderPlus size={16} /> 添加已有文件夹
             </button>
@@ -471,9 +561,9 @@ export default function NativeVersionLibrary({
                 </button>
                 <button
                   className="button"
-                  title="扫描固定磁盘，查找其他 Minecraft 目录"
+                  title="查找其他 Minecraft 目录，确认后才加入版本库"
                   disabled={busy}
-                  onClick={() => void perform(() => scan.start(true))}
+                  onClick={() => void perform(() => {setCandidateLimit(12);return scan.start(true);})}
                 >
                   深度扫描
                 </button>
@@ -491,6 +581,11 @@ export default function NativeVersionLibrary({
           </button>
         )}
       </div>
+                        {(nameCounts.get(name) ?? 0) > 1 && (instance?.game_dir || entry?.version_dir) && (
+                          <small className="version-row-location" title={instance?.game_dir ?? entry?.version_dir}>
+                            {instance?.game_dir ?? entry?.version_dir}
+                          </small>
+                        )}
       <div className="version-library-meta">
         <span>
           {search || favoritesOnly
@@ -627,15 +722,15 @@ export default function NativeVersionLibrary({
                           <small>{entry.description}</small>
                         )}
                         {entry?.issues?.map((issue) => (
-                          <small className="version-row-issue" key={issue.code}>
-                            {getErrorMessage(issue)}
+                          <small className="version-row-issue" key={issue.code} title={issue.message}>
+                            {versionIssueLabels[issue.code] ?? "版本文件需要检查"}
                           </small>
                         ))}
                       </span>
                     </button>
                     {id && (
                       <div className="version-row-actions">
-                        {category !== "broken" && instance?.installed && <button className="button row-play" aria-label={`启动 ${name}`}
+                        {category !== "broken" && instance?.installed && !entry?.issues?.some(issue=>issue.code === "missing_client_jar" || issue.code === "unsupported_loader") && <button className="button row-play" aria-label={`启动 ${name}`}
                             title="启动这份游戏" onClick={() => setLaunchTarget(instance)}><Play size={15} />启动</button>}
                         {pending && (
                           <button

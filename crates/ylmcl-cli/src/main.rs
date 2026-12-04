@@ -1864,6 +1864,9 @@ fn print_version_scan(status: &VersionScanStatus, json: bool) {
             pool.pool.version_count
         );
     }
+    for candidate in &status.candidates {
+        println!("  candidate (not added): {}", candidate.display());
+    }
     for issue in &status.issues {
         eprintln!("warning: {}: {}", issue.path.display(), issue.message);
     }

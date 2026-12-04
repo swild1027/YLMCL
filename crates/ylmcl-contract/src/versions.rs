@@ -262,8 +262,7 @@ pub struct VersionScanBootstrapResponse {
     pub active_scan: Option<VersionScanStatus>,
 }
 
-/// Incremental scan state. `pools` grows as roots are confirmed; a cancelled
-/// scan keeps every pool found before the cancellation check.
+/// Known roots become pools; the deep pass reports candidates without registering them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VersionScanStatus {
     pub scan_id: String,
@@ -277,6 +276,8 @@ pub struct VersionScanStatus {
     pub current: Option<String>,
     pub directories_visited: u64,
     pub pools: Vec<VersionPoolSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub candidates: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<VersionPoolIssue>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -340,6 +341,8 @@ pub struct DeleteLocalVersionResponse {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ListVersionPoolsResponse {
     pub pools: Vec<VersionPoolSnapshot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub excluded_roots: Vec<PathBuf>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub issues: Vec<VersionPoolIssue>,
     /// The last or running scan, when one exists.

@@ -52,12 +52,14 @@ export interface VersionScanStatus {
   current?: string;
   directories_visited: number;
   pools: VersionPoolSnapshot[];
+  candidates?: string[];
   issues?: PoolIssue[];
   error?: string;
 }
 
 export interface VersionPoolList {
   pools: VersionPoolSnapshot[];
+  excluded_roots?: string[];
   issues?: PoolIssue[];
   active_scan?: VersionScanStatus;
 }
@@ -170,6 +172,8 @@ export const nativeVersions = {
     invoke<VersionSettingsResponse>("get_version_settings", {
       request: { instance_id: instanceId },
     }),
+  setDiscoveryExclusions: (roots: string[]) =>
+    invoke<void>("set_version_discovery_exclusions", { roots }),
   setSettings: (instanceId: string, settings: VersionOverrides) =>
     invoke<VersionSettingsResponse>("set_version_settings", {
       request: { instance_id: instanceId, settings },

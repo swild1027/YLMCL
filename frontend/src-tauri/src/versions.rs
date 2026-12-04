@@ -54,6 +54,14 @@ pub async fn add_version_root(
 }
 
 #[tauri::command]
+pub async fn set_version_discovery_exclusions(
+    app: AppHandle,
+    roots: Vec<std::path::PathBuf>,
+) -> Result<(), CommandError> {
+    with_service(app, move |service| service.set_version_discovery_exclusions(roots)).await
+}
+
+#[tauri::command]
 pub async fn get_version_settings(
     app: AppHandle,
     request: GetVersionSettingsRequest,

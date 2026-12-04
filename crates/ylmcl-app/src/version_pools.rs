@@ -57,6 +57,8 @@ const SKIP_DIRS: &[&str] = &[
     ".gradle",
     ".m2",
     ".cache",
+    ".ylmcl",
+    "test-tmp",
 ];
 const SCAN_CHECK_INTERVAL: u64 = 64;
 
@@ -65,6 +67,8 @@ struct PoolDocument {
     schema_version: u32,
     #[serde(default)]
     roots: Vec<RegisteredRoot>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    excluded_roots: Vec<PathBuf>,
     #[serde(flatten)]
     extra: BTreeMap<String, Value>,
 }
@@ -74,6 +78,7 @@ impl Default for PoolDocument {
         Self {
             schema_version: POOLS_SCHEMA_VERSION,
             roots: Vec::new(),
+            excluded_roots: Vec::new(),
             extra: BTreeMap::new(),
         }
     }
@@ -170,6 +175,84 @@ fn read_document(data_dir: &Path) -> Result<PoolDocument, CommandError> {
     })
 }
 
+/// Component-aware preference keys. A sibling such as build-old is not
+/// hidden by an exclusion for build. Managed instances never use this filter.
+#[derive(Default)]
+struct RootExclusions(Vec<String>);
+impl RootExclusions {
+    fn new(roots: &[PathBuf]) -> Self {
+        Self(roots.iter().map(|root| {
+            let mut prefix = path_key(root).trim_end_matches('\\').to_owned();
+            prefix.push('\\');
+            prefix
+        }).collect())
+    }
+
+    fn contains(&self, path: &Path) -> bool {
+        if self.0.is_empty() {
+            return false;
+        }
+        let key = path_key(path);
+        let plain = key.trim_end_matches('\\');
+        self.0.iter().any(|prefix| plain == prefix.trim_end_matches('\\') || key.starts_with(prefix))
+    }
+}
+
+pub(crate) fn filter_visible_instances(data_dir: &Path, mut registry: instances::Registry) -> instances::Registry {
+    match read_document(data_dir) {
+        Ok(doc) => {
+            let exclusions = RootExclusions::new(&doc.excluded_roots);
+            registry.instances.retain(|row| !row.is_local() || !exclusions.contains(&row.game_dir()));
+            if let Some(id) = &registry.selected_instance_id {
+                if registry.find(id).is_none() {
+                    registry.selected_instance_id = None;
+                }
+            }
+        }
+        Err(error) => {
+            // A damaged discovery preference is diagnosable, not permission
+            // to make the installed library or its selection disappear.
+            registry.issues.push(ylmcl_contract::InstanceIssue { path: pools_file(data_dir), message: error.message });
+        }
+    }
+    registry
+}
+
+pub(crate) fn set_excluded_roots(data_dir: &Path, roots: Vec<PathBuf>) -> Result<(), CommandError> {
+    if roots.len() > 128 {
+        return Err(invalid_argument("最多可排除 128 个扫描目录。"));
+    }
+    let mut keys = HashSet::new();
+    let mut excluded = Vec::with_capacity(roots.len());
+    for path in roots {
+        if !path.is_absolute() {
+            return Err(invalid_argument("排除目录必须是本机的绝对路径。"));
+        }
+        let path = normalize(&path);
+        if keys.insert(path_key(&path)) {
+            excluded.push(path);
+        }
+    }
+    let file = pools_file(data_dir);
+    let _guard = ylmcl_storage::FileLease::acquire_exclusive(&file.with_extension("lease"))
+        .map_err(|error| storage_error(&file, "lock", error))?;
+    let mut doc = read_document(data_dir)?;
+    if doc.excluded_roots == excluded {
+        return Ok(());
+    }
+    doc.excluded_roots = excluded;
+    write_document(data_dir, &doc)
+}
+
+fn write_document(data_dir: &Path, doc: &PoolDocument) -> Result<(), CommandError> {
+    fs::create_dir_all(data_dir).map_err(|error| storage_error(data_dir, "create", error))?;
+    let bytes = serde_json::to_vec_pretty(doc).map_err(|error| {
+        CommandError::new(ErrorCode::InstallFailed, format!("cannot encode version pool registry: {error}"))
+    })?;
+    let file = pools_file(data_dir);
+    write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))
+}
+
 fn read_registry(data_dir: &Path) -> Result<Vec<RegisteredRoot>, CommandError> {
     Ok(read_document(data_dir)?.roots)
 }
@@ -190,6 +273,7 @@ fn persist_roots(data_dir: &Path, roots: &[PathBuf]) -> Result<Vec<RegisteredRoo
     let _guard = ylmcl_storage::FileLease::acquire_exclusive(&file.with_extension("lease"))
         .map_err(|error| storage_error(&file, "lock", error))?;
     let mut document = read_document(data_dir)?;
+    let exclusions = RootExclusions::new(&document.excluded_roots);
     let mut keys: HashSet<String> = document
         .roots
         .iter()
@@ -198,6 +282,7 @@ fn persist_roots(data_dir: &Path, roots: &[PathBuf]) -> Result<Vec<RegisteredRoo
     let now = now_unix_ms();
     for root in roots {
         let root = normalize(root);
+        if exclusions.contains(&root) { continue; }
         let key = path_key(&root);
         if keys.insert(key.clone()) {
             document.roots.push(RegisteredRoot {
@@ -213,14 +298,7 @@ fn persist_roots(data_dir: &Path, roots: &[PathBuf]) -> Result<Vec<RegisteredRoo
             existing.last_scan_unix_ms = Some(now);
         }
     }
-    fs::create_dir_all(data_dir).map_err(|error| storage_error(data_dir, "create", error))?;
-    let bytes = serde_json::to_vec_pretty(&document).map_err(|error| {
-        CommandError::new(
-            ErrorCode::InstallFailed,
-            format!("cannot encode version pool registry: {error}"),
-        )
-    })?;
-    write_atomic_blocking(&file, &bytes).map_err(|error| storage_error(&file, "write", error))?;
+    write_document(data_dir, &document)?;
     Ok(document.roots)
 }
 
@@ -928,6 +1006,7 @@ impl ScanTask {
             cancel: AtomicBool::new(false),
             progress: Mutex::new(ScanProgress {
                 state: VersionScanState::Scanning,
+    candidates: Vec<PathBuf>,
                 scope: if include_fixed_volumes {
                     VersionScanScope::FixedVolumes
                 } else {
@@ -949,6 +1028,7 @@ impl ScanTask {
         VersionScanStatus {
             scan_id: self.id.clone(),
             state: progress.state,
+                candidates: Vec::new(),
             scope: progress.scope,
             started_unix_ms: progress.started_unix_ms,
             finished_unix_ms: progress.finished_unix_ms,
@@ -966,6 +1046,7 @@ impl ScanTask {
 
     /// Returns true while the scan is still running. The worker observes the
     /// flag between enumeration steps and records the terminal state itself; a
+            candidates: progress.candidates.clone(),
     /// request after that terminal state is refused instead of claiming a
     /// cancellation that will not change anything.
     pub(crate) fn cancel(&self) -> bool {
@@ -992,6 +1073,10 @@ impl ScanTask {
     }
 
     fn cancelled(&self) -> bool {
+    fn push_candidate(&self, path: PathBuf) {
+        self.progress.lock().unwrap().candidates.push(path);
+    }
+
         self.cancel.load(Ordering::SeqCst)
     }
 
@@ -1047,7 +1132,7 @@ fn run_scan(
 
     register: RegisterFn,
 ) {
-    let registered = match read_registry(&data_dir) {
+    let document = match read_document(&data_dir) {
         Ok(roots) => roots,
         Err(error) => {
             task.finish(VersionScanState::Failed, Some(error.to_string()), 0);
@@ -1065,11 +1150,13 @@ fn run_scan(
     let mut visited_keys: HashSet<String> = HashSet::new();
     let mut visited = 0;
     for root in known_roots(&registered) {
+    let exclusions = RootExclusions::new(&document.excluded_roots);
+    let registered = document.roots;
         if task.cancelled() {
             break;
         }
         let key = path_key(&root);
-        if visited_keys.contains(&key) || managed_keys.contains(&key) {
+        if visited_keys.contains(&key) || managed_keys.contains(&key) || exclusions.contains(&root) {
             continue;
         }
         if root.is_dir() {
@@ -1119,8 +1206,7 @@ fn run_scan(
                 &mut visited,
                 &mut visited_keys,
                 &managed_keys,
-                &mut found,
-                &register,
+                &exclusions,
             );
         }
     }
@@ -1157,14 +1243,13 @@ fn walk_root(
     visited: &mut u64,
     visited_keys: &mut HashSet<String>,
     managed_keys: &HashSet<String>,
-    found: &mut Vec<PathBuf>,
-    register: &RegisterFn,
+    exclusions: &RootExclusions,
 ) {
     if depth > MAX_DEPTH || task.cancelled() {
         return;
     }
     let key = path_key(dir);
-    if managed_keys.contains(&key) || !visited_keys.insert(key) {
+    if managed_keys.contains(&key) || exclusions.contains(dir) || !visited_keys.insert(key) {
         return;
     }
     *visited += 1;
@@ -1172,14 +1257,8 @@ fn walk_root(
         task.set_current(dir, *visited);
     }
     if is_game_root(dir) {
-        match classify_discovered_root(dir) {
-            Ok(classified) => {
-                found.push(dir.to_path_buf());
-                let classified = register_pool(classified, register.as_ref());
-                task.push_pool(classified.snapshot);
-            }
-            Err(issue) => task.push_issue(issue),
-        }
+        // Discovery is not consent to add a backup or test fixture to the library.
+        task.push_candidate(dir.to_path_buf());
         // A game root's own subtrees (assets, libraries, saves) are irrelevant.
         return;
     }
@@ -1224,8 +1303,7 @@ fn walk_root(
             visited,
             visited_keys,
             managed_keys,
-            found,
-            register,
+            exclusions,
         );
         if task.cancelled() {
             return;
@@ -1280,6 +1358,7 @@ pub(crate) fn list_pools(
     let registry = instances::load_registry(data_dir)?;
     let mut pools: Vec<VersionPoolSnapshot> = Vec::new();
     let mut issues: Vec<VersionPoolIssue> = Vec::new();
+    Vec<PathBuf>,
     let mut seen: HashSet<String> = HashSet::new();
 
     for instance in registry
@@ -1320,7 +1399,9 @@ pub(crate) fn list_pools(
         }
     }
 
-    for registered in read_registry(data_dir)? {
+    let doc = read_document(data_dir)?;
+    let exclusions = RootExclusions::new(&doc.excluded_roots);
+    for registered in doc.roots {
         let root = normalize(&registered.path);
         let key = path_key(&root);
         if !seen.insert(key) {
@@ -1333,6 +1414,7 @@ pub(crate) fn list_pools(
             pool_name_for_root(&root),
             registered.last_scan_unix_ms,
         ) {
+        if exclusions.contains(&root) { continue; }
             Ok(mut pool) => {
                 fill_local_ids(data_dir, &registry, &mut pool);
                 pools.push(pool);
@@ -1349,7 +1431,12 @@ pub(crate) fn list_pools(
         }
     }
 
-    Ok((pools, issues, active_scan))
+    let active_scan = active_scan.map(|mut scan| {
+        scan.pools.retain(|pool| !exclusions.contains(&pool.pool.root));
+        scan.candidates.retain(|path| !exclusions.contains(path));
+        scan
+    });
+    Ok((pools, issues, active_scan, doc.excluded_roots))
 }
 
 /// The stable id of a registered local version is derived from its root and
@@ -1451,7 +1538,10 @@ pub(crate) fn add_root(
         .map_err(pool_issue_to_error);
     }
 
-    persist_roots(data_dir, std::slice::from_ref(&root)).map_err(|error| {
+    if RootExclusions::new(&read_document(data_dir)?.excluded_roots).contains(&root) {
+        return Err(invalid_argument("此目录已在排除范围内，请先在版本库取消排除。"));
+    }
+    let registered = persist_roots(data_dir, std::slice::from_ref(&root)).map_err(|error| {
         CommandError::new(
             error.code,
             format!("cannot register {}: {}", root.display(), error.message),
@@ -1468,6 +1558,9 @@ pub(crate) fn add_root(
 }
 
 fn pool_issue_to_error(issue: VersionPoolIssue) -> CommandError {
+    if !registered.iter().any(|item| path_key(&item.path) == path_key(&root)) {
+        return Err(invalid_argument("此目录已在排除范围内，请先在版本库取消排除。"));
+    }
     CommandError::new(
         ErrorCode::InstallFailed,
         format!(
@@ -1605,7 +1698,7 @@ mod tests {
     }
 
     #[test]
-    fn deep_scan_registers_a_nested_game_root_once() {
+    fn deep_scan_reports_a_nested_candidate_without_registering_it() {
         let temp = TempDir::new().unwrap();
         let root = temp.path().join("games/custom");
         write(
@@ -1616,25 +1709,13 @@ mod tests {
         let task = Arc::new(ScanTask::new("scan-deep".to_string(), true));
         let mut visited = 0;
         let mut seen = HashSet::new();
-        let mut found = Vec::new();
         let managed = HashSet::new();
         for _ in 0..2 {
-            walk_root(
-                &task,
-                temp.path(),
-                0,
-                &mut visited,
-                &mut seen,
-                &managed,
-                &mut found,
-                &test_register(),
-            );
+            walk_root(&task, temp.path(), 0, &mut visited, &mut seen, &managed, &RootExclusions::default());
         }
-        assert_eq!(found, [root]);
-        assert_eq!(
-            task.status().pools[0].versions[0].instance_id.as_deref(),
-            Some("i-test-1.20.1")
-        );
+        let status = task.status();
+        assert_eq!(status.candidates, [root]);
+        assert!(status.pools.is_empty());
     }
 
     #[test]
@@ -1663,19 +1744,41 @@ mod tests {
         );
 
         let task = Arc::new(ScanTask::new("scan-pruned".to_string(), true));
-        let mut found = Vec::new();
         walk_root(
-            &task,
-            base,
-            0,
-            &mut 0,
-            &mut HashSet::new(),
-            &HashSet::new(),
-            &mut found,
-            &test_register(),
+            &task, base, 0, &mut 0, &mut HashSet::new(), &HashSet::new(),
+            &RootExclusions::default(),
         );
 
-        assert_eq!(found, [player_root]);
+    #[tokio::test]
+    async fn excluded_roots_are_hidden_and_restored_without_editing_instance_files() {
+        use ylmcl_contract::AddVersionRootRequest;
+        let temp = TempDir::new().unwrap();
+        let data = temp.path().join("profile");
+        let hidden_parent = temp.path().join("lab");
+        let roots = [hidden_parent.join("copies"), temp.path().join("lab-play")];
+        let app = crate::AppService::new(crate::AppConfig {data_dir:Some(data.clone()), ..Default::default()}).unwrap();
+        let mut ids = Vec::new();
+        for root in &roots {
+            write(&root.join("versions/1.20.1/1.20.1.json"), r#"{"id":"1.20.1","type":"release","mainClass":"net.minecraft.client.main.Main"}"#);
+            write(&root.join("versions/1.20.1/1.20.1.jar"), "jar");
+            let result = app.add_version_root(AddVersionRootRequest {path:root.clone()}).unwrap();
+            ids.push(result.versions[0].instance_id.clone().unwrap());
+        }
+        let document = data.join("instances").join(&ids[0]).join("instance.json");
+        let before = fs::read(&document).unwrap();
+        app.set_version_discovery_exclusions(vec![hidden_parent.clone()]).unwrap();
+        let result = app.open_instances().await.unwrap();
+        assert_eq!(result.instances.iter().map(|i| &i.id).collect::<Vec<_>>(), [&ids[1]]);
+        assert_eq!(app.list_instances().unwrap().instances.len(),1);
+        let pools = app.list_version_pools().unwrap();
+        assert_eq!(pools.excluded_roots, [hidden_parent]);
+        assert_eq!(pools.pools[0].pool.root, roots[1]);
+        assert!(app.add_version_root(AddVersionRootRequest {path:roots[0].clone()}).is_err());
+        assert_eq!(fs::read(&document).unwrap(), before);
+        assert!(roots[0].join("versions/1.20.1/1.20.1.jar").is_file());
+        app.set_version_discovery_exclusions(vec![]).unwrap();
+        assert_eq!(app.open_instances().await.unwrap().instances.len(),2);
+        assert_eq!(fs::read(&document).unwrap(), before);
     }
 
     #[test]
@@ -1685,6 +1788,8 @@ mod tests {
         write(
             &root.join("versions/fabric-loader-0.16.9-1.20.1/fabric-loader-0.16.9-1.20.1.json"),
             r#"{"id":"fabric-loader-0.16.9-1.20.1","inheritsFrom":"1.20.1","type":"release",
+        assert_eq!(task.status().candidates, [player_root]);
+    }
 "mainClass":"net.fabricmc.loader.impl.launch.knot.KnotClient",
 "libraries":[{"name":"net.fabricmc:fabric-loader:0.16.9"}]}"#,
         );
@@ -1964,7 +2069,7 @@ mod tests {
             .iter()
             .any(|pool| path_key(&pool.pool.root) == path_key(root.path())));
 
-        let (pools, issues, _) = list_pools(data.path(), None).unwrap();
+        let (pools, issues, _, _) = list_pools(data.path(), None).unwrap();
         assert!(issues.is_empty(), "{issues:?}");
         assert!(pools
             .iter()

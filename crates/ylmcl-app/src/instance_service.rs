@@ -2,7 +2,7 @@
 //! ownership in runtime; this module composes them without transport knowledge.
 use std::path::{Path, PathBuf};
 
-use crate::{instances, runtime, AppService};
+use crate::{instances, runtime, version_pools, AppService};
 use ylmcl_contract::{
     CommandError, CreateInstanceRequest, ErrorCode, InstanceComponent, InstanceSummary,
     LauncherStateDto, ListInstancesResponse, RenameInstanceRequest, SelectInstanceRequest,
@@ -112,7 +112,8 @@ impl AppService {
     /// Every readable instance plus an explicit list of documents that could
     /// not be read. An unreadable document is never dropped.
     pub fn list_instances(&self) -> Result<ListInstancesResponse, CommandError> {
-        instances::list(self.require_data_dir()?)
+        let data = self.require_data_dir()?;
+        Ok(version_pools::filter_visible_instances(data, instances::load_registry(data)?).into_response())
     }
 
     /// Fold a committed game-root receipt back into a stale registry document on reopening.
@@ -121,7 +122,7 @@ impl AppService {
         let worker_error =
             |e: tokio::task::JoinError| CommandError::new(ErrorCode::InstallFailed, e.to_string());
         let (mut registry, pending) = tokio::task::spawn_blocking(move || {
-            let mut registry = instances::load_registry(&base)?;
+            let mut registry = version_pools::filter_visible_instances(&base, instances::load_registry(&base)?);
             let mut pending = Vec::new();
             for (index, game) in registry.instances.iter().enumerate() {
                 if game.preserves_existing_layout() {
