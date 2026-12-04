@@ -29,6 +29,9 @@ export type Filters = {
   game: string;
   term: string;
 };
+export function catalogSource(filters: Filters): ResourceSource {
+  return filters.group === "data" ? "modrinth-v2" : filters.source;
+}
 export function automatic(target: Target): Filters {
   const kind = (target.kind ?? "").toLowerCase();
   const group: Family =

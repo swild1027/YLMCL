@@ -19,6 +19,58 @@ pub(crate) mod pack;
 const API: &str = "https://api.curseforge.com/v1";
 const SOURCE_ID: &str = ResourceSource::CurseForge.id();
 const GAME_ID: u32 = 432;
+const BUKKIT_PLUGINS_CLASS: u32 = 5;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum CatalogScope {
+    Player,
+    ServerMod,
+    BukkitPlugins,
+}
+
+impl CatalogScope {
+    pub(crate) fn server(loader: Option<&str>) -> Result<Self, CommandError> {
+        match loader {
+            Some(l) if crate::server_creation::plugin_platform(l) => Ok(Self::BukkitPlugins),
+            Some("forge" | "neoforge" | "fabric") => Ok(Self::ServerMod),
+            _ => Err(CommandError::invalid_argument(
+                "CurseForge 服主目录只支持插件和模组",
+            )),
+        }
+    }
+
+    fn class(self, category: Category) -> Result<u32, CommandError> {
+        if self == Self::BukkitPlugins {
+            Ok(BUKKIT_PLUGINS_CLASS)
+        } else {
+            class_id(category)
+        }
+    }
+
+    fn matches(self, file: &File, game: &str, loader: Option<&str>) -> bool {
+        match self {
+            Self::Player => file.matches(game, loader),
+            Self::ServerMod => file.server_mod_candidate() && file.matches(game, loader),
+            // This class identifies a Bukkit-family plugin; untagged files do not
+            // attest a specific core. Retain explicit platform constraints if supplied.
+            Self::BukkitPlugins => {
+                let tags = file.plugin_tags();
+                file.server_mod_candidate()
+                    && file.matches(game, None)
+                    && if tags.is_empty() {
+                        file.loaders().is_empty()
+                    } else {
+                        tags.iter().any(|tag| match loader {
+                            Some("paper") => matches!(tag.as_str(), "paper" | "spigot" | "bukkit"),
+                            Some("spigot") => matches!(tag.as_str(), "spigot" | "bukkit"),
+                            Some("bukkit") => tag == "bukkit",
+                            _ => false,
+                        })
+                    }
+            }
+        }
+    }
+}
 const KEY_ENV: &str = "YLMCL_CURSEFORGE_API_KEY";
 
 fn error(reason: Failure, message: impl Into<String>) -> CommandError {
@@ -190,7 +242,15 @@ impl<'a> Api<'a> {
         &self,
         query: ResourceQuery,
     ) -> Result<ResourceQueryResult, CommandError> {
-        let class = class_id(query.category)?;
+        self.search_for(query, CatalogScope::Player).await
+    }
+
+    pub(crate) async fn search_for(
+        &self,
+        query: ResourceQuery,
+        scope: CatalogScope,
+    ) -> Result<ResourceQueryResult, CommandError> {
+        let class = scope.class(query.category)?;
         let mut params = vec![
             ("gameId", GAME_ID.to_string()),
             ("classId", class.to_string()),
@@ -206,11 +266,20 @@ impl<'a> Api<'a> {
         if let Some(game) = &query.game_version {
             params.push(("gameVersion", game.clone()));
         }
-        if let Some(loader) = &query.loader {
+        if let Some(loader) = query
+            .loader
+            .as_ref()
+            .filter(|_| scope != CatalogScope::BukkitPlugins)
+        {
             params.push(("modLoaderType", loader_id(loader)?.to_string()));
         }
         let page: Page<Project> = self.get("/mods/search", &params).await?;
         let info = page.info();
+        if scope != CatalogScope::Player && page.data.iter().any(|p| p.class_id != Some(class)) {
+            return Err(CommandError::invalid_argument(
+                "CurseForge 搜索返回了不同分类的项目",
+            ));
+        }
         let items: Vec<_> = page.data.into_iter().map(Project::catalog_entry).collect();
         Ok(ResourceQueryResult {
             category: query.category,
@@ -226,13 +295,13 @@ impl<'a> Api<'a> {
         &self,
         request: ResourceFilesRequest,
     ) -> Result<ResourceFilesResponse, CommandError> {
-        Ok(self.files_for(request, false).await?.1)
+        Ok(self.files_for(request, CatalogScope::Player).await?.1)
     }
 
     pub(crate) async fn files_for(
         &self,
         request: ResourceFilesRequest,
-        server_mod: bool,
+        scope: CatalogScope,
     ) -> Result<(String, ResourceFilesResponse), CommandError> {
         let id = numeric_id(&request.project_id)?;
         let mut params = vec![
@@ -240,15 +309,22 @@ impl<'a> Api<'a> {
             ("index", request.page.offset.to_string()),
             ("pageSize", request.page.limit.to_string()),
         ];
-        if let Some(loader) = &request.loader {
+        if let Some(loader) = request
+            .loader
+            .as_ref()
+            .filter(|_| scope != CatalogScope::BukkitPlugins)
+        {
             params.push(("modLoaderType", loader_id(loader)?.to_string()));
         }
         let path = format!("/mods/{id}/files");
         let (project, page): (_, Page<File>) =
             tokio::try_join!(self.project(id), self.get(&path, &params))?;
-        if project.id != id || (server_mod && project.class_id != Some(class_id(Category::Mod)?)) {
+        if project.id != id
+            || (scope != CatalogScope::Player
+                && project.class_id != Some(scope.class(Category::Mod)?))
+        {
             return Err(CommandError::invalid_argument(
-                "CurseForge 项目与所选模组不匹配",
+                "CurseForge 项目与所选资源分类不匹配",
             ));
         }
         let info = page.info();
@@ -263,12 +339,20 @@ impl<'a> Api<'a> {
             .data
             .into_iter()
             .filter(|file| {
-                file.mod_id == id && file.matches(&request.game_version, request.loader.as_deref())
+                file.mod_id == id
+                    && scope.matches(file, &request.game_version, request.loader.as_deref())
             })
-            .filter(|file| !file.is_server_pack && (!server_mod || file.server_mod_candidate()))
+            .filter(|file| !file.is_server_pack)
             .map(|file| {
-                available_loaders.extend(file.loaders());
-                file.catalog_entry(&project, &request.game_version)
+                let tags = if scope == CatalogScope::BukkitPlugins {
+                    file.plugin_tags()
+                } else {
+                    file.loaders()
+                };
+                available_loaders.extend(tags.clone());
+                let mut item = file.catalog_entry(&project, &request.game_version);
+                item.loaders = tags;
+                item
             })
             .collect();
         available_loaders.sort_unstable();
@@ -278,12 +362,14 @@ impl<'a> Api<'a> {
             source_id: SOURCE_ID.into(),
             project_id: request.project_id,
             game_version: request.game_version,
-            loader: request.loader,
+            loader: request
+                .loader
+                .filter(|_| scope != CatalogScope::BukkitPlugins),
             available_loaders,
             page: info,
             empty_reason: files
                 .is_empty()
-                .then(|| "CurseForge 此页没有符合筛选的客户端发行版。".into()),
+                .then(|| "CurseForge 此页没有符合筛选的发行文件。".into()),
             files,
             failures: Vec::new(),
         };
@@ -428,7 +514,7 @@ impl<'a> Api<'a> {
         target: Option<(&str, Option<&str>)>,
     ) -> Result<ResolvedFile, CommandError> {
         Ok(self
-            .resolve_for(category, project_id, file_id, target, false)
+            .resolve_for(category, project_id, file_id, target, CatalogScope::Player)
             .await?
             .1)
     }
@@ -439,7 +525,7 @@ impl<'a> Api<'a> {
         project_id: &str,
         file_id: &str,
         target: Option<(&str, Option<&str>)>,
-        server_mod: bool,
+        scope: CatalogScope,
     ) -> Result<(String, ResolvedFile), CommandError> {
         let project_id = numeric_id(project_id)?;
         let file_id = numeric_id(file_id)?;
@@ -447,11 +533,10 @@ impl<'a> Api<'a> {
         let (project, result): (_, Envelope<File>) =
             tokio::try_join!(self.project(project_id), self.get(&path, &[]))?;
         if project.id != project_id
-            || project.class_id != Some(class_id(category)?)
+            || project.class_id != Some(scope.class(category)?)
             || result.data.id != file_id
             || result.data.mod_id != project_id
-            || (server_mod && !result.data.server_mod_candidate())
-            || target.is_some_and(|(game, loader)| !result.data.matches(game, loader))
+            || target.is_some_and(|(game, loader)| !scope.matches(&result.data, game, loader))
         {
             return Err(CommandError::invalid_argument(
                 "CurseForge 文件与所选项目、游戏版本或加载器不匹配。",
@@ -800,6 +885,19 @@ impl File {
             .collect()
     }
 
+    fn plugin_tags(&self) -> Vec<String> {
+        self.game_versions
+            .iter()
+            .map(|tag| tag.to_ascii_lowercase())
+            .filter(|tag| {
+                matches!(
+                    tag.as_str(),
+                    "paper" | "spigot" | "bukkit" | "folia" | "purpur" | "velocity" | "bungeecord"
+                )
+            })
+            .collect()
+    }
+
     fn server_mod_candidate(&self) -> bool {
         self.file_name.to_ascii_lowercase().ends_with(".jar")
             && (!self
@@ -997,6 +1095,29 @@ mod tests {
         assert!(file.resolve_artifact(&project(true)).is_ok());
         assert!(file.resolve_artifact(&project(false)).is_err());
         assert!(file.resolve(&project(true)).is_err());
+    }
+
+    #[test]
+    fn bukkit_class_is_not_a_modloader_and_exact_game_and_platform_still_matter() {
+        let scope = CatalogScope::server(Some("paper")).unwrap();
+        assert_eq!(scope.class(Category::Mod).unwrap(), 5);
+        assert_eq!(
+            CatalogScope::server(Some("fabric"))
+                .unwrap()
+                .class(Category::Mod)
+                .unwrap(),
+            6
+        );
+        let mut f = release();
+        f.file_name = "myplugin.jar".into();
+        f.game_versions = vec!["1.20.1".into()];
+        assert!(scope.matches(&f, "1.20.1", Some("paper")));
+        assert!(!scope.matches(&f, "1.21", Some("paper")));
+        f.game_versions.push("Paper".into());
+        assert!(!scope.matches(&f, "1.20.1", Some("bukkit")));
+        f.game_versions.pop();
+        f.game_versions.push("Fabric".into());
+        assert!(!scope.matches(&f, "1.20.1", Some("paper")));
     }
 
     #[test]

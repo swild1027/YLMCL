@@ -130,6 +130,10 @@ impl AppService {
     }
 }
 
+pub(crate) fn plugin_platform(loader: &str) -> bool {
+    matches!(loader, "paper" | "spigot" | "bukkit")
+}
+
 fn catalog_loader(loader: &str) -> Result<AcquisitionCategory, CommandError> {
     match loader {
         "bukkit" | "spigot" | "paper" | "forge" | "neoforge" | "fabric" => {
@@ -138,15 +142,6 @@ fn catalog_loader(loader: &str) -> Result<AcquisitionCategory, CommandError> {
         "datapack" => Ok(AcquisitionCategory::DataPack),
         _ => Err(CommandError::invalid_argument("请选择受支持的服主资源类型")),
     }
-}
-
-fn check_extension_source(source: ResourceSource, loader: &str) -> Result<(), CommandError> {
-    if source == ResourceSource::CurseForge && !matches!(loader, "fabric" | "forge" | "neoforge") {
-        return Err(CommandError::invalid_argument(
-            "CurseForge 服主目录仅提供模组。",
-        ));
-    }
-    Ok(())
 }
 
 impl AppService {
@@ -182,9 +177,10 @@ impl AppService {
         mut query: ResourceQuery,
     ) -> Result<ResourceQueryResult, CommandError> {
         query.category = catalog_loader(query.loader.as_deref().unwrap_or(""))?;
-        check_extension_source(query.source, query.loader.as_deref().unwrap_or(""))?;
         if query.source == ResourceSource::CurseForge {
-            return self.search_resources(query).await;
+            query.validate()?;
+            let scope = crate::curseforge::CatalogScope::server(query.loader.as_deref())?;
+            return self.curseforge()?.search_for(query, scope).await;
         }
         resource_source::search_server_resources(&self.client, &self.config, query).await
     }
@@ -195,7 +191,6 @@ impl AppService {
         pin: Option<&str>,
     ) -> Result<(String, ResourceFilesResponse), CommandError> {
         catalog_loader(input.loader.as_deref().unwrap_or(""))?;
-        check_extension_source(input.source, input.loader.as_deref().unwrap_or(""))?;
         if input.source == ResourceSource::CurseForge {
             input.validate()?;
             if pin.is_some() {
@@ -203,12 +198,14 @@ impl AppService {
                     "CurseForge 前置没有固定文件编号",
                 ));
             }
-            return self.curseforge()?.files_for(input, true).await;
+            let scope = crate::curseforge::CatalogScope::server(input.loader.as_deref())?;
+            return self.curseforge()?.files_for(input, scope).await;
         }
         let (title, _) = resource_source::server_extension_identity(
             &self.client,
             &self.config,
             &input.project_id,
+            input.loader.as_deref().unwrap_or(""),
         )
         .await?;
         let suffix = if input.loader.as_deref() == Some("datapack") {
@@ -239,7 +236,6 @@ impl AppService {
         &self,
         choice: &ylmcl_contract::ServerExtensionChoice,
     ) -> Result<(String, resource_source::ResolvedFile), CommandError> {
-        check_extension_source(choice.source, &choice.loader)?;
         if choice.source == ResourceSource::CurseForge {
             return self
                 .curseforge()?
@@ -248,7 +244,7 @@ impl AppService {
                     &choice.project_id,
                     &choice.file_id,
                     Some((&choice.game_version, Some(&choice.loader))),
-                    true,
+                    crate::curseforge::CatalogScope::server(Some(&choice.loader))?,
                 )
                 .await;
         }
@@ -256,6 +252,7 @@ impl AppService {
             &self.client,
             &self.config,
             &choice.project_id,
+            &choice.loader,
         )
         .await?;
         let mut file =

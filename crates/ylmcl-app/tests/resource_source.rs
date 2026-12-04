@@ -336,6 +336,31 @@ async fn a_source_failure_is_an_error_not_an_empty_search_result() {
 }
 
 #[tokio::test]
+async fn paper_plugin_files_keep_their_actual_platform_when_search_matches_a_family() {
+    let source = MockSource::start().await;
+    let app = service(&source);
+    let mut request = files_request();
+    request.loader = Some("paper".into());
+    let mut bukkit = version();
+    bukkit["loaders"] = json!(["bukkit"]);
+    source.set(
+        "/project/AANobbMI",
+        200,
+        json!({"id":"AANobbMI","title":"Tools","project_type":"mod","server_side":"required"})
+            .to_string(),
+    );
+    source.set(
+        "/project/AANobbMI/version",
+        200,
+        json!([bukkit, version()]).to_string(),
+    );
+    let (_, page) = app.server_extension_files(request, None).await.unwrap();
+    page.validate().unwrap();
+    assert_eq!(page.files.len(), 1);
+    assert_eq!(page.files[0].loaders, ["bukkit"]);
+}
+
+#[tokio::test]
 async fn concrete_files_keep_real_hash_dependencies_and_conservative_availability() {
     let source = MockSource::start().await;
     let wrong_version = json!({

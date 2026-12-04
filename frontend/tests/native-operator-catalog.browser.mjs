@@ -200,8 +200,8 @@ try {
           }
           case "extensionFiles":
             if(req.query.source === "curseforge-v1") return {title:"CF 测试模组",files:[
-              {source_id:req.query.source,project_id:"42",file_id:"101",file_name:"blocked.jar",loaders:["fabric"],checksum:{algorithm:"sha1",value:"a".repeat(40)},availability:"source_restricted"},
-              {source_id:req.query.source,project_id:"42",file_id:"102",file_name:"cf.jar",loaders:["fabric"],checksum:{algorithm:"sha1",value:"b".repeat(40)},availability:"compatibility_unknown"}
+              {source_id:req.query.source,project_id:"42",file_id:"101",file_name:"blocked.jar",loaders:req.query.loader === "paper" ? [] : ["fabric"],checksum:{algorithm:"sha1",value:"a".repeat(40)},availability:"source_restricted"},
+              {source_id:req.query.source,project_id:"42",file_id:"102",file_name:"cf.jar",loaders:req.query.loader === "paper" ? [] : ["fabric"],checksum:{algorithm:"sha1",value:"b".repeat(40)},availability:"compatibility_unknown"}
             ],page:{...req.query.page,has_more:false}};
             if (req.query.project_id.startsWith("flow")) {
               const { offset, limit } = req.query.page;
@@ -284,17 +284,19 @@ try {
     await search.fill(text);
     await search.press("Enter");
   };
-  await suite.getByRole("button",{name:"服务端模组",exact:true}).click();
   const versionFilter = suite.getByLabel("Minecraft 版本筛选");
+  for (const [kind, loader] of [["服务端插件","paper"],["服务端模组","fabric"]]) {
+  await suite.getByRole("button",{name:kind,exact:true}).click();
   await versionFilter.selectOption("1.20.1");
   await suite.getByLabel("资源来源").selectOption("curseforge-v1");
   await suite.locator('[data-project="42"]').click();
   assert.ok(await suite.locator("li").filter({hasText:"blocked.jar"}).getByRole("button",{name:"只下载"}).isDisabled());
   await suite.locator("li").filter({hasText:"cf.jar"}).getByRole("button",{name:"只下载"}).click();
-  await page.waitForFunction(()=>window.calls.some(c=>c.op==="extensionAcquire"&&c.choice.source==="curseforge-v1"&&c.choice.file_id==="102"&&c.choice.game_version==="1.20.1"));
+  await page.waitForFunction(l=>window.calls.some(c=>c.op==="extensionAcquire"&&c.choice.source==="curseforge-v1"&&c.choice.file_id==="102"&&c.choice.game_version==="1.20.1"&&c.choice.loader===l),loader);
   await suite.getByRole("button",{name:"返回资源列表"}).click();
   await suite.getByLabel("资源来源").selectOption("modrinth-v2");
   await versionFilter.selectOption("");
+  }
   await suite.getByRole("button",{name:"服务端插件",exact:true}).click();
   await verifyBrowsing({ page, suite, search, submit });
   await submit("slow");

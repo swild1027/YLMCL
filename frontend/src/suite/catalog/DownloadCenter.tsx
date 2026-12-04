@@ -16,6 +16,7 @@ import type { PageContext } from "../contract";
 import { Releases } from "./ReleaseFiles";
 import { Saved } from "./DownloadShelf";
 import {
+  catalogSource,
   families,
   titles,
   labels,
@@ -49,7 +50,7 @@ function Explorer({
   const [term, typeTerm] = useState(filters.term),
     [game, typeGame] = useState(filters.game),
     [detail, select] = useState<ResourceProject>();
-  const source = filters.group === "mod" ? filters.source : "modrinth-v2";
+  const source = catalogSource(filters);
   const [manualGame, setManualGame] = useState(false);
   const readVersions = useCallback(() => ctx.rpc("gameVersions"), [ctx]);
   const [versionList, retryVersions] = useRead(readVersions);
@@ -233,7 +234,7 @@ function Explorer({
           </label>
           <select
             aria-label="资源来源"
-            disabled={filters.group !== "mod"}
+            disabled={filters.group === "data"}
             value={source}
             onChange={(e) =>
               search({
@@ -245,7 +246,7 @@ function Explorer({
             }
           >
             <option value="modrinth-v2">Modrinth</option>
-            {filters.group === "mod" && (
+            {filters.group !== "data" && (
               <option value="curseforge-v1">CurseForge</option>
             )}
           </select>
@@ -324,7 +325,9 @@ function Explorer({
         </div>
         {source === "curseforge-v1" && (
           <p className="catalog-caption">
-            按游戏版本和加载器查找；来源未声明服务端兼容性时，请核对作者说明。仅客户端的已标记文件不会提供下载。
+            {filters.group === "plugin"
+              ? "来自 CurseForge 的 Bukkit 插件目录。未标注具体核心时，请核对作者说明；仅提供所选 Minecraft 版本的 JAR。"
+              : "按游戏版本和加载器查找；来源未声明服务端兼容性时，请核对作者说明。仅客户端的已标记文件不会提供下载。"}
           </p>
         )}
         <div ref={region} className="catalog-results-region">

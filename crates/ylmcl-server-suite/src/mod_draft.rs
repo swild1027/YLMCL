@@ -473,6 +473,12 @@ mod tests {
         paper("1.20.1");
         let file = tmp.path().join("source/example.jar");
         jar(&file, &[("plugin.yml", "name: Example\nversion: '1'\n")]);
+        let paper_api = tmp.path().join("source/paper-only.jar");
+        jar(
+            &paper_api,
+            &[("paper-plugin.yml", "name: PaperOnly\nversion: '1'\n")],
+        );
+        assert!(stage(&root, &store, &paper_api, choice(&paper_api, "bukkit")).is_err());
         let mut bad = choice(&file, "paper");
         bad.sha1 = "0".repeat(40);
         assert!(stage(&root, &store, &file, bad).is_err());

@@ -486,7 +486,7 @@ mod tests {
     #[cfg(windows)]
     #[tokio::test]
     #[ignore = "requires a matching signed package, CurseForge credential and network"]
-    async fn signed_curseforge_mod_enters_maintenance_without_changing_the_server() {
+    async fn signed_server_catalog_pages_beyond_109_and_stages_curseforge_mod_and_plugin() {
         use std::io::Write;
         let package =
             PathBuf::from(std::env::var_os("YLMCL_CATALOG_TEST_PACKAGE").expect("signed package"));
@@ -499,26 +499,6 @@ mod tests {
         .unwrap();
         let data = temp.path().join("data");
         suite_install::install(&data, &package).unwrap();
-        let root = temp.path().join("fabric-fixture");
-        fs::create_dir(&root).unwrap();
-        let mut jar = zip::ZipWriter::new(fs::File::create(root.join("server.jar")).unwrap());
-        for (name, bytes) in [
-            (
-                "META-INF/MANIFEST.MF",
-                "Main-Class: net.fabricmc.installer.ServerLauncher\n",
-            ),
-            (
-                "install.properties",
-                "game-version=1.20.1\nfabric-loader-version=0.16.0\n",
-            ),
-            ("version.json", r#"{"id":"1.20.1"}"#),
-        ] {
-            jar.start_file(name, zip::write::SimpleFileOptions::default())
-                .unwrap();
-            jar.write_all(bytes.as_bytes()).unwrap();
-        }
-        jar.finish().unwrap();
-        let id = relay(&data, json!({"op":"register","root":root})).unwrap()["id"].clone();
         let service = AppService::new(ylmcl_app::AppConfig {
             data_dir: Some(data.clone()),
             ..Default::default()
@@ -526,39 +506,107 @@ mod tests {
         .unwrap();
         let transfers = CatalogTransfers::default();
         let call = |req| handle(&service, &transfers, data.clone(), req);
-        let group = json!({"op":"extensionSearch","query":{"source":"curseforge-v1","category":"mod","search":"FerriteCore","game_version":"1.20.1","loader":"fabric"}});
-        let page = call(group).await.unwrap();
-        let project = page["items"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|p| {
-                p["title"]
-                    .as_str()
-                    .unwrap()
-                    .to_lowercase()
-                    .contains("ferritecore")
-            })
-            .unwrap();
-        let files = call(json!({"op":"extensionFiles","query":{"source":"curseforge-v1","project_id":project["project_id"],"game_version":"1.20.1","loader":"fabric"}})).await.unwrap();
-        let file = files["files"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|f| f["availability"] == "compatibility_unknown")
-            .unwrap();
-        let choice = json!({"source":"curseforge-v1","project_id":project["project_id"],"file_id":file["file_id"],"file_name":file["file_name"],"game_version":"1.20.1","loader":"fabric","sha1":file["checksum"]["value"]});
-        let saved = call(json!({"op":"extensionAcquire","choice":choice,"id":id,"stage":true}))
-            .await
-            .unwrap();
-        let shelf = call(json!({"op":"extensionLibrary"})).await.unwrap();
-        assert_eq!(shelf["items"][0]["key"], saved["key"]);
-        let pending = relay(&data, json!({"op":"pending","id":id})).unwrap();
-        assert_eq!(pending["changes"][0]["choice"], choice);
-        assert!(!root
-            .join("mods")
-            .join(choice["file_name"].as_str().unwrap())
-            .exists());
+        for source in ["modrinth-v2", "curseforge-v1"] {
+            let mut seen = std::collections::HashSet::new();
+            for offset in (0..=120).step_by(12) {
+                let page=call(json!({"op":"extensionSearch","query":{"source":source,"category":"mod","loader":"paper","page":{"offset":offset,"limit":12}}})).await.unwrap();
+                if parent.is_some() {
+                    fs::write(
+                        temp.path().join(format!("{source}-{offset}.json")),
+                        serde_json::to_vec(&page).unwrap(),
+                    )
+                    .unwrap();
+                }
+                assert_eq!(page["page"]["offset"], offset);
+                assert_eq!(page["page"]["has_more"], true);
+                for p in page["items"].as_array().unwrap() {
+                    seen.insert(p["project_id"].as_str().unwrap().to_owned());
+                }
+                if offset == 120 {
+                    println!(
+                        "{source}: {} unique plugins, advertised total {}",
+                        seen.len(),
+                        page["page"]["total"]
+                    );
+                }
+            }
+            assert!(seen.len() > 120);
+        }
+        for (loader, main_class, term, exact_title, folder) in [
+            (
+                "fabric",
+                "net.fabricmc.installer.ServerLauncher",
+                "FerriteCore",
+                "FerriteCore (Fabric)",
+                "mods",
+            ),
+            (
+                "paper",
+                "io.papermc.paperclip.Main",
+                "WorldEdit",
+                "WorldEdit for Bukkit",
+                "plugins",
+            ),
+        ] {
+            let root = temp.path().join(loader);
+            fs::create_dir(&root).unwrap();
+            let mut jar = zip::ZipWriter::new(fs::File::create(root.join("server.jar")).unwrap());
+            for (name, bytes) in [
+                (
+                    "META-INF/MANIFEST.MF",
+                    format!("Main-Class: {main_class}\n").as_str(),
+                ),
+                (
+                    "install.properties",
+                    "game-version=1.20.1\nfabric-loader-version=0.16.0\n",
+                ),
+                ("version.json", r#"{"id":"1.20.1"}"#),
+            ] {
+                if name == "install.properties" && loader != "fabric" {
+                    continue;
+                }
+                jar.start_file(name, zip::write::SimpleFileOptions::default())
+                    .unwrap();
+                jar.write_all(bytes.as_bytes()).unwrap();
+            }
+            jar.finish().unwrap();
+            let id = relay(&data, json!({"op":"register","root":root})).unwrap()["id"].clone();
+            let group = json!({"op":"extensionSearch","query":{"source":"curseforge-v1","category":"mod","search":term,"game_version":"1.20.1","loader":loader}});
+            let page = call(group).await.unwrap();
+            let project = page["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|p| p["title"] == exact_title)
+                .unwrap();
+            let files = call(json!({"op":"extensionFiles","query":{"source":"curseforge-v1","project_id":project["project_id"],"game_version":"1.20.1","loader":loader}})).await.unwrap();
+            let file = files["files"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["availability"] == "compatibility_unknown")
+                .unwrap();
+            let choice = json!({"source":"curseforge-v1","project_id":project["project_id"],"file_id":file["file_id"],"file_name":file["file_name"],"game_version":"1.20.1","loader":loader,"sha1":file["checksum"]["value"]});
+            let saved = call(json!({"op":"extensionAcquire","choice":choice,"id":id,"stage":true}))
+                .await
+                .unwrap();
+            let shelf = call(json!({"op":"extensionLibrary"})).await.unwrap();
+            assert!(shelf["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|r| r["key"] == saved["key"]));
+            let pending = relay(&data, json!({"op":"pending","id":id})).unwrap();
+            assert_eq!(pending["changes"][0]["choice"], choice);
+            assert!(!root
+                .join(folder)
+                .join(choice["file_name"].as_str().unwrap())
+                .exists());
+            println!(
+                "signed {loader}: {} staged without applying",
+                file["file_name"]
+            );
+        }
         if parent.is_some() {
             println!(
                 "isolated signed catalog evidence: {}",

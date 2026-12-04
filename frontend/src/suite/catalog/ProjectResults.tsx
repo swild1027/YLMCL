@@ -6,7 +6,7 @@ import type { ResourceProject, ResourceSource } from "../../lib/acquisition";
 import { useCatalogFeed, projectIdentity } from "../../lib/useCatalogFeed";
 import { projectTags, downloadsLabel } from "../../lib/resourcePresentation";
 import type { PageContext } from "../contract";
-import { Art, type Filters } from "./shared";
+import { Art, catalogSource, type Filters } from "./shared";
 import { FeedEnd } from "./FeedEnd";
 
 type Open = (project: ResourceProject, button: HTMLButtonElement) => void;
@@ -78,7 +78,7 @@ export function ProjectResults({
     [ctx, filters],
   );
   const feed = useCatalogFeed({
-    sources: [filters.group === "mod" ? filters.source : "modrinth-v2"],
+    sources: [catalogSource(filters)],
     keyOf: projectIdentity,
     load,
     browsing,

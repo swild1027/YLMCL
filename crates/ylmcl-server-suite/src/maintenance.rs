@@ -76,7 +76,10 @@ pub(crate) fn stage_plugin(
             return Err("文件校验不符，请重新下载".into());
         }
     }
-    let meta = plugins::describe(tmp.path())?;
+    // A generic CurseForge Bukkit-category file may in fact be Paper-only.
+    // Bind the descriptor check to the recorded platform, including for reuse.
+    let allow_paper = choice.is_none_or(|c| c.loader == "paper");
+    let meta = plugins::describe_for(tmp.path(), allow_paper)?;
     let name = meta["name"].as_str().ok_or("缺少插件名称")?;
     let inventory = plugins::scan(root, true)?;
     if inventory.as_array().into_iter().flatten().any(|r| {

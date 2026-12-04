@@ -63,6 +63,15 @@ async fn fetch_source(
     Ok(Some(value))
 }
 
+fn plugin_query(query: &ResourceQuery, server: bool) -> bool {
+    server
+        && query.category == AcquisitionCategory::Mod
+        && query
+            .loader
+            .as_deref()
+            .is_some_and(crate::server_creation::plugin_platform)
+}
+
 fn query_url(
     config: &AppConfig,
     query: &ResourceQuery,
@@ -73,6 +82,7 @@ fn query_url(
     let mut facets: Vec<Vec<String>> = Vec::new();
     // Modrinth represents data packs as mods with the datapack loader.
     let project_type = match query.category {
+        AcquisitionCategory::Mod if plugin_query(query, server) => "plugin",
         AcquisitionCategory::Mod | AcquisitionCategory::DataPack => "mod",
         AcquisitionCategory::Modpack => "modpack",
         AcquisitionCategory::ShaderPack => "shader",
@@ -151,7 +161,11 @@ fn files_url(
     Ok(url)
 }
 
-fn project_from_hit(hit: &Value, category: AcquisitionCategory) -> Option<ResourceProject> {
+fn project_from_hit(
+    hit: &Value,
+    category: AcquisitionCategory,
+    plugin: bool,
+) -> Option<ResourceProject> {
     let project_id = hit.get("project_id").and_then(Value::as_str)?;
     if project_id.is_empty() {
         return None;
@@ -162,6 +176,7 @@ fn project_from_hit(hit: &Value, category: AcquisitionCategory) -> Option<Resour
         .unwrap_or(project_id);
     let (localized_title, mcmod_url) = resource_names::labels(slug);
     let path = match category {
+        AcquisitionCategory::Mod if plugin => "plugin",
         AcquisitionCategory::Mod => "mod",
         AcquisitionCategory::Modpack => "modpack",
         AcquisitionCategory::ShaderPack => "shader",
@@ -413,7 +428,7 @@ async fn search(
     })?;
     let items: Vec<ResourceProject> = hits
         .iter()
-        .filter_map(|hit| project_from_hit(hit, query.category))
+        .filter_map(|hit| project_from_hit(hit, query.category, plugin_query(&query, server)))
         .collect();
     let total = value.get("total_hits").and_then(Value::as_u64);
     let offset = query.page.offset;
@@ -533,7 +548,10 @@ pub(crate) async fn list_files(
         source_id: MODRINTH_SOURCE_ID.to_string(),
         project_id: request.project_id.clone(),
         game_version: request.game_version.clone(),
-        loader: request.loader.clone(),
+        loader: request
+            .loader
+            .clone()
+            .filter(|l| suffix.is_none() || server_loader_family(l).len() == 1),
         available_loaders,
         page: PageInfo {
             offset: request.page.offset,
@@ -934,6 +952,7 @@ pub(crate) async fn server_extension_identity(
     client: &reqwest::Client,
     config: &AppConfig,
     id: &str,
+    loader: &str,
 ) -> Result<(String, Option<String>), CommandError> {
     if id.is_empty()
         || id.len() > 64
@@ -949,7 +968,9 @@ pub(crate) async fn server_extension_identity(
         .await?
         .ok_or_else(|| CommandError::invalid_argument("来源已移除此项目"))?;
     if project["id"] != id
-        || project["project_type"] != "mod"
+        || !(project["project_type"] == "mod"
+            || (crate::server_creation::plugin_platform(loader)
+                && project["project_type"] == "plugin"))
         || !matches!(
             project["server_side"].as_str(),
             Some("required" | "optional")
@@ -1183,6 +1204,39 @@ mod tests {
                 facets.contains("categories:datapack"),
                 category == AcquisitionCategory::DataPack
             );
+        }
+    }
+
+    #[test]
+    fn plugin_search_does_not_intersect_the_mod_class_with_plugin_platforms() {
+        for (loader, expected) in [
+            ("paper", "plugin"),
+            ("spigot", "plugin"),
+            ("bukkit", "plugin"),
+            ("fabric", "mod"),
+        ] {
+            let query = ResourceQuery {
+                source: Default::default(),
+                category: AcquisitionCategory::Mod,
+                search: String::new(),
+                game_version: Some("1.20.1".into()),
+                loader: Some(loader.into()),
+                page: PageRequest {
+                    offset: 120,
+                    limit: 12,
+                },
+            };
+            let url = query_url(&config(), &query, true).unwrap();
+            let facets = url.query_pairs().find(|(k, _)| k == "facets").unwrap().1;
+            let groups: Vec<Vec<String>> = serde_json::from_str(&facets).unwrap();
+            assert_eq!(groups[0], [format!("project_type:{expected}")]);
+            assert!(groups.contains(&vec!["versions:1.20.1".into()]));
+            assert!(groups.contains(
+                &server_loader_family(loader)
+                    .into_iter()
+                    .map(|l| format!("categories:{l}"))
+                    .collect()
+            ));
         }
     }
 

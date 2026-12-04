@@ -526,3 +526,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F107 · 没有模组 ID 不等于两个文件无法比对
 
 2026-12-04，Windows 同一批既有实例：旧 GTNH 对单记录 0 个模组、229 个未知。共用 JAR 读取器没查根目录 mcmod.info；GTL 的行尾注释被手写 TOML 读取逻辑带进 ID。对单还会将无可用 ID 的文件整个略过，尽管已经读到了内容指纹。新版 GTNH 为 220 个有身份 + 9 个只按内容比，合计 229 个。旧清单已省略的指纹不能反推出；文件相同不证明服务器会放行。[读取](../crates/ylmcl-app/src/mods.rs) · [文件匹配](../crates/ylmcl-app/src/checklist/files.rs) · [独立反例](../crates/ylmcl-app/tests/play_checklist.rs)
+
+## F108 · 服务端插件的第一页能显示，不代表查的是插件目录
+
+2026-12-04，服主插件页使用 Modrinth v2，Paper、全部 MC 版本、空关键词，要求服务端 required/optional。错误的 `project_type:mod` 与 Paper/Spigot/Bukkit 标签取交集，公开来源当时返回 109 项，最后是 LiveChat，准确复现截图；同条件查 `project_type:plugin` 返回 19,951 项。这不是滚动阈值，也不是整个站点只有 109 个插件。CurseForge 的 Bukkit Plugins 为独立 class 5，不接受用 Fabric/Forge 的 modLoaderType 代替核心筛选。签名接口从两来源分别连续读取 11 页、各 132 个不同项目，另验 WorldEdit for Bukkit 文件进入 Paper 的待安装队列。数量会变；不据此保证每份文件支持所有核心或已开服。[分类断言](../crates/ylmcl-app/src/resource_source.rs) · [双源与签名套件验收](../frontend/src-tauri/src/suite_resources.rs)

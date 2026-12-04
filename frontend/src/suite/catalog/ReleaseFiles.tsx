@@ -59,7 +59,10 @@ export function Releases({
         : filters.loader === "spigot"
           ? ["spigot", "bukkit"]
           : [filters.loader];
-    const exact = accepted.find((l) => file.loaders?.includes(l));
+    // Bukkit Plugins is a separate CurseForge class. Untagged files have a
+    // target selected by the operator, not a source-certified loader match.
+    const classOnly = filters.group === "plugin" && project.source_id === "curseforge-v1" && !file.loaders?.length;
+    const exact = classOnly ? filters.loader : accepted.find((l) => file.loaders?.includes(l));
     if (!exact) return;
     const choice: ExtensionChoice = {
       source: project.source_id,
@@ -340,6 +343,7 @@ function FileBatch({
               )}
               <small>
                 {backupSize(file.size_bytes)} · {dateLabel(file.published_at)}
+                {project.source_id === "curseforge-v1" && !file.loaders?.length && " · 来源未标注具体核心"}
               </small>
               {!!deps.length && (
                 <div className="catalog-deps">
