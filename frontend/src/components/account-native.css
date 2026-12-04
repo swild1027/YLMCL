@@ -151,3 +151,7 @@
   .auth-result .button { grid-column: 1 / -1; }
   .device-code-panel code { font-size: 24px; letter-spacing: 2px; }
 }
+
+.native-account-list .account-family-heading { margin: .85rem 0 .2rem; }
+.native-account-list .account-family-heading h4 { margin: 0; }
+.native-account-list .form-stack { padding-block: .65rem; }

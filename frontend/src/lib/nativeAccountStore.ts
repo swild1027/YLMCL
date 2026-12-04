@@ -90,6 +90,7 @@ export function createNativeAccountStore(adapter: NativeAccountsGateway) {
 
   const actions = {
     refresh,
+    createOffline: (name:string)=>mutate(()=>adapter.createOffline(name)),
     selectAccount: (accountId: string) =>
       mutate(() => adapter.select(accountId)),
     clearSelection: () => mutate(() => adapter.clearSelection()),
@@ -133,6 +134,7 @@ export function useNativeAccounts() {
       state.accounts.find(
         (account) => account.account_id === state.selectedAccountId,
       ) ?? null,
+    createOffline:nativeAccountStore.createOffline,
     selectAccount: nativeAccountStore.selectAccount,
     clearSelection: nativeAccountStore.clearSelection,
     removeAccount: nativeAccountStore.removeAccount,

@@ -11,6 +11,17 @@ export type AuthState =
   | "expired"
   | "cancelled";
 
+export const nativeAccountKind = (id?: string) =>
+  !id || id.startsWith("offline-")
+    ? "offline"
+    : id.startsWith("littleskin-")
+      ? "littleskin"
+      : "microsoft";
+export const accountKindLabel = (id?: string) =>
+  ({ offline: "离线身份", littleskin: "LittleSkin", microsoft: "微软正版" })[
+    nativeAccountKind(id)
+  ];
+
 export interface AccountSummary {
   account_id: string;
   player_name: string;
@@ -40,6 +51,7 @@ export interface StartAuthRequest {
 
 export interface NativeAccountsGateway {
   list(): Promise<AccountsResponse>;
+  createOffline(name: string): Promise<AccountsResponse>;
   start(request?: StartAuthRequest): Promise<AuthAttemptSnapshot>;
   status(attemptId: string): Promise<AuthAttemptSnapshot>;
   cancel(attemptId: string): Promise<AuthAttemptSnapshot>;
@@ -81,6 +93,10 @@ export const nativeAccounts: NativeAccountsGateway = {
   async cancel(attemptId) {
     const { invoke } = await import("@tauri-apps/api/core");
     return invoke("cancel_auth", { request: { attempt_id: attemptId } });
+  },
+  async createOffline(name) {
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke("create_offline_account", { name });
   },
   async select(accountId) {
     const { invoke } = await import("@tauri-apps/api/core");

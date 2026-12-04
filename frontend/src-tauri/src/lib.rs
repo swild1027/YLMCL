@@ -124,8 +124,8 @@ pub fn run() -> tauri::Result<()> {
                 let icon = (|| {
                     if digest.len() != 40 || !digest.bytes().all(|b| b.is_ascii_hexdigit()) {return None}
                     let mut bytes = Vec::new();
-                    std::fs::File::open(data.join("cache/rasters").join(digest)).ok()?.take(262145).read_to_end(&mut bytes).ok()?;
-                    (bytes.len() <= 262144 && bytes.starts_with(b"\x89PNG\r\n\x1a\n")).then_some(bytes)
+                    std::fs::File::open(data.join("cache/rasters").join(digest)).ok()?.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes).ok()?;
+                    (bytes.len() <= 4 * 1024 * 1024 && bytes.starts_with(b"\x89PNG\r\n\x1a\n")).then_some(bytes)
                 })();
                 let status = if icon.is_some(){200}else{404};
                 responder.respond(tauri::http::Response::builder().status(status).header("Content-Type","image/png")
@@ -206,6 +206,7 @@ pub fn run() -> tauri::Result<()> {
             accounts::cancel_auth,
             accounts::list_accounts,
             accounts::select_account,
+            accounts::create_offline_account,
             accounts::remove_account,
             accounts::clear_account_selection,
             accounts::open_auth_verification,
@@ -252,6 +253,7 @@ pub fn run() -> tauri::Result<()> {
             checklist::save_environment_recipe,
             instances::instance_log_tail,
             appearance::get_appearance,
+            appearance::get_account_skin,
             window_memory::foreground_cursor,
             versions::list_version_pools,
             versions::version_scan_bootstrap,

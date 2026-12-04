@@ -6,6 +6,11 @@ use ylmcl_contract::{AppearanceSnapshot, AppearanceTarget, CommandError, UpdateA
 use crate::instances::with_service;
 
 fn view(service: &AppService, mut snapshot: AppearanceSnapshot) -> Result<Value, CommandError> {
+    let legacy = snapshot.png.as_ref().is_some_and(|p| {
+        p.len() >= 24
+            && u32::from_be_bytes(p[16..20].try_into().unwrap()) / 2
+                == u32::from_be_bytes(p[20..24].try_into().unwrap())
+    });
     let digest = snapshot
         .png
         .take()
@@ -13,6 +18,7 @@ fn view(service: &AppService, mut snapshot: AppearanceSnapshot) -> Result<Value,
         .transpose()?;
     let mut result = serde_json::json!(snapshot);
     if let Some(digest) = digest {
+        result["legacy"] = Value::Bool(legacy);
         result["image_digest"] = Value::String(digest);
     }
     Ok(result)
@@ -22,11 +28,27 @@ fn view(service: &AppService, mut snapshot: AppearanceSnapshot) -> Result<Value,
 pub async fn get_appearance(
     app: AppHandle,
     target: AppearanceTarget,
+    preview: Option<bool>,
 ) -> Result<Value, CommandError> {
     with_service(app, move |service| {
-        view(service, service.appearance(target)?)
+        view(
+            service,
+            service.local_appearance(target, preview.unwrap_or(false))?,
+        )
     })
     .await
+}
+
+#[tauri::command]
+pub async fn get_account_skin(
+    service: tauri::State<'_, std::sync::Arc<AppService>>,
+    account_id: String,
+) -> Result<Value, CommandError> {
+    let snapshot = service.equipped_account_skin(account_id).await?;
+    let service = service.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || view(&service, snapshot))
+        .await
+        .map_err(|e| CommandError::invalid_argument(e.to_string()))?
 }
 
 #[tauri::command]
@@ -34,6 +56,7 @@ pub async fn update_appearance(
     app: AppHandle,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Value, CommandError> {
+    let preview = request.headers().get("x-preview").is_some_and(|v| v == "1");
     let header = request
         .headers()
         .get("x-appearance")
@@ -52,7 +75,7 @@ pub async fn update_appearance(
     }
     update.png = (!bytes.is_empty()).then(|| bytes.clone());
     with_service(app, move |service| {
-        view(service, service.update_appearance(update)?)
+        view(service, service.update_local_appearance(update, preview)?)
     })
     .await
 }

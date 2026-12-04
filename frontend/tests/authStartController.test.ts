@@ -29,6 +29,7 @@ function gateway(start: () => Promise<AuthAttemptSnapshot>, cancelled: string[])
       cancelled.push(id);
       return { ...waiting, state: "cancelled" };
     },
+    async createOffline() { return emptyAccounts; },
     async select() { return emptyAccounts; },
     async clearSelection() { return emptyAccounts; },
     async remove() { return emptyAccounts; },

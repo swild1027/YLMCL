@@ -10,12 +10,14 @@ import {
   ShieldCheck,
   Trash2,
 } from "lucide-react";
-import SkinAvatar from "./SkinAvatar";
-import { nativeAppearance } from "../lib/nativeAppearanceGateway";
-import { appearanceAccount } from "../lib/nativeAppearanceStore";
+import AccountFace from "./AccountFace";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
-import type { Account } from "../lib/types";
-import { nativeAccounts } from "../lib/nativeAccountsGateway";
+import {
+  accountKindLabel,
+  nativeAccountKind,
+  nativeAccounts,
+  type AccountSummary,
+} from "../lib/nativeAccountsGateway";
 import type { AuthAttemptSnapshot } from "../lib/nativeAccountsGateway";
 import {
   cancelActiveAuthAttempt,
@@ -26,40 +28,6 @@ import { useNativeAccounts } from "../lib/nativeAccountStore";
 import { createAuthStartController } from "../lib/authStartController";
 import { getErrorMessage } from "../lib/gateway";
 import "./account-native.css";
-
-function AccountFace({
-  name,
-  type,
-  accountId,
-  instanceId,
-}: {
-  name: string;
-  type: Account["type"];
-  accountId?: string;
-  instanceId?: string;
-}) {
-  const [appearance, setAppearance] = useState<Account>();
-  useEffect(() => {
-    let active = true;
-    const target = accountId
-      ? { kind: "account" as const, id: accountId }
-      : instanceId
-        ? { kind: "instance" as const, id: instanceId }
-        : { kind: "offline" as const };
-    void nativeAppearance.get(target).then(
-      (snapshot) => {
-        if (active) setAppearance(appearanceAccount(snapshot));
-      },
-      () => {
-        if (active) setAppearance(undefined);
-      },
-    );
-    return () => {
-      active = false;
-    };
-  }, [accountId, instanceId]);
-  return <SkinAvatar account={{ name, type, skin: appearance?.skin }} />;
-}
 
 export default function NativeAccountDialog({
   onClose,
@@ -77,6 +45,7 @@ export default function NativeAccountDialog({
     refresh,
     selectAccount,
     clearSelection,
+    createOffline,
     removeAccount,
   } = useNativeAccounts();
   const { selectedInstance } = useNativeInstances();
@@ -86,6 +55,8 @@ export default function NativeAccountDialog({
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
   const [removing, setRemoving] = useState("");
+  const [addLocal, setAddLocal] = useState(false);
+  const [newName, setNewName] = useState("");
   const [littleSkinOpen, setLittleSkinOpen] = useState(false);
   const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
@@ -223,6 +194,86 @@ export default function NativeAccountDialog({
     setError("");
   };
   const activeAttempt = attempt && !isTerminalAuthState(attempt.state);
+  function savedRow(account: AccountSummary) {
+    const selected = account.account_id === selectedAccountId;
+    const offline = nativeAccountKind(account.account_id) === "offline";
+    const littleSkin = account.account_id.startsWith("littleskin-");
+    return (
+      <article
+        className={`native-account-row ${selected ? "selected" : ""}`}
+        key={account.account_id}
+      >
+        <button
+          className="native-account-select"
+          aria-pressed={selected}
+          disabled={busy !== "" || refreshing}
+          onClick={() => {
+            if (account.needs_reauth) {
+              if (littleSkin) {
+                setUsername(account.player_name);
+                setLittleSkinOpen(true);
+              } else void startAuthorization();
+            } else if (!selected)
+              void choose(account.account_id, account.player_name);
+          }}
+        >
+          <AccountFace
+            name={account.player_name}
+            accountId={account.account_id}
+          />
+          <span className="account-card-copy">
+            <strong>{account.player_name}</strong>
+            <small>
+              {accountKindLabel(account.account_id)}
+              {selected && " · 当前默认"}
+              {account.needs_reauth ? " · 需重新登录" : ""}
+            </small>
+          </span>
+          {selected && <Check className="account-current" size={16} />}
+        </button>
+        <button
+          className="icon-button"
+          aria-label={`移除账号 ${account.player_name}`}
+          disabled={busy !== ""}
+          onClick={() => setRemoving(account.account_id)}
+        >
+          <Trash2 size={16} />
+        </button>
+        {removing === account.account_id && (
+          <div className="account-remove-confirm">
+            <p>
+              从本机移除 {account.player_name}？
+              {offline && "不会删除皮肤或存档。"}
+            </p>
+            <div className="button-group">
+              <button className="button" onClick={() => setRemoving("")}>
+                保留
+              </button>
+              <button
+                className="button danger-button"
+                disabled={busy !== ""}
+                onClick={async () => {
+                  setBusy(`remove:${account.account_id}`);
+                  setError("");
+                  try {
+                    await removeAccount(account.account_id);
+                    setRemoving("");
+                    notify(`已从本机移除 ${account.player_name}`);
+                  } catch (cause) {
+                    setError(getErrorMessage(cause));
+                  } finally {
+                    setBusy("");
+                  }
+                }}
+              >
+                确认移除
+              </button>
+            </div>
+          </div>
+        )}
+      </article>
+    );
+  }
   return (
     <>
       <div className="native-account-layout">
@@ -299,7 +350,10 @@ export default function NativeAccountDialog({
                 <ShieldCheck size={28} aria-hidden="true" />
                 <div>
                   <h3>已收到授权，正在确认账号</h3>
-                  <p>正在核对 Minecraft Java 版资格和游戏角色。留在这里等结果，不用再次输入设备码。</p>
+                  <p>
+                    正在核对 Minecraft Java
+                    版资格和游戏角色。留在这里等结果，不用再次输入设备码。
+                  </p>
                 </div>
               </div>
             ) : (
@@ -410,6 +464,19 @@ export default function NativeAccountDialog({
               <p role="status">正在读取本机账号…</p>
             ) : (
               <div className="native-account-list">
+                <div className="section-heading account-family-heading">
+                  <h4>离线身份</h4>
+                  <button
+                    className="text-button"
+                    disabled={!!busy || addLocal}
+                    onClick={() => {
+                      setAddLocal(true);
+                      setError("");
+                    }}
+                  >
+                    添加离线身份
+                  </button>
+                </div>
                 <article
                   className={`native-account-row ${selectedAccountId ? "" : "selected"}`}
                 >
@@ -423,104 +490,79 @@ export default function NativeAccountDialog({
                   >
                     <AccountFace
                       name={offlineName}
-                      type="offline"
                       instanceId={selectedInstance?.id}
                     />
                     <span className="account-card-copy">
                       <strong>{offlineName}</strong>
-                      <small>实例离线身份{!selectedAccountId && " · 当前默认"}</small>
+                      <small>
+                        实例离线身份{!selectedAccountId && " · 当前默认"}
+                      </small>
                     </span>
                     {!selectedAccountId && (
                       <Check className="account-current" size={16} />
                     )}
                   </button>
                 </article>
-                {accounts.map((account) => {
-                  const selected = account.account_id === selectedAccountId;
-                  const littleSkin =
-                    account.account_id.startsWith("littleskin-");
-                  return (
-                    <article
-                      className={`native-account-row ${selected ? "selected" : ""}`}
-                      key={account.account_id}
-                    >
+                {accounts
+                  .filter((a) => nativeAccountKind(a.account_id) === "offline")
+                  .map(savedRow)}
+                {addLocal && (
+                  <form
+                    className="form-stack"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      setBusy("add-offline");
+                      setError("");
+                      void createOffline(newName)
+                        .then(() => {
+                          setAddLocal(false);
+                          setNewName("");
+                          notify("已切换到新的离线身份");
+                        })
+                        .catch((e) => setError(getErrorMessage(e)))
+                        .finally(() => setBusy(""));
+                    }}
+                  >
+                    <label className="field">
+                      离线玩家名
+                      <input
+                        autoFocus
+                        value={newName}
+                        minLength={3}
+                        maxLength={16}
+                        pattern="[A-Za-z0-9_]{3,16}"
+                        required
+                        placeholder="3–16 位英文字母、数字或下划线"
+                        onChange={(e) => setNewName(e.target.value)}
+                      />
+                    </label>
+                    <small>
+                      每个名字都有独立的 UUID
+                      和皮肤。在同一世界换名，背包和进度可能不同。
+                    </small>
+                    <div className="button-group">
                       <button
-                        className="native-account-select"
-                        aria-pressed={selected}
-                        disabled={busy !== "" || refreshing}
-                        onClick={() => {
-                          if (account.needs_reauth) {
-                            if (littleSkin) {
-                              setUsername(account.player_name);
-                              setLittleSkinOpen(true);
-                            } else void startAuthorization();
-                          } else if (!selected)
-                            void choose(
-                              account.account_id,
-                              account.player_name,
-                            );
-                        }}
+                        type="submit"
+                        className="button button-primary"
+                        disabled={!!busy}
                       >
-                        <AccountFace
-                          name={account.player_name}
-                          type={littleSkin ? "littleskin" : "microsoft"}
-                          accountId={account.account_id}
-                        />
-                        <span className="account-card-copy">
-                          <strong>{account.player_name}</strong>
-                          <small>
-                            {littleSkin ? "LittleSkin" : "微软正版"}
-                             {selected && " · 当前默认"}
-                            {account.needs_reauth ? " · 需重新登录" : ""}
-                          </small>
-                        </span>
-                        {selected && (
-                          <Check className="account-current" size={16} />
-                        )}
+                        添加并设为默认
                       </button>
                       <button
-                        className="icon-button"
-                        aria-label={`移除账号 ${account.player_name}`}
-                        disabled={busy !== ""}
-                        onClick={() => setRemoving(account.account_id)}
+                        type="button"
+                        className="button"
+                        disabled={!!busy}
+                        onClick={() => setAddLocal(false)}
                       >
-                        <Trash2 size={16} />
+                        取消
                       </button>
-                      {removing === account.account_id && (
-                        <div className="account-remove-confirm">
-                          <p>从本机移除 {account.player_name}？</p>
-                          <div className="button-group">
-                            <button
-                              className="button"
-                              onClick={() => setRemoving("")}
-                            >
-                              保留
-                            </button>
-                            <button
-                              className="button danger-button"
-                              disabled={busy !== ""}
-                              onClick={async () => {
-                                setBusy(`remove:${account.account_id}`);
-                                setError("");
-                                try {
-                                  await removeAccount(account.account_id);
-                                  setRemoving("");
-                                  notify(`已从本机移除 ${account.player_name}`);
-                                } catch (cause) {
-                                  setError(getErrorMessage(cause));
-                                } finally {
-                                  setBusy("");
-                                }
-                              }}
-                            >
-                              确认移除
-                            </button>
-                          </div>
-                        </div>
-                      )}
-                    </article>
-                  );
-                })}
+                    </div>
+                  </form>
+                )}
+                <h4 className="account-family-heading">在线账号</h4>
+                {accounts
+                  .filter((a) => nativeAccountKind(a.account_id) !== "offline")
+                  .map(savedRow)}
               </div>
             )}
             {littleSkinOpen && (
@@ -565,16 +607,34 @@ export default function NativeAccountDialog({
       <footer className="dialog-footer">
         {!attempt && !profileChoice && (
           <small className="account-saved-count">
-            已保存 {accounts.length} 个在线账号
+            已保存{" "}
+            {
+              accounts.filter(
+                (a) => nativeAccountKind(a.account_id) === "offline",
+              ).length
+            }{" "}
+            个离线身份 ·{" "}
+            {
+              accounts.filter(
+                (a) => nativeAccountKind(a.account_id) !== "offline",
+              ).length
+            }{" "}
+            个在线账号
           </small>
         )}
         <button
           className="button"
-          onClick={() => (attempt || profileChoice ? returnToAccounts() : closeDialog())}
+          onClick={() =>
+            attempt || profileChoice ? returnToAccounts() : closeDialog()
+          }
         >
-          {attempt || profileChoice
-            ? <><ArrowLeft size={15} aria-hidden="true" /> 返回账号列表</>
-            : "关闭"}
+          {attempt || profileChoice ? (
+            <>
+              <ArrowLeft size={15} aria-hidden="true" /> 返回账号列表
+            </>
+          ) : (
+            "关闭"
+          )}
         </button>
         {activeAttempt ? (
           <button

@@ -40,9 +40,10 @@ function VersionLoginPreference({
   const accounts = useNativeAccounts();
   const online = typeof value === "object" ? value.online : undefined;
   const accountId = online?.account_id ?? "";
+  const onlineAccounts = accounts.accounts.filter(a=>!a.account_id.startsWith("offline-"));
   const storedAccountMissing =
     accountId &&
-    !accounts.accounts.some((account) => account.account_id === accountId);
+    !onlineAccounts.some((account) => account.account_id === accountId);
   return (
     <>
       <label className="version-field">
@@ -85,7 +86,7 @@ function VersionLoginPreference({
             {storedAccountMissing && (
               <option value={accountId}>已保存账号不可用</option>
             )}
-            {accounts.accounts.map((account) => (
+            {onlineAccounts.map((account) => (
               <option key={account.account_id} value={account.account_id}>
                 {account.player_name}
                 {account.needs_reauth ? "（需重新授权）" : ""}

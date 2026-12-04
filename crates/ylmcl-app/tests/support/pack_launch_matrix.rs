@@ -95,7 +95,7 @@ async fn all_distribution_adapters_start_a_real_jvm() {
     )]);
     let server = MockServer::start().await;
     let profile = json!({"id":"1.20.1","type":"release","mainClass":"LaunchWitness","javaVersion":{"majorVersion":17},
-      "arguments":{"game":["--gameDir","${game_directory}","--assetsDir","${assets_root}","--index","${assets_index_name}"],"jvm":["-cp","${classpath}"]},
+      "arguments":{"game":["--gameDir","${game_directory}","--assetsDir","${assets_root}","--index","${assets_index_name}","--username","${auth_player_name}","--uuid","${auth_uuid}","--userType","${user_type}"],"jvm":["-cp","${classpath}"]},
       "downloads":{"client":{"url":server.url("/fixture.jar"),"sha1":ylmcl_storage::sha1_hex(&jar),"size":jar.len()}},
       "libraries":[],"assetIndex":{"id":"compat","url":server.url("/index"),"sha1":ylmcl_storage::sha1_hex(br#"{"objects":{}}"#),"size":14}});
     server.set("/manifest.json", manifest_document(&server, "1.20.1"));
@@ -189,7 +189,7 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                 );
             }
             let mut launch = LaunchRequest::new("", "");
-            launch.instance_id = Some(id);
+            launch.instance_id = Some(id.clone());
             launch.wait = true;
             launch.timeout_ms = Some(30000);
             let report = app
@@ -201,6 +201,23 @@ async fn all_distribution_adapters_start_a_real_jvm() {
                 fs::read_to_string(report.game_dir.join("compat-witness.txt")).unwrap(),
                 "ok"
             );
+            if format == "client" && !with_icon {
+                for name in ["Builder_One","ExplorerTwo"] {
+                    let accounts = app.create_offline_account(name).unwrap();
+                    let mut request = LaunchRequest::new("","");
+                    request.instance_id = Some(id.clone());
+                    request.account_id = accounts.selected_account_id;
+                    request.wait = true;
+                    request.timeout_ms = Some(30000);
+                    fs::rename(report.game_dir.join("compat-witness.txt"),report.game_dir.join(format!("before-{name}.txt"))).unwrap();
+                    let result = app.launch(request).await.unwrap();
+                    assert_eq!(result.exit_code,Some(0));
+                    let actual = fs::read_to_string(result.game_dir.join("identity-witness.txt")).unwrap();
+                    assert_eq!(actual,format!("{name}\n{}\nlegacy",ylmcl_core::offline_uuid(name).replace('-', "")));
+                }
+                app.clear_account_selection().unwrap();
+                println!("two named offline identities verified by the same instance JVM");
+            }
             println!("{format} (icon={with_icon}): cover, import, install, JVM arguments, asset index, working directory and natural exit verified");
         }
     }

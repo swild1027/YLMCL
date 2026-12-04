@@ -76,6 +76,14 @@ pub async fn list_accounts(app: AppHandle) -> Result<AccountsResponse, CommandEr
 }
 
 #[tauri::command]
+pub async fn create_offline_account(
+    app: AppHandle,
+    name: String,
+) -> Result<AccountsResponse, CommandError> {
+    with_service(app, move |service| service.create_offline_account(&name)).await
+}
+
+#[tauri::command]
 pub async fn select_account(
     app: AppHandle,
     request: AccountTargetRequest,

@@ -379,6 +379,10 @@ impl AppService {
             .await
     }
 
+    pub fn create_offline_account(&self,name:&str)->Result<AccountsResponse,CommandError>{
+        self.require_auth()?.create_offline(name)
+    }
+
     pub fn select_account(
         &self,
         request: &AccountTargetRequest,

@@ -1,13 +1,16 @@
 import { useEffect, useSyncExternalStore } from "react";
+import { nativeAccountKind } from "./nativeAccountsGateway";
 import { getErrorMessage } from "./gateway";
 import {
   appearanceTargetKey,
+  usesPreview,
+  invalidateEquipped,
   nativeAppearance,
   type AppearanceSnapshot,
   type AppearanceTarget,
   type NativeAppearanceGateway,
 } from "./nativeAppearanceGateway";
-import { ALEX_SKIN, DEFAULT_SKIN } from "./skins";
+import { ALEX_SKIN, DEFAULT_SKIN, defaultIdentitySkin } from "./skins";
 import type { Account, PlayerSkin } from "./types";
 
 interface NativeAppearanceSnapshot {
@@ -21,20 +24,29 @@ interface NativeAppearanceSnapshot {
 export function appearanceAccount(snapshot: AppearanceSnapshot): Account {
   const skin: PlayerSkin = snapshot.image_digest
     ? {
-        source: `http://raster.localhost/${snapshot.image_digest}`,
+        source:
+          snapshot.normalized_source ??
+          `http://raster.localhost/${snapshot.image_digest}`,
         model: snapshot.model,
-        origin: "local",
-        label: "此身份的本地皮肤",
+        origin: snapshot.source === "account" ? "account" : "local",
+        label:
+          snapshot.source === "account"
+            ? "账号当前穿戴的皮肤"
+            : "此身份的本地皮肤",
       }
-    : {
-        source: snapshot.model === "slim" ? ALEX_SKIN : DEFAULT_SKIN,
-        model: snapshot.model,
-        origin: "local",
-        label: snapshot.model === "slim" ? "默认 Alex" : "默认 Steve",
-      };
+    : snapshot.default_uuid
+      ? defaultIdentitySkin(snapshot.default_uuid)
+      : {
+          source: snapshot.model === "slim" ? ALEX_SKIN : DEFAULT_SKIN,
+          model: snapshot.model,
+          origin: "local",
+          label: snapshot.model === "slim" ? "默认 Alex" : "默认 Steve",
+        };
   return {
     name: snapshot.display_name,
-    type: snapshot.target.kind === "account" ? "microsoft" : "offline",
+    type: nativeAccountKind(
+      snapshot.target.kind === "account" ? snapshot.target.id : undefined,
+    ),
     skin,
   };
 }
@@ -55,9 +67,9 @@ export function createNativeAppearanceStore(adapter: NativeAppearanceGateway) {
     snapshot = { ...snapshot, ...patch };
     subscribers.forEach((listener) => listener());
   };
-  function load(target: AppearanceTarget): Promise<void> {
+  function load(target: AppearanceTarget, clear = false): Promise<void> {
     const key = appearanceTargetKey(target);
-    if (read?.key === key) return read.promise;
+    if (!clear && read?.key === key) return read.promise;
     const same = key === appearanceTargetKey(snapshot.target);
     const promise: Promise<void> = Promise.resolve()
       .then(() => adapter.get(target))
@@ -78,7 +90,7 @@ export function createNativeAppearanceStore(adapter: NativeAppearanceGateway) {
     read = { key, promise };
     publish({
       target,
-      ...(same ? {} : { account: null }),
+      ...(same && !clear ? {} : { account: null }),
       loading: true,
       error: "",
     });
@@ -92,16 +104,25 @@ export function createNativeAppearanceStore(adapter: NativeAppearanceGateway) {
       return Promise.resolve();
     return load(target);
   }
-  async function update(target: AppearanceTarget, skin: PlayerSkin | { model: PlayerSkin["model"]; png: Uint8Array } | null) {
-    if (skin && "source" in skin && ![DEFAULT_SKIN, ALEX_SKIN].includes(skin.source))
+  async function update(
+    target: AppearanceTarget,
+    skin: PlayerSkin | { model: PlayerSkin["model"]; png: Uint8Array } | null,
+  ) {
+    if (
+      skin &&
+      "source" in skin &&
+      ![DEFAULT_SKIN, ALEX_SKIN].includes(skin.source)
+    )
       throw new Error("请选择本地 PNG 或内置默认皮肤。");
     const key = appearanceTargetKey(target);
-    const same = key === appearanceTargetKey(snapshot.target);
     const png = skin && "png" in skin ? skin.png : undefined;
+    const preview = usesPreview(target);
+    if (!preview && target.kind==="account" && nativeAccountKind(target.id)!=="offline") throw Error("在线账号只能在提供方换肤，或先开启本地预览。");
     const pending = writeQueue.then(() =>
       adapter.update({
         target,
         model: skin?.model ?? "classic",
+        preview,
         ...(png ? { png } : {}),
       }),
     );
@@ -109,17 +130,14 @@ export function createNativeAppearanceStore(adapter: NativeAppearanceGateway) {
       () => {},
       () => {},
     );
-    if (!same) read = undefined;
     writes += 1;
-    publish({
-      target,
-      ...(same ? {} : { account: null, loading: false }),
-      busy: true,
-      error: "",
-    });
+    publish({ busy: true });
     try {
       const result = await pending;
-      if (key === appearanceTargetKey(snapshot.target)) {
+      if (
+        key === appearanceTargetKey(snapshot.target) &&
+        preview === usesPreview(target)
+      ) {
         read = undefined;
         publish({ account: appearanceAccount(result), loading: false });
       }
@@ -155,15 +173,32 @@ export function useNativeAppearance(target: AppearanceTarget) {
   );
   const key = appearanceTargetKey(target);
   useEffect(() => {
-    void nativeAppearanceStore.ensure(target).catch(() => {});
+    const read =
+      target.kind === "account" && !usesPreview(target)
+        ? nativeAppearanceStore.load
+        : nativeAppearanceStore.ensure;
+    void read(target).catch(() => {});
+  }, [key]);
+  useEffect(() => {
+    if (target.kind !== "account") return;
+    const refresh = () => {
+      if (!usesPreview(target))
+        void nativeAppearanceStore.load(target).catch(() => {});
+    };
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
   }, [key]);
   return {
     ...state,
     ...(appearanceTargetKey(state.target) === key
       ? {}
       : { target, account: null, loading: true, error: "" }),
-    update: (skin: PlayerSkin | { model: PlayerSkin["model"]; png: Uint8Array } | null) =>
-      nativeAppearanceStore.update(target, skin),
-    reload: () => nativeAppearanceStore.load(target),
+    update: (
+      skin: PlayerSkin | { model: PlayerSkin["model"]; png: Uint8Array } | null,
+    ) => nativeAppearanceStore.update(target, skin),
+    reload: (clear = false) => {
+      invalidateEquipped(target);
+      return nativeAppearanceStore.load(target, clear);
+    },
   };
 }

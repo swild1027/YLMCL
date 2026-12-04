@@ -37,6 +37,7 @@ function gateway(
       if (cancel) return cancel(id);
       return { ...waiting, state: "cancelled" };
     },
+    async createOffline() { return emptyAccounts; },
     async select() {
       return emptyAccounts;
     },

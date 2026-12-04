@@ -10,6 +10,8 @@ public class LaunchWitness {
             !Files.isRegularFile(assets.resolve("indexes").resolve(value(argv, "--index") + ".json"))) {
             throw new IllegalStateException("Wrong working directory or asset index");
         }
+        Files.writeString(game.resolve("identity-witness.txt"), String.join("\n",
+            value(argv, "--username"), value(argv, "--uuid"), value(argv, "--userType")));
         Files.writeString(game.resolve("compat-witness.txt"), "ok", StandardOpenOption.CREATE_NEW);
     }
     private static String value(List<String> args, String key) {

@@ -117,3 +117,13 @@ test("a native skin is serialized to the service and default Alex stays a built-
   );
   await assert.rejects(store.update(offline.target, { source:"https://example.invalid/skin.png", model:"classic",origin:"local",label:"test" }));
 });
+
+test("provider textures and vanilla defaults are identity-specific", () => {
+  const little=appearanceAccount({...microsoft,target:{kind:"account",id:"littleskin-sample"},source:"account",image_digest:"a".repeat(40)});
+  assert.equal(little.type,"littleskin");
+  assert.equal(little.skin?.origin,"account");
+  assert.match(little.skin!.source,/raster.localhost/);
+  const skin=appearanceAccount({...offline,default_uuid:"00000000-0000-0000-0000-000000000001"}).skin;
+  assert.equal(skin?.source,"/minecraft/26.2/slim/ari.png");
+  assert.equal(skin?.model,"slim");
+});

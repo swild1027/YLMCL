@@ -26,6 +26,10 @@ def main():
             "alex.png": jar.read("assets/minecraft/textures/entity/player/slim/alex.png"),
             "26.2/ascii.png": jar.read("assets/minecraft/textures/font/ascii.png"),
         }
+        for model in ("slim", "wide"):
+            for name in ("alex", "ari", "efe", "kai", "makena", "noor", "steve", "sunny", "zuri"):
+                if (model, name) not in (("slim","alex"), ("wide","steve")):
+                    files[f"26.2/{model}/{name}.png"] = jar.read(f"assets/minecraft/textures/entity/player/{model}/{name}.png")
         providers = json.loads(jar.read("assets/minecraft/font/include/default.json"))["providers"]
         provider = next(p for p in providers if p.get("file") == "minecraft:font/ascii.png")
         files["26.2/ascii-provider.json"] = (
@@ -46,7 +50,7 @@ def main():
             destination.parent.mkdir(parents=True, exist_ok=True)
             destination.write_bytes(data)
         print(f"{'CHECK' if args.check else 'EXTRACT'} {name}: {len(data)} bytes")
-    print(f"4 assets verified; client SHA-1 {actual}")
+    print(f"{len(files)} assets verified; client SHA-1 {actual}")
 
 
 if __name__ == "__main__":

@@ -44,6 +44,7 @@ function gateway(
     async cancel() {
       return { ...attempt, state: "cancelled" };
     },
+    async createOffline() {return selected;},
     async select() {
       return selected;
     },

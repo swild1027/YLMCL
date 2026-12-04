@@ -19,12 +19,14 @@ export default function PlayerPreviewDialog({
   profile,
   profiles,
   skinPanel,
+  unavailable,
   onClose,
   onAccounts,
 }: {
   profile: Account;
   profiles?: Account[];
   skinPanel?: ReactNode;
+  unavailable?: string;
   onClose: () => void;
   onAccounts: () => void;
 }) {
@@ -83,10 +85,11 @@ export default function PlayerPreviewDialog({
                   : account.type === "microsoft"
                     ? "微软正版"
                     : "LittleSkin"}{" "}
-                · {skin.model === "slim" ? "纤细模型" : "经典模型"}
+                {!unavailable && (
+                  <>· {skin.model === "slim" ? "纤细模型" : "经典模型"}</>
+                )}
               </p>
             </div>
-
           </div>
           <div
             className="skin-orbit"
@@ -153,13 +156,17 @@ export default function PlayerPreviewDialog({
               drag.current = null;
             }}
           >
-            <PlayerModel
-              account={account}
-              interactive
-              yaw={yaw}
-              pitch={pitch}
-              showLayers={layers}
-            />
+            {unavailable ? (
+              <p role="status">{unavailable}</p>
+            ) : (
+              <PlayerModel
+                account={account}
+                interactive
+                yaw={yaw}
+                pitch={pitch}
+                showLayers={layers}
+              />
+            )}
           </div>
           <div className="skin-orbit-controls">
             <button
@@ -202,24 +209,30 @@ export default function PlayerPreviewDialog({
         </div>
         <aside className="skin-preview-info">
           <h3>{skinPanel ? "我的衣柜" : "当前皮肤"}</h3>
-          <p className="skin-label">{skin.label}</p>
-          <p>
-            {account.skin
-              ? skin.origin === "account"
-                ? "账号缓存皮肤"
-                : "此身份的本地外观"
-              : account.type === "offline"
-                ? "尚未设置本地皮肤，使用默认 Steve。"
-                : "在线皮肤尚未同步，目前显示默认 Steve。"}
+          <p className="skin-label">
+            {unavailable ? "尚未取得皮肤" : skin.label}
           </p>
-          {!skinPanel && <button
-            className="button button-primary"
-            onClick={() => setChange((v) => !v)}
-            aria-expanded={change}
-          >
-            <Shirt size={16} />
-            更换皮肤
-          </button>}
+          {!skinPanel && (
+            <p>
+              {account.skin
+                ? skin.origin === "account"
+                  ? "账号缓存皮肤"
+                  : "此身份的本地外观"
+                : account.type === "offline"
+                  ? "尚未设置本地皮肤，使用默认 Steve。"
+                  : "在线皮肤尚未同步，目前显示默认 Steve。"}
+            </p>
+          )}
+          {!skinPanel && (
+            <button
+              className="button button-primary"
+              onClick={() => setChange((v) => !v)}
+              aria-expanded={change}
+            >
+              <Shirt size={16} />
+              更换皮肤
+            </button>
+          )}
           {skinPanel}
           <button
             className="button"
@@ -231,12 +244,14 @@ export default function PlayerPreviewDialog({
             <Users size={16} />
             账号管理
           </button>
-          {!skinPanel && <Reveal open={change}>
+          {!skinPanel && (
+            <Reveal open={change}>
               <SkinChangePanel
                 key={accountIdentity(account)}
                 account={account}
               />
-          </Reveal>}
+            </Reveal>
+          )}
         </aside>
       </div>
     </Dialog>

@@ -1,4 +1,5 @@
 import { ChevronRight, ShieldCheck, UserRound } from "lucide-react";
+import {accountKindLabel,nativeAccountKind} from "../lib/nativeAccountsGateway";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
 
 export default function NativeAccountControls({
@@ -10,16 +11,15 @@ export default function NativeAccountControls({
   const checking = loading || refreshing;
   const unknown = checking || Boolean(error);
   const needsReauth = !unknown && (selectedAccount?.needs_reauth ?? false);
-  const littleSkin =
-    selectedAccount?.account_id.startsWith("littleskin-") ?? false;
+  const kind=nativeAccountKind(selectedAccount?.account_id);
   return (
     <button
-      className={`native-account-control ${selectedAccount ? (littleSkin ? "provider-littleskin" : "provider-microsoft") : "provider-offline"} ${needsReauth || error ? "needs-reauth" : ""}`}
+      className={`native-account-control ${"provider-"+kind} ${needsReauth || error ? "needs-reauth" : ""}`}
       onClick={onAccounts}
       aria-label="管理账号与启动身份"
     >
       <span className="account-provider-icon" aria-hidden="true">
-        {selectedAccount && !littleSkin ? (
+        {kind==="microsoft" ? (
           <ShieldCheck size={19} />
         ) : (
           <UserRound size={19} />
@@ -39,7 +39,7 @@ export default function NativeAccountControls({
             : unknown
               ? "不会假定离线身份"
               : selectedAccount
-                ? `${littleSkin ? "LittleSkin" : "微软正版"} · 当前启动身份`
+                ? `${accountKindLabel(selectedAccount?.account_id)} · 当前启动身份`
                 : "未选择账号"}
         </small>
       </span>

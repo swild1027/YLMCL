@@ -767,6 +767,7 @@ fn resolve_target(
     instance: Option<LoadedInstance>,
 ) -> Result<LaunchTarget, CommandError> {
     let account_type = match identity {
+        Some(who) if who.access_token.is_none() => "offline",
         Some(who) if who.injector.is_some() => "littleskin",
         Some(_) => "microsoft",
         None => "offline",
@@ -868,10 +869,10 @@ fn resolve_target(
                         .map(|who| who.player_uuid.clone())
                         .unwrap_or_else(|| instance.document.identity.uuid.clone()),
                 ),
-                access_token: identity.map(|who| who.access_token.clone()),
+                access_token: identity.and_then(|who| who.access_token.clone()),
                 account_type: account_type.to_owned(),
                 authlib_injector: identity.and_then(|who| who.injector.clone()),
-                client_id: identity.map(|who| who.client_id.clone()),
+                client_id: identity.filter(|who| who.access_token.is_some()).map(|who| who.client_id.clone()),
                 xuid: identity.and_then(|who| who.xuid.clone()),
                 isolation: None,
                 java,
@@ -911,10 +912,10 @@ fn resolve_target(
                     .unwrap_or_else(|| "Player".to_string()),
                 memory_mb: launch_settings::memory_mb(request.memory_mb, None, None)?,
                 uuid: identity.map(|who| who.player_uuid.clone()),
-                access_token: identity.map(|who| who.access_token.clone()),
+                access_token: identity.and_then(|who| who.access_token.clone()),
                 account_type: account_type.to_owned(),
                 authlib_injector: identity.and_then(|who| who.injector.clone()),
-                client_id: identity.map(|who| who.client_id.clone()),
+                client_id: identity.filter(|who| who.access_token.is_some()).map(|who| who.client_id.clone()),
                 xuid: identity.and_then(|who| who.xuid.clone()),
                 isolation: None,
                 java: request.java.clone(),

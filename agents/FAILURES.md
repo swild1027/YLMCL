@@ -530,3 +530,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F108 · 服务端插件的第一页能显示，不代表查的是插件目录
 
 2026-12-04，服主插件页使用 Modrinth v2，Paper、全部 MC 版本、空关键词，要求服务端 required/optional。错误的 `project_type:mod` 与 Paper/Spigot/Bukkit 标签取交集，公开来源当时返回 109 项，最后是 LiveChat，准确复现截图；同条件查 `project_type:plugin` 返回 19,951 项。这不是滚动阈值，也不是整个站点只有 109 个插件。CurseForge 的 Bukkit Plugins 为独立 class 5，不接受用 Fabric/Forge 的 modLoaderType 代替核心筛选。签名接口从两来源分别连续读取 11 页、各 132 个不同项目，另验 WorldEdit for Bukkit 文件进入 Paper 的待安装队列。数量会变；不据此保证每份文件支持所有核心或已开服。[分类断言](../crates/ylmcl-app/src/resource_source.rs) · [双源与签名套件验收](../frontend/src-tauri/src/suite_resources.rs)
+
+## F109 · 账号的本地衣柜并非提供方当前穿戴的皮肤
+
+原生外观曾把所有 account 目标映射成微软账号，展示的是本地衣柜；因此 LittleSkin 角色既可能显示 Steve，也会得到微软换肤入口。新版用已登记 UUID 在各自提供方读取材质，区分真实身份和显式预览；同名微软/LittleSkin 的受控界面分别使用两个公开角色的真实 PNG，覆盖其中一位的预览后核对账号列表头像不变。读取失败并不证明账号穿着 Steve。离线玩家另按名字生成 UUID、保存本地皮肤；两个保存的身份在同一隔离实例的测试 JVM 中给出不同用户名与 UUID 且登录类型均为 legacy。未验证远端服务器内的皮肤插件或真实进世界。[提供方读取](../crates/ylmcl-app/src/appearance/provider.rs) · [界面回归](../frontend/tests/native-account-skins.browser.mjs) · [测试 JVM](../crates/ylmcl-app/tests/support/pack_launch_matrix.rs)

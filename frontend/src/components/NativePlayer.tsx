@@ -1,6 +1,8 @@
 import { actionHint } from "../lib/actionHints";
 import { ChevronRight, Shirt } from "lucide-react";
-import { useState } from "react";
+import {accountKindLabel} from "../lib/nativeAccountsGateway";
+import AccountFace from "./AccountFace";
+import { usesPreview } from "../lib/nativeAppearanceGateway";
 import PlayerModel from "./PlayerModel";
 import SkinAvatar from "./SkinAvatar";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
@@ -30,12 +32,10 @@ export default function NativePlayer({
   const { selectedInstanceId, selectedInstance } = useNativeInstances();
   const target = appearanceTarget(selectedAccountId, selectedInstanceId);
   const { account, loading, error } = useNativeAppearance(target);
-  // Hold only the illustration while the next identity is being read. Commands
-  // still use the new target; do not present the old identity as editable.
-  const [portrait, setPortrait] = useState(account);
-  if ((account || !loading) && account !== portrait) setPortrait(account);
-  const picture = account ?? (loading ? portrait : null);
-  const pendingName = selectedAccountId ? selectedAccount?.player_name : selectedInstance?.identity.name;
+  const picture = account;
+  const pendingName = selectedAccountId
+    ? selectedAccount?.player_name
+    : selectedInstance?.identity.name;
   return (
     <div className="native-player-area">
       {picture ? (
@@ -45,7 +45,9 @@ export default function NativePlayer({
           onClick={account ? () => onPlayer(target) : undefined}
           trackingPaused={trackingPaused}
         />
-      ) : <div className="player-model" aria-hidden="true" />}
+      ) : (
+        <div className="player-model" aria-hidden="true" />
+      )}
       {error && (
         <p className="native-player-error" role="alert">
           {error}
@@ -53,24 +55,32 @@ export default function NativePlayer({
       )}
       <button
         className="native-player-identity"
-        {...actionHint("打开衣柜，预览或更换这个玩家的皮肤。登录账号在下方单独管理。")}
+        {...actionHint(
+          "打开衣柜，预览或更换这个玩家的皮肤。登录账号在下方单独管理。",
+        )}
         onClick={() => onPlayer(target)}
       >
-        {picture ? (
-          <span aria-hidden="true"><SkinAvatar account={picture} /></span>
+        {usesPreview(target) ? (
+          <AccountFace
+            name={pendingName || "Player"}
+            accountId={selectedAccountId || undefined}
+            instanceId={selectedInstanceId || undefined}
+          />
+        ) : picture ? (
+          <span aria-hidden="true">
+            <SkinAvatar account={picture} />
+          </span>
         ) : (
           <span className="skin-avatar" />
         )}
         <span>
           <strong>
-            {account?.name ?? (loading ? pendingName || "正在读取玩家" : "玩家外观")}
+            {account?.name ??
+              pendingName ??
+              (loading ? "正在读取玩家" : "玩家外观")}
           </strong>
           <small>
-            {target.kind === "account"
-              ? target.id.startsWith("littleskin-")
-                ? "LittleSkin"
-                : "微软正版"
-              : "离线玩家"}
+            {accountKindLabel(selectedAccountId)}
           </small>
         </span>
         <Shirt size={17} />

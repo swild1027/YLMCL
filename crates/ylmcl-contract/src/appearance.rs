@@ -21,12 +21,15 @@ pub enum SkinModel {
 pub enum AppearanceSource {
     Default,
     Local,
+    Account,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppearanceSnapshot {
     pub target: AppearanceTarget,
     pub display_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub default_uuid: Option<String>,
     pub model: SkinModel,
     pub source: AppearanceSource,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,6 +53,7 @@ mod tests {
         let snapshot = AppearanceSnapshot {
             target: AppearanceTarget::Account("msa-fixture".to_string()),
             display_name: "Fixture player".to_string(),
+            default_uuid: None,
             model: SkinModel::Slim,
             source: AppearanceSource::Local,
             png: Some(vec![137, 80, 78, 71]),

@@ -1,11 +1,12 @@
 import { useState, type CSSProperties } from "react";
-import { DEFAULT_SKIN, resolveSkin } from "../lib/skins";
+import { resolveSkin } from "../lib/skins";
 import type { Account } from "../lib/types";
 
 export default function SkinAvatar({ account }: { account: Account }) {
   const skin = resolveSkin(account);
   const [failed, setFailed] = useState("");
-  const source = failed === skin.source ? DEFAULT_SKIN : skin.source;
+  const source = skin.source;
+  if (failed === source) return <span className="skin-avatar" role="img" aria-label={account.name+" 的皮肤图片未能显示"}>{account.name.slice(0,1)}</span>;
   return (
     <span
       className="skin-avatar"

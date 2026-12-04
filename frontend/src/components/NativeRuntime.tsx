@@ -256,6 +256,7 @@ export default function NativeRuntime({
     if (login === "loading") return compact ? "正在确认启动身份…" : `启动器默认${accounts.selectedAccount ? "账号" : "身份"}：${accounts.selectedAccount?.player_name ?? instance.identity.name} · 单版本登录优先`;
     if (login === "unknown") return "暂未确认此实例的启动身份";
     if (login === "offline") return "本次使用：" + instance.identity.name + " · 实例离线身份";
+    if (online?.account_id.startsWith("offline-")) return typeof login === "object" ? "此实例需要在线账号，请检查账号设置" : "本次使用：" + online.player_name + " · 离线身份";
     if (online) return "本次使用：" + online.player_name + (online.needs_reauth ? " · 需重新登录" : "");
     if (typeof login === "object") return "此实例需要在线账号，请检查账号设置";
     return "本次使用：" + instance.identity.name + " · 离线";

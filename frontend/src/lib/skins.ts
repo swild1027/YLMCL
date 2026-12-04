@@ -97,82 +97,143 @@ async function normalizedCanvas(
     throw new Error("旧版 64×32 皮肤使用经典模型，请切换后重试。");
   const bitmap = await createImageBitmap(file);
   try {
-    const canvas = document.createElement("canvas");
-    canvas.width = 64;
-    canvas.height = 64;
-    const ctx = canvas.getContext("2d")!;
-    ctx.imageSmoothingEnabled = false;
-    ctx.drawImage(bitmap, 0, 0);
-    // Legacy limbs reuse the opposite limb with mirrored face orientation.
-    if (height === 32) {
-      const mirror = (
-        sx: number,
-        sy: number,
-        sw: number,
-        sh: number,
-        dx: number,
-        dy: number,
-      ) => {
-        ctx.save();
-        ctx.translate(dx + sw, dy);
-        ctx.scale(-1, 1);
-        ctx.drawImage(bitmap, sx, sy, sw, sh, 0, 0, sw, sh);
-        ctx.restore();
-      };
-      for (const [su, sv, du, dv] of [
-        [0, 16, 16, 48],
-        [40, 16, 32, 48],
-      ]) {
-        const original = cubeUV(su, sv, 4, 12, 4),
-          target = cubeUV(du, dv, 4, 12, 4);
-        for (const face of [
-          "front",
-          "back",
-          "top",
-          "bottom",
-          "left",
-          "right",
-        ] as Face[]) {
-          const from =
-              original[
-                face === "left" ? "right" : face === "right" ? "left" : face
-              ],
-            to = target[face];
-          mirror(...from, to[0], to[1]);
-        }
-      }
-      // Unused opaque pixels in legacy skins are not a jacket or sleeves.
-      ctx.clearRect(0, 32, 64, 16);
-      ctx.clearRect(0, 48, 16, 16);
-      ctx.clearRect(48, 48, 16, 16);
-      const hat = ctx.getImageData(32, 0, 32, 16);
-      if (!hat.data.some((value, index) => index % 4 === 3 && value < 128))
-        ctx.clearRect(32, 0, 32, 16);
-    }
-    // Vanilla base layers are opaque, even when an imported texture has alpha holes.
-    for (const [x, y, w, h] of [
-      [0, 0, 32, 16],
-      [0, 16, 64, 16],
-      [16, 48, 32, 16],
-    ]) {
-      const pixels = ctx.getImageData(x, y, w, h);
-      for (let i = 3; i < pixels.data.length; i += 4) pixels.data[i] = 255;
-      ctx.putImageData(pixels, x, y);
-    }
-    return canvas;
+    return normalizeAtlas(bitmap, height === 32);
   } finally {
     bitmap.close();
   }
 }
 
-export async function readSkinFile(file: File, model: PlayerSkin["model"]): Promise<PlayerSkin> {
+function normalizeAtlas(
+  image: CanvasImageSource,
+  legacy: boolean,
+): HTMLCanvasElement {
+  const canvas = document.createElement("canvas");
+  canvas.width = 64;
+  canvas.height = 64;
+  const ctx = canvas.getContext("2d")!;
+  ctx.imageSmoothingEnabled = false;
+  ctx.drawImage(image, 0, 0, 64, legacy ? 32 : 64);
+  // Legacy limbs reuse the opposite limb with mirrored face orientation.
+  if (legacy) {
+    const mirror = (
+      sx: number,
+      sy: number,
+      sw: number,
+      sh: number,
+      dx: number,
+      dy: number,
+    ) => {
+      ctx.save();
+      ctx.translate(dx + sw, dy);
+      ctx.scale(-1, 1);
+      ctx.drawImage(canvas, sx, sy, sw, sh, 0, 0, sw, sh);
+      ctx.restore();
+    };
+    for (const [su, sv, du, dv] of [
+      [0, 16, 16, 48],
+      [40, 16, 32, 48],
+    ]) {
+      const original = cubeUV(su, sv, 4, 12, 4),
+        target = cubeUV(du, dv, 4, 12, 4);
+      for (const face of [
+        "front",
+        "back",
+        "top",
+        "bottom",
+        "left",
+        "right",
+      ] as Face[]) {
+        const from =
+            original[
+              face === "left" ? "right" : face === "right" ? "left" : face
+            ],
+          to = target[face];
+        mirror(...from, to[0], to[1]);
+      }
+    }
+    // Unused opaque pixels in legacy skins are not a jacket or sleeves.
+    ctx.clearRect(0, 32, 64, 16);
+    ctx.clearRect(0, 48, 16, 16);
+    ctx.clearRect(48, 48, 16, 16);
+    const hat = ctx.getImageData(32, 0, 32, 16);
+    if (!hat.data.some((value, index) => index % 4 === 3 && value < 128))
+      ctx.clearRect(32, 0, 32, 16);
+  }
+  // Vanilla base layers are opaque, even when an imported texture has alpha holes.
+  for (const [x, y, w, h] of [
+    [0, 0, 32, 16],
+    [0, 16, 64, 16],
+    [16, 48, 32, 16],
+  ]) {
+    const pixels = ctx.getImageData(x, y, w, h);
+    for (let i = 3; i < pixels.data.length; i += 4) pixels.data[i] = 255;
+    ctx.putImageData(pixels, x, y);
+  }
+  return canvas;
+}
+
+export async function legacySkinSource(url: string) {
+  const img = new Image();
+  img.crossOrigin = "anonymous";
+  img.src = url;
+  await img.decode();
+  return normalizeAtlas(img, true).toDataURL("image/png");
+}
+
+// Java 26.2 DefaultPlayerSkin.get(UUID): Java UUID.hashCode followed by floorMod.
+export function defaultIdentitySkin(uuid: string): PlayerSkin {
+  const key = uuid.replaceAll("-", "");
+  if (!/^[0-9a-f]{32}$/i.test(key)) throw Error("无效的角色 UUID");
+  const hash = [0, 8, 16, 24].reduce(
+    (h, i) => h ^ parseInt(key.slice(i, i + 8), 16),
+    0,
+  );
+  const index = ((hash % 18) + 18) % 18,
+    slim = index < 9;
+  const name = [
+    "alex",
+    "ari",
+    "efe",
+    "kai",
+    "makena",
+    "noor",
+    "steve",
+    "sunny",
+    "zuri",
+  ][index % 9];
+  return {
+    model: slim ? "slim" : "classic",
+    origin: "account",
+    label: "默认角色 · " + name,
+    source:
+      slim && name === "alex"
+        ? ALEX_SKIN
+        : !slim && name === "steve"
+          ? DEFAULT_SKIN
+          : `/minecraft/26.2/${slim ? "slim" : "wide"}/${name}.png`,
+  };
+}
+
+export async function readSkinFile(
+  file: File,
+  model: PlayerSkin["model"],
+): Promise<PlayerSkin> {
   const canvas = await normalizedCanvas(file, model);
-  return {source: canvas.toDataURL("image/png"), model, origin: "local", label: file.name.slice(0, 100)};
+  return {
+    source: canvas.toDataURL("image/png"),
+    model,
+    origin: "local",
+    label: file.name.slice(0, 100),
+  };
 }
 
 export async function readNativeSkin(file: File, model: PlayerSkin["model"]) {
   const canvas = await normalizedCanvas(file, model);
-  const blob = await new Promise<Blob>((resolve, reject) => canvas.toBlob(
-    (value) => value ? resolve(value) : reject(new Error("无法编码 PNG")), "image/png"));
-  return {model, png: new Uint8Array(await blob.arrayBuffer())};
+  const blob = await new Promise<Blob>((resolve, reject) =>
+    canvas.toBlob(
+      (value) => (value ? resolve(value) : reject(new Error("无法编码 PNG"))),
+      "image/png",
+    ),
+  );
+  return { model, png: new Uint8Array(await blob.arrayBuffer()) };
 }

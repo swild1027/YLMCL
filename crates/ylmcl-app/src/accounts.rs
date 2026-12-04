@@ -38,7 +38,7 @@ impl AccountRecord {
             account_id: self.account_id.clone(),
             player_name: self.player_name.clone(),
             player_uuid: self.player_uuid.clone(),
-            needs_reauth: self.needs_reauth,
+            needs_reauth: !self.account_id.starts_with("offline-") && self.needs_reauth,
         }
     }
 }
@@ -184,6 +184,38 @@ impl AccountsStore {
             .iter()
             .find(|record| record.account_id == account_id)
             .map(AccountRecord::summary))
+    }
+
+    pub(crate) fn create_offline(&self, name: &str) -> Result<AccountsResponse, CommandError> {
+        let name = name.trim();
+        if !(3..=16).contains(&name.len())
+            || !name.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(CommandError::invalid_argument(
+                "离线玩家名需为 3–16 位英文字母、数字或下划线。",
+            ));
+        }
+        let uuid = ylmcl_core::offline_uuid(name);
+        let id = format!("offline-{uuid}");
+        self.update(|file| {
+            if file.accounts.iter().any(|a| {
+                a.account_id.starts_with("offline-") && a.player_name.eq_ignore_ascii_case(name)
+            }) {
+                return Err(CommandError::invalid_argument("这个离线玩家名已经存在。"));
+            }
+            upsert_in(
+                file,
+                &AccountSummary {
+                    account_id: id.clone(),
+                    player_name: name.into(),
+                    player_uuid: uuid,
+                    needs_reauth: false,
+                },
+            );
+            file.selected_account_id = Some(id);
+            Ok(())
+        })?;
+        self.list()
     }
 
     /// Insert or refresh one account. A re-authorization keeps the original
@@ -350,7 +382,10 @@ impl AccountsStore {
         let stored: HashSet<&str> = stored_ids.iter().map(String::as_str).collect();
         let mut changed = false;
         for record in &mut file.accounts {
-            if !stored.contains(record.account_id.as_str()) && !record.needs_reauth {
+            if !record.account_id.starts_with("offline-")
+                && !stored.contains(record.account_id.as_str())
+                && !record.needs_reauth
+            {
                 record.needs_reauth = true;
                 changed = true;
             }

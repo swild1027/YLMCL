@@ -28,7 +28,7 @@ use crate::littleskin::{LittleSkin, Session, ACCOUNT_PREFIX};
 pub(crate) struct LaunchIdentity {
     pub player_name: String,
     pub player_uuid: String,
-    pub access_token: String,
+    pub access_token: Option<String>,
     pub client_id: String,
     pub xuid: Option<String>,
     pub injector: Option<std::path::PathBuf>,
@@ -52,7 +52,7 @@ impl LaunchIdentity {
         Self {
             player_name: identity.player_name.clone(),
             player_uuid: identity.player_uuid.clone(),
-            access_token: identity.access_token.clone(),
+            access_token: Some(identity.access_token.clone()),
             client_id: identity.client_id.clone(),
             xuid: identity.xuid.clone(),
             injector: None,
@@ -450,6 +450,10 @@ impl OnlineAccounts {
         self.accounts.list()
     }
 
+    pub(crate) fn create_offline(&self, name: &str) -> Result<AccountsResponse, CommandError> {
+        self.ensure_reconciled()?;
+        self.accounts.create_offline(name)
+    }
     pub(crate) fn clear_selection(&self) -> Result<AccountsResponse, CommandError> {
         self.ensure_reconciled()?;
         self.accounts.clear_selection()?;
@@ -481,7 +485,11 @@ impl OnlineAccounts {
     ) -> Result<AccountsResponse, CommandError> {
         self.ensure_reconciled()?;
         let result = self.accounts.remove_with(&request.account_id, || {
-            self.credentials.remove(&request.account_id)
+            if request.account_id.starts_with("offline-") {
+                Ok(false)
+            } else {
+                self.credentials.remove(&request.account_id)
+            }
         });
         if !matches!(result, Ok(false)) {
             self.cache.lock().unwrap().remove(&request.account_id);
@@ -548,6 +556,22 @@ impl OnlineAccounts {
                 format!("no stored account matches {account_id:?}; pick an account again"),
             )
         })?;
+        if account_id.starts_with("offline-") {
+            if matches!(version_login, Some(VersionLogin::Online { .. })) {
+                return Err(CommandError::invalid_argument(
+                    "此实例要求在线登录，不能使用离线身份。",
+                ));
+            }
+            self.accounts.expect_generation(account_generation)?;
+            return Ok(Some(LaunchIdentity {
+                player_name: summary.player_name,
+                player_uuid: summary.player_uuid,
+                access_token: None,
+                client_id: String::new(),
+                xuid: None,
+                injector: None,
+            }));
+        }
         if summary.needs_reauth {
             return Err(CommandError::new(
                 ErrorCode::NeedsReauth,
@@ -611,7 +635,7 @@ impl OnlineAccounts {
             return Ok(Some(LaunchIdentity {
                 player_name: summary.player_name,
                 player_uuid: summary.player_uuid,
-                access_token: session.access_token,
+                access_token: Some(session.access_token),
                 client_id: String::new(),
                 xuid: None,
                 injector: Some(injector),
@@ -728,11 +752,71 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn named_offline_selection_persists_without_credentials_and_cannot_satisfy_online() {
+        let data = tempfile::tempdir().unwrap();
+        let make = || {
+            crate::AppService::new(crate::AppConfig {
+                data_dir: Some(data.path().to_owned()),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let app = make();
+        let first = app
+            .create_offline_account("Builder_One")
+            .unwrap()
+            .selected_account_id
+            .unwrap();
+        let second = app
+            .create_offline_account("PlayerTwo")
+            .unwrap()
+            .selected_account_id
+            .unwrap();
+        assert!(app.create_offline_account("builder_one").is_err());
+        assert!(app.create_offline_account("../bad").is_err());
+        let restarted = make();
+        let auth = restarted.require_auth().unwrap();
+        let saved = restarted.accounts().unwrap();
+        assert_eq!(saved.selected_account_id, Some(second.clone()));
+        assert!(saved.accounts.iter().all(|a| !a.needs_reauth));
+        let who = auth
+            .launch_identity(None, Some(&VersionLogin::Inherit))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(who.player_uuid, ylmcl_core::offline_uuid("PlayerTwo"));
+        assert!(who.access_token.is_none());
+        assert!(auth
+            .launch_identity(Some(&first), Some(&VersionLogin::Offline))
+            .await
+            .unwrap()
+            .is_none());
+        assert!(auth
+            .launch_identity(None, Some(&VersionLogin::Online { account_id: None }))
+            .await
+            .is_err());
+        assert!(auth
+            .launch_identity(
+                None,
+                Some(&VersionLogin::Online {
+                    account_id: Some(first.clone())
+                })
+            )
+            .await
+            .is_err());
+        let left = restarted
+            .remove_account(&AccountTargetRequest { account_id: second })
+            .unwrap();
+        assert_eq!(left.accounts.len(), 1);
+        assert_eq!(left.accounts[0].account_id, first);
+        assert!(left.selected_account_id.is_none());
+    }
     #[test]
     fn launch_identities_carry_no_refresh_token_and_redact_debug() {
         let identity = LaunchIdentity::from_outcome(&identity("u1"));
         assert_eq!(identity.player_name, "Player");
-        assert_eq!(identity.access_token, "token");
+        assert_eq!(identity.access_token.as_deref(), Some("token"));
         assert_eq!(identity.client_id, "client");
         let rendered = format!("{identity:?}");
         assert!(!rendered.contains("token\""), "{rendered}");
