@@ -51,6 +51,31 @@ test("appearance uses the requested account and ignores a late previous response
   assert.equal(store.getSnapshot().account?.type, "offline");
 });
 
+test("a cached skin can paint before refresh; a late cache hit cannot replace a new account", async () => {
+  const pending = deferred<AppearanceSnapshot>();
+  let cache: ((skin: AppearanceSnapshot) => void) | undefined;
+  const store = createNativeAppearanceStore({
+    async get(target, onCached) {
+      if (target.kind !== "account") return offline;
+      cache = onCached;
+      return pending.promise;
+    },
+    async update() {
+      return offline;
+    },
+  });
+  const refreshing = store.load(microsoft.target);
+  await Promise.resolve();
+  cache?.({ ...microsoft, source: "account", image_digest: "b".repeat(40) });
+  assert.equal(store.getSnapshot().account?.skin?.label, "上次同步的账号皮肤");
+  assert.equal(store.getSnapshot().loading, true);
+  await store.load(offline.target);
+  cache?.(microsoft);
+  pending.resolve(microsoft);
+  await refreshing;
+  assert.equal(store.getSnapshot().account?.name, offline.display_name);
+});
+
 test("sidebar and editor share reads and a late read cannot undo a completed save", async () => {
   const old = deferred<AppearanceSnapshot>();
   const saved = deferred<AppearanceSnapshot>();
@@ -96,7 +121,10 @@ test("a native skin is serialized to the service and default Alex stays a built-
   const png = Uint8Array.of(137, 80, 78, 71);
   await store.update({ kind: "offline" }, { png, model: "classic" });
   assert.deepEqual(requests[0].png, png);
-  assert.equal(store.getSnapshot().account?.skin?.source, "http://raster.localhost/" + "a".repeat(40));
+  assert.equal(
+    store.getSnapshot().account?.skin?.source,
+    "http://raster.localhost/" + "a".repeat(40),
+  );
   await store.update(
     { kind: "offline" },
     {
@@ -115,15 +143,30 @@ test("a native skin is serialized to the service and default Alex stays a built-
     appearanceAccount(microsoft).skin?.source,
     "/minecraft/alex.png",
   );
-  await assert.rejects(store.update(offline.target, { source:"https://example.invalid/skin.png", model:"classic",origin:"local",label:"test" }));
+  await assert.rejects(
+    store.update(offline.target, {
+      source: "https://example.invalid/skin.png",
+      model: "classic",
+      origin: "local",
+      label: "test",
+    }),
+  );
 });
 
 test("provider textures and vanilla defaults are identity-specific", () => {
-  const little=appearanceAccount({...microsoft,target:{kind:"account",id:"littleskin-sample"},source:"account",image_digest:"a".repeat(40)});
-  assert.equal(little.type,"littleskin");
-  assert.equal(little.skin?.origin,"account");
-  assert.match(little.skin!.source,/raster.localhost/);
-  const skin=appearanceAccount({...offline,default_uuid:"00000000-0000-0000-0000-000000000001"}).skin;
-  assert.equal(skin?.source,"/minecraft/26.2/slim/ari.png");
-  assert.equal(skin?.model,"slim");
+  const little = appearanceAccount({
+    ...microsoft,
+    target: { kind: "account", id: "littleskin-sample" },
+    source: "account",
+    image_digest: "a".repeat(40),
+  });
+  assert.equal(little.type, "littleskin");
+  assert.equal(little.skin?.origin, "account");
+  assert.match(little.skin!.source, /raster.localhost/);
+  const skin = appearanceAccount({
+    ...offline,
+    default_uuid: "00000000-0000-0000-0000-000000000001",
+  }).skin;
+  assert.equal(skin?.source, "/minecraft/26.2/slim/ari.png");
+  assert.equal(skin?.model, "slim");
 });

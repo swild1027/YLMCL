@@ -40,15 +40,38 @@ pub async fn get_appearance(
 }
 
 #[tauri::command]
+pub async fn get_cached_account_skin(
+    app: AppHandle,
+    account_id: String,
+) -> Result<Option<Value>, CommandError> {
+    with_service(app, move |service| {
+        service
+            .cached_equipped_skin(account_id)?
+            .map(|snapshot| view(service, snapshot))
+            .transpose()
+    })
+    .await
+}
+
+#[tauri::command]
 pub async fn get_account_skin(
     service: tauri::State<'_, std::sync::Arc<AppService>>,
     account_id: String,
 ) -> Result<Value, CommandError> {
-    let snapshot = service.equipped_account_skin(account_id).await?;
+    let snapshot = service.equipped_account_skin(account_id.clone()).await?;
     let service = service.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || view(&service, snapshot))
-        .await
-        .map_err(|e| CommandError::invalid_argument(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        let model = snapshot.model;
+        let result = view(&service, snapshot)?;
+        let digest = result["image_digest"].as_str().map(str::to_owned);
+        if let Err(error) = service.remember_equipped_skin(&account_id, model, digest) {
+            // A verified new texture is still usable if only the cache index failed.
+            eprintln!("Could not update equipped skin cache: {error}");
+        }
+        Ok(result)
+    })
+    .await
+    .map_err(|e| CommandError::invalid_argument(e.to_string()))?
 }
 
 #[tauri::command]

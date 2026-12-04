@@ -29,13 +29,21 @@ export default function AccountFace({
       revision = 0;
     function read() {
       const n = ++revision;
-      void actualAppearance(target).then(
+      void actualAppearance(target, (cached) => {
+        if (live && n === revision)
+          setFace((last) =>
+            last?.key === key && last.account
+              ? last
+              : { key, account: appearanceAccount(cached, true) },
+          );
+      }).then(
         (s) => {
           if (live && n === revision)
             setFace({ key, account: appearanceAccount(s) });
         },
         () => {
-          if (live && n === revision) setFace({ key });
+          if (live && n === revision)
+            setFace((last) => (last?.key === key ? last : { key }));
         },
       );
     }

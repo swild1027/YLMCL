@@ -21,7 +21,10 @@ interface NativeAppearanceSnapshot {
   error: string;
 }
 
-export function appearanceAccount(snapshot: AppearanceSnapshot): Account {
+export function appearanceAccount(
+  snapshot: AppearanceSnapshot,
+  cached = false,
+): Account {
   const skin: PlayerSkin = snapshot.image_digest
     ? {
         source:
@@ -47,7 +50,7 @@ export function appearanceAccount(snapshot: AppearanceSnapshot): Account {
     type: nativeAccountKind(
       snapshot.target.kind === "account" ? snapshot.target.id : undefined,
     ),
-    skin,
+    skin: cached ? { ...skin, label: "上次同步的账号皮肤" } : skin,
   };
 }
 
@@ -72,7 +75,13 @@ export function createNativeAppearanceStore(adapter: NativeAppearanceGateway) {
     if (!clear && read?.key === key) return read.promise;
     const same = key === appearanceTargetKey(snapshot.target);
     const promise: Promise<void> = Promise.resolve()
-      .then(() => adapter.get(target))
+      .then(() =>
+        adapter.get(target, (cached) => {
+          if (read?.promise === promise && !snapshot.account) {
+            publish({ account: appearanceAccount(cached, true) });
+          }
+        }),
+      )
       .then(
         (result) => {
           if (read?.promise === promise)
@@ -117,7 +126,12 @@ export function createNativeAppearanceStore(adapter: NativeAppearanceGateway) {
     const key = appearanceTargetKey(target);
     const png = skin && "png" in skin ? skin.png : undefined;
     const preview = usesPreview(target);
-    if (!preview && target.kind==="account" && nativeAccountKind(target.id)!=="offline") throw Error("在线账号只能在提供方换肤，或先开启本地预览。");
+    if (
+      !preview &&
+      target.kind === "account" &&
+      nativeAccountKind(target.id) !== "offline"
+    )
+      throw Error("在线账号只能在提供方换肤，或先开启本地预览。");
     const pending = writeQueue.then(() =>
       adapter.update({
         target,
@@ -165,7 +179,7 @@ export function createNativeAppearanceStore(adapter: NativeAppearanceGateway) {
 export const nativeAppearanceStore =
   createNativeAppearanceStore(nativeAppearance);
 
-export function useNativeAppearance(target: AppearanceTarget) {
+export function useNativeAppearance(target: AppearanceTarget, enabled = true) {
   const state = useSyncExternalStore(
     nativeAppearanceStore.subscribe,
     nativeAppearanceStore.getSnapshot,
@@ -173,24 +187,25 @@ export function useNativeAppearance(target: AppearanceTarget) {
   );
   const key = appearanceTargetKey(target);
   useEffect(() => {
+    if (!enabled) return;
     const read =
       target.kind === "account" && !usesPreview(target)
         ? nativeAppearanceStore.load
         : nativeAppearanceStore.ensure;
     void read(target).catch(() => {});
-  }, [key]);
+  }, [key, enabled]);
   useEffect(() => {
-    if (target.kind !== "account") return;
+    if (!enabled || target.kind !== "account") return;
     const refresh = () => {
       if (!usesPreview(target))
         void nativeAppearanceStore.load(target).catch(() => {});
     };
     window.addEventListener("focus", refresh);
     return () => window.removeEventListener("focus", refresh);
-  }, [key]);
+  }, [key, enabled]);
   return {
     ...state,
-    ...(appearanceTargetKey(state.target) === key
+    ...(enabled && appearanceTargetKey(state.target) === key
       ? {}
       : { target, account: null, loading: true, error: "" }),
     update: (

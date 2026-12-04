@@ -3,6 +3,7 @@ use super::*;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use reqwest::{Client, Url};
 use serde_json::Value;
+use std::io::Read;
 use std::time::Duration;
 
 const IMAGE_LIMIT: usize = 4 * 1024 * 1024;
@@ -139,7 +140,92 @@ async fn fetch(uuid: &str, little: bool) -> Result<Option<(Vec<u8>, SkinModel)>,
     .map_err(|_| problem("皮肤解码没有完成"))?
 }
 
+#[derive(Serialize, Deserialize)]
+struct EquippedCache {
+    model: SkinModel,
+    digest: Option<String>,
+}
+
+fn cache_path(data: &Path, id: &str, uuid: &str) -> Result<PathBuf, CommandError> {
+    let provider = if id.starts_with(crate::littleskin::ACCOUNT_PREFIX) {
+        "littleskin"
+    } else {
+        "microsoft"
+    };
+    Ok(data
+        .join("cache/equipped-skins")
+        .join(format!("{provider}-{}.json", uuid_key(uuid)?)))
+}
+
+fn read_cache(path: &Path, limit: u64) -> Result<Option<Vec<u8>>, CommandError> {
+    let file = match fs::File::open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(storage_error(path, "read skin cache", error)),
+    };
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|error| storage_error(path, "read skin cache", error))?;
+    Ok((bytes.len() as u64 <= limit).then_some(bytes))
+}
+
 impl AppService {
+    /// Store a pointer to the already validated raster. Cache keys include
+    /// the provider and the registered UUID, never a display name.
+    pub fn remember_equipped_skin(
+        &self,
+        id: &str,
+        model: SkinModel,
+        digest: Option<String>,
+    ) -> Result<(), CommandError> {
+        let (_, uuid) = self.appearance_identity(&AppearanceTarget::Account(id.into()))?;
+        let file = cache_path(self.require_data_dir()?, id, &uuid)?;
+        let bytes = serde_json::to_vec(&EquippedCache { model, digest })
+            .map_err(|error| storage_error(&file, "encode skin cache", error))?;
+        write_atomic_blocking(&file, &bytes)
+            .map_err(|error| storage_error(&file, "write skin cache", error))
+    }
+
+    pub fn cached_equipped_skin(
+        &self,
+        id: String,
+    ) -> Result<Option<AppearanceSnapshot>, CommandError> {
+        let target = AppearanceTarget::Account(id.clone());
+        if !online_target(&target) {
+            return Ok(None);
+        }
+        let (display_name, uuid) = self.appearance_identity(&target)?;
+        let data = self.require_data_dir()?;
+        let file = cache_path(data, &id, &uuid)?;
+        let Some(entry) = read_cache(&file, 1024)?
+            .and_then(|bytes| serde_json::from_slice::<EquippedCache>(&bytes).ok())
+        else {
+            return Ok(None);
+        };
+        let png = match entry.digest {
+            Some(digest) if digest.len() == 40 && digest.bytes().all(|c| c.is_ascii_hexdigit()) => {
+                let path = data.join("cache/rasters").join(&digest);
+                let Some(bytes) = read_cache(&path, IMAGE_LIMIT as u64)?
+                    .filter(|bytes| ylmcl_storage::sha1_hex(bytes) == digest)
+                else {
+                    return Ok(None);
+                };
+                Some(bytes)
+            }
+            Some(_) => return Ok(None),
+            None => None,
+        };
+        Ok(Some(AppearanceSnapshot {
+            target,
+            display_name,
+            model: entry.model,
+            source: AppearanceSource::Account,
+            default_uuid: png.is_none().then_some(uuid),
+            png,
+        }))
+    }
+
     pub async fn equipped_account_skin(
         &self,
         id: String,
@@ -168,6 +254,63 @@ mod tests {
     use super::*;
     use serde_json::json;
     const ID: &str = "123456781234123412341234567890ab";
+
+    #[test]
+    fn equipped_skin_cache_survives_restart_and_is_bound_to_provider_and_uuid() {
+        let data = tempfile::tempdir().unwrap();
+        let make = || {
+            AppService::new(crate::AppConfig {
+                data_dir: Some(data.path().to_owned()),
+                ..Default::default()
+            })
+            .unwrap()
+        };
+        let accounts = crate::accounts::AccountsStore::new(&data.path().join("auth"));
+        let microsoft = format!("msa-{ID}");
+        let little = format!("littleskin-{ID}");
+        for id in [&microsoft, &little] {
+            accounts
+                .upsert(&ylmcl_contract::AccountSummary {
+                    account_id: id.clone(),
+                    player_name: "SameName".into(),
+                    player_uuid: ID.into(),
+                    needs_reauth: false,
+                })
+                .unwrap();
+        }
+        let skin = include_bytes!("../../../../frontend/public/minecraft/steve.png");
+        let service = make();
+        let digest = service.appearance_image_key(skin).unwrap();
+        service
+            .remember_equipped_skin(&microsoft, SkinModel::Classic, Some(digest.clone()))
+            .unwrap();
+        let reopened = make();
+        let hit = reopened
+            .cached_equipped_skin(microsoft.clone())
+            .unwrap()
+            .unwrap();
+        assert_eq!(hit.source, AppearanceSource::Account);
+        assert_eq!(hit.png.as_deref(), Some(skin.as_slice()));
+        assert!(reopened
+            .cached_equipped_skin(little.clone())
+            .unwrap()
+            .is_none());
+        reopened
+            .remember_equipped_skin(&little, SkinModel::Classic, None)
+            .unwrap();
+        assert_eq!(
+            reopened
+                .cached_equipped_skin(little)
+                .unwrap()
+                .unwrap()
+                .default_uuid
+                .as_deref(),
+            Some(ID)
+        );
+        fs::write(data.path().join("cache/rasters").join(digest), b"corrupt").unwrap();
+        assert!(reopened.cached_equipped_skin(microsoft).unwrap().is_none());
+    }
+
     fn profile(id: &str, skin: Value) -> Value {
         let bytes = serde_json::to_vec(&json!({"profileId":id,"textures":skin})).unwrap();
         json!({"id":ID,"properties":[{"name":"textures","value":STANDARD.encode(bytes)}]})

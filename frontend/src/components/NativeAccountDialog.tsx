@@ -52,6 +52,7 @@ export default function NativeAccountDialog({
   const {
     accounts,
     selectedAccountId,
+    selectedAccount,
     loading,
     refreshing,
     error: storeError,
@@ -231,6 +232,13 @@ export default function NativeAccountDialog({
     setError("");
     setNotice("");
   };
+  const offlineAccounts = accounts.filter(
+    (a) => nativeAccountKind(a.account_id) === "offline",
+  );
+  const onlineAccounts = accounts.filter(
+    (a) => nativeAccountKind(a.account_id) !== "offline",
+  );
+  const controlsBusy = !!busy || refreshing || loading;
   const activeAttempt = attempt && !isTerminalAuthState(attempt.state);
   function savedRow(account: AccountSummary) {
     const selected = account.account_id === selectedAccountId;
@@ -248,6 +256,7 @@ export default function NativeAccountDialog({
           onClick={() => {
             if (account.needs_reauth) {
               if (littleSkin) {
+                setAddLocal(false);
                 setUsername(account.player_name);
                 setLittleSkinOpen(true);
               } else void startAuthorization();
@@ -270,9 +279,10 @@ export default function NativeAccountDialog({
           {selected && <Check className="account-current" size={16} />}
         </button>
         <button
-          className="icon-button"
+          className="icon-button account-remove"
+          title="移除账号"
           aria-label={`移除账号 ${account.player_name}`}
-          disabled={busy !== ""}
+          disabled={controlsBusy}
           onClick={() => setRemoving(account.account_id)}
         >
           <Trash2 size={16} />
@@ -281,7 +291,8 @@ export default function NativeAccountDialog({
           <div className="account-remove-confirm">
             <p>
               从本机移除 {account.player_name}？
-              {offline && "不会删除皮肤或存档。"}
+              {offline && " 不会删除皮肤或存档。"}
+              {selected && " 移除后会改用实例身份。"}
             </p>
             <div className="button-group">
               <button className="button" onClick={() => setRemoving("")}>
@@ -507,178 +518,230 @@ export default function NativeAccountDialog({
               <button
                 className="icon-button"
                 aria-label="刷新账号列表"
-                disabled={refreshing}
+                disabled={controlsBusy}
                 onClick={() =>
                   void refresh().catch((cause) =>
                     setError(getErrorMessage(cause)),
                   )
                 }
               >
-                <RefreshCw size={17} />
+                <RefreshCw size={16} aria-hidden="true" />
               </button>
             </div>
-            {loading || (refreshing && accounts.length === 0) ? (
+            {loading || (refreshing && !accounts.length) ? (
               <p role="status">正在读取本机账号…</p>
+            ) : storeError && !accounts.length ? (
+              <p>账号列表暂不可用，可以用上面的刷新按钮重试。</p>
             ) : (
-              <div className="native-account-list">
-                <div className="section-heading account-family-heading">
-                  <h4>离线身份</h4>
-                  <button
-                    className="text-button"
-                    disabled={!!busy || addLocal}
-                    onClick={() => {
-                      setAddLocal(true);
-                      setError("");
-                    }}
-                  >
-                    添加离线身份
-                  </button>
-                </div>
-                <article
-                  className={`native-account-row ${selectedAccountId ? "" : "selected"}`}
-                >
-                  <button
-                    className="native-account-select"
-                    aria-pressed={!selectedAccountId}
-                    disabled={busy !== "" || refreshing}
-                    onClick={() => {
-                      if (selectedAccountId) void choose("", offlineName);
-                    }}
-                  >
-                    <AccountFace
-                      name={offlineName}
-                      instanceId={selectedInstance?.id}
-                    />
-                    <span className="account-card-copy">
-                      <strong>{offlineName}</strong>
-                      <small>
-                        实例离线身份{!selectedAccountId && " · 当前默认"}
-                      </small>
-                    </span>
-                    {!selectedAccountId && (
-                      <Check className="account-current" size={16} />
-                    )}
-                  </button>
-                </article>
-                {accounts
-                  .filter((a) => nativeAccountKind(a.account_id) === "offline")
-                  .map(savedRow)}
-                {addLocal && (
-                  <form
-                    className="form-stack"
-                    onSubmit={(e) => {
-                      e.preventDefault();
-                      setBusy("add-offline");
-                      setError("");
-                      void createOffline(newName)
-                        .then(() => {
-                          setAddLocal(false);
-                          setNewName("");
-                          notify("已切换到新的离线身份");
-                        })
-                        .catch((e) => setError(getErrorMessage(e)))
-                        .finally(() => setBusy(""));
-                    }}
-                  >
-                    <label className="field">
-                      离线玩家名
-                      <input
-                        autoFocus
-                        value={newName}
-                        minLength={3}
-                        maxLength={16}
-                        pattern="[A-Za-z0-9_]{3,16}"
-                        required
-                        placeholder="3–16 位英文字母、数字或下划线"
-                        onChange={(e) => setNewName(e.target.value)}
-                      />
-                    </label>
+              <>
+                <div className="account-default">
+                  <div>
+                    <strong>
+                      {selectedAccount?.player_name ?? offlineName}
+                    </strong>
                     <small>
-                      每个名字都有独立的 UUID
-                      和皮肤。在同一世界换名，背包和进度可能不同。
+                      {selectedAccount
+                        ? accountKindLabel(selectedAccount.account_id)
+                        : "跟随实例 · 不是已保存的账号"}
                     </small>
-                    <div className="button-group">
+                  </div>
+                  {selectedAccount && (
+                    <button
+                      className="button"
+                      disabled={controlsBusy}
+                      onClick={() => void choose("", offlineName)}
+                    >
+                      使用实例身份
+                    </button>
+                  )}
+                </div>
+                <section
+                  className="account-family"
+                  aria-labelledby="offline-account-heading"
+                >
+                  <div className="account-family-heading">
+                    <h4 id="offline-account-heading">
+                      离线账号 <small>{offlineAccounts.length}</small>
+                    </h4>
+                    <div className="account-family-actions">
                       <button
-                        type="submit"
-                        className="button button-primary"
-                        disabled={!!busy}
-                      >
-                        添加并设为默认
-                      </button>
-                      <button
-                        type="button"
                         className="button"
-                        disabled={!!busy}
-                        onClick={() => setAddLocal(false)}
+                        disabled={controlsBusy || addLocal}
+                        onClick={() => {
+                          setAddLocal(true);
+                          setLittleSkinOpen(false);
+                          setPassword("");
+                          setError("");
+                        }}
                       >
-                        取消
+                        <Plus size={15} aria-hidden="true" /> 添加离线账号
                       </button>
                     </div>
-                  </form>
-                )}
-                <h4 className="account-family-heading">在线账号</h4>
-                {accounts
-                  .filter((a) => nativeAccountKind(a.account_id) !== "offline")
-                  .map(savedRow)}
-              </div>
-            )}
-            {littleSkinOpen && (
-              <form
-                className="form-stack"
-                ref={loginForm}
-                onSubmit={(event) => {
-                  event.preventDefault();
-                  void startLittleSkin();
-                }}
-              >
-                <label className="field">
-                  邮箱或角色名
-                  <input
-                    autoComplete="username"
-                    value={username}
-                    onChange={(event) => setUsername(event.target.value)}
-                    required
-                  />
-                </label>
-                <label className="field">
-                  LittleSkin 密码
-                  <input
-                    type="password"
-                    autoComplete="current-password"
-                    value={password}
-                    onChange={(event) => setPassword(event.target.value)}
-                    required
-                  />
-                </label>
-                <button
-                  className="button button-primary"
-                  disabled={busy !== ""}
+                  </div>
+                  <div className="native-account-list">
+                    {offlineAccounts.length ? (
+                      offlineAccounts.map(savedRow)
+                    ) : (
+                      <p className="account-list-empty">
+                        还没有保存的离线账号。添加后可按玩家名切换。
+                      </p>
+                    )}
+                  </div>
+                  {addLocal && (
+                    <form
+                      className="form-stack account-add-form"
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        setBusy("add-offline");
+                        setError("");
+                        void createOffline(newName)
+                          .then(() => {
+                            setAddLocal(false);
+                            setNewName("");
+                            notify("已添加并选中新的离线账号");
+                          })
+                          .catch((cause) => setError(getErrorMessage(cause)))
+                          .finally(() => setBusy(""));
+                      }}
+                    >
+                      <label className="field">
+                        离线玩家名
+                        <input
+                          autoFocus
+                          value={newName}
+                          minLength={3}
+                          maxLength={16}
+                          pattern="[A-Za-z0-9_]{3,16}"
+                          required
+                          placeholder="3–16 位英文字母、数字或下划线"
+                          onChange={(event) => setNewName(event.target.value)}
+                        />
+                      </label>
+                      <small>换名进入同一个世界，背包和进度可能不同。</small>
+                      <div className="button-group">
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={controlsBusy}
+                          onClick={() => setAddLocal(false)}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="submit"
+                          className="button button-primary"
+                          disabled={controlsBusy}
+                        >
+                          添加并设为默认
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </section>
+                <section
+                  className="account-family"
+                  aria-labelledby="online-account-heading"
                 >
-                  {busy === "littleskin" ? "正在登录…" : "登录 LittleSkin"}
-                </button>
-              </form>
+                  <div className="account-family-heading">
+                    <h4 id="online-account-heading">
+                      在线账号 <small>{onlineAccounts.length}</small>
+                    </h4>
+                    <div className="account-family-actions">
+                      <button
+                        className="button"
+                        disabled={controlsBusy || littleSkinOpen}
+                        onClick={() => {
+                          setAddLocal(false);
+                          setLittleSkinOpen(true);
+                          setPassword("");
+                          setError("");
+                        }}
+                      >
+                        <Plus size={15} aria-hidden="true" /> 添加 LittleSkin
+                        账号
+                      </button>
+                      <button
+                        className="button"
+                        disabled={controlsBusy}
+                        onClick={() => {
+                          setAddLocal(false);
+                          setLittleSkinOpen(false);
+                          setPassword("");
+                          void startAuthorization();
+                        }}
+                      >
+                        <Plus size={15} aria-hidden="true" />{" "}
+                        {busy === "start" ? "正在获取设备码…" : "添加微软账号"}
+                      </button>
+                    </div>
+                  </div>
+                  <div className="native-account-list">
+                    {onlineAccounts.length ? (
+                      onlineAccounts.map(savedRow)
+                    ) : (
+                      <p className="account-list-empty">还没有在线账号。</p>
+                    )}
+                  </div>
+                  {littleSkinOpen && (
+                    <form
+                      className="form-stack account-add-form"
+                      ref={loginForm}
+                      onSubmit={(event) => {
+                        event.preventDefault();
+                        void startLittleSkin();
+                      }}
+                    >
+                      <label className="field">
+                        邮箱或角色名
+                        <input
+                          autoComplete="username"
+                          value={username}
+                          onChange={(event) => setUsername(event.target.value)}
+                          required
+                        />
+                      </label>
+                      <label className="field">
+                        LittleSkin 密码
+                        <input
+                          type="password"
+                          autoComplete="current-password"
+                          value={password}
+                          onChange={(event) => setPassword(event.target.value)}
+                          required
+                        />
+                      </label>
+                      <div className="button-group">
+                        <button
+                          type="button"
+                          className="button"
+                          disabled={controlsBusy}
+                          onClick={() => {
+                            setLittleSkinOpen(false);
+                            setPassword("");
+                            setError("");
+                          }}
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="submit"
+                          className="button button-primary"
+                          disabled={controlsBusy}
+                        >
+                          {busy === "littleskin"
+                            ? "正在登录…"
+                            : "登录 LittleSkin"}
+                        </button>
+                      </div>
+                    </form>
+                  )}
+                </section>
+              </>
             )}
           </section>
         )}
       </div>
       <footer className="dialog-footer">
-        {!attempt && !profileChoice && (
-          <small className="account-saved-count">
-            已保存{" "}
-            {
-              accounts.filter(
-                (a) => nativeAccountKind(a.account_id) === "offline",
-              ).length
-            }{" "}
-            个离线身份 ·{" "}
-            {
-              accounts.filter(
-                (a) => nativeAccountKind(a.account_id) !== "offline",
-              ).length
-            }{" "}
-            个在线账号
-          </small>
-        )}
         <button
           className="button"
           onClick={() =>
@@ -720,30 +783,6 @@ export default function NativeAccountDialog({
           >
             取消本次授权
           </button>
-        ) : !attempt && !profileChoice ? (
-          <>
-            <button
-              className="button"
-              disabled={busy !== ""}
-              onClick={() => {
-                setLittleSkinOpen((open) => !open);
-                setPassword("");
-                setError("");
-              }}
-            >
-              {littleSkinOpen ? "取消 LittleSkin 登录" : "添加 LittleSkin 账号"}
-            </button>
-            {!littleSkinOpen && (
-              <button
-                className="button button-primary"
-                disabled={busy !== ""}
-                onClick={() => void startAuthorization()}
-              >
-                <Plus size={16} />{" "}
-                {busy === "start" ? "正在获取设备码…" : "添加微软账号"}
-              </button>
-            )}
-          </>
         ) : null}
       </footer>
     </>

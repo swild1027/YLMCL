@@ -28,17 +28,22 @@ try {
       ),
     ),
   );
-  const uploaded=await readFile(new URL("../public/minecraft/alex.png",import.meta.url));
+  const uploaded = await readFile(
+    new URL("../public/minecraft/alex.png", import.meta.url),
+  );
   await page.route("http://raster.localhost/**", (r) =>
     r.fulfill({
-      body: r.request().url().endsWith("c".repeat(40)) ? uploaded : bytes[r.request().url().endsWith("b".repeat(40)) ? 1 : 0],
+      body: r.request().url().endsWith("c".repeat(40))
+        ? uploaded
+        : bytes[r.request().url().endsWith("b".repeat(40)) ? 1 : 0],
       contentType: "image/png",
       headers: { "Access-Control-Allow-Origin": "*" },
     }),
   );
   await page.addInitScript(
     ({ legacy, sample }) => {
-      let selected = "littleskin-test";
+      const cold = sessionStorage.getItem("coldSkin");
+      let selected = cold ? "msa-test" : "littleskin-test";
       const accounts = ["msa-test", "littleskin-test"].map((account_id, i) => ({
         account_id,
         player_name: "SameName",
@@ -85,8 +90,23 @@ try {
             return { isolation_policy: "off", settings: {} };
           if (cmd === "list_version_pools") return { pools: [] };
           if (cmd === "suite_info") return { installed: false };
+          if (cmd === "get_cached_account_skin") {
+            return cold === "cached" && args.accountId === "msa-test"
+              ? {
+                  target: { kind: "account", id: "msa-test" },
+                  display_name: "SameName",
+                  source: "account",
+                  model: "slim",
+                  image_digest: "c".repeat(40),
+                }
+              : null;
+          }
           if (cmd === "get_account_skin") {
             window.skinCalls.push({ cmd, id: args.accountId });
+            if (cold)
+              await new Promise((resolve) => {
+                window.releaseProfile = resolve;
+              });
             if (window.profileFails) throw Error("皮肤服务暂时不可用");
             const little = args.accountId === "littleskin-test";
             return {
@@ -110,7 +130,8 @@ try {
               source: "default",
               default_uuid:
                 !args.preview && !offline
-                  ? accounts.find(a=>a.account_id===args.target.id)?.player_uuid ?? "00000000-0000-0000-0000-000000000001"
+                  ? (accounts.find((a) => a.account_id === args.target.id)
+                      ?.player_uuid ?? "00000000-0000-0000-0000-000000000001")
                   : undefined,
               ...(!args.preview ? offline : {}),
             };
@@ -175,10 +196,12 @@ try {
   await page.getByText("默认 Alex", { exact: true }).waitFor();
   await page.getByRole("button", { name: "账号管理", exact: true }).click();
   const rows = page.locator(".native-account-select");
-  const littleFace = rows.nth(2).locator("img");
+  const littleRow = rows.filter({ hasText: "LittleSkin" });
+  const msaRow = rows.filter({ hasText: "微软正版" });
+  const littleFace = littleRow.locator("img");
   await littleFace.waitFor({ state: "attached" });
   assert.equal(await littleFace.getAttribute("src"), actualLittle);
-  const msaFace = rows.nth(1).locator("img");
+  const msaFace = msaRow.locator("img");
   await msaFace.waitFor({ state: "attached" });
   const msaSrc = await msaFace.getAttribute("src");
   if (bytes[0].readUInt32BE(16) === 2 * bytes[0].readUInt32BE(20))
@@ -186,8 +209,11 @@ try {
   else assert.equal(msaSrc, "http://raster.localhost/" + "a".repeat(40));
   assert.notEqual(actualLittle, msaSrc);
   if (sample)
-    await page.screenshot({ animations:"disabled", path: path.join(sample, "账号头像.png") });
-  await rows.nth(1).click();
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(sample, "账号头像.png"),
+    });
+  await msaRow.click();
   await close();
   await clothes();
   assert.equal(await toggle.isChecked(), false);
@@ -198,24 +224,41 @@ try {
     ),
   );
   await page.getByRole("button", { name: "账号管理", exact: true }).click();
-  await rows.nth(2).click();
+  await littleRow.click();
   await close();
   await clothes();
   assert.equal(await toggle.isChecked(), true);
   await toggle.uncheck();
   await page.getByText("账号当前穿戴的皮肤", { exact: true }).waitFor();
   if (sample)
-    await page.screenshot({ animations:"disabled", path:path.join(sample,"LittleSkin外观.png") });
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(sample, "LittleSkin外观.png"),
+    });
   await toggle.check();
-  await page.evaluate(()=>{window.profileFails=true;});
+  await page.evaluate(() => {
+    window.profileFails = true;
+  });
   await toggle.uncheck();
-  await page.getByText("尚未取得皮肤",{exact:true}).waitFor();
+  await page.getByText("尚未取得皮肤", { exact: true }).waitFor();
   await little.waitFor();
-  await page.evaluate(()=>{window.profileFails=false;});
-  await page.getByRole("button",{name:"刷新账号皮肤"}).click();
-  await page.getByText("账号当前穿戴的皮肤",{exact:true}).waitFor();
+  await page.evaluate(() => {
+    window.profileFails = false;
+  });
+  await page.getByRole("button", { name: "刷新账号皮肤" }).click();
+  await page.getByText("账号当前穿戴的皮肤", { exact: true }).waitFor();
   await page.getByRole("button", { name: "账号管理", exact: true }).click();
-  await rows.nth(0).click();
+  assert.equal(
+    await page
+      .getByRole("region", { name: /离线账号/ })
+      .getByRole("button", { name: /移除账号/ })
+      .count(),
+    0,
+  );
+  await page.getByRole("button", { name: "使用实例身份", exact: true }).click();
+  await page
+    .getByText("跟随实例 · 不是已保存的账号", { exact: true })
+    .waitFor();
   await close();
   await clothes();
   await page.getByText("默认角色 · ari", { exact: true }).waitFor();
@@ -243,7 +286,7 @@ try {
   await page.getByRole("button", { name: "账号管理", exact: true }).click();
   async function create(name) {
     await page
-      .getByRole("button", { name: "添加离线身份", exact: true })
+      .getByRole("button", { name: "添加离线账号", exact: true })
       .click();
     await page.getByLabel("离线玩家名").fill(name);
     await page.getByRole("button", { name: "添加并设为默认" }).click();
@@ -274,18 +317,69 @@ try {
   );
   await page.getByRole("button", { name: "账号管理", exact: true }).click();
   if (sample)
-    await page.screenshot({ animations:"disabled", path: path.join(sample, "多离线身份.png") });
+    await page.screenshot({
+      animations: "disabled",
+      path: path.join(sample, "多离线身份.png"),
+    });
   await page.getByRole("button", { name: "移除账号 Builder_One" }).click();
   await page.getByRole("button", { name: "确认移除" }).click();
-  await page.waitForFunction(
-    () =>
-      !document
-        .querySelector(".native-account-list")
-        ?.innerText.includes("Builder_One"),
-  );
-  assert.equal(await rows.first().getAttribute("aria-pressed"), "true");
+  await rows.filter({ hasText: "Builder_One" }).waitFor({ state: "detached" });
+  await page
+    .getByText("跟随实例 · 不是已保存的账号", { exact: true })
+    .waitFor();
+  assert.equal(await rows.filter({ hasText: "ExplorerTwo" }).count(), 1);
+
+  for (const mode of ["empty", "cached"]) {
+    await page.evaluate(
+      (mode) => sessionStorage.setItem("coldSkin", mode),
+      mode,
+    );
+    await page.reload();
+    await page.waitForFunction(
+      () => typeof window.releaseProfile === "function",
+    );
+    await page
+      .locator(".native-player-identity")
+      .getByText("SameName", { exact: true })
+      .waitFor();
+    await page.locator(".native-player-area canvas").waitFor();
+    if (mode === "empty") {
+      await page
+        .locator(".native-player-identity")
+        .getByText("同步皮肤中", { exact: true })
+        .waitFor();
+      assert.ok(
+        !(await sideFace.getAttribute("src")).includes("raster.localhost"),
+      );
+      await page.evaluate(() => window.releaseProfile());
+      await page
+        .locator(".native-player-identity")
+        .getByText("微软正版", { exact: true })
+        .waitFor();
+    } else {
+      await page.waitForFunction(() =>
+        document
+          .querySelector(".native-player-identity .skin-probe")
+          ?.src.endsWith("c".repeat(40)),
+      );
+      if (sample)
+        await page.screenshot({
+          animations: "disabled",
+          path: path.join(sample, "正版皮肤冷启动.png"),
+        });
+      await page.evaluate(() => {
+        window.profileFails = true;
+        window.releaseProfile();
+      });
+      await page
+        .locator(".native-player-identity")
+        .getByText(/显示上次皮肤/)
+        .waitFor();
+      assert.match(await sideFace.getAttribute("src"), /c{40}$/);
+    }
+  }
   console.log(
-    "PASS: identity-specific faces and skin routes, isolated preview, add/switch/remove offline identities",
+    "PASS: identity-specific faces and skin routes, isolated preview, add/switch/remove offline identities, and cold online appearance with delayed or failed refresh",
   );
 } finally {
   await browser.close();

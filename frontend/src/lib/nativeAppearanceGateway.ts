@@ -23,7 +23,10 @@ export interface UpdateAppearanceRequest {
   preview?: boolean;
 }
 export interface NativeAppearanceGateway {
-  get(target: AppearanceTarget): Promise<AppearanceSnapshot>;
+  get(
+    target: AppearanceTarget,
+    onCached?: (snapshot: AppearanceSnapshot) => void,
+  ): Promise<AppearanceSnapshot>;
   update(request: UpdateAppearanceRequest): Promise<AppearanceSnapshot>;
 }
 
@@ -59,35 +62,65 @@ async function local(target: AppearanceTarget, preview = false) {
 }
 const profiles = new Map<
   string,
-  { expires: number; promise: Promise<AppearanceSnapshot> }
+  { expires: number; promise: Promise<AppearanceSnapshot>; ready: boolean }
 >();
 export function invalidateEquipped(target: AppearanceTarget) {
   if (target.kind === "account") profiles.delete(target.id);
 }
 export async function actualAppearance(
   target: AppearanceTarget,
+  onCached?: (snapshot: AppearanceSnapshot) => void,
 ): Promise<AppearanceSnapshot> {
   if (target.kind !== "account" || nativeAccountKind(target.id) === "offline")
     return local(target);
   const prior = profiles.get(target.id);
-  if (prior && prior.expires > Date.now()) return prior.promise;
-  const promise = import("@tauri-apps/api/core")
-    .then(({ invoke }) =>
-      invoke<AppearanceSnapshot>("get_account_skin", { accountId: target.id }),
-    )
-    .then(normalized);
-  profiles.set(target.id, { expires: Date.now() + 60_000, promise });
+  const entry =
+    prior && prior.expires > Date.now()
+      ? prior
+      : {
+          expires: Date.now() + 60_000,
+          ready: false,
+          promise: import("@tauri-apps/api/core")
+            .then(({ invoke }) =>
+              invoke<AppearanceSnapshot>("get_account_skin", {
+                accountId: target.id,
+              }),
+            )
+            .then(normalized),
+        };
+  profiles.set(target.id, entry);
+  const cached =
+    onCached && !entry.ready
+      ? import("@tauri-apps/api/core")
+          .then(({ invoke }) =>
+            invoke<AppearanceSnapshot | null>("get_cached_account_skin", {
+              accountId: target.id,
+            }),
+          )
+          .then(async (value) => {
+            if (!value || entry.ready) return;
+            const skin = await normalized(value);
+            if (!entry.ready) onCached(skin);
+          })
+          .catch((error) =>
+            console.warn("Cached account skin could not be read", error),
+          )
+      : undefined;
   try {
-    return await promise;
+    const skin = await entry.promise;
+    entry.ready = true;
+    return skin;
   } catch (error) {
-    if (profiles.get(target.id)?.promise === promise)
-      profiles.delete(target.id);
+    if (profiles.get(target.id) === entry) profiles.delete(target.id);
+    await cached;
     throw error;
   }
 }
 export const nativeAppearance: NativeAppearanceGateway = {
-  get: (target) =>
-    usesPreview(target) ? local(target, true) : actualAppearance(target),
+  get: (target, onCached) =>
+    usesPreview(target)
+      ? local(target, true)
+      : actualAppearance(target, onCached),
   async update(request) {
     const { invoke } = await import("@tauri-apps/api/core");
     const { png, preview, ...metadata } = request;

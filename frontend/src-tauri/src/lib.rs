@@ -255,6 +255,7 @@ pub fn run() -> tauri::Result<()> {
             instances::instance_log_tail,
             appearance::get_appearance,
             appearance::get_account_skin,
+            appearance::get_cached_account_skin,
             window_memory::foreground_cursor,
             versions::list_version_pools,
             versions::version_scan_bootstrap,

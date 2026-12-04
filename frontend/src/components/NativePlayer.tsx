@@ -1,6 +1,9 @@
 import { actionHint } from "../lib/actionHints";
 import { ChevronRight, Shirt } from "lucide-react";
-import {accountKindLabel} from "../lib/nativeAccountsGateway";
+import {
+  accountKindLabel,
+  nativeAccountKind,
+} from "../lib/nativeAccountsGateway";
 import AccountFace from "./AccountFace";
 import { usesPreview } from "../lib/nativeAppearanceGateway";
 import PlayerModel from "./PlayerModel";
@@ -9,6 +12,7 @@ import { useNativeAccounts } from "../lib/nativeAccountStore";
 import { useNativeInstances } from "../lib/nativeInstanceStore";
 import { useNativeAppearance } from "../lib/nativeAppearanceStore";
 import type { AppearanceTarget } from "../lib/nativeAppearanceGateway";
+import { defaultIdentitySkin } from "../lib/skins";
 
 export function appearanceTarget(
   accountId: string,
@@ -28,39 +32,77 @@ export default function NativePlayer({
   onPlayer: (target: AppearanceTarget) => void;
   trackingPaused: boolean;
 }) {
-  const { selectedAccountId, selectedAccount } = useNativeAccounts();
-  const { selectedInstanceId, selectedInstance } = useNativeInstances();
+  const accounts = useNativeAccounts();
+  const { selectedAccountId, selectedAccount } = accounts;
+  const {
+    selectedInstanceId,
+    selectedInstance,
+    loading: loadingInstances,
+  } = useNativeInstances();
   const target = appearanceTarget(selectedAccountId, selectedInstanceId);
-  const { account, loading, error } = useNativeAppearance(target);
-  const picture = account;
+  const known =
+    !accounts.loading &&
+    (!accounts.error || !!selectedAccount) &&
+    (!!selectedAccount || !loadingInstances);
+  const { account, loading, error } = useNativeAppearance(target, known);
+  const type = nativeAccountKind(selectedAccountId);
+  const online = known && !!selectedAccount && type !== "offline";
+  const preview = usesPreview(target);
+  const uuid = selectedAccount?.player_uuid ?? "";
+  // On an uncached first launch the account name is already known. Keep a
+  // clearly temporary model on screen while the provider supplies its skin.
+  const temporary = online && !account && !preview && selectedAccount;
+  const picture =
+    account ??
+    (temporary
+      ? {
+          name: temporary.player_name,
+          type,
+          skin: /^[0-9a-f]{32}$/i.test(uuid.replaceAll("-", ""))
+            ? defaultIdentitySkin(uuid)
+            : undefined,
+        }
+      : null);
   const pendingName = selectedAccountId
     ? selectedAccount?.player_name
     : selectedInstance?.identity.name;
+  const provider = accountKindLabel(selectedAccountId);
+  const label = !known
+    ? accounts.error
+      ? "账号状态不可用"
+      : "正在确认身份"
+    : online && !preview && (loading || error)
+      ? error
+        ? account
+          ? "显示上次皮肤"
+          : "暂用默认造型"
+        : "同步皮肤中"
+      : provider;
   return (
     <div className="native-player-area">
       {picture ? (
         <PlayerModel
           account={picture}
-          decorative={!account}
-          onClick={account ? () => onPlayer(target) : undefined}
+          onClick={() => onPlayer(target)}
           trackingPaused={trackingPaused}
         />
       ) : (
         <div className="player-model" aria-hidden="true" />
       )}
-      {error && (
+      {error && !online && (
         <p className="native-player-error" role="alert">
           {error}
         </p>
       )}
       <button
         className="native-player-identity"
+        disabled={!known}
         {...actionHint(
           "打开衣柜，预览或更换这个玩家的皮肤。登录账号在下方单独管理。",
         )}
         onClick={() => onPlayer(target)}
       >
-        {usesPreview(target) ? (
+        {known && preview ? (
           <AccountFace
             name={pendingName || "Player"}
             accountId={selectedAccountId || undefined}
@@ -76,11 +118,16 @@ export default function NativePlayer({
         <span>
           <strong>
             {account?.name ??
-              pendingName ??
+              (known ? pendingName : undefined) ??
               (loading ? "正在读取玩家" : "玩家外观")}
           </strong>
-          <small>
-            {accountKindLabel(selectedAccountId)}
+          <small
+            title={
+              error ||
+              (online && label !== provider ? provider + " · " + label : label)
+            }
+          >
+            {label}
           </small>
         </span>
         <Shirt size={17} />
