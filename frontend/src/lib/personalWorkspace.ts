@@ -59,7 +59,7 @@ export const initialWorkspace: Workspace = {
   layout: { library: true, resources: true, order: "library", note: "" },
   homeMode: "preset",
   homeUrl: "",
-  catalog: "modrinth-v2",
+  catalog: "all",
   naming: "original",
   modTitle: "metadata",
   releases: false,

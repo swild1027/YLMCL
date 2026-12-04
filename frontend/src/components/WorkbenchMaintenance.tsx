@@ -112,9 +112,9 @@ export function LibraryPreferences() {
               setWorkspace({ catalog: e.target.value as typeof p.catalog })
             }
           >
+            <option value="all">全部来源</option>
             <option value="modrinth-v2">Modrinth</option>
             <option value="curseforge-v1">CurseForge</option>
-            <option value="all">全部来源</option>
           </select>
         </label>
         <label className="bench-control">

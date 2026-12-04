@@ -238,13 +238,11 @@ function Explorer({
             value={source}
             onChange={(e) =>
               search({
-                source:
-                  e.target.value === "curseforge-v1"
-                    ? "curseforge-v1"
-                    : "modrinth-v2",
+                source: e.target.value as Filters["source"],
               })
             }
           >
+            {filters.group !== "data" && <option value="all">全部来源</option>}
             <option value="modrinth-v2">Modrinth</option>
             {filters.group !== "data" && (
               <option value="curseforge-v1">CurseForge</option>
@@ -318,7 +316,11 @@ function Explorer({
         <div className="catalog-file-filter">
           <h2>{filters.term ? "搜索结果" : "热门" + titles[filters.group]}</h2>
           <small>
-            {source === "curseforge-v1" ? "CurseForge" : "Modrinth"}
+            {source === "all"
+              ? "全部来源"
+              : source === "curseforge-v1"
+                ? "CurseForge"
+                : "Modrinth"}
             {filters.game ? " · " + filters.game : " · 全部版本"} ·{" "}
             {labels[filters.loader]}
           </small>

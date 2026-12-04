@@ -231,6 +231,8 @@ async function createPage(view, initialMode) {
   async function choose(next, retry = false) {
     if (mode === next && !retry) return;
     if (mode) SuiteViews.reserveScrollRoom(panel);
+    releasePage?.();
+    releasePage = undefined;
     mode = next;
     for (const tab of tabs.children) tab.setAttribute("aria-pressed", String(tab.dataset.mode === mode));
     const content = el("div");
@@ -351,74 +353,22 @@ async function browsePacks(view) {
   const find = field(filters, "整合包名称", "serverPackSearch");
   find.placeholder = "例如 ATM10、Better MC";
   const source = selectField(filters, "来源", [
+    ["all", "全部来源"],
     ["modrinth-v2", "Modrinth"],
     ["curseforge-v1", "CurseForge"],
   ]);
   const results = el("div", null, "catalog-results");
   const detail = el("section", null, "pack-detail");
   view.append(detail, results);
-  const status = el("p");
-  status.setAttribute("role", "status");
-  area.append(status);
-  let sequence = 0;
-  const search = async (query, offset = 0) => {
-    const turn = ++sequence;
-    if (!offset) {
-      results.replaceChildren();
-      detail.replaceChildren();
-    }
-    results.querySelector(".catalog-more")?.remove();
-    const input = { ...query, page: { offset, limit: pagesize } };
-    results.setAttribute("aria-busy", "true");
-    status.textContent = offset
-      ? "正在加载更多整合包…"
-      : query.search
-        ? "正在搜索整合包…"
-        : "正在加载热门整合包…";
-    try {
-      const response = await catalogRead("packSearch", input);
-      if (turn !== sequence || !view.isConnected) return;
-      status.textContent =
-        !response.items.length && !offset ? "没有找到匹配的整合包。" : "";
-      for (const project of response.items) {
-        const item = el("div", null, "catalog-row");
-        const heading = el("div");
-        heading.append(
-          el("strong", project.localized_title || project.title),
-          el("small", project.summary || ""),
-        );
-        item.append(
-          heading,
-          catalogButton("选择版本", () =>
-            packReleases(detail, project, input.source),
-          ),
-        );
-        results.append(item);
-      }
-      if (response.page.has_more) {
-        const moreButton = catalogButton("加载更多整合包", () =>
-          search(query, response.page.offset + response.page.limit),
-        );
-        moreButton.className = "catalog-more";
-        results.append(moreButton);
-      }
-    } catch (error) {
-      if (turn !== sequence || !view.isConnected) return;
-      status.textContent = error.message;
-      const retry = catalogButton("重试加载", () => search(query, offset));
-      retry.className = "catalog-more";
-      results.append(retry);
-    } finally {
-      if (turn === sequence && view.isConnected)
-        results.setAttribute("aria-busy", "false");
-    }
-  };
-  const submitQuery = () =>
-    search({
-      source: source.value,
-      category: "modpack",
-      search: find.value.trim(),
+  const submitQuery = () => {
+    releasePage?.();
+    detail.replaceChildren();
+    releasePage = SuiteViews.mountPackProjects(results, {
+      source: source.value, term: find.value.trim(),
+      search: input => catalogRead("packSearch", input),
+      open: project => packReleases(detail, project, project.source_id),
     });
+  };
   const submit = catalogButton("搜索", submitQuery, true);
   find.addEventListener("keydown", (event) => {
     if (event.key === "Enter") submit.click();

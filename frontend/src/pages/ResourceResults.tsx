@@ -11,7 +11,7 @@ import {
   type SourcePage,
 } from "../lib/useCatalogFeed";
 import { getErrorMessage } from "../lib/gateway";
-import type { CatalogSource } from "../lib/downloadCenter";
+import { catalogLanes, type CatalogSource } from "../lib/downloadCenter";
 import { nativeResourceGateway as gateway } from "../lib/nativeResourceGateway";
 import { sourceLabel } from "../lib/resourcePresentation";
 import type { ResourceCategory } from "./NativeResourceSearch";
@@ -25,7 +25,6 @@ import {
 type OpenProject = (project: ResourceProject, row: HTMLButtonElement) => void;
 type SaveProject = (project: ResourceProject) => void;
 type SourceFailure = SourcePage & { message: string };
-const sources: ResourceSource[] = ["modrinth-v2", "curseforge-v1"];
 export const projectKey = (item: ResourceProject) =>
   `${item.source_id}:${item.project_id}`;
 
@@ -147,7 +146,7 @@ export default function ResourceResults({
     [category, source, query, game, loader],
   );
   const { catalog, end, retry, pending, finished } = useCatalogFeed({
-    sources: source === "all" ? sources : [source],
+    sources: catalogLanes(source),
     load,
     keyOf: projectIdentity,
     browsing,

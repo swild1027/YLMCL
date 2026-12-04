@@ -58,14 +58,18 @@ try {
         if (command === "suite_info") return { installed: true };
         if (command === "list_versions")
           return { versions: [{ id: "1.20.1", kind: "release" }] };
+        if (command === "suite_pack_files") {
+          window.packReleaseRequest=args.request;
+          return {files:[],page:{...args.request.page,has_more:false}};
+        }
         if (command === "suite_pack_search")
           return {
-            items: Array.from({ length: 18 }, (_, i) => ({
+            items: Array.from({ length: args.request.page.limit }, (_, i) => ({
               ...hit,
-              project_id: "pack" + i,
-              title: "测试整合包 " + i,
+              source_id: args.request.source, project_id: "pack" + i,
+              title: args.request.source + " 整合包 " + i,
             })),
-            page: { offset: 0, limit: 18, has_more: false },
+            page: { ...args.request.page, has_more: false },
           };
         const req = args?.request;
         if (command !== "suite_request" || !req) throw Error(command);
@@ -138,6 +142,11 @@ try {
             return ["1.20.1"];
           case "extensionSearch": {
             const q = req.query;
+            if (q.search === "跨站同编号") {
+              if(q.source === "curseforge-v1") await new Promise(r => setTimeout(r,75));
+              return {items:[0,1].map(n=>({...hit,source_id:q.source,project_id:String(n),title:q.source+"/"+n})),page:{...q.page,has_more:false}};
+            }
+            if(q.search === "部分来源" && q.source === "curseforge-v1" && !window.retryMixed) throw Error("测试来源暂不可用");
             if (q.source === "curseforge-v1")
               return {items:[{...hit, source_id:q.source, project_id:"42", title:"CF 测试模组"}], page:{...q.page,has_more:false}};
             if (q.search === "连滚" || q.search === "连续翻阅") {
@@ -284,6 +293,26 @@ try {
     await search.fill(text);
     await search.press("Enter");
   };
+  const picker = suite.getByLabel("资源来源");
+  assert.equal(await picker.inputValue(),"all");
+  await suite.locator('[data-project="42"]').waitFor();
+  await suite.locator('[data-project="target"]').waitFor();
+  await submit("跨站同编号");
+  const cards=suite.locator(".catalog-card");
+  await cards.nth(3).waitFor();
+  assert.deepEqual(await cards.locator(".catalog-card-copy > strong").allTextContents(),
+    ["modrinth-v2/0","curseforge-v1/0","modrinth-v2/1","curseforge-v1/1"]);
+  await submit("部分来源");
+  await suite.locator('[data-project="target"]').waitFor();
+  await suite.getByRole("alert").filter({hasText:"CurseForge"}).waitFor();
+  await page.evaluate(()=>{window.retryMixed=true;});
+  await suite.getByRole("button",{name:/重试.*CurseForge/}).click();
+  await suite.locator('[data-project="42"]').click();
+  await suite.getByText("cf.jar",{exact:true}).waitFor();
+  await suite.getByRole("button",{name:"返回资源列表"}).click();
+  assert.deepEqual(await page.evaluate(()=>window.calls.filter(c=>c.op==="extensionSearch" && c.query.search==="部分来源").map(c=>c.query.source)),
+    ["modrinth-v2","curseforge-v1","curseforge-v1"]);
+  await submit("");
   const versionFilter = suite.getByLabel("Minecraft 版本筛选");
   for (const [kind, loader] of [["服务端插件","paper"],["服务端模组","fabric"]]) {
   await suite.getByRole("button",{name:kind,exact:true}).click();
@@ -546,7 +575,13 @@ async function verifyCreateModes({ page, suite }) {
   await page.setViewportSize({ width: 390, height: 490 });
   const packs = suite.getByRole("button", { name: /社区整合包/ });
   await packs.click();
-  await suite.getByText("测试整合包 17", { exact: true }).waitFor();
+  await suite.getByText("curseforge-v1 整合包 8", { exact: true }).waitFor();
+  await suite.getByText("modrinth-v2 整合包 8", { exact: true }).waitFor();
+  assert.equal(await suite.locator(".pack-search select").inputValue(), "all");
+  await suite.locator(".catalog-row").filter({hasText:"curseforge-v1 整合包 8"}).getByRole("button",{name:"选择版本"}).click();
+  await page.waitForFunction(()=>window.packReleaseRequest?.source==="curseforge-v1" && window.packReleaseRequest.project_id==="pack8");
+  await suite.locator(".pack-search").getByRole("button",{name:"搜索"}).click();
+  await suite.getByText("modrinth-v2 整合包 8",{exact:true}).waitFor();
   const paper = suite
     .locator(".create-tabs button")
     .filter({ hasText: "Paper" });

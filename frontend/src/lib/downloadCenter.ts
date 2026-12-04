@@ -2,6 +2,10 @@ import type { ResourceSource } from "./acquisition";
 
 export type CatalogSource = "all" | ResourceSource;
 
+export function catalogLanes(source: CatalogSource): ResourceSource[] {
+  return source === "all" ? ["modrinth-v2", "curseforge-v1"] : [source];
+}
+
 export const downloadCategories = [
   ["game", "游戏"],
   ["mod", "模组"],

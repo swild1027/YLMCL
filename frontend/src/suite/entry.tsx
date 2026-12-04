@@ -41,4 +41,5 @@ export {
 } from "@tanstack/virtual-core";
 export { parseDocument, isMap, isSeq, isScalar } from "yaml";
 
+export { mountPackProjects } from "./catalog/PackProjects";
 export { reserveScrollRoom } from "./catalog/scrollRoom";

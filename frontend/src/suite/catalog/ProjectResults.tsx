@@ -1,10 +1,15 @@
+import { catalogLanes } from "../../lib/downloadCenter";
 import { rememberProjectArt } from "../../lib/projectArtwork";
 import { reason } from "../contract";
 import { memo, useCallback } from "react";
 import { ChevronRight } from "lucide-react";
 import type { ResourceProject, ResourceSource } from "../../lib/acquisition";
 import { useCatalogFeed, projectIdentity } from "../../lib/useCatalogFeed";
-import { projectTags, downloadsLabel } from "../../lib/resourcePresentation";
+import {
+  projectTags,
+  downloadsLabel,
+  sourceLabel,
+} from "../../lib/resourcePresentation";
 import type { PageContext } from "../contract";
 import { Art, catalogSource, type Filters } from "./shared";
 import { FeedEnd } from "./FeedEnd";
@@ -23,7 +28,7 @@ const Cards = memo(function Cards({
         <button
           className="catalog-card"
           data-project={p.project_id}
-          key={p.project_id}
+          key={p.source_id + ":" + p.project_id}
           onClick={(event) => open(p, event.currentTarget)}
         >
           <Art p={p} />
@@ -36,6 +41,7 @@ const Cards = memo(function Cards({
             </strong>
             <span className="catalog-summary">{p.summary || p.title}</span>
             <small>
+              {sourceLabel(p.source_id)} ·{" "}
               {projectTags(p.categories).slice(0, 2).join(" · ")}
               {p.downloads !== undefined
                 ? "　↓ " + downloadsLabel(p.downloads)
@@ -69,7 +75,7 @@ export function ProjectResults({
           search: filters.term,
           loader: filters.loader,
           game_version: filters.game || undefined,
-          page: { offset, limit: 12 },
+          page: { offset, limit: catalogSource(filters) === "all" ? 6 : 12 },
         },
       });
       rememberProjectArt(category, result.items);
@@ -78,7 +84,7 @@ export function ProjectResults({
     [ctx, filters],
   );
   const feed = useCatalogFeed({
-    sources: [catalogSource(filters)],
+    sources: catalogLanes(catalogSource(filters)),
     keyOf: projectIdentity,
     load,
     browsing,
@@ -89,7 +95,11 @@ export function ProjectResults({
     <>
       <div className="catalog-grid">
         {feed.catalog.batches.map((batch) => (
-          <Cards key={batch[0].project_id} items={batch} open={open} />
+          <Cards
+            key={batch[0].source_id + ":" + batch[0].project_id}
+            items={batch}
+            open={open}
+          />
         ))}
       </div>
       {feed.finished && !feed.catalog.batches.length && (

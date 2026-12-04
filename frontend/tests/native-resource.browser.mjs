@@ -17,6 +17,7 @@ async function setup(page, category, options = {}) {
   page.setDefaultTimeout(10000);
   await page.addInitScript(
     ({ category, options }) => {
+      if (options.savedSource) localStorage.setItem("ylmcl:workbench:v2", JSON.stringify({catalog:options.savedSource, naming:options.naming ?? "original"}));
       const instance = {
         schema_version: 1,
         id: "instance-a",
@@ -161,6 +162,7 @@ async function setup(page, category, options = {}) {
             if (options.sample) return options.sample.search;
             if (options.mixedSlow) {
               const { offset, limit } = request.page;
+              if (offset === 0 && request.source === "curseforge-v1") await new Promise(r=>setTimeout(r,85));
               if (offset === 10 && request.source === "curseforge-v1")
                 await new Promise((resolve) => { window.releaseSlowPage = resolve; });
               return { category, page: { offset, limit, has_more: offset + limit < 50 },
@@ -330,7 +332,7 @@ try {
       const page = await casePage(browser, {
         viewport: { width: 1280, height: 800 },
       });
-      await setup(page, category, { context: category === "mod" });
+      await setup(page, category, { savedSource:"modrinth-v2", context: category === "mod" });
       await project(page).click();
       await version(page).selectOption("1.20.1");
       const list = page.getByRole("list", { name: "发行版（最新优先）" });
@@ -396,7 +398,7 @@ try {
     }
     for (const [width, height, holdLast] of [[1280, 820, true], [900, 620, false], [390, 740, false]]) {
       const page = await casePage(browser, { viewport: { width, height } });
-      await setup(page, "mod", { longCatalog: true, retry: true, holdLast });
+      await setup(page, "mod", { savedSource:"modrinth-v2", longCatalog: true, retry: true, holdLast });
       const rows = page.locator(".catalog-row");
       await rows.nth(19).waitFor();
       const pane = page.locator(".center-pane");
@@ -459,9 +461,11 @@ try {
     {
       const page = await casePage(browser, { viewport: { width: 900, height: 620 } });
       await setup(page, "mod", { mixedSlow: true });
-      await page.getByLabel("来源", { exact: true }).selectOption("all");
+      assert.equal(await page.getByLabel("来源", { exact: true }).inputValue(), "all");
       const rows = page.locator(".catalog-row");
       await rows.nth(19).waitFor();
+      assert.deepEqual(await rows.locator(".project-title > span").allTextContents().then(v=>v.slice(0,4)),
+        ["modrinth-v2-0","curseforge-v1-0","modrinth-v2-1","curseforge-v1-1"]);
       const first = await rows.first().innerText();
       const pane = page.locator(".center-pane");
       await pane.evaluate((el) => el.scrollTo(0, el.scrollHeight));
@@ -482,7 +486,7 @@ try {
     }
     for (const context of [true,false]) {
       const page = await casePage(browser);
-      await setup(page, "mod", {context});
+      await setup(page, "mod", { savedSource:"modrinth-v2", context});
       await page.getByRole("button", {name:"想试试 钠",exact:true}).first().click();
       await page.getByRole("status").filter({hasText:"加入"}).waitFor();
       assert.equal(await page.getByRole("button",{name:"想试试 钠",exact:true}).first().getAttribute("aria-pressed"), "true");
@@ -507,7 +511,7 @@ try {
           body: '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"><rect width="24" height="24" fill="#83bd65"/></svg>',
         }),
       );
-      await setup(page, "mod", { empty: true });
+      await setup(page, "mod", { savedSource:"modrinth-v2", empty: true });
       await project(page).waitFor();
       assert.equal(
         (await calls(page, "search_resources"))[0].request.search,
@@ -584,8 +588,7 @@ try {
       ["modpack", "modpack", null],
     ]) {
       const page = await casePage(browser);
-      if(category==="mod") await page.addInitScript(()=>localStorage.setItem("ylmcl:workbench:v2",JSON.stringify({naming:"prefix"})));
-      await setup(page, category, { context: category === "mod" });
+      await setup(page, category, { savedSource:"modrinth-v2", naming: category === "mod" ? "prefix" : "original", context: category === "mod" });
       await project(page).click();
       await version(page).selectOption("1.20.1");
       if (category === "mod") {
@@ -724,7 +727,7 @@ try {
       const page = await casePage(browser, {
         viewport: { width: 900, height: 640 },
       });
-      await setup(page, "mod", { curseforgeRestricted: true });
+      await setup(page, "mod", { savedSource:"modrinth-v2", curseforgeRestricted: true });
       await page.locator(".catalog-row").filter({ hasText: "Other project" }).waitFor();
       await page
         .getByLabel("来源", { exact: true })
@@ -776,7 +779,7 @@ try {
 
     {
       const page = await casePage(browser);
-      await setup(page, "mod");
+      await setup(page, "mod", {savedSource:"modrinth-v2"});
       await page.evaluate(() => {
         location.hash = "#download?category=mod&instance=missing-instance";
       });
@@ -798,7 +801,7 @@ try {
       const page = await casePage(browser, {
         viewport: { width: 1280, height: 800 },
       });
-      await setup(page, "mod", { sample });
+      await setup(page, "mod", { savedSource:"modrinth-v2", sample });
       const firstRow = page.locator(".catalog-row").first();
       await firstRow.waitFor();
       await page.waitForFunction(() => {

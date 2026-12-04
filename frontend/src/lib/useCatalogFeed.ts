@@ -54,6 +54,7 @@ export function useCatalogFeed<T>({
   paneSelector,
   describeError,
   resetToTop = false,
+  autoAppend = true,
 }: {
   sources: readonly ResourceSource[];
   load: (source: ResourceSource, offset: number) => Promise<Reply<T>>;
@@ -62,6 +63,7 @@ export function useCatalogFeed<T>({
   paneSelector: string;
   describeError: (error: unknown) => string;
   resetToTop?: boolean;
+  autoAppend?: boolean;
 }) {
   // The parent keys a query by its criteria. An old response can only see its own lanes.
   const [lanes] = useState<SourcePage[]>(() =>
@@ -83,13 +85,17 @@ export function useCatalogFeed<T>({
   const received = useRef(new Map<ResourceSource, FeedPage<T>>());
   const end = useRef<HTMLDivElement>(null);
   const frame = useRef(0);
+  const mixTimer = useRef(0);
+  const mixBudgetMs = 250;
   const live = useRef(false);
   const latency = useRef(250);
   const speed = useRef(0);
   const schedulePaint = useCallback(() => {
     if (frame.current) return;
-    frame.current = requestAnimationFrame(() => {
-      frame.current = 0;
+    const publish = () => {
+      if (!live.current) return;
+      window.clearTimeout(mixTimer.current);
+      mixTimer.current = 0;
       const pages = lanes.flatMap(
         (lane) => received.current.get(lane.source) ?? [],
       );
@@ -101,6 +107,16 @@ export function useCatalogFeed<T>({
         title: pages[0]?.title ?? old.title,
         batches: items.length ? [...old.batches, items] : old.batches,
       }));
+    };
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      // Give concurrent pages a short rendezvous, not a barrier: round-robin
+      // by within-source rank, but never block indefinitely or move older rows.
+      if (received.current.size && lanes.some(l => l.state === "loading")) {
+        if (!mixTimer.current) mixTimer.current = window.setTimeout(publish, mixBudgetMs);
+      } else {
+        publish();
+      }
     });
   }, [lanes, seen, keyOf]);
 
@@ -158,6 +174,8 @@ export function useCatalogFeed<T>({
     if (resetToTop) end.current?.closest(paneSelector)?.scrollTo(0, 0);
     return () => {
       live.current = false;
+      window.clearTimeout(mixTimer.current);
+      mixTimer.current = 0;
       cancelAnimationFrame(frame.current);
       frame.current = 0;
     };
@@ -187,7 +205,7 @@ export function useCatalogFeed<T>({
           page.state === "ready" &&
           lane?.state === "ready" &&
           page.offset === lane.offset &&
-          (lane.offset === 0 || distance <= lead)
+          (lane.offset === 0 || (autoAppend && distance <= lead))
         )
           void fetchPage(lane);
       }
@@ -215,7 +233,7 @@ export function useCatalogFeed<T>({
       cancelAnimationFrame(tick);
       pane.removeEventListener("scroll", scroll);
     };
-  }, [catalog, lanes, browsing, fetchPage, paneSelector]);
+  }, [catalog, lanes, browsing, fetchPage, paneSelector, autoAppend]);
 
   function retry(page: SourcePage) {
     const lane = lanes.find((l) => l.source === page.source);
