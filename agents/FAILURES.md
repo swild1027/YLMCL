@@ -562,3 +562,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F116 · 给原生 select 换皮有系统菜单回退路径
 
 旧版依赖 WebView2 的 `appearance: base-select` 来给系统选择器换皮；不支持时会回到系统菜单，用户服主端「全部来源」截图报告了黑白下拉，但未确认用户当时载入的套件或 WebView2 版本。新版保留原生表单值、禁用状态和 change 事件，把单选的展开内容交由双端共用面板绘制。浏览器另模拟无 Popover API 的环境，隔离窗口验证主题、方向键/Esc、焦点、收起即不可点击及减少动态效果；证据见 [回归](../frontend/tests/native-choice-motion.browser.mjs) 和本机 `lab/history/choice-motion-20261204/window-BuYDwu/`。未审计所有读屏实现。
+
+## F117 · 仅用 CSS :active 会让快点的压感消失，也可能移动命中框
+
+早期宿主主按钮的 `translate: 0 1px` 会改变实际点击框，Playwright 按下读到 y 从 17 到 18；仅依靠 :active 的反馈也可能在同一帧按下、松开时不可见。双端改用同一套文档事件和短暂视觉按压状态，内阴影和图标形变不改变点击框，动作仍按原事件走；取消可立即清除。隔离最终 Windows 窗分别验玩家主按钮和服主分类按压。单独冷窗在首页预热 200 次后再做两批各 1500 次，DOM 528、监听器 284 保持不变，GC 后 JS 已用约 3.88、3.91、3.91 MiB；不代表整个进程工作集不变。回归见 [控件按压](../frontend/tests/native-control-press.browser.mjs)，真窗证据在 `lab/history/control-touch-20261204/`。
