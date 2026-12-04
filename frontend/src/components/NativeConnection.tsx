@@ -6,6 +6,7 @@ import {
   ChevronRight,
   Circle,
   Download,
+  FolderCheck,
   LoaderCircle,
   Minus,
   Pause,
@@ -35,6 +36,7 @@ import {
   formatProgressPercent,
   formatTransferRate,
   formatTransferSize,
+  localPhaseLabel,
   taskStages,
   taskPhase,
   type DownloadStage,
@@ -371,6 +373,13 @@ function TaskCard({
     total ?? Infinity,
   );
   const stages = taskStages(task);
+  const localLabel = task.kind === "url" ? "校验与保存" : "安装与校验";
+  const localStatus = task.state === "succeeded" ? "已完成"
+    : task.state === "paused" ? "已暂停"
+    : task.state === "requires_resume" ? "等待继续"
+    : task.state === "cancelling" ? "正在停止"
+    : task.state === "cancelled" || task.state === "failed" ? "未完成"
+    : localPhaseLabel(task.phase, task.kind);
   const linkResult =
     task.kind === "url" && task.state === "succeeded"
       ? (task.result as UrlDownloadResult | null)
@@ -481,36 +490,33 @@ function TaskCard({
         </div>
       </header>
       {task.state === "succeeded" && task.instance_id && <TaskResultActions key={task.task_id} task={task}/>}
-      {stages.length > 0 && (task.state==="succeeded" ? <details className="journey-completed-stages"><summary>查看安装过程 · {stages.length} 个阶段</summary><StageList visible={visible} stages={stages}/></details> : <StageList visible={visible} stages={stages}/>)}
-      {active && (
-        <div className="native-job-progress">
-          {total !== undefined && (
-            <ProgressMeter
-              label="安装文件进度"
-              total={total}
-              value={completed}
-            />
-          )}
-          <dl className="native-job-metrics">
-            <div>
-              <dt>已处理文件</dt>
-              <dd>
-                {total === undefined
-                  ? "按当前阶段统计"
-                  : completed + " / " + total}
-              </dd>
+      <div className="task-progress-pair">
+        <section aria-label="下载" className="task-progress-lane">
+          <h3><Download size={17} aria-hidden="true" />下载</h3>
+          <div className="task-progress-reading">
+            <strong>{formatTransferSize(task.network_bytes)}</strong>
+            <span>已从网络接收</span>
+          </div>
+          {task.state === "running" && <span className="task-progress-caption">
+            {speed === null ? "正在测量网速" : "当前网速 " + formatTransferRate(speed)}
+          </span>}
+          {task.state === "paused" && <span className="task-progress-caption">已暂停</span>}
+        </section>
+        <section aria-label={localLabel} className="task-progress-lane">
+          <h3><FolderCheck size={17} aria-hidden="true" />{localLabel}</h3>
+          {total != null && total > 0 ? <>
+            <div className="task-progress-reading">
+              <strong>{formatProgressPercent(completed, total)}</strong>
+              <span>{completed.toLocaleString()} / {total.toLocaleString()} 个文件已处理</span>
             </div>
-            <div>
-              <dt>实际网络传输</dt>
-              <dd>{formatTransferSize(task.network_bytes)}</dd>
-            </div>
-            <div>
-              <dt>当前速率</dt>
-              <dd>{speed === null ? "正在测量" : formatTransferRate(speed)}</dd>
-            </div>
-          </dl>
-        </div>
-      )}
+            <ProgressMeter label="安装与校验文件进度" total={total} value={completed} />
+          </> : <div className="task-progress-reading"><strong>{localStatus}</strong></div>}
+        </section>
+      </div>
+      {stages.length > 0 && <details className="journey-completed-stages" key={task.task_id}>
+        <summary>{gameInstallKind(task.kind) ? "查看安装过程" : "查看任务明细"} · {stages.length} 个阶段</summary>
+        <StageList visible={visible} stages={stages} />
+      </details>}
       {active && activity && activity.current_files.length > 0 && (
         <CurrentFiles activity={activity} />
       )}

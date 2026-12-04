@@ -14,7 +14,7 @@ export const downloadFileRoles: Record<string, string> = {
   library: "运行库",
   native: "本机运行库",
   asset_index: "资源索引",
-  asset_object: "游戏资源（音效、语言与纹理）",
+  asset_object: "准备游戏资源（音效、语言与纹理）",
   asset_mapping: "整理本地资源路径",
   logging: "日志配置",
 };
@@ -35,7 +35,7 @@ const stageLabels: Record<string, string> = {
   resolving_sidecars: "获取依赖文件的校验值",
   downloading: "获取资源索引",
   hydrating_assets: "整理资源清单",
-  staging: "下载、校验并写入游戏文件",
+  staging: "正在准备游戏文件",
   extracting_natives: "解压本机运行库",
   staging_marker: "生成版本与启动配置",
   committing: "提交安装并更新实例",
@@ -57,6 +57,21 @@ const stageLabels: Record<string, string> = {
 };
 export function stageLabel(id: string) {
   return stageLabels[id] ?? downloadFileRoles[id] ?? id;
+}
+// Describe local work only; a network phase with no file count is not
+// evidence that installation or verification has started.
+export function localPhaseLabel(phase: string, kind: string): string {
+  switch (phase) {
+    case "staging": return "正在准备文件";
+    case "committing": return kind === "url" ? "正在保存文件" : "正在提交安装";
+    case "extracting_java": case "extracting_natives": case "extracting_components":
+    case "extracting_overrides": return "正在解压";
+    case "installing_loader": case "installing_resource": return "正在安装";
+    case "staging_marker": return "正在保存配置";
+    case "planning": case "reading_manifest": case "hydrating_assets": return "正在核对清单";
+    case "processing_files": return "正在处理文件";
+    default: return kind === "url" ? "等待校验与保存" : "等待文件就绪";
+  }
 }
 function taskStageLabel(task: DownloadTaskSummary, id: string) {
   if (task.kind === "java") {

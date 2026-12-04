@@ -34,6 +34,12 @@ try {
         };
         if (cmd === "active_downloads") return { tasks: [other], revision: 1 };
         if (cmd === "download_history") return { tasks: [], next_offset: null, issues: [] };
+        if (cmd === "status_download" && args.id === "other-job" && window.splitProgress) return {
+          ...other, phase: "staging", ...window.splitProgress,
+          execution: { progress: { completed: window.splitProgress.ready, total: 100 }, activity: null, failed_files: [], failed_files_dropped: 0 },
+          stages: [{ id: "asset_mapping", state: "active", completed: 18, total: 80, unit: "files" }],
+          previous_attempts: [], result: null,
+        };
         if (cmd === "status_download") return {
           ...other,
           ...(args.id === "real-job" ? {
@@ -247,8 +253,36 @@ try {
   await page.getByRole("button",{name:"启动游戏「Survival」",exact:true}).click();
   await page.waitForFunction(()=>window.__calls.some(c=>c.cmd==="launch_instance"));
   assert.deepEqual(await page.evaluate(()=>window.__calls.filter(c=>c.cmd==="launch_instance").map(c=>c.args.instanceId)),["same-instance"]);
+  await page.evaluate(() => {
+    window.splitProgress = { network_bytes: 0, ready: 18 };
+    location.hash = "download?category=tasks&task=other-job";
+  });
+  const pair = page.locator(".task-progress-pair");
+  const download = pair.getByRole("region", { name: "下载", exact: true });
+  const localLane = pair.getByRole("region", { name: "安装与校验", exact: true });
+  await download.getByText("0 B", { exact: true }).waitFor();
+  await localLane.getByText("18%", { exact: true }).waitFor();
+  await page.evaluate(() => { window.splitProgress.ready = 65; });
+  await localLane.getByText("65%", { exact: true }).waitFor();
+  assert.equal(await download.getByText("0 B", { exact: true }).count(), 1);
+  assert.equal(await download.getByRole("progressbar").count(), 0);
+  // Receiving bytes without a newly prepared file must only move the network reading.
+  await page.evaluate(() => { window.splitProgress.network_bytes = 46.5 * 1024 * 1024; });
+  await download.getByText("46.5 MiB", { exact: true }).waitFor();
+  assert.equal(await localLane.getByRole("progressbar").getAttribute("aria-valuenow"), "65");
+  const stages = page.locator(".journey-completed-stages").filter({ hasText: "整理本地资源路径" });
+  assert.equal(await stages.getAttribute("open"), null);
+  await stages.locator("summary").click();
+  await stages.getByText("整理本地资源路径", { exact: true }).waitFor();
+  await stages.locator("summary").click();
+  if (process.env.SCREENSHOT_DIR) await pair.screenshot({ path: process.env.SCREENSHOT_DIR + "/split-progress.png" });
+  await page.setViewportSize({width:390, height:844});
+  await localLane.getByText("65%", {exact:true}).waitFor();
+  const areas = await Promise.all([download.boundingBox(),localLane.boundingBox()]);
+  assert.ok(areas[0] && areas[1] && areas[0].y + areas[0].height <= areas[1].y);
+  if (process.env.SCREENSHOT_DIR) await pair.screenshot({ path: process.env.SCREENSHOT_DIR + "/split-progress-narrow.png" });
   console.log(
-    "PASS: native empty-user catalog confirmation, persisted retry identity and existing task observer navigation",
+    "PASS: native empty-user catalog confirmation, persisted retry identity, independent network and installation progress at desktop and narrow widths",
   );
 } catch (error) {
   await recordFailure(browser);
