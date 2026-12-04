@@ -20,36 +20,44 @@ const API: &str = "https://api.curseforge.com/v1";
 const SOURCE_ID: &str = ResourceSource::CurseForge.id();
 const GAME_ID: u32 = 432;
 const BUKKIT_PLUGINS_CLASS: u32 = 5;
+const DATA_PACK_CLASS: u32 = 6945;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(crate) enum CatalogScope {
     Player,
     ServerMod,
     BukkitPlugins,
+    ServerDataPack,
 }
 
 impl CatalogScope {
     pub(crate) fn server(loader: Option<&str>) -> Result<Self, CommandError> {
         match loader {
             Some(l) if crate::server_creation::plugin_platform(l) => Ok(Self::BukkitPlugins),
+            Some("datapack") => Ok(Self::ServerDataPack),
             Some("forge" | "neoforge" | "fabric") => Ok(Self::ServerMod),
             _ => Err(CommandError::invalid_argument(
-                "CurseForge 服主目录只支持插件和模组",
+                "CurseForge 服主目录只支持插件、模组和数据包",
             )),
         }
     }
 
     fn class(self, category: Category) -> Result<u32, CommandError> {
-        if self == Self::BukkitPlugins {
-            Ok(BUKKIT_PLUGINS_CLASS)
-        } else {
-            class_id(category)
+        match self {
+            Self::BukkitPlugins => Ok(BUKKIT_PLUGINS_CLASS),
+            Self::ServerDataPack => Ok(DATA_PACK_CLASS),
+            _ => class_id(category),
         }
+    }
+
+    fn uses_mod_loader(self) -> bool {
+        matches!(self, Self::Player | Self::ServerMod)
     }
 
     fn matches(self, file: &File, game: &str, loader: Option<&str>) -> bool {
         match self {
             Self::Player => file.matches(game, loader),
+            Self::ServerDataPack => !file.is_server_pack && file.file_name.to_ascii_lowercase().ends_with(".zip") && file.matches(game, None),
             Self::ServerMod => file.server_mod_candidate() && file.matches(game, loader),
             // This class identifies a Bukkit-family plugin; untagged files do not
             // attest a specific core. Retain explicit platform constraints if supplied.
@@ -269,7 +277,7 @@ impl<'a> Api<'a> {
         if let Some(loader) = query
             .loader
             .as_ref()
-            .filter(|_| scope != CatalogScope::BukkitPlugins)
+            .filter(|_| scope.uses_mod_loader())
         {
             params.push(("modLoaderType", loader_id(loader)?.to_string()));
         }
@@ -312,7 +320,7 @@ impl<'a> Api<'a> {
         if let Some(loader) = request
             .loader
             .as_ref()
-            .filter(|_| scope != CatalogScope::BukkitPlugins)
+            .filter(|_| scope.uses_mod_loader())
         {
             params.push(("modLoaderType", loader_id(loader)?.to_string()));
         }
@@ -344,10 +352,10 @@ impl<'a> Api<'a> {
             })
             .filter(|file| !file.is_server_pack)
             .map(|file| {
-                let tags = if scope == CatalogScope::BukkitPlugins {
-                    file.plugin_tags()
-                } else {
-                    file.loaders()
+                let tags = match scope {
+                    CatalogScope::BukkitPlugins => file.plugin_tags(),
+                    CatalogScope::ServerDataPack => vec!["datapack".into()],
+                    _ => file.loaders(),
                 };
                 available_loaders.extend(tags.clone());
                 let mut item = file.catalog_entry(&project, &request.game_version);
@@ -364,7 +372,7 @@ impl<'a> Api<'a> {
             game_version: request.game_version,
             loader: request
                 .loader
-                .filter(|_| scope != CatalogScope::BukkitPlugins),
+                .filter(|_| scope.uses_mod_loader()),
             available_loaders,
             page: info,
             empty_reason: files
@@ -652,7 +660,7 @@ fn class_id(category: Category) -> Result<u32, CommandError> {
         Category::Modpack => Ok(4471),
         Category::ResourcePack => Ok(12),
         Category::ShaderPack => Ok(6552),
-        Category::DataPack => Ok(6945),
+        Category::DataPack => Ok(DATA_PACK_CLASS),
         Category::Game => Err(CommandError::invalid_argument(
             "游戏版本不由 CurseForge 提供。",
         )),
@@ -1118,6 +1126,23 @@ mod tests {
         f.game_versions.pop();
         f.game_versions.push("Fabric".into());
         assert!(!scope.matches(&f, "1.20.1", Some("paper")));
+    }
+
+    #[test]
+    fn server_data_packs_reuse_the_player_class_without_a_mod_loader_constraint() {
+        let scope = CatalogScope::server(Some("datapack")).unwrap();
+        assert_eq!(scope.class(Category::Mod).unwrap(), class_id(Category::DataPack).unwrap());
+        assert!(!scope.uses_mod_loader());
+        let mut file = release();
+        file.file_name = "world.ZIP".into();
+        file.game_versions = vec!["1.20.1".into()];
+        assert!(scope.matches(&file, "1.20.1", Some("datapack")));
+        assert!(!scope.matches(&file, "1.21.1", Some("datapack")));
+        file.is_server_pack = true;
+        assert!(!scope.matches(&file, "1.20.1", Some("datapack")));
+        file.is_server_pack = false;
+        file.file_name = "mod.jar".into();
+        assert!(!scope.matches(&file, "1.20.1", Some("datapack")));
     }
 
     #[test]

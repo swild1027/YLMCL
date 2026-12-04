@@ -570,3 +570,26 @@
  .catalog-project-list .catalog-card > svg { display:none; }
  .catalog-project-list .catalog-art { width:36px; height:36px; }
 }
+
+/* Keep the publication facts legible beside release names and below version
+   numbers in the narrow picker. The player equivalent lives in its catalog CSS. */
+.version-options .version-facts,
+.catalog-file-list .version-facts {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.catalog-file-list .version-facts {
+  display: inline-flex;
+  margin-inline-start: 5px;
+  font-size: .83rem;
+}
+.catalog-file-list .release-channel {
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 0 5px;
+}
+.catalog-file-list .release-channel[data-channel="release"] { color: var(--accent); }

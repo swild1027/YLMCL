@@ -16,14 +16,16 @@ use ylmcl_contract::{
     ResourceQuery, ResourceQueryResult, ResourceReceipt, ResourceSetEnabledRequest,
 };
 
+type CatalogLane = (String, Option<&'static str>);
+
 #[derive(Default)]
 pub(crate) struct CatalogQueries(
-    std::sync::Mutex<std::collections::HashMap<String, tokio::sync::oneshot::Sender<()>>>,
+    std::sync::Mutex<std::collections::HashMap<CatalogLane, tokio::sync::oneshot::Sender<()>>>,
 );
 
 impl CatalogQueries {
     pub(crate) fn close(&self, window: &str) {
-        self.0.lock().unwrap().remove(window);
+        self.0.lock().unwrap().retain(|(label, _), _| label != window);
     }
 }
 
@@ -49,12 +51,17 @@ pub async fn query_component_catalog(
     queries: State<'_, CatalogQueries>,
     request: ComponentCatalogRequest,
 ) -> Result<CatalogSnapshot, CommandError> {
+    // A newer game cancels only the superseded lookup for the same loader.
+    let lane = match request.component_ids.as_slice() {
+        [id] => ["fabric", "forge", "neoforge"].into_iter().find(|known| *known == id),
+        _ => None,
+    };
     let (stop, cancelled) = tokio::sync::oneshot::channel();
     queries
         .0
         .lock()
         .unwrap()
-        .insert(window.label().to_owned(), stop);
+        .insert((window.label().to_owned(), lane), stop);
     tokio::select! {
         biased;
         _ = cancelled => Err(CommandError::new(ylmcl_contract::ErrorCode::Cancelled, "component selection changed")),

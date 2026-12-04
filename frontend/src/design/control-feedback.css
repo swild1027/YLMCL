@@ -30,7 +30,7 @@
       .acquire-confirmation,
       .receipt-result,
       .account-add-form,
-      .version-picker[open]
+      .version-picker:popover-open
     ) {
     animation: workbench-arrive 155ms ease-out;
   }
@@ -59,42 +59,69 @@ button.version-trigger {
   font: inherit;
   cursor: pointer;
 }
-dialog.version-picker {
+/* Standard single-select semantics and form state, with one in-app picker skin
+   across both the host and static/React console pages. */
+@supports (appearance: base-select) and selector(::picker(select)) {
+  select:not([multiple]):is(:not([size]), [size="1"]),
+  select:not([multiple]):is(:not([size]), [size="1"])::picker(select) {
+    appearance: base-select;
+  }
+  select:not([multiple]):is(:not([size]), [size="1"]) {
+    background-image: none;
+    padding-inline-end: 10px;
+    gap: 9px;
+  }
+  select::picker-icon {
+    color: var(--muted);
+  }
+  select::picker(select) {
+    background: var(--surface);
+    color: var(--text);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    margin-block: 5px;
+    padding: 4px;
+    box-shadow: 0 8px 26px #0004;
+    max-block-size: min(320px, 45dvh);
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+  select option {
+    padding: 7px 9px;
+    min-block-size: 33px;
+    border-radius: 4px;
+    overflow-wrap: anywhere;
+  }
+  select option:is(:hover, :focus, :checked) {
+    background: var(--surface-hover);
+  }
+  select option:checked {
+    color: var(--accent);
+  }
+  select option:disabled {
+    opacity: 0.62;
+  }
+}
+.version-picker {
+  position: fixed;
+  inset: auto;
   background: var(--surface);
   color: var(--text);
   border: 1px solid var(--border);
-  border-radius: 12px;
-  margin: auto;
-  padding: 16px;
-  width: min(360px, calc(100vw - 28px));
-  max-height: calc(100dvh - 32px);
-  overflow: auto;
+  border-radius: 8px;
+  box-shadow: 0 8px 26px #0004;
+  margin: 0;
+  padding: 6px;
 }
-dialog.version-picker::backdrop {
-  background: #090d0a99;
+.version-picker:popover-open {
+  display: flex;
+  flex-direction: column;
 }
-.version-picker header,
 .version-query {
   display: flex;
   align-items: center;
   gap: 8px;
-}
-.version-picker header {
-  justify-content: space-between;
-  margin-bottom: 12px;
-}
-.version-picker header h2 {
-  font-size: 18px;
-  margin: 0;
-}
-.version-picker header button {
-  display: grid;
-  place-content: center;
-  min-width: 32px;
-  min-height: 32px;
-  background: transparent;
-  border: 0;
-  color: var(--muted);
+  flex: none;
 }
 .version-query {
   padding-inline: 10px;
@@ -117,10 +144,10 @@ dialog.version-picker::backdrop {
   color: var(--text);
 }
 .version-options {
-  height: min(310px, 44dvh);
+  min-height: 0;
   overflow: auto;
   overscroll-behavior: contain;
-  margin-top: 10px;
+  margin-top: 5px;
   scrollbar-gutter: stable;
   padding: 2px;
 }
@@ -155,3 +182,23 @@ dialog.version-picker::backdrop {
   align-items: center;
   gap: 0.6rem;
 }
+
+.loader-lane-status {
+  min-height: 46px;
+  padding: 10px 16px;
+  color: var(--muted);
+}
+.loader-source-problem {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  color: var(--muted);
+}
+
+/* Publication facts complement the version; they don't become the option's ID. */
+.version-options button > span { min-width:0; }
+.version-options .version-facts { font-size:11px; gap:4px 7px; margin-top:2px; color:var(--muted); }
+.version-options .release-channel { padding:0 3px; border:1px solid var(--border); border-radius:3px; }
+.version-picker { min-inline-size:min(270px, calc(100vw - 16px)); }
+.release-filters select, .catalog-version-choice select { max-inline-size:min(24em,70vw); }

@@ -7,7 +7,8 @@ import type {
   ResourceFile,
   ResourceSource,
 } from "../../lib/acquisition";
-import { gameVersions, dateLabel } from "../../lib/resourcePresentation";
+import VersionFacts from "../../components/VersionFacts";
+import { gameVersions } from "../../lib/resourcePresentation";
 import { backupSize } from "../pointPresentation";
 import type { PageContext, ExtensionChoice } from "../contract";
 import {
@@ -28,6 +29,7 @@ export function Releases({
   project,
   filters,
   catalogVersions,
+  gameFacts,
   target,
   back,
   operate,
@@ -37,6 +39,7 @@ export function Releases({
   project: ResourceProject;
   filters: Filters;
   catalogVersions: string[];
+  gameFacts: ReadonlyMap<string,{channel?:string;published?:string}>;
   target: Target;
   back: () => void;
   operate: Operate;
@@ -138,7 +141,7 @@ export function Releases({
           可用发行文件 <small>正式版优先</small>
         </strong>
         <div className="catalog-version-choice"><span>游戏版本</span>
-          <VersionChoice label="发行文件的游戏版本" disabled={!!dep} value={game}
+          <VersionChoice facts={gameFacts} label="发行文件的游戏版本" disabled={!!dep} value={game}
             versions={[...new Set([game,...versions].filter(Boolean))]}
             otherVersions={project.source_id === "curseforge-v1" || !versions.length ? catalogVersions.filter(v => v !== game && !versions.includes(v)) : []}
             first={!game ? {value:"",label:"选择游戏版本"} : undefined}
@@ -309,22 +312,12 @@ function FileBatch({
               <strong>
                 {file.version_number || file.version_name || file.file_name}
               </strong>{" "}
-              <small>
-                {file.file_name.toLowerCase().includes("-snapshot")
-                  ? "快照构建"
-                  : ((
-                      {
-                        release: "正式版",
-                        beta: "测试版",
-                        alpha: "预览版",
-                      } as Record<string, string>
-                    )[file.release_channel ?? ""] ?? "")}
-              </small>
+              <VersionFacts channel={file.release_channel} published={file.published_at} />
               {(file.version_number || file.version_name) && (
                 <p>{file.file_name}</p>
               )}
               <small>
-                {backupSize(file.size_bytes)} · {dateLabel(file.published_at)}
+                {backupSize(file.size_bytes)}
                 {project.source_id === "curseforge-v1" && !file.loaders?.length && " · 来源未标注具体核心"}
               </small>
               {!!deps.length && (

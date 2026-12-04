@@ -50,6 +50,7 @@ try {
           };
         if (cmd === "query_component_catalog" && args.request.game_version === "20w14infinite")
           return { game_version: "20w14infinite", source_id: "official", categories: [], components: [], empty_reason: "无兼容组件" };
+        if (cmd === "query_component_catalog" && args.request.component_ids[0] !== "fabric") return {game_version:"1.20.1",source_id:"test",categories:[],components:[],empty_reason:"no release"};
         if (cmd === "query_component_catalog")
           return {
             game_version: "1.20.1",
@@ -157,7 +158,7 @@ try {
   await page.getByRole("button", { name: /^1.20.1 / }).click();
   await page
     .locator(".component-group > summary")
-    .filter({ hasText: "Fabric" })
+    .filter({ hasText: "Fabric Loader" })
     .click();
   await page.getByRole("button", { name: /^0\.20\.1(?: |$)/ }).click();
   assert.equal(await name.inputValue(), "Minecraft 1.20.1 · Fabric");
@@ -166,7 +167,7 @@ try {
     .getByRole("textbox", { name: /^实例名称/ })
     .fill("Survival");
   await page
-    .getByRole("button", { name: "不添加 Fabric", exact: true })
+    .getByRole("button", { name: "不添加 Fabric Loader", exact: true })
     .click();
   assert.equal(
     await page

@@ -129,7 +129,7 @@ export type CreationTask = {
   error: string | null;
 };
 type Api = {
-  gameVersions: [None, { versions: { id: string; kind: string }[] }];
+  gameVersions: [None, { versions: { id: string; kind: string; released?: string }[] }];
   creationList: [None, CreationTask[]];
   creationControl: [
     { job: string; attempt: number; action: "pause" | "resume" | "stop" },

@@ -16,7 +16,7 @@ try {
     window.__TAURI_INTERNALS__ = {
       transformCallback: () => 1,
       convertFileSrc: (path) => path,
-      invoke: async (cmd) => {
+      invoke: async (cmd, args) => {
         if (cmd === "list_instances") return { instances: [], issues: [] };
         if (cmd === "launcher_state")
           return { isolation_policy: "off", settings: {} };
@@ -33,6 +33,7 @@ try {
           };
         }
         if (cmd === "query_component_catalog") {
+          if (args.request.component_ids[0] !== "fabric") return {game_version:"A",source_id:"test",categories:[],components:[],empty_reason:"no release"};
           if (++components === 1)
             throw {
               code: "network_failed",

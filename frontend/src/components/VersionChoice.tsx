@@ -1,11 +1,13 @@
-import { useId, useRef, useState } from "react";
-import { Check, ChevronDown, Search, X } from "lucide-react";
+import { useId, useRef, useState, useEffect } from "react";
+import VersionFacts, { releaseType, publishedDate } from "./VersionFacts";
+import { Check, ChevronDown, Search } from "lucide-react";
 
 type Option = { value: string; label: string };
 type Props = {
   label: string;
   value: string;
   versions: string[];
+  facts?: ReadonlyMap<string, { channel?: string; published?: string }>;
   otherVersions?: string[];
   first?: Option;
   last?: Option;
@@ -13,12 +15,32 @@ type Props = {
   onChange(value: string): void;
 };
 
-/** Short menus stay native. Long release histories get a searchable, modal picker
+function positionPicker(panel: HTMLElement, rect: DOMRect) {
+  const viewport = document.documentElement;
+  const width = Math.min(viewport.clientWidth - 16, Math.max(270, rect.width));
+  const below = viewport.clientHeight - rect.bottom - 12;
+  const above = rect.top - 12;
+  const dropBelow = below >= 250 || below >= above;
+  panel.style.inlineSize = width + "px";
+  panel.style.left =
+    Math.max(
+      8,
+      Math.min(rect.right - width, viewport.clientWidth - width - 8),
+    ) + "px";
+  panel.style.top = dropBelow ? rect.bottom + 6 + "px" : "auto";
+  panel.style.bottom = dropBelow
+    ? "auto"
+    : viewport.clientHeight - rect.top + 6 + "px";
+  panel.style.maxBlockSize = Math.min(326, dropBelow ? below : above) + "px";
+}
+
+/** Short menus stay native. Long release histories get a searchable, anchored picker
  * shared by the player and the sandboxed operator UI (no portal or IPC needed). */
 export default function VersionChoice({
   label,
   value,
   versions,
+  facts,
   otherVersions = [],
   first,
   last,
@@ -27,7 +49,7 @@ export default function VersionChoice({
 }: Props) {
   const title = useId();
   const trigger = useRef<HTMLButtonElement>(null);
-  const modal = useRef<HTMLDialogElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
   const [opened, setOpened] = useState(false);
   const [query, setQuery] = useState("");
   const groups = [versions, otherVersions];
@@ -35,7 +57,46 @@ export default function VersionChoice({
     [first, last].find((item) => item?.value === value)?.label ||
     value ||
     "选择版本";
-  if (versions.length + otherVersions.length <= 14) {
+  function close(restoreFocus: boolean) {
+    if (menu.current?.matches(":popover-open")) menu.current.hidePopover();
+    setOpened(false);
+    if (restoreFocus) trigger.current?.focus({ preventScroll: true });
+  }
+  useEffect(() => {
+    if (!opened) return;
+    function follow(event: Event) {
+      const panel = menu.current;
+      const anchor = trigger.current;
+      if (!panel?.matches(":popover-open") || !anchor) return;
+      if (event.target instanceof Node && panel.contains(event.target)) return;
+      const rect = anchor.getBoundingClientRect();
+      if (
+        rect.bottom <= 0 ||
+        rect.top >= document.documentElement.clientHeight
+      ) {
+        panel.hidePopover();
+        return;
+      }
+      positionPicker(panel, rect);
+    }
+    window.addEventListener("resize", follow);
+    window.addEventListener("scroll", follow, true);
+    return () => {
+      window.removeEventListener("resize", follow);
+      window.removeEventListener("scroll", follow, true);
+    };
+  }, [opened]);
+  function describe(version: string) {
+    const info = facts?.get(version);
+    return releaseType(info?.channel) + " · " + publishedDate(info?.published);
+  }
+  function nativeOption(version: string) {
+    return <option key={version} value={version}>{version}{facts && " · " + describe(version)}</option>;
+  }
+  if (
+    versions.length + otherVersions.length <= 14 ||
+    !("showPopover" in HTMLElement.prototype)
+  ) {
     return (
       <select
         aria-label={label}
@@ -44,14 +105,10 @@ export default function VersionChoice({
         onChange={(e) => onChange(e.target.value)}
       >
         {first && <option value={first.value}>{first.label}</option>}
-        {versions.map((v) => (
-          <option key={v}>{v}</option>
-        ))}
+        {versions.map(nativeOption)}
         {otherVersions.length > 0 && (
           <optgroup label="按其他游戏版本查询">
-            {otherVersions.map((v) => (
-              <option key={v}>{v}</option>
-            ))}
+            {otherVersions.map(nativeOption)}
           </optgroup>
         )}
         {last && <option value={last.value}>{last.label}</option>}
@@ -60,12 +117,16 @@ export default function VersionChoice({
   }
   const needle = query.trim().toLowerCase();
   const visible = opened
-    ? groups.map((group) =>
-        group.filter((v) => v.toLowerCase().includes(needle)),
-      )
+    ? groups.map((group) => {
+        const matches = group.filter(v => v.toLowerCase().includes(needle));
+        if (!needle) return matches;
+        // Keep exact versions first even when the displayed history is newest-first.
+        return [...matches.filter(v => v.toLowerCase() === needle),
+          ...matches.filter(v => v.toLowerCase() !== needle)];
+      })
     : [];
   const choose = (v: string) => {
-    modal.current?.close();
+    close(true);
     onChange(v);
   };
   const option = (v: string, text: string) => (
@@ -73,9 +134,11 @@ export default function VersionChoice({
       type="button"
       key={v}
       aria-pressed={v === value}
+      aria-label={text}
+      aria-description={facts && v !== first?.value && v !== last?.value ? describe(v) : undefined}
       onClick={() => choose(v)}
     >
-      {text}
+      <span>{text}{facts && v !== first?.value && v !== last?.value && <VersionFacts channel={facts.get(v)?.channel} published={facts.get(v)?.published} />}</span>
       {value === v && <Check size={16} />}
     </button>
   );
@@ -88,42 +151,40 @@ export default function VersionChoice({
         disabled={disabled}
         aria-label={label + "：" + display}
         aria-haspopup="dialog"
-        onClick={() => {
+        aria-expanded={opened}
+        aria-controls={title}
+        popoverTarget={title}
+        onClick={(e) => {
+          e.preventDefault();
+          const panel = menu.current;
+          if (!panel) return;
+          if (panel.matches(":popover-open")) {
+            close(true);
+            return;
+          }
+          positionPicker(panel, e.currentTarget.getBoundingClientRect());
           setQuery("");
           setOpened(true);
-          modal.current?.showModal();
-          modal.current?.querySelector("input")?.focus();
+          panel.showPopover();
+          panel.querySelector("input")?.focus({ preventScroll: true });
         }}
       >
         {display}
-        <ChevronDown size={15} />
+        <ChevronDown size={15} aria-hidden="true" />
       </button>
-      <dialog
-        ref={modal}
+      <div
+        ref={menu}
+        id={title}
+        popover="auto"
+        role="dialog"
+        aria-label={label}
         className="version-picker"
-        aria-labelledby={title}
-        onClose={() => {
-          if (!modal.current?.open) {
-            setOpened(false);
-            trigger.current?.focus({ preventScroll: true });
-          }
-        }}
-        onClick={(e) => {
-          const box = e.currentTarget.getBoundingClientRect();
-          if (
-            e.target === e.currentTarget &&
-            (e.clientX < box.left ||
-              e.clientX > box.right ||
-              e.clientY < box.top ||
-              e.clientY > box.bottom)
-          )
-            e.currentTarget.close();
-        }}
+        onToggle={(e) => setOpened(e.currentTarget.matches(":popover-open"))}
         onKeyDown={(e) => {
           if (e.nativeEvent.isComposing) return;
           if (e.key === "Escape") {
             e.preventDefault();
-            e.currentTarget.close();
+            close(true);
             return;
           }
           if (!["ArrowDown", "ArrowUp", "Enter"].includes(e.key)) return;
@@ -136,9 +197,9 @@ export default function VersionChoice({
             document.activeElement as HTMLButtonElement,
           );
           if (e.key === "Enter") {
-            if (e.target instanceof HTMLInputElement && rows.length) {
+            if (e.target instanceof HTMLInputElement) {
               e.preventDefault();
-              rows[0].click();
+              (rows.find(row=>row.getAttribute("aria-label")?.toLowerCase() === needle) ?? rows[0])?.click();
             }
           } else if (rows.length) {
             e.preventDefault();
@@ -154,16 +215,6 @@ export default function VersionChoice({
           }
         }}
       >
-        <header>
-          <h2 id={title}>{label}</h2>
-          <button
-            type="button"
-            aria-label="关闭版本选择"
-            onClick={() => modal.current?.close()}
-          >
-            <X size={18} />
-          </button>
-        </header>
         <div className="version-query">
           <Search size={17} />
           <input
@@ -173,7 +224,7 @@ export default function VersionChoice({
             value={query}
             onChange={(e) => {
               setQuery(e.target.value);
-              const list = modal.current?.querySelector(".version-options");
+              const list = menu.current?.querySelector(".version-options");
               if (list) list.scrollTop = 0;
             }}
           />
@@ -194,7 +245,7 @@ export default function VersionChoice({
           )}
           {last && option(last.value, last.label)}
         </div>
-      </dialog>
+      </div>
     </>
   );
 }

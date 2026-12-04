@@ -240,7 +240,7 @@ impl AppService {
             return self
                 .curseforge()?
                 .resolve_for(
-                    AcquisitionCategory::Mod,
+                    catalog_loader(&choice.loader)?,
                     &choice.project_id,
                     &choice.file_id,
                     Some((&choice.game_version, Some(&choice.loader))),

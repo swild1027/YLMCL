@@ -53,11 +53,12 @@ try {
               },
             ],
           };
-        if (cmd === "query_component_catalog")
-          return new Promise(
-            (resolve) =>
-              (window.__resolveCatalog[args.request.game_version] = resolve),
-          );
+        if (cmd === "query_component_catalog") {
+          const {game_version, component_ids:[loader]} = args.request;
+          const key = loader === "fabric" ? game_version : game_version + ":" + loader;
+          if (loader === "forge") return {game_version,source_id:"test",categories:[],components:[],empty_reason:"no release"};
+          return new Promise(resolve => window.__resolveCatalog[key] = resolve);
+        }
         throw new Error("unmocked " + cmd);
       },
     };
@@ -92,6 +93,10 @@ try {
   await page.waitForFunction(() => window.__resolveCatalog.B);
   const cta = page.getByRole("button",{name:"下载并安装",exact:true});
   const beforeLoad = await cta.boundingBox();
+  const component = page.locator(".component-group").filter({hasText:"Fabric Loader"});
+  await component.getByText("查询中…").waitFor();
+  await component.locator("summary").click();
+  await component.getByRole("status").getByText(/正在查询/).waitFor();
   await page.evaluate(() =>
     window.__resolveCatalog.B({
       game_version: "B",
@@ -107,13 +112,13 @@ try {
       ],
       components: [
         {
-          id: "new",
+          id: "fabric",
           display_name: "组件 B",
           game_version: "B",
           source_id: "test",
           availability: "compatibility_unknown",
           installable: true,
-          versions: ["1"],
+          versions: ["1","2","10"],
           version_details: [
             {
               version: "1",
@@ -134,15 +139,12 @@ try {
       ],
     }),
   );
-  const component = page
-    .locator(".component-group")
-    .filter({ hasText: "组件 B" });
-  await component.waitFor();
+  await component.getByRole("button", {name:/^10 发行类型未提供 发布时间未提供$/}).waitFor();
   const afterLoad = await cta.boundingBox();
   assert.ok(beforeLoad && afterLoad && Math.abs(beforeLoad.y-afterLoad.y) < 2, "optional loaders do not displace the primary action");
-  assert.equal(await component.getAttribute("open"), null);
   assert.equal(await page.getByText("不支持组件", { exact: true }).count(), 0);
-  await component.locator("summary").click();
+  assert.equal(await component.locator("li").nth(1).locator("strong").innerText(), "10");
+  await page.locator(".component-group").filter({hasText:"NeoForge"}).getByText("查询中…").waitFor();
   await component.getByRole("button", { name: /^1 / }).click();
   await component.getByText("测试版 · Beta", { exact: true }).waitFor();
   await component.locator("time").filter({ hasText: "2026/11/01" }).waitFor();
@@ -153,7 +155,7 @@ try {
       categories: [],
       components: [
         {
-          id: "old",
+          id: "fabric",
           display_name: "旧组件 A",
           game_version: "A",
           source_id: "test",
@@ -225,7 +227,7 @@ try {
     .getByRole("status")
     .filter({ hasText: "此前选择的组件版本已不可用" })
     .waitFor();
-  assert.equal(await page.locator(".component-group").count(), 0);
+  await component.getByText("没有可选发行版。").waitFor();
   assert.ok(await page.getByRole("button",{name:"下载并安装",exact:true}).isDisabled());
   await page.getByRole("button",{name:"确认改装原版"}).click();
   assert.equal(await page.getByRole("button",{name:"下载并安装",exact:true}).isEnabled(),true);
@@ -267,14 +269,9 @@ try {
   const calls = await page.evaluate(() =>
     window.__calls.filter((c) => c.cmd === "query_component_catalog"),
   );
-  assert.deepEqual(
-    calls.map((c) => c.args),
-    [
-      { request: { game_version: "A" } },
-      { request: { game_version: "B" } },
-      { request: { game_version: "B" } },
-    ],
-  );
+  for (const loader of ["fabric","forge","neoforge"]) {
+    assert.deepEqual(calls.filter(c=>c.args.request.component_ids[0]===loader).map(c=>c.args.request.game_version),loader==="neoforge" ? ["A","B"] : ["A","B","B"]);
+  }
   console.log(
     "PASS: grouped game browser, collapsed compatible components, release facts, stale response suppression and compact layout",
   );

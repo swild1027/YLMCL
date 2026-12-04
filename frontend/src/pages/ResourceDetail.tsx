@@ -1,3 +1,5 @@
+import { nativeCatalogGateway } from "../lib/nativeCatalogGateway";
+import { gameCatalogGroup } from "../lib/gameCatalogGroup";
 import VersionChoice from "../components/VersionChoice";
 import FileReceipt from "../components/FileReceipt";
 import {resourceNextStep} from "../lib/playerJourney";
@@ -56,6 +58,16 @@ export default function ResourceDetail({
   onOpenJob: (id: string) => void;
 }) {
   const versions = gameVersions(project.game_versions);
+  const [gameFacts,setGameFacts] = useState<ReadonlyMap<string,{channel?:string;published?:string}>>(new Map());
+  const hasVersions = versions.length > 0;
+  useEffect(() => {
+    if (!visible || !hasVersions) return;
+    let active = true;
+    void nativeCatalogGateway.games({}).then(result => {
+      if (active) setGameFacts(new Map(result.versions.map(v => [v.id,{channel:gameCatalogGroup(v),published:v.released}])));
+    }, () => { /* Publication facts remain explicitly unavailable. */ });
+    return () => { active = false; };
+  },[visible,hasVersions]);
   const usesLoader = category === "mod" || category === "modpack";
   const [game, setGame] = useState(
     preferredGame && versions.includes(preferredGame)
@@ -206,7 +218,7 @@ export default function ResourceDetail({
           {versions.length > 0 && (
             <div className="release-filters">
               <div className="field"><span>游戏版本</span>
-                <VersionChoice label="游戏版本" versions={versions} value={game} onChange={next => {
+                <VersionChoice label="游戏版本" versions={versions} facts={gameFacts} value={game} onChange={next => {
                   if (next === game) return;
                   resetResults(); setGame(next); setLoader(""); setLoaders([]);
                 }} />

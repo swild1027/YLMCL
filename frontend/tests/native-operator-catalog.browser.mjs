@@ -57,7 +57,7 @@ try {
       invoke: async (command, args) => {
         if (command === "suite_info") return { installed: true };
         if (command === "list_versions")
-          return { versions: ["1.20.1", ...Array.from({length:16},(_,i) => "1.16." + i)].map(id => ({id,kind:"release"})) };
+          return { versions: ["1.20.10","1.20.1", ...Array.from({length:16},(_,i) => "1.16." + i)].map(id => ({id,kind:"release",released:"2024-08-08T12:00:00Z"})) };
         if (command === "suite_pack_files") {
           window.packReleaseRequest=args.request;
           return {files:[],page:{...args.request.page,has_more:false}};
@@ -210,7 +210,7 @@ try {
           case "extensionFiles":
             if(req.query.source === "curseforge-v1") return {title:"CF 测试模组",files:[
               {source_id:req.query.source,project_id:"42",file_id:"101",file_name:"blocked.jar",loaders:req.query.loader === "paper" ? [] : ["fabric"],checksum:{algorithm:"sha1",value:"a".repeat(40)},availability:"source_restricted"},
-              {source_id:req.query.source,project_id:"42",file_id:"102",file_name:"cf.jar",loaders:req.query.loader === "paper" ? [] : ["fabric"],checksum:{algorithm:"sha1",value:"b".repeat(40)},availability:"compatibility_unknown"}
+              {source_id:req.query.source,project_id:"42",file_id:"102",file_name:req.query.loader === "datapack" ? "cf-world.zip" : "cf.jar",loaders:req.query.loader === "paper" ? [] : [req.query.loader],checksum:{algorithm:"sha1",value:"b".repeat(40)},availability:"compatibility_unknown"}
             ],page:{...req.query.page,has_more:false}};
             if (req.query.project_id.startsWith("flow")) {
               const { offset, limit } = req.query.page;
@@ -313,18 +313,28 @@ try {
   assert.deepEqual(await page.evaluate(()=>window.calls.filter(c=>c.op==="extensionSearch" && c.query.search==="部分来源").map(c=>c.query.source)),
     ["modrinth-v2","curseforge-v1","curseforge-v1"]);
   await submit("");
+  await suite.getByRole("button",{name:"数据包",exact:true}).click();
+  await page.waitForFunction(() => ["modrinth-v2","curseforge-v1"].every(source=>window.calls.some(c=>c.op==="extensionSearch"&&c.query.source===source&&c.query.category==="data_pack")));
   const versionFilter = suite.getByRole("button",{name:/^Minecraft 版本筛选：/});
-  for (const [kind, loader] of [["服务端插件","paper"],["服务端模组","fabric"]]) {
+  for (const [kind, loader] of [["服务端插件","paper"],["服务端模组","fabric"],["数据包","datapack"]]) {
   await suite.getByRole("button",{name:kind,exact:true}).click();
   await versionFilter.click();
   const lookup = suite.getByRole("searchbox",{name:"查找版本号"});
+  const picker = suite.getByRole("dialog",{name:"Minecraft 版本筛选"});
+  await picker.waitFor();
+  assert.equal(await picker.evaluate(el => el.matches(":modal")),false);
+  const panel = await picker.boundingBox(), anchor = await versionFilter.boundingBox();
+  assert.ok(Math.min(Math.abs(panel.y-anchor.y-anchor.height),Math.abs(anchor.y-panel.y-panel.height)) < 12,"picker is anchored to the filter");
   await lookup.fill("1.20.1");
+  await picker.getByText(/发布于 2024\/08\/08/).first().waitFor();
   await lookup.press("Enter");
-  await suite.getByRole("button",{name:"Minecraft 版本筛选：1.20.1"}).waitFor();
-  await suite.getByLabel("资源来源").selectOption("curseforge-v1");
+  await suite.getByRole("button",{name:"Minecraft 版本筛选：1.20.1",exact:true}).waitFor();
+  const source = suite.getByLabel("资源来源");
+  assert.equal(await source.evaluate(el=>getComputedStyle(el).appearance),"base-select");
+  await source.selectOption("curseforge-v1");
   await suite.locator('[data-project="42"]').click();
   assert.ok(await suite.locator("li").filter({hasText:"blocked.jar"}).getByRole("button",{name:"只下载"}).isDisabled());
-  await suite.locator("li").filter({hasText:"cf.jar"}).getByRole("button",{name:"只下载"}).click();
+  await suite.locator("li").filter({hasText:loader === "datapack" ? "cf-world.zip" : "cf.jar"}).getByRole("button",{name:"只下载"}).click();
   await page.waitForFunction(l=>window.calls.some(c=>c.op==="extensionAcquire"&&c.choice.source==="curseforge-v1"&&c.choice.file_id==="102"&&c.choice.game_version==="1.20.1"&&c.choice.loader===l),loader);
   await suite.getByRole("button",{name:"返回资源列表"}).click();
   await suite.getByLabel("资源来源").selectOption("modrinth-v2");

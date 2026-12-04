@@ -42,6 +42,43 @@ test("catalog gateway sends the actual wire commands and request envelopes", asy
     },
   ]);
 });
+test("loader lanes are independent, share same-lane reads and reuse only successful results", async () => {
+  const clean = {...sample.component_catalog};
+  delete clean.failures;
+  const requestFor = (loader: string) => ({
+    game_version: sample.component_catalog.game_version,
+    component_ids: [loader],
+  });
+  const finish = new Map<string, (snapshot: unknown) => void>();
+  const gateway = createCatalogGateway((_command, {request}) => {
+    const loader = (request as ReturnType<typeof requestFor>).component_ids[0];
+    return new Promise(resolve => finish.set(loader, resolve));
+  });
+  const fabric = gateway.components(requestFor("fabric"));
+  const neo = gateway.components(requestFor("neoforge"));
+  assert.equal(gateway.components(requestFor("fabric")), fabric);
+  assert.deepEqual([...finish.keys()], ["fabric", "neoforge"]);
+  const resolve = finish.get("fabric")!;
+  resolve(clean);
+  await fabric;
+  assert.deepEqual(await gateway.components(requestFor("fabric")), clean);
+  assert.equal(finish.get("fabric"), resolve);
+  const refreshed = gateway.components(requestFor("fabric"), true);
+  assert.notEqual(finish.get("fabric"), resolve);
+  finish.get("fabric")!(clean);
+  await refreshed;
+  const partial = {...sample.component_catalog, failures:[{
+    reason:"catalog_unavailable",code:"network_failed",message:"slow",retryable:true,
+  }]};
+  const oldNeo = finish.get("neoforge")!;
+  oldNeo(partial);
+  await neo;
+  const retryNeo = gateway.components(requestFor("neoforge"));
+  assert.notEqual(finish.get("neoforge"),oldNeo);
+  finish.get("neoforge")!(clean);
+  await retryNeo;
+});
+
 test("catalog errors stay errors; malformed responses and stale versions are rejected", async () => {
   const failure = { code: "network_failed", message: "offline" };
   await assert.rejects(

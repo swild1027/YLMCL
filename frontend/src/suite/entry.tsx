@@ -43,3 +43,5 @@ export { parseDocument, isMap, isSeq, isScalar } from "yaml";
 
 export { mountPackProjects } from "./catalog/PackProjects";
 export { reserveScrollRoom } from "./catalog/scrollRoom";
+
+export { releaseType, publishedDate } from "../components/VersionFacts";

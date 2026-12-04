@@ -731,8 +731,21 @@ async fn probe_maven_candidates(
     let mut last_error = None;
     let mut winner = None;
     let mut official_empty = false;
-    for candidate in candidates {
-        let document = match metadata::fetch_document(client, &candidate).await {
+    let count = candidates.len();
+    for (index, candidate) in candidates.into_iter().enumerate() {
+        let fetch = metadata::fetch_document(client, &candidate);
+        let document = if index + 1 < count {
+            // Browsing should try an allowed alternative before spending the entire
+            // transfer timeout on a stalled connection. The last/only source still
+            // gets its full configured budget, and an observed official 403 is final.
+            match tokio::time::timeout(Duration::from_secs(7), fetch).await {
+                Ok(result) => result,
+                Err(_) => Err(bad_manifest(format!("{name} catalog source response timed out"))),
+            }
+        } else {
+            fetch.await
+        };
+        let document = match document {
             Ok(document) => document,
             Err(error) => {
                 last_error = Some(error);
@@ -823,6 +836,20 @@ async fn maven_component(
         .await?;
     }
 
+    let version_details = if neo {
+        // NeoForged documents -beta and -alpha; other qualifiers are unknown.
+        versions.iter().filter_map(|version| {
+            let channel = match version.split_once('-').map(|(_, tag)| tag) {
+                Some("beta") => "beta",
+                Some(tag) if tag == "alpha" || tag.starts_with("alpha.") => "alpha",
+                None if version.split('.').all(|part| !part.is_empty() && part.bytes().all(|v| v.is_ascii_digit())) => "release",
+                _ => return None,
+            };
+            Some(ComponentVersionInfo { version:version.clone(), published_at:None, release_channel:Some(channel.to_string()) })
+        }).collect()
+    } else {
+        Vec::new()
+    };
     Ok(ComponentCatalogEntry {
         id: id.to_string(),
         display_name: name.to_string(),
@@ -835,7 +862,7 @@ async fn maven_component(
         },
         installable: Some(!versions.is_empty()),
         versions,
-        version_details: Vec::new(),
+        version_details,
         source_id: if neo {
             source::NEOFORGE_SOURCE_ID
         } else {

@@ -17,7 +17,6 @@ import type { PageContext } from "../contract";
 import { Releases } from "./ReleaseFiles";
 import { Saved } from "./DownloadShelf";
 import {
-  catalogSource,
   families,
   titles,
   labels,
@@ -51,7 +50,7 @@ function Explorer({
   const [term, typeTerm] = useState(filters.term),
     [game, typeGame] = useState(filters.game),
     [detail, select] = useState<ResourceProject>();
-  const source = catalogSource(filters);
+  const source = filters.source;
   const [manualGame, setManualGame] = useState(false);
   const readVersions = useCallback(() => ctx.rpc("gameVersions"), [ctx]);
   const [versionList, retryVersions] = useRead(readVersions);
@@ -61,6 +60,9 @@ function Explorer({
           .filter((v) => v.kind === "release")
           .map((v) => v.id)
       : [];
+  const gameFacts = new Map(versionList && "value" in versionList
+    ? versionList.value.versions.map(v => [v.id,{channel:v.kind,published:v.released}] as const)
+    : []);
   const { notice, setNotice, busy, revision, operate } = useCatalogActions();
   const region = useRef<HTMLDivElement>(null);
   const returnTo = useRef<{ button: HTMLButtonElement; top: number } | null>(
@@ -179,6 +181,7 @@ function Explorer({
           ctx={ctx}
           project={detail}
           catalogVersions={releases}
+          gameFacts={gameFacts}
           filters={filters}
           target={target}
           back={() => select(undefined)}
@@ -220,7 +223,7 @@ function Explorer({
               !e.defaultPrevented &&
               !e.nativeEvent.isComposing &&
               e.target instanceof HTMLInputElement &&
-              !e.target.closest("dialog")
+              !e.target.closest(".version-picker")
             ) {
               e.preventDefault();
               search();
@@ -239,7 +242,6 @@ function Explorer({
           </label>
           <select
             aria-label="资源来源"
-            disabled={filters.group === "data"}
             value={source}
             onChange={(e) =>
               search({
@@ -247,11 +249,9 @@ function Explorer({
               })
             }
           >
-            {filters.group !== "data" && <option value="all">全部来源</option>}
+            <option value="all">全部来源</option>
             <option value="modrinth-v2">Modrinth</option>
-            {filters.group !== "data" && (
-              <option value="curseforge-v1">CurseForge</option>
-            )}
+            <option value="curseforge-v1">CurseForge</option>
           </select>
           <select
             disabled={filters.group === "data"}
@@ -268,7 +268,7 @@ function Explorer({
               </option>
             ))}
           </select>
-          <VersionChoice label="Minecraft 版本筛选" value={manualGame ? "@manual" : filters.game}
+          <VersionChoice facts={gameFacts} label="Minecraft 版本筛选" value={manualGame ? "@manual" : filters.game}
             first={{value:"",label:"全部 MC 版本"}} last={{value:"@manual",label:"手动输入版本…"}}
             versions={[...new Set([target.version,filters.game,...releases])].filter((v): v is string => !!v)}
             onChange={next => {
@@ -318,7 +318,9 @@ function Explorer({
           <p className="catalog-caption">
             {filters.group === "plugin"
               ? "来自 CurseForge 的 Bukkit 插件目录。未标注具体核心时，请核对作者说明；仅提供所选 Minecraft 版本的 JAR。"
-              : "按游戏版本和加载器查找；来源未声明服务端兼容性时，请核对作者说明。仅客户端的已标记文件不会提供下载。"}
+              : filters.group === "data"
+                ? "来自 CurseForge 的数据包目录。下载后可自行放入目标世界，不会自动安装。"
+                : "按游戏版本和加载器查找；来源未声明服务端兼容性时，请核对作者说明。仅客户端的已标记文件不会提供下载。"}
           </p>
         )}
         <div ref={region} className="catalog-results-region">

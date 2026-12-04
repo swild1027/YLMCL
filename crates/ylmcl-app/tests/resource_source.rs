@@ -323,6 +323,58 @@ async fn public_server_mod_curseforge_search_files_and_verified_download() {
     println!("verified public CF mod: {title} / {}", choice.file_name);
 }
 
+/// Opt-in public data pack smoke. Reads configured credentials via AppService,
+/// verifies a small ZIP, and never writes into a world.
+#[tokio::test]
+#[ignore = "requires a configured CurseForge key and network"]
+async fn public_server_datapack_curseforge_verified_zip() {
+    use ylmcl_contract::{ResourceSource, ServerExtensionChoice};
+    let temp = tempfile::tempdir().unwrap();
+    let app = AppService::new(AppConfig {
+        data_dir: Some(temp.path().join("data")),
+        ..Default::default()
+    }).unwrap();
+    let mut q = query();
+    q.source = ResourceSource::CurseForge;
+    q.category = AcquisitionCategory::DataPack;
+    q.search.clear();
+    q.loader = Some("datapack".into());
+    q.game_version = Some("1.21.1".into());
+    let projects = app.search_server_extensions(q).await.unwrap();
+    assert_eq!(projects.category, AcquisitionCategory::DataPack);
+    let mut failures = Vec::new();
+    for project in projects.items.into_iter().take(8) {
+        let mut request = files_request();
+        request.source = ResourceSource::CurseForge;
+        request.project_id = project.project_id.clone();
+        request.loader = Some("datapack".into());
+        request.game_version = "1.21.1".into();
+        let (_, releases) = app.server_extension_files(request, None).await.unwrap();
+        let Some(file) = releases.files.into_iter().find(|f| {
+            f.availability == AcquisitionAvailability::CompatibilityUnknown
+                && f.checksum.is_some()
+                && f.size_bytes.is_some_and(|n| n > 0 && n < 8 * 1024 * 1024)
+        }) else { continue; };
+        assert_eq!(file.loaders, ["datapack"]);
+        let choice = ServerExtensionChoice {
+            source: ResourceSource::CurseForge, project_id: project.project_id,
+            file_id: file.file_id, file_name: file.file_name,
+            game_version: "1.21.1".into(), loader: "datapack".into(),
+            sha1: file.checksum.unwrap().value,
+        };
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+        match app.fetch_server_extension(&choice, temp.path(), tx, Default::default()).await {
+            Ok((title,path)) => {
+                assert_eq!(ylmcl_storage::sha1_file(&path).await.unwrap(), choice.sha1);
+                println!("verified public CF datapack: {title} / {}", choice.file_name);
+                return;
+            },
+            Err(e) => failures.push(e.message),
+        }
+    }
+    panic!("no publicly downloadable verified datapack sampled: {failures:?}");
+}
+
 #[tokio::test]
 async fn a_source_failure_is_an_error_not_an_empty_search_result() {
     let source = MockSource::start().await;

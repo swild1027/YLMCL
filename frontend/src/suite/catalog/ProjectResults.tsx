@@ -11,7 +11,7 @@ import {
   sourceLabel,
 } from "../../lib/resourcePresentation";
 import type { PageContext } from "../contract";
-import { Art, catalogSource, type Filters } from "./shared";
+import { Art, type Filters } from "./shared";
 import { FeedEnd } from "./FeedEnd";
 
 type Open = (project: ResourceProject, button: HTMLButtonElement) => void;
@@ -70,7 +70,7 @@ export function ProjectResults({
           search: filters.term,
           loader: filters.loader,
           game_version: filters.game || undefined,
-          page: { offset, limit: catalogSource(filters) === "all" ? 6 : 12 },
+          page: { offset, limit: filters.source === "all" ? 6 : 12 },
         },
       });
       rememberProjectArt(category, result.items);
@@ -79,7 +79,7 @@ export function ProjectResults({
     [ctx, filters],
   );
   const feed = useCatalogFeed({
-    sources: catalogLanes(catalogSource(filters)),
+    sources: catalogLanes(filters.source),
     keyOf: projectIdentity,
     load,
     browsing,

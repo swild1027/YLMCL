@@ -249,6 +249,10 @@ async function createPage(view, initialMode) {
   view.append(tabs, panel);
   await choose(initialMode);
 }
+function versionOptionText(v) {
+  return v.id + " · " + SuiteViews.releaseType(v.kind) + " · " + SuiteViews.publishedDate(v.released);
+}
+
 async function renderCreateMode(view, mode, retry) {
   if (mode === "packs") {
     await browsePacks(view);
@@ -286,7 +290,7 @@ async function renderCreateMode(view, mode, retry) {
       version.replaceChildren(
         ...versions
           .filter((v) => v.kind === (channel?.value || "release"))
-          .map((v) => new Option(v.id, v.id)),
+          .map((v) => new Option(versionOptionText(v), v.id)),
       );
     repaint();
     if (channel) channel.onchange = repaint;
@@ -406,7 +410,7 @@ async function packReleases(area, project, source) {
   const game = selectField(
     panel,
     "Minecraft 版本",
-    choices.map((v) => [v.id, v.id]),
+    choices.map((v) => [v.id, versionOptionText(v)]),
   );
   const rows = el("div");
   panel.append(rows);
@@ -440,7 +444,8 @@ async function packReleases(area, project, source) {
         const item = entry(
           rows,
           file.version_name || file.file_name,
-          (file.loaders || []).join(" / "),
+          [SuiteViews.releaseType(file.release_channel), SuiteViews.publishedDate(file.published_at),
+            (file.loaders || []).join(" / ")].filter(Boolean).join(" · "),
         );
         if (
           file.availability === "source_restricted" ||
