@@ -45,6 +45,11 @@ export default function FixedMemoryField({
         disabled={disabled}
         onChange={(v) => onChange(Number(v))}
       />
+      <div className="memory-presets" role="group" aria-label="常用内存额度">
+        {[2,4,6,8,12,16].filter(gib => gib * 1024 <= capacity.max_fixed_mb).map(gib =>
+          <button type="button" key={gib} disabled={disabled} aria-pressed={value === gib * 1024}
+            onClick={() => onChange(gib * 1024)}>{gib} GiB</button>)}
+      </div>
       {value > capacity.max_fixed_mb ? (
         <p className="inline-error" role="alert">
           此额度超过本机可设上限 {capacity.max_fixed_mb}{" "}

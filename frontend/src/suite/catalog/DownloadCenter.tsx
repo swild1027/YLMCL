@@ -1,3 +1,4 @@
+import VersionChoice from "../../components/VersionChoice";
 import { TransferProgress } from "./TransferProgress";
 import { actionHint } from "../../lib/actionHints";
 import { useCallback, useLayoutEffect, useRef, useState } from "react";
@@ -109,6 +110,7 @@ function Explorer({
     });
   return (
     <div className="suite-catalog">
+      <div className="catalog-scope-bar">
       <div className="catalog-context">
         <Server size={17} />
         <strong>{ctx.caption || "未选择服务器"}</strong>
@@ -138,6 +140,7 @@ function Explorer({
             {t === "browse" ? "发现资源" : "已下载"}
           </button>
         ))}
+      </div>
       </div>
       {tab === "browse" && <TransferProgress ctx={ctx} starting={busy} />}
       {notice && (
@@ -214,8 +217,10 @@ function Explorer({
           onKeyDown={(e) => {
             if (
               e.key === "Enter" &&
+              !e.defaultPrevented &&
               !e.nativeEvent.isComposing &&
-              e.target instanceof HTMLInputElement
+              e.target instanceof HTMLInputElement &&
+              !e.target.closest("dialog")
             ) {
               e.preventDefault();
               search();
@@ -263,29 +268,13 @@ function Explorer({
               </option>
             ))}
           </select>
-          <select
-            className="catalog-game"
-            aria-label="Minecraft 版本筛选"
-            value={manualGame ? "@manual" : filters.game}
-            onChange={(e) => {
-              const next = e.target.value;
+          <VersionChoice label="Minecraft 版本筛选" value={manualGame ? "@manual" : filters.game}
+            first={{value:"",label:"全部 MC 版本"}} last={{value:"@manual",label:"手动输入版本…"}}
+            versions={[...new Set([target.version,filters.game,...releases])].filter((v): v is string => !!v)}
+            onChange={next => {
               setManualGame(next === "@manual");
-              if (next !== "@manual") {
-                typeGame(next);
-                search({ game: next });
-              }
-            }}
-          >
-            <option value="">全部 MC 版本</option>
-            {[...new Set([target.version, filters.game, ...releases])]
-              .filter(Boolean)
-              .map((id) => (
-                <option key={id} value={id}>
-                  {id}
-                </option>
-              ))}
-            <option value="@manual">手动输入版本…</option>
-          </select>
+              if (next !== "@manual") { typeGame(next); search({game:next}); }
+            }} />
           {manualGame && (
             <input
               className="catalog-game"

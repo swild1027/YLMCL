@@ -1,6 +1,7 @@
+import { blockImages } from "../lib/coverImages";
 import {ActiveLandscape} from "./HomeLandscape";
 import type { ReactNode } from "react";
-import { Box, Check, ChevronRight, Settings2 } from "lucide-react";
+import { Check, ChevronRight, Settings2 } from "lucide-react";
 import { downloadHash } from "../lib/downloadCenter";
 import ResourceItem from "./ResourceItem";
 import "./launch-workspace.css";
@@ -28,13 +29,12 @@ export function LaunchScene({
       <ActiveLandscape>
         <div className="launch-copy world-caption">
           <div className="world-identity">
-            {current && (
-              <span className="launch-context">
-                <Box size={15} /> 当前实例
-              </span>
-            )}
-            <h2>{artwork}{title}</h2>
-            <div className="launch-meta">{meta}</div>
+            <span className="world-emblem" aria-hidden="true">{artwork ?? <img src={blockImages.grass} alt="" />}</span>
+            <div className="world-typeset">
+              {current && <span className="launch-context">当前实例</span>}
+              <h2>{title}</h2>
+              <div className="launch-meta">{meta}</div>
+            </div>
           </div>
           <div className="launch-controls">{children}</div>
         </div>

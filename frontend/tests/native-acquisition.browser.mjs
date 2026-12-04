@@ -126,7 +126,7 @@ try {
   await special.click();
   await page.getByText("此版本暂无可安装的附加组件，可以直接安装原版。").waitFor();
   assert.equal(await page.locator(".game-chosen-header img").evaluate(img => img.src), cover);
-  await page.getByLabel("安装方案").getByText("Minecraft 20w14infinite", { exact: true }).waitFor();
+  await page.locator(".install-bench-heading").getByText(/原版 · 不安装加载器 · 20w14infinite/).waitFor();
   const install = page.getByRole("button", { name: "下载并安装", exact: true });
   const name = page.getByRole("textbox", { name: /^实例名称/ });
   assert.equal(await name.inputValue(), "Minecraft 20w14infinite");
@@ -159,7 +159,7 @@ try {
     .locator(".component-group > summary")
     .filter({ hasText: "Fabric" })
     .click();
-  await page.getByRole("button", { name: /^0.20.1 / }).click();
+  await page.getByRole("button", { name: /^0\.20\.1(?: |$)/ }).click();
   assert.equal(await name.inputValue(), "Minecraft 1.20.1 · Fabric");
   assert.equal(await install.isEnabled(), true);
   await page
@@ -174,12 +174,12 @@ try {
       .inputValue(),
     "Survival",
   );
-  await page.getByRole("button", { name: /^0.20.1 / }).click();
+  await page.getByRole("button", { name: /^0\.20\.1(?: |$)/ }).click();
   await page.getByRole("button",{name:"返回游戏版本列表"}).click();
   await page.getByRole("button",{name:/^1.20.1 /}).click();
   await page.getByRole("button",{name:"下载并安装",exact:true}).waitFor();
   assert.equal(await page.getByLabel(/^实例名称/).inputValue(),"Survival");
-  await page.locator(".journey-plan").getByText("fabric 0.20.1",{exact:true}).waitFor();
+  await page.locator(".journey-plan").getByText(/Fabric · 0\.20\.1/).waitFor();
   await page.getByText("高级选项",{exact:true}).click();
   await page.getByLabel("安装器 Java（可选）",{exact:true}).fill("test/installer-java");
   await page.getByRole("button", { name: "下载并安装", exact: true }).click();

@@ -1,5 +1,5 @@
 import { actionHint } from "../lib/actionHints";
-import { ChevronRight, Shirt } from "lucide-react";
+import { ChevronRight, Shirt, Users } from "lucide-react";
 import {
   accountKindLabel,
   nativeAccountKind,
@@ -48,24 +48,15 @@ export default function NativePlayer({
   const type = nativeAccountKind(selectedAccountId);
   const online = known && !!selectedAccount && type !== "offline";
   const preview = usesPreview(target);
-  const uuid = selectedAccount?.player_uuid ?? "";
-  // On an uncached first launch the account name is already known. Keep a
-  // clearly temporary model on screen while the provider supplies its skin.
-  const temporary = online && !account && !preview && selectedAccount;
-  const picture =
-    account ??
-    (temporary
-      ? {
-          name: temporary.player_name,
-          type,
-          skin: /^[0-9a-f]{32}$/i.test(uuid.replaceAll("-", ""))
-            ? defaultIdentitySkin(uuid)
-            : undefined,
-        }
-      : null);
   const pendingName = selectedAccountId
     ? selectedAccount?.player_name
     : selectedInstance?.identity.name;
+  const uuid = (selectedAccountId ? selectedAccount?.player_uuid : selectedInstance?.identity.uuid) ?? "";
+  // Keep the same canvas while resolving the new profile. Use only the new
+  // identity's default, never the previous user's custom appearance.
+  const picture = account ?? (known && pendingName && (loading || online && !preview)
+    ? {name: pendingName, type, skin: /^[0-9a-f]{32}$/i.test(uuid.replaceAll("-", "")) ? defaultIdentitySkin(uuid) : undefined}
+    : null);
   const provider = accountKindLabel(selectedAccountId);
   const label = !known
     ? accounts.error
@@ -77,13 +68,13 @@ export default function NativePlayer({
           ? "显示上次皮肤"
           : "暂用默认造型"
         : "同步皮肤中"
-      : provider;
+      : !account && picture && loading ? "正在读取造型" : provider;
   return (
     <div className="native-player-area">
       {picture ? (
         <PlayerModel
           account={picture}
-          onClick={() => onPlayer(target)}
+          onClick={account || online ? () => onPlayer(target) : undefined}
           trackingPaused={trackingPaused}
         />
       ) : (
@@ -132,8 +123,8 @@ export default function NativePlayer({
         </span>
         <Shirt size={17} />
       </button>
-      <button className="native-account-link" onClick={onAccounts}>
-        账号与启动身份 <ChevronRight size={14} />
+      <button className="native-account-link" onClick={onAccounts} aria-label="账号与启动身份" {...actionHint("管理账号与默认启动身份")}>
+        <Users className="rail-accounts-icon" size={18} aria-hidden="true" /><span>账号与启动身份</span><ChevronRight size={14} />
       </button>
     </div>
   );

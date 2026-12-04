@@ -6,6 +6,8 @@ import "./styles.css";
 import "./components/action-hints.css";
 import "./components/client-controls.css";
 import "./design/reading.css";
+import "./design/workbench-polish.css";
+import "./design/control-feedback.css";
 import { installActionHints } from "./lib/actionHints";
 
 installActionHints();

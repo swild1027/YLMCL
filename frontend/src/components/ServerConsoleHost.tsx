@@ -1,16 +1,5 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
-import WorkspaceNav, { ExtensionsButton } from "./WorkspaceNav";
-import { Maximize2, Minus, X } from "lucide-react";
-import { windowAction } from "../window";
-import "./server-console-host.css";
-
-type Props = {
-  onBack(): void;
-  onExtensions(): void;
-  suspended: boolean;
-  native: boolean;
-};
 type Message = {
   channel: string;
   serial: number;
@@ -63,7 +52,8 @@ async function joinLocal(request: Record<string, unknown>) {
     ...launchWindowOptions(),
   });
 }
-export default function ServerConsoleHost({ onBack, onExtensions, suspended, native }: Props) {
+export default function ServerConsoleHost() {
+  const [ready,setReady] = useState(false);
   const frame = useRef<HTMLIFrameElement>(null);
   useEffect(() => {
     async function receive(event: MessageEvent<Message>) {
@@ -189,45 +179,10 @@ export default function ServerConsoleHost({ onBack, onExtensions, suspended, nat
     };
   }, []);
   return (
-    <div className="suite-shell">
-      <header className="titlebar">
-        <WorkspaceNav mode="server" serverInstalled onClient={onBack} />
-        <div
-          className="titlebar-drag"
-          onMouseDown={(e) => {
-            if (e.button === 0 && native) void windowAction("drag");
-          }}
-        >
-
-        </div>
-        <ExtensionsButton onClick={onExtensions} />
-        {native && (
-          <div className="window-controls">
-            <button
-              aria-label="最小化窗口"
-              onClick={() => void windowAction("minimize")}
-            >
-              <Minus size={14} />
-            </button>
-            <button
-              aria-label="最大化或还原窗口"
-              onClick={() => void windowAction("maximize")}
-            >
-              <Maximize2 size={13} />
-            </button>
-            <button
-              aria-label="关闭窗口"
-              onClick={() => void windowAction("close")}
-            >
-              <X size={15} />
-            </button>
-          </div>
-        )}
-      </header>
-      {!suspended && (
-        <iframe ref={frame} sandbox="allow-scripts" title="服主控制台" src={endpoint} />
-      )}
-    </div>
+    <>
+      {!ready && <div className="suite-arrival" role="status">正在读取服主控制台…</div>}
+      <iframe ref={frame} sandbox="allow-scripts" title="服主控制台" src={endpoint} onLoad={() => setReady(true)} />
+    </>
   );
 }
 import { launchWindowOptions } from "../lib/launchWindowPreference";

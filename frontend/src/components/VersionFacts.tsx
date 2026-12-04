@@ -23,16 +23,21 @@ export function publishedDate(value?: string) {
 export default function VersionFacts({
   published,
   channel,
+  omitMissing = false,
 }: {
   published?: string;
   channel?: string;
+  omitMissing?: boolean;
 }) {
+  const hasChannel = !omitMissing || !!channels[channel ?? ""];
+  const hasDate = !omitMissing || !!published && Number.isFinite(Date.parse(published));
+  if (!hasChannel && !hasDate) return null;
   return (
     <span className="version-facts">
-      <span className="release-channel" data-channel={channel}>
+      {hasChannel && <span className="release-channel" data-channel={channel}>
         {releaseType(channel)}
-      </span>
-      <time dateTime={published || undefined}>{publishedDate(published)}</time>
+      </span>}
+      {hasDate && <time dateTime={published || undefined}>{publishedDate(published)}</time>}
     </span>
   );
 }

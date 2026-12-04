@@ -7,10 +7,13 @@
   color: var(--text);
 }
 .suite-shell .titlebar { z-index: 1; }
-.suite-shell:has(iframe) .titlebar {
+.suite-shell .titlebar {
   position: absolute;
   inset: 0 0 auto var(--shell-rail);
 }
 .suite-shell iframe { width: 100%; height: 100%; border: 0; grid-row: 1 / -1; }
 
 .suite-shell .titlebar { background: var(--rail-bg); color: var(--text); border-color: var(--border); }
+
+.suite-shell .workspace-arrival,.suite-shell .suite-arrival { grid-row:1/-1; align-self:center; justify-self:center; height:auto; color:var(--muted); }
+.suite-shell .suite-arrival { position:absolute; inset-block-start:45%; z-index:1; pointer-events:none; }

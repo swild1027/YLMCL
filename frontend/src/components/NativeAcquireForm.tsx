@@ -1,3 +1,4 @@
+import benchImage from "../assets/covers/crafting_table.png";
 import JavaPathField from "./JavaPathField";
 import { nativeVersions } from "../lib/nativeVersionsGateway";
 import { useRef, useState } from "react";
@@ -160,6 +161,13 @@ export default function NativeAcquireForm({
         }
       }}
     >
+      <header className="install-bench-heading journey-plan">
+        <img src={benchImage} width={36} height={36} alt="" />
+        <div>
+          <h3>安装方案</h3>
+          <p>{draft ? "待继续的安装" : componentId ? loaderLabel(componentId) + " · " + componentVersion : "原版 · 不安装加载器"} · {draft?.instance.version ?? version}</p>
+        </div>
+      </header>
       {draft ? (
         <>
           <p>
@@ -216,24 +224,8 @@ export default function NativeAcquireForm({
               />
             )}
           </details>
-          <div className="journey-plan" aria-label="安装方案">
-            <div>
-              <small>游戏版本</small>
-              <strong>Minecraft {version}</strong>
-            </div>
-            <div>
-              <small>加载器</small>
-              <strong>
-                {componentId
-                  ? componentId + " " + componentVersion
-                  : "原版 · 不安装加载器"}
-              </strong>
-            </div>
-            <div>
-              <small>完成后</small>
-              <strong>由你启动，不自动进入游戏</strong>
-            </div>
-          </div>
+          <button type="button" className="text-button install-customize" onClick={() => document.getElementById("loader-heading")?.focus()}>选择模组加载器</button>
+          <small className="install-after">安装后从游戏库手动启动</small>
         </>
       )}
       {error && (

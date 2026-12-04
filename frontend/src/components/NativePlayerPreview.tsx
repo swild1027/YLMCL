@@ -182,8 +182,8 @@ function Wardrobe({
           </button>
           <small>
             {online
-              ? "在账号提供方更换后返回，可重新读取穿戴状态。"
-              : "离线身份没有皮肤网站。选择 PNG 为此身份保存外观，不会上传，也不保证服务器内可见。"}
+              ? "在官网更换后，返回这里刷新即可。"
+              : "仅保存到此离线身份，不会上传；服务器内不一定可见。"}
           </small>
           {!online && (
             <button
@@ -213,6 +213,7 @@ function Wardrobe({
               刷新账号皮肤
             </button>
           )}
+          <details className="wardrobe-options"><summary>预览与导入选项</summary>
           <label>
             <input
               type="checkbox"
@@ -311,6 +312,7 @@ function Wardrobe({
               </div>
             </>
           )}
+          </details>
           <SkinHistoryPanel />
           {(error || appearance.error) && (
             <p className="inline-error" role="alert">

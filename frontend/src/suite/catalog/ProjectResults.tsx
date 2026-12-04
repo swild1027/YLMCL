@@ -2,7 +2,7 @@ import { catalogLanes } from "../../lib/downloadCenter";
 import { rememberProjectArt } from "../../lib/projectArtwork";
 import { reason } from "../contract";
 import { memo, useCallback } from "react";
-import { ChevronRight } from "lucide-react";
+import { ChevronRight, Download } from "lucide-react";
 import type { ResourceProject, ResourceSource } from "../../lib/acquisition";
 import { useCatalogFeed, projectIdentity } from "../../lib/useCatalogFeed";
 import {
@@ -40,14 +40,9 @@ const Cards = memo(function Cards({
               )}
             </strong>
             <span className="catalog-summary">{p.summary || p.title}</span>
-            <small>
-              {sourceLabel(p.source_id)} ·{" "}
-              {projectTags(p.categories).slice(0, 2).join(" · ")}
-              {p.downloads !== undefined
-                ? "　↓ " + downloadsLabel(p.downloads)
-                : ""}
-            </small>
+            <small className="project-taxonomy">{projectTags(p.categories).slice(0, 2).join(" · ")}</small>
           </span>
+          <span className="operator-project-facts"><span>{sourceLabel(p.source_id)}</span>{p.downloads !== undefined && <small><Download size={13} aria-hidden="true" /> {downloadsLabel(p.downloads)}</small>}</span>
           <ChevronRight size={16} />
         </button>
       ))}
@@ -93,7 +88,7 @@ export function ProjectResults({
   });
   return (
     <>
-      <div className="catalog-grid">
+      <div className="catalog-grid catalog-project-list">
         {feed.catalog.batches.map((batch) => (
           <Cards
             key={batch[0].source_id + ":" + batch[0].project_id}

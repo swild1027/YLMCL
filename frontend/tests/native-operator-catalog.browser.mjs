@@ -57,7 +57,7 @@ try {
       invoke: async (command, args) => {
         if (command === "suite_info") return { installed: true };
         if (command === "list_versions")
-          return { versions: [{ id: "1.20.1", kind: "release" }] };
+          return { versions: ["1.20.1", ...Array.from({length:16},(_,i) => "1.16." + i)].map(id => ({id,kind:"release"})) };
         if (command === "suite_pack_files") {
           window.packReleaseRequest=args.request;
           return {files:[],page:{...args.request.page,has_more:false}};
@@ -313,10 +313,14 @@ try {
   assert.deepEqual(await page.evaluate(()=>window.calls.filter(c=>c.op==="extensionSearch" && c.query.search==="部分来源").map(c=>c.query.source)),
     ["modrinth-v2","curseforge-v1","curseforge-v1"]);
   await submit("");
-  const versionFilter = suite.getByLabel("Minecraft 版本筛选");
+  const versionFilter = suite.getByRole("button",{name:/^Minecraft 版本筛选：/});
   for (const [kind, loader] of [["服务端插件","paper"],["服务端模组","fabric"]]) {
   await suite.getByRole("button",{name:kind,exact:true}).click();
-  await versionFilter.selectOption("1.20.1");
+  await versionFilter.click();
+  const lookup = suite.getByRole("searchbox",{name:"查找版本号"});
+  await lookup.fill("1.20.1");
+  await lookup.press("Enter");
+  await suite.getByRole("button",{name:"Minecraft 版本筛选：1.20.1"}).waitFor();
   await suite.getByLabel("资源来源").selectOption("curseforge-v1");
   await suite.locator('[data-project="42"]').click();
   assert.ok(await suite.locator("li").filter({hasText:"blocked.jar"}).getByRole("button",{name:"只下载"}).isDisabled());
@@ -324,7 +328,8 @@ try {
   await page.waitForFunction(l=>window.calls.some(c=>c.op==="extensionAcquire"&&c.choice.source==="curseforge-v1"&&c.choice.file_id==="102"&&c.choice.game_version==="1.20.1"&&c.choice.loader===l),loader);
   await suite.getByRole("button",{name:"返回资源列表"}).click();
   await suite.getByLabel("资源来源").selectOption("modrinth-v2");
-  await versionFilter.selectOption("");
+  await versionFilter.click();
+  await suite.getByRole("button",{name:"全部 MC 版本",exact:true}).click();
   }
   await suite.getByRole("button",{name:"服务端插件",exact:true}).click();
   await verifyBrowsing({ page, suite, search, submit });

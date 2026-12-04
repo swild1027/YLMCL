@@ -90,6 +90,8 @@ try {
   assert.equal(await page.evaluate(() => document.activeElement.textContent.trim().startsWith("A")), true);
   await choose("B");
   await page.waitForFunction(() => window.__resolveCatalog.B);
+  const cta = page.getByRole("button",{name:"下载并安装",exact:true});
+  const beforeLoad = await cta.boundingBox();
   await page.evaluate(() =>
     window.__resolveCatalog.B({
       game_version: "B",
@@ -136,6 +138,8 @@ try {
     .locator(".component-group")
     .filter({ hasText: "组件 B" });
   await component.waitFor();
+  const afterLoad = await cta.boundingBox();
+  assert.ok(beforeLoad && afterLoad && Math.abs(beforeLoad.y-afterLoad.y) < 2, "optional loaders do not displace the primary action");
   assert.equal(await component.getAttribute("open"), null);
   assert.equal(await page.getByText("不支持组件", { exact: true }).count(), 0);
   await component.locator("summary").click();

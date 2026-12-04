@@ -48,10 +48,12 @@ export default function PlayerPreviewDialog({
     pitch: number;
   } | null>(null);
   const frame = useRef(0);
+  const returning = useRef(0);
   const queued = useRef({ yaw: 0, pitch: -8 });
   useEffect(
     () => () => {
-      if (frame.current) cancelAnimationFrame(frame.current);
+      cancelAnimationFrame(frame.current);
+      cancelAnimationFrame(returning.current);
     },
     [],
   );
@@ -64,6 +66,23 @@ export default function PlayerPreviewDialog({
       setPitch(queued.current.pitch);
     }
   };
+  function resetView() {
+    end();
+    cancelAnimationFrame(returning.current);
+    if (matchMedia("(prefers-reduced-motion: reduce)").matches || document.documentElement.dataset.reduceMotion === "true") {
+      setYaw(0); setPitch(-8); return;
+    }
+    const start = performance.now();
+    const offset = ((yaw % 360 + 540) % 360) - 180;
+    function tick(now: number) {
+      const t = Math.min(1, (now - start) / 170);
+      const remaining = (1 - t) ** 3;
+      setYaw(offset * remaining);
+      setPitch(-8 + (pitch + 8) * remaining);
+      if (t < 1) returning.current = requestAnimationFrame(tick);
+    }
+    returning.current = requestAnimationFrame(tick);
+  }
   const skin = resolveSkin(account);
   return (
     <Dialog
@@ -108,9 +127,9 @@ export default function PlayerPreviewDialog({
               )
                 return;
               event.preventDefault();
+              cancelAnimationFrame(returning.current);
               if (event.key === "Home") {
-                setYaw(0);
-                setPitch(-8);
+                resetView();
               } else if (event.key === "ArrowLeft") setYaw((v) => v - 15);
               else if (event.key === "ArrowRight") setYaw((v) => v + 15);
               else
@@ -123,6 +142,7 @@ export default function PlayerPreviewDialog({
             }}
             onPointerDown={(event) => {
               if (event.button !== 0) return;
+              cancelAnimationFrame(returning.current);
               drag.current = {
                 id: event.pointerId,
                 x: event.clientX,
@@ -172,7 +192,7 @@ export default function PlayerPreviewDialog({
             <button
               className="icon-button"
               aria-label="向左旋转人物"
-              onClick={() => setYaw((v) => v - 45)}
+              onClick={() => {cancelAnimationFrame(returning.current); setYaw((v) => v - 45);}}
             >
               <ChevronLeft size={17} />
             </button>
@@ -180,16 +200,13 @@ export default function PlayerPreviewDialog({
             <button
               className="icon-button"
               aria-label="向右旋转人物"
-              onClick={() => setYaw((v) => v + 45)}
+              onClick={() => {cancelAnimationFrame(returning.current); setYaw((v) => v + 45);}}
             >
               <ChevronRight size={17} />
             </button>
             <button
               className="text-button"
-              onClick={() => {
-                setYaw(0);
-                setPitch(-8);
-              }}
+              onClick={resetView}
             >
               <RotateCcw size={13} />
               复位

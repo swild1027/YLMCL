@@ -33,6 +33,7 @@ function PlayerModel({
   // Preview controls turn the model in screen space. Orbit the camera the
   // other way so the visible face moves toward the drag or arrow direction.
   const cameraYaw = interactive ? -yaw : 0;
+  const distance = interactive ? 2.4 : 2.35;
   const current = useRef<View>({
     name: account.name,
     source: skin.source,
@@ -43,7 +44,7 @@ function PlayerModel({
     bodyYaw: 0,
     headYaw: 0,
     headPitch: 0,
-    distance: 2.65,
+    distance,
     inventory: !interactive,
   });
   useEffect(() => {
@@ -101,7 +102,7 @@ function PlayerModel({
       bodyYaw: 0,
       headYaw: 0,
       headPitch: 0,
-      distance: interactive ? 2.65 : 2.35,
+      distance,
       inventory: !interactive,
     };
     renderer.current?.update(current.current);
@@ -111,6 +112,7 @@ function PlayerModel({
     skin.model,
     interactive,
     cameraYaw,
+    distance,
     pitch,
     showLayers,
   ]);

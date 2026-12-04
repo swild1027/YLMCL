@@ -124,6 +124,7 @@ export async function buildSuiteAssets() {
     "frontend/src/components/action-hints.css",
     "frontend/src/design/reading.css",
     "server-suite-ui/reading.css",
+    "frontend/src/design/control-feedback.css",
   ]
     .map((name) => fs.readFileSync(path.join(root, name), "utf8"))
     .join("\n");

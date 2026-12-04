@@ -62,13 +62,7 @@ export function ProjectMetrics({ project }: { project: ResourceProject }) {
     range.length > 1 ? `${range.at(-1)} – ${range[0]}` : (range[0] ?? "—");
   return (
     <span className="project-metrics">
-      <span
-        title={
-          versions.length
-            ? `适用版本：${versions.join("、")}`
-            : "适用版本未公布"
-        }
-      >
+      <span>
         <Layers size={14} aria-hidden="true" />
         <span>
           <span className="sr-only">适用版本 </span>

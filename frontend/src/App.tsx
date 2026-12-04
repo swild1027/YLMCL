@@ -11,7 +11,9 @@ import { readLauncherAppearance } from "./lib/launcherAppearance";
 import { isDesktop } from "./window";
 
 const PlayerWorkspace = lazy(() => import("./PlayerWorkspace"));
+import ServerWorkspaceFrame from "./components/ServerWorkspaceFrame";
 const ServerConsoleHost = lazy(() => import("./components/ServerConsoleHost"));
+import benchImage from "./assets/covers/crafting_table.png";
 const ExtensionDrawer = lazy(() => import("./components/ExtensionDrawer"));
 const preferenceKey = "ylmcl.lastWorkspace";
 const native = __YLMCL_NATIVE__;
@@ -105,33 +107,21 @@ export default function App() {
     mode === "extensions" ||
     (mode === "server" && !resolving && !installed);
   const waiting = (
-    <div className="page-skeleton" role="status" aria-label="正在打开工作区">
-      正在打开工作区…
+    <div className="workspace-arrival" role="status" aria-label="正在打开工作区"><img src={benchImage} width="40" height="40" alt="" /><div><strong>YLMCL</strong><p>{mode === "server" ? "正在打开服主工作台…" : "正在打开游戏库…"}</p></div>
     </div>
   );
   return (
     <>
       {(server || resolving) && <ServerAppearance />}
-      <Suspense fallback={waiting}>
-        {resolving ? (
-          waiting
-        ) : server ? (
-          <ServerConsoleHost
-            native={isDesktop()}
-            suspended={
-              extensions.busy === "load" || extensions.busy === "remove"
-            }
-            onBack={back}
-            onExtensions={() => setDrawer(true)}
-          />
-        ) : (
-          <PlayerWorkspace
-            suiteInstalled={installed}
-            openExtensions={() => setDrawer(true)}
-            openServerWorkspace={enter}
-          />
-        )}
-      </Suspense>
+      {server || resolving ? (
+        <ServerWorkspaceFrame native={isDesktop()} onBack={back} onExtensions={() => setDrawer(true)}>
+          {resolving ? waiting : extensions.busy !== "load" && extensions.busy !== "remove" && <Suspense fallback={waiting}><ServerConsoleHost /></Suspense>}
+        </ServerWorkspaceFrame>
+      ) : (
+        <Suspense fallback={waiting}>
+          <PlayerWorkspace suiteInstalled={installed} openExtensions={() => setDrawer(true)} openServerWorkspace={enter} />
+        </Suspense>
+      )}
       {showDrawer && (
         <Suspense fallback={null}>
           <ExtensionDrawer

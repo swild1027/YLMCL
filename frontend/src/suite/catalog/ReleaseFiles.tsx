@@ -1,3 +1,4 @@
+import VersionChoice from "../../components/VersionChoice";
 import { reason } from "../contract";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { ArrowDownToLine, ArrowLeft, ChevronRight, Layers } from "lucide-react";
@@ -136,32 +137,13 @@ export function Releases({
         <strong>
           可用发行文件 <small>正式版优先</small>
         </strong>
-        <label>
-          游戏版本{" "}
-          <select
-            aria-label="发行文件的游戏版本"
-            disabled={!!dep}
-            value={game}
-            onChange={(e) => {
-              reserveScrollRoom(region.current);
-              setGame(e.target.value);
-            }}
-          >
-            {!game && <option value="">选择游戏版本</option>}
-            {[...new Set([game, ...versions].filter(Boolean))].map((v) => (
-              <option key={v}>{v}</option>
-            ))}
-            {(project.source_id === "curseforge-v1" || !versions.length) && (
-              <optgroup label="按其他游戏版本查询">
-                {catalogVersions
-                  .filter((v) => v !== game && !versions.includes(v))
-                  .map((v) => (
-                    <option key={v}>{v}</option>
-                  ))}
-              </optgroup>
-            )}
-          </select>
-        </label>
+        <div className="catalog-version-choice"><span>游戏版本</span>
+          <VersionChoice label="发行文件的游戏版本" disabled={!!dep} value={game}
+            versions={[...new Set([game,...versions].filter(Boolean))]}
+            otherVersions={project.source_id === "curseforge-v1" || !versions.length ? catalogVersions.filter(v => v !== game && !versions.includes(v)) : []}
+            first={!game ? {value:"",label:"选择游戏版本"} : undefined}
+            onChange={next => { reserveScrollRoom(region.current); setGame(next); }} />
+        </div>
       </div>
       <p className="catalog-caption">
         {project.source_id === "curseforge-v1" ? "CurseForge" : "Modrinth"} ·{" "}

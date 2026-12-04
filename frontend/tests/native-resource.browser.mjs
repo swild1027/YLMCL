@@ -44,7 +44,7 @@ async function setup(page, category, options = {}) {
         summary: "A rendering engine for Minecraft.",
         downloads: 125000,
         updated_at: "2026-10-27T00:00:00Z",
-        game_versions: ["1.21.1", "1.20.1"],
+        game_versions: ["1.21.1", "1.20.1", ...(options.longVersions ? Array.from({length:18},(_,i) => "1.16." + i) : [])],
         project_url: "https://modrinth.com/mod/sodium",
         mcmod_url: "https://www.mcmod.cn/class/2785.html",
         icon_url: "https://cdn.modrinth.com/data/AANobbMI/test-cover.png",
@@ -321,6 +321,24 @@ const version = (page) => page.getByLabel("游戏版本", { exact: true });
 const back = (page) => page.getByRole("button", { name: "返回资源列表" });
 
 try {
+  {
+    const page = await casePage(browser, {viewport:{width:900,height:700}});
+    await setup(page,"mod",{savedSource:"modrinth-v2",longVersions:true});
+    await project(page).first().click();
+    const trigger = page.getByRole("button",{name:/^游戏版本：/});
+    await trigger.click();
+    const search = page.getByRole("searchbox",{name:"查找版本号"});
+    await search.fill("1.16.15");
+    await search.press("Escape");
+    await page.getByRole("dialog",{name:"游戏版本"}).waitFor({state:"hidden"});
+    await page.waitForFunction(() => document.activeElement?.classList.contains("version-trigger"));
+    await trigger.click();
+    await search.fill("1.20.1");
+    await search.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await page.getByRole("button",{name:"游戏版本：1.20.1"}).waitFor();
+    await page.close();
+  }
   if (process.argv.includes("--versions-only")) {
     for (const category of [
       "mod",

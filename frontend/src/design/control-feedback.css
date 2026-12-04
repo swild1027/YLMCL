@@ -1,0 +1,157 @@
+/* Shared by both renderers. Motion describes input or navigation, never network progress. */
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion="true"])
+    :is(
+      .button,
+      .icon-button,
+      .nav-item,
+      .center-nav a,
+      .home-resource-list a,
+      .account-remove,
+      .catalog-card,
+      .version-trigger,
+      .version-options button,
+      [data-workspace="server"] button
+    ) {
+    transition:
+      background-color 110ms ease-out,
+      border-color 110ms ease-out,
+      color 100ms ease-out;
+  }
+  :root:not([data-reduce-motion="true"])
+    :is(.button-primary, button.primary):active:not(:disabled) {
+    translate: 0 1px;
+  }
+  :root:not([data-reduce-motion="true"])
+    :is(
+      .page-enter,
+      .catalog-releases,
+      .game-chosen-header,
+      .acquire-confirmation,
+      .receipt-result,
+      .account-add-form,
+      .version-picker[open]
+    ) {
+    animation: workbench-arrive 155ms ease-out;
+  }
+}
+@keyframes workbench-arrive {
+  from {
+    opacity: 0.65;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+button.version-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 36px;
+  padding: 6px 10px;
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font: inherit;
+  cursor: pointer;
+}
+dialog.version-picker {
+  background: var(--surface);
+  color: var(--text);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin: auto;
+  padding: 16px;
+  width: min(360px, calc(100vw - 28px));
+  max-height: calc(100dvh - 32px);
+  overflow: auto;
+}
+dialog.version-picker::backdrop {
+  background: #090d0a99;
+}
+.version-picker header,
+.version-query {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.version-picker header {
+  justify-content: space-between;
+  margin-bottom: 12px;
+}
+.version-picker header h2 {
+  font-size: 18px;
+  margin: 0;
+}
+.version-picker header button {
+  display: grid;
+  place-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  background: transparent;
+  border: 0;
+  color: var(--muted);
+}
+.version-query {
+  padding-inline: 10px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+}
+.version-query:focus-within {
+  outline: 2px solid var(--accent);
+}
+.version-query input[type="search"],
+#content .version-query input[type="search"] {
+  width: 100%;
+  min-width: 0;
+  min-height: 38px;
+  background: transparent;
+  border: 0;
+  outline: none;
+  box-shadow: none;
+  color: var(--text);
+}
+.version-options {
+  height: min(310px, 44dvh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  margin-top: 10px;
+  scrollbar-gutter: stable;
+  padding: 2px;
+}
+.version-options button {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  text-align: start;
+  width: 100%;
+  min-height: 36px;
+  padding: 5px 10px;
+  color: var(--text);
+  background: transparent;
+  border: 0;
+  border-radius: 5px;
+  font: inherit;
+  font-variant-numeric: tabular-nums;
+}
+.version-options button:is(:hover, :focus-visible) {
+  background: var(--surface-hover);
+}
+.version-options button[aria-pressed="true"] {
+  background: var(--surface-hover);
+  color: var(--accent);
+}
+.version-options p {
+  padding: 8px;
+  color: var(--muted);
+}
+.catalog-version-choice {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+}

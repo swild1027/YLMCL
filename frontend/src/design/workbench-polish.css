@@ -1,0 +1,442 @@
+/* The library keeps its real scenery and block artwork; the chrome stays quiet. */
+.workspace-arrival {
+  height: 100dvh;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 16px;
+  background: var(--bg);
+}
+.workspace-arrival img,
+.install-bench-heading img,
+.loader-art {
+  image-rendering: pixelated;
+  flex: none;
+}
+.workspace-arrival strong {
+  font-size: 22px;
+  letter-spacing: -0.03em;
+}
+.workspace-arrival p {
+  color: var(--muted);
+  margin-top: 3px;
+}
+.app-shell .nav-group-label {
+  font-weight: 600;
+  color: var(--muted);
+}
+.app-shell .sidebar .nav-item.active {
+  color: var(--text);
+  background: color-mix(in srgb, var(--surface-hover) 78%, var(--accent) 8%);
+}
+.app-shell .sidebar .brand {
+  gap: 11px;
+}
+.app-shell .titlebar {
+  background: var(--bg);
+}
+.app-shell
+  .titlebar
+  :is(.command-trigger, .icon-button):not(:hover):not(:focus-visible):not(
+    [aria-current]
+  ) {
+  color: var(--muted);
+}
+.app-shell .native-home .launch-scene {
+  border-color: var(--rule);
+  border-radius: 12px;
+}
+.app-shell .launch-scene .personal-landscape:has(.world-caption) {
+  --panorama: clamp(140px, 17vw, 254px);
+}
+.app-shell .launch-copy.world-caption {
+  padding: clamp(18px, 2vw, 28px);
+}
+.app-shell .home-instance-row[data-selected="true"] {
+  background: color-mix(in srgb, var(--surface) 92%, var(--accent));
+}
+.app-shell .home-selected {
+  color: var(--accent);
+}
+.app-shell .home-resources .home-resource-list {
+  border-color: var(--rule);
+  border-radius: 9px;
+}
+@media (min-width: 940px) {
+  .native-home .shelf-bottom .home-resource-list,
+  .native-home .player-shelf:not([data-paired="true"]) .home-resource-list {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+  .native-home .shelf-bottom .home-resource-list a,
+  .native-home .player-shelf:not([data-paired="true"]) .home-resource-list a {
+    min-height: 76px;
+    padding: 14px;
+    border: 0;
+  }
+  .native-home .shelf-bottom .home-resource-list a + a,
+  .native-home
+    .player-shelf:not([data-paired="true"])
+    .home-resource-list
+    a
+    + a {
+    border-inline-start: 1px solid var(--rule);
+  }
+}
+.app-shell .center-nav {
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  background: transparent;
+  padding: 0 0 8px;
+  border-radius: 0;
+}
+.app-shell .center-nav a[aria-current="page"] {
+  background: var(--surface-hover);
+}
+.game-acquisition[data-configuring="true"] {
+  align-items: start;
+}
+.game-acquisition .game-chosen-header {
+  flex-wrap: wrap;
+  padding: 14px 0 18px;
+  border-color: var(--rule);
+}
+.game-chosen-header > img {
+  image-rendering: pixelated;
+}
+.game-chosen-header .catalog-back {
+  order: 1;
+  margin-inline-start: auto;
+}
+.game-acquisition .game-chosen-header h3 {
+  font-size: clamp(22px, 2.2vw, 32px);
+  letter-spacing: -0.035em;
+  margin: 0 0 3px;
+}
+.install-bench:empty {
+  display: none;
+}
+.install-bench .acquire-journey,
+.install-bench .acquire-confirmation {
+  margin: 0;
+  border: 1px solid var(--rule);
+  background: var(--surface);
+  border-radius: 10px;
+  padding: clamp(14px, 1.7vw, 24px);
+  min-width: 0;
+}
+.install-bench .acquire-journey {
+  gap: 14px;
+}
+.install-bench-heading {
+  display: flex;
+  gap: 12px;
+  align-items: center;
+}
+.install-bench-heading h3 {
+  font-size: 18px;
+  margin: 0;
+}
+.install-bench-heading p,
+.install-bench .install-after {
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.install-bench-heading p {
+  margin: 1px 0 0;
+  font-size: 13px;
+}
+.install-bench .install-bench-heading {
+  padding: 0 0 12px;
+  border: 0;
+  border-bottom: 1px solid var(--rule);
+  flex-wrap: nowrap;
+  align-items: center;
+}
+.install-bench .install-after {
+  font-size: 12px;
+}
+.install-bench .button-primary {
+  min-height: 42px;
+}
+.game-components {
+  align-content: start;
+  min-width: 0;
+}
+.game-components .component-group > summary {
+  gap: 10px;
+}
+.game-components .component-group .game-release-list {
+  max-height: min(350px, 42vh);
+  overflow-y: auto;
+  scrollbar-gutter: stable;
+}
+.game-components .component-version-row {
+  min-height: 36px;
+}
+@container (min-width: 710px) {
+  .game-acquisition[data-configuring="true"] {
+    grid-template-columns: minmax(0, 1fr) minmax(250px, 32%);
+    column-gap: clamp(20px, 3vw, 48px);
+  }
+  .game-acquisition .game-chosen-header {
+    grid-column: 1/-1;
+  }
+  .game-acquisition[data-configuring="true"] .install-bench {
+    grid-column: 2;
+    grid-row: 2;
+    position: sticky;
+    top: 4px;
+  }
+  .game-acquisition[data-configuring="true"] .game-components {
+    grid-column: 1;
+    grid-row: 2;
+  }
+}
+.app-shell .project-metrics {
+  display: flex;
+  gap: 8px 20px;
+  flex-wrap: wrap;
+  font-variant-numeric: tabular-nums;
+}
+.app-shell .project-cover {
+  border-radius: 7px;
+}
+.app-shell .project-title > span {
+  font-weight: 650;
+}
+.dialog:has(.native-account-layout) {
+  height: min(675px, calc(100dvh - 32px));
+}
+.dialog[open]:has(.native-account-layout) {
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.dialog:has(.native-account-layout) > :is(.dialog-heading, .dialog-footer) {
+  flex: none;
+}
+.dialog .native-account-layout {
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  flex: 1;
+  scrollbar-gutter: stable;
+}
+.account-list-empty {
+  border: 0;
+}
+.native-account-list:has(.account-list-empty) {
+  border: 0;
+  background: var(--paper);
+}
+.app-shell .account-default {
+  border-color: var(--rule);
+  background: var(--paper);
+}
+.dialog:has(.skin-preview-layout) {
+  width: min(800px, calc(100vw - 24px));
+}
+.skin-preview-layout {
+  grid-template-columns: minmax(0, 1fr) minmax(235px, 34%);
+}
+.skin-preview-layout .skin-preview-main {
+  display: flex;
+  flex-direction: column;
+}
+.skin-preview-layout .skin-orbit {
+  flex: 1;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+}
+.skin-preview-layout .skin-orbit > * {
+  grid-area: 1/1;
+}
+
+.skin-preview-layout .skin-preview-info > h3 {
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 550;
+}
+.skin-preview-layout .skin-preview-info > .skin-label {
+  font-size: 18px;
+  line-height: 1.45;
+  font-weight: 650;
+}
+.skin-preview-info .native-appearance-panel {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+.native-appearance-panel :is(.wardrobe-options, details:last-of-type) {
+  border-top: 1px solid var(--rule);
+}
+.native-appearance-panel .wardrobe-options > :not(summary) {
+  margin-block: 9px;
+}
+.native-appearance-panel .wardrobe-options > small {
+  display: block;
+}
+.skin-preview-info .native-appearance-panel > small {
+  color: var(--muted);
+}
+.skin-preview-layout .skin-orbit-controls {
+  align-self: center;
+  background: var(--surface);
+  border: 1px solid var(--rule);
+  border-radius: 7px;
+  padding: 2px 8px;
+  gap: 5px;
+}
+@media (max-width: 620px) {
+  .skin-preview-layout {
+    grid-template-columns: 1fr;
+  }
+}
+@media (max-height: 630px) {
+  .game-acquisition[data-configuring="true"] .install-bench {
+    position: static;
+  }
+}
+
+/* Instance artwork is the bookplate; the user's panorama never sits behind type. */
+.world-caption .world-identity {
+  display: flex;
+  gap: 14px;
+  align-items: center;
+}
+.world-typeset {
+  min-width: 0;
+}
+.world-caption .world-emblem {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 54px;
+  height: 54px;
+}
+.world-caption .world-emblem :is(img, .version-cover, .catalog-artwork) {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+}
+.world-emblem > img:not(.version-cover) {
+  image-rendering: pixelated;
+}
+.app-shell .world-caption .launch-context {
+  margin-bottom: 2px;
+  font-size: 12px;
+}
+@media (max-width: 650px) {
+  .world-caption .world-emblem {
+    width: 38px;
+    height: 38px;
+  }
+}
+.install-customize {
+  justify-content: flex-start;
+}
+@container (min-width:710px) {
+  .install-bench .install-customize {
+    display: none;
+  }
+}
+.game-catalog-loading {
+  padding: 14px 16px;
+  background: var(--paper);
+  border-radius: 8px;
+}
+.game-catalog-loading p {
+  font-size: 13px;
+  color: var(--muted);
+}
+.game-catalog-loading i {
+  display: block;
+  margin: 18px 0;
+  width: min(66%, 24rem);
+  height: 10px;
+  background: var(--surface-hover);
+  border-radius: 3px;
+}
+.game-catalog-loading i:nth-child(2) {
+  width: min(45%, 16rem);
+}
+.app-shell .memory-presets {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  padding-block: 4px;
+}
+.memory-presets button {
+  background: transparent;
+  border: 1px solid var(--rule);
+  border-radius: 5px;
+  padding: 5px 9px;
+  color: var(--muted);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+.memory-presets button:hover {
+  color: var(--text);
+  border-color: var(--border);
+}
+.memory-presets button[aria-pressed="true"] {
+  background: var(--surface-hover);
+  color: var(--text);
+  font-weight: 650;
+}
+.native-downloads .download-empty,
+.native-diagnostics .diagnostics-empty {
+  border: 1px solid var(--rule);
+  background: var(--paper);
+  padding: clamp(18px, 3vw, 34px);
+  border-radius: 10px;
+}
+.native-downloads .download-empty > svg {
+  width: 34px;
+  height: 34px;
+  color: var(--accent);
+}
+.native-downloads .download-task-queue {
+  background: var(--paper);
+  border-color: var(--rule);
+}
+.native-downloads .download-task-controls :is(.button, .text-button) {
+  min-height: 36px;
+}
+.native-downloads .native-job-heading {
+  align-items: center;
+}
+.native-downloads .native-job-phase {
+  font-variant-numeric: tabular-nums;
+}
+.app-shell .java-layout .java-runtime-cover {
+  background: transparent;
+  color: var(--muted);
+  border-color: var(--rule);
+}
+.app-shell .java-instance[data-attention="true"] .java-match-result {
+  color: var(--gold, var(--text));
+}
+.app-shell .native-diagnostics pre {
+  border-inline-start: 2px solid var(--border);
+  font-variant-numeric: tabular-nums;
+}
+.app-shell
+  :is(.launch-field-stack, .java-section, .version-library)
+  :is(select, input:not([type="checkbox"], [type="range"])) {
+  scroll-margin-block: 56px;
+}
+
+.native-account-link .rail-accounts-icon { display:none; }
+@media (max-width:800px) {
+  .sidebar .native-player-identity,.sidebar .native-account-link { min-height:40px; justify-content:center; padding:4px; gap:0; }
+  .sidebar .native-player-identity > span:nth-child(2) { position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); }
+  .sidebar .native-player-identity > svg,.sidebar .native-account-link > :not(.rail-accounts-icon) { display:none; }
+  .sidebar .native-account-link .rail-accounts-icon { display:block; }
+}
+@media (min-width:480px) and (max-width:650px) {
+  .app-shell .center-nav { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .app-shell .center-nav .center-nav-tasks { grid-column:auto / span 2; }
+}

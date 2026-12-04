@@ -215,6 +215,7 @@ try {
   await page.waitForFunction(() =>
     window.skinCalls.some((c) => c.url === "https://littleskin.cn/user/closet"),
   );
+  await page.getByText("预览与导入选项", {exact:true}).click();
   assert.equal(await toggle.isChecked(), false);
   await toggle.check();
   await page.getByText("默认 Alex", { exact: true }).waitFor();
@@ -240,6 +241,7 @@ try {
   await msaRow.click();
   await close();
   await clothes();
+  await page.getByText("预览与导入选项", {exact:true}).click();
   assert.equal(await toggle.isChecked(), false);
   await page.getByRole("button", { name: "更换皮肤 · Minecraft 官网" }).click();
   await page.waitForFunction(() =>
@@ -251,6 +253,7 @@ try {
   await littleRow.click();
   await close();
   await clothes();
+  await page.getByText("预览与导入选项", {exact:true}).click();
   assert.equal(await toggle.isChecked(), true);
   await toggle.uncheck();
   await page.getByText("账号当前穿戴的皮肤", { exact: true }).waitFor();
@@ -309,9 +312,13 @@ try {
   );
   await page.getByRole("button", { name: "账号管理", exact: true }).click();
   async function create(name) {
+    await page.getByRole("dialog").evaluate(d => Promise.all(d.getAnimations().map(a => a.finished)));
+    const before = await page.getByRole("dialog").boundingBox();
     await page
       .getByRole("button", { name: "添加离线账号", exact: true })
       .click();
+    const after = await page.getByRole("dialog").boundingBox();
+    assert.ok(Math.abs(after.y - before.y) <= 1, "adding an account keeps the dialog header anchored");
     await page.getByLabel("离线玩家名").fill(name);
     await page.getByRole("button", { name: "添加并设为默认" }).click();
     await page.waitForFunction(

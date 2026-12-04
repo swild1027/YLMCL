@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ArrowLeft, Box, Check, ChevronDown, ChevronRight, Layers, Search } from "lucide-react";
+import { ArrowLeft, Box, Check, ChevronDown, ChevronRight, Search } from "lucide-react";
 import NativeAcquireForm from "../components/NativeAcquireForm";
+import { coverImage } from "../lib/coverImages";
 import ResourceItem from "../components/ResourceItem";
 import VersionFacts from "../components/VersionFacts";
 import { gameCatalogGroup, type GameCatalogGroup } from "../lib/gameCatalogGroup";
@@ -217,14 +218,15 @@ export default function NativeGameCatalog({
     ? games?.versions.filter((item) => item.id.toLowerCase().includes(needle)) ?? []
     : [];
   return (
-    <section aria-label="游戏版本目录" className="game-acquisition">
+    <section aria-label="游戏版本目录" className="game-acquisition" data-configuring={!!version}>
       <div className="game-catalog-list" hidden={Boolean(version)}>
-          {games && (
+          {(games || !gameError) && (
             <label className="catalog-search-input game-version-search">
               <Search size={17} aria-hidden="true" />
               <input
                 type="search"
                 aria-label="搜索游戏版本"
+                disabled={!games}
                 placeholder="搜索版本，如 1.21.1"
                 value={query}
                 onChange={(event) => {
@@ -234,7 +236,7 @@ export default function NativeGameCatalog({
               />
             </label>
           )}
-          {!games && !gameError && <p role="status">正在读取游戏版本…</p>}
+          {!games && !gameError && <div className="game-catalog-loading"><p role="status">正在读取游戏版本…</p><div aria-hidden="true"><i/><i/><i/></div></div>}
           {gameError && (
             <p role="alert">
               版本目录读取失败：{gameError}{" "}
@@ -301,7 +303,7 @@ export default function NativeGameCatalog({
               <ArrowLeft size={18} />
               返回
             </button>
-            <VersionBlock channel={chosenGroup} size={32} />
+            <VersionBlock channel={chosenGroup} size={52} />
             <div>
               <h3>Minecraft {version}</h3>
               <VersionFacts
@@ -310,11 +312,33 @@ export default function NativeGameCatalog({
               />
             </div>
           </header>
+        </>
+      )}
+      <div className="install-bench">
+        <NativeAcquireForm
+          version={version}
+          componentId={selection.componentId}
+          componentVersion={selection.componentVersion}
+          onOpenJob={onOpenJob}
+          blockedReason={
+            !selection.componentId ? undefined
+              : componentLoading ? "正在核对所选加载器版本…"
+              : !currentComponents ? "未能核对加载器版本。可重试读取组件，或清除加载器后安装原版。"
+              : !available.some(
+                (entry) =>
+                  entry.id === selection.componentId &&
+                  entry.versions?.includes(selection.componentVersion),
+              ) ? "所选加载器版本已不可用。请重选，或清除加载器后安装原版。"
+              : undefined
+          }
+        />
+      </div>
+      {version && (
           <section className="game-components" aria-label="基础组件选择">
-            <div className="game-components-heading">
+            <div className="game-components-heading" id="loader-heading" tabIndex={-1}>
               <div>
-                <h3>基础组件</h3>
-                <p>按需选择；不添加组件即可安装纯净原版。</p>
+                <h3>模组加载器</h3>
+                <p>想玩纯原版？无需添加。玩模组时再选对应的加载器。</p>
               </div>
               {selection.componentId && (
                 <button
@@ -379,7 +403,7 @@ export default function NativeGameCatalog({
                   }}
                 >
                   <summary>
-                    <Layers size={20} aria-hidden="true" />
+                    <img className="loader-art" src={coverImage(entry.id, false)} width={32} height={32} alt="" />
                     <strong>{entry.display_name}</strong>
                     <span className={selected ? "component-chosen" : undefined}>
                       {selected ? selection.componentVersion : "不添加"}
@@ -430,7 +454,7 @@ export default function NativeGameCatalog({
                                 >
                                   <span>
                                     <strong>{id}</strong>
-                                    <VersionFacts
+                                    <VersionFacts omitMissing
                                       published={info?.published_at}
                                       channel={info?.release_channel}
                                     />
@@ -469,27 +493,8 @@ export default function NativeGameCatalog({
                 </p>
               )}
           </section>
-        </>
       )}
-      <div>
-        <NativeAcquireForm
-          version={version}
-          componentId={selection.componentId}
-          componentVersion={selection.componentVersion}
-          onOpenJob={onOpenJob}
-          blockedReason={
-            !selection.componentId ? undefined
-              : componentLoading ? "正在核对所选加载器版本…"
-              : !currentComponents ? "未能核对加载器版本。可重试读取组件，或清除加载器后安装原版。"
-              : !available.some(
-                (entry) =>
-                  entry.id === selection.componentId &&
-                  entry.versions?.includes(selection.componentVersion),
-              ) ? "所选加载器版本已不可用。请重选，或清除加载器后安装原版。"
-              : undefined
-          }
-        />
-      </div>
+
     </section>
   );
 }

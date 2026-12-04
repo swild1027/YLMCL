@@ -1,3 +1,4 @@
+import VersionChoice from "../components/VersionChoice";
 import FileReceipt from "../components/FileReceipt";
 import {resourceNextStep} from "../lib/playerJourney";
 import type {ResourceReceipt} from "../lib/nativeResourceGateway";
@@ -204,24 +205,12 @@ export default function ResourceDetail({
           </div>
           {versions.length > 0 && (
             <div className="release-filters">
-              <label className="field">
-                游戏版本
-                <select
-                  aria-label="游戏版本"
-                  value={game}
-                  onChange={(event) => {
-                    if (event.target.value === game) return;
-                    resetResults();
-                    setGame(event.target.value);
-                    setLoader("");
-                    setLoaders([]);
-                  }}
-                >
-                  {versions.map((version) => (
-                    <option key={version}>{version}</option>
-                  ))}
-                </select>
-              </label>
+              <div className="field"><span>游戏版本</span>
+                <VersionChoice label="游戏版本" versions={versions} value={game} onChange={next => {
+                  if (next === game) return;
+                  resetResults(); setGame(next); setLoader(""); setLoaders([]);
+                }} />
+              </div>
               {usesLoader && (loaders.length > 0 || loader) && (
                 <label className="field">
                   加载器
