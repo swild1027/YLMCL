@@ -9,7 +9,7 @@ export default function ResourceItem({
 }: {
   category: Exclude<DownloadCategory, "tasks">;
   size?: number;
-  block?: "mycelium" | "sand" | "dirt";
+  block?: keyof typeof blockImages;
 }) {
   if (category === "game")
     return <img src={blockImages[block ?? "grass"]} width={size} height={size} alt="" />;

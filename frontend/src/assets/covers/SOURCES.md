@@ -5,3 +5,4 @@
 - 菌丝、沙子、泥土和工作台采用 [mc-assets 导出的游戏内库存图](https://github.com/Owen1212055/mc-assets/tree/271a000189e86e101a1361af6d4266f6201ff726/item-assets)，对应 MYCELIUM、SAND、DIRT、CRAFTING_TABLE。
 
 - 服主模式使用 [COMMAND_BLOCK 游戏内库存图](https://github.com/Owen1212055/mc-assets/blob/271a000189e86e101a1361af6d4266f6201ff726/item-assets/COMMAND_BLOCK.png)，保留上游 PNG 原始字节。
+- 原版目录的特殊版本使用同批 [END_STONE 末地石库存图](https://github.com/Owen1212055/mc-assets/blob/271a000189e86e101a1361af6d4266f6201ff726/item-assets/END_STONE.png)。

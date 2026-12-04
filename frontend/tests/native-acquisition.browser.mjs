@@ -42,8 +42,14 @@ try {
         if (cmd === "list_game_catalog")
           return {
             source_id: "official",
-            versions: [{ id: "1.20.1", channel: "release" }],
+            versions: [
+              { id: "1.20.1", channel: "release" },
+              { id: "20w14infinite", channel: "snapshot" },
+              { id: "20w14a", channel: "snapshot" },
+            ],
           };
+        if (cmd === "query_component_catalog" && args.request.game_version === "20w14infinite")
+          return { game_version: "20w14infinite", source_id: "official", categories: [], components: [], empty_reason: "无兼容组件" };
         if (cmd === "query_component_catalog")
           return {
             game_version: "1.20.1",
@@ -97,6 +103,33 @@ try {
     (process.env.FRONTEND_URL || "http://127.0.0.1:1420") +
       "/#download?category=game",
   );
+  const group = (name) => page.locator(".game-catalog-group").filter({
+    has: page.locator("summary").filter({ hasText: name }),
+  });
+  const snapshots = group("测试版与快照");
+  await snapshots.locator("summary").click();
+  await snapshots.getByRole("button", { name: /^20w14a / }).waitFor();
+  assert.equal(await snapshots.getByText("20w14infinite", { exact: true }).count(), 0);
+  const specials = group("特殊版本");
+  await specials.locator("summary").click();
+  const special = specials.getByRole("button", { name: /^20w14infinite 特殊版本/ });
+  await special.waitFor();
+  const cover = await special.locator("img").evaluate(async (img) => {
+    await img.decode();
+    return img.currentSrc;
+  });
+  assert.match(cover, /end_stone/);
+  await special.click();
+  await page.getByText("此版本暂无可安装的附加组件，可以直接安装原版。").waitFor();
+  assert.equal(await page.locator(".game-chosen-header img").evaluate(img => img.src), cover);
+  await page.getByLabel("安装方案").getByText("Minecraft 20w14infinite", { exact: true }).waitFor();
+  await page.getByRole("button", { name: "下载并安装", exact: true }).waitFor();
+  await page.getByRole("button", { name: "返回游戏版本列表" }).click();
+  const search = page.getByRole("searchbox", { name: "搜索游戏版本" });
+  await search.fill("20w14infinite");
+  await page.getByRole("region", { name: "版本搜索结果" })
+    .getByRole("button", { name: /^20w14infinite 特殊版本/ }).waitFor();
+  await search.fill("");
   await page
     .locator(".game-catalog-group > summary")
     .filter({ hasText: "正式版" })

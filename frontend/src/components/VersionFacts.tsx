@@ -4,6 +4,7 @@ const channels: Record<string, string> = {
   beta: "测试版 · Beta",
   alpha: "测试版 · Alpha",
   historical: "历史版本",
+  special: "特殊版本",
 };
 export function releaseType(channel?: string) {
   return channels[channel ?? ""] ?? "发行类型未知";

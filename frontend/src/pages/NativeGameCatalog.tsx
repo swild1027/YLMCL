@@ -3,6 +3,7 @@ import { ArrowLeft, Box, Check, ChevronDown, ChevronRight, Layers, Search } from
 import NativeAcquireForm from "../components/NativeAcquireForm";
 import ResourceItem from "../components/ResourceItem";
 import VersionFacts from "../components/VersionFacts";
+import { gameCatalogGroup, type GameCatalogGroup } from "../lib/gameCatalogGroup";
 import { getErrorMessage } from "../lib/gateway";
 import { nativeCatalogGateway } from "../lib/nativeCatalogGateway";
 import {
@@ -17,16 +18,17 @@ type GameVersion = GameCatalogSnapshot["versions"][number];
 const groups = [
   ["release", "正式版"],
   ["snapshot", "测试版与快照"],
+  ["special", "特殊版本"],
   ["historical", "历史版本"],
   ["unknown", "其他版本"],
 ] as const;
 type ChooseVersion = (id: string, trigger: HTMLButtonElement) => void;
 
 function VersionBlock({ channel, featured = false, size }: {
-  channel?: GameVersion["channel"]; featured?: boolean; size: number;
+  channel?: GameCatalogGroup; featured?: boolean; size: number;
 }) {
   if (!featured && (!channel || channel === "unknown")) return <Box size={size} aria-hidden="true" />;
-  const block = featured ? "mycelium" : channel === "snapshot" ? "sand"
+  const block = channel === "special" ? "endStone" : featured ? "mycelium" : channel === "snapshot" ? "sand"
     : channel === "historical" ? "dirt" : undefined;
   return <ResourceItem category="game" block={block} size={size} />;
 }
@@ -36,13 +38,14 @@ function ReleaseRow({ item, onChoose, featured = false }: {
   onChoose: ChooseVersion;
   featured?: boolean;
 }) {
+  const group = gameCatalogGroup(item);
   return (
     <li>
       <button className="game-release-row" onClick={(event) => onChoose(item.id, event.currentTarget)}>
-        <VersionBlock channel={item.channel} featured={featured} size={featured ? 40 : 32} />
+        <VersionBlock channel={group} featured={featured} size={featured ? 40 : 32} />
         <span>
           <strong>{item.id}</strong>
-          <VersionFacts published={item.released} channel={item.channel} />
+          <VersionFacts published={item.released} channel={group} />
         </span>
         <ChevronRight className="release-row-forward" size={16} aria-hidden="true" />
       </button>
@@ -205,6 +208,7 @@ export default function NativeGameCatalog({
     );
   }, [currentComponents, selection.componentId, selection.componentVersion]);
   const chosenGame = games?.versions.find((item) => item.id === version);
+  const chosenGroup = chosenGame && gameCatalogGroup(chosenGame);
   const latest = [games?.latest_release, games?.latest_snapshot]
     .filter((id, index, ids) => id && ids.indexOf(id) === index)
     .flatMap((id) => games?.versions.find((item) => item.id === id) ?? []);
@@ -278,7 +282,7 @@ export default function NativeGameCatalog({
                 key={channel}
                 title={title}
                 versions={games.versions.filter(
-                  (item) => item.channel === channel,
+                  (item) => gameCatalogGroup(item) === channel,
                 )}
                 onChoose={choose}
               />
@@ -297,12 +301,12 @@ export default function NativeGameCatalog({
               <ArrowLeft size={18} />
               返回
             </button>
-            <VersionBlock channel={chosenGame?.channel} size={32} />
+            <VersionBlock channel={chosenGroup} size={32} />
             <div>
               <h3>Minecraft {version}</h3>
               <VersionFacts
                 published={chosenGame?.released}
-                channel={chosenGame?.channel}
+                channel={chosenGroup}
               />
             </div>
           </header>
