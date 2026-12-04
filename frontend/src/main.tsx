@@ -9,6 +9,7 @@ import "./design/reading.css";
 import "./design/workbench-polish.css";
 import "./design/control-feedback.css";
 import "./design/control-press.css";
+import "./design/disclosure.css";
 import { installControlPress } from "./lib/controlPress";
 import { installActionHints } from "./lib/actionHints";
 

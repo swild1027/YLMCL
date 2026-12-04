@@ -389,9 +389,6 @@
   color: var(--muted);
   font-weight: 400;
 }
-.extension-name[aria-expanded="true"] > svg:last-child {
-  transform: rotate(180deg);
-}
 .extension-state {
   color: var(--muted);
   font-size: 0.88rem;

@@ -1,4 +1,4 @@
-import { ChevronDown, type LucideIcon } from "lucide-react";
+import { type LucideIcon } from "lucide-react";
 
 export function PolicyGroup({
   title,
@@ -24,7 +24,6 @@ export function PolicyGroup({
           <span>{summary}</span>
           {scope && <small>{scope}</small>}
         </span>
-        <ChevronDown size={15} />
       </summary>
       <div className="default-policy-editor">{children}</div>
     </details>

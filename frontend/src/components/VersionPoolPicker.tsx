@@ -1,6 +1,6 @@
 import { actionHint } from "../lib/actionHints";
 import { useId, useRef, useState } from "react";
-import { Box, Check, ChevronDown, Folder } from "lucide-react";
+import { Box, Check, Folder } from "lucide-react";
 import Reveal from "./Reveal";
 
 type Pool = {
@@ -60,7 +60,7 @@ export default function VersionPoolPicker({
           <strong>{current.name}</strong>
           {current.root && <small>{current.root}</small>}
         </span>
-        <ChevronDown size={16} aria-hidden="true" />
+        <i className="disclosure-arrow" aria-hidden="true" />
       </button>
       <Reveal id={id} open={open} className="version-pool-menu">
         <div

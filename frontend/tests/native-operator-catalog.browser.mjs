@@ -318,7 +318,12 @@ try {
   const versionFilter = suite.getByRole("button",{name:/^Minecraft 版本筛选：/});
   for (const [kind, loader] of [["服务端插件","paper"],["服务端模组","fabric"],["数据包","datapack"]]) {
   await suite.getByRole("button",{name:kind,exact:true}).click();
+  const arrow = versionFilter.locator(".disclosure-arrow");
+  await arrow.evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)));
+  assert.equal(await arrow.evaluate(e=>getComputedStyle(e).getPropertyValue("--disclosure-tilt").trim()), "37deg");
   await versionFilter.click();
+  await arrow.evaluate(el=>Promise.all(el.getAnimations().map(a=>a.finished)));
+  assert.equal(await arrow.evaluate(e=>getComputedStyle(e).getPropertyValue("--disclosure-tilt").trim()), "-37deg");
   const lookup = suite.getByRole("searchbox",{name:"查找版本号"});
   const picker = suite.getByRole("dialog",{name:"Minecraft 版本筛选"});
   await picker.waitFor();

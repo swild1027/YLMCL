@@ -9,7 +9,6 @@ import VersionPoolPicker from "../components/VersionPoolPicker";
 import { useEffect, useMemo, useState } from "react";
 import {
   Check,
-  ChevronDown,
   Download,
   FolderPlus,
   Heart,
@@ -451,7 +450,7 @@ export default function NativeVersionLibrary({
       <div className="version-directory-tools">
         <details>
           <summary>
-            <FolderPlus size={16} /> 查找本机版本 <ChevronDown size={14} />
+            <FolderPlus size={16} /> 查找本机版本
           </summary>
           <div className="version-library-actions">
             <button
@@ -579,7 +578,6 @@ export default function NativeVersionLibrary({
                 <span>
                   {label} <small>({entries.length})</small>
                 </span>
-                <ChevronDown size={18} aria-hidden="true" />
               </summary>
               <VersionRows items={entries} itemKey={row => row.id ?? row.entry!.version_dir}
                 render={({ id, instance, name, subtitle, entry, pending }) => (

@@ -96,7 +96,6 @@
   font-size: 13px;
   list-style: none;
 }
-.version-directory-tools details[open] summary svg:last-child { transform: rotate(180deg); }
 .version-directory-tools details[open] .version-library-actions { padding-block: 6px; }
 .version-directory-tools summary:hover { color: var(--text); }
 .version-pool-picker {
@@ -134,16 +133,6 @@
 .version-pool-option > svg,
 .version-pool-count {
   color: var(--muted);
-}
-
-.version-pool-trigger > svg:last-child,
-.version-group summary svg,
-.version-advanced summary svg {
-  transition: transform var(--ui-fast) ease;
-}
-
-.version-pool-trigger[aria-expanded="true"] > svg:last-child {
-  transform: rotate(180deg);
 }
 
 .version-pool-copy {
@@ -313,11 +302,6 @@
 .version-group summary::-webkit-details-marker,
 .version-advanced summary::-webkit-details-marker {
   display: none;
-}
-
-.version-group[open] summary svg,
-.version-advanced[open] summary svg {
-  transform: rotate(180deg);
 }
 
 .version-group summary small {
@@ -767,8 +751,6 @@ img.version-cover,
 .instance-note { padding: 8px 12px; }
 .instance-fold { border-bottom: 1px solid var(--border); }
 .instance-fold > summary { display: flex; align-items: center; gap: 10px; cursor: pointer; padding: 13px 12px; font-weight: 550; }
-.instance-fold > summary::after { content: ""; margin-inline: auto 5px; width: 6px; height: 6px; border: solid currentColor; border-width: 0 1px 1px 0; transform: rotate(45deg); }
-.instance-fold[open] > summary::after { transform: rotate(225deg); }
 .instance-fold > div { padding: 5px 12px 15px; }
 .version-form-footer[data-dirty=true] { position: sticky; bottom: 0; z-index: 1; background: var(--surface); padding: 10px; border: 1px solid var(--border); }
 .version-form-footer strong { margin-right: auto; font-size: 13px; }

@@ -161,9 +161,6 @@
 .default-policy-group[open] > summary > span {
   color: var(--text);
 }
-.default-policy-group[open] > summary > svg:last-child {
-  transform: rotate(180deg);
-}
 .default-policy-group > summary:hover {
   background: var(--surface-hover);
 }

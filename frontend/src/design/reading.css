@@ -61,17 +61,6 @@
   font-size: var(--type-label);
   font-weight: 600;
 }
-:is(.app-shell, [data-workspace="server"]) details > summary:not(:has(svg,strong))::after {
-  content: "";
-  flex: none;
-  width: 7px;
-  height: 7px;
-  margin-inline: auto 3px;
-  border: solid var(--muted);
-  border-width: 0 1.6px 1.6px 0;
-  transform: rotate(45deg);
-}
-:is(.app-shell, [data-workspace="server"]) details[open] > summary:not(:has(svg,strong))::after { transform: rotate(225deg); }
 :is(.app-shell, [data-workspace="server"]) details > summary:not(:has(svg,strong)):is(:hover,:focus-visible) { background: var(--surface-hover); }
 @media (max-width: 650px) {
   .app-shell :is(.native-page-heading, .page-header), [data-workspace="server"] .page-heading {
@@ -85,9 +74,6 @@
   font-size: var(--type-label);
   line-height: 1.5;
   margin: 5px 0 0;
-}
-@media (prefers-reduced-motion: no-preference) {
-  :root:not([data-reduce-motion="true"]) details > summary::after { transition: transform var(--ui-fast) ease-out; }
 }
 
 /* Game libraries and mod inventories share the same name → version → action rhythm. */

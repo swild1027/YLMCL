@@ -1,4 +1,4 @@
-import { ChevronDown, type LucideIcon } from "lucide-react";
+import { type LucideIcon } from "lucide-react";
 import type { ReactNode } from "react";
 export default function WorkbenchGroup({
   title,
@@ -19,7 +19,6 @@ export default function WorkbenchGroup({
         <Icon size={19} />
         <strong>{title}</strong>
         <span>{value}</span>
-        <ChevronDown size={15} />
       </summary>
       <div className="workbench-fields">{children}</div>
     </details>

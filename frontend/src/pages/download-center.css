@@ -687,13 +687,6 @@
   color: var(--muted);
   font-size: 12px;
 }
-.game-catalog-group > summary > svg:last-child {
-  color: var(--muted);
-  transition: transform 180ms ease-out;
-}
-.game-catalog-group[open] > summary > svg:last-child {
-  transform: rotate(180deg);
-}
 .game-catalog-group > summary:hover {
   background: color-mix(in srgb, var(--accent) 5%, var(--surface));
 }
@@ -808,11 +801,6 @@
   }
   .game-latest {
     padding: 15px 10px;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .game-catalog-group > summary > svg:last-child {
-    transition: none;
   }
 }
 .acquire-confirmation {

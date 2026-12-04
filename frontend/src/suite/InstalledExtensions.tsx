@@ -2,7 +2,6 @@ import { ServerEnvironment } from "./ServerEnvironment";
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
   ArrowDownToLine,
-  ChevronDown,
   FilePlus2,
   Package,
   Puzzle,
@@ -538,7 +537,7 @@ function ServerFiles({ ctx }: { ctx: PageContext }) {
                       {item.type === "mod" ? "模组" : "插件"} · {item.file}
                     </span>
                   </span>
-                  <ChevronDown size={15} />
+                  <i className="disclosure-arrow" aria-hidden="true" />
                 </button>
                 <span className="extension-state">
                   {collision ? "原文件与停用副本并存" : stateOf(item)}

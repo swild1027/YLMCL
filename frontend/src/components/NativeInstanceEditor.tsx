@@ -5,7 +5,6 @@ import { lazy, Suspense, useEffect, useState } from "react";
 import {
   ChevronLeft,
   Box,
-  ChevronDown,
   Heart,
   Users,
   Camera,
@@ -662,7 +661,7 @@ function ManagedInstallation({
       onToggle={(event) => setAdvancedOpen(event.currentTarget.open)}
     >
       <summary>
-        组件与安装 <ChevronDown size={16} />
+        组件与安装
       </summary>
       <form
         className="version-fields"

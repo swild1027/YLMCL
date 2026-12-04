@@ -1,0 +1,100 @@
+/* One 12px chevron, shared by the select face, searchable choices and
+   native summaries. Interpolate its two arms, not the control's hit box. */
+@property --disclosure-tilt {
+  syntax: "<angle>";
+  inherits: false;
+  initial-value: 37deg;
+}
+
+:where(details > summary) {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  list-style: none;
+}
+:where(details > summary)::-webkit-details-marker {
+  display: none;
+}
+
+:where(select, .disclosure-arrow),
+details > summary::after {
+  --disclosure-tilt: 37deg;
+  --disclosure-ink: var(--muted);
+}
+
+:is(select:not([multiple]):is(:not([size]), [size="1"]), .disclosure-arrow),
+details > summary::after {
+  background-image:
+    linear-gradient(
+      var(--disclosure-tilt),
+      transparent calc(50% - 0.9px),
+      var(--disclosure-ink) calc(50% - 0.64px) calc(50% + 0.64px),
+      transparent calc(50% + 0.9px)
+    ),
+    linear-gradient(
+      calc(0deg - var(--disclosure-tilt)),
+      transparent calc(50% - 0.9px),
+      var(--disclosure-ink) calc(50% - 0.64px) calc(50% + 0.64px),
+      transparent calc(50% + 0.9px)
+    );
+  background-size: 6px 10px;
+  background-repeat: no-repeat;
+}
+select:not([multiple]):is(:not([size]), [size="1"]) {
+  background-position:
+    right 15px center,
+    right 9px center;
+  padding-inline-end: 32px;
+}
+.disclosure-arrow,
+details > summary::after {
+  display: inline-block;
+  inline-size: 16px;
+  block-size: 16px;
+  flex: none;
+  pointer-events: none;
+  background-position:
+    calc(50% - 3px) center,
+    calc(50% + 3px) center;
+}
+details > summary::after {
+  content: "";
+  margin-inline-start: auto;
+}
+select[aria-expanded="true"],
+[aria-expanded="true"] > .disclosure-arrow,
+details[open] > summary::after {
+  --disclosure-tilt: -37deg;
+  --disclosure-ink: var(--accent);
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  :root:not([data-reduce-motion="true"])
+    select:not([multiple]):is(:not([size]), [size="1"]) {
+    /* Keep the original press and focus transitions on the select face. */
+    transition:
+      background-color var(--control-state-time) var(--control-return-curve),
+      color var(--control-state-time) var(--control-return-curve),
+      border-color var(--control-state-time) var(--control-return-curve),
+      box-shadow var(--control-up-time) var(--control-return-curve),
+      --disclosure-tilt 155ms var(--motion-out);
+  }
+  :root:not([data-reduce-motion="true"]) .disclosure-arrow,
+  :root:not([data-reduce-motion="true"]) details > summary::after {
+    transition: --disclosure-tilt 155ms var(--motion-out);
+  }
+}
+@media (forced-colors: active) {
+  /* Let the OS draw its legible select face. Click still uses our menu. */
+  select:not([multiple]):is(:not([size]), [size="1"]) {
+    appearance: auto;
+    background-image: none;
+    padding-inline-end: 10px;
+    border: 1px solid ButtonText;
+  }
+  .disclosure-arrow,
+  details > summary::after {
+    forced-color-adjust: none;
+    --disclosure-ink: ButtonText !important;
+  }
+}

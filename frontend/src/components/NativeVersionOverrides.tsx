@@ -17,7 +17,7 @@ import FixedMemoryField, {
 } from "./FixedMemoryField";
 import type { MemoryCapacity } from "../lib/nativeVersionsGateway";
 import { useEffect, useState } from "react";
-import { ChevronDown, Cpu, MemoryStick, Monitor, Type } from "lucide-react";
+import { Cpu, MemoryStick, Monitor, Type } from "lucide-react";
 import { useNativeAccounts } from "../lib/nativeAccountStore";
 import { getErrorMessage } from "../lib/gateway";
 import {
@@ -506,7 +506,7 @@ export default function NativeVersionOverrides({
             open={commandRepair || undefined}
           >
             <summary>
-              高级选项 <ChevronDown size={17} aria-hidden="true" />
+              高级选项
             </summary>
             <fieldset className="version-fields" disabled={busy}>
               {(

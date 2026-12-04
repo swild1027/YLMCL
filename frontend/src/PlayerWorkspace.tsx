@@ -20,7 +20,7 @@ import {
   ArrowLeft,
   ArrowRight,
   Box,
-  ChevronDown,
+  ChevronRight,
   Coffee,
   Download,
   Ellipsis,
@@ -489,7 +489,7 @@ export default function PlayerWorkspace({suiteInstalled, openExtensions, openSer
                         : "LittleSkin 演示账号"}
                   </span>
                   <span>
-                    账号管理 <ChevronDown size={13} />
+                    账号管理 <ChevronRight size={13} />
                   </span>
                 </button>
               </div>

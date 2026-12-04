@@ -142,9 +142,6 @@
 .workbench-group > summary:hover {
   background: var(--surface-hover);
 }
-.workbench-group[open] > summary > svg:last-child {
-  transform: rotate(180deg);
-}
 .workbench-fields {
   display: grid;
   gap: 13px;

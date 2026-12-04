@@ -1,7 +1,7 @@
 import { positionChoice } from "../lib/popupMotion";
 import { useId, useRef, useState, useEffect } from "react";
 import VersionFacts, { releaseType, publishedDate } from "./VersionFacts";
-import { Check, ChevronDown, Search } from "lucide-react";
+import { Check, Search } from "lucide-react";
 
 type Option = { value: string; label: string };
 type Props = {
@@ -146,7 +146,7 @@ export default function VersionChoice({
         }}
       >
         {display}
-        <ChevronDown size={15} aria-hidden="true" />
+        <i className="disclosure-arrow" aria-hidden="true" />
       </button>
       <div
         ref={menu}

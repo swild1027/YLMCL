@@ -3,7 +3,6 @@ import {
   ArrowLeft,
   Box,
   Check,
-  ChevronDown,
   ChevronRight,
   Search,
 } from "lucide-react";
@@ -125,7 +124,6 @@ function VersionGroup({
       <summary>
         <strong>{title}</strong>
         <span>{versions.length} 个版本</span>
-        <ChevronDown size={18} />
       </summary>
       {expanded && (
         <>
@@ -515,7 +513,6 @@ export default function NativeGameCatalog({
                             ? "不添加"
                             : "无兼容版本"}
                   </span>
-                  <ChevronDown size={18} />
                 </summary>
                 {opened[loaderId] && (
                   <>
