@@ -596,3 +596,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F124 · 后台 WebView 的合成鼠标事件不能证明人物跟随
 
 在 Windows 真窗做 GPUI 与旧版对照时，CDP 的三次鼠标移动都完成了，但旧版的三张人物截图实际上相同；页面没有取得实际输入焦点。将隔离测试窗口置前、核对前台 HWND、以对应 DPI 的客户区坐标移动系统指针后，每组画面发生预期变化。该条件下 150% DPI 的三组新旧剪影交并比分别为 0.9973、0.9948、0.9982。减少动态时另在原生窗口观察到三组人物像素无差异。证据：本机 `lab/diagnostics/runs/gpui-native-pilot/avatar/`。不能将裁图边缘/悬停框当成人物，也不能用单个姿态代替整个窗口的视觉验收。
+
+## F125 · Windows 离开窗口的消息不等于 GPUI 的 MouseExitEvent
+
+在 GPUI Kit 0.12 / Windows 上，应用仍是前台时将指针分别移到窗口左右两侧，初版原生侧栏人物的两张裁图完全相同。该版本平台的 WM_MOUSELEAVE 只改变窗口 hover 状态并触发刷新，并不向元素派发 MouseExitEvent。修正从这次刷新接管窗外跟随，继续复用宿主的可见、非最小化且前台 HWND 复核；回到窗口由真实事件接管。不安装全局钩子，不保存坐标。920×640 逻辑像素的真窗复测两侧人物区域 9,156 像素发生变化，证据在 `lab/diagnostics/runs/gpui-native-pilot/avatar/gestures.json` 及对应 PNG。

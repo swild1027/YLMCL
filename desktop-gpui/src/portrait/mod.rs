@@ -23,8 +23,8 @@ use ylmcl_contract::AppearanceTarget;
 
 pub struct Portrait {
     data: std::path::PathBuf,
-    options_open: bool,
-    history_open: bool,
+    options_open: crate::disclosure::Disclosure,
+    history_open: crate::disclosure::Disclosure,
     history_value: Option<bool>,
     history_seq: u64,
     picker_open: bool,
@@ -75,8 +75,8 @@ impl Portrait {
     ) -> Self {
         Self {
             data,
-            options_open: false,
-            history_open: false,
+            options_open: Default::default(),
+            history_open: Default::default(),
             history_value: None,
             history_seq: 0,
             picker_open: false,
@@ -332,10 +332,20 @@ impl Render for Portrait {
                             let _ = view.update(cx, |s, cx| s.request(spec, cx));
                         });
                     }
-                    if dressing.is_none() {
+                    #[cfg(windows)]
+                    if dressing.is_none()
+                        && !window.is_window_hovered()
+                        && window.is_window_active()
+                        && !cx.reduce_motion()
+                        && view
+                            .read_with(cx, |s, _| s.visible && s.outside_task.is_none())
+                            .unwrap_or(false)
+                    {
+                        // On Windows GPUI refreshes the window's hover flag on
+                        // WM_MOUSELEAVE; it does not dispatch a MouseExitEvent.
                         let owner = view.clone();
-                        window.on_mouse_event::<MouseExitEvent>(move |_, phase, window, cx| {
-                            if phase == DispatchPhase::Capture {
+                        window.defer(cx, move |window, cx| {
+                            if !window.is_window_hovered() {
                                 let _ = owner.update(cx, |s, cx| s.start_outside(window, cx));
                             }
                         });

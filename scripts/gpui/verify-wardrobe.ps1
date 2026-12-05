@@ -72,6 +72,15 @@ function Close-Pilot {
 }
 $app=Start-Pilot
 try{
+    $shell=New-Object -ComObject WScript.Shell
+    $trigger=Control '打开玩家衣柜'
+    if(!$shell.AppActivate($app.Id)){throw 'Cannot activate test window'}
+    $trigger.SetFocus()
+    if([WardrobeQA]::GetForegroundWindow() -ne $app.MainWindowHandle){throw 'Unexpected active window'}
+    $shell.SendKeys('{ENTER}')
+    [void](Control '人物三维预览，视角 0°')
+    $shell.SendKeys('{ESC}')
+    [void](Wait-Value {if($ui::FocusedElement.Current.Name -eq '打开玩家衣柜'){$true}} 'Escape restored focus to portrait')
     Invoke-Control '打开玩家衣柜'
     Choose-Png '更换离线皮肤 · 选择 PNG' $real
     $file=Wait-Value {Get-ChildItem "$data/appearances/offline-players" -Filter '*.json' -File -ErrorAction SilentlyContinue|Select-Object -First 1} 'actual skin saved'

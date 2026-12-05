@@ -109,14 +109,21 @@ fn subdued(s: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 impl Desktop {
-    fn open_wardrobe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_wardrobe(&mut self, from_identity: bool, window: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::WindowExt;
+        let trigger = if from_identity {
+            self.identity_trigger.clone()
+        } else {
+            self.portrait_trigger.clone()
+        };
+        trigger.focus(window, cx);
         self.sidebar_poster = self.portrait.read(cx).current_frame();
         self.portrait.update(cx, |p, cx| p.open_wardrobe(cx));
         let owner = cx.weak_entity();
         let portrait = self.portrait.clone();
         window.open_dialog(cx, move |dialog, window, cx| {
             let owner = owner.clone();
+            let trigger = trigger.clone();
             dialog
                 .centered()
                 .title("玩家外观")
@@ -129,7 +136,7 @@ impl Desktop {
                     let portrait = portrait.clone();
                     move |body, _, _| body.p_0().mt(px(11.)).child(portrait.clone())
                 })
-                .on_close(move |_, _, cx| {
+                .on_close(move |_, window, cx| {
                     let _ = owner.update(cx, |s, cx| {
                         if let Some(image) = s.sidebar_poster.take() {
                             super::portrait::retire_image(image, cx)
@@ -137,6 +144,8 @@ impl Desktop {
                         s.portrait.update(cx, |p, cx| p.close_wardrobe(cx));
                         cx.notify()
                     });
+                    let trigger = trigger.clone();
+                    window.defer(cx, move |w, cx| trigger.focus(w, cx));
                 })
         });
         cx.notify()
@@ -560,6 +569,7 @@ impl Render for Desktop {
                         .w_full()
                         .child(
                             Button::new("open-wardrobe")
+                                .track_focus(&self.portrait_trigger)
                                 .ghost()
                                 .accessibility_label("打开玩家衣柜")
                                 .size_full()
@@ -578,7 +588,7 @@ impl Render for Desktop {
                                             )
                                         }),
                                 )
-                                .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(w, cx))),
+                                .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(false, w, cx))),
                         ),
                 )
             })
@@ -590,6 +600,7 @@ impl Render for Desktop {
                     .when(player, |row| {
                         row.child(
                             Button::new("identity-wardrobe")
+                                .track_focus(&self.identity_trigger)
                                 .ghost()
                                 .accessibility_label("当前身份与外观")
                                 .w_full()
@@ -628,7 +639,7 @@ impl Render for Desktop {
                                                 )),
                                         ),
                                 )
-                                .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(w, cx))),
+                                .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(true, w, cx))),
                         )
                     }),
             );

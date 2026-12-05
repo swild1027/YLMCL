@@ -13,8 +13,8 @@ use ylmcl_contract::{AppearanceTarget, SkinModel, UpdateAppearanceRequest};
 impl Portrait {
     pub fn open_wardrobe(&mut self, cx: &mut Context<Self>) {
         self.stop_outside();
-        self.options_open = false;
-        self.history_open = false;
+        self.options_open = Default::default();
+        self.history_open = Default::default();
         self.wardrobe = true;
         self.drag = None;
         self.reset = None;
@@ -457,20 +457,14 @@ impl Portrait {
         }
         let preview = skin.is_some_and(|s| s.preview);
         tools = tools.child(
-            Button::new("import-options")
-                .ghost()
-                .label("预览与导入选项")
-                .icon(if self.options_open {
-                    IconName::ChevronUp
-                } else {
-                    IconName::ChevronDown
-                })
+            self.options_open
+                .button("import-options", "预览与导入选项", window, cx)
                 .on_click(cx.listener(|s, _, _, cx| {
-                    s.options_open = !s.options_open;
+                    s.options_open.toggle(cx.reduce_motion());
                     cx.notify()
                 })),
         );
-        if self.options_open {
+        if self.options_open.open() {
             tools = tools.child(
                 Checkbox::new("preview-only")
                     .label("仅在启动器中覆盖人物预览")
@@ -501,23 +495,17 @@ impl Portrait {
             }
         }
         tools = tools.child(
-            Button::new("history")
-                .ghost()
-                .label("皮肤历史")
-                .icon(if self.history_open {
-                    IconName::ChevronUp
-                } else {
-                    IconName::ChevronDown
-                })
+            self.history_open
+                .button("history", "皮肤历史", window, cx)
                 .on_click(cx.listener(|s, _, _, cx| {
-                    s.history_open = !s.history_open;
-                    if s.history_open {
+                    s.history_open.toggle(cx.reduce_motion());
+                    if s.history_open.open() {
                         s.load_history(None, cx)
                     }
                     cx.notify()
                 })),
         );
-        if self.history_open {
+        if self.history_open.open() {
             tools = tools
                 .child(
                     Checkbox::new("retain-history")

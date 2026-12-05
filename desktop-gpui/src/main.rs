@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod disclosure;
 mod player;
 mod portrait;
 mod preferences;
@@ -50,6 +51,8 @@ struct Desktop {
     portrait: Entity<portrait::Portrait>,
     settings: Entity<preferences::Panel>,
     sidebar_poster: Option<Arc<RenderImage>>,
+    portrait_trigger: FocusHandle,
+    identity_trigger: FocusHandle,
 }
 
 impl Desktop {
@@ -137,6 +140,8 @@ impl Desktop {
             _identity_events,
             portrait,
             sidebar_poster: None,
+            portrait_trigger: cx.focus_handle(),
+            identity_trigger: cx.focus_handle(),
             server_refresh: None,
             window: window.window_handle(),
             search,
