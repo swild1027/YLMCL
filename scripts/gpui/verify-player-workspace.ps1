@@ -36,7 +36,7 @@ try{
  [void](Control ('管理 '+$names[1]));Snapshot 'home'
  Invoke-Control ('管理 '+$names[1]);[void](Control '写张便签');Snapshot 'noncurrent-manager'
  if((Selection) -ne $ids[$names[0]]){throw 'Managing a row changed the launch target'}
- Invoke-Control '写张便签';Set-Text '游戏便签' 'Next time: north bridge';Invoke-Control '保存';[void](Control '编辑便签')
+ Invoke-Control '写张便签';Set-Text '游戏便签' 'Next time: north bridge';Invoke-Control '保存';[void](Wait-Value {if(!(Has '保存')){$true}} 'note modal dismissed');[void](Control '编辑便签')
  Invoke-Control '返回开始游戏';[void](Control '打开实例库');if((Selection) -ne $ids[$names[0]]){throw 'Return changed the launch target'}
  Done '从架上管理另一份实例、写入便签、返回而不改变启动目标'
  Invoke-Control $names[1];[void](Wait-Value {if((Selection) -eq $ids[$names[1]]){$true}} 'real engine selected the second row')

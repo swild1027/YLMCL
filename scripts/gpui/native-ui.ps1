@@ -26,9 +26,12 @@ function Wait-Value([scriptblock]$Read,[string]$Description,[int]$Timeout=12) {
 function Start-Pilot([string[]]$Extra=@()) {
     $start=[Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $Exe).ProviderPath)
     $start.UseShellExecute=$false
+    $start.RedirectStandardError=$true
     foreach($argument in $Extra){$start.ArgumentList.Add($argument)}
     $start.ArgumentList.Add('--data-dir');$start.ArgumentList.Add($data)
-    [Diagnostics.Process]::Start($start)
+    $process=[Diagnostics.Process]::Start($start)
+    $script:pilotErrorRead=$process.StandardError.ReadToEndAsync()
+    $process
 }
 function Control([string]$Name) {
     Wait-Value {
@@ -59,10 +62,19 @@ function Choose-Path([string]$Button,[string]$Path,[switch]$Folder) {
     if(!$ok){throw 'File selection failed'}
 }
 function Close-Pilot {
-    if($app -and !$app.HasExited){
+    if(!$app){return}
+    if(!$app.HasExited){
         [void]$app.CloseMainWindow()
         if(!$app.WaitForExit(8000)){throw "Pilot did not close normally: $($app.Id)"}
     }
+    $abnormal=$false
+    if($script:pilotErrorRead){
+        $err=$script:pilotErrorRead.GetAwaiter().GetResult();$script:pilotErrorRead=$null
+        $log=Join-Path (Split-Path -Parent $data) ("native-"+$app.Id+"-stderr.log")
+        $err|Set-Content -LiteralPath $log
+        $abnormal=$err -match 'panicked at |panic in a function that cannot unwind'
+    }
+    if($app.ExitCode -ne 0 -or $abnormal){throw "Native window exit=$($app.ExitCode), panic=$abnormal; see $log"}
 }
 
 function Send-TestKeys([string]$Keys) {
@@ -75,8 +87,11 @@ function Focus-TestControl([string]$Name){
 }
 function Select-TestChoice([string]$Label,[string]$Search,[string]$Query,[switch]$Escape) {
     Focus-TestControl $Label;Send-TestKeys '{ENTER}';[void](Control $Search)
-    Send-TestKeys $Query
+    # Insert the filter through the native text provider. ASCII letters sent as
+    # virtual keys can legitimately remain in composition under a Chinese IME.
+    # Enter/Escape below test the actual keyboard commit/cancel separately.
     $edit=Control $Search
+    $edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue($Query)
     [void](Wait-Value {if($edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Query){$true}} "typed filter: $Label = $Query")
     # Wait for the actual filtered option, rather than racing IME or layout.
     $option=Wait-Value {
