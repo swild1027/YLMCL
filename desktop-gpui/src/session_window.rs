@@ -3,7 +3,10 @@ use super::Desktop;
 use gpui_kit::*;
 
 #[derive(Default)]
-pub struct Parked(Option<(Entity<Desktop>, WindowBounds)>);
+pub struct Parked(
+    Option<(Entity<Desktop>, WindowBounds)>,
+    Option<AnyWindowHandle>,
+);
 impl Global for Parked {}
 
 pub fn options(bounds: WindowBounds) -> WindowOptions {
@@ -27,11 +30,44 @@ pub fn init(cx: &mut App) {
 }
 
 #[cfg(windows)]
-pub fn park(pid: u32, view: Entity<Desktop>, handle: AnyWindowHandle, cx: &mut App) {
+fn minimized(window: &Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    HasWindowHandle::window_handle(window).is_ok_and(|h|matches!(h.as_raw(),RawWindowHandle::Win32(h) if ylmcl_desktop_host::pointer::is_minimized(h.hwnd.get())))
+}
+#[cfg(windows)]
+pub fn on_game_window(
+    pid: u32,
+    policy: super::LaunchWindow,
+    view: Entity<Desktop>,
+    handle: AnyWindowHandle,
+    cx: &mut App,
+) {
     if !ylmcl_desktop_host::game_window_visible(pid) {
         return;
     }
+    if matches!(policy, super::LaunchWindow::KeepOpen) {
+        return;
+    }
     if let Err(e) = handle.update(cx, |_, window, cx| {
+        if matches!(policy, super::LaunchWindow::MinimizeWhenReady) {
+            if !minimized(window) {
+                window.minimize_window();
+                cx.global_mut::<Parked>().1 = Some(handle);
+            }
+            return;
+        }
+        view.update(cx, |v, cx| {
+            v.server_refresh = None;
+            if let Some(im) = v.sidebar_poster.take() {
+                super::portrait::retire_image(im, cx)
+            }
+            v.portrait.update(cx, |p, cx| {
+                if p.wardrobe {
+                    p.close_wardrobe(cx)
+                }
+                p.set_visible(false, cx)
+            });
+        });
         cx.global_mut::<Parked>().0 = Some((view, window.window_bounds()));
         window.remove_window();
     }) {
@@ -39,11 +75,28 @@ pub fn park(pid: u32, view: Entity<Desktop>, handle: AnyWindowHandle, cx: &mut A
     }
 }
 pub fn restore(cx: &mut App) {
+    if let Some(handle) = cx.global_mut::<Parked>().1.take() {
+        let _ = handle.update(cx, |_, window, _| {
+            #[cfg(windows)]
+            if minimized(window) {
+                window.activate_window()
+            }
+        });
+        return;
+    }
     let Some((view, bounds)) = cx.global_mut::<Parked>().0.take() else {
         return;
     };
     match open_window(options(bounds), cx, move |window, cx| {
-        view.update(cx, |v, _| v.window = window.window_handle());
+        view.update(cx, |v, cx| {
+            v.window = window.window_handle();
+            v.schedule_server_refresh(cx);
+            let show = v.page == super::Page::Player;
+            v.portrait.update(cx, |p, cx| {
+                p.bind_window(window, cx);
+                p.set_visible(show, cx)
+            });
+        });
         view
     }) {
         Ok(_) => cx.activate(true),

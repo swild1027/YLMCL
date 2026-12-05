@@ -8,6 +8,7 @@ pub struct Row {
     pub art: Arc<Image>,
 }
 pub struct Shelf {
+    pub appearance: Result<ylmcl_contract::AppearanceTarget, String>,
     pub rows: Vec<Row>,
     pub selected: Option<String>,
     pub issues: Vec<String>,
@@ -37,7 +38,22 @@ pub async fn shelf(service: Arc<AppService>, select: Option<String>) -> Result<S
                 Row { instance, art }
             })
             .collect();
+        let appearance = service
+            .accounts()
+            .map(|accounts| {
+                use ylmcl_contract::AppearanceTarget::*;
+                accounts
+                    .selected_account_id
+                    .map(Account)
+                    .or_else(|| list.selected_instance_id.clone().map(Instance))
+                    .unwrap_or(Offline)
+            })
+            .map_err(|e| e.message);
+        if let Err(e) = &appearance {
+            issues.push(format!("启动身份：{e}"));
+        }
         Shelf {
+            appearance,
             rows,
             selected: list.selected_instance_id,
             issues,

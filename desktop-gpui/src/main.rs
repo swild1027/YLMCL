@@ -1,5 +1,8 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod player;
+mod portrait;
+mod preferences;
+use preferences::LaunchWindow;
 mod server;
 mod session_window;
 mod view;
@@ -21,7 +24,7 @@ enum Event {
     Desk(Result<server::Desk, String>),
     Launch(String),
     #[cfg(windows)]
-    Visible(u32),
+    Visible(u32, LaunchWindow),
     GameDone(Result<String, String>),
 }
 
@@ -33,6 +36,7 @@ struct Desktop {
     window: AnyWindowHandle,
     search: Entity<component::input::InputState>,
     _search_events: Subscription,
+    _identity_events: Subscription,
     page: Page,
     shelf: Option<player::Shelf>,
     desk: Option<server::Desk>,
@@ -43,6 +47,9 @@ struct Desktop {
     server_note: String,
     server_refresh: Option<Task<()>>,
     landscape: Arc<Image>,
+    portrait: Entity<portrait::Portrait>,
+    settings: Entity<preferences::Panel>,
+    sidebar_poster: Option<Arc<RenderImage>>,
 }
 
 impl Desktop {
@@ -50,6 +57,7 @@ impl Desktop {
         data: PathBuf,
         service: Arc<AppService>,
         runtime: tokio::runtime::Handle,
+        settings: Entity<preferences::Panel>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -64,6 +72,10 @@ impl Desktop {
                                 match result {
                                     Ok(shelf) => {
                                         this.player_note = shelf.issues.join(" · ");
+                                        this.portrait.update(cx, |v, cx| match &shelf.appearance {
+                                            Ok(target) => v.select(target.clone(), cx),
+                                            Err(_) => v.clear_target(cx),
+                                        });
                                         this.shelf = Some(shelf)
                                     }
                                     Err(e) => this.player_note = e,
@@ -81,10 +93,12 @@ impl Desktop {
                                 }
                             }
                             #[cfg(windows)]
-                            Event::Visible(pid) => {
+                            Event::Visible(pid, policy) => {
                                 let view = cx.entity();
                                 let window = this.window;
-                                cx.defer(move |cx| session_window::park(pid, view, window, cx));
+                                cx.defer(move |cx| {
+                                    session_window::on_game_window(pid, policy, view, window, cx)
+                                });
                             }
                             Event::Launch(message) => this.player_note = message,
                             Event::GameDone(result) => {
@@ -109,7 +123,20 @@ impl Desktop {
                 cx.notify()
             }
         });
+        let portrait = cx.new(|cx| {
+            let mut p = portrait::Portrait::new(service.clone(), runtime.clone(), data.clone(), cx);
+            p.bind_window(window, cx);
+            p
+        });
+        let _identity_events = cx
+            .subscribe(&portrait, |_, _, _: &portrait::IdentityChanged, cx| {
+                cx.notify()
+            });
         let mut this = Self {
+            settings,
+            _identity_events,
+            portrait,
+            sidebar_poster: None,
             server_refresh: None,
             window: window.window_handle(),
             search,
@@ -239,15 +266,23 @@ impl Desktop {
             let _ = send.send(Event::Desk(result));
         });
     }
-    fn launch(&mut self, id: String) {
+    fn launch(&mut self, id: String, policy: LaunchWindow) {
         if self.launching || self.player_busy {
             return;
         }
+        let account = match self.shelf.as_ref().map(|s| &s.appearance) {
+            Some(Ok(ylmcl_contract::AppearanceTarget::Account(id))) => Some(id.clone()),
+            Some(Ok(_)) => None,
+            _ => {
+                self.player_note = "无法确认启动身份，请重新读取实例".into();
+                return;
+            }
+        };
         self.launching = true;
         let service = self.service.clone();
         let send = self.send.clone();
         self.runtime.spawn(async move {
-            let result = run_game(service, id, &send).await;
+            let result = run_game(service, id, account, policy, &send).await;
             let _ = send.send(Event::GameDone(result));
         });
     }
@@ -273,20 +308,18 @@ fn stage_label(stage: LaunchStage) -> &'static str {
 async fn run_game(
     service: Arc<AppService>,
     id: String,
+    account: Option<String>,
+    policy: LaunchWindow,
     send: &UnboundedSender<Event>,
 ) -> Result<String, String> {
     let (settled, mut finished) = tokio::sync::oneshot::channel();
     let observe = |stage| {
         let _ = send.send(Event::Launch(stage_label(stage).into()));
     };
+    let mut request = LaunchRequest::for_instance(id);
+    request.account_id = account;
     let report = service
-        .launch_desktop_observed(
-            LaunchRequest::for_instance(id),
-            false,
-            None,
-            Some(settled),
-            &observe,
-        )
+        .launch_desktop_observed(request, false, None, Some(settled), &observe)
         .await
         .map_err(|e| e.message)?;
     if report.state != LaunchState::ProcessStarted {
@@ -318,7 +351,7 @@ async fn run_game(
             }
         }
         observed(LaunchStage::WindowReady)?;
-        let _ = send.send(Event::Visible(report.pid));
+        let _ = send.send(Event::Visible(report.pid, policy));
     }
     #[cfg(not(windows))]
     observed(LaunchStage::WindowDetectionUnavailable)?;
@@ -351,18 +384,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .map_err(|e| e.message)?,
     );
     let handle = runtime.handle().clone();
+    let (settings, prefs) = preferences::Panel::load(data.clone(), handle.clone());
     application()
         .with_quit_mode(QuitMode::Explicit)
         .with_assets(assets::Assets)
         .run(move |cx| {
             init(cx);
+            cx.set_global(prefs);
+            preferences::apply_motion(cx);
+            let settings = cx.new(|_| settings);
             session_window::init(cx);
             view::install_theme(Page::Player, cx);
             let bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
             open_window(
                 session_window::options(WindowBounds::Windowed(bounds)),
                 cx,
-                move |window, cx| cx.new(|cx| Desktop::new(data, service, handle, window, cx)),
+                move |window, cx| {
+                    cx.new(|cx| Desktop::new(data, service, handle, settings, window, cx))
+                },
             )
             .expect("创建原生工作台");
             cx.activate(true);

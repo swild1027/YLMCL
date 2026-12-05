@@ -7,3 +7,6 @@ mod game_window;
 #[cfg(windows)]
 pub use game_window::game_window_visible;
 pub mod suite;
+
+#[cfg(windows)]
+pub mod pointer;

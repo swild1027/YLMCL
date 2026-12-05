@@ -10,12 +10,20 @@ publish = false
 
 [dependencies]
 gpui-kit = "=0.12.0"
+wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }
+bytemuck = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+serde = {version = "1", features = ["derive"]}
 serde_json = "1"
 uuid = { version = "1", features = ["v4"] }
 ylmcl-app = { path = "../crates/ylmcl-app" }
+ylmcl-storage = { path = "../crates/ylmcl-storage" }
 ylmcl-contract = { path = "../crates/ylmcl-contract" }
 ylmcl-desktop-host = { path = "../crates/ylmcl-desktop-host" }
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
 
 [dev-dependencies]
 tempfile = "3"

@@ -50,9 +50,51 @@ pub(super) fn install_theme(page: Page, cx: &mut App) {
         t.font_size = px(14.);
         t.radius = px(7.);
         t.title_bar = t.background;
+        t.overlay = black().opacity(0.68);
     });
 }
 
+fn brand_glyph(ink: Hsla) -> impl IntoElement {
+    canvas(
+        |_, _, _| (),
+        move |bounds, (), window, _| {
+            let xy = |x: f32, y: f32| {
+                point(
+                    bounds.origin.x + bounds.size.width * x / 30.,
+                    bounds.origin.y + bounds.size.height * y / 32.,
+                )
+            };
+            let mut mark = PathBuilder::fill();
+            mark.move_to(xy(2., 4.));
+            for (x, y) in [
+                (9., 4.),
+                (9., 12.),
+                (14., 12.),
+                (14., 18.),
+                (17., 18.),
+                (17., 12.),
+                (22., 12.),
+                (22., 4.),
+                (29., 4.),
+                (29., 16.),
+                (23., 16.),
+                (23., 22.),
+                (18., 22.),
+                (18., 31.),
+                (10., 31.),
+                (10., 22.),
+                (5., 22.),
+                (5., 16.),
+                (2., 16.),
+            ] {
+                mark.line_to(xy(x, y));
+            }
+            mark.close();
+            window.paint_path(mark.build().expect("fixed YLMCL mark"), ink)
+        },
+    )
+    .size(px(21.))
+}
 fn heading(label: &str) -> Div {
     div()
         .font_weight(FontWeight::BOLD)
@@ -67,6 +109,39 @@ fn subdued(s: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 impl Desktop {
+    fn open_wardrobe(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt;
+        self.sidebar_poster = self.portrait.read(cx).current_frame();
+        self.portrait.update(cx, |p, cx| p.open_wardrobe(cx));
+        let owner = cx.weak_entity();
+        let portrait = self.portrait.clone();
+        window.open_dialog(cx, move |dialog, window, cx| {
+            let owner = owner.clone();
+            dialog
+                .centered()
+                .title("玩家外观")
+                .w(px(f32::from(window.viewport_size().width).min(830.) - 30.))
+                .p_0()
+                .pt(px(19.))
+                .pl(px(25.))
+                .bg(cx.theme().secondary)
+                .content({
+                    let portrait = portrait.clone();
+                    move |body, _, _| body.p_0().mt(px(11.)).child(portrait.clone())
+                })
+                .on_close(move |_, _, cx| {
+                    let _ = owner.update(cx, |s, cx| {
+                        if let Some(image) = s.sidebar_poster.take() {
+                            super::portrait::retire_image(image, cx)
+                        }
+                        s.portrait.update(cx, |p, cx| p.close_wardrobe(cx));
+                        cx.notify()
+                    });
+                })
+        });
+        cx.notify()
+    }
+
     fn player_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
         let t = cx.theme();
         let panel = t.secondary;
@@ -159,11 +234,21 @@ impl Desktop {
                                     .min_w(px(116.))
                                     .disabled(self.launching || self.player_busy || !item.installed)
                                     .on_click(cx.listener(move |this, _, _, cx| {
-                                        this.launch(id.clone());
+                                        this.launch(
+                                            id.clone(),
+                                            cx.global::<super::preferences::Preferences>()
+                                                .launch_window,
+                                        );
                                         cx.notify()
                                     })),
                             )
-                            .child(subdued(format!("本次使用：{}", item.identity.name), cx)),
+                            .child(subdued(
+                                self.portrait.read(cx).identity().map_or_else(
+                                    || "正在核对身份".to_owned(),
+                                    |(name, kind, _)| format!("本次使用：{name} · {kind}"),
+                                ),
+                                cx,
+                            )),
                     ),
             );
         } else {
@@ -375,16 +460,7 @@ impl Render for Desktop {
         let player = self.page == Page::Player;
         let border = cx.theme().border;
         let surface = cx.theme().sidebar;
-        let active_id = self
-            .shelf
-            .as_ref()
-            .and_then(|s| {
-                s.selected
-                    .as_ref()
-                    .and_then(|id| s.rows.iter().find(|r| r.instance.id == *id))
-                    .or_else(|| s.rows.first())
-            })
-            .map(|r| r.instance.identity.name.clone());
+        let identity = self.portrait.read(cx).identity();
         let nav = div()
             .flex()
             .flex_col()
@@ -413,7 +489,7 @@ impl Render for Desktop {
                             .bg(cx.theme().primary)
                             .text_color(cx.theme().primary_foreground)
                             .font_weight(FontWeight::BOLD)
-                            .child("Y"),
+                            .child(brand_glyph(cx.theme().primary_foreground)),
                     )
                     .child(
                         div()
@@ -432,6 +508,7 @@ impl Render for Desktop {
                     .when(player, |b| b.bg(cx.theme().accent))
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.page = Page::Player;
+                        s.portrait.update(cx, |v, cx| v.set_visible(true, cx));
                         s.server_refresh = None;
                         install_theme(s.page, cx);
                         cx.notify()
@@ -446,6 +523,7 @@ impl Render for Desktop {
                     .when(!player, |b| b.bg(cx.theme().accent))
                     .on_click(cx.listener(|s, _, _, cx| {
                         s.page = Page::Operator;
+                        s.portrait.update(cx, |v, cx| v.set_visible(false, cx));
                         install_theme(s.page, cx);
                         let id = s.desk.as_ref().and_then(|d| d.selected.clone());
                         s.refresh_server(id, None);
@@ -454,11 +532,105 @@ impl Render for Desktop {
             )
             .child(div().flex_1())
             .child(
+                Button::new("window-preferences")
+                    .ghost()
+                    .label("窗口与动效")
+                    .on_click(cx.listener(|s, _, w, cx| {
+                        use gpui_kit::component::WindowExt;
+                        let panel = s.settings.clone();
+                        w.open_dialog(cx, move |d, _, _| {
+                            d.centered()
+                                .w(px(460.))
+                                .title("窗口与动效")
+                                .child(panel.clone())
+                        });
+                    })),
+            )
+            .when(player, |nav| {
+                nav.child(
+                    div()
+                        .border_t_1()
+                        .border_color(border)
+                        .pt_2()
+                        .h(px(if window.viewport_size().height < px(700.) {
+                            133.
+                        } else {
+                            159.
+                        }))
+                        .w_full()
+                        .child(
+                            Button::new("open-wardrobe")
+                                .ghost()
+                                .accessibility_label("打开玩家衣柜")
+                                .size_full()
+                                .p_0()
+                                .child(
+                                    div()
+                                        .size_full()
+                                        .when(!self.portrait.read(cx).wardrobe, |p| {
+                                            p.child(self.portrait.clone())
+                                        })
+                                        .when(self.portrait.read(cx).wardrobe, |p| {
+                                            p.children(
+                                                self.sidebar_poster
+                                                    .clone()
+                                                    .map(|im| img(im).size_full()),
+                                            )
+                                        }),
+                                )
+                                .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(w, cx))),
+                        ),
+                )
+            })
+            .child(
                 div()
                     .border_t_1()
                     .border_color(border)
                     .p_3()
-                    .child(active_id.unwrap_or_else(|| "启动身份".into())),
+                    .when(player, |row| {
+                        row.child(
+                            Button::new("identity-wardrobe")
+                                .ghost()
+                                .accessibility_label("当前身份与外观")
+                                .w_full()
+                                .h(px(48.))
+                                .p_0()
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .flex()
+                                        .items_center()
+                                        .gap_2()
+                                        .children(
+                                            identity
+                                                .as_ref()
+                                                .map(|(_, _, im)| img(im.clone()).size(px(32.))),
+                                        )
+                                        .child(
+                                            div()
+                                                .flex()
+                                                .flex_col()
+                                                .items_start()
+                                                .child(
+                                                    div().font_weight(FontWeight::SEMIBOLD).child(
+                                                        identity
+                                                            .as_ref()
+                                                            .map_or("读取身份…", |i| i.0)
+                                                            .to_owned(),
+                                                    ),
+                                                )
+                                                .child(subdued(
+                                                    identity
+                                                        .as_ref()
+                                                        .map_or("", |i| i.1)
+                                                        .to_owned(),
+                                                    cx,
+                                                )),
+                                        ),
+                                )
+                                .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(w, cx))),
+                        )
+                    }),
             );
         div()
             .size_full()

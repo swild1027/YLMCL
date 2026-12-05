@@ -592,3 +592,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F123 · 独立 Cargo 工作区的 fmt --all 会格式化本机路径依赖
 
 在 GPUI 候选目录执行 `cargo fmt --all`，即使清单有独立 `[workspace]`，Rust 1.100.0 的 cargo-fmt 仍格式化了仓内若干应用和下载依赖，包含未提交源码。限定包使用 `cargo fmt -p ylmcl-gpui`；共享宿主只格式化其自有模块。本次按接手时的 Git 状态、文件时间、HEAD 和已有合并验收树的原件，在各原件重新格式化的输出与现场完全匹配后才还原。恢复清单、原件来源及散列在 `lab/diagnostics/runs/gpui-native-pilot/fmt-proof*.json`。不要用全树 checkout/reset 替代核对。
+
+## F124 · 后台 WebView 的合成鼠标事件不能证明人物跟随
+
+在 Windows 真窗做 GPUI 与旧版对照时，CDP 的三次鼠标移动都完成了，但旧版的三张人物截图实际上相同；页面没有取得实际输入焦点。将隔离测试窗口置前、核对前台 HWND、以对应 DPI 的客户区坐标移动系统指针后，每组画面发生预期变化。该条件下 150% DPI 的三组新旧剪影交并比分别为 0.9973、0.9948、0.9982。减少动态时另在原生窗口观察到三组人物像素无差异。证据：本机 `lab/diagnostics/runs/gpui-native-pilot/avatar/`。不能将裁图边缘/悬停框当成人物，也不能用单个姿态代替整个窗口的视觉验收。

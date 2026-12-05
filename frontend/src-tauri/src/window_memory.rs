@@ -6,7 +6,6 @@ use std::{
     time::Duration,
 };
 use tauri::Manager;
-use windows::Win32::{Foundation::HWND, UI::WindowsAndMessaging::{IsIconic, IsWindowVisible}};
 use ylmcl_contract::LaunchStage;
 
 pub(crate) struct GameWindows {
@@ -201,38 +200,7 @@ pub(super) fn on_resize(window: &tauri::Window, previous: &AtomicBool) {
         }
     });
 }
-/// Observe only our foreground client area; never hook desktop-wide input.
-#[cfg(windows)]
-fn cursor_if_foreground(raw_hwnd: isize) -> Result<Option<(i32, i32)>, String> {
-    use windows::Win32::{
-        Foundation::POINT,
-        Graphics::Gdi::ScreenToClient,
-        UI::WindowsAndMessaging::{GetCursorPos, GetForegroundWindow},
-    };
-    let hwnd = HWND(raw_hwnd as *mut _);
-    let mut point = POINT::default();
-    unsafe {
-        if IsIconic(hwnd).as_bool() || !IsWindowVisible(hwnd).as_bool() {
-            return Ok(None);
-        }
-        let foreground = GetForegroundWindow();
-        if foreground.0.is_null() {
-            return Err("前台窗口正在切换".into());
-        }
-        if foreground != hwnd {
-            return Ok(None);
-        }
-        GetCursorPos(&mut point).map_err(|e| e.to_string())?;
-        if !ScreenToClient(hwnd, &mut point).as_bool() {
-            return Err("无法读取窗口内的鼠标位置".into());
-        }
-        if GetForegroundWindow() != hwnd {
-            return Ok(None);
-        }
-    }
-    Ok(Some((point.x, point.y)))
-}
-
+use ylmcl_desktop_host::pointer::cursor_if_foreground;
 #[tauri::command]
 pub async fn foreground_cursor(
     window: tauri::WebviewWindow,

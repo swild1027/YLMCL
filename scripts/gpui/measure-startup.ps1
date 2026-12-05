@@ -4,10 +4,45 @@ param(
   [Parameter(Mandatory)][string]$GpuiExe,[Parameter(Mandatory)][string]$WebExe,
   [Parameter(Mandatory)][string]$GpuiData,[Parameter(Mandatory)][string]$WebData,
   [Parameter(Mandatory)][string]$WebProfile,[Parameter(Mandatory)][string]$OutputFile,
-  [ValidateRange(1,30)][int]$Runs=5
+  [ValidateRange(1,30)][int]$Runs=5, [switch]$IncludePortrait
 )
 $ErrorActionPreference='Stop'
 Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+if($IncludePortrait){
+    Add-Type -AssemblyName System.Drawing
+    Add-Type @"
+using System;using System.Runtime.InteropServices;using System.Drawing;
+public class PortraitTiming {
+[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr c);
+[DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h,out Rectangle r);
+[DllImport("user32.dll")] public static extern bool PrintWindow(IntPtr h,IntPtr dc,uint flags);
+}
+"@ -ReferencedAssemblies 'System.Drawing.Primitives'
+    [void][PortraitTiming]::SetThreadDpiAwarenessContext([IntPtr](-4))
+}
+function Test-Painted($Element,[IntPtr]$Handle){
+    # This is a sampling endpoint for a known, contrasting equipped skin, not
+    # an image-quality assertion. Exclude the focus/hover border and label.
+    $rect=[Drawing.Rectangle]::Empty
+    if(![PortraitTiming]::GetWindowRect($Handle,[ref]$rect)){throw 'Cannot measure window.'}
+    $b=$Element.Current.BoundingRectangle
+    if($b.IsEmpty -or $b.Width -lt 20 -or $b.Height -lt 40){return $false}
+    $bitmap=[Drawing.Bitmap]::new($rect.Width-$rect.X,$rect.Height-$rect.Y)
+    try {
+        $graphics=[Drawing.Graphics]::FromImage($bitmap);$dc=$graphics.GetHdc()
+        try{if(![PortraitTiming]::PrintWindow($Handle,$dc,2)){throw 'Window capture failed.'}}
+        finally{$graphics.ReleaseHdc($dc);$graphics.Dispose()}
+        $x=[int]($b.Left-$rect.Left);$y=[int]($b.Top-$rect.Top)
+        if($x -lt 0 -or $y -lt 0 -or $x+$b.Width -gt $bitmap.Width+1 -or $y+$b.Height -gt $bitmap.Height+1){return $false}
+        $bg=$bitmap.GetPixel($x+6,$y+6)
+        $painted=0;$total=0
+        for($i=0.28;$i -le 0.73;$i+=0.03){for($j=0.15;$j -le 0.85;$j+=0.04){
+            $color=$bitmap.GetPixel($x+[int]($i*$b.Width),$y+[int]($j*$b.Height));$total++
+            if(([Math]::Abs([int]$color.R-$bg.R)+[Math]::Abs([int]$color.G-$bg.G)+[Math]::Abs([int]$color.B-$bg.B)) -gt 40){$painted++}
+        }}
+        return $painted -gt 0.22*$total
+    }finally{$bitmap.Dispose()}
+}
 $GpuiData=(Resolve-Path -LiteralPath $GpuiData).Path
 $WebData=(Resolve-Path -LiteralPath $WebData).Path
 if($GpuiData -eq $WebData){throw 'Provide separate copies of equivalent QA data.'}
@@ -39,12 +74,22 @@ foreach($round in 1..$Runs) {
       }
       if(!$btn){throw "No enabled launch button ($lane): $($proc.MainWindowTitle)"}
       $ready=$sw.ElapsedMilliseconds
+      $portraitMs=$null
+      if($IncludePortrait){
+        $buttons=[Windows.Automation.PropertyCondition]::new([Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::Button)
+        while($sw.Elapsed.TotalSeconds -lt 35){
+            $el=$root.FindAll([Windows.Automation.TreeScope]::Descendants,$buttons)|Where-Object {$_.Current.Name -eq '打开玩家衣柜' -or $_.Current.Name -like '预览玩家*的皮肤'}|Select-Object -First 1
+            if($el -and (Test-Painted $el $handle)){$portraitMs=$sw.ElapsedMilliseconds;break}
+            Start-Sleep -Milliseconds 35
+        }
+        if($null -eq $portraitMs){throw "No painted equipped portrait observed: $lane"}
+      }
       Start-Sleep -Milliseconds 1800
       $all=Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,Name
       $ids=@($proc.Id);$front=@($proc.Id)
       while($front.Count){$new=@($all | Where-Object {$_.ParentProcessId -in $front -and $_.ProcessId -notin $ids}|ForEach-Object ProcessId);$ids+=$new;$front=$new}
       $tree=Get-Process -Id $ids -ErrorAction SilentlyContinue
-      $results += [pscustomobject]@{round=$round;lane=$lane;ready_ms=$ready;working_set_mib=[math]::Round(($tree|Measure-Object WorkingSet64 -Sum).Sum/1MB,1);private_mib=[math]::Round(($tree|Measure-Object PrivateMemorySize64 -Sum).Sum/1MB,1);processes=$tree.Count}
+      $results += [pscustomobject]@{round=$round;lane=$lane;ready_ms=$ready;painted_portrait_ms=$portraitMs;working_set_mib=[math]::Round(($tree|Measure-Object WorkingSet64 -Sum).Sum/1MB,1);private_mib=[math]::Round(($tree|Measure-Object PrivateMemorySize64 -Sum).Sum/1MB,1);processes=$tree.Count}
       $results|ConvertTo-Json|Set-Content -LiteralPath $OutputFile
     }finally{
       $proc.Refresh();if(!$proc.HasExited){[void]$proc.CloseMainWindow();if(!$proc.WaitForExit(8000)){throw "Pilot did not exit normally: $lane pid $($proc.Id)"}}
