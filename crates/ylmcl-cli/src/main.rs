@@ -2224,6 +2224,7 @@ impl EventWriter {
                 role,
                 target,
                 total,
+                ..
             } => {
                 let path = display_target(target, &self.game_dir);
                 let size = total.map(format_size).unwrap_or_else(|| "-".to_string());

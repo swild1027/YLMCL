@@ -137,6 +137,7 @@ async fn wait_optional_pause(token: Option<&CancelToken>) {
 }
 
 enum SourceAttempt {
+    SwitchTo(usize),
     Complete(DownloadReport),
     Paused,
 }
@@ -286,6 +287,8 @@ impl Default for DownloadConfig {
 
 #[derive(Clone, Debug, Default)]
 pub struct DownloadOptions {
+    /// Present only for content-addressed Minecraft asset objects.
+    pub asset_objects: Option<crate::materials::AssetObjectSources>,
     /// Maximum response size, including when using the shared artifact cache.
     pub max_bytes: Option<u64>,
     /// Reject web pages when the caller is saving a user-selected artifact.
@@ -304,8 +307,20 @@ pub struct DownloadProgress {
     pub total: Option<u64>,
 }
 
+/// Monotonic timestamps for the successful HTTP body, not for local reuse,
+/// cache hits, or earlier failed attempts.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct HttpBodyTiming {
+    pub requested: Instant,
+    pub first_byte: Instant,
+    pub last_byte: Instant,
+    pub published: Instant,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DownloadReport {
+    pub switched_slow_tail: bool,
+    pub body_timing: Option<HttpBodyTiming>,
     pub source_index: usize,
     pub attempts: u32,
     pub resumed_from: u64,
@@ -657,7 +672,7 @@ impl DownloadManager {
                     }
                 }
             }
-            let Some((mut response, _permit, _)) = self
+            let Some((mut response, _permit, _, _)) = self
                 .send_file_request(
                     url.clone(),
                     range.map_or(0, |r| r.0),
@@ -847,7 +862,7 @@ impl DownloadManager {
         &self,
         spec: TransferSpec,
         destination: &Path,
-        options: DownloadOptions,
+        mut options: DownloadOptions,
         max_bytes: Option<u64>,
     ) -> Result<DownloadReport, DownloadError> {
         let requested = destination.to_path_buf();
@@ -900,6 +915,15 @@ impl DownloadManager {
             })
             .collect::<Result<Vec<_>, _>>()?;
 
+        if spec.link
+            || !spec.allow_donors
+            || !spec
+                .checksum
+                .as_ref()
+                .is_some_and(|h| h.algorithm == HashAlgorithm::Sha1)
+        {
+            options.asset_objects = None;
+        }
         let mut donor_traffic = 0;
         if spec.allow_donors && !spec.link {
             if let Some(hash) = spec
@@ -917,6 +941,7 @@ impl DownloadManager {
                 if let Some(report) = self
                     .assemble_material(
                         query,
+                        options.asset_objects.as_ref(),
                         options.cancel.clone().unwrap_or_default(),
                         &mut donor_traffic,
                     )
@@ -953,15 +978,17 @@ impl DownloadManager {
         }
 
         state.clean_stale_meta().await?;
-        let part_len = state.part_len().await?;
+        let mut part_len = state.part_len().await?;
         if let Some(maximum) = max_bytes {
             if part_len > maximum {
                 state.discard().await?;
+                part_len = 0;
             }
         }
         if let Some(expected_size) = state.size {
             if part_len > expected_size {
                 state.discard().await?;
+                part_len = 0;
             } else if state.expected.is_some() && part_len == expected_size && state.part.is_file()
             {
                 match state
@@ -973,7 +1000,9 @@ impl DownloadManager {
                         return Ok(report);
                     }
                     Err(DownloadError::Storage(StorageError::ChecksumMismatch { .. }))
-                    | Err(DownloadError::Storage(StorageError::SizeMismatch { .. })) => {}
+                    | Err(DownloadError::Storage(StorageError::SizeMismatch { .. })) => {
+                        part_len = 0;
+                    }
                     Err(error) => return Err(error),
                 }
             }
@@ -985,7 +1014,7 @@ impl DownloadManager {
         // announcement is per host and per trip, so a hundred files do not
         // print the same cooldown line a hundred times.
         let mut waited = Duration::ZERO;
-        let available = loop {
+        let mut available = loop {
             let now = Instant::now();
             for host in self.runtime.health.take_announcements(now) {
                 eprintln!(
@@ -995,7 +1024,19 @@ impl DownloadManager {
                     host.level
                 );
             }
-            let (available, cooling) = self.runtime.health.available(&sources, now);
+            let (available, cooling) = if let Some(size) = state
+                .size
+                .filter(|_| state.options.asset_objects.is_some() && sources.len() > 1)
+            {
+                self.runtime.health.available_for_asset(
+                    &sources,
+                    now,
+                    size.saturating_sub(part_len),
+                    &self.runtime.admission.queued_waves(&sources),
+                )
+            } else {
+                self.runtime.health.available(&sources, now)
+            };
             if !available.is_empty() {
                 break available;
             }
@@ -1045,7 +1086,11 @@ impl DownloadManager {
 
         let mut last_error = None;
         let mut attempts = 0;
-        for (position, (source_index, source)) in available.iter().cloned().enumerate() {
+        let mut switched_slow_tail = false;
+        let mut position = 0;
+        let mut may_switch =
+            state.options.asset_objects.is_some() && state.size.is_some_and(|s| s > 64 * 1024);
+        'sources: while let Some((source_index, source)) = available.get(position).cloned() {
             let diagnostic = &diagnostics[source_index];
             let mut checksum_retried = false;
             for attempt in 1..=self.config.max_attempts {
@@ -1066,16 +1111,37 @@ impl DownloadManager {
                 attempts += 1;
                 let result = loop {
                     match self
-                        .try_source(&mut state, source.as_str(), source_index, attempts)
+                        .try_source(
+                            &mut state,
+                            source.as_str(),
+                            source_index,
+                            attempts,
+                            if may_switch && attempt == 1 {
+                                &available[position + 1..]
+                            } else {
+                                &[]
+                            },
+                        )
                         .await
                     {
+                        Ok(SourceAttempt::SwitchTo(index)) => {
+                            let to = available
+                                .iter()
+                                .position(|(i, _)| *i == index)
+                                .expect("selected allowed alternative");
+                            available.swap(position, to);
+                            may_switch = false;
+                            switched_slow_tail = true;
+                            continue 'sources;
+                        }
                         Ok(SourceAttempt::Paused) => continue,
                         Ok(SourceAttempt::Complete(report)) => break Ok(report),
                         Err(error) => break Err(error),
                     }
                 };
                 match result {
-                    Ok(report) => {
+                    Ok(mut report) => {
+                        report.switched_slow_tail = switched_slow_tail;
                         self.runtime.health.record_success_sample(
                             &report.source_url,
                             Instant::now(),
@@ -1198,6 +1264,7 @@ impl DownloadManager {
                     }
                 }
             }
+            position += 1;
         }
 
         if state.part_len().await.unwrap_or(0) == 0 {
@@ -1240,8 +1307,9 @@ impl DownloadManager {
         validator: Option<&str>,
         cancel: &Option<CancelToken>,
         class: RequestClass,
-    ) -> Result<Option<(reqwest::Response, RequestPermit, Instant)>, DownloadError> {
+    ) -> Result<Option<(reqwest::Response, RequestPermit, Instant, Duration)>, DownloadError> {
         let mut hops = 0;
+        let mut redirects = Duration::ZERO;
         loop {
             let diagnostic_url = diagnostic_url(&url);
             // A redirect closes this response and releases its permit before
@@ -1294,7 +1362,7 @@ impl DownloadManager {
                 }
             };
             if !matches!(response.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
-                return Ok(Some((response, permit, started)));
+                return Ok(Some((response, permit, started, redirects)));
             }
             if hops == 10 {
                 return Err(DownloadError::Redirect {
@@ -1302,6 +1370,7 @@ impl DownloadManager {
                     reason: "too many hops",
                 });
             }
+            redirects += started.elapsed();
             hops += 1;
             url = response
                 .headers()
@@ -1326,6 +1395,7 @@ impl DownloadManager {
         source: &str,
         source_index: usize,
         attempt: u32,
+        alternatives: &[(usize, String)],
     ) -> Result<SourceAttempt, DownloadError> {
         let url = Url::parse(source).expect("validated source");
         let diagnostic = diagnostic_url(&url);
@@ -1345,7 +1415,7 @@ impl DownloadManager {
         } else {
             None
         };
-        let Some((response, permit, started)) = self
+        let Some((response, permit, started, redirects)) = self
             .send_file_request(
                 url,
                 initial_part_len,
@@ -1358,6 +1428,8 @@ impl DownloadManager {
         else {
             return Ok(SourceAttempt::Paused);
         };
+        let header_latency = started.elapsed() + redirects;
+        let selected_route = source;
         let source = diagnostic_url(response.url());
 
         if state.is_cancelled() {
@@ -1470,6 +1542,11 @@ impl DownloadManager {
         state.emit_progress(downloaded, total);
         let responding_url = response.url().clone();
         let mut stream = response.bytes_stream();
+        let mut body_times = None;
+        let mut first_chunk_bytes = 0;
+        let mut first_read_wait = Duration::ZERO;
+        let mut read_wait = Duration::ZERO;
+        let mut tail = crate::asset_route::TailWatch::new(Instant::now(), resumed_from);
         let mut prefix = Vec::new();
         let result = async {
             loop {
@@ -1501,6 +1578,16 @@ impl DownloadManager {
                     }
                     Ok(Some(Ok(chunk))) => chunk,
                 };
+                if !chunk.is_empty() {
+                    let now = Instant::now();
+                    read_wait += now.duration_since(wait_started);
+                    if body_times.is_none() {
+                        first_chunk_bytes = chunk.len() as u64;
+                        first_read_wait = read_wait;
+                    }
+                    let (_, last) = body_times.get_or_insert((now, now));
+                    *last = now;
+                }
                 state.network_bytes += chunk.len() as u64;
                 self.runtime.admission.received(&responding_url, chunk.len() as u64);
                 self.network_bytes.fetch_add(chunk.len() as u64, Ordering::Relaxed);
@@ -1537,6 +1624,18 @@ impl DownloadManager {
                 sink.write(state, chunk, end).await?;
                 downloaded = end;
                 state.emit_progress(downloaded, total);
+                if !alternatives.is_empty() {
+                    let size = state.size.expect("known asset size before tail switch");
+                    if let Some(index) = tail.check(Instant::now(), downloaded, size, read_wait, || {
+                        if self.config.speed_limit.is_some() || self.runtime.limiter.borrow().is_some() {
+                            return None;
+                        }
+                        let free = self.runtime.admission.tail_candidates(alternatives);
+                        self.runtime.health.tail_route(&free, selected_route, &source, size, Instant::now())
+                    }) {
+                        return Ok(BodyEnd::SwitchTo(index));
+                    }
+                }
             }
         }.await;
 
@@ -1545,6 +1644,10 @@ impl DownloadManager {
         drop(permit);
         match result {
             Ok(BodyEnd::Complete) => {}
+            Ok(BodyEnd::SwitchTo(index)) => {
+                sink.checkpoint(state, meta.as_ref()).await?;
+                return Ok(SourceAttempt::SwitchTo(index));
+            }
             Ok(BodyEnd::Paused) => {
                 sink.checkpoint(state, meta.as_ref()).await?;
                 return Ok(SourceAttempt::Paused);
@@ -1571,6 +1674,36 @@ impl DownloadManager {
             }
         };
         report.elapsed = elapsed;
+        report.body_timing = body_times.map(|(first_byte, last_byte)| HttpBodyTiming {
+            requested: started,
+            first_byte,
+            last_byte,
+            published: Instant::now(),
+        });
+        if state.options.asset_objects.is_some()
+            && self.runtime.limiter.borrow().is_none()
+            && self.config.speed_limit.is_none()
+        {
+            if let Some(t) = report.body_timing {
+                let span = t.last_byte.duration_since(t.first_byte);
+                // Local hashing/writes can stall the reader. Such a window
+                // does not establish the transmission rate of the origin.
+                let bytes = if read_wait.saturating_sub(first_read_wait) >= span / 2 {
+                    downloaded
+                        .saturating_sub(resumed_from)
+                        .saturating_sub(first_chunk_bytes)
+                } else {
+                    0
+                };
+                self.runtime.health.record_asset_sample(
+                    selected_route,
+                    t.published,
+                    header_latency + first_read_wait,
+                    span,
+                    bytes,
+                );
+            }
+        }
         report.suggested_file_name = suggested_file_name;
         Ok(SourceAttempt::Complete(report))
     }
@@ -1604,6 +1737,7 @@ struct TransferSpec {
 }
 
 enum BodyEnd {
+    SwitchTo(usize),
     Complete,
     Paused,
 }
@@ -1984,6 +2118,8 @@ impl PartState {
             sha1,
             elapsed: Duration::ZERO,
             source_url: source_url.to_string(),
+            switched_slow_tail: false,
+            body_timing: None,
             suggested_file_name: None,
         }
     }

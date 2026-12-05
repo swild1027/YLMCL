@@ -94,12 +94,18 @@ pub(crate) struct Job {
     terminal: watch::Sender<Option<JobOutcome>>,
 }
 
+struct ActiveFile {
+    target: PathBuf,
+    role: &'static str,
+    logical_name: Option<String>,
+}
+
 struct Activity {
     phase: &'static str,
     reached_phases: Vec<&'static str>,
     loader_progress: Option<JobProgress>,
     file_groups: Vec<InstallFileGroup>,
-    active_files: BTreeMap<usize, (PathBuf, &'static str)>,
+    active_files: BTreeMap<usize, ActiveFile>,
     network: Vec<Arc<AtomicU64>>,
 }
 
@@ -221,7 +227,7 @@ impl Job {
                     group.in_progress = activity
                         .active_files
                         .values()
-                        .filter(|(_, role)| *role == group.role)
+                        .filter(|file| file.role == group.role)
                         .count();
                     group
                 })
@@ -231,13 +237,15 @@ impl Job {
                 .active_files
                 .values()
                 .take(8)
-                .map(|(path, role)| InstallActivityFile {
-                    name: path
-                        .file_name()
-                        .unwrap_or(path.as_os_str())
-                        .to_string_lossy()
-                        .into_owned(),
-                    role: (*role).into(),
+                .map(|file| InstallActivityFile {
+                    name: file.logical_name.clone().unwrap_or_else(|| {
+                        file.target
+                            .file_name()
+                            .unwrap_or(file.target.as_os_str())
+                            .to_string_lossy()
+                            .into_owned()
+                    }),
+                    role: file.role.into(),
                 })
                 .collect(),
             network_bytes: activity
@@ -286,25 +294,36 @@ impl Job {
                         .collect();
                 }
                 InstallEvent::FileStarted {
-                    id, role, target, ..
+                    id,
+                    role,
+                    target,
+                    logical_name,
+                    ..
                 } => {
-                    activity
-                        .active_files
-                        .insert(*id, (target.clone(), role_name(*role)));
+                    activity.active_files.insert(
+                        *id,
+                        ActiveFile {
+                            target: target.clone(),
+                            role: role_name(*role),
+                            logical_name: logical_name.clone(),
+                        },
+                    );
                 }
                 InstallEvent::FileStaged { id, .. } => {
-                    if let Some((_, role)) = activity.active_files.remove(id) {
+                    if let Some(file) = activity.active_files.remove(id) {
                         if let Some(group) = activity
                             .file_groups
                             .iter_mut()
-                            .find(|group| group.role == role)
+                            .find(|group| group.role == file.role)
                         {
                             group.completed += 1;
                         }
                     }
                 }
                 InstallEvent::FileFailed { target, .. } => {
-                    activity.active_files.retain(|_, (path, _)| path != target);
+                    activity
+                        .active_files
+                        .retain(|_, file| file.target != *target);
                 }
                 _ => {}
             }
@@ -624,18 +643,21 @@ mod tests {
         ]));
         let library = PathBuf::from("libraries/test.jar");
         job.record(&InstallEvent::FileStarted {
+            logical_name: None,
             id: 1,
             role: FileRole::Library,
             target: library.clone(),
             total: Some(20),
         });
         job.record(&InstallEvent::FileStarted {
+            logical_name: Some("streaming/ward.mus".into()),
             id: 2,
             role: FileRole::AssetObject,
             target: PathBuf::from("assets/a"),
             total: None,
         });
         let activity = job.activity();
+        assert_eq!(activity.current_files[1].name, "streaming/ward.mus");
         assert_eq!(
             (
                 activity.file_groups[0].completed,
@@ -826,6 +848,7 @@ fn a_second_terminal_write_is_ignored() {
         skipped_by_reason: Default::default(),
         bytes_downloaded: 10,
         asset_objects: 0,
+        tail_transfers: vec![],
         concurrency: ylmcl_orchestrator::ConcurrencyReport::fixed(1, "test"),
         quarantined: Vec::new(),
         quarantine_left_behind: Vec::new(),

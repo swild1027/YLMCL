@@ -441,13 +441,6 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
-.app-shell .native-job-metrics {
-  border-block: 1px solid var(--border);
-  padding: 12px 0;
-}
-.app-shell .native-job-metrics dd {
-  font-size: 16px;
-}
 .app-shell .project-detail-header {
   border-inline: 0;
   border-radius: 0;

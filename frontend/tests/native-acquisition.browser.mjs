@@ -12,10 +12,14 @@ try {
   await page.addInitScript(() => {
     window.__calls = [];
     window.__TAURI_INTERNALS__ = {
+      metadata: {currentWindow:{label:"main"},currentWebview:{label:"main"}},
       transformCallback: () => 1,
       convertFileSrc: (p) => p,
       invoke: async (cmd, args) => {
         window.__calls.push({ cmd, args });
+        if (cmd === "plugin:event|listen") return 1;
+        if (cmd === "plugin:event|unlisten") return;
+        if (cmd === "version_scan_bootstrap") return { active_scan: null, should_auto_scan: false };
         if(cmd==="list_accounts")return {accounts:[]};
         if(cmd==="list_instance_sessions"||cmd==="launch_attempts")return cmd==="launch_attempts"?[]:{sessions:[]};
         if(cmd==="get_version_settings")return {settings:{}};
@@ -30,6 +34,12 @@ try {
         };
         if (cmd === "active_downloads") return { tasks: [other], revision: 1 };
         if (cmd === "download_history") return { tasks: [], next_offset: null, issues: [] };
+        if (cmd === "status_download" && args.id === "other-job" && window.splitProgress) return {
+          ...other, phase: "staging", ...window.splitProgress,
+          execution: { progress: { completed: window.splitProgress.ready, total: 100 }, activity: null, failed_files: [], failed_files_dropped: 0 },
+          stages: [{ id: "asset_mapping", state: "active", completed: 18, total: 80, unit: "files" }],
+          previous_attempts: [], result: null,
+        };
         if (cmd === "status_download") return {
           ...other,
           ...(args.id === "real-job" ? {
@@ -37,7 +47,8 @@ try {
             state: window.installed?"succeeded":"failed",instance_id:"same-instance", error: window.installed?null:{ message: "受控任务失败" },
           } : {}),
           execution: { activity: null, failed_files: [], failed_files_dropped: 0 },
-          stages: [], previous_attempts: [], network_bytes: 0,
+          stages: window.installed ? [{id:"asset_mapping",state:"done",completed:2,total:2,unit:"files"}] : [], previous_attempts: [], network_bytes: 0,
+          result: window.installed ? {tail_transfers:[{name:"music/fixture",host:"local.test",picked_after_ms:1,before_request_ms:20,switched_slow_tail:true,first_byte_ms:2100,body_ms:80,publish_ms:5}]} : null,
         };
         if (cmd === "list_game_catalog")
           return {
@@ -234,11 +245,44 @@ try {
   await page.evaluate(()=>{window.installed=true;location.hash="home"});
   await page.getByRole("heading",{name:"开始游戏",exact:true}).waitFor();
   await page.evaluate(()=>{location.hash="download?category=tasks&task=real-job"});
+  await page.getByText(/查看安装过程 · 1 个阶段/).click();
+  await page.getByText("整理本地资源路径",{exact:true}).waitFor();
+  await page.getByText("文件与技术日志",{exact:true}).click();
+  await page.getByText(/music\/fixture.*local.test.*曾因慢速换源.*2.1 s.*80 ms/).waitFor();
+  if (process.env.SCREENSHOT_DIR) await page.locator(".native-job-log[open]").screenshot({ path: process.env.SCREENSHOT_DIR + "/download-tail-log.png" });
   await page.getByRole("button",{name:"启动游戏「Survival」",exact:true}).click();
   await page.waitForFunction(()=>window.__calls.some(c=>c.cmd==="launch_instance"));
   assert.deepEqual(await page.evaluate(()=>window.__calls.filter(c=>c.cmd==="launch_instance").map(c=>c.args.instanceId)),["same-instance"]);
+  await page.evaluate(() => {
+    window.splitProgress = { network_bytes: 0, ready: 18 };
+    location.hash = "download?category=tasks&task=other-job";
+  });
+  const pair = page.locator(".task-progress-pair");
+  const download = pair.getByRole("region", { name: "下载", exact: true });
+  const localLane = pair.getByRole("region", { name: "安装与校验", exact: true });
+  await download.getByText("0 B", { exact: true }).waitFor();
+  await localLane.getByText("18%", { exact: true }).waitFor();
+  await page.evaluate(() => { window.splitProgress.ready = 65; });
+  await localLane.getByText("65%", { exact: true }).waitFor();
+  assert.equal(await download.getByText("0 B", { exact: true }).count(), 1);
+  assert.equal(await download.getByRole("progressbar").count(), 0);
+  // Receiving bytes without a newly prepared file must only move the network reading.
+  await page.evaluate(() => { window.splitProgress.network_bytes = 46.5 * 1024 * 1024; });
+  await download.getByText("46.5 MiB", { exact: true }).waitFor();
+  assert.equal(await localLane.getByRole("progressbar").getAttribute("aria-valuenow"), "65");
+  const stages = page.locator(".journey-completed-stages").filter({ hasText: "整理本地资源路径" });
+  assert.equal(await stages.getAttribute("open"), null);
+  await stages.locator("summary").click();
+  await stages.getByText("整理本地资源路径", { exact: true }).waitFor();
+  await stages.locator("summary").click();
+  if (process.env.SCREENSHOT_DIR) await pair.screenshot({ path: process.env.SCREENSHOT_DIR + "/split-progress.png" });
+  await page.setViewportSize({width:390, height:844});
+  await localLane.getByText("65%", {exact:true}).waitFor();
+  const areas = await Promise.all([download.boundingBox(),localLane.boundingBox()]);
+  assert.ok(areas[0] && areas[1] && areas[0].y + areas[0].height <= areas[1].y);
+  if (process.env.SCREENSHOT_DIR) await pair.screenshot({ path: process.env.SCREENSHOT_DIR + "/split-progress-narrow.png" });
   console.log(
-    "PASS: native empty-user catalog confirmation, persisted retry identity and existing task observer navigation",
+    "PASS: native empty-user catalog confirmation, persisted retry identity, independent network and installation progress at desktop and narrow widths",
   );
 } catch (error) {
   await recordFailure(browser);

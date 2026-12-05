@@ -2045,6 +2045,226 @@ async fn map_to_resources_materializes_virtual_assets() {
         .exists());
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+async fn ready_paths_stage_before_a_slow_body_and_repair_from_a_verified_installed_object() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let fast = sha1_hex(b"fast");
+    let slow = sha1_hex(b"slow");
+    let fast_route = format!("/{}/{fast}", &fast[..2]);
+    let slow_route = format!("/{}/{slow}", &slow[..2]);
+    let gate = server.gate(&slow_route);
+    let index = serde_json::to_vec(&serde_json::json!({
+        "map_to_resources": true,
+        "objects": {
+            "fast-a": {"hash": fast, "size": 4},
+            "fast-b": {"hash": fast, "size": 4},
+            "slow": {"hash": slow, "size": 4}
+        }
+    }))
+    .unwrap();
+    server.set_body("/index", index.clone());
+    server.set_body("/client", b"client");
+    server.set_body("/lib", b"lib");
+    server.set_body(&fast_route, b"fast");
+    server.set_body(&slow_route, b"slow");
+    let input = InstallInput {
+        plan: indexed_plan(&root, &home, &server, &index),
+        instance: instance(),
+    };
+    let cache = input.plan.layout.cache_dir.clone();
+    let config = OrchestratorConfig {
+        asset_base_url: Some(server.base.clone()),
+        verify_existing: true,
+        download_cache: Some(cache.clone()),
+        ..Default::default()
+    };
+    let (tx, mut rx) = tokio::sync::mpsc::channel(256);
+    let job = tokio::spawn({
+        let input = input.clone();
+        let config = config.clone();
+        async move {
+            InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+                .install(
+                    input,
+                    InstallOptions {
+                        progress: Some(tx),
+                        ..Default::default()
+                    },
+                )
+                .await
+        }
+    });
+    let expected_root = root.canonicalize().unwrap();
+    let mut staged = HashSet::new();
+    let mut mapping_total = 0;
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while staged.len() != 2 {
+            match rx
+                .recv()
+                .await
+                .expect("install stopped before the gate opened")
+            {
+                InstallEvent::FileGroupsPlanned(groups) => {
+                    assert_eq!(
+                        groups
+                            .iter()
+                            .find(|g| g.role == FileRole::AssetObject)
+                            .unwrap()
+                            .total,
+                        2
+                    );
+                    mapping_total = groups
+                        .iter()
+                        .find(|g| g.role == FileRole::AssetMapping)
+                        .unwrap()
+                        .total;
+                }
+                InstallEvent::FileStaged { target, .. }
+                    if target.starts_with(expected_root.join("resources")) =>
+                {
+                    staged.insert(target);
+                }
+                _ => {}
+            }
+        }
+    })
+    .await
+    .expect("independent aliases waited for an unrelated HTTP body");
+    assert_eq!(mapping_total, 3);
+    assert!(staged.contains(&expected_root.join("resources/fast-a")));
+    assert!(staged.contains(&expected_root.join("resources/fast-b")));
+    assert!(
+        !root.join("resources/fast-a").exists(),
+        "staged is not published"
+    );
+    wait_until(|| server.hits(&slow_route) == 1).await;
+    gate.notify_one();
+    let result = job.await.unwrap().unwrap();
+    assert_eq!(server.hits(&fast_route), 1);
+    assert_eq!(result.files_installed + result.files_skipped, 9);
+    assert_eq!(result.tail_transfers.first().unwrap().name, "slow");
+    assert_eq!(
+        result
+            .tail_transfers
+            .iter()
+            .filter(|t| t.name.starts_with("fast-"))
+            .count(),
+        1
+    );
+    for name in ["fast-a", "fast-b"] {
+        assert_eq!(
+            std::fs::read(root.join("resources").join(name)).unwrap(),
+            b"fast"
+        );
+        std::fs::remove_file(root.join("resources").join(name)).unwrap();
+    }
+    std::fs::remove_file(cache.join(format!("{fast}.blob"))).unwrap();
+    let repaired = InstallOrchestrator::new(manager(), FakeSidecars::failing(), config)
+        .install(input, InstallOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(repaired.bytes_downloaded, 0);
+    assert_eq!(server.hits(&fast_route), 1);
+    for name in ["fast-a", "fast-b"] {
+        assert_eq!(
+            std::fs::read(root.join("resources").join(name)).unwrap(),
+            b"fast"
+        );
+    }
+}
+
+// Replay an existing map_to_resources index against its own objects on loopback.
+// Originals are read-only; downloads, transaction and game root are isolated.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+#[ignore = "set YLMCL_REPLAY_ASSET_INDEX to an installed legacy asset index"]
+async fn replay_local_legacy_assets_while_one_object_is_held() {
+    let file =
+        PathBuf::from(std::env::var_os("YLMCL_REPLAY_ASSET_INDEX").expect("missing local index"));
+    let objects_dir = file.parent().unwrap().parent().unwrap().join("objects");
+    let index = std::fs::read(&file).unwrap();
+    let doc: serde_json::Value = serde_json::from_slice(&index).unwrap();
+    assert_eq!(doc["map_to_resources"], true);
+    let objects = doc["objects"].as_object().unwrap();
+    let mut routes = HashSet::new();
+    let mut held = ("", 0);
+    let server = MockServer::start().await;
+    for entry in objects.values() {
+        let hash = entry["hash"].as_str().unwrap();
+        assert!(hash.len() == 40 && hash.bytes().all(|b| b.is_ascii_hexdigit()));
+        let route = format!("/{}/{hash}", &hash[..2]);
+        if !routes.insert(route.clone()) {
+            continue;
+        }
+        let bytes = std::fs::read(objects_dir.join(&route[1..])).unwrap();
+        assert_eq!(sha1_hex(&bytes), hash);
+        if bytes.len() > held.1 {
+            held = (hash, bytes.len());
+        }
+        server.set_body(&route, bytes);
+    }
+    assert!(routes.len() > 1);
+    let gate = server.gate(&format!("/{}/{}", &held.0[..2], held.0));
+    let expected_before = objects.values().filter(|v| v["hash"] != held.0).count();
+    server.set_body("/index", index.clone());
+    server.set_body("/client", b"client");
+    server.set_body("/lib", b"lib");
+    let (_dir, root, home) = temp_root();
+    let base = root.canonicalize().unwrap();
+    let plan = indexed_plan(&root, &home, &server, &index);
+    let config = OrchestratorConfig {
+        asset_base_url: Some(server.base.clone()),
+        ..Default::default()
+    };
+    let download = DownloadManager::new(DownloadConfig {
+        first_byte_timeout: Duration::from_secs(90),
+        ..Default::default()
+    })
+    .unwrap();
+    let (tx, mut rx) = tokio::sync::mpsc::channel(objects.len() * 8 + 64);
+    let job = tokio::spawn(async move {
+        InstallOrchestrator::new(download, FakeSidecars::failing(), config)
+            .install(
+                InstallInput {
+                    plan,
+                    instance: instance(),
+                },
+                InstallOptions {
+                    progress: Some(tx),
+                    ..Default::default()
+                },
+            )
+            .await
+    });
+    let mut before = 0;
+    tokio::time::timeout(Duration::from_secs(60), async {
+        while before < expected_before {
+            if let InstallEvent::FileStaged { target, .. } =
+                rx.recv().await.expect("closed before slow object")
+            {
+                if target.starts_with(base.join("resources")) {
+                    before += 1;
+                }
+            }
+        }
+    })
+    .await
+    .expect("unrelated paths must not wait for held object");
+    assert!(!root.join("resources").exists());
+    gate.notify_one();
+    let result = job.await.unwrap().unwrap();
+    assert_eq!(result.tail_transfers.len(), routes.len().min(8));
+    assert!(routes.iter().all(|r| server.hits(r) == 1));
+    for (name, value) in objects {
+        let safe = SafeRelativePath::parse(name).unwrap();
+        assert_eq!(
+            sha1_hex(&std::fs::read(root.join("resources").join(safe.as_str())).unwrap()),
+            value["hash"]
+        );
+    }
+    println!("{} unique HTTP objects; {} paths staged before releasing the final object; all {} paths verified", routes.len(), before, objects.len());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn download_error_aborts_transaction_and_leaves_no_marker() {
     let (_dir, root, home) = temp_root();
@@ -3921,6 +4141,65 @@ async fn the_circuit_breaker_aborts_in_flight_requests() {
 /// well under that proves the abort actually reached the requests.
 fn elapses_far_below_the_stalled_timeout(elapsed: Duration, stalled: usize) -> bool {
     stalled > 0 && elapsed < Duration::from_secs(5)
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn shared_acquisition_failure_reports_each_target_without_another_request() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    let url = server.url("/fail");
+    let mut plan = base_plan(
+        &root,
+        &home,
+        planned(
+            FileRole::ClientJar,
+            TargetRoot::GameDir,
+            "client.jar",
+            &url,
+            b"same",
+        ),
+    );
+    plan.libraries.push(planned(
+        FileRole::Library,
+        TargetRoot::LibrariesDir,
+        "copy.jar",
+        &url,
+        b"same",
+    ));
+    let orch = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig {
+            prefetch_concurrency: 0,
+            ..Default::default()
+        },
+    );
+    let err = orch
+        .install(
+            InstallInput {
+                plan,
+                instance: instance(),
+            },
+            Default::default(),
+        )
+        .await
+        .unwrap_err();
+    let OrchestratorError::FilesFailed {
+        failures,
+        circuit_breaker,
+    } = err
+    else {
+        panic!("{err:?}")
+    };
+    assert!(circuit_breaker.is_none());
+    assert_eq!(failures.len(), 2);
+    assert!(failures.iter().any(|f| f.target.ends_with("client.jar")));
+    assert!(failures
+        .iter()
+        .any(|f| f.target.ends_with("libraries/copy.jar")));
+    assert_eq!(server.hits("/fail"), 1);
+    assert!(!root.join("versions/test/test.json").exists());
+    assert_no_transaction_leftovers(&root);
 }
 
 #[tokio::test(flavor = "multi_thread")]

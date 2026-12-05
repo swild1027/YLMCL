@@ -77,6 +77,15 @@ Windows 原生构建需要 Rust 1.89+（MSVC 工具链，以锁定依赖要求�
 | 内嵌前端的 Windows 可执行文件 | `pnpm native:build`（frontend，Tauri 自动构建 native 前端） |
 | CLI release | `cargo build --release -p ylmcl-cli --locked`（仓库根） |
 
+### 下载收尾与旧版路径回归
+
+资源复用用 `registered_root_supplies_verified_assets_without_a_material_index` 从公开实例服务验证；`cargo test --locked -p ylmcl-download --test asset_routes` 验证双来源请求选择、保留断点、备用源缺失、损坏供体和越界目录。额外的 `compare_a_suddenly_slow_last_asset -- --ignored --nocapture` 只对照受控慢源，不当作公网测速。编排层 `verification_hands_off_an_inflight_cache_only_request_without_waiting_for_its_body` 用门控验证“验盘未完就开始获取，响应未完也能交接”。
+
+Fabulously Optimized 5.2.8 的原始 MRPACK 带显式 ZIP 目录；目录可解压，但不应进入修复材料的文件指纹表。回归保留目录及普通配置文件，不以删除用户归档中的目录来绕开错误。
+
+`cargo test --locked -p ylmcl-orchestrator --test install_orchestrator ready_paths_stage_before` 用回环服务扣住一个响应，先验其他路径已暂存、尚未发布，再验最终内容和无缓存修复。不按绝对耗时判断。
+如有本机已安装的 `map_to_resources` 样本，可把 `YLMCL_REPLAY_ASSET_INDEX` 指向其 `assets/indexes/*.json`，执行 `cargo test --locked -p ylmcl-orchestrator --test install_orchestrator replay_local_legacy -- --ignored --nocapture`。只读索引及相邻对象，在临时目录重放；检验每份内容的请求数、放行最后一个对象之前的就绪路径及最终逐文件 SHA-1。这不是公网测速或游戏窗口验收。
+
 ## Windows 原生验收
 
 源工作区可能带 Low 标签。用 `pwsh -File scripts/stage-native.ps1 -SourceExe '<本次 exe 的绝对路径>'` 暂存同字节普通用户副本，核对 SHA、前端来源和实际进程令牌。完整性检查见 `scripts/windows-integrity.cs`，已知环境问题按需查[失败事实](../agents/FAILURES.md)。

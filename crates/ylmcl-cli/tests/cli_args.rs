@@ -344,6 +344,7 @@ fn outcome_serializes_to_the_done_contract() {
         },
         bytes_downloaded: 6,
         asset_objects: 7,
+        tail_transfers: vec![],
         concurrency: ConcurrencyReport::fixed(16, "test fixture"),
         quarantined: Vec::new(),
         quarantine_left_behind: Vec::new(),
@@ -368,6 +369,7 @@ fn outcome_serializes_to_the_done_contract() {
             },
             "bytes_downloaded": 6,
             "asset_objects": 7,
+            "tail_transfers": [],
             "concurrency": {
                 "initial": 16,
                 "final_level": 16,
@@ -424,6 +426,7 @@ fn every_install_event_is_classified_explicitly_and_only_failed_is_terminal() {
             sha1: hash.clone(),
         },
         InstallEvent::FileStarted {
+            logical_name: None,
             id: 1,
             role: FileRole::ClientJar,
             target: PathBuf::from("client.jar"),
