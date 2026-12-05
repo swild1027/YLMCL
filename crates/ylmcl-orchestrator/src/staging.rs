@@ -108,6 +108,7 @@ pub struct TailTransfer {
     pub name: String,
     pub host: Option<String>,
     pub attempt: u32,
+    pub switched_slow_tail: bool,
     // None when an earlier prefetch owns the request.
     pub picked_after_ms: Option<u64>,
     pub before_request_ms: Option<u64>,
@@ -145,6 +146,7 @@ impl TransferTail {
                     name: name(),
                     host: ylmcl_download::host_of(&report.source_url),
                     attempt: report.attempts,
+                    switched_slow_tail: report.switched_slow_tail,
                     picked_after_ms: picked.map(|p| ms(p, batch)),
                     before_request_ms: picked.map(|p| ms(t.requested, p)),
                     first_byte_ms: ms(t.first_byte, t.requested),

@@ -48,7 +48,7 @@ try {
           } : {}),
           execution: { activity: null, failed_files: [], failed_files_dropped: 0 },
           stages: window.installed ? [{id:"asset_mapping",state:"done",completed:2,total:2,unit:"files"}] : [], previous_attempts: [], network_bytes: 0,
-          result: window.installed ? {tail_transfers:[{name:"music/fixture",host:"local.test",picked_after_ms:1,before_request_ms:20,first_byte_ms:2100,body_ms:80,publish_ms:5}]} : null,
+          result: window.installed ? {tail_transfers:[{name:"music/fixture",host:"local.test",picked_after_ms:1,before_request_ms:20,switched_slow_tail:true,first_byte_ms:2100,body_ms:80,publish_ms:5}]} : null,
         };
         if (cmd === "list_game_catalog")
           return {
@@ -248,7 +248,7 @@ try {
   await page.getByText(/查看安装过程 · 1 个阶段/).click();
   await page.getByText("整理本地资源路径",{exact:true}).waitFor();
   await page.getByText("文件与技术日志",{exact:true}).click();
-  await page.getByText(/music\/fixture.*local.test.*2.1 s.*80 ms/).waitFor();
+  await page.getByText(/music\/fixture.*local.test.*曾因慢速换源.*2.1 s.*80 ms/).waitFor();
   if (process.env.SCREENSHOT_DIR) await page.locator(".native-job-log[open]").screenshot({ path: process.env.SCREENSHOT_DIR + "/download-tail-log.png" });
   await page.getByRole("button",{name:"启动游戏「Survival」",exact:true}).click();
   await page.waitForFunction(()=>window.__calls.some(c=>c.cmd==="launch_instance"));

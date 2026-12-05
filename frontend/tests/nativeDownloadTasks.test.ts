@@ -193,4 +193,6 @@ test("local paths and measured HTTP tail use distinct labels, old tasks need no 
   const lines = downloadTailNotes({tail_transfers: [sample, {...sample, picked_after_ms: null, before_request_ms: null}]});
   assert.match(lines[0], /music\/song.*0 ms.*15 ms.*2.0 s.*7 ms.*9 ms/);
   assert.match(lines[1], /预取/);
+  assert.doesNotMatch(lines[0], /曾因慢速换源/);
+  assert.match(downloadTailNotes({tail_transfers: [{...sample, switched_slow_tail: true}]})[0], /曾因慢速换源/);
 });

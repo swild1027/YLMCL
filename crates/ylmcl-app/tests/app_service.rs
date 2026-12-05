@@ -2639,3 +2639,40 @@ fn whole_install_recovers_without_touching_the_world() {
 
 #[path = "support/pack_launch_matrix.rs"]
 mod pack_launch_matrix;
+
+#[tokio::test]
+async fn registered_root_supplies_verified_assets_without_a_material_index() {
+    let dir = scratch_game_dir();
+    let donor = dir.path().join("external");
+    std::fs::create_dir_all(donor.join("versions/classic")).unwrap();
+    std::fs::write(
+        donor.join("versions/classic/classic.json"),
+        br#"{"id":"classic","mainClass":"example.Game","libraries":[]}"#,
+    )
+    .unwrap();
+    let relative = format!("assets/objects{}", object_path());
+    let old = donor.join(&relative);
+    std::fs::create_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&old, OBJECT).unwrap();
+    let server = MockServer::start().await;
+    serve_install(&server, "/client");
+    // Deliberately break the HTTP source. Only the registered pool can satisfy this digest.
+    server.set_status(&object_path(), 404, vec![]);
+    let data = dir.path().join("data");
+    let service = AppService::new(AppConfig {
+        data_dir: Some(data.clone()),
+        ..config(&server)
+    })
+    .unwrap();
+    service
+        .add_version_root(ylmcl_contract::AddVersionRootRequest { path: donor })
+        .unwrap();
+    let game = dir.path().join("new-game");
+    let job = service.start_install(request(&game)).unwrap();
+    let result = service.wait(&job.job_id).await.unwrap();
+    assert!(matches!(result, JobOutcome::Succeeded(_)), "{result:?}");
+    assert_eq!(std::fs::read(game.join(&relative)).unwrap(), OBJECT);
+    std::fs::write(game.join(relative), b"changed only in new instance").unwrap();
+    assert_eq!(std::fs::read(old).unwrap(), OBJECT);
+    assert!(!data.join("material-library.json").exists());
+}

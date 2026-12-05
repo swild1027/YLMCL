@@ -79,6 +79,7 @@ pub struct RankedSource {
 
 #[derive(Debug, Default)]
 struct HostState {
+    asset_cost: crate::asset_route::RouteCost,
     failures: Vec<Instant>,
     cooldown_until: Option<Instant>,
     server_deadline: Option<Instant>,
@@ -197,9 +198,106 @@ impl SourceHealth {
         sources: &[String],
         now: Instant,
     ) -> (Vec<(usize, String)>, Vec<CoolingHost>) {
+        Self::split_ranked(self.rank(sources, now))
+    }
+
+    pub(crate) fn record_asset_sample(
+        &self,
+        url: &str,
+        now: Instant,
+        first: Duration,
+        span: Duration,
+        bytes_after_first: u64,
+    ) {
+        if let Some(key) = origin_of(url) {
+            self.hosts
+                .lock()
+                .unwrap()
+                .entry(key)
+                .or_default()
+                .asset_cost
+                .sample(now, first, span, bytes_after_first);
+        }
+    }
+
+    pub(crate) fn available_for_asset(
+        &self,
+        sources: &[String],
+        now: Instant,
+        remaining: u64,
+        load: &HashMap<String, f64>,
+    ) -> (Vec<(usize, String)>, Vec<CoolingHost>) {
+        let ranked = self.rank(sources, now);
+        let hosts = self.hosts.lock().unwrap();
+        let mut rows: Vec<_> = ranked
+            .into_iter()
+            .map(|r| {
+                let key = origin_of(&r.source);
+                let waves = key
+                    .as_ref()
+                    .and_then(|k| load.get(k))
+                    .copied()
+                    .unwrap_or_default();
+                let cost = key
+                    .as_ref()
+                    .and_then(|k| hosts.get(k))
+                    .and_then(|h| h.asset_cost.seconds(now, remaining, waves));
+                (r, waves, cost)
+            })
+            .collect();
+        drop(hosts);
+        // rank() has already separated cooldown and failure tiers. Never let a
+        // timing prediction override health, and never compare unlike evidence.
+        for tier in
+            rows.chunk_by_mut(|a, b| a.0.cooling == b.0.cooling && a.0.failures == b.0.failures)
+        {
+            let measured = tier.iter().all(|r| r.2.is_some());
+            tier.sort_by(|a, b| {
+                if measured {
+                    a.2.unwrap().total_cmp(&b.2.unwrap())
+                } else {
+                    (a.1 > 0.).cmp(&(b.1 > 0.))
+                }
+                .then_with(|| a.0.index.cmp(&b.0.index))
+            });
+        }
+        Self::split_ranked(rows.into_iter().map(|r| r.0).collect())
+    }
+
+    pub(crate) fn tail_route(
+        &self,
+        alternatives: &[(usize, String)],
+        selected: &str,
+        responding: &str,
+        size: u64,
+        now: Instant,
+    ) -> Option<(usize, f64)> {
+        let current = origin_of(responding)?;
+        let selected = origin_of(selected)?;
+        let hosts = self.hosts.lock().unwrap();
+        alternatives
+            .iter()
+            .filter_map(|(i, url)| {
+                let key = origin_of(url)?;
+                let h = hosts.get(&key)?;
+                if key == current
+                    || key == selected
+                    || h.cooldown_until.is_some_and(|t| t > now)
+                    || h.failures
+                        .iter()
+                        .any(|t| now.saturating_duration_since(*t) <= self.config.failure_window)
+                {
+                    return None;
+                }
+                h.asset_cost.seconds(now, size, 0.).map(|cost| (*i, cost))
+            })
+            .min_by(|a, b| a.1.total_cmp(&b.1))
+    }
+
+    fn split_ranked(ranked: Vec<RankedSource>) -> (Vec<(usize, String)>, Vec<CoolingHost>) {
         let mut available = Vec::new();
         let mut cooling = Vec::new();
-        for item in self.rank(sources, now) {
+        for item in ranked {
             if item.cooling {
                 cooling.push(CoolingHost {
                     host: host_of(&item.source).unwrap_or_else(|| item.source.clone()),
@@ -419,6 +517,38 @@ mod tests {
 
     fn source(host: &str, path: &str) -> String {
         format!("https://{host}{path}")
+    }
+
+    #[test]
+    fn asset_ranking_respects_health_freshness_and_real_demand() {
+        let health = SourceHealth::new(config());
+        let now = Instant::now();
+        let urls = [
+            source("preferred.test", "/file"),
+            source("alternate.test", "/file"),
+        ];
+        let empty = HashMap::new();
+        let mut load = HashMap::new();
+        load.insert(origin_of(&urls[0]).unwrap(), 1.);
+        let choose = |at, load: &HashMap<String, f64>| {
+            health.available_for_asset(&urls, at, 1024, load).0[0].0
+        };
+        assert_eq!(choose(now, &empty), 0);
+        assert_eq!(choose(now, &load), 1);
+        for _ in 0..3 {
+            health.record_asset_sample(
+                &urls[0],
+                now,
+                Duration::from_millis(500),
+                Duration::ZERO,
+                0,
+            );
+            health.record_asset_sample(&urls[1], now, Duration::from_millis(10), Duration::ZERO, 0);
+        }
+        assert_eq!(choose(now, &empty), 1);
+        health.record_failure(&urls[1], now);
+        assert_eq!(choose(now, &empty), 0);
+        assert_eq!(choose(now + Duration::from_secs(360), &empty), 0);
     }
 
     #[test]

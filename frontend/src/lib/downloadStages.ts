@@ -146,6 +146,7 @@ export function downloadTailNotes(result: unknown): string[] {
     const picked = duration(row.picked_after_ms), wait = duration(row.before_request_ms);
     const setup = picked && wait ? "批次开始后 " + picked + " 选中，请求前 " + wait : "预取";
     return [row.name + (typeof row.host === "string" ? " · " + row.host : "") + "：" + setup
+      + (row.switched_slow_tail === true ? "；曾因慢速换源" : "")
       + "；请求至首个数据块 " + first + "，首末数据块间隔 " + body + "，末块至校验发布 " + publish];
   });
 }

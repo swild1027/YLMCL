@@ -69,6 +69,10 @@ impl MaterialLookup {
         if self.whole.get(sha).is_some_and(|file| file.size == size) {
             return size;
         }
+        self.mapped_bytes(sha, size)
+    }
+
+    fn mapped_bytes(&self, sha: &str, size: u64) -> u64 {
         self.maps
             .get(sha)
             .filter(|map| map.size == size)
@@ -95,6 +99,43 @@ impl MaterialLookup {
     }
 }
 
+/// A per-install snapshot of existing object stores. No tree is enumerated.
+#[derive(Clone, Debug, Default)]
+pub struct AssetObjectSources(Option<Arc<ObjectStores>>);
+
+#[derive(Debug)]
+struct ObjectStores {
+    roots: Vec<Arc<PathBuf>>,
+    readers: tokio::sync::Semaphore,
+}
+
+impl AssetObjectSources {
+    pub fn from_game_dirs(dirs: impl IntoIterator<Item = PathBuf>) -> Self {
+        let mut roots = Vec::new();
+        for dir in dirs {
+            let Ok(game) = fs::canonicalize(dir) else {
+                continue;
+            };
+            let Ok(objects) = fs::canonicalize(game.join("assets/objects")) else {
+                continue;
+            };
+            if objects.starts_with(&game)
+                && objects.is_dir()
+                && !roots.iter().any(|r: &Arc<PathBuf>| **r == objects)
+            {
+                roots.push(Arc::new(objects));
+            }
+        }
+        Self((!roots.is_empty()).then(|| {
+            Arc::new(ObjectStores {
+                roots,
+                readers: tokio::sync::Semaphore::new(4),
+            })
+        }))
+    }
+}
+
+#[derive(Clone, Copy)]
 pub(crate) struct Assembly<'a> {
     pub sha: &'a str,
     pub size: Option<u64>,
@@ -107,27 +148,91 @@ impl crate::DownloadManager {
     pub(crate) async fn assemble_material(
         &self,
         q: Assembly<'_>,
+        stores: Option<&AssetObjectSources>,
         token: crate::CancelToken,
         network: &mut u64,
     ) -> Result<Option<crate::DownloadReport>, crate::DownloadError> {
+        if let Some(whole) = self.materials.whole.get(q.sha) {
+            if let Some(report) = self
+                .assemble_from(q, &token, network, Some(whole), None)
+                .await?
+            {
+                return Ok(Some(report));
+            }
+        }
+        if let Some(stores) = stores {
+            if let Some(report) = self.borrow_asset_object(stores, q, &token, network).await? {
+                return Ok(Some(report));
+            }
+        }
+        self.assemble_from(q, &token, network, None, self.materials.maps.get(q.sha))
+            .await
+    }
+
+    async fn borrow_asset_object(
+        &self,
+        sources: &AssetObjectSources,
+        q: Assembly<'_>,
+        token: &crate::CancelToken,
+        network: &mut u64,
+    ) -> Result<Option<crate::DownloadReport>, crate::DownloadError> {
+        let Some(stores) = &sources.0 else {
+            return Ok(None);
+        };
+        // q.sha is a normalized, validated SHA-1, never a manifest path.
+        let abort = self.abort_handle();
+        let _reader = tokio::select! {
+            biased;
+            _ = abort.wait() => return Err(crate::DownloadError::CircuitOpen { url:"asset-object".into() }),
+            _ = token.wait() => return Err(crate::DownloadError::Cancelled { url:"asset-object".into() }),
+            p = stores.readers.acquire() => p.expect("object store is never closed"),
+        };
+        for root in &stores.roots {
+            self.material_ready(token).await?;
+            let path = root.join(&q.sha[..2]).join(q.sha);
+            let Ok(meta) = tokio::fs::symlink_metadata(&path).await else {
+                continue;
+            };
+            if !meta.is_file() {
+                continue;
+            }
+            let donor = DonorFile {
+                path,
+                root: root.clone(),
+                size: meta.len(),
+            };
+            if let Some(report) = self
+                .assemble_from(q, token, network, Some(&donor), None)
+                .await?
+            {
+                return Ok(Some(report));
+            }
+        }
+        Ok(None)
+    }
+
+    async fn assemble_from(
+        &self,
+        q: Assembly<'_>,
+        token: &crate::CancelToken,
+        network: &mut u64,
+        whole: Option<&DonorFile>,
+        map: Option<&MaterialMap>,
+    ) -> Result<Option<crate::DownloadReport>, crate::DownloadError> {
         use tokio::io::{AsyncReadExt, AsyncSeekExt};
-        let whole = self.materials.whole.get(q.sha);
-        let map = self.materials.maps.get(q.sha);
         let Some(size) = whole.map(|f| f.size).or_else(|| map.map(|m| m.size)) else {
             return Ok(None);
         };
-        if q.size.is_some_and(|n| n != size) || q.maximum.is_some_and(|n| size > n) || size == 0 {
+        if q.size.is_some_and(|n| n != size)
+            || q.maximum.is_some_and(|n| size > n)
+            || (size == 0 && whole.is_none())
+        {
             return Ok(None);
         }
-        if whole.is_none() && self.materials.reusable_bytes(q.sha, size) < size.div_ceil(4) {
+        if whole.is_none() && self.materials.mapped_bytes(q.sha, size) < size.div_ceil(4) {
             return Ok(None);
         }
         let started = std::time::Instant::now();
-        let mut out = ylmcl_storage::atomic::AtomicFile::create(
-            q.destination,
-            ylmcl_storage::Integrity::sha1(q.sha, Some(size))?,
-        )
-        .await?;
         let mut file = match whole {
             Some(f) => match f.open().await {
                 Ok(reader) => Some(reader),
@@ -135,12 +240,17 @@ impl crate::DownloadManager {
             },
             None => None,
         };
+        let mut out = ylmcl_storage::atomic::AtomicFile::create(
+            q.destination,
+            ylmcl_storage::Integrity::sha1(q.sha, Some(size))?,
+        )
+        .await?;
         let mut buf = vec![0; MAX_BLOCK_BYTES.min(size as usize)];
         let mut requests = 0;
         let mut index = 0;
         let mut offset = 0;
         while offset < size {
-            self.material_ready(&token).await?;
+            self.material_ready(token).await?;
             let n = if file.is_some() {
                 (size - offset).min(MAX_BLOCK_BYTES as u64) as usize
             } else {
@@ -182,7 +292,7 @@ impl crate::DownloadManager {
                         .fetch_bytes_inner(
                             q.source,
                             expected,
-                            &token,
+                            token,
                             Some((offset, finish - 1, size)),
                             network,
                         )
@@ -204,7 +314,7 @@ impl crate::DownloadManager {
             index += 1;
             offset += n as u64;
         }
-        self.material_ready(&token).await?;
+        self.material_ready(token).await?;
         match out.commit().await {
             Ok(()) => Ok(Some(crate::DownloadReport {
                 source_index: 0,
@@ -219,6 +329,7 @@ impl crate::DownloadManager {
                 } else {
                     "material-map+origin".into()
                 },
+                switched_slow_tail: false,
                 body_timing: None,
                 suggested_file_name: None,
             })),

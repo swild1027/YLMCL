@@ -324,6 +324,23 @@ async fn prepare(
     preview_scratch: Option<&Path>,
 ) -> Result<PreparedInstall, CommandError> {
     let mut orchestrator_config = config.orchestrator_config(settings);
+    if let Some(data) = config.data_dir.clone() {
+        orchestrator_config.asset_object_sources = tokio::task::spawn_blocking(move || {
+            // Donors are optional. A damaged registry must not make a valid
+            // installation impossible or hide an error in its own target.
+            let mut dirs = crate::version_pools::registered_paths(&data).unwrap_or_else(|e| {
+                eprintln!("cannot read external asset roots: {}", e.message);
+                vec![]
+            });
+            match crate::instances::load_registry(&data) {
+                Ok(registry) => dirs.extend(registry.instances.iter().map(|i| i.game_dir())),
+                Err(e) => eprintln!("cannot read instance asset roots: {}", e.message),
+            }
+            ylmcl_download::materials::AssetObjectSources::from_game_dirs(dirs)
+        })
+        .await
+        .map_err(|e| CommandError::new(ErrorCode::InstallFailed, e.to_string()))?;
+    }
     let download = runtime
         .manager(orchestrator_config.download.clone())
         .map_err(|error| {

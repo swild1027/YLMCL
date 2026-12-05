@@ -462,6 +462,7 @@ pub fn outcome_to_json(outcome: &InstallOutcome) -> Value {
         "tail_transfers": outcome.tail_transfers.iter().map(|t| json!({
             "name": t.name, "host": t.host, "attempt": t.attempt,
             "picked_after_ms": t.picked_after_ms, "before_request_ms": t.before_request_ms,
+            "switched_slow_tail": t.switched_slow_tail,
             "first_byte_ms": t.first_byte_ms, "body_ms": t.body_ms, "publish_ms": t.publish_ms,
         })).collect::<Vec<_>>(),
         "quarantined": outcome.quarantined.iter().map(|path| path_string(path)).collect::<Vec<_>>(),

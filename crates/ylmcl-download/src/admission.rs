@@ -191,6 +191,40 @@ impl Admission {
         origin.metrics.bytes += bytes;
         origin.received_bytes += bytes;
     }
+    pub(crate) fn tail_candidates(&self, routes: &[(usize, String)]) -> Vec<(usize, String)> {
+        let active = self.active.lock().unwrap();
+        if active.total > 2 || !active.waiting.is_empty() {
+            return vec![];
+        }
+        routes
+            .iter()
+            .filter(|(_, s)| {
+                Url::parse(s).is_ok_and(|url| {
+                    let key = url.origin().ascii_serialization();
+                    active.by_origin.get(&key).copied().unwrap_or(0) < active.origin_limit(&key)
+                })
+            })
+            .cloned()
+            .collect()
+    }
+
+    /// Approximate work ahead of a newly admitted request at each permitted origin.
+    pub(crate) fn queued_waves(&self, sources: &[String]) -> HashMap<String, f64> {
+        let active = self.active.lock().unwrap();
+        let mut result = HashMap::new();
+        for url in sources.iter().filter_map(|s| Url::parse(s).ok()) {
+            let origin = url.origin().ascii_serialization();
+            result.entry(origin).or_insert_with_key(|key| {
+                let limit = active.origin_limit(key).max(1);
+                let queued = active.waiting.iter().filter(|w| &w.origin == key).count();
+                (active.by_origin.get(key).copied().unwrap_or(0) + queued + 1).saturating_sub(limit)
+                    as f64
+                    / limit as f64
+            });
+        }
+        result
+    }
+
     pub(crate) fn snapshots(&self, health: &SourceHealth) -> Vec<OriginActivity> {
         let active = self.active.lock().unwrap();
         let mut queued = std::collections::HashMap::new();
