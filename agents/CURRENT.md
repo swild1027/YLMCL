@@ -2,6 +2,16 @@
 
 ## 主仓
 
+本地主仓 `dev/main`、分支 `main` 已从 `2a294b9` 快进至产品 `ac1d9d18f509ddc665121cce83b0950682fb3bef`。包含完整下载候选 `ffdbd52`、Java 探路接口对齐 `a6cf88f`、受管发布对账 `31646d1` 和整合包修复计划 `ac1d9d1`。无需再合并这两条分支。没有推送、发行、换 GUI 或内置资源索引。
+
+**现场。** `../trees/backend-reconcile`（`codex/backend-reconcile@ac1d9d1`）和 `../trees/download-tail-flow`（`codex/download-tail-flow@ffdbd52`）保留原引用。主仓原有 33 个产品文件修改和 2 个未跟踪的 VersionArtwork 文件仍留在工作区，未混入提交；其余一份先前未提交的候选交接由本状态替换。五处路径交叠，下载准入和管理器保留按请求累计字节的并行改法及本轮选源、续传功能；ZIP 读取与两个前端文件也保留双方差异。
+
+**验收。** 在 `../trees/verify-merge-1659a2f8`（独立验证树、分离 HEAD `ac1d9d1`，含并行改动副本）验证了与合回时主仓一致的组合代码。根 Rust nextest 962 通过、15 跳过；另跑提交硬退出、20 次测试 JVM 和旧版资源对象隔离回放；前端 135 项、原生模式前端构建、Edge 下载/资源流程及独立 Tauri 编译通过。服主套件与 IPC 在根工作区覆盖，未重新做真实建服、真实游戏进世界或桌面发行。
+
+**证据。** 本次未提交文件核对、冲突原件和日志在 `lab/diagnostics/runs/merge-backend-main-1659a2f8/`。下载引擎实物与慢源对照见 `lab/history/asset-specialization-473e5a3/`，故障注入与 CLI 对账见 `lab/diagnostics/runs/managed-publication-reconcile-2a294b9/`。本次没有生成新的可分发体验版。
+
+## 上一份桌面体验制品
+
 主仓 `dev/main`、分支 `main`。产品 Java 选源 `b4afb3e74cdeaec3bd5d7daa8dc4688319d1e381`，干净构建所需的深扫代码位置修复 `fd767ce1d35b4a466cbe66d3c6b6e70f91bbf4d8`。Windows x64：Temurin 在 GitHub、清华、中科大和南阳理工之间按 ZIP 短样本排序，自动补装另以 Azul Zulu 同大版本正式版参与；手动选定发行版不换厂商。共享下载/续传与校验，原有兼容本机 Java 优先。服主建服准备 Java、玩家和加载器安装共用自动入口；未跑真实完整建服或进入 Minecraft 世界。详细边界见 [F120](FAILURES.md#f120--java-的单源慢路与厂商-api-的近似大小)。
 
 **验收。** 独立树 `../trees/java-source-verification`，分支 `codex/java-source-verification`，HEAD `83a04a32dc236170f735b7f1de64503e71dffc78`，与产品 `fd767ce` 文件内容相同，干净。32 项 Java 回归、17 项扫描回归、启动规划和 20 次真实测试 JVM、版本库 Edge 回归、公网 Java 8 自动选源至安装约 12 秒并执行 `java -version`、独立执行经官方 SHA-256 校验的 Zulu Java 8。3 个国内镜像完整 ZIP 均符合 Temurin 官方 SHA-256。证据统一在 `lab/diagnostics/runs/20261204-java-sources/`。
