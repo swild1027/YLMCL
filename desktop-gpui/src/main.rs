@@ -22,6 +22,9 @@ use ylmcl_contract::{LaunchRequest, LaunchStage, LaunchState};
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Player,
+    Library,
+    Manage,
+    Resources,
     Catalog,
     Transfers,
     Operator,
@@ -47,7 +50,21 @@ struct Desktop {
     _search_events: Subscription,
     _identity_events: Subscription,
     page: Page,
+    browse_return: Page,
+    browse_focus: Option<FocusHandle>,
+    browse_scroll: Point<Pixels>,
+    scroll: ScrollHandle,
     shelf: Option<player::Shelf>,
+    manager: Option<Entity<player::manage::Manage>>,
+    manage_from: Page,
+    library_search: Entity<component::input::InputState>,
+    _library_sub: Subscription,
+    pools: Option<Result<ylmcl_contract::ListVersionPoolsResponse, String>>,
+    pool_epoch: u64,
+    only_favorites: bool,
+    resources: Option<Entity<player::resources::Resources>>,
+    resource_art: [Arc<Image>; 3],
+    return_focus: Option<FocusHandle>,
     catalog: Option<Entity<catalog::Catalog>>,
     catalog_sub: Option<Subscription>,
     transfers: Option<Entity<transfers::Transfers>>,
@@ -151,6 +168,13 @@ impl Desktop {
                 cx.notify()
             }
         });
+        let library_search = cx
+            .new(|cx| component::input::InputState::new(window, cx).placeholder("查找名称或版本"));
+        let _library_sub = cx.subscribe(&library_search, |_, _, e, cx| {
+            if matches!(e, component::input::InputEvent::Change) {
+                cx.notify()
+            }
+        });
         let portrait = cx.new(|cx| {
             let mut p = portrait::Portrait::new(service.clone(), runtime.clone(), data.clone(), cx);
             p.bind_window(window, cx);
@@ -175,7 +199,21 @@ impl Desktop {
             data,
             send,
             page: Page::Player,
+            browse_return: Page::Player,
+            browse_focus: None,
+            browse_scroll: point(px(0.), px(0.)),
+            scroll: ScrollHandle::new(),
             shelf: None,
+            library_search,
+            _library_sub,
+            pools: None,
+            pool_epoch: 0,
+            only_favorites: false,
+            resources: None,
+            resource_art: player::resources::items(),
+            manager: None,
+            manage_from: Page::Player,
+            return_focus: None,
             catalog: None,
             catalog_sub: None,
             transfers: None,
@@ -243,11 +281,34 @@ impl Desktop {
             }));
             self.transfers = Some(t);
         }
+        if self.page != Page::Transfers {
+            self.browse_return = self.page;
+            self.browse_scroll = self.scroll.offset();
+            self.scroll.set_offset(point(px(0.), px(0.)));
+        }
         self.page = Page::Transfers;
         self.transfers
             .as_ref()
             .unwrap()
             .update(cx, |v, cx| v.open(id, cx));
+        cx.notify()
+    }
+    fn return_from_tasks(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.leave_transfers(cx);
+        self.page = self.browse_return;
+        if let Some(c) = self.catalog.as_ref().filter(|_| self.page == Page::Catalog) {
+            c.update(cx, |v, cx| v.enter(w, cx))
+        }
+        let focus = self.browse_focus.take();
+        let offset = self.browse_scroll;
+        let scroll = self.scroll.clone();
+        w.on_next_frame(move |w, cx| {
+            scroll.set_offset(offset);
+            if let Some(f) = focus {
+                f.focus(w, cx)
+            }
+            w.refresh()
+        });
         cx.notify()
     }
     fn observe_new_job(&mut self, id: String, show: bool, cx: &mut Context<Self>) {

@@ -228,7 +228,7 @@ fn state(s: State) -> &'static str {
         State::RequiresResume => "等待继续",
     }
 }
-fn bytes(n: u64) -> String {
+pub(crate) fn bytes(n: u64) -> String {
     if n >= 1024 * 1024 * 1024 {
         format!("{:.1} GiB", n as f64 / 1073741824.)
     } else if n >= 1024 * 1024 {

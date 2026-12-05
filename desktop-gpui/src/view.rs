@@ -2,9 +2,8 @@ use super::{Desktop, Page};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme, Disableable, Theme, ThemeMode,
+        ActiveTheme, Theme, ThemeMode,
         button::{Button, ButtonVariants},
-        input::Input,
     },
     *,
 };
@@ -65,7 +64,7 @@ pub(super) fn install_theme(page: Page, cx: &mut App) {
         t.button_active = t.accent;
         t.button_foreground = t.foreground;
         t.input = t.border;
-        t.font_family = "Segoe UI".into();
+        t.font_family = "Segoe UI Variable Text".into();
         t.font_size = px(14.);
         t.radius = px(7.);
         t.title_bar = t.background;
@@ -73,6 +72,14 @@ pub(super) fn install_theme(page: Page, cx: &mut App) {
     });
 }
 
+pub(crate) fn product_font() -> Font {
+    let mut f = font("Segoe UI Variable Text");
+    f.fallbacks = Some(FontFallbacks::from_fonts(vec![
+        "Segoe UI".into(),
+        "Microsoft YaHei UI".into(),
+    ]));
+    f
+}
 fn brand_glyph(ink: Hsla) -> impl IntoElement {
     canvas(
         |_, _, _| (),
@@ -113,12 +120,6 @@ fn brand_glyph(ink: Hsla) -> impl IntoElement {
         },
     )
     .size(px(21.))
-}
-fn heading(label: &str) -> Div {
-    div()
-        .font_weight(FontWeight::BOLD)
-        .text_size(px(30.))
-        .child(label.to_owned())
 }
 fn subdued(s: impl Into<SharedString>, cx: &App) -> Div {
     div()
@@ -169,234 +170,6 @@ impl Desktop {
         });
         cx.notify()
     }
-
-    fn player_panel(&self, width: f32, cx: &mut Context<Self>) -> Div {
-        let t = cx.theme();
-        let panel = t.secondary;
-        let border = t.border;
-        let shelf = self.shelf.as_ref();
-        let active = shelf.and_then(|s| {
-            s.selected
-                .as_ref()
-                .and_then(|id| s.rows.iter().find(|r| r.instance.id == *id))
-                .or_else(|| s.rows.first())
-        });
-        let mut scene = div()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_w_0()
-            .overflow_hidden()
-            .rounded(px(11.))
-            .border_1()
-            .border_color(border)
-            .bg(panel)
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px((width * 0.17).clamp(116., 218.)))
-                    .child(
-                        img(self.landscape.clone())
-                            .size_full()
-                            .object_fit(ObjectFit::Cover),
-                    )
-                    .child(div().absolute().inset_0().bg(black().opacity(0.24))),
-            );
-        if let Some(row) = active {
-            let item = &row.instance;
-            let id = item.id.clone();
-            let installed = item.installed;
-            let meta = item
-                .components
-                .iter()
-                .map(|part| {
-                    format!(
-                        "{} {}",
-                        match part.id.as_str() {
-                            "game" => "Minecraft",
-                            "fabric" => "Fabric",
-                            "forge" => "Forge",
-                            "neoforge" => "NeoForge",
-                            name => name,
-                        },
-                        part.version
-                    )
-                })
-                .collect::<Vec<_>>()
-                .join(" · ");
-            scene = scene.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_3()
-                    .justify_between()
-                    .p(px(20.))
-                    .child(img(row.art.clone()).size(px(48.)).flex_shrink_0())
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .child(subdued("当前实例", cx))
-                            .child(
-                                div()
-                                    .text_size(px(25.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .child(item.name.clone()),
-                            )
-                            .child(subdued(meta, cx)),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("play")
-                                    .primary()
-                                    .label(if installed {
-                                        "启动游戏"
-                                    } else {
-                                        "安装 / 校验实例"
-                                    })
-                                    .h(px(40.))
-                                    .min_w(px(116.))
-                                    .disabled(
-                                        self.launching || self.player_busy || self.starting_install,
-                                    )
-                                    .on_click(cx.listener(move |this, _, _, cx| {
-                                        if !installed {
-                                            this.install_existing(id.clone(), cx);
-                                            return;
-                                        }
-                                        this.launch(
-                                            id.clone(),
-                                            cx.global::<super::preferences::Preferences>()
-                                                .launch_window,
-                                        );
-                                        cx.notify()
-                                    })),
-                            )
-                            .child(subdued(
-                                self.portrait.read(cx).identity().map_or_else(
-                                    || "正在核对身份".to_owned(),
-                                    |(name, kind, _)| format!("本次使用：{name} · {kind}"),
-                                ),
-                                cx,
-                            )),
-                    ),
-            );
-        } else {
-            scene = scene.child(div().p_5().child(if self.player_busy {
-                "正在读取实例…"
-            } else {
-                "此资料目录没有实例"
-            }));
-        }
-        let query = self.search.read(cx).value().to_lowercase();
-        let mut list = div()
-            .flex()
-            .flex_col()
-            .gap_2()
-            .child(
-                div()
-                    .text_lg()
-                    .font_weight(FontWeight::BOLD)
-                    .child(format!("我的实例　{}", shelf.map_or(0, |s| s.rows.len()))),
-            )
-            .child(Input::new(&self.search));
-        if let Some(s) = shelf {
-            for row in s
-                .rows
-                .iter()
-                .filter(|r| {
-                    query.is_empty()
-                        || r.instance.name.to_lowercase().contains(&query)
-                        || r.instance
-                            .game_version()
-                            .is_some_and(|v| v.contains(&query))
-                })
-                .take(if query.is_empty() { 3 } else { 20 })
-            {
-                let selected = active.is_some_and(|a| a.instance.id == row.instance.id);
-                let id = row.instance.id.clone();
-                list = list.child(
-                    Button::new(SharedString::from(format!("instance-{id}")))
-                        .accessibility_label(row.instance.name.clone())
-                        .ghost()
-                        .w_full()
-                        .h(px(57.))
-                        .justify_start()
-                        .rounded(px(7.))
-                        .when(selected, |b| b.bg(cx.theme().accent))
-                        .disabled(self.player_busy || self.launching)
-                        .child(
-                            div()
-                                .w_full()
-                                .flex()
-                                .items_center()
-                                .gap_3()
-                                .child(img(row.art.clone()).size(px(34.)))
-                                .child(
-                                    div()
-                                        .flex()
-                                        .flex_col()
-                                        .items_start()
-                                        .child(
-                                            div()
-                                                .font_weight(FontWeight::SEMIBOLD)
-                                                .child(row.instance.name.clone()),
-                                        )
-                                        .child(subdued(
-                                            format!(
-                                                "Minecraft {} · {}",
-                                                row.instance.game_version().unwrap_or("—"),
-                                                if row.instance.installed {
-                                                    "已安装"
-                                                } else {
-                                                    "待安装"
-                                                }
-                                            ),
-                                            cx,
-                                        )),
-                                ),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.refresh_player(Some(id.clone()));
-                            cx.notify()
-                        })),
-                );
-            }
-        }
-        let wide = width >= 1080.;
-        div()
-            .flex()
-            .flex_col()
-            .gap_5()
-            .child(heading("开始游戏"))
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(border)
-                    .pt_6()
-                    .flex()
-                    .when(!wide, |d| d.flex_col())
-                    .items_start()
-                    .gap_5()
-                    .child(scene.when(!wide, |s| s.flex_none().w_full()))
-                    .child(
-                        list.when(wide, |d| d.w(relative(0.36)))
-                            .when(!wide, |d| d.w_full()),
-                    ),
-            )
-            .when(!self.player_note.is_empty(), |d| {
-                d.child(subdued(self.player_note.clone(), cx))
-            })
-    }
 }
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -431,6 +204,7 @@ impl Render for Desktop {
                     .child(
                         div()
                             .size(px(36.))
+                            .flex_shrink_0()
                             .rounded(px(8.))
                             .flex()
                             .items_center()
@@ -445,7 +219,7 @@ impl Render for Desktop {
                             .flex()
                             .flex_col()
                             .child(div().text_xl().font_weight(FontWeight::BOLD).child("YLMCL"))
-                            .child(subdued("Minecraft Java Edition", cx)),
+                            .child(subdued("Minecraft Java Edition", cx).text_size(px(11.))),
                     ),
             )
             .child(subdued("游玩", cx).pl_2())
@@ -462,10 +236,21 @@ impl Render for Desktop {
             )
             .child(
                 crate::art::rail_item(
+                    "instance-library",
+                    "游戏实例",
+                    assets::IconName::Box,
+                    self.page == Page::Library || self.page == Page::Manage,
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.open_library(w, cx))),
+            )
+            .child(
+                crate::art::rail_item(
                     "game-catalog",
                     "下载游戏",
                     assets::IconName::Download,
-                    self.page == Page::Catalog,
+                    matches!(self.page, Page::Catalog | Page::Resources),
                     false,
                     cx,
                 )
@@ -584,7 +369,7 @@ impl Render for Desktop {
         div()
             .size_full()
             .flex()
-            .font_family("Segoe UI")
+            .font(product_font())
             .text_color(cx.theme().foreground)
             .bg(cx.theme().background)
             .child(nav)
@@ -605,6 +390,9 @@ impl Render for Desktop {
                                 .child(subdued(
                                     match self.page {
                                         Page::Player => "开始游戏",
+                                        Page::Library => "游戏实例",
+                                        Page::Manage => "管理实例",
+                                        Page::Resources => "下载中心",
                                         Page::Transfers => "下载任务",
                                         _ => "下载游戏",
                                     },
@@ -616,9 +404,12 @@ impl Render for Desktop {
                                         .ghost()
                                         .icon(component::Icon::from(assets::IconName::Download))
                                         .label("下载任务")
-                                        .on_click(
-                                            cx.listener(|s, _, _, cx| s.open_transfers(None, cx)),
-                                        ),
+                                        .on_click(cx.listener(|s, _, w, cx| {
+                                            if s.page != Page::Transfers {
+                                                s.browse_focus = w.focused(cx)
+                                            }
+                                            s.open_transfers(None, cx)
+                                        })),
                                 ),
                         ),
                     )
@@ -627,12 +418,33 @@ impl Render for Desktop {
                             .flex_1()
                             .min_h_0()
                             .id("workspace-scroll")
+                            .track_scroll(&self.scroll)
                             .overflow_y_scroll()
-                            .px(px(32.))
+                            .pl(px(32.))
+                            .pr(px(if width >= 1060. { 47. } else { 32. }))
                             .py(px(25.))
                             .when(home, |body| body.child(self.player_panel(width, cx)))
+                            .when(self.page == Page::Manage, |b| {
+                                b.child(self.manager.as_ref().expect("manager opened").clone())
+                            })
+                            .when(self.page == Page::Library, |b| {
+                                b.child(self.library_view(cx))
+                            })
+                            .when(self.page == Page::Resources, |b| {
+                                b.child(self.resources.as_ref().expect("resources opened").clone())
+                            })
                             .when(self.page == Page::Transfers, |b| {
-                                b.child(self.transfers.as_ref().expect("tasks opened").clone())
+                                b.child(
+                                    div().mb_3().child(
+                                        Button::new("back-to-browse")
+                                            .ghost()
+                                            .label("返回浏览")
+                                            .on_click(cx.listener(|s, _, w, cx| {
+                                                s.return_from_tasks(w, cx)
+                                            })),
+                                    ),
+                                )
+                                .child(self.transfers.as_ref().expect("tasks opened").clone())
                             })
                             .when(self.page == Page::Catalog, |body| {
                                 body.child(self.catalog.as_ref().expect("catalog opened").clone())

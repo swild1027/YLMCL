@@ -14,7 +14,12 @@ assets::icon_assets!(
         Download,
         Box,
         Settings2,
-        RefreshCw
+        RefreshCw,
+        PackagePlus,
+        Plus,
+        Check,
+        Search,
+        ChevronRight
     ]
 );
 /// Only add the launcher glyphs used in addition to the Kit's behavior icons.

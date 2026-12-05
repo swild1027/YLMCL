@@ -1,8 +1,14 @@
+mod home;
+pub mod import;
+mod library;
+pub mod manage;
+pub mod resources;
 use gpui_kit::{Image, ImageFormat};
 use std::sync::Arc;
 use ylmcl_app::AppService;
 use ylmcl_contract::{InstanceSummary, SelectInstanceRequest, VersionCoverKind};
 
+#[derive(Clone)]
 pub struct Row {
     pub instance: InstanceSummary,
     pub art: Arc<Image>,
@@ -69,18 +75,21 @@ fn cover(service: &AppService, row: &InstanceSummary) -> Result<Arc<Image>, Stri
         let bytes = service
             .read_version_cover(&row.id, &path)
             .map_err(|e| e.message)?;
-        let format = if bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
-            ImageFormat::Png
-        } else if bytes.starts_with(&[255, 216, 255]) {
-            ImageFormat::Jpeg
-        } else if bytes.get(0..4) == Some(b"RIFF") && bytes.get(8..12) == Some(b"WEBP") {
-            ImageFormat::Webp
-        } else {
-            return Err("无法读取封面图片".into());
-        };
+        let format = image_format(&bytes).ok_or("无法读取封面图片")?;
         Ok(Arc::new(Image::from_bytes(format, bytes)))
     } else {
         Ok(fallback(row, cover.kind == VersionCoverKind::Broken))
+    }
+}
+// The service has already authorized the path and bounded the image. Old
+// launcher filenames can say PNG while the original artwork is actually GIF.
+fn image_format(bytes: &[u8]) -> Option<ImageFormat> {
+    match image::guess_format(bytes).ok()? {
+        image::ImageFormat::Png => Some(ImageFormat::Png),
+        image::ImageFormat::Jpeg => Some(ImageFormat::Jpeg),
+        image::ImageFormat::WebP => Some(ImageFormat::Webp),
+        image::ImageFormat::Gif => Some(ImageFormat::Gif),
+        _ => None,
     }
 }
 fn fallback(row: &InstanceSummary, broken: bool) -> Arc<Image> {
@@ -105,12 +114,81 @@ fn fallback(row: &InstanceSummary, broken: bool) -> Arc<Image> {
     Arc::new(Image::from_bytes(ImageFormat::Png, bytes.to_vec()))
 }
 
+pub fn subtitle(item: &InstanceSummary) -> String {
+    item.components
+        .iter()
+        .map(|part| {
+            format!(
+                "{} {}",
+                match part.id.as_str() {
+                    "game" => "Minecraft",
+                    "fabric" => "Fabric",
+                    "forge" => "Forge",
+                    "neoforge" => "NeoForge",
+                    "quilt" => "Quilt",
+                    name => name,
+                },
+                part.version
+            )
+        })
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+pub fn state_label(item: &InstanceSummary) -> &'static str {
+    if item.installed {
+        "已安装"
+    } else {
+        "待安装"
+    }
+}
+impl Shelf {
+    pub fn current(&self) -> Option<&Row> {
+        self.selected
+            .as_ref()
+            .and_then(|id| self.rows.iter().find(|r| &r.instance.id == id))
+            .or_else(|| self.rows.first())
+    }
+    /// A short shelf is for recognition, not an arbitrary first page. Even a
+    /// selection from the tail of the library remains visible when it closes.
+    pub fn visible(&self, query: &str, full: bool) -> Vec<&Row> {
+        let q = query.trim().to_lowercase();
+        if !q.is_empty() {
+            return self
+                .rows
+                .iter()
+                .filter(|r| {
+                    format!("{} {}", r.instance.name, subtitle(&r.instance))
+                        .to_lowercase()
+                        .contains(&q)
+                })
+                .collect();
+        }
+        if full {
+            return self.rows.iter().collect();
+        }
+        let mut rows: Vec<_> = self.rows.iter().take(3).collect();
+        if let Some(selected) = self.current()
+            && !rows.iter().any(|r| r.instance.id == selected.instance.id)
+        {
+            rows.pop();
+            rows.push(selected)
+        }
+        rows
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use ylmcl_app::AppConfig;
     use ylmcl_contract::CreateInstanceRequest;
 
+    #[test]
+    fn gif_pack_art_is_preserved_regardless_of_its_filename() {
+        assert!(matches!(image_format(b"GIF89a"), Some(ImageFormat::Gif)));
+        assert!(matches!(image_format(b"GIF87a"), Some(ImageFormat::Gif)));
+        assert!(image_format(b"<svg/>").is_none());
+    }
     #[test]
     fn native_selection_survives_reopen_and_rejects_an_unknown_id() {
         let data = tempfile::tempdir().unwrap();

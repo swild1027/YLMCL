@@ -1,0 +1,517 @@
+use super::super::{Desktop, Event, Page};
+use crate::player::{Row, subtitle};
+use gpui_kit::{
+    component::{
+        ActiveTheme, Disableable, WindowExt,
+        button::{Button, ButtonVariants},
+        input::{Textarea, TextareaState},
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use std::sync::Arc;
+use tokio::runtime::Handle;
+use ylmcl_app::AppService;
+use ylmcl_contract::{ListLocalModsRequest, ListLocalModsResponse, SetLocalModEnabledRequest};
+pub(crate) struct Manage {
+    row: Row,
+    service: Arc<AppService>,
+    runtime: Handle,
+    mods: bool,
+    busy: bool,
+    list: Option<ListLocalModsResponse>,
+    error: Option<String>,
+    owner: WeakEntity<Desktop>,
+    landscape: Arc<Image>,
+}
+impl Desktop {
+    pub(crate) fn manage(&mut self, id: &str, mods: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(row) = self
+            .shelf
+            .as_ref()
+            .and_then(|s| s.rows.iter().find(|r| r.instance.id == id))
+            .cloned()
+        else {
+            return;
+        };
+        let owner = cx.weak_entity();
+        let landscape = self.landscape.clone();
+        let service = self.service.clone();
+        let runtime = self.runtime.clone();
+        self.return_focus = w.focused(cx);
+        self.manage_from = self.page;
+        self.manager = Some(cx.new(|cx| {
+            let mut m = Manage {
+                row,
+                service,
+                runtime,
+                mods,
+                busy: false,
+                list: None,
+                error: None,
+                owner,
+                landscape,
+            };
+            if mods {
+                m.read_mods(None, cx)
+            }
+            m
+        }));
+        self.page = Page::Manage;
+        cx.notify()
+    }
+    pub(crate) fn open_note(
+        &self,
+        id: String,
+        previous: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let svc = self.service.clone();
+        let rt = self.runtime.clone();
+        let send = self.send.clone();
+        let owner = cx.weak_entity();
+        let restore = w.focused(cx);
+        let field = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .rows(4)
+                .default_value(previous.clone().unwrap_or_default())
+        });
+        let input = field.clone();
+        let form = cx.new(|_| Note {
+            field,
+            previous,
+            id,
+            service: svc,
+            runtime: rt,
+            busy: false,
+            error: None,
+            window: w.window_handle(),
+            owner,
+            send,
+        });
+        w.open_dialog(cx, move |d, _, cx| {
+            let can = !form.read(cx).busy;
+            let restore = restore.clone();
+            d.centered()
+                .title("游戏便签")
+                .w(px(460.))
+                .overlay_closable(can)
+                .keyboard(can)
+                .close_button(can)
+                .child(form.clone())
+                .on_close(move |_, w, cx| {
+                    if let Some(f) = restore.clone() {
+                        w.defer(cx, move |w, cx| f.focus(w, cx))
+                    }
+                })
+        });
+        w.defer(cx, move |w, cx| {
+            input.read(cx).focus_handle(cx).focus(w, cx)
+        });
+    }
+}
+struct Note {
+    field: Entity<TextareaState>,
+    previous: Option<String>,
+    id: String,
+    service: Arc<AppService>,
+    runtime: Handle,
+    busy: bool,
+    error: Option<String>,
+    window: AnyWindowHandle,
+    owner: WeakEntity<Desktop>,
+    send: tokio::sync::mpsc::UnboundedSender<Event>,
+}
+impl Note {
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        let text = self.field.read(cx).value().trim().to_owned();
+        if text.encode_utf16().count() > 1024 {
+            self.error = Some("便签不能超过 1024 个字符。".into());
+            cx.notify();
+            return;
+        }
+        let next = (!text.is_empty()).then_some(text);
+        let svc = self.service.clone();
+        let previous = self.previous.clone();
+        let id = self.id.clone();
+        let w = self.window;
+        let owner = self.owner.clone();
+        let send = self.send.clone();
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let task = self.runtime.spawn_blocking(move || {
+            svc.set_play_note(&id, previous, next)
+                .map(|r| (id, r.settings.play_note))
+        });
+        cx.spawn(async move |v, cx| {
+            match task
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.message))
+            {
+                Ok((id, note)) => {
+                    let _ = w.update(cx, |_, w, cx| {
+                        w.close_dialog(cx);
+                        let _ = owner.update(cx, |s, cx| {
+                            if let Some(m) = &s.manager {
+                                m.update(cx, |m, cx| {
+                                    if m.row.instance.id == id {
+                                        m.row.instance.play_note = note.clone();
+                                        cx.notify()
+                                    }
+                                })
+                            }
+                            if let Some(row) = s
+                                .shelf
+                                .as_mut()
+                                .and_then(|s| s.rows.iter_mut().find(|r| r.instance.id == id))
+                            {
+                                row.instance.play_note = note
+                            }
+                            cx.notify()
+                        });
+                    });
+                    let _ = send.send(Event::RefreshShelf);
+                }
+                Err(e) => {
+                    let _ = v.update(cx, |s, cx| {
+                        s.error = Some(e);
+                        s.busy = false;
+                        cx.notify()
+                    });
+                }
+            }
+        })
+        .detach()
+    }
+}
+impl Render for Note {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                Textarea::new(&self.field)
+                    .aria_label("游戏便签")
+                    .disabled(self.busy),
+            )
+            .children(
+                self.error
+                    .clone()
+                    .map(|e| div().text_color(cx.theme().danger).child(e)),
+            )
+            .child(
+                div().flex().justify_end().child(
+                    Button::new("note-save")
+                        .primary()
+                        .label("保存")
+                        .disabled(self.busy)
+                        .on_click(cx.listener(|s, _, _, cx| s.save(cx))),
+                ),
+            )
+    }
+}
+impl Manage {
+    fn read_mods(&mut self, toggle: Option<(String, bool)>, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        let svc = self.service.clone();
+        let id = self.row.instance.id.clone();
+        let task = self.runtime.spawn_blocking(move || {
+            if let Some((row_id, enabled)) = toggle {
+                svc.set_local_mod_enabled(SetLocalModEnabledRequest {
+                    instance_id: id.clone(),
+                    row_id,
+                    enabled,
+                })?;
+            }
+            svc.list_local_mods(ListLocalModsRequest { instance_id: id })
+        });
+        cx.spawn(async move |v, cx| {
+            let result = task
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.message));
+            let _ = v.update(cx, |m, cx| {
+                m.busy = false;
+                match result {
+                    Ok(list) => m.list = Some(list),
+                    Err(e) => m.error = Some(e),
+                }
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn folder(&mut self, kind: &'static str, cx: &mut Context<Self>) {
+        let id = self.row.instance.id.clone();
+        let svc = self.service.clone();
+        let task = self.runtime.spawn_blocking(move || {
+            let d = svc.instance_directories(&id).map_err(|e| e.message)?;
+            let p = match kind {
+                "mods" => d.writable_dir.join("mods"),
+                "saves" => d.writable_dir.join("saves"),
+                _ => d.version_dir,
+            };
+            if p.is_dir() {
+                Ok(p)
+            } else {
+                Err(format!("目录不存在或不可访问：{}", p.display()))
+            }
+        });
+        cx.spawn(async move |v, cx| {
+            let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let _ = v.update(cx, |s, cx| {
+                match result {
+                    Ok(p) => cx.open_with_system(&p),
+                    Err(e) => s.error = Some(e),
+                }
+                cx.notify()
+            });
+        })
+        .detach()
+    }
+}
+impl Render for Manage {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = cx.theme();
+        let muted = t.muted_foreground;
+        let rule = t.border;
+        let row = &self.row;
+        let mut body = div().flex_1().min_w_0().flex().flex_col().gap_3();
+        if !self.mods {
+            let name = row.instance.play_note.clone();
+            body = body
+                .child(
+                    div()
+                        .text_lg()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child("游戏文件夹"),
+                )
+                .child(
+                    div().flex().flex_wrap().gap_2().children(
+                        [
+                            ("version", "版本文件夹"),
+                            ("saves", "存档文件夹"),
+                            ("mods", "Mod 文件夹"),
+                        ]
+                        .map(|(k, label)| {
+                            Button::new(k)
+                                .outline()
+                                .label(label)
+                                .on_click(cx.listener(move |s, _, _, cx| s.folder(k, cx)))
+                        }),
+                    ),
+                )
+                .child(
+                    div()
+                        .mt_3()
+                        .border_t_1()
+                        .border_color(rule)
+                        .pt_3()
+                        .children(name.clone())
+                        .child(
+                            Button::new("write-note")
+                                .ghost()
+                                .label(if name.is_some() {
+                                    "编辑便签"
+                                } else {
+                                    "写张便签"
+                                })
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    let _ = s.owner.update(cx, |d, cx| {
+                                        d.open_note(
+                                            s.row.instance.id.clone(),
+                                            s.row.instance.play_note.clone(),
+                                            w,
+                                            cx,
+                                        )
+                                    });
+                                })),
+                        ),
+                );
+        } else {
+            body = body.child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("本地 Mod"),
+                    )
+                    .child(
+                        Button::new("refresh-mods")
+                            .ghost()
+                            .label("刷新")
+                            .disabled(self.busy)
+                            .on_click(cx.listener(|s, _, _, cx| s.read_mods(None, cx))),
+                    ),
+            );
+            if let Some(list) = &self.list {
+                body = body
+                    .child(
+                        div()
+                            .text_sm()
+                            .text_color(muted)
+                            .child(list.mods_dir.display().to_string()),
+                    )
+                    .children(list.issues.iter().map(|i| div().child(i.message.clone())));
+                if list.rows.is_empty() {
+                    body = body.child(
+                        div()
+                            .py_4()
+                            .text_color(muted)
+                            .child("当前实例还没有本地 Mod。"),
+                    );
+                }
+                for row in &list.rows {
+                    let key = row.row_id.clone();
+                    let enabled = row.enabled;
+                    body = body.child(
+                        div()
+                            .border_t_1()
+                            .border_color(rule)
+                            .py_2()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .flex_1()
+                                    .child(
+                                        div()
+                                            .font_weight(FontWeight::SEMIBOLD)
+                                            .child(row.metadata.name.clone()),
+                                    )
+                                    .child(
+                                        div()
+                                            .text_sm()
+                                            .text_color(muted)
+                                            .child(row.file_name.clone()),
+                                    ),
+                            )
+                            .child(
+                                Button::new(SharedString::from(format!("mod-{key}")))
+                                    .outline()
+                                    .disabled(self.busy)
+                                    .label(if enabled { "停用" } else { "启用" })
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.read_mods(Some((key.clone(), !enabled)), cx)
+                                    })),
+                            ),
+                    );
+                }
+            } else if self.busy {
+                body = body.child("正在读取本地 Mod…")
+            }
+        }
+        div()
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div().child(
+                    Button::new("back-instance")
+                        .ghost()
+                        .label(
+                            if self
+                                .owner
+                                .upgrade()
+                                .is_some_and(|e| e.read(cx).manage_from == Page::Library)
+                            {
+                                "返回实例库"
+                            } else {
+                                "返回开始游戏"
+                            },
+                        )
+                        .on_click(cx.listener(|s, _, w, cx| {
+                            let _ = s.owner.update(cx, |d, cx| {
+                                d.page = d.manage_from;
+                                if let Some(f) = d.return_focus.take() {
+                                    w.defer(cx, move |w, cx| f.focus(w, cx))
+                                }
+                                cx.notify()
+                            });
+                        })),
+                ),
+            )
+            .child(
+                div()
+                    .rounded(px(10.))
+                    .overflow_hidden()
+                    .border_1()
+                    .border_color(rule)
+                    .child(
+                        img(self.landscape.clone())
+                            .w_full()
+                            .h(px(57.))
+                            .object_fit(ObjectFit::Cover),
+                    )
+                    .child(
+                        div()
+                            .p_4()
+                            .flex()
+                            .items_center()
+                            .gap_3()
+                            .child(img(row.art.clone()).size(px(48.)))
+                            .child(
+                                div()
+                                    .child(
+                                        div()
+                                            .text_size(px(26.))
+                                            .font_weight(FontWeight::BOLD)
+                                            .child(row.instance.name.clone()),
+                                    )
+                                    .child(div().text_color(muted).child(subtitle(&row.instance))),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .gap_5()
+                    .child(
+                        div()
+                            .w(px(132.))
+                            .flex_shrink_0()
+                            .flex()
+                            .flex_col()
+                            .gap_1()
+                            .children([(false, "概览"), (true, "Mod 管理")].map(|(on, label)| {
+                                Button::new(label)
+                                    .ghost()
+                                    .justify_start()
+                                    .when(on == self.mods, |b| b.bg(t.accent))
+                                    .label(label)
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.mods = on;
+                                        if on && s.list.is_none() {
+                                            s.read_mods(None, cx)
+                                        }
+                                        cx.notify()
+                                    }))
+                            })),
+                    )
+                    .child(body),
+            )
+            .children(
+                self.error
+                    .clone()
+                    .map(|e| div().text_color(t.danger).child(e)),
+            )
+    }
+}

@@ -369,7 +369,7 @@ impl Render for Workspace {
             .flex()
             .text_color(cx.theme().foreground)
             .bg(cx.theme().background)
-            .font_family("Segoe UI")
+            .font(crate::view::product_font())
             .child(self.sidebar(cx))
             .child(
                 div()
