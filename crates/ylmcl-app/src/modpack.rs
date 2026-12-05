@@ -2431,7 +2431,17 @@ mod tests {
         let data = data_dir();
         let path = data.path().join("empty.mrpack");
         let index = r#"{"formatVersion":1,"game":"minecraft","dependencies":{"minecraft":"1.20.1","fabric-loader":"0.14.23"},"files":[]}"#;
-        std::fs::write(&path, pack(index, true)).unwrap();
+        // Some real packs contain explicit config directory entries. They are
+        // extracted, but never fingerprinted as repairable files.
+        std::fs::write(
+            &path,
+            zip(&[
+                (MODRINTH_INDEX_ENTRY, index.as_bytes()),
+                ("overrides/config/example-dir/", b""),
+                ("overrides/config/example.txt", b"user data"),
+            ]),
+        )
+        .unwrap();
         let response = AppService::new(AppConfig {
             data_dir: Some(data.path().to_path_buf()),
             ..AppConfig::default()

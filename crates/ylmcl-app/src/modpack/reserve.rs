@@ -84,7 +84,7 @@ pub(super) fn archive_members(
     let mut result = BTreeMap::new();
     if let Some(archive) = archive {
         let prefix = Path::new(&overrides.dir);
-        for name in archive.names() {
+        for name in archive.names().filter(|name| !name.ends_with('/')) {
             if let Ok(relative) = Path::new(name).strip_prefix(prefix) {
                 let relative = relative.to_string_lossy().replace('\\', "/");
                 if (eligible(&relative) || super::upgrade::tracked(&relative))
