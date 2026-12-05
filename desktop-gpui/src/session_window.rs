@@ -57,7 +57,9 @@ pub fn on_game_window(
             return;
         }
         view.update(cx, |v, cx| {
-            v.server_refresh = None;
+            if let Some(op) = &v.operator {
+                op.update(cx, |s, cx| s.leave(cx));
+            }
             if let Some(im) = v.sidebar_poster.take() {
                 super::portrait::retire_image(im, cx)
             }
@@ -71,7 +73,7 @@ pub fn on_game_window(
         cx.global_mut::<Parked>().0 = Some((view, window.window_bounds()));
         window.remove_window();
     }) {
-        eprintln!("无法收起启动器：{e}");
+        ylmcl_storage::diagnostic!("无法收起启动器：{e}");
     }
 }
 pub fn restore(cx: &mut App) {
@@ -90,8 +92,17 @@ pub fn restore(cx: &mut App) {
     match open_window(options(bounds), cx, move |window, cx| {
         view.update(cx, |v, cx| {
             v.window = window.window_handle();
-            v.schedule_server_refresh(cx);
-            let show = v.page == super::Page::Player;
+            if v.page == super::Page::Operator
+                && let Some(op) = &v.operator
+            {
+                op.update(cx, |s, cx| s.enter(window, cx));
+            }
+            if v.page == super::Page::Catalog
+                && let Some(catalog) = &v.catalog
+            {
+                catalog.update(cx, |v, cx| v.enter(window, cx));
+            }
+            let show = v.page != super::Page::Operator;
             v.portrait.update(cx, |p, cx| {
                 p.bind_window(window, cx);
                 p.set_visible(show, cx)
@@ -101,7 +112,7 @@ pub fn restore(cx: &mut App) {
     }) {
         Ok(_) => cx.activate(true),
         Err(e) => {
-            eprintln!("无法重建启动器窗口：{e}");
+            ylmcl_storage::diagnostic!("无法重建启动器窗口：{e}");
             cx.quit();
         }
     }

@@ -1,6 +1,6 @@
 [CmdletBinding()]
 param(
-    [ValidateSet('build','check','test','run')][string]$Action = 'build',
+    [ValidateSet('build','check','test','run','clippy')][string]$Action = 'build',
     [switch]$Release,
     [string[]]$AppArgs = @()
 )
@@ -16,6 +16,7 @@ if (!(Get-Command cmake -ErrorAction SilentlyContinue)) {
 Push-Location -LiteralPath $PSScriptRoot
 try {
     $arguments = @($Action, '--locked')
+    if ($Action -eq 'clippy') { $arguments += '--all-targets' }
     if ($Release) { $arguments += '--release' }
     if ($AppArgs.Count) { $arguments += '--'; $arguments += $AppArgs }
     & cargo @arguments

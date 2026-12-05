@@ -39,10 +39,29 @@ pub(super) fn install_theme(page: Page, cx: &mut App) {
         }
         t.button_primary = t.primary;
         t.button_primary_foreground = t.primary_foreground;
-        t.button_primary_hover = rgb(0xcbe5ac).into();
-        t.button_primary_active = rgb(0xb2ce91).into();
+        t.button_primary_hover = if page == Page::Operator {
+            rgb(0xf7c98c)
+        } else {
+            rgb(0xcbe5ac)
+        }
+        .into();
+        t.button_primary_active = if page == Page::Operator {
+            rgb(0xd8a463)
+        } else {
+            rgb(0xb2ce91)
+        }
+        .into();
         t.button = t.secondary;
-        t.button_hover = rgb(0x2d342e).into();
+        t.button_hover = if page == Page::Operator {
+            rgb(0x283644)
+        } else {
+            rgb(0x2d342e)
+        }
+        .into();
+        t.popover = t.secondary;
+        t.popover_foreground = t.foreground;
+        t.list_hover = t.button_hover;
+        t.list_active = t.accent;
         t.button_active = t.accent;
         t.button_foreground = t.foreground;
         t.input = t.border;
@@ -187,6 +206,7 @@ impl Desktop {
         if let Some(row) = active {
             let item = &row.instance;
             let id = item.id.clone();
+            let installed = item.installed;
             let meta = item
                 .components
                 .iter()
@@ -238,11 +258,21 @@ impl Desktop {
                             .child(
                                 Button::new("play")
                                     .primary()
-                                    .label("启动游戏")
+                                    .label(if installed {
+                                        "启动游戏"
+                                    } else {
+                                        "安装 / 校验实例"
+                                    })
                                     .h(px(40.))
                                     .min_w(px(116.))
-                                    .disabled(self.launching || self.player_busy || !item.installed)
+                                    .disabled(
+                                        self.launching || self.player_busy || self.starting_install,
+                                    )
                                     .on_click(cx.listener(move |this, _, _, cx| {
+                                        if !installed {
+                                            this.install_existing(id.clone(), cx);
+                                            return;
+                                        }
                                         this.launch(
                                             id.clone(),
                                             cx.global::<super::preferences::Preferences>()
@@ -367,106 +397,16 @@ impl Desktop {
                 d.child(subdued(self.player_note.clone(), cx))
             })
     }
-    fn operator_panel(&self, cx: &mut Context<Self>) -> Div {
-        let mut page = div().flex().flex_col().gap_4().child(heading("服主控制台"));
-        let selected = self.desk.as_ref().and_then(|s| s.selected.clone());
-        let refresh = selected.clone();
-        page = page.child(
-            div()
-                .flex()
-                .items_center()
-                .gap_2()
-                .child(
-                    Button::new("load-suite")
-                        .outline()
-                        .label("载入服主套件")
-                        .disabled(self.server_busy)
-                        .on_click(cx.listener(|this, _, _, cx| this.open_suite_package(cx))),
-                )
-                .child(
-                    Button::new("reload-servers")
-                        .outline()
-                        .label("刷新服务器")
-                        .disabled(self.server_busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.refresh_server(refresh.clone(), None);
-                            cx.notify()
-                        })),
-                ),
-        );
-        if let Some(d) = &self.desk {
-            if d.rows.is_empty() {
-                page = page.child(subdued("尚未接入服务器", cx))
-            };
-            for row in &d.rows {
-                let id = row.id.clone();
-                page = page.child(
-                    Button::new(SharedString::from(format!("server-{id}")))
-                        .ghost()
-                        .label(row.name.clone())
-                        .disabled(self.server_busy)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.refresh_server(Some(id.clone()), None);
-                            cx.notify()
-                        })),
-                );
-            }
-            if let Some(id) = selected {
-                let state = match d.state.as_str() {
-                    "running" => "运行中",
-                    "stopped" => "已停止",
-                    "starting" => "启动中",
-                    "stopping" => "停止中",
-                    "failed" => "异常退出",
-                    other => other,
-                };
-                let start = matches!(d.state.as_str(), "stopped" | "failed");
-                page = page.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap_4()
-                        .child(format!("服务器状态　{state}"))
-                        .child(
-                            Button::new("server-power")
-                                .primary()
-                                .label(if start {
-                                    "启动服务器"
-                                } else {
-                                    "正常停服"
-                                })
-                                .disabled(self.server_busy || d.state == "stopping")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.refresh_server(Some(id.clone()), Some(start));
-                                    cx.notify()
-                                })),
-                        ),
-                );
-                page = page.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .gap_1()
-                        .p_4()
-                        .rounded(px(8.))
-                        .bg(cx.theme().secondary)
-                        .child("控制台日志")
-                        .children(d.lines.iter().skip(d.lines.len().saturating_sub(80)).map(
-                            |line| div().font_family("Consolas").text_sm().child(line.clone()),
-                        )),
-                );
-            }
-        }
-        if !self.server_note.is_empty() {
-            page = page.child(subdued(self.server_note.clone(), cx))
-        }
-        page
-    }
 }
 impl Render for Desktop {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let width: f32 = window.viewport_size().width.into();
-        let player = self.page == Page::Player;
+        if self.page == Page::Operator {
+            return div()
+                .size_full()
+                .child(self.operator.as_ref().expect("operator opened").clone());
+        }
+        let home = self.page == Page::Player;
         let border = cx.theme().border;
         let surface = cx.theme().sidebar;
         let identity = self.portrait.read(cx).identity();
@@ -508,140 +448,138 @@ impl Render for Desktop {
                             .child(subdued("Minecraft Java Edition", cx)),
                     ),
             )
-            .child(subdued("游玩", cx))
+            .child(subdued("游玩", cx).pl_2())
             .child(
-                Button::new("player")
-                    .ghost()
-                    .justify_start()
-                    .label("开始游戏")
-                    .when(player, |b| b.bg(cx.theme().accent))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.page = Page::Player;
-                        s.portrait.update(cx, |v, cx| v.set_visible(true, cx));
-                        s.server_refresh = None;
-                        install_theme(s.page, cx);
-                        cx.notify()
-                    })),
+                crate::art::rail_item(
+                    "player",
+                    "开始游戏",
+                    assets::IconName::Gamepad2,
+                    home,
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.home(cx))),
             )
-            .child(subdued("管理", cx))
             .child(
-                Button::new("operator")
-                    .ghost()
-                    .justify_start()
-                    .label("服主控制台")
-                    .when(!player, |b| b.bg(cx.theme().accent))
-                    .on_click(cx.listener(|s, _, _, cx| {
-                        s.page = Page::Operator;
-                        s.portrait.update(cx, |v, cx| v.set_visible(false, cx));
-                        install_theme(s.page, cx);
-                        let id = s.desk.as_ref().and_then(|d| d.selected.clone());
-                        s.refresh_server(id, None);
-                        cx.notify()
-                    })),
+                crate::art::rail_item(
+                    "game-catalog",
+                    "下载游戏",
+                    assets::IconName::Download,
+                    self.page == Page::Catalog,
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.open_catalog(w, cx))),
+            )
+            .child(subdued("管理", cx).pl_2().pt_3())
+            .child(
+                crate::art::rail_item(
+                    "operator",
+                    "服主控制台",
+                    assets::IconName::Server,
+                    false,
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.open_operator(w, cx))),
             )
             .child(div().flex_1())
             .child(
-                Button::new("window-preferences")
-                    .ghost()
-                    .label("窗口与动效")
-                    .on_click(cx.listener(|s, _, w, cx| {
-                        use gpui_kit::component::WindowExt;
-                        let panel = s.settings.clone();
-                        w.open_dialog(cx, move |d, _, _| {
-                            d.centered()
-                                .w(px(460.))
-                                .title("窗口与动效")
-                                .child(panel.clone())
-                        });
-                    })),
-            )
-            .when(player, |nav| {
-                nav.child(
-                    div()
-                        .border_t_1()
-                        .border_color(border)
-                        .pt_2()
-                        .h(px(if window.viewport_size().height < px(700.) {
-                            133.
-                        } else {
-                            159.
-                        }))
-                        .w_full()
-                        .child(
-                            Button::new("open-wardrobe")
-                                .track_focus(&self.portrait_trigger)
-                                .ghost()
-                                .accessibility_label("打开玩家衣柜")
-                                .size_full()
-                                .p_0()
-                                .child(
-                                    div()
-                                        .size_full()
-                                        .when(!self.portrait.read(cx).wardrobe, |p| {
-                                            p.child(self.portrait.clone())
-                                        })
-                                        .when(self.portrait.read(cx).wardrobe, |p| {
-                                            p.children(
-                                                self.sidebar_poster
-                                                    .clone()
-                                                    .map(|im| img(im).size_full()),
-                                            )
-                                        }),
-                                )
-                                .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(false, w, cx))),
-                        ),
+                crate::art::rail_item(
+                    "window-preferences",
+                    "窗口与动效",
+                    assets::IconName::Settings2,
+                    false,
+                    false,
+                    cx,
                 )
-            })
+                .on_click(cx.listener(|s, _, w, cx| {
+                    use gpui_kit::component::WindowExt;
+                    let panel = s.settings.clone();
+                    w.open_dialog(cx, move |d, _, _| {
+                        d.centered()
+                            .w(px(460.))
+                            .title("窗口与动效")
+                            .child(panel.clone())
+                    });
+                })),
+            )
             .child(
                 div()
                     .border_t_1()
                     .border_color(border)
-                    .p_3()
-                    .when(player, |row| {
-                        row.child(
-                            Button::new("identity-wardrobe")
-                                .track_focus(&self.identity_trigger)
-                                .ghost()
-                                .accessibility_label("当前身份与外观")
+                    .pt_2()
+                    .h(px(if window.viewport_size().height < px(700.) {
+                        133.
+                    } else {
+                        159.
+                    }))
+                    .w_full()
+                    .child(
+                        Button::new("open-wardrobe")
+                            .track_focus(&self.portrait_trigger)
+                            .ghost()
+                            .accessibility_label("打开玩家衣柜")
+                            .size_full()
+                            .p_0()
+                            .child(
+                                div()
+                                    .size_full()
+                                    .when(!self.portrait.read(cx).wardrobe, |p| {
+                                        p.child(self.portrait.clone())
+                                    })
+                                    .when(self.portrait.read(cx).wardrobe, |p| {
+                                        p.children(
+                                            self.sidebar_poster
+                                                .clone()
+                                                .map(|im| img(im).size_full()),
+                                        )
+                                    }),
+                            )
+                            .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(false, w, cx))),
+                    ),
+            )
+            .child(
+                div().border_t_1().border_color(border).p_3().child(
+                    Button::new("identity-wardrobe")
+                        .track_focus(&self.identity_trigger)
+                        .ghost()
+                        .accessibility_label("当前身份与外观")
+                        .w_full()
+                        .h(px(48.))
+                        .p_0()
+                        .child(
+                            div()
                                 .w_full()
-                                .h(px(48.))
-                                .p_0()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .children(
+                                    identity
+                                        .as_ref()
+                                        .map(|(_, _, im)| img(im.clone()).size(px(32.))),
+                                )
                                 .child(
                                     div()
-                                        .w_full()
                                         .flex()
-                                        .items_center()
-                                        .gap_2()
-                                        .children(
-                                            identity
-                                                .as_ref()
-                                                .map(|(_, _, im)| img(im.clone()).size(px(32.))),
-                                        )
+                                        .flex_col()
+                                        .items_start()
                                         .child(
-                                            div()
-                                                .flex()
-                                                .flex_col()
-                                                .items_start()
-                                                .child(
-                                                    div().font_weight(FontWeight::SEMIBOLD).child(
-                                                        identity
-                                                            .as_ref()
-                                                            .map_or("读取身份…", |i| i.0)
-                                                            .to_owned(),
-                                                    ),
-                                                )
-                                                .child(subdued(
-                                                    identity
-                                                        .as_ref()
-                                                        .map_or("", |i| i.1)
-                                                        .to_owned(),
-                                                    cx,
-                                                )),
-                                        ),
-                                )
-                                .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(true, w, cx))),
+                                            div().font_weight(FontWeight::SEMIBOLD).child(
+                                                identity
+                                                    .as_ref()
+                                                    .map_or("读取身份…", |i| i.0)
+                                                    .to_owned(),
+                                            ),
+                                        )
+                                        .child(subdued(
+                                            identity.as_ref().map_or("", |i| i.1).to_owned(),
+                                            cx,
+                                        )),
+                                ),
                         )
-                    }),
+                        .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(true, w, cx))),
+                ),
             );
         div()
             .size_full()
@@ -657,14 +595,33 @@ impl Render for Desktop {
                     .h_full()
                     .flex()
                     .flex_col()
-                    .child(component::TitleBar::new().h(px(50.)).child(subdued(
-                        if player {
-                            "开始游戏"
-                        } else {
-                            "服主控制台"
-                        },
-                        cx,
-                    )))
+                    .child(
+                        component::TitleBar::new().h(px(50.)).child(
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap_2()
+                                .child(subdued(
+                                    match self.page {
+                                        Page::Player => "开始游戏",
+                                        Page::Transfers => "下载任务",
+                                        _ => "下载游戏",
+                                    },
+                                    cx,
+                                ))
+                                .child(div().flex_1())
+                                .child(
+                                    Button::new("download-tasks")
+                                        .ghost()
+                                        .icon(component::Icon::from(assets::IconName::Download))
+                                        .label("下载任务")
+                                        .on_click(
+                                            cx.listener(|s, _, _, cx| s.open_transfers(None, cx)),
+                                        ),
+                                ),
+                        ),
+                    )
                     .child(
                         div()
                             .flex_1()
@@ -673,10 +630,12 @@ impl Render for Desktop {
                             .overflow_y_scroll()
                             .px(px(32.))
                             .py(px(25.))
-                            .child(if player {
-                                self.player_panel(width, cx)
-                            } else {
-                                self.operator_panel(cx)
+                            .when(home, |body| body.child(self.player_panel(width, cx)))
+                            .when(self.page == Page::Transfers, |b| {
+                                b.child(self.transfers.as_ref().expect("tasks opened").clone())
+                            })
+                            .when(self.page == Page::Catalog, |body| {
+                                body.child(self.catalog.as_ref().expect("catalog opened").clone())
                             }),
                     ),
             )

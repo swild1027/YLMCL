@@ -39,9 +39,12 @@ const VANILLA: [&[u8]; 18] = [
 ];
 fn default_index(uuid: &str) -> Result<usize, String> {
     let uuid = uuid::Uuid::parse_str(uuid).map_err(|_| "无效的角色 UUID")?;
-    let hash = uuid.as_bytes().chunks_exact(4).fold(0i32, |hash, b| {
-        hash ^ i32::from_be_bytes(b.try_into().unwrap())
-    });
+    let hash = uuid
+        .as_bytes()
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .fold(0i32, |hash, word| hash ^ i32::from_be_bytes(*word));
     Ok(hash.rem_euclid(18) as usize)
 }
 pub fn decode(png: &[u8], slim: bool) -> Result<RgbaImage, String> {
@@ -180,7 +183,7 @@ pub async fn load(
                 }));
             }
             Err(e) => {
-                eprintln!("读取已缓存的皮肤失败：{e}");
+                ylmcl_storage::diagnostic!("读取已缓存的皮肤失败：{e}");
                 drop(cached)
             }
         }

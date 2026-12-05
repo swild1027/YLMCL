@@ -1,0 +1,83 @@
+# Shared by real-window checks. $app, $Exe and the fresh $data directory
+# are scoped by the caller. Only the test process's owned chooser is addressed.
+Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
+Add-Type @"
+using System;using System.Runtime.InteropServices;public class NativeUiQA {
+[DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr owner);
+[DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h,uint command);
+[DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,string value);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
+}
+"@
+$ui=[Windows.Automation.AutomationElement]
+$scope=[Windows.Automation.TreeScope]::Descendants
+function Wait-Value([scriptblock]$Read,[string]$Description,[int]$Timeout=12) {
+    $timer=[Diagnostics.Stopwatch]::StartNew()
+    do {
+        try {$v=& $Read;if($v){return $v}}catch [System.Windows.Automation.ElementNotAvailableException] {}
+        Start-Sleep -Milliseconds 75
+    }while($timer.Elapsed.TotalSeconds -lt $Timeout)
+    throw "Timed out: $Description"
+}
+function Start-Pilot([string[]]$Extra=@()) {
+    $start=[Diagnostics.ProcessStartInfo]::new((Resolve-Path -LiteralPath $Exe).ProviderPath)
+    $start.UseShellExecute=$false
+    foreach($argument in $Extra){$start.ArgumentList.Add($argument)}
+    $start.ArgumentList.Add('--data-dir');$start.ArgumentList.Add($data)
+    [Diagnostics.Process]::Start($start)
+}
+function Control([string]$Name) {
+    Wait-Value {
+        $app.Refresh();if($app.HasExited){throw "Pilot exited: $($app.ExitCode)"}
+        if($app.MainWindowHandle -eq 0){return}
+        $el=$ui::FromHandle($app.MainWindowHandle).FindFirst($scope,([Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Name)))
+        if($el -and $el.Current.IsEnabled){$el}
+    } $Name
+}
+function Invoke-Control([string]$Name) {(Control $Name).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()}
+function Toggle-Control([string]$Name) {(Control $Name).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()}
+function Choose-Path([string]$Button,[string]$Path,[switch]$Folder) {
+    Invoke-Control $Button
+    $ok=Wait-Value {
+        $hwnd=[NativeUiQA]::GetLastActivePopup($app.MainWindowHandle);if($hwnd -eq 0 -or $hwnd -eq $app.MainWindowHandle){return};$dlg=$ui::FromHandle($hwnd)
+        if($dlg.Current.ProcessId -ne $app.Id -or $dlg.Current.ClassName -ne '#32770'){return}
+        $owner=[NativeUiQA]::GetWindow($hwnd,4)
+        if($owner -ne $app.MainWindowHandle){return}
+        $find={param($id,$class) $dlg.FindFirst($scope,([Windows.Automation.AndCondition]::new(
+            [Windows.Automation.PropertyCondition]::new($ui::AutomationIdProperty,$id),
+            [Windows.Automation.PropertyCondition]::new($ui::ClassNameProperty,$class))))}
+        $editId=if($Folder){'1152'}else{'1148'};$edit=& $find $editId 'Edit';$button=& $find '1' 'Button'
+        if($edit.Current.NativeWindowHandle -and $button.Current.NativeWindowHandle){
+            [void][NativeUiQA]::SendMessage([IntPtr]$edit.Current.NativeWindowHandle,12,[IntPtr]::Zero,(Resolve-Path -LiteralPath $Path).ProviderPath)
+            [NativeUiQA]::PostMessage([IntPtr]$button.Current.NativeWindowHandle,245,[IntPtr]::Zero,[IntPtr]::Zero)
+        }
+    } "owned Windows file picker for $Button"
+    if(!$ok){throw 'File selection failed'}
+}
+function Close-Pilot {
+    if($app -and !$app.HasExited){
+        [void]$app.CloseMainWindow()
+        if(!$app.WaitForExit(8000)){throw "Pilot did not close normally: $($app.Id)"}
+    }
+}
+
+function Send-TestKeys([string]$Keys) {
+    if([NativeUiQA]::GetForegroundWindow() -ne $app.MainWindowHandle){throw 'Test window lost foreground'}
+    (New-Object -ComObject WScript.Shell).SendKeys($Keys)
+}
+function Focus-TestControl([string]$Name){
+    $control=Control $Name;$shell=New-Object -ComObject WScript.Shell
+    if(!$shell.AppActivate($app.Id)){throw 'Cannot activate test window'};$control.SetFocus()
+}
+function Select-TestChoice([string]$Label,[string]$Search,[string]$Query,[switch]$Escape) {
+    Focus-TestControl $Label;Send-TestKeys '{ENTER}';[void](Control $Search)
+    Send-TestKeys $Query
+    # Wait for the actual filtered option, rather than racing IME or layout.
+    $option=Wait-Value {
+        $ui::FromHandle($app.MainWindowHandle).FindAll($scope,([Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::ListItem)))|
+            Where-Object {$_.Current.Name -like "*$Query*"}|Select-Object -First 1
+    } "matching option: $Query"
+    if($Escape){Send-TestKeys '{ESC}'}else{Send-TestKeys '{ENTER}'}
+    [void](Wait-Value {if($ui::FocusedElement.Current.Name -eq $Label){$true}} "focus returned: $Label")
+}

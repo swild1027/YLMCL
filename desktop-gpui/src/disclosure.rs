@@ -35,19 +35,13 @@ impl Disclosure {
         self.open = !self.open;
         self.transition = (!reduced).then_some((now, from));
     }
-    pub fn button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        window: &Window,
-        cx: &App,
-    ) -> Button {
+    pub fn arrow(&self, window: &Window, cx: &App) -> impl IntoElement + use<> {
         let (position, moving) = self.progress(Instant::now(), cx.reduce_motion());
         if moving {
             window.request_animation_frame()
         }
         let ink = cx.theme().muted_foreground;
-        let arrow = canvas(
+        canvas(
             |_, _, _| (),
             move |b, (), w, _| {
                 let xy = |x: f32, y: f32| {
@@ -65,7 +59,16 @@ impl Disclosure {
                 w.paint_path(path.build().expect("two-segment mark"), ink);
             },
         )
-        .size(px(14.));
+        .size(px(14.))
+    }
+    pub fn button(
+        &self,
+        id: &'static str,
+        label: &'static str,
+        window: &Window,
+        cx: &App,
+    ) -> Button {
+        let arrow = self.arrow(window, cx);
         Button::new(id)
             .ghost()
             .accessibility_label(label)

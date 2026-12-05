@@ -1,11 +1,16 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod art;
+mod catalog;
 mod disclosure;
+mod entry;
+mod picker;
 mod player;
 mod portrait;
 mod preferences;
 use preferences::LaunchWindow;
 mod server;
 mod session_window;
+mod transfers;
 mod view;
 
 use gpui_kit::*;
@@ -17,12 +22,15 @@ use ylmcl_contract::{LaunchRequest, LaunchStage, LaunchState};
 #[derive(Clone, Copy, PartialEq)]
 enum Page {
     Player,
+    Catalog,
+    Transfers,
     Operator,
 }
 
 enum Event {
     Shelf(Result<player::Shelf, String>),
-    Desk(Result<server::Desk, String>),
+    InstallStarted(String, Result<String, String>),
+    RefreshShelf,
     Launch(String),
     #[cfg(windows)]
     Visible(u32, LaunchWindow),
@@ -40,13 +48,17 @@ struct Desktop {
     _identity_events: Subscription,
     page: Page,
     shelf: Option<player::Shelf>,
-    desk: Option<server::Desk>,
+    catalog: Option<Entity<catalog::Catalog>>,
+    catalog_sub: Option<Subscription>,
+    transfers: Option<Entity<transfers::Transfers>>,
+    transfers_sub: Option<Subscription>,
+    player_pending: Option<Option<String>>,
+    starting_install: bool,
+    operator: Option<Entity<server::workspace::Workspace>>,
+    operator_sub: Option<Subscription>,
     player_busy: bool,
-    server_busy: bool,
     launching: bool,
     player_note: String,
-    server_note: String,
-    server_refresh: Option<Task<()>>,
     landscape: Arc<Image>,
     portrait: Entity<portrait::Portrait>,
     settings: Entity<preferences::Panel>,
@@ -61,6 +73,7 @@ impl Desktop {
         service: Arc<AppService>,
         runtime: tokio::runtime::Handle,
         settings: Entity<preferences::Panel>,
+        start_operator: bool,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -83,16 +96,28 @@ impl Desktop {
                                     }
                                     Err(e) => this.player_note = e,
                                 }
+                                if let Some(id) = this.player_pending.take() {
+                                    this.refresh_player(id)
+                                }
                             }
-                            Event::Desk(result) => {
-                                this.server_busy = false;
+                            Event::InstallStarted(owner, result) => {
+                                this.starting_install = false;
                                 match result {
-                                    Ok(desk) => {
-                                        this.server_note.clear();
-                                        this.desk = Some(desk);
-                                        this.schedule_server_refresh(cx)
+                                    Ok(job) => {
+                                        let show = this.page == Page::Player
+                                            && this.shelf.as_ref().and_then(|s| {
+                                                s.selected.as_ref().or_else(|| {
+                                                    s.rows.first().map(|r| &r.instance.id)
+                                                })
+                                            }) == Some(&owner);
+                                        this.observe_new_job(job, show, cx)
                                     }
-                                    Err(e) => this.server_note = e,
+                                    Err(e) => this.player_note = e,
+                                }
+                            }
+                            Event::RefreshShelf => {
+                                if this.shelf.is_some() {
+                                    this.refresh_player(None)
                                 }
                             }
                             #[cfg(windows)]
@@ -142,7 +167,6 @@ impl Desktop {
             sidebar_poster: None,
             portrait_trigger: cx.focus_handle(),
             identity_trigger: cx.focus_handle(),
-            server_refresh: None,
             window: window.window_handle(),
             search,
             _search_events,
@@ -152,22 +176,34 @@ impl Desktop {
             send,
             page: Page::Player,
             shelf: None,
-            desk: None,
+            catalog: None,
+            catalog_sub: None,
+            transfers: None,
+            transfers_sub: None,
+            player_pending: None,
+            starting_install: false,
+            operator: None,
+            operator_sub: None,
             player_busy: false,
-            server_busy: false,
             launching: false,
             player_note: String::new(),
-            server_note: String::new(),
             landscape: Arc::new(Image::from_bytes(
                 ImageFormat::Webp,
                 include_bytes!("../../frontend/src/assets/taiga-valley.webp").to_vec(),
             )),
         };
-        this.refresh_player(None);
+        if start_operator {
+            this.open_operator(window, cx)
+        } else {
+            this.refresh_player(None)
+        };
         this
     }
     fn refresh_player(&mut self, id: Option<String>) {
         if self.player_busy {
+            if id.is_some() || self.player_pending.is_none() {
+                self.player_pending = Some(id)
+            }
             return;
         }
         self.player_busy = true;
@@ -177,99 +213,143 @@ impl Desktop {
             let _ = send.send(Event::Shelf(player::shelf(service, id).await));
         });
     }
-    fn schedule_server_refresh(&mut self, cx: &mut Context<Self>) {
-        self.server_refresh = None;
-        let Some(desk) = self.desk.as_ref() else {
-            return;
-        };
-        if self.page != Page::Operator || desk.selected.is_none() {
-            return;
+    fn leave_transfers(&mut self, cx: &mut Context<Self>) {
+        if let Some(t) = &self.transfers {
+            t.update(cx, |v, _| v.leave());
         }
-        // Observation is scoped to the visible workbench, never to the lifetime
-        // of the server. A single outstanding read bounds slow manager calls.
-        let delay = match desk.state.as_str() {
-            "starting" | "stopping" => 500,
-            "running" => 1100,
-            _ => 4000,
-        };
-        let timer = cx.background_executor().timer(Duration::from_millis(delay));
-        self.server_refresh = Some(cx.spawn(async move |view, cx| {
-            timer.await;
-            let _ = view.update(cx, |view, _| {
-                if view.page == Page::Operator && !view.server_busy {
-                    let id = view.desk.as_ref().and_then(|d| d.selected.clone());
-                    view.refresh_server(id, None);
-                }
-            });
-        }));
     }
-    fn open_suite_package(&mut self, cx: &mut Context<Self>) {
-        if self.server_busy {
-            return;
+    fn leave_catalog(&mut self, cx: &mut Context<Self>) {
+        if let Some(c) = &self.catalog {
+            c.update(cx, |c, cx| c.leave(cx));
         }
-        let picker = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: false,
-            prompt: Some("载入已签名的服主套件".into()),
-        });
-        let data = self.data.clone();
-        let runtime = self.runtime.clone();
-        self.server_refresh = None;
-        self.server_busy = true;
-        cx.spawn(async move |view, cx| {
-            let result = async {
-                let paths = picker
-                    .await
-                    .map_err(|_| "文件选择器已关闭".to_owned())?
-                    .map_err(|e| e.to_string())?;
-                let Some(path) = paths.and_then(|mut p| p.pop()) else {
-                    return Ok(None);
-                };
-                runtime
-                    .spawn_blocking(move || {
-                        ylmcl_desktop_host::suite_install::install(&data, &path)?;
-                        server::load(&data, None).map(Some)
-                    })
-                    .await
-                    .map_err(|e| e.to_string())?
+    }
+    fn home(&mut self, cx: &mut Context<Self>) {
+        self.leave_catalog(cx);
+        self.leave_transfers(cx);
+        self.page = Page::Player;
+        self.refresh_player(None);
+        cx.notify()
+    }
+    fn open_transfers(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.leave_catalog(cx);
+        if self.transfers.is_none() {
+            let t =
+                cx.new(|_| transfers::Transfers::new(self.service.clone(), self.runtime.clone()));
+            self.transfers_sub = Some(cx.subscribe(&t, |s, t, e: &transfers::ShowInstance, cx| {
+                t.update(cx, |v, _| v.leave());
+                s.page = Page::Player;
+                s.refresh_player(Some(e.0.clone()));
+                cx.notify()
+            }));
+            self.transfers = Some(t);
+        }
+        self.page = Page::Transfers;
+        self.transfers
+            .as_ref()
+            .unwrap()
+            .update(cx, |v, cx| v.open(id, cx));
+        cx.notify()
+    }
+    fn observe_new_job(&mut self, id: String, show: bool, cx: &mut Context<Self>) {
+        if show {
+            self.open_transfers(Some(id.clone()), cx)
+        }
+        let svc = self.service.clone();
+        let send = self.send.clone();
+        self.runtime.spawn(async move {
+            match svc.wait_download(&id).await {
+                Ok(_) => {
+                    let _ = send.send(Event::RefreshShelf);
+                }
+                Err(e) => ylmcl_storage::diagnostic!("任务终态观察失败：{}", e.message),
             }
-            .await;
-            let _ = view.update(cx, |view, cx| {
-                view.server_busy = false;
-                match result {
-                    Ok(Some(desk)) => {
-                        view.desk = Some(desk);
-                        view.server_note.clear()
-                    }
-                    Ok(None) => {}
-                    Err(e) => view.server_note = e,
-                }
-                view.schedule_server_refresh(cx);
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+        });
     }
-    fn refresh_server(&mut self, id: Option<String>, action: Option<bool>) {
-        if self.server_busy {
+    fn install_existing(&mut self, id: String, cx: &mut Context<Self>) {
+        if self.starting_install {
             return;
         }
-        self.server_busy = true;
-        let data = self.data.clone();
+        self.starting_install = true;
+        let svc = self.service.clone();
         let send = self.send.clone();
         self.runtime.spawn_blocking(move || {
-            let result = (|| {
-                if let Some(start) = action {
-                    let id = id.as_ref().ok_or("请选择服务器")?;
-                    let request = uuid::Uuid::new_v4().simple().to_string();
-                    server::control(&data, id, start, &request)?;
-                }
-                server::load(&data, id)
-            })();
-            let _ = send.send(Event::Desk(result));
+            let result = svc
+                .start_instance_install(&id)
+                .map(|r| r.job_id)
+                .map_err(|e| e.message);
+            let _ = send.send(Event::InstallStarted(id, result));
         });
+        cx.notify()
+    }
+    fn open_catalog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.leave_transfers(cx);
+        if self.catalog.is_none() {
+            let catalog = cx
+                .new(|cx| catalog::Catalog::new(self.service.clone(), self.runtime.clone(), w, cx));
+            self.catalog_sub = Some(cx.subscribe(
+                &catalog,
+                |s, _, e: &catalog::CatalogEvent, cx| {
+                    match e {
+                        catalog::CatalogEvent::Open(id) => {
+                            s.page = Page::Player;
+                            s.refresh_player(Some(id.clone()))
+                        }
+                        catalog::CatalogEvent::Changed => s.refresh_player(None),
+                        catalog::CatalogEvent::Job(job) => {
+                            s.observe_new_job(job.clone(), s.page == Page::Catalog, cx)
+                        }
+                        catalog::CatalogEvent::OpenJob(job) => {
+                            s.open_transfers(Some(job.clone()), cx)
+                        }
+                    }
+                    cx.notify()
+                },
+            ));
+            self.catalog = Some(catalog);
+        }
+        self.page = Page::Catalog;
+        self.catalog
+            .as_ref()
+            .unwrap()
+            .update(cx, |v, cx| v.enter(w, cx));
+        cx.notify()
+    }
+    fn open_operator(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.leave_catalog(cx);
+        self.leave_transfers(cx);
+        if self.operator.is_none() {
+            let view = cx.new(|cx| {
+                server::workspace::Workspace::new(
+                    self.data.clone(),
+                    self.service.clone(),
+                    self.runtime.clone(),
+                    w,
+                    cx,
+                )
+            });
+            self.operator_sub = Some(cx.subscribe(
+                &view,
+                |s, view, _: &server::workspace::ToPlayer, cx| {
+                    view.update(cx, |v, cx| v.leave(cx));
+                    s.page = Page::Player;
+                    if s.shelf.is_none() {
+                        s.refresh_player(None)
+                    }
+                    s.portrait.update(cx, |p, cx| p.set_visible(true, cx));
+                    view::install_theme(s.page, cx);
+                    cx.notify();
+                },
+            ));
+            self.operator = Some(view);
+        }
+        self.page = Page::Operator;
+        self.portrait.update(cx, |p, cx| p.set_visible(false, cx));
+        view::install_theme(self.page, cx);
+        self.operator
+            .as_ref()
+            .unwrap()
+            .update(cx, |v, cx| v.enter(w, cx));
+        cx.notify()
     }
     fn launch(&mut self, id: String, policy: LaunchWindow) {
         if self.launching || self.player_busy {
@@ -366,14 +446,7 @@ async fn run_game(
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Opt-in pilot: no implicit migration and no fallback to the active profile.
-    let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() != Some(std::ffi::OsStr::new("--data-dir")) {
-        return Err("用法：ylmcl-gpui --data-dir <独立测试资料的绝对路径>".into());
-    }
-    let data = PathBuf::from(args.next().ok_or("缺少资料目录")?);
-    if !data.is_absolute() || args.next().is_some() {
-        return Err("需要一个绝对资料目录".into());
-    }
+    let (data, start_operator) = entry::parse(std::env::args_os().skip(1))?;
     std::fs::create_dir_all(&data)?;
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(4)
@@ -390,9 +463,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     );
     let handle = runtime.handle().clone();
     let (settings, prefs) = preferences::Panel::load(data.clone(), handle.clone());
+    let shutdown_service = service.clone();
     application()
         .with_quit_mode(QuitMode::Explicit)
-        .with_assets(assets::Assets)
+        .with_assets(art::Art)
         .run(move |cx| {
             init(cx);
             cx.set_global(prefs);
@@ -405,11 +479,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 session_window::options(WindowBounds::Windowed(bounds)),
                 cx,
                 move |window, cx| {
-                    cx.new(|cx| Desktop::new(data, service, handle, settings, window, cx))
+                    cx.new(|cx| {
+                        Desktop::new(data, service, handle, settings, start_operator, window, cx)
+                    })
                 },
             )
             .expect("创建原生工作台");
             cx.activate(true);
         });
+    // Only an actual application exit reaches this point. Parking the window
+    // for a game leaves transfers and session supervision running.
+    runtime.block_on(shutdown_service.shutdown());
     Ok(())
 }

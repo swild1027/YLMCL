@@ -9286,6 +9286,7 @@ name = "ylmcl-gpui"
 version = "0.2.0-beta.1"
 dependencies = [
  "bytemuck",
+ "chrono",
  "gpui-kit",
  "image",
  "raw-window-handle",

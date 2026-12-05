@@ -1,0 +1,219 @@
+use super::*;
+impl Workspace {
+    pub(super) fn terminal(&self, cx: &Context<Self>) -> Div {
+        let rows = self.visible_lines(cx);
+        let len = rows.len();
+        let fg = cx.theme().foreground;
+        let warn = cx.theme().primary;
+        let evidence = self.evidence.as_ref().map(|(lines, at)| {
+            div()
+                .p_2()
+                .rounded(px(7.))
+                .border_1()
+                .border_color(cx.theme().border)
+                .child(small("选中输出的上下文", cx))
+                .children(lines.iter().enumerate().map(|(ix, l)| {
+                    div()
+                        .font_family("Consolas")
+                        .text_sm()
+                        .when(ix == *at, |d| d.bg(cx.theme().accent))
+                        .child(l.styled())
+                }))
+        });
+        let generation = self.journal.cursor.as_ref().map_or("", |c| &c.generation);
+        let prefix = format!("{}:{generation}", self.selected.as_deref().unwrap_or(""));
+        let first = self.journal.cursor.as_ref().map_or(0, |c| {
+            c.offset.saturating_sub(self.journal.lines.len() as u64)
+        });
+        let list = uniform_list("server-lines", len, move |range, _, _| {
+            range
+                .map(|i| {
+                    let (ix, line) = &rows[i];
+                    let message = line.clone();
+                    let key = format!("{}:{}", prefix, first + *ix as u64);
+                    Button::new(SharedString::from(key))
+                        .ghost()
+                        .tab_stop(false)
+                        .p_0()
+                        .rounded(px(0.))
+                        .h(px(23.))
+                        .w_full()
+                        .accessibility_label(line.text.as_ref().to_owned())
+                        .child(
+                            div()
+                                .w_full()
+                                .px_2()
+                                .font_family("Consolas")
+                                .text_size(px(13.))
+                                .text_color(if &*line.channel == "warning" {
+                                    warn
+                                } else {
+                                    fg
+                                })
+                                .truncate()
+                                .child(line.styled()),
+                        )
+                        .on_click(move |_, w, cx| {
+                            use gpui_kit::component::WindowExt;
+                            let line = message.clone();
+                            w.open_dialog(cx, move |d, _, _| {
+                                let text = line.text.clone();
+                                d.centered()
+                                    .w(px(650.))
+                                    .title("完整输出")
+                                    .child(
+                                        div()
+                                            .id("full-log-scroll")
+                                            .max_h(px(340.))
+                                            .overflow_y_scroll()
+                                            .font_family("Consolas")
+                                            .child(line.styled()),
+                                    )
+                                    .child(
+                                        Button::new("copy-line")
+                                            .outline()
+                                            .label("复制这一行")
+                                            .on_click(move |_, _, cx| {
+                                                cx.write_to_clipboard(ClipboardItem::new_string(
+                                                    text.to_string(),
+                                                ))
+                                            }),
+                                    )
+                            });
+                        })
+                })
+                .collect()
+        })
+        .track_scroll(&self.scroll)
+        .flex_1()
+        .min_h_0();
+        let can_send = self.status.as_ref().is_some_and(|s| s.state == "running") && !self.writing;
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .child(
+                        div()
+                            .text_lg()
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("服务端终端"),
+                    )
+                    .child({
+                        let paths = self.journal.paths.clone();
+                        Button::new("raw-paths")
+                            .ghost()
+                            .label("原始日志文件")
+                            .disabled(paths.is_empty())
+                            .on_click(move |_, w, cx| {
+                                use gpui_kit::component::WindowExt;
+                                let paths = paths.clone();
+                                w.open_dialog(cx, move |d, _, cx| {
+                                    let mut body = div().flex().flex_col().gap_2();
+                                    for (i, path) in paths.iter().enumerate() {
+                                        let file = PathBuf::from(path);
+                                        body = body.child(small(path.clone(), cx)).child(
+                                            Button::new(("reveal-output", i))
+                                                .outline()
+                                                .label("在文件夹中显示")
+                                                .disabled(!file.is_absolute())
+                                                .on_click(move |_, _, cx| cx.reveal_path(&file)),
+                                        );
+                                    }
+                                    d.centered().w(px(600.)).title("原始日志文件").child(body)
+                                })
+                            })
+                    }),
+            )
+            .children(evidence)
+            .child({
+                let mut channels = div().flex().items_center().gap_2();
+                for (key, label) in [
+                    (None, "全部日志"),
+                    (Some("chat"), "玩家聊天"),
+                    (Some("warning"), "警告与报错"),
+                ] {
+                    channels = channels.child(
+                        Button::new(label)
+                            .ghost()
+                            .label(label)
+                            .when(self.channel == key, |b| b.bg(cx.theme().accent))
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.channel = key;
+                                cx.notify()
+                            })),
+                    );
+                }
+                channels
+            })
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_3()
+                    .child(div().flex_1().child(Input::new(&self.filter)))
+                    .child(
+                        Checkbox::new("follow-log")
+                            .label("跟随输出")
+                            .checked(self.follow)
+                            .on_click(cx.listener(|s, v, _, cx| {
+                                s.follow = *v;
+                                if *v {
+                                    s.scroll_to_tail(cx)
+                                }
+                                cx.notify()
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .bg(cx.theme().sidebar)
+                    .py_2()
+                    .child(list)
+                    .when(len == 0, |d| d.child(small("没有匹配的输出", cx).px_3())),
+            )
+            .children(self.journal.warning.as_ref().map(|v| small(v.clone(), cx)))
+            .child(
+                div()
+                    .flex()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div()
+                            .flex_1()
+                            .child(Input::new(&self.command).disabled(!can_send)),
+                    )
+                    .child(
+                        Button::new("send-command")
+                            .primary()
+                            .label("发送指令")
+                            .disabled(!can_send)
+                            .on_click(cx.listener(|s, _, _, cx| s.send_command(cx))),
+                    ),
+            )
+            .child(small(
+                format!(
+                    "{len} 行　·　{}",
+                    if can_send {
+                        "回车发送到当前服务器"
+                    } else {
+                        "只有运行中的服务器可以接收指令"
+                    }
+                ),
+                cx,
+            ))
+    }
+}

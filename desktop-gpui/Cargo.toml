@@ -11,6 +11,7 @@ publish = false
 [dependencies]
 gpui-kit = "=0.12.0"
 wgpu = { version = "=30.0.1", default-features = false, features = ["std", "wgsl", "dx12", "vulkan", "metal"] }
+chrono = {version = "0.4", default-features = false, features = ["clock"]}
 bytemuck = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["png"] }
 tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
