@@ -1,4 +1,5 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+mod accounts;
 mod art;
 mod catalog;
 mod diagnostics;
@@ -14,6 +15,8 @@ mod preferences;
 use preferences::LaunchWindow;
 mod server;
 mod session_window;
+mod settings;
+mod theme;
 mod transfers;
 mod view;
 
@@ -29,6 +32,7 @@ enum Page {
     Library,
     Java,
     Diagnostics,
+    Settings,
     Manage,
     Resources,
     Catalog,
@@ -37,7 +41,7 @@ enum Page {
 }
 
 enum Event {
-    Shelf(Result<player::Shelf, String>),
+    Shelf(u64, Result<player::Shelf, String>),
     InstallStarted(String, Result<String, String>),
     RefreshShelf,
     Launch(String),
@@ -56,12 +60,17 @@ struct Desktop {
     search: Entity<component::input::InputState>,
     _search_events: Subscription,
     _identity_events: Subscription,
+    _theme_events: Subscription,
+    appearance_sub: Option<Subscription>,
     page: Page,
     browse_return: Page,
     browse_focus: Option<FocusHandle>,
     browse_scroll: Point<Pixels>,
     scroll: ScrollHandle,
     shelf: Option<player::Shelf>,
+    accounts_epoch: u64,
+    account_overlay: bool,
+    account_trigger: FocusHandle,
     manager: Option<Entity<player::manage::Manage>>,
     manage_from: Page,
     library_search: Entity<component::input::InputState>,
@@ -76,6 +85,7 @@ struct Desktop {
     catalog: Option<Entity<catalog::Catalog>>,
     java: Option<Entity<java::Environment>>,
     diagnostics: Option<Entity<diagnostics::Diagnostics>>,
+    settings_page: Option<Entity<settings::Workspace>>,
     before_operator: Page,
     trail: navigation::history::Trail,
     operator_return_scroll: Point<Pixels>,
@@ -116,14 +126,24 @@ impl Desktop {
                 if this
                     .update(cx, |this, cx| {
                         match event {
-                            Event::Shelf(result) => {
+                            Event::Shelf(epoch, result) => {
                                 this.player_busy = false;
                                 match result {
-                                    Ok(shelf) => {
+                                    Ok(mut shelf) => {
+                                        if this.accounts_epoch != epoch {
+                                            if let Some(prior) = &this.shelf {
+                                                shelf.accounts = prior.accounts.clone()
+                                            } else {
+                                                shelf.accounts = Err("正在确认启动身份。".into());
+                                                this.player_pending.get_or_insert(None);
+                                            }
+                                        }
                                         this.player_note = shelf.issues.join(" · ");
-                                        this.portrait.update(cx, |v, cx| match &shelf.appearance {
-                                            Ok(target) => v.select(target.clone(), cx),
-                                            Err(_) => v.clear_target(cx),
+                                        this.portrait.update(cx, |v, cx| {
+                                            match shelf.appearance() {
+                                                Ok(target) => v.select(target, cx),
+                                                Err(_) => v.clear_target(cx),
+                                            }
                                         });
                                         if let Some(j) = &this.java {
                                             j.update(cx, |j, cx| {
@@ -227,9 +247,14 @@ impl Desktop {
             .subscribe(&portrait, |_, _, _: &portrait::IdentityChanged, cx| {
                 cx.notify()
             });
+        let theme_events =
+            cx.observe_global::<preferences::Preferences>(|s, cx| view::install_theme(s.page, cx));
         let mut this = Self {
             settings,
+            settings_page: None,
             _identity_events,
+            _theme_events: theme_events,
+            appearance_sub: None,
             portrait,
             sidebar_poster: None,
             portrait_trigger: cx.focus_handle(),
@@ -247,6 +272,9 @@ impl Desktop {
             browse_scroll: point(px(0.), px(0.)),
             scroll: ScrollHandle::new(),
             shelf: None,
+            accounts_epoch: 0,
+            account_overlay: false,
+            account_trigger: cx.focus_handle(),
             library_search,
             _library_sub,
             pools: None,
@@ -282,12 +310,20 @@ impl Desktop {
                 include_bytes!("../../frontend/src/assets/taiga-valley.webp").to_vec(),
             )),
         };
+        this.bind_appearance(window, cx);
         if start_operator {
             this.open_operator(window, cx)
         } else {
             this.refresh_player(None)
         };
         this
+    }
+    fn bind_appearance(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.appearance_sub = Some(cx.observe_window_appearance(w, |s, _, cx| {
+            if cx.global::<preferences::Preferences>().color == preferences::ColorMode::System {
+                view::install_theme(s.page, cx)
+            }
+        }));
     }
     fn refresh_player(&mut self, id: Option<String>) {
         if self.player_busy {
@@ -297,10 +333,11 @@ impl Desktop {
             return;
         }
         self.player_busy = true;
+        let epoch = self.accounts_epoch;
         let service = self.service.clone();
         let send = self.send.clone();
         self.runtime.spawn(async move {
-            let _ = send.send(Event::Shelf(player::shelf(service, id).await));
+            let _ = send.send(Event::Shelf(epoch, player::shelf(service, id).await));
         });
     }
     fn leave_java(&mut self, cx: &mut Context<Self>) {
@@ -454,6 +491,7 @@ impl Desktop {
         cx.notify()
     }
     fn open_operator(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.before_page(Page::Operator, cx);
         self.leave_java(cx);
         self.leave_catalog(cx);
         self.leave_transfers(cx);
@@ -533,11 +571,10 @@ impl Desktop {
         if self.launching || self.player_busy {
             return;
         }
-        let account = match self.shelf.as_ref().map(|s| &s.appearance) {
-            Some(Ok(ylmcl_contract::AppearanceTarget::Account(id))) => Some(id.clone()),
-            Some(Ok(_)) => None,
-            _ => {
-                self.player_note = "无法确认启动身份，请重新读取实例".into();
+        let account = match self.shelf.as_ref().and_then(|s| s.accounts.as_ref().ok()) {
+            Some(accounts) => accounts.selected_account_id.clone(),
+            None => {
+                self.player_note = "无法确认启动身份，请刷新账号状态。".into();
                 return;
             }
         };

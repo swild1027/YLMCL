@@ -14,7 +14,8 @@ pub struct Row {
     pub art: Arc<Image>,
 }
 pub struct Shelf {
-    pub appearance: Result<ylmcl_contract::AppearanceTarget, String>,
+    pub accounts: Result<ylmcl_contract::AccountsResponse, String>,
+    pub login: Result<Option<ylmcl_contract::VersionLogin>, String>,
     pub rows: Vec<Row>,
     pub selected: Option<String>,
     pub issues: Vec<String>,
@@ -44,22 +45,29 @@ pub async fn shelf(service: Arc<AppService>, select: Option<String>) -> Result<S
                 Row { instance, art }
             })
             .collect();
-        let appearance = service
-            .accounts()
-            .map(|accounts| {
-                use ylmcl_contract::AppearanceTarget::*;
-                accounts
-                    .selected_account_id
-                    .map(Account)
-                    .or_else(|| list.selected_instance_id.clone().map(Instance))
-                    .unwrap_or(Offline)
-            })
-            .map_err(|e| e.message);
-        if let Err(e) = &appearance {
+        let accounts = service.accounts().map_err(|e| e.message);
+        if let Err(e) = &accounts {
             issues.push(format!("启动身份：{e}"));
         }
+        let rows: Vec<Row> = rows;
+        let selected = list
+            .selected_instance_id
+            .as_ref()
+            .or_else(|| rows.first().map(|r| &r.instance.id));
+        let login = selected
+            .map(|id| {
+                service
+                    .version_settings(&ylmcl_contract::GetVersionSettingsRequest {
+                        instance_id: id.clone(),
+                    })
+                    .map(|r| r.settings.login)
+                    .map_err(|e| e.message)
+            })
+            .transpose()
+            .map(Option::flatten);
         Shelf {
-            appearance,
+            accounts,
+            login,
             rows,
             selected: list.selected_instance_id,
             issues,

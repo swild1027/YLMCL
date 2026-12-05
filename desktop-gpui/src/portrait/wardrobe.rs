@@ -322,7 +322,7 @@ impl Portrait {
             .items_center()
             .p(px(22.))
             .gap_2()
-            .bg(rgb(0x353d32))
+            .bg(cx.theme().accent)
             .child(
                 div()
                     .w_full()

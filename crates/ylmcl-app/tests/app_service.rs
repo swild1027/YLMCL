@@ -1583,6 +1583,45 @@ fn startup_defaults_survive_restart_without_materializing_inheritance() {
 }
 
 #[test]
+fn native_settings_drafts_compare_only_their_own_group() {
+    use ylmcl_contract::{IsolationPolicy, SetLauncherSettingsRequest, SourcePreference};
+    let root = scratch_game_dir();
+    let service = AppService::new(AppConfig {
+        data_dir: Some(root.path().into()),
+        ..Default::default()
+    })
+    .unwrap();
+    let old = service.launcher_state().unwrap();
+    let mut next = old.settings.clone();
+    next.sources.version_list = SourcePreference::MirrorFirst;
+    service
+        .save_isolation_policy(IsolationPolicy::All, old.isolation_policy)
+        .unwrap();
+    service
+        .set_launcher_settings_if_unchanged(
+            SetLauncherSettingsRequest {
+                settings: next.clone(),
+            },
+            Some(&old.settings),
+        )
+        .unwrap();
+    assert!(service
+        .set_launcher_settings_if_unchanged(
+            SetLauncherSettingsRequest {
+                settings: old.settings.clone()
+            },
+            Some(&old.settings)
+        )
+        .is_err());
+    assert!(service
+        .save_isolation_policy(IsolationPolicy::NonRelease, old.isolation_policy)
+        .is_err());
+    let saved = service.launcher_state().unwrap();
+    assert_eq!(saved.settings, next);
+    assert_eq!(saved.isolation_policy, IsolationPolicy::All);
+}
+
+#[test]
 fn portable_preferences_are_scoped_and_compare_before_writing() {
     use ylmcl_contract::{GameWindow, LaunchDefaults, MemorySetting};
     let temp = scratch_game_dir();

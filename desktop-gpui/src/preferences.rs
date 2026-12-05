@@ -1,7 +1,7 @@
 //! Portable, shell-owned window behavior. Minecraft settings and instance
 //! documents remain owned by AppService. Never replace a malformed file.
 use gpui_kit::{
-    component::{ActiveTheme, Disableable, checkbox::Checkbox, radio::RadioGroup},
+    component::{ActiveTheme, radio::RadioGroup},
     *,
 };
 use serde::{Deserialize, Serialize};
@@ -11,6 +11,34 @@ use std::{
 };
 use tokio::runtime::Handle;
 use ylmcl_storage::{FileLease, write_atomic_blocking};
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorMode {
+    #[default]
+    Dark,
+    Light,
+    System,
+}
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[repr(usize)]
+pub enum Biome {
+    #[default]
+    Forest,
+    Cherry,
+    Desert,
+    Snow,
+    Nether,
+    End,
+}
+pub const BIOMES: [(Biome, &str); 6] = [
+    (Biome::Forest, "森林"),
+    (Biome::Cherry, "樱花林"),
+    (Biome::Desert, "沙漠"),
+    (Biome::Snow, "雪原"),
+    (Biome::Nether, "下界"),
+    (Biome::End, "末地"),
+];
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum LaunchWindow {
@@ -24,10 +52,14 @@ pub enum LaunchWindow {
 pub struct Preferences {
     pub launch_window: LaunchWindow,
     pub reduce_motion: bool,
+    pub color: ColorMode,
+    pub biome: Biome,
 }
 impl Global for Preferences {}
 #[derive(Clone, Copy)]
-enum Change {
+pub(crate) enum Change {
+    Theme(ColorMode),
+    Biome(Biome),
     Window(LaunchWindow),
     Motion(bool),
 }
@@ -43,6 +75,8 @@ fn persist(dir: &Path, change: Change) -> Result<Preferences, String> {
         .map_err(|e| e.to_string())?;
     let mut next = read(dir)?;
     match change {
+        Change::Theme(m) => next.color = m,
+        Change::Biome(b) => next.biome = b,
         Change::Window(p) => next.launch_window = p,
         Change::Motion(v) => next.reduce_motion = v,
     }
@@ -63,8 +97,8 @@ pub fn apply_motion(cx: &mut App) {
 pub struct Panel {
     dir: PathBuf,
     runtime: Handle,
-    busy: bool,
-    error: Option<String>,
+    pub(crate) busy: bool,
+    pub(crate) error: Option<String>,
 }
 impl Panel {
     pub fn load(dir: PathBuf, runtime: Handle) -> (Self, Preferences) {
@@ -74,6 +108,7 @@ impl Panel {
                 Preferences {
                     launch_window: LaunchWindow::KeepOpen,
                     reduce_motion: true,
+                    ..Default::default()
                 },
                 Some(e),
             ),
@@ -88,7 +123,7 @@ impl Panel {
             prefs,
         )
     }
-    fn save(&mut self, change: Change, cx: &mut Context<Self>) {
+    pub(crate) fn save(&mut self, change: Change, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
@@ -145,25 +180,6 @@ impl Render for Panel {
                         cx.listener(move |s, i, _, cx| s.save(Change::Window(policies[*i]), cx)),
                     ),
             )
-            .child(
-                div()
-                    .border_t_1()
-                    .border_color(cx.theme().border)
-                    .pt_3()
-                    .child(
-                        Checkbox::new("reduce-motion")
-                            .label("减少动态效果")
-                            .checked(prefs.reduce_motion)
-                            .disabled(self.busy)
-                            .on_click(cx.listener(|s, v, _, cx| s.save(Change::Motion(*v), cx))),
-                    ),
-            )
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("系统已减少动态效果时，启动器也会遵循系统设置。"),
-            )
             .children(self.error.as_ref().map(|e| {
                 div()
                     .text_sm()
@@ -180,13 +196,24 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
         assert_eq!(read(root).unwrap(), Preferences::default());
+        std::fs::create_dir_all(root.join("native-desktop")).unwrap();
+        std::fs::write(
+            root.join("native-desktop/workspace.json"),
+            br#"{"launch_window":"keep_open","reduce_motion":true}"#,
+        )
+        .unwrap();
+        persist(root, Change::Biome(super::Biome::Cherry)).unwrap();
+        persist(root, Change::Theme(super::ColorMode::Light)).unwrap();
+        assert_eq!(read(root).unwrap().launch_window, LaunchWindow::KeepOpen);
         persist(root, Change::Window(LaunchWindow::MinimizeWhenReady)).unwrap();
         persist(root, Change::Motion(true)).unwrap();
         assert_eq!(
             read(root).unwrap(),
             Preferences {
                 launch_window: LaunchWindow::MinimizeWhenReady,
-                reduce_motion: true
+                reduce_motion: true,
+                color: super::ColorMode::Light,
+                biome: super::Biome::Cherry,
             }
         );
         let p = root.join("native-desktop/workspace.json");

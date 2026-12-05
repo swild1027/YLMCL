@@ -61,6 +61,7 @@ enum Destination {
     Import,
     Tasks,
     Wardrobe,
+    Accounts,
     Operator,
 }
 #[derive(Clone, Copy)]
@@ -109,8 +110,8 @@ const COMMANDS: &[Command] = &[
     },
     Command {
         to: Destination::Settings,
-        name: "窗口与动效",
-        keywords: "设置 偏好 减少动态",
+        name: "设置",
+        keywords: "外观 游戏默认值 下载 维护 偏好 窗口与动效",
         key: "Ctrl ,",
         icon: Glyph::Settings2,
     },
@@ -134,6 +135,13 @@ const COMMANDS: &[Command] = &[
         keywords: "进度 暂停 重试 历史",
         key: "",
         icon: Glyph::Download,
+    },
+    Command {
+        to: Destination::Accounts,
+        name: "玩家与账号",
+        keywords: "微软 LittleSkin 离线 登录 默认 启动身份 角色",
+        key: "",
+        icon: Glyph::Users,
     },
     Command {
         to: Destination::Wardrobe,
@@ -258,14 +266,28 @@ impl Render for Palette {
     }
 }
 impl Desktop {
-    pub(crate) fn show_preferences(&self, w: &mut Window, cx: &mut Context<Self>) {
-        let panel = self.settings.clone();
-        w.open_dialog(cx, move |d, _, _| {
-            d.centered()
-                .w(px(460.))
-                .title("窗口与动效")
-                .child(panel.clone())
-        })
+    pub(crate) fn show_preferences(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.page == Page::Operator || w.has_active_dialog(cx) {
+            return;
+        }
+        self.before_page(Page::Settings, cx);
+        self.leave_java(cx);
+        self.leave_catalog(cx);
+        self.leave_transfers(cx);
+        if self.settings_page.is_none() {
+            self.settings_page = Some(cx.new(|cx| {
+                crate::settings::Workspace::new(
+                    self.settings.clone(),
+                    self.service.clone(),
+                    self.runtime.clone(),
+                    self.data.clone(),
+                    cx,
+                )
+            }));
+        }
+        self.page = Page::Settings;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        cx.notify();
     }
     pub(crate) fn quick_go(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if w.has_active_dialog(cx) || self.page == Page::Operator {
@@ -335,6 +357,7 @@ impl Desktop {
             Destination::Settings => self.show_preferences(w, cx),
             Destination::Import => self.import_pack(w, cx),
             Destination::Tasks => self.open_transfers(None, cx),
+            Destination::Accounts => self.open_accounts(w, cx),
             Destination::Wardrobe => self.open_wardrobe(false, w, cx),
             Destination::Operator => self.open_operator(w, cx),
         }

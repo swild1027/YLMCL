@@ -92,6 +92,10 @@ pub fn restore(cx: &mut App) {
     match open_window(options(bounds), cx, move |window, cx| {
         view.update(cx, |v, cx| {
             v.window = window.window_handle();
+            v.bind_appearance(window, cx);
+            if let Some(s) = &v.settings_page {
+                s.update(cx, |s, cx| s.rebind(cx));
+            }
             if let Some(j) = &v.java {
                 j.update(cx, |j, _| j.rebind(window))
             }

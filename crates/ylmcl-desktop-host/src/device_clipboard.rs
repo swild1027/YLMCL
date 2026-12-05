@@ -54,7 +54,7 @@ impl Drop for ClipboardData {
     }
 }
 
-pub(super) fn write_code(hwnd: isize, code: &str) -> Result<()> {
+pub fn write_code(hwnd: isize, code: &str) -> Result<()> {
     // Do not add the short-lived code to Windows clipboard history or sync.
     let exclude =
         unsafe { RegisterClipboardFormatW(w!("ExcludeClipboardContentFromMonitorProcessing")) };

@@ -85,7 +85,13 @@ impl Desktop {
             surface,
         }
     }
-    pub(crate) fn before_page(&mut self, next: Page, cx: &App) {
+    pub(crate) fn before_page(&mut self, next: Page, cx: &mut Context<Self>) {
+        if self.page == Page::Settings
+            && next != self.page
+            && let Some(s) = &self.settings_page
+        {
+            s.update(cx, |s, cx| s.leave(cx));
+        }
         if self.page == next || self.page == Page::Operator || next == Page::Operator {
             return;
         }
@@ -108,6 +114,11 @@ impl Desktop {
         };
         let Some(v) = item else { return };
         let current = self.visit(cx);
+        if self.page == Page::Settings
+            && let Some(s) = &self.settings_page
+        {
+            s.update(cx, |s, cx| s.leave(cx));
+        }
         if back {
             self.trail.forward.push_back(current)
         } else {

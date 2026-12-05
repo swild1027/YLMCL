@@ -3,6 +3,9 @@ use std::borrow::Cow;
 assets::icon_assets!(
     ProductIcons,
     [
+        Moon,
+        Sun,
+        Monitor,
         Gamepad2,
         Coffee,
         Users,

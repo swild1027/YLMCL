@@ -373,6 +373,15 @@ impl AppService {
         instances::set_launcher_isolation_policy(self.require_data_dir()?, request)
     }
 
+    /// Save the isolation draft only if no other launcher changed this policy.
+    pub fn save_isolation_policy(
+        &self,
+        policy: ylmcl_contract::IsolationPolicy,
+        expected: ylmcl_contract::IsolationPolicy,
+    ) -> Result<(), CommandError> {
+        instances::save_isolation_policy(self.require_data_dir()?, policy, expected)
+    }
+
     pub fn portable_settings(&self) -> Result<ylmcl_contract::PortableSettings, CommandError> {
         instances::portable(self.require_data_dir()?)
     }
@@ -404,8 +413,15 @@ impl AppService {
         &self,
         request: SetLauncherSettingsRequest,
     ) -> Result<LauncherStateDto, CommandError> {
+        self.set_launcher_settings_if_unchanged(request, None)
+    }
+    pub fn set_launcher_settings_if_unchanged(
+        &self,
+        request: SetLauncherSettingsRequest,
+        expected: Option<&ylmcl_contract::LauncherSettings>,
+    ) -> Result<LauncherStateDto, CommandError> {
         let _update = self.settings_update.lock().unwrap();
-        let state = instances::set_launcher_settings(self.require_data_dir()?, request)?;
+        let state = instances::set_launcher_settings(self.require_data_dir()?, request, expected)?;
         self.download_runtime
             .configure(&crate::install::download_policy(
                 &self.config,

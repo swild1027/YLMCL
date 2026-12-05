@@ -389,6 +389,38 @@ impl AppService {
         Ok(version_settings::response(&instance))
     }
 
+    /// Save just the login override; never replace a concurrently edited version document.
+    pub fn save_instance_login_policy(
+        &self,
+        id: &str,
+        expected: Option<ylmcl_contract::VersionLogin>,
+        next: Option<ylmcl_contract::VersionLogin>,
+    ) -> Result<Option<ylmcl_contract::VersionLogin>, CommandError> {
+        if let Some(ylmcl_contract::VersionLogin::Online {
+            account_id: Some(key),
+        }) = &next
+        {
+            let accounts = self.accounts()?;
+            if key.starts_with("offline-")
+                || !accounts.accounts.iter().any(|a| &a.account_id == key)
+            {
+                return Err(CommandError::invalid_argument(
+                    "请选择仍保存在本机的在线账号。",
+                ));
+            }
+        }
+        let changed = self.try_change_version_settings(id, |s| {
+            if s.login != expected {
+                return Err(CommandError::invalid_argument(
+                    "登录方式已在别处更改，请重新读取。",
+                ));
+            }
+            s.login = next;
+            Ok(())
+        })?;
+        Ok(changed.document.settings.login)
+    }
+
     pub fn set_play_note(
         &self,
         id: &str,

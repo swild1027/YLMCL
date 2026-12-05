@@ -371,6 +371,11 @@ impl AppService {
         self.require_auth()?.start_littleskin(request).await
     }
 
+    pub fn abandon_littleskin_profile(&self, attempt_id: &str) -> Result<(), CommandError> {
+        self.require_auth()?.abandon_littleskin_profile(attempt_id);
+        Ok(())
+    }
+
     pub async fn select_littleskin_profile(
         &self,
         request: &ylmcl_contract::SelectLittleSkinProfileRequest,

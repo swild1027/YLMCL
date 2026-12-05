@@ -25,6 +25,7 @@ pub(crate) struct Manage {
     runtime: Handle,
     tab: Section,
     policy: Option<Entity<crate::java::policy::Policy>>,
+    login: Option<Entity<crate::accounts::policy::Policy>>,
     busy: bool,
     list: Option<ListLocalModsResponse>,
     error: Option<String>,
@@ -62,6 +63,7 @@ impl Desktop {
                     Section::Overview
                 },
                 policy: None,
+                login: None,
                 busy: false,
                 list: None,
                 error: None,
@@ -247,7 +249,19 @@ impl Render for Note {
     }
 }
 impl Manage {
+    pub(crate) fn accounts_changed(
+        &mut self,
+        list: Result<Vec<ylmcl_contract::AccountSummary>, String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(p) = &self.login {
+            p.update(cx, |p, cx| p.accounts_changed(list, cx));
+        }
+    }
     pub(crate) fn rebind(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if let Some(p) = &self.login {
+            p.update(cx, |p, _| p.rebind(w));
+        }
         if let Some(p) = &self.policy {
             p.update(cx, |p, _| p.rebind(w))
         }
@@ -263,6 +277,18 @@ impl Manage {
                     cx,
                 )
             }))
+        }
+        if self.login.is_none() {
+            self.login = Some(cx.new(|cx| {
+                crate::accounts::policy::Policy::new(
+                    self.service.clone(),
+                    self.runtime.clone(),
+                    self.row.instance.id.clone(),
+                    self.owner.clone(),
+                    w,
+                    cx,
+                )
+            }));
         }
         self.tab = Section::Settings;
         cx.notify()
@@ -340,7 +366,9 @@ impl Render for Manage {
         let row = &self.row;
         let mut body = div().flex_1().min_w_0().flex().flex_col().gap_3();
         if self.tab == Section::Settings {
-            body = body.child(self.policy.as_ref().expect("settings opened").clone());
+            body = body
+                .child(self.policy.as_ref().expect("settings opened").clone())
+                .children(self.login.clone());
         } else if self.tab == Section::Overview {
             let name = row.instance.play_note.clone();
             body = body

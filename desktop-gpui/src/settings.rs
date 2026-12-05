@@ -1,0 +1,411 @@
+//! The settings route, not a second owner for game, download or shell state.
+mod editor;
+mod fields;
+mod landscape;
+mod maintenance;
+use crate::preferences::{self, BIOMES, Change, ColorMode, Preferences};
+use gpui_kit::{
+    component::{
+        ActiveTheme, Disableable, Icon,
+        button::{Button, ButtonVariants},
+        checkbox::Checkbox,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use std::{path::PathBuf, sync::Arc};
+use tokio::runtime::Handle;
+use ylmcl_app::AppService;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tab {
+    Look,
+    Game,
+    Window,
+    Download,
+    Maintenance,
+}
+use editor::{Editor, Kind};
+pub(crate) struct Workspace {
+    prefs: Entity<preferences::Panel>,
+    _prefs: Subscription,
+    svc: Arc<AppService>,
+    rt: Handle,
+    data: PathBuf,
+    tab: Tab,
+    isolation: bool,
+    community: bool,
+    editors: Vec<(Kind, Entity<Editor>)>,
+    extra: Option<Entity<maintenance::Tools>>,
+}
+fn title(label: &'static str) -> Div {
+    div()
+        .text_lg()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(label)
+}
+fn muted(label: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(label.into())
+}
+fn section(cx: &App) -> Div {
+    div()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .p(px(20.))
+        .border_1()
+        .border_color(cx.theme().border)
+        .rounded(px(9.))
+        .bg(cx.theme().secondary)
+}
+fn tab(label: &'static str, active: bool, cx: &App) -> Button {
+    Button::new(label)
+        .ghost()
+        .accessibility_label(label)
+        .h(px(40.))
+        .rounded(px(0.))
+        .p_0()
+        .child(
+            div()
+                .h_full()
+                .px_3()
+                .flex()
+                .items_center()
+                .border_b_2()
+                .border_color(if active {
+                    cx.theme().primary
+                } else {
+                    transparent_black()
+                })
+                .text_color(if active {
+                    cx.theme().foreground
+                } else {
+                    cx.theme().muted_foreground
+                })
+                .when(active, |d| d.font_weight(FontWeight::SEMIBOLD))
+                .child(label),
+        )
+}
+impl Workspace {
+    pub(crate) fn new(
+        prefs: Entity<preferences::Panel>,
+        svc: Arc<AppService>,
+        rt: Handle,
+        data: PathBuf,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let sub = cx.observe(&prefs, |_, _, cx| cx.notify());
+        Self {
+            prefs,
+            _prefs: sub,
+            svc,
+            rt,
+            data,
+            tab: Tab::Look,
+            isolation: false,
+            community: false,
+            editors: Vec::new(),
+            extra: None,
+        }
+    }
+    pub(super) fn leave(&mut self, cx: &mut Context<Self>) {
+        if let Some(e) = &self.extra {
+            e.update(cx, |s, cx| s.leave(cx))
+        }
+    }
+    pub(super) fn rebind(&mut self, cx: &mut Context<Self>) {
+        self.leave(cx);
+        for (_, e) in &self.editors {
+            e.update(cx, |s, cx| {
+                s.rebind();
+                cx.notify()
+            });
+        }
+    }
+    fn appearance(&self, w: &Window, cx: &Context<Self>) -> Div {
+        let p = *cx.global::<Preferences>();
+        let busy = self.prefs.read(cx).busy;
+        let narrow = w.viewport_size().width < px(870.);
+        let columns = if w.viewport_size().width < px(710.) {
+            2
+        } else {
+            3
+        };
+        let mut cards = div().flex().flex_col().gap_2();
+        for row in BIOMES.chunks(columns) {
+            let mut line = div().flex().gap_2();
+            for &(biome, name) in row {
+                let selected = p.biome == biome;
+                let owner = self.prefs.clone();
+                line = line.child(
+                    Button::new(name)
+                        .ghost()
+                        .toggled(selected)
+                        .accessibility_label(name)
+                        .flex_1()
+                        .min_w_0()
+                        .h(px(104.))
+                        .p(px(4.))
+                        .border_1()
+                        .border_color(if selected {
+                            cx.theme().primary
+                        } else {
+                            cx.theme().border
+                        })
+                        .disabled(busy)
+                        .rounded(px(6.))
+                        .on_click(move |_, _, cx| {
+                            owner.update(cx, |s, cx| s.save(Change::Biome(biome), cx))
+                        })
+                        .child(
+                            div()
+                                .size_full()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    div()
+                                        .h(px(62.))
+                                        .w_full()
+                                        .rounded(px(3.))
+                                        .overflow_hidden()
+                                        .child(landscape::preview(biome)),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .flex_1()
+                                        .items_center()
+                                        .justify_between()
+                                        .px_1()
+                                        .child(name)
+                                        .when(selected, |d| {
+                                            d.child(
+                                                Icon::from(assets::IconName::Check)
+                                                    .text_color(cx.theme().primary),
+                                            )
+                                        }),
+                                ),
+                        ),
+                );
+            }
+            cards = cards.child(line);
+        }
+        let mut modes = div().flex().max_w(px(580.)).gap_2();
+        for (mode, label, glyph) in [
+            (ColorMode::Dark, "深色", assets::IconName::Moon),
+            (ColorMode::Light, "浅色", assets::IconName::Sun),
+            (ColorMode::System, "跟随系统", assets::IconName::Monitor),
+        ] {
+            let owner = self.prefs.clone();
+            let on = mode == p.color;
+            modes = modes.child(
+                Button::new(label)
+                    .flex_1()
+                    .h(px(36.))
+                    .outline()
+                    .icon(Icon::from(glyph))
+                    .label(label)
+                    .toggled(on)
+                    .disabled(busy)
+                    .when(on, |b| {
+                        b.border_color(cx.theme().primary)
+                            .text_color(cx.theme().primary)
+                    })
+                    .on_click(move |_, _, cx| {
+                        owner.update(cx, |s, cx| s.save(Change::Theme(mode), cx))
+                    }),
+            );
+        }
+        let owner = self.prefs.clone();
+        let info = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .when(!narrow, |d| d.w(relative(0.32)))
+            .child(title("外观与动效"))
+            .child(muted("显示模式和生物群系配色会立即应用。", cx));
+        let controls = div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(modes)
+            .child(
+                div()
+                    .mt_3()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("生物群系配色"),
+            )
+            .child(cards)
+            .child(
+                div()
+                    .mt_2()
+                    .border_t_1()
+                    .border_color(cx.theme().border)
+                    .pt_3()
+                    .child(
+                        Checkbox::new("reduce-motion")
+                            .label("减少动态效果")
+                            .checked(p.reduce_motion)
+                            .disabled(busy)
+                            .on_click(move |checked, _, cx| {
+                                owner.update(cx, |s, cx| s.save(Change::Motion(*checked), cx))
+                            }),
+                    ),
+            )
+            .child(muted("系统已减少动态效果时，启动器也会遵循系统设置。", cx))
+            .children(
+                self.prefs
+                    .read(cx)
+                    .error
+                    .as_ref()
+                    .map(|e| div().text_color(cx.theme().danger).child(e.clone())),
+            );
+        div()
+            .w_full()
+            .flex()
+            .when(narrow, |d| d.flex_col())
+            .gap_5()
+            .pt_5()
+            .child(info)
+            .child(controls)
+    }
+    fn editor(&mut self, kind: Kind, cx: &mut Context<Self>) -> Entity<Editor> {
+        if let Some((_, e)) = self.editors.iter().find(|(k, _)| *k == kind) {
+            return e.clone();
+        }
+        let e = cx.new(|cx| Editor::new(kind, self.svc.clone(), self.rt.clone(), cx));
+        self.editors.push((kind, e.clone()));
+        e
+    }
+    fn extra(&mut self, cx: &mut Context<Self>) -> Entity<maintenance::Tools> {
+        self.extra
+            .get_or_insert_with(|| {
+                cx.new(|_| {
+                    maintenance::Tools::new(self.svc.clone(), self.rt.clone(), self.data.clone())
+                })
+            })
+            .clone()
+    }
+}
+impl Render for Workspace {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut nav = div()
+            .flex()
+            .flex_wrap()
+            .gap_1()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .pb_2();
+        for (t, l) in [
+            (Tab::Look, "外观"),
+            (Tab::Game, "游戏默认值"),
+            (Tab::Window, "启动器窗口"),
+            (Tab::Download, "下载"),
+            (Tab::Maintenance, "通知与维护"),
+        ] {
+            nav = nav.child(
+                tab(l, self.tab == t, cx).on_click(cx.listener(move |s, _, _, cx| {
+                    if s.tab != t {
+                        if let Some(x) = &s.extra {
+                            x.update(cx, |v, cx| v.leave(cx))
+                        }
+                        s.tab = t;
+                        cx.notify()
+                    }
+                })),
+            );
+        }
+        let mut body = div()
+            .size_full()
+            .min_h_0()
+            .max_w(px(1120.))
+            .flex()
+            .flex_col()
+            .gap_4()
+            .child(
+                div()
+                    .text_size(px(29.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("设置"),
+            )
+            .child(nav);
+        match self.tab {
+            Tab::Look => body.child(
+                div()
+                    .id("appearance-scroll")
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(self.appearance(w, cx)),
+            ),
+            Tab::Window => body.child(
+                div()
+                    .id("window-settings-scroll")
+                    .min_h_0()
+                    .flex_1()
+                    .overflow_y_scroll()
+                    .child(section(cx).child(self.prefs.clone())),
+            ),
+            Tab::Maintenance => {
+                let e = self.extra(cx);
+                e.update(cx, |s, cx| s.locations(cx));
+                body.child(
+                    div()
+                        .id("maintenance-scroll")
+                        .min_h_0()
+                        .flex_1()
+                        .overflow_y_scroll()
+                        .child(e),
+                )
+            }
+            Tab::Game | Tab::Download => {
+                let game = self.tab == Tab::Game;
+                let sub = if game { self.isolation } else { self.community };
+                let mut line = div().flex().gap_1();
+                for (alt, label) in if game {
+                    [(false, "运行条件"), (true, "游戏隔离")]
+                } else {
+                    [(false, "下载偏好"), (true, "社区与凭据")]
+                } {
+                    line = line.child(tab(label, sub == alt, cx).on_click(cx.listener(
+                        move |s, _, _, cx| {
+                            if game {
+                                s.isolation = alt
+                            } else {
+                                if !alt && let Some(e) = &s.extra {
+                                    e.update(cx, |v, cx| v.leave(cx))
+                                };
+                                s.community = alt
+                            }
+                            cx.notify()
+                        },
+                    )));
+                }
+                body = body.child(line);
+                if !game && sub {
+                    let e = self.extra(cx);
+                    e.update(cx, |s, cx| s.credentials(w, cx));
+                    body.child(e)
+                } else {
+                    body.child(div().flex_1().min_h_0().child(self.editor(
+                        if game && sub {
+                            Kind::Isolation
+                        } else if game {
+                            Kind::Game
+                        } else {
+                            Kind::Downloads
+                        },
+                        cx,
+                    )))
+                }
+            }
+        }
+    }
+}

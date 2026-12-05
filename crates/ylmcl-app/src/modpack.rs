@@ -1200,6 +1200,7 @@ mod tests {
             ylmcl_contract::SetLauncherSettingsRequest {
                 settings: Default::default(),
             },
+            None,
         )
         .unwrap();
         let config = AppConfig {

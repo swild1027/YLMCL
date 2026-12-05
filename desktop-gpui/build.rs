@@ -1,10 +1,13 @@
-// Reuse the same multicolour inventory artwork as the WebView. GPUI's
-// monochrome icon masks are deliberately not used for these illustrations.
+#[path = "build/biome_art.rs"]
+mod biome_art;
 fn main() {
+    // Inventory illustrations retain the WebView's multicolour artwork.
     const PATH: &str = "../frontend/src/assets/resource-items.svg";
     println!("cargo:rerun-if-changed={PATH}");
     let sprite = std::fs::read_to_string(PATH).expect("shared inventory artwork");
     let output = std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    theme_tokens(&output);
+    biome_art::generate(&output);
     for key in ["modpack", "mod", "resourcepack"] {
         let (_, symbol) = sprite
             .split_once(&format!("<symbol id=\"{key}\""))
@@ -13,4 +16,86 @@ fn main() {
         let (paths, _) = paths.split_once("</symbol>").unwrap();
         std::fs::write(output.join(format!("{key}.svg")),format!(r#"<svg xmlns="http://www.w3.org/2000/svg" fill="none" width="96" height="96" {attributes}>{paths}</svg>"#)).unwrap();
     }
+}
+
+/// Generate native colour tables from the CSS file that actually themes the
+/// existing launcher and signed console. This is a bounded token reader, not
+/// a CSS renderer; missing required product tokens are a build error.
+fn theme_tokens(out: &std::path::Path) {
+    use std::{collections::BTreeMap, fmt::Write};
+    const PATH: &str = "../frontend/src/launcher-theme.css";
+    println!("cargo:rerun-if-changed={PATH}");
+    let css = std::fs::read_to_string(PATH).expect("shared launcher palettes");
+    let apply = |map: &mut BTreeMap<String, u32>, selector: &str| {
+        let marker = format!("{selector} {{");
+        let (_, body) = css
+            .split_once(&marker)
+            .unwrap_or_else(|| panic!("missing palette {selector}"));
+        for prop in body.split_once('}').expect("closed palette").0.split(';') {
+            let Some((k, h)) = prop.split_once(':') else {
+                continue;
+            };
+            let Some(hex) = h.trim().strip_prefix('#').filter(|h| h.len() == 6) else {
+                continue;
+            };
+            map.insert(
+                k.trim().to_owned(),
+                u32::from_str_radix(hex, 16).expect("product colour"),
+            );
+        }
+    };
+    let encode = |map: &BTreeMap<String, u32>| {
+        let mut result = String::from("Palette{");
+        for (k, field) in [
+            ("bg", "bg"),
+            ("surface", "surface"),
+            ("surface-hover", "hover"),
+            ("raised", "raised"),
+            ("border", "border"),
+            ("text", "text"),
+            ("muted", "muted"),
+            ("accent", "accent"),
+            ("accent-ink", "ink"),
+            ("danger", "danger"),
+        ] {
+            write!(&mut result, "{field}:0x{:06x},", map[&format!("--{k}")]).unwrap();
+        }
+        write!(&mut result, "rail:{:?}}}", map.get("--rail-bg").copied()).unwrap();
+        result
+    };
+    let mut source = String::from("const PLAYER:[[Palette;6];2]=[");
+    for light in [false, true] {
+        let mut base = BTreeMap::new();
+        apply(&mut base, ":root");
+        if light {
+            apply(&mut base, r#":root[data-theme="light"]"#)
+        }
+        source.push('[');
+        for k in ["forest", "cherry", "desert", "snow", "nether", "end"] {
+            let mut map = base.clone();
+            if k != "forest" {
+                let selector = if light {
+                    format!(r#":root[data-theme="light"][data-biome="{k}"]"#)
+                } else {
+                    format!(r#":root[data-biome="{k}"]:not([data-theme="light"])"#)
+                };
+                apply(&mut map, &selector)
+            }
+            source.push_str(&encode(&map));
+            source.push(',');
+        }
+        source.push_str("],");
+    }
+    source.push_str("];\nconst OPERATOR:[Palette;2]=[");
+    for selector in [
+        r#".suite-shell, :root[data-workspace="server"]"#,
+        r#":root[data-theme="light"] .suite-shell, :root[data-theme="light"][data-workspace="server"]"#,
+    ] {
+        let mut map = BTreeMap::new();
+        apply(&mut map, selector);
+        source.push_str(&encode(&map));
+        source.push(',')
+    }
+    source.push_str("];");
+    std::fs::write(out.join("product_palette.rs"), source).expect("native product palettes");
 }

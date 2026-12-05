@@ -8,9 +8,6 @@ use ylmcl_contract::{
     StartAuthRequest, StartLittleSkinRequest,
 };
 
-#[cfg(windows)]
-mod clipboard;
-
 async fn with_service<T: Send + 'static>(
     app: AppHandle,
     operation: impl FnOnce(&AppService) -> Result<T, CommandError> + Send + 'static,
@@ -108,13 +105,7 @@ pub async fn clear_account_selection(app: AppHandle) -> Result<AccountsResponse,
 }
 
 pub fn official_verification_uri(uri: &str) -> Result<&str, CommandError> {
-    const OFFICIAL: [&str; 4] = [
-        "https://www.microsoft.com/link",
-        "https://microsoft.com/link",
-        "https://www.microsoft.com/devicelogin",
-        "https://microsoft.com/devicelogin",
-    ];
-    if OFFICIAL.contains(&uri) {
+    if ylmcl_desktop_host::is_microsoft_device_page(uri) {
         Ok(uri)
     } else {
         Err(CommandError::new(
@@ -153,7 +144,7 @@ pub async fn copy_auth_code(
             if snapshot.user_code.trim().is_empty() || snapshot.user_code.contains('\0') {
                 return Err(CommandError::invalid_argument("本次授权没有可复制的代码。"));
             }
-            clipboard::write_code(hwnd, &snapshot.user_code)
+            ylmcl_desktop_host::device_clipboard::write_code(hwnd, &snapshot.user_code)
                 .map_err(|cause| error(cause.to_string()))
         })
         .await

@@ -475,3 +475,9 @@ impl Render for Portrait {
 pub(super) fn retire_image(image: Arc<RenderImage>, cx: &mut App) {
     cx.defer(move |cx| cx.drop_image(image, None))
 }
+
+pub(crate) fn account_face(
+    snapshot: ylmcl_contract::AppearanceSnapshot,
+) -> Result<Arc<RenderImage>, String> {
+    Ok(skin::Skin::from_snapshot(snapshot)?.face)
+}

@@ -3,74 +3,14 @@ use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme, Theme, ThemeMode, WindowExt,
+        ActiveTheme, WindowExt,
         button::{Button, ButtonVariants},
     },
     *,
 };
 
 pub(super) fn install_theme(page: Page, cx: &mut App) {
-    Theme::change(ThemeMode::Dark, None, cx);
-    Theme::update(cx, |t| {
-        // Values from the default YLMCL launcher theme, not the Kit theme.
-        t.background = rgb(0x191c1a).into();
-        t.secondary = rgb(0x222723).into();
-        t.sidebar = rgb(0x212622).into();
-        t.foreground = rgb(0xf0f1ed).into();
-        t.muted_foreground = rgb(0xaeb5ab).into();
-        t.border = rgb(0x3a423b).into();
-        t.primary = rgb(0xc2df9e).into();
-        t.primary_foreground = rgb(0x26341b).into();
-        t.accent = rgb(0x374033).into();
-        t.accent_foreground = t.foreground;
-        t.ring = t.primary;
-        if page == Page::Operator {
-            t.background = rgb(0x141c25).into();
-            t.secondary = rgb(0x1b2632).into();
-            t.sidebar = rgb(0x101820).into();
-            t.foreground = rgb(0xedf1f5).into();
-            t.muted_foreground = rgb(0xafbdc9).into();
-            t.border = rgb(0x354350).into();
-            t.primary = rgb(0xf1bc74).into();
-            t.primary_foreground = rgb(0x322411).into();
-            t.accent = rgb(0x283644).into();
-            t.accent_foreground = t.foreground;
-            t.ring = t.primary;
-        }
-        t.button_primary = t.primary;
-        t.button_primary_foreground = t.primary_foreground;
-        t.button_primary_hover = if page == Page::Operator {
-            rgb(0xf7c98c)
-        } else {
-            rgb(0xcbe5ac)
-        }
-        .into();
-        t.button_primary_active = if page == Page::Operator {
-            rgb(0xd8a463)
-        } else {
-            rgb(0xb2ce91)
-        }
-        .into();
-        t.button = t.secondary;
-        t.button_hover = if page == Page::Operator {
-            rgb(0x283644)
-        } else {
-            rgb(0x2d342e)
-        }
-        .into();
-        t.popover = t.secondary;
-        t.popover_foreground = t.foreground;
-        t.list_hover = t.button_hover;
-        t.list_active = t.accent;
-        t.button_active = t.accent;
-        t.button_foreground = t.foreground;
-        t.input = t.border;
-        t.font_family = "Segoe UI Variable Text".into();
-        t.font_size = px(14.);
-        t.radius = px(7.);
-        t.title_bar = t.background;
-        t.overlay = black().opacity(0.68);
-    });
+    crate::theme::install(page, cx);
 }
 
 pub(crate) fn product_font() -> Font {
@@ -130,6 +70,16 @@ fn subdued(s: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 impl Desktop {
+    fn end_wardrobe(&mut self, keep_poster: bool, cx: &mut Context<Self>) {
+        if !self.portrait.read(cx).wardrobe {
+            return;
+        }
+        self.portrait.update(cx, |p, cx| p.close_wardrobe(cx));
+        if !keep_poster && let Some(im) = self.sidebar_poster.take() {
+            crate::portrait::retire_image(im, cx)
+        }
+        cx.notify()
+    }
     pub(crate) fn open_wardrobe(
         &mut self,
         from_identity: bool,
@@ -160,16 +110,28 @@ impl Desktop {
                 .bg(cx.theme().secondary)
                 .content({
                     let portrait = portrait.clone();
-                    move |body, _, _| body.p_0().mt(px(11.)).child(portrait.clone())
+                    let navigate = owner.clone();
+                    move |body, _, _| {
+                        let navigate = navigate.clone();
+                        body.p_0().mt(px(11.)).child(portrait.clone()).child(
+                            div().w_full().px_3().py_2().flex().justify_end().child(
+                                Button::new("wardrobe-to-accounts")
+                                    .ghost()
+                                    .icon(component::Icon::from(assets::IconName::Users))
+                                    .label("账号管理")
+                                    .on_click(move |_, w, cx| {
+                                        w.close_dialog(cx);
+                                        let _ = navigate.update(cx, |s, cx| {
+                                            s.end_wardrobe(true, cx);
+                                            s.open_accounts(w, cx)
+                                        });
+                                    }),
+                            ),
+                        )
+                    }
                 })
                 .on_close(move |_, window, cx| {
-                    let _ = owner.update(cx, |s, cx| {
-                        if let Some(image) = s.sidebar_poster.take() {
-                            super::portrait::retire_image(image, cx)
-                        }
-                        s.portrait.update(cx, |p, cx| p.close_wardrobe(cx));
-                        cx.notify()
-                    });
+                    let _ = owner.update(cx, |s, cx| s.end_wardrobe(false, cx));
                     let trigger = trigger.clone();
                     window.defer(cx, move |w, cx| trigger.focus(w, cx));
                 })
@@ -300,22 +262,14 @@ impl Render for Desktop {
             .child(
                 crate::art::rail_item(
                     "window-preferences",
-                    "窗口与动效",
+                    "设置",
                     assets::IconName::Settings2,
-                    false,
-                    false,
+                    self.page == Page::Settings,
+                    true,
                     cx,
                 )
-                .on_click(cx.listener(|s, _, w, cx| {
-                    use gpui_kit::component::WindowExt;
-                    let panel = s.settings.clone();
-                    w.open_dialog(cx, move |d, _, _| {
-                        d.centered()
-                            .w(px(460.))
-                            .title("窗口与动效")
-                            .child(panel.clone())
-                    });
-                })),
+                .accessibility_label("启动器设置")
+                .on_click(cx.listener(|s, _, w, cx| s.show_preferences(w, cx))),
             )
             .child(
                 div()
@@ -338,16 +292,20 @@ impl Render for Desktop {
                             .child(
                                 div()
                                     .size_full()
-                                    .when(!self.portrait.read(cx).wardrobe, |p| {
-                                        p.child(self.portrait.clone())
-                                    })
-                                    .when(self.portrait.read(cx).wardrobe, |p| {
-                                        p.children(
-                                            self.sidebar_poster
-                                                .clone()
-                                                .map(|im| img(im).size_full()),
-                                        )
-                                    }),
+                                    .when(
+                                        !self.portrait.read(cx).wardrobe && !self.account_overlay,
+                                        |p| p.child(self.portrait.clone()),
+                                    )
+                                    .when(
+                                        self.portrait.read(cx).wardrobe || self.account_overlay,
+                                        |p| {
+                                            p.children(
+                                                self.sidebar_poster
+                                                    .clone()
+                                                    .map(|im| img(im).size_full()),
+                                            )
+                                        },
+                                    ),
                             )
                             .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(false, w, cx))),
                     ),
@@ -393,6 +351,27 @@ impl Render for Desktop {
                         )
                         .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(true, w, cx))),
                 ),
+            )
+            .child(
+                Button::new("account-link")
+                    .track_focus(&self.account_trigger)
+                    .ghost()
+                    .w_full()
+                    .h(px(31.))
+                    .justify_start()
+                    .accessibility_label("账号与启动身份")
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .child(subdued("账号与启动身份", cx))
+                            .child(
+                                component::Icon::from(assets::IconName::ChevronRight).size(px(14.)),
+                            ),
+                    )
+                    .on_click(cx.listener(|s, _, w, cx| s.open_accounts(w, cx))),
             );
         div()
             .size_full()
@@ -470,6 +449,7 @@ impl Render for Desktop {
                                         Page::Player => "开始游戏",
                                         Page::Library => "游戏实例",
                                         Page::Java => "Java 环境",
+                                        Page::Settings => "设置",
                                         Page::Diagnostics => "运行与诊断",
                                         Page::Manage => "管理实例",
                                         Page::Resources => "下载中心",
@@ -513,11 +493,20 @@ impl Render for Desktop {
                             .min_h_0()
                             .id("workspace-scroll")
                             .track_scroll(&self.scroll)
-                            .overflow_y_scroll()
+                            .when(self.page == Page::Settings, |d| d.overflow_hidden())
+                            .when(self.page != Page::Settings, |d| d.overflow_y_scroll())
                             .pl(px(32.))
                             .pr(px(if width >= 1060. { 47. } else { 32. }))
                             .py(px(25.))
                             .when(home, |body| body.child(self.player_panel(width, cx)))
+                            .when(self.page == Page::Settings, |b| {
+                                b.child(
+                                    self.settings_page
+                                        .as_ref()
+                                        .expect("settings opened")
+                                        .clone(),
+                                )
+                            })
                             .when(self.page == Page::Manage, |b| {
                                 b.child(self.manager.as_ref().expect("manager opened").clone())
                             })

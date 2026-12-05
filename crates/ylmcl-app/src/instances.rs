@@ -1483,14 +1483,33 @@ pub(crate) fn set_launcher_isolation_policy(
     load_launcher_state(data_dir)
 }
 
+pub(crate) fn save_isolation_policy(
+    data: &Path,
+    policy: IsolationPolicy,
+    expected: IsolationPolicy,
+) -> Result<(), CommandError> {
+    try_update_launcher_document(data, |d| {
+        if d.isolation_policy != expected {
+            return Err(invalid_argument("隔离策略已在别处改变，请重新读取。"));
+        }
+        d.isolation_policy = policy;
+        Ok(())
+    })
+}
+
 /// Validate and replace the launcher preferences in one write.
 pub(crate) fn set_launcher_settings(
     data_dir: &Path,
     request: SetLauncherSettingsRequest,
+    expected: Option<&LauncherSettings>,
 ) -> Result<LauncherStateDto, CommandError> {
     request.settings.validate()?;
-    update_launcher_document(data_dir, |document| {
+    try_update_launcher_document(data_dir, |document| {
+        if expected.is_some_and(|v| *v != document.settings) {
+            return Err(invalid_argument("下载偏好已在别处改变，请重新读取。"));
+        }
         document.settings = request.settings;
+        Ok(())
     })?;
     load_launcher_state(data_dir)
 }

@@ -80,7 +80,7 @@ impl Desktop {
             .when(!selected, |d| {
                 d.border_t_1().border_color(theme.border.opacity(0.57))
             })
-            .when(selected, |d| d.bg(rgb(0x2e352d)))
+            .when(selected, |d| d.bg(theme.accent))
             .hover(|d| d.bg(theme.button_hover))
             .child(
                 Button::new(SharedString::from(format!("choose-{key}")))
@@ -103,7 +103,7 @@ impl Desktop {
                                     .size(px(44.))
                                     .flex_shrink_0()
                                     .rounded(px(5.))
-                                    .bg(rgb(0x2e342f))
+                                    .bg(theme.button_hover)
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -236,7 +236,7 @@ impl Desktop {
                 .py(px(6.))
                 .border_t_1()
                 .border_color(rule)
-                .bg(rgb(0x202521));
+                .bg(theme.sidebar);
             if let Some(note) = &item.play_note {
                 let id = id.clone();
                 let previous = note.clone();
@@ -266,10 +266,11 @@ impl Desktop {
                         .on_click(cx.listener(move |s, _, w, cx| s.manage(&id, mods, w, cx))),
                 );
             }
-            let identity = self.portrait.read(cx).identity().map_or_else(
-                || "正在核对身份".into(),
-                |(name, kind, _)| format!("本次使用：{name} · {}", kind.trim_end_matches("身份")),
-            );
+            let identity = self
+                .shelf
+                .as_ref()
+                .map(|s| s.launch_identity_label())
+                .unwrap_or_else(|| "正在确认启动身份…".into());
             let launch = div()
                 .flex()
                 .flex_col()

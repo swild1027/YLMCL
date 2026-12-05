@@ -356,6 +356,15 @@ impl OnlineAccounts {
         }
     }
 
+    /// Release the unbound login session when this profile chooser is abandoned.
+    /// An old chooser cannot clear a newer pending authentication.
+    pub(crate) fn abandon_littleskin_profile(&self, attempt_id: &str) {
+        let mut pending = self.profile_choice.lock().unwrap();
+        if pending.as_ref().is_some_and(|p| p.id == attempt_id) {
+            pending.take();
+        }
+    }
+
     pub(crate) async fn select_littleskin_profile(
         &self,
         request: &SelectLittleSkinProfileRequest,
