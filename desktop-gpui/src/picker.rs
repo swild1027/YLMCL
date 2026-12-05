@@ -100,6 +100,10 @@ impl ListDelegate for Choices {
         let t = cx.theme();
         Some(
             ListItem::new(SharedString::from(format!("option-{}", item.value)))
+                // Keep focus inside the picker until List receives pointer-up.
+                // A normal row has no focus target of its own: allowing the
+                // default mouse-down would blur/dismiss the overlay mid-click.
+                .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                 .selected(self.cursor == Some(ix))
                 .child(
                     div()

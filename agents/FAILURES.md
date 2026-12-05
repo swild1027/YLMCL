@@ -604,3 +604,9 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F126 · 标准错误管道断开会把可恢复的下载变成安装 panic
 
 原生窗口中的 Fabric 1.21.1 安装第一次因来源冷却未提交，保留失败任务；重开后重试同一任务，第 2 次执行回执则是 `failed printing to stderr: 管道正在被关闭。 (os error 232)`，不是上次的网络错误。共享下载器的冷却公告用 `eprintln!`，它在继承的 stderr 管道失去读端时可以 panic。针对这条路径的回环测试先通过 stdin 握手确保父进程已关闭 stderr 读端，再触发冷却公告：旧实现只有正常管道通过；改为可丢弃的控制台输出后，断管道也能从健康来源完成 SHA-1 校验，所有来源冷却时仍报告真实失败、不发布文件。诊断输出不是事务回执。见 `crates/ylmcl-download/tests/download.rs` 的 `closed_diagnostic_pipe_preserves_verified_transfer`；实物与前后测试日志在本机 `lab/diagnostics/runs/gpui-native-pilot/operator/`。
+
+## F127 · 下拉菜单收起不代表鼠标已经提交选择
+
+Windows 原生工作台 `671d513`，从玩家首页进入模组目录，点“来源”，再用鼠标点 Modrinth。弹层收起但值仍是“全部”，两个来源的结果仍混在一起。Windows Computer Use 实际点击和按真实命中区域投递的按下/抬起均能复现；插桩见到 list blur，未见 List confirm。按 Enter 成功不覆盖这个分支。
+
+非聚焦的选项在鼠标按下时意外让列表失焦，弹层早于抬起关闭。选项保留默认焦点不变，仍由既有 List 在 click 确认；不要改成按下就提交，不要取消整层的失焦和 Esc 行为。回归须读回原生 combo 值、单独测 Enter 精确匹配/Esc 不提交与还焦，并跑使用同一控件的游戏与服务器选择。测试应等输入框实际显示完整查询；列表里本来就有同名选项，不表示输入已到。

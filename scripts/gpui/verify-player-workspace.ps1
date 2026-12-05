@@ -25,7 +25,7 @@ function Selection { $r=((& $Cli instance list --data-dir $data --json)|ConvertF
 function Set-Text([string]$Name,[string]$Text){
  Trace "input" $Name
  $el=Wait-Value {$ui::FromHandle($app.MainWindowHandle).FindFirst($scope,[Windows.Automation.AndCondition]::new([Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Name),[Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)))} "edit: $Name";$p=$null
- if($el.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$p)){$p.SetValue($Text)}else{$el.SetFocus();Send-TestKeys '^a';if($Text){Send-TestKeys $Text}else{Send-TestKeys '{BACKSPACE}'}}
+ if($el.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern,[ref]$p)){$p.SetValue($Text);[void](Wait-Value {if($p.Current.Value -ceq $Text){$true}} "visible input value at $Name")}else{$el.SetFocus();Send-TestKeys '^a';if($Text){Send-TestKeys $Text}else{Send-TestKeys '{BACKSPACE}'}}
 }
 function Has([string]$Name){$r=$ui::FromHandle($app.MainWindowHandle);$null -ne $r.FindFirst($scope,([Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Name)))}
 function Snapshot([string]$Key){$r=$ui::FromHandle($app.MainWindowHandle);$o=@($r.FindAll($scope,[Windows.Automation.Condition]::TrueCondition)|Where-Object {$_.Current.Name}|ForEach-Object {@{type=$_.Current.ControlType.ProgrammaticName;name=$_.Current.Name;enabled=$_.Current.IsEnabled}});$o|ConvertTo-Json > "$dir/$Key.json"}
@@ -40,7 +40,15 @@ try{
  Invoke-Control '返回开始游戏';[void](Control '打开实例库');if((Selection) -ne $ids[$names[0]]){throw 'Return changed the launch target'}
  Done '从架上管理另一份实例、写入便签、返回而不改变启动目标'
  Invoke-Control $names[1];[void](Wait-Value {if((Selection) -eq $ids[$names[1]]){$true}} 'real engine selected the second row')
- Invoke-Control '编辑游戏便签';Set-Text '游戏便签' '';Invoke-Control '保存';[void](Wait-Value {if(!(Has '编辑游戏便签')){$true}} 'cleared note released home footer space');Done '切换当前实例、就地清空便签、控件消失'
+ Invoke-Control '编辑游戏便签'
+ $field=Wait-Value {$ui::FromHandle($app.MainWindowHandle).FindFirst($scope,[Windows.Automation.AndCondition]::new([Windows.Automation.PropertyCondition]::new($ui::NameProperty,'游戏便签'),[Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::Edit)))} 'existing note editor'
+ $noteValue=$field.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+ [void](Wait-Value {if($noteValue.Current.Value -ceq 'Next time: north bridge'){$true}} 'saved note shown before editing')
+ $field.SetFocus();Send-TestKeys '^a';Send-TestKeys '{BACKSPACE}'
+ [void](Wait-Value {if($noteValue.Current.Value -ceq ''){$true}} 'keyboard cleared the actual note field')
+ Trace 'Ctrl+A, Backspace' '游戏便签';Invoke-Control '保存'
+ [void](Wait-Value {if(!(Get-Content -Raw -LiteralPath (Join-Path $data ('instances/'+$ids[$names[1]]+'/instance.json'))|ConvertFrom-Json).settings.play_note){$true}} 'empty note persisted to the target instance')
+ [void](Wait-Value {if(!(Has '编辑游戏便签')){$true}} 'cleared note released home footer space');Done '切换当前实例、就地清空便签、控件消失'
  Set-Text '查找实例' 'fabric';[void](Control $names[0]);[void](Wait-Value {if(!(Has $names[1])){$true}} 'loader-aware filtering')
  Set-Text '查找实例' 'unmatched-query';Invoke-Control '清除搜索';[void](Control $names[1]);Done '查找名称/加载器、无结果、清除回原列表'
  Invoke-Control '打开实例库';[void](Control '搜索实例库');Invoke-Control $names[3];[void](Control '返回实例库')
@@ -53,7 +61,13 @@ try{
 
  Invoke-Control '导入整合包';[void](Control '选择文件');Snapshot 'import-before';Invoke-Control '取消';[void](Control '打开实例库');Done '导入确认取消，未提交任务'
  foreach($kind in '整合包','模组','材质包'){
-    Invoke-Control ('探索'+$kind);[void](Control ('搜索'+$kind));Set-Text ('搜索'+$kind) 'sodium';Invoke-Control '搜索';Invoke-Control '想试试';Invoke-Control '返回目录';Snapshot ('resource-'+$kind)
+    Invoke-Control ('探索'+$kind);[void](Control ('搜索'+$kind))
+    if($kind -eq '模组'){
+        Click-TestPointAt '来源';Click-TestPointAt 'Modrinth'
+        [void](Wait-Value {if((Control '来源').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -eq 'Modrinth'){$true}} 'mouse-up committed exact source')
+        Trace 'mouse-down/up' '来源 → Modrinth';Done '资源来源由真实鼠标按下/抬起选中，不被按下时失焦吞掉'
+    }
+    Set-Text ('搜索'+$kind) 'sodium';Invoke-Control '搜索';Invoke-Control '想试试';Invoke-Control '返回目录';Snapshot ('resource-'+$kind)
     Invoke-Control '开始游戏';[void](Control '打开实例库');Done ('进入'+$kind+'目录、提交检索、收藏视图往返、返回首页')
  }
  Invoke-Control '探索材质包';Set-Text '搜索材质包' 'fixture-query';Invoke-Control '搜索';Invoke-Control '下载任务';Snapshot 'tasks';Invoke-Control '返回浏览';$input=Control '搜索材质包';$value=$input.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value

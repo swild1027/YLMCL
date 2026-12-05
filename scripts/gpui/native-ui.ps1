@@ -4,6 +4,9 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type @"
 using System;using System.Runtime.InteropServices;public class NativeUiQA {
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[StructLayout(LayoutKind.Sequential)] public struct Point { public int x,y; }
+[DllImport("user32.dll")] public static extern IntPtr SetThreadDpiAwarenessContext(IntPtr context);
+[DllImport("user32.dll")] public static extern bool ScreenToClient(IntPtr hwnd, ref Point point);
 [DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr owner);
 [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h,uint command);
 [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,string value);
@@ -73,11 +76,32 @@ function Focus-TestControl([string]$Name){
 function Select-TestChoice([string]$Label,[string]$Search,[string]$Query,[switch]$Escape) {
     Focus-TestControl $Label;Send-TestKeys '{ENTER}';[void](Control $Search)
     Send-TestKeys $Query
+    $edit=Control $Search
+    [void](Wait-Value {if($edit.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).Current.Value -ceq $Query){$true}} "typed filter: $Label = $Query")
     # Wait for the actual filtered option, rather than racing IME or layout.
     $option=Wait-Value {
         $ui::FromHandle($app.MainWindowHandle).FindAll($scope,([Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::ListItem)))|
             Where-Object {$_.Current.Name -like "*$Query*"}|Select-Object -First 1
     } "matching option: $Query"
     if($Escape){Send-TestKeys '{ESC}'}else{Send-TestKeys '{ENTER}'}
-    [void](Wait-Value {if($ui::FocusedElement.Current.Name -eq $Label){$true}} "focus returned: $Label")
+    [void](Wait-Value {if($ui::FocusedElement.Current.Name -eq $Label){$true}} "focus returned: $Label ($Query, Escape=$Escape)")
+}
+
+# Inject a real down/up sequence through our test window's message queue, not
+# UIA Invoke: the two activate on different edges of a mouse gesture.
+function Click-TestPointAt([string]$Name) {
+    $previous=[NativeUiQA]::SetThreadDpiAwarenessContext([IntPtr](-4))
+    try {
+        $el=Control $Name;$bounds=$el.Current.BoundingRectangle
+        if($el.Current.ProcessId -ne $app.Id -or $bounds.IsEmpty -or $el.Current.IsOffscreen){throw "No visible test control: $Name"}
+        $point=[NativeUiQA+Point]::new()
+        $point.x=[int]($bounds.X+$bounds.Width/2);$point.y=[int]($bounds.Y+$bounds.Height/2)
+        if(![NativeUiQA]::ScreenToClient($app.MainWindowHandle,[ref]$point)){throw "Cannot locate $Name in its own window"}
+        $where=[IntPtr](($point.y -shl 16) -bor ($point.x -band 65535))
+        foreach($msg in 512,513,514){
+            $button=if($msg -eq 513){1}else{0}
+            if(![NativeUiQA]::PostMessage($app.MainWindowHandle,$msg,$button,$where)){throw "Pointer event failed for $Name"}
+            Start-Sleep -Milliseconds 50
+        }
+    } finally { if($previous -ne [IntPtr]::Zero){[void][NativeUiQA]::SetThreadDpiAwarenessContext($previous)} }
 }
