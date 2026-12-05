@@ -6,6 +6,7 @@ assets::icon_assets!(
         Gamepad2,
         Coffee,
         Users,
+        Archive,
         ArrowLeft,
         ArrowRight,
         Trash,

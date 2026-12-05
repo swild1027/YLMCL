@@ -191,7 +191,29 @@ impl Workspace {
                 ),
                 _ => continue,
             };
-            facts = facts.child(pair(k, v, cx));
+            let target = match key.as_str() {
+                "showWorlds" => Some((Tab::Points, "世界回退点")),
+                "showBackups" => Some((Tab::Backups, "查看备份时间轴")),
+                "showMaintenance" => Some((Tab::Changes, "查看维护清单")),
+                _ => None,
+            };
+            if let Some((tab, label)) = target {
+                facts = facts.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(pair(k, v, cx).flex_1())
+                        .child(
+                            Button::new(label)
+                                .ghost()
+                                .label(label)
+                                .on_click(cx.listener(move |s, _, _, cx| s.goto(tab, cx))),
+                        ),
+                )
+            } else {
+                facts = facts.child(pair(k, v, cx));
+            }
         }
         if let Some(r) = self.selected_row() {
             facts = facts.child(pair("目录", r.root.trim_start_matches(r"\\?\").into(), cx))

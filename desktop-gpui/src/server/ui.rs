@@ -62,6 +62,12 @@ fn nav_button(
 }
 impl Workspace {
     pub(super) fn goto(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let linked = self.linked.take();
+        if tab != self.tab
+            && let Some(work) = &self.workshop
+        {
+            work.suspend(cx)
+        }
         if tab == Tab::Players
             && self.players.is_none()
             && let Some(id) = self.selected.clone()
@@ -75,6 +81,62 @@ impl Workspace {
                         Some(cx.new(|cx| super::players::Players::new(data, id, rt, owner, w, cx)));
                     cx.notify()
                 }
+            });
+        }
+        if matches!(
+            tab,
+            Tab::Config | Tab::Changes | Tab::Backups | Tab::Points | Tab::Extensions
+        ) && let Some(server) = self.selected_row().filter(|r| r.provider.is_none())
+        {
+            let b = super::workshop::Binding::new(
+                self.data.clone(),
+                server.id.clone(),
+                server.name.clone(),
+                self.runtime.clone(),
+            );
+            let id = server.id.clone();
+            let owner = cx.weak_entity();
+            self.with_window(cx, move |s, w, cx| {
+                if s.tab != tab || s.selected.as_ref() != Some(&id) {
+                    return;
+                }
+                let work = s
+                    .workshop
+                    .get_or_insert_with(|| super::workshop::Workshop::new(b, owner, w, cx));
+                work.attach(w, cx);
+                match tab {
+                    Tab::Points => work.points.update(cx, |e, cx| e.load(w, cx)),
+                    Tab::Extensions => work.extensions.update(cx, |e, cx| {
+                        if let Some(id) = linked.as_ref().and_then(|v| v["id"].as_str()) {
+                            e.target(id, w, cx)
+                        }
+                        e.load(cx)
+                    }),
+                    Tab::Config => work.config.update(cx, |e, cx| e.enter(w, cx)),
+                    Tab::Changes => work.maintenance.update(cx, |e, cx| {
+                        e.expect_draft(
+                            linked
+                                .as_ref()
+                                .filter(|v| v["kind"] == "draft")
+                                .and_then(|v| v["id"].as_str())
+                                .map(str::to_owned),
+                        );
+                        let record = linked
+                            .as_ref()
+                            .filter(|v| v["kind"] == "maintenance")
+                            .and_then(|v| v["id"].as_str())
+                            .map(str::to_owned);
+                        e.load_record(record, w, cx)
+                    }),
+                    Tab::Backups => work.backups.update(cx, |e, cx| {
+                        if let Some(id) = linked.as_ref().and_then(|v| v["id"].as_str()) {
+                            e.target(id.into())
+                        }
+                        e.load(w, cx)
+                    }),
+                    _ => {}
+                }
+                cx.notify();
             });
         }
         self.tab = tab;
@@ -151,7 +213,10 @@ impl Workspace {
                     "operations",
                     "运行",
                     Glyph::LayoutDashboard,
-                    !matches!(self.tab, Tab::Setup | Tab::Players),
+                    matches!(
+                        self.tab,
+                        Tab::Overview | Tab::Terminal | Tab::Duty | Tab::Preferences
+                    ),
                     cx,
                 )
                 .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Overview, cx))),
@@ -169,14 +234,28 @@ impl Workspace {
             )
             .child(
                 nav_button(
-                    "startup",
-                    "启动配置",
+                    "config-space",
+                    "配置与扩展",
                     Glyph::Settings2,
-                    self.tab == Tab::Setup,
+                    matches!(
+                        self.tab,
+                        Tab::Setup | Tab::Config | Tab::Changes | Tab::Extensions
+                    ),
                     cx,
                 )
                 .disabled(self.selected_row().is_none() || self.details.is_none())
-                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Setup, cx))),
+                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Config, cx))),
+            )
+            .child(
+                nav_button(
+                    "backup-space",
+                    "备份",
+                    Glyph::Archive,
+                    matches!(self.tab, Tab::Backups | Tab::Points),
+                    cx,
+                )
+                .disabled(self.selected_row().is_none_or(|r| r.provider.is_some()))
+                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Points, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -228,7 +307,10 @@ impl Workspace {
                     .child(small(
                         match self.tab {
                             Tab::Players => "玩家",
-                            Tab::Setup => "配置与扩展",
+                            Tab::Setup | Tab::Config | Tab::Changes | Tab::Extensions => {
+                                "配置与扩展"
+                            }
+                            Tab::Backups | Tab::Points => "备份",
                             _ => "运行",
                         },
                         cx,
@@ -239,6 +321,11 @@ impl Workspace {
                         Tab::Terminal => "终端".into(),
                         Tab::Duty => "维护与交班".into(),
                         Tab::Setup => "启动参数".into(),
+                        Tab::Config => "配置文件".into(),
+                        Tab::Changes => "待执行改动".into(),
+                        Tab::Backups => "整服备份".into(),
+                        Tab::Points => "世界回退点".into(),
+                        Tab::Extensions => "模组插件".into(),
                         Tab::Preferences => "工作台设置".into(),
                     })),
             )
@@ -268,12 +355,25 @@ impl Workspace {
             .pb_1()
             .border_b_1()
             .border_color(cx.theme().border);
-        for (tab, id, label) in [
-            (Tab::Overview, "overview", "运行概况"),
-            (Tab::Terminal, "terminal", "终端"),
-            (Tab::Duty, "duty", "维护与交班"),
-            (Tab::Preferences, "workspace-preferences", "工作台设置"),
-        ] {
+        let order: &[(_, _, _)] = match self.tab {
+            Tab::Setup | Tab::Config | Tab::Changes | Tab::Extensions => &[
+                (Tab::Config, "config-doc", "配置文件"),
+                (Tab::Extensions, "installed-extensions", "模组插件"),
+                (Tab::Changes, "maintenance-plan", "待执行改动"),
+                (Tab::Setup, "startup", "启动参数"),
+            ],
+            Tab::Points | Tab::Backups => &[
+                (Tab::Points, "world-points", "世界回退点"),
+                (Tab::Backups, "full-backups", "整服备份"),
+            ],
+            _ => &[
+                (Tab::Overview, "overview", "运行概况"),
+                (Tab::Terminal, "terminal", "终端"),
+                (Tab::Duty, "duty", "维护与交班"),
+                (Tab::Preferences, "workspace-preferences", "工作台设置"),
+            ],
+        };
+        for &(tab, id, label) in order {
             let selected = self.tab == tab;
             tabs = tabs.child(
                 div()
@@ -347,7 +447,17 @@ impl Render for Workspace {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .child(if tab == Tab::Players {
+                        .child(if tab == Tab::Points {
+                            div().children(self.workshop.as_ref().map(|a| a.points.clone()))
+                        } else if tab == Tab::Extensions {
+                            div().children(self.workshop.as_ref().map(|a| a.extensions.clone()))
+                        } else if tab == Tab::Config {
+                            div().children(self.workshop.as_ref().map(|a| a.config.clone()))
+                        } else if tab == Tab::Changes {
+                            div().children(self.workshop.as_ref().map(|a| a.maintenance.clone()))
+                        } else if tab == Tab::Backups {
+                            div().children(self.workshop.as_ref().map(|a| a.backups.clone()))
+                        } else if tab == Tab::Players {
                             div().children(self.players.clone())
                         } else if tab == Tab::Setup {
                             self.setup(cx)

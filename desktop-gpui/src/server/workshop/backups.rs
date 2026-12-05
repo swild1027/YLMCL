@@ -1,0 +1,673 @@
+use super::*;
+use crate::{
+    disclosure::Disclosure,
+    picker::{self, Choice, Confirm, Field, Picker},
+};
+use gpui_kit::component::{WindowExt, checkbox::Checkbox};
+use std::collections::BTreeMap;
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Backup {
+    id: String,
+    created_at: u64,
+    count: u64,
+    trigger: Option<String>,
+}
+#[derive(Deserialize)]
+struct Member {
+    path: String,
+    sha256: String,
+    category: String,
+}
+#[derive(Deserialize)]
+struct Inventory {
+    total: usize,
+    rows: Vec<Member>,
+    next: Option<usize>,
+    counts: BTreeMap<String, u64>,
+    external: Vec<materials::Material>,
+    checked: Option<materials::Proof>,
+}
+#[derive(Deserialize)]
+struct CopyRow {
+    id: String,
+    name: String,
+    root: String,
+    run: Option<Value>,
+}
+#[derive(Deserialize)]
+struct Rollback {
+    token: String,
+    count: u64,
+    targets: Vec<String>,
+}
+const CATEGORIES: [(&str, &str); 7] = [
+    ("", "全部文件"),
+    ("world", "世界和玩家数据"),
+    ("core", "核心和加载器"),
+    ("plugin", "插件和模组"),
+    ("config", "配置"),
+    ("pluginData", "插件自有数据"),
+    ("other", "其他文件"),
+];
+fn trigger(k: Option<&str>) -> &str {
+    match k {
+        Some("manual") => "手动备份",
+        Some("beforeMaintenance") => "维护前备份",
+        Some("beforeWorldRollback") => "地图恢复前",
+        Some("beforeConfigRollback") => "配置恢复前",
+        Some("beforeRollback") => "局部恢复前",
+        _ => "历史备份",
+    }
+}
+pub(in crate::server) struct Archive {
+    b: Binding,
+    owner: WeakEntity<Workspace>,
+    items: Option<Vec<Backup>>,
+    selected: Option<String>,
+    load_error: Option<String>,
+    loading: bool,
+    writing: bool,
+    notice: Option<Result<String, String>>,
+    seq: u64,
+    inventory_seq: u64,
+    member_scroll: UniformListScrollHandle,
+    inventory: Option<Inventory>,
+    inventory_busy: bool,
+    inventory_error: Option<String>,
+    member: Option<String>,
+    text: Option<String>,
+    materials: materials::Materials,
+    bookmarks: bookmarks::Bookmarks,
+    q: Entity<InputState>,
+    category: Picker,
+    category_id: String,
+    trials: Disclosure,
+    copies: Option<Result<Vec<CopyRow>, String>>,
+    extract: Disclosure,
+    destination: Entity<InputState>,
+    copy_root: Entity<InputState>,
+    copy_port: Entity<InputState>,
+    _subs: Vec<Subscription>,
+}
+impl Archive {
+    fn subscriptions(
+        q: &Entity<InputState>,
+        category: &Picker,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Subscription> {
+        vec![
+            cx.subscribe_in(category, w, |s, _, Confirm(k): &Confirm, w, cx| {
+                s.category_id = k.clone();
+                s.files(0, w, cx)
+            }),
+            cx.subscribe_in(q, w, |s, _, e: &InputEvent, w, cx| {
+                if matches!(e, InputEvent::Change) {
+                    s.files(0, w, cx)
+                }
+            }),
+        ]
+    }
+    pub(super) fn rebind(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self._subs = Self::subscriptions(&self.q, &self.category, w, cx);
+        self.seq += 1;
+        self.inventory_seq += 1;
+        self.loading = false;
+        self.inventory_busy = false;
+        self.text = None;
+    }
+
+    pub(super) fn new(
+        b: Binding,
+        owner: WeakEntity<Workspace>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let q = cx.new(|cx| InputState::new(w, cx).placeholder("例如 server.properties"));
+        let category = picker::new(w, cx);
+        let subs = Self::subscriptions(&q, &category, w, cx);
+        Self {
+            b,
+            owner,
+            items: None,
+            selected: None,
+            load_error: None,
+            loading: false,
+            writing: false,
+            notice: None,
+            seq: 0,
+            inventory_seq: 0,
+            member_scroll: UniformListScrollHandle::new(),
+            inventory: None,
+            inventory_busy: false,
+            inventory_error: None,
+            member: None,
+            text: None,
+            materials: materials::Materials::new(w, cx),
+            bookmarks: bookmarks::Bookmarks::new(w, cx),
+            q,
+            category,
+            category_id: String::new(),
+            trials: Default::default(),
+            copies: None,
+            extract: Default::default(),
+            destination: cx
+                .new(|cx| InputState::new(w, cx).placeholder("完整提取到未占用的新目录")),
+            copy_root: cx.new(|cx| InputState::new(w, cx).placeholder("留空由套件创建")),
+            copy_port: cx.new(|cx| InputState::new(w, cx).placeholder("留空分配本机端口")),
+            _subs: subs,
+        }
+    }
+    pub(in crate::server) fn target(&mut self, id: String) {
+        self.selected = Some(id)
+    }
+    fn stopped(&self, cx: &App) -> bool {
+        self.owner.upgrade().is_some_and(|o| {
+            let s = o.read(cx);
+            s.selected.as_deref() == Some(&self.b.id)
+                && s.status.as_ref().is_some_and(|s| s.stopped())
+        })
+    }
+    pub(in crate::server) fn load(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.writing {
+            return;
+        }
+        self.seq += 1;
+        let seq = self.seq;
+        self.loading = true;
+        self.load_error = None;
+        let b = self.b.clone();
+        let win = w.window_handle();
+        cx.spawn(async move |v, cx| {
+            let r = b.get::<Vec<Backup>>("backups", json!({})).await;
+            let _ = win.update(cx, |_, w, cx| {
+                v.update(cx, |s, cx| {
+                    if s.seq != seq {
+                        return;
+                    }
+                    s.loading = false;
+                    match r {
+                        Ok(list) => {
+                            let want = s
+                                .selected
+                                .clone()
+                                .or_else(|| list.first().map(|b| b.id.clone()));
+                            s.items = Some(list);
+                            if let Some(id) = want {
+                                s.select(id, w, cx)
+                            }
+                        }
+                        Err(e) => {
+                            s.items = None;
+                            s.load_error = Some(e)
+                        }
+                    }
+                    cx.notify()
+                })
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn select(&mut self, id: String, w: &mut Window, cx: &mut Context<Self>) {
+        if self.writing {
+            return;
+        }
+        let changed = self.selected.as_ref() != Some(&id);
+        self.selected = Some(id.clone());
+        self.text = None;
+        self.member = None;
+        self.inventory = None;
+        if changed {
+            self.materials.reset(w, cx)
+        }
+        self.copies = None;
+        if changed {
+            self.category_id.clear();
+            self.q.update(cx, |i, cx| i.set_value("", w, cx));
+            for i in [&self.destination, &self.copy_port, &self.copy_root] {
+                i.update(cx, |i, cx| i.set_value("", w, cx))
+            }
+        }
+        if self
+            .items
+            .as_ref()
+            .is_some_and(|bs| bs.iter().any(|b| b.id == id))
+        {
+            self.files(0, w, cx);
+            if self.trials.open() {
+                self.read_copies(cx)
+            }
+        }
+        cx.notify()
+    }
+    fn files(&mut self, offset: usize, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        self.inventory_seq += 1;
+        let seq = self.inventory_seq;
+        self.inventory_busy = true;
+        self.inventory_error = None;
+        let query = self.q.read(cx).value().to_string();
+        let category = self.category_id.clone();
+        let b = self.b.clone();
+        let win = w.window_handle();
+        if offset == 0 {
+            self.member_scroll = UniformListScrollHandle::new();
+            self.inventory = None;
+            self.member = None;
+            self.text = None
+        }
+        cx.spawn(async move |v, cx| {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(145))
+                .await;
+            if !v
+                .read_with(cx, |s, _| s.inventory_seq == seq)
+                .unwrap_or(false)
+            {
+                return;
+            }
+            let r = b
+                .get::<Inventory>(
+                    "backupInventory",
+                    json!({"backupId":id,"query":query,"category":category,"offset":offset}),
+                )
+                .await;
+            let _ = win.update(cx, |_, w, cx| {
+                v.update(cx, |s, cx| {
+                    if s.inventory_seq != seq || s.selected.as_ref() != Some(&id) {
+                        return;
+                    }
+                    s.inventory_busy = false;
+                    match r {
+                        Err(e) => s.inventory_error = Some(e),
+                        Ok(mut page) => {
+                            if offset > 0
+                                && let Some(prev) = s.inventory.take()
+                            {
+                                let mut rows = prev.rows;
+                                rows.append(&mut page.rows);
+                                page.rows = rows
+                            }
+                            picker::sync(
+                                &s.category,
+                                CATEGORIES
+                                    .into_iter()
+                                    .map(|(k, l)| {
+                                        Choice::new(
+                                            k,
+                                            l,
+                                            page.counts
+                                                .get(k)
+                                                .map(ToString::to_string)
+                                                .unwrap_or_default(),
+                                        )
+                                    })
+                                    .collect(),
+                                Some(&s.category_id),
+                                w,
+                                cx,
+                            );
+                            s.inventory = Some(page)
+                        }
+                    }
+                    cx.notify()
+                })
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn read_copies(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let b = self.b.clone();
+        cx.spawn(async move |v, cx| {
+            let r = b
+                .get::<Vec<CopyRow>>("trialCopies", json!({"backupId":id}))
+                .await;
+            let _ = v.update(cx, |s, cx| {
+                if s.selected.as_ref() == Some(&id) {
+                    s.copies = Some(r);
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+    }
+    fn preview_file(&mut self, cx: &mut Context<Self>) {
+        if self.text.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let (Some(id), Some(file)) = (self.selected.clone(), self.member.clone()) else {
+            return;
+        };
+        let b = self.b.clone();
+        let seq = self.inventory_seq;
+        cx.spawn(async move |v, cx| {
+            let r = b
+                .get::<String>("previewBackupFile", json!({"backupId":id,"file":file}))
+                .await;
+            let _ = v.update(cx, |s, cx| {
+                if s.inventory_seq == seq
+                    && s.selected.as_ref() == Some(&id)
+                    && s.member.as_ref() == Some(&file)
+                {
+                    match r {
+                        Ok(text) => s.text = Some(text),
+                        Err(e) => s.notice = Some(Err(e)),
+                    }
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+    }
+    fn save_file(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let (Some(id), Some(file)) = (self.selected.clone(), self.member.clone()) else {
+            return;
+        };
+        let prompt = cx.prompt_for_paths(PathPromptOptions {
+            files: false,
+            directories: true,
+            multiple: false,
+            prompt: Some("选择另存目录".into()),
+        });
+        let win = w.window_handle();
+        cx.spawn(async move|v,cx|{let res=prompt.await.map_err(|e|e.to_string()).and_then(|r|r.map_err(|e|e.to_string()));let _=win.update(cx,|_,w,cx|v.update(cx,|s,cx|{if s.selected.as_ref()!=Some(&id)||s.member.as_ref()!=Some(&file){return}match res{Ok(Some(ps))=>if let(Some(dir),Some(name))=(ps.first(),std::path::Path::new(&file).file_name()){s.mutate("saveBackupFile",json!({"backupId":id,"file":file,"destination":dir.join(name),"requestId":intent()}),"已核对并另存。原服未改动。",w,cx)},Ok(None)=>{},Err(e)=>{s.notice=Some(Err(e));cx.notify()}}}));}).detach();
+    }
+    fn mutate(
+        &mut self,
+        op: &'static str,
+        args: Value,
+        label: &'static str,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.loading || self.writing {
+            return;
+        }
+        self.writing = true;
+        self.notice = Some(Ok("正在等待管理器完成操作…".into()));
+        let b = self.b.clone();
+        let win = w.window_handle();
+        cx.spawn(async move |v, cx| {
+            let r = b.get::<Value>(op, args).await;
+            let _ = v.update(cx, |s, cx| {
+                s.writing = false;
+                s.notice = Some(r.map(|_| label.into()));
+                if op == "clone" {
+                    s.read_copies(cx)
+                }
+                cx.notify()
+            });
+            let _ = win.update(cx, |_, w, cx| {
+                v.update(cx, |s, cx| match op {
+                    "saveMaterial" => s.files(0, w, cx),
+                    "backup" => s.load(w, cx),
+                    _ => {}
+                })
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn make_copy(&mut self, w: &Window, cx: &mut Context<Self>) {
+        let Some(id) = &self.selected else { return };
+        let mut args = json!({"backupId":id,"requestId":intent()});
+        let root = self.copy_root.read(cx).value();
+        let port = self.copy_port.read(cx).value();
+        if !root.trim().is_empty() {
+            args["destination"] = root.trim().into()
+        }
+        if !port.trim().is_empty() {
+            match port.trim().parse::<u16>() {
+                Ok(n) if n > 0 => args["port"] = n.into(),
+                _ => {
+                    self.notice = Some(Err("请输入 1–65535 的测试服端口。".into()));
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.mutate(
+            "clone",
+            args,
+            "独立测试服已准备好，未启动或覆盖原服。",
+            w,
+            cx,
+        )
+    }
+    fn restore(&mut self, backup: Backup, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.stopped(cx) {
+            return;
+        }
+        let bind = self.b.clone();
+        let owner = cx.weak_entity();
+        let win = w.window_handle();
+        let target = format!("恢复到「{}」？", bind.caption);
+        let form = cx.new(|_| Restore {
+            b: bind,
+            owner,
+            backup,
+            world: false,
+            config: false,
+            seq: 0,
+            result: None,
+            note: None,
+            working: false,
+            loading: false,
+            win,
+            receipt: intent(),
+        });
+        w.open_dialog(cx, move |d, _, cx| {
+            let allow = !form.read(cx).working;
+            d.centered()
+                .w(px(590.))
+                .title(target.clone())
+                .overlay_closable(allow)
+                .keyboard(allow)
+                .close_button(allow)
+                .child(form.clone())
+        })
+    }
+}
+struct Restore {
+    b: Binding,
+    owner: WeakEntity<Archive>,
+    backup: Backup,
+    world: bool,
+    config: bool,
+    seq: u64,
+    result: Option<Rollback>,
+    note: Option<String>,
+    working: bool,
+    loading: bool,
+    win: AnyWindowHandle,
+    receipt: String,
+}
+impl Restore {
+    fn preview(&mut self, cx: &mut Context<Self>) {
+        self.seq += 1;
+        self.result = None;
+        self.note = None;
+        self.receipt = intent();
+        let seq = self.seq;
+        let scope = json!({"world":self.world,"config":self.config});
+        self.loading = self.world || self.config;
+        if !self.loading {
+            cx.notify();
+            return;
+        }
+        let b = self.b.clone();
+        let id = self.backup.id.clone();
+        cx.spawn(async move |v, cx| {
+            let r = b
+                .get::<Rollback>("previewRollback", json!({"backupId":id,"scope":scope}))
+                .await;
+            let _ = v.update(cx, |s, cx| {
+                if s.seq == seq {
+                    s.loading = false;
+                    match r {
+                        Ok(plan) => s.result = Some(plan),
+                        Err(e) => s.note = Some(e),
+                    }
+                    cx.notify()
+                }
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn confirm(&mut self, cx: &mut Context<Self>) {
+        if self.working {
+            return;
+        }
+        let Some(plan) = self.result.as_ref().filter(|p| p.count > 0) else {
+            return;
+        };
+        let still_target = self.owner.upgrade().is_some_and(|s| {
+            let s = s.read(cx);
+            s.selected.as_ref() == Some(&self.backup.id) && s.stopped(cx)
+        });
+        if !still_target {
+            self.result = None;
+            self.note = Some("当前服务器或备份已变化，请取消并重新预览。".into());
+            cx.notify();
+            return;
+        }
+        self.working = true;
+        let args = json!({"backupId":self.backup.id,"scope":{"world":self.world,"config":self.config},"planToken":plan.token,"requestId":self.receipt});
+        let b = self.b.clone();
+        let owner = self.owner.clone();
+        let win = self.win;
+        cx.spawn(async move |v, cx| {
+            let r = b.get::<Value>("restoreScoped", args).await;
+            let _ = win.update(cx, |_, w, cx| match r {
+                Ok(r) => {
+                    w.close_dialog(cx);
+                    let _ = owner.update(cx, |s, cx| {
+                        s.notice = Some(Ok(format!(
+                            "已恢复 {} 处；恢复前的状态已留在时间轴。",
+                            r["count"]
+                        )));
+                        s.load(w, cx)
+                    });
+                }
+                Err(e) => {
+                    let _ = v.update(cx, |s, cx| {
+                        s.working = false;
+                        s.note = Some(e);
+                        cx.notify()
+                    });
+                }
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+}
+impl Render for Restore {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut d = div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(quiet(
+                format!(
+                    "目标：{} · 备份于 {}",
+                    self.b.caption,
+                    moment(self.backup.created_at)
+                ),
+                cx,
+            ))
+            .child(
+                Checkbox::new("restore-world")
+                    .label("仅恢复地图")
+                    .checked(self.world)
+                    .disabled(self.working)
+                    .on_click(cx.listener(|s, v, _, cx| {
+                        s.world = *v;
+                        s.preview(cx)
+                    })),
+            )
+            .child(quiet(
+                "恢复区块、实体和 POI，保留背包与进度；移走的物品可能同时出现在旧箱子与当前背包。",
+                cx,
+            ))
+            .child(
+                Checkbox::new("restore-config")
+                    .label("仅恢复配置与 Mod")
+                    .checked(self.config)
+                    .disabled(self.working)
+                    .on_click(cx.listener(|s, v, _, cx| {
+                        s.config = *v;
+                        s.preview(cx)
+                    })),
+            )
+            .child(quiet("仅覆写预览列出的项目，保留备份未列出的文件。", cx));
+        if let Some(p) = &self.result {
+            d = d
+                .child(format!(
+                    "将恢复 {} 处。管理器先为当前状态创建安全备份。",
+                    p.count
+                ))
+                .child(
+                    div()
+                        .id("rollback-targets")
+                        .max_h(px(180.))
+                        .overflow_y_scroll()
+                        .children(p.targets.iter().cloned()),
+                )
+                .when(p.count > p.targets.len() as u64, |d| {
+                    d.child(format!("另有 {} 处", p.count - p.targets.len() as u64))
+                });
+        } else {
+            d = d.child(quiet(
+                if self.loading {
+                    "正在读取备份清单…"
+                } else {
+                    "选择需要恢复的内容。"
+                },
+                cx,
+            ))
+        }
+        d.children(
+            self.note
+                .clone()
+                .map(|n| div().text_color(cx.theme().danger).child(n)),
+        )
+        .child(
+            row()
+                .justify_end()
+                .child(
+                    Button::new("cancel-rollback")
+                        .outline()
+                        .label("取消")
+                        .disabled(self.working)
+                        .on_click(|_, w, cx| w.close_dialog(cx)),
+                )
+                .child(
+                    Button::new("apply-rollback")
+                        .danger()
+                        .label(if self.working {
+                            "正在创建安全备份并恢复…"
+                        } else {
+                            "确认恢复"
+                        })
+                        .disabled(
+                            self.working || !self.result.as_ref().is_some_and(|p| p.count > 0),
+                        )
+                        .on_click(cx.listener(|s, _, _, cx| s.confirm(cx))),
+                ),
+        )
+    }
+}
+mod bookmarks;
+mod materials;
+mod view;

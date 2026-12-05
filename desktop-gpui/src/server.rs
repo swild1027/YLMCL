@@ -13,6 +13,7 @@ mod duty;
 mod players;
 mod terminal;
 mod ui;
+mod workshop;
 use terminal::{Ink, Line};
 pub mod workspace;
 

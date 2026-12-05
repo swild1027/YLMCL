@@ -29,7 +29,7 @@ try{
     Choose-Path '载入服主套件' $SuiteZip
     Choose-Path '接入本机服务器' "$dir/Alpha/测试服" -Folder
     [void](Wait-Value {if(Test-Path "$data/server-suite/data/instances.json"){$true}} 'first registration')
-    Invoke-Control '启动配置'
+    Invoke-Control '配置与扩展';Invoke-Control '启动参数'
     Choose-Path '选择 Java 可执行文件' $Java
     $alpha=(Get-Content "$data/server-suite/data/instances.json" -Raw|ConvertFrom-Json)[0].id
     [void](Wait-Value {if(Test-Path "$data/server-suite/data/servers/$alpha/preferences.json"){

@@ -13,6 +13,11 @@ pub(super) enum Tab {
     Terminal,
     Players,
     Setup,
+    Config,
+    Changes,
+    Backups,
+    Points,
+    Extensions,
     Preferences,
     Duty,
 }
@@ -30,6 +35,9 @@ pub struct Workspace {
     pub(super) status: Option<Status>,
     pub(super) journal: Journal,
     pub(super) tab: Tab,
+    pub(super) linked: Option<Value>,
+    pub(super) workshop: Option<super::workshop::Workshop>,
+    saved_workshops: std::collections::HashMap<String, super::workshop::Workshop>,
     pub(super) players: Option<Entity<super::players::Players>>,
     pub(super) duty: Entity<super::duty::Duty>,
     pub(super) command: Entity<InputState>,
@@ -59,6 +67,9 @@ pub struct Workspace {
     _subscriptions: Vec<Subscription>,
 }
 impl Workspace {
+    pub(super) fn is_open(&self) -> bool {
+        self.active
+    }
     pub fn new(
         data: PathBuf,
         service: Arc<AppService>,
@@ -115,9 +126,26 @@ impl Workspace {
             }
         });
         let duty = cx.new(|cx| super::duty::Duty::new(data.clone(), runtime.clone(), w, cx));
+        let link_sub = cx.subscribe(&duty, |s: &mut Self, _, e: &super::duty::OpenLinked, cx| {
+            if s.selected.as_ref() != Some(&e.server) {
+                return;
+            }
+            let tab = match e.link["kind"].as_str() {
+                Some("backup") => Tab::Backups,
+                Some("draft" | "maintenance") => Tab::Changes,
+                Some("plugin") => Tab::Extensions,
+                Some("server") => Tab::Overview,
+                _ => return,
+            };
+            s.linked = Some(e.link.clone());
+            s.goto(tab, cx);
+        });
         Self {
             duty,
             players: None,
+            workshop: None,
+            linked: None,
+            saved_workshops: Default::default(),
             data,
             service,
             runtime,
@@ -153,10 +181,13 @@ impl Workspace {
             read_capacity: Arc::new(tokio::sync::Semaphore::new(2)),
             first: true,
             positions,
-            _subscriptions: vec![a, b, c, d],
+            _subscriptions: vec![a, b, c, d, link_sub],
         }
     }
     pub fn leave(&mut self, cx: &mut Context<Self>) {
+        if let Some(work) = &self.workshop {
+            work.suspend(cx)
+        }
         for picker in [&self.selector, &self.jar_picker] {
             picker.update(cx, |p, cx| p.close(cx))
         }
@@ -175,7 +206,15 @@ impl Workspace {
         if self.writing {
             return;
         }
-        self.reload_fleet(self.selected.clone(), cx)
+        self.reload_fleet(self.selected.clone(), cx);
+        if self.workshop.is_some()
+            && matches!(
+                self.tab,
+                Tab::Config | Tab::Changes | Tab::Extensions | Tab::Points | Tab::Backups
+            )
+        {
+            self.goto(self.tab, cx)
+        }
     }
     fn next_read(&mut self) -> u64 {
         self.timer = None;
@@ -323,6 +362,11 @@ impl Workspace {
                     .detach()
                 }
             }
+            if let (Some(key), Some(work)) = (self.selected.take(), self.workshop.take()) {
+                work.suspend(cx);
+                self.saved_workshops.insert(key, work);
+            }
+            self.workshop = id.as_ref().and_then(|key| self.saved_workshops.remove(key));
             self.players = None;
             self.selected = id;
             self.tab = Tab::Overview;

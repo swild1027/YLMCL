@@ -1,0 +1,427 @@
+use super::*;
+fn category(s: &str) -> &str {
+    CATEGORIES.iter().find(|x| x.0 == s).map_or(s, |x| x.1)
+}
+impl Archive {
+    fn files_view(&self, cx: &Context<Self>) -> Div {
+        let mut d = group(cx).child(title("备份里的文件")).child(
+            row()
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex_1()
+                        .child(Input::new(&self.q).aria_label("查找备份文件")),
+                )
+                .child(
+                    div().w(px(170.)).h(px(34.)).child(
+                        Field::new(&self.category)
+                            .accessibility_label("文件类别")
+                            .placeholder("全部文件"),
+                    ),
+                ),
+        );
+        if self.inventory_busy {
+            d = d.child(quiet("正在筛选备份文件…", cx))
+        }
+        if let Some(e) = &self.inventory_error {
+            d = d
+                .child(div().text_color(cx.theme().danger).child(e.clone()))
+                .child(
+                    row().child(
+                        Button::new("inventory-retry")
+                            .ghost()
+                            .label("重试读取文件")
+                            .on_click(cx.listener(|s, _, w, cx| s.files(0, w, cx))),
+                    ),
+                )
+        }
+        if let Some(inv) = &self.inventory {
+            d = d.child(quiet(format!("{} 个匹配文件", inv.total), cx));
+            let count = inv.rows.len();
+            if count > 0 {
+                let members = uniform_list(
+                    "backup-member-list",
+                    count,
+                    cx.processor(|s, range: std::ops::Range<usize>, _, cx| {
+                        let Some(page) = &s.inventory else {
+                            return Vec::new();
+                        };
+                        range
+                            .filter_map(|ix| {
+                                let f = page.rows.get(ix)?;
+                                let path = f.path.clone();
+                                Some(
+                                    Button::new(SharedString::from(format!(
+                                        "backup-file-{}",
+                                        f.path
+                                    )))
+                                    .ghost()
+                                    .w_full()
+                                    .h(px(32.))
+                                    .justify_start()
+                                    .accessibility_label(format!("选择备份文件 {}", f.path))
+                                    .when(s.member.as_ref() == Some(&f.path), |b| {
+                                        b.bg(cx.theme().accent)
+                                    })
+                                    .child(
+                                        div()
+                                            .w_full()
+                                            .flex()
+                                            .items_center()
+                                            .gap_2()
+                                            .child(
+                                                div()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .truncate()
+                                                    .child(f.path.clone()),
+                                            )
+                                            .child(quiet(category(&f.category).to_owned(), cx)),
+                                    )
+                                    .on_click(cx.listener(move |s, _, _, cx| {
+                                        s.member = Some(path.clone());
+                                        s.text = None;
+                                        cx.notify()
+                                    })),
+                                )
+                            })
+                            .collect()
+                    }),
+                )
+                .w_full()
+                .h(px((count as f32 * 32.).min(228.)))
+                .track_scroll(&self.member_scroll);
+                d = d.child(members)
+            } else {
+                d = d.child(quiet(
+                    if self.q.read(cx).value().trim().is_empty() {
+                        "这个类别没有文件。"
+                    } else {
+                        "没有匹配的备份文件。"
+                    },
+                    cx,
+                ))
+            }
+            if let Some(next) = inv.next {
+                d = d.child(
+                    row().child(
+                        Button::new("more-members")
+                            .ghost()
+                            .label("再看 64 项")
+                            .disabled(self.inventory_busy)
+                            .on_click(cx.listener(move |s, _, w, cx| s.files(next, w, cx))),
+                    ),
+                )
+            }
+            if let Some(path) = &self.member {
+                let is_text = std::path::Path::new(path)
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .is_some_and(|e| {
+                        matches!(
+                            e.to_ascii_lowercase().as_str(),
+                            "properties"
+                                | "yml"
+                                | "yaml"
+                                | "json"
+                                | "txt"
+                                | "toml"
+                                | "conf"
+                                | "cfg"
+                                | "log"
+                                | "md"
+                        )
+                    });
+                d = d
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(path.clone()))
+                    .children(
+                        inv.rows
+                            .iter()
+                            .find(|f| &f.path == path)
+                            .map(|f| quiet(format!("SHA-256　{}", f.sha256), cx)),
+                    )
+                    .child(quiet("另存保持原文件名，不覆盖同名文件，不改原服。", cx))
+                    .child(
+                        row()
+                            .when(is_text, |d| {
+                                d.child(
+                                    Button::new("member-text")
+                                        .ghost()
+                                        .label(if self.text.is_some() {
+                                            "收起文本"
+                                        } else {
+                                            "预览文本"
+                                        })
+                                        .on_click(cx.listener(|s, _, _, cx| s.preview_file(cx))),
+                                )
+                            })
+                            .child(
+                                Button::new("save-member")
+                                    .outline()
+                                    .label("另存一份…")
+                                    .disabled(self.writing)
+                                    .on_click(cx.listener(|s, _, w, cx| s.save_file(w, cx))),
+                            ),
+                    )
+                    .children(self.text.clone().map(|s| {
+                        div()
+                            .id("backup-preview-text")
+                            .max_h(px(175.))
+                            .overflow_y_scroll()
+                            .text_sm()
+                            .font_family("Consolas")
+                            .child(s)
+                    }));
+            }
+        }
+        d
+    }
+    fn detail(&self, b: &Backup, w: &Window, cx: &Context<Self>) -> Div {
+        let locked = self.writing || self.loading;
+        let id = b.id.clone();
+        let restore = b.clone();
+        let linked = b.id.clone();
+        let mut d = div()
+            .min_w_0()
+            .flex_1()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .child(
+                row()
+                    .justify_between()
+                    .child(title(moment(b.created_at)))
+                    .child(
+                        Button::new("restore-scoped")
+                            .outline()
+                            .label(format!("恢复到「{}」…", self.b.caption))
+                            .disabled(locked || !self.stopped(cx))
+                            .on_click(
+                                cx.listener(move |s, _, w, cx| s.restore(restore.clone(), w, cx)),
+                            ),
+                    ),
+            )
+            .child(quiet(
+                format!(
+                    "{} · {} 个文件 · 完整快照",
+                    trigger(b.trigger.as_deref()),
+                    b.count
+                ),
+                cx,
+            ))
+            .child(
+                row().child(
+                    Button::new("backup-handoff")
+                        .ghost()
+                        .label("交班时跟进这份备份")
+                        .on_click(cx.listener(move |s, _, w, cx| {
+                            s.b.handoff(json!({"kind":"backup","id":linked}), w, cx)
+                        })),
+                ),
+            )
+            .child(title("整份备份"))
+            .child(
+                self.trials
+                    .button("show-trials", "建立独立测试副本…", w, cx)
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.trials.toggle(cx.reduce_motion());
+                        if s.trials.open() {
+                            s.read_copies(cx)
+                        }
+                        cx.notify()
+                    })),
+            );
+        if self.trials.open() {
+            d=d.child(quiet("建立一台已停止的独立测试服，不启动或覆盖原服。开副本前仍须核对数据库与外部连接。",cx)).child(row().child(div().min_w_0().flex_1().child("副本的新目录").child(Input::new(&self.copy_root).aria_label("副本的新目录"))).child(div().w(px(150.)).child("测试服端口").child(Input::new(&self.copy_port).aria_label("测试服端口")))).child(row().child(Button::new("create-trial").outline().label("准备停止的副本").disabled(locked).on_click(cx.listener(|s,_,w,cx|s.make_copy(w,cx)))));
+            if let Some(r) = &self.copies {
+                match r {
+                    Ok(rows) => {
+                        for (ix, c) in rows.iter().enumerate() {
+                            let key = c.id.clone();
+                            let state =
+                                if c.run.as_ref().is_some_and(|r| r["checkedInGame"] == true) {
+                                    "服主已在游戏中核对"
+                                } else if c.run.as_ref().is_some_and(|r| !r["readyAt"].is_null()) {
+                                    "服务端曾报告就绪"
+                                } else if c.run.is_some() {
+                                    "曾发起启动"
+                                } else {
+                                    "已准备，尚未启动"
+                                };
+                            d = d
+                                .child(quiet(format!("{} · {state} · {}", c.name, c.root), cx))
+                                .child(
+                                    row().child(
+                                        Button::new(("open-trial", ix))
+                                            .ghost()
+                                            .label("打开这个测试副本")
+                                            .on_click(cx.listener(move |s, _, _, cx| {
+                                                let o = s.owner.clone();
+                                                let key = key.clone();
+                                                cx.defer(move |cx| {
+                                                    let _ = o.update(cx, |w, cx| {
+                                                        w.reload_fleet(Some(key), cx)
+                                                    });
+                                                });
+                                            })),
+                                    ),
+                                );
+                        }
+                    }
+                    Err(e) => d = d.child(quiet(e.clone(), cx)),
+                }
+            }
+        }
+        d = d.child(
+            self.extract
+                .button("extract-full", "完整提取到新目录…", w, cx)
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.extract.toggle(cx.reduce_motion());
+                    cx.notify()
+                })),
+        );
+        if self.extract.open() {
+            d = d
+                .child(quiet("另存完整文件以便迁移，不会覆盖或启动服务器。", cx))
+                .child(Input::new(&self.destination).aria_label("完整提取的新目录"))
+                .child(
+                    row().child(
+                        Button::new("extract-backup")
+                            .outline()
+                            .label("恢复到新目录")
+                            .disabled(locked)
+                            .on_click(cx.listener(move |s, _, w, cx| {
+                                let dest = s.destination.read(cx).value().trim().to_owned();
+                                if dest.is_empty() {
+                                    s.notice = Some(Err("请输入未占用的新目录。".into()));
+                                    cx.notify();
+                                    return;
+                                }
+                                s.mutate(
+                                    "restore",
+                                    json!({"backupId":id,"destination":dest,"requestId":intent()}),
+                                    "已完整提取到新目录。原服未改动。",
+                                    w,
+                                    cx,
+                                )
+                            })),
+                    ),
+                )
+        }
+        d.child(self.files_view(cx))
+            .child(self.materials_view(w, cx))
+    }
+}
+impl Render for Archive {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let mut body = group(cx)
+            .child(
+                row().justify_between().child(title("备份时间轴")).child(
+                    row()
+                        .child(
+                            Button::new("refresh-backups")
+                                .ghost()
+                                .label("刷新备份")
+                                .disabled(self.writing || self.loading)
+                                .on_click(cx.listener(|s, _, w, cx| s.load(w, cx))),
+                        )
+                        .child(
+                            Button::new("create-backup")
+                                .primary()
+                                .label("创建备份")
+                                .disabled(
+                                    !self.stopped(cx)
+                                        || self.writing
+                                        || self.loading
+                                        || self.items.is_none(),
+                                )
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    if s.stopped(cx) {
+                                        s.mutate(
+                                            "backup",
+                                            json!({"requestId":intent()}),
+                                            "整服备份已完成。",
+                                            w,
+                                            cx,
+                                        )
+                                    }
+                                })),
+                        ),
+                ),
+            )
+            .child(quiet(
+                if self.stopped(cx) {
+                    "完整保存服务端目录。外部数据库需单独备份。"
+                } else {
+                    "保存并停服后可创建完整备份；可以先查看既有快照。"
+                },
+                cx,
+            ))
+            .child(message(&self.notice, cx));
+        let Some(items) = &self.items else {
+            return body.child(
+                self.load_error
+                    .clone()
+                    .unwrap_or_else(|| "正在读取备份…".into()),
+            );
+        };
+        if items.is_empty() {
+            return body.child("还没有备份。").child(self.bookmark_view(w, cx));
+        }
+        let mut timeline = div()
+            .id("backup-timeline")
+            .max_h(px(340.))
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .gap_1();
+        for (ix, b) in items.iter().enumerate() {
+            let key = b.id.clone();
+            timeline = timeline.child(
+                Button::new(("backup", ix))
+                    .ghost()
+                    .w_full()
+                    .h(px(54.))
+                    .justify_start()
+                    .accessibility_label(format!("选择备份 {} · {}", moment(b.created_at), b.id))
+                    .when(self.selected.as_ref() == Some(&b.id), |b| {
+                        b.bg(cx.theme().accent)
+                    })
+                    .child(
+                        div()
+                            .flex()
+                            .flex_col()
+                            .items_start()
+                            .child(moment(b.created_at))
+                            .child(quiet(
+                                format!("{} · {} 个文件", trigger(b.trigger.as_deref()), b.count),
+                                cx,
+                            )),
+                    )
+                    .disabled(self.writing)
+                    .on_click(cx.listener(move |s, _, w, cx| s.select(key.clone(), w, cx))),
+            )
+        }
+        let narrow = w.viewport_size().width < px(1080.);
+        body = body.child(
+            div()
+                .flex()
+                .items_start()
+                .gap_4()
+                .when(narrow, |d| d.flex_col())
+                .child(
+                    timeline
+                        .when(narrow, |d| d.w_full().max_h(px(160.)))
+                        .when(!narrow, |d| d.w(px(202.))),
+                )
+                .child(
+                    if let Some(b) = items.iter().find(|b| Some(&b.id) == self.selected.as_ref()) {
+                        self.detail(b, w, cx)
+                    } else {
+                        quiet("原先选择的备份已不在时间轴中，请重新选择。", cx)
+                    },
+                ),
+        );
+        body.child(self.bookmark_view(w, cx))
+    }
+}

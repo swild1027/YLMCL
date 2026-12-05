@@ -19,13 +19,20 @@ struct Todo {
     revision: u64,
     result: Option<String>,
     completed_at: Option<u64>,
+    target: Option<Value>,
 }
 #[derive(Deserialize)]
 struct Page {
     items: Vec<Todo>,
     next: Option<usize>,
 }
+pub(super) struct OpenLinked {
+    pub server: String,
+    pub link: Value,
+}
+impl EventEmitter<OpenLinked> for Duty {}
 pub(super) struct Duty {
+    updated: Option<(String, Value)>,
     data: PathBuf,
     runtime: Handle,
     server: Option<String>,
@@ -45,6 +52,7 @@ impl Duty {
     pub fn new(data: PathBuf, runtime: Handle, w: &mut Window, cx: &mut Context<Self>) -> Self {
         Self {
             data,
+            updated: None,
             runtime,
             server: None,
             serial: 0,
@@ -72,11 +80,48 @@ impl Duty {
             self.intent = None;
             self.title.update(cx, |v, cx| v.set_value("", w, cx));
             self.memo.update(cx, |v, cx| v.set_value("", w, cx));
+            self.updated = None;
             self.server = Some(id)
         }
         if !self.busy {
             self.load(0, cx)
         }
+    }
+    fn open_link(&mut self, key: String, link: Value, cx: &mut Context<Self>) {
+        let Some(id) = self.server.clone() else {
+            return;
+        };
+        let b = self.data.clone();
+        let id2 = id.clone();
+        let t = self.runtime.spawn_blocking(move || {
+            request(&b, json!({"op":"linkedTarget","id":id2,"target":link}))
+        });
+        cx.spawn(async move |v, cx| {
+            let r = t.await.map_err(|e| e.to_string()).and_then(|r| r);
+            let _ = v.update(cx, |s, cx| {
+                if s.server.as_ref() != Some(&id) {
+                    return;
+                }
+                match r {
+                    Ok(link) if link["state"] == "current" => {
+                        s.updated = None;
+                        s.error = None;
+                        cx.emit(OpenLinked { server: id, link })
+                    }
+                    Ok(mut link) if link["state"] == "changed" => {
+                        s.error = Some("对象已更新。原待办不变，可以单独查看当前版本。".into());
+                        if link["kind"] == "draft" {
+                            link["id"] = link["version"].clone()
+                        }
+                        s.updated = Some((key, link));
+                    }
+                    Ok(_) => s.error = Some("原对象已不在当前服务器中。".into()),
+                    Err(e) => s.error = Some(e),
+                }
+                cx.notify()
+            });
+        })
+        .detach()
     }
     fn load(&mut self, offset: usize, cx: &mut Context<Self>) {
         let Some(id) = self.server.clone() else {
@@ -248,6 +293,7 @@ impl Render for Duty {
         }
         for todo in &self.rows {
             let id = todo.id.clone();
+            let edit_id = id.clone();
             let task = todo.clone();
             let mut row = div()
                 .flex()
@@ -268,12 +314,47 @@ impl Render for Duty {
                                 .label("记录处理结果")
                                 .disabled(self.busy)
                                 .on_click(cx.listener(move |s, _, w, cx| {
-                                    s.editing = Some(id.clone());
+                                    s.editing = Some(edit_id.clone());
                                     s.memo.update(cx, |v, cx| v.set_value("", w, cx));
                                     cx.notify()
                                 }))
                         })),
                 );
+            if let Some(target) = &todo.target {
+                let link = target.clone();
+                let key = id.clone();
+                let label = match link["kind"].as_str() {
+                    Some("backup") => "查看这份备份",
+                    Some("maintenance") => "查看这次维护",
+                    Some("draft") => "查看这份草稿",
+                    Some("plugin") => "查看这个插件",
+                    _ => "打开控制面板",
+                };
+                row = row.child(
+                    div().flex().child(
+                        Button::new(SharedString::from(format!("link-{id}")))
+                            .ghost()
+                            .label(label)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.open_link(key.clone(), link.clone(), cx)
+                            })),
+                    ),
+                );
+                if let Some((_, latest)) = self.updated.as_ref().filter(|(k, _)| k == &id) {
+                    let link = latest.clone();
+                    let key = id.clone();
+                    row = row.child(
+                        div().flex().child(
+                            Button::new(SharedString::from(format!("latest-{id}")))
+                                .outline()
+                                .label("查看当前版本")
+                                .on_click(cx.listener(move |s, _, _, cx| {
+                                    s.open_link(key.clone(), link.clone(), cx)
+                                })),
+                        ),
+                    );
+                }
+            }
             if self.editing.as_ref() == Some(&todo.id) {
                 row = row.child(
                     div()
