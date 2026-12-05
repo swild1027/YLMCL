@@ -588,3 +588,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F122 · 存储已提交不保证任务历史已收到成功事件
 
 在 `main@2a294b9` 与下载候选 `ffdbd52` 的集成基线上，受管安装的子进程在事务写下 Committed 后立即退出；重开 AppService，实测任务为 RequiresResume，预期 Succeeded。反例不是“目录里有 JAR 就算成功”：在 marker 已替换而提交决定未落盘时，同一场景必须回滚并允许显式继续。改为提前持久绑定本次执行的修订，核对事务及不可变凭据。参见[跨层故障回归](../crates/ylmcl-app/tests/support/task_commit_boundary.rs)。不把这项恢复推广到无修订凭据的外部目录或任意 JVM 副作用。
+
+## F123 · 独立 Cargo 工作区的 fmt --all 会格式化本机路径依赖
+
+在 GPUI 候选目录执行 `cargo fmt --all`，即使清单有独立 `[workspace]`，Rust 1.100.0 的 cargo-fmt 仍格式化了仓内若干应用和下载依赖，包含未提交源码。限定包使用 `cargo fmt -p ylmcl-gpui`；共享宿主只格式化其自有模块。本次按接手时的 Git 状态、文件时间、HEAD 和已有合并验收树的原件，在各原件重新格式化的输出与现场完全匹配后才还原。恢复清单、原件来源及散列在 `lab/diagnostics/runs/gpui-native-pilot/fmt-proof*.json`。不要用全树 checkout/reset 替代核对。
