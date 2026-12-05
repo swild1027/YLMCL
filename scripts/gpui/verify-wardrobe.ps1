@@ -7,6 +7,7 @@ Add-Type -AssemblyName UIAutomationClient,UIAutomationTypes
 Add-Type @"
 using System;using System.Runtime.InteropServices;public class WardrobeQA {
 [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+[DllImport("user32.dll")] public static extern IntPtr GetLastActivePopup(IntPtr owner);
 [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr h,uint command);
 [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessage(IntPtr h,uint m,IntPtr w,string value);
 [DllImport("user32.dll")] public static extern bool PostMessage(IntPtr h,uint m,IntPtr w,IntPtr l);
@@ -49,7 +50,7 @@ function Toggle-Control([string]$Name) {(Control $Name).GetCurrentPattern([Windo
 function Choose-Png([string]$Button,[string]$Path) {
     Invoke-Control $Button
     $ok=Wait-Value {
-        $hwnd=[WardrobeQA]::GetForegroundWindow();if($hwnd -eq 0){return};$dlg=$ui::FromHandle($hwnd)
+        $hwnd=[WardrobeQA]::GetLastActivePopup($app.MainWindowHandle);if($hwnd -eq 0 -or $hwnd -eq $app.MainWindowHandle){return};$dlg=$ui::FromHandle($hwnd)
         if($dlg.Current.ProcessId -ne $app.Id -or $dlg.Current.ClassName -ne '#32770'){return}
         $owner=[WardrobeQA]::GetWindow($hwnd,4)
         if($owner -ne $app.MainWindowHandle){return}
@@ -61,7 +62,7 @@ function Choose-Png([string]$Button,[string]$Path) {
             [void][WardrobeQA]::SendMessage([IntPtr]$edit.Current.NativeWindowHandle,12,[IntPtr]::Zero,(Resolve-Path -LiteralPath $Path).ProviderPath)
             [WardrobeQA]::PostMessage([IntPtr]$button.Current.NativeWindowHandle,245,[IntPtr]::Zero,[IntPtr]::Zero)
         }
-    } 'owned Windows file picker'
+    } "owned Windows file picker for $Button"
     if(!$ok){throw 'File selection failed'}
 }
 function Close-Pilot {
@@ -79,9 +80,6 @@ try{
     if([WardrobeQA]::GetForegroundWindow() -ne $app.MainWindowHandle){throw 'Unexpected active window'}
     $shell.SendKeys('{ENTER}')
     [void](Control '人物三维预览，视角 0°')
-    $shell.SendKeys('{ESC}')
-    [void](Wait-Value {if($ui::FocusedElement.Current.Name -eq '打开玩家衣柜'){$true}} 'Escape restored focus to portrait')
-    Invoke-Control '打开玩家衣柜'
     Choose-Png '更换离线皮肤 · 选择 PNG' $real
     $file=Wait-Value {Get-ChildItem "$data/appearances/offline-players" -Filter '*.json' -File -ErrorAction SilentlyContinue|Select-Object -First 1} 'actual skin saved'
     $hash=(Get-FileHash -LiteralPath $file.FullName).Hash
@@ -103,7 +101,11 @@ try{
     $key=(Get-Content -Raw "$dir/instance.json"|ConvertFrom-Json).id
     $previewFile=Wait-Value {Get-ChildItem "$data/appearances" -File -Recurse -Filter "$key.json" -ErrorAction SilentlyContinue} 'per-instance preview'
     if((Get-FileHash $previewFile).Hash -eq $hash -or (Get-FileHash $file).Hash -ne $hash){throw 'Preview is not isolated from equipped skin'}
-    Invoke-Control 'Close';Close-Pilot
+    if(!$shell.AppActivate($app.Id)){throw 'Cannot activate test window to dismiss wardrobe'}
+    if([WardrobeQA]::GetForegroundWindow() -ne $app.MainWindowHandle){throw 'Unexpected active window after file selection'}
+    $shell.SendKeys('{ESC}')
+    [void](Wait-Value {if($ui::FocusedElement.Current.Name -eq '打开玩家衣柜'){$true}} 'Escape restored focus to portrait')
+    Close-Pilot
     $app=Start-Pilot
     Invoke-Control '打开玩家衣柜';Invoke-Control '预览与导入选项'
     $toggle=(Control '仅在启动器中覆盖人物预览').GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern)
