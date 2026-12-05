@@ -271,49 +271,41 @@ impl Desktop {
                 .as_ref()
                 .map(|s| s.launch_identity_label())
                 .unwrap_or_else(|| "正在确认启动身份…".into());
-            let launch = div()
-                .flex()
-                .flex_col()
-                .items_start()
-                .gap(px(6.))
-                .child(
-                    Button::new("play")
-                        .primary()
-                        .accessibility_label(if installed {
-                            "启动游戏"
-                        } else {
-                            "安装 / 校验实例"
-                        })
-                        .icon(glyph(if installed {
-                            IconName::Play
-                        } else {
-                            IconName::Download
-                        }))
-                        .label(if installed {
-                            "启动游戏"
-                        } else {
-                            "安装 / 校验实例"
-                        })
-                        .min_w(px(142.))
-                        .h(px(40.))
-                        .rounded(px(6.))
-                        .font_weight(FontWeight::SEMIBOLD)
-                        .text_size(px(15.))
-                        .disabled(self.launching || self.player_busy || self.starting_install)
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            if !installed {
-                                s.install_existing(id.clone(), cx)
-                            } else {
-                                s.launch(
-                                    id.clone(),
-                                    cx.global::<crate::preferences::Preferences>().launch_window,
-                                    w,
-                                );
-                                cx.notify()
-                            }
-                        })),
-                )
-                .child(quiet(identity, cx));
+            let launch = Button::new("play")
+                .primary()
+                .accessibility_label(if installed {
+                    "启动游戏"
+                } else {
+                    "安装 / 校验实例"
+                })
+                .icon(glyph(if installed {
+                    IconName::Play
+                } else {
+                    IconName::Download
+                }))
+                .label(if installed {
+                    "启动游戏"
+                } else {
+                    "安装 / 校验实例"
+                })
+                .min_w(px(142.))
+                .h(px(40.))
+                .rounded(px(6.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_size(px(15.))
+                .disabled(self.launching || self.player_busy || self.starting_install)
+                .on_click(cx.listener(move |s, _, w, cx| {
+                    if !installed {
+                        s.install_existing(id.clone(), cx)
+                    } else {
+                        s.launch(
+                            id.clone(),
+                            cx.global::<crate::preferences::Preferences>().launch_window,
+                            w,
+                        );
+                        cx.notify()
+                    }
+                }));
             scene = scene
                 .child(
                     div()
@@ -325,8 +317,9 @@ impl Desktop {
                         .p(px((width * 0.02).clamp(18., 28.)))
                         .child(
                             div()
-                                .min_w(px(185.))
-                                .flex_1()
+                                .min_w_0()
+                                .max_w_full()
+                                .flex_auto()
                                 .flex()
                                 .items_center()
                                 .gap(px(14.))
@@ -365,7 +358,8 @@ impl Desktop {
                                                 cx,
                                             )
                                             .mt(px(3.)),
-                                        ),
+                                        )
+                                        .child(quiet(identity, cx)),
                                 ),
                         )
                         .child(launch),
