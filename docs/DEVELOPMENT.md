@@ -16,6 +16,14 @@
 
 改 wire 时按[接口索引](INTERFACES.md)查实际消费者，补跑相应范围。迭代单个 Rust 用例可直接运行 `cargo test --locked -p <包名> <测试名>`。浏览器检查使用 frontend 锁文件中的 Playwright。在 frontend 执行 `pnpm exec playwright install chromium` 准备浏览器；如需复用外部安装，可设置 `PLAYWRIGHT_MODULE` 和 `BROWSER_EXECUTABLE`。
 
+### 可选开发工具
+
+| 工具 | 什么时候用 |
+| --- | --- |
+| `jq` | 一次性筛选 JSON 字段，不代替 `fd` 找路径或 `rg` 查文本，不是构建或 CI 依赖。Windows 可按 [jq 官方说明](https://jqlang.org/download/#windows)执行 `winget install --id jqlang.jq --exact --source winget`。安装后开新终端检查 `jq --version`；实例如 `cargo metadata --locked --no-deps --format-version 1 \| jq -r '.packages[].name'`。没有 `jq` 时，PowerShell 可用 `ConvertFrom-Json`。 |
+| `cargo-nextest` | 本地可用 `cargo nextest run --locked -p ylmcl-core --retries 0`（换实际包名）试跑，不代替 `--scope rust` 或 `--scope native`。做性能对照时固定包、features 和测试目标，先预热同一工作树的构建缓存，再比较现行串行 `cargo test` 和显式并发数的 nextest；分别核对通过、忽略和失败的用例。`nextest` 不运行 doctest，如该范围包含 doctest，用 `cargo test --locked -p <包名> --doc` 单独保留覆盖。进程隔离不能隔离共享目录、端口或外部服务；查明冲突后再限流，不用重试掩盖抖动。 |
+| `cargo-deny` | 尚未接入；如果要落地依赖审计，先确定许可证、依赖来源和例外规则，再基于锁文件检查并决定哪些结果应阻断 CI。 |
+
 要单独对照 React Compiler，在 `frontend/` 运行 `node tests/react-compiler-performance.mjs`。它用相同的启动历史组件、输入和 Chromium，对比启用正式配置与不启用编译器时的重复计算，并核对 DOM 和选中记录。时间仅用于同机观察，不是整机性能指标。
 
 ## 命令失败排查
