@@ -6026,6 +6026,22 @@ dependencies = [
  "windows",
  "ylmcl-app",
  "ylmcl-contract",
+ "ylmcl-desktop-host",
+ "ylmcl-storage",
+ "ylmcl-suite-ipc",
+ "zip",
+]
+
+[[package]]
+name = "ylmcl-desktop-host"
+version = "0.1.0"
+dependencies = [
+ "hex",
+ "ring",
+ "serde_json",
+ "sha2",
+ "tempfile",
+ "windows",
  "ylmcl-storage",
  "ylmcl-suite-ipc",
  "zip",

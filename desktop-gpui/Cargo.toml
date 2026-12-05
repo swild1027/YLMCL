@@ -1,0 +1,21 @@
+[package]
+name = "ylmcl-gpui"
+version = "0.2.0-beta.1"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+
+# Keep the native graphics toolchain out of the headless and WebView builds.
+[workspace]
+
+[dependencies]
+gpui-kit = "=0.12.0"
+tokio = { version = "1", features = ["rt-multi-thread", "sync", "time"] }
+serde_json = "1"
+uuid = { version = "1", features = ["v4"] }
+ylmcl-app = { path = "../crates/ylmcl-app" }
+ylmcl-contract = { path = "../crates/ylmcl-contract" }
+ylmcl-desktop-host = { path = "../crates/ylmcl-desktop-host" }
+
+[dev-dependencies]
+tempfile = "3"

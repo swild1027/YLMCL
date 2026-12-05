@@ -16,6 +16,7 @@ crate-type = ["rlib"]
 tauri-build = { version = "=2.7.4", features = [] }
 
 [dependencies]
+ylmcl-desktop-host = { path = "../../crates/ylmcl-desktop-host" }
 ylmcl-suite-ipc = { path = "../../crates/ylmcl-suite-ipc" }
 serde_json = "1"
 ring = "0.17"

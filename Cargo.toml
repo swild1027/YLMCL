@@ -6,6 +6,7 @@ members = [
     "crates/ylmcl-orchestrator",
     "crates/ylmcl-contract",
     "crates/ylmcl-cli",
+    "crates/ylmcl-desktop-host",
     "crates/ylmcl-app",
     "crates/ylmcl-server-suite",
     "crates/ylmcl-suite-ipc",
