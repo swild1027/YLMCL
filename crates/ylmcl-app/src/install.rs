@@ -923,6 +923,12 @@ pub(crate) async fn run(
         retry_skip: Default::default(),
     };
     let isolated = input.plan.layout.game_dir != input.plan.layout.root_game_dir;
+    let publishing_job = Arc::clone(&job);
+    orchestrator.before_managed_publication(move |head| {
+        publishing_job
+            .checkpoint_publication(head)
+            .map_err(|e| e.message)
+    });
     let result = orchestrator.install_prepared(input, options, early).await;
     if let Some(scratch) = processor_workspace {
         let _ = tokio::task::spawn_blocking(move || drop(scratch)).await;

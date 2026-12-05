@@ -76,6 +76,11 @@ pub fn read_head_with_digest(
             path: path.clone(),
             source,
         })?;
+    validate(&head, instance, &path)?;
+    Ok(Some((head, sha1_hex(&bytes))))
+}
+
+fn validate(head: &RevisionHead, instance: &str, path: &Path) -> Result<(), StorageError> {
     manifest_path(instance, &head.publication)?;
     if head.instance != instance
         || head.number == 0
@@ -86,9 +91,138 @@ pub fn read_head_with_digest(
             .any(|c| !matches!(c, std::path::Component::Normal(_)))
     {
         return Err(StorageError::InvalidPath {
-            path,
+            path: path.to_owned(),
             reason: "revision does not identify this instance and marker",
         });
     }
-    Ok(Some((head, sha1_hex(&bytes))))
+    Ok(())
+}
+
+/// Called for an abandoned attempt, not on every history read. An immutable
+/// publication survives journal cleanup and later installations. While the
+/// journal exists, a visible revision file by itself is NOT a commit decision.
+pub fn confirms_publication(
+    root: &Path,
+    owner: &str,
+    expected: &RevisionHead,
+) -> Result<bool, StorageError> {
+    let path = root.join(manifest_path(owner, &expected.publication)?);
+    validate(expected, owner, &path)?;
+    use crate::install::{CommitState, TransactionEvidence};
+    let decision = crate::install::transaction_evidence(
+        &crate::install::state_dir_for(root),
+        &expected.publication,
+    )?;
+    if matches!(
+        decision,
+        TransactionEvidence::Decision(CommitState::Uncommitted)
+    ) {
+        return Ok(false);
+    }
+    let file = match std::fs::File::open(&path) {
+        Ok(file) => file,
+        Err(e)
+            if e.kind() == std::io::ErrorKind::NotFound
+                && !matches!(
+                    decision,
+                    TransactionEvidence::Decision(CommitState::Committed)
+                ) =>
+        {
+            return Ok(false)
+        }
+        Err(source) => {
+            return Err(StorageError::Io {
+                op: "read_attempt_publication",
+                path,
+                source,
+            })
+        }
+    };
+    if matches!(decision, TransactionEvidence::NoManifest) {
+        // A visible revision with a leftover directory but no journal could
+        // be an interrupted cleanup. Neither replay nor guess success.
+        return Err(StorageError::InvalidPath {
+            path,
+            reason: "published revision has an unsettled transaction with no decision",
+        });
+    }
+    #[derive(Deserialize)]
+    struct Evidence {
+        head: RevisionHead,
+    }
+    let evidence: Evidence =
+        serde_json::from_reader(std::io::BufReader::new(file)).map_err(|source| {
+            StorageError::Json {
+                path: path.clone(),
+                source,
+            }
+        })?;
+    if &evidence.head != expected {
+        return Err(StorageError::InvalidPath {
+            path,
+            reason: "publication does not match the task checkpoint",
+        });
+    }
+    Ok(true)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn a_newer_head_or_another_instances_marker_cannot_prove_this_attempt() {
+        let root = tempfile::tempdir().unwrap();
+        let root = root.path();
+        let older = RevisionHead {
+            instance: "owner".into(),
+            publication: "1-1".into(),
+            number: 1,
+            previous: None,
+            registry_baseline: None,
+            marker: "versions/game/game.json".into(),
+            isolated: false,
+            written: 1,
+            reused: 0,
+            network_bytes: 9,
+            unix_ms: 10,
+        };
+        let newer = RevisionHead {
+            publication: "1-2".into(),
+            number: 2,
+            previous: Some(older.publication.clone()),
+            ..older.clone()
+        };
+        let head = root.join(head_path("owner"));
+        std::fs::create_dir_all(head.parent().unwrap()).unwrap();
+        std::fs::write(head, serde_json::to_vec(&newer).unwrap()).unwrap();
+        assert!(!confirms_publication(root, "owner", &older).unwrap());
+        let manifest = root.join(manifest_path("owner", "1-1").unwrap());
+        std::fs::write(
+            &manifest,
+            serde_json::to_vec(&Revision {
+                head: older.clone(),
+                documents: vec![],
+                materials: BTreeMap::new(),
+            })
+            .unwrap(),
+        )
+        .unwrap();
+        assert!(confirms_publication(root, "owner", &older).unwrap());
+        let undecided = crate::install::state_dir_for(root)
+            .join(format!("{}1-1", crate::install::TRANSACTION_PREFIX));
+        std::fs::create_dir(&undecided).unwrap();
+        assert!(
+            confirms_publication(root, "owner", &older).is_err(),
+            "visible revision without a decision cannot authorize replay"
+        );
+        std::fs::remove_dir(undecided).unwrap();
+        assert!(confirms_publication(root, "another", &older).is_err());
+        let mismatch = RevisionHead {
+            number: 99,
+            ..older
+        };
+        assert!(confirms_publication(root, "owner", &mismatch).is_err());
+        std::fs::write(&manifest, b"{").unwrap();
+        assert!(confirms_publication(root, "owner", &mismatch).is_err());
+    }
 }

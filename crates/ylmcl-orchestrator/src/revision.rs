@@ -44,7 +44,7 @@ pub(super) async fn stage(
     inventory: &InventoryView<'_>,
     config: &super::OrchestratorConfig,
     counts: Counts,
-) -> Result<(), OrchestratorError> {
+) -> Result<RevisionHead, OrchestratorError> {
     let root = transaction.target_root().to_owned();
     let current = revision::head_path(owner);
     ensure_within(&root, &root.join(&current))?;
@@ -155,7 +155,7 @@ pub(super) async fn stage(
     transaction.stage_metadata(&path, &manifest).await?;
     transaction.require_current(&current, prior_digest)?;
     transaction.stage_metadata(&current, &manifest.head).await?;
-    Ok(())
+    Ok(manifest.head)
 }
 
 // Cold single-instance installs do not enumerate material manifests. On a shared root,

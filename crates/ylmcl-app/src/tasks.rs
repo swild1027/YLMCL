@@ -18,12 +18,17 @@ use ylmcl_contract::{
 };
 use ylmcl_orchestrator::{InstallEvent, InstallState};
 
+mod publication;
+use publication::PublicationIntent;
+
 #[derive(Clone, Serialize, Deserialize)]
 pub(crate) struct TaskRecord<R = Arc<Value>> {
     recipe: DownloadRecipe,
     schema_version: u32,
     facts: TaskFacts<R>,
     prepared_result: Option<R>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    publication_intent: Option<PublicationIntent>,
     #[serde(skip)]
     path: Option<PathBuf>,
     #[serde(skip)]
@@ -108,6 +113,10 @@ impl TaskFacts {
 }
 
 impl TaskRecord {
+    fn needs_reconciliation(&self) -> bool {
+        is_active(self.facts.state)
+            || (self.publication_intent.is_some() && self.facts.state != State::Succeeded)
+    }
     pub(crate) fn release_instance(&mut self) {
         self.owned_instance = None;
     }
@@ -157,7 +166,7 @@ impl TaskEntry {
                     error(format!("cannot read task record {}: {e}", path.display()))
                 })?;
                 record.path = Some(path.clone());
-                restore_record(&mut record);
+                restore_record(&mut record)?;
                 if record.facts.task_id != summary.task_id
                     || record.facts.execution_id != summary.execution_id
                     || record.facts.state != State::Succeeded
@@ -355,7 +364,7 @@ fn history_entry(bytes: &[u8], path: PathBuf) -> Result<TaskEntry, CommandError>
     }
     let mut record = decode_record(bytes)?;
     record.path = Some(path);
-    restore_record(&mut record);
+    restore_record(&mut record)?;
     Ok(TaskEntry::restored(record))
 }
 
@@ -417,29 +426,69 @@ fn decode_typed_record<R: serde::de::DeserializeOwned>(
     Ok(record)
 }
 
-fn restore_record(record: &mut TaskRecord) {
+fn restore_record(record: &mut TaskRecord) -> Result<(), CommandError> {
     record.live = false;
-    if !is_active(record.facts.state) {
-        return;
+    if !record.needs_reconciliation() {
+        return Ok(());
     }
-    let path = record.path.as_ref().expect("restored record has a path");
-    let unavailable =
-        match ylmcl_storage::FileLease::try_acquire(&path.with_extension("lease"), false) {
-            Ok(Some(_probe)) => None,
-            Ok(None) => Some("此任务由另一个启动器窗口执行，请回到原窗口控制。".into()),
-            Err(error) => Some(format!("无法取得任务记录的写入权：{error}")),
-        };
-    record.foreign = unavailable.is_some();
-    record.foreign_reason = unavailable;
-    if record.foreign {
-        return;
-    }
-    recover_abandoned_attempt(record);
+    let path = record.path.clone().expect("restored record has a path");
+    let _lease = match acquire_path_lease(Some(&path)) {
+        Ok(lease) => lease,
+        Err(e) => {
+            record.foreign = true;
+            record.foreign_reason = Some(e.message);
+            return Ok(());
+        }
+    };
+    // The first read was outside the lease. Do not overwrite a newer attempt.
+    *record = read_locked_record(&path, &record.facts.task_id)?;
+    Ok(())
 }
 
-fn recover_abandoned_attempt(record: &mut TaskRecord) {
+fn read_locked_record(path: &Path, expected_id: &str) -> Result<TaskRecord, CommandError> {
+    let bytes = std::fs::read(path).map_err(|e| error(e.to_string()))?;
+    decode_locked_record(path, &bytes, expected_id)
+}
+
+fn decode_locked_record(
+    path: &Path,
+    bytes: &[u8],
+    expected_id: &str,
+) -> Result<TaskRecord, CommandError> {
+    let mut record = decode_record(bytes)?;
+    if record.facts.task_id != expected_id {
+        return Err(error("任务记录的身份已改变，请重新核对。"));
+    }
+    record.path = Some(path.to_owned());
+    if record.needs_reconciliation() {
+        recover_abandoned_attempt(&mut record)?;
+        if record.facts.state == State::Succeeded {
+            ylmcl_storage::write_atomic_blocking(
+                path,
+                &serde_json::to_vec(&record).map_err(|e| error(e.to_string()))?,
+            )
+            .map_err(|e| error(e.to_string()))?;
+        }
+    }
+    Ok(record)
+}
+
+fn recover_abandoned_attempt(record: &mut TaskRecord) -> Result<(), CommandError> {
+    publication::recover(record)?;
     if record.facts.result.is_some() {
         record.facts.state = State::Succeeded;
+        record.facts.phase = "succeeded".into();
+        record.facts.execution.reason = None;
+        record.facts.execution.failed_files.clear();
+        record.facts.execution.failed_files_dropped = 0;
+        // A recovered terminal task has no live workers or resumable controls.
+        record.facts.execution.activity = None;
+        record.publication_intent = None;
+        for stage in &mut record.facts.stages {
+            if stage.state == StageState::Active {
+                stage.state = StageState::Done;
+            }
+        }
         if let Some(prepared) = record.prepared_result.take() {
             record.facts.result = Some(prepared);
         }
@@ -460,6 +509,7 @@ fn recover_abandoned_attempt(record: &mut TaskRecord) {
             .into(),
         );
     }
+    Ok(())
 }
 
 impl Tasks {
@@ -607,6 +657,7 @@ impl Tasks {
                 previous_attempts: Vec::new(),
             },
             prepared_result: None,
+            publication_intent: None,
             path: data_dir.map(|dir| {
                 dir.join("acquisition/tasks")
                     .join(format!("{}.json", job.id))
@@ -648,26 +699,22 @@ impl Tasks {
                 return Err(error);
             }
         };
-        {
-            let current = old.task_record.lock().unwrap();
-            if let Some(path) = current.as_ref().and_then(|record| record.path.clone()) {
-                let fresh =
-                    decode_record(&std::fs::read(&path).map_err(|e| error(e.to_string()))?)?;
-                if fresh.facts.execution_id != snapshot.execution_id {
-                    let mut fresh = fresh;
-                    fresh.path = Some(path);
-                    fresh.live = false;
-                    if is_active(fresh.facts.state) {
-                        recover_abandoned_attempt(&mut fresh);
-                    }
-                    jobs.insert(id.into(), TaskEntry::restored(fresh));
-                    return Err(CommandError::invalid_argument(
-                        "任务状态已由其他窗口改变，请重新读取。",
-                    ));
-                }
+        let previous = old.task_record.lock().unwrap().as_ref().unwrap().clone();
+        let mut record = if let Some(path) = &previous.path {
+            let fresh = read_locked_record(path, id)?;
+            if fresh.facts.execution_id != snapshot.execution_id
+                || !matches!(fresh.facts.state, State::Failed | State::RequiresResume)
+            {
+                jobs.insert(id.into(), TaskEntry::restored(fresh));
+                return Err(CommandError::invalid_argument(
+                    "任务状态已改变，请重新读取。",
+                ));
             }
-        }
-        let mut record = old.task_record.lock().unwrap().as_ref().unwrap().clone();
+            fresh
+        } else {
+            previous
+        };
+        record.publication_intent = None;
         let recipe = record.recipe.clone();
         record.facts.previous_attempts.push(DownloadAttempt {
             execution_id: snapshot.execution_id,
@@ -745,11 +792,7 @@ impl Tasks {
             drop(jobs);
             match std::fs::read(&path) {
                 Ok(bytes) => {
-                    let mut fresh = decode_record(&bytes)?;
-                    fresh.path = Some(path.clone());
-                    if is_active(fresh.facts.state) {
-                        recover_abandoned_attempt(&mut fresh);
-                    }
+                    let fresh = decode_locked_record(&path, &bytes, id)?;
                     if fresh.facts.execution_id != execution {
                         self.jobs
                             .lock()
@@ -1082,8 +1125,10 @@ impl Job {
             if let Ok(bytes) = std::fs::read(path) {
                 if let Ok(mut fresh) = decode_record(&bytes) {
                     fresh.path = Some(path.clone());
-                    restore_record(&mut fresh);
-                    *record = Some(fresh);
+                    match restore_record(&mut fresh) {
+                        Ok(()) => *record = Some(fresh),
+                        Err(e) => *self.persistence_error.lock().unwrap() = Some(e.message),
+                    }
                 }
             }
         }
@@ -1154,6 +1199,7 @@ impl Job {
             record.facts.updated_unix_ms = now_ms();
             if record.facts.state == State::Succeeded {
                 record.prepared_result = None;
+                record.publication_intent = None;
             }
             record.cancel_requested = self.cancel_requested.load(Ordering::Acquire);
             if let Some(path) = record.path.clone() {
@@ -1941,6 +1987,29 @@ mod tests {
         let retained = tasks.live_job(&id).unwrap();
         assert!(retained.task_snapshot().persistence_error.is_some());
         assert_eq!(retained.wait().await, outcome);
+    }
+
+    #[test]
+    fn retry_rechecks_the_terminal_decision_even_with_the_same_execution_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let tasks = Tasks::default();
+        let job = register(dir.path(), &tasks);
+        job.finish(JobOutcome::Failed(error("initial view")));
+        let observer = Tasks::load(Some(dir.path())).unwrap();
+        let mut record = job.task_record.lock().unwrap().as_ref().unwrap().clone();
+        let path = record.path.clone().unwrap();
+        {
+            let _lease = acquire_path_lease(Some(&path)).unwrap();
+            record.facts.state = State::Succeeded;
+            record.facts.result = Some(Arc::new(json!({"authoritative":true})));
+            ylmcl_storage::write_atomic_blocking(path, &serde_json::to_vec(&record).unwrap())
+                .unwrap();
+        }
+        assert!(observer.retry(&job.id).is_err());
+        let current = observer.get(&job.id).unwrap().task_snapshot();
+        assert_eq!(current.state, State::Succeeded);
+        assert_eq!(current.execution_id, record.facts.execution_id);
+        assert_eq!(current.result.unwrap()["authoritative"], true);
     }
 
     #[test]

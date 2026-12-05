@@ -1170,3 +1170,7 @@ mod schedule_tests {
         assert_eq!(svc.poll_plans().unwrap(), Some(times[1]));
     }
 }
+
+#[cfg(test)]
+#[path = "receipt_tests.rs"]
+mod receipt_tests;

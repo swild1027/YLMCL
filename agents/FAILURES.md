@@ -584,3 +584,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F121 · 工作区的通过不代表局部暂存后的提交可构建
 
 独立树检出深扫提交后的 HEAD 复现 `version_pools.rs` 未闭合分隔符和 `NativeVersionLibrary.tsx` 的 TS 语法错误；主树未暂存的更正掩盖了问题。只移动错位代码，不把同期封面变更并入修复。用独立树验证 17 项扫描回归、真实 JVM 启动矩阵和版本库浏览器操作。独立检出与工作区分别报结果，不把只通过后者的内容当成已验收的提交。
+
+## F122 · 存储已提交不保证任务历史已收到成功事件
+
+在 `main@2a294b9` 与下载候选 `ffdbd52` 的集成基线上，受管安装的子进程在事务写下 Committed 后立即退出；重开 AppService，实测任务为 RequiresResume，预期 Succeeded。反例不是“目录里有 JAR 就算成功”：在 marker 已替换而提交决定未落盘时，同一场景必须回滚并允许显式继续。改为提前持久绑定本次执行的修订，核对事务及不可变凭据。参见[跨层故障回归](../crates/ylmcl-app/tests/support/task_commit_boundary.rs)。不把这项恢复推广到无修订凭据的外部目录或任意 JVM 副作用。

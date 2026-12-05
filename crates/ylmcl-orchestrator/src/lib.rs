@@ -97,6 +97,8 @@ impl InstallTiming {
 
 #[derive(Debug, thiserror::Error)]
 pub enum OrchestratorError {
+    #[error("cannot checkpoint the managed install attempt: {0}")]
+    PublicationCheckpoint(String),
     #[error("plan error: {0}")]
     Plan(InstallPlanError),
     #[error(transparent)]
@@ -690,8 +692,12 @@ pub enum SkipReason {
     DuplicateContent,
 }
 
+type PublicationCheckpoint =
+    dyn Fn(&ylmcl_storage::revision::RevisionHead) -> Result<(), String> + Send + Sync;
+
 #[derive(Clone)]
 pub struct InstallOrchestrator {
+    before_managed_publication: Option<Arc<PublicationCheckpoint>>,
     download: DownloadManager,
     sidecars: Arc<dyn SidecarResolver>,
     config: OrchestratorConfig,
@@ -711,7 +717,20 @@ impl InstallOrchestrator {
             config,
             installer_artifacts: Arc::default(),
             processor_products: None,
+            before_managed_publication: None,
         }
+    }
+
+    /// Bind a durable task to the exact proposed revision before any file is published.
+    /// This is an intent, not a success signal. Checkpoint failure aborts staging.
+    pub fn before_managed_publication(
+        &mut self,
+        checkpoint: impl Fn(&ylmcl_storage::revision::RevisionHead) -> Result<(), String>
+            + Send
+            + Sync
+            + 'static,
+    ) {
+        self.before_managed_publication = Some(Arc::new(checkpoint));
     }
 
     /// These files live in the private processor workspace through both install attempts.
@@ -1635,7 +1654,7 @@ impl InstallOrchestrator {
                 .await?;
         }
         if let Some(owner) = self.config.managed_instance.as_deref() {
-            revision::stage(
+            let head = revision::stage(
                 transaction,
                 owner,
                 input,
@@ -1648,6 +1667,9 @@ impl InstallOrchestrator {
                 },
             )
             .await?;
+            if let Some(checkpoint) = &self.before_managed_publication {
+                checkpoint(&head).map_err(OrchestratorError::PublicationCheckpoint)?;
+            }
         }
         transaction
             .stage_json(input.instance.relative.as_str(), &input.instance.json)

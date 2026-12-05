@@ -2676,3 +2676,7 @@ async fn registered_root_supplies_verified_assets_without_a_material_index() {
     assert_eq!(std::fs::read(old).unwrap(), OBJECT);
     assert!(!data.join("material-library.json").exists());
 }
+
+#[cfg(all(feature = "fault-lab", debug_assertions))]
+#[path = "support/task_commit_boundary.rs"]
+mod task_commit_boundary;

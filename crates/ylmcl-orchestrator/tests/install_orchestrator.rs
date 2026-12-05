@@ -4766,3 +4766,44 @@ async fn sidecar_failure_and_cancel_join_all_started_resolvers_before_returning(
         assert_no_transaction_leftovers(&root);
     }
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_failed_attempt_checkpoint_cannot_publish_the_managed_revision() {
+    let (_dir, root, home) = temp_root();
+    let server = MockServer::start().await;
+    server.set_body("/client", b"client");
+    let input = InstallInput {
+        plan: base_plan(
+            &root,
+            &home,
+            planned(
+                FileRole::ClientJar,
+                TargetRoot::GameDir,
+                "client.jar",
+                &server.url("/client"),
+                b"client",
+            ),
+        ),
+        instance: instance(),
+    };
+    let mut orch = InstallOrchestrator::new(
+        manager(),
+        FakeSidecars::failing(),
+        OrchestratorConfig {
+            managed_instance: Some("fixture".into()),
+            ..Default::default()
+        },
+    );
+    orch.before_managed_publication(|_| Err("fixture checkpoint denied".into()));
+    let failure = orch.install(input, Default::default()).await.unwrap_err();
+    assert!(
+        matches!(failure, OrchestratorError::PublicationCheckpoint(_)),
+        "{failure:?}"
+    );
+    assert!(!root.join("client.jar").exists());
+    assert!(!root.join("versions/test/test.json").exists());
+    assert!(ylmcl_storage::revision::read_head(&root, "fixture")
+        .unwrap()
+        .is_none());
+    assert_no_transaction_leftovers(&root);
+}

@@ -182,6 +182,23 @@ pub fn transaction_commit_state(
     state_dir: &Path,
     id: &str,
 ) -> Result<Option<CommitState>, StorageError> {
+    Ok(match transaction_evidence(state_dir, id)? {
+        TransactionEvidence::Absent => None,
+        TransactionEvidence::NoManifest => Some(CommitState::Uncommitted),
+        TransactionEvidence::Decision(d) => Some(d),
+    })
+}
+
+pub(crate) enum TransactionEvidence {
+    Absent,
+    NoManifest,
+    Decision(CommitState),
+}
+
+pub(crate) fn transaction_evidence(
+    state_dir: &Path,
+    id: &str,
+) -> Result<TransactionEvidence, StorageError> {
     if id.is_empty() || id.contains('/') || id.contains('\\') || id.contains("..") {
         return Err(StorageError::InvalidPath {
             path: state_dir.join(id),
@@ -193,13 +210,17 @@ pub fn transaction_commit_state(
     let bytes = match std::fs::read(&path) {
         Ok(bytes) => bytes,
         Err(source) if source.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(if dir.is_dir() {
-                // Staged payloads only; the manifest is written immediately
-                // before the first target is replaced.
-                Some(CommitState::Uncommitted)
-            } else {
-                None
-            });
+            return match std::fs::symlink_metadata(&dir) {
+                Ok(m) if m.is_dir() => Ok(TransactionEvidence::NoManifest),
+                Ok(_) => Err(StorageError::InvalidPath {
+                    path: dir,
+                    reason: "transaction root is not a directory",
+                }),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    Ok(TransactionEvidence::Absent)
+                }
+                Err(e) => Err(io_error("stat_transaction", dir, e)),
+            };
         }
         Err(source) => return Err(io_error("read_transaction_manifest", &path, source)),
     };
@@ -225,7 +246,7 @@ pub fn transaction_commit_state(
             std::io::Error::other(format!("the manifest names transaction {:?}", manifest.id)),
         ));
     }
-    Ok(Some(match manifest.state {
+    Ok(TransactionEvidence::Decision(match manifest.state {
         TxnState::Committed => CommitState::Committed,
         TxnState::Staging | TxnState::Applying | TxnState::Aborted | TxnState::RollbackFailed => {
             CommitState::Uncommitted
@@ -249,7 +270,10 @@ pub struct CommittedInstall {
 }
 impl CommittedInstall {
     pub async fn cleanup(self) -> Result<(), StorageError> {
-        self.transaction.cleanup().await
+        self.transaction.cleanup().await?;
+        #[cfg(all(feature = "fault-lab", debug_assertions))]
+        interrupt("after-cleanup");
+        Ok(())
     }
 }
 
