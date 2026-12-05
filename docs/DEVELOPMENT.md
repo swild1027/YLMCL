@@ -118,6 +118,10 @@ Windows x64 自动补装 Java（玩家启动、加载器安装器、服主建服
 
 常规 Java 测试：`cargo nextest run --locked -p ylmcl-app --lib java`。显式联网验收（临时独立资料、实际下载、探测并执行 Windows Java 8）：`cargo test --locked -p ylmcl-app --lib java_install::tests::public_catalog_installs_java8 -- --ignored --exact --nocapture`。测速仅反映当前网络，镜像没同步时保留原站；不要把目录页、旧版 Oracle JDK 或 Linux 软件仓库当 Windows ZIP 的备用线路。
 
+### 提交与任务恢复边界
+
+`cargo test --locked -p ylmcl-app --features fault-lab --test app_service task_commit_boundary::process_death_between -- --nocapture` 用隔离目录和子进程硬退出比较 marker 已写但未提交、已提交未通知、事务清理后未通知。重开同时查任务和实例；只有未提交分支允许继续。此故障钩子只用于 debug 验证，不在发行版启用。服主的对应检查是 `cargo test --locked -p ylmcl-server-suite lost_reply_or_interrupted`：已知回执可重读，有意图但不知结果的副作用不得重复执行。
+
 ## 启动兼容回归
 
 根 Rust 检查覆盖加载器、版本继承、旧式参数和原生库分类。另把 `YLMCL_COMPAT_JDK` 指向本机 JDK 17，运行 `node scripts/check.mjs --scope launch`：十种分发适配器通过公开导入、安装与启动入口，真实 JVM 读取资产索引、核对工作目录并正常退出。测试游戏由源码编译，元数据和下载从回环提供；不需要账号或私有整合包，也不把夹具当 Minecraft。新增分发格式时同步扩展矩阵。Windows CI 单独执行此项。版本、加载器或 JVM 的实物故障还须以对应真实组合的隔离副本再验，记录阶段和退出结果，不写用户世界。

@@ -11,6 +11,7 @@ pub mod launch;
 pub mod libraries;
 pub mod material_map;
 pub mod modrinth;
+pub mod pack_repair;
 pub mod product_version;
 mod values;
 pub mod world;

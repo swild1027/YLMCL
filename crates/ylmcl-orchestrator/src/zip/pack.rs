@@ -15,17 +15,50 @@ pub struct PackArchive {
     names: BTreeMap<String, usize>,
 }
 
+fn open_source(path: &Path) -> Result<File, String> {
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        options.share_mode(1); // FILE_SHARE_READ
+    }
+    options.open(path).map_err(|e| e.to_string())
+}
+
+/// Proof is attached to the open file, not to a name which may later be rebound.
+pub struct VerifiedPackSource(File);
+impl VerifiedPackSource {
+    pub fn open(path: &Path, expected: &str) -> Result<Self, String> {
+        use sha1::{Digest, Sha1};
+        use std::io::Seek;
+        let mut file = BufReader::with_capacity(256 * 1024, open_source(path)?);
+        if !file
+            .get_ref()
+            .metadata()
+            .map_err(|e| e.to_string())?
+            .is_file()
+        {
+            return Err("原包来源不是普通文件。".into());
+        }
+        let mut hash = Sha1::new();
+        std::io::copy(&mut file, &mut hash).map_err(|e| e.to_string())?;
+        if format!("{:x}", hash.finalize()) != expected {
+            return Err("这份文件与导入时的原包指纹不同，请重新选择原包。".into());
+        }
+        file.rewind().map_err(|e| e.to_string())?;
+        Ok(Self(file.into_inner()))
+    }
+    pub fn into_archive(self) -> Result<PackArchive, String> {
+        PackArchive::from_file(self.0)
+    }
+}
 impl PackArchive {
     pub fn open(path: &Path) -> Result<Self, String> {
-        let mut options = OpenOptions::new();
-        options.read(true);
-        // Keep the source stable while the archive is being read and hashed.
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::OpenOptionsExt;
-            options.share_mode(1); // FILE_SHARE_READ
-        }
-        let file = options.open(path).map_err(|error| error.to_string())?;
+        Self::from_file(open_source(path)?)
+    }
+
+    fn from_file(file: File) -> Result<Self, String> {
         let zip = ZipArchive::new(BufReader::new(file)).map_err(|error| error.to_string())?;
         let mut names = BTreeMap::new();
         for (index, name) in zip.file_names().enumerate() {

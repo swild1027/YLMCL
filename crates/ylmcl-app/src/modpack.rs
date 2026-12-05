@@ -1792,6 +1792,16 @@ mod tests {
                     std::fs::read(game.join("mods/shared.jar")).unwrap(),
                     b"from archive"
                 );
+                // Even an empty explicit command is idempotent. Its request ID
+                // must never later authorize a different plan after a deletion.
+                let empty=reopened.pack_repair_preview(id).await.unwrap().unwrap();
+                assert_eq!(reopened.repair_pack_members(id,&empty.plan_token,"empty-repair").await.unwrap(),0);
+                std::fs::remove_file(game.join("mods/shared.jar")).unwrap();
+                let new_plan=reopened.pack_repair_preview(id).await.unwrap().unwrap();
+                assert_eq!(reopened.repair_pack_members(id,&empty.plan_token,"empty-repair").await.unwrap(),0);
+                assert!(reopened.repair_pack_members(id,&new_plan.plan_token,"empty-repair").await.is_err());
+                assert_eq!(reopened.repair_pack_members(id,&new_plan.plan_token,"repair-C").await.unwrap(),1);
+                assert!(game.join("mods/optional.jar.disabled").is_file());
             } else {
                 assert_eq!(plan.unavailable, ["mods/shared.jar"]);
                 assert_eq!(plan.retained_bytes, 0);

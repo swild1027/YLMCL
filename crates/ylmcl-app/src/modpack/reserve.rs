@@ -1,33 +1,24 @@
 //! The player explicitly chooses to keep source bytes. Only the importer's known resource targets
 //! can be filled back in. Player configuration, disabled files and worlds never enter that write set.
+mod repair;
+
 use super::{OverridesDir, PackArchive};
-use crate::{instances, job::Job, runtime, AppService};
+use crate::{instances, job::Job, AppService};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, BTreeSet},
     io,
     path::{Path, PathBuf},
 };
-use ylmcl_contract::{CommandError, ErrorCode, PackRepairPreview, PackReserveEstimate};
+use ylmcl_contract::{CommandError, ErrorCode, PackReserveEstimate};
+use ylmcl_core::pack_repair::eligible;
 use ylmcl_core::{ModpackPlan, SafeRelativePath};
-use ylmcl_storage::{atomic::AtomicFile, sha1_file, sha1_hex, Integrity};
+use ylmcl_storage::{atomic::AtomicFile, sha1_file, Integrity};
 
 fn error(e: impl std::fmt::Display) -> CommandError {
     CommandError::new(ErrorCode::InstallFailed, e.to_string())
 }
-fn eligible(name: &str) -> bool {
-    let Ok(path) = SafeRelativePath::parse(name) else {
-        return false;
-    };
-    let parts: Vec<_> = path.as_str().split('/').collect();
-    match &parts[..] {
-        ["mods", file] | ["versions", _, "mods", file] => {
-            file.to_ascii_lowercase().ends_with(".jar")
-        }
-        ["resourcepacks" | "shaderpacks", file] => file.to_ascii_lowercase().ends_with(".zip"),
-        _ => false,
-    }
-}
+
 pub(super) fn checked(root: &Path, name: &str) -> Result<PathBuf, CommandError> {
     let safe = SafeRelativePath::parse(name).map_err(error)?;
     let mut path = root.to_path_buf();
@@ -268,85 +259,6 @@ pub(super) fn baseline(
     Ok(read_index(instance)?.as_ref().and_then(as_baseline))
 }
 
-async fn preview(
-    instance: &instances::LoadedInstance,
-    index: &Reserve,
-    supplied: Option<&Path>,
-) -> Result<PackRepairPreview, CommandError> {
-    if let Some(source) = supplied {
-        if sha1_file(source).await.map_err(error)? != index.source_sha1 {
-            return Err(error(
-                "这份文件与导入时的原包指纹不同。请重新选原包，或到版本来源里把它作为候选新版比较。",
-            ));
-        }
-    }
-    let mut result = PackRepairPreview {
-        retained: index.retained,
-        source_sha1: index.source_sha1.clone(),
-        retained_bytes: index.bytes,
-        plan_token: String::new(),
-        missing: Vec::new(),
-        unavailable: Vec::new(),
-        changed: Vec::new(),
-        reference_files: Vec::new(),
-        same: 0,
-        external_components: index.components,
-    };
-    let root = instance.game_dir();
-    for (relative, member) in &index.members {
-        if !eligible(relative) {
-            result.reference_files.push(relative.clone());
-            continue;
-        }
-        let path = checked(&root, relative)?;
-        if path.try_exists().map_err(error)? {
-            if sha1_file(&path).await.map_err(error)? == member.sha1 {
-                result.same += 1;
-            } else {
-                result.changed.push(relative.clone());
-            }
-        } else if checked(&root, &format!("{relative}.disabled"))?
-            .try_exists()
-            .map_err(error)?
-        {
-            result.changed.push(relative.clone());
-        } else {
-            let material = if member.archive_entry.is_some() {
-                "pack-materials/source.pack".into()
-            } else {
-                format!("pack-materials/blobs/{}", member.sha1)
-            };
-            if (supplied.is_some() && member.archive_entry.is_some())
-                || (index.retained && checked(&instance.dir, &material)?.is_file())
-            {
-                result.missing.push(relative.clone());
-            } else {
-                result.unavailable.push(relative.clone());
-            }
-        }
-    }
-    let stamp_path = checked(&root, ".ylmcl/pack-repairs/current.json")?;
-    let stamp = match std::fs::read(stamp_path) {
-        Ok(v) => Some(sha1_hex(&v)),
-        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
-        Err(e) => return Err(error(e)),
-    };
-    let publication = ylmcl_storage::revision::read_head(&root, instance.id())
-        .map_err(error)?
-        .map(|h| h.publication);
-    let intent = serde_json::to_vec(&(
-        instance.id(),
-        index,
-        stamp,
-        publication,
-        supplied.is_some(),
-        &result,
-    ))
-    .map_err(error)?;
-    result.plan_token = sha1_hex(&intent);
-    Ok(result)
-}
-
 impl AppService {
     pub async fn pack_update_preview(
         &self,
@@ -501,157 +413,5 @@ impl AppService {
             archive_bytes,
             declared_bytes,
         })
-    }
-    pub async fn pack_repair_preview(
-        &self,
-        id: &str,
-    ) -> Result<Option<PackRepairPreview>, CommandError> {
-        self.pack_repair_from_preview(id, None).await
-    }
-
-    pub async fn pack_repair_from_preview(
-        &self,
-        id: &str,
-        source: Option<&Path>,
-    ) -> Result<Option<PackRepairPreview>, CommandError> {
-        let instance = instances::load(self.require_data_dir()?, id)?;
-        let Some(index) = read_index(&instance)? else {
-            return Ok(None);
-        };
-        preview(&instance, &index, source).await.map(Some)
-    }
-
-    pub async fn repair_pack_members(
-        &self,
-        id: &str,
-        token: &str,
-        request_id: &str,
-    ) -> Result<usize, CommandError> {
-        self.repair_pack_from(id, token, request_id, None).await
-    }
-
-    pub async fn repair_pack_from(
-        &self,
-        id: &str,
-        token: &str,
-        request_id: &str,
-        supplied: Option<&Path>,
-    ) -> Result<usize, CommandError> {
-        if request_id.is_empty()
-            || request_id.len() > 80
-            || !request_id
-                .bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b == b'-')
-            || !valid_hash(token)
-        {
-            return Err(error("无效的修复请求编号。"));
-        }
-        let instance = instances::load(self.require_data_dir()?, id)?;
-        let scope = runtime::SessionScope::for_instance(&instance);
-        let _runtime = runtime::ScopeGuard::acquire(
-            &self.coordination,
-            scope.clone(),
-            runtime::BusyOwner::Config("pack-repair".into()),
-        )?;
-        runtime::ensure_previous_session_is_settled(&self.coordination, &scope)?;
-        let root = instance.game_dir();
-        let _publication = ylmcl_orchestrator::lock_client_root(&root)
-            .await
-            .map_err(error)?;
-        let receipt = format!(
-            ".ylmcl/pack-repairs/{}.json",
-            sha1_hex(request_id.as_bytes())
-        );
-        let receipt_path = checked(&root, &receipt)?;
-        if receipt_path.try_exists().map_err(error)? {
-            let (owner, old, count): (String, String, usize) =
-                serde_json::from_slice(&std::fs::read(receipt_path).map_err(error)?)
-                    .map_err(error)?;
-            return if owner == id && old == token {
-                Ok(count)
-            } else {
-                Err(error("同一请求编号已用于另一项修复。"))
-            };
-        }
-        let index = read_index(&instance)?.ok_or_else(|| error("找不到这份游戏的材料清单。"))?;
-        let plan = preview(&instance, &index, supplied).await?;
-        if plan.plan_token != token {
-            return Err(error("文件已发生变化，请重新核对后再补回。"));
-        }
-        if plan.missing.is_empty() {
-            return Ok(0);
-        }
-        let mut tx = ylmcl_storage::InstallTransaction::begin(&root)
-            .await
-            .map_err(error)?;
-        let source = match supplied {
-            Some(path) => path.to_owned(),
-            None => checked(&instance.dir, "pack-materials/source.pack")?,
-        };
-        let mut archive = None;
-        let result = async {
-            for (i, relative) in plan.missing.iter().enumerate() {
-                let item = &index.members[relative];
-                let material = if let Some(entry) = &item.archive_entry {
-                    if archive.is_none() {
-                        let opened = PackArchive::open(&source).map_err(error)?;
-                        if sha1_file(&source).await.map_err(error)? != index.source_sha1 {
-                            return Err(error("保留的原包校验失败。"));
-                        }
-                        archive = Some(opened);
-                    }
-                    let target = tx.scratch_dir().join(i.to_string());
-                    let mut pack = archive.take().unwrap();
-                    let entry = entry.to_owned();
-                    let limit = item.size;
-                    let dest = target.clone();
-                    archive = Some(
-                        tokio::task::spawn_blocking(move || {
-                            pack.copy_member(&entry, &dest, limit).map_err(error)?;
-                            Ok::<_, CommandError>(pack)
-                        })
-                        .await
-                        .map_err(error)??,
-                    );
-                    target
-                } else {
-                    checked(
-                        &instance.dir,
-                        &format!("pack-materials/blobs/{}", item.sha1),
-                    )?
-                };
-                let mut file = tokio::fs::File::open(material).await.map_err(error)?;
-                tx.require_absent(Path::new(&format!("{relative}.disabled")))
-                    .map_err(error)?;
-                tx.require_current(Path::new(relative), None)
-                    .map_err(error)?;
-                tx.stage_file(
-                    relative,
-                    &mut file,
-                    Integrity::sha1(&item.sha1, Some(item.size)).map_err(error)?,
-                )
-                .await
-                .map_err(error)?;
-            }
-            tx.stage_metadata(
-                Path::new(".ylmcl/pack-repairs/current.json"),
-                &(id, request_id, token),
-            )
-            .await
-            .map_err(error)?;
-            tx.require_current(Path::new(&receipt), None)
-                .map_err(error)?;
-            tx.stage_json(&receipt, &(id, token, plan.missing.len()))
-                .await
-                .map_err(error)
-        }
-        .await;
-        if let Err(reason) = result {
-            tx.abort().await.map_err(error)?;
-            return Err(reason);
-        }
-        let committed = tx.commit_retained().await.map_err(error)?;
-        committed.cleanup().await.map_err(error)?;
-        Ok(plan.missing.len())
     }
 }
