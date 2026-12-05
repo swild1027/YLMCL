@@ -110,6 +110,26 @@ impl AppService {
         .map_err(java::error)?
     }
 
+    /// A version-settings draft changes only its Java rule. Preserve unrelated
+    /// edits (notes, memory, window, etc.) and reject a concurrent Java change.
+    pub fn save_instance_java_policy(
+        &self,
+        instance_id: &str,
+        expected: JavaSelection,
+        next: JavaSelection,
+    ) -> Result<JavaSelection, CommandError> {
+        let instance = self.try_change_version_settings(instance_id, |settings| {
+            if settings.java != expected {
+                return Err(CommandError::invalid_argument(
+                    "此实例的 Java 规则已在别处修改，请重新读取再保存。",
+                ));
+            }
+            settings.java = next;
+            Ok(())
+        })?;
+        Ok(instance.document.settings.java)
+    }
+
     pub async fn set_instance_java(
         &self,
         instance_id: String,

@@ -38,6 +38,16 @@ impl Stream {
 
 pub(crate) fn probe(path: &Path) -> Result<JavaObservation, String> {
     let mut command = Command::new(path);
+    // Older Windows JVMs and newer JVM stderr streams can use the active
+    // code page when redirected. The probe parses UTF-8, including java.home;
+    // do not damage non-ASCII installation paths or relax the root check.
+    // These properties apply only to the probe, never the game/server JVM.
+    #[cfg(windows)]
+    command.args([
+        "-Dfile.encoding=UTF-8",
+        "-Dsun.stderr.encoding=UTF-8",
+        "-Dstderr.encoding=UTF-8",
+    ]);
     command
         .arg("-XshowSettings:properties")
         .arg("-version")
