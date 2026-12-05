@@ -267,7 +267,7 @@ impl Render for Palette {
 }
 impl Desktop {
     pub(crate) fn show_preferences(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.page == Page::Operator || w.has_active_dialog(cx) {
+        if self.page == Page::Operator || w.has_active_dialog(cx) || w.has_active_sheet(cx) {
             return;
         }
         self.before_page(Page::Settings, cx);
@@ -290,7 +290,7 @@ impl Desktop {
         cx.notify();
     }
     pub(crate) fn quick_go(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if w.has_active_dialog(cx) || self.page == Page::Operator {
+        if w.has_active_dialog(cx) || w.has_active_sheet(cx) || self.page == Page::Operator {
             return;
         }
         let owner = cx.weak_entity();
@@ -359,7 +359,13 @@ impl Desktop {
             Destination::Tasks => self.open_transfers(None, cx),
             Destination::Accounts => self.open_accounts(w, cx),
             Destination::Wardrobe => self.open_wardrobe(false, w, cx),
-            Destination::Operator => self.open_operator(w, cx),
+            Destination::Operator => {
+                if self.modules.read(cx).installed() {
+                    self.open_operator(w, cx)
+                } else {
+                    crate::modules::Modules::show(&self.modules, w, cx)
+                }
+            }
         }
     }
 }

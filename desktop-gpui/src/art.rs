@@ -3,6 +3,7 @@ use std::borrow::Cow;
 assets::icon_assets!(
     ProductIcons,
     [
+        Shirt,
         Moon,
         Sun,
         Monitor,
@@ -49,12 +50,25 @@ impl AssetSource for Art {
     }
 }
 
+pub fn rail_heading(label: &'static str, cx: &gpui_kit::App) -> gpui_kit::Div {
+    use gpui_kit::{component::ActiveTheme, *};
+    div()
+        .pl(px(12.))
+        .mb(px(3.))
+        .text_size(px(13.))
+        .line_height(px(18.))
+        .font_weight(FontWeight::SEMIBOLD)
+        .text_color(cx.theme().muted_foreground)
+        .child(label)
+}
+
 pub fn rail_item(
     id: &'static str,
     label: &'static str,
     glyph: assets::IconName,
     selected: bool,
     stripe: bool,
+    hint: Option<&'static str>,
     cx: &gpui_kit::App,
 ) -> gpui_kit::component::button::Button {
     use gpui_kit::{
@@ -69,26 +83,28 @@ pub fn rail_item(
         .ghost()
         .accessibility_label(label)
         .w_full()
-        .h(px(40.))
+        .h(px(41.))
         .p_0()
         .when(selected, |b| b.bg(cx.theme().accent))
         .child(
             div()
                 .size_full()
-                .pl_3()
+                .pl(px(12.))
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap(px(10.))
                 .when(selected && stripe, |b| {
                     b.border_l_2().border_color(cx.theme().primary)
                 })
-                .child(Icon::from(glyph).text_color(if selected {
+                .child(Icon::from(glyph).size(px(18.)).text_color(if selected {
                     cx.theme().primary
                 } else {
                     cx.theme().muted_foreground
                 }))
                 .child(
                     div()
+                        .text_size(px(15.))
+                        .line_height(px(21.))
                         .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
                         .text_color(if selected {
                             cx.theme().foreground
@@ -96,6 +112,15 @@ pub fn rail_item(
                             cx.theme().muted_foreground
                         })
                         .child(label),
-                ),
+                )
+                .when_some(hint, |d, h| {
+                    d.child(div().flex_1()).child(
+                        div()
+                            .pr(px(10.))
+                            .text_size(px(11.5))
+                            .text_color(cx.theme().muted_foreground)
+                            .child(h),
+                    )
+                }),
         )
 }

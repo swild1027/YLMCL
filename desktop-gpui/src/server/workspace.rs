@@ -49,6 +49,7 @@ pub struct Workspace {
     pub(super) channel: Option<&'static str>,
     pub(super) scroll: UniformListScrollHandle,
     pub(super) emblem: Arc<Image>,
+    pub(super) modules: Entity<crate::modules::Modules>,
     pub(super) notice: Option<Result<String, String>>,
     pub(super) read_error: Option<String>,
     pub(super) writing: bool,
@@ -74,6 +75,7 @@ impl Workspace {
         data: PathBuf,
         service: Arc<AppService>,
         runtime: Handle,
+        modules: Entity<crate::modules::Modules>,
         w: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -165,6 +167,7 @@ impl Workspace {
             follow: true,
             channel: None,
             scroll: UniformListScrollHandle::new(),
+            modules,
             emblem: Arc::new(Image::from_bytes(
                 ImageFormat::Png,
                 include_bytes!("../../../frontend/src/assets/covers/command_block.png").to_vec(),
@@ -729,6 +732,9 @@ impl Workspace {
                 s.writing = false;
                 match r {
                     Ok(id) => {
+                        if purpose == Pick::Package {
+                            s.modules.update(cx, |m, cx| m.refresh(cx))
+                        }
                         if s.active {
                             s.reload_fleet(id.or_else(|| s.selected.clone()), cx)
                         }

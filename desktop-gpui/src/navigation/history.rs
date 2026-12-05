@@ -104,7 +104,7 @@ impl Desktop {
     }
     pub(crate) fn history_step(&mut self, back: bool, w: &mut Window, cx: &mut Context<Self>) {
         use gpui_kit::component::WindowExt;
-        if self.page == Page::Operator || w.has_active_dialog(cx) {
+        if self.page == Page::Operator || w.has_active_dialog(cx) || w.has_active_sheet(cx) {
             return;
         }
         let item = if back {

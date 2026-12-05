@@ -378,42 +378,77 @@ impl Desktop {
                 "未能读取实例"
             }));
         } else {
+            let caption = div()
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .min_w(px(200.))
+                .flex_1()
+                .child(
+                    img(self.grass.clone())
+                        .size(px(54.))
+                        .object_fit(ObjectFit::Contain)
+                        .flex_shrink_0(),
+                )
+                .child(
+                    div()
+                        .min_w_0()
+                        .flex()
+                        .flex_col()
+                        .gap(px(3.))
+                        .child(title("从第一个世界开始"))
+                        .child(quiet("选择 Minecraft 版本，或导入已有整合包。", cx)),
+                );
+            let actions = div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    Button::new("first-download")
+                        .primary()
+                        .icon(glyph(IconName::Play))
+                        .label("下载游戏")
+                        .h(px(40.))
+                        .min_w(px(142.))
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .on_click(cx.listener(|s, _, w, cx| s.open_catalog(w, cx))),
+                )
+                .child(
+                    Button::new("first-import")
+                        .outline()
+                        .label("导入本地整合包")
+                        .h(px(40.))
+                        .on_click(cx.listener(|s, _, w, cx| s.import_pack(w, cx))),
+                );
             scene = scene
                 .child(
                     div()
-                        .p_5()
                         .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(title("从第一个世界开始"))
-                        .child(quiet("选择 Minecraft 版本，或导入已有整合包。", cx))
-                        .child(
-                            div()
-                                .flex()
-                                .flex_wrap()
-                                .gap_2()
-                                .child(
-                                    Button::new("first-download")
-                                        .primary()
-                                        .icon(glyph(IconName::Play))
-                                        .label("下载游戏")
-                                        .on_click(cx.listener(|s, _, w, cx| s.open_catalog(w, cx))),
-                                )
-                                .child(
-                                    Button::new("first-import")
-                                        .outline()
-                                        .label("导入本地整合包")
-                                        .on_click(cx.listener(|s, _, w, cx| s.import_pack(w, cx))),
-                                ),
-                        ),
+                        .flex_wrap()
+                        .items_center()
+                        .gap_x(px(22.))
+                        .gap_y(px(14.))
+                        .p(px((width * 0.02).clamp(18., 28.)))
+                        .child(caption)
+                        .child(actions),
                 )
                 .child(
-                    div().border_t_1().border_color(rule).p_2().child(
-                        Button::new("first-library")
-                            .ghost()
-                            .label("查看本机版本")
-                            .on_click(cx.listener(|s, _, w, cx| s.open_library(w, cx))),
-                    ),
+                    div()
+                        .flex()
+                        .items_center()
+                        .border_t_1()
+                        .border_color(rule)
+                        .px(px(12.))
+                        .py(px(7.))
+                        .child(
+                            Button::new("first-library")
+                                .ghost()
+                                .accessibility_label("查看本机版本")
+                                .label("查看本机版本")
+                                .child(glyph(IconName::ChevronRight))
+                                .on_click(cx.listener(|s, _, w, cx| s.open_library(w, cx))),
+                        ),
                 );
         }
         scene

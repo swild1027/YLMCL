@@ -7,6 +7,7 @@ mod disclosure;
 mod entry;
 mod java;
 mod launch_java;
+mod modules;
 mod navigation;
 mod picker;
 mod player;
@@ -86,6 +87,8 @@ struct Desktop {
     java: Option<Entity<java::Environment>>,
     diagnostics: Option<Entity<diagnostics::Diagnostics>>,
     settings_page: Option<Entity<settings::Workspace>>,
+    modules: Entity<modules::Modules>,
+    _module_events: [Subscription; 2],
     before_operator: Page,
     trail: navigation::history::Trail,
     operator_return_scroll: Point<Pixels>,
@@ -103,6 +106,7 @@ struct Desktop {
     launch_message: String,
     player_note: String,
     landscape: Arc<Image>,
+    grass: Arc<Image>,
     portrait: Entity<portrait::Portrait>,
     settings: Entity<preferences::Panel>,
     sidebar_poster: Option<Arc<RenderImage>>,
@@ -249,9 +253,37 @@ impl Desktop {
             });
         let theme_events =
             cx.observe_global::<preferences::Preferences>(|s, cx| view::install_theme(s.page, cx));
+        let modules = cx.new(|cx| modules::Modules::new(data.clone(), runtime.clone(), cx));
+        let module_events = [
+            cx.observe(&modules, |_, _, cx| cx.notify()),
+            cx.subscribe(
+                &modules,
+                |s: &mut Self, _, event: &modules::Destination, cx| {
+                    let dest = *event;
+                    let win = s.window;
+                    let owner = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = win.update(cx, |_, w, cx| {
+                            owner.update(cx, |s, cx| match dest {
+                                modules::Destination::Server => s.open_operator(w, cx),
+                                modules::Destination::Player => {
+                                    if s.page == Page::Operator
+                                        && let Some(v) = &s.operator
+                                    {
+                                        v.update(cx, |_, cx| cx.emit(server::workspace::ToPlayer))
+                                    }
+                                }
+                            })
+                        });
+                    });
+                },
+            ),
+        ];
         let mut this = Self {
             settings,
             settings_page: None,
+            modules,
+            _module_events: module_events,
             _identity_events,
             _theme_events: theme_events,
             appearance_sub: None,
@@ -305,6 +337,10 @@ impl Desktop {
             last_launch: None,
             launch_message: String::new(),
             player_note: String::new(),
+            grass: Arc::new(Image::from_bytes(
+                ImageFormat::Png,
+                include_bytes!("../../frontend/src/assets/covers/Grass.png").to_vec(),
+            )),
             landscape: Arc::new(Image::from_bytes(
                 ImageFormat::Webp,
                 include_bytes!("../../frontend/src/assets/taiga-valley.webp").to_vec(),
@@ -501,6 +537,7 @@ impl Desktop {
                     self.data.clone(),
                     self.service.clone(),
                     self.runtime.clone(),
+                    self.modules.clone(),
                     w,
                     cx,
                 )

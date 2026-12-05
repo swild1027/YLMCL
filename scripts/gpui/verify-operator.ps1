@@ -51,7 +51,7 @@ try{
     Select-TestChoice '当前服务器' '查找服务器' 'Alpha'
     Invoke-Control '终端';Focus-TestControl '输入服务器指令，例如 list';Send-TestKeys 'list{ENTER}'
     [void](Wait-Value {Select-String -LiteralPath "$dir/Alpha/测试服/logs/latest.log" -SimpleMatch 'players online:' -Quiet} 'server command response')
-    Invoke-Control '客户端模式';Invoke-Control '服主控制台';Invoke-Control '运行概况';Invoke-Control '保存并停服'
+    Invoke-Control '客户端模式';Invoke-Control '服主端模式';Invoke-Control '运行概况';Invoke-Control '保存并停服'
     [void](Wait-Value {Select-String -LiteralPath "$dir/Alpha/测试服/logs/latest.log" -SimpleMatch 'Saving worlds' -Quiet} 'manager saved world')
     [void](Control '启动服务器');$started=$false
     Invoke-Control '工作台设置';Toggle-Control '世界'

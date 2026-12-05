@@ -161,14 +161,18 @@ impl Render for Desktop {
             .border_r_1()
             .border_color(border)
             .p(px(12.))
-            .gap_2()
+            .gap(px(3.))
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
-                    .pt_3()
-                    .pb_6()
+                    .pt(px(12.))
+                    .pb(px(if window.viewport_size().height < px(680.) {
+                        16.
+                    } else {
+                        28.
+                    }))
                     .child(
                         div()
                             .size(px(36.))
@@ -186,11 +190,20 @@ impl Render for Desktop {
                         div()
                             .flex()
                             .flex_col()
-                            .child(div().text_xl().font_weight(FontWeight::BOLD).child("YLMCL"))
-                            .child(subdued("Minecraft Java Edition", cx).text_size(px(11.))),
+                            .child(
+                                div()
+                                    .text_size(px(21.))
+                                    .line_height(px(25.))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child("YLMCL"),
+                            )
+                            .child(
+                                subdued("Minecraft Java Edition", cx)
+                                    .text_size(px(if width < 1050. { 11. } else { 12. })),
+                            ),
                     ),
             )
-            .child(subdued("游玩", cx).pl_2())
+            .child(crate::art::rail_heading("游玩", cx))
             .child(
                 crate::art::rail_item(
                     "player",
@@ -198,6 +211,7 @@ impl Render for Desktop {
                     assets::IconName::Gamepad2,
                     home,
                     false,
+                    None,
                     cx,
                 )
                 .on_click(cx.listener(|s, _, _, cx| s.home(cx))),
@@ -209,6 +223,7 @@ impl Render for Desktop {
                     assets::IconName::Box,
                     self.page == Page::Library || self.page == Page::Manage,
                     false,
+                    None,
                     cx,
                 )
                 .on_click(cx.listener(|s, _, w, cx| s.open_library(w, cx))),
@@ -220,11 +235,12 @@ impl Render for Desktop {
                     assets::IconName::Download,
                     matches!(self.page, Page::Catalog | Page::Resources),
                     false,
+                    None,
                     cx,
                 )
                 .on_click(cx.listener(|s, _, w, cx| s.open_catalog(w, cx))),
             )
-            .child(subdued("管理", cx).pl_2().pt_3())
+            .child(crate::art::rail_heading("管理", cx).mt(px(16.)))
             .child(
                 crate::art::rail_item(
                     "java",
@@ -232,6 +248,7 @@ impl Render for Desktop {
                     assets::IconName::Coffee,
                     self.page == Page::Java,
                     false,
+                    None,
                     cx,
                 )
                 .on_click(cx.listener(|s, _, w, cx| s.open_java(w, cx))),
@@ -243,20 +260,10 @@ impl Render for Desktop {
                     assets::IconName::Terminal,
                     self.page == Page::Diagnostics,
                     false,
+                    None,
                     cx,
                 )
                 .on_click(cx.listener(|d, _, w, cx| d.open_diagnostics(None, w, cx))),
-            )
-            .child(
-                crate::art::rail_item(
-                    "operator",
-                    "服主控制台",
-                    assets::IconName::Server,
-                    false,
-                    false,
-                    cx,
-                )
-                .on_click(cx.listener(|s, _, w, cx| s.open_operator(w, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -266,6 +273,7 @@ impl Render for Desktop {
                     assets::IconName::Settings2,
                     self.page == Page::Settings,
                     true,
+                    Some("Ctrl ,"),
                     cx,
                 )
                 .accessibility_label("启动器设置")
@@ -336,17 +344,26 @@ impl Render for Desktop {
                                         .flex_col()
                                         .items_start()
                                         .child(
-                                            div().font_weight(FontWeight::SEMIBOLD).child(
-                                                identity
-                                                    .as_ref()
-                                                    .map_or("读取身份…", |i| i.0)
-                                                    .to_owned(),
-                                            ),
+                                            div()
+                                                .text_size(px(15.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(
+                                                    identity
+                                                        .as_ref()
+                                                        .map_or("读取身份…", |i| i.0)
+                                                        .to_owned(),
+                                                ),
                                         )
                                         .child(subdued(
                                             identity.as_ref().map_or("", |i| i.1).to_owned(),
                                             cx,
                                         )),
+                                )
+                                .child(div().flex_1())
+                                .child(
+                                    component::Icon::from(assets::IconName::Shirt)
+                                        .size(px(17.))
+                                        .text_color(cx.theme().muted_foreground),
                                 ),
                         )
                         .on_click(cx.listener(|s, _, w, cx| s.open_wardrobe(true, w, cx))),
@@ -386,19 +403,20 @@ impl Render for Desktop {
             .on_action(cx.listener(|s, _: &crate::navigation::QuickGo, w, cx| s.quick_go(w, cx)))
             .on_action(
                 cx.listener(|s, _: &crate::navigation::DownloadGame, w, cx| {
-                    if !w.has_active_dialog(cx) {
+                    if !w.has_active_dialog(cx) && !w.has_active_sheet(cx) {
                         s.open_catalog(w, cx)
                     }
                 }),
             )
             .on_action(
                 cx.listener(|s, _: &crate::navigation::LauncherPreferences, w, cx| {
-                    if !w.has_active_dialog(cx) {
+                    if !w.has_active_dialog(cx) && !w.has_active_sheet(cx) {
                         s.show_preferences(w, cx)
                     }
                 }),
             )
             .font(product_font())
+            .text_size(px(15.))
             .text_color(cx.theme().foreground)
             .bg(cx.theme().background)
             .child(nav)
@@ -416,6 +434,34 @@ impl Render for Desktop {
                                 .flex()
                                 .items_center()
                                 .gap_2()
+                                .when(self.modules.read(cx).installed(), |d| {
+                                    d.child(
+                                        div()
+                                            .id("workspace-modes")
+                                            .role(Role::Navigation)
+                                            .aria_label("工作区模式")
+                                            .flex()
+                                            .items_center()
+                                            .gap(px(2.))
+                                            .child(crate::modules::mode(
+                                                "client-mode",
+                                                false,
+                                                true,
+                                                cx,
+                                            ))
+                                            .child(
+                                                crate::modules::mode(
+                                                    "server-mode",
+                                                    true,
+                                                    false,
+                                                    cx,
+                                                )
+                                                .on_click(cx.listener(|s, _, w, cx| {
+                                                    s.open_operator(w, cx)
+                                                })),
+                                            ),
+                                    )
+                                })
                                 .when(self.page != Page::Manage, |d| {
                                     d.child(
                                         Button::new("nav-back")
@@ -444,40 +490,57 @@ impl Render for Desktop {
                                             })),
                                     )
                                 })
-                                .child(subdued(
-                                    match self.page {
-                                        Page::Player => "开始游戏",
-                                        Page::Library => "游戏实例",
-                                        Page::Java => "Java 环境",
-                                        Page::Settings => "设置",
-                                        Page::Diagnostics => "运行与诊断",
-                                        Page::Manage => "管理实例",
-                                        Page::Resources => "下载中心",
-                                        Page::Transfers => "下载任务",
-                                        _ => "下载游戏",
-                                    },
-                                    cx,
-                                ))
+                                .when(width >= 1000., |d| {
+                                    d.child(subdued(
+                                        match self.page {
+                                            Page::Player => "开始游戏",
+                                            Page::Library => "游戏实例",
+                                            Page::Java => "Java 环境",
+                                            Page::Settings => "设置",
+                                            Page::Diagnostics => "运行与诊断",
+                                            Page::Manage => "管理实例",
+                                            Page::Resources => "下载中心",
+                                            Page::Transfers => "下载任务",
+                                            _ => "下载游戏",
+                                        },
+                                        cx,
+                                    ))
+                                })
                                 .child(div().flex_1())
+                                .child(
+                                    Button::new("extensions")
+                                        .ghost()
+                                        .accessibility_label("扩展与模块")
+                                        .tooltip("扩展与模块")
+                                        .icon(component::Icon::from(assets::IconName::Puzzle))
+                                        .when(width >= 1100., |b| b.label("扩展与模块"))
+                                        .on_click(cx.listener(|s, _, w, cx| {
+                                            crate::modules::Modules::show(&s.modules, w, cx)
+                                        })),
+                                )
                                 .child(
                                     Button::new("quick-go")
                                         .ghost()
                                         .accessibility_label("快速前往")
                                         .icon(component::Icon::from(assets::IconName::Search))
-                                        .label("快速前往")
-                                        .child(
-                                            div()
-                                                .text_xs()
-                                                .text_color(cx.theme().muted_foreground)
-                                                .child("Ctrl K"),
-                                        )
+                                        .when(width >= 1100., |b| b.label("快速前往"))
+                                        .when(width >= 1180., |b| {
+                                            b.child(
+                                                div()
+                                                    .text_xs()
+                                                    .text_color(cx.theme().muted_foreground)
+                                                    .child("Ctrl K"),
+                                            )
+                                        })
                                         .on_click(cx.listener(|s, _, w, cx| s.quick_go(w, cx))),
                                 )
                                 .child(
                                     Button::new("download-tasks")
                                         .ghost()
                                         .icon(component::Icon::from(assets::IconName::Download))
-                                        .label("下载任务")
+                                        .tooltip("下载任务")
+                                        .accessibility_label("下载任务")
+                                        .when(width >= 1000., |b| b.label("下载任务"))
                                         .on_click(cx.listener(|s, _, w, cx| {
                                             if s.page != Page::Transfers {
                                                 s.browse_focus = w.focused(cx)

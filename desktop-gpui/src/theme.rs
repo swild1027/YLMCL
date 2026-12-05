@@ -116,9 +116,15 @@ pub(crate) fn install(page: Page, cx: &mut App) {
         t.list_active = t.accent;
         t.input = t.border;
         t.font_family = "Segoe UI Variable Text".into();
-        t.font_size = px(14.);
+        // GPUI scales controls and text_sm from rem. This keeps regular control
+        // labels near 14 logical pixels without enlarging page headings or hit boxes.
+        t.font_size = px(15.5);
         t.radius = px(7.);
-        t.title_bar = t.background;
+        t.title_bar = if current.operator {
+            t.sidebar
+        } else {
+            t.background
+        };
         t.motion.duration_fast = std::time::Duration::from_millis(140);
         t.motion.duration_normal = std::time::Duration::from_millis(180);
         t.motion.easing_enter =

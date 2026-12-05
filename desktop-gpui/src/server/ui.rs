@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 fn small(text: impl Into<SharedString>, cx: &App) -> Div {
     div()
-        .text_size(px(13.))
+        .text_size(px(13.5))
         .text_color(cx.theme().muted_foreground)
         .child(text.into())
 }
@@ -58,7 +58,7 @@ fn nav_button(
     selected: bool,
     cx: &App,
 ) -> Button {
-    crate::art::rail_item(id, label, icon, selected, true, cx)
+    crate::art::rail_item(id, label, icon, selected, true, None, cx)
 }
 impl Workspace {
     pub(super) fn goto(&mut self, tab: Tab, cx: &mut Context<Self>) {
@@ -163,7 +163,7 @@ impl Workspace {
             .flex_shrink_0()
             .flex()
             .flex_col()
-            .gap_2()
+            .gap(px(4.))
             .px(px(13.))
             .py(px(19.))
             .bg(t.sidebar)
@@ -189,7 +189,12 @@ impl Workspace {
                                     .font_weight(FontWeight::BOLD)
                                     .child("YLMCL"),
                             )
-                            .child(div().text_xs().text_color(t.primary).child("服主控制台")),
+                            .child(
+                                div()
+                                    .text_size(px(12.))
+                                    .text_color(t.primary)
+                                    .child("服主控制台"),
+                            ),
                     ),
             )
             .child(small("当前服务器", cx).pt_2().pl_2())
@@ -525,6 +530,7 @@ impl Render for Workspace {
             .text_color(cx.theme().foreground)
             .bg(cx.theme().background)
             .font(crate::view::product_font())
+            .text_size(px(15.))
             .child(self.sidebar(cx))
             .child(
                 div()
@@ -541,17 +547,25 @@ impl Render for Workspace {
                                 .gap_2()
                                 .items_center()
                                 .child(
-                                    Button::new("switch-player")
-                                        .ghost()
-                                        .icon(Icon::from(Glyph::Gamepad2))
-                                        .label("客户端模式")
-                                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ToPlayer))),
-                                )
-                                .child(
-                                    Button::new("operator-mode")
-                                        .outline()
-                                        .icon(Icon::from(Glyph::Server))
-                                        .label("服主端模式"),
+                                    div()
+                                        .id("workspace-modes")
+                                        .role(Role::Navigation)
+                                        .aria_label("工作区模式")
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(2.))
+                                        .child(
+                                            crate::modules::mode("switch-player", false, false, cx)
+                                                .on_click(
+                                                    cx.listener(|_, _, _, cx| cx.emit(ToPlayer)),
+                                                ),
+                                        )
+                                        .child(crate::modules::mode(
+                                            "operator-mode",
+                                            true,
+                                            true,
+                                            cx,
+                                        )),
                                 )
                                 .child(div().flex_1())
                                 .child(
@@ -560,9 +574,9 @@ impl Render for Workspace {
                                         .icon(Icon::from(Glyph::Puzzle))
                                         .label("扩展与模块")
                                         .disabled(self.writing)
-                                        .on_click(
-                                            cx.listener(|s, _, _, cx| s.choose(Pick::Package, cx)),
-                                        ),
+                                        .on_click(cx.listener(|s, _, w, cx| {
+                                            crate::modules::Modules::show(&s.modules, w, cx)
+                                        })),
                                 ),
                         ),
                     )

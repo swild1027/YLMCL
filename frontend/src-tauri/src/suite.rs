@@ -96,12 +96,7 @@ pub async fn suite_create_server(
 }
 #[tauri::command]
 pub fn suite_info(paths: tauri::State<'_, ShellPaths>) -> Result<Value, String> {
-    let data = &paths.data_dir;
-    if !data.join("server-suite/program/current").exists() {
-        return Ok(json!({"installed":false}));
-    }
-    suite_install::current(data)?;
-    Ok(json!({"installed":true}))
+    Ok(json!({"installed":suite_install::installed(&paths.data_dir)?}))
 }
 #[tauri::command]
 pub async fn suite_install_local(
@@ -180,14 +175,10 @@ pub async fn suite_deactivate(paths: tauri::State<'_, ShellPaths>) -> Result<(),
 #[cfg(windows)]
 #[tauri::command]
 pub async fn suite_shortcut(paths: tauri::State<'_, ShellPaths>) -> Result<String, String> {
-    use std::os::windows::process::CommandExt;
-    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let data = paths.data_dir.clone();
-    tauri::async_runtime::spawn_blocking(move||{
-        let script=r#"$ErrorActionPreference='Stop'; [Console]::OutputEncoding=[Text.UTF8Encoding]::new($false); $shell=New-Object -ComObject WScript.Shell; $file=Join-Path ($shell.SpecialFolders.Item('Desktop')) 'YLMCL 服主控制台.lnk'; if(Test-Path -LiteralPath $file){throw '桌面上已有同名快捷方式'}; $link=$shell.CreateShortcut($file); $link.TargetPath=$env:YLMCL_SHORTCUT_EXE; $link.Arguments='--server-console "--data-dir='+$env:YLMCL_SHORTCUT_DATA.TrimEnd('\')+'"'; $link.WorkingDirectory=[IO.Path]::GetDirectoryName($env:YLMCL_SHORTCUT_EXE); $link.Save(); Write-Output $file"#;
-        let out=std::process::Command::new("powershell.exe").creation_flags(0x08000000).args(["-NoProfile","-NonInteractive","-Command",script]).env("YLMCL_SHORTCUT_EXE",exe).env("YLMCL_SHORTCUT_DATA",data).output().map_err(|e|e.to_string())?;
-        if out.status.success(){Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())}else{Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())}
-    }).await.map_err(|e|e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || ylmcl_desktop_host::suite_install::shortcut(&data))
+        .await
+        .map_err(|e| e.to_string())?
 }
 #[cfg(not(windows))]
 #[tauri::command]

@@ -180,3 +180,52 @@ pub fn deactivate(data: &Path) -> Result<(), String> {
     retire(data, &current(data)?)?;
     fs::remove_file(base(data).join("current")).map_err(|e| e.to_string())
 }
+
+/// Derive availability from the activation record, without starting the manager.
+pub fn installed(data: &Path) -> Result<bool, String> {
+    if !base(data)
+        .join("current")
+        .try_exists()
+        .map_err(|e| e.to_string())?
+    {
+        return Ok(false);
+    }
+    if !current(data)?.try_exists().map_err(|e| e.to_string())? {
+        return Err("已登记的套件目录不存在，请重新载入签名模块。".into());
+    }
+    Ok(true)
+}
+/// Create a shortcut only in response to the explicit desktop action and
+/// never replace an existing shortcut. Both shells pass their own executable.
+#[cfg(windows)]
+pub fn shortcut(data: &Path) -> Result<String, String> {
+    use std::os::windows::process::CommandExt;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    const SCRIPT: &str = r#"
+$ErrorActionPreference='Stop'
+[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
+$shell=New-Object -ComObject WScript.Shell
+$file=Join-Path ($shell.SpecialFolders.Item('Desktop')) 'YLMCL 服主控制台.lnk'
+if(Test-Path -LiteralPath $file){ throw '桌面上已有同名快捷方式' }
+$link=$shell.CreateShortcut($file)
+$link.TargetPath=$env:YLMCL_SHORTCUT_EXE
+$data=$env:YLMCL_SHORTCUT_DATA
+if($data.EndsWith('\')){ $data+='.' }
+$link.Arguments='--server-console "--data-dir='+$data+'"'
+$link.WorkingDirectory=[IO.Path]::GetDirectoryName($env:YLMCL_SHORTCUT_EXE)
+$link.Save()
+Write-Output $file
+"#;
+    let out = std::process::Command::new("powershell.exe")
+        .creation_flags(0x08000000)
+        .args(["-NoProfile", "-NonInteractive", "-Command", SCRIPT])
+        .env("YLMCL_SHORTCUT_EXE", exe)
+        .env("YLMCL_SHORTCUT_DATA", data)
+        .output()
+        .map_err(|e| e.to_string())?;
+    if out.status.success() {
+        Ok(String::from_utf8_lossy(&out.stdout).trim().to_owned())
+    } else {
+        Err(String::from_utf8_lossy(&out.stderr).trim().to_owned())
+    }
+}
