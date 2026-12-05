@@ -22,7 +22,7 @@ impl DownloadManager {
         if !token.ready().await {
             return Err(DownloadError::Cancelled { url: diagnostic });
         }
-        let Some((mut response, _permit, _)) = self
+        let Some((mut response, _permit, ..)) = self
             .send_file_request(
                 url,
                 0,
