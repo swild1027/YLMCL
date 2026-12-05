@@ -92,6 +92,21 @@ pub fn restore(cx: &mut App) {
     match open_window(options(bounds), cx, move |window, cx| {
         view.update(cx, |v, cx| {
             v.window = window.window_handle();
+            if let Some(j) = &v.java {
+                j.update(cx, |j, _| j.rebind(window))
+            }
+            if let Some(d) = &v.diagnostics {
+                d.update(cx, |d, cx| {
+                    d.rebind(window);
+                    if v.page == super::Page::Diagnostics {
+                        d.refresh(cx)
+                    }
+                })
+            }
+            if let Some(m) = &v.manager {
+                m.update(cx, |m, cx| m.rebind(window, cx))
+            }
+
             if v.page == super::Page::Operator
                 && let Some(op) = &v.operator
             {

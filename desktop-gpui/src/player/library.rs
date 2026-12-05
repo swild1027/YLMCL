@@ -12,7 +12,7 @@ use gpui_kit::{
 };
 use ylmcl_contract::{LocalVersionEntry, VersionCategory};
 impl Desktop {
-    pub(super) fn read_pools(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn read_pools(&mut self, cx: &mut Context<Self>) {
         self.pool_epoch += 1;
         let epoch = self.pool_epoch;
         let service = self.service.clone();

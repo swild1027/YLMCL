@@ -1,0 +1,461 @@
+//! A diagnostic selection is local to this workspace; it never selects the
+//! next game to launch. Attempt id, session id and instance id stay distinct.
+mod view;
+use crate::{
+    Desktop, Page,
+    disclosure::Disclosure,
+    picker::{self, Choice, Confirm, Picker},
+    player::Row,
+};
+use gpui_kit::{
+    component::{WindowExt, input::TextareaState},
+    *,
+};
+use std::sync::Arc;
+use tokio::runtime::Handle;
+use ylmcl_app::AppService;
+use ylmcl_contract::{LaunchAttempt, ListSessionsResponse, SessionReport, SessionState};
+struct Snapshot {
+    attempts: Vec<LaunchAttempt>,
+    sessions: ListSessionsResponse,
+}
+pub(crate) struct Diagnostics {
+    svc: Arc<AppService>,
+    rt: Handle,
+    owner: WeakEntity<Desktop>,
+    w: AnyWindowHandle,
+    rows: Vec<Row>,
+    issues: Vec<String>,
+    target: Option<String>,
+    record: Option<String>,
+    compare: Option<String>,
+    model: Option<Snapshot>,
+    load_error: Option<String>,
+    busy: bool,
+    read_id: u64,
+    scope: Picker,
+    history: Picker,
+    reference: Picker,
+    _subs: Vec<Subscription>,
+    technical: Disclosure,
+    stages: Disclosure,
+    broken: Disclosure,
+    log: Entity<TextareaState>,
+    log_text: Option<String>,
+    log_error: Option<String>,
+    log_busy: bool,
+    log_id: u64,
+    notice: Option<String>,
+}
+pub(crate) fn time(at: u64) -> String {
+    chrono::DateTime::from_timestamp_millis(at.min(i64::MAX as u64) as i64)
+        .map(|d| {
+            d.with_timezone(&chrono::Local)
+                .format("%Y-%m-%d %H:%M:%S")
+                .to_string()
+        })
+        .unwrap_or_else(|| "时间未记录".into())
+}
+fn session_label(s: &SessionReport) -> String {
+    if let Some(code) = s.exit_code {
+        return if code == 0 {
+            "游戏进程已正常退出。".into()
+        } else {
+            format!("游戏进程退出，退出码 {code}。")
+        };
+    }
+    match s.state {
+        SessionState::Started => "游戏进程已启动。",
+        SessionState::Lost => match s.process_alive {
+            Some(true) => "监督连接已中断，游戏进程仍在运行。",
+            Some(false) => "监督连接已中断，游戏进程已结束。",
+            None => "监督连接已中断，进程状态未知。",
+        },
+        SessionState::Terminated => "进程已终止。",
+        SessionState::Exited => "进程已退出，退出码未记录。",
+    }
+    .into()
+}
+fn result_text(record: &LaunchAttempt, sessions: &[SessionReport]) -> String {
+    if let Some(e) = &record.error {
+        return e.message.clone();
+    }
+    if let Some(id) = &record.session_id {
+        return sessions
+            .iter()
+            .find(|r| &r.session_id == id)
+            .map(session_label)
+            .unwrap_or_else(|| "已创建游戏进程，暂无退出结果。".into());
+    }
+    "已收到启动请求，还没有记录到游戏进程。".into()
+}
+impl Desktop {
+    pub(crate) fn open_diagnostics(
+        &mut self,
+        id: Option<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.before_page(Page::Diagnostics, cx);
+        self.leave_java(cx);
+        self.leave_catalog(cx);
+        self.leave_transfers(cx);
+        let owner = cx.weak_entity();
+        if self.diagnostics.is_none() {
+            self.diagnostics = Some(cx.new(|cx| {
+                Diagnostics::new(self.service.clone(), self.runtime.clone(), owner, w, cx)
+            }))
+        }
+        let rows = self
+            .shelf
+            .as_ref()
+            .map(|s| s.rows.clone())
+            .unwrap_or_default();
+        let issues = self
+            .shelf
+            .as_ref()
+            .map(|s| s.issues.clone())
+            .unwrap_or_default();
+        let default = self
+            .shelf
+            .as_ref()
+            .and_then(|s| s.current())
+            .map(|r| r.instance.id.clone());
+        self.page = Page::Diagnostics;
+        self.scroll.set_offset(point(px(0.), px(0.)));
+        self.diagnostics.as_ref().unwrap().update(cx, |s, cx| {
+            s.w = w.window_handle();
+            s.rows = rows;
+            s.issues = issues;
+            let target = id.or_else(|| s.target.clone()).or(default);
+            if target != s.target {
+                s.choose(target, cx)
+            } else {
+                s.refresh(cx)
+            }
+            s.sync(w, cx);
+        });
+        cx.notify()
+    }
+}
+impl Diagnostics {
+    pub(crate) fn rebind(&mut self, w: &Window) {
+        self.w = w.window_handle();
+        if self.log_busy {
+            self.reset_log()
+        }
+    }
+    pub(crate) fn location(&self) -> (Option<String>, Option<String>) {
+        (self.target.clone(), self.record.clone())
+    }
+    pub(crate) fn restore_location(
+        &mut self,
+        id: Option<String>,
+        record: Option<String>,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.rebind(w);
+        if self.target != id || self.record != record {
+            self.model = None;
+            self.reset_log();
+            self.compare = None
+        }
+        self.target = id;
+        self.record = record;
+        self.refresh(cx)
+    }
+    pub(crate) fn has_target(&self, id: &str) -> bool {
+        self.target.as_deref() == Some(id)
+    }
+    fn new(
+        svc: Arc<AppService>,
+        rt: Handle,
+        owner: WeakEntity<Desktop>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let scope = picker::new(w, cx);
+        let history = picker::new(w, cx);
+        let reference = picker::new(w, cx);
+        let log = cx.new(|cx| TextareaState::new(w, cx).rows(9));
+        let subs = vec![
+            cx.subscribe(&scope, |s, _, Confirm(id): &Confirm, cx| {
+                s.choose(Some(id.clone()), cx)
+            }),
+            cx.subscribe(&history, |s, _, Confirm(id): &Confirm, cx| {
+                s.record = Some(id.clone());
+                s.compare = None;
+                s.reset_log();
+                s.sync_soon(cx);
+                cx.notify()
+            }),
+            cx.subscribe(&reference, |s, _, Confirm(id): &Confirm, cx| {
+                s.compare = Some(id.clone());
+                cx.notify()
+            }),
+        ];
+        Self {
+            svc,
+            rt,
+            owner,
+            w: w.window_handle(),
+            rows: vec![],
+            issues: vec![],
+            target: None,
+            record: None,
+            compare: None,
+            model: None,
+            load_error: None,
+            busy: false,
+            read_id: 0,
+            scope,
+            history,
+            reference,
+            _subs: subs,
+            technical: Default::default(),
+            stages: Default::default(),
+            broken: Default::default(),
+            log,
+            log_text: None,
+            log_error: None,
+            log_busy: false,
+            log_id: 0,
+            notice: None,
+        }
+    }
+    fn reset_log(&mut self) {
+        self.log_id += 1;
+        self.log_text = None;
+        self.log_error = None;
+        self.log_busy = false;
+        self.notice = None
+    }
+    fn choose(&mut self, target: Option<String>, cx: &mut Context<Self>) {
+        self.target = target;
+        self.record = None;
+        self.compare = None;
+        self.technical = Default::default();
+        self.stages = Default::default();
+        self.model = None;
+        self.reset_log();
+        self.refresh(cx)
+    }
+    pub(crate) fn update_rows(
+        &mut self,
+        rows: Vec<Row>,
+        issues: Vec<String>,
+        default: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        self.rows = rows;
+        self.issues = issues;
+        if self.target.is_none() {
+            self.choose(default, cx)
+        }
+        self.sync_soon(cx);
+        cx.notify()
+    }
+    fn selected(&self) -> Option<&LaunchAttempt> {
+        let m = self.model.as_ref()?;
+        if let Some(id) = &self.record {
+            m.attempts.iter().find(|r| &r.id == id)
+        } else {
+            m.attempts.first()
+        }
+    }
+    fn sync(&self, w: &mut Window, cx: &mut App) {
+        picker::sync(
+            &self.scope,
+            self.rows
+                .iter()
+                .map(|r| {
+                    Choice::new(
+                        &r.instance.id,
+                        &r.instance.name,
+                        crate::player::subtitle(&r.instance),
+                    )
+                })
+                .collect(),
+            self.target.as_ref(),
+            w,
+            cx,
+        );
+        let mut choices = vec![];
+        if let Some(m) = &self.model {
+            for r in &m.attempts {
+                choices.push(Choice::new(
+                    &r.id,
+                    time(r.started_unix_ms),
+                    if r.error.is_some() {
+                        "启动受阻"
+                    } else if r.session_id.is_some() {
+                        "已创建进程"
+                    } else {
+                        "已收到请求"
+                    },
+                ));
+            }
+        }
+        let active = self.selected().map(|r| &r.id);
+        picker::sync(&self.history, choices.clone(), active, w, cx);
+        choices.retain(|r| Some(&r.value) != active);
+        picker::sync(&self.reference, choices, self.compare.as_ref(), w, cx)
+    }
+    fn sync_soon(&self, cx: &mut Context<Self>) {
+        let w = self.w;
+        let v = cx.weak_entity();
+        cx.defer(move |cx| {
+            let _ = w.update(cx, |_, w, cx| v.update(cx, |s, cx| s.sync(w, cx)));
+        })
+    }
+    pub(crate) fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.read_id += 1;
+        let epoch = self.read_id;
+        self.load_error = None;
+        let Some(id) = self.target.clone() else {
+            self.busy = false;
+            cx.notify();
+            return;
+        };
+        self.busy = true;
+        let svc = self.svc.clone();
+        let t = self.rt.spawn_blocking(move || {
+            let mut attempts = svc.launch_attempts(&id)?;
+            attempts.sort_by_key(|a| std::cmp::Reverse(a.started_unix_ms));
+            let mut sessions = svc.list_instance_sessions(&id)?;
+            sessions
+                .sessions
+                .sort_by_key(|a| std::cmp::Reverse(a.started_unix_ms));
+            Ok::<_, ylmcl_contract::CommandError>(Snapshot { attempts, sessions })
+        });
+        cx.spawn(async move |v, cx| {
+            let r = t
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.message));
+            let _ = v.update(cx, |s, cx| {
+                if epoch != s.read_id {
+                    return;
+                }
+                s.busy = false;
+                match r {
+                    Ok(m) => {
+                        let prev = s.selected().map(|a| a.id.clone());
+                        s.model = Some(m);
+                        if s.selected().map(|a| &a.id) != prev.as_ref() {
+                            s.reset_log()
+                        }
+                    }
+                    Err(e) => {
+                        s.load_error = Some(e);
+                        s.model = None;
+                        s.reset_log()
+                    }
+                }
+                s.sync_soon(cx);
+                cx.notify()
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn read_log(&mut self, cx: &mut Context<Self>) {
+        if self.log_busy {
+            return;
+        }
+        let Some(id) = self.target.clone() else {
+            return;
+        };
+        let session = if let Some(r) = self.selected() {
+            r.session_id.clone()
+        } else if self.record.is_none() {
+            self.model
+                .as_ref()
+                .and_then(|m| m.sessions.sessions.first().map(|r| r.session_id.clone()))
+        } else {
+            None
+        };
+        self.reset_log();
+        let Some(session) = session else {
+            self.log_text = Some(String::new());
+            cx.notify();
+            return;
+        };
+        self.log_busy = true;
+        let seq = self.log_id;
+        let w = self.w;
+        let svc = self.svc.clone();
+        let task = self
+            .rt
+            .spawn_blocking(move || svc.session_log_tail(&id, Some(&session)));
+        cx.spawn(async move |v, cx| {
+            let result = task
+                .await
+                .map_err(|e| e.to_string())
+                .and_then(|r| r.map_err(|e| e.message));
+            let _ = w.update(cx, |_, w, cx| {
+                v.update(cx, |s, cx| {
+                    if seq != s.log_id {
+                        return;
+                    }
+                    s.log_busy = false;
+                    match result {
+                        Ok(text) => {
+                            s.log.update(cx, |i, cx| i.set_value(text.clone(), w, cx));
+                            s.log_text = Some(text)
+                        }
+                        Err(e) => s.log_error = Some(e),
+                    }
+                    cx.notify()
+                })
+            });
+        })
+        .detach();
+        cx.notify()
+    }
+    fn help(&self, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(rec) = self.selected() else { return };
+        let Some(row) = self
+            .rows
+            .iter()
+            .find(|r| Some(&r.instance.id) == self.target.as_ref())
+        else {
+            return;
+        };
+        // Never prefill arbitrary native errors, absolute paths, command lines, logs or URLs.
+        let result = if rec.error.is_some() {
+            "启动时出现错误。".into()
+        } else {
+            result_text(rec, &self.model.as_ref().unwrap().sessions.sessions)
+        };
+        let mut fields = vec![
+            row.instance.name.clone(),
+            crate::player::subtitle(&row.instance),
+            time(rec.started_unix_ms),
+            result,
+        ];
+        if let Some(e) = &rec.error {
+            fields.push(e.code.as_str().into())
+        }
+        let draft = cx.new(|cx| {
+            TextareaState::new(w, cx)
+                .rows(7)
+                .default_value(fields.join("\n"))
+        });
+        let form = cx.new(|_| Summary {
+            draft,
+            notice: false,
+        });
+        w.open_dialog(cx, move |d, _, _| {
+            d.centered()
+                .w(px(560.))
+                .title("准备求助摘要")
+                .child(form.clone())
+        })
+    }
+}
+struct Summary {
+    draft: Entity<TextareaState>,
+    notice: bool,
+}

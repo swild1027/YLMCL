@@ -4,6 +4,11 @@ assets::icon_assets!(
     ProductIcons,
     [
         Gamepad2,
+        Coffee,
+        Users,
+        ArrowLeft,
+        ArrowRight,
+        Trash,
         Server,
         Puzzle,
         LayoutDashboard,

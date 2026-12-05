@@ -1,8 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod art;
 mod catalog;
+mod diagnostics;
 mod disclosure;
 mod entry;
+mod java;
+mod launch_java;
+mod navigation;
 mod picker;
 mod player;
 mod portrait;
@@ -23,6 +27,8 @@ use ylmcl_contract::{LaunchRequest, LaunchStage, LaunchState};
 enum Page {
     Player,
     Library,
+    Java,
+    Diagnostics,
     Manage,
     Resources,
     Catalog,
@@ -38,6 +44,7 @@ enum Event {
     #[cfg(windows)]
     Visible(u32, LaunchWindow),
     GameDone(Result<String, String>),
+    MissingJava(Box<launch_java::Missing>),
 }
 
 struct Desktop {
@@ -65,7 +72,13 @@ struct Desktop {
     resources: Option<Entity<player::resources::Resources>>,
     resource_art: [Arc<Image>; 3],
     return_focus: Option<FocusHandle>,
+    manage_scroll: Point<Pixels>,
     catalog: Option<Entity<catalog::Catalog>>,
+    java: Option<Entity<java::Environment>>,
+    diagnostics: Option<Entity<diagnostics::Diagnostics>>,
+    before_operator: Page,
+    trail: navigation::history::Trail,
+    operator_return_scroll: Point<Pixels>,
     catalog_sub: Option<Subscription>,
     transfers: Option<Entity<transfers::Transfers>>,
     transfers_sub: Option<Subscription>,
@@ -75,6 +88,9 @@ struct Desktop {
     operator_sub: Option<Subscription>,
     player_busy: bool,
     launching: bool,
+    missing_java: Option<launch_java::Missing>,
+    last_launch: Option<String>,
+    launch_message: String,
     player_note: String,
     landscape: Arc<Image>,
     portrait: Entity<portrait::Portrait>,
@@ -109,6 +125,23 @@ impl Desktop {
                                             Ok(target) => v.select(target.clone(), cx),
                                             Err(_) => v.clear_target(cx),
                                         });
+                                        if let Some(j) = &this.java {
+                                            j.update(cx, |j, cx| {
+                                                j.update_rows(shelf.rows.clone(), cx)
+                                            });
+                                        }
+                                        if let Some(diag) = &this.diagnostics {
+                                            let default =
+                                                shelf.current().map(|r| r.instance.id.clone());
+                                            diag.update(cx, |d, cx| {
+                                                d.update_rows(
+                                                    shelf.rows.clone(),
+                                                    shelf.issues.clone(),
+                                                    default,
+                                                    cx,
+                                                )
+                                            })
+                                        }
                                         this.shelf = Some(shelf)
                                     }
                                     Err(e) => this.player_note = e,
@@ -127,6 +160,12 @@ impl Desktop {
                                                     s.rows.first().map(|r| &r.instance.id)
                                                 })
                                             }) == Some(&owner);
+                                        let show = show
+                                            || this.page == Page::Diagnostics
+                                                && this
+                                                    .diagnostics
+                                                    .as_ref()
+                                                    .is_some_and(|d| d.read(cx).has_target(&owner));
                                         this.observe_new_job(job, show, cx)
                                     }
                                     Err(e) => this.player_note = e,
@@ -145,11 +184,15 @@ impl Desktop {
                                     session_window::on_game_window(pid, policy, view, window, cx)
                                 });
                             }
-                            Event::Launch(message) => this.player_note = message,
+                            Event::Launch(message) => this.launch_message = message,
+                            Event::MissingJava(m) => this.accept_missing(*m, cx),
                             Event::GameDone(result) => {
                                 cx.defer(session_window::restore);
                                 this.launching = false;
-                                this.player_note = result.unwrap_or_else(|e| e);
+                                if let Some(d) = &this.diagnostics {
+                                    d.update(cx, |d, cx| d.refresh(cx));
+                                }
+                                this.launch_message = result.unwrap_or_else(|e| e);
                             }
                         }
                         cx.notify();
@@ -214,7 +257,13 @@ impl Desktop {
             manager: None,
             manage_from: Page::Player,
             return_focus: None,
+            manage_scroll: point(px(0.), px(0.)),
             catalog: None,
+            java: None,
+            diagnostics: None,
+            before_operator: Page::Player,
+            trail: Default::default(),
+            operator_return_scroll: point(px(0.), px(0.)),
             catalog_sub: None,
             transfers: None,
             transfers_sub: None,
@@ -224,6 +273,9 @@ impl Desktop {
             operator_sub: None,
             player_busy: false,
             launching: false,
+            missing_java: None,
+            last_launch: None,
+            launch_message: String::new(),
             player_note: String::new(),
             landscape: Arc::new(Image::from_bytes(
                 ImageFormat::Webp,
@@ -251,6 +303,13 @@ impl Desktop {
             let _ = send.send(Event::Shelf(player::shelf(service, id).await));
         });
     }
+    fn leave_java(&mut self, cx: &mut Context<Self>) {
+        if self.page == Page::Java
+            && let Some(j) = &self.java
+        {
+            j.update(cx, |s, cx| s.leave(cx))
+        }
+    }
     fn leave_transfers(&mut self, cx: &mut Context<Self>) {
         if let Some(t) = &self.transfers {
             t.update(cx, |v, _| v.leave());
@@ -262,6 +321,8 @@ impl Desktop {
         }
     }
     fn home(&mut self, cx: &mut Context<Self>) {
+        self.before_page(Page::Player, cx);
+        self.leave_java(cx);
         self.leave_catalog(cx);
         self.leave_transfers(cx);
         self.page = Page::Player;
@@ -269,12 +330,15 @@ impl Desktop {
         cx.notify()
     }
     fn open_transfers(&mut self, id: Option<String>, cx: &mut Context<Self>) {
+        self.before_page(Page::Transfers, cx);
+        self.leave_java(cx);
         self.leave_catalog(cx);
         if self.transfers.is_none() {
             let t =
                 cx.new(|_| transfers::Transfers::new(self.service.clone(), self.runtime.clone()));
             self.transfers_sub = Some(cx.subscribe(&t, |s, t, e: &transfers::ShowInstance, cx| {
                 t.update(cx, |v, _| v.leave());
+                s.before_page(Page::Player, cx);
                 s.page = Page::Player;
                 s.refresh_player(Some(e.0.clone()));
                 cx.notify()
@@ -294,8 +358,19 @@ impl Desktop {
         cx.notify()
     }
     fn return_from_tasks(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let focus = self.browse_focus.take();
+        if self.return_to_visit(self.browse_return, w, cx) {
+            if let Some(f) = focus {
+                w.on_next_frame(move |w, cx| f.focus(w, cx))
+            }
+            return;
+        }
+        self.browse_focus = focus;
         self.leave_transfers(cx);
         self.page = self.browse_return;
+        if self.page == Page::Java {
+            self.open_java(w, cx);
+        }
         if let Some(c) = self.catalog.as_ref().filter(|_| self.page == Page::Catalog) {
             c.update(cx, |v, cx| v.enter(w, cx))
         }
@@ -343,6 +418,8 @@ impl Desktop {
         cx.notify()
     }
     fn open_catalog(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.before_page(Page::Catalog, cx);
+        self.leave_java(cx);
         self.leave_transfers(cx);
         if self.catalog.is_none() {
             let catalog = cx
@@ -352,6 +429,7 @@ impl Desktop {
                 |s, _, e: &catalog::CatalogEvent, cx| {
                     match e {
                         catalog::CatalogEvent::Open(id) => {
+                            s.before_page(Page::Player, cx);
                             s.page = Page::Player;
                             s.refresh_player(Some(id.clone()))
                         }
@@ -376,6 +454,7 @@ impl Desktop {
         cx.notify()
     }
     fn open_operator(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.leave_java(cx);
         self.leave_catalog(cx);
         self.leave_transfers(cx);
         if self.operator.is_none() {
@@ -392,7 +471,41 @@ impl Desktop {
                 &view,
                 |s, view, _: &server::workspace::ToPlayer, cx| {
                     view.update(cx, |v, cx| v.leave(cx));
-                    s.page = Page::Player;
+                    s.page = s.before_operator;
+                    let win = s.window;
+                    let owner = cx.weak_entity();
+                    cx.defer(move |cx| {
+                        let _ = win.update(cx, |_, w, cx| {
+                            owner.update(cx, |s, cx| {
+                                match s.page {
+                                    Page::Java => s.open_java(w, cx),
+                                    Page::Transfers => {
+                                        if let Some(t) = &s.transfers {
+                                            t.update(cx, |t, cx| t.resume(cx))
+                                        }
+                                    }
+                                    Page::Catalog => {
+                                        if let Some(t) = &s.catalog {
+                                            t.update(cx, |t, cx| t.enter(w, cx))
+                                        }
+                                    }
+                                    Page::Diagnostics => {
+                                        if let Some(t) = &s.diagnostics {
+                                            t.update(cx, |t, cx| t.refresh(cx))
+                                        }
+                                    }
+                                    _ => {}
+                                }
+                                let pos = s.operator_return_scroll;
+                                let scroll = s.scroll.clone();
+                                w.on_next_frame(move |w, _| {
+                                    scroll.set_offset(pos);
+                                    w.refresh()
+                                });
+                                cx.notify()
+                            })
+                        });
+                    });
                     if s.shelf.is_none() {
                         s.refresh_player(None)
                     }
@@ -403,6 +516,10 @@ impl Desktop {
             ));
             self.operator = Some(view);
         }
+        if self.page != Page::Operator {
+            self.before_operator = self.page;
+            self.operator_return_scroll = self.scroll.offset();
+        }
         self.page = Page::Operator;
         self.portrait.update(cx, |p, cx| p.set_visible(false, cx));
         view::install_theme(self.page, cx);
@@ -412,7 +529,7 @@ impl Desktop {
             .update(cx, |v, cx| v.enter(w, cx));
         cx.notify()
     }
-    fn launch(&mut self, id: String, policy: LaunchWindow) {
+    fn launch(&mut self, id: String, policy: LaunchWindow, w: &Window) {
         if self.launching || self.player_busy {
             return;
         }
@@ -424,13 +541,22 @@ impl Desktop {
                 return;
             }
         };
-        self.launching = true;
-        let service = self.service.clone();
-        let send = self.send.clone();
-        self.runtime.spawn(async move {
-            let result = run_game(service, id, account, policy, &send).await;
-            let _ = send.send(Event::GameDone(result));
-        });
+        let viewport = w.viewport_size();
+        let scale = w.scale_factor();
+        let size = (
+            (f32::from(viewport.width) * scale).round() as u32,
+            (f32::from(viewport.height) * scale).round() as u32,
+        );
+        self.start_intent(
+            launch_java::Intent {
+                instance: id,
+                account,
+                attempt: uuid::Uuid::new_v4().to_string(),
+                policy,
+                size,
+            },
+            launch_java::Mode::Check,
+        );
     }
 }
 
@@ -453,23 +579,58 @@ fn stage_label(stage: LaunchStage) -> &'static str {
 }
 async fn run_game(
     service: Arc<AppService>,
-    id: String,
-    account: Option<String>,
-    policy: LaunchWindow,
+    intent: launch_java::Intent,
+    mode: launch_java::Mode,
     send: &UnboundedSender<Event>,
-) -> Result<String, String> {
+) -> Result<launch_java::Finish, String> {
+    use launch_java::{Finish, Mode};
+    let policy = intent.policy;
     let (settled, mut finished) = tokio::sync::oneshot::channel();
     let observe = |stage| {
         let _ = send.send(Event::Launch(stage_label(stage).into()));
     };
-    let mut request = LaunchRequest::for_instance(id);
-    request.account_id = account;
-    let report = service
-        .launch_desktop_observed(request, false, None, Some(settled), &observe)
+    let mut request = LaunchRequest::for_instance(intent.instance.clone());
+    request.account_id = intent.account.clone();
+    request.attempt_id = Some(intent.attempt.clone());
+    request.launcher_size = Some(intent.size);
+    request.resume_missing_java = !matches!(mode, Mode::Check);
+    let download = matches!(mode, Mode::Download);
+    let force = if let Mode::Force(p) = &mode {
+        Some(p.clone())
+    } else {
+        None
+    };
+    let report = match service
+        .launch_desktop_observed(request, download, force, Some(settled), &observe)
         .await
-        .map_err(|e| e.message)?;
+    {
+        Ok(r) => r,
+        Err(e)
+            if matches!(mode, Mode::Check) && e.code == ylmcl_contract::ErrorCode::JavaNotFound =>
+        {
+            let (inventory, status) = tokio::try_join!(
+                service.java_inventory(false),
+                service.instance_java_statuses(Some(intent.instance.clone()))
+            )
+            .map_err(|e| e.message)?;
+            return Ok(Finish::Missing(Box::new(launch_java::Missing {
+                intent,
+                message: e.message,
+                status: status.into_iter().next(),
+                runtimes: inventory
+                    .runtimes
+                    .into_iter()
+                    .filter(|r| r.available && r.architecture.is_some() && !r.early_access)
+                    .collect(),
+            })));
+        }
+        Err(e) => return Err(e.message),
+    };
     if report.state != LaunchState::ProcessStarted {
-        return Ok(format!("游戏进程已退出：{:?}", report.exit_code));
+        return Ok(Finish::Ended(format!(
+            "游戏进程已退出：{:?}",
+            report.exit_code
+        )));
     }
     let observed = |stage| {
         if let (Some(id), Some(session)) = (&report.instance_id, &report.session_id) {
@@ -488,7 +649,7 @@ async fn run_game(
         let mut slow = false;
         loop {
             tokio::select! {biased;
-                ended=&mut finished=>{ended.map_err(|_|"游戏进程监督已中断")?;observed(LaunchStage::ExitedBeforeWindow)?;return Ok(stage_label(LaunchStage::ExitedBeforeWindow).into())},
+                ended=&mut finished=>{ended.map_err(|_|"游戏进程监督已中断")?;observed(LaunchStage::ExitedBeforeWindow)?;return Ok(Finish::Ended(stage_label(LaunchStage::ExitedBeforeWindow).into()))},
                 _=tokio::time::sleep(Duration::from_millis(if slow{1000}else{250}))=>{
                     if ylmcl_desktop_host::game_window_visible(report.pid){consecutive+=1}else{consecutive=0}
                     if consecutive>=2{break}
@@ -502,7 +663,7 @@ async fn run_game(
     #[cfg(not(windows))]
     observed(LaunchStage::WindowDetectionUnavailable)?;
     finished.await.map_err(|_| "游戏进程监督已中断")?;
-    Ok("游戏会话已结束".into())
+    Ok(Finish::Ended("游戏会话已结束".into()))
 }
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
@@ -530,6 +691,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_assets(art::Art)
         .run(move |cx| {
             init(cx);
+            navigation::init(cx);
             cx.set_global(prefs);
             preferences::apply_motion(cx);
             let settings = cx.new(|_| settings);

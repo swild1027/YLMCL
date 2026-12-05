@@ -1,0 +1,192 @@
+//! Navigation only: restoring history reopens UI state, never repeats the
+//! command that got there (in particular, never installs or launches again).
+use crate::{
+    Desktop, Page,
+    player::{manage::Manage, resources::Resources},
+};
+use gpui_kit::*;
+use std::collections::VecDeque;
+const LIMIT: usize = 12;
+enum Surface {
+    Simple,
+    Home(String),
+    Library(String, bool),
+    Editor {
+        view: Entity<Manage>,
+        from: Page,
+        origin: Point<Pixels>,
+        trigger: Option<FocusHandle>,
+    },
+    Community(Entity<Resources>),
+    Tasks {
+        job: Option<String>,
+        from: Page,
+        origin: Point<Pixels>,
+    },
+    Diagnostics(Option<String>, Option<String>),
+}
+struct Visit {
+    page: Page,
+    offset: Point<Pixels>,
+    surface: Surface,
+}
+#[derive(Default)]
+pub(crate) struct Trail {
+    back: VecDeque<Visit>,
+    forward: VecDeque<Visit>,
+}
+impl Trail {
+    pub(crate) fn back(&self) -> bool {
+        !self.back.is_empty()
+    }
+    pub(crate) fn forward(&self) -> bool {
+        !self.forward.is_empty()
+    }
+}
+impl Desktop {
+    fn visit(&self, cx: &App) -> Visit {
+        let surface = match self.page {
+            Page::Player => Surface::Home(self.search.read(cx).value().to_string()),
+            Page::Library => Surface::Library(
+                self.library_search.read(cx).value().to_string(),
+                self.only_favorites,
+            ),
+            Page::Manage => Surface::Editor {
+                view: self.manager.as_ref().expect("editor").clone(),
+                from: self.manage_from,
+                origin: self.manage_scroll,
+                trigger: self.return_focus.clone(),
+            },
+            Page::Resources => {
+                Surface::Community(self.resources.as_ref().expect("resources").clone())
+            }
+            Page::Transfers => Surface::Tasks {
+                job: self
+                    .transfers
+                    .as_ref()
+                    .and_then(|t| t.read(cx).selected_id()),
+                from: self.browse_return,
+                origin: self.browse_scroll,
+            },
+            Page::Diagnostics => {
+                let (id, record) = self
+                    .diagnostics
+                    .as_ref()
+                    .expect("diagnostics")
+                    .read(cx)
+                    .location();
+                Surface::Diagnostics(id, record)
+            }
+            _ => Surface::Simple,
+        };
+        Visit {
+            page: self.page,
+            offset: self.scroll.offset(),
+            surface,
+        }
+    }
+    pub(crate) fn before_page(&mut self, next: Page, cx: &App) {
+        if self.page == next || self.page == Page::Operator || next == Page::Operator {
+            return;
+        }
+        let from = self.visit(cx);
+        self.trail.forward.clear();
+        if self.trail.back.len() >= LIMIT {
+            self.trail.back.pop_front();
+        }
+        self.trail.back.push_back(from);
+    }
+    pub(crate) fn history_step(&mut self, back: bool, w: &mut Window, cx: &mut Context<Self>) {
+        use gpui_kit::component::WindowExt;
+        if self.page == Page::Operator || w.has_active_dialog(cx) {
+            return;
+        }
+        let item = if back {
+            self.trail.back.pop_back()
+        } else {
+            self.trail.forward.pop_back()
+        };
+        let Some(v) = item else { return };
+        let current = self.visit(cx);
+        if back {
+            self.trail.forward.push_back(current)
+        } else {
+            self.trail.back.push_back(current)
+        }
+        self.leave_java(cx);
+        self.leave_transfers(cx);
+        self.leave_catalog(cx);
+        self.page = v.page;
+        match v.surface {
+            Surface::Home(text) => {
+                self.search.update(cx, |i, cx| i.set_value(text, w, cx));
+                self.refresh_player(None)
+            }
+            Surface::Library(text, only) => {
+                self.only_favorites = only;
+                self.library_search
+                    .update(cx, |i, cx| i.set_value(text, w, cx));
+                self.refresh_player(None);
+                self.read_pools(cx)
+            }
+            Surface::Editor {
+                view,
+                from,
+                origin,
+                trigger,
+            } => {
+                view.update(cx, |m, cx| m.rebind(w, cx));
+                self.manager = Some(view);
+                self.manage_from = from;
+                self.manage_scroll = origin;
+                self.return_focus = trigger
+            }
+            Surface::Community(view) => self.resources = Some(view),
+            Surface::Tasks { job, from, origin } => {
+                self.browse_return = from;
+                self.browse_scroll = origin;
+                self.browse_focus = None;
+                self.transfers
+                    .as_ref()
+                    .expect("task history")
+                    .update(cx, |t, cx| t.open(job, cx))
+            }
+            Surface::Diagnostics(id, record) => {
+                self.diagnostics
+                    .as_ref()
+                    .expect("diagnostic history")
+                    .update(cx, |d, cx| d.restore_location(id, record, w, cx));
+            }
+            Surface::Simple => match self.page {
+                Page::Java => self.open_java(w, cx),
+                Page::Catalog => self
+                    .catalog
+                    .as_ref()
+                    .expect("catalog")
+                    .update(cx, |c, cx| c.enter(w, cx)),
+                _ => {}
+            },
+        };
+        let scroll = self.scroll.clone();
+        w.on_next_frame(move |w, _| {
+            scroll.set_offset(v.offset);
+            w.refresh()
+        });
+        cx.notify()
+    }
+    /// A contextual Back goes to the same entry as the title-bar Back when the
+    /// originating page is still on top of the history stack.
+    pub(crate) fn return_to_visit(
+        &mut self,
+        from: Page,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        if self.trail.back.back().is_some_and(|v| v.page == from) {
+            self.history_step(true, w, cx);
+            true
+        } else {
+            false
+        }
+    }
+}

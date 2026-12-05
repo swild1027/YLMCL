@@ -61,7 +61,22 @@ fn nav_button(
     crate::art::rail_item(id, label, icon, selected, true, cx)
 }
 impl Workspace {
-    fn goto(&mut self, tab: Tab, cx: &mut Context<Self>) {
+    pub(super) fn goto(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        if tab == Tab::Players
+            && self.players.is_none()
+            && let Some(id) = self.selected.clone()
+        {
+            let owner = cx.weak_entity();
+            let data = self.data.clone();
+            let rt = self.runtime.clone();
+            self.with_window(cx, move |s, w, cx| {
+                if s.tab == Tab::Players && s.selected.as_ref() == Some(&id) {
+                    s.players =
+                        Some(cx.new(|cx| super::players::Players::new(data, id, rt, owner, w, cx)));
+                    cx.notify()
+                }
+            });
+        }
         self.tab = tab;
         if tab == Tab::Duty
             && let Some(id) = self.selected.clone()
@@ -136,10 +151,21 @@ impl Workspace {
                     "operations",
                     "运行",
                     Glyph::LayoutDashboard,
-                    self.tab != Tab::Setup,
+                    !matches!(self.tab, Tab::Setup | Tab::Players),
                     cx,
                 )
                 .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Overview, cx))),
+            )
+            .child(
+                nav_button(
+                    "players",
+                    "玩家",
+                    Glyph::Users,
+                    self.tab == Tab::Players,
+                    cx,
+                )
+                .disabled(self.selected_row().is_none_or(|s| s.provider.is_some()))
+                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Players, cx))),
             )
             .child(
                 nav_button(
@@ -199,13 +225,28 @@ impl Workspace {
                     .flex()
                     .flex_col()
                     .gap_2()
-                    .child(small("运行", cx))
-                    .child(title(name)),
+                    .child(small(
+                        match self.tab {
+                            Tab::Players => "玩家",
+                            Tab::Setup => "配置与扩展",
+                            _ => "运行",
+                        },
+                        cx,
+                    ))
+                    .child(title(match self.tab {
+                        Tab::Overview => name,
+                        Tab::Players => "玩家管理".into(),
+                        Tab::Terminal => "终端".into(),
+                        Tab::Duty => "维护与交班".into(),
+                        Tab::Setup => "启动参数".into(),
+                        Tab::Preferences => "工作台设置".into(),
+                    })),
             )
             .children(info.map(|i| {
                 small(
                     format!(
-                        "本机 · {} {} · 端口 {}　● {}",
+                        "{} · {} {} · 端口 {}　● {}",
+                        self.selected_row().map_or("本机", |r| r.name.as_str()),
                         if i.details.kind == "Unknown" {
                             "核心待确认"
                         } else {
@@ -295,7 +336,9 @@ impl Render for Workspace {
                 cx,
             ))
         } else if self.selected.is_some() {
-            content = content.child(self.tabs(cx));
+            if self.tab != Tab::Players {
+                content = content.child(self.tabs(cx));
+            }
             content = match self.tab {
                 Tab::Terminal => content.child(self.terminal(cx)),
                 tab => content.child(
@@ -304,7 +347,9 @@ impl Render for Workspace {
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
-                        .child(if tab == Tab::Setup {
+                        .child(if tab == Tab::Players {
+                            div().children(self.players.clone())
+                        } else if tab == Tab::Setup {
                             self.setup(cx)
                         } else if tab == Tab::Duty {
                             div().child(self.duty.clone())

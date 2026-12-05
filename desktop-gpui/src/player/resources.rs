@@ -117,6 +117,7 @@ impl Desktop {
             .child(strip)
     }
     fn open_resources(&mut self, cat: Cat, w: &mut Window, cx: &mut Context<Self>) {
+        self.before_page(Page::Resources, cx);
         let target = self
             .shelf
             .as_ref()

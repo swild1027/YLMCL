@@ -65,6 +65,12 @@ impl Transfers {
         self.observe = None;
         self.timer = None;
     }
+    pub(crate) fn selected_id(&self) -> Option<String> {
+        self.selected.clone()
+    }
+    pub(crate) fn resume(&mut self, cx: &mut Context<Self>) {
+        self.open(self.selected.clone(), cx)
+    }
     pub fn open(&mut self, selected: Option<String>, cx: &mut Context<Self>) {
         self.leave();
         self.visible = true;

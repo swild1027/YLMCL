@@ -41,6 +41,8 @@ fn title(s: &str) -> Div {
 }
 impl Desktop {
     pub(crate) fn open_library(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.before_page(Page::Library, cx);
+        self.leave_java(cx);
         self.leave_catalog(cx);
         self.leave_transfers(cx);
         self.page = Page::Library;
@@ -169,6 +171,7 @@ impl Desktop {
                         .label("设为首页并前往")
                         .accessibility_label(format!("将 {} 设为首页并前往", item.name))
                         .on_click(cx.listener(move |s, _, _, cx| {
+                            s.before_page(Page::Player, cx);
                             s.page = Page::Player;
                             s.refresh_player(Some(select_home.clone()));
                             cx.notify()
@@ -296,13 +299,14 @@ impl Desktop {
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_size(px(15.))
                         .disabled(self.launching || self.player_busy || self.starting_install)
-                        .on_click(cx.listener(move |s, _, _, cx| {
+                        .on_click(cx.listener(move |s, _, w, cx| {
                             if !installed {
                                 s.install_existing(id.clone(), cx)
                             } else {
                                 s.launch(
                                     id.clone(),
                                     cx.global::<crate::preferences::Preferences>().launch_window,
+                                    w,
                                 );
                                 cx.notify()
                             }
@@ -530,6 +534,39 @@ impl Desktop {
                     }),
             )
             .child(bands)
+            .when(
+                active.is_some_and(|r| self.last_launch.as_ref() == Some(&r.instance.id))
+                    && !self.launch_message.is_empty(),
+                |d| {
+                    let id = self.last_launch.clone();
+                    d.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .flex_wrap()
+                            .gap_2()
+                            .child(quiet(self.launch_message.clone(), cx))
+                            .when(self.missing_java.is_some(), |d| {
+                                d.child(
+                                    Button::new("prepare-launch-java")
+                                        .outline()
+                                        .label("处理本次 Java 环境")
+                                        .on_click(
+                                            cx.listener(|s, _, w, cx| s.show_java_problem(w, cx)),
+                                        ),
+                                )
+                            })
+                            .child(
+                                Button::new("home-to-session")
+                                    .ghost()
+                                    .label("查看运行与诊断")
+                                    .on_click(cx.listener(move |s, _, w, cx| {
+                                        s.open_diagnostics(id.clone(), w, cx)
+                                    })),
+                            ),
+                    )
+                },
+            )
             .when(!self.player_note.is_empty(), |d| {
                 d.child(
                     div()

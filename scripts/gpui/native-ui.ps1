@@ -45,6 +45,9 @@ function Invoke-Control([string]$Name) {(Control $Name).GetCurrentPattern([Windo
 function Toggle-Control([string]$Name) {(Control $Name).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()}
 function Choose-Path([string]$Button,[string]$Path,[switch]$Folder) {
     Invoke-Control $Button
+    Complete-OwnedChooser $Button $Path -Folder:$Folder
+}
+function Complete-OwnedChooser([string]$Button,[string]$Path,[switch]$Folder){
     $ok=Wait-Value {
         $hwnd=[NativeUiQA]::GetLastActivePopup($app.MainWindowHandle);if($hwnd -eq 0 -or $hwnd -eq $app.MainWindowHandle){return};$dlg=$ui::FromHandle($hwnd)
         if($dlg.Current.ProcessId -ne $app.Id -or $dlg.Current.ClassName -ne '#32770'){return}

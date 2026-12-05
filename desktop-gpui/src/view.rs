@@ -1,8 +1,9 @@
 use super::{Desktop, Page};
+use gpui_kit::component::Disableable as _;
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     component::{
-        ActiveTheme, Theme, ThemeMode,
+        ActiveTheme, Theme, ThemeMode, WindowExt,
         button::{Button, ButtonVariants},
     },
     *,
@@ -129,7 +130,12 @@ fn subdued(s: impl Into<SharedString>, cx: &App) -> Div {
 }
 
 impl Desktop {
-    fn open_wardrobe(&mut self, from_identity: bool, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn open_wardrobe(
+        &mut self,
+        from_identity: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         use gpui_kit::component::WindowExt;
         let trigger = if from_identity {
             self.identity_trigger.clone()
@@ -248,7 +254,7 @@ impl Render for Desktop {
             .child(
                 crate::art::rail_item(
                     "game-catalog",
-                    "下载游戏",
+                    "下载中心",
                     assets::IconName::Download,
                     matches!(self.page, Page::Catalog | Page::Resources),
                     false,
@@ -257,6 +263,28 @@ impl Render for Desktop {
                 .on_click(cx.listener(|s, _, w, cx| s.open_catalog(w, cx))),
             )
             .child(subdued("管理", cx).pl_2().pt_3())
+            .child(
+                crate::art::rail_item(
+                    "java",
+                    "Java 环境",
+                    assets::IconName::Coffee,
+                    self.page == Page::Java,
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(|s, _, w, cx| s.open_java(w, cx))),
+            )
+            .child(
+                crate::art::rail_item(
+                    "diagnostics",
+                    "运行与诊断",
+                    assets::IconName::Terminal,
+                    self.page == Page::Diagnostics,
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(|d, _, w, cx| d.open_diagnostics(None, w, cx))),
+            )
             .child(
                 crate::art::rail_item(
                     "operator",
@@ -369,6 +397,28 @@ impl Render for Desktop {
         div()
             .size_full()
             .flex()
+            .key_context("PlayerWorkspace")
+            .on_action(
+                cx.listener(|s, _: &crate::navigation::GoBack, w, cx| s.history_step(true, w, cx)),
+            )
+            .on_action(cx.listener(|s, _: &crate::navigation::GoForward, w, cx| {
+                s.history_step(false, w, cx)
+            }))
+            .on_action(cx.listener(|s, _: &crate::navigation::QuickGo, w, cx| s.quick_go(w, cx)))
+            .on_action(
+                cx.listener(|s, _: &crate::navigation::DownloadGame, w, cx| {
+                    if !w.has_active_dialog(cx) {
+                        s.open_catalog(w, cx)
+                    }
+                }),
+            )
+            .on_action(
+                cx.listener(|s, _: &crate::navigation::LauncherPreferences, w, cx| {
+                    if !w.has_active_dialog(cx) {
+                        s.show_preferences(w, cx)
+                    }
+                }),
+            )
             .font(product_font())
             .text_color(cx.theme().foreground)
             .bg(cx.theme().background)
@@ -387,10 +437,40 @@ impl Render for Desktop {
                                 .flex()
                                 .items_center()
                                 .gap_2()
+                                .when(self.page != Page::Manage, |d| {
+                                    d.child(
+                                        Button::new("nav-back")
+                                            .ghost()
+                                            .accessibility_label("后退")
+                                            .tooltip("后退 · Alt+←")
+                                            .icon(component::Icon::from(
+                                                assets::IconName::ArrowLeft,
+                                            ))
+                                            .disabled(!self.trail.back())
+                                            .on_click(cx.listener(|s, _, w, cx| {
+                                                s.history_step(true, w, cx)
+                                            })),
+                                    )
+                                    .child(
+                                        Button::new("nav-forward")
+                                            .ghost()
+                                            .accessibility_label("前进")
+                                            .tooltip("前进 · Alt+→")
+                                            .icon(component::Icon::from(
+                                                assets::IconName::ArrowRight,
+                                            ))
+                                            .disabled(!self.trail.forward())
+                                            .on_click(cx.listener(|s, _, w, cx| {
+                                                s.history_step(false, w, cx)
+                                            })),
+                                    )
+                                })
                                 .child(subdued(
                                     match self.page {
                                         Page::Player => "开始游戏",
                                         Page::Library => "游戏实例",
+                                        Page::Java => "Java 环境",
+                                        Page::Diagnostics => "运行与诊断",
                                         Page::Manage => "管理实例",
                                         Page::Resources => "下载中心",
                                         Page::Transfers => "下载任务",
@@ -399,6 +479,20 @@ impl Render for Desktop {
                                     cx,
                                 ))
                                 .child(div().flex_1())
+                                .child(
+                                    Button::new("quick-go")
+                                        .ghost()
+                                        .accessibility_label("快速前往")
+                                        .icon(component::Icon::from(assets::IconName::Search))
+                                        .label("快速前往")
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .text_color(cx.theme().muted_foreground)
+                                                .child("Ctrl K"),
+                                        )
+                                        .on_click(cx.listener(|s, _, w, cx| s.quick_go(w, cx))),
+                                )
                                 .child(
                                     Button::new("download-tasks")
                                         .ghost()
@@ -426,6 +520,17 @@ impl Render for Desktop {
                             .when(home, |body| body.child(self.player_panel(width, cx)))
                             .when(self.page == Page::Manage, |b| {
                                 b.child(self.manager.as_ref().expect("manager opened").clone())
+                            })
+                            .when(self.page == Page::Diagnostics, |b| {
+                                b.child(
+                                    self.diagnostics
+                                        .as_ref()
+                                        .expect("diagnostics opened")
+                                        .clone(),
+                                )
+                            })
+                            .when(self.page == Page::Java, |b| {
+                                b.child(self.java.as_ref().expect("Java opened").clone())
                             })
                             .when(self.page == Page::Library, |b| {
                                 b.child(self.library_view(cx))

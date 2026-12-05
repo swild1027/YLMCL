@@ -13,11 +13,18 @@ use std::sync::Arc;
 use tokio::runtime::Handle;
 use ylmcl_app::AppService;
 use ylmcl_contract::{ListLocalModsRequest, ListLocalModsResponse, SetLocalModEnabledRequest};
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Section {
+    Overview,
+    Settings,
+    Mods,
+}
 pub(crate) struct Manage {
     row: Row,
     service: Arc<AppService>,
     runtime: Handle,
-    mods: bool,
+    tab: Section,
+    policy: Option<Entity<crate::java::policy::Policy>>,
     busy: bool,
     list: Option<ListLocalModsResponse>,
     error: Option<String>,
@@ -38,14 +45,23 @@ impl Desktop {
         let landscape = self.landscape.clone();
         let service = self.service.clone();
         let runtime = self.runtime.clone();
+        self.before_page(Page::Manage, cx);
         self.return_focus = w.focused(cx);
+        self.manage_scroll = self.scroll.offset();
+        self.scroll.set_offset(point(px(0.), px(0.)));
         self.manage_from = self.page;
+        self.leave_java(cx);
         self.manager = Some(cx.new(|cx| {
             let mut m = Manage {
                 row,
                 service,
                 runtime,
-                mods,
+                tab: if mods {
+                    Section::Mods
+                } else {
+                    Section::Overview
+                },
+                policy: None,
                 busy: false,
                 list: None,
                 error: None,
@@ -59,6 +75,19 @@ impl Desktop {
         }));
         self.page = Page::Manage;
         cx.notify()
+    }
+    pub(crate) fn open_instance_settings(
+        &mut self,
+        id: &str,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.manage(id, false, w, cx);
+        if self.page == Page::Manage
+            && let Some(m) = &self.manager
+        {
+            m.update(cx, |s, cx| s.show_settings(w, cx));
+        }
     }
     pub(crate) fn open_note(
         &self,
@@ -218,6 +247,27 @@ impl Render for Note {
     }
 }
 impl Manage {
+    pub(crate) fn rebind(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if let Some(p) = &self.policy {
+            p.update(cx, |p, _| p.rebind(w))
+        }
+    }
+    fn show_settings(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.policy.is_none() {
+            self.policy = Some(cx.new(|cx| {
+                crate::java::policy::Policy::new(
+                    self.service.clone(),
+                    self.runtime.clone(),
+                    self.row.instance.id.clone(),
+                    w,
+                    cx,
+                )
+            }))
+        }
+        self.tab = Section::Settings;
+        cx.notify()
+    }
+
     fn read_mods(&mut self, toggle: Option<(String, bool)>, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -289,7 +339,9 @@ impl Render for Manage {
         let rule = t.border;
         let row = &self.row;
         let mut body = div().flex_1().min_w_0().flex().flex_col().gap_3();
-        if !self.mods {
+        if self.tab == Section::Settings {
+            body = body.child(self.policy.as_ref().expect("settings opened").clone());
+        } else if self.tab == Section::Overview {
             let name = row.instance.play_note.clone();
             body = body
                 .child(
@@ -427,23 +479,37 @@ impl Render for Manage {
                 div().child(
                     Button::new("back-instance")
                         .ghost()
-                        .label(
-                            if self
-                                .owner
-                                .upgrade()
-                                .is_some_and(|e| e.read(cx).manage_from == Page::Library)
-                            {
-                                "返回实例库"
-                            } else {
-                                "返回开始游戏"
-                            },
-                        )
+                        .label(match self.owner.upgrade().map(|e| e.read(cx).manage_from) {
+                            Some(Page::Library) => "返回实例库",
+                            Some(Page::Java) => "返回 Java 环境",
+                            Some(Page::Diagnostics) => "返回运行与诊断",
+                            _ => "返回开始游戏",
+                        })
                         .on_click(cx.listener(|s, _, w, cx| {
                             let _ = s.owner.update(cx, |d, cx| {
-                                d.page = d.manage_from;
-                                if let Some(f) = d.return_focus.take() {
-                                    w.defer(cx, move |w, cx| f.focus(w, cx))
+                                let focus = d.return_focus.take();
+                                if d.return_to_visit(d.manage_from, w, cx) {
+                                    if let Some(f) = focus {
+                                        w.on_next_frame(move |w, cx| f.focus(w, cx))
+                                    }
+                                    return;
                                 }
+                                d.return_focus = focus;
+                                d.page = d.manage_from;
+                                if d.page == Page::Java {
+                                    d.open_java(w, cx)
+                                }
+                                let offset = d.manage_scroll;
+                                let scroll = d.scroll.clone();
+                                let focus = d.return_focus.take();
+                                w.on_next_frame(move |w, cx| {
+                                    scroll.set_offset(offset);
+                                    if let Some(f) = focus {
+                                        f.focus(w, cx)
+                                    }
+                                    w.refresh()
+                                });
+
                                 cx.notify()
                             });
                         })),
@@ -491,20 +557,31 @@ impl Render for Manage {
                             .flex()
                             .flex_col()
                             .gap_1()
-                            .children([(false, "概览"), (true, "Mod 管理")].map(|(on, label)| {
-                                Button::new(label)
-                                    .ghost()
-                                    .justify_start()
-                                    .when(on == self.mods, |b| b.bg(t.accent))
-                                    .label(label)
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.mods = on;
-                                        if on && s.list.is_none() {
-                                            s.read_mods(None, cx)
-                                        }
-                                        cx.notify()
-                                    }))
-                            })),
+                            .children(
+                                [
+                                    (Section::Overview, "概览"),
+                                    (Section::Settings, "设置"),
+                                    (Section::Mods, "Mod 管理"),
+                                ]
+                                .map(|(tab, label)| {
+                                    Button::new(label)
+                                        .ghost()
+                                        .justify_start()
+                                        .when(self.tab == tab, |b| b.bg(t.accent))
+                                        .label(label)
+                                        .on_click(cx.listener(move |s, _, w, cx| {
+                                            if tab == Section::Settings {
+                                                s.show_settings(w, cx);
+                                                return;
+                                            }
+                                            s.tab = tab;
+                                            if tab == Section::Mods && s.list.is_none() {
+                                                s.read_mods(None, cx)
+                                            }
+                                            cx.notify()
+                                        }))
+                                }),
+                            ),
                     )
                     .child(body),
             )

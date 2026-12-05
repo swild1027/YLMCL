@@ -11,6 +11,7 @@ use tokio::runtime::Handle;
 pub(super) enum Tab {
     Overview,
     Terminal,
+    Players,
     Setup,
     Preferences,
     Duty,
@@ -20,7 +21,7 @@ impl EventEmitter<ToPlayer> for Workspace {}
 pub struct Workspace {
     pub(super) data: PathBuf,
     pub(super) service: Arc<AppService>,
-    runtime: Handle,
+    pub(super) runtime: Handle,
     window: AnyWindowHandle,
     pub(super) rows: Vec<ServerRow>,
     pub(super) selected: Option<String>,
@@ -29,6 +30,7 @@ pub struct Workspace {
     pub(super) status: Option<Status>,
     pub(super) journal: Journal,
     pub(super) tab: Tab,
+    pub(super) players: Option<Entity<super::players::Players>>,
     pub(super) duty: Entity<super::duty::Duty>,
     pub(super) command: Entity<InputState>,
     pub(super) filter: Entity<InputState>,
@@ -115,6 +117,7 @@ impl Workspace {
         let duty = cx.new(|cx| super::duty::Duty::new(data.clone(), runtime.clone(), w, cx));
         Self {
             duty,
+            players: None,
             data,
             service,
             runtime,
@@ -320,6 +323,7 @@ impl Workspace {
                     .detach()
                 }
             }
+            self.players = None;
             self.selected = id;
             self.tab = Tab::Overview;
             self.evidence = None;
