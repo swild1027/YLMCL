@@ -27,6 +27,7 @@ impl Portrait {
     }
     pub fn close_wardrobe(&mut self, cx: &mut Context<Self>) {
         self.wardrobe = false;
+        self.worker = None;
         self.reset = None;
         self.drag = None;
         self.switch_camera(cx)

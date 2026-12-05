@@ -2,6 +2,7 @@
 //! draws the newest request. No idle redraw timer, no game state in the view.
 mod font;
 mod gpu;
+mod inventory;
 mod mesh;
 mod pointer;
 mod preferences;
@@ -33,6 +34,7 @@ pub struct Portrait {
     target: Option<AppearanceTarget>,
     skin: Option<Arc<Skin>>,
     worker: Option<Renderer>,
+    inventory: std::rc::Rc<std::cell::RefCell<inventory::Surface>>,
     frame: Option<Arc<RenderImage>>,
     desired: Option<FrameSpec>,
     painted: Option<FrameSpec>,
@@ -95,6 +97,7 @@ impl Portrait {
             target: None,
             skin: None,
             worker: None,
+            inventory: Default::default(),
             frame: None,
             desired: None,
             painted: None,
@@ -118,6 +121,9 @@ impl Portrait {
         self.revision += 1;
         let rev = self.revision;
         self.error = None;
+        if let Some(old) = self.inventory.borrow_mut().release() {
+            retire_image(old, cx)
+        }
         if let Some(old) = self.skin.take() {
             retire_image(old.face.clone(), cx)
         }
@@ -179,6 +185,9 @@ impl Portrait {
         if !visible {
             self.stop_outside();
             self.worker = None;
+            if let Some(old) = self.inventory.borrow_mut().release() {
+                retire_image(old, cx)
+            }
             self.painted = None;
             self.desired = None;
             if let Some(frame) = self.frame.take() {
@@ -188,7 +197,11 @@ impl Portrait {
         cx.notify()
     }
     pub fn current_frame(&self) -> Option<Arc<RenderImage>> {
-        self.frame.clone()
+        if self.wardrobe {
+            self.frame.clone()
+        } else {
+            self.inventory.borrow().current()
+        }
     }
     pub fn clear_target(&mut self, cx: &mut Context<Self>) {
         self.target = None;
@@ -203,7 +216,12 @@ impl Portrait {
         self.draw(cx)
     }
     fn draw(&mut self, cx: &mut Context<Self>) {
-        if self.busy || !self.visible || self.error.is_some() || self.desired == self.painted {
+        if self.busy
+            || !self.visible
+            || !self.wardrobe
+            || self.error.is_some()
+            || self.desired == self.painted
+        {
             return;
         }
         let (Some(spec), Some(skin)) = (self.desired, self.skin.clone()) else {
@@ -229,7 +247,7 @@ impl Portrait {
                 .and_then(|r| r);
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
-                if s.visible {
+                if s.visible && s.wardrobe {
                     match result {
                         Ok((worker, frame)) => {
                             s.worker = Some(worker);
@@ -254,6 +272,93 @@ impl Portrait {
             });
         })
         .detach()
+    }
+    fn inventory_panel(&self, cx: &Context<Self>) -> Div {
+        let surface = self.inventory.clone();
+        let skin = self.skin.clone();
+        let view = cx.weak_entity();
+        let outside = self.outside;
+        div().size_full().child(
+            canvas(
+                |_, _, _| (),
+                move |bounds, (), window, cx| {
+                    // Read the most recent pointer at the frame's paint phase instead
+                    // of presenting a background result from an older input sample.
+                    let mut pointer = outside.unwrap_or_else(|| window.mouse_position());
+                    #[cfg(windows)]
+                    if window.is_window_active()
+                        && !window.is_window_hovered()
+                        && !cx.reduce_motion()
+                    {
+                        if let Ok(Some(point)) = Self::foreground_position(window) {
+                            pointer = point
+                        }
+                        if view
+                            .read_with(cx, |s, _| s.visible && s.outside_task.is_none())
+                            .unwrap_or(false)
+                        {
+                            let owner = view.clone();
+                            window.defer(cx, move |window, cx| {
+                                if !window.is_window_hovered() {
+                                    let _ = owner.update(cx, |s, cx| s.start_outside(window, cx));
+                                }
+                            });
+                        }
+                    }
+                    if let Some(skin) = &skin {
+                        let spec = Self::spec(bounds, pointer, window, cx);
+                        let mut surface = surface.borrow_mut();
+                        let result = surface.update(skin, spec).and_then(|old| {
+                            if let Some(image) = old {
+                                retire_image(image, cx)
+                            }
+                            #[cfg(windows)]
+                            if window.is_window_active()
+                                && !window.is_window_hovered()
+                                && !cx.reduce_motion()
+                                && surface.moving()
+                            {
+                                window.request_animation_frame()
+                            }
+                            if let Some(image) = surface.current() {
+                                window
+                                    .paint_image(
+                                        bounds,
+                                        bounds,
+                                        Default::default(),
+                                        image,
+                                        0,
+                                        false,
+                                    )
+                                    .map_err(|e| e.to_string())?
+                            }
+                            Ok(())
+                        });
+                        if let Err(e) = result {
+                            let owner = view.clone();
+                            cx.defer(move |cx| {
+                                let _ = owner.update(cx, |s, cx| {
+                                    s.error = Some(e);
+                                    cx.notify()
+                                });
+                            });
+                        }
+                    }
+                    window.on_mouse_event::<MouseMoveEvent>(move |_, phase, w, cx| {
+                        if phase == DispatchPhase::Capture
+                            && w.is_window_active()
+                            && !cx.reduce_motion()
+                        {
+                            let _ = view.update(cx, |s, cx| {
+                                s.stop_outside();
+                                cx.notify()
+                            });
+                        }
+                    });
+                },
+            )
+            .size_full(),
+        )
     }
     fn spec(bounds: Bounds<Pixels>, point: Point<Pixels>, window: &Window, cx: &App) -> FrameSpec {
         let width = f32::from(bounds.size.width);
@@ -304,25 +409,27 @@ impl Render for Portrait {
                 error
             };
         }
+        if !self.wardrobe {
+            return self.inventory_panel(cx);
+        }
         if let Some(frame) = &self.frame {
             panel = panel.child(img(frame.clone()).absolute().inset_0().size_full())
         }
-        let outside = self.outside;
-        let dressing = self.wardrobe.then_some((self.yaw, self.pitch, self.layers));
+        let (yaw, pitch, layers) = (self.yaw, self.pitch, self.layers);
         let preview = panel.child(
             canvas(
                 |_, _, _| (),
                 move |bounds, (), window, cx| {
-                    let mut spec = Self::spec(
-                        bounds,
-                        outside.unwrap_or_else(|| window.mouse_position()),
-                        window,
-                        cx,
-                    );
-                    if let Some((yaw, pitch, layers)) = dressing {
-                        spec.camera = Camera::Wardrobe { yaw, pitch };
-                        spec.layers = layers;
-                    }
+                    let spec = FrameSpec {
+                        width: (f32::from(bounds.size.width) * window.scale_factor())
+                            .round()
+                            .max(1.) as u32,
+                        height: (f32::from(bounds.size.height) * window.scale_factor())
+                            .round()
+                            .max(1.) as u32,
+                        camera: Camera::Wardrobe { yaw, pitch },
+                        layers,
+                    };
                     if view
                         .read_with(cx, |s, _| s.desired != Some(spec))
                         .unwrap_or(false)
@@ -332,54 +439,26 @@ impl Render for Portrait {
                             let _ = view.update(cx, |s, cx| s.request(spec, cx));
                         });
                     }
-                    #[cfg(windows)]
-                    if dressing.is_none()
-                        && !window.is_window_hovered()
-                        && window.is_window_active()
-                        && !cx.reduce_motion()
-                        && view
-                            .read_with(cx, |s, _| s.visible && s.outside_task.is_none())
-                            .unwrap_or(false)
-                    {
-                        // On Windows GPUI refreshes the window's hover flag on
-                        // WM_MOUSELEAVE; it does not dispatch a MouseExitEvent.
-                        let owner = view.clone();
-                        window.defer(cx, move |window, cx| {
-                            if !window.is_window_hovered() {
-                                let _ = owner.update(cx, |s, cx| s.start_outside(window, cx));
-                            }
-                        });
-                    }
-                    if dressing.is_some() {
-                        let owner = view.clone();
-                        window.on_mouse_event::<MouseUpEvent>(move |e, _, _, cx| {
-                            if e.button == MouseButton::Left {
-                                let _ = owner.update(cx, |s, _| s.drag = None);
-                            }
-                        });
-                    }
-                    window.on_mouse_event::<MouseMoveEvent>(move |event, phase, window, cx| {
+                    let owner = view.clone();
+                    window.on_mouse_event::<MouseUpEvent>(move |e, phase, _, cx| {
+                        if phase == DispatchPhase::Capture && e.button == MouseButton::Left {
+                            let _ = owner.update(cx, |s, _| s.drag = None);
+                        }
+                    });
+                    window.on_mouse_event::<MouseMoveEvent>(move |event, phase, _, cx| {
                         if phase == DispatchPhase::Capture {
-                            if dressing.is_some() {
-                                let _ = view.update(cx, |s, cx| {
-                                    if let Some((origin, yaw, pitch)) = s.drag {
-                                        if event.pressed_button != Some(MouseButton::Left) {
-                                            s.drag = None;
-                                            return;
-                                        }
-                                        s.yaw = yaw + f32::from(event.position.x - origin.x) * 0.7;
-                                        s.pitch = (pitch
-                                            - f32::from(event.position.y - origin.y) * 0.4)
-                                            .clamp(-65., 65.);
-                                        cx.notify()
-                                    }
-                                });
-                                return;
-                            }
-                            let spec = Self::spec(bounds, event.position, window, cx);
                             let _ = view.update(cx, |s, cx| {
-                                s.stop_outside();
-                                s.request(spec, cx)
+                                if let Some((origin, yaw, pitch)) = s.drag {
+                                    if event.pressed_button != Some(MouseButton::Left) {
+                                        s.drag = None;
+                                        return;
+                                    }
+                                    s.yaw = yaw + f32::from(event.position.x - origin.x) * 0.7;
+                                    s.pitch = (pitch
+                                        - f32::from(event.position.y - origin.y) * 0.4)
+                                        .clamp(-65., 65.);
+                                    cx.notify()
+                                }
                             });
                         }
                     });
@@ -387,11 +466,7 @@ impl Render for Portrait {
             )
             .size_full(),
         );
-        if self.wardrobe {
-            self.wardrobe_view(preview, window, cx)
-        } else {
-            preview
-        }
+        self.wardrobe_view(preview, window, cx)
     }
 }
 
