@@ -104,7 +104,7 @@ impl JarIndex {
 impl Drop for JarIndex {
     fn drop(&mut self) {
         if std::env::var_os("YLMCL_TRACE_JAR_INDEX").as_deref() == Some("1".as_ref()) {
-            eprintln!(
+            crate::diagnostic!(
                 "jar description index: hits={} archive_reads={}",
                 self.hits.get_mut(),
                 self.reads.get_mut()

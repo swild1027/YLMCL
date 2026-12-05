@@ -537,7 +537,7 @@ pub(crate) fn recover(
             // produces; saying so out loud keeps the reason visible when
             // someone wonders why a "finished" install was rolled back.
             if marker_matches(&record).unwrap_or(false) {
-                eprintln!(
+                ylmcl_storage::diagnostic!(
                     "natives recovery: the marker bytes match but transaction {} never committed; \
                      rolling the natives back",
                     record.transaction_id

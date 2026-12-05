@@ -8,6 +8,17 @@
 //! same-volume temporary files, SHA-1 verification, atomic replacement, JSON
 //! transactions, and crash-recoverable install transactions.
 
+/// Emit optional host diagnostics without making console availability part of
+/// a file/transfer transaction. Keep business errors and durable receipts on
+/// their normal channels. In particular a GUI may inherit a closed stderr pipe.
+#[macro_export]
+macro_rules! diagnostic {
+    ($($arg:tt)*) => {{
+        use ::std::io::Write as _;
+        let _ = ::std::writeln!(::std::io::stderr().lock(), $($arg)*);
+    }};
+}
+
 pub mod atomic;
 pub mod checksum;
 pub mod copy_hash;

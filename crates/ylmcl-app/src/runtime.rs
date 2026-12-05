@@ -1433,7 +1433,7 @@ async fn monitor_session(
             }
         }
         Err(error) => {
-            eprintln!(
+            ylmcl_storage::diagnostic!(
                 "session {} could not be waited on: {error}",
                 record.session_id
             );
@@ -1450,7 +1450,7 @@ async fn monitor_session(
     record.exit_code = exit_code;
     record.ended_unix_ms = Some(now_unix_ms());
     if let Err(error) = write_session(&scope, &record).await {
-        eprintln!(
+        ylmcl_storage::diagnostic!(
             "session {} could not persist its terminal state: {error}",
             record.session_id
         );
@@ -1472,8 +1472,8 @@ async fn maintain_session_log(log: &Arc<Mutex<SessionLog>>) {
     let log = Arc::clone(log);
     match tokio::task::spawn_blocking(move || log.lock().unwrap().maintain()).await {
         Ok(Ok(())) => {}
-        Ok(Err(error)) => eprintln!("session log redaction failed: {error}"),
-        Err(error) => eprintln!("session log worker failed: {error}"),
+        Ok(Err(error)) => ylmcl_storage::diagnostic!("session log redaction failed: {error}"),
+        Err(error) => ylmcl_storage::diagnostic!("session log worker failed: {error}"),
     }
 }
 

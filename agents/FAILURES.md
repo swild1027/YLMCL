@@ -600,3 +600,7 @@ Windows release 同一个 32 MiB 压缩 DLL，最初直接流式复制时分配�
 ## F125 · Windows 离开窗口的消息不等于 GPUI 的 MouseExitEvent
 
 在 GPUI Kit 0.12 / Windows 上，应用仍是前台时将指针分别移到窗口左右两侧，初版原生侧栏人物的两张裁图完全相同。该版本平台的 WM_MOUSELEAVE 只改变窗口 hover 状态并触发刷新，并不向元素派发 MouseExitEvent。修正从这次刷新接管窗外跟随，继续复用宿主的可见、非最小化且前台 HWND 复核；回到窗口由真实事件接管。不安装全局钩子，不保存坐标。920×640 逻辑像素的真窗复测两侧人物区域 9,156 像素发生变化，证据在 `lab/diagnostics/runs/gpui-native-pilot/avatar/gestures.json` 及对应 PNG。
+
+## F126 · 标准错误管道断开会把可恢复的下载变成安装 panic
+
+原生窗口中的 Fabric 1.21.1 安装第一次因来源冷却未提交，保留失败任务；重开后重试同一任务，第 2 次执行回执则是 `failed printing to stderr: 管道正在被关闭。 (os error 232)`，不是上次的网络错误。共享下载器的冷却公告用 `eprintln!`，它在继承的 stderr 管道失去读端时可以 panic。针对这条路径的回环测试先通过 stdin 握手确保父进程已关闭 stderr 读端，再触发冷却公告：旧实现只有正常管道通过；改为可丢弃的控制台输出后，断管道也能从健康来源完成 SHA-1 校验，所有来源冷却时仍报告真实失败、不发布文件。诊断输出不是事务回执。见 `crates/ylmcl-download/tests/download.rs` 的 `closed_diagnostic_pipe_preserves_verified_transfer`；实物与前后测试日志在本机 `lab/diagnostics/runs/gpui-native-pilot/operator/`。

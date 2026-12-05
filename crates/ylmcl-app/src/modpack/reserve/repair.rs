@@ -345,7 +345,7 @@ async fn apply_confirmed(
     }
     let committed = tx.commit_retained().await.map_err(error)?;
     if let Err(e) = committed.cleanup().await {
-        eprintln!("修复已提交，临时目录将在恢复时继续清理：{e}");
+        ylmcl_storage::diagnostic!("修复已提交，临时目录将在恢复时继续清理：{e}");
     }
     Ok(count)
 }

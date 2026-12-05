@@ -532,7 +532,7 @@ impl DownloadManager {
                             .insert(cache, (policy, Instant::now()));
                     }
                 }
-                Err(error) => eprintln!("warning: download cache gc failed: {error}"),
+                Err(error) => ylmcl_storage::diagnostic!("warning: download cache gc failed: {error}"),
                 _ => {}
             }
             result
@@ -1017,7 +1017,7 @@ impl DownloadManager {
         let mut available = loop {
             let now = Instant::now();
             for host in self.runtime.health.take_announcements(now) {
-                eprintln!(
+                ylmcl_storage::diagnostic!(
                     "download source cooling down: {} for {}s (level {})",
                     host.host,
                     host.remaining.as_secs(),
@@ -1057,7 +1057,7 @@ impl DownloadManager {
             }
             let sleep_for = earliest + Duration::from_millis(20);
             if self.config.verbose {
-                eprintln!(
+                ylmcl_storage::diagnostic!(
                     "waiting {} ms for a cooling download source to return",
                     sleep_for.as_millis()
                 );
@@ -1106,7 +1106,7 @@ impl DownloadManager {
                 }
 
                 if self.config.verbose {
-                    eprintln!("download source attempt: {diagnostic}");
+                    ylmcl_storage::diagnostic!("download source attempt: {diagnostic}");
                 }
                 attempts += 1;
                 let result = loop {
@@ -1203,7 +1203,7 @@ impl DownloadManager {
                             .flatten()
                         {
                             self.runtime.admission.cooling(responding_source);
-                            eprintln!(
+                            ylmcl_storage::diagnostic!(
                                 "download source cooled down: {} for {}s after repeated failures",
                                 responding_source,
                                 cooldown.as_secs()
@@ -2093,7 +2093,7 @@ impl PartState {
 
     async fn cleanup_published(&self) {
         if let Err(error) = self.discard().await {
-            eprintln!(
+            ylmcl_storage::diagnostic!(
                 "warning: downloaded file was published; partial-file cleanup failed: {error}"
             );
         }

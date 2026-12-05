@@ -1430,3 +1430,80 @@ async fn low_rate_wait_holds_a_bounded_slot_and_both_waits_cancel_promptly() {
         assert!(!dir.path().join(format!("slow-{index}")).exists());
     }
 }
+
+/// An optional console observer may disappear while a GUI-owned install is
+/// running. A cooldown announcement must not replace the transfer result.
+#[tokio::test]
+async fn closed_diagnostic_pipe_preserves_verified_transfer() {
+    use std::io::{Read, Write};
+    use std::process::{Command, Stdio};
+    const CHILD: &str = "YLMCL_TEST_CLOSED_DIAGNOSTIC_PIPE";
+    if std::env::var_os(CHILD).is_none() {
+        let mut child = Command::new(std::env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "closed_diagnostic_pipe_preserves_verified_transfer",
+                "--nocapture",
+            ])
+            .env(CHILD, "1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        drop(child.stderr.take().unwrap());
+        child.stdin.take().unwrap().write_all(b"!").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(
+            output.status.success(),
+            "child {:?}: {}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout)
+        );
+        return;
+    }
+    let mut ready = [0];
+    std::io::stdin().read_exact(&mut ready).unwrap();
+    assert_eq!(ready, *b"!");
+    let server = MockServer::start().await;
+    let dir = temp_dir();
+    let manager = DownloadManager::with_health(
+        config(),
+        SourceHealthConfig {
+            failure_threshold: 1,
+            cooldown_base: Duration::from_secs(120),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let primary = server.url("/fail");
+    assert!(manager
+        .health()
+        .record_failure(&primary, Instant::now())
+        .is_some());
+    let mut request = spec(&server, &["/ok"], b"hello world");
+    request.sources = vec![
+        primary.clone(),
+        server.url("/ok").replace("127.0.0.1", "localhost"),
+    ];
+    let dest = dir.path().join("verified.bin");
+    manager
+        .download(&request, &dest, DownloadOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"hello world");
+    assert_eq!(server.hits("/fail"), 0);
+    // A disconnected diagnostic observer must not suppress a real failure.
+    request.sources = vec![primary];
+    assert!(matches!(
+        manager
+            .download(
+                &request,
+                &dir.path().join("blocked.bin"),
+                DownloadOptions::default()
+            )
+            .await,
+        Err(DownloadError::AllSourcesCooling { .. })
+    ));
+    assert!(!dir.path().join("blocked.bin").exists());
+}

@@ -81,7 +81,7 @@ impl InstallTiming {
     fn report(&self) {
         let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
         let (manifest_writes, manifest_nanos) = ylmcl_storage::manifest_timing();
-        eprintln!(
+        ylmcl_storage::diagnostic!(
             "ylmcl timing: total={:.1}ms fetch={:.1}ms stage={:.1}ms inventory={:.1}ms hydrate={:.1}ms commit={:.1}ms manifest={:.1}ms/{}writes",
             millis(self.started.elapsed().as_nanos() as u64),
             millis(self.fetch_nanos.load(Ordering::Relaxed)),
@@ -981,7 +981,7 @@ impl InstallOrchestrator {
                         // The marker never landed, so the natives must go back.
                         if let Some(journal) = natives_slot.take() {
                             if let Err(rollback) = journal.rollback() {
-                                eprintln!(
+                                ylmcl_storage::diagnostic!(
                                     "warning: restoring the previous natives failed: {rollback}"
                                 );
                             }
@@ -1000,7 +1000,7 @@ impl InstallOrchestrator {
                 if let Some(journal) = natives_slot.take() {
                     if let Err(error) = journal.finish() {
                         participants_settled = false;
-                        eprintln!(
+                        ylmcl_storage::diagnostic!(
                             "warning: dropping the previous natives failed; the next run                              finishes the cleanup: {error}"
                         );
                     }
@@ -1057,7 +1057,7 @@ impl InstallOrchestrator {
                 }
                 if let Some(journal) = natives_slot.take() {
                     if let Err(rollback) = journal.rollback() {
-                        eprintln!("warning: restoring the previous natives failed: {rollback}");
+                        ylmcl_storage::diagnostic!("warning: restoring the previous natives failed: {rollback}");
                     }
                 }
                 // Cancellation is a first-class terminal outcome, not a
@@ -1128,13 +1128,13 @@ impl InstallOrchestrator {
         let natives_root = input.plan.layout.cache_dir.join("natives");
         match natives::recover(&state_dir, &natives_root) {
             Ok(Some(natives::NativesRecovery::Committed)) => {
-                eprintln!("natives recovery: kept the tree the finished commit published");
+                ylmcl_storage::diagnostic!("natives recovery: kept the tree the finished commit published");
             }
             Ok(Some(natives::NativesRecovery::RolledBack)) => {
-                eprintln!("natives recovery: restored the previous natives tree");
+                ylmcl_storage::diagnostic!("natives recovery: restored the previous natives tree");
             }
             Ok(Some(natives::NativesRecovery::Orphaned { journal, .. })) => {
-                eprintln!(
+                ylmcl_storage::diagnostic!(
                     "natives recovery: the owning transaction was already settled; kept the live tree \
                      and quarantined the journal at {}",
                     journal.display()
@@ -2983,7 +2983,7 @@ fn quarantine_transactions(dirs: &[PathBuf], destination: &Path) -> QuarantineRe
         return result;
     }
     if let Err(error) = std::fs::create_dir_all(destination) {
-        eprintln!(
+        ylmcl_storage::diagnostic!(
             "warning: cannot create quarantine {}: {error}",
             destination.display()
         );
@@ -3002,7 +3002,7 @@ fn quarantine_transactions(dirs: &[PathBuf], destination: &Path) -> QuarantineRe
         }
         match ylmcl_storage::atomic::atomic_replace_blocking(source, &target) {
             Ok(()) => {
-                eprintln!(
+                ylmcl_storage::diagnostic!(
                     "warning: quarantined unrecoverable transaction {} -> {}",
                     source.display(),
                     target.display()
@@ -3010,7 +3010,7 @@ fn quarantine_transactions(dirs: &[PathBuf], destination: &Path) -> QuarantineRe
                 result.moved.push(target);
             }
             Err(error) => {
-                eprintln!("warning: cannot quarantine {}: {error}", source.display());
+                ylmcl_storage::diagnostic!("warning: cannot quarantine {}: {error}", source.display());
                 result.left_behind.push(source.clone());
             }
         }

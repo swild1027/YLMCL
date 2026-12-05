@@ -329,12 +329,12 @@ async fn prepare(
             // Donors are optional. A damaged registry must not make a valid
             // installation impossible or hide an error in its own target.
             let mut dirs = crate::version_pools::registered_paths(&data).unwrap_or_else(|e| {
-                eprintln!("cannot read external asset roots: {}", e.message);
+                ylmcl_storage::diagnostic!("cannot read external asset roots: {}", e.message);
                 vec![]
             });
             match crate::instances::load_registry(&data) {
                 Ok(registry) => dirs.extend(registry.instances.iter().map(|i| i.game_dir())),
-                Err(e) => eprintln!("cannot read instance asset roots: {}", e.message),
+                Err(e) => ylmcl_storage::diagnostic!("cannot read instance asset roots: {}", e.message),
             }
             ylmcl_download::materials::AssetObjectSources::from_game_dirs(dirs)
         })
@@ -943,7 +943,7 @@ pub(crate) async fn run(
                 if let Err(error) =
                     crate::instances::record_install(instance, &outcome, isolated).await
                 {
-                    eprintln!(
+                    ylmcl_storage::diagnostic!(
                         "instance {} installed, but its record could not be updated: {error}",
                         instance.id()
                     );

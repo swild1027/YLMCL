@@ -275,7 +275,7 @@ fn record_equipped(
         Ok(())
     };
     if let Err(error) = archive() {
-        eprintln!("Could not retain account skin history: {error}");
+        ylmcl_storage::diagnostic!("Could not retain account skin history: {error}");
     }
     let digest = equipped
         .png
@@ -338,7 +338,7 @@ async fn synchronize(
         let _guard = guard;
         let equipped = Equipped { png, model };
         if let Err(error) = record_equipped(&data, &file, &name, &equipped) {
-            eprintln!("Could not write equipped skin cache: {error}");
+            ylmcl_storage::diagnostic!("Could not write equipped skin cache: {error}");
         }
         equipped
     })
@@ -364,7 +364,7 @@ pub(crate) fn warm_equipped_skin(data: Option<&Path>, account: &AccountSummary) 
         )
         .await
         {
-            eprintln!("Could not warm account skin cache: {error}");
+            ylmcl_storage::diagnostic!("Could not warm account skin cache: {error}");
         }
     });
 }
