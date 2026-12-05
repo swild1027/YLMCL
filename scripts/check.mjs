@@ -19,16 +19,21 @@ export function checksFor(scope, packageName) {
       ? [task(windowsShell, ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', 'scripts/stage-native.test.ps1'])] : []),
   ];
   const packages = packageName ? ['-p', packageName] : ['--workspace'];
+  const rustTests = selectors => [
+    task('cargo', ['nextest', 'run', '--config-file', '.config/nextest.toml', ...selectors, '--locked']),
+    task('cargo', ['test', ...selectors, '--locked', '--doc', '--', '--test-threads=1']),
+  ];
+  const nativeManifest = ['--manifest-path', 'frontend/src-tauri/Cargo.toml'];
   const rust = [
     task('cargo', ['fmt', ...(packageName ? packages : ['--all']), '--check']),
-    task('cargo', ['test', ...packages, '--locked', '--', '--test-threads=1']),
+    ...rustTests(packages),
     task('cargo', ['clippy', ...packages, '--all-targets', '--locked', '--', '-D', 'warnings']),
   ];
   const frontend = [task('pnpm', ['test'], 'frontend'), task('pnpm', ['build'], 'frontend')];
   const native = [
-    task('cargo', ['fmt', '--manifest-path', 'frontend/src-tauri/Cargo.toml', '--check']),
+    task('cargo', ['fmt', ...nativeManifest, '--check']),
     task('pnpm', ['build:native'], 'frontend'),
-    task('cargo', ['test', '--manifest-path', 'frontend/src-tauri/Cargo.toml', '--locked', '--', '--test-threads=1']),
+    ...rustTests(nativeManifest),
   ];
   const browser = [task('node', ['tests/browser.mjs'], 'frontend')];
   const jvm = task('node', ['scripts/check-launch-jvm.mjs']);

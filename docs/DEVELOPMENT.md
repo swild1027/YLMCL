@@ -7,22 +7,37 @@
 | 本次改动 | 范围或命令 | 覆盖 |
 | --- | --- | --- |
 | 规则、文档、仓库脚本 | `--scope repository` | Git、文档链接与档案、工具回归、Windows 工件暂存 |
-| 单个 Rust 包内部行为 | `--scope rust --package ylmcl-core`（换成实际包名） | 该包的 fmt、测试、Clippy |
+| 单个 Rust 包内部行为 | `--scope rust --package ylmcl-core`（换成实际包名） | 该包的 fmt、nextest、doctest、Clippy |
 | 根 Rust 跨包改动 | `--scope rust` | 根 workspace 全部包 |
 | React 展示与选择 | `--scope frontend` | 前端测试及 preview 构建 |
-| 桌面壳或原生接线 | `--scope native` | native 前端构建、独立 Tauri 格式、单测及集成测试 |
+| 桌面壳或原生接线 | `--scope native` | native 前端构建、独立 Tauri 格式、nextest 和 doctest |
 | 浏览器交互、IPC 调用流程 | `--scope browser` | 独立 Vite 端口上的 preview 与 native IPC 桩回归 |
 | 完整 CI 范围 | `--scope all` | repository、rust、frontend、native、真 JVM 兼容检查（JDK 17） |
 
-改 wire 时按[接口索引](INTERFACES.md)查实际消费者，补跑相应范围。迭代单个 Rust 用例可直接运行 `cargo test --locked -p <包名> <测试名>`。浏览器检查使用 frontend 锁文件中的 Playwright。在 frontend 执行 `pnpm exec playwright install chromium` 准备浏览器；如需复用外部安装，可设置 `PLAYWRIGHT_MODULE` 和 `BROWSER_EXECUTABLE`。
+改 wire 时按[接口索引](INTERFACES.md)查实际消费者，补跑相应范围。浏览器检查使用 frontend 锁文件中的 Playwright。在 frontend 执行 `pnpm exec playwright install chromium` 准备浏览器；如需复用外部安装，可设置 `PLAYWRIGHT_MODULE` 和 `BROWSER_EXECUTABLE`。
+
+### Rust 测试与诊断
+
+`--scope rust` 和 `--scope native` 默认用 [cargo-nextest](https://nexte.st/docs/installation/pre-built-binaries/) 执行单元和集成测试；安装后用 `cargo nextest --version` 验证，CI 固定 `0.9.152`。在根目录可用 `cargo nextest run --locked -p ylmcl-core --test launch_plan` 单跑启动计划测试。独立 Tauri 工作区由检查脚本显式加载同一份 [.config/nextest.toml](../.config/nextest.toml)。
+
+默认并发 4、零重试；慢用例在 60 秒开始报告、5 分钟终止。若用例争用同一目录、端口或外部资源，先确认冲突，再做隔离或按组限流，不用重试掩盖抖动。两个工作区各写 `target/nextest/default/junit.xml`，CI 保留报告。Nextest 不运行 doctest，检查脚本继续用 `cargo test --doc`；真实 JVM、故障注入和 Windows 真窗仍走原验收入口。
+
+### Rust 依赖审计
+
+CI 独立运行 [cargo-deny](https://embarkstudios.github.io/cargo-deny/cli/index.html)，固定 `0.22.3`。根工作区和 Tauri 分别用自己的锁文件，共用 [deny.toml](../deny.toml)；按 Windows x64 MSVC 目标解析，含可选 features。它不是本地编译或测试的前置依赖。安装后可以在仓根重跑：
+
+```powershell
+cargo deny --locked --config deny.toml --manifest-path Cargo.toml check advisories bans sources
+cargo deny --locked --config deny.toml --manifest-path frontend/src-tauri/Cargo.toml check advisories bans sources
+```
+
+CI 阻断未批准的 registry 和 Git 来源；重复版本只告警。RustSec 结果先单独报告，不忽略任何公告，也不让已有发现阻断不相关变更。许可证暂做清单，不代替分发许可判断：将上述命令的 `check advisories bans sources` 换成 `list --format json --layout crate` 即可分别导出两边清单。
 
 ### 可选开发工具
 
 | 工具 | 什么时候用 |
 | --- | --- |
 | `jq` | 一次性筛选 JSON 字段，不代替 `fd` 找路径或 `rg` 查文本，不是构建或 CI 依赖。Windows 可按 [jq 官方说明](https://jqlang.org/download/#windows)执行 `winget install --id jqlang.jq --exact --source winget`。安装后开新终端检查 `jq --version`；实例如 `cargo metadata --locked --no-deps --format-version 1 \| jq -r '.packages[].name'`。没有 `jq` 时，PowerShell 可用 `ConvertFrom-Json`。 |
-| `cargo-nextest` | 本地可用 `cargo nextest run --locked -p ylmcl-core --retries 0`（换实际包名）试跑，不代替 `--scope rust` 或 `--scope native`。做性能对照时固定包、features 和测试目标，先预热同一工作树的构建缓存，再比较现行串行 `cargo test` 和显式并发数的 nextest；分别核对通过、忽略和失败的用例。`nextest` 不运行 doctest，如该范围包含 doctest，用 `cargo test --locked -p <包名> --doc` 单独保留覆盖。进程隔离不能隔离共享目录、端口或外部服务；查明冲突后再限流，不用重试掩盖抖动。 |
-| `cargo-deny` | 尚未接入；如果要落地依赖审计，先确定许可证、依赖来源和例外规则，再基于锁文件检查并决定哪些结果应阻断 CI。 |
 
 要单独对照 React Compiler，在 `frontend/` 运行 `node tests/react-compiler-performance.mjs`。它用相同的启动历史组件、输入和 Chromium，对比启用正式配置与不启用编译器时的重复计算，并核对 DOM 和选中记录。时间仅用于同机观察，不是整机性能指标。
 
@@ -92,7 +107,7 @@ node scripts/server-suite-window-smoke.mjs $desktopExe $signedSuiteZip $qaDirect
 
 Windows x64 自动补装 Java（玩家启动、加载器安装器、服主建服）优先沿用可用的本机运行时。需要联网时，Temurin 发布包在 GitHub 与清华、科大、南阳理工镜像间比较，Azul Zulu 的正式版也可作为独立候选。启动器并行抽样 ZIP 正文，每条样本最多 64 KiB、等待最多 4 秒，按估计完成时间排序，完整包只顺序下载。HTTP 探活不是验证；Temurin 以 Adoptium 的大小与 SHA-256 为准，Zulu 以官方 SHA-256 为准，并用已测线路确认实际字节长度。断点和缓存按 SHA-256 区分发行包。手动选定具体发行版，只在同一文件的线路间切换，不改发行版。
 
-常规 Java 测试：`cargo test --locked -p ylmcl-app --lib java`。显式联网验收（临时独立资料、实际下载、探测并执行 Windows Java 8）：`cargo test --locked -p ylmcl-app --lib java_install::tests::public_catalog_installs_java8 -- --ignored --exact --nocapture`。测速仅反映当前网络，镜像没同步时保留原站；不要把目录页、旧版 Oracle JDK 或 Linux 软件仓库当 Windows ZIP 的备用线路。
+常规 Java 测试：`cargo nextest run --locked -p ylmcl-app --lib java`。显式联网验收（临时独立资料、实际下载、探测并执行 Windows Java 8）：`cargo test --locked -p ylmcl-app --lib java_install::tests::public_catalog_installs_java8 -- --ignored --exact --nocapture`。测速仅反映当前网络，镜像没同步时保留原站；不要把目录页、旧版 Oracle JDK 或 Linux 软件仓库当 Windows ZIP 的备用线路。
 
 ## 启动兼容回归
 

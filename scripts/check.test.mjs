@@ -6,9 +6,15 @@ import { checksFor } from './check.mjs';
 
 test('all checks cover both Rust workspaces, frontend and repository guards', () => {
   const tasks = checksFor('all');
-  assert.ok(tasks.some(t => t.command === 'cargo' && t.args.includes('--workspace')));
-  assert.ok(tasks.some(t => t.args.includes('frontend/src-tauri/Cargo.toml')
-    && t.args.includes('test') && !t.args.includes('--lib')));
+  const rustTests = tasks.filter(t => t.command === 'cargo' && ['nextest', 'test'].includes(t.args[0]));
+  assert.equal(rustTests.length, 4);
+  for (const selector of ['--workspace', 'frontend/src-tauri/Cargo.toml']) {
+    const matching = rustTests.filter(t => t.args.includes(selector));
+    assert.equal(matching.length, 2);
+    assert.ok(matching.some(t => t.args[0] === 'nextest' && t.args[1] === 'run'
+      && t.args.includes('.config/nextest.toml') && !t.args.includes('--lib') && !t.args.includes('--doc')));
+    assert.ok(matching.some(t => t.args[0] === 'test' && t.args.includes('--doc')));
+  }
   assert.ok(tasks.some(t => t.cwd === 'frontend' && t.args.includes('build:native')));
   assert.ok(tasks.some(t => t.args.includes('scripts/git-doctor.mjs')));
   if (process.platform === 'win32') {
@@ -43,7 +49,8 @@ test('a package check narrows every Rust command and preserves the workspace che
   assert.equal(plan.status, 0, plan.stderr);
   assert.deepEqual(plan.stdout.trim().split(/\r?\n/), [
     '[.] cargo fmt -p ylmcl-core --check',
-    '[.] cargo test -p ylmcl-core --locked -- --test-threads=1',
+    '[.] cargo nextest run --config-file .config/nextest.toml -p ylmcl-core --locked',
+    '[.] cargo test -p ylmcl-core --locked --doc -- --test-threads=1',
     '[.] cargo clippy -p ylmcl-core --all-targets --locked -- -D warnings',
   ]);
   assert.throws(() => checksFor('all', 'ylmcl-core'), /--scope rust/);
