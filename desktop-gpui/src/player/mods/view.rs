@@ -1,0 +1,717 @@
+use super::*;
+use gpui_kit::{
+    assets::IconName,
+    component::{Icon, button::ButtonVariant},
+};
+use std::ops::Range;
+
+const ROW_HEIGHT: f32 = 68.0;
+
+fn muted(text: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .min_w_0()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(text.into())
+}
+fn heading(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_lg()
+        .font_weight(FontWeight::SEMIBOLD)
+        .child(text.into())
+}
+fn status(id: &'static str, text: String, alert: bool, cx: &App) -> impl IntoElement {
+    div()
+        .id(id)
+        .role(if alert { Role::Alert } else { Role::Status })
+        .aria_label(text.clone())
+        .test_support()
+        .text_sm()
+        .text_color(if alert {
+            cx.theme().danger
+        } else {
+            cx.theme().muted_foreground
+        })
+        .child(text)
+}
+
+impl ModDesk {
+    fn filter_strip(&self, cx: &mut Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
+            .children(FILTERS.into_iter().enumerate().map(|(i, filter)| {
+                let count = if self.listing.is_none()
+                    || filter == Filter::Updates && self.updates.is_none()
+                {
+                    "—".into()
+                } else {
+                    self.filtered_counts[i].to_string()
+                };
+                Button::new(filter.id())
+                    .ghost()
+                    .label(format!("{} · {count}", filter.label()))
+                    .selected(self.filter == filter)
+                    .on_click(cx.listener(move |s, _, _, cx| {
+                        if s.filter != filter {
+                            s.filter = filter;
+                            s.index(true, cx);
+                            cx.notify();
+                        }
+                    }))
+            }))
+            .child(div().flex_1())
+            .child(
+                Button::new("check-mod-updates")
+                    .outline()
+                    .label("检查兼容更新")
+                    .disabled(
+                        self.blocked()
+                            || !self.updates_allowed()
+                            || self
+                                .listing
+                                .as_ref()
+                                .is_none_or(|v| v.listing.rows.is_empty()),
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| s.check_updates(cx))),
+            )
+    }
+    fn bulk(&self, cx: &mut Context<Self>) -> Div {
+        let visible = self
+            .visible_snapshot()
+            .filter(|r| self.selected.contains(&r.row_id))
+            .collect::<Vec<_>>();
+        let all = !self.visible_rows.is_empty() && visible.len() == self.visible_rows.len();
+        let blocked = self.blocked();
+        let mut pane = div().flex().flex_wrap().gap_2().items_center().child(
+            Button::new("select-visible-mods")
+                .ghost()
+                .label(if all {
+                    "取消全选可见项"
+                } else {
+                    "选择全部可见项"
+                })
+                .disabled(blocked || self.visible_rows.is_empty())
+                .on_click(cx.listener(move |s, _, _, cx| {
+                    let ids = s
+                        .visible_snapshot()
+                        .map(|r| r.row_id.clone())
+                        .collect::<Vec<_>>();
+                    if all {
+                        for id in ids {
+                            s.selected.remove(&id);
+                        }
+                    } else {
+                        s.selected.extend(ids);
+                    }
+                    cx.notify();
+                })),
+        );
+        if !visible.is_empty() && self.writable() {
+            pane = pane.child(muted(format!("已选 {} 项", visible.len()), cx));
+            for (id, label, enable) in [
+                ("enable-selected-mods", "启用所选", true),
+                ("disable-selected-mods", "停用所选", false),
+            ] {
+                let disabled = blocked || visible.iter().all(|r| r.enabled == enable);
+                pane = pane.child(
+                    Button::new(id)
+                        .outline()
+                        .label(label)
+                        .disabled(disabled)
+                        .on_click(cx.listener(move |s, _, _, cx| {
+                            let rows = s
+                                .visible_snapshot()
+                                .filter(|r| r.enabled != enable && s.selected.contains(&r.row_id))
+                                .map(|r| (r.row_id.clone(), r.file_name.clone()))
+                                .collect::<Vec<_>>();
+                            if !rows.is_empty() {
+                                s.change(Change::Power(rows, enable), cx);
+                            }
+                        })),
+                );
+            }
+        }
+        pane
+    }
+    fn artwork(&self, r: &LocalModRow, cx: &mut Context<Self>) -> Div {
+        let artwork = self.art.read(cx);
+        let raster = r
+            .metadata
+            .icon_digest
+            .as_deref()
+            .and_then(Gallery::raster_key);
+        let icon = artwork
+            .loaded(r.project_icon_url.as_deref())
+            .or_else(|| artwork.loaded(raster.as_deref()));
+        let remote = r
+            .project_icon_url
+            .as_ref()
+            .filter(|id| !artwork.knows(id))
+            .cloned();
+        let local = r
+            .metadata
+            .icon_digest
+            .as_ref()
+            .zip(raster.as_ref())
+            .filter(|(_, key)| !artwork.knows(key))
+            .map(|(digest, _)| digest.clone());
+        if remote.is_some() || local.is_some() {
+            let gallery = self.art.clone();
+            let data = self.data.clone();
+            cx.defer(move |cx| {
+                gallery.update(cx, |gallery, cx| {
+                    if let Some(digest) = local {
+                        gallery.want_raster(&data, &digest, cx);
+                    }
+                    gallery.want(remote.as_deref(), cx);
+                })
+            });
+        }
+        let tile = div()
+            .size(px(36.))
+            .rounded(cx.theme().radius)
+            .bg(cx.theme().secondary)
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .justify_center();
+        match icon {
+            Some(icon) => tile.child(img(icon).size_full().object_fit(ObjectFit::Contain)),
+            None => tile.child(
+                Icon::new(IconName::Box)
+                    .size(px(19.))
+                    .text_color(cx.theme().muted_foreground),
+            ),
+        }
+    }
+    fn mod_row(&self, row: &LocalModRow, cx: &mut Context<Self>) -> Div {
+        let update = self
+            .updates
+            .as_ref()
+            .and_then(|checks| checks.get(&row.row_id));
+        let id = &row.row_id;
+        let picked = self.selected.contains(id);
+        let enabled = row.enabled;
+        let file_first = cx
+            .global::<crate::preferences::Preferences>()
+            .mod_file_first;
+        let (title, subtitle) = if file_first {
+            (&row.file_name, &row.metadata.name)
+        } else {
+            (&row.metadata.name, &row.file_name)
+        };
+        let title = title.clone();
+        let version = row.metadata.version.as_deref().unwrap_or("");
+        let mut main = div()
+            .h(px(ROW_HEIGHT))
+            .flex()
+            .items_center()
+            .gap_2()
+            .px_2()
+            .min_w_0()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .when(picked, |d| d.bg(cx.theme().secondary))
+            .child(
+                Checkbox::new(SharedString::from(format!("select-mod:{id}")))
+                    .aria_label(format!("选择 {}", row.metadata.name))
+                    .checked(picked)
+                    .disabled(self.blocked())
+                    .on_click(cx.listener({
+                        let id = id.clone();
+                        move |s, v, _, cx| {
+                            if *v {
+                                s.selected.insert(id.clone());
+                            } else {
+                                s.selected.remove(&id);
+                            }
+                            cx.notify();
+                        }
+                    })),
+            )
+            .child(self.artwork(row, cx))
+            .child(
+                div()
+                    .min_w_0()
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .truncate()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title.clone()),
+                            )
+                            .when(!version.is_empty(), |d| {
+                                d.child(muted(version.to_owned(), cx).truncate())
+                            }),
+                    )
+                    .child(
+                        muted(
+                            if subtitle == &title {
+                                row.metadata.description.clone().unwrap_or_default()
+                            } else {
+                                subtitle.clone()
+                            },
+                            cx,
+                        )
+                        .truncate(),
+                    ),
+            );
+        if update.is_some_and(|u| u.state == ModUpdateState::UpdateAvailable) {
+            let record = row.clone();
+            let proposal = update.cloned().expect("shown candidate");
+            main = main.child(
+                Button::new(SharedString::from(format!("review-mod:{id}")))
+                    .ghost()
+                    .label("可更新")
+                    .accessibility_label(format!("查看 {} 的兼容更新", row.metadata.name))
+                    .on_click(cx.listener(move |s, _, w, cx| {
+                        s.review_update(record.clone(), proposal.clone(), w, cx)
+                    })),
+            );
+        }
+        main.child(
+            Button::new(SharedString::from(format!("mod-{id}")))
+                .outline()
+                .label(if enabled { "停用" } else { "启用" })
+                .accessibility_label(format!(
+                    "{} {}",
+                    if enabled { "停用" } else { "启用" },
+                    row.metadata.name
+                ))
+                .disabled(self.blocked() || !self.writable())
+                .on_click(cx.listener({
+                    let entry = (id.clone(), row.file_name.clone());
+                    move |s, _, _, cx| s.change(Change::Power(vec![entry.clone()], !enabled), cx)
+                })),
+        )
+        .child(
+            Button::new(SharedString::from(format!("details-mod:{id}")))
+                .ghost()
+                .label("详情")
+                .accessibility_label(format!("查看 {} 的详情", row.metadata.name))
+                .on_click(cx.listener({
+                    let row = row.clone();
+                    let update = update.cloned();
+                    move |s, _, w, cx| s.details(row.clone(), update.clone(), w, cx)
+                })),
+        )
+    }
+
+    fn details(
+        &mut self,
+        row: LocalModRow,
+        update: Option<ModUpdateRow>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let owner = cx.weak_entity();
+        let delete = self.writable() && !self.blocked();
+        let updates = update.is_some();
+        w.open_dialog(cx, move |d, _, cx| {
+            let mut detail = div()
+                .id("mod-detail-scroll")
+                .max_h(rems(25.))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .gap_3()
+                .child(muted(row.disk_path.display().to_string(), cx))
+                .child(muted(
+                    format!(
+                        "{} · {} · {}",
+                        if row.enabled {
+                            "已启用"
+                        } else {
+                            "已停用"
+                        },
+                        crate::transfers::bytes(row.size_bytes),
+                        if row.managed {
+                            "来源已记录"
+                        } else {
+                            "来源未确认"
+                        }
+                    ),
+                    cx,
+                ))
+                .children(
+                    row.metadata
+                        .version
+                        .clone()
+                        .map(|v| muted(format!("版本：{v}"), cx)),
+                )
+                .children(row.metadata.description.clone())
+                .when(!row.metadata.authors.is_empty(), |d| {
+                    d.child(muted(
+                        format!("作者：{}", row.metadata.authors.join("、")),
+                        cx,
+                    ))
+                })
+                .when(
+                    !row.metadata.contained_mods.is_empty() || !row.metadata.mod_ids.is_empty(),
+                    |d| {
+                        d.child(muted(
+                            format!(
+                                "包含的 Mod：{}",
+                                if row.metadata.contained_mods.is_empty() {
+                                    row.metadata.mod_ids.join("、")
+                                } else {
+                                    row.metadata.contained_mods.join("、")
+                                }
+                            ),
+                            cx,
+                        ))
+                    },
+                )
+                .children(row.issues.iter().map(|e| muted(e.message.clone(), cx)));
+            if let Some(update) = &update {
+                detail = detail
+                    .child(muted(update_label(update.state), cx))
+                    .children(update.message.clone().map(|msg| muted(msg, cx)));
+            }
+            let locate = row.row_id.clone();
+            let remove = row.clone();
+            let scan = update.clone();
+            let row_for_review = row.clone();
+            let locate_owner = owner.clone();
+            let remove_owner = owner.clone();
+            let update_owner = owner.clone();
+            d.centered()
+                .title(row.metadata.name.clone())
+                .w(px(600.))
+                .child(detail)
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .gap_2()
+                        .pt_3()
+                        .child(
+                            Button::new("reveal-local-mod")
+                                .outline()
+                                .label("定位文件")
+                                .on_click(move |_, _, cx| {
+                                    let _ = locate_owner
+                                        .update(cx, |s, cx| s.folder(Some(locate.clone()), cx));
+                                }),
+                        )
+                        .when(
+                            updates && update.as_ref().is_some_and(|x| x.candidate.is_some()),
+                            |d| {
+                                d.child(
+                                    Button::new("review-update-from-details")
+                                        .outline()
+                                        .label("查看兼容更新")
+                                        .on_click(move |_, w, cx| {
+                                            let row = row_for_review.clone();
+                                            let scan =
+                                                scan.clone().expect("review shown with an update");
+                                            let panel = update_owner.clone();
+                                            w.close_dialog(cx);
+                                            w.defer(cx, move |w, cx| {
+                                                let _ = panel.update(cx, |s, cx| {
+                                                    s.review_update(row, scan, w, cx)
+                                                });
+                                            });
+                                        }),
+                                )
+                            },
+                        )
+                        .child(
+                            Button::new("ask-remove-mod")
+                                .danger()
+                                .label("删除 Mod")
+                                .disabled(!delete)
+                                .on_click(move |_, w, cx| {
+                                    let record = remove.clone();
+                                    let panel = remove_owner.clone();
+                                    w.close_dialog(cx);
+                                    w.defer(cx, move |w, cx| {
+                                        let _ = panel
+                                            .update(cx, |s, cx| s.confirm_remove(record, w, cx));
+                                    });
+                                }),
+                        ),
+                )
+        });
+    }
+    fn confirm_remove(&mut self, row: LocalModRow, w: &mut Window, cx: &mut Context<Self>) {
+        if self.blocked() || !self.writable() {
+            return;
+        }
+        let owner = cx.weak_entity();
+        w.open_alert_dialog(cx, move |d, _, _| {
+            let owner = owner.clone();
+            let record = row.clone();
+            d.confirm()
+                .centered()
+                .title(format!("删除「{}」？", row.metadata.name))
+                .description(format!(
+                    "将从当前实例的 Mod 文件夹移除 {}。这不是停用，文件会被删除。",
+                    row.file_name
+                ))
+                .ok_text("确认删除")
+                .cancel_text("取消")
+                .ok_variant(ButtonVariant::Danger)
+                .on_ok(move |_, _, cx| {
+                    let _ = owner.update(cx, |s, cx| {
+                        s.change(Change::Remove(Box::new(record.clone())), cx)
+                    });
+                    true
+                })
+        });
+    }
+    fn review_update(
+        &mut self,
+        row: LocalModRow,
+        update: ModUpdateRow,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(candidate) = &update.candidate else {
+            return;
+        };
+        let verified = update_request(&self.id, &row, &update);
+        let allowed =
+            verified.is_some() && self.writable() && self.updates_allowed() && !self.blocked();
+        let title = format!("兼容更新 · {}", row.metadata.name);
+        let old = format!(
+            "当前：{} · {}",
+            row.metadata.version.as_deref().unwrap_or("版本未知"),
+            row.file_name
+        );
+        let next = format!(
+            "候选：{} · {}",
+            candidate.version_number, candidate.file_name
+        );
+        let source = match update.source_id.as_deref() {
+            Some("modrinth-v2") => "Modrinth",
+            Some("curseforge-v1") => "CurseForge",
+            _ => "来源未知",
+        };
+        let digest = verified
+            .as_ref()
+            .map(|req| format!("{source} · SHA-1 {}", req.expected_sha1))
+            .unwrap_or_else(|| "候选没有匹配的发行版身份或 SHA-1，不能提交。".into());
+        let owner = cx.weak_entity();
+        if !allowed {
+            let reason = if !self.writable() {
+                "共享目录只读。"
+            } else if !self.updates_allowed() {
+                "当前实例尚未允许 Mod 更新。"
+            } else if self.blocked() {
+                "已有操作正在进行。"
+            } else {
+                "来源信息不足，不能应用这个候选。"
+            };
+            w.open_alert_dialog(cx, move |d, _, _| {
+                d.centered()
+                    .title(title.clone())
+                    .description(format!("{old}\n{next}\n{digest}\n{reason}"))
+                    .ok_text("返回 Mod 列表")
+            });
+            return;
+        }
+        let request = verified.expect("verified before showing confirmation");
+        w.open_alert_dialog(cx, move |d, _, _| {
+            let owner = owner.clone();
+            let request = request.clone();
+            let row = row.clone();
+            d.confirm()
+                .centered()
+                .title(title.clone())
+                .description(format!(
+                    "{old}\n{next}\n{digest}\n只有下载校验通过后才替换本实例文件。"
+                ))
+                .ok_text("确认更新")
+                .cancel_text("返回 Mod 列表")
+                .on_ok(move |_, _, cx| {
+                    let request = request.clone();
+                    let expected = row.clone();
+                    let _ = owner.update(cx, |s, cx| s.apply_update(request, expected, cx));
+                    true
+                })
+        });
+    }
+}
+fn update_label(state: ModUpdateState) -> &'static str {
+    match state {
+        ModUpdateState::UpToDate => "已是最新兼容版本",
+        ModUpdateState::UpdateAvailable => "有兼容更新",
+        ModUpdateState::NoCompatibleRelease => "没有兼容发行版",
+        ModUpdateState::SourceUnknown => "来源未确认",
+        ModUpdateState::CheckFailed => "更新检查失败",
+    }
+}
+
+impl Render for ModDesk {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let busy = self.blocked();
+        let count = self
+            .listing
+            .as_ref()
+            .map(|i| format!("{} 个文件", i.listing.rows.len()));
+        let show = self.visible_rows.len();
+        let list = uniform_list(
+            "local-mods-rows",
+            show,
+            cx.processor(|s, range: Range<usize>, _, cx| {
+                let Some(i) = &s.listing else {
+                    return Vec::new();
+                };
+                range
+                    .filter_map(|index| s.visible_rows.get(index))
+                    .map(|&index| s.mod_row(&i.listing.rows[index], cx))
+                    .collect::<Vec<_>>()
+            }),
+        )
+        .track_scroll(&self.scroll)
+        .h(px(
+            (ROW_HEIGHT * show as f32).min((w.viewport_size().height.as_f32() * 0.55).max(200.))
+        ));
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .w_full()
+            .min_w_0()
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .child(heading("已安装的 Mod"))
+                    .children(count.map(|v| muted(v, cx)))
+                    .child(div().flex_1())
+                    .child(
+                        Button::new("browse-instance-mods")
+                            .outline()
+                            .label("查找适配 Mod")
+                            .disabled(busy || !self.writable())
+                            .on_click(
+                                cx.listener(|s, _, _, cx| cx.emit(Navigate::Browse(s.id.clone()))),
+                            ),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .items_center()
+                    .child(
+                        div().flex_1().min_w(px(180.)).child(
+                            Input::new(&self.query)
+                                .id("local-mod-query")
+                                .aria_label("搜索 Mod"),
+                        ),
+                    )
+                    .child(
+                        Button::new("open-local-mods")
+                            .outline()
+                            .label("打开文件夹")
+                            .disabled(self.listing.is_none())
+                            .on_click(cx.listener(|s, _, _, cx| s.folder(None, cx))),
+                    )
+                    .child(
+                        Button::new("import-local-mod")
+                            .outline()
+                            .label("从文件安装")
+                            .disabled(busy || !self.writable())
+                            .on_click(cx.listener(|s, _, _, cx| s.choose_jar(cx))),
+                    )
+                    .child(
+                        Button::new("refresh-mods")
+                            .ghost()
+                            .label("刷新")
+                            .disabled(busy)
+                            .on_click(cx.listener(|s, _, _, cx| s.reload(cx))),
+                    ),
+            )
+            .children(self.listing.as_ref().filter(|i| i.shared).map(|_| {
+                status(
+                    "mods-shared",
+                    "此版本使用共享 Mod 目录。开启实例隔离后即可管理此版本文件。".into(),
+                    false,
+                    cx,
+                )
+            }))
+            .children(
+                self.listing
+                    .as_ref()
+                    .filter(|i| !matches!(i.updates_allowed, Ok(true)))
+                    .map(|i| {
+                        muted(
+                            match &i.updates_allowed {
+                                Ok(false) => "此实例设置已禁止检查和应用 Mod 更新。".into(),
+                                Err(e) => format!("未能读取实例更新设置：{e}"),
+                                _ => String::new(),
+                            },
+                            cx,
+                        )
+                    }),
+            )
+            .children(
+                self.notice
+                    .clone()
+                    .map(|e| status("mods-notice", e, false, cx)),
+            )
+            .children(
+                self.error
+                    .clone()
+                    .map(|e| status("mods-error", e, true, cx)),
+            )
+            .children(self.last_task.as_ref().map(|job| {
+                div().flex().child(
+                    Button::new("mod-update-task")
+                        .outline()
+                        .label("查看更新任务")
+                        .on_click(cx.listener({
+                            let job = job.clone();
+                            move |_, _, _, cx| cx.emit(Navigate::Tasks(job.clone()))
+                        })),
+                )
+            }))
+            .child(self.filter_strip(cx))
+            .child(self.bulk(cx))
+            .children(self.listing.as_ref().map(|i| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(muted(i.listing.mods_dir.display().to_string(), cx))
+                    .children(
+                        i.listing
+                            .issues
+                            .iter()
+                            .map(|e| muted(e.message.clone(), cx)),
+                    )
+            }))
+            .when(show > 0, |d| d.child(list))
+            .when(show == 0, |d| {
+                let text = match &self.listing {
+                    None if busy => "正在读取本地 Mod…",
+                    None => "未读取到本地 Mod。",
+                    Some(_) if self.filter == Filter::Updates && self.updates.is_none() => {
+                        "检查兼容更新后可在这里查看结果。"
+                    }
+                    Some(i) if i.listing.rows.is_empty() => "这个版本还没有安装 Mod。",
+                    Some(_) => "当前筛选下没有 Mod。",
+                };
+                d.child(muted(text, cx))
+            })
+    }
+}

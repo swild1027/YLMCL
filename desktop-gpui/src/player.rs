@@ -3,6 +3,7 @@ mod home;
 pub mod import;
 mod library;
 pub mod manage;
+mod mods;
 pub mod resources;
 use gpui_kit::{Image, ImageFormat};
 use std::sync::{Arc, LazyLock};

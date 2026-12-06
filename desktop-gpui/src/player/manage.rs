@@ -12,7 +12,6 @@ use gpui_kit::{
 use std::sync::Arc;
 use tokio::runtime::Handle;
 use ylmcl_app::AppService;
-use ylmcl_contract::{ListLocalModsRequest, ListLocalModsResponse, SetLocalModEnabledRequest};
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Section {
     Overview,
@@ -31,8 +30,9 @@ pub(crate) struct Manage {
     launch_saved: Option<Subscription>,
     policy: Option<Entity<crate::java::policy::Policy>>,
     login: Option<Entity<crate::accounts::policy::Policy>>,
-    busy: bool,
-    list: Option<ListLocalModsResponse>,
+    mods: Option<Entity<super::mods::ModDesk>>,
+    mod_nav: Option<Subscription>,
+    data: std::path::PathBuf,
     error: Option<String>,
     owner: WeakEntity<Desktop>,
     landscape: Arc<Image>,
@@ -51,6 +51,7 @@ impl Desktop {
         let owner = cx.weak_entity();
         let landscape = self.landscape.clone();
         let service = self.service.clone();
+        let data = self.data.clone();
         let runtime = self.runtime.clone();
         self.before_page(Page::Manage, cx);
         self.return_focus = w.focused(cx);
@@ -74,14 +75,15 @@ impl Desktop {
                 archives,
                 policy: None,
                 login: None,
-                busy: false,
-                list: None,
+                mods: None,
+                mod_nav: None,
+                data,
                 error: None,
                 owner,
                 landscape,
             };
             if mods {
-                m.read_mods(None, cx)
+                m.show_mods(w, cx)
             }
             m
         }));
@@ -269,6 +271,11 @@ impl Manage {
         }
     }
     pub(crate) fn rebind(&mut self, w: &Window, cx: &mut Context<Self>) {
+        if self.tab == Section::Mods
+            && let Some(mods) = &self.mods
+        {
+            mods.update(cx, |s, cx| s.reload(cx));
+        }
         if let Some(editor) = &self.launch {
             editor.update(cx, |s, _| s.rebind());
         }
@@ -326,40 +333,56 @@ impl Manage {
         cx.notify()
     }
 
-    fn read_mods(&mut self, toggle: Option<(String, bool)>, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        self.busy = true;
-        self.error = None;
-        let svc = self.service.clone();
-        let id = self.row.instance.id.clone();
-        let task = self.runtime.spawn_blocking(move || {
-            if let Some((row_id, enabled)) = toggle {
-                svc.set_local_mod_enabled(SetLocalModEnabledRequest {
-                    instance_id: id.clone(),
-                    row_id,
-                    enabled,
-                })?;
+    fn show_mods(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let was_open = self.tab == Section::Mods;
+        self.tab = Section::Mods;
+        if let Some(mods) = &self.mods {
+            if !was_open {
+                mods.update(cx, |s, cx| s.reload(cx));
             }
-            svc.list_local_mods(ListLocalModsRequest { instance_id: id })
-        });
-        cx.spawn(async move |v, cx| {
-            let result = task
-                .await
-                .map_err(|e| e.to_string())
-                .and_then(|r| r.map_err(|e| e.message));
-            let _ = v.update(cx, |m, cx| {
-                m.busy = false;
-                match result {
-                    Ok(list) => m.list = Some(list),
-                    Err(e) => m.error = Some(e),
-                }
-                cx.notify()
+        } else {
+            let desk = cx.new(|cx| {
+                super::mods::ModDesk::new(
+                    self.row.instance.id.clone(),
+                    self.data.clone(),
+                    self.service.clone(),
+                    self.runtime.clone(),
+                    crate::file_work::FileWork::Tokio(self.runtime.clone()),
+                    w,
+                    cx,
+                )
             });
-        })
-        .detach();
-        cx.notify()
+            self.mod_nav = Some(cx.subscribe(&desk, |s, _, event, cx| {
+                let owner = s.owner.clone();
+                let editor = cx.entity_id();
+                let Some(window) = owner.upgrade().map(|d| d.read(cx).window) else {
+                    return;
+                };
+                let (id, browse) = match event {
+                    super::mods::Navigate::Browse(id) => (id.clone(), true),
+                    super::mods::Navigate::Tasks(id) => (id.clone(), false),
+                };
+                cx.defer(move |cx| {
+                    let _ = window.update(cx, |_, w, cx| {
+                        let _ = owner.update(cx, |d, cx| {
+                            if d.page != Page::Manage
+                                || d.manager.as_ref().is_none_or(|m| m.entity_id() != editor)
+                            {
+                                return;
+                            }
+                            if browse {
+                                d.browse_mods_for_instance(&id, w, cx);
+                            } else {
+                                d.browse_focus = w.focused(cx);
+                                d.open_transfers(Some(id), cx);
+                            }
+                        });
+                    });
+                });
+            }));
+            self.mods = Some(desk);
+        }
+        cx.notify();
     }
     fn folder(&mut self, kind: &'static str, cx: &mut Context<Self>) {
         let id = self.row.instance.id.clone();
@@ -473,113 +496,7 @@ impl Render for Manage {
                         ),
                 );
         } else {
-            body = body.child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .child(
-                        div()
-                            .text_lg()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("本地 Mod"),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap_2()
-                            .child(
-                                Button::new("browse-instance-mods")
-                                    .outline()
-                                    .label("查找适配 Mod")
-                                    .on_click(cx.listener(|s, _, w, cx| {
-                                        let id = s.row.instance.id.clone();
-                                        let _ = s.owner.update(cx, |d, cx| {
-                                            d.browse_mods_for_instance(&id, w, cx)
-                                        });
-                                    })),
-                            )
-                            .child(
-                                Button::new("refresh-mods")
-                                    .ghost()
-                                    .label("刷新")
-                                    .disabled(self.busy)
-                                    .on_click(cx.listener(|s, _, _, cx| s.read_mods(None, cx))),
-                            ),
-                    ),
-            );
-            if let Some(list) = &self.list {
-                body = body
-                    .child(
-                        div()
-                            .text_sm()
-                            .text_color(muted)
-                            .child(list.mods_dir.display().to_string()),
-                    )
-                    .children(list.issues.iter().map(|i| div().child(i.message.clone())));
-                if list.rows.is_empty() {
-                    body = body.child(
-                        div()
-                            .py_4()
-                            .text_color(muted)
-                            .child("当前实例还没有本地 Mod。"),
-                    );
-                }
-                for row in &list.rows {
-                    let key = row.row_id.clone();
-                    let enabled = row.enabled;
-                    body = body.child(
-                        div()
-                            .border_t_1()
-                            .border_color(rule)
-                            .py_2()
-                            .flex()
-                            .items_center()
-                            .gap_3()
-                            .child(
-                                div()
-                                    .min_w_0()
-                                    .flex_1()
-                                    .child(
-                                        div().font_weight(FontWeight::SEMIBOLD).child(
-                                            if cx
-                                                .global::<crate::preferences::Preferences>()
-                                                .mod_file_first
-                                            {
-                                                row.file_name.clone()
-                                            } else {
-                                                row.metadata.name.clone()
-                                            },
-                                        ),
-                                    )
-                                    .child(
-                                        div().text_sm().text_color(muted).child(
-                                            if cx
-                                                .global::<crate::preferences::Preferences>()
-                                                .mod_file_first
-                                            {
-                                                row.metadata.name.clone()
-                                            } else {
-                                                row.file_name.clone()
-                                            },
-                                        ),
-                                    ),
-                            )
-                            .child(
-                                Button::new(SharedString::from(format!("mod-{key}")))
-                                    .outline()
-                                    .disabled(self.busy)
-                                    .label(if enabled { "停用" } else { "启用" })
-                                    .on_click(cx.listener(move |s, _, _, cx| {
-                                        s.read_mods(Some((key.clone(), !enabled)), cx)
-                                    })),
-                            ),
-                    );
-                }
-            } else if self.busy {
-                body = body.child("正在读取本地 Mod…")
-            }
+            body = body.children(self.mods.clone());
         }
         div()
             .flex()
@@ -695,10 +612,11 @@ impl Render for Manage {
                                                     )
                                                 }));
                                             }
-                                            s.tab = tab;
-                                            if tab == Section::Mods && s.list.is_none() {
-                                                s.read_mods(None, cx)
+                                            if tab == Section::Mods {
+                                                s.show_mods(w, cx);
+                                                return;
                                             }
+                                            s.tab = tab;
                                             cx.notify()
                                         }))
                                 }),

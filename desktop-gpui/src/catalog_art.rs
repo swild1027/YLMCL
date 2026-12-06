@@ -5,7 +5,8 @@ use reqwest::{Client, Url};
 use std::sync::Arc;
 use std::{
     collections::{HashMap, VecDeque},
-    io::Cursor,
+    io::{Cursor, Read},
+    path::Path,
     time::Duration,
 };
 use tokio::runtime::Handle;
@@ -90,25 +91,13 @@ impl Gallery {
         {
             return;
         }
-        while self.items.len() >= CAP {
-            let Some(pos) = self
-                .order
-                .iter()
-                .position(|k| !matches!(self.items.get(k), Some(Status::Loading)))
-            else {
-                return;
-            };
-            let k = self.order.remove(pos).unwrap();
-            if let Some(Status::Ready(image)) = self.items.remove(&k) {
-                crate::portrait::retire_image(image, cx);
-            }
-        }
         let Ok(client) = self.client.clone() else {
             return;
         };
         let key = raw.to_owned();
-        self.order.push_back(key.clone());
-        self.items.insert(key.clone(), Status::Loading);
+        if !self.reserve(&key, cx) {
+            return;
+        }
         let limit = self.limit.clone();
         let job = self.rt.spawn(async move {
             let _permit = limit.acquire_owned().await.ok()?;
@@ -124,34 +113,78 @@ impl Gallery {
                 }
                 buf.extend_from_slice(&chunk)
             }
+            tokio::task::spawn_blocking(move || decode_thumb(&buf))
+                .await
+                .ok()
+                .flatten()
+        });
+        self.finish(key, job, cx);
+    }
+
+    pub(crate) fn raster_key(digest: &str) -> Option<String> {
+        (digest.len() == 40 && digest.bytes().all(|b| b.is_ascii_hexdigit()))
+            .then(|| format!("raster:{digest}"))
+    }
+
+    pub(crate) fn want_raster(&mut self, data: &Path, digest: &str, cx: &mut Context<Self>) {
+        let Some(key) = Self::raster_key(digest) else {
+            return;
+        };
+        if !self.reserve(&key, cx) {
+            return;
+        }
+        let path = data.join("cache/rasters").join(digest);
+        let limit = self.limit.clone();
+        let job = self.rt.spawn(async move {
+            let _permit = limit.acquire_owned().await.ok()?;
             tokio::task::spawn_blocking(move || {
-                let reader = image::ImageReader::new(Cursor::new(&buf))
-                    .with_guessed_format()
+                const MAX: usize = 4 * 1024 * 1024;
+                let mut bytes = Vec::new();
+                std::fs::File::open(path)
+                    .ok()?
+                    .take((MAX + 1) as u64)
+                    .read_to_end(&mut bytes)
                     .ok()?;
-                let (w, h) = reader.into_dimensions().ok()?;
-                if w == 0
-                    || h == 0
-                    || w > 4096
-                    || h > 4096
-                    || u64::from(w) * u64::from(h) > 4_194_304
-                {
+                if bytes.len() > MAX || !bytes.starts_with(b"\x89PNG\r\n\x1a\n") {
                     return None;
                 }
-                let mut pixels = image::load_from_memory(&buf)
-                    .ok()?
-                    .thumbnail(THUMB_AXIS, THUMB_AXIS)
-                    .into_rgba8();
-                // GPUI's atlas expects BGRA. Supply an already decoded image so the
-                // UI image cache does not decode a second PNG or outlive our bounded cache.
-                for pixel in pixels.pixels_mut() {
-                    pixel.0.swap(0, 2);
-                }
-                Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
+                decode_thumb(&bytes)
             })
             .await
             .ok()
             .flatten()
         });
+        self.finish(key, job, cx);
+    }
+
+    fn reserve(&mut self, key: &str, cx: &mut Context<Self>) -> bool {
+        if self.items.contains_key(key) {
+            return false;
+        }
+        while self.items.len() >= CAP {
+            let Some(pos) = self
+                .order
+                .iter()
+                .position(|k| !matches!(self.items.get(k), Some(Status::Loading)))
+            else {
+                return false;
+            };
+            let k = self.order.remove(pos).unwrap();
+            if let Some(Status::Ready(image)) = self.items.remove(&k) {
+                crate::portrait::retire_image(image, cx);
+            }
+        }
+        self.order.push_back(key.to_owned());
+        self.items.insert(key.to_owned(), Status::Loading);
+        true
+    }
+
+    fn finish(
+        &mut self,
+        key: String,
+        job: tokio::task::JoinHandle<Option<Arc<RenderImage>>>,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn(async move |v, cx| {
             let img = job.await.ok().flatten();
             let _ = v.update(cx, |s, cx| {
@@ -162,4 +195,24 @@ impl Gallery {
         })
         .detach()
     }
+}
+
+fn decode_thumb(buf: &[u8]) -> Option<Arc<RenderImage>> {
+    let reader = image::ImageReader::new(Cursor::new(buf))
+        .with_guessed_format()
+        .ok()?;
+    let (w, h) = reader.into_dimensions().ok()?;
+    if w == 0 || h == 0 || w > 4096 || h > 4096 || u64::from(w) * u64::from(h) > 4_194_304 {
+        return None;
+    }
+    let mut pixels = image::load_from_memory(buf)
+        .ok()?
+        .thumbnail(THUMB_AXIS, THUMB_AXIS)
+        .into_rgba8();
+    // GPUI's atlas expects BGRA. Supply an already decoded image so the
+    // UI image cache does not decode a second PNG or outlive our bounded cache.
+    for pixel in pixels.pixels_mut() {
+        pixel.0.swap(0, 2);
+    }
+    Some(Arc::new(RenderImage::new(vec![image::Frame::new(pixels)])))
 }
