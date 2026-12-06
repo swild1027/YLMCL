@@ -1,12 +1,14 @@
 //! Display-only provider thumbnails. No credentials, project identity or installation
 //! authority travel with an image. Cap response bytes, decode dimensions and memory.
-use super::*;
+use gpui_kit::*;
 use reqwest::{Client, Url};
+use std::sync::Arc;
 use std::{
     collections::{HashMap, VecDeque},
     io::Cursor,
     time::Duration,
 };
+use tokio::runtime::Handle;
 const CAP: usize = 160;
 // The largest project artwork is 72 logical pixels. Keep a 2x thumbnail
 // instead of either retaining the original decode or enlarging a 1x icon.
@@ -16,7 +18,7 @@ enum Status {
     Ready(Arc<RenderImage>),
     Unavailable,
 }
-pub(super) struct Gallery {
+pub(crate) struct Gallery {
     rt: Handle,
     client: Result<Client, String>,
     limit: Arc<tokio::sync::Semaphore>,
@@ -25,7 +27,7 @@ pub(super) struct Gallery {
 }
 struct Cache(Entity<Gallery>);
 impl Global for Cache {}
-pub(super) fn shared(rt: Handle, cx: &mut App) -> Entity<Gallery> {
+pub(crate) fn shared(rt: Handle, cx: &mut App) -> Entity<Gallery> {
     if let Some(c) = cx.try_global::<Cache>() {
         return c.0.clone();
     }
@@ -52,20 +54,31 @@ fn web(raw: &str) -> Option<Url> {
         && u.port().is_none())
     .then_some(u)
 }
-pub(super) fn site(raw: Option<&str>, hosts: &[&str]) -> Option<String> {
+pub(crate) fn site(raw: Option<&str>, hosts: &[&str]) -> Option<String> {
     let u = web(raw?)?;
     u.host_str()
         .is_some_and(|h| hosts.contains(&h))
         .then(|| u.to_string())
 }
 impl Gallery {
-    pub(super) fn image(&self, url: Option<&str>, fallback: &Arc<Image>) -> ImageSource {
+    pub(crate) fn loaded(&self, url: Option<&str>) -> Option<Arc<RenderImage>> {
+        match url.and_then(|u| self.items.get(u)) {
+            Some(Status::Ready(im)) => Some(im.clone()),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn knows(&self, url: &str) -> bool {
+        self.items.contains_key(url)
+    }
+
+    pub(crate) fn image(&self, url: Option<&str>, fallback: &Arc<Image>) -> ImageSource {
         match url.and_then(|u| self.items.get(u)) {
             Some(Status::Ready(im)) => im.clone().into(),
             _ => fallback.clone().into(),
         }
     }
-    pub(super) fn want(&mut self, url: Option<&str>, cx: &mut Context<Self>) {
+    pub(crate) fn want(&mut self, url: Option<&str>, cx: &mut Context<Self>) {
         let Some(raw) = url else { return };
         if self.items.contains_key(raw) {
             return;

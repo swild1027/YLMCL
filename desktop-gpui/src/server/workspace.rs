@@ -25,10 +25,14 @@ pub(super) enum Tab {
     Library,
     Create,
     Tasks,
+    Downloads,
 }
 impl Tab {
     pub(super) fn is_global(self) -> bool {
-        matches!(self, Self::Library | Self::Create | Self::Tasks)
+        matches!(
+            self,
+            Self::Library | Self::Create | Self::Tasks | Self::Downloads
+        )
     }
 
     pub(super) fn reads_console(self) -> bool {

@@ -20,6 +20,9 @@ use ylmcl_contract::{GameCatalogRequest, GameReleaseChannel as Channel, GameVers
 use ylmcl_desktop_host::suite_creation;
 
 mod create;
+mod extensions;
+pub(super) use extensions::Target as ExtensionTarget;
+mod feed;
 mod packs;
 mod tasks;
 
@@ -27,6 +30,7 @@ mod tasks;
 pub(super) enum Page {
     Create,
     Tasks,
+    Resources,
 }
 
 /// One UI observer for the server library's global acquisition routes. The
@@ -48,6 +52,7 @@ pub(super) struct Intake {
     create: create::Form,
     packs: packs::Packs,
     tasks: tasks::Tasks,
+    extensions: extensions::Explorer,
     _bindings: Vec<Subscription>,
 }
 
@@ -63,6 +68,9 @@ impl Intake {
         let (create, mut bindings) = create::Form::new(window, cx);
         let (packs, pack_bindings) = packs::Packs::new(window, cx);
         bindings.extend(pack_bindings);
+        let (extensions, extension_bindings) =
+            extensions::Explorer::new(runtime.clone(), window, cx);
+        bindings.extend(extension_bindings);
         Self {
             data,
             service,
@@ -80,6 +88,7 @@ impl Intake {
             create,
             packs,
             tasks: Default::default(),
+            extensions,
             _bindings: bindings,
         }
     }
@@ -90,12 +99,14 @@ impl Intake {
         }
         self.stop_read();
         self.packs.suspend(cx);
+        self.extensions.suspend(cx);
         self.create.close(cx);
         self.issue = None;
         self.page = page;
         match page {
             Some(Page::Create) => self.load_creation(cx),
             Some(Page::Tasks) => self.refresh_tasks(cx),
+            Some(Page::Resources) => self.enter_extensions(cx),
             None => {}
         }
         cx.notify();
@@ -275,6 +286,9 @@ fn version_choices<'a>(rows: impl IntoIterator<Item = &'a GameVersionEntry>) -> 
 
 impl Render for Intake {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page == Some(Page::Resources) {
+            return self.extension_view(cx).into_any_element();
+        }
         div()
             .flex()
             .flex_col()
@@ -294,7 +308,8 @@ impl Render for Intake {
             .child(match self.page {
                 Some(Page::Create) => self.creation_view(cx),
                 Some(Page::Tasks) => self.task_view(cx),
-                None => div(),
+                Some(Page::Resources) | None => div(),
             })
+            .into_any_element()
     }
 }

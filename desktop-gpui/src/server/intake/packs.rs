@@ -1,29 +1,21 @@
 use super::*;
 use create::{Mode, version_field};
+use feed::{Feed, SOURCES, source_name};
 use ylmcl_contract::{
     AcquisitionAvailability as Availability, AcquisitionCategory, PageInfo, PageRequest,
     ResourceFile, ResourceFilesRequest, ResourceProject, ResourceQuery, ResourceSource,
     ServerPackChoice,
 };
 
-const SOURCES: [ResourceSource; 2] = [ResourceSource::Modrinth, ResourceSource::CurseForge];
-
-fn source_name(source: ResourceSource) -> &'static str {
-    match source {
-        ResourceSource::Modrinth => "Modrinth",
-        ResourceSource::CurseForge => "CurseForge",
-    }
-}
-
-fn title(project: &ResourceProject) -> &str {
+pub(super) fn title(project: &ResourceProject) -> &str {
     project.localized_title.as_deref().unwrap_or(&project.title)
 }
 
-fn file_name(file: &ResourceFile) -> &str {
+pub(super) fn file_name(file: &ResourceFile) -> &str {
     file.version_name.as_deref().unwrap_or(&file.file_name)
 }
 
-fn release_detail(file: &ResourceFile) -> String {
+pub(super) fn release_detail(file: &ResourceFile) -> String {
     let tag = match file.release_channel.as_deref() {
         Some("release") => "正式版",
         Some("beta") => "测试版",
@@ -41,14 +33,6 @@ fn release_detail(file: &ResourceFile) -> String {
         details.push(file.loaders.join(" / "));
     }
     details.join(" · ")
-}
-
-#[derive(Default)]
-struct Lane {
-    rows: Vec<ResourceProject>,
-    page: Option<PageInfo>,
-    issue: Option<(u32, String)>,
-    pending: Option<AbortHandle>,
 }
 
 struct Detail {
@@ -69,8 +53,7 @@ pub(super) struct Packs {
     source: Option<ResourceSource>,
     filter: Option<String>,
     term: String,
-    lanes: [Lane; 2],
-    sequence: u64,
+    feed: Feed,
     detail: Option<Detail>,
     manifest_issue: Option<String>,
 }
@@ -124,8 +107,7 @@ impl Packs {
                 source: None,
                 filter: None,
                 term: String::new(),
-                lanes: Default::default(),
-                sequence: 0,
+                feed: Feed::default(),
                 detail: None,
                 manifest_issue: None,
             },
@@ -133,17 +115,8 @@ impl Packs {
         )
     }
 
-    fn cancel_lanes(&mut self) {
-        self.sequence += 1;
-        for lane in &mut self.lanes {
-            if let Some(task) = lane.pending.take() {
-                task.abort();
-            }
-        }
-    }
-
     pub(super) fn suspend(&mut self, cx: &mut App) {
-        self.cancel_lanes();
+        self.feed.suspend();
         for p in [
             &self.source_picker,
             &self.filter_picker,
@@ -154,20 +127,14 @@ impl Packs {
     }
 }
 
-impl Drop for Packs {
-    fn drop(&mut self) {
-        self.cancel_lanes();
-    }
-}
-
 impl Intake {
     pub(super) fn enter_packs(&mut self, cx: &mut Context<Self>) {
         if self.packs.detail.is_none() {
             for (i, source) in SOURCES.into_iter().enumerate() {
-                let lane = &self.packs.lanes[i];
+                let lane = &self.packs.feed.lanes[i];
                 if self.packs.source.is_none_or(|chosen| chosen == source)
                     && lane.page.is_none()
-                    && lane.pending.is_none()
+                    && !lane.pending()
                     && lane.issue.is_none()
                 {
                     self.load_pack_lane(i, 0, cx);
@@ -256,8 +223,7 @@ impl Intake {
             return;
         }
         self.packs.term = self.packs.search.read(cx).value().trim().to_owned();
-        self.packs.cancel_lanes();
-        self.packs.lanes = Default::default();
+        self.packs.feed.clear();
         for (i, source) in SOURCES.into_iter().enumerate() {
             if self.packs.source.is_none_or(|chosen| chosen == source) {
                 self.load_pack_lane(i, 0, cx);
@@ -266,11 +232,6 @@ impl Intake {
     }
 
     fn load_pack_lane(&mut self, i: usize, offset: u32, cx: &mut Context<Self>) {
-        let lane = &mut self.packs.lanes[i];
-        if lane.pending.is_some() {
-            return;
-        }
-        lane.issue = None;
         let service = self.service.clone();
         let query = ResourceQuery {
             source: SOURCES[i],
@@ -283,42 +244,23 @@ impl Intake {
                 limit: if self.packs.source.is_none() { 9 } else { 18 },
             },
         };
-        let sequence = self.packs.sequence;
-        let task = self.runtime.spawn(async move {
-            service
-                .search_server_packs(query)
-                .await
-                .map_err(|e| e.message)
-        });
-        lane.pending = Some(task.abort_handle());
-        cx.spawn(async move |owner, cx| {
-            let result = task.await.map_err(|e| e.to_string()).and_then(|r| r);
-            let _ = owner.update(cx, |s, cx| {
-                if s.packs.sequence != sequence {
-                    return;
+        self.packs.feed.begin(
+            i,
+            offset,
+            async move {
+                service
+                    .search_server_packs(query)
+                    .await
+                    .map_err(|e| e.message)
+            },
+            &self.runtime,
+            |s, cx, generation, lane, offset, result| {
+                if s.packs.feed.receive(generation, lane, offset, result) {
+                    cx.notify();
                 }
-                let lane = &mut s.packs.lanes[i];
-                lane.pending = None;
-                match result {
-                    Ok(page) => {
-                        for row in page.items {
-                            if !lane
-                                .rows
-                                .iter()
-                                .any(|other| other.project_id == row.project_id)
-                            {
-                                lane.rows.push(row);
-                            }
-                        }
-                        lane.page = Some(page.page);
-                    }
-                    Err(e) => lane.issue = Some((offset, e)),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-        cx.notify();
+            },
+            cx,
+        );
     }
 
     fn open_pack(
@@ -481,7 +423,7 @@ impl Intake {
     }
 
     fn lane_view(&self, i: usize, source: ResourceSource, cx: &mut Context<Self>) -> Div {
-        let lane = &self.packs.lanes[i];
+        let lane = &self.packs.feed.lanes[i];
         let t = cx.theme().clone();
         let mut area = div()
             .flex()
@@ -548,7 +490,7 @@ impl Intake {
                             ),
                     ),
                 );
-        } else if lane.pending.is_some() {
+        } else if lane.pending() {
             area = area.child(hint("正在读取整合包…", cx));
         } else if let Some(page) = &lane.page {
             if lane.rows.is_empty() {

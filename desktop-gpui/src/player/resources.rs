@@ -1,4 +1,4 @@
-mod artwork;
+use crate::catalog_art as artwork;
 mod confirmation;
 mod detail;
 mod filters;
@@ -338,7 +338,14 @@ impl Resources {
                     cx.notify()
                 }
             }),
-            cx.observe(&art, |_, _, cx| cx.notify()),
+            cx.observe(&art, |s, _, cx| {
+                if s.owner
+                    .read_with(cx, |owner, _| owner.page == Page::Resources)
+                    .unwrap_or(false)
+                {
+                    cx.notify();
+                }
+            }),
             cx.subscribe(&loader, |s: &mut Self, _, Confirm(id): &Confirm, cx| {
                 s.loader_id = id.clone();
                 s.read_files(0, cx)

@@ -172,9 +172,10 @@ impl Workspace {
         let page = match tab {
             Tab::Create => Some(super::intake::Page::Create),
             Tab::Tasks => Some(super::intake::Page::Tasks),
+            Tab::Downloads => Some(super::intake::Page::Resources),
             _ => None,
         };
-        if self.intake.is_none() && page.is_some() && self.installed {
+        if self.installed && (tab == Tab::Downloads || self.intake.is_none() && page.is_some()) {
             let data = self.data.clone();
             let service = self.service.clone();
             let runtime = self.runtime.clone();
@@ -183,10 +184,17 @@ impl Workspace {
                 if s.tab != tab || !s.is_open() || !s.installed {
                     return;
                 }
+                let target = (tab == Tab::Downloads)
+                    .then(|| super::intake::ExtensionTarget::from_workspace(s));
                 let intake = s.intake.get_or_insert_with(|| {
                     cx.new(|cx| super::intake::Intake::new(data, service, runtime, owner, w, cx))
                 });
-                intake.update(cx, |i, cx| i.show(page, cx));
+                intake.update(cx, |i, cx| {
+                    if let Some(target) = target {
+                        i.set_extension_target(target, w, cx);
+                    }
+                    i.show(page, cx);
+                });
                 cx.notify();
             });
         } else if let Some(intake) = &self.intake {
@@ -316,14 +324,14 @@ impl Workspace {
         side = side
             .child(
                 nav_button(
-                    "creation-tasks-rail",
-                    "建服任务",
+                    "operator-downloads-rail",
+                    "下载中心",
                     Glyph::Download,
-                    self.tab == Tab::Tasks,
+                    matches!(self.tab, Tab::Downloads | Tab::Tasks),
                     cx,
                 )
                 .disabled(!self.installed)
-                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Tasks, cx))),
+                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Downloads, cx))),
             )
             .child(div().flex_1())
             .child(
@@ -379,7 +387,8 @@ impl Workspace {
                                 "配置与扩展"
                             }
                             Tab::Backups | Tab::Points => "备份",
-                            Tab::Library | Tab::Create | Tab::Tasks => "服务器管理",
+                            Tab::Library | Tab::Create => "服务器管理",
+                            Tab::Downloads | Tab::Tasks => "下载中心",
                             _ => "运行",
                         },
                         cx,
@@ -399,6 +408,7 @@ impl Workspace {
                         Tab::Library => "我的服务器".into(),
                         Tab::Create => "新建服务端".into(),
                         Tab::Tasks => "建服任务".into(),
+                        Tab::Downloads => "资源下载".into(),
                     })),
             )
             .children(info.filter(|_| !self.tab.is_global()).map(|i| {
@@ -428,6 +438,10 @@ impl Workspace {
             .border_b_1()
             .border_color(cx.theme().border);
         let order: &[(_, _, _)] = match self.tab {
+            Tab::Tasks | Tab::Downloads => &[
+                (Tab::Downloads, "operator-resource-downloads", "资源下载"),
+                (Tab::Tasks, "operator-creation-tasks", "建服任务"),
+            ],
             Tab::Setup | Tab::Config | Tab::Changes | Tab::Extensions => &[
                 (Tab::Config, "config-doc", "配置文件"),
                 (Tab::Extensions, "installed-extensions", "模组插件"),
@@ -503,6 +517,9 @@ impl Render for Workspace {
             )
         }
         if self.installed && self.tab.is_global() {
+            if matches!(self.tab, Tab::Downloads | Tab::Tasks) {
+                content = content.child(self.tabs(cx));
+            }
             content = content.child(
                 div()
                     .id(SharedString::from(if self.tab == Tab::Library {
@@ -512,11 +529,16 @@ impl Render for Workspace {
                     }))
                     .flex_1()
                     .min_h_0()
-                    .overflow_y_scroll()
+                    .when(self.tab == Tab::Downloads, |d| d.flex().flex_col())
+                    .when(self.tab != Tab::Downloads, |d| d.overflow_y_scroll())
                     .child(if self.tab == Tab::Library {
                         self.library(cx)
                     } else {
-                        div().children(self.intake.clone())
+                        div()
+                            .when(self.tab == Tab::Downloads, |d| {
+                                d.flex_1().min_h_0().flex().flex_col()
+                            })
+                            .children(self.intake.clone())
                     }),
             );
         } else if self.selected_row().is_some_and(|r| r.provider.is_some()) {

@@ -2,6 +2,7 @@
 mod accounts;
 mod art;
 mod catalog;
+mod catalog_art;
 mod diagnostics;
 mod disclosure;
 mod download_center;
