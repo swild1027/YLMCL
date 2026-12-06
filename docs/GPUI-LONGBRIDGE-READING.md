@@ -17,3 +17,8 @@
 | [社区启动器 Irori 的下载队列源码](https://github.com/irori-app/irori/blob/main/crates/services/src/downloads.rs) 和 [流程图](https://github.com/irori-app/irori/blob/main/docs/GRAPHS.md#4-download-install-update-and-safe-deletion-pipeline)，样本来自[社区发布帖](https://www.reddit.com/r/madeinrust/comments/1yaxaor/irori_a_crossplatform_game_launcher_built_in_rust/) | 下载、安装和状态持久化是服务职责，独立于当前屏幕；项目的存储、删除守卫和各下载器有不同所有者。 | 并排安装只提交现有 YLMCL 持久任务；关闭确认界面或切页不是取消任务。没有引入 Irori 服务实现、第三方代码或首次测试额外公网依赖。 |
 
 近期也看了 [Jason Lee 的 Cargo 分支](https://github.com/huacnlee/cargo)对工作树共享构建缓存和容量边界的取舍；这属于开发周转，不是运行时性能，不据其自测换掉本工程锁定工具链。以后对标不仅看 Zed：长桥组件及真实项目是主线，另找与当前子问题相符的社区应用或框架作对照。
+
+## 两项可复用的复验思路
+
+- **非侵入真窗不是隐藏窗口。** 精读 NSH 固定提交 `720e23d` 的[测试宿主入口](https://github.com/longbridge/nsh/blob/720e23db6caaad36637b1c9a6a3f1caa8a21e8ab/crates/gpui/nsh-gpui-host/src/lib.rs)、[窗口逻辑](https://github.com/longbridge/nsh/blob/720e23db6caaad36637b1c9a6a3f1caa8a21e8ab/crates/gpui/nsh-platform-gpui/src/window.rs#L483-L557)和 [Windows 显示调用](https://github.com/longbridge/nsh/blob/720e23db6caaad36637b1c9a6a3f1caa8a21e8ab/crates/gpui/nsh-platform-gpui/src/window/native.rs#L575-L601)：绘制所需的可见窗、不激活宿主、测试焦点和系统键盘是分别管理的。另有[主线程提交队列](https://github.com/longbridge/nsh/blob/720e23db6caaad36637b1c9a6a3f1caa8a21e8ab/crates/gpui/nsh-platform-gpui/src/rt.rs#L25-L64)，突发更新集中提交，只通知变化的视图。这是本项目将来做按窗口捕获的参考，不是已移植能力；可见且不激活仍可能盖住别的画面，不能据此在玩家游戏时自行开窗。继续按[桌面验证分层](UI-VERIFICATION.md)执行。
+- **Fast 的 Windows 旧失败先把加载问题和速度分开。** 离线用 `dumpbin` 对比旧 `native-fast-experiment.exe` 与 Pre 的 `native-launch-and-zip.exe`：直接导入符号集合为 510 / 511，Fast 独有 `user32.dll!IsWindow`，本机系统 DLL 确有该导出。两份产物不是同源码构建，且直接导入表不是加载器轨迹；这一步未定位 `0xC0000139`，不排除实际选到不同 DLL、依赖链或运行时装载。仍不切默认。原始导入列表与差异保存在本机 `player-maintenance/` 下，没有重开测试窗口。
