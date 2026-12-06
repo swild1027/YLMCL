@@ -4,6 +4,8 @@
 
 ## 已查源头与应用决定
 
+长桥维护链、Longbridge Lite、GPUI Fast 的真实应用回归，以及社区启动器源码的交叉阅读见[长桥与 GPUI 应用层对照](GPUI-LONGBRIDGE-READING.md)。
+
 | 来源及适用范围 | 对 YLMCL 的决定 |
 | --- | --- |
 | [Zed/GPUI `list.rs`](https://github.com/zed-industries/zed/blob/main/crates/gpui/src/elements/list.rs)；[Slint 的 ScrollView 与 ListView 区别](https://docs.slint.dev/latest/docs/slint/reference/std-widgets/views/scrollview/) | 目录内的滚动容器不是虚拟列表。用 GPUI 原有的 `ListState`：筛选条、项目、分页尾项共享一个滚动面；追加只 splice 新项，变化的头/尾重测，展开详情时保留原逻辑位置。按真实视窗与邻近行准备封面，不维护一份全量界面树。 |

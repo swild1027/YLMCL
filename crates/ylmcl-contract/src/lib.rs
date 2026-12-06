@@ -36,6 +36,7 @@ pub use tasks::{
 
 /// M5-2A frozen acquisition wire shapes: categories/capabilities, query,
 /// concrete files, targets, change preview, task references and failures.
+pub use ylmcl_core::environment::FileAction;
 pub use acquisition::{
     AcquisitionAvailability, AcquisitionCategory, AcquisitionError, AcquisitionFailureReason,
     CatalogSnapshot, CategoryAvailability, CategoryCapability, ComponentCatalogEntry,

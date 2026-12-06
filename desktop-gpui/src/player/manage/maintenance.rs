@@ -1,0 +1,327 @@
+mod origin;
+mod repair;
+mod update;
+
+use super::{Desktop, Manage};
+use crate::{file_work::FileWork, transfers::bytes};
+use gpui_kit::{
+    component::{
+        ActiveTheme, WindowExt,
+        button::{Button, ButtonVariants},
+        dialog::DialogEntrance,
+    },
+    prelude::FluentBuilder as _,
+    *,
+};
+use std::{ops::Range, path::PathBuf, sync::Arc};
+use ylmcl_app::AppService;
+use ylmcl_contract::InstanceSummary;
+
+#[derive(Clone)]
+struct Target {
+    instance: InstanceSummary,
+    app: Arc<AppService>,
+    files: FileWork,
+    desktop: WeakEntity<Desktop>,
+    window: AnyWindowHandle,
+}
+
+impl Manage {
+    pub(super) fn maintenance_actions(&self, cx: &Context<Self>) -> Div {
+        let local_pack = self.row.instance.source.kind == ylmcl_contract::InstanceSourceKind::Local;
+        let t = cx.theme();
+        div()
+            .mt_3()
+            .pt_4()
+            .border_t_1()
+            .border_color(t.border)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                div()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("版本资料与修复"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(t.muted_foreground)
+                    .child("核对安装记录、修复材料和原始发行文件。候选新版会安装到独立实例。"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .gap_2()
+                    .child(
+                        Button::new("open-material-origin")
+                            .outline()
+                            .label("查看文件来历")
+                            .on_click(cx.listener(|s, _, w, cx| {
+                                let target = s.maintenance_target(w);
+                                let view = cx.new(|cx| origin::Origin::new(target, w, cx));
+                                show(view, "查看文件来历".into(), |_| false, w, cx);
+                            })),
+                    )
+                    .when(local_pack, |d| {
+                        d.child(
+                            Button::new("open-pack-repair")
+                                .outline()
+                                .label("核对修复材料")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    let target = s.maintenance_target(w);
+                                    let title = format!("{} · 修复材料", target.instance.name);
+                                    let view = cx.new(|cx| repair::Repair::new(target, cx));
+                                    show(view, title, repair::Repair::committing, w, cx);
+                                })),
+                        )
+                        .child(
+                            Button::new("open-pack-update")
+                                .outline()
+                                .label("版本来源与更新")
+                                .on_click(cx.listener(|s, _, w, cx| {
+                                    let target = s.maintenance_target(w);
+                                    let title =
+                                        format!("{} · 版本来源与更新", target.instance.name);
+                                    let view = cx.new(|cx| update::Update::new(target, w, cx));
+                                    show(view, title, update::Update::submitting, w, cx);
+                                })),
+                        )
+                    }),
+            )
+    }
+
+    fn maintenance_target(&self, w: &Window) -> Target {
+        Target {
+            instance: self.row.instance.clone(),
+            app: self.service.clone(),
+            files: self.files.clone(),
+            desktop: self.owner.clone(),
+            window: w.window_handle(),
+        }
+    }
+}
+
+fn show<T: Render + 'static>(
+    view: Entity<T>,
+    title: String,
+    committing: fn(&T) -> bool,
+    w: &mut Window,
+    cx: &mut App,
+) {
+    // Root already owns motion and focus restoration. In particular, do not
+    // install a second delayed focus restore for the dialog that is exiting.
+    w.open_dialog(cx, move |d, w, cx| {
+        let close = !committing(view.read(cx));
+        d.centered()
+            .title(title.clone())
+            .entrance(DialogEntrance::FadeSlide)
+            .w((w.viewport_size().width - px(40.)).min(px(640.)))
+            .keyboard(close)
+            .overlay_closable(close)
+            .close_button(close)
+            .child(view.clone())
+    });
+}
+
+fn surface(w: &Window, body: Div, actions: Div) -> Div {
+    div()
+        .flex()
+        .flex_col()
+        .gap_3()
+        .min_w_0()
+        .child(
+            div()
+                .id("maintenance-scroll")
+                .max_h((w.viewport_size().height - px(185.)).max(px(190.)))
+                .overflow_y_scroll()
+                .pr_2()
+                .child(body),
+        )
+        .child(actions)
+}
+
+fn quiet(value: impl Into<SharedString>, cx: &App) -> Div {
+    div()
+        .text_sm()
+        .text_color(cx.theme().muted_foreground)
+        .child(value.into())
+}
+
+fn message(
+    id: &'static str,
+    value: impl Into<SharedString>,
+    error: bool,
+    cx: &App,
+) -> impl IntoElement {
+    let value = value.into();
+    div()
+        .id(id)
+        .test_support()
+        .role(if error { Role::Alert } else { Role::Status })
+        .aria_label(value.clone())
+        .text_sm()
+        .text_color(if error {
+            cx.theme().danger
+        } else {
+            cx.theme().muted_foreground
+        })
+        .child(value)
+}
+
+fn actions(cx: &App) -> Div {
+    div()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .items_center()
+        .gap_2()
+        .border_t_1()
+        .border_color(cx.theme().border)
+        .pt_3()
+}
+
+fn archive_picker(
+    label: &'static str,
+    cx: &App,
+) -> impl Future<Output = Result<Option<PathBuf>, String>> + use<> {
+    let prompt = cx.prompt_for_paths(PathPromptOptions {
+        files: true,
+        directories: false,
+        multiple: false,
+        prompt: Some(label.into()),
+    });
+    async move {
+        prompt
+            .await
+            .map_err(|e| e.to_string())?
+            .map(|paths| paths.and_then(|v| v.into_iter().next()))
+            .map_err(|e| e.to_string())
+    }
+}
+
+struct Evidence {
+    id: &'static str,
+    title: String,
+    lines: Vec<SharedString>,
+    open: crate::disclosure::Disclosure,
+}
+
+fn evidence(
+    id: &'static str,
+    title: impl Into<String>,
+    lines: impl IntoIterator<Item = String>,
+    cx: &mut App,
+) -> Option<Entity<Evidence>> {
+    let lines: Vec<_> = lines.into_iter().map(SharedString::from).collect();
+    if lines.is_empty() {
+        return None;
+    }
+    Some(cx.new(|_| Evidence {
+        id,
+        title: title.into(),
+        lines,
+        open: Default::default(),
+    }))
+}
+
+impl Render for Evidence {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let open = self.open.open();
+        let count = self.lines.len();
+        let border = cx.theme().border;
+        div()
+            .border_t_1()
+            .border_color(border)
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(
+                Button::new(self.id)
+                    .ghost()
+                    .w_full()
+                    .aria_expanded(open)
+                    .accessibility_label(format!("{}，{} 项", self.title, count))
+                    .child(
+                        div()
+                            .w_full()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .text_left()
+                                    .child(format!("{} · {count}", self.title)),
+                            )
+                            .child(self.open.arrow(w, cx)),
+                    )
+                    .on_click(cx.listener(|s, _, _, cx| {
+                        s.open.toggle(cx.reduce_motion());
+                        cx.notify();
+                    })),
+            )
+            .when(open, |d| {
+                let list = uniform_list(
+                    "lines",
+                    count,
+                    cx.processor(|s, range: Range<usize>, _, cx| {
+                        range
+                            .filter_map(|i| s.lines.get(i))
+                            .map(|text| {
+                                div()
+                                    .h(px(28.))
+                                    .px_2()
+                                    .truncate()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(text.clone())
+                            })
+                            .collect::<Vec<_>>()
+                    }),
+                )
+                .h(px((count as f32 * 28.).min(168.)));
+                d.child(
+                    div()
+                        .rounded(px(7.))
+                        .border_1()
+                        .border_color(border)
+                        .child(list),
+                )
+                .child(
+                    div().flex().justify_end().child(
+                        Button::new("copy-evidence")
+                            .ghost()
+                            .label("复制全部")
+                            .on_click(cx.listener(|s, _, _, cx| {
+                                let data = s
+                                    .lines
+                                    .iter()
+                                    .map(|x| x.as_ref())
+                                    .collect::<Vec<&str>>()
+                                    .join("\n");
+                                cx.write_to_clipboard(ClipboardItem::new_string(data));
+                            })),
+                    ),
+                )
+            })
+    }
+}
+
+fn reserve_label(result: Result<ylmcl_contract::PackReserveEstimate, String>) -> String {
+    match result {
+        Ok(size) => match size.declared_bytes {
+            Some(declared) => format!(
+                "预计额外占用 {}。",
+                bytes(size.archive_bytes.saturating_add(declared))
+            ),
+            None => format!("原包 {}，外链资源大小暂未知。", bytes(size.archive_bytes)),
+        },
+        Err(e) => format!("暂不能估算额外空间：{e}"),
+    }
+}
+
+#[cfg(all(test, feature = "headless-ui"))]
+mod tests;

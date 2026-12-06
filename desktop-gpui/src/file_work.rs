@@ -25,4 +25,29 @@ impl FileWork {
             }
         }
     }
+
+    /// Run a shared engine future on Tokio. The headless branch completes
+    /// real fixture I/O inside its GPUI background job rather than awaiting a
+    /// Tokio JoinHandle that would wake the deterministic GPUI executor.
+    pub(crate) async fn run_async<F, T>(&self, work: F) -> Result<T, String>
+    where
+        F: Future<Output = T> + Send + 'static,
+        T: Send + 'static,
+    {
+        match self {
+            Self::Tokio(rt) => rt.spawn(work).await.map_err(|e| e.to_string()),
+            #[cfg(all(test, feature = "headless-ui"))]
+            Self::Headless(executor) => {
+                executor
+                    .spawn(async move {
+                        tokio::runtime::Builder::new_current_thread()
+                            .enable_all()
+                            .build()
+                            .map_err(|e| e.to_string())
+                            .map(|rt| rt.block_on(work))
+                    })
+                    .await
+            }
+        }
+    }
 }

@@ -1,3 +1,4 @@
+mod maintenance;
 mod presentation;
 
 use super::super::{Desktop, Event, Page};
@@ -26,6 +27,7 @@ pub(crate) struct Manage {
     back_focus: FocusHandle,
     service: Arc<AppService>,
     runtime: Handle,
+    files: crate::file_work::FileWork,
     tab: Section,
     archive: Option<Entity<super::archive::Panel>>,
     archives: Entity<super::archive::Archives>,
@@ -68,7 +70,13 @@ impl Desktop {
         self.leave_java(cx);
         self.manager = Some(cx.new(|cx| {
             let presentation = cx.new(|cx| {
-                presentation::Presentation::new(service.clone(), files, row.instance.clone(), w, cx)
+                presentation::Presentation::new(
+                    service.clone(),
+                    files.clone(),
+                    row.instance.clone(),
+                    w,
+                    cx,
+                )
             });
             let presentation_saved = cx.subscribe(&presentation, |m: &mut Manage, _, event, cx| {
                 m.presentation_changed(event, cx)
@@ -78,6 +86,7 @@ impl Desktop {
                 back_focus: cx.focus_handle(),
                 service,
                 runtime,
+                files,
                 tab: if mods {
                     Section::Mods
                 } else {
@@ -613,7 +622,8 @@ impl Render for Manage {
                                 })),
                         ),
                 )
-                .child(self.presentation.clone());
+                .child(self.presentation.clone())
+                .child(self.maintenance_actions(cx));
         } else {
             body = body.children(self.mods.clone());
         }
