@@ -1,5 +1,6 @@
 //! Shared native desktop facilities. Neither the WebView host nor GPUI owns the
 //! signed suite's trust decision or server process.
+pub mod suite_creation;
 pub mod suite_install;
 
 #[cfg(windows)]

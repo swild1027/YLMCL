@@ -1,5 +1,5 @@
 //! Returns after durable admission. No component or window owns the worker.
-use super::{relay, suite_install};
+use crate::{suite::relay, suite_install};
 use serde_json::{json, Value};
 use std::{
     path::{Path, PathBuf},
@@ -8,7 +8,8 @@ use std::{
 use ylmcl_app::AppService;
 use ylmcl_contract::ServerPackChoice;
 use ylmcl_storage::FileLease;
-use ylmcl_suite_ipc::creation::{Journal, Phase, Run};
+use ylmcl_suite_ipc::creation::{Journal, Run};
+pub use ylmcl_suite_ipc::creation::{Phase, Status};
 
 fn recipe(input: &Value) -> Result<Value, String> {
     if input["acceptEula"] != true {
@@ -42,34 +43,49 @@ fn recipe(input: &Value) -> Result<Value, String> {
 }
 async fn ask(data: &Path, req: Value) -> Result<Value, String> {
     let data = data.to_owned();
-    tauri::async_runtime::spawn_blocking(move || relay(&data, req))
+    tokio::task::spawn_blocking(move || relay(&data, req))
         .await
         .map_err(|e| e.to_string())?
 }
-pub(super) async fn handle(
-    service: Arc<AppService>,
-    data: PathBuf,
-    req: Value,
-) -> Result<Value, String> {
-    suite_install::current(&data)?;
-    let journal = Journal::new(&data.join("server-suite"));
+/// The two shells share the same journal and admission; the active desktop
+/// runtime owns the preparatory worker until the signed manager takes over.
+pub async fn handle(service: Arc<AppService>, data: PathBuf, req: Value) -> Result<Value, String> {
     match req["op"].as_str() {
-        Some("creationList") => {
-            let rows = journal.list()?;
-            let free = !rows.iter().any(|r| r.status.live());
-            return Ok(Value::Array(rows.iter().map(|r| r.view(free)).collect()));
+        Some("creationList" | "creationControl") => {
+            return tokio::task::spawn_blocking(move || {
+                suite_install::current(&data)?;
+                let journal = Journal::new(&data.join("server-suite"));
+                if req["op"] == "creationList" {
+                    let rows = journal.list()?;
+                    let free = !rows.iter().any(|r| r.status.live());
+                    return Ok(Value::Array(rows.iter().map(|r| r.view(free)).collect()));
+                }
+                Ok(journal
+                    .command(
+                        req["job"].as_str().ok_or("缺少任务编号")?,
+                        req["attempt"].as_u64().ok_or("缺少任务代次")?,
+                        req["action"].as_str().ok_or("缺少操作")?,
+                    )?
+                    .view(false))
+            })
+            .await
+            .map_err(|e| e.to_string())?;
         }
-        Some("creationControl") => {
-            return Ok(journal
-                .command(
-                    req["job"].as_str().ok_or("缺少任务编号")?,
-                    req["attempt"].as_u64().ok_or("缺少任务代次")?,
-                    req["action"].as_str().ok_or("缺少操作")?,
-                )?
-                .view(false))
-        }
-        _ => {}
+        Some("creationStart" | "creationRetry") => {}
+        _ => return Err("未知建服操作".into()),
     }
+    let (input, attempt) = if req["op"] == "creationRetry" {
+        (None, Some(req["attempt"].as_u64().ok_or("缺少任务代次")?))
+    } else {
+        (Some(recipe(&req["input"])?), None)
+    };
+    let id = if attempt.is_some() {
+        req["job"].as_str()
+    } else {
+        req["input"]["requestId"].as_str()
+    }
+    .ok_or("缺少任务编号")?
+    .to_owned();
     let lease = FileLease::try_acquire_async(&suite_install::lease_path(&data), true)
         .await
         .map_err(|e| e.to_string())?
@@ -77,31 +93,25 @@ pub(super) async fn handle(
     if ask(&data, json!({"op":"creationProtocol"})).await != Ok(json!(1)) {
         return Err("无法确认套件支持可控建服。请核对套件版本与管理器连接，未开始创建。".into());
     }
-    let (id, input, retry) = if req["op"] == "creationRetry" {
-        (
-            req["job"].as_str(),
-            None,
-            Some(req["attempt"].as_u64().ok_or("缺少任务代次")?),
-        )
-    } else {
-        (
-            req["input"]["requestId"].as_str(),
-            Some(recipe(&req["input"])?),
-            None,
-        )
-    };
-    let (run, worker, row) = journal.start(id.ok_or("缺少任务编号")?, input, retry)?;
-    let snapshot = row.view(false);
-    tauri::async_runtime::spawn(async move {
-        let (_lease, _worker) = (lease, worker);
-        let result = prepare(&service, &data, &row.input, &row.id, &run).await;
-        // Once the manager claims the task it writes its own terminal receipt,
-        // even if the desktop closes before the IPC reply is delivered.
-        if let Err(message) = result {
-            let _ = run.finish(&Err(message));
-        }
-    });
-    Ok(snapshot)
+    let runtime = tokio::runtime::Handle::current();
+    tokio::task::spawn_blocking(move || {
+        let journal = Journal::new(&data.join("server-suite"));
+        let (run, worker, row) = journal.start(&id, input, attempt)?;
+        let snapshot = row.view(false);
+        // No view-owned await between admission and passing on both leases.
+        runtime.spawn(async move {
+            let (_lease, _worker) = (lease, worker);
+            let result = prepare(&service, &data, &row.input, &row.id, &run).await;
+            // Once the manager claims the task it writes its own terminal
+            // receipt, even if the desktop closes before the reply.
+            if let Err(message) = result {
+                let _ = run.finish(&Err(message));
+            }
+        });
+        Ok(snapshot)
+    })
+    .await
+    .map_err(|e| e.to_string())?
 }
 async fn prepare(
     service: &AppService,

@@ -1,5 +1,4 @@
-#[path = "suite_creation.rs"]
-mod creation;
+use ylmcl_desktop_host::suite_creation as creation;
 #[path = "suite_resources.rs"]
 mod resources;
 use super::{suite_install, ShellPaths};
