@@ -12,6 +12,7 @@ export async function checkPanelWorkspace({
   poll,
   capture,
   data,
+  verifyNative,
 }) {
   const key = randomUUID(),
     instance = "test-instance",
@@ -26,7 +27,8 @@ export async function checkPanelWorkspace({
     disappear = false;
   let pteroIdentity = "full-instance-1234";
   let pteroSignal,
-    pteroLogReads = 0;
+    pteroLogReads = 0,
+    pteroReceiptReads = 0;
   let config = "max-players=20\nrcon.password=fixture-only\n";
   const peer = http.createServer((request, response) => {
     const u = new URL(request.url, "http://127.0.0.1");
@@ -92,6 +94,7 @@ export async function checkPanelWorkspace({
         },
       });
       if (u.pathname.startsWith("/desk/api/client/servers/test1234/backups/")) {
+        pteroReceiptReads++;
         const item = panelsnaps.find(
           (s) => s.uuid === u.pathname.split("/").at(-1),
         );
@@ -254,6 +257,19 @@ export async function checkPanelWorkspace({
     await inFrame("(" + find + ").click();void 0");
   };
   try {
+    if (verifyNative) {
+      await verifyNative({ base, key });
+      assert.deepEqual(writes, [
+        { op: "open", id: instance },
+        { op: "stop", id: instance },
+      ]);
+      assert.equal(archives.length, 1);
+      assert.equal(panelsnaps.length, 1);
+      assert.equal(pteroSignal, "start");
+      assert.equal(pteroLogReads, 1);
+      assert.ok(pteroReceiptReads > 0);
+      return;
+    }
     await inFrame(
       'document.querySelector(".panel-connect") && [...document.querySelectorAll(".library-card")].find(n=>n.textContent.includes("连接远程面板")).click();void 0',
     );

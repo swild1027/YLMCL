@@ -143,6 +143,10 @@ impl Workspace {
             });
         }
         self.tab = tab;
+        if tab != Tab::Connect {
+            self.connection = None;
+        }
+        self.sync_remote(cx);
         if tab.is_global() && !from_global && self.selected.is_some() && !self.loading {
             // Let a fleet reload finish; stop only the periodic dashboard read.
             self.cancel_observation();
@@ -268,7 +272,51 @@ impl Workspace {
                         .disabled(self.writing || self.rows.is_empty()),
                 ),
             );
-        if self.selected.is_some() {
+        if self.selected_row().is_some_and(|r| r.provider.is_some()) {
+            use super::remote::Page as RemotePage;
+            let page = self.remote.as_ref().map(|s| s.read(cx).page());
+            let can_read = self
+                .remote
+                .as_ref()
+                .is_some_and(|s| s.read(cx).can_read_file());
+            for (key, label, icon, dest, shown) in [
+                (
+                    "panel-operations",
+                    "运行",
+                    Glyph::LayoutDashboard,
+                    RemotePage::Overview,
+                    true,
+                ),
+                (
+                    "panel-properties",
+                    "配置文件",
+                    Glyph::Settings2,
+                    RemotePage::Config,
+                    can_read,
+                ),
+                (
+                    "panel-recovery",
+                    "备份",
+                    Glyph::Archive,
+                    RemotePage::Backups,
+                    true,
+                ),
+            ] {
+                if shown {
+                    let current = page == Some(dest)
+                        || dest == RemotePage::Overview && page == Some(RemotePage::Logs);
+                    side = side.child(
+                        nav_button(key, label, icon, !self.tab.is_global() && current, cx)
+                            .on_click(cx.listener(move |s, _, _, cx| {
+                                s.goto(Tab::Overview, cx);
+                                if let Some(view) = &s.remote {
+                                    view.update(cx, |v, cx| v.go(dest, cx));
+                                }
+                            })),
+                    );
+                }
+            }
+        } else if self.selected.is_some() {
             side = side
                 .child(
                     nav_button(
@@ -339,7 +387,7 @@ impl Workspace {
                     "server-library",
                     "管理服务器",
                     Glyph::Server,
-                    matches!(self.tab, Tab::Library | Tab::Create),
+                    matches!(self.tab, Tab::Library | Tab::Create | Tab::Connect),
                     cx,
                 )
                 .disabled(self.writing || !self.installed)
@@ -387,7 +435,7 @@ impl Workspace {
                                 "配置与扩展"
                             }
                             Tab::Backups | Tab::Points => "备份",
-                            Tab::Library | Tab::Create => "服务器管理",
+                            Tab::Library | Tab::Create | Tab::Connect => "服务器管理",
                             Tab::Downloads | Tab::Tasks => "下载中心",
                             _ => "运行",
                         },
@@ -409,6 +457,7 @@ impl Workspace {
                         Tab::Create => "新建服务端".into(),
                         Tab::Tasks => "建服任务".into(),
                         Tab::Downloads => "资源下载".into(),
+                        Tab::Connect => "连接远程面板".into(),
                     })),
             )
             .children(info.filter(|_| !self.tab.is_global()).map(|i| {
@@ -533,6 +582,8 @@ impl Render for Workspace {
                     .when(self.tab != Tab::Downloads, |d| d.overflow_y_scroll())
                     .child(if self.tab == Tab::Library {
                         self.library(cx)
+                    } else if self.tab == Tab::Connect {
+                        div().children(self.connection.clone())
                     } else {
                         div()
                             .when(self.tab == Tab::Downloads, |d| {
@@ -542,10 +593,7 @@ impl Render for Workspace {
                     }),
             );
         } else if self.selected_row().is_some_and(|r| r.provider.is_some()) {
-            content = content.child(small(
-                "这是已登记的远程面板。此原生样板尚未接入面板操作，请使用旧版管理。",
-                cx,
-            ))
+            content = content.children(self.remote.clone());
         } else if self.selected.is_some() {
             if self.tab != Tab::Players {
                 content = content.child(self.tabs(cx));

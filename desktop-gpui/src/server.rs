@@ -12,6 +12,7 @@ use ylmcl_desktop_host::suite::request;
 mod duty;
 mod intake;
 mod players;
+mod remote;
 mod terminal;
 mod ui;
 mod workshop;
@@ -31,6 +32,8 @@ pub struct ServerRow {
     pub kind: String,
     pub root: String,
     pub provider: Option<String>,
+    #[serde(flatten)]
+    panel: remote::Binding,
 }
 pub fn fleet(data: &Path) -> Result<Vec<ServerRow>, String> {
     if !data
@@ -355,6 +358,7 @@ mod tests {
             name: "工作服".into(),
             kind: "Vanilla".into(),
             provider: None,
+            panel: Default::default(),
         };
         let rows = [
             row("a", r"D:\servers\正式\zone\工作服"),

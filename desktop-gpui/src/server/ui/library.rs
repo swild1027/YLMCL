@@ -104,6 +104,18 @@ impl Workspace {
                     s.import.open = !s.import.open;
                     cx.notify();
                 })),
+            )
+            .child(
+                library_card(
+                    "connect-remote",
+                    "连接远程面板",
+                    "接入 MCSManager 或翼龙的已有实例",
+                    Glyph::Server,
+                    None,
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.connect_panel(None, cx))),
             );
         body.child(cards)
             .when(self.import.open, |d| d.child(self.import_form(cx)))

@@ -8,6 +8,7 @@ use std::time::Duration;
 use tokio::runtime::Handle;
 mod library;
 mod observation;
+mod panels;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Tab {
@@ -26,12 +27,13 @@ pub(super) enum Tab {
     Create,
     Tasks,
     Downloads,
+    Connect,
 }
 impl Tab {
     pub(super) fn is_global(self) -> bool {
         matches!(
             self,
-            Self::Library | Self::Create | Self::Tasks | Self::Downloads
+            Self::Library | Self::Create | Self::Tasks | Self::Downloads | Self::Connect
         )
     }
 
@@ -39,6 +41,11 @@ impl Tab {
         matches!(self, Self::Overview | Self::Terminal)
     }
 }
+type SaveSelection = (
+    Option<String>,
+    tokio::sync::oneshot::Sender<Result<(), String>>,
+);
+
 pub struct ToPlayer;
 impl EventEmitter<ToPlayer> for Workspace {}
 pub struct Workspace {
@@ -49,6 +56,9 @@ pub struct Workspace {
     pub(super) rows: Vec<ServerRow>,
     pub(super) selected: Option<String>,
     pub(super) import: library::Import,
+    pub(super) connection: Option<Entity<super::remote::Connect>>,
+    pub(super) remote: Option<Entity<super::remote::Session>>,
+    panel_gateway: super::remote::Gateway,
     pub(super) intake: Option<Entity<super::intake::Intake>>,
     pub(super) selector: Picker,
     pub(super) details: Option<ContextInfo>,
@@ -81,10 +91,7 @@ pub struct Workspace {
     read_request: Option<tokio::task::AbortHandle>,
     read_capacity: Arc<tokio::sync::Semaphore>,
     first: bool,
-    positions: tokio::sync::mpsc::UnboundedSender<(
-        String,
-        tokio::sync::oneshot::Sender<Result<(), String>>,
-    )>,
+    positions: tokio::sync::mpsc::UnboundedSender<SaveSelection>,
     _subscriptions: Vec<Subscription>,
 }
 impl Workspace {
@@ -131,21 +138,23 @@ impl Workspace {
             s.set_preference("jar", json!(jar), cx)
         });
         let path = data.join("native-desktop/operator-selection.json");
-        let (positions, mut rx) = tokio::sync::mpsc::unbounded_channel::<(
-            String,
-            tokio::sync::oneshot::Sender<Result<(), String>>,
-        )>();
+        let (positions, mut rx) = tokio::sync::mpsc::unbounded_channel::<SaveSelection>();
         runtime.spawn(async move {
             while let Some((id, ack)) = rx.recv().await {
                 let path = path.clone();
                 let result = tokio::task::spawn_blocking(move || {
-                    ylmcl_storage::write_atomic_blocking(
-                        path,
-                        serde_json::to_vec(&id)
-                            .map_err(|e| e.to_string())?
-                            .as_slice(),
-                    )
-                    .map_err(|e| e.to_string())
+                    if let Some(id) = id {
+                        let value = serde_json::to_vec(&id).map_err(|e| e.to_string())?;
+                        ylmcl_storage::write_atomic_blocking(path, &value)
+                            .map_err(|e| e.to_string())
+                    } else {
+                        match std::fs::remove_file(path) {
+                            Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                                Err(e.to_string())
+                            }
+                            _ => Ok(()),
+                        }
+                    }
                 })
                 .await
                 .map_err(|e| e.to_string())
@@ -174,6 +183,7 @@ impl Workspace {
             workshop: None,
             linked: None,
             saved_workshops: Default::default(),
+            panel_gateway: super::remote::Gateway::new(data.clone(), runtime.clone()),
             data,
             service,
             runtime,
@@ -182,6 +192,8 @@ impl Workspace {
             selected: None,
             import: library::Import::default(),
             intake: None,
+            connection: None,
+            remote: None,
             selector,
             details: None,
             status: None,
@@ -226,6 +238,11 @@ impl Workspace {
             intake.update(cx, |i, cx| i.show(None, cx));
         }
         self.active = false;
+        self.sync_remote(cx);
+        if self.tab == Tab::Connect {
+            self.connection = None;
+            self.tab = Tab::Library;
+        }
         self.timer = None;
         if let Some(read) = self.read_request.take() {
             read.abort()
@@ -364,6 +381,7 @@ impl Workspace {
                     }
                     Err(e) => {
                         s.rows.clear();
+                        s.sync_remote(cx);
                         s.selected = None;
                         s.details = None;
                         s.status = None;
@@ -388,23 +406,21 @@ impl Workspace {
     fn change_selection(&mut self, id: Option<String>, w: &mut Window, cx: &mut Context<Self>) {
         let changed = self.selected != id;
         if changed {
-            if let Some(id) = &id {
-                let owner = id.clone();
-                let (tx, rx) = tokio::sync::oneshot::channel();
-                if self.positions.send((id.clone(), tx)).is_ok() {
-                    cx.spawn(async move |v, cx| {
-                        let result = rx.await.map_err(|e| e.to_string()).and_then(|r| r);
-                        if let Err(error) = result {
-                            let _ = v.update(cx, |s, cx| {
-                                if s.selected.as_ref() == Some(&owner) {
-                                    s.notice = Some(Err(format!("未保存本次选服：{error}")));
-                                    cx.notify()
-                                }
-                            });
-                        }
-                    })
-                    .detach()
-                }
+            let owner = id.clone();
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            if self.positions.send((owner.clone(), tx)).is_ok() {
+                cx.spawn(async move |v, cx| {
+                    let result = rx.await.map_err(|e| e.to_string()).and_then(|r| r);
+                    if let Err(error) = result {
+                        let _ = v.update(cx, |s, cx| {
+                            if s.selected == owner {
+                                s.notice = Some(Err(format!("未保存本次选服：{error}")));
+                                cx.notify()
+                            }
+                        });
+                    }
+                })
+                .detach()
             }
             if let (Some(key), Some(work)) = (self.selected.take(), self.workshop.take()) {
                 work.suspend(cx);
@@ -427,6 +443,7 @@ impl Workspace {
             self.filter.update(cx, |i, cx| i.set_value("", w, cx));
             self.scroll = UniformListScrollHandle::new();
         }
+        self.sync_remote(cx);
         self.read(true, cx)
     }
     pub(super) fn selected_row(&self) -> Option<&ServerRow> {
