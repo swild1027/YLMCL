@@ -10,6 +10,7 @@ use std::{
 use ylmcl_app::AppService;
 use ylmcl_desktop_host::suite::request;
 mod duty;
+mod intake;
 mod players;
 mod terminal;
 mod ui;

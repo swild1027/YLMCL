@@ -27,7 +27,7 @@ enable-query=false"|Set-Content "$root/server.properties" -Encoding ascii
 $app=Start-Pilot @('--server-console')
 try{
     Choose-Path '载入服主套件' $SuiteZip
-    Choose-Path '接入本机服务器' "$dir/Alpha/测试服" -Folder
+    Register-TestServer "$dir/Alpha/测试服"
     [void](Wait-Value {if(Test-Path "$data/server-suite/data/instances.json"){$true}} 'first registration')
     Invoke-Control '配置与扩展';Invoke-Control '启动参数'
     Choose-Path '选择 Java 可执行文件' $Java
@@ -36,7 +36,7 @@ try{
         if((Get-Content "$data/server-suite/data/servers/$alpha/preferences.json" -Raw|ConvertFrom-Json).java){$true}
     }} 'saved Java preference')
     Select-TestChoice '开服程序' '搜索' 'server.jar' -SearchMode Hidden
-    Choose-Path '接入本机服务器' "$dir/Beta/测试服" -Folder
+    Register-TestServer "$dir/Beta/测试服"
     [void](Control '选择开服程序')
     Select-TestChoice '当前服务器' '查找服务器' '测试服 · Alpha' -SearchMode Hidden
     [void](Control '启动服务器')
@@ -54,7 +54,7 @@ try{
     # A line that arrives while a non-console pane is open must still be read
     # from the signed log cursor when returning. The temporary server is the
     # only recipient of this command.
-    $command=(Control '输入服务器指令，例如 list').GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
+    $command=(Find-TestElement '输入服务器指令，例如 list' ([Windows.Automation.ControlType]::Edit) -Enabled).GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern)
     [void](Wait-Value { $command.Current.Value -eq '' } 'previous command finished')
     $command.SetValue('say observation-split-qa')
     [void](Wait-Value { $command.Current.Value -eq 'say observation-split-qa' } 'test command entered')
@@ -63,11 +63,12 @@ try{
     [void](Wait-Value { Select-String -LiteralPath "$dir/Alpha/测试服/logs/latest.log" -SimpleMatch 'observation-split-qa' -Quiet } 'message during non-console pane')
     Start-Sleep -Milliseconds 1250
     Invoke-Control '运行';Invoke-Control '终端'
-    $filter=Control '筛选日志内容';$filter.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('observation-split-qa')
+    $filter=Find-TestElement '筛选日志内容' ([Windows.Automation.ControlType]::Edit) -Enabled;$filter.GetCurrentPattern([Windows.Automation.ValuePattern]::Pattern).SetValue('observation-split-qa')
     [void](Wait-Value {
         $ui::FromHandle($app.MainWindowHandle).FindAll($scope,[Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::Button)) |
             Where-Object { $_.Current.Name -like '*observation-split-qa*' } | Select-Object -First 1
     } 'console caught up with the inactive pane')
+    Write-Output "Verified the console caught up after returning from configuration: $dir"
     Invoke-Control '客户端模式';Invoke-Control '服主端模式';Invoke-Control '运行概况';Invoke-Control '保存并停服'
     [void](Wait-Value {Select-String -LiteralPath "$dir/Alpha/测试服/logs/latest.log" -SimpleMatch 'Saving worlds' -Quiet} 'manager saved world')
     [void](Control '启动服务器');$started=$false
@@ -85,7 +86,13 @@ try{
     # A failed UI assertion must not strand the isolated server. Re-select
     # only the unique Alpha registration in this test's private registry.
     if($started -and !$app.HasExited){
-        try{Select-TestChoice '当前服务器' '查找服务器' '测试服 · Alpha' -SearchMode Hidden;Invoke-Control '运行';Invoke-Control '保存并停服';[void](Control '启动服务器')}
+        try{
+            if(!$ui::FromHandle($app.MainWindowHandle).FindFirst($scope,[Windows.Automation.PropertyCondition]::new($ui::NameProperty,'当前服务器'))){Invoke-Control '服主端模式'}
+            if((Get-TestPickerValue '当前服务器') -ne '测试服 · Alpha'){
+                Select-TestChoice '当前服务器' '查找服务器' '测试服 · Alpha' -SearchMode Hidden
+            }
+            Invoke-Control '运行';Invoke-Control '保存并停服';[void](Control '启动服务器')
+        }
         catch{Write-Warning "Could not confirm normal stop of the isolated QA server at $dir : $_"}
     }
     Close-Pilot

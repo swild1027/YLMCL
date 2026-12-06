@@ -11,7 +11,10 @@ struct Observation {
 impl Workspace {
     pub(in crate::server) fn read(&mut self, full: bool, cx: &mut Context<Self>) {
         let ticket = self.next_read();
-        if !self.active || self.writing {
+        if !self.active || self.writing || self.tab.is_global() {
+            if std::mem::replace(&mut self.loading, false) {
+                cx.notify();
+            }
             return;
         }
         let Some(row) = self.selected_row().filter(|r| r.provider.is_none()) else {

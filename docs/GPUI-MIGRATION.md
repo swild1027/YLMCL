@@ -38,6 +38,7 @@ Windows x64，Visual Studio C++ / CMake，Rust 1.100.0（独立桌面工具链�
 
 - 服主选服遵循持久化 ID；重名时显示最短可区分的父目录，弹层保留完整路径。来源、实例与终端的数据不得按名字或行号关联。运行时沿签名进程的 status / logTail 读取，日志增量绑定 JVM 代次与偏移，重启/日志丢段重置。远程绑定不会走本地 JVM 的开停服操作。
 - 游戏目录从 AppService 取实际目录，三种加载器独立请求。长列表就地展开，输入时精确版本优先于部分匹配；高亮不改已提交选择，Enter 确认、Esc 撤销并还焦。确认创建、安装/校验、重试和取消均调用已有引擎；下载任务页显示引擎的活动任务、持久化历史及失败明细，不将有文件等同安装成功。
+- `scripts/gpui/verify-intake.ps1` 走原生服务器库、选择/识别/取消/登记、三种建服入口和持久任务回执；`-OnlineCatalogs` 另验正式/快照、Paper 和 Modrinth 真实发行版。不会同意 EULA 或启动服务器。细节见[服主接入对照](GPUI-OPERATOR-INTAKE.md)。
 - `scripts/gpui/verify-operator.ps1` 需要本机签名 QA 套件、Java、测试服 JAR 和已接受的测试 EULA 文件；在新目录登记两个同名服，核对开停/日志/指令、配置、交班修订与重启恢复。`scripts/gpui/verify-catalog.ps1` 是联网真窗测试，`-Install` 会实际下载和安装；外源错误会导致失败，不回退演示目录。两条脚本都不操作已有的用户世界。
 - `measure-startup.ps1 -Workspace Operator` 以停服时“启动服务器”可用为终点，在两端各自的已签名资料副本上比较。既有管理器按已安装 EXE 的完整路径认领，并和宿主后代去重，另记录管理器是否预先运行；有 JVM 在服时拒绝混测。Windows 长路径前缀不是另一个管理器。
 

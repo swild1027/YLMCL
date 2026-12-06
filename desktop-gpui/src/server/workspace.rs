@@ -6,6 +6,7 @@ use gpui_kit::{
 };
 use std::time::Duration;
 use tokio::runtime::Handle;
+mod library;
 mod observation;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -21,8 +22,15 @@ pub(super) enum Tab {
     Extensions,
     Preferences,
     Duty,
+    Library,
+    Create,
+    Tasks,
 }
 impl Tab {
+    pub(super) fn is_global(self) -> bool {
+        matches!(self, Self::Library | Self::Create | Self::Tasks)
+    }
+
     pub(super) fn reads_console(self) -> bool {
         matches!(self, Self::Overview | Self::Terminal)
     }
@@ -36,6 +44,8 @@ pub struct Workspace {
     window: AnyWindowHandle,
     pub(super) rows: Vec<ServerRow>,
     pub(super) selected: Option<String>,
+    pub(super) import: library::Import,
+    pub(super) intake: Option<Entity<super::intake::Intake>>,
     pub(super) selector: Picker,
     pub(super) details: Option<ContextInfo>,
     pub(super) status: Option<Status>,
@@ -93,7 +103,13 @@ impl Workspace {
             let Confirm(id) = e;
             if !s.writing {
                 let id = Some(id.clone());
-                s.with_window(cx, move |s, w, cx| s.change_selection(id, w, cx))
+                s.with_window(cx, move |s, w, cx| {
+                    if s.tab.is_global() {
+                        s.tab = Tab::Overview;
+                        s.show_intake(Tab::Overview, cx);
+                    }
+                    s.change_selection(id, w, cx);
+                })
             }
         });
         let b = cx.subscribe(&filter, |_, _, e: &InputEvent, cx| {
@@ -160,6 +176,8 @@ impl Workspace {
             window: w.window_handle(),
             rows: vec![],
             selected: None,
+            import: library::Import::default(),
+            intake: None,
             selector,
             details: None,
             status: None,
@@ -200,6 +218,9 @@ impl Workspace {
         for picker in [&self.selector, &self.jar_picker] {
             picker.update(cx, |p, cx| p.close(cx))
         }
+        if let Some(intake) = &self.intake {
+            intake.update(cx, |i, cx| i.show(None, cx));
+        }
         self.active = false;
         self.timer = None;
         if let Some(read) = self.read_request.take() {
@@ -216,6 +237,9 @@ impl Workspace {
             return;
         }
         self.reload_fleet(self.selected.clone(), cx);
+        if self.tab.is_global() && self.installed {
+            self.show_intake(self.tab, cx);
+        }
         if self.workshop.is_some()
             && matches!(
                 self.tab,
@@ -225,6 +249,10 @@ impl Workspace {
             self.goto(self.tab, cx)
         }
     }
+    pub(in crate::server) fn cancel_observation(&mut self) {
+        self.next_read();
+    }
+
     fn next_read(&mut self) -> u64 {
         self.timer = None;
         if let Some(read) = self.read_request.take() {
@@ -311,6 +339,9 @@ impl Workspace {
                                     .then(|| rows[0].id.clone())
                             });
                         let missing = wanted.is_some() && selected.is_none();
+                        if s.first && selected.is_none() && s.tab == Tab::Overview {
+                            s.tab = Tab::Library;
+                        }
                         s.first = false;
                         s.rows = rows;
                         s.with_window(cx, move |s, w, cx| {
@@ -378,7 +409,9 @@ impl Workspace {
             self.workshop = id.as_ref().and_then(|key| self.saved_workshops.remove(key));
             self.players = None;
             self.selected = id;
-            self.tab = Tab::Overview;
+            if !self.tab.is_global() {
+                self.tab = Tab::Overview;
+            }
             self.evidence = None;
             self.details = None;
             self.status = None;
@@ -562,13 +595,12 @@ impl Workspace {
             return;
         }
         let prompt = cx.prompt_for_paths(PathPromptOptions {
-            files: purpose != Pick::Folder,
-            directories: purpose == Pick::Folder,
+            files: true,
+            directories: false,
             multiple: false,
             prompt: Some(
                 match purpose {
                     Pick::Java => "选择 Java 可执行文件",
-                    Pick::Folder => "选择本机服务器目录",
                     Pick::Package => "载入已签名的服主套件",
                 }
                 .into(),
@@ -601,13 +633,6 @@ impl Workspace {
                                 json!({"op":"savePreferences","id":id,"preferences":prefs}),
                             )?;
                             Ok(Some(id))
-                        }
-                        Pick::Folder => {
-                            let row: ServerRow = decode(
-                                request(&data, json!({"op":"register","root":path}))?,
-                                "register",
-                            )?;
-                            Ok(Some(row.id))
                         }
                         Pick::Package => {
                             ylmcl_desktop_host::suite_install::install(&data, &path)?;
@@ -664,6 +689,5 @@ impl Workspace {
 #[derive(Copy, Clone, PartialEq, Eq)]
 pub(super) enum Pick {
     Package,
-    Folder,
     Java,
 }

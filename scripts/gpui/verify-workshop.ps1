@@ -19,7 +19,7 @@ function Assert-OwnedServer {
 }
 function FindButton([string]$prefix){Wait-Value {$ui::FromHandle($app.MainWindowHandle).FindAll($scope,([Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,[Windows.Automation.ControlType]::Button)))|Where-Object {$_.Current.Name.StartsWith($prefix) -and $_.Current.IsEnabled}|Select-Object -First 1} $prefix}
 try{
- Choose-Path '载入服主套件' $SuiteZip;Choose-Path '接入本机服务器' $root -Folder
+ Choose-Path '载入服主套件' $SuiteZip;Register-TestServer $root
  Invoke-Control '配置与扩展';Invoke-Control '启动参数';Choose-Path '选择 Java 可执行文件' $Java
  $id=(Get-Content "$data/server-suite/data/instances.json" -Raw|ConvertFrom-Json)[0].id
  [void](Wait-Value {if(Test-Path "$data/server-suite/data/servers/$id/preferences.json"){(Get-Content "$data/server-suite/data/servers/$id/preferences.json" -Raw|ConvertFrom-Json).java}} 'setup persisted')

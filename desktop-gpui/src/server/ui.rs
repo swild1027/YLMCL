@@ -1,3 +1,4 @@
+mod library;
 mod overview;
 mod settings;
 mod terminal;
@@ -62,6 +63,7 @@ fn nav_button(
 }
 impl Workspace {
     pub(super) fn goto(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let from_global = self.tab.is_global();
         let needs_console = tab.reads_console() && !self.tab.reads_console();
         let linked = self.linked.take();
         if tab != self.tab
@@ -141,7 +143,14 @@ impl Workspace {
             });
         }
         self.tab = tab;
-        if needs_console {
+        if tab.is_global() && !from_global && self.selected.is_some() && !self.loading {
+            // Let a fleet reload finish; stop only the periodic dashboard read.
+            self.cancel_observation();
+        }
+        self.show_intake(tab, cx);
+        if from_global && !tab.is_global() {
+            self.read(self.details.is_none(), cx);
+        } else if needs_console {
             self.read(false, cx);
         }
         if tab == Tab::Duty
@@ -159,6 +168,41 @@ impl Workspace {
         }
         cx.notify()
     }
+    pub(super) fn show_intake(&mut self, tab: Tab, cx: &mut Context<Self>) {
+        let page = match tab {
+            Tab::Create => Some(super::intake::Page::Create),
+            Tab::Tasks => Some(super::intake::Page::Tasks),
+            _ => None,
+        };
+        if self.intake.is_none() && page.is_some() && self.installed {
+            let data = self.data.clone();
+            let service = self.service.clone();
+            let runtime = self.runtime.clone();
+            let owner = cx.weak_entity();
+            self.with_window(cx, move |s, w, cx| {
+                if s.tab != tab || !s.is_open() || !s.installed {
+                    return;
+                }
+                let intake = s.intake.get_or_insert_with(|| {
+                    cx.new(|cx| super::intake::Intake::new(data, service, runtime, owner, w, cx))
+                });
+                intake.update(cx, |i, cx| i.show(page, cx));
+                cx.notify();
+            });
+        } else if let Some(intake) = &self.intake {
+            intake.update(cx, |i, cx| i.show(page, cx));
+        }
+    }
+
+    pub(super) fn open_server(&mut self, id: String, cx: &mut Context<Self>) {
+        if !self.is_open() || self.writing {
+            return;
+        }
+        self.tab = Tab::Overview;
+        self.show_intake(Tab::Overview, cx);
+        self.reload_fleet(Some(id), cx);
+    }
+
     fn sidebar(&self, cx: &mut Context<Self>) -> Div {
         let t = cx.theme();
         let mut side = div()
@@ -216,67 +260,82 @@ impl Workspace {
                         .disabled(self.writing || self.rows.is_empty()),
                 ),
             );
+        if self.selected.is_some() {
+            side = side
+                .child(
+                    nav_button(
+                        "operations",
+                        "运行",
+                        Glyph::LayoutDashboard,
+                        matches!(
+                            self.tab,
+                            Tab::Overview | Tab::Terminal | Tab::Duty | Tab::Preferences
+                        ),
+                        cx,
+                    )
+                    .disabled(self.selected.is_none())
+                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Overview, cx))),
+                )
+                .child(
+                    nav_button(
+                        "players",
+                        "玩家",
+                        Glyph::Users,
+                        self.tab == Tab::Players,
+                        cx,
+                    )
+                    .disabled(self.selected_row().is_none_or(|s| s.provider.is_some()))
+                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Players, cx))),
+                )
+                .child(
+                    nav_button(
+                        "config-space",
+                        "配置与扩展",
+                        Glyph::Settings2,
+                        matches!(
+                            self.tab,
+                            Tab::Setup | Tab::Config | Tab::Changes | Tab::Extensions
+                        ),
+                        cx,
+                    )
+                    .disabled(self.selected_row().is_none() || self.details.is_none())
+                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Config, cx))),
+                )
+                .child(
+                    nav_button(
+                        "backup-space",
+                        "备份",
+                        Glyph::Archive,
+                        matches!(self.tab, Tab::Backups | Tab::Points),
+                        cx,
+                    )
+                    .disabled(self.selected_row().is_none_or(|r| r.provider.is_some()))
+                    .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Points, cx))),
+                );
+        }
         side = side
             .child(
                 nav_button(
-                    "operations",
-                    "运行",
-                    Glyph::LayoutDashboard,
-                    matches!(
-                        self.tab,
-                        Tab::Overview | Tab::Terminal | Tab::Duty | Tab::Preferences
-                    ),
+                    "creation-tasks-rail",
+                    "建服任务",
+                    Glyph::Download,
+                    self.tab == Tab::Tasks,
                     cx,
                 )
-                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Overview, cx))),
-            )
-            .child(
-                nav_button(
-                    "players",
-                    "玩家",
-                    Glyph::Users,
-                    self.tab == Tab::Players,
-                    cx,
-                )
-                .disabled(self.selected_row().is_none_or(|s| s.provider.is_some()))
-                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Players, cx))),
-            )
-            .child(
-                nav_button(
-                    "config-space",
-                    "配置与扩展",
-                    Glyph::Settings2,
-                    matches!(
-                        self.tab,
-                        Tab::Setup | Tab::Config | Tab::Changes | Tab::Extensions
-                    ),
-                    cx,
-                )
-                .disabled(self.selected_row().is_none() || self.details.is_none())
-                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Config, cx))),
-            )
-            .child(
-                nav_button(
-                    "backup-space",
-                    "备份",
-                    Glyph::Archive,
-                    matches!(self.tab, Tab::Backups | Tab::Points),
-                    cx,
-                )
-                .disabled(self.selected_row().is_none_or(|r| r.provider.is_some()))
-                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Points, cx))),
+                .disabled(!self.installed)
+                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Tasks, cx))),
             )
             .child(div().flex_1())
             .child(
                 nav_button(
-                    "connect-server",
-                    "接入本机服务器",
-                    Glyph::FolderOpen,
-                    false,
+                    "server-library",
+                    "管理服务器",
+                    Glyph::Server,
+                    matches!(self.tab, Tab::Library | Tab::Create),
                     cx,
                 )
                 .disabled(self.writing || !self.installed)
-                .on_click(cx.listener(|s, _, _, cx| s.choose(Pick::Folder, cx))),
+                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Library, cx))),
             );
         side
     }
@@ -320,6 +379,7 @@ impl Workspace {
                                 "配置与扩展"
                             }
                             Tab::Backups | Tab::Points => "备份",
+                            Tab::Library | Tab::Create | Tab::Tasks => "服务器管理",
                             _ => "运行",
                         },
                         cx,
@@ -336,9 +396,12 @@ impl Workspace {
                         Tab::Points => "世界回退点".into(),
                         Tab::Extensions => "模组插件".into(),
                         Tab::Preferences => "工作台设置".into(),
+                        Tab::Library => "我的服务器".into(),
+                        Tab::Create => "新建服务端".into(),
+                        Tab::Tasks => "建服任务".into(),
                     })),
             )
-            .children(info.map(|i| {
+            .children(info.filter(|_| !self.tab.is_global()).map(|i| {
                 small(
                     format!(
                         "{} · {} {} · 端口 {}　● {}",
@@ -439,7 +502,24 @@ impl Render for Workspace {
                     .child(text.clone()),
             )
         }
-        if self.selected_row().is_some_and(|r| r.provider.is_some()) {
+        if self.installed && self.tab.is_global() {
+            content = content.child(
+                div()
+                    .id(SharedString::from(if self.tab == Tab::Library {
+                        "operator-library"
+                    } else {
+                        "operator-intake"
+                    }))
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(if self.tab == Tab::Library {
+                        self.library(cx)
+                    } else {
+                        div().children(self.intake.clone())
+                    }),
+            );
+        } else if self.selected_row().is_some_and(|r| r.provider.is_some()) {
             content = content.child(small(
                 "这是已登记的远程面板。此原生样板尚未接入面板操作，请使用旧版管理。",
                 cx,
@@ -499,7 +579,7 @@ impl Render for Workspace {
                         if !self.installed {
                             "载入已签名的套件后，可接入现有服务器。"
                         } else {
-                            "从左侧选择服务器，或接入本机服务器目录。"
+                            "从左侧选择服务器，或打开「管理服务器」。"
                         },
                         cx,
                     ))

@@ -41,7 +41,38 @@ function Control([string]$Name) {
         if($el -and $el.Current.IsEnabled){$el}
     } $Name
 }
-function Invoke-Control([string]$Name) {(Control $Name).GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern).Invoke()}
+function Find-TestElement([string]$Name,[Windows.Automation.ControlType]$Type,[switch]$Enabled) {
+    Wait-Value {
+        $app.Refresh();if($app.HasExited){throw "Pilot exited: $($app.ExitCode)"}
+        $hwnd=$app.MainWindowHandle
+        if($hwnd -eq [IntPtr]::Zero){return}
+        $el=$ui::FromHandle($hwnd).FindFirst($scope,[Windows.Automation.AndCondition]::new(
+            [Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Name),
+            [Windows.Automation.PropertyCondition]::new($ui::ControlTypeProperty,$Type)))
+        if($el -and (!$Enabled -or $el.Current.IsEnabled)){$el}
+    } "control: $Name ($Type)"
+}
+function Register-TestServer([string]$Path) {
+    Invoke-Control '管理服务器'
+    Invoke-Control '导入已有服务端'
+    Choose-Path '浏览目录' $Path -Folder
+    Invoke-Control '识别目录'
+    $name='接入这个目录：'+(Split-Path -Leaf $Path)
+    Click-TestElement (Find-TestElement $name ([Windows.Automation.ControlType]::Button) -Enabled) $name
+}
+function Invoke-Control([string]$Name) {
+    $pattern=Wait-Value {
+        $app.Refresh();if($app.HasExited){throw "Pilot exited: $($app.ExitCode)"}
+        $hwnd=$app.MainWindowHandle
+        if($hwnd -eq [IntPtr]::Zero){return}
+        $el=$ui::FromHandle($hwnd).FindFirst($scope,[Windows.Automation.AndCondition]::new(
+            [Windows.Automation.PropertyCondition]::new($ui::NameProperty,$Name),
+            [Windows.Automation.PropertyCondition]::new($ui::IsInvokePatternAvailableProperty,$true),
+            [Windows.Automation.PropertyCondition]::new($ui::IsEnabledProperty,$true)))
+        if($el){$el.GetCurrentPattern([Windows.Automation.InvokePattern]::Pattern)}
+    } "invokable button: $Name"
+    $pattern.Invoke()
+}
 function Toggle-Control([string]$Name) {(Control $Name).GetCurrentPattern([Windows.Automation.TogglePattern]::Pattern).Toggle()}
 function Choose-Path([string]$Button,[string]$Path,[switch]$Folder) {
     Invoke-Control $Button

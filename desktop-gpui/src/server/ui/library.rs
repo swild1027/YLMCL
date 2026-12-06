@@ -1,0 +1,325 @@
+use super::*;
+
+impl Workspace {
+    pub(super) fn library(&self, cx: &mut Context<Self>) -> Div {
+        let t = cx.theme().clone();
+        let mut body = div().flex().flex_col().gap_4();
+        if !self.rows.is_empty() {
+            body = body
+                .child(
+                    div()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_size(px(18.))
+                        .child(format!("已接入的服务器 · {}", self.rows.len())),
+                )
+                .child(
+                    div()
+                        .border_t_1()
+                        .border_color(t.border)
+                        .children(self.rows.iter().map(|row| {
+                            let id = row.id.clone();
+                            let selected = self.selected.as_ref() == Some(&id);
+                            div()
+                                .w_full()
+                                .flex()
+                                .items_center()
+                                .gap_4()
+                                .py_3()
+                                .border_b_1()
+                                .border_color(t.border)
+                                .child(
+                                    div()
+                                        .flex_1()
+                                        .min_w_0()
+                                        .flex()
+                                        .flex_col()
+                                        .gap_1()
+                                        .child(
+                                            div()
+                                                .text_size(px(16.))
+                                                .font_weight(FontWeight::SEMIBOLD)
+                                                .child(row.name.clone()),
+                                        )
+                                        .child(small(
+                                            format!(
+                                                "{} · {}",
+                                                row.provider.as_deref().unwrap_or_else(|| {
+                                                    if row.kind == "Unknown" {
+                                                        "核心待确认"
+                                                    } else {
+                                                        &row.kind
+                                                    }
+                                                }),
+                                                display_path(&row.root),
+                                            ),
+                                            cx,
+                                        )),
+                                )
+                                .when(selected, |d| {
+                                    d.child(
+                                        div().text_sm().text_color(t.primary).child("当前服务器"),
+                                    )
+                                })
+                                .child(
+                                    Button::new(SharedString::from(format!("manage-fleet:{id}")))
+                                        .outline()
+                                        .label("管理")
+                                        .accessibility_label(format!("管理 {}", row.name))
+                                        .disabled(self.writing || self.loading)
+                                        .on_click(cx.listener(move |s, _, _, cx| {
+                                            s.open_server(id.clone(), cx);
+                                        })),
+                                )
+                        })),
+                );
+        }
+        let cards = div()
+            .w_full()
+            .flex()
+            .flex_wrap()
+            .gap_3()
+            .child(
+                library_card(
+                    "new-server",
+                    "新建服务端",
+                    "从原版、Paper 或社区整合包开始",
+                    Glyph::Plus,
+                    Some(self.emblem.clone()),
+                    false,
+                    cx,
+                )
+                .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Create, cx))),
+            )
+            .child(
+                library_card(
+                    "bring-server",
+                    "导入已有服务端",
+                    "先查看识别到的核心、世界和启动入口",
+                    Glyph::FolderOpen,
+                    None,
+                    self.import.open,
+                    cx,
+                )
+                .on_click(cx.listener(|s, _, _, cx| {
+                    s.import.open = !s.import.open;
+                    cx.notify();
+                })),
+            );
+        body.child(cards)
+            .when(self.import.open, |d| d.child(self.import_form(cx)))
+            .child(
+                div().flex().child(
+                    Button::new("library-tasks")
+                        .outline()
+                        .label("查看建服任务")
+                        .on_click(cx.listener(|s, _, _, cx| s.goto(Tab::Tasks, cx))),
+                ),
+            )
+    }
+
+    fn import_form(&self, cx: &mut Context<Self>) -> Div {
+        let import = &self.import;
+        let locked = import.reading || self.writing;
+        let t = cx.theme().clone();
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .p_4()
+            .border_1()
+            .border_color(t.border)
+            .rounded(px(8.))
+            .bg(t.secondary)
+            .child(
+                div()
+                    .text_size(px(18.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("服务器所在目录"),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .py_2()
+                            .px_3()
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(t.border)
+                            .bg(t.background)
+                            .id("import-path")
+                            .role(Role::Status)
+                            .aria_label(import.path.as_ref().map_or_else(
+                                || "未选择服务端目录".into(),
+                                |p| display_path(&p.to_string_lossy()).to_owned(),
+                            ))
+                            .text_color(if import.path.is_some() {
+                                t.foreground
+                            } else {
+                                t.muted_foreground
+                            })
+                            .child(import.path.as_ref().map_or_else(
+                                || "点击浏览选择服务端目录".into(),
+                                |path| display_path(&path.to_string_lossy()).to_owned(),
+                            )),
+                    )
+                    .child(
+                        Button::new("browse-server")
+                            .outline()
+                            .label("浏览目录")
+                            .disabled(locked)
+                            .on_click(cx.listener(|s, _, _, cx| s.browse_import(cx))),
+                    )
+                    .child(
+                        Button::new("inspect-server")
+                            .primary()
+                            .label(if import.reading {
+                                "正在读取…"
+                            } else {
+                                "识别目录"
+                            })
+                            .disabled(locked || import.path.is_none())
+                            .on_click(cx.listener(|s, _, _, cx| s.inspect_import(cx))),
+                    ),
+            )
+            .children(import.issue.clone().map(|e| {
+                div()
+                    .id("import-issue")
+                    .role(Role::Alert)
+                    .aria_label(e.clone())
+                    .text_color(t.danger)
+                    .child(e)
+            }))
+            .children(import.preview.as_ref().map(|(_, v)| {
+                let list = |entries: &[String]| {
+                    if entries.is_empty() {
+                        "未识别到".into()
+                    } else {
+                        entries.join("、")
+                    }
+                };
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_2()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(t.border)
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_3()
+                            .child(div().min_w_0().font_weight(FontWeight::SEMIBOLD).child(
+                                format!(
+                                    "{} · {} {}",
+                                    v.name,
+                                    if v.kind == "Unknown" {
+                                        "核心待确认"
+                                    } else {
+                                        &v.kind
+                                    },
+                                    v.version.as_deref().unwrap_or("")
+                                ),
+                            ))
+                            .child(
+                                Button::new("register-server")
+                                    .primary()
+                                    .label("接入这个目录")
+                                    .accessibility_label(format!("接入这个目录：{}", v.name))
+                                    .disabled(locked)
+                                    .on_click(cx.listener(|s, _, _, cx| s.register_import(cx))),
+                            ),
+                    )
+                    .child(small(format!("世界：{}", list(&v.worlds)), cx))
+                    .child(small(
+                        format!("启动脚本：{}　JAR：{}", list(&v.scripts), list(&v.jars)),
+                        cx,
+                    ))
+                    .when(!v.managed && v.launch_jar.is_none(), |d| {
+                        d.child(small("可先接入查看资料，再指定启动入口。", cx))
+                    })
+                    .child(small("接入只登记这个目录，不启动服务端。", cx))
+            }))
+    }
+}
+
+fn library_card(
+    id: &'static str,
+    title: &'static str,
+    detail: &'static str,
+    icon: Glyph,
+    art: Option<Arc<Image>>,
+    active: bool,
+    cx: &App,
+) -> Button {
+    let t = cx.theme();
+    Button::new(id)
+        .ghost()
+        .accessibility_label(title)
+        .h(px(154.))
+        .flex_1()
+        .min_w(px(208.))
+        .p_0()
+        .rounded(px(8.))
+        .child(
+            div()
+                .w_full()
+                .h_full()
+                .flex()
+                .flex_col()
+                .items_start()
+                .justify_between()
+                .p_4()
+                .rounded(px(8.))
+                .border_1()
+                .border_color(if active { t.primary } else { t.border })
+                .bg(if active { t.accent } else { t.secondary })
+                .hover(|d| d.bg(t.button_hover))
+                .child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .justify_between()
+                        .items_start()
+                        .child(Icon::from(icon).size(px(23.)).text_color(
+                            if art.is_some() || active {
+                                t.primary
+                            } else {
+                                t.foreground
+                            },
+                        ))
+                        .child(
+                            div()
+                                .flex()
+                                .gap_3()
+                                .items_start()
+                                .children(art.map(|a| img(a).size(px(45.))))
+                                .child(
+                                    Icon::from(Glyph::ArrowUpRight)
+                                        .size(px(15.))
+                                        .text_color(t.muted_foreground),
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .flex_col()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(20.))
+                                .font_weight(FontWeight::BOLD)
+                                .child(title),
+                        )
+                        .child(small(detail, cx)),
+                ),
+        )
+}
